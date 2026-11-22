@@ -85,8 +85,9 @@ const
     { The kind word of a slot holding a reference. }
     Managed = 1
     { In a checked build each heap block follows a prefix: the next and the previous live
-      block (the latter as the address of the word pointing to this block), and the data
-      label of where it was allocated (SPEC §11). }
+      block (the latter as the address of the word pointing to this block), and the
+      return address of the runtime call that allocated it, which `sites` maps to its
+      place (SPEC §11). }
     Prefix = 32
     { Blocks of up to SmallMax bytes come from free lists, one per multiple of 8 bytes,
       refilled from chunks of ChunkSize bytes taken from malloc and never given back. }
@@ -106,6 +107,12 @@ const
     FnvPrime = $100000001B3
 
 type
+    { A call into the runtime, returning at code offset `at`, made while compiling the
+      place whose text is at data label `place` (`Em.site`). }
+    CallSite = record
+        at: Integer
+        place: String
+
     LoopT = record
         brk: String
         cont: String
@@ -315,6 +322,8 @@ type
         { In a checked build, while compiling a routine's code: the data label of the
           place being compiled, which runtime calls record for leak reports. }
         site: String
+        { The runtime calls that record their place (`callRuntime`), in code order. }
+        callSites: List[CallSite]
         { Source text per file, for `text`. }
         bad: Boolean
 
@@ -1036,16 +1045,16 @@ procedure stmt(g: ref Em, s: Stmt)
     stmtHere(g, s)
     g.site := outer
 
-{ Calls runtime routine `name`, first recording the place being compiled in a checked
-  build. }
+{ Calls runtime routine `name`. In a checked build, a call from compiled code enters
+  it where it records its return address for leak reports, which `sites` maps to the
+  place being compiled. }
 procedure callRuntime(g: ref Em, name: String)
     let a := g.a
     if g.checked and g.site <> "" then
-        push(a, R11)
-        leaData(a, R11, label: g.site)
-        storeGlobal(a, "site", src: R11)
-        pop(a, R11)
-    call(a, runtime(g, name))
+        call(a, "{runtime(g, name)}.at")
+        add(var g.callSites, CallSite(at: length(a.code), place: g.site))
+    else
+        call(a, runtime(g, name))
 
 { A label that panics with `code` at `span`. }
 function panic(g: ref Em, code, message: String, span: Span): String
@@ -1221,6 +1230,7 @@ export function build(result: Checked, checked: Boolean := true, tests: Boolean 
         calls: calls,
         f: newFrame(main.path, None, exit: ""),
         site: "",
+        callSites: [],
         bad: false,
     ))
     return run(g)
@@ -5429,8 +5439,39 @@ procedure emitRuntime(g: ref Em)
             if not (name in done) then
                 add(var done, name)
                 n := n + 1
+                if g.checked then  { see `callRuntime` }
+                    label(g.a, "{name}.at")
+                    push(g.a, Rax)
+                    load(g.a, Rax, Rsp, disp: 8)
+                    storeGlobal(g.a, "site", src: Rax)
+                    pop(g.a, Rax)
                 label(g.a, name)
                 runtimeRoutine(g, name)
+    if g.checked and "rt_leak" in g.used then
+        sites(g)
+
+{ The table that maps the return addresses the runtime records (`callRuntime`) to
+  places, at data label `.sites`: a word with the number of entries, then per entry
+  two 4-byte numbers, the return address as a distance from `rt_leak` and the place's
+  text as a distance from the table. An entry covers the calls up to the next one, so
+  consecutive calls from one place share it. }
+procedure sites(g: ref Em)
+    let a := g.a
+    let base := a.labels["rt_leak"]
+    var entries: List[CallSite] := []
+    for cs in g.callSites do
+        if length(entries) = 0 or entries[length(entries) - 1].place <> cs.place then
+            add(var entries, cs)
+    var bs: List[Byte] := []
+    putLE(var bs, length(entries), n: 8)
+    for cs in entries do
+        putLE(var bs, cs.at - base, n: 4)
+        putLE(var bs, 0, n: 4)
+    namedData(a, ".sites", bs, align: 8)
+    for i := 0 to length(entries) - 1 do
+        let at := a.dataLabels[".sites"]
+        let distance := a.dataLabels[entries[i].place] - at
+        setLE(var a.rodata, at + 12 + 8 * i, distance, n: 4)
 
 procedure runtimeRoutine(g: ref Em, name: String)
     case name of
@@ -6316,7 +6357,7 @@ procedure countBlocks(g: ref Em, n: Integer)
   It doesn't return, so it keeps no register. }
 procedure rtLeak(g: ref Em)
     let a := g.a
-    let l := labels(a, "lk", 12)
+    let l := labels(a, "lk", 13)
     let byKey := l[0]
     let byCount := l[1]
     movImm(a, Rdi, value: 2)
@@ -6333,10 +6374,27 @@ procedure rtLeak(g: ref Em)
     label(a, l[2])
     testR(a, R12, R12)
     jcc(a, "e", label: l[3])
-    load(a, Rax, R12, disp: Site)
-    testR(a, Rax, Rax)
-    jcc(a, "ne", label: l[4])
     leaData(a, Rax, label: cText(g, ""))
+    load(a, Rdx, R12, disp: Site)
+    testR(a, Rdx, Rdx)
+    jcc(a, "e", label: l[4])
+    { rax := the place of the last entry of `.sites` at or before return address rdx }
+    leaCode(a, Rcx, label: "rt_leak")
+    sub(a, Rdx, Rcx)
+    leaData(a, Rcx, label: ".sites")
+    load(a, Rsi, Rcx)
+    lea(a, Rdi, Rcx, disp: 8)
+    label(a, l[12])
+    testR(a, Rsi, Rsi)
+    jcc(a, "e", label: l[4])
+    loadW(a, R8, Rdi, disp: 0, bits: 32, signed: true)
+    cmp(a, R8, Rdx)
+    jcc(a, "g", label: l[4])
+    loadW(a, Rax, Rdi, disp: 4, bits: 32, signed: true)
+    add(a, Rax, Rcx)
+    addImm(a, Rdi, value: 8)
+    decR(a, Rsi)
+    jmp(a, l[12])
     label(a, l[4])
     store(a, R13, disp: 0, src: Rax)
     load(a, Rcx, R12, disp: Prefix + Desc)
