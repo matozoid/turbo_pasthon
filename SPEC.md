@@ -1406,23 +1406,25 @@ unsafe procedure fill(s: Ptr[SdlSurface])
   place, most blocks first, and exits with status 70:
 
   ```
-  leak: 6 blocks still alive at exit
+  leak: 4 blocks still alive at exit
     1 × Node allocated at Main.pst:9
     1 × ref Node allocated at Main.pst:9
     1 × Node allocated at Main.pst:10
-    1 × Some[ref Node] allocated at Main.pst:10
     1 × ref Node allocated at Main.pst:10
-    1 × Some[ref Node] allocated at Main.pst:11
   ```
 
-  A union value holding a record is that record's block (`Some[ref Node]`); one holding
-  another type, such as `Integer` or `String`, has a block of its own. A
-  block made outside any code, by the runtime itself, has no place. `halt`, `OS.exit` and
+  A block made outside any code, by the runtime itself, has no place. `halt`, `OS.exit` and
   panics end the program without this check.
 - Primitives, enums, arrays and C records (§10.5) live inline (stack or embedded). Strings, records and unions
   are pointers to refcounted heap blocks, shared on copy and copied before they're changed
   (§4.6). A union value's block records which variant it holds: a record variant's own
-  descriptor tells it apart. A record without fields has a single static block.
+  descriptor tells it apart. A record without fields has a single static block. A record
+  whose only field is never null (a string, list, `ref`, record, or union other than the
+  kind below) and that has no `=`, `compare`, `hash` or destroy hook of its own is
+  represented by that field's value, without a block. A union of two variants, one a
+  record without fields and the other such a record (`Option[String]`,
+  `Option[ref Node]`), is null for the first and the field's value for the second, so it
+  allocates nothing.
 - Heap allocation goes through libc `malloc`/`free`. If `malloc` fails, the program prints
   `panic: out of memory` to stderr and exits with status 70.
 - Refcounts are **not atomic**. Every heap object belongs to exactly one thread (§11.2).

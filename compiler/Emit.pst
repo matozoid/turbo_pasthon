@@ -23,7 +23,9 @@ unit Emit
   (0: none), and per field whether it holds a reference. A union value is a block whose
   descriptor says which variant it holds; `case` compares descriptors. A record variant
   is its own block (`bare`); any other variant is put in a block of the union (`wrap`).
-  A record without fields has one static block, in data.
+  A record without fields has one static block, in data. A one-field record whose field
+  is never null is that field's value (`transparent`), and a union of a field-less record
+  and such a record (`Option[String]`) is 0 or that value (`nullable`).
 
   String literals live in read-only data with refcount -1, which retain and release
   ignore. Every expression produces an *owned* reference. Reading a variable retains;
@@ -285,6 +287,8 @@ type
         { Type keys -> descriptor label. }
         descs: Map[String, String]
         supportedCache: Map[String, Boolean]
+        { Type keys -> whether the record is `transparent`. }
+        transparentCache: Map[String, Boolean]
         thunks: List[Thunk]
         taken: List[Taken]
         lookups: List[Lookup]
@@ -965,6 +969,10 @@ procedure wrap(g: ref Em, have, want: Type, span: Span)
     if i < 0 then
         unsupported(g, span, "converting {show(have)} to {show(want)}")
         return
+    if nullable(g, want) then
+        if fieldCount(g, have) = 0 then
+            movImm(g.a, Rax, value: 0)  { the static block needs no release }
+        return
     if bare(g, have) then
         return
     push(g.a, Rax)
@@ -1189,6 +1197,7 @@ export function build(result: Checked, checked: Boolean := true, tests: Boolean 
         lams: [],
         descs: [:],
         supportedCache: [:],
+        transparentCache: [:],
         thunks: [],
         taken: [],
         lookups: [],
@@ -2107,7 +2116,10 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
         let fs := fields(g, item.get())
         var i := 0
         while i < length(s.vars) and i < length(fs) do
-            add(var bound, Bound(name: s.vars[i], offset: Fields + 8 * i, ty: fs[i].ty))
+            var off := Fields + 8 * i
+            if transparent(g, item.get()) then
+                off := 0
+            add(var bound, Bound(name: s.vars[i], offset: off, ty: fs[i].ty))
             i := i + 1
     let depth := length(g.f.scopes)
     add(var g.f.scopes, [])
@@ -2132,17 +2144,23 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     let done := newLabel(a, "none")
     let fin := newLabel(a, "rof")
     label(a, top)
-    let noneTag := variantTag(g, option, none, v: vs[none], span: s.span)
+    var noneTag := ""
+    if not nullable(g, option) then
+        noneTag := variantTag(g, option, none, v: vs[none], span: s.span)
     if g.bad then
         return
     lea(a, Rdi, Rbp, disp: it)
     call(a, step)
-    leaData(a, Rcx, label: noneTag)
-    cmpMem(a, Rcx, Rax, disp: Desc)
-    jcc(a, "e", label: done)
+    if noneTag = "" then
+        jumpIfVariant(g, vs[none], target: done)
+    else
+        leaData(a, Rcx, label: noneTag)
+        cmpMem(a, Rcx, Rax, disp: Desc)
+        jcc(a, "e", label: done)
     push(a, Rax)
-    unwrap(g, vs[1 - none])  { the Some }
-    load(a, Rcx, Rax, disp: Fields)  { its value }
+    unwrap(g, option, vs[1 - none], span: s.span)  { the Some }
+    onlyField(g, vs[1 - none])  { its value }
+    mov(a, Rcx, Rax)
     for i := 0 to length(bound) - 1 do
         let b := bound[i]
         if b.offset <> 0 then
@@ -2217,7 +2235,7 @@ procedure caseOf(
         if length(bound) > 0 then  { alone in its arm (E0603) }
             let bt := subT(g, symType(g, refSym(g, bound[0].binding.span).get()))
             load(a, Rax, Rbp, disp: slot)
-            unwrap(g, bt)
+            unwrap(g, t, bt, span: bound[0].span)
             if managed(g, bt) then
                 retain(g)
             let b := local(g, bound[0].binding.span)
@@ -2295,6 +2313,10 @@ procedure caseLabel(g: ref Em, t: Type, slot: Integer, lb: Label, target: String
                     i := j
         if i < 0 then
             unsupported(g, labelSpan(lb), "this label")
+            return
+        if nullable(g, t) then
+            load(a, Rax, Rbp, disp: slot)
+            jumpIfVariant(g, vs[i], target: target)
             return
         let tag := variantTag(g, t, i, v: vs[i], span: span)
         if g.bad then
@@ -2378,6 +2400,8 @@ procedure address(g: ref Em, e: Expr, insert: Boolean := false)
                 else
                     address(g, fa.target)
                 if g.bad then
+                    return
+                if transparent(g, unboxed(t)) then  { the record's place is its field's }
                     return
                 mov(a, Rdi, Rax)
                 callRuntime(g, "rt_unique")
@@ -2835,6 +2859,9 @@ procedure eFieldAccess(g: ref Em, x: FieldAccess, e: Expr)
         if managed(g, typeOfExpr(g, e)) then
             retain(g)
         return
+    if transparent(g, t) and not boxed then
+        expr(g, x.target)  { the record is its field }
+        return
     expr(g, x.target)
     if g.bad then
         return
@@ -2851,7 +2878,8 @@ procedure eFieldAccess(g: ref Em, x: FieldAccess, e: Expr)
             return
         drop(g, 1)
         return
-    load(a, Rax, Rax, disp: Fields + 8 * fieldIndex(g, t, x.name.name))
+    if not transparent(g, t) then
+        load(a, Rax, Rax, disp: Fields + 8 * fieldIndex(g, t, x.name.name))
     if managed(g, typeOfExpr(g, e)) then
         retain(g)
     drop(g, 1)
@@ -3304,17 +3332,21 @@ procedure tryOf(g: ref Em, x: Unary, e: Expr)
     expr(g, x.operand)
     if g.bad then
         return
-    let okTag := variantTag(g, t, 0, v: vs[0], span: x.span)
-    if g.bad then
-        return
-    leaData(a, Rcx, label: okTag)
-    cmpMem(a, Rcx, Rax, disp: Desc)
-    jcc(a, "e", label: ok)
-    if not bare(g, vs[1]) then
-        mov(a, Rdi, Rax)
-        unwrap(g, vs[1])  { the Err or None }
-        retain(g)
-        release(g, Rdi)
+    if nullable(g, t) then
+        jumpIfVariant(g, vs[0], target: ok)
+        unwrap(g, t, vs[1], span: x.span)  { the None }
+    else
+        let okTag := variantTag(g, t, 0, v: vs[0], span: x.span)
+        if g.bad then
+            return
+        leaData(a, Rcx, label: okTag)
+        cmpMem(a, Rcx, Rax, disp: Desc)
+        jcc(a, "e", label: ok)
+        if not bare(g, vs[1]) then
+            mov(a, Rdi, Rax)
+            unwrap(g, t, vs[1], span: x.span)  { the Err or None }
+            retain(g)
+            release(g, Rdi)
     let n := length(a.stack)
     for i := 0 to n - 1 do
         if a.stack[n - 1 - i] then
@@ -3329,8 +3361,8 @@ procedure tryOf(g: ref Em, x: Unary, e: Expr)
     jmp(a, g.f.exit)
     label(a, ok)
     push(a, Rax)
-    unwrap(g, vs[0])  { the Ok or Some }
-    load(a, Rax, Rax, disp: Fields)  { its value }
+    unwrap(g, t, vs[0], span: x.span)  { the Ok or Some }
+    onlyField(g, vs[0])  { its value }
     if managed(g, typeOfExpr(g, e)) then
         retain(g)
     drop(g, 1)
@@ -3806,7 +3838,73 @@ function staticRecord(g: ref Em, t: Type, span: Span): String
 { Whether union variant `v` is its own value in the union, not put in a block of the
   union: a record, whose descriptor tells it from the other variants. }
 function bare(g: ref Em, v: Type): Boolean
-    return kind(g, v) = "record" and not isCRecord(g, v)
+    return kind(g, v) = "record" and not isCRecord(g, v) and not transparent(g, v)
+
+{ Whether record type `t` is represented by its only field's value, without a block:
+  the field's type is never null (`nonNull`), and `t` has no `=`, `compare` or `hash` of
+  its own and no destroy hook, which would need a descriptor. `Some[String]`,
+  `Ok[ref Node]`. }
+function transparent(g: ref Em, t: Type): Boolean
+    let k := key(t)
+    if k in g.transparentCache then
+        return g.transparentCache[k]
+    let yes := isTransparent(g, t)
+    g.transparentCache[k] := yes
+    return yes
+
+function isTransparent(g: ref Em, t: Type): Boolean
+    if kind(g, t) <> "record" or isCRecord(g, t) or isResource(g.env, t) then
+        return false
+    let fs := fields(g, t)
+    if length(fs) <> 1 or not nonNull(g, fs[0].ty) then
+        return false
+    for op in ["equals", "compare", "hash"] do
+        if userOp(g.env, t, op).isSome() then
+            return false
+    return true
+
+{ Whether values of type `t` are pointers that are never 0: strings, lists, boxes,
+  records (a transparent record's value is its field's, which is never 0 either), and
+  unions other than nullable ones. }
+function nonNull(g: ref Em, t: Type): Boolean
+    if t = stringT() or isList(t) or isRef(t) then
+        return true
+    let k := kind(g, t)
+    if k = "record" then
+        return not isCRecord(g, t)
+    return k = "union" and not nullable(g, t)
+
+{ Whether union type `t` is a field-less record or a transparent one (`Option[String]`,
+  `Option[ref Node]`): the first is 0 and the second is its field's value, so neither
+  needs a block. }
+function nullable(g: ref Em, t: Type): Boolean
+    if kind(g, t) <> "union" then
+        return false
+    let vs := variants(g.env, t)
+    if length(vs) <> 2 then
+        return false
+    for i := 0 to 1 do
+        if fieldCount(g, vs[i]) = 0 and transparent(g, vs[1 - i]) then
+            return true
+    return false
+
+function fieldCount(g: ref Em, t: Type): Integer
+    if kind(g, t) <> "record" or isCRecord(g, t) then
+        return -1
+    return length(fields(g, t))
+
+{ rax := the only field of the record in rax, of type `t`; not retained. }
+procedure onlyField(g: ref Em, t: Type)
+    if not transparent(g, t) then
+        load(g.a, Rax, Rax, disp: Fields)
+
+{ Jumps to `target` if the value in rax of the nullable union `t` holds variant `v`. }
+procedure jumpIfVariant(g: ref Em, v: Type, target: String)
+    testR(g.a, Rax, Rax)
+    if fieldCount(g, v) = 0 then
+        jcc(g.a, "e", label: target)
+    else
+        jcc(g.a, "ne", label: target)
 
 { The descriptor that a value of union `t` holding variant `i` (of type `v`) has. }
 function variantTag(g: ref Em, t: Type, i: Integer, v: Type, span: Span): String
@@ -3814,10 +3912,13 @@ function variantTag(g: ref Em, t: Type, i: Integer, v: Type, span: Span): String
         return recordDesc(g, v, span)
     return variantDesc(g, t, i, v: v)
 
-{ rax := the variant value in the union value rax, whose variant has type `v`; not
-  retained. }
-procedure unwrap(g: ref Em, v: Type)
-    if not bare(g, v) then
+{ rax := the variant value in the value rax of union `u`, whose variant has type `v`;
+  not retained. }
+procedure unwrap(g: ref Em, u, v: Type, span: Span)
+    if nullable(g, u) then
+        if fieldCount(g, v) = 0 then
+            leaData(g.a, Rax, label: staticRecord(g, v, span))
+    else if not bare(g, v) then
         load(g.a, Rax, Rax, disp: Fields)
 
 { ------------------------------------------------------------------------ calls }
@@ -4116,7 +4217,8 @@ procedure pathLoad(g: ref Em, e: Expr)
             if isRef(t) then
                 load(g.a, Rax, Rax, disp: Value)
                 t := unboxed(t)
-            load(g.a, Rax, Rax, disp: Fields + 8 * fieldIndex(g, t, x.name.name))
+            if not transparent(g, t) then
+                load(g.a, Rax, Rax, disp: Fields + 8 * fieldIndex(g, t, x.name.name))
         else:
             unsupported(g, exprSpan(e), "loading this path")
 
@@ -4784,6 +4886,9 @@ procedure construct(g: ref Em, c: Call, m: Match)
         return
     if length(m.params) = 0 then
         leaData(a, Rax, label: staticRecord(g, t, c.span))
+        return
+    if transparent(g, t) then
+        pop(a, Rax)
         return
     let desc := recordDesc(g, t, c.span)
     if g.bad then
@@ -5716,6 +5821,18 @@ procedure rtEq(g: ref Em)
     let lowBits := newLabel(a, "eq")
     let high := newLabel(a, "eq")
     let saved := [Rbx, R12, R13, R14, R15]
+    let null := newLabel(a, "eq")
+    let blocks := newLabel(a, "eq")
+    testR(a, Rdi, Rdi)
+    jcc(a, "e", label: null)
+    testR(a, Rsi, Rsi)
+    jcc(a, "ne", label: blocks)
+    label(a, null)  { a nullable union's empty variant: equal only to itself }
+    cmp(a, Rdi, Rsi)
+    setcc(a, "e", Rax)
+    movzx8(a, Rax, Rax)
+    ret(a)
+    label(a, blocks)
     pushAll(a, saved)
     load(a, Rax, Rdi, disp: Desc)
     load(a, Rcx, Rsi, disp: Desc)
@@ -5823,6 +5940,11 @@ procedure rtHash(g: ref Em)
     let plain := l[2]
     let done := l[3]
     movImm(a, Rax, value: FnvOffset)
+    let block := newLabel(a, "h")
+    testR(a, Rdi, Rdi)
+    jcc(a, "ne", label: block)
+    ret(a)  { a nullable union's empty variant }
+    label(a, block)
     movImm(a, R11, value: FnvPrime)
     load(a, Rdx, Rdi, disp: Desc)
     testR(a, Rdx, Rdx)
