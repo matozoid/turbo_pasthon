@@ -18,7 +18,7 @@ unit Emit
       ref T:  refcount | descriptor | the value | weak cell or 0
       cell:   refcount | descriptor | the box, or 0 once it is gone
 
-  A descriptor (read-only data) gives the number of fields, the block size, a number
+  A descriptor (in data) gives the number of fields, the block size, a number
   that makes it unique, an equality routine (0: compare field by field), a drop routine
   (0: none), and per field whether it holds a reference. A union value is a block whose
   descriptor says which variant it holds; `case` compares descriptors. A record variant
@@ -27,8 +27,9 @@ unit Emit
   is never null is that field's value (`transparent`), and a union of a field-less record
   and such a record (`Option[String]`) is 0 or that value (`nullable`).
 
-  String literals live in read-only data with refcount -1, which retain and release
-  ignore. Every expression produces an *owned* reference. Reading a variable retains;
+  String literals and other blocks in data (`None`, function values without captures)
+  have refcount `Immortal`, 2^62: retain and release change it like any other, but it
+  never gets near 0, even with threads losing updates to the shared count. Every expression produces an *owned* reference. Reading a variable retains;
   whoever consumes a value releases it or stores it. Callees borrow their arguments:
   the caller passes a variable as it is, and releases any other value after the call
   (`valueArg`). Locals are released, and `defer` statements run, when their
@@ -54,6 +55,8 @@ const
     MaxDepth = 64
     { Heap block layout: the header, then a string's parts or a record's fields. }
     Rc = 0
+    { The refcount of blocks in data, which never reaches 0. }
+    Immortal = 4611686018427387904
     Desc = 8
     Len = 16
     Chars = 24
@@ -1053,7 +1056,7 @@ function panic(g: ref Em, code, message: String, span: Span): String
 function literal(g: ref Em, t: String): String
     let bs := utf8(t)
     var block: List[Byte] := []
-    word(var block, -1)
+    word(var block, Immortal)
     word(var block, 0)
     word(var block, length(bs))
     word(var block, charCount(t))
@@ -1307,8 +1310,9 @@ function run(g: ref Em): Built
     emitRuntime(g)
     if length(g.diagnostics) > 0 then
         return Built(executable: None, diagnostics: g.diagnostics)
-    let got := gotOffset(length(a.code), length(a.rodata), a.imports, needed: g.needed)
-    finish(a, rodataOffset(length(a.code)), gotOffset: got, codeAddr: Base + CodeOffset)
+    let got := gotOffset(length(a.code), a.imports, needed: g.needed)
+    let ro := rodataOffset(length(a.code), a.imports, needed: g.needed, globals: length(a.globals))
+    finish(a, ro, gotOffset: got, codeAddr: Base + CodeOffset)
     let exe := executable(
         a.code,
         a.rodata,
@@ -3118,7 +3122,7 @@ function closureOf(g: ref Em, target: String): String
     let k := "closure|{target}"
     if not (k in g.labels) then
         var bs: List[Byte] := []
-        word(var bs, -1)
+        word(var bs, Immortal)
         word(var bs, 0)
         word(var bs, 0)
         word(var bs, length(g.labels))  { keeps the block apart from equal ones }
@@ -3823,8 +3827,7 @@ function recordDesc(g: ref Em, t: Type, span: Span): String
         return "?"
     return descriptor(g, key(t), fieldTypes(g, t), name: show(t), eq: eq, hash: hash)
 
-{ The one block of the field-less record type `t` (`None`), in data: its refcount -1
-  makes retain and release leave it alone. }
+{ The one block of the field-less record type `t` (`None`), in data, `Immortal`. }
 function staticRecord(g: ref Em, t: Type, span: Span): String
     let k := "static/{key(t)}"
     if not (k in g.descs) then
@@ -3832,7 +3835,7 @@ function staticRecord(g: ref Em, t: Type, span: Span): String
         if g.bad then
             return "?"
         var bs: List[Byte] := []
-        word(var bs, -1)
+        word(var bs, Immortal)
         word(var bs, g.a.dataLabels[desc])  { unique, so `data` doesn't share it; replaced }
         let lbl := data(g.a, bs, align: 8)
         dataAddr(g.a, lbl, offset: Desc, target: desc)
@@ -5522,8 +5525,6 @@ procedure rtRetain(g: ref Em)
     let done := newLabel(a, "r")
     testR(a, Rax, Rax)
     jcc(a, "e", label: done)
-    cmpMemImm(a, Rax, disp: Rc, value: 0)
-    jcc(a, "l", label: done)
     incMem(a, Rax, disp: Rc)
     label(a, done)
     ret(a)
@@ -5564,8 +5565,6 @@ procedure rtRelease(g: ref Em)
     let idle := l[7]
     testR(a, Rdi, Rdi)  { an empty slot (toCString's, or a moved-out value) }
     jcc(a, "e", label: done)
-    cmpMemImm(a, Rdi, disp: Rc, value: 0)
-    jcc(a, "l", label: done)
     decMem(a, Rdi, disp: Rc)
     jcc(a, "ne", label: done)
     pushAll(a, callerSaved())
