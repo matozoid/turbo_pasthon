@@ -2820,6 +2820,11 @@ procedure eFieldAccess(g: ref Em, x: FieldAccess, e: Expr)
     if kind(g, t) <> "record" then
         unsupported(g, x.span, "a field of {show(t)}")
         return
+    if isPath(g, e, throughRefs: true) then  { no block on the way needs retaining }
+        pathLoad(g, e)
+        if managed(g, typeOfExpr(g, e)) then
+            retain(g)
+        return
     expr(g, x.target)
     if g.bad then
         return
@@ -3898,8 +3903,8 @@ procedure valueArg(g: ref Em, i: Integer, m: Match, file: String, var temps: Lis
     let slot := m.slots[i]
     if not p.isVar and managed(g, t) and slot.isSome() then
         let e := unparen(slotExpr(slot))
-        if typeOfExpr(g, e) = t and borrowable(g, e, m) then
-            borrowed(g, e)
+        if typeOfExpr(g, e) = t and isPath(g, e, throughRefs: false) and borrowable(g, pathRoot(e), m) then
+            pathLoad(g, e)
             push(a, Rax)
             return
     argument(g, p, slot, m, file: file)
@@ -3998,16 +4003,54 @@ function changes(g: ref Em, e: Expr, id: Integer): Boolean
             return true
     return false
 
-{ rax := the value of variable `e`, borrowed: not retained. }
-procedure borrowed(g: ref Em, e: Expr)
+{ Whether `e` is a variable with a slot, or a field of a record that is one: `x`,
+  `x.a.b`. With `throughRefs`, the records may be in `ref` boxes on the way: `x.r.b`.
+  A path's value can be loaded without retaining the blocks on the way (`pathLoad`). }
+function isPath(g: ref Em, e: Expr, throughRefs: Boolean): Boolean
+    case e of
+        Name(n):
+            case refSym(g, n.span) of
+                Some(sym):
+                    return sym.value.kind <> Kind.ResultSym and sym.value.id in g.f.slots
+                None:
+                    return false
+        FieldAccess(x):
+            var t := typeOfExpr(g, x.target)
+            if isRef(t) then
+                if not throughRefs then
+                    return false
+                t := unboxed(t)
+            if kind(g, t) <> "record" or isCRecord(g, t) then
+                return false
+            return isPath(g, x.target, throughRefs: throughRefs)
+        else:
+            return false
+
+{ The variable a path (`isPath`) starts at. }
+function pathRoot(e: Expr): Expr
+    case e of
+        FieldAccess(x):
+            return pathRoot(x.target)
+        else:
+            return e
+
+{ rax := the value of the path `e` (`isPath`), borrowed: not retained. }
+procedure pathLoad(g: ref Em, e: Expr)
     case e of
         Name(n):
             let sym := refSym(g, n.span).get()
             load(g.a, Rax, Rbp, disp: g.f.slots[sym.id])
             if isVarParam(g, sym) then
                 load(g.a, Rax, Rax)
+        FieldAccess(x):
+            pathLoad(g, x.target)
+            var t := typeOfExpr(g, x.target)
+            if isRef(t) then
+                load(g.a, Rax, Rax, disp: Value)
+                t := unboxed(t)
+            load(g.a, Rax, Rax, disp: Fields + 8 * fieldIndex(g, t, x.name.name))
         else:
-            unsupported(g, exprSpan(e), "borrowing this argument")
+            unsupported(g, exprSpan(e), "loading this path")
 
 { Calls a function value: `f(x)` with `f: function(T): U`. }
 procedure callValue(g: ref Em, c: Call, m: Match)
