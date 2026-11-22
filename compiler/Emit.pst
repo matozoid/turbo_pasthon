@@ -83,6 +83,10 @@ const
       block (the latter as the address of the word pointing to this block), and the data
       label of where it was allocated (SPEC §11). }
     Prefix = 32
+    { Blocks of up to SmallMax bytes come from free lists, one per multiple of 8 bytes,
+      refilled from chunks of ChunkSize bytes taken from malloc and never given back. }
+    SmallMax = 256
+    ChunkSize = 65536
     Next = 0
     PrevAt = 8
     Site = 16
@@ -5365,6 +5369,9 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_mix": rtMix(g)
         "rt_enum_name": rtEnumName(g)
         "rt_alloc": rtAlloc(g)
+        "rt_memory": rtMemory(g)
+        "rt_free": rtFree(g)
+        "rt_grow": rtGrow(g)
         "rt_oom": rtOom(g)
         "rt_guard": rtGuard(g)
         "rt_leak": rtLeak(g)
@@ -5606,12 +5613,16 @@ procedure rtRelease(g: ref Em)
     decR(a, Rcx)
     jmp(a, loop)
     label(a, free)
-    mov(a, Rdi, Rsi)
     if g.checked then
         countBlocks(g, -1)
-        addImm(a, Rdi, value: -Prefix)
+        lea(a, Rdi, Rsi, disp: -Prefix)
         unlinkBlock(g, Rdi)
-    ccall(g, "free")
+    mov(a, Rdi, Rsi)
+    blockSize(g, Rsi, Rsi)
+    if g.checked then
+        addImm(a, Rdi, value: -Prefix)
+        addImm(a, Rsi, value: Prefix)
+    callRuntime(g, "rt_free")
     jmp(a, next)
     label(a, idle)
     storeGlobal(a, "draining", src: Rsi)  { 0 }
@@ -5689,13 +5700,19 @@ procedure rtListResize(g: ref Em)
     mov(a, Rsi, R14)
     shlImm(a, Rsi, n: 3)
     addImm(a, Rsi, value: Elems)
+    mov(a, Rdx, Rcx)
+    shlImm(a, Rdx, n: 3)
+    addImm(a, Rdx, value: Elems)
     if g.checked then
         addImm(a, Rdi, value: -Prefix)
         addImm(a, Rsi, value: Prefix)
+        addImm(a, Rdx, value: Prefix)
+        push(a, Rdx)
+        push(a, Rsi)
         unlinkBlock(g, Rdi)
-    ccall(g, "realloc")
-    testR(a, Rax, Rax)
-    jcc(a, "e", label: runtime(g, "rt_oom"))
+        pop(a, Rsi)
+        pop(a, Rdx)
+    callRuntime(g, "rt_grow")
     if g.checked then
         linkBlock(g, Rax)
         addImm(a, Rax, value: Prefix)
@@ -6047,15 +6064,14 @@ procedure rtEnumName(g: ref Em)
     pop(a, Rbx)
     ret(a)
 
-{ rax := malloc(rdi). Running out of memory is fatal. A checked build counts the blocks,
-  and links each into the list of live ones with the place that allocated it. }
+{ rax := a new block of rdi bytes. Running out of memory is fatal. A checked build
+  counts the blocks, and links each into the list of live ones with the place that
+  allocated it. }
 procedure rtAlloc(g: ref Em)
     let a := g.a
     if g.checked then
         addImm(a, Rdi, value: Prefix)
-    ccall(g, "malloc")
-    testR(a, Rax, Rax)
-    jcc(a, "e", label: runtime(g, "rt_oom"))
+    callRuntime(g, "rt_memory")
     if g.checked then
         countBlocks(g, 1)
         linkBlock(g, Rax)
@@ -6063,6 +6079,137 @@ procedure rtAlloc(g: ref Em)
         store(a, Rax, disp: Site, src: Rcx)
         addImm(a, Rax, value: Prefix)
     ret(a)
+
+{ rax := rdi bytes of memory, which `rt_free` takes back. Up to SmallMax bytes come from
+  the free list of their multiple of 8 bytes; if it is empty, from the current chunk.
+  Larger ones come from malloc. Running out of memory is fatal. }
+procedure rtMemory(g: ref Em)
+    let a := g.a
+    let l := labels(a, "m", 4)
+    let big := l[0]
+    let carve := l[1]
+    let refill := l[2]
+    let done := l[3]
+    cmpImm(a, Rdi, value: SmallMax)
+    jcc(a, "a", label: big)
+    lea(a, Rcx, Rdi, disp: 7)
+    andImm(a, Rcx, value: -8)  { the rounded size: the list's offset in the table }
+    globalTable(a, "free", SmallMax div 8 + 1)
+    leaGlobal(a, R11, name: "free/0")
+    add(a, R11, Rcx)
+    load(a, Rax, R11)
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: carve)
+    load(a, Rdx, Rax)  { the free block holds the next one }
+    store(a, R11, disp: 0, src: Rdx)
+    ret(a)
+    label(a, carve)
+    loadGlobal(a, Rax, name: "chunkNext")
+    lea(a, Rdx, Rax, disp: 0)
+    add(a, Rdx, Rcx)
+    loadGlobal(a, R8, name: "chunkEnd")
+    cmp(a, Rdx, R8)
+    jcc(a, "a", label: refill)
+    storeGlobal(a, "chunkNext", src: Rdx)
+    ret(a)
+    label(a, refill)  { the rest of the old chunk goes unused }
+    push(a, Rcx)
+    movImm(a, Rdi, value: ChunkSize)
+    ccall(g, "malloc")
+    pop(a, Rcx)
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: runtime(g, "rt_oom"))
+    loadGlobal(a, Rdx, name: "chunks")  { linked, so they stay reachable }
+    store(a, Rax, disp: 0, src: Rdx)
+    storeGlobal(a, "chunks", src: Rax)
+    lea(a, Rdx, Rax, disp: ChunkSize)
+    storeGlobal(a, "chunkEnd", src: Rdx)
+    addImm(a, Rax, value: 8)
+    lea(a, Rdx, Rax, disp: 0)
+    add(a, Rdx, Rcx)
+    storeGlobal(a, "chunkNext", src: Rdx)
+    ret(a)
+    label(a, big)
+    ccall(g, "malloc")
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: runtime(g, "rt_oom"))
+    label(a, done)
+    ret(a)
+
+{ Takes back the rsi bytes of memory at rdi, from `rt_memory`. }
+procedure rtFree(g: ref Em)
+    let a := g.a
+    let big := newLabel(a, "fr")
+    cmpImm(a, Rsi, value: SmallMax)
+    jcc(a, "a", label: big)
+    addImm(a, Rsi, value: 7)
+    andImm(a, Rsi, value: -8)
+    globalTable(a, "free", SmallMax div 8 + 1)
+    leaGlobal(a, R11, name: "free/0")
+    add(a, R11, Rsi)
+    load(a, Rax, R11)
+    store(a, Rdi, disp: 0, src: Rax)
+    store(a, R11, disp: 0, src: Rdi)
+    ret(a)
+    label(a, big)
+    ccall(g, "free")
+    ret(a)
+
+{ rax := memory of rsi bytes holding the first rdx bytes of the memory at rdi, from
+  `rt_memory`, which is taken back. rsi is larger than rdx. }
+procedure rtGrow(g: ref Em)
+    let a := g.a
+    let small := newLabel(a, "gr")
+    cmpImm(a, Rdx, value: SmallMax)
+    jcc(a, "be", label: small)
+    ccall(g, "realloc")  { both large }
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: runtime(g, "rt_oom"))
+    ret(a)
+    label(a, small)
+    let saved := [Rbx, R12, R13]
+    pushAll(a, saved)
+    mov(a, Rbx, Rdi)
+    mov(a, R12, Rdx)
+    mov(a, Rdi, Rsi)
+    callRuntime(g, "rt_memory")
+    mov(a, R13, Rax)
+    mov(a, Rdi, Rax)
+    mov(a, Rsi, Rbx)
+    mov(a, Rdx, R12)
+    ccall(g, "memcpy")
+    mov(a, Rdi, Rbx)
+    mov(a, Rsi, R12)
+    callRuntime(g, "rt_free")
+    mov(a, Rax, R13)
+    popAll(a, saved)
+    ret(a)
+
+{ `dst` := the size of the block at `block` (not 0): a string's header and bytes with
+  the NUL after them, a list's header and capacity, or the descriptor's size. `dst` may
+  be `block`. Uses rdx. }
+procedure blockSize(g: ref Em, dst, block: Integer)
+    let a := g.a
+    let l := labels(a, "bs", 3)
+    let str := l[0]
+    let lst := l[1]
+    let done := l[2]
+    load(a, Rdx, block, disp: Desc)
+    testR(a, Rdx, Rdx)
+    jcc(a, "e", label: str)
+    cmpMemImm(a, Rdx, disp: DCount, value: ListCount)
+    jcc(a, "e", label: lst)
+    load(a, dst, Rdx, disp: DSize)
+    jmp(a, done)
+    label(a, str)
+    load(a, dst, block, disp: Len)
+    addImm(a, dst, value: BytesAt + 1)
+    jmp(a, done)
+    label(a, lst)
+    load(a, dst, block, disp: Cap)
+    shlImm(a, dst, n: 3)
+    addImm(a, dst, value: Elems)
+    label(a, done)
 
 { Puts the block whose prefix is at `r` first in the list of live blocks. Uses rcx and
   rdx. }
