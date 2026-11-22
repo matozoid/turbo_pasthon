@@ -599,6 +599,18 @@ function refSym(g: ref Em, span: Span): Option[ref Symbol]
 function hasSlot(g: ref Em, sym: Option[ref Symbol]): Boolean
     return sym.isSome() and sym.get().id in g.f.slots
 
+{ The slot of `e` if it is a variable of this routine that is not a `var` parameter or
+  `result`: its value is in the slot itself. }
+function slotOf(g: ref Em, e: Expr): Option[Integer]
+    case unparen(e) of
+        Name(n):
+            let sym := refSym(g, n.span)
+            if hasSlot(g, sym) and sym.get().kind <> Kind.ResultSym and not isVarParam(g, sym.get()) then
+                return Some(g.f.slots[sym.get().id])
+        else:
+            pass
+    return None
+
 { A slot for the local declared at `span`. }
 function local(g: ref Em, span: Span): Integer
     let slot := alloc(g)
@@ -1701,6 +1713,17 @@ procedure stmtHere(g: ref Em, s: Stmt)
             coerce(g, x.value, t)
             if g.bad then
                 return
+            case slotOf(g, x.target) of
+                Some(slot):  { a variable of this routine: stored into its slot }
+                    if managed(g, t) then
+                        load(a, Rdi, Rbp, disp: slot.value)
+                        store(a, Rbp, disp: slot.value, src: Rax)
+                        release(g, Rdi)
+                    else
+                        store(a, Rbp, disp: slot.value, src: Rax)
+                    return
+                None:
+                    pass
             save(g, t)
             address(g, x.target, insert: true)
             if g.bad then
