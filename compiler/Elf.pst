@@ -168,7 +168,8 @@ procedure programHeader(var out: List[Byte], i: Integer, h: List[Integer])
 
 { An executable whose code starts at `CodeOffset`; `entry` is an offset into `code`.
   `imports` are the C functions the code calls through the GOT, found in the `needed`
-  libraries. `globals` zeroed words follow the GOT. }
+  libraries. `globals` zeroed words follow the GOT. `symbols` are names for places in
+  the code, by offset (see `symbolTable`). }
 export function executable(
     code,
     rodata: List[Byte],
@@ -176,6 +177,7 @@ export function executable(
     imports,
     needed: List[String],
     globals: Integer,
+    symbols: Map[String, Integer] := [:],
 ): List[Byte]
     let lay := layout(length(code), length(rodata), imports, needed: needed, globals: globals)
     let n := length(imports)
@@ -188,7 +190,7 @@ export function executable(
     putInt(var out, 20, 1, n: 4)
     putInt(var out, 24, Base + CodeOffset + entry, n: 8)
     putInt(var out, 32, Ehdr, n: 8)  { program headers right after this header }
-    putInt(var out, 40, 0, n: 8)  { no section headers }
+    putInt(var out, 40, 0, n: 8)  { no section headers, unless `symbolTable` adds them }
     putInt(var out, 48, 0, n: 4)
     putInt(var out, 52, Ehdr, n: 2)
     putInt(var out, 54, Phdr, n: 2)
@@ -258,4 +260,57 @@ export function executable(
     for i := 0 to length(dyn) - 1 do
         putInt(var out, lay.dynamic + 16 * i, dyn[i].first, n: 8)
         putInt(var out, lay.dynamic + 16 * i + 8, dyn[i].second, n: 8)
+    if length(symbols) > 0 then
+        symbolTable(var out, lay, symbols: symbols)
     return out
+
+{ Section headers after the end of the file, outside every segment, so nothing loads
+  them: the code as `.text` and a symbol table naming places in it, for debuggers,
+  profilers and disassemblers. A symbol's size is 0; tools end it at the next one. }
+procedure symbolTable(var out: List[Byte], lay: Layout, symbols: Map[String, Integer])
+    var names: List[Byte] := [Byte(0)]
+    var syms: List[Byte] := []
+    for i := 1 to 24 do  { symbol 0 is the null symbol }
+        add(var syms, Byte(0))
+    for name, offset in symbols do
+        let at := length(syms)
+        for i := 1 to 24 do
+            add(var syms, Byte(0))
+        setLE(var syms, at, length(names), n: 4)
+        syms[at + 4] := Byte($12)  { global function }
+        setLE(var syms, at + 6, 1, n: 2)  { in section 1, .text }
+        setLE(var syms, at + 8, Base + CodeOffset + offset, n: 8)
+        putString(var names, name)
+    var shnames: List[Byte] := [Byte(0)]
+    for s in [".text", ".symtab", ".strtab", ".shstrtab"] do
+        putString(var shnames, s)
+    let symtab := align(length(out), 8)
+    let strtab := symtab + length(syms)
+    let shstrtab := strtab + length(names)
+    let headers := align(shstrtab + length(shnames), 8)
+    while length(out) < headers + 64 * 5 do
+        add(var out, Byte(0))
+    put(var out, symtab, data: syms)
+    put(var out, strtab, data: names)
+    put(var out, shstrtab, data: shnames)
+    putInt(var out, 40, headers, n: 8)
+    putInt(var out, 60, 5, n: 2)
+    putInt(var out, 62, 4, n: 2)  { .shstrtab names the sections }
+    { name, type, flags, address, offset, size, link, info, alignment, entry size;
+      section 0 stays zero }
+    let sh := headers + 64
+    let text := Base + CodeOffset
+    sectionHeader(var out, sh, h: [1, 1, 6, text, CodeOffset, lay.codeLen, 0, 0, 16, 0])
+    sectionHeader(var out, sh + 64, h: [7, 2, 0, 0, symtab, length(syms), 3, 1, 8, 24])
+    sectionHeader(var out, sh + 128, h: [15, 3, 0, 0, strtab, length(names), 0, 0, 1, 0])
+    sectionHeader(var out, sh + 192, h: [23, 3, 0, 0, shstrtab, length(shnames), 0, 0, 1, 0])
+
+procedure sectionHeader(var out: List[Byte], at: Integer, h: List[Integer])
+    putInt(var out, at, h[0], n: 4)
+    putInt(var out, at + 4, h[1], n: 4)
+    for i := 2 to 5 do
+        putInt(var out, at + 8 * i - 8, h[i], n: 8)
+    putInt(var out, at + 40, h[6], n: 4)
+    putInt(var out, at + 44, h[7], n: 4)
+    putInt(var out, at + 48, h[8], n: 8)
+    putInt(var out, at + 56, h[9], n: 8)

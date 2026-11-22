@@ -42,9 +42,13 @@ where it is and how much it matters.
 
 ## Tooling
 
-- **Binaries have no symbols.** `perf report` and `objdump` show raw addresses, so
-  profiling means mapping them back to routines by hand. An ELF symbol table of routine
-  labels would do, at least in checked builds.
+- **A compiler copied out of `build/` panics** building the compiler: `panic P0005: get
+  on None` from `Typecheck.pst:3256` (std units not found). It should be a diagnostic.
+- **Unchecked binaries have no symbols**; only checked builds name their routines (95 KB
+  for the compiler). Local labels (thunks, drops, lookups) have none, so their time
+  counts towards the routine before them.
+- **`readelf` reports "no .dynamic section in the dynamic segment"** on checked builds:
+  the section headers name only `.text` and the symbol table. Harmless.
 - **Tests fail when the compiler runs outside `build/`.** `check.length-of-string` has
   the units path in its expected text, and `unit-tests` fails with E0106 (std not
   recognised) from an exported tree. The runner could normalize the path.
