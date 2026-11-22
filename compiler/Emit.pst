@@ -4,7 +4,9 @@ unit Emit
   pst/emit.py that produces the same bytes.
 
   Scheme (SPEC §15.2: no IR, no optimization passes): every expression leaves its value in rax;
-  binary operators push the left operand while the right one is computed. Each routine
+  binary operators push the left operand while the right one is computed, unless the
+  right one is a literal or a variable, which is loaded straight into rcx; arguments
+  likewise. Each routine
   has an rbp frame with one 8-byte slot per local. Calls follow System V: arguments in
   rdi, rsi, rdx, rcx, r8, r9, result in rax. A `var` argument is passed as the address
   of its place.
@@ -3392,15 +3394,16 @@ procedure eBinary(g: ref Em, x: Binary, e: Expr)
         coerce(g, x.left, t)
         if g.bad then
             return
-        push(a, Rax)
-        if op = "shl" or op = "shr" then
-            coerce(g, x.right, integerT())
+        let rt := if op = "shl" or op = "shr" then integerT() else t
+        if direct(g, x.right, rt) then
+            loadDirect(g, x.right, rt, r: Rcx)
         else
-            coerce(g, x.right, t)
-        if g.bad then
-            return
-        mov(a, Rcx, Rax)
-        pop(a, Rax)
+            push(a, Rax)
+            coerce(g, x.right, rt)
+            if g.bad then
+                return
+            mov(a, Rcx, Rax)
+            pop(a, Rax)
         bitsCore(g, x.span, op, t)
         return
     if op = "xor" then  { Booleans }
@@ -3490,11 +3493,16 @@ procedure eBinary(g: ref Em, x: Binary, e: Expr)
     coerce(g, x.left, t)
     if g.bad then
         return
+    let ordered := isCompare(op) and heldOp(g.env.checkers[g.f.file], t, "compare").isSome()
+    if direct(g, x.right, t) and not ordered then
+        loadDirect(g, x.right, t, r: Rcx)
+        scalarBinary(g, x, e, t)
+        return
     save(g, t)
     coerce(g, x.right, t)
     if g.bad then
         return
-    if isCompare(op) and heldOp(g.env.checkers[g.f.file], t, "compare").isSome() then
+    if ordered then
         let target := opLabel(g, x.span, t, "compare")
         if g.bad then
             return
@@ -3528,6 +3536,12 @@ procedure eBinary(g: ref Em, x: Binary, e: Expr)
         return
     mov(a, Rcx, Rax)
     pop(a, Rax)
+    scalarBinary(g, x, e, t)
+
+{ rax := rax op rcx for the operands of `x`, of type `t`, not reference counted. }
+procedure scalarBinary(g: ref Em, x: Binary, e: Expr, t: Type)
+    let a := g.a
+    let op := x.op
     if isRealT(t) then
         realBinary(g, op, x.span, single: t = real32T())
     else if isCompare(op) then
@@ -3541,6 +3555,45 @@ procedure eBinary(g: ref Em, x: Binary, e: Expr)
         arith(g, op, typeOfExpr(g, e), x.opSpan)
     else
         unsupported(g, x.span, "'{op}'")
+
+{ Whether `e`, of type `t`, can be loaded straight into a register after other code has
+  run, which can't have changed it: a small integer, a Boolean or character literal, or
+  a local or parameter that isn't reference counted. A binary operator then doesn't save
+  its left operand on the stack. }
+function direct(g: ref Em, e: Expr, t: Type): Boolean
+    if typeOfExpr(g, e) <> t or managed(g, t) then
+        return false
+    case unparen(e) of
+        IntLit(x):
+            return x.value < 2147483648
+        BoolLit(_):
+            return true
+        CharLit(_):
+            return true
+        Name(n):
+            let sym := refSym(g, n.span)
+            return hasSlot(g, sym) and sym.get().kind <> Kind.ResultSym
+        else:
+            return false
+
+{ `r` := the value of `e`, of type `t` (`direct`). }
+procedure loadDirect(g: ref Em, e: Expr, t: Type, r: Integer)
+    let a := g.a
+    case unparen(e) of
+        IntLit(x):
+            movImm(a, r, value: wrap(x.value))
+        BoolLit(x):
+            movImm(a, r, value: if x.value then 1 else 0)
+        CharLit(x):
+            movImm(a, r, value: ord(x.value))
+        Name(n):
+            let sym := refSym(g, n.span).get()
+            load(a, r, Rbp, disp: g.f.slots[sym.id])
+            if isVarParam(g, sym) then
+                load(a, r, r)
+            widen(g, t, reg: r)
+        else:
+            unsupported(g, exprSpan(e), "loading this operand")
 
 { rax := rax op rcx for reals, as IEEE-754 doubles: a comparison with a NaN is false
   except `<>`, and dividing by zero gives an infinity or a NaN.
@@ -3999,6 +4052,8 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
     for i := 0 to length(m.params) - 1 do
         let p := m.params[i]
         let slot := m.slots[i]
+        if lateArg(g, i, m) then
+            continue
         if not p.isVar or slot.isNone() then
             valueArg(g, i, m, file: callee.sym.file, temps: var temps)
             if g.bad then
@@ -4039,7 +4094,7 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
             push(a, Rax)
             add(var copies, Copy(place: place, tmp: tmp))
         add(var pushed, i)
-    let words := placeArgs(g, pushed)
+    let words := placeArgs(g, pushed, m)
     let target := labelOf(g, c.span, callee.sym, callee.targs, sites: callee.sites)
     if g.bad then
         return
@@ -4241,11 +4296,13 @@ procedure callValue(g: ref Em, c: Call, m: Match)
     var pushed: List[Integer] := []
     var temps: List[Integer] := []
     for i := 0 to length(m.params) - 1 do
+        if lateArg(g, i, m) then
+            continue
         valueArg(g, i, m, file: g.f.file, temps: var temps)
         if g.bad then
             return
         add(var pushed, i)
-    let words := placeArgs(g, pushed)
+    let words := placeArgs(g, pushed, m)
     load(a, R10, Rsp, disp: 8 * words)
     load(a, R11, R10, disp: Fields)
     add(a, R11, R10)
@@ -4255,15 +4312,34 @@ procedure callValue(g: ref Em, c: Call, m: Match)
     releaseTemps(g, temps)
     drop(g, 1)
 
+{ Whether value argument `i` of the call `m` isn't pushed but loaded straight into its
+  register just before the call (by `placeArgs`), as nothing in the call can change it:
+  a borrowable variable or a `direct` literal, in a call with at most six parameters. }
+function lateArg(g: ref Em, i: Integer, m: Match): Boolean
+    if length(m.params) > 6 or m.params[i].isVar or m.slots[i].isNone() then
+        return false
+    let t := subT(g, subst(m.params[i].ty, m.s))
+    let e := unparen(slotExpr(m.slots[i]))
+    case e of
+        Name(_):
+            return typeOfExpr(g, e) = t and borrowable(g, e, m)
+        else:
+            return direct(g, e, t)
+
 { Moves the pushed arguments, the parameter indexes `pushed` in push order, to where
   the callee takes them: the first six into registers, the others pushed again with the
-  seventh on top. Returns the words left on the stack, to drop after the call. }
-function placeArgs(g: ref Em, pushed: List[Integer]): Integer
+  seventh on top; then loads the `lateArg` ones of the call `m`. Returns the words left
+  on the stack, to drop after the call. }
+function placeArgs(g: ref Em, pushed: List[Integer], m: Match): Integer
     let a := g.a
     let n := length(pushed)
     if n <= 6 then
         for k := n - 1 downto 0 do
             pop(a, argReg(pushed[k]))
+        for i := 0 to length(m.params) - 1 do
+            if lateArg(g, i, m) then
+                let t := subT(g, subst(m.params[i].ty, m.s))
+                loadDirect(g, unparen(slotExpr(m.slots[i])), t, r: argReg(i))
         return 0
     var extra := 0
     for i := n - 1 downto 6 do
