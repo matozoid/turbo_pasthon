@@ -1,0 +1,69 @@
+# Known issues
+
+Shortcomings found while optimizing the compiler (2026-11-22): from the Fable reviewer's
+reads of the optimization commits and from working on the compiler. Each entry says
+where it is and how much it matters.
+
+## Bugs
+
+- **A record's own `equals` is ignored inside a union or `Some`.** With an `equals(Key,
+  Key)` that compares lengths, `Some(Key("abc")) = Some(Key("xyz"))` is false. Older
+  than the optimizations; the compiler before them does the same.
+
+## Runtime
+
+- **Small blocks are 8 mod 16 aligned.** The small-block allocator (`rtMemory`) starts
+  blocks at chunk + 8 in steps of 8, where malloc gave 16. Matters only if a block's
+  payload goes to C code that needs 16-byte alignment (SSE, `long double`); no program
+  found that does.
+- **Valgrind can't see bugs in small blocks.** Use after free and leaks of blocks up to
+  256 bytes land in live chunk memory, so the tests' `$VALGRIND` runs miss them. Option:
+  plain malloc in checked builds (slower checked builds, less code), or a build switch.
+- **The leak report scans `.sites` linearly per leaked block** (`rtLeak`). Slow only for
+  very large reports.
+- **`rt_hash` accepting 0 may be dead code**: unions and records holding them aren't
+  `Hashable` (E0700). Not checked whether a user `hash` can reach it.
+
+## Code generator
+
+- **Whether a record that only holds a cycle is transparent depends on query order**
+  (`transparent`). Both layouts work and each build is deterministic. Fixing it means
+  forcing false only from the record reached again upwards.
+- **`isTransparent` uses `userOp` where `recordDesc` uses `heldOp`.** Conservative, not
+  wrong; one of the two in both places would be simpler.
+- **The inline retain's "3 bytes" comment relies on `mem()` emitting no displacement for
+  `[rax + 0]`.** True today, fragile.
+- **Locals in callee-saved registers don't pay off** with the stack-based emitter: tried
+  and dropped, +2.7–3.7% instructions, +10–13 KB. Only worth it with register operands
+  throughout the expression emitter.
+- **Not reviewed yet:** weak refs and `get` returning a nullable `Option[ref T]`,
+  `callValue` with more than 6 arguments, the thunk's release of C records, the ELF RW
+  segment's filesz/memsz, AsmDump.
+
+## Tooling
+
+- **Binaries have no symbols.** `perf report` and `objdump` show raw addresses, so
+  profiling means mapping them back to routines by hand. An ELF symbol table of routine
+  labels would do, at least in checked builds.
+- **Tests fail when the compiler runs outside `build/`.** `check.length-of-string` has
+  the units path in its expected text, and `unit-tests` fails with E0106 (std not
+  recognised) from an exported tree. The runner could normalize the path.
+- **Building an old commit for comparison is clumsy**: a worktree or export needs `units`
+  and `lib` links. A script that builds commit X into directory Y would help.
+
+## Diagnostics
+
+- **A record declared outside a `type` section** gives `expected an expression, found
+  'record'`, followed by unrelated errors (an ambiguous `add`). It could say that type
+  declarations go in a `type` section.
+
+## Language and standard units
+
+- **`case` on an `Option` takes 5–6 lines** for "if there is a value, do X"
+  (`case f() of Some(s): ... None: pass`); Emit.pst is full of it. A short form such as
+  `if Some(s) := f() then` would cut many lines.
+- **An unused `let` is an error (E0206)**, which gets in the way in probes and
+  half-finished code; a warning under `run` might do.
+- **`System`'s `min(Integer, Integer)` isn't exported**, and `Math.min` needs `uses Math`.
+- **A second parameter of the same type must be passed by name** (`lt(1, b: x)`). By
+  design; listed because it is the rule most often broken when writing code.
