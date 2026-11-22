@@ -47,8 +47,9 @@ where it is and how much it matters.
 - **Unchecked binaries have no symbols**; only checked builds name their routines (95 KB
   for the compiler). Local labels (thunks, drops, lookups) have none, so their time
   counts towards the routine before them.
-- **`readelf` reports "no .dynamic section in the dynamic segment"** on checked builds:
-  the section headers name only `.text` and the symbol table. Harmless.
+- **Symbol names need quoting in gdb**: they carry a `#N` suffix and generic instances
+  have spaces (`System.slotOf[String, Integer]#553`), so `break make` finds nothing and
+  `break 'Main.make#0'` works. perf and objdump show them fine.
 - **Tests fail when the compiler runs outside `build/`.** `check.length-of-string` has
   the units path in its expected text, and `unit-tests` fails with E0106 (std not
   recognised) from an exported tree. The runner could normalize the path.

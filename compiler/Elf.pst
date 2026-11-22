@@ -54,6 +54,10 @@ const
     { Plus one NEEDED per library. }
     DynamicEntries = 10
     RX8664GlobDat = 6
+    ShProgbits = 1
+    ShSymtab = 2
+    ShStrtab = 3
+    ShDynamic = 6
 
 type
     { File offsets of every part. The read+write segment is mapped one page above its
@@ -265,8 +269,10 @@ export function executable(
     return out
 
 { Section headers after the end of the file, outside every segment, so nothing loads
-  them: the code as `.text` and a symbol table naming places in it, for debuggers,
-  profilers and disassemblers. A symbol's size is 0; tools end it at the next one. }
+  them: a symbol table naming places in the code, for debuggers, profilers and
+  disassemblers. A symbol's size is 0; tools end it at the next one. Every loaded part is
+  a section too, so tools that rebuild a file from its sections, like `strip`, keep it
+  whole: the interpreter path and dynamic section exactly, as their segments need. }
 procedure symbolTable(var out: List[Byte], lay: Layout, symbols: Map[String, Integer])
     var names: List[Byte] := [Byte(0)]
     var syms: List[Byte] := []
@@ -281,36 +287,67 @@ procedure symbolTable(var out: List[Byte], lay: Layout, symbols: Map[String, Int
         setLE(var syms, at + 6, 1, n: 2)  { in section 1, .text }
         setLE(var syms, at + 8, Base + CodeOffset + offset, n: 8)
         putString(var names, name)
-    var shnames: List[Byte] := [Byte(0)]
-    for s in [".text", ".symtab", ".strtab", ".shstrtab"] do
-        putString(var shnames, s)
     let symtab := align(length(out), 8)
     let strtab := symtab + length(syms)
     let shstrtab := strtab + length(names)
+    { Sections 1 to 9 (section 0 stays zero): type, flags (2 loaded, 1 writable, 4
+      executable), offset, size, link, alignment, entry size. }
+    let dyn := lay.dynamic
+    let rows := [
+        [ShProgbits, 6, CodeOffset, lay.interp - CodeOffset, 0, 16, 0],
+        [ShProgbits, 2, lay.interp, interpLen(), 0, 1, 0],
+        [ShStrtab, 2, lay.dynstr, lay.dynsym - lay.dynstr, 0, 1, 0],
+        [ShProgbits, 2, lay.dynsym, lay.roEnd - lay.dynsym, 0, 8, 0],
+        [ShDynamic, 3, dyn, lay.got - dyn, 3, 8, 16],
+        [ShProgbits, 3, lay.got, lay.end - lay.got, 0, 16, 0],
+        [ShSymtab, 0, symtab, length(syms), 8, 8, 24],
+        [ShStrtab, 0, strtab, length(names), 0, 1, 0],
+        [ShStrtab, 0, shstrtab, 0, 0, 1, 0],
+    ]
+    var shnames: List[Byte] := [Byte(0)]
+    var nameAt: List[Integer] := []
+    for name in [
+        ".text",
+        ".interp",
+        ".dynstr",
+        ".dynlink",
+        ".dynamic",
+        ".data",
+        ".symtab",
+        ".strtab",
+        ".shstrtab",
+    ] do
+        add(var nameAt, length(shnames))
+        putString(var shnames, name)
     let headers := align(shstrtab + length(shnames), 8)
-    while length(out) < headers + 64 * 5 do
+    let count := length(rows) + 1
+    while length(out) < headers + 64 * count do
         add(var out, Byte(0))
     put(var out, symtab, data: syms)
     put(var out, strtab, data: names)
     put(var out, shstrtab, data: shnames)
     putInt(var out, 40, headers, n: 8)
-    putInt(var out, 60, 5, n: 2)
-    putInt(var out, 62, 4, n: 2)  { .shstrtab names the sections }
-    { name, type, flags, address, offset, size, link, info, alignment, entry size;
-      section 0 stays zero }
-    let sh := headers + 64
-    let text := Base + CodeOffset
-    sectionHeader(var out, sh, h: [1, 1, 6, text, CodeOffset, lay.codeLen, 0, 0, 16, 0])
-    sectionHeader(var out, sh + 64, h: [7, 2, 0, 0, symtab, length(syms), 3, 1, 8, 24])
-    sectionHeader(var out, sh + 128, h: [15, 3, 0, 0, strtab, length(names), 0, 0, 1, 0])
-    sectionHeader(var out, sh + 192, h: [23, 3, 0, 0, shstrtab, length(shnames), 0, 0, 1, 0])
-
-procedure sectionHeader(var out: List[Byte], at: Integer, h: List[Integer])
-    putInt(var out, at, h[0], n: 4)
-    putInt(var out, at + 4, h[1], n: 4)
-    for i := 2 to 5 do
-        putInt(var out, at + 8 * i - 8, h[i], n: 8)
-    putInt(var out, at + 40, h[6], n: 4)
-    putInt(var out, at + 44, h[7], n: 4)
-    putInt(var out, at + 48, h[8], n: 8)
-    putInt(var out, at + 56, h[9], n: 8)
+    putInt(var out, 60, count, n: 2)
+    putInt(var out, 62, count - 1, n: 2)  { the last section names them all }
+    for i := 0 to length(rows) - 1 do
+        let r := rows[i]
+        let at := headers + 64 * (i + 1)
+        var size := r[3]
+        var address := 0
+        var info := 0
+        if r[1] > 0 then
+            address := addr(lay, r[2])
+        if r[0] = ShSymtab then
+            info := 1  { the first global symbol: all are }
+        if i = length(rows) - 1 then
+            size := length(shnames)
+        putInt(var out, at, nameAt[i], n: 4)
+        putInt(var out, at + 4, r[0], n: 4)
+        putInt(var out, at + 8, r[1], n: 8)
+        putInt(var out, at + 16, address, n: 8)
+        putInt(var out, at + 24, r[2], n: 8)
+        putInt(var out, at + 32, size, n: 8)
+        putInt(var out, at + 40, r[4], n: 4)
+        putInt(var out, at + 44, info, n: 4)
+        putInt(var out, at + 48, r[5], n: 8)
+        putInt(var out, at + 56, r[6], n: 8)
