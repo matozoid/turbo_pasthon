@@ -1479,10 +1479,18 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
 - v0.1 implementation constraint: the runtime must not rely on any global mutable state
   of its own (allocator caches, string tables) without being made per-thread. Today's
   runtime is single-threaded and has such state, which threads must make per-thread or
-  lock: the small-block allocator's free lists and chunk (`free`, `chunks`), the drain
-  queue of releases (`pending`, `draining`), and in checked builds the live-block list
-  and count (`live`, `blocks`) and the current allocation site (`site`), and the place
-  a panic in a standard unit shows as its caller (`caller`, §12).
+  lock:
+  - the small-block allocator's free lists and chunk (`free`, `chunkNext`, `chunkEnd`,
+    `chunks`);
+  - the drain queue of releases (`pending`, `draining`);
+  - the place a panic in a standard unit shows as its caller (`caller`, §12);
+  - in checked builds, the live-block list and count (`live`, `blocks`) and the current
+    allocation site (`site`);
+  - the alternate signal stack that reports stack overflow (`guardStack`, P0013), which
+    each thread needs its own of.
+
+  Refcounts are changed with plain, non-atomic instructions, including those of the
+  blocks in data (string literals, static records) that every thread would share.
 
 ---
 
