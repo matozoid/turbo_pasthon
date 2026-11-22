@@ -57,7 +57,10 @@ const
     ShProgbits = 1
     ShSymtab = 2
     ShStrtab = 3
+    ShRela = 4
+    ShHash = 5
     ShDynamic = 6
+    ShDynsym = 11
 
 type
     { File offsets of every part. The read+write segment is mapped one page above its
@@ -290,27 +293,15 @@ procedure symbolTable(var out: List[Byte], lay: Layout, symbols: Map[String, Int
     let symtab := align(length(out), 8)
     let strtab := symtab + length(syms)
     let shstrtab := strtab + length(names)
-    { Sections 1 to 9 (section 0 stays zero): type, flags (2 loaded, 1 writable, 4
-      executable), offset, size, link, alignment, entry size. }
-    let dyn := lay.dynamic
-    let rows := [
-        [ShProgbits, 6, CodeOffset, lay.interp - CodeOffset, 0, 16, 0],
-        [ShProgbits, 2, lay.interp, interpLen(), 0, 1, 0],
-        [ShStrtab, 2, lay.dynstr, lay.dynsym - lay.dynstr, 0, 1, 0],
-        [ShProgbits, 2, lay.dynsym, lay.roEnd - lay.dynsym, 0, 8, 0],
-        [ShDynamic, 3, dyn, lay.got - dyn, 3, 8, 16],
-        [ShProgbits, 3, lay.got, lay.end - lay.got, 0, 16, 0],
-        [ShSymtab, 0, symtab, length(syms), 8, 8, 24],
-        [ShStrtab, 0, strtab, length(names), 0, 1, 0],
-        [ShStrtab, 0, shstrtab, 0, 0, 1, 0],
-    ]
     var shnames: List[Byte] := [Byte(0)]
     var nameAt: List[Integer] := []
     for name in [
         ".text",
         ".interp",
         ".dynstr",
-        ".dynlink",
+        ".dynsym",
+        ".hash",
+        ".rela.dyn",
         ".dynamic",
         ".data",
         ".symtab",
@@ -319,6 +310,22 @@ procedure symbolTable(var out: List[Byte], lay: Layout, symbols: Map[String, Int
     ] do
         add(var nameAt, length(shnames))
         putString(var shnames, name)
+    { Sections 1 to 11 (section 0 stays zero): type, flags (2 loaded, 1 writable, 4
+      executable), offset, size, link, alignment, entry size. }
+    let dyn := lay.dynamic
+    let rows := [
+        [ShProgbits, 6, CodeOffset, lay.interp - CodeOffset, 0, 16, 0],
+        [ShProgbits, 2, lay.interp, interpLen(), 0, 1, 0],
+        [ShStrtab, 2, lay.dynstr, lay.dynsym - lay.dynstr, 0, 1, 0],
+        [ShDynsym, 2, lay.dynsym, lay.hash - lay.dynsym, 3, 8, 24],
+        [ShHash, 2, lay.hash, lay.rela - lay.hash, 4, 4, 4],
+        [ShRela, 2, lay.rela, lay.roEnd - lay.rela, 4, 8, 24],
+        [ShDynamic, 3, dyn, lay.got - dyn, 3, 8, 16],
+        [ShProgbits, 3, lay.got, lay.end - lay.got, 0, 8, 0],
+        [ShSymtab, 0, symtab, length(syms), 10, 8, 24],
+        [ShStrtab, 0, strtab, length(names), 0, 1, 0],
+        [ShStrtab, 0, shstrtab, length(shnames), 0, 1, 0],
+    ]
     let headers := align(shstrtab + length(shnames), 8)
     let count := length(rows) + 1
     while length(out) < headers + 64 * count do
@@ -332,21 +339,18 @@ procedure symbolTable(var out: List[Byte], lay: Layout, symbols: Map[String, Int
     for i := 0 to length(rows) - 1 do
         let r := rows[i]
         let at := headers + 64 * (i + 1)
-        var size := r[3]
         var address := 0
         var info := 0
         if r[1] > 0 then
             address := addr(lay, r[2])
-        if r[0] = ShSymtab then
+        if r[0] = ShSymtab or r[0] = ShDynsym then
             info := 1  { the first global symbol: all are }
-        if i = length(rows) - 1 then
-            size := length(shnames)
         putInt(var out, at, nameAt[i], n: 4)
         putInt(var out, at + 4, r[0], n: 4)
         putInt(var out, at + 8, r[1], n: 8)
         putInt(var out, at + 16, address, n: 8)
         putInt(var out, at + 24, r[2], n: 8)
-        putInt(var out, at + 32, size, n: 8)
+        putInt(var out, at + 32, r[3], n: 8)
         putInt(var out, at + 40, r[4], n: 4)
         putInt(var out, at + 44, info, n: 4)
         putInt(var out, at + 48, r[5], n: 8)
