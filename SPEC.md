@@ -30,7 +30,8 @@ The main users are AI coding models; the language should be readable for humans.
 
 Non-goals:
 
-- Fast generated code. There are no optimization passes; code won't be the fastest, but not slow.
+- The fastest generated code. There are no separate optimization passes, but the emitter makes
+  simple local improvements (borrowed arguments, unboxed unions, fewer stack round trips).
 - C calling Pasthon libraries, and static linking of C libraries.
 
 ---
@@ -1644,7 +1645,8 @@ encoding the client negotiates (§15.4).
    typed AST and the **symbol index** (§15.6). This is where the front end ends, and
    `check`, `lsp`, `query`, `index` stop here.
 4. **Emit pass**: walk the typed AST and emit x86-64 machine code directly with a simple
-   stack-based expression scheme. No IR, no optimizer.
+   stack-based expression scheme. No IR and no optimization passes; only simple local
+   improvements made while emitting.
 5. **Link**: the compiler writes the ELF itself (`PT_INTERP` = `/lib64/ld-linux-x86-64.so.2`,
    dynamic section, a GOT for external symbols, writable words for the runtime after it, the
    runtime emitted along with the program).

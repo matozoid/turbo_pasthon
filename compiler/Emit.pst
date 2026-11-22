@@ -3,7 +3,7 @@ unit Emit
 { The emit pass: typed AST to an x86-64 executable (SPEC §15.2 steps 4–5), a port of
   pst/emit.py that produces the same bytes.
 
-  Scheme (SPEC §15.2: no IR, no optimizer): every expression leaves its value in rax;
+  Scheme (SPEC §15.2: no IR, no optimization passes): every expression leaves its value in rax;
   binary operators push the left operand while the right one is computed. Each routine
   has an rbp frame with one 8-byte slot per local. Calls follow System V: arguments in
   rdi, rsi, rdx, rcx, r8, r9, result in rax. A `var` argument is passed as the address
@@ -25,8 +25,9 @@ unit Emit
 
   String literals live in read-only data with refcount -1, which retain and release
   ignore. Every expression produces an *owned* reference. Reading a variable retains;
-  whoever consumes a value releases it or stores it. Callees own their arguments and
-  release them on exit. Locals are released, and `defer` statements run, when their
+  whoever consumes a value releases it or stores it. Callees borrow their arguments:
+  the caller passes a variable as it is, and releases any other value after the call
+  (`valueArg`). Locals are released, and `defer` statements run, when their
   block ends or a `return`, `break`, `continue` or failing `try` leaves it.
 
   A failing `try` can leave in the middle of an expression, while enclosing
@@ -860,7 +861,7 @@ function stubLabel(
     add(var g.stubs, OpStub(label: lbl, kind: kind, target: target, start: start, finish: finish))
     return lbl
 
-{ A stub: rdi and rsi are the operands, owned. }
+{ A stub: rdi and rsi are the operands, borrowed. }
 procedure opStub(g: ref Em, st: OpStub)
     let a := g.a
     label(a, st.label)
@@ -877,8 +878,10 @@ procedure opStub(g: ref Em, st: OpStub)
     push(a, Rax)
     mov(a, Rdi, Rsp)
     call(a, st.target)
-    pop(a, Rdi)
+    load(a, Rdi, Rsp)
     call(a, st.finish)
+    pop(a, Rdi)
+    release(g, Rdi)  { the hasher }
     ret(a)
 
 { The drop routine of a box type, for rt_release: rdi is the box. }
@@ -1425,8 +1428,6 @@ procedure routineBody(g: ref Em, node: Routine, sg: Sig)
         else  { pushed by the caller, the seventh nearest }
             load(a, Rax, Rbp, disp: 16 + 8 * (i - 6))
             store(a, Rbp, disp: slot, src: Rax)
-        if managed(g, subT(g, p.ty)) and not p.isVar then
-            ownParam(g, slot)
     if sg.isFunction then
         var span := node.sig.span
         case node.sig.result of
@@ -1825,7 +1826,7 @@ procedure forValue(g: ref Em, x: ForValue)
                 return
             mov(a, Rsi, Rax)
             lea(a, Rdi, Rsp, disp: 8 * (length(a.stack) - ft.stackAt))
-            call(a, ft.add)
+            callOwned(g, ft.add, owned(g, [Rsi], [ft.elem]))
         None:
             releaseScopes(g, ft.depth)
             if g.bad then
@@ -2111,7 +2112,7 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
         return
     if make <> "" then
         mov(a, Rdi, Rax)
-        call(a, make)
+        callOwned(g, make, owned(g, [Rdi], [t]))
     let it := alloc(g)
     store(a, Rbp, disp: it, src: Rax)
     if managed(g, itT) then
@@ -2432,6 +2433,10 @@ procedure mapEntry(g: ref Em, e: Index, insert: Boolean)
     pop(a, Rdi)
     pop(a, Rcx)
     push(a, Rax)
+    if managed(g, arg0(t)) then
+        push(a, Rdi)
+        release(g, Rcx)  { the key, which entryOf borrowed }
+        pop(a, Rdi)
     callRuntime(g, "rt_unique")
     lea(a, Rdi, Rax, disp: Fields + 8 * fieldIndex(g, t, "values"))
     callRuntime(g, "rt_unique")
@@ -2880,7 +2885,7 @@ procedure eMapLit(g: ref Em, x: MapLit, e: Expr)
         mov(a, Rdx, Rax)
         pop(a, Rsi)
         mov(a, Rdi, Rsp)
-        call(a, put)
+        callOwned(g, put, owned(g, [Rsi, Rdx], targs))
     pop(a, Rax)
 
 { A set `t` of `items`: an empty set, then `include` for each element and, in a
@@ -2915,7 +2920,7 @@ procedure setItems(g: ref Em, span: Span, items: List[Expr], t: Type)
                     mov(a, Rdx, Rax)
                     pop(a, Rsi)
                     mov(a, Rdi, Rsp)
-                    call(a, includeRange)
+                    callOwned(g, includeRange, owned(g, [Rsi, Rdx], [targs[0], targs[0]]))
                     continue
             else:
                 pass
@@ -2924,7 +2929,7 @@ procedure setItems(g: ref Em, span: Span, items: List[Expr], t: Type)
             return
         mov(a, Rsi, Rax)
         mov(a, Rdi, Rsp)
-        call(a, include)
+        callOwned(g, include, owned(g, [Rsi], [targs[0]]))
     pop(a, Rax)
 
 procedure eIndex(g: ref Em, x: Index, e: Expr)
@@ -2972,8 +2977,7 @@ procedure mapValue(g: ref Em, x: Index, t: Type)
     if g.bad then
         return
     save(g, t)
-    retain(g)  { for find, which owns its arguments }
-    save(g, t)
+    push(a, Rax)  { for find }
     coerce(g, itemExpr(x.items[0]), targs[0])
     if g.bad then
         return
@@ -2982,7 +2986,7 @@ procedure mapValue(g: ref Em, x: Index, t: Type)
     let find := sysLabel(g, x.span, "find", targs)
     if g.bad then
         return
-    call(a, find)
+    callOwned(g, find, owned(g, [Rsi], [targs[0]]))
     testR(a, Rax, Rax)
     jcc(a, "l", label: panic(g, "P0008", "missing map key", span: x.span))
     mov(a, Rcx, Rax)
@@ -3173,8 +3177,6 @@ procedure lambdaRoutine(g: ref Em, lm: Lam)
         else
             load(a, Rax, Rbp, disp: 16 + 8 * (i - 6))
             store(a, Rbp, disp: slot, src: Rax)
-        if managed(g, t) then
-            ownParam(g, slot)
     if not g.bad then
         for i := 0 to length(lm.captures) - 1 do
             let c := lm.captures[i]
@@ -3438,9 +3440,6 @@ procedure eBinary(g: ref Em, x: Binary, e: Expr)
         push(a, Rax)
         load(a, Rdi, Rsp, disp: 8)
         mov(a, Rsi, Rax)
-        retain(g)  { the routine owns its arguments }
-        mov(a, Rax, Rdi)
-        retain(g)
         call(a, target)
         drop(g, 2)
         cmpImm(a, Rax, value: 1)  { Order.Equal }
@@ -3677,7 +3676,7 @@ procedure formatted(g: ref Em, fp: FormatPart)
     let lbl := sysLabel(g, exprSpan(fp.value), "justify", [])
     if g.bad then
         return
-    call(a, lbl)
+    callOwned(g, lbl, [Rdi])
 
 { Computes `e` and converts it to a String (`toString`). An enum member's string is
   its name. }
@@ -3746,7 +3745,7 @@ procedure declaredToString(g: ref Em, e: Expr, t: Type)
     if g.bad then
         return
     mov(a, Rdi, Rax)
-    call(a, target)
+    callOwned(g, target, owned(g, [Rdi], [typeOfExpr(g, e)]))
 
 { ------------------------------------------------------------------------ calls }
 
@@ -3813,14 +3812,14 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
     let a := g.a
     var copies: List[Copy] := []
     var pushed: List[Integer] := []
+    var temps: List[Integer] := []
     for i := 0 to length(m.params) - 1 do
         let p := m.params[i]
         let slot := m.slots[i]
         if not p.isVar or slot.isNone() then
-            argument(g, p, slot, m, file: callee.sym.file)
+            valueArg(g, i, m, file: callee.sym.file, temps: var temps)
             if g.bad then
                 return
-            save(g, subT(g, subst(p.ty, m.s)))
             add(var pushed, i)
     for i := 0 to length(m.params) - 1 do
         let slot := m.slots[i]
@@ -3886,6 +3885,129 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
             if g.bad then
                 return
         pop(a, Rax)
+    releaseTemps(g, temps)
+
+{ Pushes value argument `i` of the call `m`. Callees borrow their arguments: a plain
+  variable that nothing in the call can change is passed as it is; any other value is
+  owned by the caller, which keeps it in a temporary (added to `temps`) and releases it
+  after the call. }
+procedure valueArg(g: ref Em, i: Integer, m: Match, file: String, var temps: List[Integer])
+    let a := g.a
+    let p := m.params[i]
+    let t := subT(g, subst(p.ty, m.s))
+    let slot := m.slots[i]
+    if not p.isVar and managed(g, t) and slot.isSome() then
+        let e := unparen(slotExpr(slot))
+        if typeOfExpr(g, e) = t and borrowable(g, e, m) then
+            borrowed(g, e)
+            push(a, Rax)
+            return
+    argument(g, p, slot, m, file: file)
+    if g.bad then
+        return
+    save(g, t)
+    if not p.isVar and managed(g, t) and not (isLiteral(slot) and t = stringT()) then
+        let tmp := alloc(g)
+        store(a, Rbp, disp: tmp, src: Rax)
+        add(var temps, tmp)
+
+{ Whether the argument in `slot` is a string literal, which is never freed (passed as a
+  String, not wrapped). }
+function isLiteral(slot: Option[CArg]): Boolean
+    if slot.isNone() then
+        return false
+    case unparen(slotExpr(slot)) of
+        StringLit(_):
+            return true
+        else:
+            return false
+
+{ Calls `target`, which borrows its arguments, then releases the owned references
+  passed in the registers `owned`. Keeps rax. }
+procedure callOwned(g: ref Em, target: String, owned: List[Integer])
+    var temps: List[Integer] := []
+    for r in owned do
+        let tmp := alloc(g)
+        store(g.a, Rbp, disp: tmp, src: r)
+        add(var temps, tmp)
+    call(g.a, target)
+    releaseTemps(g, temps)
+
+{ Those of the registers `regs` whose values, of the `types`, are reference counted. }
+function owned(g: ref Em, regs: List[Integer], types: List[Type]): List[Integer]
+    var out: List[Integer] := []
+    for i := 0 to length(regs) - 1 do
+        if managed(g, types[i]) then
+            add(var out, regs[i])
+    return out
+
+{ Releases the owned arguments kept in `temps` once the call has returned. Keeps rax. }
+procedure releaseTemps(g: ref Em, temps: List[Integer])
+    for tmp in temps do
+        load(g.a, Rdi, Rbp, disp: tmp)
+        release(g, Rdi)
+
+{ Whether `e` is a variable with a slot that no argument of the call `m` can change:
+  none passes it (or a place in it) as `var`, directly or nested. }
+function borrowable(g: ref Em, e: Expr, m: Match): Boolean
+    case e of
+        Name(n):
+            case refSym(g, n.span) of
+                Some(sym):
+                    let s := sym.value
+                    if s.kind = Kind.ResultSym or not (s.id in g.f.slots) then
+                        return false
+                    for sl in m.slots do
+                        if sl.isSome() then
+                            if sl.get().isVar and rootIs(g, sl.get().expr, s.id) then
+                                return false
+                            if changes(g, sl.get().expr, s.id) then
+                                return false
+                    return true
+                None:
+                    return false
+        else:
+            return false
+
+{ Whether the place `e` is variable `id` or a field, element or part of it. }
+function rootIs(g: ref Em, e: Expr, id: Integer): Boolean
+    case placeRoot(e, throughDeref: false) of
+        Name(n):
+            case refSym(g, n.span) of
+                Some(s):
+                    return s.value.id = id
+                None:
+                    return false
+        else:
+            return false
+
+{ Whether computing `e` may change variable `id`: a call in it passes it as `var`, or it
+  holds statements (a `for` expression). }
+function changes(g: ref Em, e: Expr, id: Integer): Boolean
+    case e of
+        ForExpr(_):
+            return true
+        Call(c):
+            for arg in c.args do
+                if arg.isVar and rootIs(g, arg.value, id) then
+                    return true
+        else:
+            pass
+    for k in exprKids(e) do
+        if changes(g, k, id) then
+            return true
+    return false
+
+{ rax := the value of variable `e`, borrowed: not retained. }
+procedure borrowed(g: ref Em, e: Expr)
+    case e of
+        Name(n):
+            let sym := refSym(g, n.span).get()
+            load(g.a, Rax, Rbp, disp: g.f.slots[sym.id])
+            if isVarParam(g, sym) then
+                load(g.a, Rax, Rax)
+        else:
+            unsupported(g, exprSpan(e), "borrowing this argument")
 
 { Calls a function value: `f(x)` with `f: function(T): U`. }
 procedure callValue(g: ref Em, c: Call, m: Match)
@@ -3895,12 +4017,11 @@ procedure callValue(g: ref Em, c: Call, m: Match)
         return
     save(g, typeOfExpr(g, c.callee))
     var pushed: List[Integer] := []
+    var temps: List[Integer] := []
     for i := 0 to length(m.params) - 1 do
-        let p := m.params[i]
-        argument(g, p, m.slots[i], m, file: g.f.file)
+        valueArg(g, i, m, file: g.f.file, temps: var temps)
         if g.bad then
             return
-        save(g, subT(g, subst(p.ty, m.s)))
         add(var pushed, i)
     let words := placeArgs(g, pushed)
     load(a, R10, Rsp, disp: 8 * words)
@@ -3909,6 +4030,7 @@ procedure callValue(g: ref Em, c: Call, m: Match)
     callReg(a, R11)
     if words > 0 then
         addImm(a, Rsp, value: 8 * words)
+    releaseTemps(g, temps)
     drop(g, 1)
 
 { Moves the pushed arguments, the parameter indexes `pushed` in push order, to where
@@ -4292,7 +4414,7 @@ procedure lookup(g: ref Em, lk: Lookup)
   argument in the integer register of its position, from the seventh on the stack. The
   thunk saves C's argument registers in its frame and puts each argument together in a
   slot there: a small integer extended, since C leaves its upper bits undefined, and a C
-  record copied into a new block, which the routine owns. Then it calls the routine and
+  record copied into a new block, which the routine borrows. Then it calls the routine and
   returns a real result in xmm0, and a C record result as `cCall` takes it: up to 16 bytes
   word by word in rax, rdx, xmm0, xmm1, a bigger one copied to where C's hidden first
   argument points.
@@ -4373,6 +4495,10 @@ procedure thunk(g: ref Em, th: Thunk)
         else
             load(a, argReg(i), Rbp, disp: -136 - 8 * i)
     call(a, th.target)
+    for i := 0 to n - 1 do
+        if isCRecord(g, th.params[i]) then  { the routine borrowed it }
+            load(a, Rdi, Rbp, disp: -136 - 8 * i)
+            release(g, reg: Rdi)
     if big then
         store(a, Rbp, disp: -128, src: Rax)
         lea(a, Rsi, Rax, disp: Fields)
@@ -4489,12 +4615,17 @@ procedure sysCall(g: ref Em, span: Span, name: String, args: List[SysArg], targs
         if g.bad then
             return
         save(g, x.ty)
+    var regs: List[Integer] := []
+    var types: List[Type] := []
     for i := length(args) - 1 downto 0 do
         pop(g.a, argReg(i))
+    for i := 0 to length(args) - 1 do
+        add(var regs, argReg(i))
+        add(var types, args[i].ty)
     let lbl := sysLabel(g, span, name, targs)
     if g.bad then
         return
-    call(g.a, lbl)
+    callOwned(g, lbl, owned(g, regs, types))
 
 { The label of System routine `name` (not overloaded) for `targs`. }
 function sysLabel(g: ref Em, span: Span, name: String, targs: List[Type]): String
@@ -5284,15 +5415,12 @@ procedure rtRelease(g: ref Em)
     ret(a)
 
 { The equality routine of boxes: rax := whether rdi and rsi are the same box. Like any
-  equality routine, it owns its arguments. }
+  equality routine, it borrows its arguments. }
 procedure rtRefEq(g: ref Em)
     let a := g.a
     cmp(a, Rdi, Rsi)
     setcc(a, "e", Rax)
     movzx8(a, Rax, Rax)
-    call(g.a, runtime(g, "rt_release"))
-    mov(a, Rdi, Rsi)
-    call(g.a, runtime(g, "rt_release"))
     ret(a)
 
 { rax := a new block with descriptor rdi and refcount 1. Its fields are the caller's to
@@ -5502,11 +5630,7 @@ procedure rtEq(g: ref Em)
     load(a, Rcx, Rax, disp: DEq)
     testR(a, Rcx, Rcx)
     jcc(a, "e", label: fields)
-    add(a, Rcx, Rax)  { the routine, which owns its arguments }
-    mov(a, Rax, Rdi)
-    retain(g)
-    mov(a, Rax, Rsi)
-    retain(g)
+    add(a, Rcx, Rax)  { the routine, which borrows its arguments }
     callReg(a, Rcx)
     jmp(a, done)
     label(a, fields)
@@ -5608,9 +5732,7 @@ procedure rtHash(g: ref Em)
     load(a, Rcx, Rdx, disp: DHash)
     testR(a, Rcx, Rcx)
     jcc(a, "e", label: fields)
-    add(a, Rcx, Rdx)  { the routine, which owns its argument }
-    mov(a, Rax, Rdi)
-    retain(g)
+    add(a, Rcx, Rdx)  { the routine, which borrows its argument }
     callReg(a, Rcx)
     mov(a, Rbx, Rax)
     jmp(a, done)
