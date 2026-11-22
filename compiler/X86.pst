@@ -50,6 +50,8 @@ type
         export dataLabels: Map[String, Integer]
         fixups: List[Fixup]
         codeRefs: List[CodeRef]
+        { Like codeRefs, but each holds the address of a data label. }
+        dataAddrs: List[CodeRef]
         { Data already added, by its bytes (see `bytesKey`). }
         strings: Map[String, String]
         { Imported C functions, in GOT order. }
@@ -70,6 +72,7 @@ export function newAssembler(): ref Assembler
         dataLabels: [:],
         fixups: [],
         codeRefs: [],
+        dataAddrs: [],
         strings: [:],
         imports: [],
         globals: [],
@@ -170,9 +173,18 @@ procedure rel32(a: ref Assembler, label: String, kind: String := "code")
     add(var a.fixups, Fixup(pos: length(a.code), label: label, kind: kind))
     putLE(var a.code, 0, n: 4)
 
+{ Makes the 8 bytes at `offset` in data `data` hold the address of data `target`. }
+export procedure dataAddr(a: ref Assembler, data: String, offset: Integer, target: String)
+    add(var a.dataAddrs, CodeRef(data: data, offset: offset, label: target))
+
 { Resolves labels. `rodataOffset` and `gotOffset` are where the data and the GOT start,
-  counted from the start of the code. }
-export procedure finish(a: ref Assembler, rodataOffset: Integer, gotOffset: Integer := 0)
+  counted from the start of the code, which is loaded at `codeAddr`. }
+export procedure finish(
+    a: ref Assembler,
+    rodataOffset: Integer,
+    gotOffset: Integer := 0,
+    codeAddr: Integer := 0,
+)
     for f in a.fixups do
         var target := 0
         if f.kind = "data" then
@@ -189,6 +201,9 @@ export procedure finish(a: ref Assembler, rodataOffset: Integer, gotOffset: Inte
         let at := a.dataLabels[r.data]
         let distance := a.labels[r.label] - (rodataOffset + at)
         setLE(var a.rodata, at + r.offset, distance, n: 8)
+    for r in a.dataAddrs do
+        let target := codeAddr + rodataOffset + a.dataLabels[r.label]
+        setLE(var a.rodata, a.dataLabels[r.data] + r.offset, target, n: 8)
 
 { ------------------------------------------------------------- instructions }
 

@@ -20,8 +20,10 @@ unit Emit
 
   A descriptor (read-only data) gives the number of fields, the block size, a number
   that makes it unique, an equality routine (0: compare field by field), a drop routine
-  (0: none), and per field whether it holds a reference. A union value has its own
-  block, whose descriptor says which variant it holds; `case` compares descriptors.
+  (0: none), and per field whether it holds a reference. A union value is a block whose
+  descriptor says which variant it holds; `case` compares descriptors. A record variant
+  is its own block (`bare`); any other variant is put in a block of the union (`wrap`).
+  A record without fields has one static block, in data.
 
   String literals live in read-only data with refcount -1, which retain and release
   ignore. Every expression produces an *owned* reference. Reading a variable retains;
@@ -963,6 +965,8 @@ procedure wrap(g: ref Em, have, want: Type, span: Span)
     if i < 0 then
         unsupported(g, span, "converting {show(have)} to {show(want)}")
         return
+    if bare(g, have) then
+        return
     push(g.a, Rax)
     newBlock(g, variantDesc(g, want, i, v: have))
     pop(g.a, Rcx)
@@ -1291,7 +1295,7 @@ function run(g: ref Em): Built
     if length(g.diagnostics) > 0 then
         return Built(executable: None, diagnostics: g.diagnostics)
     let got := gotOffset(length(a.code), length(a.rodata), a.imports, needed: g.needed)
-    finish(a, rodataOffset(length(a.code)), gotOffset: got)
+    finish(a, rodataOffset(length(a.code)), gotOffset: got, codeAddr: Base + CodeOffset)
     let exe := executable(
         a.code,
         a.rodata,
@@ -2128,13 +2132,16 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     let done := newLabel(a, "none")
     let fin := newLabel(a, "rof")
     label(a, top)
+    let noneTag := variantTag(g, option, none, v: vs[none], span: s.span)
+    if g.bad then
+        return
     lea(a, Rdi, Rbp, disp: it)
     call(a, step)
-    leaData(a, Rcx, label: variantDesc(g, option, none, v: vs[none]))
+    leaData(a, Rcx, label: noneTag)
     cmpMem(a, Rcx, Rax, disp: Desc)
     jcc(a, "e", label: done)
     push(a, Rax)
-    load(a, Rax, Rax, disp: Fields)  { the Some }
+    unwrap(g, vs[1 - none])  { the Some }
     load(a, Rcx, Rax, disp: Fields)  { its value }
     for i := 0 to length(bound) - 1 do
         let b := bound[i]
@@ -2208,9 +2215,9 @@ procedure caseOf(
                 else:
                     pass
         if length(bound) > 0 then  { alone in its arm (E0603) }
-            load(a, Rax, Rbp, disp: slot)
-            load(a, Rax, Rax, disp: Fields)
             let bt := subT(g, symType(g, refSym(g, bound[0].binding.span).get()))
+            load(a, Rax, Rbp, disp: slot)
+            unwrap(g, bt)
             if managed(g, bt) then
                 retain(g)
             let b := local(g, bound[0].binding.span)
@@ -2289,9 +2296,12 @@ procedure caseLabel(g: ref Em, t: Type, slot: Integer, lb: Label, target: String
         if i < 0 then
             unsupported(g, labelSpan(lb), "this label")
             return
+        let tag := variantTag(g, t, i, v: vs[i], span: span)
+        if g.bad then
+            return
         load(a, Rax, Rbp, disp: slot)
         load(a, Rax, Rax, disp: Desc)
-        leaData(a, Rcx, label: variantDesc(g, t, i, v: vs[i]))
+        leaData(a, Rcx, label: tag)
         cmp(a, Rax, Rcx)
         jcc(a, "e", label: target)
         return
@@ -3036,7 +3046,7 @@ procedure loadSym(g: ref Em, sym: ref Symbol, e: Expr)
         movImm(a, Rax, value: i)
         return
     if sym.kind = Kind.TypeSym and kind(g, t) = "record" then  { `None` }
-        newBlock(g, descriptor(g, key(t), [], name: show(t)))
+        leaData(a, Rax, label: staticRecord(g, t, span))
         return
     if isRoutine(sym.kind) then
         if not isRoutineNode(sym) or length(sig(g.env, sym).tparams) > 0 then
@@ -3294,13 +3304,17 @@ procedure tryOf(g: ref Em, x: Unary, e: Expr)
     expr(g, x.operand)
     if g.bad then
         return
-    leaData(a, Rcx, label: variantDesc(g, t, 0, v: vs[0]))
+    let okTag := variantTag(g, t, 0, v: vs[0], span: x.span)
+    if g.bad then
+        return
+    leaData(a, Rcx, label: okTag)
     cmpMem(a, Rcx, Rax, disp: Desc)
     jcc(a, "e", label: ok)
-    mov(a, Rdi, Rax)
-    load(a, Rax, Rax, disp: Fields)  { the Err or None }
-    retain(g)
-    release(g, Rdi)
+    if not bare(g, vs[1]) then
+        mov(a, Rdi, Rax)
+        unwrap(g, vs[1])  { the Err or None }
+        retain(g)
+        release(g, Rdi)
     let n := length(a.stack)
     for i := 0 to n - 1 do
         if a.stack[n - 1 - i] then
@@ -3315,7 +3329,7 @@ procedure tryOf(g: ref Em, x: Unary, e: Expr)
     jmp(a, g.f.exit)
     label(a, ok)
     push(a, Rax)
-    load(a, Rax, Rax, disp: Fields)  { the Ok or Some }
+    unwrap(g, vs[0])  { the Ok or Some }
     load(a, Rax, Rax, disp: Fields)  { its value }
     if managed(g, typeOfExpr(g, e)) then
         retain(g)
@@ -3751,6 +3765,60 @@ procedure declaredToString(g: ref Em, e: Expr, t: Type)
         return
     mov(a, Rdi, Rax)
     callOwned(g, target, owned(g, [Rdi], [typeOfExpr(g, e)]))
+
+{ The descriptor of the blocks of record type `t`, with its own `=` and hash if it has
+  them. }
+function recordDesc(g: ref Em, t: Type, span: Span): String
+    var eq := ""
+    if heldOp(g.env.checkers[g.f.file], t, "equals").isSome() then
+        eq := opLabel(g, span, t, "equals")
+    else if heldOp(g.env.checkers[g.f.file], t, "compare").isSome() then
+        eq := stubLabel(g, "eq", opLabel(g, span, t, "compare"))
+    var hash := ""
+    if heldOp(g.env.checkers[g.f.file], t, "hash").isSome() then
+        hash := stubLabel(
+            g,
+            "hash",
+            opLabel(g, span, t, "hash"),
+            start: sysLabel(g, span, "newHasher", []),
+            finish: sysLabel(g, span, "hashed", []),
+        )
+    if g.bad then
+        return "?"
+    return descriptor(g, key(t), fieldTypes(g, t), name: show(t), eq: eq, hash: hash)
+
+{ The one block of the field-less record type `t` (`None`), in data: its refcount -1
+  makes retain and release leave it alone. }
+function staticRecord(g: ref Em, t: Type, span: Span): String
+    let k := "static/{key(t)}"
+    if not (k in g.descs) then
+        let desc := recordDesc(g, t, span)
+        if g.bad then
+            return "?"
+        var bs: List[Byte] := []
+        word(var bs, -1)
+        word(var bs, g.a.dataLabels[desc])  { unique, so `data` doesn't share it; replaced }
+        let lbl := data(g.a, bs, align: 8)
+        dataAddr(g.a, lbl, offset: Desc, target: desc)
+        g.descs[k] := lbl
+    return g.descs[k]
+
+{ Whether union variant `v` is its own value in the union, not put in a block of the
+  union: a record, whose descriptor tells it from the other variants. }
+function bare(g: ref Em, v: Type): Boolean
+    return kind(g, v) = "record" and not isCRecord(g, v)
+
+{ The descriptor that a value of union `t` holding variant `i` (of type `v`) has. }
+function variantTag(g: ref Em, t: Type, i: Integer, v: Type, span: Span): String
+    if bare(g, v) then
+        return recordDesc(g, v, span)
+    return variantDesc(g, t, i, v: v)
+
+{ rax := the variant value in the union value rax, whose variant has type `v`; not
+  retained. }
+procedure unwrap(g: ref Em, v: Type)
+    if not bare(g, v) then
+        load(g.a, Rax, Rax, disp: Fields)
 
 { ------------------------------------------------------------------------ calls }
 
@@ -4714,23 +4782,13 @@ procedure construct(g: ref Em, c: Call, m: Match)
                 return
             pop(a, Rax)
         return
-    var eq := ""
-    if heldOp(g.env.checkers[g.f.file], t, "equals").isSome() then
-        eq := opLabel(g, c.span, t, "equals")
-    else if heldOp(g.env.checkers[g.f.file], t, "compare").isSome() then
-        eq := stubLabel(g, "eq", opLabel(g, c.span, t, "compare"))
-    var hash := ""
-    if heldOp(g.env.checkers[g.f.file], t, "hash").isSome() then
-        hash := stubLabel(
-            g,
-            "hash",
-            opLabel(g, c.span, t, "hash"),
-            start: sysLabel(g, c.span, "newHasher", []),
-            finish: sysLabel(g, c.span, "hashed", []),
-        )
+    if length(m.params) = 0 then
+        leaData(a, Rax, label: staticRecord(g, t, c.span))
+        return
+    let desc := recordDesc(g, t, c.span)
     if g.bad then
         return
-    newBlock(g, descriptor(g, key(t), fieldTypes(g, t), name: show(t), eq: eq, hash: hash))
+    newBlock(g, desc)
     for i := length(m.params) - 1 downto 0 do
         pop(a, Rcx)
         store(a, Rax, disp: Fields + 8 * i, src: Rcx)
