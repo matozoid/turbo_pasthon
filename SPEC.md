@@ -1481,8 +1481,8 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
   of its own (allocator caches, string tables) without being made per-thread. Today's
   runtime is single-threaded and has such state, which threads must make per-thread or
   lock:
-  - the small-block allocator's free lists and chunk (`free`, `chunkNext`, `chunkEnd`,
-    `chunks`);
+  - in unchecked builds, the small-block allocator's free lists and chunk (`free`,
+    `chunkNext`, `chunkEnd`, `chunks`);
   - the drain queue of releases (`pending`, `draining`);
   - the place a panic in a standard unit shows as its caller (`caller`, §12);
   - in checked builds, the live-block list and count (`live`, `blocks`) and the current

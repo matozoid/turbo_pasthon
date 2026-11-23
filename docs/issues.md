@@ -16,6 +16,10 @@ where it is and how much it matters.
   blocks at chunk + 8 in steps of 8, where malloc gave 16. Matters only if a block's
   payload goes to C code that needs 16-byte alignment (SSE, `long double`); no program
   found that does. Unchecked builds only.
+- **The leak report leaks its own scratch table** (`rtLeak`, 16 bytes per leaked block),
+  which valgrind shows as definitely lost. Only on the way to exit 70.
+- **Valgrind shows leaked blocks as "still reachable"** in checked builds, since the
+  live-block list points at them; the runtime's own leak report is what catches them.
 - **The leak report scans `.sites` linearly per leaked block** (`rtLeak`). Slow only for
   very large reports.
 - **`rt_hash` accepting 0 may be dead code**: unions and records holding them aren't
