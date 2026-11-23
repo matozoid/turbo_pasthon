@@ -3548,6 +3548,10 @@ procedure eBinary(g: ref Em, x: Binary, e: Expr)
     if g.bad then
         return
     let ordered := isCompare(op) and heldOp(g.env.checkers[g.f.file], t, "compare").isSome()
+    let shift := powerOfTwo(x.right)
+    if (op = "div" or op = "mod") and shift > 0 and typeOfExpr(g, x.right) = t then
+        divideByShift(g, op, t, shift)
+        return
     if direct(g, x.right, t) and not ordered then
         loadDirect(g, x.right, t, r: Rcx)
         scalarBinary(g, x, e, t)
@@ -3751,6 +3755,42 @@ procedure pointerArith(g: ref Em, x: Binary)
         add(a, Rax, Rcx)
     else
         sub(a, Rax, Rcx)
+
+{ k when `e` is the integer literal 2^k with k from 1 to 62, else 0. }
+function powerOfTwo(e: Expr): Integer
+    case unparen(e) of
+        IntLit(x):
+            var k := 1
+            while k < 63 do
+                if x.value = 1 shl k then
+                    return k
+                k := k + 1
+        else:
+            pass
+    return 0
+
+{ rax := rax div/mod 2^k, as `divide` would but with shifts: no division, and no check,
+  since neither can fail. A negative dividend is first moved up by 2^k - 1, so the
+  shift truncates toward zero. }
+procedure divideByShift(g: ref Em, op: String, t: Type, k: Integer)
+    let a := g.a
+    var signed := true
+    if isInt(t) then
+        signed := intSigned(t)
+    if op = "mod" then
+        mov(a, Rcx, Rax)
+    if signed then
+        mov(a, Rdx, Rax)
+        sarImm(a, Rdx, n: 63)
+        shrImm(a, Rdx, n: 64 - k)
+        add(a, Rax, Rdx)
+        sarImm(a, Rax, n: k)
+    else
+        shrImm(a, Rax, n: k)
+    if op = "mod" then
+        shlImm(a, Rax, n: k)
+        sub(a, Rcx, Rax)
+        mov(a, Rax, Rcx)
 
 { rax div/mod rcx, truncating toward zero (the remainder takes the sign of the
   dividend). Division by zero panics even in unchecked builds. }
