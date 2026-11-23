@@ -22,6 +22,10 @@ where it is and how much it matters.
   live-block list points at them; the runtime's own leak report is what catches them.
 - **The leak report scans `.sites` linearly per leaked block** (`rtLeak`). Slow only for
   very large reports.
+- **A lower map load factor doesn't pay** (tried 2026-11-23): growing at 1/2 full
+  instead of 3/4 cut the self-build by 0.9% instructions but not in time, and took 6%
+  more memory. Map time is mostly cache misses on `slots` and `hashes` in big tables
+  (the symbol index by span, the types per expression).
 - **`rt_hash` accepting 0 may be dead code**: unions and records holding them aren't
   `Hashable` (E0700). Not checked whether a user `hash` can reach it. It returns
   `FnvOffset` unmixed, which is negative: if unions ever become `Hashable`, it needs the
