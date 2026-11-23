@@ -25,7 +25,8 @@ where it is and how much it matters.
 - **A lower map load factor doesn't pay** (tried 2026-11-23): growing at 1/2 full
   instead of 3/4 cut the self-build by 0.9% instructions but not in time, and took 6%
   more memory. Map time is mostly cache misses on `slots` and `hashes` in big tables
-  (the symbol index by span, the types per expression). Keying the symbol index per
+  (the symbol index by span, the types per expression).
+- **Integer span keys in the symbol index don't pay** (tried 2026-11-23): keying it per
   file by an Integer (start and end) instead of a record was +0.7% instructions: the
   file still needs a String hash, and the second map level costs more than it saves.
 - **`rt_hash` accepting 0 may be dead code**: unions and records holding them aren't
