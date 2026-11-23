@@ -323,9 +323,13 @@ type
         types: Map[String, Map[Integer, Type]]
         calls: Map[String, Map[Integer, Match]]
         f: ref Frame
-        { In a checked build, while compiling a routine's code: the data label of the
-          place being compiled, which runtime calls record for leak reports. }
-        site: String
+        { In a checked build, while compiling a routine's code: the file and line of the
+          place being compiled (line -1: none), which runtime calls record for leak
+          reports. }
+        siteFile: String
+        siteLine: Integer
+        { The data label of each place text a runtime call recorded. }
+        siteLabels: Map[String, String]
         { The runtime calls that record their place (`callRuntime`), in code order. }
         callSites: List[CallSite]
         { The path that `place` shows for each file. }
@@ -1031,7 +1035,9 @@ function isStd(g: ref Em, file: String): Boolean
 
 { The file and line of `span`. }
 function place(g: ref Em, span: Span): String
-    let file := g.f.file
+    return placeAt(g, g.f.file, span.line)
+
+function placeAt(g: ref Em, file: String, line: Integer): String
     if not (file in g.placePaths) then
         let u := get(g.units, file)
         if isStd(g, file) then
@@ -1040,7 +1046,7 @@ function place(g: ref Em, span: Span): String
             g.placePaths[file] := u.get().libPath
         else
             g.placePaths[file] := relative(file, dirname(g.main.path))
-    return "{g.placePaths[file]}:{span.line}"
+    return "{g.placePaths[file]}:{line}"
 
 { The data label of `t` as a NUL-terminated C string. }
 function cText(g: ref Em, t: String): String
@@ -1050,28 +1056,41 @@ function cText(g: ref Em, t: String): String
 
 { Compiles `e`, with its place recorded for leak reports in a checked build. }
 procedure expr(g: ref Em, e: Expr)
-    let outer := g.site
-    if g.checked then
-        g.site := cText(g, place(g, exprSpan(e)))
+    if not g.checked then
+        exprHere(g, e)
+        return
+    let file := g.siteFile
+    let line := g.siteLine
+    g.siteFile := g.f.file
+    g.siteLine := exprSpan(e).line
     exprHere(g, e)
-    g.site := outer
+    g.siteFile := file
+    g.siteLine := line
 
 { Compiles `s`, with its place recorded for leak reports in a checked build. }
 procedure stmt(g: ref Em, s: Stmt)
-    let outer := g.site
-    if g.checked then
-        g.site := cText(g, place(g, stmtSpan(s)))
+    if not g.checked then
+        stmtHere(g, s)
+        return
+    let file := g.siteFile
+    let line := g.siteLine
+    g.siteFile := g.f.file
+    g.siteLine := stmtSpan(s).line
     stmtHere(g, s)
-    g.site := outer
+    g.siteFile := file
+    g.siteLine := line
 
 { Calls runtime routine `name`. In a checked build, a call from compiled code enters
   it where it records its return address for leak reports, which `sites` maps to the
   place being compiled. }
 procedure callRuntime(g: ref Em, name: String)
     let a := g.a
-    if g.checked and g.site <> "" then
+    if g.checked and g.siteLine >= 0 then
+        let t := placeAt(g, g.siteFile, g.siteLine)
+        if not (t in g.siteLabels) then
+            g.siteLabels[t] := cText(g, t)
         call(a, "{runtime(g, name)}.at")
-        add(var g.callSites, CallSite(at: length(a.code), place: g.site))
+        add(var g.callSites, CallSite(at: length(a.code), place: g.siteLabels[t]))
     else
         call(a, runtime(g, name))
 
@@ -1250,7 +1269,9 @@ export function build(result: Checked, checked: Boolean := true, tests: Boolean 
         types: types,
         calls: calls,
         f: newFrame(main.path, None, exit: ""),
-        site: "",
+        siteFile: "",
+        siteLine: -1,
+        siteLabels: [:],
         callSites: [],
         placePaths: [:],
         bad: false,
@@ -4828,7 +4849,7 @@ procedure lookup(g: ref Em, lk: Lookup)
   two words gathering a C record from registers at rbp-128, and the slots at rbp-136 down. }
 procedure thunk(g: ref Em, th: Thunk)
     let a := g.a
-    g.site := ""
+    g.siteLine := -1
     label(a, th.label)
     push(a, Rbp)
     mov(a, Rbp, Rsp)
