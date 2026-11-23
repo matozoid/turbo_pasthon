@@ -39,6 +39,11 @@ where it is and how much it matters.
 - **Locals in callee-saved registers don't pay off** with the stack-based emitter: tried
   and dropped, +2.7–3.7% instructions, +10–13 KB. Only worth it with register operands
   throughout the expression emitter.
+- **Last-use moves don't pay** (tried 2026-11-23, dropped): with borrowed arguments only
+  `return x`, `let y := x` and constructor fields gain, -0.18% instructions and +0.6 KB,
+  while finding last uses cost +3% instructions and 11 KB in the compiler. They would
+  also run `destroy` hooks at a variable's last use instead of the end of its block,
+  against SPEC §11.1.
 - **Not reviewed yet:** weak refs and `get` returning a nullable `Option[ref T]`,
   `callValue` with more than 6 arguments, the thunk's release of C records, the ELF RW
   segment's filesz/memsz, AsmDump.
