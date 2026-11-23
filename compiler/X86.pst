@@ -52,8 +52,8 @@ type
         codeRefs: List[CodeRef]
         { Like codeRefs, but each holds the address of a data label. }
         dataAddrs: List[CodeRef]
-        { Data already added, by its bytes (see `bytesKey`). }
-        strings: Map[String, String]
+        { Data already added: per hash of its bytes (`bytesHash`), the labels. }
+        shared: Map[Integer, List[String]]
         { Imported C functions, in GOT order. }
         export imports: List[String]
         { Writable words, after the GOT. }
@@ -73,7 +73,7 @@ export function newAssembler(): ref Assembler
         fixups: [],
         codeRefs: [],
         dataAddrs: [],
-        strings: [:],
+        shared: [:],
         imports: [],
         globals: [],
         n: 0,
@@ -121,12 +121,22 @@ function low(r: Integer): Integer
 function modrm(reg: Integer, rm: Integer): Integer
     return $C0 + 8 * low(reg) + low(rm)
 
-{ A key for a byte string, to share equal data. }
-function bytesKey(bs: List[Byte]): String
-    var parts: List[String] := []
+{ A hash of a byte string, to find equal data. }
+function bytesHash(bs: List[Byte]): Integer
+    var h := 0
     for b in bs do
-        add(var parts, toString(Integer(b)))
-    return join(parts, sep: ",")
+        h := (h * 31 + Integer(b)) and $FFFFFFFFFFFF
+    return h
+
+{ Whether the data at label `name` starts with `value`. }
+function holds(a: ref Assembler, name: String, value: List[Byte]): Boolean
+    let at := a.dataLabels[name]
+    if at + length(value) > length(a.rodata) then
+        return false
+    for i := 0 to length(value) - 1 do
+        if a.rodata[at + i] <> value[i] then
+            return false
+    return true
 
 function indexOf(xs: List[String], x: String): Integer
     for i := 0 to length(xs) - 1 do
@@ -146,16 +156,20 @@ export procedure label(a: ref Assembler, name: String)
 
 { Adds data; returns its label. Equal byte strings are shared. }
 export function data(a: ref Assembler, value: List[Byte], align: Integer := 1): String
-    let k := bytesKey(value)
-    if k in a.strings then
-        return a.strings[k]
+    let h := bytesHash(value)
+    if h in a.shared then
+        for name in a.shared[h] do
+            if holds(a, name, value) then
+                return name
+    else
+        a.shared[h] := []
     while length(a.rodata) mod align <> 0 do
         add(var a.rodata, Byte(0))
     let name := newLabel(a, "D")
     a.dataLabels[name] := length(a.rodata)
     for b in value do
         add(var a.rodata, b)
-    a.strings[k] := name
+    add(var a.shared[h], name)
     return name
 
 { Adds data under the label `name`, which code may already refer to. }
