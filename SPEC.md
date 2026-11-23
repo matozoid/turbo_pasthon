@@ -1427,7 +1427,8 @@ unsafe procedure fill(s: Ptr[SdlSurface])
   allocates nothing.
 - Blocks of up to 256 bytes come from free lists, one per multiple of 8 bytes, refilled
   from 64 KB chunks of libc `malloc` that are never given back; larger blocks use
-  `malloc`/`free` directly. If `malloc` fails, the program prints
+  `malloc`/`free` directly. Checked builds use `malloc`/`free` for every block, so
+  memory checkers such as valgrind see each one. If `malloc` fails, the program prints
   `panic: out of memory` to stderr and exits with status 70.
 - Refcounts are **not atomic**. Every heap object belongs to exactly one thread (§11.2).
 

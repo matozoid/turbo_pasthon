@@ -15,10 +15,7 @@ where it is and how much it matters.
 - **Small blocks are 8 mod 16 aligned.** The small-block allocator (`rtMemory`) starts
   blocks at chunk + 8 in steps of 8, where malloc gave 16. Matters only if a block's
   payload goes to C code that needs 16-byte alignment (SSE, `long double`); no program
-  found that does.
-- **Valgrind can't see bugs in small blocks.** Use after free and leaks of blocks up to
-  256 bytes land in live chunk memory, so the tests' `$VALGRIND` runs miss them. Option:
-  plain malloc in checked builds (slower checked builds, less code), or a build switch.
+  found that does. Unchecked builds only.
 - **The leak report scans `.sites` linearly per leaked block** (`rtLeak`). Slow only for
   very large reports.
 - **`rt_hash` accepting 0 may be dead code**: unions and records holding them aren't

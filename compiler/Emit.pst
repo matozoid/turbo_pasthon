@@ -6245,9 +6245,16 @@ procedure rtAlloc(g: ref Em)
 
 { rax := rdi bytes of memory, which `rt_free` takes back. Up to SmallMax bytes come from
   the free list of their multiple of 8 bytes; if it is empty, from the current chunk.
-  Larger ones come from malloc. Running out of memory is fatal. }
+  Larger ones come from malloc, and so do all in a checked build: valgrind then sees
+  each block on its own. Running out of memory is fatal. }
 procedure rtMemory(g: ref Em)
     let a := g.a
+    if g.checked then
+        ccall(g, "malloc")
+        testR(a, Rax, Rax)
+        jcc(a, "e", label: runtime(g, "rt_oom"))
+        ret(a)
+        return
     let l := labels(a, "m", 4)
     let big := l[0]
     let carve := l[1]
@@ -6302,6 +6309,10 @@ procedure rtMemory(g: ref Em)
 { Takes back the rsi bytes of memory at rdi, from `rt_memory`. }
 procedure rtFree(g: ref Em)
     let a := g.a
+    if g.checked then
+        ccall(g, "free")
+        ret(a)
+        return
     let big := newLabel(a, "fr")
     cmpImm(a, Rsi, value: SmallMax)
     jcc(a, "a", label: big)
@@ -6323,12 +6334,15 @@ procedure rtFree(g: ref Em)
 procedure rtGrow(g: ref Em)
     let a := g.a
     let small := newLabel(a, "gr")
-    cmpImm(a, Rdx, value: SmallMax)
-    jcc(a, "be", label: small)
-    ccall(g, "realloc")  { both large }
+    if not g.checked then
+        cmpImm(a, Rdx, value: SmallMax)
+        jcc(a, "be", label: small)
+    ccall(g, "realloc")  { both large, or a checked build }
     testR(a, Rax, Rax)
     jcc(a, "e", label: runtime(g, "rt_oom"))
     ret(a)
+    if g.checked then
+        return
     label(a, small)
     let saved := [Rbx, R12, R13]
     pushAll(a, saved)
