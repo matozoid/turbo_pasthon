@@ -23,7 +23,9 @@ where it is and how much it matters.
 - **The leak report scans `.sites` linearly per leaked block** (`rtLeak`). Slow only for
   very large reports.
 - **`rt_hash` accepting 0 may be dead code**: unions and records holding them aren't
-  `Hashable` (E0700). Not checked whether a user `hash` can reach it.
+  `Hashable` (E0700). Not checked whether a user `hash` can reach it. It returns
+  `FnvOffset` unmixed, which is negative: if unions ever become `Hashable`, it needs the
+  mix, or `rehash` drops such an entry (it takes a negative hash for a removed one).
 
 ## Code generator
 
