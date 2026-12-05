@@ -2262,8 +2262,32 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    directory and the units they use (`pst index`, `pst query`, the MCP tools, the language
    server's references, rename and workspace symbols, §15.5) sees the host target's files
    only, next to the generic ones.
+   A request that starts in a platform file of another target (`pst query def
+   OS.windows.pst:12:5`, references or rename from that file) answers for that file and
+   its own target alone.
    Not yet: architecture variants (`X.linux-x86_64.pst`), checking that the platform
    files of a unit export the same signatures, and renaming a name in all of them at once.
+8. Units in subdirectories, as Free Pascal's wildcard unit paths (`-Fu.../units/*`): no
+   search-path configuration and no dotted unit names. Where §3.5 looks in the directory
+   of the file that names `X`, `uses X` instead looks through the whole tree under the
+   root: the directory of the program being built, or for a unit checked on its own (`pst
+   check`, the language server) the nearest directory above it that holds a `program`,
+   else its own directory. A subdirectory that holds a `program` of its own is another
+   root and isn't searched, nor are hidden directories. The same goes for the standard
+   units (`std/text/Strings.pst`), each library's `lib/NAME/` and a repository's tree.
+   ```
+   game/
+     Game.pst          { program Game }
+     ui/Button.pst     { uses Sprites }
+     gfx/Sprites.pst
+     net/Socket.linux.pst
+     net/Socket.windows.pst
+   ```
+   Unit names are already global (§3.5), so where a file is in the tree never changes
+   what it is called, and moving it changes no `uses`. Two files for `X` in one tree (two
+   `X.pst`, or two `X.T.pst` for one target) are `E0102` when `X` is used, naming both.
+   In item 7, the tree takes the place of the file's own directory. A unit's platform
+   files, and its `X.pst` if it has one, must be in one directory, else `E0102`.
 
 ---
 
