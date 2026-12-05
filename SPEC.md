@@ -2294,10 +2294,12 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    (`pst check`, the language server) gives the same answer as in a program that uses
    it, unless that program chooses another source.
    A unit's users can now be in other directories, so whatever looks for them works over
-   a tree: `pst test`, `pst fmt`, `pst index` and `pst query` take `-r` to
-   go into subdirectories of the directory they are given, and the language server and
-   the MCP tools search the whole workspace folder (`--root`), for references, callers,
-   rename and workspace symbols.
+   a tree. `pst test`, `pst fmt`, `pst index` and `pst query` take `-r` to go into
+   subdirectories of the directory they are given; a `pst query` at a position (`refs`,
+   `callers`, `impls`, `instances`) then searches from the current directory, not the
+   file's. The language server searches the workspace folder the client sends in
+   `initialize` (else the file's directory, as today), and the MCP tools their `--root`,
+   for references, callers, rename and workspace symbols.
 
 ---
 
