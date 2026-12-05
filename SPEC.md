@@ -2267,27 +2267,30 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    its own target alone.
    Not yet: architecture variants (`X.linux-x86_64.pst`), checking that the platform
    files of a unit export the same signatures, and renaming a name in all of them at once.
-8. Units in subdirectories, as Free Pascal's wildcard unit paths (`-Fu.../units/*`): no
-   search-path configuration and no dotted unit names. Where §3.5 looks in the directory
-   of the file that names `X`, `uses X` instead looks through the whole tree under the
-   root: the directory of the program being built, or for a unit checked on its own (`pst
-   check`, the language server) the nearest directory above it that holds a `program`,
-   else its own directory. A subdirectory that holds a `program` of its own is another
-   root and isn't searched, nor are hidden directories. The same goes for the standard
-   units (`std/text/Strings.pst`), each library's `lib/NAME/` and a repository's tree.
+8. Units in subdirectories, named where they are used, as Delphi's `uses Sprites in
+   'gfx\Sprites.pas'`: no search through directories, no project root, no configuration.
+   `uses X from` also takes a directory: a source without a scheme is a path, relative
+   (`"gfx"`, `"../gfx"`) or absolute. It takes `X.pst` (or `X.T.pst`, item 7) from that
+   directory, with no `git` step. A repository then needs its scheme:
+   `"https://github.com/someone/pasthon-x@v1.0"`, or `"file:///path/repo@v1"` for a local
+   one; §3.5's scheme-less URLs and plain absolute repository paths go. In the release
+   between, a scheme-less source with an `@` is still a URL, with a warning to add
+   `https://`.
+   ```pascal
+   program Game              { game/Game.pst }
+   uses Button from "ui", Sprites from "gfx"
+
+   unit Button               { game/ui/Button.pst }
+   uses Sprites from "../gfx"
    ```
-   game/
-     Game.pst          { program Game }
-     ui/Button.pst     { uses Sprites }
-     gfx/Sprites.pst
-     net/Socket.linux.pst
-     net/Socket.windows.pst
-   ```
-   Unit names are already global (§3.5), so where a file is in the tree never changes
-   what it is called, and moving it changes no `uses`. Two files for `X` in one tree (two
-   `X.pst`, or two `X.T.pst` for one target) are `E0102` when `X` is used, naming both.
-   In item 7, the tree takes the place of the file's own directory. A unit's platform
-   files, and its `X.pst` if it has one, must be in one directory, else `E0102`.
+   The path is relative to the file the string is written in, so a `Deps`-style unit
+   (§3.5) can list a project's directories in one place, relative to itself. `uses X`
+   without `from` is unchanged. The rules for units from elsewhere (§3.5) hold as they
+   are: the program decides when units disagree, and two different sources for `X` are
+   `E0112`. Two paths to the same file, after resolving symlinks, are one source. Every
+   file names where its units are, so a unit checked on its own (`pst check`, the language
+   server) gives the same answer as in any program that uses it.
+   `pst test DIR` and `pst fmt DIR` take `-r` to go into subdirectories as well.
 
 ---
 
