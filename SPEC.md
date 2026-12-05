@@ -1722,6 +1722,7 @@ except for adding a trailing comma to a broken group and rewriting `else` + `if`
 Intended for human editors. (AI agents should use `pst mcp` (§15.7) or `pst query` (§15.5).)
 Built into the `pst` executable, so it is always the same version as the compiler and uses
 the same front end. JSON-RPC over stdio, LSP 3.17. It has no dependencies beyond the compiler.
+Planned: `pst lsp [--root DIR]`, finding its root as `pst mcp` does (§18a item 8).
 Editor setup: `docs/lsp4ij.md` (IntelliJ IDEA and other JetBrains IDEs) and `docs/vscode.md`
 (VS Code, with the extension in `editors/vscode`).
 
@@ -1962,7 +1963,7 @@ So far `pst mcp [--root DIR]` has `pst_check`, `pst_symbols`, `pst_index`, `pst_
 one JSON-RPC message per line and answers `initialize`, `ping`, `tools/list` and
 `tools/call`; notifications are ignored. It runs in the root (by default the current
 directory), so paths are relative to it, and it reads the files from disk on every call,
-so it needs no watching.
+so it needs no watching. Planned: without `--root`, the client's `roots` (§18a item 8).
 
 - Each tool's result is one text item holding the JSON that `pst query` or `pst index`
   prints for it (§15.5). `pst_hover` is `pst query hover`; `pst_symbols` takes a file or
@@ -2297,9 +2298,16 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    a tree. `pst test`, `pst fmt`, `pst index` and `pst query` take `-r` to go into
    subdirectories of the directory they are given; a `pst query` at a position (`refs`,
    `callers`, `impls`, `instances`) then searches from the current directory, not the
-   file's. The language server searches the workspace folder the client sends in
-   `initialize` (else the file's directory, as today), and the MCP tools their `--root`,
-   for references, callers, rename and workspace symbols.
+   file's. The language server and the MCP tools search their root, for references,
+   callers, rename and workspace symbols. Both find it the same way:
+   1. `--root DIR`, which `pst lsp` takes as well as `pst mcp`;
+   2. else the folder the client sends: the language server's `workspaceFolders` (or
+      `rootUri`) in `initialize`, the first of the MCP client's `roots` (asked for with
+      `roots/list` when the client says it has them);
+   3. else the current directory for `pst mcp`, and for `pst lsp` the directory of each
+      file, as today.
+   The language server follows `workspace/didChangeWorkspaceFolders` and the MCP server
+   `notifications/roots/list_changed`, unless `--root` was given.
 
 ---
 
