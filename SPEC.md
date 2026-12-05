@@ -2119,7 +2119,7 @@ already has a lexical error are not reported.
 | `E0109` | name not exported by its unit |
 | `E0110` | unqualified name ambiguous between used units (fix: qualify) |
 | `E0111` | `This` outside a trait |
-| `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, or `X` is already loaded from elsewhere |
+| `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, the directory doesn't exist (planned, §18a item 8), or `X` is already loaded from elsewhere |
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |
@@ -2273,9 +2273,10 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    (`"gfx"`, `"../gfx"`) or absolute. It takes `X.pst` (or `X.T.pst`, item 7) from that
    directory, with no `git` step. A repository then needs its scheme:
    `"https://github.com/someone/pasthon-x@v1.0"`, or `"file:///path/repo@v1"` for a local
-   one; §3.5's scheme-less URLs and plain absolute repository paths go. In the release
-   between, a scheme-less source with an `@` is still a URL, with a warning to add
-   `https://`.
+   one; §3.5's scheme-less URLs and plain absolute repository paths go, with no
+   transition (nothing outside this repository is written in Pasthon yet). A directory
+   that doesn't exist is `E0112`, with a hint to add a scheme when the source has an `@`;
+   a directory without `X.pst` (or `X.T.pst`) is `E0102`.
    ```pascal
    program Game              { game/Game.pst }
    uses Button from "ui", Sprites from "gfx"
@@ -2287,10 +2288,16 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    (§3.5) can list a project's directories in one place, relative to itself. `uses X`
    without `from` is unchanged. The rules for units from elsewhere (§3.5) hold as they
    are: the program decides when units disagree, and two different sources for `X` are
-   `E0112`. Two paths to the same file, after resolving symlinks, are one source. Every
-   file names where its units are, so a unit checked on its own (`pst check`, the language
-   server) gives the same answer as in any program that uses it.
-   `pst test DIR` and `pst fmt DIR` take `-r` to go into subdirectories as well.
+   `E0112`. A relative path the program chooses is resolved against the program's file
+   before it holds for other units. Two paths to the same file, after resolving symlinks,
+   are one source. Every file names where its units are, so a unit checked on its own
+   (`pst check`, the language server) gives the same answer as in a program that uses
+   it, unless that program chooses another source.
+   A unit's users can now be in other directories, so whatever looks for them works over
+   a tree: `pst test`, `pst fmt`, `pst index` and `pst query` take `-r` to
+   go into subdirectories of the directory they are given, and the language server and
+   the MCP tools search the whole workspace folder (`--root`), for references, callers,
+   rename and workspace symbols.
 
 ---
 
