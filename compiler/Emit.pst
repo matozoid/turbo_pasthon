@@ -332,6 +332,9 @@ type
         siteLabels: Map[String, String]
         { The runtime calls that record their place (`callRuntime`), in code order. }
         callSites: List[CallSite]
+        { The ids of the constants kept in globals whose values are reference counted
+          (`constValue`), in the order of their first use in the code. }
+        consts: List[Integer]
         { The path that `place` shows for each file. }
         placePaths: Map[String, String]
         { Source text per file, for `text`. }
@@ -1273,6 +1276,7 @@ export function build(result: Checked, checked: Boolean := true, tests: Boolean 
         siteLine: -1,
         siteLabels: [:],
         callSites: [],
+        consts: [],
         placePaths: [:],
         bad: false,
     ))
@@ -3139,16 +3143,75 @@ procedure element(g: ref Em, blk, index: Integer, span: Span)
     add(a, index, blk)
     lea(a, Rax, index, disp: Elems)
 
+{ Whether `e` is as cheap to compute at each use as to keep: a literal without
+  placeholders, a name, or arithmetic on those. }
+function plainValue(e: Expr): Boolean
+    case e of
+        IntLit(_): return true
+        RealLit(_): return true
+        CharLit(_): return true
+        BoolLit(_): return true
+        StringLit(_): return true
+        Name(_): return true
+        Paren(x): return plainValue(x.inner)
+        Unary(x): return x.op <> "try" and plainValue(x.operand)
+        Binary(x): return plainValue(x.left) and plainValue(x.right)
+        else: return false
+
+{ Whether `e` is a literal or a name, which need no block of their own. }
+function atomValue(e: Expr): Boolean
+    case e of
+        Paren(x): return atomValue(x.inner)
+        Unary(_): return false
+        Binary(_): return false
+        else: return plainValue(e)
+
+{ rax := the value of the constant `sym`, of type `t`, owned (SPEC §5.1). A plain value
+  is computed where it is used. Any other, a call, a list or map, a record, text with
+  placeholders, is built at its first use and kept in the global `const/ID`, with the
+  global `const?/ID` saying that it is there: a table that many routines share is built
+  once, not at every use. The kept reference is released before the leak report
+  (`rtLeak`). }
+procedure constValue(g: ref Em, sym: ref Symbol, cd: ConstDecl, t: Type)
+    let a := g.a
+    let outer := g.f.file
+    let counted := managed(g, t)
+    if plainValue(cd.value) and (atomValue(cd.value) or not counted) then
+        g.f.file := sym.file
+        expr(g, cd.value)
+        g.f.file := outer
+        return
+    let value := "const/{sym.id}"
+    let flag := "const?/{sym.id}"
+    let have := newLabel(a, "const")
+    let done := newLabel(a, "const")
+    loadGlobal(a, Rax, name: flag)
+    testR(a, Rax, Rax)
+    jcc(a, "ne", label: have)
+    g.f.file := sym.file
+    expr(g, cd.value)
+    g.f.file := outer
+    if g.bad then
+        return
+    storeGlobal(a, value, src: Rax)
+    movImm(a, Rcx, value: 1)
+    storeGlobal(a, flag, src: Rcx)
+    jmp(a, done)
+    label(a, have)
+    loadGlobal(a, Rax, name: value)
+    label(a, done)
+    if counted then
+        if not (sym.id in g.consts) then
+            add(var g.consts, sym.id)
+        retain(g)
+
 procedure loadSym(g: ref Em, sym: ref Symbol, e: Expr)
     let a := g.a
     let span := exprSpan(e)
     if sym.kind = Kind.ConstSym then
         case sym.node of
             ConstDecl(cd):
-                let outer := g.f.file
-                g.f.file := sym.file
-                expr(g, cd.value)
-                g.f.file := outer
+                constValue(g, sym, cd, t: typeOfExpr(g, e))
             else:
                 unsupported(g, span, "this name")
         return
@@ -6491,6 +6554,22 @@ procedure rtLeak(g: ref Em)
     let l := labels(a, "lk", 13)
     let byKey := l[0]
     let byCount := l[1]
+    if length(g.consts) > 0 then
+        { The constants kept in globals hold blocks that aren't leaks: they are released
+          first, and the program ends as usual when nothing else is alive. A constant is
+          marked as not built before its release, in case a `destroy` hook uses it. }
+        let leaks := newLabel(a, "lk")
+        for id in g.consts do
+            loadGlobal(a, Rdi, name: "const/{id}")
+            xor32(a, Rcx, Rcx)
+            storeGlobal(a, "const?/{id}", src: Rcx)
+            release(g, Rdi)
+        loadGlobal(a, Rcx, name: "blocks")
+        testR(a, Rcx, Rcx)
+        jcc(a, "ne", label: leaks)
+        xor32(a, Rdi, Rdi)
+        exitProgram(g)
+        label(a, leaks)
     movImm(a, Rdi, value: 2)
     leaData(a, Rsi, label: cText(g, "leak: %ld blocks still alive at exit\n"))
     loadGlobal(a, Rdx, name: "blocks")

@@ -866,6 +866,11 @@ const
     Origin = Point(x: 0.0, y: 0.0)
 ```
 The value must be computable at compile time. The type is inferred.
+A constant has one value: one that isn't a literal, a name or arithmetic on those (a
+call, a list, map or record, text with placeholders) is built when it is first used and
+kept, so a table that many routines share costs its construction once, and a function
+in its value runs at most once. A copy of it that is changed leaves the constant as it
+is, as for any value (§4.6).
 `const` sections are only allowed at top level, never inside functions (`E0202`). Use `let` there.
 
 ### 5.2 Local variables
@@ -1544,6 +1549,8 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
     `chunkNext`, `chunkEnd`, `chunks`);
   - the drain queue of releases (`pending`, `draining`);
   - the place a panic in a standard unit shows as its caller (`caller`, §12);
+  - the constants that are built at their first use (§5.1) and the marks that say they
+    are (`const/N`, `const?/N`);
   - in checked builds, the live-block list and count (`live`, `blocks`) and the current
     allocation site (`site`);
   - the alternate signal stack that reports stack overflow (`guardStack`, P0013), which
