@@ -2301,13 +2301,21 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    file's. The language server and the MCP tools search their root, for references,
    callers, rename and workspace symbols. Both find it the same way:
    1. `--root DIR`, which `pst lsp` takes as well as `pst mcp`;
-   2. else the folder the client sends: the language server's `workspaceFolders` (or
-      `rootUri`) in `initialize`, the first of the MCP client's `roots` (asked for with
-      `roots/list` when the client says it has them);
-   3. else the current directory for `pst mcp`, and for `pst lsp` the directory of each
-      file, as today.
-   The language server follows `workspace/didChangeWorkspaceFolders` and the MCP server
-   `notifications/roots/list_changed`, unless `--root` was given.
+   2. else the folder the client sends. The language server takes `workspaceFolders` (or
+      `rootUri`) from `initialize`; a file's root is the deepest of them that holds it.
+      The MCP server asks for `roots/list` after `notifications/initialized` when the
+      client says it has `roots`, and takes the first `file://` one; tool calls that come
+      before the answer wait for it, for at most a second;
+   3. else (no folders, an empty or unusable list, no answer in time, or a file outside
+      every folder) the current directory for `pst mcp`, and for `pst lsp` the
+      directory of the file, as today.
+   The language server announces `workspace.workspaceFolders` (`supported`,
+   `changeNotifications`) in its capabilities and follows
+   `workspace/didChangeWorkspaceFolders`, unless `--root` was given. The MCP server keeps
+   the first root it gets and ignores `notifications/roots/list_changed`: its paths, the
+   files it may write and its paging cursors stay put for the session. It answers no
+   message that is a response (the client's answer to `roots/list`), rather than ignoring
+   only notifications (§15.7).
 
 ---
 
