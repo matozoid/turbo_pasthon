@@ -2235,6 +2235,22 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    then `{ }` comments. Done (§2.3, §2.4, §2.7): the bracket forms, which std and the
    compiler use, and `{ }` comments and `{ end if }` markers. The brace literals are gone.
    Finished: std and the compiler use `{ }` comments and markers, and `#` is gone.
+7. Platform units, as Free Pascal's `rtl/linux`, `rtl/win64`: no conditional compilation.
+   A unit that differs per platform keeps one file per platform in a subdirectory named
+   after the target OS (`linux`, `win64`, `darwin`, Free Pascal's names), with the same
+   unit name in each:
+   ```
+   std/
+     Paths.pst         { the same on every platform }
+     linux/OS.pst      { libc.so.6, glibc struct offsets }
+     win64/OS.pst      { kernel32, msvcrt }
+   ```
+   `pst --target T` builds for `T` (default: the host). At each place `uses X` looks
+   (§3.5: the standard units, the file's own directory, the libraries, a repository's
+   root), it tries `T/X.pst` before `X.pst`. The language server checks against the host
+   target. Code the variants share goes in a unit of its own that each of them uses.
+   Not yet: architecture subdirectories (`linux/x86_64/`), and checking that the
+   variants of a unit export the same signatures.
 
 ---
 
