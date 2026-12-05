@@ -2350,6 +2350,34 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    query` take `-r`, and the language server and the MCP server search their root, which
    both find the same way: `--root`, else the client's folders, else today's defaults.
 
+9. Rebinding a parameter: `var x := x`, where `x` is a value parameter of the routine,
+   declares a variable `x` that starts as the argument and stands for the name from
+   there on, so a routine that changes its argument needs no second name (`var graph :=
+   given`). It is the one exception to `E0205` (§5.2): the parameter itself stays
+   immutable (`E0340`), the change is marked with `var`, and the copy is a line of the
+   code.
+   ```pascal
+   function withVertex(graph: Graph, way: Way): Graph
+       var graph := graph
+       replace(var graph, way)
+       return graph
+   ```
+   - Only this form, as a statement of the routine's body itself, not inside a block of
+     an `if`, a loop or a `case`: the name then means one thing up to that line and
+     one thing after it. `let x := x`, a type (`var x: T := x`), another value (`var x :=
+     f(x)`), a `var` parameter (it is a variable already) and a second rebinding of the
+     same name stay `E0205`.
+   - The caller never sees the variable: only `var x: T` changes the caller's variable.
+   - `requires` and `ensures` are part of the signature, so `x` in them is the
+     parameter: the value the caller passed.
+   - A lambda has no statements, so its parameters can't be rebound; one that captures
+     the variable copies the value it has then, as for any `var` (`E0341` stays).
+   - The parameter and the variable are two symbols for the tools: definition, hover and
+     references on a use lead to the one it means, and renaming either leaves valid
+     code (the line becomes an ordinary `var` with another name).
+   One step: the old form stays valid, so nothing moves over; the compiler may use it
+   once a seed release knows it.
+
 ---
 
 ## 19. Complete example
