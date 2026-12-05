@@ -5,7 +5,7 @@ unit Query
   server, with positions as SPEC §15.1 gives them and paths relative to the current
   directory. }
 
-uses IO, OS, Strings, Source, Symbols, Types, Typecheck, PosixPaths, Json, Lsp, Explain
+uses IO, OS, Strings, Source, Symbols, Resolve, Types, Typecheck, PosixPaths, Json, Lsp, Explain
 
 const
     Schema = "pst-query/1"
@@ -30,25 +30,70 @@ export function parsePosition(text: String): Result[Pair[String, List[Integer]],
         file := "{file}:{parts[i]}"
     return Ok(Pair(first: absolute(file), second: nums))
 
-{ `path`, or the `.pst` files in it if it's a directory, sorted. }
-export function pstFiles(path: String): Result[List[String], String]
+{ `path`, or the `.pst` files in it if it's a directory, sorted. With `recursive`, those
+  of its subdirectories follow, in the order of their names; directories whose names start
+  with `.` are left out, and so is one that was already listed (a link back up the tree). }
+export function pstFiles(path: String, recursive: Boolean := false): Result[List[String], String]
     if not isDir(path) then
         return Ok([path])
-    case listDir(path) of
-        Ok(names):
-            var sorted := names.value
-            sort(var sorted)
+    var files: List[String] := []
+    var seen: Set[String] := []
+    case walk(path, recursive: recursive, files: var files, seen: var seen) of
+        Ok(_):
+            return Ok(files)
+        Err(e):
+            return Err(e.error)
+
+{ Adds the `.pst` files of the directory `dir` to `files`, then with `recursive` those of
+  its subdirectories. }
+function walk(
+    dir: String,
+    recursive: Boolean,
+    var files: List[String],
+    var seen: Set[String],
+): Result[Integer, String]
+    var names: List[String] := []
+    case listDir(dir) of
+        Ok(found):
+            names := found.value
+        Err(e):
+            return Err(e.error)
+    sort(var names)
+    for name in names do
+        if endsWith(name, suffix: ".pst") then
+            add(var files, PosixPaths.normalize(join(dir, b: name)))
+    if not recursive then
+        return Ok(0)
+    add(var seen, realPath(dir).getOr(absolute(dir)))
+    for name in names do
+        let sub := join(dir, b: name)
+        if startsWith(name, prefix: ".") or not isDir(sub) then
+            continue
+        if realPath(sub).getOr(absolute(sub)) in seen then
+            continue
+        { A subdirectory that can't be read is left out. }
+        _ := walk(sub, recursive: recursive, files: var files, seen: var seen)
+    return Ok(0)
+
+{ `pstFiles` for what works over the files of a directory and the units they use (SPEC
+  §15.5): without the platform files of other targets than the host's. A file named itself
+  is kept. }
+export function unitFiles(path: String, recursive: Boolean := false): Result[List[String], String]
+    case pstFiles(path, recursive: recursive) of
+        Ok(found):
+            if not isDir(path) then
+                return Ok(found.value)
             var files: List[String] := []
-            for name in sorted do
-                if endsWith(name, suffix: ".pst") then
-                    add(var files, PosixPaths.normalize(join(path, b: name)))
+            for f in found.value do
+                if not isForeign(f) then
+                    add(var files, f)
             return Ok(files)
         Err(e):
             return Err(e.error)
 
 { A server with the files as its open documents, read from disk. }
 export function serverFor(stdDir: String, files: List[String]): Result[Server, String]
-    var s := Server(stdDir: stdDir, texts: [:], uris: [:], down: false)
+    var s := newServer(stdDir)
     for file in files do
         case readFile(file) of
             Ok(text):
@@ -145,16 +190,26 @@ function named(k: Kind): Boolean
     ] or isRoutine(k)
 
 { The position of the definition that `name` means, `name`, `Unit.name` or `Type.name`,
-  searched in the `.pst` files of the current directory and the units they use. }
-export function findName(name: String, stdDir: String): Result[String, String]
-    case findNames(name, stdDir: stdDir, overloads: false) of
+  searched in the `.pst` files of the current directory (with `recursive`, of its
+  subdirectories too) and the units they use. }
+export function findName(
+    name: String,
+    stdDir: String,
+    recursive: Boolean := false,
+): Result[String, String]
+    case findNames(name, stdDir: stdDir, overloads: false, recursive: recursive) of
         Ok(found):
             return Ok(found.value[0])
         Err(e):
             return Err(e.error)
 
 { The definitions `findName` finds, or with `overloads` the overloads of one routine. }
-function findNames(name: String, stdDir: String, overloads: Boolean): Result[List[String], String]
+function findNames(
+    name: String,
+    stdDir: String,
+    overloads: Boolean,
+    recursive: Boolean := false,
+): Result[List[String], String]
     let parts := split(name, sep: ".")
     if length(parts) > 2 then
         return Err("expected NAME, Unit.NAME or Type.NAME, got '{name}'")
@@ -163,13 +218,13 @@ function findNames(name: String, stdDir: String, overloads: Boolean): Result[Lis
     if length(parts) = 2 then
         qualifier := parts[0]
     var paths: List[String] := []
-    case pstFiles(".") of
+    case unitFiles(".", recursive: recursive) of
         Ok(f):
             for x in f.value do
                 add(var paths, absolute(x))
         Err(e):
             return Err(e.error)
-    var s := Server(stdDir: stdDir, texts: [:], uris: [:], down: false)
+    var s := newServer(stdDir)
     case serverFor(stdDir, paths) of
         Ok(made):
             s := made.value
@@ -218,18 +273,27 @@ function findNames(name: String, stdDir: String, overloads: Boolean): Result[Lis
     return Ok(found)
 
 { The file, line and column of `position`: `file:line:col`, or a symbol's name. }
-export function locate(position: String, stdDir: String): Result[Pair[String, List[Integer]], String]
+export function locate(
+    position: String,
+    stdDir: String,
+    recursive: Boolean := false,
+): Result[Pair[String, List[Integer]], String]
     if length(split(position, sep: ":")) = 1 then
-        case findName(position, stdDir: stdDir) of
+        case findName(position, stdDir: stdDir, recursive: recursive) of
             Ok(at):
                 return parsePosition(at.value)
             Err(e):
                 return Err(e.error)
     return parsePosition(position)
 
-{ `file` and the other `.pst` files of its directory, where references are searched. }
-export function neighbours(file: String): Result[List[String], String]
-    case pstFiles(dirname(file)) of
+{ Where the references to what is at a position in `file` are searched: `file` and the
+  other `.pst` files of its directory, or with `recursive` those of the current directory
+  and its subdirectories. A platform file of another target than the host's is searched
+  alone, for its own target (SPEC §3.5). }
+export function neighbours(file: String, recursive: Boolean := false): Result[List[String], String]
+    if isForeign(file) then
+        return Ok([file])
+    case unitFiles(if recursive then "." else dirname(file), recursive: recursive) of
         Ok(f):
             var files: List[String] := []
             for x in f.value do
@@ -242,10 +306,15 @@ export function neighbours(file: String): Result[List[String], String]
 
 { The answer to `def`, `refs`, `type`, `hover`, `complete`, `impls`, `callers` or
   `callees` at a position, or an error. }
-export function queryAt(request: String, position: String, stdDir: String): Result[String, String]
+export function queryAt(
+    request: String,
+    position: String,
+    stdDir: String,
+    recursive: Boolean := false,
+): Result[String, String]
     var positions := [position]
     if request <> "complete" and length(split(position, sep: ":")) = 1 then
-        case findNames(position, stdDir: stdDir, overloads: true) of
+        case findNames(position, stdDir: stdDir, overloads: true, recursive: recursive) of
             Ok(found):
                 positions := found.value
             Err(e):
@@ -254,7 +323,7 @@ export function queryAt(request: String, position: String, stdDir: String): Resu
     var items: List[String] := []
     var seen: Set[String] := []
     for at in positions do
-        case queryItems(request, position: at, stdDir: stdDir) of
+        case queryItems(request, position: at, stdDir: stdDir, recursive: recursive) of
             Ok(r):
                 key := r.value.first
                 for item in r.value.second do
@@ -270,13 +339,14 @@ function queryItems(
     request: String,
     position: String,
     stdDir: String,
+    recursive: Boolean,
 ): Result[Pair[String, List[String]], String]
     var file := ""
     var line := 0
     var col := 0
     var at: Result[Pair[String, List[Integer]], String] := parsePosition(position)
     if request <> "complete" then
-        at := locate(position, stdDir: stdDir)
+        at := locate(position, stdDir: stdDir, recursive: recursive)
     case at of
         Ok(p):
             file := p.value.first
@@ -284,16 +354,16 @@ function queryItems(
             col := p.value.second[1]
         Err(e):
             return Err(e.error)
-    { References, implementations and callers are searched in every file of the directory,
-      and the units they use. }
+    { References, implementations and callers are searched in every file of the directory
+      (with `recursive`, of the current directory and below), and the units they use. }
     var files := [file]
     if request in ["refs", "impls", "callers", "instances"] then
-        case neighbours(file) of
+        case neighbours(file, recursive: recursive) of
             Ok(f):
                 files := f.value
             Err(e):
                 return Err(e.error)
-    var s := Server(stdDir: stdDir, texts: [:], uris: [:], down: false)
+    var s := newServer(stdDir)
     case serverFor(stdDir, files) of
         Ok(made):
             s := made.value
@@ -427,7 +497,7 @@ export function querySymbols(
     for f in files do
         add(var paths, absolute(f))
         add(var wantFile, absolute(f))
-    var s := Server(stdDir: stdDir, texts: [:], uris: [:], down: false)
+    var s := newServer(stdDir)
     case serverFor(stdDir, paths) of
         Ok(made):
             s := made.value
@@ -470,7 +540,7 @@ export function queryIndex(files: List[String], stdDir: String): Result[String, 
     for f in files do
         add(var paths, absolute(f))
         add(var wantFile, absolute(f))
-    var s := Server(stdDir: stdDir, texts: [:], uris: [:], down: false)
+    var s := newServer(stdDir)
     case serverFor(stdDir, paths) of
         Ok(made):
             s := made.value

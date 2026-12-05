@@ -4,10 +4,10 @@ program Pst
   `query`, `index`, and the `tokens` and `ast` dumps. The standard units are found in
   `units` next to the executable. }
 
-uses IO, OS, Strings, Source, Ast, Diagnostics, Typecheck, Emit, Fmt, Lsp, Mcp, Query, PosixPaths, LexDump, AstDump
+uses IO, OS, Strings, Source, Ast, Diagnostics, Resolve, Typecheck, Emit, Fmt, Lsp, Mcp, Query, PosixPaths, LexDump, AstDump
 
 const
-    Usage = "usage: pst check FILE [--json]\n       pst build FILE [-o OUT] [--unchecked] [--json]\n       pst run [--unchecked] FILE [-- ARGS]\n       pst test PATH [--filter TEXT] [--timeout SECONDS] [--unchecked] [--json]\n       pst fmt PATH [--check]\n       pst lsp\n       pst mcp [--root DIR]\n       pst query def|refs|type|hover|impls|callers|callees|accepts|instances FILE:LINE:COL|NAME\n       pst query complete FILE:LINE:COL\n       pst query explain CODE\n       pst query symbols [PATH]\n       pst index [PATH]\n       pst tokens FILE\n       pst ast FILE"
+    Usage = "usage: pst check FILE [--target T] [--json]\n       pst build FILE [-o OUT] [--target T] [--unchecked] [--json]\n       pst run [--unchecked] FILE [-- ARGS]\n       pst test PATH [-r] [--filter TEXT] [--timeout SECONDS] [--unchecked] [--json]\n       pst fmt PATH [-r] [--check]\n       pst lsp [--root DIR]\n       pst mcp [--root DIR]\n       pst query def|refs|type|hover|impls|callers|callees|accepts|instances FILE:LINE:COL|NAME [-r]\n       pst query complete FILE:LINE:COL\n       pst query explain CODE\n       pst query symbols [PATH] [-r]\n       pst index [PATH] [-r]\n       pst tokens FILE\n       pst ast FILE"
 
 type
     Options = record
@@ -20,6 +20,12 @@ type
         { Seconds a test may run, or 0 for no limit. }
         timeout: Integer
         check: Boolean
+        { `-r`: the files of subdirectories too. }
+        recursive: Boolean
+        { `--target`, or "" for the file's own or the host's. }
+        target: String
+        { `--root`, or "" without one. }
+        root: String
         rest: List[String]
 
 procedure usage(message: String)
@@ -40,6 +46,9 @@ function parseArgs(a: List[String]): Options
         filter: "",
         timeout: 0,
         check: false,
+        recursive: false,
+        target: "",
+        root: "",
         rest: [],
     )
     if not (o.command in [
@@ -60,9 +69,9 @@ function parseArgs(a: List[String]): Options
         return queryArgs(a, o)
     if o.command = "index" then
         return indexArgs(a, o)
-    if o.command = "mcp" then
-        return mcpArgs(a, o)
-    let dump := o.command in ["tokens", "ast", "fmt", "lsp"]
+    if o.command = "mcp" or o.command = "lsp" then
+        return rootArgs(a, o)
+    let dump := o.command in ["tokens", "ast", "fmt"]
     var i := 1
     while i < length(a) do
         let x := a[i]
@@ -80,6 +89,15 @@ function parseArgs(a: List[String]): Options
             i := i + 1
         else if x = "--check" and o.command = "fmt" then
             o.check := true
+        else if x = "-r" and (o.command = "fmt" or o.command = "test") then
+            o.recursive := true
+        else if x = "--target" and (o.command = "check" or o.command = "build") then
+            if i = length(a) then
+                usage("argument --target: expected one argument")
+            if not (a[i] in Targets) then
+                usage("argument --target: expected one of {join(Targets, sep: ", ")}, got '{a[i]}'")
+            o.target := a[i]
+            i := i + 1
         else if x = "--filter" and o.command = "test" then
             if i = length(a) then
                 usage("argument --filter: expected one argument")
@@ -100,10 +118,7 @@ function parseArgs(a: List[String]): Options
             usage("unrecognized argument '{x}'")
         else
             o.file := x
-    if o.command = "lsp" then
-        if o.file <> "" then
-            usage("unrecognized argument '{o.file}'")
-    else if o.file = "" then
+    if o.file = "" then
         usage("missing FILE or PATH")
     if length(o.rest) > 0 and o.rest[0] = "--" then
         remove(var o.rest, 0)
@@ -115,7 +130,9 @@ function queryArgs(a: List[String], o: Options): Options
     var q := o
     var words: List[String] := []
     for i := 1 to length(a) - 1 do
-        if a[i] <> "--json" then
+        if a[i] = "-r" then
+            q.recursive := true
+        else if a[i] <> "--json" then
             add(var words, a[i])
     if length(words) = 0 then
         usage("missing query")
@@ -155,6 +172,9 @@ function indexArgs(a: List[String], o: Options): Options
     for i := 1 to length(a) - 1 do
         if a[i] = "--json" then
             continue
+        if a[i] = "-r" then
+            q.recursive := true
+            continue
         if startsWith(a[i], prefix: "-") or q.file <> "" then
             usage("unrecognized argument '{a[i]}'")
         q.file := a[i]
@@ -162,16 +182,18 @@ function indexArgs(a: List[String], o: Options): Options
         q.file := "."
     return q
 
-{ The arguments of `pst mcp`: the project root in `file`, by default the current
-  directory. }
-function mcpArgs(a: List[String], o: Options): Options
+{ The arguments of `pst mcp` and `pst lsp`: the root of `--root` in `root`. }
+function rootArgs(a: List[String], o: Options): Options
     var q := o
-    q.file := "."
     var i := 1
     while i < length(a) do
         if a[i] = "--root" and i + 1 < length(a) then
-            q.file := a[i + 1]
+            if a[i + 1] = "" then
+                usage("argument --root: expected a directory")
+            q.root := a[i + 1]
             i := i + 2
+        else if a[i] = "--root" then
+            usage("argument --root: expected one argument")
         else
             usage("unrecognized argument '{a[i]}'")
     return q
@@ -231,12 +253,18 @@ function buildTo(
     out: String,
     asJson: Boolean,
     checked: Boolean,
+    target: String := "",
 ): Boolean
-    let result := typecheck(path, stdDir: stdDir, keep: true)
+    let result := typecheck(path, stdDir: stdDir, keep: true, target: target)
     let ds := result.resolved.checker.diagnostics
     if hasErrors(ds) then
         forget(result)
         report(ds, asJson: asJson)
+        return false
+    if result.resolved.checker.target <> HostTarget then
+        forget(result)
+        report(ds, asJson: asJson)
+        writelnErr("pst: error: can't build for {result.resolved.checker.target} yet, only for {HostTarget}; 'pst check --target' checks the code for it")
         return false
     let built := build(result, checked: checked)
     forget(result)
@@ -291,6 +319,13 @@ function testFile(path: String, stdDir: String, o: Options, tmp: String): Tally
         forget(result)
         report(ds, asJson: o.json)
         return tally
+    if isForeign(path) then
+        { A platform file of another target: checked against it, but its tests can't run
+          here. }
+        forget(result)
+        report(ds, asJson: o.json)
+        tally.built := true
+        return tally
     let built := build(result, checked: not o.unchecked, tests: true)
     forget(result)
     report(ds, asJson: o.json)
@@ -340,9 +375,15 @@ function testFile(path: String, stdDir: String, o: Options, tmp: String): Tally
     _ := removeFile(exe)
     return tally
 
-{ `path`, or the `.pst` files in it if it's a directory, sorted. }
-function sourceFiles(path: String): List[String]
-    case pstFiles(path) of
+{ `path`, or the `.pst` files in it if it's a directory, sorted; with `recursive`, those
+  of its subdirectories too. `units` leaves out the platform files of other targets than
+  the host's. }
+function sourceFiles(
+    path: String,
+    recursive: Boolean := false,
+    units: Boolean := false,
+): List[String]
+    case if units then unitFiles(path, recursive: recursive) else pstFiles(path, recursive: recursive) of
         Ok(files):
             return files.value
         Err(e):
@@ -369,7 +410,7 @@ function readSource(path: String): String
 procedure fmtCommand(o: Options)
     var changed := false
     var failed := false
-    for path in sourceFiles(o.file) do
+    for path in sourceFiles(o.file, recursive: o.recursive) do
         let text := readSource(path)
         case format(text, file: path) of
             Ok(f):
@@ -393,7 +434,7 @@ procedure fmtCommand(o: Options)
         exit(1)
 
 procedure testCommand(o: Options, stdDir: String)
-    let files := sourceFiles(o.file)
+    let files := sourceFiles(o.file, recursive: o.recursive)
     var dir := ""
     case tempDir() of
         Ok(d):
@@ -416,8 +457,10 @@ procedure testCommand(o: Options, stdDir: String)
 
 let o := parseArgs(args())
 let stdDir := "{dirName(programPath())}/units"
+if o.target <> "" and isForeign(o.file, target: o.target) then
+    fatal("'{o.file}' is a platform file for {platformOf(o.file)}, not for {o.target}")
 if o.command = "check" then
-    let ds := typecheck(o.file, stdDir: stdDir).resolved.checker.diagnostics
+    let ds := typecheck(o.file, stdDir: stdDir, target: o.target).resolved.checker.diagnostics
     report(ds, asJson: o.json)
     if hasErrors(ds) then
         exit(1)
@@ -425,19 +468,31 @@ else if o.command = "build" then
     var out := o.output
     if out = "" then
         out := stem(o.file)
-    if not buildTo(o.file, stdDir: stdDir, out: out, asJson: o.json, checked: not o.unchecked) then
+    if not buildTo(
+        o.file,
+        stdDir: stdDir,
+        out: out,
+        asJson: o.json,
+        checked: not o.unchecked,
+        target: o.target,
+    ) then
         exit(1)
 else if o.command = "test" then
     testCommand(o, stdDir: stdDir)
 else if o.command = "lsp" then
-    serve(stdDir)
+    if o.root <> "" and not isDir(o.root) then
+        fatal("--root: '{o.root}' is not a directory")
+    serve(stdDir, root: o.root)
 else if o.command = "mcp" then
     let units := absolute(stdDir)
-    case changeDir(o.file) of
-        Ok(_):
-            serveMcp(units)
-        Err(e):
-            fatal(e.error)
+    if o.root = "" then
+        serveMcp(units, rooted: false)
+    else
+        case changeDir(o.root) of
+            Ok(_):
+                serveMcp(units)
+            Err(e):
+                fatal(e.error)
 else if o.command = "fmt" then
     fmtCommand(o)
 else if o.command = "query" then
@@ -447,9 +502,12 @@ else if o.command = "query" then
     else if o.filter = "symbols" then
         if not (isFile(o.file) or isDir(o.file)) then
             fatal("can't read '{o.file}'")
-        result := querySymbols(sourceFiles(o.file), stdDir: stdDir)
+        result := querySymbols(
+            sourceFiles(o.file, recursive: o.recursive, units: true),
+            stdDir: stdDir,
+        )
     else
-        result := queryAt(o.filter, position: o.file, stdDir: stdDir)
+        result := queryAt(o.filter, position: o.file, stdDir: stdDir, recursive: o.recursive)
     case result of
         Ok(text):
             writeln(text.value)
@@ -458,7 +516,7 @@ else if o.command = "query" then
 else if o.command = "index" then
     if not (isFile(o.file) or isDir(o.file)) then
         fatal("can't read '{o.file}'")
-    case queryIndex(sourceFiles(o.file), stdDir: stdDir) of
+    case queryIndex(sourceFiles(o.file, recursive: o.recursive, units: true), stdDir: stdDir) of
         Ok(text):
             writeln(text.value)
         Err(e):

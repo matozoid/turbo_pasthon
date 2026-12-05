@@ -25,9 +25,15 @@ reference; `pst query explain CODE` explains an error code.
   ```
 
 - A program's top-level statements are its main code; there is no `main` routine.
-- A unit from a git repository: `uses Yaml from "github.com/someone/pasthon-yaml@v1.0"`,
-  always with a tag or commit after `@`. Its constants unit (the `Deps` of `uses Deps,
-  Yaml from Deps.Yaml`) needs a name of its own: unit names are global in a program.
+- A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it
+  is written in (`"../gfx"` from a sibling directory). There is no search through
+  subdirectories: every file names where its units are.
+- A unit from a git repository: `uses Yaml from "https://github.com/someone/pasthon-yaml@v1.0"`,
+  always with the scheme (`https://`, `file://`) and a tag or commit after `@`. Its
+  constants unit (the `Deps` of `uses Deps, Yaml from Deps.Yaml`) needs a name of its
+  own: unit names are global in a program.
+- No `#ifdef`: a unit that differs per platform is one file per target, `OS.linux.pst`
+  and `OS.windows.pst`, each starting with `unit OS`.
 
 ## Statements
 

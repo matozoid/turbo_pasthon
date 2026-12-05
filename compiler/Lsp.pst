@@ -5,7 +5,7 @@ unit Lsp
   with the open documents' texts in place of their files, and its diagnostics pushed.
   Requests about a position check the document again, and answer from its symbol index. }
 
-uses IO, OS, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json
+uses IO, OS, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, PosixPaths
 
 type
     export Server = record
@@ -15,6 +15,15 @@ type
         export uris: Map[String, String]
         { Whether `shutdown` came; `exit` then ends with status 0. }
         export down: Boolean
+        { The directory of `--root`, absolute, or "". }
+        export root: String
+        { The client's workspace folders, absolute. }
+        export folders: List[String]
+        { Whether references, callers, rename and workspace symbols also search the files
+          on disk that aren't open: those of the root, or of a document's directory when it
+          has no root. The language server does; `pst query` and the MCP tools open the
+          files they search themselves. }
+        export disk: Boolean
 
     { A check of one open document, with the decoded texts of the units it loaded. }
     export Analysis = record
@@ -28,7 +37,8 @@ type
         export std: Boolean
         export refs: List[Ref]
         export texts: Map[String, Text]
-        { The errors in the open documents. }
+        { The files that were searched, and the errors in them. }
+        export files: List[String]
         export errors: Integer
 
     { A rename's edits: the uses to replace in each file, and the changed files' texts. }
@@ -126,7 +136,7 @@ function hexValue(c: Char): Integer
     return -1
 
 { The path of a `file:` URI, with `%XX` escapes decoded. }
-function pathOf(uri: String): String
+export function pathOf(uri: String): String
     var s := uri
     if startsWith(s, prefix: "file://") then
         s := slice(s, byteLen("file://"), byteLen(s))
@@ -233,6 +243,100 @@ procedure checkAll(s: Server)
             "textDocument/publishDiagnostics",
             params: "\{\"uri\":{uri},\"diagnostics\":[{join(parts, sep: ",")}]}",
         )
+
+{ ----------------------------------------------------------------------- roots }
+
+{ A server without open documents, which searches only the documents opened in it. }
+export function newServer(stdDir: String): Server
+    return Server(
+        stdDir: stdDir,
+        texts: [:],
+        uris: [:],
+        down: false,
+        root: "",
+        folders: [],
+        disk: false,
+    )
+
+{ The root of the file at `path` (SPEC §15.4): `--root`, else the deepest workspace
+  folder that holds it, else "". }
+function rootOf(s: Server, path: String): String
+    if s.root <> "" then
+        return s.root
+    var best := ""
+    for f in s.folders do
+        let inside := path = f or f = "/" or startsWith(path, prefix: "{f}/")
+        if inside and byteLen(f) > byteLen(best) then
+            best := f
+    return best
+
+{ The `.pst` files of the directory `dir`, with `recursive` those below it too (not in
+  directories whose names start with `.`), without the platform files of other targets
+  than the host's. Each directory's files come first, in the order of their names. }
+function filesIn(dir: String, recursive: Boolean, var seen: Set[String]): List[String]
+    var out: List[String] := []
+    var names := listDir(dir).getOr([])
+    sort(var names)
+    for name in names do
+        let path := PosixPaths.normalize(join(dir, b: name))
+        if endsWith(name, suffix: ".pst") and not isForeign(path) and isFile(path) then
+            add(var out, path)
+    if not recursive then
+        return out
+    add(var seen, realPath(dir).getOr(dir))
+    for name in names do
+        let sub := PosixPaths.normalize(join(dir, b: name))
+        if startsWith(name, prefix: ".") or not isDir(sub) then
+            continue
+        if realPath(sub).getOr(sub) in seen then
+            continue
+        for f in filesIn(sub, recursive: true, seen: var seen) do
+            add(var out, f)
+    return out
+
+{ The files to check for a request about the whole of what `path` belongs to: the open
+  documents, then the files of its root and below, or of its directory when it has no
+  root. A platform file of another target than the host's is searched alone, and the
+  others leave such files out (SPEC §3.5). }
+function searched(s: Server, path: String): List[String]
+    var files: List[String] := []
+    if not s.disk then
+        for open, _ in s.texts do
+            add(var files, open)
+        return files
+    if path <> "" and isForeign(path) then
+        return [path]
+    var have: Set[String] := []
+    for open, _ in s.texts do
+        if not isForeign(open) then
+            add(var files, open)
+            add(var have, open)
+    var dirs: List[String] := []
+    var recursive := true
+    if path = "" then
+        { The whole workspace. }
+        if s.root <> "" then
+            add(var dirs, s.root)
+        else
+            dirs := s.folders
+    else
+        let root := rootOf(s, path)
+        if root <> "" then
+            add(var dirs, root)
+        else
+            add(var dirs, dirname(path))
+            recursive := false
+    var seen: Set[String] := []
+    for dir in dirs do
+        for f in filesIn(dir, recursive: recursive, seen: var seen) do
+            if not (f in have) then
+                add(var files, f)
+                add(var have, f)
+    return files
+
+{ The file an analysis is a check of. }
+function fileOf(a: Analysis): String
+    return mainFile(a.checked.resolved)
 
 { ----------------------------------------------------------------------- symbols }
 
@@ -454,7 +558,7 @@ function occurrences(s: Server, path: String, params: JValue): Occurrences
 { Every definition and use of the symbol `found` refers to, `first` being the analysis
   it was found in. }
 export function occurrencesOf(s: Server, first: Analysis, found: Option[Ref]): Occurrences
-    var o := Occurrences(sym: None, std: false, refs: [], texts: [:], errors: 0)
+    var o := Occurrences(sym: None, std: false, refs: [], texts: [:], files: [], errors: 0)
     case found of
         Some(r):
             if length(r.value.targets) > 0 and r.value.targets[0].span.isSome() then
@@ -468,7 +572,8 @@ export function occurrencesOf(s: Server, first: Analysis, found: Option[Ref]): O
         if u.path = target.file then
             o.std := u.std
     var seen: Set[String] := []
-    for open, _ in s.texts do
+    o.files := searched(s, fileOf(first))
+    for open in o.files do
         let a := analyze(s, open)
         o.errors := o.errors + errorCount(a)
         if a.checked.env.isNone() then
@@ -549,7 +654,7 @@ export function renamingOf(s: Server, o: Occurrences, newName: String): Result[R
         texts[file] := text
         changed[file] := text
     var errors := 0
-    for open, _ in s.texts do
+    for open in o.files do
         for d in typecheck(open, stdDir: s.stdDir, overlay: texts).resolved.checker.diagnostics do
             if d.severity = Severity.Error then
                 errors := errors + 1
@@ -1315,7 +1420,7 @@ export function implementationsOf(s: Server, first: Analysis, sym: ref Symbol): 
         return out
     let tr := target.get()
     var seen: Set[String] := []
-    for open, _ in s.texts do
+    for open in searched(s, fileOf(first)) do
         let a := analyze(s, open)
         if a.checked.env.isNone() then
             continue
@@ -1437,7 +1542,7 @@ function incomingCalls(s: Server, params: JValue): String
     var parts: List[String] := []
     case itemSym(s, params) of
         Some(found):
-            for c in callersOf(s, target: found.value.second) do
+            for c in callersOf(s, target: found.value.second, from: fileOf(found.value.first)) do
                 let a := c.analysis
                 var item := ""
                 case c.sym of
@@ -1455,12 +1560,12 @@ function incomingCalls(s: Server, params: JValue): String
 
 { The instances of the generic `target` that the open documents and the units they use
   create (SPEC §8.1), each once. }
-export function instancesOf(s: Server, target: ref Symbol): List[Instance]
+export function instancesOf(s: Server, target: ref Symbol, from: String := ""): List[Instance]
     var out: List[Instance] := []
     var seen: Set[String] := []
     if target.span.isNone() then
         return out
-    for open, _ in s.texts do
+    for open in searched(s, from) do
         let a := analyze(s, open)
         if a.checked.env.isNone() then
             continue
@@ -1484,11 +1589,11 @@ function earlier(a, b: Instance): Boolean
 
 { The uses of the routine `target` in the open documents and the units they use, grouped
   by the routine (or unit level) they are in. }
-export function callersOf(s: Server, target: ref Symbol): List[Calls]
+export function callersOf(s: Server, target: ref Symbol, from: String := ""): List[Calls]
     var out: List[Calls] := []
     var slot: Map[String, Integer] := [:]
     var seen: Set[String] := []
-    for open, _ in s.texts do
+    for open in searched(s, from) do
         let a := analyze(s, open)
         if a.checked.env.isNone() then
             continue
@@ -1567,7 +1672,7 @@ export function matches(name, query: String): Boolean
 function workspaceSymbols(s: Server, query: String): String
     var parts: List[String] := []
     var seen: Set[String] := []
-    for path, _ in s.texts do
+    for path in searched(s, "") do
         let a := analyze(s, path)
         var std: Set[String] := []
         for u in a.checked.resolved.units do
@@ -1614,7 +1719,7 @@ function foldingRanges(s: Server, path: String): String
     let text := get(s.texts, path)
     if text.isNone() then
         return "[]"
-    let lines := split(normalize(text.get()), sep: "\n")
+    let lines := split(Source.normalize(text.get()), sep: "\n")
     var indents: List[Integer] := []
     for l in lines do
         if trim(l) = "" then
@@ -1669,7 +1774,7 @@ function codeActions(s: Server, path: String, params: JValue): String
 { ----------------------------------------------------------------------- requests }
 
 function capabilities(): String
-    return "\{\"capabilities\":\{\"textDocumentSync\":1,\"documentFormattingProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"referencesProvider\":true,\"codeActionProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"callHierarchyProvider\":true,\"inlayHintProvider\":true,\"semanticTokensProvider\":\{\"legend\":{legend()},\"full\":true},\"foldingRangeProvider\":true,\"renameProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]}},\"serverInfo\":\{\"name\":\"pst\"}}"
+    return "\{\"capabilities\":\{\"textDocumentSync\":1,\"documentFormattingProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"referencesProvider\":true,\"codeActionProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"callHierarchyProvider\":true,\"inlayHintProvider\":true,\"semanticTokensProvider\":\{\"legend\":{legend()},\"full\":true},\"foldingRangeProvider\":true,\"renameProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]},\"workspace\":\{\"workspaceFolders\":\{\"supported\":true,\"changeNotifications\":true}}},\"serverInfo\":\{\"name\":\"pst\"}}"
 
 { The edits that format the document at `uri`: none if it is formatted, or can't be. }
 function formatting(s: Server, uri: String): String
@@ -1687,6 +1792,18 @@ function formatting(s: Server, uri: String): String
         None:
             return "[]"
 
+{ The directories of a list of `WorkspaceFolder`s: those with a `file://` URI. }
+function foldersOf(j: JValue): List[String]
+    var out: List[String] := []
+    for f in items(j) do
+        case asString(field(f, key: "uri")) of
+            Some(uri):
+                if startsWith(uri.value, prefix: "file://") then
+                    add(var out, PosixPaths.normalize(pathOf(uri.value)))
+            None:
+                pass
+    return out
+
 { Handles one message. }
 procedure handle(var s: Server, m: JValue)
     let method := asString(field(m, key: "method")).getOr("")
@@ -1695,7 +1812,27 @@ procedure handle(var s: Server, m: JValue)
     let doc := field(params, key: "textDocument")
     let uri := asString(field(doc, key: "uri")).getOr("")
     if method = "initialize" then
+        if s.root = "" then
+            s.folders := foldersOf(field(params, key: "workspaceFolders"))
+            if length(s.folders) = 0 then
+                case asString(field(params, key: "rootUri")) of
+                    Some(root):
+                        s.folders := [PosixPaths.normalize(pathOf(root.value))]
+                    None:
+                        pass
         respond(id, result: capabilities())
+    else if method = "workspace/didChangeWorkspaceFolders" then
+        if s.root = "" then
+            let event := field(params, key: "event")
+            let removed := foldersOf(field(event, key: "removed"))
+            var folders: List[String] := []
+            for f in s.folders do
+                if not (f in removed) then
+                    add(var folders, f)
+            for f in foldersOf(field(event, key: "added")) do
+                if not (f in folders) then
+                    add(var folders, f)
+            s.folders := folders
     else if method = "shutdown" then
         s.down := true
         respond(id, result: "null")
@@ -1768,9 +1905,13 @@ procedure handle(var s: Server, m: JValue)
     else if not isNull(id) then
         respondError(id, code: -32601, message: "unsupported method '{method}'")
 
-{ Serves one client on standard input and output, until `exit` or the end of the input. }
-export procedure serve(stdDir: String)
-    var s := Server(stdDir: stdDir, texts: [:], uris: [:], down: false)
+{ Serves one client on standard input and output, until `exit` or the end of the input.
+  `root` is the directory of `--root`, or "" to take the client's workspace folders. }
+export procedure serve(stdDir: String, root: String := "")
+    var s := newServer(stdDir)
+    s.disk := true
+    if root <> "" then
+        s.root := absolute(root)
     while true do
         case receive() of
             Some(body):

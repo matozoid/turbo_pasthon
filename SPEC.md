@@ -203,7 +203,8 @@ program Name          { produces an executable; may contain top-level statements
 unit Name             { library; declarations only }
 ```
 
-The name must match the file name (`Name.pst`).
+The name must match the file name (`Name.pst`). A unit that differs per platform has one
+file per target OS instead, `Name.T.pst` (§3.5).
 
 ### 3.2 Top-level layout
 After the header, in any order (and, in programs, interleaved with statements, §3.3):
@@ -269,28 +270,86 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   that names it, then in the libraries (§14.1). A missing unit, or one that is a `program`,
   is `E0102`. Cyclic `uses` is an
   error (`E0107`).
+- **Platform units.** There is no conditional compilation. A unit that differs per
+  platform has one file per platform, named `X.T.pst` after the target OS `T` (`linux`,
+  `windows`, `macos`), next to each other and with the same unit name `X` in each:
+  ```
+  std/
+    Paths.pst         { the same on every platform }
+    OS.linux.pst      { libc.so.6, glibc struct offsets }
+    OS.windows.pst    { kernel32, msvcrt }
+  ```
+  Only units have platform files: a `program` in a file with a `.T` part, or a `T` that
+  isn't a known target, is `E0105`. At each place `uses X` looks (the standard units, the
+  file's own directory, the libraries, a directory or a repository's root), it takes
+  `X.T.pst` for the target, else `X.pst`, else goes on to the next place, so the order of
+  places still decides: a program's own `X.pst` hides a library's `X.T.pst`. A place that
+  has platform files of `X` but neither `X.T.pst` nor `X.pst` is `E0102` there, so a
+  target never silently gets a unit from another place. A platform file's own directory
+  is the one it is in, so code the platform files share goes in a unit of its own next to
+  them, which each of them uses.
+
+  The target is the host's, or `--target T` of `pst check` and `pst build` (§15); `run`
+  and `test` only build for the host. A platform file is always checked against its own
+  target, wherever it is named (`pst check OS.windows.pst`, `pst test`, the language
+  server); a `--target` that disagrees is an error. `pst test` on a directory checks
+  every platform file but runs only the host's tests; `pst fmt` formats every one.
+  Everything that works over the files of a directory and the units they use (`pst
+  index`, `pst query`, the MCP tools that wrap them, the language server's references,
+  rename and workspace symbols) sees the host target's files only, next to the generic
+  ones. A request that starts in a platform file of another target (`pst query def
+  OS.windows.pst:12:5`, references or rename from that file) answers for that file and
+  its own target alone.
+
+  The compiler builds for `linux` only so far: `pst build --target T` for another target
+  checks the program and then fails. Not yet: architecture variants
+  (`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
+  signatures, and renaming a name in all of them at once.
 - Using a name that `X` declares but doesn't export is `E0109`.
-- **Units from elsewhere.** `uses X from "github.com/someone/pasthon-x@v1.0"` takes `X.pst`
-  from the root of a git repository, at a tag or commit (a commit pins it exactly). The
-  source can also be `U.C`, an exported string constant of a unit `U` named earlier in the
-  same clause, so that one unit can list the URLs of a whole program:
+- **Units from elsewhere.** `uses X from "source"` names where `X.pst` (or its platform
+  file `X.T.pst`) is, as Delphi's `uses Sprites in 'gfx\Sprites.pas'`: there is no search
+  through directories, no project root and no configuration. The source is a directory,
+  or with a scheme a git repository.
+  - A source without a scheme is a directory, relative (`"gfx"`, `"../gfx"`) or
+    absolute. The path is relative to the file the string is written in. A directory
+    that doesn't exist is `E0112`, with a hint to add a scheme when the source has an
+    `@`; a directory without `X.pst` (or `X.T.pst`) is `E0102`.
+    ```pascal
+    program Game              { game/Game.pst }
+    uses Button from "ui", Sprites from "gfx"
+
+    unit Button               { game/ui/Button.pst }
+    uses Sprites from "../gfx"
+    ```
+  - A source with a scheme, `"https://github.com/someone/pasthon-x@v1.0"` or
+    `"file:///path/repo@v1"` for a local one, takes `X.pst` from the root of a git
+    repository, at a tag or commit (a commit pins it exactly). `pst` fetches each
+    repository once with `git` into `$PASTHON_CACHE`, else `pasthon` in `$XDG_CACHE_HOME`
+    or `~/.cache`, and never again, so a tag that moves later isn't followed. The
+    repository's other units are found the usual way, next to `X.pst`, and it can use
+    units from elsewhere in turn.
+
+  The source can also be `U.C`, an exported string constant of a unit `U` named earlier in
+  the same clause, so that one unit can list the sources of a whole program; its
+  directories are relative to that unit's file:
   ```pascal
   unit Deps
   const
-      export Yaml = "github.com/someone/pasthon-yaml@v1.0"
+      export Yaml = "https://github.com/someone/pasthon-yaml@v1.0"
+      export Gfx = "gfx"
 
   program Main
-  uses Deps, Yaml from Deps.Yaml
+  uses Deps, Yaml from Deps.Yaml, Sprites from Deps.Gfx
   ```
-  A URL without a scheme is fetched over `https://`; `file://` and absolute paths work for
-  local repositories. `pst` fetches each repository once with `git` into
-  `$PASTHON_CACHE`, else `pasthon` in `$XDG_CACHE_HOME` or `~/.cache`, and never again, so
-  a tag that moves later isn't followed. The repository's other units are found the usual
-  way, next to `X.pst`, and it can use units from elsewhere in turn.
+  `uses X` without `from` is unchanged. Every file names where its units are, so a unit
+  checked on its own (`pst check`, the language server) gives the same answer as in a
+  program that uses it, unless that program chooses another source.
 - Unit names are global in a program, as in Pascal: two units named `X` can't both be in
   it. When units disagree on where `X` comes from, the program decides: its own
-  `uses X from ...` holds for every unit that uses `X` from somewhere. Without that, the
-  second source is an error. All of these problems are `E0112`.
+  `uses X from ...` holds for every unit that uses `X` from somewhere (a relative path the
+  program chooses is resolved against the program's file first). Without that, the second
+  source is an error. Two paths to the same file, after resolving symlinks, are one
+  source. All of these problems are `E0112`.
 
 ### 3.6 Standard units
 The standard units (§14) are ordinary `.pst` files shipped with the compiler (`std/` in the repository; installed as `units/` next to the `pst` executable).
@@ -1587,8 +1646,8 @@ test "largest of empty list is None"
 
 Units that ship with the compiler but aren't standard units: ordinary Pasthon, without
 `external "pst"`, kept in `lib/NAME/` in the repository and installed as `lib/` next to
-`units/`. `uses X` finds `lib/*/X.pst` after the standard units and the user's own
-directory, so a program's own `X.pst` hides a library's. A library can use the other units
+`units/`. `uses X` finds `lib/*/X.pst` (or its platform file, §3.5) after the standard
+units and the user's own directory, so a program's own `X.pst` hides a library's. A library can use the other units
 in its directory.
 
 | Library | Units |
@@ -1601,19 +1660,23 @@ in its directory.
 
 | Command | Purpose |
 |---|---|
-| `pst build Main.pst [-o out] [--unchecked]` | compile to an ELF executable |
+| `pst build Main.pst [-o out] [--target T] [--unchecked]` | compile to an ELF executable |
 | `pst run Main.pst [-- args]` | build to a temp dir and run |
-| `pst test PATH [--filter text] [--timeout seconds]` | run `test` blocks (§13) |
-| `pst check [path] --json` | type-check only, emit diagnostics |
-| `pst fmt PATH [--check]` | canonical formatter (§15.3) |
-| `pst lsp` | language server over stdio, for human editors (§15.4) |
-| `pst mcp` | MCP server over stdio, for AI agents (§15.7) |
-| `pst query <request> --json` | one-shot semantic queries for scripts and AI agents (§15.5) |
-| `pst index [path] --json` | dump the whole project's symbol index (§15.5) |
+| `pst test PATH [-r] [--filter text] [--timeout seconds]` | run `test` blocks (§13) |
+| `pst check [path] [--target T] --json` | type-check only, emit diagnostics |
+| `pst fmt PATH [-r] [--check]` | canonical formatter (§15.3) |
+| `pst lsp [--root DIR]` | language server over stdio, for human editors (§15.4) |
+| `pst mcp [--root DIR]` | MCP server over stdio, for AI agents (§15.7) |
+| `pst query <request> [-r] --json` | one-shot semantic queries for scripts and AI agents (§15.5) |
+| `pst index [path] [-r] --json` | dump the whole project's symbol index (§15.5) |
 | `pst tokens FILE` / `pst ast FILE` | debugging dumps of the lexer and parser |
 
 `compiler/Pst.pst` is the tool, written in Pasthon. It has `check`, `build`, `run`, `test`,
 `fmt`, `lsp`, `mcp`, `query`, `index`, `tokens` and `ast` so far, and finds the standard units in `units` next to its executable.
+`--target T` (`linux`, `windows` or `macos`; by default the host's) chooses the platform
+files of the units (§3.5). A unit's users can be in other directories (`uses X from`,
+§3.5), so the commands that take a directory work on its `.pst` files, and with `-r` on
+those of its subdirectories too, apart from directories whose names start with `.`.
 `tokens` and `ast` print their own text format, one token or node per line, then the
 diagnostics; they exit with status 1 if there are errors.
 
@@ -1679,8 +1742,8 @@ Checked build (default): bounds, overflow, subrange, contracts. `--unchecked` dr
 them except `assert`.
 
 ### 15.3 Formatter rules
-`pst fmt PATH` formats a file, or the `.pst` files of a directory (not its subdirectories),
-in place, and prints the path of each file it changed. With `--check` it writes nothing and
+`pst fmt PATH` formats a file, or the `.pst` files of a directory (with `-r`, of its
+subdirectories too), in place, and prints the path of each file it changed. With `--check` it writes nothing and
 exits with status 1 if a file would change. A file with lexer errors is left alone: its
 diagnostics go to standard error and the status is 1. The formatter works on the tokens and
 comments, so it formats a file that doesn't parse; it changes only layout, never tokens,
@@ -1722,9 +1785,23 @@ except for adding a trailing comma to a broken group and rewriting `else` + `if`
 Intended for human editors. (AI agents should use `pst mcp` (§15.7) or `pst query` (§15.5).)
 Built into the `pst` executable, so it is always the same version as the compiler and uses
 the same front end. JSON-RPC over stdio, LSP 3.17. It has no dependencies beyond the compiler.
-Planned: `pst lsp [--root DIR]`, finding its root as `pst mcp` does (§18a item 8).
 Editor setup: `docs/lsp4ij.md` (IntelliJ IDEA and other JetBrains IDEs) and `docs/vscode.md`
 (VS Code, with the extension in `editors/vscode`).
+
+A unit's users can be in other directories, so references, rename, implementations,
+incoming calls and workspace symbols search a root: every `.pst` file in it and below it
+(apart from directories whose names start with `.`), next to the open documents. The
+root is found like the MCP server's (§15.7):
+
+1. `--root DIR` of `pst lsp [--root DIR]`;
+2. else the folder the client sends: `workspaceFolders` (or `rootUri`) of `initialize`; a
+   file's root is the deepest of them that holds it;
+3. else (no folders, or a file outside every folder) the directory of the file, without
+   its subdirectories.
+
+The server announces `workspace.workspaceFolders` (`supported`, `changeNotifications`) in
+its capabilities and follows `workspace/didChangeWorkspaceFolders`, unless `--root` was
+given. Workspace symbols, which start from no file, search `--root`, else every folder.
 
 So far it synchronizes whole documents (`textDocumentSync` 1), pushes diagnostics, formats,
 and answers completion, hover, signature help, definition, type definition, implementation, references, rename, code actions, document
@@ -1756,22 +1833,23 @@ its document again and looks up the name at the position, or the name just befor
   type's arguments and `ref` targets count too, so `List[ref Item]` leads to `Item`.
 - Implementation goes from a trait to the record, enum, union and subrange types that
   satisfy it (§4.10), and from a trait routine to the routines that provide it for those
-  types. It looks at the types declared in the open documents and the units they use,
-  apart from standard units, with the routines visible from each open document.
-- References searches every open document and the units it uses; documents that aren't
-  open are only searched as units used by an open one.
+  types. It looks at the types declared in the open documents, the files of the root and
+  the units they use, apart from standard units, with the routines visible from each of
+  those files.
+- References searches every open document, the files of the root and the units they use.
 - Rename edits the same places references finds, in files that aren't open too. It
   refuses (error `-32803`) symbols of standard units, units themselves (rename the file),
   names that break the naming rules for the symbol's kind (§2.5), and renames after which
-  the open documents would have more errors than before.
+  the searched files would have more errors than before.
 - Code actions are the fixes of the document's diagnostics on the requested lines.
 - Document symbols are the document's types, constants and routines, with enum members,
   fields and trait routines as children.
 - Workspace symbols are the types, constants, routines, fields and enum members declared
-  in the open documents and the units they use, apart from standard units, whose names
-  contain the letters of the query in order, ignoring case.
+  in the open documents, the files of the root and the units they use, apart from
+  standard units, whose names contain the letters of the query in order, ignoring case.
 - Call hierarchy starts from the routine at the position. Incoming calls are the uses of
-  the routine in the open documents and the units they use, grouped by the routine they
+  the routine in the open documents, the files of the root and the units they use,
+  grouped by the routine they
   are in, or by the document for uses outside any routine. Outgoing calls are the
   routines named in the routine's declaration.
 - Semantic tokens (whole documents only) give each name the type of what it means:
@@ -1830,8 +1908,8 @@ one-shot commands with JSON output. Each command takes a position as `File.pst:l
 
 `pst index [PATH] --json` writes the complete symbol index (§15.6) in one document, so an
 agent can load the whole project's structure in one call instead of opening files. It
-checks the file, or the `.pst` files of the directory (by default the current one), and
-prints `"symbols"` and `"references"`:
+checks the file, or the `.pst` files of the directory (by default the current one; with
+`-r`, of its subdirectories too), and prints `"symbols"` and `"references"`:
 
 - each symbol is like hover's, with an `"id"`: every symbol declared or used in the
   files, including those of the standard units and built-ins;
@@ -1846,7 +1924,9 @@ object with `"schema"` and one list:
 
 - `def` gives `"locations"`: the defining names, one per overload the name may mean.
 - `refs` gives `"locations"` with `"isDef"`: the definition and uses of the symbol in the
-  `.pst` files of the file's directory and the units they use.
+  `.pst` files of the file's directory and the units they use. With `-r` it searches the
+  files of the current directory and below instead, not the file's, and so do `impls`,
+  `callers` and `instances`.
 - `type` gives `"types"`: for each meaning of the name, the type of its value (or what a
   function returns) as `"type"`, and the `"declarations"` of the types it is made of.
 - `hover` gives `"symbols"`, each with `"name"`, `"kind"`, the type or routine it belongs
@@ -1881,11 +1961,11 @@ object with `"schema"` and one list:
   `"title"` that list it. An unknown code is an error.
 - `symbols [PATH]` gives `"symbols"` like hover's: the types, constants, routines, fields
   and enum members declared in a file, or in the `.pst` files of a directory (by default
-  the current one).
+  the current one; with `-r`, of its subdirectories too).
 
 A name is looked up among the types, traits, constants, routines, fields, enum members
-and units declared in the `.pst` files of the current directory and the units they use,
-qualified by the unit, or by the type or trait it belongs to. The query is then answered at
+and units declared in the `.pst` files of the current directory (with `-r`, and below)
+and the units they use, qualified by the unit, or by the type or trait it belongs to. The query is then answered at
 its definition. The overloads of one routine are answered at each definition, and the
 answers' lists joined without repeats; renaming one (`pst_rename`) needs its position. A
 name that means nothing, or more than one other thing, is an error that lists what it may
@@ -1922,7 +2002,8 @@ The primary interface for AI agents. It is a Model Context Protocol server over 
 built into the `pst` executable. Every tool is a thin wrapper over the same front end and
 symbol index as `pst query`, and returns the same JSON schemas (§15.1, §15.5).
 
-Configure it in an agent with the command `pst mcp --root <project-dir>`.
+Configure it in an agent with the command `pst mcp --root <project-dir>`, or with `pst
+mcp` alone for a client that sends its roots.
 
 **Tools**
 
@@ -1961,9 +2042,28 @@ So far `pst mcp [--root DIR]` has `pst_check`, `pst_symbols`, `pst_index`, `pst_
 `pst_accepts`, `pst_instances`, `pst_explain`, `pst_guide`, `pst_fmt`,
 `pst_apply_fix`, `pst_rename`, `pst_run` and `pst_test`. It reads
 one JSON-RPC message per line and answers `initialize`, `ping`, `tools/list` and
-`tools/call`; notifications are ignored. It runs in the root (by default the current
-directory), so paths are relative to it, and it reads the files from disk on every call,
-so it needs no watching. Planned: without `--root`, the client's `roots` (§18a item 8).
+`tools/call`; other notifications are ignored, and a message that is a response (the
+client's answer to `roots/list`) is never answered. It runs in the root, so paths are
+relative to it, and it reads the files from disk on every call, so it needs no watching.
+
+The root is found like the language server's (§15.4):
+
+1. `--root DIR`;
+2. else the folder the client sends: when the client says in `initialize` that it has
+   `roots`, the server asks for `roots/list` after `notifications/initialized` and takes
+   the first `file://` root that is a directory. Tool calls that come before the answer
+   wait for it, for at most a second;
+3. else (no roots, an empty or unusable list, or no answer in time) the current
+   directory.
+
+The server keeps the first root it gets and ignores `notifications/roots/list_changed`:
+its paths, the files it may write and its paging cursors stay put for the session.
+
+A unit's users can be in other directories, so the tools that search for them
+(`pst_refs`, `pst_callers`, `pst_impls`, `pst_instances` and `pst_rename`), the lookup
+of a `symbol` by name, and `pst_symbols` without a `file` work over every `.pst` file in
+the root and below it, as `pst query -r` does there. The tools that take `paths`, and
+`pst_symbols` with a directory, take a directory's own files.
 
 - Each tool's result is one text item holding the JSON that `pst query` or `pst index`
   prints for it (§15.5). `pst_hover` is `pst query hover`; `pst_symbols` takes a file or
@@ -1981,7 +2081,7 @@ so it needs no watching. Planned: without `--root`, the client's `roots` (§18a 
   `"edits"` made (as in §15.1) and the file's new `"errors"` and `"diagnostics"`.
 - `pst_rename` takes `symbol`, or `file`, `line` and `col`. It gives the `"files"` it
   changes, the `"edits"` (the locations of the old name) and whether they were
-  `"written"`. It searches like `pst query refs`, and is refused like the language
+  `"written"`. It searches like `pst query refs -r` in the root, and is refused like the language
   server's rename (§15.4), or when a file to change is outside the root.
 - `pst_run` builds the program with `pst build --json`. If that fails it gives
   `"built": false` and the `"diagnostics"`. Else it runs the program with `args`, with
@@ -2110,17 +2210,17 @@ already has a lexical error are not reported.
 | `E0020` | wrong casing for the kind of name (fix: rename the definition and its uses) |
 | `E0100` | unknown name, or no such member in a unit or enum (fix: similar visible names) |
 | `E0101` | top-level statement in a `unit` (move it into a routine) |
-| `E0102` | unit not found, or not a unit |
+| `E0102` | unit not found, not a unit, or without a file for the target (only platform files `X.T.pst` of other targets) |
 | `E0103` | top-level variable of the program used inside a routine or `const` |
 | `E0104` | a discard `_` read as a value |
-| `E0105` | `program` / `unit` name doesn't match the file name (fix: rename) |
+| `E0105` | `program` / `unit` name doesn't match the file name (fix: rename); or a platform file `X.T.pst` of a `program`, or for a `T` that isn't a target |
 | `E0106` | `external "pst"` outside the standard units |
 | `E0107` | cyclic `uses` |
 | `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list |
 | `E0109` | name not exported by its unit |
 | `E0110` | unqualified name ambiguous between used units (fix: qualify) |
 | `E0111` | `This` outside a trait |
-| `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, the directory doesn't exist (planned, §18a item 8), or `X` is already loaded from elsewhere |
+| `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, the directory doesn't exist, or `X` is already loaded from elsewhere |
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |
@@ -2236,86 +2336,19 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    then `{ }` comments. Done (§2.3, §2.4, §2.7): the bracket forms, which std and the
    compiler use, and `{ }` comments and `{ end if }` markers. The brace literals are gone.
    Finished: std and the compiler use `{ }` comments and markers, and `#` is gone.
-7. Platform units: no conditional compilation. A unit that differs per platform keeps one
-   file per platform, named `X.T.pst` after the target OS `T` (`linux`, `windows`,
-   `macos`), next to each other and with the same unit name `X` in each; `E0105` accepts
-   the `.T` part. Only units have platform files: a `program` with a `.T` part, or a `T`
-   that isn't a known target, is `E0105`.
-   ```
-   std/
-     Paths.pst         { the same on every platform }
-     OS.linux.pst      { libc.so.6, glibc struct offsets }
-     OS.windows.pst    { kernel32, msvcrt }
-   ```
-   `pst build` and `pst check` take `--target T` (default: the host); `run` and `test`
-   only build for the host. At each place `uses X` looks (§3.5: the standard units, the
-   file's own directory, the libraries, a repository's root), it takes `X.T.pst`, else
-   `X.pst`, else goes on to the next place, so the order of places still decides (a
-   program's own `X.pst` hides a library's `X.T.pst`). A place that has platform files of
-   `X` but neither `X.T.pst` nor `X.pst` is `E0102` there, so a target never silently gets
-   a unit from another place; so is finding `X` nowhere. A platform file's own directory
-   is the one it is in, so code the platform files share goes in a unit of its own next to
-   them, which each of them uses.
-   A platform file is always checked against its own target, wherever it is named (`pst
-   check OS.windows.pst`, `pst test`, the language server); a `--target` that disagrees is
-   an error. `pst test` on a directory checks every platform file but runs only the
-   host's tests; `pst fmt` formats every one. Everything that works over the files of a
-   directory and the units they use (`pst index`, `pst query`, the MCP tools, the language
-   server's references, rename and workspace symbols, §15.5) sees the host target's files
-   only, next to the generic ones.
-   A request that starts in a platform file of another target (`pst query def
-   OS.windows.pst:12:5`, references or rename from that file) answers for that file and
-   its own target alone.
-   Not yet: architecture variants (`X.linux-x86_64.pst`), checking that the platform
-   files of a unit export the same signatures, and renaming a name in all of them at once.
-8. Units in subdirectories, named where they are used, as Delphi's `uses Sprites in
-   'gfx\Sprites.pas'`: no search through directories, no project root, no configuration.
-   `uses X from` also takes a directory: a source without a scheme is a path, relative
-   (`"gfx"`, `"../gfx"`) or absolute. It takes `X.pst` (or `X.T.pst`, item 7) from that
-   directory, with no `git` step. A repository then needs its scheme:
-   `"https://github.com/someone/pasthon-x@v1.0"`, or `"file:///path/repo@v1"` for a local
-   one; §3.5's scheme-less URLs and plain absolute repository paths go, with no
-   transition (nothing outside this repository is written in Pasthon yet). A directory
-   that doesn't exist is `E0112`, with a hint to add a scheme when the source has an `@`;
-   a directory without `X.pst` (or `X.T.pst`) is `E0102`.
-   ```pascal
-   program Game              { game/Game.pst }
-   uses Button from "ui", Sprites from "gfx"
-
-   unit Button               { game/ui/Button.pst }
-   uses Sprites from "../gfx"
-   ```
-   The path is relative to the file the string is written in, so a `Deps`-style unit
-   (§3.5) can list a project's directories in one place, relative to itself. `uses X`
-   without `from` is unchanged. The rules for units from elsewhere (§3.5) hold as they
-   are: the program decides when units disagree, and two different sources for `X` are
-   `E0112`. A relative path the program chooses is resolved against the program's file
-   before it holds for other units. Two paths to the same file, after resolving symlinks,
-   are one source. Every file names where its units are, so a unit checked on its own
-   (`pst check`, the language server) gives the same answer as in a program that uses
-   it, unless that program chooses another source.
-   A unit's users can now be in other directories, so whatever looks for them works over
-   a tree. `pst test`, `pst fmt`, `pst index` and `pst query` take `-r` to go into
-   subdirectories of the directory they are given; a `pst query` at a position (`refs`,
-   `callers`, `impls`, `instances`) then searches from the current directory, not the
-   file's. The language server and the MCP tools search their root, for references,
-   callers, rename and workspace symbols. Both find it the same way:
-   1. `--root DIR`, which `pst lsp` takes as well as `pst mcp`;
-   2. else the folder the client sends. The language server takes `workspaceFolders` (or
-      `rootUri`) from `initialize`; a file's root is the deepest of them that holds it.
-      The MCP server asks for `roots/list` after `notifications/initialized` when the
-      client says it has `roots`, and takes the first `file://` one; tool calls that come
-      before the answer wait for it, for at most a second;
-   3. else (no folders, an empty or unusable list, no answer in time, or a file outside
-      every folder) the current directory for `pst mcp`, and for `pst lsp` the
-      directory of the file, as today.
-   The language server announces `workspace.workspaceFolders` (`supported`,
-   `changeNotifications`) in its capabilities and follows
-   `workspace/didChangeWorkspaceFolders`, unless `--root` was given. The MCP server keeps
-   the first root it gets and ignores `notifications/roots/list_changed`: its paths, the
-   files it may write and its paging cursors stay put for the session. It answers no
-   message that is a response (the client's answer to `roots/list`), rather than ignoring
-   only notifications (§15.7).
+7. Done (§3.5, §15): platform units, one file `X.T.pst` per target OS instead of
+   conditional compilation, and `--target T` for `pst check` and `pst build`. The
+   compiler knows them; std and the compiler have no platform files yet, and get them
+   (`OS.linux.pst`) once a seed release knows them and a second target exists. Not yet:
+   building for another target than `linux`, architecture variants
+   (`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
+   signatures, and renaming a name in all of them at once.
+8. Done (§3.5, §15, §15.4, §15.5, §15.7): units in subdirectories, named where they are
+   used: `uses X from "dir"`, with a scheme for a repository (scheme-less URLs and plain
+   absolute repository paths are gone, with no transition: nothing outside this
+   repository was written in Pasthon yet). `pst test`, `pst fmt`, `pst index` and `pst
+   query` take `-r`, and the language server and the MCP server search their root, which
+   both find the same way: `--root`, else the client's folders, else today's defaults.
 
 ---
 

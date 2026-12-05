@@ -4,12 +4,31 @@ unit Mcp
   message per line. Each tool answers like the `pst` command or query it wraps, reading
   the files from disk on every call, so edits made by other tools are always seen. }
 
-uses IO, OS, Strings, Source, Diagnostics, Symbols, Typecheck, Fmt, Json, PosixPaths, Lsp, Query
+uses C, IO, OS, Strings, Source, Diagnostics, Symbols, Typecheck, Fmt, Json, PosixPaths, Lsp, Query
+
+external "libc.so.6"
+    function poll(fds: Ptr[UInt64], count: CSize, timeout: CInt): CInt
 
 const
     ProtocolVersion = "2025-06-18"
     { The most items of each list a tool's result holds; the rest is paged with `cursor`. }
     PageSize = 200
+    { The id of the server's own request, `roots/list`. }
+    RootsId = "pst-roots"
+    { How long a tool call waits for the client's roots, in tenths of a second. }
+    RootsWait = 10
+
+type
+    { A session's state: how the root is found (SPEC §15.7). }
+    Session = record
+        { `--root` was given: the client's roots aren't asked for. }
+        rooted: Boolean
+        { The client said in `initialize` that it has roots. }
+        hasRoots: Boolean
+        { `roots/list` was sent and its answer is still waited for. }
+        asked: Boolean
+        { Messages read while waiting for that answer, to handle next. }
+        queue: List[String]
 
 { ----------------------------------------------------------------------- messages }
 
@@ -342,13 +361,19 @@ function pathsOf(arguments: JValue): List[String]
         add(var paths, ".")
     return paths
 
-{ The `.pst` files of `paths`. }
-function filesOf(paths: List[String]): Result[List[String], String]
+{ The `.pst` files of `paths`. With `units`, the platform files of other targets than the
+  host's are left out of a directory's files; with `recursive`, the files of its
+  subdirectories are taken too. }
+function filesOf(
+    paths: List[String],
+    units: Boolean := false,
+    recursive: Boolean := false,
+): Result[List[String], String]
     var files: List[String] := []
     for path in paths do
         if not (isFile(path) or isDir(path)) then
             return Err("can't read '{path}'")
-        case pstFiles(path) of
+        case if units then unitFiles(path, recursive: recursive) else pstFiles(path) of
             Ok(found):
                 for f in found.value do
                     add(var files, f)
@@ -498,7 +523,7 @@ function renameSymbol(arguments: JValue, stdDir: String): Result[String, String]
     var col := 0
     case positionOf(arguments, key: "symbol") of
         Ok(position):
-            case locate(position.value, stdDir: stdDir) of
+            case locate(position.value, stdDir: stdDir, recursive: true) of
                 Ok(p):
                     file := p.value.first
                     line := p.value.second[0]
@@ -508,7 +533,7 @@ function renameSymbol(arguments: JValue, stdDir: String): Result[String, String]
         Err(e):
             return Err(e.error)
     var files: List[String] := []
-    case neighbours(file) of
+    case neighbours(file, recursive: true) of
         Ok(f):
             files := f.value
         Err(e):
@@ -733,7 +758,7 @@ function runTests(arguments: JValue): Result[String, String]
 { The answer of tool `name`, or an error for the agent. }
 function call(name: String, arguments: JValue, stdDir: String): Result[String, String]
     if name = "pst_check" or name = "pst_index" then
-        case filesOf(pathsOf(arguments)) of
+        case filesOf(pathsOf(arguments), units: name = "pst_index") of
             Ok(files):
                 if name = "pst_check" then
                     return Ok(check(files.value, stdDir: stdDir))
@@ -741,8 +766,9 @@ function call(name: String, arguments: JValue, stdDir: String): Result[String, S
             Err(e):
                 return Err(e.error)
     if name = "pst_symbols" then
-        let file := asString(field(arguments, key: "file")).getOr(".")
-        case filesOf([file]) of
+        { Without a file, the whole root. }
+        let file := asString(field(arguments, key: "file"))
+        case filesOf([file.getOr(".")], units: true, recursive: file.isNone()) of
             Ok(files):
                 return querySymbols(
                     files.value,
@@ -794,7 +820,7 @@ function call(name: String, arguments: JValue, stdDir: String): Result[String, S
         return Err("unknown tool '{name}'")
     case positionOf(arguments, key: key) of
         Ok(position):
-            return queryAt(request, position: position.value, stdDir: stdDir)
+            return queryAt(request, position: position.value, stdDir: stdDir, recursive: true)
         Err(e):
             return Err(e.error)
 
@@ -820,14 +846,78 @@ function callResult(params: JValue, stdDir: String): String
 
 { ----------------------------------------------------------------------- the server }
 
-procedure handle(m: JValue, stdDir: String)
+{ Whether standard input has something to read within `tenths` tenths of a second: a
+  message, or its end. `struct pollfd` is the file descriptor (0) in the low half and
+  the events to wait for (`POLLIN`, 1) in the next 16 bits. }
+unsafe function inputWithin(tenths: Integer): Boolean
+    var left := tenths
+    while left > 0 do
+        var fd: UInt64 := $100000000
+        if poll(addr(var fd), 1, 100) <> 0 then
+            return true
+        left := left - 1
+    return false
+
+{ Takes the root from the client's answer to `roots/list`: the first `file://` root that
+  is a directory. Without one the root stays the current directory. }
+procedure takeRoots(result: JValue)
+    for root in items(field(result, key: "roots")) do
+        case asString(field(root, key: "uri")) of
+            Some(uri):
+                if startsWith(uri.value, prefix: "file://") then
+                    case changeDir(pathOf(uri.value)) of
+                        Ok(_):
+                            return
+                        Err(_):
+                            pass
+            None:
+                pass
+
+{ Whether `m` is the client's answer to `roots/list`. }
+function isRootsAnswer(m: JValue): Boolean
+    let method := asString(field(m, key: "method")).getOr("")
+    return method = "" and asString(field(m, key: "id")).getOr("") = RootsId
+
+{ Waits for the answer to `roots/list`, for at most a second, keeping the other messages
+  that come first. After that the root is settled: an answer that comes later is ignored. }
+procedure awaitRoots(var session: Session)
+    while session.asked and length(session.queue) < 100 and inputWithin(RootsWait) do
+        case readln() of
+            Some(line):
+                case parse(line.value) of
+                    Ok(m):
+                        if isRootsAnswer(m.value) then
+                            takeRoots(field(m.value, key: "result"))
+                            session.asked := false
+                        else
+                            add(var session.queue, line.value)
+                    Err(_):
+                        add(var session.queue, line.value)
+            None:
+                break
+    session.asked := false
+
+procedure handle(var session: Session, m: JValue, stdDir: String)
     let method := asString(field(m, key: "method")).getOr("")
     let id := field(m, key: "id")
     let params := field(m, key: "params")
+    if method = "" and not (isNull(field(m, key: "result")) and isNull(field(m, key: "error"))) then
+        { A response: the client's answer to `roots/list`. It is never answered. }
+        if session.asked and isRootsAnswer(m) then
+            takeRoots(field(m, key: "result"))
+            session.asked := false
+        return
     if isNull(id) then
-        { A notification, such as `notifications/initialized`: nothing to answer. }
+        { A notification: nothing to answer. After `notifications/initialized` the client's
+          roots are asked for, once; `notifications/roots/list_changed` is ignored, so the
+          root stays put for the session. }
+        if method = "notifications/initialized" and session.hasRoots and not session.rooted then
+            session.hasRoots := false
+            session.asked := true
+            send("\{\"jsonrpc\":\"2.0\",\"id\":{quote(RootsId)},\"method\":\"roots/list\"}")
         return
     if method = "initialize" then
+        session.hasRoots := not isNull(field(field(params, key: "capabilities"), key: "roots"))
         { The client's protocol version if it is one this server speaks, else the latest. }
         var version := asString(field(params, key: "protocolVersion")).getOr("")
         if not (version in ["2024-11-05", "2025-03-26", ProtocolVersion]) then
@@ -843,20 +933,30 @@ procedure handle(m: JValue, stdDir: String)
     else if method = "tools/list" then
         respond(id, result: tools())
     else if method = "tools/call" then
+        if session.asked then
+            awaitRoots(var session)
         respond(id, result: callResult(params, stdDir: stdDir))
     else
         respondError(id, code: -32601, message: "unknown method '{method}'")
 
-{ Answers messages until the input ends. }
-export procedure serveMcp(stdDir: String)
+{ Answers messages until the input ends. `rooted` says that `--root` gave the root, the
+  current directory; else it is the first root the client gives, if it has roots. }
+export procedure serveMcp(stdDir: String, rooted: Boolean := true)
+    var session := Session(rooted: rooted, hasRoots: false, asked: false, queue: [])
     while true do
-        case readln() of
+        var next: Option[String] := None
+        if length(session.queue) > 0 then
+            next := Some(session.queue[0])
+            remove(var session.queue, 0)
+        else
+            next := readln()
+        case next of
             Some(line):
                 if trim(line.value) = "" then
                     continue
                 case parse(line.value) of
                     Ok(m):
-                        handle(m.value, stdDir: stdDir)
+                        handle(var session, m: m.value, stdDir: stdDir)
                     Err(e):
                         respondError(JNull(), code: -32700, message: e.error)
             None:
