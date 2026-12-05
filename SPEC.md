@@ -2235,22 +2235,35 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    then `{ }` comments. Done (§2.3, §2.4, §2.7): the bracket forms, which std and the
    compiler use, and `{ }` comments and `{ end if }` markers. The brace literals are gone.
    Finished: std and the compiler use `{ }` comments and markers, and `#` is gone.
-7. Platform units, as Free Pascal's `rtl/linux`, `rtl/win64`: no conditional compilation.
-   A unit that differs per platform keeps one file per platform in a subdirectory named
-   after the target OS (`linux`, `win64`, `darwin`, Free Pascal's names), with the same
-   unit name in each:
+7. Platform units: no conditional compilation. A unit that differs per platform keeps one
+   file per platform, named `X.T.pst` after the target OS `T` (`linux`, `windows`,
+   `macos`), next to each other and with the same unit name `X` in each; `E0105` accepts
+   the `.T` part. Only units have platform files: a `program` with a `.T` part, or a `T`
+   that isn't a known target, is `E0105`.
    ```
    std/
      Paths.pst         { the same on every platform }
-     linux/OS.pst      { libc.so.6, glibc struct offsets }
-     win64/OS.pst      { kernel32, msvcrt }
+     OS.linux.pst      { libc.so.6, glibc struct offsets }
+     OS.windows.pst    { kernel32, msvcrt }
    ```
-   `pst --target T` builds for `T` (default: the host). At each place `uses X` looks
-   (§3.5: the standard units, the file's own directory, the libraries, a repository's
-   root), it tries `T/X.pst` before `X.pst`. The language server checks against the host
-   target. Code the variants share goes in a unit of its own that each of them uses.
-   Not yet: architecture subdirectories (`linux/x86_64/`), and checking that the
-   variants of a unit export the same signatures.
+   `pst build` and `pst check` take `--target T` (default: the host); `run` and `test`
+   only build for the host. At each place `uses X` looks (§3.5: the standard units, the
+   file's own directory, the libraries, a repository's root), it takes `X.T.pst`, else
+   `X.pst`, else goes on to the next place, so the order of places still decides (a
+   program's own `X.pst` hides a library's `X.T.pst`). A place that has platform files of
+   `X` but neither `X.T.pst` nor `X.pst` is `E0102` there, so a target never silently gets
+   a unit from another place; so is finding `X` nowhere. A platform file's own directory
+   is the one it is in, so code the platform files share goes in a unit of its own next to
+   them, which each of them uses.
+   A platform file is always checked against its own target, wherever it is named (`pst
+   check OS.windows.pst`, `pst test`, the language server); a `--target` that disagrees is
+   an error. `pst test` on a directory checks every platform file but runs only the
+   host's tests; `pst fmt` formats every one. Everything that works over the files of a
+   directory and the units they use (`pst index`, `pst query`, the MCP tools, the language
+   server's references, rename and workspace symbols, §15.5) sees the host target's files
+   only, next to the generic ones.
+   Not yet: architecture variants (`X.linux-x86_64.pst`), checking that the platform
+   files of a unit export the same signatures, and renaming a name in all of them at once.
 
 ---
 
