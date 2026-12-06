@@ -172,7 +172,7 @@ no copy where the two fields are distinct.
 
 ### #29 `Json.parse` reads 4–5 MB/s
 
-library · reported 2026-12-06, did · fixed
+library · reported 2026-12-06, did · fixed in fe7624d
 
 `lib/json`'s `parse` takes about 600 ms for a 2.7 MB answer of the OSM API
 (`/api/0.6/map.json` for one tile of central Amsterdam: 9,650 elements), which did
