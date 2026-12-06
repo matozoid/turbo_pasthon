@@ -885,7 +885,11 @@ let name := "bob"            { immutable binding }
 - Declaring a variable and never using it is an error (`E0206`). Remove it, or discard the
   value (fix: `var x := f()` becomes `_ := f()`). Assigning to a variable doesn't use it;
   reading it, or passing it as `var`, does. This covers `for ... in` variables and `case`
-  bindings (fix: `_`), but not the counter of `for i := a to b`.
+  bindings (fix: `_`), but not the counter of `for i := a to b`. Where code is still
+  being written, it is warning `W0206` instead: under `pst run` and `pst test` and in the
+  language server, so a routine written top-down, a value kept for the next step or a
+  line commented out while looking for a bug doesn't stop a run. `pst check` and `pst
+  build` keep it an error, so a finished program has no unused names.
 
 ---
 
@@ -939,6 +943,12 @@ Every call that may mutate an argument shows `var` at that argument.
 - A `var` argument can't contain a `try` (`E0524`): returning from inside the call would
   leave the places already bound emptied. Put the value in a variable first:
   `let k := try find(xs)` then `inc(var counts[k])`.
+- A value argument can't read a variable that a later value argument changes, by passing
+  it as `var` to a call inside it (`E0525`): in `put(ui, parent, label(var ui, "x"))` the
+  first round reads `ui` before `label` adds the label, so `put` would get the `ui`
+  without it. Put the inner call in a `let` before the call:
+  `let l := label(var ui, "x")` then `put(ui, parent, l)`. The reverse order,
+  `f(g(var x), x)`, reads `x` after the change and is allowed.
 - The `var` arguments of one call must be separate places: not the same variable, field
   or element, and not one inside the other (`E0523`): `swap(var p, var p.x)` is an error.
   The check is at compile time, so it assumes the worst where it can't know:
@@ -963,6 +973,9 @@ Every call that may mutate an argument shows `var` at that argument.
   function max[T: Ordered](a, b: T): T
   max(x, y)                           { ok: a and b are grouped, so interchangeable }
   ```
+- An argument that is a variable with the parameter's name counts as named: for
+  `vec2(x, y: Real)` declared separately, `vec2(x, y)` needs no `y: y`, while `vec2(y, x)`
+  is still `E0530`. Any other expression in that place needs the name.
 - "Same type" is decided on the declared parameter types, before generic substitution.
   The first argument of a dot call (§6.6) counts as positional.
 - A named argument to a `var` parameter is written `name: var expr`.
@@ -1622,9 +1635,10 @@ test "largest of empty list is None"
 - Output, on standard output: one line per test, `ok   Shop.pst:10: double doubles` or
   `FAIL Shop.pst:13: half is wrong`; after a failure, what the test wrote to standard output
   and standard error, indented by 4 spaces, and `exit status N` unless it panicked (status
-  70) or timed out; then `P passed, F failed`. When files didn't compile, none of their
-  tests ran, and that last line says so: `P passed, F failed, 2 files don't compile:
-  their tests didn't run`. Diagnostics go to standard error. The exit status is 1 if a
+  70) or timed out; then `P passed, F failed`. Warnings (`W0206`) are counted there:
+  `P passed, F failed, 3 warnings`. When files didn't compile, none of their tests ran,
+  and that last line says so: `P passed, F failed, 2 files don't compile: their tests
+  didn't run`. Diagnostics go to standard error. The exit status is 1 if a
   test failed or a file didn't build, else 0.
 - With `--json`, diagnostics and tests are printed as one JSON object per line, without the
   summary. A test's object is its block's position (§15.1), `"test"` (its name), `"passed"`,
@@ -2239,7 +2253,7 @@ already has a lexical error are not reported.
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |
-| `E0206` | variable never used (fix: discard with `_`) |
+| `E0206` | variable never used (fix: discard with `_`); warning `W0206` under `pst run`, `pst test` and in the language server (§5.2) |
 
 ### 16.3 Type errors
 
@@ -2278,7 +2292,8 @@ already has a lexical error are not reported.
 | `E0522` | `var` on an argument whose parameter isn't `var` |
 | `E0523` | two `var` arguments of one call overlap (§6.3) |
 | `E0524` | `try` inside a `var` argument (§6.3) |
-| `E0530` | positional argument with the same type as an earlier parameter group (fix: name it) |
+| `E0525` | value argument reading a variable that a later argument changes as a `var` argument of a nested call (§6.3) |
+| `E0530` | positional argument with the same type as an earlier parameter group, unless it is a variable of the parameter's name (fix: name it) |
 | `E0601` | overlapping `case` labels |
 | `E0602` | non-exhaustive `case` (enum or union), or missing `else` (other types) |
 | `E0603` | invalid `case` label for the subject's type |

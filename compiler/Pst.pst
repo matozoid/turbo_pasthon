@@ -254,9 +254,12 @@ function buildTo(
     asJson: Boolean,
     checked: Boolean,
     target: String := "",
+    relax: Boolean := false,
 ): Boolean
     let result := typecheck(path, stdDir: stdDir, keep: true, target: target)
-    let ds := result.resolved.checker.diagnostics
+    var ds := result.resolved.checker.diagnostics
+    if relax then
+        ds := relaxed(ds)
     if hasErrors(ds) then
         forget(result)
         report(ds, asJson: asJson)
@@ -309,12 +312,14 @@ type
         passed: Integer
         failed: Integer
         built: Boolean
+        warnings: Integer
 
 { Builds and runs the tests of one file (SPEC §13) in directory `tmp`. }
 function testFile(path: String, stdDir: String, o: Options, tmp: String): Tally
-    var tally := Tally(passed: 0, failed: 0, built: false)
+    var tally := Tally(passed: 0, failed: 0, built: false, warnings: 0)
     let result := typecheck(path, stdDir: stdDir, keep: true)
-    let ds := result.resolved.checker.diagnostics
+    let ds := relaxed(result.resolved.checker.diagnostics)
+    tally.warnings := warnings(ds)
     if hasErrors(ds) then
         forget(result)
         report(ds, asJson: o.json)
@@ -445,19 +450,24 @@ procedure testCommand(o: Options, stdDir: String)
     var failed := 0
     { The files that didn't compile: none of their tests ran. }
     var broken := 0
+    var warned := 0
     for path in files do
         let t := testFile(path, stdDir: stdDir, o: o, tmp: dir)
         passed := passed + t.passed
         failed := failed + t.failed
+        warned := warned + t.warnings
         if not t.built then
             broken := broken + 1
     _ := removeDir(dir)
     if not o.json then
-        if broken = 0 then
-            writeln("{passed} passed, {failed} failed")
-        else
+        var summary := "{passed} passed, {failed} failed"
+        if warned > 0 then
+            let plural := if warned = 1 then "" else "s"
+            summary := "{summary}, {warned} warning{plural}"
+        if broken > 0 then
             let what := if broken = 1 then "1 file doesn't compile: its" else "{broken} files don't compile: their"
-            writeln("{passed} passed, {failed} failed, {what} tests didn't run")
+            summary := "{summary}, {what} tests didn't run"
+        writeln(summary)
     if broken > 0 or failed > 0 then
         exit(1)
 
@@ -545,7 +555,14 @@ else
             fatal(e.error)
     let exe := "{dir}/{stem(o.file)}"
     var code := 1
-    if buildTo(o.file, stdDir: stdDir, out: exe, asJson: false, checked: not o.unchecked) then
+    if buildTo(
+        o.file,
+        stdDir: stdDir,
+        out: exe,
+        asJson: false,
+        checked: not o.unchecked,
+        relax: true,
+    ) then
         case run(exe, o.rest) of
             Ok(c):
                 code := c.value

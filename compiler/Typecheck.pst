@@ -5077,6 +5077,7 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
         if a.isVar then
             fail(tc, a.span, "E0522", "variadic arguments of '{name}' can't be 'var'")
     varOverlap(tc, varArgs)
+    staleReads(tc, m)
     if g.kind <> "routine" or exprId(e.callee) = e.id then  { an operator's call (opCall) }
         return
     let dp := g.params
@@ -5087,6 +5088,8 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
         if a.name.isSome() or hasError(dp[i].ty) then
             continue
         let p := dp[i]
+        if namedAs(a.expr, p.name) then  { `vec2(x, y)`: the variable says which it is }
+            continue
         var q := -1
         for j := 0 to i - 1 do
             if q < 0 and dp[j].group <> p.group and not dp[j].varargs and dp[j].ty = p.ty then
@@ -5102,6 +5105,15 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
                     edits: [Edit(span: point(a.span), text: "{p.name}: ")],
                 )],
             )
+
+{ Whether `e` is a variable named `name`, which then needs no `name:` in front of it
+  (E0530). }
+function namedAs(e: Expr, name: String): Boolean
+    case e of
+        Name(n):
+            return n.name = name
+        else:
+            return false
 
 { ------------------------------------------------------------------ mutability }
 
@@ -5146,6 +5158,80 @@ procedure varOverlap(tc: ref TC, args: List[CArg])
                 break
         add(var seen, path)
         add(var seenExpr, a.expr)
+
+{ E0525: a value argument reads a variable that a later value argument changes, as a
+  `var` argument of a call inside it. Value arguments are read left to right (SPEC
+  §6.3), so the first one gets the value from before the change: in
+  `put(ui, parent, label(var ui, "x"))`, `put` gets the `ui` without the label. }
+procedure staleReads(tc: ref TC, m: Match)
+    var args: List[CArg] := []
+    for slot in m.slots do
+        if slot.isSome() and not slot.get().isVar then
+            add(var args, slot.get())
+    for a in m.extra do
+        if not a.isVar then
+            add(var args, a)
+    if length(args) < 2 then
+        return
+    sort(var args, (x, y) => before(x.span, y.span))
+    for j := 1 to length(args) - 1 do
+        var changed: List[Expr] := []
+        nestedVarArgs(args[j].expr, var changed)
+        for w in changed do
+            let place := placePath(tc, w)
+            if place.isNone() then
+                continue
+            for i := 0 to j - 1 do
+                var names: List[Expr] := []
+                namesRead(args[i].expr, var names)
+                for r in names do
+                    let read := placePath(tc, r)
+                    if read.isSome() and read.get()[0] = place.get()[0] then
+                        fail(
+                            tc,
+                            exprSpan(r),
+                            "E0525",
+                            "'{text(tc, exprSpan(r))}' is read before 'var {text(tc, exprSpan(w))}' in a later argument changes it, so this argument has the value from before; put that call in a 'let' before this one",
+                        )
+                        return
+
+function before(a, b: Span): Boolean
+    return a.line < b.line or (a.line = b.line and a.col < b.col)
+
+{ The places passed as `var` to the calls in `e`, outside lambdas. }
+procedure nestedVarArgs(e: Expr, var out: List[Expr])
+    case e of
+        Lambda(_):
+            return
+        Call(c):
+            nestedVarArgs(c.callee, var out)
+            for a in c.args do
+                if a.isVar then
+                    add(var out, a.value)
+                else
+                    nestedVarArgs(a.value, var out)
+            return
+        else:
+            pass
+    for k in exprKids(e) do
+        nestedVarArgs(k, var out)
+
+{ The names that `e` reads, outside the places it passes as `var`. }
+procedure namesRead(e: Expr, var out: List[Expr])
+    case e of
+        Name(_):
+            add(var out, e)
+            return
+        Call(c):
+            namesRead(c.callee, var out)
+            for a in c.args do
+                if not a.isVar then
+                    namesRead(a.value, var out)
+            return
+        else:
+            pass
+    for k in exprKids(e) do
+        namesRead(k, var out)
 
 { A place as a path from where it is stored, or none if unknown: `p.a[i]` is
   [#p, .a, []]. The index is left out, since `xs[i]` and `xs[j]` may be the same

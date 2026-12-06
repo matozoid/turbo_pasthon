@@ -111,58 +111,11 @@ That is for "if there is a value, do X"
 (`case f() of Some(s): ... None: pass`); Emit.pst is full of it. A short form such as
 `if Some(s) := f() then` would cut many lines.
 
-### #16 An unused `let` is an error (E0206), also in unfinished code
-
-language · reported 2026-11-22; more from did, 2026-12-05
-
-It gets in the way in probes and half-finished code; a warning under `run` might do. Porting the iD editor to Pasthon
-(did, 2026-12-05, some 30,000 lines) it was one of the two most common causes of a
-failed build, nearly always in code that was right but not finished: a routine
-written top-down, a value kept for the next step, a line commented out while
-searching for a bug (which then makes its inputs unused, one after another). Each
-costs a round of the compiler and an edit that is undone a minute later. The same
-holds for an ignored result and an unused `uses`. Asked for: an error only in
-`build` without a flag, or only in what `pst check --strict` or the tests run; a
-warning otherwise.
-
 ### #17 `System`'s `min(Integer, Integer)` isn't exported
 
 language · reported 2026-11-22
 
 `Math.min` works, but needs `uses Math`.
-
-### #18 A second parameter of the same type must be passed by name
-
-language · reported 2026-11-22; more from did, 2026-12-05
-
-As in `lt(1, b: x)`. By design; listed because it is the rule most often broken when writing code. In did
-(2026-12-05) it was the other most common cause of a failed build (E0530), and it
-shapes the code in ways that don't help the reader:
-- It reads badly where the order is the meaning: `vec2(x, y: y)`, `min(a, b: b)`,
-  `geoExtent(min, max: max)`, `substring(s, start, end: end)`. The name then repeats
-  the variable.
-- Grouping the parameters (`a, b: T`) switches the rule off, so signatures get grouped
-  to make calls bearable, not because the parameters belong together. Whether a call
-  needs names thus depends on how the declaration happens to be written, which the
-  caller can't see.
-- A positional argument can't follow a named one, so one such parameter early in a
-  list forces names on all that follow.
-- In translated code (iD's `f(a, b, c)` everywhere) every such call has to be changed,
-  and the port drifts from its source.
-
-Asked for: no names needed where the arguments are in declaration order and the call
-has as many as there are parameters without a default; or the rule only for
-parameters marked so; or at least the fix offered by E0530 applied by a `pst fix`.
-
-### #19 `f(x, g(var x))` passes the old `x`
-
-language · reported 2026-12-05, did
-
-As the SPEC says (value arguments are read first), and what a reader of the call should expect; still a trap where `x` is a
-record that other languages would pass as a reference. In did it gave two bugs that
-compiled cleanly: `put(ui, parent, label(var ui, …))` handed `put` the `ui` from
-before the label was made. A diagnostic could catch it: a variable passed by value in
-a call that also passes it as `var` in a nested call.
 
 ### #21 There is no XML library
 
@@ -191,7 +144,115 @@ freed (a refcount of -1, say) and keep it from being reused for a while, and pan
 when a retain or release meets the mark, with the place of the call (P0013-like).
 That costs memory and time only in checked builds.
 
+### #28 Two `var` arguments that are fields of one record copy them at every change
+
+code generator · reported 2026-12-06, did
+
+A procedure that takes two `var` parameters, called with two fields of the same
+record (`put2(var q.a, var q.b, key)`), copies the field it changes, the whole of it,
+each time it changes it: changing a map that way is linear in its size, so filling it
+is quadratic. With one such argument (`put1(var p.a, key)`) it is in place.
+`~/dev/did/tests/repro/two-var-fields.pst` (a program of its own, `pst build` it
+anywhere) inserts keys into a `Map[String, Integer]`:
+
+    10000 inserts: one var field 5 ms, two var fields of one record 850 ms
+    20000 inserts: one var field 7 ms, two var fields of one record 3572 ms
+    40000 inserts: one var field 16 ms, two var fields of one record 26139 ms
+
+gdb shows the time in `rt_unique` called from `rt_list_resize`: the map's lists are
+shared while the call runs, presumably because the arguments are copied in and out
+when two of them come from one record. Nothing says so, and the code is correct, only
+slow. In did, `CoreGraph.rebase` (merging downloaded data) passed
+`var base.parentWays, var base.parentRels` and took 0.5–4 s per tile of map data,
+growing with the data loaded; with the two maps taken out into locals first it takes
+15–60 ms. If copying is what aliasing needs, a warning at the call would help; better,
+no copy where the two fields are distinct.
+
+### #29 `Json.parse` reads 4–5 MB/s
+
+library · reported 2026-12-06, did
+
+`lib/json`'s `parse` takes about 600 ms for a 2.7 MB answer of the OSM API
+(`/api/0.6/map.json` for one tile of central Amsterdam: 9,650 elements), which did
+reads on the thread that handles input: dragging the map stops for that long when a
+tile arrives. The reader holds the text as a `List[Char]` and builds each string and
+number from one-character strings joined at the end (`text`, `number`), so every
+character of a string costs an allocation. Asked for: a parser that takes runs of
+plain characters as one slice of the text (bytes, not decoded characters), which
+should be some ten times faster. To try it: any large JSON file, `Json.parse` of its
+text.
+
 ## Closed
+
+### #16 An unused `let` is an error (E0206), also in unfinished code
+
+language · reported 2026-11-22; more from did, 2026-12-05 · fixed
+
+It gets in the way in probes and half-finished code; a warning under `run` might do. Porting the iD editor to Pasthon
+(did, 2026-12-05, some 30,000 lines) it was one of the two most common causes of a
+failed build, nearly always in code that was right but not finished: a routine
+written top-down, a value kept for the next step, a line commented out while
+searching for a bug (which then makes its inputs unused, one after another). Each
+costs a round of the compiler and an edit that is undone a minute later. The same
+holds for an ignored result and an unused `uses`. Asked for: an error only in
+`build` without a flag, or only in what `pst check --strict` or the tests run; a
+warning otherwise.
+
+Decided (2026-12-06): an unused variable is warning W0206 under `pst run`, `pst test`
+and in the language server, and stays error E0206 under `pst check` and `pst build`,
+so unfinished code runs and is tested while a finished program has no unused names.
+`pst test`'s summary line counts the warnings, so they aren't lost in its output. An
+ignored result (E0502) stays an error everywhere: a dropped `Result` is a bug more
+often than unfinished code, and its fix (`_ :=`) isn't undone a minute later.
+
+Fixed: as decided; case `check.unused-warning`.
+
+### #18 A second parameter of the same type must be passed by name
+
+language · reported 2026-11-22; more from did, 2026-12-05 · fixed
+
+As in `lt(1, b: x)`. By design; listed because it is the rule most often broken when writing code. In did
+(2026-12-05) it was the other most common cause of a failed build (E0530), and it
+shapes the code in ways that don't help the reader:
+- It reads badly where the order is the meaning: `vec2(x, y: y)`, `min(a, b: b)`,
+  `geoExtent(min, max: max)`, `substring(s, start, end: end)`. The name then repeats
+  the variable.
+- Grouping the parameters (`a, b: T`) switches the rule off, so signatures get grouped
+  to make calls bearable, not because the parameters belong together. Whether a call
+  needs names thus depends on how the declaration happens to be written, which the
+  caller can't see.
+- A positional argument can't follow a named one, so one such parameter early in a
+  list forces names on all that follow.
+- In translated code (iD's `f(a, b, c)` everywhere) every such call has to be changed,
+  and the port drifts from its source.
+
+Asked for: no names needed where the arguments are in declaration order and the call
+has as many as there are parameters without a default; or the rule only for
+parameters marked so; or at least the fix offered by E0530 applied by a `pst fix`.
+
+Decided (2026-12-06): an argument that is a variable named as its parameter counts as
+named: `vec2(x, y)` for parameters `x, y: Real` needs no `y: y`, while `vec2(y, x)`
+is still E0530. Literals and other expressions in such a place still need the name.
+
+Fixed: as decided; case `check.arg-names`.
+
+### #19 `f(x, g(var x))` passes the old `x`
+
+language · reported 2026-12-05, did · fixed
+
+As the SPEC says (value arguments are read first), and what a reader of the call should expect; still a trap where `x` is a
+record that other languages would pass as a reference. In did it gave two bugs that
+compiled cleanly: `put(ui, parent, label(var ui, …))` handed `put` the `ui` from
+before the label was made. A diagnostic could catch it: a variable passed by value in
+a call that also passes it as `var` in a nested call.
+
+Decided (2026-12-06): an error: a variable passed by value in a call that also passes
+it as `var` in a nested call, with a fix that moves the nested call into a `let`
+before the call, so the order of the two shows in the code.
+
+Fixed: as decided, as `E0525`, without the fix: moving a call out of a `while`'s
+condition or an `else if` would change what the code does, so the message says what to
+do instead. Case `check.stale-var-read`.
 
 ### #26 A list's buffer is freed twice: "corrupted double-linked list" at exit
 
