@@ -656,11 +656,40 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
   parameters it is written without parentheses: `reflect`. A wrong name, argument or
   place is a compile error.
 - **Where they go:** first among the modifiers, before `export`, `unsafe` and
-  `operator`, on the declaration's line; the formatter keeps them there. This needs
-  no `@` and no brackets: `name(args)` followed on the same line by a declaration is
-  nothing else, since a statement never goes on after a call, and fields and
-  parameters have no statements beside them. The parser needs no names resolved for
-  it. Lines get longer with several annotations; that is the price.
+  `operator`: on the declaration's line, or on lines of their own directly above it
+  (same indentation, no blank line between), so lines stay short:
+  ```pascal
+  get("/orders/{id}")
+  deprecated("use findOrder")
+  export function order(id: Integer): Result[Order, String]
+  ```
+  This needs no `@` and no brackets, and the parser needs no names resolved:
+  - On the declaration's line, `name(args)` followed by a declaration is nothing else,
+    since a statement never goes on after a call.
+  - On lines above, it is an annotation wherever no statement can stand: everywhere
+    in a unit (a unit has no top-level statements, `E0101`), and in a program inside
+    `type` and `const` sections, records, traits and `external` blocks.
+  - Inside brackets newlines are free already (§2.2): parameters and enum members
+    take one line each, each with its annotations:
+    `function find(` / `range(1, 100) limit: Integer,` / `)`.
+  - The one place it would be ambiguous is directly above a routine or test at a
+    program's top level, where statements and declarations interleave (§3.3) and
+    `log("x")` is a call. There annotations stay on the declaration's line. A
+    program with many annotated routines (a service's handlers) keeps them in units
+    anyway.
+  - The formatter keeps annotations on the declaration's line while it fits its line
+    width, and puts them one per line above it otherwise, except at a program's top
+    level.
+  - In a routine's declaration the parameter list breaks first, one parameter per line
+    (§15.3 already breaks long lines so), before any annotation's own parentheses; a
+    parameter with annotations always gets a line of its own. That keeps a program's
+    top-level routines short too, where the annotations stay on the first line:
+    ```pascal
+    get("/orders/{id}") deprecated("use findOrder") export function order(
+        id: Integer,
+        range(1, 100) limit: Integer := 20,
+    ): Result[List[Order], String]
+    ```
 - **What can be annotated:** every declaration a tool or a reader may ask about, each
   with its annotations first on its line:
 
