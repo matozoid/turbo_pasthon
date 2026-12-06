@@ -8,7 +8,7 @@ the tools, the language and the standard units.
   diagnostics, language, library) and the date and who reports it, then what happens, how to see
   it and, for a request, what is asked for. One issue per problem.
 - **To close one**, move it to *Closed*, newest first, with a line that says how it
-  ended: `fixed in COMMIT`, `won't do: why`, or `duplicate of #N`. Numbers are never
+  ended: `fixed in 2a9e0c7`, `won't do: why`, or `duplicate of #N`. Numbers are never
   reused.
 - What was tried and didn't pay, with its measurements, goes in
   [compiler-notes.md](compiler-notes.md), not here.
@@ -21,7 +21,7 @@ None.
 
 ### #28 Two `var` arguments that are fields of one record copy them at every change
 
-code generator · reported 2026-12-06, did · fixed in COMMIT
+code generator · reported 2026-12-06, did · fixed in 2a9e0c7
 
 A procedure that takes two `var` parameters, called with two fields of the same
 record (`put2(var q.a, var q.b, key)`), copies the field it changes, the whole of it,
@@ -47,7 +47,7 @@ Fixed: a `var` argument is moved, not copied, when the other `var` places of the
 
 ### #27 A checked build doesn't notice a release of a freed block
 
-runtime · reported 2026-12-06 · fixed in COMMIT
+runtime · reported 2026-12-06 · fixed in 2a9e0c7
 
 Issue #26 released a block that had been freed, and the checked build went on: glibc
 noticed only later, by chance, or not at all (the small test program exited with 0
@@ -60,7 +60,7 @@ Fixed: a checked build marks a freed block (`Freed` in its refcount) and keeps i
 
 ### #21 There is no XML library
 
-library · reported 2026-12-05 · fixed in COMMIT
+library · reported 2026-12-05 · fixed in 2a9e0c7
 
 Asked for: a library `lib/xml` next to `lib/json` (SPEC §14.1), to read and write XML.
 Possibly a wrapper around a C library instead of a parser written in Pasthon, as `Json`
@@ -80,7 +80,7 @@ Fixed: `lib/xml` (SPEC §14.1): XML 1.0 with namespaces; `reader`/`next` give ev
 
 ### #17 `System`'s `min(Integer, Integer)` isn't exported
 
-language · reported 2026-11-22 · fixed in COMMIT
+language · reported 2026-11-22 · fixed in 2a9e0c7
 
 `Math.min` works, but needs `uses Math`.
 
@@ -88,7 +88,7 @@ Fixed: `min` and `max` are exported from `System`, generic over `Ordered`, and g
 
 ### #15 `case` on an `Option` takes 5–6 lines
 
-language · reported 2026-11-22 · fixed in COMMIT
+language · reported 2026-11-22 · fixed in 2a9e0c7
 
 That is for "if there is a value, do X"
 (`case f() of Some(s): ... None: pass`); Emit.pst is full of it. A short form such as
@@ -98,7 +98,7 @@ Fixed: as SPEC §18a item 11 planned: `if f() is Some(s) then` (§9.1), with the
 
 ### #14 A record declared outside a `type` section gets a confusing error
 
-diagnostics · reported 2026-11-22 · fixed in COMMIT
+diagnostics · reported 2026-11-22 · fixed in 2a9e0c7
 
 It gives `expected an expression, found 'record'`, followed by unrelated errors (an ambiguous `add`). It could say that type
 declarations go in a `type` section.
@@ -107,7 +107,7 @@ Fixed: `Name = record` (or `= (`, `= |`) at the start of a statement is `E0040`:
 
 ### #13 Building an old commit for comparison is clumsy
 
-tooling · reported 2026-11-22 · fixed in COMMIT
+tooling · reported 2026-11-22 · fixed in 2a9e0c7
 
 A worktree or export needs `units` and `lib` links. A script that builds commit X into directory Y would help.
 
@@ -115,7 +115,7 @@ Fixed: `scripts/build-commit.sh COMMIT DIR` builds that commit's compiler, by it
 
 ### #11 Tests fail when the compiler runs outside `build/`
 
-tooling · reported 2026-11-22 · fixed in COMMIT
+tooling · reported 2026-11-22 · fixed in 2a9e0c7
 
 `check.length-of-string` has the units path in its expected text, and `unit-tests` fails with E0106 (std not
 recognised) from an exported tree. The runner could normalize the path.
@@ -124,7 +124,7 @@ Fixed: the runner writes the compiler's units directory as `units/`, so `check.l
 
 ### #10 A compiler copied out of `build/` panics
 
-tooling · reported 2026-11-22 · fixed in COMMIT
+tooling · reported 2026-11-22 · fixed in 2a9e0c7
 
 Building the compiler with it gives `panic P0005: get on None` from `Typecheck.pst:3256` (std units not found). It should be a diagnostic.
 
@@ -132,7 +132,7 @@ Fixed: a compiler without its standard units says so: `the standard units aren't
 
 ### #9 Code that was never reviewed
 
-code generator · reported 2026-11-22 · fixed in COMMIT
+code generator · reported 2026-11-22 · fixed in 2a9e0c7
 
 Weak refs and `get` returning a nullable `Option[ref T]`,
 `callValue` with more than 6 arguments, the thunk's release of C records, the ELF RW
@@ -142,7 +142,7 @@ Reviewed (2026-12-06). Fixed what the review found: a C record nested in a C rec
 
 ### #8 The inline retain's "3 bytes" comment relies on `mem()` emitting no displacement for `[rax + 0]`
 
-code generator · reported 2026-11-22 · fixed in COMMIT
+code generator · reported 2026-11-22 · fixed in 2a9e0c7
 
 True today, fragile.
 
@@ -158,7 +158,7 @@ Won't do: `isTransparent` decides the layout, which must be the same in every un
 
 ### #6 Whether a record that only holds a cycle is transparent depends on query order
 
-code generator · reported 2026-11-22 · fixed in COMMIT
+code generator · reported 2026-11-22 · fixed in 2a9e0c7
 
 In `transparent`. Both layouts work and each build is deterministic. Fixing it means
 forcing false only from the record reached again upwards.
@@ -167,7 +167,7 @@ Fixed: `transparent` keeps the records it is deciding on a stack; when it reache
 
 ### #5 `rt_hash` accepting 0 may be dead code
 
-runtime · reported 2026-11-22 · fixed in COMMIT
+runtime · reported 2026-11-22 · fixed in 2a9e0c7
 
 Unions and records holding them aren't `Hashable` (E0700). Not checked whether a user `hash` can reach it. It returns
 `FnvOffset` unmixed, which is negative: if unions ever become `Hashable`, it needs the
@@ -177,7 +177,7 @@ Fixed: not dead, only documented: `rt_mix` makes every hash non-negative, 0 incl
 
 ### #4 The leak report scans `.sites` linearly per leaked block
 
-runtime · reported 2026-11-22 · fixed in COMMIT
+runtime · reported 2026-11-22 · fixed in 2a9e0c7
 
 In `rtLeak`. Slow only for very large reports.
 
@@ -185,7 +185,7 @@ Fixed: a new routine `rt_site` finds a block's site by binary search over `.site
 
 ### #3 The leak report leaks its own scratch table
 
-runtime · reported 2026-11-22 · fixed in COMMIT
+runtime · reported 2026-11-22 · fixed in 2a9e0c7
 
 In `rtLeak`, 16 bytes per leaked block, which valgrind shows as definitely lost. Only on the way to exit 70.
 
@@ -193,7 +193,7 @@ Fixed: the report frees its table of pairs and its table of groups before it exi
 
 ### #2 Small blocks are 8 mod 16 aligned
 
-runtime · reported 2026-11-22 · fixed in COMMIT
+runtime · reported 2026-11-22 · fixed in 2a9e0c7
 
 The small-block allocator (`rtMemory`) starts blocks at chunk + 8 in steps of 8, where malloc gave 16. Matters only if a block's
 payload goes to C code that needs 16-byte alignment (SSE, `long double`); no program
