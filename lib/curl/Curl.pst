@@ -59,6 +59,8 @@ type
         failed: List[ref Response]
         nextId: Integer
         agent: String
+        { The largest body a download may have. }
+        maxBytes: Integer
 
     { A finished download. `code` is curl's result, 0 when the transfer worked, and
       `error` its message, "" then. `status` is the HTTP status, or 0 if there was no
@@ -81,6 +83,7 @@ const
     OptConnectTimeout = CInt(78)
     OptNoSignal = CInt(99)
     OptAcceptEncoding = CInt(10102)
+    OptMaxFileSizeLarge = CInt(30117)
     InfoResponseCode = CInt($200002)
     MultiMaxHostConnections = CInt(7)
     MultiMaxTotalConnections = CInt(13)
@@ -111,14 +114,22 @@ function message(code: Integer): String
         return ""
     return fromCString(curlEasyStrerror(CInt(code)))
 
-{ `agent` is sent as the User-Agent of every request. Panics if curl can't start, which
-  is when memory runs out. }
-export function newNet(agent: String): ref Net
+{ `agent` is sent as the User-Agent of every request. A download whose body would be
+  larger than `maxBytes` ends with curl's code 63 ("Maximum file size exceeded"): the
+  body is held in memory. Panics if curl can't start, which is when memory runs out. }
+export function newNet(agent: String, maxBytes: Integer := 256 * 1024 * 1024): ref Net
     let multi := curlMultiInit()
     assert not isNull(multi), "curl_multi_init failed"
     _ := curlMultiSetopt(multi, MultiMaxHostConnections, CLong(4))
     _ := curlMultiSetopt(multi, MultiMaxTotalConnections, CLong(8))
-    return new(Net(multi: multi, transfers: [:], failed: [], nextId: 1, agent: agent))
+    return new(Net(
+        multi: multi,
+        transfers: [:],
+        failed: [],
+        nextId: 1,
+        agent: agent,
+        maxBytes: maxBytes,
+    ))
 
 { Starts downloading `url`. The result identifies the response that `poll` gives
   later; a download that can't start gives a response with its `code` there too. }
@@ -144,6 +155,7 @@ export unsafe function get(net: ref Net, url: String): Integer
             curlEasySetopt(h, OptNoSignal, CLong(1)),
             curlEasySetopt(h, OptConnectTimeout, CLong(15)),
             curlEasySetopt(h, OptTimeout, CLong(120)),
+            curlEasySetopt(h, OptMaxFileSizeLarge, net.maxBytes),
         ]
         for r in results do
             if code = 0 then
@@ -295,3 +307,10 @@ test "a net with downloads still running can be dropped"
     let net := newNet("pst-test")
     _ := get(net, "file:///dev/zero")
     assert active(net) = 1
+
+test "a body larger than the limit ends the download"
+    let net := newNet("pst-test", maxBytes: 100000)
+    let id := get(net, "file:///dev/zero")
+    let done := finish(net)
+    assert length(done) = 1 and done[0].id = id
+    assert done[0].code = 63 and done[0].size <= 200000

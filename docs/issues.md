@@ -15,138 +15,13 @@ the tools, the language and the standard units.
 
 ## Open
 
-### #1 A record's own `equals` is ignored inside a union or `Some`
+None.
 
-bug · reported 2026-11-22
-
-With an `equals(Key, Key)` that compares lengths, `Some(Key("abc")) = Some(Key("xyz"))` is false. Older
-than the optimizations; the compiler before them does the same.
-
-### #2 Small blocks are 8 mod 16 aligned
-
-runtime · reported 2026-11-22
-
-The small-block allocator (`rtMemory`) starts blocks at chunk + 8 in steps of 8, where malloc gave 16. Matters only if a block's
-payload goes to C code that needs 16-byte alignment (SSE, `long double`); no program
-found that does. Unchecked builds only.
-
-### #3 The leak report leaks its own scratch table
-
-runtime · reported 2026-11-22
-
-In `rtLeak`, 16 bytes per leaked block, which valgrind shows as definitely lost. Only on the way to exit 70.
-
-### #4 The leak report scans `.sites` linearly per leaked block
-
-runtime · reported 2026-11-22
-
-In `rtLeak`. Slow only for very large reports.
-
-### #5 `rt_hash` accepting 0 may be dead code
-
-runtime · reported 2026-11-22
-
-Unions and records holding them aren't `Hashable` (E0700). Not checked whether a user `hash` can reach it. It returns
-`FnvOffset` unmixed, which is negative: if unions ever become `Hashable`, it needs the
-mix, or `rehash` drops such an entry (it takes a negative hash for a removed one).
-
-### #6 Whether a record that only holds a cycle is transparent depends on query order
-
-code generator · reported 2026-11-22
-
-In `transparent`. Both layouts work and each build is deterministic. Fixing it means
-forcing false only from the record reached again upwards.
-
-### #7 `isTransparent` uses `userOp` where `recordDesc` uses `heldOp`
-
-code generator · reported 2026-11-22
-
-Conservative, not wrong; one of the two in both places would be simpler.
-
-### #8 The inline retain's "3 bytes" comment relies on `mem()` emitting no displacement for `[rax + 0]`
-
-code generator · reported 2026-11-22
-
-True today, fragile.
-
-### #9 Code that was never reviewed
-
-code generator · reported 2026-11-22
-
-Weak refs and `get` returning a nullable `Option[ref T]`,
-`callValue` with more than 6 arguments, the thunk's release of C records, the ELF RW
-segment's filesz/memsz, AsmDump.
-
-### #10 A compiler copied out of `build/` panics
-
-tooling · reported 2026-11-22
-
-Building the compiler with it gives `panic P0005: get on None` from `Typecheck.pst:3256` (std units not found). It should be a diagnostic.
-
-### #11 Tests fail when the compiler runs outside `build/`
-
-tooling · reported 2026-11-22
-
-`check.length-of-string` has the units path in its expected text, and `unit-tests` fails with E0106 (std not
-recognised) from an exported tree. The runner could normalize the path.
-
-### #13 Building an old commit for comparison is clumsy
-
-tooling · reported 2026-11-22
-
-A worktree or export needs `units` and `lib` links. A script that builds commit X into directory Y would help.
-
-### #14 A record declared outside a `type` section gets a confusing error
-
-diagnostics · reported 2026-11-22
-
-It gives `expected an expression, found 'record'`, followed by unrelated errors (an ambiguous `add`). It could say that type
-declarations go in a `type` section.
-
-### #15 `case` on an `Option` takes 5–6 lines
-
-language · reported 2026-11-22
-
-That is for "if there is a value, do X"
-(`case f() of Some(s): ... None: pass`); Emit.pst is full of it. A short form such as
-`if Some(s) := f() then` would cut many lines.
-
-### #17 `System`'s `min(Integer, Integer)` isn't exported
-
-language · reported 2026-11-22
-
-`Math.min` works, but needs `uses Math`.
-
-### #21 There is no XML library
-
-library · reported 2026-12-05
-
-Asked for: a library `lib/xml` next to `lib/json` (SPEC §14.1), to read and write XML.
-Possibly a wrapper around a C library instead of a parser written in Pasthon, as `Json`
-is. To decide:
-
-- Which C library, if any: expat (`libexpat.so.1`, small, reports events through
-  callbacks, which Pasthon can give it when they capture nothing, §10.3) or libxml2
-  (`libxml2.so.2`, builds a tree, much larger). Either becomes a `DT_NEEDED` entry of
-  every program that uses the unit, so that program needs the library installed.
-- What the unit gives: a tree like `JValue` (elements with attributes and children,
-  text), events for large documents, or both.
-- How much of XML: namespaces, entities, encodings other than UTF-8, DTDs.
-
-### #27 A checked build doesn't notice a release of a freed block
-
-runtime · reported 2026-12-06
-
-Issue #26 released a block that had been freed, and the checked build went on: glibc
-noticed only later, by chance, or not at all (the small test program exited with 0
-or 245). A checked build could catch it where it happens: mark a block when it is
-freed (a refcount of -1, say) and keep it from being reused for a while, and panic
-when a retain or release meets the mark, with the place of the call (P0013-like).
-That costs memory and time only in checked builds.
+## Closed
 
 ### #28 Two `var` arguments that are fields of one record copy them at every change
 
-code generator · reported 2026-12-06, did
+code generator · reported 2026-12-06, did · fixed in COMMIT
 
 A procedure that takes two `var` parameters, called with two fields of the same
 record (`put2(var q.a, var q.b, key)`), copies the field it changes, the whole of it,
@@ -168,7 +43,172 @@ growing with the data loaded; with the two maps taken out into locals first it t
 15–60 ms. If copying is what aliasing needs, a warning at the call would help; better,
 no copy where the two fields are distinct.
 
-## Closed
+Fixed: a `var` argument is moved, not copied, when the other `var` places of the call name its root variable only once each: `put2(var q.a, var q.b, key)` changes the maps in place. 40,000 inserts: 26 s before, 21 ms after. Case `build.var-fields`.
+
+### #27 A checked build doesn't notice a release of a freed block
+
+runtime · reported 2026-12-06 · fixed in COMMIT
+
+Issue #26 released a block that had been freed, and the checked build went on: glibc
+noticed only later, by chance, or not at all (the small test program exited with 0
+or 245). A checked build could catch it where it happens: mark a block when it is
+freed (a refcount of -1, say) and keep it from being reused for a while, and panic
+when a retain or release meets the mark, with the place of the call (P0013-like).
+That costs memory and time only in checked builds.
+
+Fixed: a checked build marks a freed block (`Freed` in its refcount) and keeps it in a quarantine of up to 64 MB before freeing it for real; `rt_retain` and `rt_release` panic with `P0014` and the place of the call when they meet the mark. Case `build.freed-block`.
+
+### #21 There is no XML library
+
+library · reported 2026-12-05 · fixed in COMMIT
+
+Asked for: a library `lib/xml` next to `lib/json` (SPEC §14.1), to read and write XML.
+Possibly a wrapper around a C library instead of a parser written in Pasthon, as `Json`
+is. To decide:
+
+- Which C library, if any: expat (`libexpat.so.1`, small, reports events through
+  callbacks, which Pasthon can give it when they capture nothing, §10.3) or libxml2
+  (`libxml2.so.2`, builds a tree, much larger). Either becomes a `DT_NEEDED` entry of
+  every program that uses the unit, so that program needs the library installed.
+- What the unit gives: a tree like `JValue` (elements with attributes and children,
+  text), events for large documents, or both.
+- How much of XML: namespaces, entities, encodings other than UTF-8, DTDs.
+
+Decided (2026-12-06): a parser written in Pasthon, as `Json`, in layers: a pull reader, a tree with a writer on it, and later a JAXB-like binding to records on reflection (SPEC §18a item 12).
+
+Fixed: `lib/xml` (SPEC §14.1): XML 1.0 with namespaces; `reader`/`next` give events, `parse` a `Document`, `toText` and the stream `XmlWriter` write. Only the predefined entities and character references are read, so a DTD's entities can't blow up; errors give line and column. Reads some 16 MB/s unchecked, writes back what it read. The binding waits for item 12.
+
+### #17 `System`'s `min(Integer, Integer)` isn't exported
+
+language · reported 2026-11-22 · fixed in COMMIT
+
+`Math.min` works, but needs `uses Math`.
+
+Fixed: `min` and `max` are exported from `System`, generic over `Ordered`, and gone from `Math`.
+
+### #15 `case` on an `Option` takes 5–6 lines
+
+language · reported 2026-11-22 · fixed in COMMIT
+
+That is for "if there is a value, do X"
+(`case f() of Some(s): ... None: pass`); Emit.pst is full of it. A short form such as
+`if Some(s) := f() then` would cut many lines.
+
+Fixed: as SPEC §18a item 11 planned: `if f() is Some(s) then` (§9.1), with the names of `and` chains, and an `if` expression without `else`, which gives an `Option` (§9.3); `wrapper` records, whose field a `case` arm or `is` names directly (§4.4); and warning `W0802` from `pst check`, with a fix, for a `case` that only acts on one variant. Errors `E0809`, `E0810`, `E0811`. Cases `build.is`, `build.wrapper`, `check.is-errors`, `check.case-pass`. Left for a seed release: declaring `Some`, `Ok` and `Err` as wrappers and moving std and the compiler over (item 11).
+
+### #14 A record declared outside a `type` section gets a confusing error
+
+diagnostics · reported 2026-11-22 · fixed in COMMIT
+
+It gives `expected an expression, found 'record'`, followed by unrelated errors (an ambiguous `add`). It could say that type
+declarations go in a `type` section.
+
+Fixed: `Name = record` (or `= (`, `= |`) at the start of a statement is `E0040`: "'Name = ...' declares a type, which goes in a 'type' section: 'type' on a line of its own, then the declaration indented under it", and nothing more. Case `check.type-outside`.
+
+### #13 Building an old commit for comparison is clumsy
+
+tooling · reported 2026-11-22 · fixed in COMMIT
+
+A worktree or export needs `units` and `lib` links. A script that builds commit X into directory Y would help.
+
+Fixed: `scripts/build-commit.sh COMMIT DIR` builds that commit's compiler, by itself, into `DIR/pst` with the commit's `units` and `lib` beside it (SPEC §15).
+
+### #11 Tests fail when the compiler runs outside `build/`
+
+tooling · reported 2026-11-22 · fixed in COMMIT
+
+`check.length-of-string` has the units path in its expected text, and `unit-tests` fails with E0106 (std not
+recognised) from an exported tree. The runner could normalize the path.
+
+Fixed: the runner writes the compiler's units directory as `units/`, so `check.length-of-string` holds no path of one machine. `unit-tests`, `check.repo` and `tool.no-units` pass from an exported copy of the tree with its own `build/pst` and from a compiler outside `build/` whose `units` is a link; the E0106 was a units directory that wasn't the tree's own `std`.
+
+### #10 A compiler copied out of `build/` panics
+
+tooling · reported 2026-11-22 · fixed in COMMIT
+
+Building the compiler with it gives `panic P0005: get on None` from `Typecheck.pst:3256` (std units not found). It should be a diagnostic.
+
+Fixed: a compiler without its standard units says so: `the standard units aren't next to this compiler: no '…/System.pst'; keep 'pst' beside its 'units' directory, or link one there`. Case `tool.no-units`.
+
+### #9 Code that was never reviewed
+
+code generator · reported 2026-11-22 · fixed in COMMIT
+
+Weak refs and `get` returning a nullable `Option[ref T]`,
+`callValue` with more than 6 arguments, the thunk's release of C records, the ELF RW
+segment's filesz/memsz, AsmDump.
+
+Reviewed (2026-12-06). Fixed what the review found: a C record nested in a C record is passed and returned as C does (the classes of its leaves, `cLeaves`), `=` on such records, a function value going to C anywhere but as an external routine's parameter (now `E0901`), and `AsmDump` covering the SSE, shift and 64-bit move encodings (case `asm.sse`, checked against objdump). Cases `build.c-nested-record`, `check.c-function-value`. And `AsmDump`, which puts a bound name in place of every argument written as it, refuses a label or data name that is a condition code, a number or `true`, so `new_label e X` can't turn `jcc e L` into nonsense.
+
+### #8 The inline retain's "3 bytes" comment relies on `mem()` emitting no displacement for `[rax + 0]`
+
+code generator · reported 2026-11-22 · fixed in COMMIT
+
+True today, fragile.
+
+Fixed: the inline retain jumps over its increment with `jccOver` and `landHere`, which measure the jump; `landHere` asserts that it fits in a short jump.
+
+### #7 `isTransparent` uses `userOp` where `recordDesc` uses `heldOp`
+
+code generator · reported 2026-11-22 · won't do: as designed
+
+Conservative, not wrong; one of the two in both places would be simpler.
+
+Won't do: `isTransparent` decides the layout, which must be the same in every unit that uses the record, so it asks `userOp` (the record's own operators, visible everywhere); `recordDesc` is per build. A comment above `isTransparent` now says why.
+
+### #6 Whether a record that only holds a cycle is transparent depends on query order
+
+code generator · reported 2026-11-22 · fixed in COMMIT
+
+In `transparent`. Both layouts work and each build is deterministic. Fixing it means
+forcing false only from the record reached again upwards.
+
+Fixed: `transparent` keeps the records it is deciding on a stack; when it reaches one again, only the records from that one upward are forced not to be transparent, so the answer no longer depends on which record was asked first.
+
+### #5 `rt_hash` accepting 0 may be dead code
+
+runtime · reported 2026-11-22 · fixed in COMMIT
+
+Unions and records holding them aren't `Hashable` (E0700). Not checked whether a user `hash` can reach it. It returns
+`FnvOffset` unmixed, which is negative: if unions ever become `Hashable`, it needs the
+mix, or `rehash` drops such an entry (it takes a negative hash for a removed one).
+
+Fixed: not dead, only documented: `rt_mix` makes every hash non-negative, 0 included, so a hashable union would need nothing more. A comment at `rt_hash`'s 0 case says so.
+
+### #4 The leak report scans `.sites` linearly per leaked block
+
+runtime · reported 2026-11-22 · fixed in COMMIT
+
+In `rtLeak`. Slow only for very large reports.
+
+Fixed: a new routine `rt_site` finds a block's site by binary search over `.sites`, which is sorted by address; `rt_freed` (#27) uses it too.
+
+### #3 The leak report leaks its own scratch table
+
+runtime · reported 2026-11-22 · fixed in COMMIT
+
+In `rtLeak`, 16 bytes per leaked block, which valgrind shows as definitely lost. Only on the way to exit 70.
+
+Fixed: the report frees its table of pairs and its table of groups before it exits; valgrind shows nothing lost there.
+
+### #2 Small blocks are 8 mod 16 aligned
+
+runtime · reported 2026-11-22 · fixed in COMMIT
+
+The small-block allocator (`rtMemory`) starts blocks at chunk + 8 in steps of 8, where malloc gave 16. Matters only if a block's
+payload goes to C code that needs 16-byte alignment (SSE, `long double`); no program
+found that does. Unchecked builds only.
+
+Fixed: `rtMemory` and `rtFree` round sizes up to 16 and a chunk's first block starts at +16, so every small block is 16-byte aligned, as malloc's are.
+
+### #1 A record's own `equals` is ignored inside a union or `Some`
+
+bug · reported 2026-11-22 · fixed in 8673788
+
+With an `equals(Key, Key)` that compares lengths, `Some(Key("abc")) = Some(Key("xyz"))` is false. Older
+than the optimizations; the compiler before them does the same.
+
+Fixed: in 8673788, which compares a union's and an `Option`'s contents with the record's own `equals`; this batch adds case `build.equals-inside`.
 
 ### #29 `Json.parse` reads 4–5 MB/s
 

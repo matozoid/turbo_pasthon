@@ -117,12 +117,12 @@ Casing is enforced (error `E0020`), decided by the first letter:
 ```
 and       assert    break     case      const     continue  defer
 div       do        downto    else      ensures   export    external
-false     for       function  if        in        let
+false     for       function  if        in        is        let
 mod       not       of        or        pass      procedure program
 record    ref       repeat    requires  return    shl       shr
 test      then      this      This      to        trait     true
 try       type      unit      unsafe    until     uses      var
-while     xor       deref     _
+while     wrapper   xor       deref     _
 ```
 
 ### 2.7 Literals
@@ -428,6 +428,15 @@ type
 - Records are stored like strings (§11), so C can't use them. Records declared in an
   `external` block are C structs instead (§10.5).
 - Records cannot contain functions. Behavior is provided by free functions (§6.6).
+- A **wrapper** is declared with `wrapper` instead of `record` and has exactly one field
+  (`E0811` otherwise). It is a record in every way (construction, field access, `=`,
+  layout), except that a `case` arm (§7.6) or an `is` (§9.1) that names it as a union
+  variant names its field's value, not the record: for `Name = wrapper text: String` in
+  `Token = Name | Count`, `Name(s):` makes `s` the `String`. That the binding unwraps is
+  written in the type's declaration; adding a field to a record variant changes no
+  binding. A variant that only carries one value is a wrapper; one with fields that mean
+  something on their own (`Circle` with `r`) stays a record. Its end marker is
+  `{ end wrapper T }`.
 
 **Field visibility.** Fields are private to the declaring unit unless marked `export`:
 
@@ -600,7 +609,8 @@ type
   This is the only implicit conversion in the language.
 - The conversion reaches into list literals wherever a `List[Shape]` is expected, including
   arguments: `total([Circle(r: 1.0), Rect(w: 1.0, h: 2.0)])`.
-- The only way to get a variant out is `case ... of` (§7.6), which must be exhaustive.
+- A variant comes out with `case ... of` (§7.6), which must be exhaustive, or with
+  `if x is V(v) then` (§9.1) for one variant.
 
 ### 4.8 Option and Result
 Defined in `System` as ordinary unions:
@@ -928,27 +938,34 @@ There are no exceptions to this rule. Because dot syntax can't carry a `var` mar
 functions whose first parameter is `var` can't be called with dot syntax (§6.6).
 Every call that may mutate an argument shows `var` at that argument.
 
-- Arguments are evaluated in two rounds: first the value arguments, left to right; then the
-  `var` places, left to right. So in `add(var p.items, length(p.items))` the length is read
+- Arguments are evaluated in two rounds: first the value arguments, then the `var`
+  places, each in the order of the parameters, also when named arguments are written in
+  another order: `f(b: say(2), a: say(1))` says 1 first. So in `add(var p.items, length(p.items))` the length is read
   before `p.items` is bound.
 - A `var` argument that is a whole variable is passed by reference. Any other place (a
   field `p.x`, an element `xs[i]`) is copied in before the call and copied back after it.
   Where no program can tell the difference, the compiler *moves* the value out instead
-  of copying it. That is unless another `var` place of the call uses its variable, or
-  the place is in a box (`r.items` with `r: ref T`) that the callee may reach through
-  an argument: one whose type can hold a `ref` or `Weak` to that box's type, or a function
-  value, since a lambda may have captured one. Without mutable globals, arguments are the
+  of copying it, also when another `var` place of the call is in the same variable
+  (`put2(var q.a, var q.b)`): the places are separate (`E0523`), so neither sees the
+  other empty. That is unless another `var` place reads the variable beyond naming it
+  as its root (`var q.b[length(q.a)]` could read `q.a` emptied), or the place is in a
+  box (`r.items` with `r: ref T`) that the callee may reach through an argument: one
+  whose type can hold a `ref` or `Weak` to that box's type, or a function value, since
+  a lambda may have captured one. Without mutable globals, arguments are the
   only way in. So `add(var p.items, x)` and
   `add(var p.items, Item(at: length(p.items)))` are O(1), not a copy of the list.
 - A `var` argument can't contain a `try` (`E0524`): returning from inside the call would
   leave the places already bound emptied. Put the value in a variable first:
   `let k := try find(xs)` then `inc(var counts[k])`.
-- A value argument can't read a variable that a later value argument changes, by passing
-  it as `var` to a call inside it (`E0525`): in `put(ui, parent, label(var ui, "x"))` the
+- A value argument can't read a place that a later value argument changes, by passing
+  it as `var` to a call inside it (`E0525`); places compare as for `E0523`, so `p.x` and
+  `var p.y` are separate, and two places behind a `ref T` may be the same: in `put(ui, parent, label(var ui, "x"))` the
   first round reads `ui` before `label` adds the label, so `put` would get the `ui`
   without it. Put the inner call in a `let` before the call:
   `let l := label(var ui, "x")` then `put(ui, parent, l)`. The reverse order,
-  `f(g(var x), x)`, reads `x` after the change and is allowed.
+  `f(g(var x), x)`, reads `x` after the change and is allowed. Only arguments are
+  checked: in `x + bump(var x)` or `"{x} {bump(var x)}"` the operands are evaluated
+  left to right, so the first `x` is the old value.
 - The `var` arguments of one call must be separate places: not the same variable, field
   or element, and not one inside the other (`E0523`): `swap(var p, var p.x)` is an error.
   The check is at compile time, so it assumes the worst where it can't know:
@@ -974,7 +991,7 @@ Every call that may mutate an argument shows `var` at that argument.
   max(x, y)                           { ok: a and b are grouped, so interchangeable }
   ```
 - An argument that is a variable with the parameter's name counts as named: for
-  `vec2(x, y: Real)` declared separately, `vec2(x, y)` needs no `y: y`, while `vec2(y, x)`
+  `vec2(x: Real, y: Real)`, `vec2(x, y)` needs no `y: y`, while `vec2(y, x)`
   is still `E0530`. Any other expression in that place needs the name.
 - "Same type" is decided on the declared parameter types, before generic substitution.
   The first argument of a dot call (§6.6) counts as positional.
@@ -1085,7 +1102,11 @@ case expr of
       Rect(r):   return r.w * r.h
   ```
   The binding is optional: `None: return 0`. A label that binds needs an arm of its own
-  (`E0603`): in `X(x), Y(y):` one of the two would hold nothing.
+  (`E0603`): in `X(x), Y(y):` one of the two would hold nothing. The name is the variant
+  record, or a wrapper's field value (§4.4).
+- A `case` over a union with two arms, of which one only does `pass`, gets warning
+  `W0802` from `pst check`, with a fix that rewrites it to `if x is V(v) then` (§9.1); so
+  does a `case` expression whose arm for `None` is `None`.
 
 Expression forms of `if` and `case` are described in §9.3.
 
@@ -1227,7 +1248,7 @@ function largest[T: Ordered](xs: List[T]): Option[T]
 | 1a | `xor` | Boolean, or integers (bitwise) |
 | 2 | `and` | Boolean, or integers (bitwise) |
 | 3 | `not` | Boolean, or an integer (bitwise) |
-| 4 | `=` `<>` `<` `<=` `>` `>=` `in` | non-associative: `a < b < c` is an error |
+| 4 | `=` `<>` `<` `<=` `>` `>=` `in` `is` | non-associative: `a < b < c` is an error |
 | 5 | `+` `-` | numeric, or sets (§4.6) (strings: §2.8; lists: `add`, `concat`) |
 | 6 | `*` `/` `div` `mod` `shl` `shr` | |
 | 7 | unary `-`, `try` | |
@@ -1258,6 +1279,27 @@ function largest[T: Ordered](xs: List[T]): Option[T]
   `Char(i)` the `Char` of code point `i`; it panics (`P0009`) if `i` is negative, above
   U+10FFFF or a surrogate, in `--unchecked` builds too.
 - Integer overflow panics in checked builds (`P0002`) and wraps in `--unchecked` builds.
+- `x is V(v)`, with `x` a union (an `Option`, a `Result`, or a program's own) and `V`
+  one of its variants, is true when `x` holds a `V`, and then names its value `v` in the
+  `then` branch, as a `case` arm does (§7.6): the variant record, or a wrapper's field
+  value. `x is None`, or `x is V(_)`, only tests. A variant of another type is `E0603`.
+  ```pascal
+  if find(graph, id) is Some(e) then
+      draw(var map, e.value)
+  if a is Some(x) and b is Some(y) and x.value < y.value then
+      writeln(x.value)
+  let area := if shape is Circle(c) then Pi * c.r * c.r else 0.0
+  ```
+  - The name is bound in the `then` branch only: the statement's block, or the
+    expression's branch. It is a new name (`E0205` if it hides one), immutable. The left
+    side is evaluated once, and no name changes its type in a branch.
+  - `is` names a value only as the whole condition of an `if` (statement or
+    expression), or as an operand of `and` in it: the names of an operand are seen by
+    the operands after it and by the `then` branch, not by an `else` or `else if`. Under
+    `or` or `not`, in a `while` or anywhere else that is `E0809`; the forms that name
+    nothing are Boolean expressions that can stand anywhere.
+  - Binding several values (`Pair(a, b)`) or nested patterns (`Some(Circle(c))`) are
+    not in the language, as in `case`.
 - `=` is structural for records, unions, lists, maps, sets, and strings, and identity for `ref`.
   Structural `=` recurses into what the values hold, so comparing values nested about
   100 000 deep (a chain of union values, each holding the next) runs out of stack (`P0013`).
@@ -1288,8 +1330,14 @@ return if isOk(r) then "ok" else "failed"
 
 Rules:
 - Each branch is a **single expression**, never a statement block.
-- `if` expressions require `else` (`E0801`). `case` expressions must be exhaustive, or
-  over non-enum, non-union types have `else` (`E0602`, as for statements).
+- An `if` expression without `else` gives an `Option[T]`, `T` being its branches' type:
+  `Some(value)` when a condition holds, else `None`. `let big := if x > 9 then x` is an
+  `Option[Integer]`, and with `is` it gives the "map" of an `Option`:
+  `let name := if found is Some(e) then e.value.name`. A branch that is itself an
+  `Option` needs `else None` (`E0810`): there are no nested options by accident. In a
+  `for` expression an `if` needs `else` (`E0801`, §9.4).
+- `case` expressions must be exhaustive, or over non-enum, non-union types have `else`
+  (`E0602`, as for statements).
 - All branches must have the same type (`E0802`). No implicit conversion, except union
   injection when the expected type is a union.
 - Union arms bind values as in statements: `Circle(c): Pi * c.r * c.r`.
@@ -1342,7 +1390,7 @@ let total := sum(iter(for item in items do item.qty * item.price))
   next one. `break` adds nothing and ends the whole `for` expression, whatever the number
   of clauses. At least one branch must be a value, and the branches that are values give
   `T` (`E0805` otherwise; `E0802` if they differ). Nowhere else are `continue` and `break`
-  expressions, and an `if` expression still requires `else` (`E0801`).
+  expressions. Here an `if` needs `else` (`E0801`): `else continue` leaves the item out.
 - No function values are involved. `try` in a clause or in `e` returns from the enclosing
   function, as in a loop: `for s in parts do try parseInt(s)`.
 - **Eager.** The loops run to the end before the value exists. An endless iterator needs a
@@ -1427,6 +1475,11 @@ C may call it any number of times while the program runs. So can a lambda that c
 variables. A lambda that captures some can't be: C calls it without them. Passed directly
 to an external routine it is an error (`E0808`); passed as a value it panics (`P0012`).
 
+Function values only go to C, as parameters of external routines: C can't give one to
+Pasthon, since a C function pointer is not a Pasthon function value. A function type as
+an external routine's result, as a C record's field, or as a parameter or result of a
+callback's type is an error (`E0901`).
+
 ### 10.4 unsafe
 Dereferencing `Ptr[T]`/`Pointer`, pointer arithmetic (`p + n`, in units of `T`), `cast[T](x)`
 and `addr(var x)` are allowed only inside functions declared `unsafe function` /
@@ -1492,6 +1545,10 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 
   A block made outside any code, by the runtime itself, has no place. `halt`, `OS.exit` and
   panics end the program without this check.
+- A checked build also marks each block it frees, and keeps its memory from being used
+  again until 64 MB of other blocks were freed after it. A retain or release that meets
+  the mark, which only a compiler bug or `unsafe` code can cause, panics (`P0014`) with
+  the place of the code that did it.
 - Primitives, enums, arrays and C records (§10.5) live inline (stack or embedded). Strings, records and unions
   are pointers to refcounted heap blocks, shared on copy and copied before they're changed
   (§4.6). A union value's block records which variant it holds: a record variant's own
@@ -1564,8 +1621,9 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
   - the place a panic in a standard unit shows as its caller (`caller`, §12);
   - the constants that are built at their first use (§5.1) and the marks that say they
     are (`const/N`, `const?/N`);
-  - in checked builds, the live-block list and count (`live`, `blocks`) and the current
-    allocation site (`site`);
+  - in checked builds, the live-block list and count (`live`, `blocks`), the current
+    allocation site (`site`), and the queue of freed blocks (`quarantineHead`,
+    `quarantineTail`, `quarantined`);
   - the alternate signal stack that reports stack overflow (`guardStack`, P0013), which
     each thread needs its own of.
 
@@ -1606,6 +1664,7 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
 | `P0011` | `ensures` violated |
 | `P0012` | function value passed to C captures variables (§10.3) |
 | `P0013` | stack overflow (too deep recursion); no place is shown |
+| `P0014` | a retain or release of a freed block, in a checked build (§11): a compiler bug, or `unsafe` code |
 | `P0020` | `assert` failed |
 
 `halt(code)` exits immediately (deferred statements do not run).
@@ -1652,10 +1711,10 @@ test "largest of empty list is None"
 
 | Unit | Contents |
 |---|---|
-| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `add`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `ord`, `new`, `weak`, `toString`, `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
+| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `add`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `ord`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
 | `IO` | `write`, `writeln` (standard output), `writeErr`, `writelnErr` (standard error), `readln(): Option[String]`, `read(count): Option[String]` (exactly `count` bytes, `None` if the input ends first); files: `open` (reading), `create(path, mode := $1A4)` (octal 644) (writing; creates or empties), `close`, `readAll`, `readBytes`, `writeAll`, `writeBytes` returning `Result[_, String]` with C's error message. A `File` closes when its last reference goes away. Written in Pasthon on libc's `open`, `read`, `write`, `close` |
 | `Strings` | `bytes`, `fromBytes` (invalid UTF-8 becomes U+FFFD), `charCount`, `byteLen`, `slice`, `pos` (byte offsets), `split`, `join`, `trim`, `replace`, `startsWith`, `endsWith`, `parseInt`, `parseReal` (`[+-]digits[.digits][(e|E)[+-]digits]`), `repeated(s, count)`, `upperCase`/`lowerCase` of a `String` or a `Char` (ASCII letters only), `isDigit`, `isHexDigit`, `isLetter`, `isLetterOrDigit`, `isUpper`, `isLower` (ASCII) and `isWhiteSpace` of a `Char`, `lines` (split at `\n` or `\r\n`; a break at the end starts no line), `hexStr(n, digits := 1)` and `binStr(n, digits := 1)` (upper case, zero-padded, `-` for negatives), `globMatch(text, pattern)` (the whole text; `*`, `?`, `[a-z]`, `[!...]`). `split` and `replace` require a non-empty separator. Written in Pasthon on libc's `memmem`, `memcpy`, `strtod` and `snprintf`, except `charCount`, `byteLen`, `slice` and `startsWith` (compiler intrinsics) |
-| `Math` | `Pi`, `sqrt`, `sin`, `cos`, `abs`, `min`, `max`, `floor`, `ceil`. Written in Pasthon on libm |
+| `Math` | `Pi`, `sqrt`, `sin`, `cos`, `abs`, `floor`, `ceil`. Written in Pasthon on libm |
 | `Bits` | `popCount` on all integer types (a compiler intrinsic); the bit operations are operators (§9.1) |
 | `OS` | `args(): List[String]` (without the program name), `env(name): Option[String]`, `exit(code)`, `currentDir(): String`, `realPath(path): Result[String, String]` (absolute, with symbolic links, `.` and `..` resolved), `isFile(path): Boolean` (a regular file, following symbolic links), `isDir(path): Boolean`, `listDir(path): Result[List[String], String]` (the entry names, without `.` and `..`, in no particular order), `programPath(): String` (the running executable, from `/proc/self/exe`), `tempDir(): Result[String, String]` (a new private directory under `TMPDIR`, or `/tmp`), `makeDir(path, mode := $1ED)` (octal 755), `removeFile(path)` and `removeDir(path)` (an empty directory; all three `Result[Integer, String]`), `run(path, args, output := "", errors := "", input := "", dir := ""): Result[Integer, String]` (runs an executable and waits: its exit status, or minus the signal that ended it; 127 if it can't be started; with `output`, its standard output goes to that file, and its standard error too unless `errors` names another file; with `input`, it reads that file; with `dir`, it runs in that directory, while the file paths stay relative to the caller's). Written in Pasthon on libc (`getcwd`, `realpath`, `stat`, `readlink`, `mkdtemp`, `mkdir`, `unlink`, `rmdir`, `opendir`, `readdir`, `fork`, `dup2`, `chdir`, `execv`, `waitpid`); `args` reads `argv`, which the program's entry point keeps in a writable word after the GOT (§15.2) |
 | `Paths` | file paths as text, POSIX style and lexical only (the file system is never consulted; `OS.realPath` follows links): `isAbsolute`, `joinPath(base, rest)` (`rest` if it's absolute), `baseName` and `dirName` (trailing slashes ignored; `c` and `a/b` for `a/b/c`, `.` as the directory of a bare name), `extension` (with its dot; leading dots don't start one, so `.profile` has none), `stem`, `withExtension(path, ext)`, `components` (`/` first for an absolute path; `.` and empty parts left out), `normalize` (repeated slashes, `.`, and each `..` with the part before it removed; `.` if nothing is left), `relativeTo(path, base): Option[String]` (both absolute or both relative; `None` when the way out of `base` passes a `..`). Written in Pasthon on `Strings` |
@@ -1676,6 +1735,7 @@ in its directory, and those of the other libraries.
 | Library | Units |
 |---|---|
 | `json` | `Json`: `JValue = JNull \| JBool \| JNumber \| JString \| JArray \| JObject` (an object keeps its `Member`s in order; a number keeps its text), `parse(s): Result[JValue, String]` (RFC 8259, arrays and objects nested at most 512 deep; the error gives the character offset), `toText(j)` (one line, no spaces), `quote(s)` (a JSON string literal), and readers that never fail: `field(j, key)` (`JNull` if missing), `isNull`, `asString`, `asBoolean`, `asInteger` (`Option`s), `items` (empty if not an array). Written in Pasthon |
+| `xml` | `Xml`: XML 1.0 with namespaces, UTF-8, written in Pasthon. A pull reader, `reader(text)` and `next(var r): Result[Event, String]`, with `Event = StartTag \| EndTag \| Text \| Comment \| Instruction \| Doctype \| EndOfDocument` (`<a/>` gives a start and an end; every `QName` has its `prefix`, `local` and resolved `uri`; text has its references replaced and line ends made `\n`; a CDATA section is a `Text` with `cdata`). A tree on it: `parse(s): Result[Document, String]` (a `Document`'s `root: Element` holds `children: List[Node]`, `Node = Element \| Text \| Comment \| Instruction`; elements nested at most 512 deep), read with `elements`, `children(e, local, uri := "*")`, `child`, `attribute(e, local, uri := "")` and `textContent`. A writer: `toText(e or doc, indent := "")` (indenting only elements that hold no text) and a stream, `xmlWriter()`, `writeStart`, `writeAttribute`, `writeText`, `writeCData`, `writeComment`, `writeEnd`, `written`. Only the five predefined entities and character references are read: a DTD is kept as text, and an entity it declares is an error where it is used. Errors give line and column |
 | `curl` | `Curl`: HTTP downloads that run alongside the program, on libcurl (`libcurl.so.4`): `newNet(agent)` gives a `ref Net`, `get(net, url)` starts a download and gives its id, `poll(net)` moves them along and gives the `ref Response`s that finished (`id`, `code` and `error` from curl, 0 and "" when it worked, `status`, the body as `text(r)` or `saveTo(r, path)`), `cancel(net, id)`, `wait(net, milliseconds)`, `active(net)`. `Net` and `Response` are resource records (§11.1) |
 | `cairo` | `Cairo`: drawing into an image in memory, on cairo (`libcairo.so.2`): a `Surface` from `newSurface(width, height, scale)` or `newSprite`, colors as `$RRGGBB` integers, paths (`moveTo`, `lineTo`, `curveTo`, `rectangle`, `circle`, `roundedRect`), `stroke`, `fill`, `clip`, line and dash settings, `translate`, `scale`, `rotate`, text (`setFont`, `textWidth`, `drawText`, `drawHaloText`), `Image`s (`drawImage`, `drawImagePart`, `drawSurface`), `writePng`, and `pixel(s, x, y)` to read a color back. `Surface` and `Image` are resource records (§11.1), held as `ref Surface` and `ref Image` |
 | `gtk3` | `Gtk`: a user interface on GTK 3 (`libgtk-3.so.0`), using `Cairo`: `newUi`, `window`, containers (`column`, `row`, `scroller`, `put`), widgets named by number (`button`, `toggle`, `label`, `entry`, `checkBox`, `combo`, `choice`, `listBox`, `textArea`, `canvas`, ...), their texts and states, `present(ui, widget, surface)` to show a `Surface`, `poll(ui, wait)` for the `Event`s, dialogs, images, and `simulate...` routines for tests |
@@ -1701,7 +1761,7 @@ library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 | `pst tokens FILE` / `pst ast FILE` | debugging dumps of the lexer and parser |
 
 `compiler/Pst.pst` is the tool, written in Pasthon. It has `check`, `build`, `run`, `test`,
-`fmt`, `lsp`, `mcp`, `query`, `index`, `tokens` and `ast` so far, and finds the standard units in `units` next to its executable.
+`fmt`, `lsp`, `mcp`, `query`, `index`, `tokens` and `ast` so far, and finds the standard units in `units` next to its executable (without them it stops with a message saying so).
 `--target T` (`linux`, `windows` or `macos`; by default the host's) chooses the platform
 files of the units (§3.5). A unit's users can be in other directories (`uses X from`,
 §3.5), so the commands that take a directory work on its `.pst` files, and with `-r` on
@@ -1714,7 +1774,8 @@ diagnostics; they exit with status 1 if there are errors.
 stage 2 and stage 2 builds stage 3; stages 2 and 3 must be identical (stage 1 differs when
 the code generation changed since the seed). A tag `v*` makes the release workflow publish
 `pst-linux-x86_64.tar.gz` (`pst` and `units/`). The compiler may only use the features
-that the latest release compiles.
+that the latest release compiles. `scripts/build-commit.sh COMMIT DIR` builds an older
+commit's compiler into `DIR/pst`, with that commit's units, to compare with it.
 
 `build/pst run tests/Run.pst` runs the cases in `tests/cases`: shell command lines whose
 transcript (exit status, standard output and standard error) must match the case's
@@ -2153,7 +2214,7 @@ typeBody    = typeExpr NEWLINE
             | "(" IDENT { "," IDENT } ")" NEWLINE                      (* enum *)
             | constExpr ".." constExpr NEWLINE                         (* subrange *)
             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE           (* union *)
-            | "record" NEWLINE [INDENT { field } DEDENT]
+            | ("record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
             | "trait" NEWLINE INDENT { field | signature NEWLINE } DEDENT ;
 field       = ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
 typeExpr    = IDENT { "." IDENT } [typeArgs] | "This" | "ref" typeExpr
@@ -2196,7 +2257,8 @@ deferStmt   = "defer" (simpleStmt | block) ;
 expr        = lambda | ifExpr | orExpr ;     (* orExpr: precedence levels of §9.1 *)
 lambda      = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" expr ;
 lambdaParam = IDENT | DISCARD ;
-ifExpr      = "if" expr "then" expr { "else" "if" expr "then" expr } "else" expr ;
+ifExpr      = "if" expr "then" expr { "else" "if" expr "then" expr } ["else" expr] ;
+isTest      = addExpr "is" (IDENT "(" (IDENT | DISCARD) ")" | IDENT { "." IDENT }) ;  (* level 4 *)
 caseExpr    = "case" expr "of" NEWLINE INDENT { exprArm } DEDENT ;
 exprArm     = (label { "," label } | "else") ":" expr NEWLINE ;
 rhs         = caseExpr | rhsLambda | expr NEWLINE ;  (* right side of := / var / let, and return operand *)
@@ -2208,6 +2270,10 @@ syntactically. It produces one `Index` node, resolved in the check pass.
 
 A block may end with an end marker (§2.2) on its own line; the parser checks it against
 the block it closes.
+
+Codes starting with `W` are warnings: they don't stop a build. `W0206` is `E0206` where
+code is being written (§5.2). The lint warnings, `W08..`, are shown by `pst check` and
+the language server, not by `pst build`, `pst run` or `pst test`.
 
 ### 16.1 Syntax errors
 
@@ -2292,7 +2358,7 @@ already has a lexical error are not reported.
 | `E0522` | `var` on an argument whose parameter isn't `var` |
 | `E0523` | two `var` arguments of one call overlap (§6.3) |
 | `E0524` | `try` inside a `var` argument (§6.3) |
-| `E0525` | value argument reading a variable that a later argument changes as a `var` argument of a nested call (§6.3) |
+| `E0525` | value argument reading a place that a later argument changes as a `var` argument of a nested call (§6.3) |
 | `E0530` | positional argument with the same type as an earlier parameter group, unless it is a variable of the parameter's name (fix: name it) |
 | `E0601` | overlapping `case` labels |
 | `E0602` | non-exhaustive `case` (enum or union), or missing `else` (other types) |
@@ -2301,7 +2367,7 @@ already has a lexical error are not reported.
 | `E0710` | operation on a type parameter that its bounds don't provide |
 | `E0720` | generic instances nest more than 64 deep (§8) |
 | `E0730` | an `operator` routine with another name or the wrong shape, for a record of another unit, or a record's second `equals`, `compare` or `hash` (§4.4) |
-| `E0801` | `if` expression without `else` |
+| `E0801` | `if` without `else` in a `for` expression (§9.4) |
 | `E0802` | `if` / `case` expression branches of different types |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |
 | `E0804` | `case` expression that isn't the whole right side of `:=`, `var`, `let`, or `return`, or the body of a lambda that is |
@@ -2309,6 +2375,10 @@ already has a lexical error are not reported.
 | `E0806` | lambda where no function type is expected |
 | `E0807` | lambda with a different number of parameters than the function type expected |
 | `E0808` | lambda that captures variables passed to C (§10.3) |
+| `E0809` | `is` that names the variant's value outside the condition of an `if` or an `and` in it (§9.1) |
+| `E0810` | `if` expression without `else` whose branch is itself an `Option` (§9.3) |
+| `E0811` | `wrapper` record without exactly one field (§4.4) |
+| `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument; §10.1) |
 | `E0902` | unsafe operation outside an `unsafe` routine (§10.4) |
 | `E0903` | invalid declaration in an external block's `type` section (§10.5) |
@@ -2507,93 +2577,73 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
     own waits and DiD moves over; the channel and task sources come with threads.
 
 
-11. Testing for a variant in a condition: `x is V(n)`, where `x` is a union (an
-    `Option`, a `Result`, or a union of the program's own) and `V` one of its variants,
-    is true when `x` holds a `V`, and then names it `n` in the `then` branch, as a `case`
-    arm does (§7.6). `Some`, `Ok` and `Err` become wrapper records (below), so `Some(e)`
-    names the value itself, in a `case` arm too: `e`, not `e.value`. With
-    it, an `if` expression without `else` gives an `Option`: the one-value counterpart of
-    the `for` expression (§9.4), which gives a `List`. Together they replace the `case`
-    with an empty arm (issue #15; the compiler and DiD have about 260 `None:` arms) and
-    give the "map" of an `Option` with `if` instead of a routine taking a lambda.
+11. **`Some`, `Ok` and `Err` as wrappers.** `is`, `if` expressions without `else`,
+    `wrapper` records and `W0802` are in the language (§4.4, §9.1, §9.3; issue #15).
+    What is left needs a seed release that knows them, as std and the compiler must
+    build with it: one commit then declares `System`'s `Some`, `Ok` and `Err` as
+    wrappers,
     ```pascal
-    if hasEntity(graph, id) is Some(e) then        { a case with Some(e) and None: pass }
-        draw(var map, e)
-
-    let name := if found is Some(e) then e.name           { Option[String] }
-    let label := if found is Some(e) then e.name else "?"  { String }
-    let parent := if found is Some(e) then lookup(e.parent) else None
-    let area := if shape is Circle(c) then Pi * c.r * c.r else 0.0
-    if r is Err(e) then
-        writelnErr(e)
+    type
+        Some[T] = wrapper
+            value: T
+        Ok[T] = wrapper
+            value: T
+        Err[E] = wrapper
+            error: E
     ```
-    - `is` is a keyword and an operator of level 4 (§9.1), as `in` is: non-associative,
-      so `a is Some(x) = b` is an error. Its right side is a variant with one name in
-      parentheses, as in a `case` arm: `Some(e)`, `Circle(c)`; a variant without
-      a value, `None`, takes no parentheses and binds nothing. Only a variant of the
-      left side's union (`E0603` otherwise, as for a `case` label).
-    - The name is bound in the `then` branch only: the statement's block, or the
-      expression's branch. It is a new name (`E0205` if it hides one), immutable as a
-      `case` arm's is. The left side is evaluated once, and keeps its type: no name
-      changes its type in a branch.
-    - `x is V(n)` binds only as the whole condition of an `if` (statement or
-      expression), or as an operand of `and` in it (`if a is Some(x) and x > 0 then`,
-      `if a is Some(x) and b is Some(y) then x + y`): the names of an operand are seen
-      by the operands after it and by the `then` branch, not by an `else` or `else if`.
-      Under `or` or `not`, in a `while` or anywhere else, a binding form is an error
-      (new `E0809`); `x is None` and other forms that bind nothing are ordinary
-      Boolean expressions and can stand anywhere.
-    - An `if` expression without `else` has type `Option[T]`, where `T` is its branch's
-      type: `Some(branch)` when the condition holds, else `None`. This holds for any
-      condition: `let a := if x > 0 then x` is an `Option[Integer]`. If the branch is
-      itself an `Option`, that is an error (new `E0810`, "write `else None`"): there are
-      no nested options by accident. `else if` chains without a last `else` give an
-      `Option` the same way. `E0801` (an `if` expression without `else`) goes. Where an
-      `Option[T]` meets an expected `T`, the type error says to add `else`.
-    - `case` stays the form for several arms. A `case` statement over a union with two
-      arms of which one only does `pass` gets warning `W0802` from `pst check`, with a
-      fix that rewrites it to an `if ... is`; so does a `case` expression whose arm for
-      `None` is `None`.
-    - The tools see the name as a declaration (definition, hover, references, rename),
-      as they do a `case` arm's; the formatter keeps the condition on one line, or
-      wrapped in parentheses.
-    - A **wrapper record** is declared with `wrapper` instead of `record` and has exactly
-      one field (new `E0811` otherwise). It is a record in every way (construction,
-      `Some(5)` or `Some(value: 5)`, field access, `=`, layout), except that a `case`
-      arm or an `is` that binds it binds its field's value: `Some(e)` makes `e` the
-      `T`. Any other variant binds its record, as now: `Circle(c)` gives `c.r`. That
-      the binding unwraps is written in the type's declaration, where definition and
-      hover lead, not in a rule about the number of fields; adding a field to a record
-      variant changes no binding. `System` declares `Some`, `Ok` and `Err` this way:
-      ```pascal
-      type
-          Some[T] = wrapper
-              value: T
-          Ok[T] = wrapper
-              value: T
-          Err[E] = wrapper
-              error: E
-      ```
-      `wrapper` is a keyword. A program may declare wrappers of its own, for a variant
-      that only carries one value; for a variant with fields that mean something on
-      their own (`Circle` with `r`), a record stays the form.
-      ```pascal
-      case create(out, mode: $1ED) of        { today: f.value and e.error }
-          Ok(f):
-              _ := close(f)
-          Err(e):
-              fatal(e)
-      ```
-    Not planned: binding several values (`Pair(a, b)`) or nested patterns
-    (`Some(Circle(c))`); `case` has neither either.
-    Steps: the compiler knows `is`, else-less `if` expressions and `wrapper`, with W0802
-    and its fix. Then, once a seed release knows them, one commit makes `Some`, `Ok` and
-    `Err` wrappers and moves std, the compiler and `lib/` over: every binding of them
-    loses its `.value` or `.error` (no transition is possible: the binding means one
-    thing or the other; `pst check` gives the fix where a binding of a wrapper is
-    followed by its field's name, new `E0812`), and their `None: pass` cases become
-    `if ... is`. did moves over with that release. `is` and `wrapper` stop being
-    possible names, which nothing in std, the compiler, `lib/` or did uses.
+    and moves std, the compiler and `lib/` over: every binding of them loses its
+    `.value` or `.error` (`case create(out) of Ok(f): close(f)`), and their `None: pass`
+    cases become `if ... is` with `W0802`'s fix. No transition is possible: a binding
+    means one thing or the other. For it, `pst check` gives a fix where a binding of a
+    wrapper is followed by its field's name (new `E0812`); only where the field's own
+    type has no field of that name, since `JString(s)` with `s.value` may mean the
+    `JString`'s own `value`. did moves over with that release.
+
+12. **Reflection, generated by the compiler.** A program asks at run time which types
+    and routines a unit has, and reads and builds values of them by name: the basis for
+    mapping XML and JSON to records (`Xml.decode[Order](e)`, as JAXB does), command
+    lines, configuration and test fixtures. There is no runtime type information; the
+    compiler writes the description, and the code that reads and builds the values, as
+    Pasthon, for what is marked, in the source itself:
+    ```pascal
+    unit Orders
+
+    uses Reflect
+
+    reflect                      { every exported type and routine of this unit }
+
+    type
+        export reflect Line = record   { or one type at a time }
+            export sku: String
+            export count: Integer := 1
+    ```
+    - The marks are in the unit, so every build has the code: no generator to run, no
+      generated file to go stale. The compiler makes it after the check pass, as the
+      AST of a hidden unit, which is checked and emitted as source is; `pst reflect
+      FILE` prints it as Pasthon, to read or debug. Unmarked code costs nothing.
+    - `Reflect` (std) declares the descriptions and the lookups: `TypeInfo` (name,
+      unit, kind: record, wrapper, union, enum or alias; `fields: List[FieldInfo]` with
+      name, type name, default or not; variants; enum members), `RoutineInfo` (name,
+      `params: List[ParamInfo]` with name, type name, `var`, default or not; result type
+      name), `types()`, `typeNamed(name): Option[TypeInfo]`, `routinesOf(typeName)` (those
+      whose first parameter is of it), `routineNamed(name)` and `param(r, name)`.
+    - Values cross as `Value = VNone | VBool | VInteger | VReal | VString | VList |
+      VRecord | VVariant` (`VRecord` holds the type's name and its fields' `Value`s by
+      name). For a marked type `T` the compiler writes `toValue(x: T): Value` and
+      `fromValue(v: Value): Result[T, String]` (a missing field takes its default, or is
+      an error naming it), and `invoke(r: RoutineInfo, args: List[Value]):
+      Result[Value, String]` calls a marked routine.
+    - The one language change: a trait may require a function without `this`, chosen by
+      `This` where the generic is instantiated: `Reflected = trait` with `function
+      toValue(this): Value` and `function fromValue(v: Value): Result[This, String]`.
+      Then `decode[T: Reflected](e: Element): Result[T, String]` is ordinary generic
+      code. A type outside the program's units (std's `Option`, `List`) is handled by
+      the converters themselves.
+    - Steps: the `reflect` mark, `Reflect`'s descriptions and `pst reflect`; then
+      `Value`, `toValue`, `fromValue` and the trait form; then `invoke`; then the
+      binding in `Xml` (a record is an element, a field a child element of its name, a
+      `List` field repeated elements, an `Option` one that may be missing) and in
+      `Json` (a record is an object).
 
 ---
 

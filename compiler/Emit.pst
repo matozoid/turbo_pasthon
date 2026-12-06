@@ -59,6 +59,11 @@ const
     Rc = 0
     { The refcount of blocks in data, which never reaches 0. }
     Immortal = 4611686018427387904
+    { The refcount a checked build writes into a block it frees, so that a later retain
+      or release of it panics (P0014). The memory isn't reused until Quarantine bytes
+      of other blocks were freed after it. }
+    Freed = -559038737
+    Quarantine = 67108864
     Desc = 8
     Len = 16
     Chars = 24
@@ -89,8 +94,9 @@ const
       return address of the runtime call that allocated it, which `sites` maps to its
       place (SPEC §11). }
     Prefix = 32
-    { Blocks of up to SmallMax bytes come from free lists, one per multiple of 8 bytes,
-      refilled from chunks of ChunkSize bytes taken from malloc and never given back. }
+    { Blocks of up to SmallMax bytes come from free lists, one per multiple of 16 bytes,
+      refilled from chunks of ChunkSize bytes taken from malloc and never given back.
+      They are 16-byte aligned, as malloc's are, for C code that needs it. }
     SmallMax = 256
     ChunkSize = 65536
     Next = 0
@@ -305,10 +311,13 @@ type
         supportedCache: Map[String, Boolean]
         { Type keys -> whether the record is `transparent`. }
         transparentCache: Map[String, Boolean]
-        { The records `transparent` is deciding, and whether one of them was reached again
-          through its own field. }
-        deciding: Set[String]
-        looped: Boolean
+        { The records `transparent` is deciding, outermost first, and the position in it
+          of the outermost one reached again through its own fields (-1 for none). }
+        deciding: List[String]
+        loopFrom: Integer
+        { The slot holding the subject of each `is` (by expression id) in the condition
+          of the `if` branch being emitted, made before the condition (`isSlots`). }
+        isSubjects: Map[Integer, Integer]
         thunks: List[Thunk]
         taken: List[Taken]
         lookups: List[Lookup]
@@ -967,6 +976,190 @@ procedure coerce(g: ref Em, e: Expr, want: Type)
     else if kind(g, want) = "union" then
         wrap(g, have, want: want, span: exprSpan(e))
 
+{ ------------------------------------------------------------------ is (SPEC §9.1) }
+
+{ Whether condition `e` names a variant's value with `is`, alone or under `and`. }
+function binds(e: Expr): Boolean
+    case unparen(e) of
+        IsExpr(x):
+            case x.label of
+                VariantLabel(_):
+                    return true
+                else:
+                    return false
+        Binary(b):
+            return b.op = "and" and (binds(b.left) or binds(b.right))
+        else:
+            return false
+
+{ The `is` expressions of condition `e` that `branchCond` tests, in order. }
+procedure isChain(e: Expr, var out: List[IsExpr])
+    case unparen(e) of
+        IsExpr(x):
+            add(var out, x)
+        Binary(b):
+            if b.op = "and" then
+                isChain(b.left, var out)
+                isChain(b.right, var out)
+        else:
+            pass
+
+{ The condition `e` of an `if` branch whose `is` names values: opens the branch's scope,
+  with the subjects' and the names' slots set to 0 first, so that leaving it releases
+  them whichever test failed; then jumps to `fail` unless `e` holds, having bound the
+  names. The branch is closed with `leaveBranch`. }
+procedure branchCond(g: ref Em, e: Expr, fail: String)
+    let a := g.a
+    add(var g.f.scopes, [])
+    var chain: List[IsExpr] := []
+    isChain(e, var chain)
+    for x in chain do
+        let slot := alloc(g)
+        storeImm(a, Rbp, disp: slot, value: 0)
+        if managed(g, typeOfExpr(g, x.subject)) then
+            own(g, slot)
+        g.isSubjects[x.id] := slot
+        case x.label of
+            VariantLabel(vl):
+                case refSym(g, vl.binding.span) of
+                    Some(sym):
+                        let b := local(g, vl.binding.span)
+                        storeImm(a, Rbp, disp: b, value: 0)
+                        if managed(g, subT(g, symType(g, sym.value))) then
+                            own(g, b)
+                    None:
+                        pass
+            else:
+                pass
+    condJump(g, e, fail: fail)
+
+procedure condJump(g: ref Em, e: Expr, fail: String)
+    let a := g.a
+    case unparen(e) of
+        IsExpr(x):
+            isJump(g, x, fail: fail)
+            return
+        Binary(b):
+            if b.op = "and" and binds(e) then
+                condJump(g, b.left, fail: fail)
+                if g.bad then
+                    return
+                condJump(g, b.right, fail: fail)
+                return
+        else:
+            pass
+    expr(g, e)
+    if g.bad then
+        return
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: fail)
+
+{ Evaluates `x`'s subject into its slot, jumps to `fail` unless it holds the variant,
+  and binds the name to the variant's value (retained, owned by the branch's scope). }
+procedure isJump(g: ref Em, x: IsExpr, fail: String)
+    let a := g.a
+    let t := typeOfExpr(g, x.subject)
+    let slot := g.isSubjects[x.id]
+    expr(g, x.subject)
+    if g.bad then
+        return
+    store(a, Rbp, disp: slot, src: Rax)
+    let ok := newLabel(a, "is")
+    caseLabel(g, t, slot, x.label, target: ok)
+    if g.bad then
+        return
+    jmp(a, fail)
+    label(a, ok)
+    case x.label of
+        VariantLabel(vl):
+            case refSym(g, vl.binding.span) of
+                Some(sym):
+                    let bt := subT(g, symType(g, sym.value))
+                    boundValue(g, t, slot, vl)
+                    if g.bad then
+                        return
+                    if managed(g, bt) then
+                        retain(g)
+                    store(a, Rbp, disp: g.f.slots[sym.value.id], src: Rax)
+                None:
+                    pass
+        else:
+            pass
+
+{ Ends a branch opened by `branchCond`: the way through releases the scope (keeping
+  rax) and goes to `fin`; at `fail`, where a test failed, it releases it too. }
+procedure leaveBranch(g: ref Em, depth: Integer, fin: String, fail: String)
+    let a := g.a
+    releaseScopes(g, depth)
+    if g.bad then
+        return
+    jmp(a, fin)
+    label(a, fail)
+    releaseScopes(g, depth)
+    if g.bad then
+        return
+    while length(g.f.scopes) > depth do
+        removeLast(var g.f.scopes)
+
+{ rax := whether `x`'s subject holds the variant: an `is` that names nothing, which may
+  stand anywhere (SPEC §9.1). }
+procedure isTest(g: ref Em, x: IsExpr)
+    let a := g.a
+    let t := typeOfExpr(g, x.subject)
+    expr(g, x.subject)
+    if g.bad then
+        return
+    let slot := alloc(g)
+    store(a, Rbp, disp: slot, src: Rax)
+    let yes := newLabel(a, "is")
+    let done := newLabel(a, "is")
+    caseLabel(g, t, slot, x.label, target: yes)
+    if g.bad then
+        return
+    xor32(a, Rax, Rax)
+    jmp(a, done)
+    label(a, yes)
+    movImm(a, Rax, value: 1)
+    label(a, done)
+    if managed(g, t) then
+        load(a, Rdi, Rbp, disp: slot)
+        release(g, Rdi)
+
+{ The `T` of `Option[T]`. }
+function optionItem(g: ref Em, t: Type): Type
+    case t of
+        NamedT(n):
+            if length(n.args) = 1 then
+                return subT(g, n.args[0])
+        else:
+            pass
+    return noneT()
+
+{ rax := `Some(v)` as an `Option` of type `t`, for the value v in rax (owned). }
+procedure someOf(g: ref Em, t: Type, span: Span)
+    for v in variants(g.env, t) do
+        if fieldCount(g, v) = 1 then
+            if not transparent(g, v) then
+                let desc := recordDesc(g, v, span)
+                if g.bad then
+                    return
+                push(g.a, Rax)
+                newBlock(g, desc)
+                pop(g.a, Rcx)
+                store(g.a, Rax, disp: Fields, src: Rcx)
+            wrap(g, v, want: t, span: span)
+            return
+    unsupported(g, span, "an 'if' without 'else' of {show(t)}")
+
+{ rax := `None` as an `Option` of type `t`. }
+procedure noneOf(g: ref Em, t: Type, span: Span)
+    for v in variants(g.env, t) do
+        if fieldCount(g, v) = 0 then
+            leaData(g.a, Rax, label: staticRecord(g, v, span))
+            wrap(g, v, want: t, span: span)
+            return
+    unsupported(g, span, "an 'if' without 'else' of {show(t)}")
+
 { Whether `t` is an ordinal type: an integer, `Char`, `Boolean`, enum, or subrange. }
 function ordinal(g: ref Em, t: Type): Boolean
     let b := base(g.env, t)
@@ -1119,9 +1312,13 @@ function literal(g: ref Em, t: String): String
 
 { Adds a reference to the block in rax. }
 procedure retain(g: ref Em)
+    if g.checked then
+        call(g.a, runtime(g, "rt_retain"))
+        return
     testR(g.a, Rax, Rax)  { 0 is an empty slot }
-    jccOver(g.a, "e", n: 3)
-    incMem(g.a, Rax, disp: Rc)  { 3 bytes }
+    let at := jccOver(g.a, "e")
+    incMem(g.a, Rax, disp: Rc)
+    landHere(g.a, at)
 
 { Drops a reference to the block in `reg`. Preserves every register. }
 procedure release(g: ref Em, reg: Integer := Rax)
@@ -1260,7 +1457,8 @@ export function build(result: Checked, checked: Boolean := true, tests: Boolean 
         supportedCache: [:],
         transparentCache: [:],
         deciding: [],
-        looped: false,
+        loopFrom: -1,
+        isSubjects: [:],
         thunks: [],
         taken: [],
         lookups: [],
@@ -1801,6 +1999,16 @@ procedure stmtHere(g: ref Em, s: Stmt)
             let fin := newLabel(a, "fi")
             for b in x.branches do
                 let nxt := newLabel(a, "elif")
+                if binds(b.cond) then
+                    let depth := length(g.f.scopes)
+                    branchCond(g, b.cond, fail: nxt)
+                    if g.bad then
+                        return
+                    block(g, b.body)
+                    if g.bad then
+                        return
+                    leaveBranch(g, depth, fin: fin, fail: nxt)
+                    continue
                 expr(g, b.cond)
                 if g.bad then
                     return
@@ -2325,8 +2533,9 @@ procedure caseOf(
                     pass
         if length(bound) > 0 then  { alone in its arm (E0603) }
             let bt := subT(g, symType(g, refSym(g, bound[0].binding.span).get()))
-            load(a, Rax, Rbp, disp: slot)
-            unwrap(g, t, bt, span: bound[0].span)
+            boundValue(g, t, slot, bound[0])
+            if g.bad then
+                return
             if managed(g, bt) then
                 retain(g)
             let b := local(g, bound[0].binding.span)
@@ -2363,6 +2572,61 @@ function labelSpan(lb: Label): Span
             return r.span
         VariantLabel(v):
             return v.span
+
+{ The index in union `t`'s variants of the one label `lb` names; -1 if unknown. }
+function variantIndex(g: ref Em, t: Type, lb: Label): Integer
+    var span := labelSpan(lb)
+    case lb of
+        VariantLabel(v):
+            span := v.variant.span
+            let n := length(v.variant.partSpans)
+            if n > 0 then
+                span := v.variant.partSpans[n - 1]
+        ValueLabel(v):
+            span := exprSpan(v.value)
+            case v.value of
+                FieldAccess(fa):
+                    span := fa.name.span
+                else:
+                    pass
+        RangeLabel(r):
+            span := exprSpan(r.low)
+    var h := ""
+    case refSym(g, span) of
+        Some(sym):
+            let sy := sym.value
+            if sy.kind = Kind.TypeSym and decl(g.env, sy).kind = "alias" then
+                h := head(decl(g.env, sy).alias)
+            else if sy.kind = Kind.BuiltinType then
+                h := sy.name
+            else
+                h := "#{sy.id}"
+        None:
+            pass
+    let vs := variants(g.env, t)
+    if h <> "" then
+        for j := 0 to length(vs) - 1 do
+            if head(vs[j]) = h then
+                return j
+    return -1
+
+{ rax := the value that variant label `vl` names, for the subject in `slot` (of union
+  type `t`) that holds that variant; not retained. A wrapper's (SPEC §4.4) is its
+  field's value, any other variant's its record. }
+procedure boundValue(g: ref Em, t: Type, slot: Integer, vl: VariantLabel)
+    let i := variantIndex(g, t, vl)
+    if i < 0 then
+        unsupported(g, vl.span, "this label")
+        return
+    let v := variants(g.env, t)[i]
+    load(g.a, Rax, Rbp, disp: slot)
+    unwrap(g, t, v, span: vl.span)
+    case namedSym(v) of
+        Some(sym):
+            if decl(g.env, sym.value).isWrapper and not transparent(g, v) then
+                load(g.a, Rax, Rax, disp: Fields)
+        None:
+            pass
 
 { Jumps to `target` if the subject in `slot` (of type `t`) matches. }
 procedure caseLabel(g: ref Em, t: Type, slot: Integer, lb: Label, target: String)
@@ -2717,6 +2981,22 @@ function cOffset(g: ref Em, t: Type, name: String, span: Span): Integer
             return f.offset
     return 0
 
+{ The fields of C record `t` that aren't C records, with the fields of those in their
+  place: `Nest = record d: D2` gives `d.re` and `d.im` at their offsets in `Nest`. }
+function cLeaves(g: ref Em, t: Type, span: Span): List[CField]
+    var out: List[CField] := []
+    for f in cStruct(g, t, span).fields do
+        if isCRecord(g, f.ty) then
+            for inner in cLeaves(g, f.ty, span) do
+                add(var out, CField(
+                    name: inner.name,
+                    ty: inner.ty,
+                    offset: f.offset + inner.offset,
+                ))
+        else
+            add(var out, f)
+    return out
+
 { The descriptor kind of each word of C record `t`: 2 for a `Real`, and for words holding
   `Real32`s 3 (in the low half), 4 (in the high half) or 5 (in both), so `=` compares
   them as numbers. }
@@ -2725,7 +3005,7 @@ function cKinds(g: ref Em, t: Type, span: Span): List[Integer]
     var kinds: List[Integer] := []
     for k := 1 to (c.size + 7) div 8 do
         add(var kinds, 0)
-    for f in c.fields do
+    for f in cLeaves(g, t, span) do
         let w := f.offset div 8
         if f.ty = realT() then
             kinds[w] := 2
@@ -2747,7 +3027,7 @@ function sseWords(g: ref Em, t: Type, span: Span): List[Boolean]
     for k := 1 to (c.size + 7) div 8 do
         add(var sse, true)
         add(var any, false)
-    for f in c.fields do
+    for f in cLeaves(g, t, span) do
         let w := f.offset div 8
         any[w] := true
         if not isRealT(f.ty) then
@@ -2893,20 +3173,40 @@ procedure exprHere(g: ref Em, e: Expr)
             let fin := newLabel(a, "fi")
             for b in x.branches do
                 let nxt := newLabel(a, "elif")
-                expr(g, b.cond)
+                let depth := length(g.f.scopes)
+                if binds(b.cond) then
+                    branchCond(g, b.cond, fail: nxt)
+                else
+                    expr(g, b.cond)
+                    if g.bad then
+                        return
+                    testR(a, Rax, Rax)
+                    jcc(a, "e", label: nxt)
                 if g.bad then
                     return
-                testR(a, Rax, Rax)
-                jcc(a, "e", label: nxt)
-                coerce(g, b.value, t)
+                if x.hasElse then
+                    coerce(g, b.value, t)
+                else
+                    coerce(g, b.value, optionItem(g, t))
+                    if g.bad then
+                        return
+                    someOf(g, t, span: exprSpan(b.value))
                 if g.bad then
                     return
-                jmp(a, fin)
-                label(a, nxt)
-            coerce(g, x.elseValue, t)
+                if binds(b.cond) then
+                    leaveBranch(g, depth, fin: fin, fail: nxt)
+                else
+                    jmp(a, fin)
+                    label(a, nxt)
+            if x.hasElse then
+                coerce(g, x.elseValue, t)
+            else
+                noneOf(g, t, span: x.span)
             if g.bad then
                 return
             label(a, fin)
+        IsExpr(x):
+            isTest(g, x)
         CaseExpr(x):
             caseOf(g, x.subject, [], exprArms: x.arms, result: t, isExpr: true)
         ForExpr(x):
@@ -4087,24 +4387,29 @@ function bare(g: ref Em, v: Type): Boolean
 function transparent(g: ref Em, t: Type): Boolean
     let k := key(t)
     if k in g.transparentCache then
-        if k in g.deciding then
-            g.looped := true
+        for i := 0 to length(g.deciding) - 1 do
+            if g.deciding[i] = k and (g.loopFrom < 0 or i < g.loopFrom) then
+                g.loopFrom := i
         return g.transparentCache[k]
     { A record reached again while deciding it (`Node = record next: Nil | Node`) is not
-      transparent, nor is any other record still being decided then, which may have
-      relied on that. So a record that only holds such a cycle can come out either way,
-      depending on which is asked first; both layouts work. }
+      transparent, nor is any record decided on the way from it back to itself: those are
+      in the cycle and may have relied on that. A record that only holds the cycle is
+      decided as usual, so it comes out the same whichever record is asked first. }
     g.transparentCache[k] := false
+    let at := length(g.deciding)
     add(var g.deciding, k)
     var yes := isTransparent(g, t)
-    remove(var g.deciding, k)
-    if g.looped then
+    removeLast(var g.deciding)
+    if g.loopFrom >= 0 and at >= g.loopFrom then
         yes := false
-        if length(g.deciding) = 0 then
-            g.looped := false
+        if at = g.loopFrom then
+            g.loopFrom := -1
     g.transparentCache[k] := yes
     return yes
 
+{ It asks `userOp`, not `heldOp` as `recordDesc` does: an `=` of `Wrap[Integer]` makes
+  every `Wrap[T]` keep a block. `heldOp` depends on the unit asking, and a type must have
+  the same layout in every unit. }
 function isTransparent(g: ref Em, t: Type): Boolean
     if kind(g, t) <> "record" or isCRecord(g, t) or isResource(g.env, t) then
         return false
@@ -4626,8 +4931,8 @@ function reaches(
 { Whether a `var` argument that isn't a whole variable can be moved out of its place for
   the call, instead of copied (SPEC §6.3): when it is managed, so a copy would be shared
   and the callee's changes would copy it again; when no other `var` place `others` of the
-  call uses its variable, so none of them sees it empty; and when the callee can't reach
-  a box the place is in. Without mutable globals, it can only do that through an
+  call uses its variable but as its root, so none of them sees it empty; and when the
+  callee can't reach a box the place is in. Without mutable globals, it can only do that through an
   argument, so through a value of one of the parameter types `types`. }
 function movable(g: ref Em, place: Expr, others: List[Expr], types: List[Type]): Boolean
     if not managed(g, typeOfExpr(g, place)) or isCPlace(g, place) then
@@ -4647,10 +4952,16 @@ function movable(g: ref Em, place: Expr, others: List[Expr], types: List[Type]):
             if reaches(g, t, boxes, seen: var seen) then
                 return false
     let id := sym.get().id
-    var count := countUses(g, place, id)
+    if countUses(g, place, id) <> 1 then
+        return false
+    { Another place of the variable may be passed too: `put2(var q.a, var q.b)`. They are
+      separate (E0523), so it doesn't see this one empty, as long as it names the
+      variable only as its root: an index that reads it (`var q.b[length(q.a)]`) could
+      read this place after it was moved out. }
     for o in others do
-        count := count + countUses(g, o, id)
-    return count = 1
+        if countUses(g, o, id) > 1 then
+            return false
+    return true
 
 { `Int32(x)`: converts between integer types, panicking (in checked builds) if the
   value doesn't fit. `Char(i)` converts a code point. }
@@ -5661,6 +5972,10 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_panic": rtPanic(g)
         "rt_panic_std": rtPanicStd(g)
         "rt_release": rtRelease(g)
+        "rt_retain": rtRetain(g)
+        "rt_freed": rtFreed(g)
+        "rt_quarantine": rtQuarantine(g)
+        "rt_site": rtSite(g)
         "rt_ref_eq": rtRefEq(g)
         "rt_new": rtNew(g)
         "rt_list_new": rtListNew(g)
@@ -5853,6 +6168,13 @@ procedure rtRelease(g: ref Em)
     let idle := l[7]
     testR(a, Rdi, Rdi)  { an empty slot (toCString's, or a moved-out value) }
     jcc(a, "e", label: done)
+    if g.checked then
+        cmpMemImm(a, Rdi, disp: Rc, value: Freed)
+        let alive := newLabel(a, "r")
+        jcc(a, "ne", label: alive)
+        leaData(a, R11, label: cText(g, "release"))
+        jmp(a, runtime(g, "rt_freed"))
+        label(a, alive)
     decMem(a, Rdi, disp: Rc)
     jcc(a, "ne", label: done)
     pushAll(a, callerSaved())
@@ -5909,7 +6231,10 @@ procedure rtRelease(g: ref Em)
     if g.checked then
         addImm(a, Rdi, value: -Prefix)
         addImm(a, Rsi, value: Prefix)
-    callRuntime(g, "rt_free")
+        storeImm(a, Rdi, disp: Prefix + Rc, value: Freed)
+        callRuntime(g, "rt_quarantine")
+    else
+        callRuntime(g, "rt_free")
     jmp(a, next)
     label(a, idle)
     storeGlobal(a, "draining", src: Rsi)  { 0 }
@@ -6247,7 +6572,10 @@ procedure rtHash(g: ref Em)
     let block := newLabel(a, "h")
     testR(a, Rdi, Rdi)
     jcc(a, "ne", label: block)
-    ret(a)  { a nullable union's empty variant }
+    { A nullable union's empty variant. Unions aren't Hashable (E0700) today, so nothing
+      reaches this; if one does, `hash` mixes the result (`rt_mix`), which makes it a hash
+      like any other. }
+    ret(a)
     label(a, block)
     movImm(a, R11, value: FnvPrime)
     load(a, Rdx, Rdi, disp: Desc)
@@ -6385,8 +6713,8 @@ procedure rtMemory(g: ref Em)
     let refill := l[2]
     cmpImm(a, Rdi, value: SmallMax)
     jcc(a, "a", label: big)
-    lea(a, Rcx, Rdi, disp: 7)
-    andImm(a, Rcx, value: -8)  { the rounded size: the list's offset in the table }
+    lea(a, Rcx, Rdi, disp: 15)
+    andImm(a, Rcx, value: -16)  { the rounded size: the list's offset in the table }
     globalTable(a, "free", SmallMax div 8 + 1)
     leaGlobal(a, R11, name: "free/0")
     add(a, R11, Rcx)
@@ -6417,7 +6745,7 @@ procedure rtMemory(g: ref Em)
     storeGlobal(a, "chunks", src: Rax)
     lea(a, Rdx, Rax, disp: ChunkSize)
     storeGlobal(a, "chunkEnd", src: Rdx)
-    addImm(a, Rax, value: 8)
+    addImm(a, Rax, value: 16)  { after the link, 16-byte aligned as malloc's blocks }
     lea(a, Rdx, Rax, disp: 0)
     add(a, Rdx, Rcx)
     storeGlobal(a, "chunkNext", src: Rdx)
@@ -6438,8 +6766,8 @@ procedure rtFree(g: ref Em)
     let big := newLabel(a, "fr")
     cmpImm(a, Rsi, value: SmallMax)
     jcc(a, "a", label: big)
-    addImm(a, Rsi, value: 7)
-    andImm(a, Rsi, value: -8)
+    addImm(a, Rsi, value: 15)
+    andImm(a, Rsi, value: -16)
     globalTable(a, "free", SmallMax div 8 + 1)
     leaGlobal(a, R11, name: "free/0")
     add(a, R11, Rsi)
@@ -6546,6 +6874,141 @@ procedure countBlocks(g: ref Em, n: Integer)
     addImm(a, Rcx, value: n)
     storeGlobal(a, "blocks", src: Rcx)
 
+{ rax := the place (a C string, "" if none) of the code at return address rdx: the last
+  entry of `.sites` at or before it. Keeps rbx and r12 to r15. }
+procedure rtSite(g: ref Em)
+    let a := g.a
+    let done := newLabel(a, "st")
+    let top := newLabel(a, "st")
+    leaData(a, Rax, label: cText(g, ""))
+    testR(a, Rdx, Rdx)
+    jcc(a, "e", label: done)
+    leaCode(a, Rcx, label: runtime(g, "rt_leak"))
+    sub(a, Rdx, Rcx)
+    leaData(a, Rcx, label: ".sites")
+    { The entries are sorted by offset: a binary search keeps the ones below r9 at or
+      before rdx and the ones from r10 on after it. }
+    let upper := newLabel(a, "st")
+    let found := newLabel(a, "st")
+    lea(a, Rdi, Rcx, disp: 8)
+    xor32(a, R9, R9)
+    load(a, R10, Rcx)
+    label(a, top)
+    cmp(a, R9, R10)
+    jcc(a, "ae", label: found)
+    mov(a, R11, R9)
+    add(a, R11, R10)
+    shrImm(a, R11, n: 1)
+    mov(a, R8, R11)
+    shlImm(a, R8, n: 3)
+    add(a, R8, Rdi)
+    loadW(a, R8, R8, disp: 0, bits: 32, signed: true)
+    cmp(a, R8, Rdx)
+    jcc(a, "g", label: upper)
+    mov(a, R9, R11)
+    incR(a, R9)
+    jmp(a, top)
+    label(a, upper)
+    mov(a, R10, R11)
+    jmp(a, top)
+    label(a, found)
+    testR(a, R9, R9)
+    jcc(a, "e", label: done)
+    mov(a, R8, R9)
+    shlImm(a, R8, n: 3)
+    add(a, R8, Rdi)
+    loadW(a, Rax, R8, disp: -4, bits: 32, signed: true)  { the place of entry r9 - 1 }
+    add(a, Rax, Rcx)
+    label(a, done)
+    ret(a)
+
+{ A retain or release met a block that was freed (`Freed`): a panic, with the place of
+  the code that called the retain or release (its return address is on top of the
+  stack) and r11, the C string "retain" or "release". }
+procedure rtFreed(g: ref Em)
+    let a := g.a
+    let known := newLabel(a, "fd")
+    load(a, Rdx, Rsp, disp: 0)
+    push(a, R11)
+    callRuntime(g, "rt_site")
+    pop(a, Rdx)
+    mov(a, Rcx, Rax)
+    movImm(a, Rdi, value: 2)
+    leaData(a, Rsi, label: cText(
+        g,
+        "panic P0014: %s of a block that was freed: a reference was released once too often\n    at %s\n",
+    ))
+    load8(a, Rax, Rcx)
+    testR(a, Rax, Rax)
+    jcc(a, "ne", label: known)
+    leaData(a, Rsi, label: cText(
+        g,
+        "panic P0014: %s of a block that was freed: a reference was released once too often\n",
+    ))
+    label(a, known)
+    ccall(g, "dprintf")
+    movImm(a, Rdi, value: PanicStatus)
+    exitProgram(g)
+
+{ Checked builds: adds a reference to the block in rax, if it isn't 0, or panics if the
+  block was freed. Keeps every register. }
+procedure rtRetain(g: ref Em)
+    let a := g.a
+    let done := newLabel(a, "rt")
+    let freed := newLabel(a, "rt")
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: done)
+    cmpMemImm(a, Rax, disp: Rc, value: Freed)
+    jcc(a, "e", label: freed)
+    incMem(a, Rax, disp: Rc)
+    label(a, done)
+    ret(a)
+    label(a, freed)
+    leaData(a, R11, label: cText(g, "retain"))
+    jmp(a, runtime(g, "rt_freed"))
+
+{ Checked builds: instead of freeing the rsi bytes at rdi (a block with its prefix, its
+  count already `Freed`), queues them, and frees the oldest queued blocks beyond
+  Quarantine bytes, so that a block's memory isn't reused soon and a late retain or
+  release of it still finds the mark. The queue links blocks through their prefix's
+  Next word and keeps their size in PrevAt. }
+procedure rtQuarantine(g: ref Em)
+    let a := g.a
+    let l := labels(a, "q", 5)
+    store(a, Rdi, disp: PrevAt, src: Rsi)
+    storeImm(a, Rdi, disp: Next, value: 0)
+    loadGlobal(a, Rax, name: "quarantineTail")
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: l[0])
+    store(a, Rax, disp: Next, src: Rdi)
+    jmp(a, l[1])
+    label(a, l[0])
+    storeGlobal(a, "quarantineHead", src: Rdi)
+    label(a, l[1])
+    storeGlobal(a, "quarantineTail", src: Rdi)
+    loadGlobal(a, Rax, name: "quarantined")
+    add(a, Rax, Rsi)
+    storeGlobal(a, "quarantined", src: Rax)
+    label(a, l[2])
+    loadGlobal(a, Rax, name: "quarantined")
+    cmpImm(a, Rax, value: Quarantine)
+    jcc(a, "le", label: l[3])
+    loadGlobal(a, Rdi, name: "quarantineHead")
+    load(a, Rax, Rdi, disp: Next)
+    storeGlobal(a, "quarantineHead", src: Rax)
+    testR(a, Rax, Rax)
+    jcc(a, "ne", label: l[4])
+    storeGlobal(a, "quarantineTail", src: Rax)
+    label(a, l[4])
+    load(a, Rsi, Rdi, disp: PrevAt)
+    loadGlobal(a, Rax, name: "quarantined")
+    sub(a, Rax, Rsi)
+    storeGlobal(a, "quarantined", src: Rax)
+    ccall(g, "free")
+    jmp(a, l[2])
+    label(a, l[3])
+    ret(a)
+
 { Reports the blocks still alive at the end of the program, and exits with status 70
   (SPEC §11): how many, then how many of each type allocated at each place, most first.
   It doesn't return, so it keeps no register. }
@@ -6584,27 +7047,8 @@ procedure rtLeak(g: ref Em)
     label(a, l[2])
     testR(a, R12, R12)
     jcc(a, "e", label: l[3])
-    leaData(a, Rax, label: cText(g, ""))
     load(a, Rdx, R12, disp: Site)
-    testR(a, Rdx, Rdx)
-    jcc(a, "e", label: l[4])
-    { rax := the place of the last entry of `.sites` at or before return address rdx }
-    leaCode(a, Rcx, label: "rt_leak")
-    sub(a, Rdx, Rcx)
-    leaData(a, Rcx, label: ".sites")
-    load(a, Rsi, Rcx)
-    lea(a, Rdi, Rcx, disp: 8)
-    label(a, l[12])
-    testR(a, Rsi, Rsi)
-    jcc(a, "e", label: l[4])
-    loadW(a, R8, Rdi, disp: 0, bits: 32, signed: true)
-    cmp(a, R8, Rdx)
-    jcc(a, "g", label: l[4])
-    loadW(a, Rax, Rdi, disp: 4, bits: 32, signed: true)
-    add(a, Rax, Rcx)
-    addImm(a, Rdi, value: 8)
-    decR(a, Rsi)
-    jmp(a, l[12])
+    callRuntime(g, "rt_site")
     label(a, l[4])
     store(a, R13, disp: 0, src: Rax)
     load(a, Rcx, R12, disp: Prefix + Desc)
@@ -6665,6 +7109,8 @@ procedure rtLeak(g: ref Em)
     incR(a, R12)
     jmp(a, l[6])
     label(a, l[7])
+    mov(a, Rdi, Rbx)  { the pairs are counted now }
+    ccall(g, "free")
     mov(a, Rdi, R15)
     mov(a, Rsi, R13)
     movImm(a, Rdx, value: 24)
@@ -6690,6 +7136,8 @@ procedure rtLeak(g: ref Em)
     decR(a, R13)
     jmp(a, l[10])
     label(a, l[11])
+    mov(a, Rdi, R15)
+    ccall(g, "free")
     movImm(a, Rdi, value: PanicStatus)
     exitProgram(g)
     { qsort's comparisons, called from C: of two pairs by their addresses, and of two
@@ -6771,7 +7219,8 @@ procedure rtGuard(g: ref Em)
         storeImm(a, Rsp, disp: 8 * k, value: 0)
     leaCode(a, Rax, label: handler)
     store(a, Rsp, disp: 0, src: Rax)
-    storeImm(a, Rsp, disp: 136, value: $88000004)  { SA_RESETHAND, SA_ONSTACK, SA_SIGINFO }
+    movImm(a, Rcx, value: $88000004)  { SA_RESETHAND, SA_ONSTACK, SA_SIGINFO }
+    storeW(a, Rsp, disp: 136, src: Rcx, bits: 32)  { an int; the 4 bytes after it stay 0 }
     movImm(a, Rdi, value: 11)  { SIGSEGV }
     mov(a, Rsi, Rsp)
     xor32(a, Rdx, Rdx)

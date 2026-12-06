@@ -105,11 +105,18 @@ type
         export width: Integer
         export height: Integer
 
+{ A new image surface in cairo's `format` (0 with alpha, 1 without). Panics if cairo
+  can't make it: larger than 32767 pixels across, or out of memory. }
+function created(format: CInt, width, height: Integer): Pointer
+    let handle := cairoImageSurfaceCreate(format, CInt(width), CInt(height))
+    assert cairoSurfaceStatus(handle) = 0, "cairo can't make a surface that large"
+    return handle
+
 export function newSurface(width, height, scale: Integer): ref Surface
     let w := max(width, 1)
     let h := max(height, 1)
     let s := max(scale, 1)
-    let handle := cairoImageSurfaceCreate(1, CInt(w * s), CInt(h * s))
+    let handle := created(1, w * s, h * s)
     cairoSurfaceSetDeviceScale(handle, toReal(s), toReal(s))
     let cr := cairoCreate(handle)
     cairoSetLineCap(cr, 1)
@@ -122,7 +129,7 @@ export function newSprite(width, height, scale: Integer): ref Surface
     let w := max(width, 1)
     let h := max(height, 1)
     let s := max(scale, 1)
-    let handle := cairoImageSurfaceCreate(0, CInt(w * s), CInt(h * s))
+    let handle := created(0, w * s, h * s)
     cairoSurfaceSetDeviceScale(handle, toReal(s), toReal(s))
     let cr := cairoCreate(handle)
     cairoSetLineCap(cr, 1)
@@ -141,13 +148,12 @@ procedure destroy(var s: Surface)
     cairoDestroy(s.cr)
     cairoSurfaceDestroy(s.handle)
 
-{ An image of `width` by `height` pixels to be filled in through `handle`. }
+{ An image of `width` by `height` pixels (at least 1), see-through, to be filled in
+  through `handle`: cairo's ARGB32 format, with premultiplied alpha. }
 export function newImage(width, height: Integer): ref Image
-    return new(Image(
-        handle: cairoImageSurfaceCreate(1, CInt(max(width, 1)), CInt(max(height, 1))),
-        width: width,
-        height: height,
-    ))
+    let w := max(width, 1)
+    let h := max(height, 1)
+    return new(Image(handle: created(0, w, h), width: w, height: h))
 
 { Frees the image, when the last reference to it goes. }
 procedure destroy(var i: Image)
@@ -240,21 +246,27 @@ export procedure setRoundCap(s: ref Surface, round: Boolean)
     let cap: CInt := if round then 1 else 0
     cairoSetLineCap(s.cr, cap)
 
-{ Dashes of `on` units with gaps of `off`; a solid line when `on` is 0. }
+{ Dashes of `on` units with gaps of `off`; a solid line when `on` isn't above 0 or `off`
+  is below 0. }
 export unsafe procedure setDash(s: ref Surface, on, off: Real)
     var d := Dashes(on: on, off: off)
-    let count: CInt := if on > 0.0 then 2 else 0
+    let count: CInt := if on > 0.0 and off >= 0.0 then 2 else 0
     cairoSetDash(s.cr, addr(var d), count, 0.0)
 
 { Dashes and gaps of the lengths in `dashes`, in turn, starting `offset` along the
-  pattern; a solid line for an empty list. An odd number of lengths is used twice
-  over, as SVG does. }
+  pattern; a solid line for an empty list, or one with a length below 0 or none above.
+  An odd number of lengths is used twice over, as SVG does. }
 export unsafe procedure setDashes(s: ref Surface, dashes: List[Real], offset: Real := 0.0)
     var all := dashes
     if length(all) mod 2 = 1 then
         all := concat(dashes, dashes)
-    let n := length(all)
-    if n = 0 then
+    var n := length(all)
+    var some := false
+    for d in all do
+        if d < 0.0 then
+            n := 0
+        some := some or d > 0.0
+    if n = 0 or not some then
         cairoSetDashList(s.cr, cast[Ptr[Real]](0), 0, 0.0)
         return
     let buffer := cast[Ptr[Real]](malloc(CSize(n * 8)))
@@ -283,8 +295,11 @@ export procedure setEvenOdd(s: ref Surface, on: Boolean)
 export procedure translate(s: ref Surface, x, y: Real)
     cairoTranslate(s.cr, x, y)
 
+{ Scales what is drawn next; a factor of 0 does nothing, as it would make all of it
+  vanish into a point. }
 export procedure scale(s: ref Surface, x, y: Real)
-    cairoScale(s.cr, x, y)
+    if x <> 0.0 and y <> 0.0 then
+        cairoScale(s.cr, x, y)
 
 export procedure rotate(s: ref Surface, angle: Real)
     cairoRotate(s.cr, angle)
@@ -321,8 +336,10 @@ export procedure drawHaloText(s: ref Surface, x, y: Real, text: String, rgb: Int
     setColor(s, rgb)
     cairoFill(s.cr)
 
-{ Draws `image` scaled into the rectangle. }
+{ Draws `image` scaled into the rectangle; nothing if it is empty. }
 export procedure drawImage(s: ref Surface, image: ref Image, x, y, w, h: Real, alpha: Real := 1.0)
+    if w <= 0.0 or h <= 0.0 then
+        return
     cairoSave(s.cr)
     cairoRectangle(s.cr, x, y, w, h)
     cairoClip(s.cr)
@@ -333,8 +350,10 @@ export procedure drawImage(s: ref Surface, image: ref Image, x, y, w, h: Real, a
     cairoRestore(s.cr)
 
 { Draws part of `image`: the rectangle at (`sx`, `sy`) of `sw` by `sh` pixels, scaled
-  into the rectangle at (`x`, `y`). }
+  into the rectangle at (`x`, `y`); nothing if either rectangle is empty. }
 export procedure drawImagePart(s: ref Surface, image: ref Image, sx, sy, sw, sh, x, y, w, h: Real)
+    if sw <= 0.0 or sh <= 0.0 or w <= 0.0 or h <= 0.0 then
+        return
     cairoSave(s.cr)
     cairoRectangle(s.cr, x, y, w, h)
     cairoClip(s.cr)
@@ -358,6 +377,22 @@ test "a filled rectangle has its color, and the rest the background"
     assert pixel(s, 3, y: 2) = $CC0000
     assert pixel(s, 0, y: 0) = $FFFFFF and pixel(s, 6, y: 4) = $FFFFFF
     assert pixel(s, 8, y: 0) = -1 and pixel(s, 0, y: -1) = -1
+
+test "an empty image, a bad dash or a 0 scale doesn't stop later drawing"
+    let s := newSurface(4, 4, scale: 1)
+    drawImage(s, newImage(0, 0), 0.0, y: 0.0, w: 0.0, h: 0.0)
+    drawImage(s, newImage(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
+    setDash(s, 2.0, off: -1.0)
+    setDashes(s, [0.0, 0.0])
+    scale(s, 0.0, y: 1.0)
+    clear(s, $FF0000)
+    assert pixel(s, 1, y: 1) = $FF0000
+
+test "a new image is see-through"
+    let s := newSurface(2, 2, scale: 1)
+    clear(s, $FFFFFF)
+    drawImage(s, newImage(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
+    assert pixel(s, 0, y: 0) = $FFFFFF
 
 test "scale gives more pixels for the same units"
     let s := newSurface(4, 4, scale: 2)

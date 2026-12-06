@@ -226,6 +226,7 @@ function isComparison(k: TokenKind): Boolean
         or k = TokenKind.Gt
         or k = TokenKind.Ge
         or k = TokenKind.KwIn
+        or k = TokenKind.KwIs
     )
 
 function isOr(t: Token): Boolean
@@ -647,7 +648,12 @@ function topLines(): Lines[TopItem]
 
 function typeDeclTarget(d: TypeDecl): Target
     case d.body of
-        RecordType(_): return closes("record", name: d.name.name, endMarker: d.endMarker)
+        RecordType(r):
+            return closes(
+                if r.isWrapper then "wrapper" else "record",
+                name: d.name.name,
+                endMarker: d.endMarker,
+            )
         TraitType(_): return closes("trait", name: d.name.name, endMarker: d.endMarker)
         else: return target(TargetKind.NoTarget)
 
@@ -941,14 +947,20 @@ function typeDecl(p: ref State): Parsed[TypeDecl]
 
 function typeBody(p: ref State): Parsed[TypeBody]
     let start := peek(p).span
-    if accept(p, TokenKind.KwRecord) then
+    if at(p, TokenKind.KwRecord) or at(p, TokenKind.KwWrapper) then
+        let isWrapper := advance(p).kind = TokenKind.KwWrapper
         let members := try indented(
             p,
             how: memberLines(false),
             what: "list of fields",
             optional: true,
         )
-        return Ok(RecordType(span: finish(p, start), fields: fieldsOf(members), c: false))
+        return Ok(RecordType(
+            span: finish(p, start),
+            fields: fieldsOf(members),
+            c: false,
+            isWrapper: isWrapper,
+        ))
     if accept(p, TokenKind.KwTrait) then
         let members := try indented(
             p,
@@ -1384,7 +1396,9 @@ function cRecords(p: ref State): Parsed[TypeSection]
                         )
                     add(var fields, g)
                 var c := d
-                c.body := RecordType(span: r.span, fields: fields, c: true)
+                if r.isWrapper then
+                    report(p, "E0903", r.span, message: "a C record can't be a wrapper")
+                c.body := RecordType(span: r.span, fields: fields, c: true, isWrapper: false)
                 add(var decls, c)
             else:
                 report(
@@ -1516,6 +1530,16 @@ function stmt(p: ref State): Parsed[Stmt]
         return fail(p, "E0040", start, message: "'else' without a matching 'if'")
     if k = TokenKind.KwUntil then
         return fail(p, "E0040", start, message: "'until' without a matching 'repeat'")
+    if k = TokenKind.Ident and peek(p, 1).kind = TokenKind.Eq and (
+        peek(p, 2).kind = TokenKind.KwRecord
+        or peek(p, 2).kind = TokenKind.Lparen
+    ) then
+        return fail(
+            p,
+            "E0040",
+            start,
+            message: "'{tok.text} = ...' declares a type, which goes in a 'type' section: 'type' on a line of its own, then the declaration indented under it",
+        )
 
     let e := try expr(p)
     if at(p, TokenKind.Assign) then
@@ -1751,7 +1775,12 @@ function forBody(p: ref State): Parsed[Stmt]
         add(var items, try forItem(p))
     else
         let here := point(p.last.span, atEnd: true)
-        report(p, "E0801", here, message: "an 'if' expression needs an 'else' branch")
+        report(
+            p,
+            "E0801",
+            here,
+            message: "an 'if' in a 'for' expression needs 'else': 'else continue' to leave the item out",
+        )
         let missing: Expr := ErrorExpr(span: here, id: newId(p))
         add(var items, ForValue(span: here, value: Some(missing)))
     var values: List[Expr] := []
@@ -1773,6 +1802,7 @@ function forBody(p: ref State): Parsed[Stmt]
             id: newId(p),
             branches: branches,
             elseValue: values[length(values) - 1],
+            hasElse: true,
         )
         return Ok(ForValue(span: span, value: Some(e)))
     if length(values) = 0 then
@@ -1964,11 +1994,18 @@ function ifExpr(p: ref State): Parsed[IfExpr]
             id: newId(p),
             branches: branches,
             elseValue: elseValue,
+            hasElse: true,
         ))
+    { Without `else`: an `Option` (SPEC §9.3). }
     let here := point(p.last.span, atEnd: true)
-    report(p, "E0801", here, message: "an 'if' expression needs an 'else' branch")
     let missing: Expr := ErrorExpr(span: here, id: newId(p))
-    return Ok(IfExpr(span: finish(p, start), id: newId(p), branches: branches, elseValue: missing))
+    return Ok(IfExpr(
+        span: finish(p, start),
+        id: newId(p),
+        branches: branches,
+        elseValue: missing,
+        hasElse: false,
+    ))
 
 { Left-associative operators: `operand (op operand)*`. }
 function binary(
@@ -2023,6 +2060,17 @@ function comparison(p: ref State): Parsed[Expr]
                 op.span,
                 message: "comparisons can't be chained; write 'a < b and b < c'",
             )
+        if op.kind = TokenKind.KwIs then
+            let lb := try variantPattern(p)
+            left := IsExpr(
+                span: join(exprSpan(left), b: labelSpanOf(lb)),
+                id: newId(p),
+                subject: left,
+                label: lb,
+                opSpan: op.span,
+            )
+            chained := true
+            continue
         let right := try additive(p)
         left := Binary(
             span: join(exprSpan(left), b: exprSpan(right)),
@@ -2034,6 +2082,32 @@ function comparison(p: ref State): Parsed[Expr]
         )
         chained := true
     return Ok(left)
+
+{ The right side of `is`: `Some(e)`, `Circle(_)`, or a variant without a value: `None`,
+  `Color.Red` (SPEC §9.1). }
+function variantPattern(p: ref State): Parsed[Label]
+    if at(p, TokenKind.Ident) and peek(p, 1).kind = TokenKind.Lparen then
+        let lb := try label(p)
+        return Ok(lb)
+    let start := peek(p).span
+    if not at(p, TokenKind.Ident) then
+        return fail(
+            p,
+            "E0040",
+            start,
+            message: "expected a variant after 'is': 'Some(e)', or one without a value, 'None'",
+        )
+    let v := try additive(p)
+    return Ok(ValueLabel(span: finish(p, start), value: v))
+
+function labelSpanOf(lb: Label): Span
+    case lb of
+        ValueLabel(v):
+            return v.span
+        RangeLabel(r):
+            return r.span
+        VariantLabel(v):
+            return v.span
 
 function additive(p: ref State): Parsed[Expr]
     return binary(p, operand: multiplicative, isOp: isAdditive)

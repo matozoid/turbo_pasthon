@@ -27,7 +27,7 @@ external "libgobject-2.0.so.0"
         sig: CString,
         cb: procedure(Pointer, Pointer),
         hook: Pointer,
-        destroy: CLong,
+        destroy: procedure(Pointer, Pointer),
         flags: CInt,
     ): CLong name "g_signal_connect_data"
     function connect3(
@@ -35,7 +35,7 @@ external "libgobject-2.0.so.0"
         sig: CString,
         cb: procedure(Pointer, Pointer, Pointer),
         hook: Pointer,
-        destroy: CLong,
+        destroy: procedure(Pointer, Pointer),
         flags: CInt,
     ): CLong name "g_signal_connect_data"
     function connectEvent(
@@ -43,7 +43,7 @@ external "libgobject-2.0.so.0"
         sig: CString,
         cb: function(Pointer, Pointer, Pointer): CInt,
         hook: Pointer,
-        destroy: CLong,
+        destroy: procedure(Pointer, Pointer),
         flags: CInt,
     ): CLong name "g_signal_connect_data"
     procedure gObjectUnref(obj: Pointer) name "g_object_unref"
@@ -74,6 +74,8 @@ external "libcairo.so.2"
     function cairoCreate(surface: Pointer): Pointer name "cairo_create"
     procedure cairoDestroy(cr: Pointer) name "cairo_destroy"
     procedure cairoPaint(cr: Pointer) name "cairo_paint"
+    function cairoSurfaceReference(surface: Pointer): Pointer name "cairo_surface_reference"
+    procedure cairoSurfaceDestroy(surface: Pointer) name "cairo_surface_destroy"
     procedure cairoSetSourceSurface(
         cr: Pointer,
         surface: Ptr[Byte],
@@ -312,8 +314,10 @@ type
         inner: List[Pointer]
         kinds: List[WidgetKind]
         styles: List[LabelStyle]
-        { The surface that `present` showed last: GTK draws it later, so it is kept. }
-        shown: Option[ref Surface]
+        { The hooks of the canvases' "draw" signals, by widget: their third word is the
+          surface `present` showed last, with a reference of its own (cairo counts
+          them), since GTK draws it later, maybe after the program dropped it. }
+        drawHooks: Map[Integer, Pointer]
 
     { The connection to the display. Copies of it are the same connection. }
     export Ui = record
@@ -338,7 +342,6 @@ const
     { Words of the queue's header. }
     QCount = 0
     QMuted = 1
-    QSurface = 2
     { Event codes in the queue, in the order of `EventKind`. }
     CodeClick = 0
     CodeChange = 1
@@ -472,9 +475,9 @@ unsafe function onKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
     push(hook, CodeKey, Integer(keyval), stateOf(event), 0.0, 0.0, 0.0)
     return 1
 
-{ Paints the surface that `present` gave. }
+{ Paints the surface that `present` gave the canvas, in the third word of its hook. }
 unsafe function onDraw(widget: Pointer, cr: Pointer, hook: Pointer): CInt
-    let surface := deref(queueOf(hook) + QSurface)
+    let surface := deref(cast[Ptr[Integer]](hook) + 2)
     if surface <> 0 then
         cairoSetSourceSurface(cr, cast[Ptr[Byte]](surface), 0.0, 0.0)
         cairoPaint(cr)
@@ -508,7 +511,7 @@ export unsafe function newUi(offscreen: Boolean): Option[Ui]
     let queue := calloc(CSize(HeaderWords + Capacity * EventWords), 8)
     return Some(Ui(
         queue: queue,
-        widgets: new(Widgets(outer: [], inner: [], kinds: [], styles: [], shown: None)),
+        widgets: new(Widgets(outer: [], inner: [], kinds: [], styles: [], drawHooks: [:])),
         offscreen: offscreen,
     ))
 
@@ -529,15 +532,27 @@ function register(
 function plain(ui: Ui, handle: Pointer, kind: WidgetKind): Integer
     return register(ui, handle, inner: handle, kind: kind, style: LabelStyle.Normal)
 
-unsafe function hook(ui: Ui, id: Integer): Pointer
-    let h := malloc(16)
+{ The data a callback gets: the queue, the widget's number, and `extra` more words, 0. }
+unsafe function hook(ui: Ui, id: Integer, extra: Integer := 0): Pointer
+    let h := calloc(CSize(2 + extra), 8)
     let words := cast[Ptr[Integer]](h)
     deref(words) := cast[Integer](ui.queue)
     deref(words + 1) := id
     return h
 
+{ GTK calls these when a signal's handler goes, with its widget: they free its hook. }
+unsafe procedure releaseHook(hook: Pointer, closure: Pointer)
+    free(hook)
+
+{ A canvas's draw hook also holds a reference to the surface presented last. }
+unsafe procedure releaseDrawHook(hook: Pointer, closure: Pointer)
+    let surface := deref(cast[Ptr[Integer]](hook) + 2)
+    if surface <> 0 then
+        cairoSurfaceDestroy(cast[Pointer](surface))
+    free(hook)
+
 procedure on2(ui: Ui, handle: Pointer, signal: String, cb: procedure(Pointer, Pointer), id: Integer)
-    _ := connect2(handle, toCString(signal), cb, hook: hook(ui, id), destroy: 0, flags: 0)
+    _ := connect2(handle, toCString(signal), cb, hook: hook(ui, id), destroy: releaseHook, flags: 0)
 
 procedure onEvent(
     ui: Ui,
@@ -546,7 +561,14 @@ procedure onEvent(
     cb: function(Pointer, Pointer, Pointer): CInt,
     id: Integer,
 )
-    _ := connectEvent(handle, toCString(signal), cb, hook: hook(ui, id), destroy: 0, flags: 0)
+    _ := connectEvent(
+        handle,
+        toCString(signal),
+        cb,
+        hook: hook(ui, id),
+        destroy: releaseHook,
+        flags: 0,
+    )
 
 unsafe procedure mute(ui: Ui, on: Boolean)
     deref(cast[Ptr[Integer]](ui.queue) + QMuted) := if on then 1 else 0
@@ -790,7 +812,14 @@ export function listBox(ui: Ui, rows: List[Row]): Integer
     let frame := gtkFrameNew(cast0())
     gtkContainerAdd(frame, asChild(box))
     let id := register(ui, frame, inner: box, kind: WidgetKind.ListBox, style: LabelStyle.Normal)
-    _ := connect3(box, toCString("row-activated"), onRow, hook: hook(ui, id), destroy: 0, flags: 0)
+    _ := connect3(
+        box,
+        toCString("row-activated"),
+        onRow,
+        hook: hook(ui, id),
+        destroy: releaseHook,
+        flags: 0,
+    )
     return id
 
 unsafe function cast0(): CString
@@ -823,7 +852,9 @@ export function canvas(ui: Ui): Integer
     { Pointer motion, button press and release, key press, scroll and smooth scroll. }
     gtkWidgetAddEvents(a, $A00704)
     let id := plain(ui, a, WidgetKind.Area)
-    onEvent(ui, a, "draw", onDraw, id)
+    let h := hook(ui, id, extra: 1)
+    _ := connectEvent(a, toCString("draw"), onDraw, hook: h, destroy: releaseDrawHook, flags: 0)
+    ui.widgets.drawHooks[id] := h
     onEvent(ui, a, "button-press-event", onButton, id)
     onEvent(ui, a, "button-release-event", onButton, id)
     onEvent(ui, a, "motion-notify-event", onMotion, id)
@@ -834,7 +865,7 @@ export function canvas(ui: Ui): Integer
         toCString("size-allocate"),
         onSizeAllocate,
         hook: hook(ui, id),
-        destroy: 0,
+        destroy: releaseHook,
         flags: 0,
     )
     return id
@@ -952,10 +983,18 @@ export unsafe procedure setCursor(ui: Ui, widget: Integer, cursor: Cursor)
     if not isNull(c) then
         gObjectUnref(c)
 
-{ Shows `surface` in a canvas. The surface must stay alive until another is shown. }
+{ Shows `surface` in canvas `widget`, until another is presented there. The canvas keeps
+  the surface's pixels as long as it needs them: the program may drop the surface, and
+  may draw on it again and present it again. }
 export unsafe procedure present(ui: Ui, widget: Integer, surface: ref Surface)
-    ui.widgets.shown := Some(surface)
-    deref(cast[Ptr[Integer]](ui.queue) + QSurface) := cast[Integer](surface.handle)
+    let h := get(ui.widgets.drawHooks, widget)
+    assert h.isSome(), "present: the widget isn't a canvas"
+    let slot := cast[Ptr[Integer]](h.get()) + 2
+    let old := deref(slot)
+    _ := cairoSurfaceReference(surface.handle)
+    deref(slot) := cast[Integer](surface.handle)
+    if old <> 0 then
+        cairoSurfaceDestroy(cast[Pointer](old))
     gtkWidgetQueueDraw(ui.widgets.outer[widget])
 
 { Events }

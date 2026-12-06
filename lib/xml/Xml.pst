@@ -1,0 +1,1042 @@
+unit Xml
+
+{ XML 1.0 with namespaces, in three layers: a pull reader that gives the document as a
+  sequence of events (`reader`, `next`), a tree built from them (`parse`, `Element`), and
+  a writer, for trees (`toText`) and as a stream (`XmlWriter`).
+  The text is UTF-8. Only the five predefined entities and character references are
+  read: a DTD is kept as text, and an entity it declares is an error where it is used,
+  so a document can't make the reader expand text without end. }
+
+uses Strings, C
+
+type
+    { A name with its namespace: `prefix` as written (empty if none), `local` the part
+      after the colon, `uri` the namespace it is in (empty if none). }
+    export QName = record
+        export prefix: String
+        export local: String
+        export uri: String
+
+    export Attribute = record
+        export name: QName
+        export value: String
+
+    { An element's start tag. `<a/>` gives a `StartTag` and an `EndTag`. }
+    export StartTag = record
+        export name: QName
+        export attributes: List[Attribute]
+
+    export EndTag = record
+        export name: QName
+
+    { Character data, with entities and character references replaced and line ends
+      made `\n`. `cdata` if it was a `<![CDATA[ ]]>` section. }
+    export Text = record
+        export value: String
+        export cdata: Boolean := false
+
+    export Comment = record
+        export value: String
+
+    { A processing instruction `<?target data?>`. }
+    export Instruction = record
+        export target: String
+        export data: String
+
+    { A document type declaration, as written between `<!DOCTYPE` and its `>`. }
+    export Doctype = record
+        export text: String
+
+    export EndOfDocument = record
+
+    export Event = StartTag | EndTag | Text | Comment | Instruction | Doctype | EndOfDocument
+
+    export Element = record
+        export name: QName
+        { As written, `xmlns` declarations included. }
+        export attributes: List[Attribute]
+        export children: List[Node]
+
+    export Node = Element | Text | Comment | Instruction
+
+    { A document: its root element, the comments and instructions around it, and its
+      document type declaration (empty if none). }
+    export Document = record
+        export doctype: String
+        export prolog: List[Node]
+        export root: Element
+        export epilog: List[Node]
+
+    { A writer that builds XML text as it goes, without a tree: `writeStart`, then its
+      `writeAttribute`s, then its content, then `writeEnd`. }
+    export XmlWriter = record
+        parts: List[String]
+        open: List[String]
+        { The last start tag isn't closed with `>` yet: attributes may follow. }
+        inTag: Boolean
+
+    Binding = record
+        prefix: String
+        uri: String
+
+    { The pull reader. }
+    export XmlReader = record
+        text: String
+        { The text's length in bytes. }
+        size: Integer
+        { A byte offset. }
+        pos: Integer
+        { The elements open around the position, outermost first. }
+        open: List[QName]
+        { The namespace bindings in scope, innermost last, and how many there were
+          when each open element started. }
+        scopes: List[Binding]
+        marks: List[Integer]
+        { After `<a/>`: its end tag is the next event. }
+        pendingEnd: Boolean
+        seenRoot: Boolean
+        seenDoctype: Boolean
+        done: Boolean
+
+const
+    { How deeply `parse` lets elements nest: writing and comparing a tree recurse
+      once per level. }
+    export MaxDepth = 512
+    XmlUri = "http://www.w3.org/XML/1998/namespace"
+    XmlnsUri = "http://www.w3.org/2000/xmlns/"
+
+{ ----------------------------------------------------------------------- names }
+
+{ The name as written: `prefix:local`, or `local`. }
+export function qualified(q: QName): String
+    if q.prefix = "" then
+        return q.local
+    return "{q.prefix}:{q.local}"
+
+{ A name in no namespace, or in namespace `uri` (without a prefix: its element needs
+  `xmlns="uri"` to be written so). }
+export function name(local: String, uri: String := ""): QName
+    return QName(prefix: "", local: local, uri: uri)
+
+function nameStart(b: Integer): Boolean
+    return (b >= ord('a') and b <= ord('z')) or (b >= ord('A') and b <= ord('Z')) or b = ord('_') or b = ord(':') or b >= $80
+
+function nameByte(b: Integer): Boolean
+    return nameStart(b) or (b >= ord('0') and b <= ord('9')) or b = ord('-') or b = ord('.')
+
+{ Whether `s` is a name, as an element or attribute has. }
+export function isName(s: String): Boolean
+    var first := true
+    for c in s do
+        let b := ord(c)
+        if first and not nameStart(b) or not nameByte(b) then
+            return false
+        first := false
+    return not first
+
+{ ----------------------------------------------------------------------- reading }
+
+unsafe function byteAt(s: String, i: Integer): Integer
+    return Integer(deref(cast[Ptr[Byte]](toCString(s)) + i))
+
+{ A reader of `text`. A byte order mark at its start is skipped. }
+export function reader(text: String): XmlReader
+    var r := XmlReader(
+        text: text,
+        size: byteLen(text),
+        pos: 0,
+        open: [],
+        scopes: [],
+        marks: [],
+        pendingEnd: false,
+        seenRoot: false,
+        seenDoctype: false,
+        done: false,
+    )
+    if startsWith(text, prefix: "\u{FEFF}") then
+        r.pos := 3
+    return r
+
+function peek(r: XmlReader, ahead: Integer := 0): Integer
+    if r.pos + ahead < r.size then
+        return byteAt(r.text, r.pos + ahead)
+    return -1
+
+function atEnd(r: XmlReader): Boolean
+    return r.pos >= r.size
+
+{ Whether the text at the position starts with `s`, which is ASCII. }
+function looking(r: XmlReader, s: String): Boolean
+    let n := byteLen(s)
+    if r.pos + n > r.size then
+        return false
+    var i := 0
+    for c in s do
+        if byteAt(r.text, r.pos + i) <> ord(c) then
+            return false
+        i := i + 1
+    return true
+
+{ `what`, with where: line and column, counted in characters from 1. }
+function failure(r: XmlReader, what: String): String
+    if atEnd(r) then
+        return "{what} at the end of the text"
+    var at := r.pos
+    while at > 0 and byteAt(r.text, at) >= $80 and byteAt(r.text, at) < $C0 do
+        at := at - 1
+    var line := 1
+    var start := 0
+    for i := 0 to at - 1 do
+        if byteAt(r.text, i) = ord('\n') then
+            line := line + 1
+            start := i + 1
+    return "{what} at line {line}, column {charCount(slice(r.text, start, at)) + 1}"
+
+{ Skips white space; whether there was any. }
+unsafe function skipSpace(var r: XmlReader): Boolean
+    let p := cast[Ptr[Byte]](toCString(r.text))
+    let from := r.pos
+    var i := from
+    while i < r.size do
+        let b := Integer(deref(p + i))
+        if b <> ord(' ') and b <> ord('\t') and b <> ord('\n') and b <> ord('\r') then
+            break
+        i := i + 1
+    r.pos := i
+    return i > from
+
+function expect(var r: XmlReader, s: String): Result[Boolean, String]
+    if not looking(r, s) then
+        return Err(failure(r, "expected '{s}'"))
+    r.pos := r.pos + byteLen(s)
+    return Ok(true)
+
+{ Reads a name, which may be `prefix:local`. }
+unsafe function rawName(var r: XmlReader): Result[QName, String]
+    if not nameStart(peek(r)) then
+        return Err(failure(r, "expected a name"))
+    let p := cast[Ptr[Byte]](toCString(r.text))
+    let start := r.pos
+    var colon := -1
+    var i := start
+    while i < r.size do
+        let b := Integer(deref(p + i))
+        if not nameByte(b) then
+            break
+        if b = ord(':') then
+            if colon >= 0 then
+                r.pos := i
+                return Err(failure(r, "a name holds one ':' at most"))
+            colon := i
+        i := i + 1
+    r.pos := i
+    if colon < 0 then
+        return Ok(QName(prefix: "", local: slice(r.text, start, r.pos), uri: ""))
+    if colon = start or colon = r.pos - 1 then
+        return Err(failure(r, "a name with ':' is 'prefix:local'"))
+    return Ok(QName(
+        prefix: slice(r.text, start, colon),
+        local: slice(r.text, colon + 1, r.pos),
+        uri: "",
+    ))
+
+function hexValue(b: Integer): Integer
+    if b >= ord('0') and b <= ord('9') then
+        return b - ord('0')
+    if b >= ord('a') and b <= ord('f') then
+        return b - ord('a') + 10
+    if b >= ord('A') and b <= ord('F') then
+        return b - ord('A') + 10
+    return -1
+
+{ Reads an entity or character reference, from its `&`. }
+function reference(var r: XmlReader): Result[String, String]
+    let at := r.pos
+    r.pos := r.pos + 1
+    if peek(r) = ord('#') then
+        r.pos := r.pos + 1
+        var base := 10
+        if peek(r) = ord('x') then
+            base := 16
+            r.pos := r.pos + 1
+        var n := 0
+        var count := 0
+        while true do
+            let v := hexValue(peek(r))
+            if v < 0 or v >= base then
+                break
+            if n <= $10FFFF then
+                n := n * base + v
+            count := count + 1
+            r.pos := r.pos + 1
+        if count = 0 or peek(r) <> ord(';') then
+            r.pos := at
+            return Err(failure(r, "a character reference is '&#N;' or '&#xN;'"))
+        r.pos := r.pos + 1
+        if n > $10FFFF or (n >= $D800 and n <= $DFFF) or (n < $20 and n <> 9 and n <> 10 and n <> 13) then
+            r.pos := at
+            return Err(failure(r, "a character reference to a character XML doesn't allow"))
+        return Ok(toString(Char(n)))
+    let start := r.pos
+    while r.pos < r.size and nameByte(byteAt(r.text, r.pos)) do
+        r.pos := r.pos + 1
+    let word := slice(r.text, start, r.pos)
+    if peek(r) <> ord(';') or word = "" then
+        r.pos := at
+        return Err(failure(
+            r,
+            "'&' starts a reference such as '&amp;'; write '&amp;' for the character",
+        ))
+    r.pos := r.pos + 1
+    if word = "lt" then
+        return Ok("<")
+    if word = "gt" then
+        return Ok(">")
+    if word = "amp" then
+        return Ok("&")
+    if word = "quot" then
+        return Ok("\"")
+    if word = "apos" then
+        return Ok("'")
+    r.pos := at
+    return Err(failure(
+        r,
+        "unknown entity '&{word};': only '&lt;', '&gt;', '&amp;', '&quot;', '&apos;' and character references are read",
+    ))
+
+{ `s` with `\r\n` and `\r` made `\n`. }
+function lineEnds(s: String): String
+    if pos(s, sub: "\r").isNone() then
+        return s
+    return replace(replace(s, target: "\r\n", replacement: "\n"), target: "\r", replacement: "\n")
+
+{ Reads character data up to the next `<` or the end. }
+unsafe function textRun(var r: XmlReader): Result[String, String]
+    let p := cast[Ptr[Byte]](toCString(r.text))
+    var parts: List[String] := []
+    var start := r.pos
+    while r.pos < r.size do
+        var i := r.pos
+        var b := 0
+        while i < r.size do
+            b := Integer(deref(p + i))
+            if b = ord('<') or b = ord('&') or b = ord(']') or b < $20 then
+                break
+            i := i + 1
+        r.pos := i
+        if i = r.size then
+            break
+        if b = ord('<') then
+            break
+        if b = ord('&') then
+            add(var parts, slice(r.text, start, r.pos))
+            add(var parts, try reference(var r))
+            start := r.pos
+        else if b = ord(']') and looking(r, "]]>") then
+            return Err(failure(r, "']]>' only ends a CDATA section; write ']]&gt;'"))
+        else if b < $20 and b <> 9 and b <> 10 and b <> 13 then
+            return Err(failure(r, "a control character, which XML doesn't allow"))
+        else
+            r.pos := r.pos + 1
+    if length(parts) = 0 then
+        return Ok(lineEnds(slice(r.text, start, r.pos)))
+    add(var parts, slice(r.text, start, r.pos))
+    return Ok(lineEnds(join(parts)))
+
+{ Reads a quoted attribute value. White space characters become spaces, as XML has it;
+  `&#10;` and the like stay what they are. }
+unsafe function attributeValue(var r: XmlReader): Result[String, String]
+    let p := cast[Ptr[Byte]](toCString(r.text))
+    let q := peek(r)
+    if q <> ord('"') and q <> ord('\'') then
+        return Err(failure(r, "expected a quoted value"))
+    r.pos := r.pos + 1
+    var parts: List[String] := []
+    var start := r.pos
+    while true do
+        var i := r.pos
+        var b := 0
+        while i < r.size do
+            b := Integer(deref(p + i))
+            if b = q or b < ord(' ') or b = ord('<') or b = ord('&') then
+                break
+            i := i + 1
+        r.pos := i
+        if atEnd(r) then
+            return Err(failure(r, "an attribute value without its closing quote"))
+        if b = q then
+            break
+        if b = ord('<') then
+            return Err(failure(r, "'<' in an attribute value; write '&lt;'"))
+        if b = ord('&') then
+            add(var parts, slice(r.text, start, r.pos))
+            add(var parts, try reference(var r))
+            start := r.pos
+        else if b = 13 then
+            add(var parts, slice(r.text, start, r.pos))
+            add(var parts, " ")
+            r.pos := r.pos + 1
+            if peek(r) = 10 then
+                r.pos := r.pos + 1
+            start := r.pos
+        else if b = 9 or b = 10 then
+            add(var parts, slice(r.text, start, r.pos))
+            add(var parts, " ")
+            r.pos := r.pos + 1
+            start := r.pos
+        else if b < $20 then
+            return Err(failure(r, "a control character, which XML doesn't allow"))
+        else
+            r.pos := r.pos + 1
+    let last := slice(r.text, start, r.pos)
+    r.pos := r.pos + 1
+    if length(parts) = 0 then
+        return Ok(last)
+    add(var parts, last)
+    return Ok(join(parts))
+
+{ The namespace `prefix` is bound to, or `None`. }
+function lookupPrefix(r: XmlReader, prefix: String): Option[String]
+    if prefix = "xml" then
+        return Some(XmlUri)
+    for i := length(r.scopes) - 1 downto 0 do
+        if r.scopes[i].prefix = prefix then
+            return Some(r.scopes[i].uri)
+    if prefix = "" then
+        return Some("")
+    return None
+
+function startTag(var r: XmlReader): Result[Event, String]
+    let at := r.pos
+    r.pos := r.pos + 1
+    var tag := try rawName(var r)
+    var attributes: List[Attribute] := []
+    var empty := false
+    while true do
+        let space := skipSpace(var r)
+        if peek(r) = ord('>') then
+            r.pos := r.pos + 1
+            break
+        if peek(r) = ord('/') then
+            _ := try expect(var r, "/>")
+            empty := true
+            break
+        if atEnd(r) then
+            return Err(failure(r, "a start tag without its '>'"))
+        if not space then
+            return Err(failure(r, "expected white space before an attribute"))
+        let attrAt := r.pos
+        let an := try rawName(var r)
+        _ := skipSpace(var r)
+        _ := try expect(var r, "=")
+        _ := skipSpace(var r)
+        let value := try attributeValue(var r)
+        for other in attributes do
+            if other.name.local = an.local and other.name.prefix = an.prefix then
+                r.pos := attrAt
+                return Err(failure(r, "a second attribute '{qualified(an)}'"))
+        add(var attributes, Attribute(name: an, value: value))
+    add(var r.marks, length(r.scopes))
+    for a in attributes do
+        if a.name.prefix = "xmlns" or (a.name.prefix = "" and a.name.local = "xmlns") then
+            let prefix := if a.name.prefix = "" then "" else a.name.local
+            if prefix <> "" and a.value = "" then
+                r.pos := at
+                return Err(failure(r, "'xmlns:{prefix}' can't be empty"))
+            if prefix = "xmlns" or (prefix = "xml") <> (a.value = XmlUri) then
+                r.pos := at
+                return Err(failure(r, "the prefixes 'xml' and 'xmlns' are reserved"))
+            add(var r.scopes, Binding(prefix: prefix, uri: a.value))
+    if lookupPrefix(r, tag.prefix) is Some(u) then
+        tag.uri := u.value
+    else
+        r.pos := at + 1
+        return Err(failure(r, "the prefix '{tag.prefix}' isn't declared"))
+    for i := 0 to length(attributes) - 1 do
+        let n := attributes[i].name
+        if n.prefix = "xmlns" or (n.prefix = "" and n.local = "xmlns") then
+            attributes[i].name.uri := XmlnsUri
+        else if n.prefix <> "" then
+            if lookupPrefix(r, n.prefix) is Some(u) then
+                attributes[i].name.uri := u.value
+            else
+                r.pos := at + 1
+                return Err(failure(r, "the prefix '{n.prefix}' isn't declared"))
+    for i := 0 to length(attributes) - 1 do
+        for j := 0 to i - 1 do
+            let a := attributes[i].name
+            let b := attributes[j].name
+            if a.uri <> "" and a.uri = b.uri and a.local = b.local then
+                r.pos := at + 1
+                return Err(failure(r, "two attributes '{a.local}' in namespace '{a.uri}'"))
+    add(var r.open, tag)
+    r.seenRoot := true
+    r.pendingEnd := empty
+    return Ok(StartTag(name: tag, attributes: attributes))
+
+{ Closes the innermost open element. }
+function closeElement(var r: XmlReader): Event
+    let n := length(r.open)
+    let tag := r.open[n - 1]
+    removeLast(var r.open)
+    let mark := r.marks[length(r.marks) - 1]
+    removeLast(var r.marks)
+    while length(r.scopes) > mark do
+        removeLast(var r.scopes)
+    return EndTag(name: tag)
+
+function endTag(var r: XmlReader): Result[Event, String]
+    let at := r.pos
+    r.pos := r.pos + 2
+    let tag := try rawName(var r)
+    _ := skipSpace(var r)
+    _ := try expect(var r, ">")
+    let n := length(r.open)
+    if n = 0 then
+        r.pos := at
+        return Err(failure(r, "'</{qualified(tag)}>' ends no element"))
+    if qualified(r.open[n - 1]) <> qualified(tag) then
+        r.pos := at
+        return Err(failure(r, "'</{qualified(tag)}>' where '<{qualified(r.open[n - 1])}>' ends"))
+    return Ok(closeElement(var r))
+
+{ The text from the position up to `close`, which the position moves past. }
+function upTo(var r: XmlReader, close: String, what: String): Result[String, String]
+    if pos(r.text, sub: close, start: r.pos) is Some(end) then
+        let s := slice(r.text, r.pos, end.value)
+        r.pos := end.value + byteLen(close)
+        return Ok(s)
+    return Err(failure(r, "{what} without its '{close}'"))
+
+function comment(var r: XmlReader): Result[Event, String]
+    r.pos := r.pos + 4
+    let at := r.pos
+    let s := try upTo(var r, close: "-->", what: "a comment")
+    if pos(s, sub: "--").isSome() or endsWith(s, suffix: "-") then
+        r.pos := at
+        return Err(failure(r, "a comment can't hold '--'"))
+    return Ok(Comment(value: lineEnds(s)))
+
+function instruction(var r: XmlReader): Result[Event, String]
+    let at := r.pos
+    r.pos := r.pos + 2
+    let target := try rawName(var r)
+    let space := skipSpace(var r)
+    if not space and not looking(r, "?>") then
+        return Err(failure(r, "expected white space after the instruction's target"))
+    let data := try upTo(var r, close: "?>", what: "a processing instruction")
+    if lowerCase(qualified(target)) = "xml" then
+        if at <> 0 and not (at = 3 and startsWith(r.text, prefix: "\u{FEFF}")) then
+            r.pos := at
+            return Err(failure(r, "the XML declaration '<?xml ...?>' only stands at the start"))
+        if pos(data, sub: "encoding") is Some(e) then
+            let rest := lowerCase(slice(data, e.value, byteLen(data)))
+            if pos(rest, sub: "utf-8").isNone() and pos(rest, sub: "utf8").isNone() and pos(rest, sub: "ascii").isNone() then
+                r.pos := at
+                return Err(failure(
+                    r,
+                    "the text is read as UTF-8, and this declaration names another encoding",
+                ))
+        return Ok(EndOfDocument())  { the caller skips it }
+    return Ok(Instruction(target: qualified(target), data: lineEnds(data)))
+
+function doctype(var r: XmlReader): Result[Event, String]
+    let at := r.pos
+    if r.seenRoot or r.seenDoctype then
+        return Err(failure(
+            r,
+            "a document type declaration only stands before the root element, once",
+        ))
+    r.pos := r.pos + 9
+    let start := r.pos
+    var quote := -1
+    var brackets := 0
+    while true do
+        if atEnd(r) then
+            r.pos := at
+            return Err(failure(r, "a document type declaration without its '>'"))
+        let b := byteAt(r.text, r.pos)
+        if quote >= 0 then
+            if b = quote then
+                quote := -1
+        else if b = ord('"') or b = ord('\'') then
+            quote := b
+        else if b = ord('[') then
+            brackets := brackets + 1
+        else if b = ord(']') then
+            brackets := brackets - 1
+        else if b = ord('>') and brackets = 0 then
+            break
+        r.pos := r.pos + 1
+    let text := slice(r.text, start, r.pos)
+    r.pos := r.pos + 1
+    r.seenDoctype := true
+    var from := 0
+    var stop := byteLen(text)
+    while from < stop and isWhiteSpace(Char(byteAt(text, from))) do
+        from := from + 1
+    while stop > from and isWhiteSpace(Char(byteAt(text, stop - 1))) do
+        stop := stop - 1
+    return Ok(Doctype(text: slice(text, from, stop)))
+
+function isSpaceOnly(s: String): Boolean
+    for c in s do
+        if c <> ' ' and c <> '\t' and c <> '\n' and c <> '\r' then
+            return false
+    return true
+
+{ The next event. After the root element's end, the comments and instructions after it,
+  and then `EndOfDocument`, again at each call. White space outside the root element
+  gives no event. An error says what is wrong and where; the reader isn't to be used
+  after one. }
+export function next(var r: XmlReader): Result[Event, String]
+    if r.pendingEnd then
+        r.pendingEnd := false
+        return Ok(closeElement(var r))
+    while not r.done do
+        if atEnd(r) then
+            if length(r.open) > 0 then
+                return Err(failure(r, "'<{qualified(r.open[length(r.open) - 1])}>' isn't closed"))
+            if not r.seenRoot then
+                return Err(failure(r, "no root element"))
+            r.done := true
+            break
+        if peek(r) <> ord('<') then
+            let at := r.pos
+            let s := try textRun(var r)
+            if length(r.open) > 0 then
+                return Ok(Text(value: s))
+            if not isSpaceOnly(s) then
+                r.pos := at
+                _ := skipSpace(var r)
+                return Err(failure(r, "text outside the root element"))
+            continue
+        let second := peek(r, ahead: 1)
+        if second = ord('/') then
+            return endTag(var r)
+        if second <> ord('!') and second <> ord('?') then
+            if length(r.open) = 0 and r.seenRoot then
+                return Err(failure(r, "a second root element"))
+            return startTag(var r)
+        if looking(r, "<!--") then
+            return comment(var r)
+        if looking(r, "<![CDATA[") then
+            if length(r.open) = 0 then
+                return Err(failure(r, "a CDATA section outside the root element"))
+            r.pos := r.pos + 9
+            let s := try upTo(var r, close: "]]>", what: "a CDATA section")
+            return Ok(Text(value: lineEnds(s), cdata: true))
+        if looking(r, "<!DOCTYPE") then
+            return doctype(var r)
+        if looking(r, "<?") then
+            let e := try instruction(var r)
+            if e is EndOfDocument(_) then
+                continue
+            return Ok(e)
+        if length(r.open) = 0 and r.seenRoot then
+            return Err(failure(r, "a second root element"))
+        return startTag(var r)
+    return Ok(EndOfDocument())
+
+{ ----------------------------------------------------------------------- the tree }
+
+{ The document in `s`, elements nested at most `MaxDepth` deep. }
+export function parse(s: String): Result[Document, String]
+    var r := reader(s)
+    var doc := Document(
+        doctype: "",
+        prolog: [],
+        root: Element(name: name(""), attributes: [], children: []),
+        epilog: [],
+    )
+    var stack: List[Element] := []
+    while true do
+        let e := try next(var r)
+        case e of
+            StartTag(t):
+                if length(stack) = MaxDepth then
+                    return Err(failure(r, "elements nested more than {MaxDepth} deep"))
+                add(var stack, Element(name: t.name, attributes: t.attributes, children: []))
+            EndTag(_):
+                let n := length(stack)
+                let done := stack[n - 1]
+                removeLast(var stack)
+                if n = 1 then
+                    doc.root := done
+                else
+                    add(var stack[n - 2].children, done)
+            Text(t):
+                add(var stack[length(stack) - 1].children, t)
+            Comment(c):
+                node(var doc, var stack, c)
+            Instruction(i):
+                node(var doc, var stack, i)
+            Doctype(d):
+                doc.doctype := d.text
+            EndOfDocument(_):
+                return Ok(doc)
+    return Ok(doc)
+
+{ Adds a comment or instruction where it stands: in the innermost open element, or
+  before or after the root. }
+procedure node(var doc: Document, var stack: List[Element], n: Node)
+    let depth := length(stack)
+    if depth > 0 then
+        add(var stack[depth - 1].children, n)
+    else if doc.root.name.local = "" then
+        add(var doc.prolog, n)
+    else
+        add(var doc.epilog, n)
+
+function matches(q: QName, local, uri: String): Boolean
+    return q.local = local and (uri = "*" or q.uri = uri)
+
+{ The child elements of `e`. }
+export function elements(e: Element): List[Element]
+    var out: List[Element] := []
+    for n in e.children do
+        if n is Element(c) then
+            add(var out, c)
+    return out
+
+{ The child elements of `e` named `local` in namespace `uri`; `"*"` is any namespace. }
+export function children(e: Element, local: String, uri: String := "*"): List[Element]
+    var out: List[Element] := []
+    for n in e.children do
+        if n is Element(c) and matches(c.name, local: local, uri: uri) then
+            add(var out, c)
+    return out
+
+{ The first child element of `e` named `local` in namespace `uri` (`"*"`: any). }
+export function child(e: Element, local: String, uri: String := "*"): Option[Element]
+    for n in e.children do
+        if n is Element(c) and matches(c.name, local: local, uri: uri) then
+            return Some(c)
+    return None
+
+{ The value of the attribute `local` in namespace `uri`: an attribute without a prefix
+  is in none, so `attribute(e, "id")` finds `id="..."`. }
+export function attribute(e: Element, local: String, uri: String := ""): Option[String]
+    for a in e.attributes do
+        if a.name.local = local and a.name.uri = uri and qualified(a.name) <> "xmlns" then
+            return Some(a.value)
+    return None
+
+{ The text of `e` and all the elements in it, in order. }
+export function textContent(e: Element): String
+    var parts: List[String] := []
+    collectText(e, var parts)
+    return join(parts)
+
+procedure collectText(e: Element, var parts: List[String])
+    for n in e.children do
+        case n of
+            Text(t):
+                add(var parts, t.value)
+            Element(c):
+                collectText(c, var parts)
+            else:
+                pass
+
+{ ----------------------------------------------------------------------- writing }
+
+{ `s` with each character that needs it replaced by its reference: in character data
+  `&`, `<`, `>` and CR; in an attribute value `&`, `<`, `"`, tab, LF and CR. The runs
+  between them are slices of `s`, and `s` itself if there is none. }
+unsafe function escaped(s: String, attribute: Boolean): String
+    let p := cast[Ptr[Byte]](toCString(s))
+    let n := byteLen(s)
+    var parts: List[String] := []
+    var start := 0
+    for i := 0 to n - 1 do
+        let b := Integer(deref(p + i))
+        if b = ord('&') or b = ord('<') or b = 13 or (
+            if attribute then b = ord('"')
+            or b = 9
+            or b = 10 else b = ord('>')
+        ) then
+            add(var parts, slice(s, start, i))
+            add(var parts, entityFor(b))
+            start := i + 1
+    if start = 0 then
+        return s
+    add(var parts, slice(s, start, n))
+    return join(parts)
+
+function entityFor(b: Integer): String
+    if b = ord('&') then
+        return "&amp;"
+    if b = ord('<') then
+        return "&lt;"
+    if b = ord('>') then
+        return "&gt;"
+    if b = ord('"') then
+        return "&quot;"
+    return "&#{b};"
+
+{ `s` escaped as character data. }
+export function escapeText(s: String): String
+    return escaped(s, attribute: false)
+
+{ `s` escaped as an attribute value in double quotes. Tabs and line ends are written as
+  references, so a reader gets them back. }
+export function escapeAttribute(s: String): String
+    return escaped(s, attribute: true)
+
+function cdataText(s: String): String
+    return "<![CDATA[{replace(s, target: "]]>", replacement: "]]]]><![CDATA[>")}]]>"
+
+function startText(e: Element): String
+    var parts: List[String] := ["<{qualified(e.name)}"]
+    for a in e.attributes do
+        add(var parts, " {qualified(a.name)}=\"{escapeAttribute(a.value)}\"")
+    return join(parts)
+
+{ Whether `e` holds elements and nothing but white space, so indenting changes no text. }
+function onlyElements(e: Element): Boolean
+    var any := false
+    for n in e.children do
+        case n of
+            Text(t):
+                if t.cdata or not isSpaceOnly(t.value) then
+                    return false
+            Element(_):
+                any := true
+            else:
+                pass
+    return any
+
+procedure nodeText(var parts: List[String], n: Node, indent: String, level: Integer)
+    case n of
+        Element(e):
+            write(var parts, e, indent: indent, level: level)
+        Text(t):
+            if t.cdata then
+                add(var parts, cdataText(t.value))
+            else
+                add(var parts, escapeText(t.value))
+        Comment(c):
+            add(var parts, "<!--{c.value}-->")
+        Instruction(i):
+            if i.data = "" then
+                add(var parts, "<?{i.target}?>")
+            else
+                add(var parts, "<?{i.target} {i.data}?>")
+
+procedure write(var parts: List[String], e: Element, indent: String, level: Integer)
+    add(var parts, startText(e))
+    if length(e.children) = 0 then
+        add(var parts, "/>")
+        return
+    add(var parts, ">")
+    if indent <> "" and onlyElements(e) then
+        for n in e.children do
+            if n is Text(_) then
+                continue
+            add(var parts, "\n{repeated(indent, count: level + 1)}")
+            nodeText(var parts, n, indent: indent, level: level + 1)
+        add(var parts, "\n{repeated(indent, count: level)}")
+    else
+        for n in e.children do
+            nodeText(var parts, n, indent: indent, level: level)
+    add(var parts, "</{qualified(e.name)}>")
+
+{ `e` as XML text. With an `indent`, an element that holds only elements (and white
+  space) has each on a line of its own, indented; text is written as it is. }
+export function toText(e: Element, indent: String := ""): String
+    var parts: List[String] := []
+    write(var parts, e, indent: indent, level: 0)
+    return join(parts)
+
+{ `doc` as XML text, with an XML declaration if `declaration`. }
+export function toText(doc: Document, indent: String := "", declaration: Boolean := true): String
+    var parts: List[String] := []
+    if declaration then
+        add(var parts, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    if doc.doctype <> "" then
+        add(var parts, "<!DOCTYPE {doc.doctype}>\n")
+    for n in doc.prolog do
+        nodeText(var parts, n, indent: indent, level: 0)
+        add(var parts, "\n")
+    write(var parts, doc.root, indent: indent, level: 0)
+    for n in doc.epilog do
+        add(var parts, "\n")
+        nodeText(var parts, n, indent: indent, level: 0)
+    return join(parts)
+
+export function xmlWriter(): XmlWriter
+    return XmlWriter(parts: [], open: [], inTag: false)
+
+procedure closeTag(var w: XmlWriter)
+    if w.inTag then
+        add(var w.parts, ">")
+        w.inTag := false
+
+{ Starts an element named `name` (`prefix:local` or `local`). }
+export procedure writeStart(var w: XmlWriter, name: String)
+    assert isName(name), "writeStart: not an XML name"
+    closeTag(var w)
+    add(var w.parts, "<{name}")
+    add(var w.open, name)
+    w.inTag := true
+
+{ An attribute of the element just started. }
+export procedure writeAttribute(var w: XmlWriter, name: String, value: String)
+    assert w.inTag, "writeAttribute: only right after writeStart or another attribute"
+    assert isName(name), "writeAttribute: not an XML name"
+    add(var w.parts, " {name}=\"{escapeAttribute(value)}\"")
+
+export procedure writeText(var w: XmlWriter, s: String)
+    assert length(w.open) > 0, "writeText: text goes in an element"
+    closeTag(var w)
+    add(var w.parts, escapeText(s))
+
+export procedure writeCData(var w: XmlWriter, s: String)
+    assert length(w.open) > 0, "writeCData: a CDATA section goes in an element"
+    closeTag(var w)
+    add(var w.parts, cdataText(s))
+
+export procedure writeComment(var w: XmlWriter, s: String)
+    assert pos(s, sub: "--").isNone() and not endsWith(s, suffix: "-"), "writeComment: a comment can't hold '--' or end with '-'"
+    closeTag(var w)
+    add(var w.parts, "<!--{s}-->")
+
+{ Ends the innermost element: `<a/>` if it has nothing in it. }
+export procedure writeEnd(var w: XmlWriter)
+    assert length(w.open) > 0, "writeEnd: no element is open"
+    let name := w.open[length(w.open) - 1]
+    removeLast(var w.open)
+    if w.inTag then
+        add(var w.parts, "/>")
+        w.inTag := false
+    else
+        add(var w.parts, "</{name}>")
+
+{ The text written, which must have every element ended. }
+export function written(w: XmlWriter): String
+    assert length(w.open) = 0, "written: an element isn't ended"
+    return join(w.parts)
+
+{ ----------------------------------------------------------------------- tests }
+
+function describe(e: Event): String
+    case e of
+        StartTag(t):
+            var parts: List[String] := ["<{qualified(t.name)}\{{t.name.uri}}"]
+            for a in t.attributes do
+                add(var parts, " {qualified(a.name)}\{{a.name.uri}}={a.value}")
+            return "{join(parts)}>"
+        EndTag(t):
+            return "</{qualified(t.name)}>"
+        Text(t):
+            return if t.cdata then "cdata({t.value})" else "text({t.value})"
+        Comment(c):
+            return "comment({c.value})"
+        Instruction(i):
+            return "pi({i.target}|{i.data})"
+        Doctype(d):
+            return "doctype({d.text})"
+        EndOfDocument(_):
+            return "end"
+
+{ The events of `s`, or the error after those before it. }
+function events(s: String): String
+    var r := reader(s)
+    var parts: List[String] := []
+    while true do
+        case next(var r) of
+            Ok(e):
+                add(var parts, describe(e.value))
+                if e.value is EndOfDocument(_) then
+                    break
+            Err(x):
+                add(var parts, "error: {x.error}")
+                break
+    return join(parts, sep: " ")
+
+function roundTrip(s: String, indent: String := ""): String
+    case parse(s) of
+        Ok(d):
+            return toText(d.value, indent: indent, declaration: false)
+        Err(e):
+            return "error: {e.error}"
+
+test "events"
+    assert events("<a x='1'>hi<b/></a>") = "<a\{} x\{}=1> text(hi) <b\{}> </b> </a> end"
+    assert events(
+        "<?xml version='1.0'?>\n<!-- c --><a/>\n<?p d?>",
+    ) = "comment( c ) <a\{}> </a> pi(p|d) end"
+    assert events("<a><![CDATA[x<y]]>&lt;&#65;&#x42;</a>") = "<a\{}> cdata(x<y) text(<AB) </a> end"
+    assert events("<!DOCTYPE a [<!ELEMENT a ANY>]><a/>") = "doctype(a [<!ELEMENT a ANY>]) <a\{}> </a> end"
+
+test "namespaces"
+    let s := "<r xmlns='urn:d' xmlns:p='urn:p'><p:x p:y='1' z='2'/><q xmlns=''/></r>"
+    assert events(s) = "<r\{urn:d} xmlns\{http://www.w3.org/2000/xmlns/}=urn:d xmlns:p\{http://www.w3.org/2000/xmlns/}=urn:p> <p:x\{urn:p} p:y\{urn:p}=1 z\{}=2> </p:x> <q\{} xmlns\{http://www.w3.org/2000/xmlns/}=> </q> </r> end"
+    assert events("<a xml:lang='en'/>") = "<a\{} xml:lang\{http://www.w3.org/XML/1998/namespace}=en> </a> end"
+
+test "line ends and attribute white space"
+    assert events("<a v='x\ty\r\nz'>1\r\n2\r3</a>") = "<a\{} v\{}=x y z> text(1\n2\n3) </a> end"
+    assert events("<a v='&#10;'/>") = "<a\{} v\{}=\n> </a> end"
+
+test "errors"
+    assert events("<a><b></a>") = "<a\{}> <b\{}> error: '</a>' where '<b>' ends at line 1, column 7"
+    assert events("<a>") = "<a\{}> error: '<a>' isn't closed at the end of the text"
+    assert events("") = "error: no root element at the end of the text"
+    assert events("<a/><b/>") = "<a\{}> </a> error: a second root element at line 1, column 5"
+    assert events("x<a/>") = "error: text outside the root element at line 1, column 1"
+    assert events("<a>&nbsp;</a>") = "<a\{}> error: unknown entity '&nbsp;': only '&lt;', '&gt;', '&amp;', '&quot;', '&apos;' and character references are read at line 1, column 4"
+    assert events("<a>\n  <p:b/></a>") = "<a\{}> text(\n  ) error: the prefix 'p' isn't declared at line 2, column 4"
+    assert events("<a x='1' x='2'/>") = "error: a second attribute 'x' at line 1, column 10"
+    assert events("<a xmlns:p='u' xmlns:q='u' p:x='1' q:x='2'/>") = "error: two attributes 'x' in namespace 'u' at line 1, column 2"
+    assert events("<a><!-- a -- b --></a>") = "<a\{}> error: a comment can't hold '--' at line 1, column 8"
+    assert events("<a>]]></a>") = "<a\{}> error: ']]>' only ends a CDATA section; write ']]&gt;' at line 1, column 4"
+    assert events("<a b='<'/>") = "error: '<' in an attribute value; write '&lt;' at line 1, column 7"
+    assert events("<a>&#0;</a>") = "<a\{}> error: a character reference to a character XML doesn't allow at line 1, column 4"
+    assert events("<a/><?xml version='1.0'?>") = "<a\{}> </a> error: the XML declaration '<?xml ...?>' only stands at the start at line 1, column 5"
+    assert events("<?xml version='1.0' encoding='ISO-8859-1'?><a/>") = "error: the text is read as UTF-8, and this declaration names another encoding at line 1, column 1"
+    assert events("<é>\n<b x='1'y='2'/></é>") = "<é\{}> text(\n) error: expected white space before an attribute at line 2, column 9"
+
+test "tree"
+    let d := parse("<?xml version='1.0'?><!--top--><shop><item id='1'>Tea <b>green</b></item><item id='2'>Rice</item></shop>").get()
+    assert length(d.prolog) = 1
+    assert length(children(d.root, "item")) = 2
+    let first := child(d.root, "item").get()
+    assert attribute(first, "id") = Some("1")
+    assert attribute(first, "missing").isNone()
+    assert textContent(first) = "Tea green"
+    assert child(d.root, "none").isNone()
+    assert length(elements(first)) = 1
+
+test "write back"
+    assert roundTrip("<a x=\"1 &amp; 2\">a&lt;b&gt;c<b/><![CDATA[x]]>y<!--c--><?p d?></a>") = "<a x=\"1 &amp; 2\">a&lt;b&gt;c<b/><![CDATA[x]]>y<!--c--><?p d?></a>"
+    assert roundTrip("<p:a xmlns:p='urn:p' v='&#10;'/>") = "<p:a xmlns:p=\"urn:p\" v=\"&#10;\"/>"
+    assert roundTrip(
+        "<a>\n  <b>1</b>\n  <c><d/></c>\n</a>",
+        indent: "  ",
+    ) = "<a>\n  <b>1</b>\n  <c>\n    <d/>\n  </c>\n</a>"
+    assert roundTrip("<a>x<b/></a>", indent: "  ") = "<a>x<b/></a>"
+    let d := parse("<!DOCTYPE a><a/>").get()
+    assert toText(d) = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE a>\n<a/>"
+    assert parse(toText(d)).get() = d
+
+test "nesting is limited"
+    let deep := "{repeated("<a>", count: MaxDepth + 1)}{repeated("</a>", count: MaxDepth + 1)}"
+    assert parse(deep).isErr()
+    let ok := "{repeated("<a>", count: MaxDepth)}{repeated("</a>", count: MaxDepth)}"
+    assert parse(ok).isOk()
+
+test "the stream writer"
+    var w := xmlWriter()
+    writeStart(var w, "list")
+    writeAttribute(var w, "kind", value: "a\"b")
+    writeStart(var w, "item")
+    writeText(var w, "1 < 2")
+    writeEnd(var w)
+    writeStart(var w, "empty")
+    writeEnd(var w)
+    writeCData(var w, "x]]>y")
+    writeComment(var w, " note ")
+    writeEnd(var w)
+    let s := written(w)
+    assert s = "<list kind=\"a&quot;b\"><item>1 &lt; 2</item><empty/><![CDATA[x]]]]><![CDATA[>y]]><!-- note --></list>"
+    assert textContent(parse(s).get().root) = "1 < 2x]]>y"

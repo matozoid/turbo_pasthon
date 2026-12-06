@@ -1865,8 +1865,10 @@ procedure stmt(r: ref Resolver, s: Stmt)
             expr(r, x.expr)
         If(i):
             for b in i.branches do
-                expr(r, b.cond)
+                push(r)  { the names a condition's `is` binds, seen in its branch only }
+                cond(r, b.cond)
                 block(r, b.body)
+                pop(r)
             case i.elseBody of
                 Some(b):
                     block(r, b.value)
@@ -1992,9 +1994,17 @@ procedure expr(r: ref Resolver, e: Expr)
             expr(r, d.target)
         IfExpr(i):
             for b in i.branches do
-                expr(r, b.cond)
+                if r.hasCtx then
+                    push(r)
+                cond(r, b.cond)
                 expr(r, b.value)
-            expr(r, i.elseValue)
+                if r.hasCtx then
+                    pop(r)
+            if i.hasElse then
+                expr(r, i.elseValue)
+        IsExpr(x):
+            expr(r, x.subject)
+            isLabel(r, x, bind: false)
         ForExpr(fe):
             stmt(r, fe.loop)
         Lambda(l):
@@ -2014,6 +2024,42 @@ procedure expr(r: ref Resolver, e: Expr)
                     pop(r)
         else:
             pass
+
+{ The condition of an `if` branch: an `is` in it, alone or as an operand of `and`,
+  defines its name in the current scope, which the operands after it and the branch see
+  (SPEC §9.1). }
+procedure cond(r: ref Resolver, e: Expr)
+    case e of
+        IsExpr(x):
+            expr(r, x.subject)
+            isLabel(r, x, bind: true)
+        Binary(b):
+            if b.op = "and" then
+                cond(r, b.left)
+                cond(r, b.right)
+            else
+                expr(r, e)
+        Paren(p):
+            cond(r, p.inner)
+        else:
+            expr(r, e)
+
+{ The variant of `x is V(n)`, and its name `n` if `bind`; elsewhere a name is E0809. }
+procedure isLabel(r: ref Resolver, x: IsExpr, bind: Boolean)
+    case x.label of
+        VariantLabel(vl):
+            if bind or startsWith(vl.binding.name, prefix: "_") then
+                labels(r, [x.label])
+            else
+                _ := typeName(r, vl.variant)
+                fail(
+                    r,
+                    "E0809",
+                    vl.binding.span,
+                    message: "'is' names the variant's value only as the condition of an 'if', or an operand of 'and' in it; write 'is {join(vl.variant.parts, sep: ".")}(_)' to only test it",
+                )
+        else:
+            labels(r, [x.label])
 
 { ----------------------------------------------------------------------- naming }
 

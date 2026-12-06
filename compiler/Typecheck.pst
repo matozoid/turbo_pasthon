@@ -72,6 +72,8 @@ type
         export members: List[String]
         { A C record (SPEC §10.5). }
         export c: Boolean
+        { A wrapper record (§4.8). }
+        export isWrapper: Boolean
 
     { An overload candidate. `pre` binds `This` and the trait's parameters for a bound
       member, or a generic record's parameters for an alias. }
@@ -1261,6 +1263,7 @@ function emptyInfo(kind: String, params: List[ref Symbol], c: Boolean): ref Type
         routines: [],
         members: [],
         c: c,
+        isWrapper: false,
     ))
 
 export function decl(env: ref Env, sym: ref Symbol): ref TypeInfo
@@ -1295,10 +1298,12 @@ function typeDecl(env: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
                 ))
     var kind := "alias"
     var c := false
+    var isWrapper := false
     case node.body of
         RecordType(rt):
             kind := "record"
             c := rt.c
+            isWrapper := rt.isWrapper
         TraitType(_):
             kind := "trait"
         EnumType(_):
@@ -1310,6 +1315,7 @@ function typeDecl(env: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
         else:
             pass
     let d := emptyInfo(kind, params, c)
+    d.isWrapper := isWrapper
     env.declCache[sym.id] := d  { before the parts, which may refer back to the type }
     case node.body of
         RecordType(rt):
@@ -1609,6 +1615,13 @@ function describeSig(g: Sig): String
 procedure fail(tc: ref TC, span: Span, code, message: String, fixes: List[Fix] := [])
     error(tc.c, tc.file, code, span, message: message, fixes: fixes)
 
+{ A warning: `pst check` shows it, and it doesn't stop a build. }
+procedure warn(tc: ref TC, span: Span, code, message: String, fixes: List[Fix] := [])
+    error(tc.c, tc.file, code, span, message: message, fixes: fixes)
+    let n := length(tc.c.diagnostics)
+    if n > 0 and tc.c.diagnostics[n - 1].code = code and tc.c.diagnostics[n - 1].span = span then
+        tc.c.diagnostics[n - 1].severity := Severity.Warning
+
 function refAt(tc: ref TC, span: Span): Option[Ref]
     return lookup(tc.env.index, tc.file, span)
 
@@ -1724,6 +1737,13 @@ procedure checkTypeDecl(tc: ref TC, d: TypeDecl)
             None:
                 pass
     let info := decl(tc.env, sym)
+    if info.isWrapper and length(info.fields) <> 1 then
+        fail(
+            tc,
+            d.name.span,
+            "E0811",
+            "a wrapper has exactly one field, whose value 'case' and 'is' name; this one has {length(info.fields)}",
+        )
     if info.c then
         case d.body of
             RecordType(rt):
@@ -1787,7 +1807,7 @@ procedure cSignature(tc: ref TC, sym: ref Symbol, node: Signature)
         if not p.varargs then
             case node.params[p.group].declType of
                 Some(t):
-                    _ := cCompatible(tc, p.ty, typeSpan(t.value), false)
+                    _ := cCompatible(tc, p.ty, typeSpan(t.value), false, param: true)
                 None:
                     pass
     if g.isFunction then
@@ -1798,7 +1818,21 @@ procedure cSignature(tc: ref TC, sym: ref Symbol, node: Signature)
                 pass
 
 { Whether C can take or give values of type `t` (SPEC §10.1); E0901 if not. }
-function cCompatible(tc: ref TC, t: Type, span: Span, inRecord: Boolean): Boolean
+function cCompatible(
+    tc: ref TC,
+    t: Type,
+    span: Span,
+    inRecord: Boolean,
+    param: Boolean := false,
+): Boolean
+    if isFuncT(t) and (not param or takesFunction(t)) then
+        fail(
+            tc,
+            span,
+            "E0901",
+            "a function value goes to C only as a parameter of an external routine; C can't give one to Pasthon, here as a result, a field or a callback's parameter",
+        )
+        return false
     if isCType(tc, t, inRecord) then
         return true
     fail(
@@ -1808,6 +1842,17 @@ function cCompatible(tc: ref TC, t: Type, span: Span, inRecord: Boolean): Boolea
         "{show(t)} isn't C-compatible; use numbers, Boolean, C types (CInt, CString, Ptr[T], Pointer), C records, or function types of those",
     )
     return false
+
+{ Whether function type `t` takes or gives a function value. }
+function takesFunction(t: Type): Boolean
+    case t of
+        FuncT(f):
+            for p in f.params do
+                if isFuncT(p) then
+                    return true
+            return isFuncT(f.result)
+        else:
+            return false
 
 function isCType(tc: ref TC, t: Type, inRecord: Boolean): Boolean
     if hasError(t) or t = voidT() then
@@ -1820,10 +1865,11 @@ function isCType(tc: ref TC, t: Type, inRecord: Boolean): Boolean
                 return isCType(tc, b.args[0], true)
             return b.name = "Array" and inRecord and isCType(tc, b.args[0], true)
         FuncT(f):
+            { A callback: what C passes to it or gets from it can't be a function value. }
             for p in f.params do
-                if not isCType(tc, p, false) then
+                if isFuncT(p) or not isCType(tc, p, false) then
                     return false
-            return isCType(tc, f.result, false)
+            return not isFuncT(f.result) and isCType(tc, f.result, false)
         NamedT(n):
             return decl(tc.env, n.sym).c
         else:
@@ -2245,7 +2291,11 @@ procedure walkChildren(tc: ref TC, e: Expr)
             for b in x.branches do
                 walkExpr(tc, b.cond, none)
                 walkExpr(tc, b.value, none)
-            walkExpr(tc, x.elseValue, none)
+            if x.hasElse then
+                walkExpr(tc, x.elseValue, none)
+        IsExpr(x):
+            walkExpr(tc, x.subject, none)
+            walkLabels(tc, [x.label])
         CaseExpr(x):
             walkExpr(tc, x.subject, none)
             for arm in x.arms do
@@ -2631,7 +2681,125 @@ function caseStmt(tc: ref TC, s: Case): Boolean
         caseLabels(tc, var info, arm.labels)
         ends := block(tc, arm.body) and ends
     let complete := caseEnd(tc, info, hasElse, s.span)
+    if info.kind = "union" then
+        passArm(tc, s)
     return ends and complete
+
+{ W0802: a `case` over a union with two arms, of which one only does `pass`, is an
+  `if ... is` (SPEC §9.1); the fix rewrites it. }
+procedure passArm(tc: ref TC, s: Case)
+    if length(s.arms) <> 2 then
+        return
+    var empty := -1
+    for i := 0 to 1 do
+        if onlyPass(s.arms[i].body) then
+            empty := i
+    if empty < 0 or onlyPass(s.arms[1 - empty].body) then
+        return
+    let arm := s.arms[1 - empty]
+    if length(arm.labels) <> 1 then
+        return
+    let pattern := text(tc, labelSpanOf(arm.labels[0]))
+    let head := "if {text(tc, exprSpan(s.subject))} is {pattern} then"
+    var body := ""
+    case arm.body of
+        Block(b):
+            let span := b.span
+            let from := span.start - (span.col - 1)
+            for line in split(sub(tc.src, from, end: span.end), sep: "\n") do
+                var l := line
+                if startsWith(l, prefix: "    ") then
+                    l := slice(l, 4, byteLen(l))
+                body := "{body}\n{l}"
+        Stmt(st):
+            body := "\n{repeated(" ", count: s.span.col + 3)}{text(tc, stmtSpan(st))}"
+    warn(
+        tc,
+        s.span,
+        "W0802",
+        "a 'case' that only acts on one variant is '{head}'",
+        fixes: [Fix(
+            description: "rewrite as '{head}'",
+            edits: [Edit(span: s.span, text: "{head}{body}")],
+        )],
+    )
+
+{ W0802 for a `case` expression whose arm for `None` gives `None` and whose other arm
+  gives `Some(x)`: an `if ... is ... then x` without `else` gives that (SPEC §9.3). }
+procedure noneArm(tc: ref TC, x: CaseExpr)
+    if length(x.arms) <> 2 then
+        return
+    for i := 0 to 1 do
+        let arm := x.arms[i]
+        let other := x.arms[1 - i]
+        if length(arm.labels) = 1 and length(other.labels) = 1 and isNoneName(arm.value) then
+            case arm.labels[0] of
+                ValueLabel(v):
+                    let given := someArg(other.value)
+                    if isNoneName(v.value) and given.isSome() then
+                        let head := "if {text(tc, exprSpan(x.subject))} is {text(tc, labelSpanOf(other.labels[0]))} then"
+                        let rewritten := "{head} {text(tc, exprSpan(given.get()))}"
+                        warn(
+                            tc,
+                            x.span,
+                            "W0802",
+                            "a 'case' whose arm for None gives None is '{head} ...', without 'else'",
+                            fixes: [Fix(
+                                description: "rewrite as '{head} ...'",
+                                edits: [Edit(span: x.span, text: rewritten)],
+                            )],
+                        )
+                        return
+                else:
+                    pass
+
+{ `x` of `Some(x)`: what an `if` without `else` puts in its `Some`. }
+function someArg(e: Expr): Option[Expr]
+    case e of
+        Call(c):
+            if length(c.args) = 1 and not c.args[0].isVar then
+                case c.callee of
+                    Name(n):
+                        if n.name = "Some" then
+                            return Some(c.args[0].value)
+                    else:
+                        pass
+        else:
+            pass
+    return None
+
+function isNoneName(e: Expr): Boolean
+    case e of
+        Name(n):
+            return n.name = "None"
+        else:
+            return false
+
+function onlyPass(b: ArmBody): Boolean
+    case b of
+        Block(bb):
+            if length(bb.stmts) <> 1 then
+                return false
+            case bb.stmts[0] of
+                Pass(_):
+                    return true
+                else:
+                    return false
+        Stmt(st):
+            case st of
+                Pass(_):
+                    return true
+                else:
+                    return false
+
+function labelSpanOf(lb: Label): Span
+    case lb of
+        ValueLabel(v):
+            return v.span
+        RangeLabel(r):
+            return r.span
+        VariantLabel(v):
+            return v.span
 
 function caseInfo(t: Type, kind: String): CaseInfo
     return CaseInfo(ty: t, kind: kind, variants: [], members: [], covered: [], ranges: [])
@@ -2842,7 +3010,24 @@ procedure variantLabel(tc: ref TC, var info: CaseInfo, label: VariantLabel)
                     pass
     else if info.kind <> "error" then
         fail(tc, label.span, "E0603", "'{name}(...)' needs a union to match, not {show(info.ty)}")
-    setType(tc, binding, vt)
+    setType(tc, binding, wrapped(tc, vt).getOr(vt))
+
+{ The type of the field of wrapper record `t` (SPEC §4.8), which a `case` arm or an `is`
+  binds; none if `t` isn't a wrapper. }
+export function wrapped(tc: ref TC, t: Type): Option[Type]
+    case namedSym(t) of
+        Some(sym):
+            let d := decl(tc.env, sym.value)
+            if d.kind <> "record" or not d.isWrapper or length(d.fields) <> 1 then
+                return None
+            case findField(tc, t, d.fields[0].name) of
+                Some(x):
+                    return Some(subst(x.value.f.ty, x.value.s))
+                None:
+                    pass
+        None:
+            pass
+    return None
 
 { A bare enum member or variant name (`Red:`, `None:`). Returns the enum member. }
 function namedLabel(tc: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean): Option[String]
@@ -3021,8 +3206,24 @@ function expr(tc: ref TC, e: Expr, expected: Type): Type
             for b in x.branches do
                 _ := check(tc, b.cond, booleanT())
                 add(var values, b.value)
-            add(var values, x.elseValue)
-            t := branches(tc, values, expected)
+            if x.hasElse then
+                add(var values, x.elseValue)
+                t := branches(tc, values, expected)
+            else
+                t := optionOfBranches(tc, x, values, expected)
+        IsExpr(x):
+            let st := value(tc, x.subject, noType())
+            var info := caseBegin(tc, st)
+            if info.kind = "union" then
+                caseLabels(tc, var info, [x.label])
+            else if info.kind <> "error" then
+                fail(
+                    tc,
+                    x.opSpan,
+                    "E0603",
+                    "'is' tests which variant a union holds; {show(st)} isn't a union",
+                )
+            t := booleanT()
         CaseExpr(x):
             var info := caseBegin(tc, value(tc, x.subject, noType()))
             var hasElse := false
@@ -3033,6 +3234,8 @@ function expr(tc: ref TC, e: Expr, expected: Type): Type
                 add(var values, arm.value)
             _ := caseEnd(tc, info, hasElse, x.span)
             t := branches(tc, values, expected)
+            if info.kind = "union" then
+                noneArm(tc, x)
         Index(x):
             t := index(tc, x, expected)
         Call(x):
@@ -3851,6 +4054,36 @@ function inOp(tc: ref TC, b: Binary): Type
                 "'in' needs a Set, List or Map on the right, not {show(rt)}",
             )
     return booleanT()
+
+{ The type of an `if` expression without `else` (SPEC §9.3): `Option[T]`, with `T` the
+  type of its branches. A branch that is itself an `Option` needs an `else` (E0810). }
+function optionOfBranches(tc: ref TC, x: IfExpr, values: List[Expr], expected: Type): Type
+    let opt := sys(tc.env, "Option")
+    if opt.isNone() then
+        return errorT()
+    var inner := noType()
+    case expected of
+        NamedT(n):
+            if n.sym = opt.get() and length(n.args) = 1 then
+                inner := n.args[0]
+        else:
+            pass
+    let t := branches(tc, values, inner)
+    if hasError(t) then
+        return errorT()
+    case t of
+        NamedT(n):
+            if n.sym = opt.get() then
+                fail(
+                    tc,
+                    x.span,
+                    "E0810",
+                    "this 'if' gives {show(t)} without 'else', which would be an Option of an Option; write 'else None'",
+                )
+                return errorT()
+        else:
+            pass
+    return named(opt.get(), [t])
 
 function branches(tc: ref TC, values: List[Expr], expected: Type): Type
     if known(expected) and not hasError(expected) then
@@ -5159,10 +5392,11 @@ procedure varOverlap(tc: ref TC, args: List[CArg])
         add(var seen, path)
         add(var seenExpr, a.expr)
 
-{ E0525: a value argument reads a variable that a later value argument changes, as a
-  `var` argument of a call inside it. Value arguments are read left to right (SPEC
-  §6.3), so the first one gets the value from before the change: in
-  `put(ui, parent, label(var ui, "x"))`, `put` gets the `ui` without the label. }
+{ E0525: a value argument reads a place that a later value argument changes, as a
+  `var` argument of a call inside it. Value arguments are evaluated in the order of the
+  parameters, named or not (SPEC §6.3), so the first one gets the value from before the
+  change: in `put(ui, parent, label(var ui, "x"))`, `put` gets the `ui` without the
+  label. The places compare as for E0523: `p.x` and `var p.y` are separate. }
 procedure staleReads(tc: ref TC, m: Match)
     var args: List[CArg] := []
     for slot in m.slots do
@@ -5173,7 +5407,6 @@ procedure staleReads(tc: ref TC, m: Match)
             add(var args, a)
     if length(args) < 2 then
         return
-    sort(var args, (x, y) => before(x.span, y.span))
     for j := 1 to length(args) - 1 do
         var changed: List[Expr] := []
         nestedVarArgs(args[j].expr, var changed)
@@ -5182,11 +5415,11 @@ procedure staleReads(tc: ref TC, m: Match)
             if place.isNone() then
                 continue
             for i := 0 to j - 1 do
-                var names: List[Expr] := []
-                namesRead(args[i].expr, var names)
-                for r in names do
+                var reads: List[Expr] := []
+                placesRead(tc, args[i].expr, var reads)
+                for r in reads do
                     let read := placePath(tc, r)
-                    if read.isSome() and read.get()[0] = place.get()[0] then
+                    if read.isSome() and overlap(read.get(), place.get()) then
                         fail(
                             tc,
                             exprSpan(r),
@@ -5195,8 +5428,12 @@ procedure staleReads(tc: ref TC, m: Match)
                         )
                         return
 
-function before(a, b: Span): Boolean
-    return a.line < b.line or (a.line = b.line and a.col < b.col)
+{ Whether one of the place paths `a` and `b` is the start of the other. }
+function overlap(a, b: List[String]): Boolean
+    for k := 0 to minInt(length(a), length(b)) - 1 do
+        if a[k] <> b[k] then
+            return false
+    return true
 
 { The places passed as `var` to the calls in `e`, outside lambdas. }
 procedure nestedVarArgs(e: Expr, var out: List[Expr])
@@ -5216,22 +5453,37 @@ procedure nestedVarArgs(e: Expr, var out: List[Expr])
     for k in exprKids(e) do
         nestedVarArgs(k, var out)
 
-{ The names that `e` reads, outside the places it passes as `var`. }
-procedure namesRead(e: Expr, var out: List[Expr])
+{ The places that `e` reads, as long as `placePath` knows them (`p.x`, not just `p`),
+  outside the places it passes as `var`. }
+procedure placesRead(tc: ref TC, e: Expr, var out: List[Expr])
     case e of
         Name(_):
             add(var out, e)
             return
+        Deref(_):
+            add(var out, e)
+            return
+        FieldAccess(_):
+            if placePath(tc, e).isSome() then
+                add(var out, e)
+                return
+        Index(_):
+            if placePath(tc, e).isSome() then
+                add(var out, e)
+                let kids := exprKids(e)
+                for k := 1 to length(kids) - 1 do  { the indexes, after the target }
+                    placesRead(tc, kids[k], var out)
+                return
         Call(c):
-            namesRead(c.callee, var out)
+            placesRead(tc, c.callee, var out)
             for a in c.args do
                 if not a.isVar then
-                    namesRead(a.value, var out)
+                    placesRead(tc, a.value, var out)
             return
         else:
             pass
     for k in exprKids(e) do
-        namesRead(k, var out)
+        placesRead(tc, k, var out)
 
 { A place as a path from where it is stored, or none if unknown: `p.a[i]` is
   [#p, .a, []]. The index is left out, since `xs[i]` and `xs[j]` may be the same

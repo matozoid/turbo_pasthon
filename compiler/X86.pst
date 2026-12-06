@@ -307,6 +307,7 @@ export procedure store8Imm(a: ref Assembler, base: Integer, disp: Integer, value
 
 { `mov qword [base + disp], imm32` (sign-extended). }
 export procedure storeImm(a: ref Assembler, base: Integer, disp: Integer, value: Integer)
+    assert value >= -2147483648 and value < 2147483648, "storeImm: the value doesn't fit 32 bits"
     mem(a, [$C7], 0, base, disp: disp)
     putLE(var a.code, value, n: 4)
 
@@ -374,10 +375,15 @@ export procedure incMem(a: ref Assembler, base: Integer, disp: Integer := 0)
 export procedure decMem(a: ref Assembler, base: Integer, disp: Integer := 0)
     mem(a, [$FF], 1, base, disp: disp)
 
-{ `cmp qword [base + disp], imm8`. }
+{ `cmp qword [base + disp], imm`: imm8 if it fits, else imm32 (both sign-extended). }
 export procedure cmpMemImm(a: ref Assembler, base: Integer, disp: Integer, value: Integer)
-    mem(a, [$83], 7, base, disp: disp)
-    emit(a, [value])
+    if value >= -128 and value < 128 then
+        mem(a, [$83], 7, base, disp: disp)
+        putLE(var a.code, value, n: 1)
+        return
+    assert value >= -2147483648 and value < 2147483648, "cmpMemImm: the value doesn't fit 32 bits"
+    mem(a, [$81], 7, base, disp: disp)
+    putLE(var a.code, value, n: 4)
 
 export procedure lea(a: ref Assembler, dst, base: Integer, disp: Integer)
     mem(a, [$8D], dst, base, disp: disp)
@@ -695,9 +701,16 @@ export procedure jcc(a: ref Assembler, c: String, label: String)
     emit(a, [$0F, $80 + cc(c)])
     rel32(a, label)
 
-{ `jcc` over the next `n` bytes (`n` below 128), with no label. }
-export procedure jccOver(a: ref Assembler, c: String, n: Integer)
-    emit(a, [$70 + cc(c), n])
+{ A short `jcc` with no label, over the code up to `landHere` at its offset (fewer than
+  128 bytes): `let at := jccOver(a, "e")`, the code it skips, `landHere(a, at)`. }
+export function jccOver(a: ref Assembler, c: String): Integer
+    emit(a, [$70 + cc(c), 0])
+    return length(a.code)
+
+export procedure landHere(a: ref Assembler, at: Integer)
+    let n := length(a.code) - at
+    assert n < 128, "a short jump over more than 127 bytes"
+    a.code[at - 1] := Byte(n)
 
 export procedure ret(a: ref Assembler)
     emit(a, [$C3])

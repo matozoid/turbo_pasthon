@@ -257,7 +257,7 @@ function buildTo(
     relax: Boolean := false,
 ): Boolean
     let result := typecheck(path, stdDir: stdDir, keep: true, target: target)
-    var ds := result.resolved.checker.diagnostics
+    var ds := withoutLints(result.resolved.checker.diagnostics)
     if relax then
         ds := relaxed(ds)
     if hasErrors(ds) then
@@ -314,11 +314,31 @@ type
         built: Boolean
         warnings: Integer
 
-{ Builds and runs the tests of one file (SPEC §13) in directory `tmp`. }
-function testFile(path: String, stdDir: String, o: Options, tmp: String): Tally
+{ `ds` without the warnings in `shown`, which another file's check already reported (in
+  a unit both use); adds the others to it. }
+function fresh(ds: List[Diagnostic], var shown: Set[String]): List[Diagnostic]
+    var out: List[Diagnostic] := []
+    for d in ds do
+        if d.severity = Severity.Warning then
+            let k := human(d)
+            if k in shown then
+                continue
+            shown := shown + [k]
+        add(var out, d)
+    return out
+
+{ Builds and runs the tests of one file (SPEC §13) in directory `tmp`. Warnings in
+  `shown` were reported for an earlier file already. }
+function testFile(
+    path: String,
+    stdDir: String,
+    o: Options,
+    tmp: String,
+    var shown: Set[String],
+): Tally
     var tally := Tally(passed: 0, failed: 0, built: false, warnings: 0)
     let result := typecheck(path, stdDir: stdDir, keep: true)
-    let ds := relaxed(result.resolved.checker.diagnostics)
+    let ds := fresh(relaxed(withoutLints(result.resolved.checker.diagnostics)), var shown)
     tally.warnings := warnings(ds)
     if hasErrors(ds) then
         forget(result)
@@ -451,8 +471,9 @@ procedure testCommand(o: Options, stdDir: String)
     { The files that didn't compile: none of their tests ran. }
     var broken := 0
     var warned := 0
+    var shown: Set[String] := []
     for path in files do
-        let t := testFile(path, stdDir: stdDir, o: o, tmp: dir)
+        let t := testFile(path, stdDir: stdDir, o: o, tmp: dir, shown: var shown)
         passed := passed + t.passed
         failed := failed + t.failed
         warned := warned + t.warnings
@@ -473,6 +494,10 @@ procedure testCommand(o: Options, stdDir: String)
 
 let o := parseArgs(args())
 let stdDir := "{dirName(programPath())}/units"
+if not isFile("{stdDir}/System.pst") and o.command <> "fmt" and o.command <> "tokens" and o.command <> "ast" then
+    fatal(
+        "the standard units aren't next to this compiler: no '{stdDir}/System.pst'; keep 'pst' beside its 'units' directory, or link one there",
+    )
 if o.target <> "" and isForeign(o.file, target: o.target) then
     fatal("'{o.file}' is a platform file for {platformOf(o.file)}, not for {o.target}")
 if o.command = "check" then
