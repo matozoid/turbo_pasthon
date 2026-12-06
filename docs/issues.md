@@ -21,7 +21,7 @@ None.
 
 ### #30 The language server doesn't color comments that span lines
 
-lsp · reported 2026-12-06 · fixed in COMMIT
+lsp · reported 2026-12-06 · fixed in 401d62b
 
 A `{ ... }` comment on one line is colored as a comment; one that goes over several
 lines isn't colored anymore, so it reads as code. It used to work.
