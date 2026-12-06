@@ -649,8 +649,7 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
   as routines are (§2.5; types stay UpperCamel, so an annotation can't be a record
   type): `export annotation range(low, high: Integer) on field, parameter`, `export
   annotation deprecated(message: String := "") on routine, type, field`. `on` says
-  what it may be put on (unit, type, field, enum member, routine, parameter); without
-  `on`, anything. The parameters are numbers, `Char`, `String`, `Boolean`, enums, or
+  what it may be put on (the kinds below); without `on`, anything. The parameters are numbers, `Char`, `String`, `Boolean`, enums, or
   lists of these, and an argument is a literal, an enum member, or a constant whose
   value is one of these (not one that calls a routine, which §5.1 builds at its first
   use), so every value is known when the program is compiled. Without
@@ -662,6 +661,26 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
   nothing else, since a statement never goes on after a call, and fields and
   parameters have no statements beside them. The parser needs no names resolved for
   it. Lines get longer with several annotations; that is the price.
+- **What can be annotated:** every declaration a tool or a reader may ask about, each
+  with its annotations first on its line:
+
+  | Kind | Example |
+  |---|---|
+  | unit or program | `reflect unit Orders` |
+  | type: record, wrapper, union, enum, alias, trait | `reflect export Order = record`, `deprecated Qty = Integer` |
+  | union variant | its record, where it is declared: `jsonName("circle") Circle = record` |
+  | field | `jsonKey("order_id") export id: Integer` |
+  | enum member | `Size = (Small, deprecated("use Large") Medium, Large)` |
+  | constant | `deprecated("use MaxItems") MaxQty = 1000` |
+  | routine, operator routine | `get("/orders/{id}") export function order(...)` |
+  | a trait's required routine | `deprecated function area(this): Real` |
+  | parameter | `function find(range(1, 100) limit: Integer)` |
+  | external declaration | `deprecated function g_main_loop_run(...)`, in its block |
+  | test | `slow test "downloads a tile"`, `skip("needs a network") test "..."`, which `pst test` selects and reports by |
+
+  Not annotated: local variables, `let`s and statements. Nothing reads them, neither
+  generators nor reflection, and marks inside a routine's body would start to read as
+  code that changes what it does.
 - **Names:** an annotation is found as a routine is: by `uses`, unqualified, or with
   its unit (`Json.key("x")`) when two units export one of the same name. A library
   names its own so they read without the unit: `jsonKey`, `xmlAttribute`. An
