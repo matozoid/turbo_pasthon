@@ -10,12 +10,206 @@ the tools, the language and the standard units.
 - **To close one**, move it to *Closed*, newest first, with a line that says how it
   ended: `fixed in 2a9e0c7`, `won't do: why`, or `duplicate of #N`. Numbers are never
   reused.
+- **A change to the language** comes in steps: the new form is accepted next to the old
+  one until a seed release knows it, then std and the compiler move over and the old
+  form goes.
 - What was tried and didn't pay, with its measurements, goes in
   [compiler-notes.md](compiler-notes.md), not here.
 
 ## Open
 
-None.
+### #31 Rebinding a parameter: `var x := x`
+
+language · request · from SPEC §18a, moved here 2026-12-06
+
+`var x := x`, where `x` is a value parameter of the routine,
+declares a variable `x` that starts as the argument and stands for the name from
+there on, so a routine that changes its argument needs no second name (`var graph :=
+given`). It is the one exception to `E0205` (§5.2): the parameter itself stays
+immutable (`E0340`), the change is marked with `var`, and the copy is a line of the
+code.
+```pascal
+function withVertex(graph: Graph, way: Way): Graph
+   var graph := graph
+   replace(var graph, way)
+   return graph
+```
+- Only this form, as a statement of the routine's body itself, not inside a block of
+ an `if`, a loop or a `case`: the name then means one thing up to that line and
+ one thing after it. `let x := x`, a type (`var x: T := x`), another value (`var x :=
+ f(x)`), a `var` parameter (it is a variable already) and a second rebinding of the
+ same name stay `E0205`.
+- The caller never sees the variable: only `var x: T` changes the caller's variable.
+- `requires` and `ensures` are part of the signature, so `x` in them is the
+ parameter: the value the caller passed.
+- A lambda has no statements, so its parameters can't be rebound; one that captures
+ the variable copies the value it has then, as for any `var` (`E0341` stays).
+- The parameter and the variable are two symbols for the tools: definition, hover and
+ references on a use lead to the one it means, and renaming either leaves valid
+ code (the line becomes an ordinary `var` with another name).
+One step: the old form stays valid, so nothing moves over; the compiler may use it
+once a seed release knows it.
+
+### #32 One wait for everything a program waits on
+
+library · request · from SPEC §18a, moved here 2026-12-06
+
+One wait for everything a program waits on. Today each library that waits has its
+own blocking call (`Gtk.poll(ui, wait: true)`, `Curl.wait(net, ms)`), and a program
+can be in only one of them: DiD, which shows a window and downloads map tiles,
+polls the window without waiting while tiles load and then waits 10 ms in curl, so
+it wakes 100 times a second and answers a click up to 10 ms late. Threads (§11.2)
+don't help: a worker that downloads makes "wait in curl" "wait on a channel", and
+the main thread still can't wait on that and the window together. The plan keeps
+the model that `Gtk` and `Curl` already have, where nothing calls into the program:
+a library hands over what happened as values when the program asks (`poll`), and
+the program finds a reply by the id that the request gave. It adds the one thing
+missing, a single place where the program blocks.
+```pascal
+uses Sources, Gtk, Curl
+
+while running do
+    let ready := wait([source(ui), source(net), after(500)])
+    if 0 in ready then
+        for e in poll(ui) do
+            handle(var app, e)
+    if 1 in ready then
+        for r in poll(net) do
+            arrived(var app, r)
+    if 2 in ready then
+        blink(var app)
+```
+- A new standard unit `Sources`. A `Source` is a value that says what to wait for:
+  file descriptors to read or write, and a time. `wait(sources: List[Source]):
+  List[Integer]` blocks until at least one source is ready and gives the positions
+  of those that are, in order; it is one `poll` call (libc) under the hood, and
+  a signal that interrupts it is retried. `after(milliseconds)` is ready that long
+  after it is made. For libraries: `readable(fds)`, `writable(fds)` and `within(s,
+  milliseconds)` (ready by then at the latest) build a source. A source is made
+  anew for each wait, as what a library waits on changes from one call to the next.
+- `wait` is the only routine that blocks to wait for something else to happen
+  (the network, the window, a timer, another thread), besides a blocking `IO` read
+  and `join` (below). The libraries lose their own waits: `Curl.wait`
+  goes, and `Gtk.poll(ui, wait)` becomes `poll(ui)`, which never blocks. A program
+  that needs no loop calls `wait` on one source.
+- `Curl.source(net)`: the sockets and the timeout that curl asks for, through its
+  socket and timer callbacks (`CURLMOPT_SOCKETFUNCTION`, `CURLMOPT_TIMERFUNCTION`),
+  which only note them in C memory, as `Gtk`'s callbacks queue events; `poll(net)`
+  then runs `curl_multi_socket_action`. (`curl_multi_waitfds` would be simpler but
+  needs libcurl 8.8; Ubuntu 24.04 has 8.5.)
+- `Gtk.source(ui)`: the descriptors and the timeout of GLib's main context, from
+  `g_main_context_prepare` and `g_main_context_query`; `poll(ui)` then does
+  `g_main_context_check` and `g_main_context_dispatch`, so GTK's timers and idle
+  work still run.
+- A `Curl.Response` holds its body as a value, `body: List[Byte]` (`text(r)` stays),
+  instead of a C pointer and a size, so no `Pointer` is exported from a safe unit
+  and a response can be sent to another thread; `Gtk.decodeImage` takes the bytes.
+  `Response` is then an ordinary record, not a resource record. The bytes go
+  straight into the list from curl's write callback (`CURLOPT_WRITEFUNCTION`, a
+  Pasthon routine, as `Gtk`'s callbacks are), instead of into a C buffer from
+  `open_memstream`; `saveTo` writes them with `IO`'s `create` and `writeBytes` and
+  gives their error message (`Result[Integer, String]`, not `Boolean`).
+- No library in `lib/` holds C memory of its own. Today `Curl` reads a body with
+  `open_memstream` and `fclose`, and `Cairo` and `Gtk` take memory from `LibC`'s
+  `malloc`, `calloc` and `free`, and `Gtk` calls `setlocale`. What replaces them:
+  - `C` gets `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p: Pointer):
+    ref T`, to give a box to C as a callback's user data and have it back in the
+    callback. The pointer doesn't count as a reference: the program keeps the box
+    as long as C may call with it. `Curl`'s write callback finds the transfer's
+    body this way (`CURLOPT_WRITEDATA`), and `Gtk`'s signal callbacks their widget
+    and the queue: the queue becomes a `List[Event]` in a `ref` record, and each
+    callback's hook a `ref` record (queue, widget id) kept in `Widgets`, instead
+    of words in memory from `calloc` and `malloc`.
+  - Memory that C fills in during one call is a C record (§10.5) in a variable,
+    passed as `addr(var r)`: `Gtk`'s rectangle for `popup` (`GdkRectangle`) and
+    the two `GtkTextIter`s of `getText`; `Cairo`'s dash lengths in a C record with
+    an `Array[Real, 64]` (a longer pattern is cut at 64 lengths, which `setDashes`
+    says).
+  - Reals are written and read by std without C's locale (`Strings`, `toString`,
+    the `{x:0:2}` specifiers; `newlocale` and `uselocale` around `snprintf` and
+    `strtod`, or code of its own), so the locale a C library sets can't change
+    them. `Gtk` then lets GTK set the user's locale and no longer puts
+    `LC_NUMERIC` back to "C" with `setlocale`.
+- Threads (§11.2) join the same wait: `source(ch)` is ready when a value waits on a
+  `Channel[T]` (an `eventfd` that `send` writes and `receive` empties) and
+  `source(task)` when a `Task[T]` has finished, so a worker's results come in
+  through the loop like the window's events. `receive` stays non-blocking; `join`
+  blocks, for a program without a loop.
+- Nothing in the language changes: no keyword, no async kind of routine, no
+  callbacks into the program, no hidden scheduler. Each wait and each change is a
+  line of the code. Its forerunners: Concurrent ML's and Racket's `sync` over events
+  as values (Racket's place channels are events, so its share-nothing workers come
+  in through the same wait), Rust's mio (sources registered with a token, `poll`
+  giving the ready ones), and Windows' `MsgWaitForMultipleObjects` (handles and
+  the window's messages in one wait).
+- Not planned: waiting for a process to end (`pidfd`), for a signal (`signalfd`),
+  or on another platform than Linux; those come as sources when a program needs
+  them. `Sources` has a platform file per target once there is a second one
+  (#34).
+Steps: `Sources` first (it uses only what a seed release knows, so std can have it at
+once), with `after` and `readable`; then `Curl` and `Gtk` get `source`, lose their
+own waits and DiD moves over; the channel and task sources come with threads.
+
+### #33 Reflection, generated by the compiler
+
+language · request · from SPEC §18a, moved here 2026-12-06
+
+A program asks at run time which types
+and routines a unit has, and reads and builds values of them by name: the basis for
+mapping XML and JSON to records (`Xml.decode[Order](e)`, as JAXB does), command
+lines, configuration and test fixtures. There is no runtime type information; the
+compiler writes the description, and the code that reads and builds the values, as
+Pasthon, for what is marked, in the source itself:
+```pascal
+unit Orders
+
+uses Reflect
+
+reflect                      { every exported type and routine of this unit }
+
+type
+    export reflect Line = record   { or one type at a time }
+        export sku: String
+        export count: Integer := 1
+```
+- The marks are in the unit, so every build has the code: no generator to run, no
+  generated file to go stale. The compiler makes it after the check pass, as the
+  AST of a hidden unit, which is checked and emitted as source is; `pst reflect
+  FILE` prints it as Pasthon, to read or debug. Unmarked code costs nothing.
+- `Reflect` (std) declares the descriptions and the lookups: `TypeInfo` (name,
+  unit, kind: record, wrapper, union, enum or alias; `fields: List[FieldInfo]` with
+  name, type name, default or not; variants; enum members), `RoutineInfo` (name,
+  `params: List[ParamInfo]` with name, type name, `var`, default or not; result type
+  name), `types()`, `typeNamed(name): Option[TypeInfo]`, `routinesOf(typeName)` (those
+  whose first parameter is of it), `routineNamed(name)` and `param(r, name)`.
+- Values cross as `Value = VNone | VBool | VInteger | VReal | VString | VList |
+  VRecord | VVariant` (`VRecord` holds the type's name and its fields' `Value`s by
+  name). For a marked type `T` the compiler writes `toValue(x: T): Value` and
+  `fromValue(v: Value): Result[T, String]` (a missing field takes its default, or is
+  an error naming it), and `invoke(r: RoutineInfo, args: List[Value]):
+  Result[Value, String]` calls a marked routine.
+- The one language change: a trait may require a function without `this`, chosen by
+  `This` where the generic is instantiated: `Reflected = trait` with `function
+  toValue(this): Value` and `function fromValue(v: Value): Result[This, String]`.
+  Then `decode[T: Reflected](e: Element): Result[T, String]` is ordinary generic
+  code. A type outside the program's units (std's `Option`, `List`) is handled by
+  the converters themselves.
+- Steps: the `reflect` mark, `Reflect`'s descriptions and `pst reflect`; then
+  `Value`, `toValue`, `fromValue` and the trait form; then `invoke`; then the
+  binding in `Xml` (a record is an element, a field a child element of its name, a
+  `List` field repeated elements, an `Option` one that may be missing) and in
+  `Json` (a record is an object).
+
+### #34 Platform units: the rest
+
+tooling · request · from SPEC §18a, moved here 2026-12-06
+
+Platform units (SPEC §3.5, §15) are done: one file `X.T.pst` per target OS, and
+`--target T` for `pst check` and `pst build`. std and the compiler have no platform
+files yet, and get them (`OS.linux.pst`) once a second target exists. Still to do:
+building for another target than `linux`, architecture variants
+(`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
+signatures, and renaming a name in all of them at once.
 
 ## Closed
 
@@ -86,9 +280,9 @@ is. To decide:
   text), events for large documents, or both.
 - How much of XML: namespaces, entities, encodings other than UTF-8, DTDs.
 
-Decided (2026-12-06): a parser written in Pasthon, as `Json`, in layers: a pull reader, a tree with a writer on it, and later a JAXB-like binding to records on reflection (SPEC §18a item 12).
+Decided (2026-12-06): a parser written in Pasthon, as `Json`, in layers: a pull reader, a tree with a writer on it, and later a JAXB-like binding to records on reflection (#33).
 
-Fixed: `lib/xml` (SPEC §14.1): XML 1.0 with namespaces; `reader`/`next` give events, `parse` a `Document`, `toText` and the stream `XmlWriter` write. Only the predefined entities and character references are read, so a DTD's entities can't blow up; errors give line and column. Reads some 16 MB/s unchecked, writes back what it read. The binding waits for item 12.
+Fixed: `lib/xml` (SPEC §14.1): XML 1.0 with namespaces; `reader`/`next` give events, `parse` a `Document`, `toText` and the stream `XmlWriter` write. Only the predefined entities and character references are read, so a DTD's entities can't blow up; errors give line and column. Reads some 16 MB/s unchecked, writes back what it read. The binding waits for #33.
 
 ### #17 `System`'s `min(Integer, Integer)` isn't exported
 
@@ -106,7 +300,7 @@ That is for "if there is a value, do X"
 (`case f() of Some(s): ... None: pass`); Emit.pst is full of it. A short form such as
 `if Some(s) := f() then` would cut many lines.
 
-Fixed: as SPEC §18a item 11 planned: `if f() is Some(s) then` (§9.1), with the names of `and` chains, and an `if` expression without `else`, which gives an `Option` (§9.3); `wrapper` records, whose field a `case` arm or `is` names directly (§4.4); and warning `W0802` from `pst check`, with a fix, for a `case` that only acts on one variant. Errors `E0809`, `E0810`, `E0811`. Cases `build.is`, `build.wrapper`, `check.is-errors`, `check.case-pass`. After v0.7, which knew them, `Some`, `Ok` and `Err` became wrappers and std, the compiler and `lib/` moved over: 804 `.value`/`.error` reads dropped by a type-directed rewrite, 277 `case`s turned into `if ... is` by W0802's fix.
+Fixed, as planned: `if f() is Some(s) then` (§9.1), with the names of `and` chains, and an `if` expression without `else`, which gives an `Option` (§9.3); `wrapper` records, whose field a `case` arm or `is` names directly (§4.4); and warning `W0802` from `pst check`, with a fix, for a `case` that only acts on one variant. Errors `E0809`, `E0810`, `E0811`. Cases `build.is`, `build.wrapper`, `check.is-errors`, `check.case-pass`. After v0.7, which knew them, `Some`, `Ok` and `Err` became wrappers and std, the compiler and `lib/` moved over: 804 `.value`/`.error` reads dropped by a type-directed rewrite, 277 `case`s turned into `if ... is` by W0802's fix.
 
 ### #14 A record declared outside a `type` section gets a confusing error
 
@@ -244,7 +438,7 @@ lists, which any parser that gives `JValue`s has to make. A C library doesn't he
 the same file `json_loadb` (jansson) takes 240 ms, `json_tokener_parse` (json-c) 235 ms
 and `cJSON_ParseWithLength` 165 ms, before turning their tree into `JValue`s, and
 jansson and cJSON keep numbers as `double`, not as their text. Parsing off the thread
-that handles input comes with threads (§11.2, §18a item 10).
+that handles input comes with threads (§11.2, #32).
 
 ### #16 An unused `let` is an error (E0206), also in unfinished code
 
