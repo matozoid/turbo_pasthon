@@ -223,7 +223,7 @@ made with phase 1's code in hand. The likely ones:
   phase 1 can't make at compile time. Being part of the unit, it reaches non-exported
   fields too.
 - **Marks and tags as syntax** next to what they mark, instead of a procedure
-  elsewhere in the unit: annotations (#58), `[Json.key("max_zoom")]` above the field,
+  elsewhere in the unit: annotations (#58), `jsonKey("max_zoom") maxZoom: Integer`,
   checked where they are written.
 - **A trait function without `this`,** chosen by `This` where the generic is
   instantiated: `Decodable = trait` with `function decode[D: Decoder](var d: D):
@@ -627,56 +627,71 @@ besides Linux), and the issues it finds.
 
 ### #58 Annotations: typed, checked metadata on declarations, read at compile time
 
-language · request · reported 2026-12-06
+language · request · reported 2026-12-06; rewritten 2026-12-06
 
 Backend frameworks (#56, Quarkus), reflection (#33), validation and tools all want to
 say things about a declaration: this routine answers `GET /orders/{id}`, this field is
 the JSON key `max_zoom`, this value lies in 1 to 100, this routine is deprecated.
 Comments stay comments, and #33's `reflection()` procedure puts the marks away from
-what they mark. Annotations put them on the declaration, as data the checker checks:
+what they mark. Annotations put them on the declaration, as data the checker checks,
+written as modifiers are: lower case, on the declaration's own line, before `export`.
 
 ```pascal
 type
-    export Order = record
-        [Json.key("order_id")]
-        export id: Integer
-        [Range(1, 100)]
-        export count: Integer := 1
+    reflect export Order = record
+        jsonKey("order_id") export id: Integer
+        range(1, 100) export count: Integer := 1
 
-[Get("/orders/{id}"), Deprecated("use findOrder")]
-function order(id: Integer): Result[Order, String]
+get("/orders/{id}") deprecated("use findOrder") export function order(id: Integer): Result[Order, String]
 ```
 
-- **An annotation is a value of a type declared for it:** a record (or wrapper or
-  enum) marked `annotation`, which says what it may be put on (unit, type, field,
-  enum member, routine, parameter): `export annotation Range = record` with `low,
-  high: Integer`, `on field, parameter`. `[T(args)]` builds it as `T(args)` is built,
-  with constant arguments only (§5.1), so its value is known when the program is
-  compiled. A wrong name, argument or target is a compile error.
+- **Declared as a kind of its own,** with parameters as a routine has, and lowerCamel
+  as routines are (§2.5; types stay UpperCamel, so an annotation can't be a record
+  type): `export annotation range(low, high: Integer) on field, parameter`, `export
+  annotation deprecated(message: String := "") on routine, type, field`. `on` says
+  what it may be put on (unit, type, field, enum member, routine, parameter); without
+  `on`, anything. The parameters are numbers, `Char`, `String`, `Boolean`, enums, or
+  lists of these, and an argument is a literal, an enum member, or a constant whose
+  value is one of these (not one that calls a routine, which §5.1 builds at its first
+  use), so every value is known when the program is compiled. Without
+  parameters it is written without parentheses: `reflect`. A wrong name, argument or
+  place is a compile error.
+- **Where they go:** first among the modifiers, before `export`, `unsafe` and
+  `operator`, on the declaration's line; the formatter keeps them there. This needs
+  no `@` and no brackets: `name(args)` followed on the same line by a declaration is
+  nothing else, since a statement never goes on after a call, and fields and
+  parameters have no statements beside them. The parser needs no names resolved for
+  it. Lines get longer with several annotations; that is the price.
+- **Names:** an annotation is found as a routine is: by `uses`, unqualified, or with
+  its unit (`Json.key("x")`) when two units export one of the same name. A library
+  names its own so they read without the unit: `jsonKey`, `xmlAttribute`. An
+  annotation can't have a keyword's name.
 - **Data, never code:** nothing runs in the compiler (no macros, §17), and an
   annotation changes no meaning by itself. What reads it: the compiler, for the few
-  it knows (`Deprecated` gives a warning where the routine is used); generators,
+  it knows (`deprecated` gives a warning where the declaration is used); generators,
   through `pst index --json`, `pst ast` and the compiler's units, which give each
-  annotation's type and evaluated arguments (#33's phase 1, #56's routes, injection
-  and configuration resolved at build time); and the running program, through #33's
-  descriptions (`FieldInfo.annotations`) for a reflected type.
-- **Syntax, after Delphi's attributes** (and C#'s): a line in square brackets
-  directly above the declaration, several annotations separated by commas or on lines
-  of their own. The brackets stand alone on their line, with a declaration on the next:
-  that tells them from a statement that starts with a list literal, which goes on
-  after the `]` (`[1, 2].show()`).
-- **One way to say it:** #33's tags become annotations (`Json.key`,
-  `Xml.attribute`), its `reflect` mark becomes `Reflect`, and its phase 2 item
-  "marks and tags as syntax" is this issue.
-- **Tools:** hover shows an annotation's type and value; completion offers the
-  annotation types that may go there; rename and references include them; `pst fmt`
-  puts the brackets on lines of their own above what they mark.
-- **Questions:** whether a unit may annotate another unit's declarations (no, as
-  with operator routines?); repeated annotations of one type; whether an annotation
-  type may hold lists; the name of the `on` clause.
-- Steps: syntax, the annotation declaration and checking; annotations in `pst
-  index`/`pst ast` and the compiler's units, for generators; `Deprecated`; then
-  #33's descriptions.
+  annotation's name, unit and argument values with their types (#33's phase 1, #56's
+  routes, injection and configuration resolved at build time, with code they
+  generate checked as any); and the running program, through #33's descriptions of a
+  reflected declaration (name, unit, arguments as `Value`s).
+- **One way to say it:** #33's tags become annotations (`jsonKey`, `xmlAttribute`), its
+  `reflect[Order]()` declarations become the `reflect` annotation, and its phase 2 item "marks and tags as syntax" is
+  this issue.
+- **Tools:** hover shows an annotation's declaration and argument values; completion
+  offers the annotations that may go there; rename and references include them.
+- **Considered and not taken:** a prefix (`@get(...)`, as Java ended up with) or
+  brackets above the declaration (`[Get(...)]`, Delphi's and C#'s): both are syntax
+  that modifiers don't need here. Pascal's trailing directives (Delphi's `function F:
+  Integer; deprecated 'use G';`): signatures are already the longest lines, and after
+  a field's default (`:= 1`) an annotation reads as part of the expression. Plain lines
+  above the declaration, told from calls by what the name means: a reader couldn't
+  tell a call from an annotation without looking the name up.
+- **Questions:** whether a unit may annotate another unit's declarations (no, as with
+  operator routines?); repeating an annotation on one declaration; the name of the
+  `on` clause.
+- Steps: the `annotation` declaration, the syntax and checking; annotations in `pst
+  index`/`pst ast` and the compiler's units, for generators; `deprecated`; then #33's
+  descriptions.
 
 ## Closed
 
