@@ -2393,6 +2393,104 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
    One step: the old form stays valid, so nothing moves over; the compiler may use it
    once a seed release knows it.
 
+10. One wait for everything a program waits on. Today each library that waits has its
+    own blocking call (`Gtk.poll(ui, wait: true)`, `Curl.wait(net, ms)`), and a program
+    can be in only one of them: DiD, which shows a window and downloads map tiles,
+    polls the window without waiting while tiles load and then waits 10 ms in curl, so
+    it wakes 100 times a second and answers a click up to 10 ms late. Threads (§11.2)
+    don't help: a worker that downloads makes "wait in curl" "wait on a channel", and
+    the main thread still can't wait on that and the window together. The plan keeps
+    the model that `Gtk` and `Curl` already have, where nothing calls into the program:
+    a library hands over what happened as values when the program asks (`poll`), and
+    the program finds a reply by the id that the request gave. It adds the one thing
+    missing, a single place where the program blocks.
+    ```pascal
+    uses Sources, Gtk, Curl
+
+    while running do
+        let ready := wait([source(ui), source(net), after(500)])
+        if 0 in ready then
+            for e in poll(ui) do
+                handle(var app, e)
+        if 1 in ready then
+            for r in poll(net) do
+                arrived(var app, r)
+        if 2 in ready then
+            blink(var app)
+    ```
+    - A new standard unit `Sources`. A `Source` is a value that says what to wait for:
+      file descriptors to read or write, and a time. `wait(sources: List[Source]):
+      List[Integer]` blocks until at least one source is ready and gives the positions
+      of those that are, in order; it is one `poll` call (libc) under the hood, and
+      a signal that interrupts it is retried. `after(milliseconds)` is ready that long
+      after it is made. For libraries: `readable(fds)`, `writable(fds)` and `within(s,
+      milliseconds)` (ready by then at the latest) build a source. A source is made
+      anew for each wait, as what a library waits on changes from one call to the next.
+    - `wait` is the only routine that blocks to wait for something else to happen
+      (the network, the window, a timer, another thread), besides a blocking `IO` read
+      and `join` (below). The libraries lose their own waits: `Curl.wait`
+      goes, and `Gtk.poll(ui, wait)` becomes `poll(ui)`, which never blocks. A program
+      that needs no loop calls `wait` on one source.
+    - `Curl.source(net)`: the sockets and the timeout that curl asks for, through its
+      socket and timer callbacks (`CURLMOPT_SOCKETFUNCTION`, `CURLMOPT_TIMERFUNCTION`),
+      which only note them in C memory, as `Gtk`'s callbacks queue events; `poll(net)`
+      then runs `curl_multi_socket_action`. (`curl_multi_waitfds` would be simpler but
+      needs libcurl 8.8; Ubuntu 24.04 has 8.5.)
+    - `Gtk.source(ui)`: the descriptors and the timeout of GLib's main context, from
+      `g_main_context_prepare` and `g_main_context_query`; `poll(ui)` then does
+      `g_main_context_check` and `g_main_context_dispatch`, so GTK's timers and idle
+      work still run.
+    - A `Curl.Response` holds its body as a value, `body: List[Byte]` (`text(r)` stays),
+      instead of a C pointer and a size, so no `Pointer` is exported from a safe unit
+      and a response can be sent to another thread; `Gtk.decodeImage` takes the bytes.
+      `Response` is then an ordinary record, not a resource record. The bytes go
+      straight into the list from curl's write callback (`CURLOPT_WRITEFUNCTION`, a
+      Pasthon routine, as `Gtk`'s callbacks are), instead of into a C buffer from
+      `open_memstream`; `saveTo` writes them with `IO`'s `create` and `writeBytes` and
+      gives their error message (`Result[Integer, String]`, not `Boolean`).
+    - No library in `lib/` declares `external "libc.so.6"`: what it needs of libc comes
+      through std, which wraps it once, with its errors. Today `Curl` declares
+      `open_memstream`, `malloc`, `free`, `fopen`, `fwrite` and `fclose`; `Cairo`
+      `malloc` and `free`; `Gtk` `malloc`, `calloc`, `free` and `setlocale`. What
+      replaces them:
+      - `C` gets `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p: Pointer):
+        ref T`, to give a box to C as a callback's user data and have it back in the
+        callback. The pointer doesn't count as a reference: the program keeps the box
+        as long as C may call with it. `Curl`'s write callback finds the transfer's
+        body this way (`CURLOPT_WRITEDATA`), and `Gtk`'s signal callbacks their widget
+        and the queue: the queue becomes a `List[Event]` in a `ref` record, and each
+        callback's hook a `ref` record (queue, widget id) kept in `Widgets`, instead
+        of words in memory from `calloc` and `malloc`.
+      - Memory that C fills in during one call is a C record (§10.5) in a variable,
+        passed as `addr(var r)`: `Gtk`'s rectangle for `popup` (`GdkRectangle`) and
+        the two `GtkTextIter`s of `getText`; `Cairo`'s dash lengths in a C record with
+        an `Array[Real, 64]` (a longer pattern is cut at 64 lengths, which `setDashes`
+        says).
+      - Reals are written and read by std without C's locale (`Strings`, `toString`,
+        the `{x:0:2}` specifiers; `newlocale` and `uselocale` around `snprintf` and
+        `strtod`, or code of its own), so the locale a C library sets can't change
+        them. `Gtk` then lets GTK set the user's locale and no longer puts
+        `LC_NUMERIC` back to "C" with `setlocale`.
+    - Threads (§11.2) join the same wait: `source(ch)` is ready when a value waits on a
+      `Channel[T]` (an `eventfd` that `send` writes and `receive` empties) and
+      `source(task)` when a `Task[T]` has finished, so a worker's results come in
+      through the loop like the window's events. `receive` stays non-blocking; `join`
+      blocks, for a program without a loop.
+    - Nothing in the language changes: no keyword, no async kind of routine, no
+      callbacks into the program, no hidden scheduler. Each wait and each change is a
+      line of the code. Its forerunners: Concurrent ML's and Racket's `sync` over events
+      as values (Racket's place channels are events, so its share-nothing workers come
+      in through the same wait), Rust's mio (sources registered with a token, `poll`
+      giving the ready ones), and Windows' `MsgWaitForMultipleObjects` (handles and
+      the window's messages in one wait).
+    - Not planned: waiting for a process to end (`pidfd`), for a signal (`signalfd`),
+      or on another platform than Linux; those come as sources when a program needs
+      them. `Sources` has a platform file per target once there is a second one
+      (item 7).
+    Steps: `Sources` first (it uses only what a seed release knows, so std can have it at
+    once), with `after` and `readable`; then `Curl` and `Gtk` get `source`, lose their
+    own waits and DiD moves over; the channel and task sources come with threads.
+
 ---
 
 ## 19. Complete example
