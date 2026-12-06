@@ -506,6 +506,125 @@ block. The ways to it:
 Plan: 2 first, to try Qt cheaply; 3 if Qt is to stay. Not urgent: `Gtk` covers native
 desktop programs.
 
+### #56 Investigate: what building enterprise backend software takes
+
+language · request · reported 2026-12-06
+
+Find out what a team needs to write and run backend services in Pasthon (HTTP and
+messaging services over a database, deployed in containers), what of it exists, what
+is planned, and what is missing; then file the missing pieces as issues, in the order
+they block a first real service.
+
+Questions, with what is known today:
+
+- **Serving requests:** an HTTP/1.1 server (routing, headers, bodies, keep-alive,
+  limits), and HTTP/2 or a proxy in front. Nothing yet; `Net` (#43) and `Tls` (#48)
+  are the base, and a library such as libmicrohttpd or h2o could carry it.
+- **Concurrency:** many requests at once. Threads (§11.2) are designed but not built;
+  #32's single `wait` serves many connections from one loop. Is one loop per process,
+  with several processes, enough, or do threads come first?
+- **Data:** `Postgres` (#52), `Sqlite` (#46); connection pools, transactions across
+  calls, migrations, and mapping rows to records (#33). Money and exact decimals
+  (#41).
+- **Interfaces:** JSON (`Json`, #33's binding), OpenAPI documents written from the
+  code, request validation with errors per field, gRPC and protobuf (`Binary`, #38;
+  protobuf-c, or the C++ library through a C layer as #55).
+- **Messaging:** Kafka (librdkafka), RabbitMQ (rabbitmq-c), Redis (hiredis): all C, so
+  one unit per library.
+- **Security:** TLS, password hashing, JWT and OAuth2/OpenID Connect clients (#48),
+  secrets from the environment or files, never in logs.
+- **Running it:** configuration from files and the environment (#44), structured logs
+  (JSON lines), metrics (Prometheus' text format), tracing (OpenTelemetry), health and
+  readiness endpoints, graceful shutdown on `SIGTERM` (signals aren't in std yet).
+- **Delivery:** one executable plus its `.so` dependencies, a small container image,
+  reproducible builds, versioned remote units (§3.5) as the dependency manager.
+- **Working in a team:** tests against a real database, contracts (`requires`/
+  `ensures`) at service boundaries, the language server and `pst query` on a code base
+  of many units, compile times at that size.
+
+**Inspiration: Quarkus.** Its ideas fit Pasthon closely, and the write-up should say
+for each whether and how it carries over:
+
+- **Work at build time, not at start:** Quarkus moves what Java frameworks do when a
+  service starts (scanning, reflection, wiring, proxies) into the build, so a
+  service starts in milliseconds with little memory. Pasthon has no run-time
+  reflection to begin with; #33's generated codecs, and routes, injection and
+  configuration resolved by the compiler or a generator, are the same idea and
+  check at compile time.
+- **Dev mode and continuous testing:** a change is live on the next request, and the
+  affected tests run as you type. For Pasthon: `pst run --watch` that rebuilds and
+  restarts, and tests rerun from `pst query`'s call graph.
+- **Dev Services:** in development and tests, a PostgreSQL, Kafka or Redis that the
+  service needs is started in a container by itself, with nothing configured.
+- **One configuration:** one file, profiles (`dev`, `test`, `prod`), environment
+  variables overriding keys, checked against what the code reads, with defaults
+  and documentation written from the code.
+- **Extensions:** each integration (a database, a broker, OpenAPI, health, metrics,
+  JWT, fault tolerance) is a library that plugs into the build and the
+  configuration, all with one style; for Pasthon, units in `lib/` with shared
+  conventions.
+- **Standards it implements:** REST endpoints declared on routines (JAX-RS), build-time
+  dependency injection (ArC), entities with a simple active-record layer (Panache),
+  SmallRye's health, metrics, OpenAPI, fault tolerance (retry, timeout, circuit
+  breaker) and JWT, OpenTelemetry. Which of these are worth having, and as what in
+  a language without annotations (#33's `reflection()` declarations, or syntax)?
+- **Imperative and reactive together:** request handlers written as plain blocking
+  code on worker threads, or on the event loop (Vert.x) for many connections, in one
+  service. For Pasthon: #32's loop and threads (§11.2), and which a handler runs on.
+- **A native executable** is Quarkus' heaviest step (GraalVM); Pasthon builds one
+  always, so small images and fast starts come for free.
+
+Outcome: a short write-up in `docs/` (what exists, what is planned, what is missing,
+with one small example service as the yardstick: a JSON API over PostgreSQL with
+authentication, logs and metrics) and the issues it finds.
+
+### #57 Investigate: a multiplatform UI, as Kotlin Multiplatform has
+
+language · request · reported 2026-12-06
+
+Find out how one Pasthon program could run, with its user interface, on Linux,
+Windows, macOS, Android, iOS and the web, as Kotlin Multiplatform does (shared code,
+with Compose Multiplatform for a shared UI): what it takes, which way fits Pasthon,
+and in what order; then file the pieces as issues.
+
+Kotlin's model, for comparison: common code with `expect` declarations and an `actual`
+for each platform; the UI either shared (Compose, drawn by Skia on every platform) or
+native per platform behind the shared logic. Pasthon's platform units (`X.T.pst`,
+§3.5) are already its `expect`/`actual`.
+
+Questions, with what is known today:
+
+- **Targets first:** the compiler emits Linux x86-64 only (#34). Windows (PE, the
+  Win64 calling convention), macOS (Mach-O, arm64), Android (ELF arm64, a library
+  loaded by an app) and iOS (arm64, no JIT, linked into an app) each need a back end
+  or an object format; the web needs WebAssembly. Which order, and how much of the
+  runtime is per platform?
+- **Calling the platform:** C covers Linux, Windows and much of macOS; Android needs
+  JNI (Java's UI is reached through it), iOS and macOS's UI need the Objective-C
+  runtime (`objc_msgSend`) or Swift, the web needs JavaScript imports. Can each be
+  done as units over C (one unit per library, §10.1), or does the language need
+  more?
+- **Which UI:** (a) native widgets per platform behind one Pasthon API (GTK, Win32 or
+  WinUI, AppKit, UIKit, Android views): looks native, most work, lowest common
+  denominator; (b) one toolkit drawn by Pasthon itself on a GPU or canvas surface
+  (`Sdl3` #54's GPU API, or Skia through a C layer as #55): looks the same
+  everywhere, as Compose and Flutter do, but text input, accessibility and platform
+  conventions are ours to build; (c) a web view everywhere with the UI in HTML; (d)
+  an existing cross-platform toolkit with a C interface (Slint, Qt through #55's
+  layer).
+- **The UI model:** declarative (a function of the state, as Compose, SwiftUI and
+  Flutter) or widgets changed by the program (as `Gtk` today); how it fits Pasthon's
+  values, `ref` records and #32's single `wait` loop, and whether it needs language
+  support (lambdas that capture, #33's reflection for bindings).
+- **Packaging:** an app per platform (APK/AAB, an iOS bundle, a macOS `.app`, an MSI or
+  MSIX, a web bundle), signing, and how `pst build` makes them.
+- **Tools:** the language server and tests across targets; running a program for
+  another platform from Linux (emulators, cross-building).
+
+Outcome: a short write-up in `docs/` choosing a way, with one small example as the
+yardstick (a list with a detail view, text input and a network call, on two platforms
+besides Linux), and the issues it finds.
+
 ## Closed
 
 ### #31 A value parameter is a variable of the routine (Pascal's rule)
