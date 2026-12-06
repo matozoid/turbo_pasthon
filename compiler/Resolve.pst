@@ -113,9 +113,8 @@ function containsUnit(xs: List[ref Unit], u: ref Unit): Boolean
 export function usedUnits(u: ref Unit): List[ref Unit]
     var out: List[ref Unit] := []
     for w in u.used do
-        case get(w) of
-            Some(v): add(var out, v.value)
-            None: pass
+        if get(w) is Some(v) then
+            add(var out, v)
     return out
 
 function isAsciiDigit(c: Char): Boolean
@@ -247,20 +246,20 @@ function invalidUtf8(b: List[Byte]): Option[Integer]
 function readSource(path: String): Result[String, String]
     case open(path) of
         Ok(f):
-            case readBytes(f.value) of
+            case readBytes(f) of
                 Ok(b):
-                    case invalidUtf8(b.value) of
+                    case invalidUtf8(b) of
                         Some(i):
-                            return Err("invalid UTF-8 byte 0x{hexByte(b.value[i.value])}")
+                            return Err("invalid UTF-8 byte 0x{hexByte(b[i])}")
                         None:
-                            return Ok(fromBytes(b.value))
+                            return Ok(fromBytes(b))
                 Err(e):
-                    return Err(e.error)
+                    return Err(e)
         Err(e):
             let prefix := "{path}: "
-            if startsWith(e.error, prefix: prefix) then
-                return Err(slice(e.error, byteLen(prefix), byteLen(e.error)))
-            return Err(e.error)
+            if startsWith(e, prefix: prefix) then
+                return Err(slice(e, byteLen(prefix), byteLen(e)))
+            return Err(e)
 
 { ----------------------------------------------------------------------- targets }
 
@@ -276,7 +275,7 @@ export function unitNameOf(path: String): String
     let stem := stripExt(basename(path))
     case lastDot(stem) of
         Some(i):
-            return slice(stem, 0, i.value)
+            return slice(stem, 0, i)
         None:
             return stem
 
@@ -285,7 +284,7 @@ export function platformOf(path: String): String
     let stem := stripExt(basename(path))
     case lastDot(stem) of
         Some(i):
-            return slice(stem, i.value + 1, byteLen(stem))
+            return slice(stem, i + 1, byteLen(stem))
         None:
             return ""
 
@@ -356,7 +355,7 @@ export function resolve(
 export function mainFile(r: Resolved): String
     case r.main of
         Some(m):
-            return m.value.path
+            return m.path
         None:
             return ""
 
@@ -439,12 +438,12 @@ function load(
     var read: Result[String, String] := Err("")
     case get(c.overlay, absolute(path)) of
         Some(t):
-            read := Ok(t.value)
+            read := Ok(t)
         None:
             read := readSource(path)
     case read of
         Ok(t):
-            text := t.value
+            text := t
         Err(e):
             let span := Span(start: 0, end: 0, line: 1, col: 1, endLine: 1, endCol: 1)
             add(var c.diagnostics, Diagnostic(
@@ -452,7 +451,7 @@ function load(
                 span: span,
                 severity: Severity.Error,
                 code: "E0000",
-                message: e.error,
+                message: e,
                 fixes: [],
             ))
             return None
@@ -529,15 +528,9 @@ function load(
 
     if tree.kind = "program" then
         for i := 0 to length(tree.sources) - 1 do
-            case tree.sources[i] of
-                Some(s):
-                    case sourceOf(c, s.value, user: un) of
-                        Some(url):
-                            c.pins[tree.units[i].name] := url.value
-                        None:
-                            pass
-                None:
-                    pass
+            if tree.sources[i] is Some(s) then
+                if sourceOf(c, s, user: un) is Some(url) then
+                    c.pins[tree.units[i].name] := url
     var seen: Set[String] := []
     for i := 0 to length(tree.units) - 1 do
         let ident := tree.units[i]
@@ -547,13 +540,13 @@ function load(
         var found: Option[ref Unit] := None
         case tree.sources[i] of
             Some(s):
-                found := remoteUnit(c, ident, source: s.value, user: un)
+                found := remoteUnit(c, ident, source: s, user: un)
             None:
                 found := findUnit(c, ident.name, user: un, span: Some(ident.span))
         case found of
             Some(used):
-                add(var un.used, weak(used.value))
-                add(c.index, path, ident.span, targets: [used.value.symbol])
+                add(var un.used, weak(used))
+                add(c.index, path, ident.span, targets: [used.symbol])
             None:
                 continue
     if name <> "System" or not std then
@@ -562,8 +555,8 @@ function load(
             system := findUnit(c, "System", user: un, span: None)
         case system of
             Some(s):
-                if not containsUnit(usedUnits(un), s.value) then
-                    add(var un.used, weak(s.value))
+                if not containsUnit(usedUnits(un), s) then
+                    add(var un.used, weak(s))
             None:
                 return Some(un)
     return Some(un)
@@ -571,7 +564,7 @@ function load(
 procedure report(c: ref Checker, user: ref Unit, span: Option[Span], code: String, message: String)
     case span of
         Some(s):
-            error(c, user.path, code, s.value, message: message)
+            error(c, user.path, code, s, message: message)
         None:
             return
 
@@ -586,7 +579,7 @@ function findUnit(
         return None
     case get(c.units, name) of
         Some(u):
-            return Some(u.value)
+            return Some(u)
         None:
             if name in c.programs then
                 report(c, user, span, code: "E0102", message: "'{name}' is a program, not a unit")
@@ -608,7 +601,7 @@ function findUnit(
         var path := ""
         case unitFile(c, places[i], name: name) of
             Ok(p):
-                path := p.value
+                path := p
             Err(others):
                 add(var c.missing, name)
                 report(
@@ -616,7 +609,7 @@ function findUnit(
                     user,
                     span,
                     code: "E0102",
-                    message: "unit '{name}' has no file for {c.target} in {shownDir(places[i])}: no '{name}.{c.target}.pst' or '{name}.pst' next to {others.error}",
+                    message: "unit '{name}' has no file for {c.target} in {shownDir(places[i])}: no '{name}.{c.target}.pst' or '{name}.pst' next to {others}",
                 )
                 return None
         if path = "" then
@@ -626,7 +619,7 @@ function findUnit(
             libPath := "{dirs[i - local]}/{basename(path)}"
         case load(c, path, std: i = 0, expected: name, libPath: libPath) of
             Some(u):
-                if u.value.parsed.file.kind <> "unit" then
+                if u.parsed.file.kind <> "unit" then
                     add(var c.programs, name)
                     report(
                         c,
@@ -636,7 +629,7 @@ function findUnit(
                         message: "'{name}' is a program, not a unit",
                     )
                     return None
-                return Some(u.value)
+                return Some(u)
             None:
                 return None
     add(var c.missing, name)
@@ -686,41 +679,35 @@ function sourceOf(c: ref Checker, source: UnitSource, user: ref Unit): Option[St
     let what := "'{u.name}.{source.constName.name}'"
     case findUnit(c, u.name, user: user, span: None) of
         Some(found):
-            for item in found.value.parsed.file.items do
-                case item of
-                    Decl(d):
-                        case d of
-                            ConstSection(cs):
-                                for k in cs.decls do
-                                    if k.name.name = source.constName.name then
-                                        if not k.exported then
-                                            error(
-                                                c,
-                                                user.path,
-                                                "E0112",
-                                                source.span,
-                                                message: "{what} isn't exported",
-                                            )
-                                            return None
-                                        case k.value of
-                                            StringLit(l):
-                                                return Some(placed(
-                                                    l.value,
-                                                    file: found.value.path,
-                                                ))
-                                            else:
-                                                error(
-                                                    c,
-                                                    user.path,
-                                                    "E0112",
-                                                    source.span,
-                                                    message: "{what} must be a string literal",
-                                                )
-                                                return None
-                            else:
-                                pass
-                    else:
-                        pass
+            for item in found.parsed.file.items do
+                if item is Decl(d) then
+                    if d is ConstSection(cs) then
+                        for k in cs.decls do
+                            if k.name.name = source.constName.name then
+                                if not k.exported then
+                                    error(
+                                        c,
+                                        user.path,
+                                        "E0112",
+                                        source.span,
+                                        message: "{what} isn't exported",
+                                    )
+                                    return None
+                                case k.value of
+                                    StringLit(l):
+                                        return Some(placed(
+                                            l.value,
+                                            file: found.path,
+                                        ))
+                                    else:
+                                        error(
+                                            c,
+                                            user.path,
+                                            "E0112",
+                                            source.span,
+                                            message: "{what} must be a string literal",
+                                        )
+                                        return None
             error(c, user.path, "E0112", source.span, message: "{what} is not a constant")
             return None
         None:
@@ -734,11 +721,8 @@ function remoteOf(url: String): Result[Remote, String]
         return Err("'{url}' needs a tag or commit at the end: '{url}@v1.0'")
     var repo := slice(url, 0, byteLen(url) - byteLen(tag) - 1)
     let source := repo
-    case pos(repo, sub: "://") of
-        Some(i):
-            repo := slice(repo, i.value + 3, byteLen(repo))
-        None:
-            pass
+    if pos(repo, sub: "://") is Some(i) then
+        repo := slice(repo, i + 3, byteLen(repo))
     while endsWith(repo, suffix: "/") do
         repo := slice(repo, 0, byteLen(repo) - 1)
     if endsWith(repo, suffix: ".git") then
@@ -755,16 +739,10 @@ function remoteOf(url: String): Result[Remote, String]
 { Where fetched repositories are kept: `$PASTHON_CACHE`, else `pasthon` in
   `$XDG_CACHE_HOME` or `~/.cache`. }
 function cacheDir(): String
-    case env("PASTHON_CACHE") of
-        Some(d):
-            return d.value
-        None:
-            pass
-    case env("XDG_CACHE_HOME") of
-        Some(d):
-            return "{d.value}/pasthon"
-        None:
-            pass
+    if env("PASTHON_CACHE") is Some(d) then
+        return d
+    if env("XDG_CACHE_HOME") is Some(d) then
+        return "{d}/pasthon"
     return "{getOr(env("HOME"), "")}/.cache/pasthon"
 
 { Runs `git` with `args`; its error output, if it fails. }
@@ -777,14 +755,14 @@ function git(args: List[String], log: String): Result[Integer, String]
         input: "/dev/null",
     ) of
         Ok(code):
-            if code.value = 0 then
+            if code = 0 then
                 return Ok(0)
             let lines := split(trim(readSource(log).getOr("")), sep: "\n")
             if lines[0] = "" then
                 return Err("git failed")
             return Err(lines[0])
         Err(e):
-            return Err(e.error)
+            return Err(e)
 
 { The directory holding repository `r` at its tag or commit, fetched with git into the
   cache the first time. Once there, it is never fetched again. }
@@ -796,28 +774,22 @@ function fetch(r: Remote): Result[String, String]
     let log := "{dir}.log"
     case run("/bin/mkdir", ["-p", dirname(dir)]) of
         Ok(code):
-            if code.value <> 0 then
+            if code <> 0 then
                 return Err("can't create {dirname(dir)}")
         Err(e):
-            return Err(e.error)
-    case run("/bin/rm", ["-rf", part]) of
-        Ok(_):
-            pass
-        Err(e):
-            return Err(e.error)
+            return Err(e)
+    if run("/bin/rm", ["-rf", part]) is Err(e) then
+        return Err(e)
     let done := download(r, into: part, log: log)
     _ := removeFile(log)
-    case done of
-        Ok(_):
-            pass
-        Err(e):
-            _ := run("/bin/rm", ["-rf", part])
-            return Err(e.error)
+    if done is Err(e) then
+        _ := run("/bin/rm", ["-rf", part])
+        return Err(e)
     case run("/bin/mv", [part, dir]) of
         Ok(_):
             return Ok(dir)
         Err(e):
-            return Err(e.error)
+            return Err(e)
 
 { Fetches repository `r` into the new directory `into`. }
 function download(r: Remote, into: String, log: String): Result[Integer, String]
@@ -839,13 +811,13 @@ function remoteUnit(
     var url := ""
     case get(c.pins, name.name) of
         Some(p):
-            url := p.value
+            url := p
         None:
             if user.parsed.file.kind = "program" then
                 return None  { its source was reported }
             case sourceOf(c, source, user: user) of
                 Some(u):
-                    url := u.value
+                    url := u
                 None:
                     return None
     if not isUrl(url) then
@@ -853,48 +825,42 @@ function remoteUnit(
     var r := Remote(source: "", tag: "", key: "")
     case remoteOf(url) of
         Ok(x):
-            r := x.value
+            r := x
         Err(e):
-            error(c, user.path, "E0112", source.span, message: e.error)
+            error(c, user.path, "E0112", source.span, message: e)
             return None
-    case get(c.units, name.name) of
-        Some(u):
-            let had := getOr(c.remote, name.name, u.value.path)
-            if isUrl(had) then
-                case remoteOf(had) of
-                    Ok(x):
-                        if x.value.key = r.key then
-                            return Some(u.value)
-                    Err(_):
-                        pass
-            error(
-                c,
-                user.path,
-                "E0112",
-                source.span,
-                message: "unit '{name.name}' is already loaded from {had}, not {url}; the program can choose one with 'uses {name.name} from ...'",
-            )
-            return None
-        None:
-            pass
+    if get(c.units, name.name) is Some(u) then
+        let had := getOr(c.remote, name.name, u.path)
+        if isUrl(had) then
+            if remoteOf(had) is Ok(x) then
+                if x.key = r.key then
+                    return Some(u)
+        error(
+            c,
+            user.path,
+            "E0112",
+            source.span,
+            message: "unit '{name.name}' is already loaded from {had}, not {url}; the program can choose one with 'uses {name.name} from ...'",
+        )
+        return None
     var dir := ""
     case fetch(r) of
         Ok(d):
-            dir := d.value
+            dir := d
         Err(e):
-            error(c, user.path, "E0112", source.span, message: "can't fetch {url}: {e.error}")
+            error(c, user.path, "E0112", source.span, message: "can't fetch {url}: {e}")
             return None
     var path := ""
     case unitFile(c, dir, name: name.name) of
         Ok(p):
-            path := p.value
+            path := p
         Err(others):
             error(
                 c,
                 user.path,
                 "E0102",
                 name.span,
-                message: "unit '{name.name}' has no file for {c.target} in {url}: no '{name.name}.{c.target}.pst' or '{name.name}.pst' next to {others.error}",
+                message: "unit '{name.name}' has no file for {c.target} in {url}: no '{name.name}.{c.target}.pst' or '{name.name}.pst' next to {others}",
             )
             return None
     if path = "" then
@@ -919,7 +885,7 @@ function loadFrom(
 ): Option[ref Unit]
     case load(c, path, std: std, expected: name.name) of
         Some(u):
-            if u.value.parsed.file.kind <> "unit" then
+            if u.parsed.file.kind <> "unit" then
                 error(
                     c,
                     user.path,
@@ -928,7 +894,7 @@ function loadFrom(
                     message: "'{name.name}' is a program, not a unit",
                 )
                 return None
-            return Some(u.value)
+            return Some(u)
         None:
             return None
 
@@ -960,14 +926,14 @@ function dirUnit(
     var path := ""
     case unitFile(c, dir, name: name.name) of
         Ok(p):
-            path := p.value
+            path := p
         Err(others):
             error(
                 c,
                 user.path,
                 "E0102",
                 name.span,
-                message: "unit '{name.name}' has no file for {c.target} in {dir}: no '{name.name}.{c.target}.pst' or '{name.name}.pst' next to {others.error}",
+                message: "unit '{name.name}' has no file for {c.target} in {dir}: no '{name.name}.{c.target}.pst' or '{name.name}.pst' next to {others}",
             )
             return None
     if path = "" then
@@ -982,21 +948,18 @@ function dirUnit(
     if name.name = user.name and sameFile(path, b: user.path) then
         error(c, user.path, "E0107", name.span, message: "'{name.name}' can't use itself")
         return None
-    case get(c.units, name.name) of
-        Some(u):
-            if sameFile(u.value.path, b: path) then
-                return Some(u.value)
-            let had := getOr(c.remote, name.name, u.value.path)
-            error(
-                c,
-                user.path,
-                "E0112",
-                source.span,
-                message: "unit '{name.name}' is already loaded from {had}, not {path}; the program can choose one with 'uses {name.name} from ...'",
-            )
-            return None
-        None:
-            pass
+    if get(c.units, name.name) is Some(u) then
+        if sameFile(u.path, b: path) then
+            return Some(u)
+        let had := getOr(c.remote, name.name, u.path)
+        error(
+            c,
+            user.path,
+            "E0112",
+            source.span,
+            message: "unit '{name.name}' is already loaded from {had}, not {path}; the program can choose one with 'uses {name.name} from ...'",
+        )
+        return None
     let std := sameFile(shownDir(dir), b: c.stdDir)
     return loadFrom(c, name, path: path, std: std, user: user)
 
@@ -1017,7 +980,7 @@ procedure visit(
     for ident in u.parsed.file.units do
         case get(c.units, ident.name) of
             Some(found):
-                let v := found.value
+                let v := found
                 if getOr(state, v.id, default: 0) = 1 then
                     var names: List[String] := []
                     var on := false
@@ -1192,7 +1155,7 @@ procedure member(c: ref Checker, u: ref Unit, owner, sym: ref Symbol)
                 u.path,
                 "E0108",
                 sym.span.get(),
-                message: "'{sym.name}' is already declared in '{owner.name}' ({location(prev.value)})",
+                message: "'{sym.name}' is already declared in '{owner.name}' ({location(prev)})",
             )
         None:
             owner.members[sym.name] := sym
@@ -1342,24 +1305,21 @@ function lookup(r: ref Resolver, name: String): Lookup
         for i := length(r.scopes) - 1 downto 0 do
             case get(r.scopes[i], name) of
                 Some(s):
-                    return Lookup(symbols: [s.value], ambiguous: [])
+                    return Lookup(symbols: [s], ambiguous: [])
                 None:
                     continue
     for i := length(r.typeScopes) - 1 downto 0 do
         case get(r.typeScopes[i], name) of
             Some(s):
-                return Lookup(symbols: [s.value], ambiguous: [])
+                return Lookup(symbols: [s], ambiguous: [])
             None:
                 continue
     let own := getOr(r.cur.top, name, default: [])
     if length(own) > 0 and not isRoutine(own[0].kind) then
         return Lookup(symbols: own, ambiguous: [])
     if length(own) = 0 then
-        case get(r.unitNames, name) of
-            Some(u):
-                return Lookup(symbols: [u.value.symbol], ambiguous: [])
-            None:
-                pass
+        if get(r.unitNames, name) is Some(u) then
+            return Lookup(symbols: [u.symbol], ambiguous: [])
     var routines := own
     var others: List[ref Symbol] := []
     var otherUnits: List[ref Unit] := []
@@ -1471,7 +1431,7 @@ function resolveName(
 function unitMember(r: ref Resolver, unitSym: ref Symbol, ident: Ident): List[ref Symbol]
     case get(r.unitNames, unitSym.name) of
         Some(found):
-            let u := found.value
+            let u := found
             let syms := exports(u, ident.name)
             if length(syms) = 0 then
                 if ident.name in u.top then
@@ -1492,7 +1452,7 @@ function unitMember(r: ref Resolver, unitSym: ref Symbol, ident: Ident): List[re
 procedure enumMember(r: ref Resolver, enum: ref Symbol, ident: Ident)
     case get(enum.members, ident.name) of
         Some(found):
-            let m := found.value
+            let m := found
             if enum.unitName <> r.cur.name and not m.exported then
                 fail(
                     r,
@@ -1546,7 +1506,7 @@ function staticTarget(r: ref Resolver, e: Expr): Option[ref Symbol]
         FieldAccess(f):
             case staticTarget(r, f.target) of
                 Some(o):
-                    let owner := o.value
+                    let owner := o
                     if owner.kind = Kind.UnitSym then
                         let syms := unitMember(r, owner, f.name)
                         if length(syms) = 1 and isStatic(syms[0]) then
@@ -1591,7 +1551,7 @@ procedure define(
     for scope in r.scopes do
         case get(scope, ident.name) of
             Some(found):
-                let prev := found.value
+                let prev := found
                 if prev.kind <> Kind.ResultSym then
                     var where := "routine"
                     if r.isMain then
@@ -1617,7 +1577,7 @@ procedure finishCtx(r: ref Resolver)
             Some(fix):
                 let f := Fix(
                     description: "discard: replace with '_'",
-                    edits: [Edit(span: fix.value, text: "_")],
+                    edits: [Edit(span: fix, text: "_")],
                 )
                 fail(
                     r,
@@ -1680,11 +1640,8 @@ function typeExpr(r: ref Resolver, t: TypeExpr): List[ref Symbol]
         FuncType(f):
             for p in f.params do
                 _ := typeExpr(r, p)
-            case f.result of
-                Some(res):
-                    _ := typeExpr(r, res.value)
-                None:
-                    pass
+            if f.result is Some(res) then
+                _ := typeExpr(r, res)
     return []
 
 procedure typeOrExpr(r: ref Resolver, x: TypeOrExpr)
@@ -1718,7 +1675,7 @@ procedure fields(r: ref Resolver, fs: List[FieldDecl])
         _ := typeExpr(r, f.declType)
         case f.default of
             Some(d):
-                expr(r, d.value)
+                expr(r, d)
             None:
                 continue
 
@@ -1749,23 +1706,14 @@ procedure typeDecl(r: ref Resolver, d: TypeDecl)
 { --------------------------------------------------------------------- routines }
 
 procedure paramTypes(r: ref Resolver, p: Param)
-    case p.declType of
-        Some(t):
-            _ := typeExpr(r, t.value)
-        None:
-            pass
-    case p.default of
-        Some(d):
-            expr(r, d.value)
-        None:
-            pass
+    if p.declType is Some(t) then
+        _ := typeExpr(r, t)
+    if p.default is Some(d) then
+        expr(r, d)
 
 procedure resultType(r: ref Resolver, sig: Signature)
-    case sig.result of
-        Some(t):
-            _ := typeExpr(r, t.value)
-        None:
-            pass
+    if sig.result is Some(t) then
+        _ := typeExpr(r, t)
 
 { Resolves a signature without a body (extern, trait member). }
 procedure signature(r: ref Resolver, sig: Signature)
@@ -1831,22 +1779,16 @@ procedure armBody(r: ref Resolver, body: ArmBody)
     pop(r)
 
 procedure optExpr(r: ref Resolver, e: Option[Expr])
-    case e of
-        Some(x):
-            expr(r, x.value)
-        None:
-            pass
+    if e is Some(x) then
+        expr(r, x)
 
 procedure stmt(r: ref Resolver, s: Stmt)
     case s of
         VarDecl(v):
             var last := v.name.span
-            case v.declType of
-                Some(t):
-                    _ := typeExpr(r, t.value)
-                    last := spanOfType(t.value)
-                None:
-                    pass
+            if v.declType is Some(t) then
+                _ := typeExpr(r, t)
+                last := spanOfType(t)
             expr(r, v.value)
             var kind := Kind.LetSym
             if v.mutable then
@@ -1869,11 +1811,8 @@ procedure stmt(r: ref Resolver, s: Stmt)
                 cond(r, b.cond)
                 block(r, b.body)
                 pop(r)
-            case i.elseBody of
-                Some(b):
-                    block(r, b.value)
-                None:
-                    pass
+            if i.elseBody is Some(b) then
+                block(r, b)
         While(w):
             expr(r, w.cond)
             block(r, w.body)

@@ -554,7 +554,7 @@ procedure unsupported(g: ref Em, span: Span, what: String)
 function rawType(g: ref Em, id: Integer): Type
     case get(g.types, g.f.file) of
         Some(m):
-            return getOr(m.value, id, default: noneT())
+            return getOr(m, id, default: noneT())
         None:
             return noneT()
 
@@ -570,7 +570,7 @@ function typeOfExpr(g: ref Em, e: Expr): Type
 function callOf(g: ref Em, e: Call): Option[Match]
     case get(g.calls, g.f.file) of
         Some(m):
-            return get(m.value, e.id)
+            return get(m, e.id)
         None:
             return None
 
@@ -587,12 +587,9 @@ function opCall(g: ref Em, e: Expr): Option[Call]
         else:
             return None
     let c := Call(span: exprSpan(e), id: id, callee: e, args: [])
-    case callOf(g, c) of
-        Some(m):
-            if length(m.value.slots) > 0 then  { not `f[T]`, which has no arguments }
-                return Some(c)
-        None:
-            pass
+    if callOf(g, c) is Some(m) then
+        if length(m.slots) > 0 then  { not `f[T]`, which has no arguments }
+            return Some(c)
     return None
 
 { "record", "union", "enum", ... for a declared type. }
@@ -610,8 +607,8 @@ function symType(g: ref Em, sym: ref Symbol): Type
 function refSym(g: ref Em, span: Span): Option[ref Symbol]
     case lookup(g.index, g.f.file, span) of
         Some(r):
-            if length(r.value.targets) = 1 then
-                return Some(r.value.targets[0])
+            if length(r.targets) = 1 then
+                return Some(r.targets[0])
             return None
         None:
             return None
@@ -622,23 +619,17 @@ function hasSlot(g: ref Em, sym: Option[ref Symbol]): Boolean
 { The slot of `e` if it is a variable of this routine that is not a `var` parameter or
   `result`: its value is in the slot itself. }
 function slotOf(g: ref Em, e: Expr): Option[Integer]
-    case unparen(e) of
-        Name(n):
-            let sym := refSym(g, n.span)
-            if hasSlot(g, sym) and sym.get().kind <> Kind.ResultSym and not isVarParam(g, sym.get()) then
-                return Some(g.f.slots[sym.get().id])
-        else:
-            pass
+    if unparen(e) is Name(n) then
+        let sym := refSym(g, n.span)
+        if hasSlot(g, sym) and sym.get().kind <> Kind.ResultSym and not isVarParam(g, sym.get()) then
+            return Some(g.f.slots[sym.get().id])
     return None
 
 { A slot for the local declared at `span`. }
 function local(g: ref Em, span: Span): Integer
     let slot := alloc(g)
-    case refSym(g, span) of
-        Some(s):
-            g.f.slots[s.value.id] := slot
-        None:
-            pass
+    if refSym(g, span) is Some(s) then
+        g.f.slots[s.id] := slot
     return slot
 
 { Extends the low bits of a value of type `t` that C (or a cast) left in `reg`. }
@@ -881,15 +872,9 @@ function boxDesc(g: ref Em, t: Type, span: Span): String
     let k := "ref/{key(t)}"
     if not (k in g.descs) then
         var hook := ""
-        case namedSym(t) of
-            Some(s):
-                case get(hooks(g.env), s.value.id) of
-                    Some(h):
-                        hook := labelOf(g, span, h.value, [], sites: [:])
-                    None:
-                        pass
-            None:
-                pass
+        if namedSym(t) is Some(s) then
+            if get(hooks(g.env), s.id) is Some(h) then
+                hook := labelOf(g, span, h, [], sites: [:])
         if g.bad then
             return "?"
         let dropLabel := newLabel(g.a, "drop")
@@ -1019,18 +1004,12 @@ procedure branchCond(g: ref Em, e: Expr, fail: String)
         if managed(g, typeOfExpr(g, x.subject)) then
             own(g, slot)
         g.isSubjects[x.id] := slot
-        case x.label of
-            VariantLabel(vl):
-                case refSym(g, vl.binding.span) of
-                    Some(sym):
-                        let b := local(g, vl.binding.span)
-                        storeImm(a, Rbp, disp: b, value: 0)
-                        if managed(g, subT(g, symType(g, sym.value))) then
-                            own(g, b)
-                    None:
-                        pass
-            else:
-                pass
+        if x.label is VariantLabel(vl) then
+            if refSym(g, vl.binding.span) is Some(sym) then
+                let b := local(g, vl.binding.span)
+                storeImm(a, Rbp, disp: b, value: 0)
+                if managed(g, subT(g, symType(g, sym))) then
+                    own(g, b)
     condJump(g, e, fail: fail)
 
 procedure condJump(g: ref Em, e: Expr, fail: String)
@@ -1070,21 +1049,15 @@ procedure isJump(g: ref Em, x: IsExpr, fail: String)
         return
     jmp(a, fail)
     label(a, ok)
-    case x.label of
-        VariantLabel(vl):
-            case refSym(g, vl.binding.span) of
-                Some(sym):
-                    let bt := subT(g, symType(g, sym.value))
-                    boundValue(g, t, slot, vl)
-                    if g.bad then
-                        return
-                    if managed(g, bt) then
-                        retain(g)
-                    store(a, Rbp, disp: g.f.slots[sym.value.id], src: Rax)
-                None:
-                    pass
-        else:
-            pass
+    if x.label is VariantLabel(vl) then
+        if refSym(g, vl.binding.span) is Some(sym) then
+            let bt := subT(g, symType(g, sym))
+            boundValue(g, t, slot, vl)
+            if g.bad then
+                return
+            if managed(g, bt) then
+                retain(g)
+            store(a, Rbp, disp: g.f.slots[sym.id], src: Rax)
 
 { Ends a branch opened by `branchCond`: the way through releases the scope (keeping
   rax) and goes to `fin`; at `fail`, where a test failed, it releases it too. }
@@ -1127,12 +1100,9 @@ procedure isTest(g: ref Em, x: IsExpr)
 
 { The `T` of `Option[T]`. }
 function optionItem(g: ref Em, t: Type): Type
-    case t of
-        NamedT(n):
-            if length(n.args) = 1 then
-                return subT(g, n.args[0])
-        else:
-            pass
+    if t is NamedT(n) then
+        if length(n.args) = 1 then
+            return subT(g, n.args[0])
     return noneT()
 
 { rax := `Some(v)` as an `Option` of type `t`, for the value v in rax (owned). }
@@ -1182,18 +1152,15 @@ procedure scalar(g: ref Em, span: Span)
 procedure inRange(g: ref Em, t: Type, span: Span)
     if not g.checked then
         return
-    case ordinalRange(g.env, t) of
-        Some(r):
-            let a := g.a
-            let bad := panic(g, "P0003", "subrange violation", span: span)
-            movImm(a, Rcx, value: r.value.lo)
-            cmp(a, Rax, Rcx)
-            jcc(a, "l", label: bad)
-            movImm(a, Rcx, value: r.value.hi)
-            cmp(a, Rax, Rcx)
-            jcc(a, "g", label: bad)
-        None:
-            pass
+    if ordinalRange(g.env, t) is Some(r) then
+        let a := g.a
+        let bad := panic(g, "P0003", "subrange violation", span: span)
+        movImm(a, Rcx, value: r.lo)
+        cmp(a, Rax, Rcx)
+        jcc(a, "l", label: bad)
+        movImm(a, Rcx, value: r.hi)
+        cmp(a, Rax, Rcx)
+        jcc(a, "g", label: bad)
 
 { Puts the variant in rax, of type `have`, into a new block of union `want`. }
 procedure wrap(g: ref Em, have, want: Type, span: Span)
@@ -1352,7 +1319,7 @@ procedure releaseScopes(g: ref Em, depth: Integer)
             case entry.deferred of
                 Some(d):
                     push(g.a, Rax)
-                    block(g, d.value.body)
+                    block(g, d.body)
                     if g.bad then
                         return
                     pop(g.a, Rax)
@@ -1398,7 +1365,7 @@ function isRoutineNode(sym: ref Symbol): Boolean
 function hasCall(g: ref Em, id: Integer): Boolean
     case get(g.calls, g.f.file) of
         Some(m):
-            return id in m.value
+            return id in m
         None:
             return false
 
@@ -1424,20 +1391,11 @@ export function build(result: Checked, checked: Boolean := true, tests: Boolean 
     var library: Map[String, String] := [:]
     for u in r.units do
         for item in u.parsed.file.items do
-            case item of
-                Decl(d):
-                    case d of
-                        ExternBlock(b):
-                            for x in b.decls do
-                                case x of
-                                    ExternDecl(xd):
-                                        library["{u.path}:{xd.id}"] := b.library
-                                    else:
-                                        pass
-                        else:
-                            pass
-                else:
-                    pass
+            if item is Decl(d) then
+                if d is ExternBlock(b) then
+                    for x in b.decls do
+                        if x is ExternDecl(xd) then
+                            library["{u.path}:{xd.id}"] := b.library
     let g := new(Em(
         env: env,
         index: r.checker.index,
@@ -1520,11 +1478,8 @@ function run(g: ref Em): Built
     else
         var body: List[Stmt] := []
         for item in file.items do
-            case item of
-                Stmt(s):
-                    add(var body, s)
-                else:
-                    pass
+            if item is Stmt(s) then
+                add(var body, s)
         for s in body do
             keepAliveStmt(g, s)
         block(g, Block(span: file.span, stmts: body))
@@ -1599,15 +1554,9 @@ procedure testBlocks(g: ref Em, file: SourceFile)
     let a := g.a
     var tests: List[TestBlock] := []
     for item in file.items do
-        case item of
-            Decl(d):
-                case d of
-                    TestBlock(t):
-                        add(var tests, t)
-                    else:
-                        pass
-            else:
-                pass
+        if item is Decl(d) then
+            if d is TestBlock(t) then
+                add(var tests, t)
     loadGlobal(a, Rax, name: "args")
     load(a, Rcx, Rax)
     cmpImm(a, Rcx, value: 2)
@@ -1721,11 +1670,8 @@ procedure routineBody(g: ref Em, node: Routine, sg: Sig)
             store(a, Rbp, disp: slot, src: Rax)
     if sg.isFunction then
         var span := node.sig.span
-        case node.sig.result of
-            Some(r):
-                span := typeSpan(r.value)
-            None:
-                pass
+        if node.sig.result is Some(r) then
+            span := typeSpan(r)
         valueType(g, subT(g, sg.result), span, what: "a result")
         if g.bad then
             return
@@ -1772,14 +1718,11 @@ procedure routineBody(g: ref Em, node: Routine, sg: Sig)
 { Gives each `toCString` call in `e` a slot, cleared on entry, that keeps its string
   alive until the end of the enclosing block (SPEC §10.2). }
 procedure keepAliveExpr(g: ref Em, e: Expr)
-    case e of
-        Call(c):
-            if isC(g, c, "toCString") then
-                let slot := alloc(g)
-                storeImm(g.a, Rbp, disp: slot, value: 0)
-                g.f.keep[exprKey(g, c.id)] := slot
-        else:
-            pass
+    if e is Call(c) then
+        if isC(g, c, "toCString") then
+            let slot := alloc(g)
+            storeImm(g.a, Rbp, disp: slot, value: 0)
+            g.f.keep[exprKey(g, c.id)] := slot
     for k in exprKids(e) do
         keepAliveExpr(g, k)
 
@@ -1810,11 +1753,8 @@ procedure keepAliveStmt(g: ref Em, s: Stmt)
             for b in x.branches do
                 keepAliveExpr(g, b.cond)
                 keepAliveBlock(g, b.body)
-            case x.elseBody of
-                Some(eb):
-                    keepAliveBlock(g, eb.value)
-                None:
-                    pass
+            if x.elseBody is Some(eb) then
+                keepAliveBlock(g, eb)
         While(x):
             keepAliveExpr(g, x.cond)
             keepAliveBlock(g, x.body)
@@ -1840,18 +1780,12 @@ procedure keepAliveStmt(g: ref Em, s: Stmt)
         Defer(x):
             keepAliveBody(g, x.body)
         Return(x):
-            case x.value of
-                Some(v):
-                    keepAliveExpr(g, v.value)
-                None:
-                    pass
+            if x.value is Some(v) then
+                keepAliveExpr(g, v)
         Assert(x):
             keepAliveExpr(g, x.cond)
-            case x.message of
-                Some(m):
-                    keepAliveExpr(g, m.value)
-                None:
-                    pass
+            if x.message is Some(m) then
+                keepAliveExpr(g, m)
         else:
             pass
 
@@ -1860,7 +1794,7 @@ function isC(g: ref Em, c: Call, name: String): Boolean
     var sym: Option[ref Symbol] := None
     case callOf(g, c) of
         Some(m):
-            sym := m.value.sig.sym
+            sym := m.sig.sym
         None:
             sym := refSym(g, calleeSpan(c.callee))
     if sym.isNone() then
@@ -1877,20 +1811,17 @@ function isOld(g: ref Em, c: Call): Boolean
 
 { Evaluates the `old(x)` calls of an `ensures` on entry. }
 procedure saveOld(g: ref Em, e: Expr)
-    case e of
-        Call(c):
-            if isOld(g, c) then
-                expr(g, c.args[0].value)
-                if g.bad then
-                    return
-                let slot := alloc(g)
-                store(g.a, Rbp, disp: slot, src: Rax)
-                g.f.old[exprKey(g, c.id)] := slot
-                if managed(g, typeOfExpr(g, e)) then
-                    ownParam(g, slot)
+    if e is Call(c) then
+        if isOld(g, c) then
+            expr(g, c.args[0].value)
+            if g.bad then
                 return
-        else:
-            pass
+            let slot := alloc(g)
+            store(g.a, Rbp, disp: slot, src: Rax)
+            g.f.old[exprKey(g, c.id)] := slot
+            if managed(g, typeOfExpr(g, e)) then
+                ownParam(g, slot)
+            return
     for k in exprKids(e) do
         saveOld(g, k)
         if g.bad then
@@ -1927,11 +1858,8 @@ procedure stmtHere(g: ref Em, s: Stmt)
     case s of
         VarDecl(x):
             var t := noneT()
-            case refSym(g, x.name.span) of
-                Some(sym):
-                    t := subT(g, symType(g, sym.value))
-                None:
-                    pass
+            if refSym(g, x.name.span) is Some(sym) then
+                t := subT(g, symType(g, sym))
             valueType(g, t, x.name.span, what: "variable '{x.name.name}'")
             if g.bad then
                 return
@@ -1943,27 +1871,21 @@ procedure stmtHere(g: ref Em, s: Stmt)
             if managed(g, t) then
                 own(g, slot)
         Assign(x):
-            case opCall(g, x.target) of
-                Some(c):  { `c[k] := v` is `set(var c, k, v)` }
-                    callExpr(g, c.value)
-                    return
-                None:
-                    pass
+            if opCall(g, x.target) is Some(c) then
+                callExpr(g, c)
+                return
             let t := typeOfExpr(g, x.target)
             coerce(g, x.value, t)
             if g.bad then
                 return
-            case slotOf(g, x.target) of
-                Some(slot):  { a variable of this routine: stored into its slot }
-                    if managed(g, t) then
-                        load(a, Rdi, Rbp, disp: slot.value)
-                        store(a, Rbp, disp: slot.value, src: Rax)
-                        release(g, Rdi)
-                    else
-                        store(a, Rbp, disp: slot.value, src: Rax)
-                    return
-                None:
-                    pass
+            if slotOf(g, x.target) is Some(slot) then
+                if managed(g, t) then
+                    load(a, Rdi, Rbp, disp: slot)
+                    store(a, Rbp, disp: slot, src: Rax)
+                    release(g, Rdi)
+                else
+                    store(a, Rbp, disp: slot, src: Rax)
+                return
             save(g, t)
             address(g, x.target, insert: true)
             if g.bad then
@@ -2019,13 +1941,10 @@ procedure stmtHere(g: ref Em, s: Stmt)
                     return
                 jmp(a, fin)
                 label(a, nxt)
-            case x.elseBody of
-                Some(eb):
-                    block(g, eb.value)
-                    if g.bad then
-                        return
-                None:
-                    pass
+            if x.elseBody is Some(eb) then
+                block(g, eb)
+                if g.bad then
+                    return
             label(a, fin)
         While(x):
             let top := newLabel(a, "while")
@@ -2062,13 +1981,10 @@ procedure stmtHere(g: ref Em, s: Stmt)
                 return
             jmp(a, lp.cont)
         Return(x):
-            case x.value of
-                Some(v):
-                    coerce(g, v.value, subT(g, sig(g.env, g.f.sym.get()).result))
-                    if g.bad then
-                        return
-                None:
-                    pass
+            if x.value is Some(v) then
+                coerce(g, v, subT(g, sig(g.env, g.f.sym.get()).result))
+                if g.bad then
+                    return
             releaseScopes(g, 1)  { the parameters are released after `ensures` }
             if g.bad then
                 return
@@ -2079,20 +1995,17 @@ procedure stmtHere(g: ref Em, s: Stmt)
             forValue(g, x)
         Assert(x):
             var message := "assertion failed: {text(g, exprSpan(x.cond))}"
-            case x.message of
-                Some(m):
-                    case m.value of
-                        StringLit(sl):
-                            message := "{message}: {sl.value}"
-                        else:
-                            unsupported(
-                                g,
-                                exprSpan(m.value),
-                                "an assert message other than a string literal",
-                            )
-                            return
-                None:
-                    pass
+            if x.message is Some(m) then
+                case m of
+                    StringLit(sl):
+                        message := "{message}: {sl.value}"
+                    else:
+                        unsupported(
+                            g,
+                            exprSpan(m),
+                            "an assert message other than a string literal",
+                        )
+                        return
             expr(g, x.cond)
             if g.bad then
                 return
@@ -2133,7 +2046,7 @@ procedure forValue(g: ref Em, x: ForValue)
     let ft := g.f.fors[length(g.f.fors) - 1]
     case x.value of
         Some(v):
-            coerce(g, v.value, ft.elem)
+            coerce(g, v, ft.elem)
             if g.bad then
                 return
             mov(a, Rsi, Rax)
@@ -2181,11 +2094,8 @@ procedure repeatStmt(g: ref Em, s: Repeat)
 procedure forRange(g: ref Em, s: ForRange)
     let a := g.a
     var t := noneT()
-    case refSym(g, s.variable.span) of
-        Some(sym):
-            t := base(g.env, subT(g, symType(g, sym.value)))  { a subrange counts like its base }
-        None:
-            pass
+    if refSym(g, s.variable.span) is Some(sym) then
+        t := base(g.env, subT(g, symType(g, sym)))
     let known := t <> noneT()
     if known and not ordinal(g, t) then
         unsupported(g, s.variable.span, "a loop over {show(t)}")
@@ -2240,12 +2150,9 @@ procedure forIn(g: ref Em, s: ForIn)
     if length(s.vars) <> 1 then
         forIterator(g, s, t)
         return
-    case t of
-        TypeValueT(tv):
-            forEnum(g, s, tv.inner)
-            return
-        else:
-            pass
+    if t is TypeValueT(tv) then
+        forEnum(g, s, tv.inner)
+        return
     if not isList(t) then
         forIterator(g, s, t)
         return
@@ -2525,12 +2432,9 @@ procedure caseOf(
         add(var g.f.scopes, [])
         var bound: List[VariantLabel] := []
         for lb in labels do
-            case lb of
-                VariantLabel(vl):
-                    if refSym(g, vl.binding.span).isSome() then
-                        add(var bound, vl)
-                else:
-                    pass
+            if lb is VariantLabel(vl) then
+                if refSym(g, vl.binding.span).isSome() then
+                    add(var bound, vl)
         if length(bound) > 0 then  { alone in its arm (E0603) }
             let bt := subT(g, symType(g, refSym(g, bound[0].binding.span).get()))
             boundValue(g, t, slot, bound[0])
@@ -2584,25 +2488,19 @@ function variantIndex(g: ref Em, t: Type, lb: Label): Integer
                 span := v.variant.partSpans[n - 1]
         ValueLabel(v):
             span := exprSpan(v.value)
-            case v.value of
-                FieldAccess(fa):
-                    span := fa.name.span
-                else:
-                    pass
+            if v.value is FieldAccess(fa) then
+                span := fa.name.span
         RangeLabel(r):
             span := exprSpan(r.low)
     var h := ""
-    case refSym(g, span) of
-        Some(sym):
-            let sy := sym.value
-            if sy.kind = Kind.TypeSym and decl(g.env, sy).kind = "alias" then
-                h := head(decl(g.env, sy).alias)
-            else if sy.kind = Kind.BuiltinType then
-                h := sy.name
-            else
-                h := "#{sy.id}"
-        None:
-            pass
+    if refSym(g, span) is Some(sym) then
+        let sy := sym
+        if sy.kind = Kind.TypeSym and decl(g.env, sy).kind = "alias" then
+            h := head(decl(g.env, sy).alias)
+        else if sy.kind = Kind.BuiltinType then
+            h := sy.name
+        else
+            h := "#{sy.id}"
     let vs := variants(g.env, t)
     if h <> "" then
         for j := 0 to length(vs) - 1 do
@@ -2621,12 +2519,9 @@ procedure boundValue(g: ref Em, t: Type, slot: Integer, vl: VariantLabel)
     let v := variants(g.env, t)[i]
     load(g.a, Rax, Rbp, disp: slot)
     unwrap(g, t, v, span: vl.span)
-    case namedSym(v) of
-        Some(sym):
-            if decl(g.env, sym.value).isWrapper and not transparent(g, v) then
-                load(g.a, Rax, Rax, disp: Fields)
-        None:
-            pass
+    if namedSym(v) is Some(sym) then
+        if decl(g.env, sym).isWrapper and not transparent(g, v) then
+            load(g.a, Rax, Rax, disp: Fields)
 
 { Jumps to `target` if the subject in `slot` (of type `t`) matches. }
 procedure caseLabel(g: ref Em, t: Type, slot: Integer, lb: Label, target: String)
@@ -2641,25 +2536,19 @@ procedure caseLabel(g: ref Em, t: Type, slot: Integer, lb: Label, target: String
                     span := v.variant.partSpans[n - 1]
             ValueLabel(v):
                 span := exprSpan(v.value)
-                case v.value of
-                    FieldAccess(fa):
-                        span := fa.name.span
-                    else:
-                        pass
+                if v.value is FieldAccess(fa) then
+                    span := fa.name.span
             RangeLabel(r):
                 span := exprSpan(r.low)
         var h := ""
-        case refSym(g, span) of
-            Some(sym):
-                let sy := sym.value
-                if sy.kind = Kind.TypeSym and decl(g.env, sy).kind = "alias" then
-                    h := head(decl(g.env, sy).alias)
-                else if sy.kind = Kind.BuiltinType then
-                    h := sy.name
-                else
-                    h := "#{sy.id}"
-            None:
-                pass
+        if refSym(g, span) is Some(sym) then
+            let sy := sym
+            if sy.kind = Kind.TypeSym and decl(g.env, sy).kind = "alias" then
+                h := head(decl(g.env, sy).alias)
+            else if sy.kind = Kind.BuiltinType then
+                h := sy.name
+            else
+                h := "#{sy.id}"
         let vs := variants(g.env, t)
         var i := -1
         if h <> "" then
@@ -2734,12 +2623,9 @@ procedure labelCompare(g: ref Em, t: Type, slot: Integer, e: Expr)
   into. }
 procedure address(g: ref Em, e: Expr, insert: Boolean := false)
     let a := g.a
-    case e of
-        Paren(p):
-            address(g, p.inner, insert: insert)
-            return
-        else:
-            pass
+    if e is Paren(p) then
+        address(g, p.inner, insert: insert)
+        return
     if isCPlace(g, e) then
         cplace(g, e)
         return
@@ -2858,11 +2744,8 @@ function placeRoot(e: Expr, throughDeref: Boolean): Expr
   held in a hidden variable of the block until the block is left. }
 procedure boxValue(g: ref Em, e: Expr)
     var rooted := false
-    case placeRoot(e, throughDeref: true) of
-        Name(n):
-            rooted := hasSlot(g, refSym(g, n.span))
-        else:
-            pass
+    if placeRoot(e, throughDeref: true) is Name(n) then
+        rooted := hasSlot(g, refSym(g, n.span))
     expr(g, e)
     if g.bad then
         return
@@ -3108,12 +2991,9 @@ procedure exprHere(g: ref Em, e: Expr)
         if g.bad then
             return
     let a := g.a
-    case opCall(g, e) of
-        Some(c):
-            callExpr(g, c.value)
-            return
-        None:
-            pass
+    if opCall(g, e) is Some(c) then
+        callExpr(g, c)
+        return
     case e of
         IntLit(x):
             if x.value < 4294967296 then
@@ -3141,7 +3021,7 @@ procedure exprHere(g: ref Em, e: Expr)
         Name(x):
             case refSym(g, x.span) of
                 Some(sym):
-                    loadSym(g, sym.value, e)
+                    loadSym(g, sym, e)
                 None:
                     unsupported(g, x.span, "this name")
         FieldAccess(x):
@@ -3228,15 +3108,12 @@ procedure eFieldAccess(g: ref Em, x: FieldAccess, e: Expr)
     let a := g.a
     var t := typeOfExpr(g, x.target)
     var isTV := t = noneT()
-    case t of
-        TypeValueT(_):
-            isTV := true
-        else:
-            pass
+    if t is TypeValueT(_) then
+        isTV := true
     if isTV then  { `Color.Red`, `Unit.name` }
         case refSym(g, x.name.span) of
             Some(sym):
-                loadSym(g, sym.value, e)
+                loadSym(g, sym, e)
             None:
                 unsupported(g, x.span, "this name")
         return
@@ -3341,23 +3218,20 @@ procedure setItems(g: ref Em, span: Span, items: List[Expr], t: Type)
         if g.bad then
             return
     for it in items do
-        case it of
-            Binary(r):
-                if r.op = ".." then
-                    coerce(g, r.left, targs[0])
-                    if g.bad then
-                        return
-                    save(g, targs[0])
-                    coerce(g, r.right, targs[0])
-                    if g.bad then
-                        return
-                    mov(a, Rdx, Rax)
-                    pop(a, Rsi)
-                    mov(a, Rdi, Rsp)
-                    callOwned(g, includeRange, owned(g, [Rsi, Rdx], [targs[0], targs[0]]))
-                    continue
-            else:
-                pass
+        if it is Binary(r) then
+            if r.op = ".." then
+                coerce(g, r.left, targs[0])
+                if g.bad then
+                    return
+                save(g, targs[0])
+                coerce(g, r.right, targs[0])
+                if g.bad then
+                    return
+                mov(a, Rdx, Rax)
+                pop(a, Rsi)
+                mov(a, Rdi, Rsp)
+                callOwned(g, includeRange, owned(g, [Rsi, Rdx], [targs[0], targs[0]]))
+                continue
         coerce(g, it, targs[0])
         if g.bad then
             return
@@ -3615,17 +3489,14 @@ procedure lambdaValue(g: ref Em, x: Lambda, t: Type)
 procedure captures(g: ref Em, e: Expr, var out: List[ref Symbol])
     case e of
         Name(x):
-            case refSym(g, x.span) of
-                Some(s):
-                    if s.value.id in g.f.slots then
-                        var seen := false
-                        for c in out do
-                            if c.id = s.value.id then
-                                seen := true
-                        if not seen then
-                            add(var out, s.value)
-                None:
-                    pass
+            if refSym(g, x.span) is Some(s) then
+                if s.id in g.f.slots then
+                    var seen := false
+                    for c in out do
+                        if c.id = s.id then
+                            seen := true
+                    if not seen then
+                        add(var out, s)
         Lambda(x):
             captures(g, x.body, var out)
         else:
@@ -3652,12 +3523,9 @@ procedure lambdaRoutine(g: ref Em, lm: Lam)
     store(a, Rbp, disp: env, src: R10)
     var params: List[Type] := []
     var result := voidT()
-    case lm.ty of
-        FuncT(ft):
-            params := ft.params
-            result := ft.result
-        else:
-            pass
+    if lm.ty is FuncT(ft) then
+        params := ft.params
+        result := ft.result
     keepAliveExpr(g, lm.node.body)
     for i := 0 to length(lm.node.params) - 1 do
         let t := params[i]
@@ -3698,15 +3566,9 @@ procedure lambdaRoutine(g: ref Em, lm: Lam)
 { rax := the address of the instance of generic routine `sym` that `x`, `f[T]`, names. }
 procedure instanceValue(g: ref Em, sym: ref Symbol, x: Index, e: Expr)
     var s: Subst := [:]
-    case get(g.calls, g.f.file) of
-        Some(m):
-            case get(m.value, x.id) of
-                Some(c):
-                    s := c.value.s
-                None:
-                    pass
-        None:
-            pass
+    if get(g.calls, g.f.file) is Some(m) then
+        if get(m, x.id) is Some(c) then
+            s := c.s
     let callee := instance(g, sym, sig(g.env, sym).tparams, s)
     routineValue(g, labelOf(g, x.span, sym, callee.targs, sites: callee.sites), typeOfExpr(g, e))
 
@@ -3735,15 +3597,12 @@ procedure eUnary(g: ref Em, x: Unary, e: Expr)
         else
             bitsCore(g, x.span, "not", t)
     else if x.op = "-" then
-        case x.operand of
-            IntLit(lit):
-                if lit.value <= 2147483648 then
-                    movImm(a, Rax, value: negated(lit.value))
-                else
-                    movImm64(a, Rax, value: negated(lit.value))
-                return
-            else:
-                pass
+        if x.operand is IntLit(lit) then
+            if lit.value <= 2147483648 then
+                movImm(a, Rax, value: negated(lit.value))
+            else
+                movImm64(a, Rax, value: negated(lit.value))
+            return
         expr(g, x.operand)
         if g.bad then
             return
@@ -4142,15 +4001,12 @@ procedure pointerArith(g: ref Em, x: Binary)
 
 { k when `e` is the integer literal 2^k with k from 1 to 62, else 0. }
 function powerOfTwo(e: Expr): Integer
-    case unparen(e) of
-        IntLit(x):
-            var k := 1
-            while k < 63 do
-                if x.value = 1 shl k then
-                    return k
-                k := k + 1
-        else:
-            pass
+    if unparen(e) is IntLit(x) then
+        var k := 1
+        while k < 63 do
+            if x.value = 1 shl k then
+                return k
+            k := k + 1
     return 0
 
 { rax := rax div/mod 2^k, as `divide` would but with shifts: no division, and no check,
@@ -4248,7 +4104,7 @@ procedure formatted(g: ref Em, fp: FormatPart)
                 singleToXmm(a, Xmm0, r: Rax)
                 movqFromXmm(a, Rax, x: Xmm0)
             push(a, Rax)
-            coerce(g, d.value, integerT())
+            coerce(g, d, integerT())
             if g.bad then
                 return
             mov(a, Rsi, Rax)
@@ -4485,7 +4341,7 @@ procedure unwrap(g: ref Em, u, v: Type, span: Span)
 function slotExpr(slot: Option[CArg]): Expr
     case slot of
         Some(c):
-            return c.value.expr
+            return c.expr
         None:
             return ErrorExpr(span: noSpan(), id: -1)
 
@@ -4502,13 +4358,10 @@ procedure callExpr(g: ref Em, c: Call)
         widen(g, typeOfExpr(g, c))  { truncates to a smaller integer type }
         return
     if mo.isNone() and length(c.args) = 1 then
-        case refSym(g, calleeSpan(c.callee)) of
-            Some(sym):
-                if sym.value.kind = Kind.TypeSym or sym.value.kind = Kind.BuiltinType then
-                    convert(g, c)
-                    return
-            None:
-                pass
+        if refSym(g, calleeSpan(c.callee)) is Some(sym) then
+            if sym.kind = Kind.TypeSym or sym.kind = Kind.BuiltinType then
+                convert(g, c)
+                return
     if mo.isSome() and mo.get().sig.kind = "value" then
         callValue(g, c, mo.get())
         return
@@ -4688,7 +4541,7 @@ function borrowable(g: ref Em, e: Expr, m: Match): Boolean
         Name(n):
             case refSym(g, n.span) of
                 Some(sym):
-                    let s := sym.value
+                    let s := sym
                     if s.kind = Kind.ResultSym or not (s.id in g.f.slots) then
                         return false
                     for sl in m.slots do
@@ -4709,7 +4562,7 @@ function rootIs(g: ref Em, e: Expr, id: Integer): Boolean
         Name(n):
             case refSym(g, n.span) of
                 Some(s):
-                    return s.value.id = id
+                    return s.id = id
                 None:
                     return false
         else:
@@ -4740,7 +4593,7 @@ function isPath(g: ref Em, e: Expr, throughRefs: Boolean): Boolean
         Name(n):
             case refSym(g, n.span) of
                 Some(sym):
-                    return sym.value.kind <> Kind.ResultSym and sym.value.id in g.f.slots
+                    return sym.kind <> Kind.ResultSym and sym.id in g.f.slots
                 None:
                     return false
         FieldAccess(x):
@@ -4853,12 +4706,9 @@ function countUses(g: ref Em, e: Expr, id: Integer): Integer
     var n := 0
     case e of
         Name(x):
-            case refSym(g, x.span) of
-                Some(s):
-                    if s.value.id = id then
-                        n := 1
-                None:
-                    pass
+            if refSym(g, x.span) is Some(s) then
+                if s.id = id then
+                    n := 1
         Lambda(x):
             n := countUses(g, x.body, id)
         else:
@@ -4881,11 +4731,8 @@ function boxesOf(g: ref Em, e: Expr): Set[String]
             else:
                 going := false
         if going then
-            case typeOfExpr(g, r) of
-                RefT(b):
-                    add(var boxes, key(b.target))
-                else:
-                    pass
+            if typeOfExpr(g, r) is RefT(b) then
+                add(var boxes, key(b.target))
     return boxes
 
 { Whether a value of type `t` can hold a `ref` or `Weak` to one of the types `boxes`.
@@ -4938,11 +4785,8 @@ function movable(g: ref Em, place: Expr, others: List[Expr], types: List[Type]):
     if not managed(g, typeOfExpr(g, place)) or isCPlace(g, place) then
         return false
     var sym: Option[ref Symbol] := None
-    case placeRoot(place, throughDeref: false) of
-        Name(n):
-            sym := refSym(g, n.span)
-        else:
-            pass
+    if placeRoot(place, throughDeref: false) is Name(n) then
+        sym := refSym(g, n.span)
     if sym.isNone() then
         return false
     let boxes := boxesOf(g, place)
@@ -5181,12 +5025,9 @@ function thunkOf(g: ref Em, target: String, t: Type, span: Span): String
         return g.labels[k]
     var params: List[Type] := []
     var result := voidT()
-    case t of
-        FuncT(ft):
-            params := ft.params
-            result := ft.result
-        else:
-            pass
+    if t is FuncT(ft) then
+        params := ft.params
+        result := ft.result
     let lbl := newLabel(g.a, "thunk")
     g.labels[k] := lbl
     add(var g.thunks, Thunk(label: lbl, target: target, params: params, result: result, span: span))
@@ -5357,21 +5198,18 @@ function boundMember(g: ref Em, c: Call, m: Match): Callee
     for p, t in m.pre do
         sub[p] := subT(g, t)
     var site := g.f.file
-    case get(m.pre, ThisId) of
-        Some(th):
-            var id := -1
-            case th.value of
-                ParamT(x):
-                    id := x.sym.id
-                NamedT(x):
-                    id := x.sym.id
-                TraitT(x):
-                    id := x.sym.id
-                else:
-                    pass
-            site := getOr(g.f.sites, id, default: g.f.file)
-        None:
-            pass
+    if get(m.pre, ThisId) is Some(th) then
+        var id := -1
+        case th of
+            ParamT(x):
+                id := x.sym.id
+            NamedT(x):
+                id := x.sym.id
+            TraitT(x):
+                id := x.sym.id
+            else:
+                pass
+        site := getOr(g.f.sites, id, default: g.f.file)
     var s2: Subst := [:]
     let found := provider(
         g.env.checkers[site],
@@ -5396,12 +5234,9 @@ function boundMember(g: ref Em, c: Call, m: Match): Callee
   default, which belongs to the declaring unit. }
 procedure argument(g: ref Em, p: PInfo, slot: Option[CArg], m: Match, file: String)
     let want := subT(g, subst(p.ty, m.s))
-    case slot of
-        Some(sl):
-            coerce(g, sl.value.expr, want)
-            return
-        None:
-            pass
+    if slot is Some(sl) then
+        coerce(g, sl.expr, want)
+        return
     let outer := g.f.file
     g.f.file := file
     coerce(g, p.default.get(), want)

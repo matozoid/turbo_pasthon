@@ -108,9 +108,9 @@ function parseArgs(a: List[String]): Options
                 usage("argument --timeout: expected one argument")
             case parseInt(a[i]) of
                 Ok(n):
-                    if n.value <= 0 then
+                    if n <= 0 then
                         usage("argument --timeout: expected a positive number of seconds")
-                    o.timeout := n.value
+                    o.timeout := n
                 Err(_):
                     usage("argument --timeout: expected a positive number of seconds")
             i := i + 1
@@ -240,8 +240,8 @@ procedure fatal(message: String)
 procedure forget(result: Checked)
     case result.env of
         Some(env):
-            env.value.checkers := [:]
-            env.value.constCheckers := [:]
+            env.checkers := [:]
+            env.constCheckers := [:]
         None:
             return
 
@@ -275,7 +275,7 @@ function buildTo(
     report(built.diagnostics, asJson: asJson)
     case built.executable of
         Some(exe):
-            writeExe(out, exe.value)
+            writeExe(out, exe)
             return true
         None:
             return false
@@ -284,27 +284,21 @@ function buildTo(
 procedure writeExe(out: String, exe: List[Byte])
     case create(out, mode: $1ED) of
         Ok(f):
-            case writeBytes(f.value, exe) of
+            case writeBytes(f, exe) of
                 Ok(_):
-                    _ := close(f.value)
+                    _ := close(f)
                 Err(e):
-                    fatal(e.error)
+                    fatal(e)
         Err(e):
-            fatal(e.error)
+            fatal(e)
 
 { The test blocks of a file. }
 function testsOf(file: SourceFile): List[TestBlock]
     var tests: List[TestBlock] := []
     for item in file.items do
-        case item of
-            Decl(d):
-                case d of
-                    TestBlock(t):
-                        add(var tests, t)
-                    else:
-                        pass
-            else:
-                pass
+        if item is Decl(d) then
+            if d is TestBlock(t) then
+                add(var tests, t)
     return tests
 
 type
@@ -369,15 +363,15 @@ function testFile(
         var code := 1
         case runFor(exe, ["{i}"], timeout: o.timeout, output: output) of
             Ok(c):
-                code := c.value
+                code := c
             Err(e):
-                fatal(e.error)
+                fatal(e)
         var text := ""
         case open(output) of
             Ok(f):
-                text := readAll(f.value).getOr("")
+                text := readAll(f).getOr("")
             Err(e):
-                fatal(e.error)
+                fatal(e)
         let ok := code = 0
         let timedOut := code = -14 and o.timeout > 0
         if timedOut then
@@ -410,9 +404,9 @@ function sourceFiles(
 ): List[String]
     case if units then unitFiles(path, recursive: recursive) else pstFiles(path, recursive: recursive) of
         Ok(files):
-            return files.value
+            return files
         Err(e):
-            fatal(e.error)
+            fatal(e)
             return []
 
 { The text of the file at `path`. }
@@ -420,14 +414,14 @@ function readSource(path: String): String
     var text := ""
     case open(path) of
         Ok(f):
-            case readAll(f.value) of
+            case readAll(f) of
                 Ok(t):
-                    text := t.value
+                    text := t
                 Err(e):
-                    fatal(e.error)
-            _ := close(f.value)
+                    fatal(e)
+            _ := close(f)
         Err(e):
-            fatal(e.error)
+            fatal(e)
     return text
 
 { Formats the files of `o.file` in place, or with `--check` only lists those that would
@@ -439,21 +433,21 @@ procedure fmtCommand(o: Options)
         let text := readSource(path)
         case format(text, file: path) of
             Ok(f):
-                if f.value <> text then
+                if f <> text then
                     writeln(path)
                     changed := true
                     if not o.check then
                         case create(path) of
                             Ok(out):
-                                case writeAll(out.value, text: f.value) of
+                                case writeAll(out, text: f) of
                                     Ok(_):
-                                        _ := close(out.value)
+                                        _ := close(out)
                                     Err(e):
-                                        fatal(e.error)
+                                        fatal(e)
                             Err(e):
-                                fatal(e.error)
+                                fatal(e)
             Err(ds):
-                report(ds.error, asJson: false)
+                report(ds, asJson: false)
                 failed := true
     if failed or (o.check and changed) then
         exit(1)
@@ -463,9 +457,9 @@ procedure testCommand(o: Options, stdDir: String)
     var dir := ""
     case tempDir() of
         Ok(d):
-            dir := d.value
+            dir := d
         Err(e):
-            fatal(e.error)
+            fatal(e)
     var passed := 0
     var failed := 0
     { The files that didn't compile: none of their tests ran. }
@@ -533,7 +527,7 @@ else if o.command = "mcp" then
             Ok(_):
                 serveMcp(units)
             Err(e):
-                fatal(e.error)
+                fatal(e)
 else if o.command = "fmt" then
     fmtCommand(o)
 else if o.command = "query" then
@@ -551,17 +545,17 @@ else if o.command = "query" then
         result := queryAt(o.filter, position: o.file, stdDir: stdDir, recursive: o.recursive)
     case result of
         Ok(text):
-            writeln(text.value)
+            writeln(text)
         Err(e):
-            fatal(e.error)
+            fatal(e)
 else if o.command = "index" then
     if not (isFile(o.file) or isDir(o.file)) then
         fatal("can't read '{o.file}'")
     case queryIndex(sourceFiles(o.file, recursive: o.recursive, units: true), stdDir: stdDir) of
         Ok(text):
-            writeln(text.value)
+            writeln(text)
         Err(e):
-            fatal(e.error)
+            fatal(e)
 else if o.command = "tokens" or o.command = "ast" then
     let text := readSource(o.file)
     var failed := false
@@ -575,9 +569,9 @@ else
     var dir := ""
     case tempDir() of
         Ok(d):
-            dir := d.value
+            dir := d
         Err(e):
-            fatal(e.error)
+            fatal(e)
     let exe := "{dir}/{stem(o.file)}"
     var code := 1
     if buildTo(
@@ -590,9 +584,9 @@ else
     ) then
         case run(exe, o.rest) of
             Ok(c):
-                code := c.value
+                code := c
             Err(e):
-                writelnErr("pst: error: {e.error}")
+                writelnErr("pst: error: {e}")
         _ := removeFile(exe)
     _ := removeDir(dir)
     exit(code)

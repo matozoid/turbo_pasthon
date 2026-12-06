@@ -51,7 +51,9 @@ reference; `pst query explain CODE` explains an error code.
 - A `function` has a result type and returns on every path (`E0501`); a routine without a
   result is a `procedure`. `if` and `case` used as values need an `else` (`E0602`).
 - `case x of` takes labels like `Red:`, `1..3:`, `'a'..'z':`, `"one":`, and union variants
-  with a binding: `Some(v):` (then `v.value`), `Err(e):` (then `e.error`).
+  with a binding: `Some(v):`, `Ok(v):` and `Err(e):` name the value itself. For one
+  variant write `if f() is Some(v) then`; an `if` expression without `else` gives an
+  `Option`.
 
 ## Calls
 

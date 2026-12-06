@@ -94,7 +94,7 @@ That is for "if there is a value, do X"
 (`case f() of Some(s): ... None: pass`); Emit.pst is full of it. A short form such as
 `if Some(s) := f() then` would cut many lines.
 
-Fixed: as SPEC §18a item 11 planned: `if f() is Some(s) then` (§9.1), with the names of `and` chains, and an `if` expression without `else`, which gives an `Option` (§9.3); `wrapper` records, whose field a `case` arm or `is` names directly (§4.4); and warning `W0802` from `pst check`, with a fix, for a `case` that only acts on one variant. Errors `E0809`, `E0810`, `E0811`. Cases `build.is`, `build.wrapper`, `check.is-errors`, `check.case-pass`. Left for a seed release: declaring `Some`, `Ok` and `Err` as wrappers and moving std and the compiler over (item 11).
+Fixed: as SPEC §18a item 11 planned: `if f() is Some(s) then` (§9.1), with the names of `and` chains, and an `if` expression without `else`, which gives an `Option` (§9.3); `wrapper` records, whose field a `case` arm or `is` names directly (§4.4); and warning `W0802` from `pst check`, with a fix, for a `case` that only acts on one variant. Errors `E0809`, `E0810`, `E0811`. Cases `build.is`, `build.wrapper`, `check.is-errors`, `check.case-pass`. After v0.7, which knew them, `Some`, `Ok` and `Err` became wrappers and std, the compiler and `lib/` moved over: 804 `.value`/`.error` reads dropped by a type-directed rewrite, 277 `case`s turned into `if ... is` by W0802's fix.
 
 ### #14 A record declared outside a `type` section gets a confusing error
 

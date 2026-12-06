@@ -99,7 +99,7 @@ function receive(): Option[String]
     while true do
         case readln() of
             Some(l):
-                let line := trim(l.value)
+                let line := trim(l)
                 if line = "" then
                     if frameSize >= 0 then
                         return read(frameSize)
@@ -358,7 +358,7 @@ function refAt(a: Analysis, path: String, params: JValue): Option[Ref]
             let pos := field(params, key: "position")
             let line := asInteger(field(pos, key: "line")).getOr(0) + 1
             let col := column(
-                t.value,
+                t,
                 line,
                 character: asInteger(field(pos, key: "character")).getOr(0),
             )
@@ -386,9 +386,9 @@ function firstLine(a: Analysis, file: String, span: Span): String
     case get(a.texts, file) of
         Some(t):
             var end := span.start
-            while end < length(t.value.chars) and t.value.chars[end] <> '\n' do
+            while end < length(t.chars) and t.chars[end] <> '\n' do
                 end := end + 1
-            let line := trim(sub(t.value, span.start, end: end))
+            let line := trim(sub(t, span.start, end: end))
             if startsWith(line, prefix: "export ") then
                 return slice(line, byteLen("export "), byteLen(line))
             return line
@@ -417,41 +417,29 @@ export function headOf(a: Analysis, sym: ref Symbol): String
         FieldDecl(d):
             head := "field {firstLine(a, sym.file, d.span)}"
         else:
-            case a.checked.env of
-                Some(env):
-                    case get(env.value.symTypes, sym.id) of
-                        Some(t):
-                            head := "{kind} {sym.name}: {show(t.value)}"
-                        None:
-                            pass
-                    case get(env.value.owner, sym.id) of
-                        Some(o):
-                            head := "{kind} {o.value.name}.{sym.name}"
-                        None:
-                            pass
-                None:
-                    pass
+            if a.checked.env is Some(env) then
+                if get(env.symTypes, sym.id) is Some(t) then
+                    head := "{kind} {sym.name}: {show(t)}"
+                if get(env.owner, sym.id) is Some(o) then
+                    head := "{kind} {o.name}.{sym.name}"
     return head
 
 { How hover shows a symbol: its declaration, then its documentation. }
 function hoverText(a: Analysis, sym: ref Symbol): String
     var text := "```pst\n{headOf(a, sym)}\n```"
-    case docOf(sym) of
-        Some(d):
-            text := "{text}\n\n{d.value}"
-        None:
-            pass
+    if docOf(sym) is Some(d) then
+        text := "{text}\n\n{d}"
     return text
 
 function hover(s: Server, path: String, params: JValue): String
     let a := analyze(s, path)
     case refAt(a, path, params: params) of
         Some(r):
-            if length(r.value.targets) = 0 then
+            if length(r.targets) = 0 then
                 return "null"
             let t := a.texts[path]
-            let contents := "\{\"kind\":\"markdown\",\"value\":{quote(hoverText(a, r.value.targets[0]))}}"
-            return "\{\"contents\":{contents},\"range\":{range(t, r.value.span)}}"
+            let contents := "\{\"kind\":\"markdown\",\"value\":{quote(hoverText(a, r.targets[0]))}}"
+            return "\{\"contents\":{contents},\"range\":{range(t, r.span)}}"
         None:
             return "null"
 
@@ -459,18 +447,15 @@ function hover(s: Server, path: String, params: JValue): String
 function definition(s: Server, path: String, params: JValue): String
     let a := analyze(s, path)
     var parts: List[String] := []
-    case refAt(a, path, params: params) of
-        Some(r):
-            for sym in r.value.targets do
-                if sym.span.isSome() and sym.file in a.texts then
-                    add(var parts, location(
-                        s,
-                        a.texts[sym.file],
-                        file: sym.file,
-                        span: sym.span.get(),
-                    ))
-        None:
-            pass
+    if refAt(a, path, params: params) is Some(r) then
+        for sym in r.targets do
+            if sym.span.isSome() and sym.file in a.texts then
+                add(var parts, location(
+                    s,
+                    a.texts[sym.file],
+                    file: sym.file,
+                    span: sym.span.get(),
+                ))
     return "[{join(parts, sep: ",")}]"
 
 { The type of a value the symbol names: a local's, a constant's, a field's, an enum
@@ -482,16 +467,13 @@ export function typeOfSym(env: ref Env, sym: ref Symbol): Option[Type]
         return Some(constType(env, sym))
     if isRoutine(sym.kind) then
         return Some(sig(env, sym).result)
-    case get(env.owner, sym.id) of
-        Some(o):
-            if sym.kind = Kind.EnumMember then
-                return Some(named(o.value, []))
-            if sym.kind = Kind.FieldSym then
-                for f in decl(env, o.value).fields do
-                    if f.name = sym.name then
-                        return Some(f.ty)
-        None:
-            pass
+    if get(env.owner, sym.id) is Some(o) then
+        if sym.kind = Kind.EnumMember then
+            return Some(named(o, []))
+        if sym.kind = Kind.FieldSym then
+            for f in decl(env, o).fields do
+                if f.name = sym.name then
+                    return Some(f.ty)
     return None
 
 { The declared types a type is made of: `ref Item` and `List[Item]` lead to `Item`. }
@@ -519,27 +501,21 @@ function typeDefinition(s: Server, path: String, params: JValue): String
     if a.checked.env.isNone() then
         return "[]"
     let env := a.checked.env.get()
-    case refAt(a, path, params: params) of
-        Some(r):
-            var syms: List[ref Symbol] := []
-            for sym in r.value.targets do
-                case typeOfSym(env, sym) of
-                    Some(t):
-                        typeSyms(t.value, var syms)
-                    None:
-                        pass
-            var seen: Set[Integer] := []
-            for sym in syms do
-                if sym.span.isSome() and sym.file in a.texts and not (sym.id in seen) then
-                    add(var seen, sym.id)
-                    add(var parts, location(
-                        s,
-                        a.texts[sym.file],
-                        file: sym.file,
-                        span: sym.span.get(),
-                    ))
-        None:
-            pass
+    if refAt(a, path, params: params) is Some(r) then
+        var syms: List[ref Symbol] := []
+        for sym in r.targets do
+            if typeOfSym(env, sym) is Some(t) then
+                typeSyms(t, var syms)
+        var seen: Set[Integer] := []
+        for sym in syms do
+            if sym.span.isSome() and sym.file in a.texts and not (sym.id in seen) then
+                add(var seen, sym.id)
+                add(var parts, location(
+                    s,
+                    a.texts[sym.file],
+                    file: sym.file,
+                    span: sym.span.get(),
+                ))
     return "[{join(parts, sep: ",")}]"
 
 function errorCount(a: Analysis): Integer
@@ -559,12 +535,9 @@ function occurrences(s: Server, path: String, params: JValue): Occurrences
   it was found in. }
 export function occurrencesOf(s: Server, first: Analysis, found: Option[Ref]): Occurrences
     var o := Occurrences(sym: None, std: false, refs: [], texts: [:], files: [], errors: 0)
-    case found of
-        Some(r):
-            if length(r.value.targets) > 0 and r.value.targets[0].span.isSome() then
-                o.sym := Some(r.value.targets[0])
-        None:
-            pass
+    if found is Some(r) then
+        if length(r.targets) > 0 and r.targets[0].span.isSome() then
+            o.sym := Some(r.targets[0])
     if o.sym.isNone() then
         return o
     let target := o.sym.get()
@@ -578,16 +551,13 @@ export function occurrencesOf(s: Server, first: Analysis, found: Option[Ref]): O
         o.errors := o.errors + errorCount(a)
         if a.checked.env.isNone() then
             continue
-        case defSym(a.checked.env.get(), target.file, target.span.get()) of
-            Some(sym):
-                for r in references(a.checked.resolved.checker.index, sym.value) do
-                    let key := "{r.file}:{r.span.start}"
-                    if not (key in seen) and r.file in a.texts then
-                        add(var seen, key)
-                        add(var o.refs, r)
-                        o.texts[r.file] := a.texts[r.file]
-            None:
-                pass
+        if defSym(a.checked.env.get(), target.file, target.span.get()) is Some(sym) then
+            for r in references(a.checked.resolved.checker.index, sym) do
+                let key := "{r.file}:{r.span.start}"
+                if not (key in seen) and r.file in a.texts then
+                    add(var seen, key)
+                    add(var o.refs, r)
+                    o.texts[r.file] := a.texts[r.file]
     return o
 
 function referencesTo(s: Server, path: String, params: JValue): String
@@ -671,7 +641,7 @@ function rename(s: Server, path: String, params: JValue): Result[String, String]
     case renamingOf(s, o, newName: newName) of
         Ok(r):
             var changes: List[String] := []
-            for file, refs in r.value.byFile do
+            for file, refs in r.byFile do
                 let t := o.texts[file]
                 var edits: List[String] := []
                 for u in refs do
@@ -679,7 +649,7 @@ function rename(s: Server, path: String, params: JValue): Result[String, String]
                 add(var changes, "{quote(uriFor(s, file))}:[{join(edits, sep: ",")}]")
             return Ok("\{\"changes\":\{{join(changes, sep: ",")}}}")
         Err(e):
-            return Err(e.error)
+            return Err(e)
 
 { ----------------------------------------------------------------------- signature help }
 
@@ -723,11 +693,8 @@ function callAt(tokens: List[Token], offset: Integer): Option[CallSite]
   call didn't parse, the routines of that name declared in the document's units. }
 function callees(a: Analysis, path: String, callee: Token): List[ref Symbol]
     let ix := a.checked.resolved.checker.index
-    case at(ix, path, callee.span.line, col: callee.span.col) of
-        Some(r):
-            return r.value.targets
-        None:
-            pass
+    if at(ix, path, callee.span.line, col: callee.span.col) is Some(r) then
+        return r.targets
     var out: List[ref Symbol] := []
     for u in a.checked.resolved.units do
         for sym in get(u.top, callee.text).getOr([]) do
@@ -786,13 +753,10 @@ function signatureInfo(a: Analysis, env: ref Env, sym: ref Symbol): Option[Strin
             text := "var {text}"
         if p.varargs then
             text := "..."
-        case p.default of
-            Some(d):
-                if sym.file in a.texts then
-                    let sp := exprSpan(d.value)
-                    text := "{text} := {sub(a.texts[sym.file], sp.start, end: sp.end)}"
-            None:
-                pass
+        if p.default is Some(d) then
+            if sym.file in a.texts then
+                let sp := exprSpan(d)
+                text := "{text} := {sub(a.texts[sym.file], sp.start, end: sp.end)}"
         let start := byteLen(label)
         label := "{label}{text}"
         add(var params, "\{\"label\":[{start},{byteLen(label)}]}")
@@ -800,23 +764,17 @@ function signatureInfo(a: Analysis, env: ref Env, sym: ref Symbol): Option[Strin
     if g.isFunction then
         label := "{label}: {show(g.result)}"
     var info := "\{\"label\":{quote(label)},\"parameters\":[{join(params, sep: ",")}]"
-    case docOf(sym) of
-        Some(d):
-            info := "{info},\"documentation\":\{\"kind\":\"markdown\",\"value\":{quote(d.value)}}"
-        None:
-            pass
+    if docOf(sym) is Some(d) then
+        info := "{info},\"documentation\":\{\"kind\":\"markdown\",\"value\":{quote(d)}}"
     return Some("{info}}")
 
 { The parameter an argument goes to: by name, or by position. }
 function activeParameter(env: ref Env, sym: ref Symbol, call: CallSite): Integer
     if call.named <> "" then
-        case callSig(env, sym) of
-            Some(g):
-                for i := 0 to length(g.value.params) - 1 do
-                    if g.value.params[i].name = call.named then
-                        return i
-            None:
-                pass
+        if callSig(env, sym) is Some(g) then
+            for i := 0 to length(g.params) - 1 do
+                if g.params[i].name = call.named then
+                    return i
     return call.index
 
 function signatureHelp(s: Server, path: String, params: JValue): String
@@ -836,14 +794,11 @@ function signatureHelp(s: Server, path: String, params: JValue): String
         Some(call):
             var infos: List[String] := []
             var active := 0
-            for sym in callees(a, path, callee: call.value.callee) do
-                case signatureInfo(a, env, sym: sym) of
-                    Some(info):
-                        if length(infos) = 0 then
-                            active := activeParameter(env, sym, call: call.value)
-                        add(var infos, info.value)
-                    None:
-                        pass
+            for sym in callees(a, path, callee: call.callee) do
+                if signatureInfo(a, env, sym: sym) is Some(info) then
+                    if length(infos) = 0 then
+                        active := activeParameter(env, sym, call: call)
+                    add(var infos, info)
             if length(infos) = 0 then
                 return "null"
             return "\{\"signatures\":[{join(infos, sep: ",")}],\"activeSignature\":0,\"activeParameter\":{active}}"
@@ -892,11 +847,8 @@ function usedUnits(a: Analysis, path: String): List[ref Unit]
     for u in a.checked.resolved.units do
         if u.path = path then
             for w in u.used do
-                case get(w) of
-                    Some(v):
-                        add(var out, v.value)
-                    None:
-                        pass
+                if get(w) is Some(v) then
+                    add(var out, v)
     return out
 
 { The routines the document sees: its own, and those its units export. }
@@ -985,13 +937,10 @@ procedure members(var c: Completions, a: Analysis, path: String, receiver: ref S
     if t.isNone() then
         return
     let ty := t.get()
-    case namedSym(ty) of
-        Some(owner):
-            for _, m in owner.value.members do
-                if m.kind = Kind.FieldSym and (m.exported or m.file = path) then
-                    offer(var c, a, sym: m, rank: "0")
-        None:
-            pass
+    if namedSym(ty) is Some(owner) then
+        for _, m in owner.members do
+            if m.kind = Kind.FieldSym and (m.exported or m.file = path) then
+                offer(var c, a, sym: m, rank: "0")
     for sym in acceptorsOf(a, path, ty: ty) do
         offer(var c, a, sym: sym, rank: "1")
 
@@ -1115,12 +1064,9 @@ export function completionsAt(s: Server, path: String, line, col: Integer): List
                 receiverSpan.line,
                 col: indent - lineStart + 1,
             )
-        case r of
-            Some(found):
-                if length(found.value.targets) > 0 then
-                    members(var c, a, path: path, receiver: found.value.targets[0])
-            None:
-                pass
+        if r is Some(found) then
+            if length(found.targets) > 0 then
+                members(var c, a, path: path, receiver: found.targets[0])
     else
         names(var c, analyze(s, path), path: path, offset: offset)
     return c.items
@@ -1197,11 +1143,8 @@ function documentSymbols(s: Server, path: String): String
             continue
         let sym := r.targets[0]
         var top := sym.kind in [Kind.TypeSym, Kind.TraitSym, Kind.ConstSym] or isRoutine(sym.kind)
-        case sym.node of
-            Signature(_):
-                top := false
-            else:
-                pass
+        if sym.node is Signature(_) then
+            top := false
         if top and sym.span.isSome() then
             add(var parts, documentSymbol(t.get(), sym))
     return "[{join(parts, sep: ",")}]"
@@ -1237,14 +1180,11 @@ function inlayHints(s: Server, path: String, params: JValue): String
             i := i + 1
         if i + 1 < length(t.chars) and t.chars[i] = ':' and t.chars[i + 1] <> '=' then
             continue
-        case get(env.symTypes, sym.id) of
-            Some(ty):
-                let shown := show(ty.value)
-                if shown <> "<error>" then
-                    let at := position(t, r.span.endLine, col: r.span.endCol)
-                    add(var parts, "\{\"position\":{at},\"label\":{quote(": {shown}")},\"kind\":1}")
-            None:
-                pass
+        if get(env.symTypes, sym.id) is Some(ty) then
+            let shown := show(ty)
+            if shown <> "<error>" then
+                let at := position(t, r.span.endLine, col: r.span.endCol)
+                add(var parts, "\{\"position\":{at},\"label\":{quote(": {shown}")},\"kind\":1}")
     { Inferred type arguments follow the routine's name: `largest[Integer](xs)`. }
     var seen: Set[Integer] := []
     for c in instancesIn(env) do
@@ -1333,18 +1273,15 @@ function semanticTokens(s: Server, path: String): String
         var mods := 0
         let k := ord(tok.kind)
         if tok.kind = TokenKind.Ident then
-            case get(refs, tok.span.start) of
-                Some(r):
-                    let sym := r.value.targets[0]
-                    ty := semType(env, sym)
-                    if r.value.isDef then
-                        mods := mods + 1
-                    if sym.kind in [Kind.ConstSym, Kind.LetSym, Kind.EnumMember] then
-                        mods := mods + 2
-                    if sym.file in std or sym.kind in [Kind.BuiltinType, Kind.BuiltinTrait] then
-                        mods := mods + 4
-                None:
-                    pass
+            if get(refs, tok.span.start) is Some(r) then
+                let sym := r.targets[0]
+                ty := semType(env, sym)
+                if r.isDef then
+                    mods := mods + 1
+                if sym.kind in [Kind.ConstSym, Kind.LetSym, Kind.EnumMember] then
+                    mods := mods + 2
+                if sym.file in std or sym.kind in [Kind.BuiltinType, Kind.BuiltinTrait] then
+                    mods := mods + 4
         else if k >= ord(TokenKind.KwAnd) and k <= ord(TokenKind.KwWhile) then
             ty := 11
         else if tok.kind in [TokenKind.IntLit, TokenKind.RealLit] then
@@ -1385,19 +1322,16 @@ function semanticTokens(s: Server, path: String): String
 function implementations(s: Server, path: String, params: JValue): String
     let first := analyze(s, path)
     var parts: List[String] := []
-    case refAt(first, path, params: params) of
-        Some(r):
-            if length(r.value.targets) > 0 then
-                let found := implementationsOf(s, first, sym: r.value.targets[0])
-                for at in found.syms do
-                    add(var parts, location(
-                        s,
-                        found.texts[at.file],
-                        file: at.file,
-                        span: at.span.get(),
-                    ))
-        None:
-            pass
+    if refAt(first, path, params: params) is Some(r) then
+        if length(r.targets) > 0 then
+            let found := implementationsOf(s, first, sym: r.targets[0])
+            for at in found.syms do
+                add(var parts, location(
+                    s,
+                    found.texts[at.file],
+                    file: at.file,
+                    span: at.span.get(),
+                ))
     return "[{join(parts, sep: ",")}]"
 
 { The types that satisfy the trait `sym`, or the routines that provide the trait routine
@@ -1411,13 +1345,10 @@ export function implementationsOf(s: Server, first: Analysis, sym: ref Symbol): 
         if sym.kind = Kind.TraitSym then
             target := Some(sym)
         else if isRoutine(sym.kind) and first.checked.env.isSome() then
-            case get(first.checked.env.get().owner, sym.id) of
-                Some(o):
-                    if o.value.kind = Kind.TraitSym then
-                        target := Some(o.value)
-                        member := Some(sym)
-                None:
-                    pass
+            if get(first.checked.env.get().owner, sym.id) is Some(o) then
+                if o.kind = Kind.TraitSym then
+                    target := Some(o)
+                    member := Some(sym)
     if target.isNone() then
         return out
     let tr := target.get()
@@ -1452,20 +1383,17 @@ export function implementationsOf(s: Server, first: Analysis, sym: ref Symbol): 
             let ty := r.targets[0]
             if not (decl(env, ty).kind in ["record", "enum", "union", "subrange"]) then
                 continue
-            case implementation(tc, ty, traitSym) of
-                Some(provided):
-                    var at := ty
-                    if member.isSome() then
-                        if index >= length(provided.value) then
-                            continue
-                        at := provided.value[index]
-                    let key := "{at.file}:{at.span.get().start}"
-                    if at.span.isSome() and at.file in a.texts and not (key in seen) then
-                        add(var seen, key)
-                        add(var out.syms, at)
-                        out.texts[at.file] := a.texts[at.file]
-                None:
-                    pass
+            if implementation(tc, ty, traitSym) is Some(provided) then
+                var at := ty
+                if member.isSome() then
+                    if index >= length(provided) then
+                        continue
+                    at := provided[index]
+                let key := "{at.file}:{at.span.get().start}"
+                if at.span.isSome() and at.file in a.texts and not (key in seen) then
+                    add(var seen, key)
+                    add(var out.syms, at)
+                    out.texts[at.file] := a.texts[at.file]
         { The checker refers to the environment, which keeps it: drop it, as the check does. }
         env.checkers := [:]
     return out
@@ -1495,13 +1423,10 @@ export function isCallable(a: Analysis, sym: ref Symbol): Boolean
 function prepareCallHierarchy(s: Server, path: String, params: JValue): String
     let a := analyze(s, path)
     var parts: List[String] := []
-    case refAt(a, path, params: params) of
-        Some(r):
-            for sym in r.value.targets do
-                if isCallable(a, sym) then
-                    add(var parts, callItem(s, a, sym))
-        None:
-            pass
+    if refAt(a, path, params: params) is Some(r) then
+        for sym in r.targets do
+            if isCallable(a, sym) then
+                add(var parts, callItem(s, a, sym))
     if length(parts) = 0 then
         return "null"
     return "[{join(parts, sep: ",")}]"
@@ -1511,18 +1436,12 @@ function itemSym(s: Server, params: JValue): Option[Pair[Analysis, ref Symbol]]
     let item := field(params, key: "item")
     let path := pathOf(asString(field(item, key: "uri")).getOr(""))
     let start := field(field(item, key: "selectionRange"), key: "start")
-    case parse("\{\"position\":{toText(start)}}") of
-        Ok(position):
-            let a := analyze(s, path)
-            case refAt(a, path, params: position.value) of
-                Some(r):
-                    for sym in r.value.targets do
-                        if isCallable(a, sym) then
-                            return Some(Pair(first: a, second: sym))
-                None:
-                    pass
-        Err(_):
-            pass
+    if parse("\{\"position\":{toText(start)}}") is Ok(position) then
+        let a := analyze(s, path)
+        if refAt(a, path, params: position) is Some(r) then
+            for sym in r.targets do
+                if isCallable(a, sym) then
+                    return Some(Pair(first: a, second: sym))
     return None
 
 { The routine of the check whose declaration holds the place, innermost first; None at
@@ -1542,22 +1461,19 @@ function callerAt(a: Analysis, file: String, offset: Integer): Option[ref Symbol
   the routine (or main body) they are in. }
 function incomingCalls(s: Server, params: JValue): String
     var parts: List[String] := []
-    case itemSym(s, params) of
-        Some(found):
-            for c in callersOf(s, target: found.value.second, from: fileOf(found.value.first)) do
-                let a := c.analysis
-                var item := ""
-                case c.sym of
-                    Some(caller):
-                        item := callItem(s, a, sym: caller.value)
-                    None:
-                        item := fileItem(s, a, file: c.file)
-                var ranges: List[String] := []
-                for sp in c.spans do
-                    add(var ranges, range(a.texts[c.file], sp))
-                add(var parts, "\{\"from\":{item},\"fromRanges\":[{join(ranges, sep: ",")}]}")
-        None:
-            pass
+    if itemSym(s, params) is Some(found) then
+        for c in callersOf(s, target: found.second, from: fileOf(found.first)) do
+            let a := c.analysis
+            var item := ""
+            case c.sym of
+                Some(caller):
+                    item := callItem(s, a, sym: caller)
+                None:
+                    item := fileItem(s, a, file: c.file)
+            var ranges: List[String] := []
+            for sp in c.spans do
+                add(var ranges, range(a.texts[c.file], sp))
+            add(var parts, "\{\"from\":{item},\"fromRanges\":[{join(ranges, sep: ",")}]}")
     return "[{join(parts, sep: ",")}]"
 
 { The instances of the generic `target` that the open documents and the units they use
@@ -1572,15 +1488,12 @@ export function instancesOf(s: Server, target: ref Symbol, from: String := ""): 
         if a.checked.env.isNone() then
             continue
         let env := a.checked.env.get()
-        case defSym(env, target.file, target.span.get()) of
-            Some(sym):
-                for i in instancesIn(env) do
-                    let key := "{i.file}:{i.span.start}"
-                    if i.sym.id = sym.value.id and not (key in seen) then
-                        add(var seen, key)
-                        add(var out, i)
-            None:
-                pass
+        if defSym(env, target.file, target.span.get()) is Some(sym) then
+            for i in instancesIn(env) do
+                let key := "{i.file}:{i.span.start}"
+                if i.sym.id = sym.id and not (key in seen) then
+                    add(var seen, key)
+                    add(var out, i)
     sort(var out, less: earlier)
     return out
 
@@ -1599,39 +1512,33 @@ export function callersOf(s: Server, target: ref Symbol, from: String := ""): Li
         let a := analyze(s, open)
         if a.checked.env.isNone() then
             continue
-        case defSym(a.checked.env.get(), target.file, target.span.get()) of
-            Some(sym):
-                for r in references(a.checked.resolved.checker.index, sym.value) do
-                    let key := "{r.file}:{r.span.start}"
-                    if r.isDef or key in seen or not (r.file in a.texts) then
-                        continue
-                    add(var seen, key)
-                    let caller := callerAt(a, r.file, offset: r.span.start)
-                    var group := r.file
-                    if caller.isSome() then
-                        group := "{caller.get().file}:{caller.get().span.get().start}"
-                    if not (group in slot) then
-                        slot[group] := length(out)
-                        add(var out, Calls(sym: caller, file: r.file, spans: [], analysis: a))
-                    add(var out[slot[group]].spans, r.span)
-            None:
-                pass
+        if defSym(a.checked.env.get(), target.file, target.span.get()) is Some(sym) then
+            for r in references(a.checked.resolved.checker.index, sym) do
+                let key := "{r.file}:{r.span.start}"
+                if r.isDef or key in seen or not (r.file in a.texts) then
+                    continue
+                add(var seen, key)
+                let caller := callerAt(a, r.file, offset: r.span.start)
+                var group := r.file
+                if caller.isSome() then
+                    group := "{caller.get().file}:{caller.get().span.get().start}"
+                if not (group in slot) then
+                    slot[group] := length(out)
+                    add(var out, Calls(sym: caller, file: r.file, spans: [], analysis: a))
+                add(var out[slot[group]].spans, r.span)
     return out
 
 { The routines the item's routine calls, each with the places it calls them. }
 function outgoingCalls(s: Server, params: JValue): String
     var parts: List[String] := []
-    case itemSym(s, params) of
-        Some(found):
-            let a := found.value.first
-            for c in calleesOf(a, caller: found.value.second) do
-                var ranges: List[String] := []
-                for sp in c.spans do
-                    add(var ranges, range(a.texts[c.file], sp))
-                let item := callItem(s, a, sym: c.sym.get())
-                add(var parts, "\{\"to\":{item},\"fromRanges\":[{join(ranges, sep: ",")}]}")
-        None:
-            pass
+    if itemSym(s, params) is Some(found) then
+        let a := found.first
+        for c in calleesOf(a, caller: found.second) do
+            var ranges: List[String] := []
+            for sp in c.spans do
+                add(var ranges, range(a.texts[c.file], sp))
+            let item := callItem(s, a, sym: c.sym.get())
+            add(var parts, "\{\"to\":{item},\"fromRanges\":[{join(ranges, sep: ",")}]}")
     return "[{join(parts, sep: ",")}]"
 
 { The routines declared in source that `caller` names in its declaration, each with the
@@ -1691,24 +1598,15 @@ function workspaceSymbols(s: Server, query: String): String
                 Kind.FieldSym,
                 Kind.EnumMember,
             ] or isRoutine(sym.kind)
-            case sym.node of
-                Signature(_):
-                    wanted := sym.file = r.file
-                else:
-                    pass
+            if sym.node is Signature(_) then
+                wanted := sym.file = r.file
             let key := "{r.file}:{r.span.start}"
             if wanted and not (key in seen) and matches(sym.name, query: query) then
                 add(var seen, key)
                 var container := ""
-                case a.checked.env of
-                    Some(env):
-                        case get(env.value.owner, sym.id) of
-                            Some(o):
-                                container := ",\"containerName\":{quote(o.value.name)}"
-                            None:
-                                pass
-                    None:
-                        pass
+                if a.checked.env is Some(env) then
+                    if get(env.owner, sym.id) is Some(o) then
+                        container := ",\"containerName\":{quote(o.name)}"
                 let where := location(s, a.texts[r.file], file: r.file, span: r.span)
                 add(
                     var parts,
@@ -1783,11 +1681,11 @@ function formatting(s: Server, uri: String): String
     let path := pathOf(uri)
     case get(s.texts, path) of
         Some(text):
-            case format(text.value, file: path) of
+            case format(text, file: path) of
                 Ok(f):
-                    if f.value = text.value then
+                    if f = text then
                         return "[]"
-                    let edit := "\{\"range\":{wholeRange(textOf(text.value))},\"newText\":{quote(f.value)}}"
+                    let edit := "\{\"range\":{wholeRange(textOf(text))},\"newText\":{quote(f)}}"
                     return "[{edit}]"
                 Err(_):
                     return "[]"
@@ -1798,12 +1696,9 @@ function formatting(s: Server, uri: String): String
 function foldersOf(j: JValue): List[String]
     var out: List[String] := []
     for f in items(j) do
-        case asString(field(f, key: "uri")) of
-            Some(uri):
-                if startsWith(uri.value, prefix: "file://") then
-                    add(var out, PosixPaths.normalize(pathOf(uri.value)))
-            None:
-                pass
+        if asString(field(f, key: "uri")) is Some(uri) then
+            if startsWith(uri, prefix: "file://") then
+                add(var out, PosixPaths.normalize(pathOf(uri)))
     return out
 
 { Handles one message. }
@@ -1817,11 +1712,8 @@ procedure handle(var s: Server, m: JValue)
         if s.root = "" then
             s.folders := foldersOf(field(params, key: "workspaceFolders"))
             if length(s.folders) = 0 then
-                case asString(field(params, key: "rootUri")) of
-                    Some(root):
-                        s.folders := [PosixPaths.normalize(pathOf(root.value))]
-                    None:
-                        pass
+                if asString(field(params, key: "rootUri")) is Some(root) then
+                    s.folders := [PosixPaths.normalize(pathOf(root))]
         respond(id, result: capabilities())
     else if method = "workspace/didChangeWorkspaceFolders" then
         if s.root = "" then
@@ -1893,9 +1785,9 @@ procedure handle(var s: Server, m: JValue)
     else if method = "textDocument/rename" then
         case rename(s, pathOf(uri), params: params) of
             Ok(edit):
-                respond(id, result: edit.value)
+                respond(id, result: edit)
             Err(e):
-                respondError(id, code: -32803, message: e.error)
+                respondError(id, code: -32803, message: e)
     else if method = "textDocument/completion" then
         respond(id, result: completion(s, pathOf(uri), params: params))
     else if method = "textDocument/signatureHelp" then
@@ -1917,11 +1809,11 @@ export procedure serve(stdDir: String, root: String := "")
     while true do
         case receive() of
             Some(body):
-                case parse(body.value) of
+                case parse(body) of
                     Ok(m):
-                        handle(var s, m: m.value)
+                        handle(var s, m: m)
                     Err(e):
-                        respondError(JNull(), code: -32700, message: e.error)
+                        respondError(JNull(), code: -32700, message: e)
             None:
                 break
     if s.down then
