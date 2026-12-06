@@ -710,10 +710,12 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
   Not annotated: local variables, `let`s and statements. Nothing reads them, neither
   generators nor reflection, and marks inside a routine's body would start to read as
   code that changes what it does.
-- **Names:** an annotation is found as a routine is: by `uses`, unqualified, or with
-  its unit (`Json.key("x")`) when two units export one of the same name. A library
-  names its own so they read without the unit: `jsonKey`, `xmlAttribute`. An
-  annotation can't have a keyword's name.
+- **Names:** annotations have a namespace of their own: where the parser knows an
+  annotation stands, only annotations are looked up, so an annotation `range` and a
+  function `range` don't clash, and hover says which one a name is. An annotation is
+  found by `uses`, unqualified, or with its unit (`Json.key("x")`) when two units
+  export one of the same name. A library names its own so they read without the unit:
+  `jsonKey`, `xmlAttribute`. An annotation can't have a keyword's name.
 - **Data, never code:** nothing runs in the compiler (no macros, §17), and an
   annotation changes no meaning by itself. What reads it: the compiler, for the few
   it knows (`deprecated` gives a warning where the declaration is used); generators,
@@ -725,8 +727,19 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
 - **One way to say it:** #33's tags become annotations (`jsonKey`, `xmlAttribute`), its
   `reflect[Order]()` declarations become the `reflect` annotation, and its phase 2 item "marks and tags as syntax" is
   this issue.
-- **Tools:** hover shows an annotation's declaration and argument values; completion
-  offers the annotations that may go there; rename and references include them.
+- **Tools:** hover shows an annotation's declaration, its doc comment and argument
+  values; completion offers the annotations that may go there; rename and references
+  include them. An annotation's doc comment says what reads it and what that does
+  (`get`: "a route of the service; tools/Serve generates it"), since that lives in a
+  generator or library, not in the annotation. `pst query annotated get` lists every
+  declaration with an annotation, with its arguments (every route of a service at
+  once), and the MCP server has the same.
+- **For agents and people coming from other languages,** each likely mistake gets an
+  error of its own with a fix, not a parse error: `@get("/x")` (Java, Kotlin, Python)
+  and `[Get("/x")]` (C#, Delphi) are rewritten to `get("/x")`; an annotation on a line
+  above a routine or test at a program's top level, which parses as a call, is
+  reported as such ("annotations here go on the routine's line") with a fix that moves
+  it there; an annotation where its `on` doesn't allow it names the kinds it allows.
 - **Considered and not taken:** a prefix (`@get(...)`, as Java ended up with) or
   brackets above the declaration (`[Get(...)]`, Delphi's and C#'s): both are syntax
   that modifiers don't need here. Pascal's trailing directives (Delphi's `function F:
