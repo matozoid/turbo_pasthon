@@ -195,7 +195,7 @@ That costs memory and time only in checked builds.
 
 ### #26 A list's buffer is freed twice: "corrupted double-linked list" at exit
 
-bug · reported 2026-12-06, did · fixed
+bug · reported 2026-12-06, did · fixed in c3c42e4
 
 A program of safe code (no `unsafe`, no C library) aborts in a checked build when it
 exits: glibc reports `corrupted double-linked list` from `free`, called by `rt_free`
@@ -241,7 +241,7 @@ of 1.
 
 ### #22 `Cairo` and `Curl` hand out C handles that can be freed twice
 
-library · reported 2026-12-05 · fixed
+library · reported 2026-12-05 · fixed in 3e79d38
 
 `Surface`, `Image` (`lib/cairo/Cairo.pst`), `Net` and `Response` (`lib/curl/Curl.pst`)
 are ordinary records holding C pointers, freed by hand with `destroy(s)` or
@@ -259,7 +259,7 @@ surface that `present` showed last, since GTK draws it later.
 
 ### #23 `Curl` never frees its multi handle and can't cancel a download
 
-library · reported 2026-12-05 · fixed
+library · reported 2026-12-05 · fixed in 3e79d38
 
 Nothing calls `curl_multi_cleanup` for the handle that `newNet` makes, and a transfer
 that `get` started can only run to its end or its timeout (120 s).
@@ -269,7 +269,7 @@ Fixed: `Net`'s destroy hook ends the downloads still running and calls
 
 ### #24 `Curl` loses what went wrong
 
-library · reported 2026-12-05 · fixed
+library · reported 2026-12-05 · fixed in 3e79d38
 
 A download that fails gives a `Response` with `status` 0 and nothing else: curl's result
 code (`CurlMsg.code`) is dropped. The results of `curl_easy_setopt`,
@@ -281,7 +281,7 @@ response from the next `poll`; `newNet` panics if `curl_multi_init` gives null.
 
 ### #25 The libraries have no tests
 
-library · reported 2026-12-05 · fixed
+library · reported 2026-12-05 · fixed in 3e79d38
 
 `Curl`, `Cairo` and `Gtk` have no `test` blocks, and no case in `tests/cases` uses them. `Cairo` can be tested by drawing and reading the pixels back; `Gtk`
 has `newUi(offscreen: true)` and `simulate...` routines made for it; `Curl` can fetch a
@@ -294,7 +294,7 @@ and runs the tests under `xvfb-run`.
 
 ### #12 `pst test` on a unit that doesn't compile ends with "0 passed, 0 failed"
 
-tooling · reported 2026-12-05, did · fixed
+tooling · reported 2026-12-05, did · fixed in 3a6ed08
 
 It prints that after the errors (exit code 1). A script that reads the last line takes it for a run without
 failures: did's test script lost 39 tests that way without a word (2026-12-05). The
