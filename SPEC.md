@@ -923,7 +923,18 @@ procedure name[TypeParams](params)
 - Calling a function and ignoring its result is an error (`E0502`); assign it to `_` (§7.9).
 
 ### 6.2 Parameters
-- `x: T`: by value, immutable inside the body.
+- `x: T`: by value. As in Pascal, it is a variable of the routine: it starts as the
+  argument, and the routine may assign it or pass it as `var`; the caller never sees the
+  change, since values are copied (§11). A routine that changes its argument needs no
+  second name:
+  ```pascal
+  function withVertex(graph: Graph, way: Way): Graph
+      replace(var graph, way)
+      return graph
+  ```
+  `ensures` means the values passed, so a routine may not change a parameter that its
+  `ensures` names (`E0342`). A lambda's parameters can't be changed (`E0340`): it has no
+  statements.
 - `var x: T`: by reference, mutable; the caller sees changes.
 - Default values: `sep: String := ", "`. Only trailing parameters may have defaults.
 - **Parameter groups** (Pascal style): `a, b: T` declares several parameters with one type.
@@ -2346,8 +2357,9 @@ already has a lexical error are not reported.
 | `E0320` | no such field |
 | `E0321` | field private to its unit |
 | `E0330` | constructing a record with private fields outside its unit |
-| `E0340` | assignment to a `let`, a non-`var` parameter, a loop variable, a binding, or a constant |
+| `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, or a constant |
 | `E0341` | `var` argument that isn't a mutable place |
+| `E0342` | change of a value parameter that the routine's `ensures` names (§6.2) |
 | `E0350` | `for ... in` over something not iterable |
 | `E0420` | trait used as the type of a value |
 | `E0421` | interpolated value isn't `Printable` |

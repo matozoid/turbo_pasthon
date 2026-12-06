@@ -58,6 +58,13 @@ function withVertex(graph: Graph, way: Way): Graph
   "change `x` itself"). A copy whose source is still read after it (a cursor `var i :=
   start` with `start` used later) is not flagged. did moves over the same way.
 
+Step 1 done (2026-12-06): the checker lets a routine assign a value parameter and pass
+it as `var` (a lambda's parameters stay immutable), with `E0342` for one that `ensures`
+names; the code generator gives a changed parameter of a managed type its own
+reference on entry, released on exit, so the first change copies what the caller still
+holds. SPEC §6.2; cases `build.value-params` (under valgrind) and `check.value-params`.
+Open: the migration, once a seed release knows it.
+
 ### #32 One wait for everything a program waits on
 
 library · request · from SPEC §18a, moved here 2026-12-06

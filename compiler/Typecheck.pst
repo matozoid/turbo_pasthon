@@ -208,6 +208,9 @@ type
         export checkers: Map[String, ref TC]
         export constCheckers: Map[String, ref TC]
         busy: Set[Integer]
+        { The value parameters that their routine changes, by id: the code generator gives
+          each its own reference (SPEC §6.2). }
+        export changedParams: Set[Integer]
         satCache: Map[String, Boolean]
         { Enum members, fields, trait routines, by id: the type that declares them. }
         export owner: Map[Integer, ref Symbol]
@@ -264,6 +267,8 @@ type
         capturing: Set[Integer]
         inDefer: Boolean
         inEnsures: Boolean
+        { The ids of the parameters that the routine's `ensures` names. }
+        ensured: Set[Integer]
         { While checking the target of `c[k] := v`: `v`, for a `set` operator routine. }
         setting: Option[Expr]
         { Whether the target just checked became a call to `set`. }
@@ -604,6 +609,7 @@ function newEnv(c: ref Checker, units: List[ref Unit]): ref Env
         elemVar: newSymbol(c, Kind.TypeParamSym, "T", span: None, file: "", unitName: "System"),
         symTypes: [:],
         calls: [],
+        changedParams: [],
     ))
     for u in units do
         for item in u.parsed.file.items do
@@ -639,6 +645,7 @@ function newTC(env: ref Env, u: ref Unit): ref TC
         capturing: [],
         inDefer: false,
         inEnsures: false,
+        ensured: [],
         setting: None,
         setDone: false,
         newArgs: [],
@@ -1806,6 +1813,7 @@ procedure routine(tc: ref TC, r: Routine)
     tc.inUnsafe := r.isUnsafe
     for e in r.pre do
         _ := check(tc, e, booleanT())
+    tc.ensured := []
     tc.inEnsures := true
     for e in r.post do
         _ := check(tc, e, booleanT())
@@ -2234,6 +2242,8 @@ function stmt(tc: ref TC, s: Stmt): Boolean
                 let why := immutable(tc, a.target)
                 if why <> "" then
                     fail(tc, exprSpan(a.target), "E0340", "can't assign to {why}")
+                else
+                    paramChange(tc, a.target)
                 _ := check(tc, a.value, t)
         Discard(d):
             _ := value(tc, d.value, noType())
@@ -2970,6 +2980,10 @@ type
 { The type of `e`. `expected` is a hint: literals and empty collections take it, and
   calls use it to infer type arguments. It is not checked here. }
 function expr(tc: ref TC, e: Expr, expected: Type): Type
+    if tc.inEnsures and e is Name(n) then
+        if refAt(tc, n.span) is Some(r) and length(r.targets) = 1 then
+            if r.targets[0].kind = Kind.ParamSym then
+                add(var tc.ensured, r.targets[0].id)
     var t := errorT()
     case e of
         IntLit(x):
@@ -4967,6 +4981,8 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
                 let why := immutable(tc, a.expr)
                 if why <> "" then
                     fail(tc, exprSpan(a.expr), "E0341", "can't pass {why} as 'var'")
+                else
+                    paramChange(tc, a.expr)
                 if tryIn(a.expr) is Some(ts) then
                     fail(
                         tc,
@@ -5207,6 +5223,35 @@ function throughRef(tc: ref TC, e: Expr): Boolean
     return isRefT(getOr(tc.types, exprId(e), default: noType()))
 
 { "" if `e` is a place that may be changed; otherwise what it is. }
+{ Notes a change of the place `e`: when it changes a value parameter, records it in
+  `changedParams`, or gives E0342 if the routine's `ensures` names it (there it means the
+  value passed). }
+procedure paramChange(tc: ref TC, e: Expr)
+    case e of
+        Paren(p):
+            paramChange(tc, p.inner)
+        Name(n):
+            if refAt(tc, n.span) is Some(r) and length(r.targets) = 1 then
+                let s := r.targets[0]
+                if s.kind = Kind.ParamSym and s.node is Param(p) and not p.isVar then
+                    if s.id in tc.ensured then
+                        fail(
+                            tc,
+                            n.span,
+                            "E0342",
+                            "can't change parameter '{s.name}': 'ensures' names it, and means the value passed",
+                        )
+                    else
+                        add(var tc.env.changedParams, s.id)
+        FieldAccess(f):
+            if staticOwner(tc, f.target).isNone() and not throughRef(tc, f.target) then
+                paramChange(tc, f.target)
+        Index(ix):
+            if not throughRef(tc, ix.target) then
+                paramChange(tc, ix.target)
+        else:
+            pass
+
 function immutable(tc: ref TC, e: Expr): String
     case e of
         Paren(p):
@@ -5224,10 +5269,9 @@ function immutable(tc: ref TC, e: Expr): String
             if s.kind = Kind.VarSym then
                 return ""
             if s.kind = Kind.ParamSym then
-                if s.node is Param(p) then
-                    if p.isVar then
-                        return ""
-                return "parameter '{s.name}' (it isn't 'var')"
+                if own then  { a lambda's: it has no statements }
+                    return "lambda parameter '{s.name}'"
+                return ""  { a routine's value parameter is one of its variables (SPEC §6.2) }
             if s.kind = Kind.LetSym then
                 return "let binding '{s.name}' (declare it with 'var')"
             if s.kind = Kind.LoopVar then
