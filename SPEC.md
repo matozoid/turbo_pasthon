@@ -1459,8 +1459,9 @@ external "libm.so.6"
 - In std and `lib/`, each shared library has one unit that declares what is used of it,
   exported, and every other unit uses that one instead of declaring its own: `LibC` for
   `libc.so.6`, `Math` for `libm.so.6`, `Cairo` for `libcairo.so.2`, and `Glib`,
-  `GObject`, `GdkPixbuf`, `Gdk` and `Gtk` for GTK's, all in `lib/gtk3/`. A program
-  declares what it needs itself, or uses those units.
+  `GObject`, `GdkPixbuf`, `Gdk` and `Gtk` for GTK's, all in `lib/gtk3/`. Libraries
+  that are used together share a directory, one unit each: GTK's in `lib/gtk3/`. A
+  program declares what it needs itself, or uses those units.
 - Only Pasthon calling C, and C calling back (§10.3), are supported. pst doesn't build
   libraries for C to call, and doesn't link static C libraries (`.a`, `.o`).
 

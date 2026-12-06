@@ -410,15 +410,25 @@ and `PangoCairo` (`libpangocairo-1.0.so.0`: drawing a layout with a `Cairo` surf
 Cairo's own text calls lay out nothing and handle few scripts. Uses: labels on maps
 (did draws street names), charts, generated images and PDFs, custom GTK widgets.
 
-### #50 `Sdl`: windows, input and audio for games, on SDL2
+### #50 `Sdl2` and its companions: games and media, on SDL2
 
 library · request · reported 2026-12-06
 
-A library on SDL2 (`libSDL2-2.0.so.0`), in `lib/sdl2`: a window with a renderer or
-a pixel buffer, keyboard, mouse, gamepad and touch events as values (polled, as `Gtk`'s
-are), audio output from a buffer the program fills, and timing. Uses: games, emulators,
-visualizations and media tools, where GTK's widgets aren't wanted. A source for #32's
-`wait`.
+SDL2 and the libraries made to go with it, together in `lib/sdl2` as GTK's are in
+`lib/gtk3`, one unit per shared library:
+
+- `Sdl2` (`libSDL2-2.0.so.0`): a window with a renderer or a pixel buffer, keyboard,
+  mouse, gamepad and touch events as values (polled, as `Gtk`'s are), audio output
+  from a buffer the program fills, and timing. A source for #32's `wait`.
+- `Sdl2Image` (`libSDL2_image-2.0.so.0`): loading PNG, JPEG, WebP and other images into
+  surfaces and textures.
+- `Sdl2Mixer` (`libSDL2_mixer-2.0.so.0`): sound effects and music (WAV, OGG, MP3, FLAC,
+  MOD) mixed on channels, with volume and fades.
+- `Sdl2Ttf` (`libSDL2_ttf-2.0.so.0`): drawing text with TrueType and OpenType fonts.
+- `Sdl2Net` (`libSDL2_net-2.0.so.0`), only if `Net` (#43) doesn't cover a game's needs.
+
+Uses: games, emulators, visualizations and media tools, where GTK's widgets aren't
+wanted.
 
 ### #51 `Proj`: coordinate transformations, on PROJ
 
@@ -448,6 +458,53 @@ a zip, tar, tar.gz or 7z file (name, size, time, mode, contents) and writing zip
 tar files. Uses: installers and packages (the remote units of §3.5 could fetch
 archives), backups, file formats that are zip inside (OpenDocument, EPUB, JAR,
 KMZ).
+
+### #54 `Sdl3` and its companions: SDL3
+
+library · request · reported 2026-12-06
+
+SDL3 and its companion libraries, together in `lib/sdl3`, one unit per shared library,
+as #50 has them for SDL2. SDL3 is SDL's current line; SDL2 gets fixes only. They differ
+enough to be units of their own rather than one unit over both: SDL3 renames most
+calls, gives errors as `false` returns, adds a GPU API, properties, storage, file and
+camera access, and its audio streams replace SDL2's callback.
+
+- `Sdl3` (`libSDL3.so.0`): windows, the 2D renderer, the GPU API, events (polled, as
+  `Gtk`'s are), audio streams, gamepads, timing. A source for #32's `wait`.
+- `Sdl3Image` (`libSDL3_image.so.0`), `Sdl3Mixer` (`libSDL3_mixer.so.0`) and `Sdl3Ttf`
+  (`libSDL3_ttf.so.0`): as their SDL2 versions in #50; all three have stable 3.x
+  releases.
+- `Sdl3Net` (`libSDL3_net.so.0`): only once it has a stable release, and only if `Net`
+  (#43) doesn't cover a game's needs.
+
+Ubuntu 24.04, which CI runs on, doesn't package SDL3 as far as I know, so its tests
+need SDL3 built or a later Ubuntu. Which of #50 and #54 to do first is open: SDL2 runs
+everywhere today, SDL3 is where new programs go.
+
+### #55 Qt, through a C layer
+
+library · request · reported 2026-12-06
+
+Qt is C++ and has no C interface, and Pasthon only calls C (SPEC §10): its classes are
+C++ name-mangled symbols, vtables and object layouts that depend on the compiler,
+signals and slots come from moc, and much of the API is subclassing (`QWidget` with
+overridden virtual methods) and templates. None of it can be declared in an `external`
+block. The ways to it:
+
+1. **Calling the C++ symbols directly:** tied to one compiler's ABI, broken by each Qt
+   release, and no subclassing. Not done.
+2. **An existing C layer:** DOtherSide (a C library over QML/Qt Quick, as Nim uses
+   Qt): the UI in QML, the program's logic and models behind it through calls and
+   callbacks, which fits Pasthon's model. One unit for its `.so` in `lib/qt6`. It isn't
+   packaged in Ubuntu as far as I know, and Qt Widgets stay out of reach.
+3. **Our own C glue over Qt Widgets:** a C++ library that exposes the widgets,
+   layouts and signals as C functions and callbacks, built with a C++ compiler and
+   shipped as its own `.so` in `lib/qt6`, with a unit over it shaped as `Gtk` (as Go's
+   miqt binds Qt). The most work, and CI needs a C++ toolchain and Qt's development
+   packages.
+
+Plan: 2 first, to try Qt cheaply; 3 if Qt is to stay. Not urgent: `Gtk` covers native
+desktop programs.
 
 ## Closed
 
