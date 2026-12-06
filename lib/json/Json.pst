@@ -3,7 +3,12 @@ unit Json
 { JSON (RFC 8259): parse text into a `JValue`, write one back, and read its parts.
   A number keeps its text, since `Real` has no code generation yet; `asInteger` reads it. }
 
-uses Strings
+uses Strings, C
+
+{ The byte at offset `i` of `s`, which must be less than `byteLen(s)`. The hot loops
+  (`skipSpace`, `digits`, `text`) read through the pointer themselves. }
+unsafe function byteAt(s: String, i: Integer): Integer
+    return Integer(deref(cast[Ptr[Byte]](toCString(s)) + i))
 
 type
     export JNull = record
@@ -32,8 +37,13 @@ type
     export JValue = JNull | JBool | JNumber | JString | JArray | JObject
 
     { The parser's state: the text's characters and the position in them. }
+    { Reads the UTF-8 bytes of `text`: every byte that JSON gives a meaning is ASCII, so
+      strings and numbers are taken from the text as slices between such bytes. }
     Reader = record
-        cs: List[Char]
+        text: String
+        { The text's length in bytes. }
+        size: Integer
+        { A byte offset. }
         pos: Integer
         { Arrays and objects open around the position. }
         depth: Integer
@@ -157,71 +167,86 @@ export function toText(j: JValue): String
 
 { ----------------------------------------------------------------------- parsing }
 
-{ The character at the reader's position, or NUL at the end. }
-function peek(r: Reader): Char
-    if r.pos < length(r.cs) then
-        return r.cs[r.pos]
-    return Char(0)
+{ The byte at the reader's position, or -1 at the end. }
+function peek(r: Reader): Integer
+    if r.pos < r.size then
+        return byteAt(r.text, r.pos)
+    return -1
 
 function atEnd(r: Reader): Boolean
-    return r.pos >= length(r.cs)
+    return r.pos >= r.size
 
-procedure skipSpace(var r: Reader)
-    while not atEnd(r) do
-        let c := peek(r)
-        if c <> ' ' and c <> '\t' and c <> '\n' and c <> '\r' then
+function isDigitByte(b: Integer): Boolean
+    return b >= ord('0') and b <= ord('9')
+
+unsafe procedure skipSpace(var r: Reader)
+    let p := cast[Ptr[Byte]](toCString(r.text))
+    var i := r.pos
+    while i < r.size do
+        let b := Integer(deref(p + i))
+        if b <> ord(' ') and b <> ord('\t') and b <> ord('\n') and b <> ord('\r') then
             break
-        r.pos := r.pos + 1
+        i := i + 1
+    r.pos := i
 
+{ `what`, with where: the offset in characters, as the text is a `String`. }
 function failure(r: Reader, what: String): String
     if atEnd(r) then
         return "{what} at the end of the text"
-    return "{what} at offset {r.pos}"
+    var at := r.pos
+    while at > 0 and byteAt(r.text, at) >= $80 and byteAt(r.text, at) < $C0 do
+        at := at - 1  { the start of the character }
+    return "{what} at offset {charCount(slice(r.text, 0, at))}"
 
-function hexValue(c: Char): Integer
-    if isDigit(c) then
-        return ord(c) - ord('0')
-    if c >= 'a' and c <= 'f' then
-        return ord(c) - ord('a') + 10
-    if c >= 'A' and c <= 'F' then
-        return ord(c) - ord('A') + 10
+function hexValue(b: Integer): Integer
+    if isDigitByte(b) then
+        return b - ord('0')
+    if b >= ord('a') and b <= ord('f') then
+        return b - ord('a') + 10
+    if b >= ord('A') and b <= ord('F') then
+        return b - ord('A') + 10
     return -1
 
 { Reads `word` (`true`, `false` or `null`). }
-function literal(var r: Reader, word: String): Result[Integer, String]
+function literal(var r: Reader, word: String): Result[JValue, String]
     for c in word do
-        if peek(r) <> c then
+        if peek(r) <> ord(c) then
             return Err(failure(r, "expected '{word}'"))
         r.pos := r.pos + 1
-    return Ok(0)
+    if word = "null" then
+        return Ok(JNull())
+    return Ok(JBool(value: word = "true"))
 
-function digits(var r: Reader): Result[Integer, String]
-    if not isDigit(peek(r)) then
-        return Err(failure(r, "expected a digit"))
-    while isDigit(peek(r)) do
-        r.pos := r.pos + 1
-    return Ok(0)
+{ Reads one or more digits; false if there is none. }
+unsafe function digits(var r: Reader): Boolean
+    if not isDigitByte(peek(r)) then
+        return false
+    let p := cast[Ptr[Byte]](toCString(r.text))
+    var i := r.pos
+    while i < r.size and isDigitByte(Integer(deref(p + i))) do
+        i := i + 1
+    r.pos := i
+    return true
 
 function number(var r: Reader): Result[JValue, String]
     let start := r.pos
-    if peek(r) = '-' then
+    if peek(r) = ord('-') then
         r.pos := r.pos + 1
-    if peek(r) = '0' then
+    if peek(r) = ord('0') then
         r.pos := r.pos + 1
-    else
-        _ := try digits(var r)
-    if peek(r) = '.' then
+    else if not digits(var r) then
+        return Err(failure(r, "expected a digit"))
+    if peek(r) = ord('.') then
         r.pos := r.pos + 1
-        _ := try digits(var r)
-    if peek(r) = 'e' or peek(r) = 'E' then
+        if not digits(var r) then
+            return Err(failure(r, "expected a digit"))
+    if peek(r) = ord('e') or peek(r) = ord('E') then
         r.pos := r.pos + 1
-        if peek(r) = '+' or peek(r) = '-' then
+        if peek(r) = ord('+') or peek(r) = ord('-') then
             r.pos := r.pos + 1
-        _ := try digits(var r)
-    var parts: List[String] := []
-    for i := start to r.pos - 1 do
-        add(var parts, toString(r.cs[i]))
-    return Ok(JNumber(text: join(parts)))
+        if not digits(var r) then
+            return Err(failure(r, "expected a digit"))
+    return Ok(JNumber(text: slice(r.text, start, r.pos)))
 
 { Reads the four hex digits of a `\u` escape. }
 function hex4(var r: Reader): Result[Integer, String]
@@ -234,44 +259,54 @@ function hex4(var r: Reader): Result[Integer, String]
         r.pos := r.pos + 1
     return Ok(n)
 
-{ Reads a string, from its opening quote. }
-function text(var r: Reader): Result[String, String]
+{ Reads a string, from its opening quote. A run of characters without escapes is one
+  slice of the text; only escapes make pieces to join. }
+unsafe function text(var r: Reader): Result[String, String]
+    let p := cast[Ptr[Byte]](toCString(r.text))
     r.pos := r.pos + 1
     var parts: List[String] := []
     while true do
-        if atEnd(r) then
+        let start := r.pos
+        var i := start
+        var b := -1
+        while i < r.size do
+            b := Integer(deref(p + i))
+            if b < $20 or b = ord('"') or b = ord('\\') then
+                break
+            i := i + 1
+        if i = r.size then
+            b := -1
+        r.pos := i
+        if r.pos > start then
+            add(var parts, slice(r.text, start, r.pos))
+        if b < 0 then
             return Err(failure(r, "unterminated string"))
-        let c := peek(r)
-        r.pos := r.pos + 1
-        if c = '"' then
-            break
-        if ord(c) < $20 then
-            r.pos := r.pos - 1
+        if b < $20 then
             return Err(failure(r, "control character in a string"))
-        if c <> '\\' then
-            add(var parts, toString(c))
-            continue
+        r.pos := r.pos + 1
+        if b = ord('"') then
+            break
         let e := peek(r)
         r.pos := r.pos + 1
-        if e = '"' or e = '\\' or e = '/' then
-            add(var parts, toString(e))
-        else if e = 'n' then
+        if e = ord('"') or e = ord('\\') or e = ord('/') then
+            add(var parts, toString(Char(e)))
+        else if e = ord('n') then
             add(var parts, "\n")
-        else if e = 't' then
+        else if e = ord('t') then
             add(var parts, "\t")
-        else if e = 'r' then
+        else if e = ord('r') then
             add(var parts, "\r")
-        else if e = 'b' then
+        else if e = ord('b') then
             add(var parts, toString(Char(8)))
-        else if e = 'f' then
+        else if e = ord('f') then
             add(var parts, toString(Char(12)))
-        else if e = 'u' then
+        else if e = ord('u') then
             var code := try hex4(var r)
-            if code >= $D800 and code < $DC00 and peek(r) = '\\' then
+            if code >= $D800 and code < $DC00 and peek(r) = ord('\\') then
                 { A surrogate pair: the low half follows as another escape. }
                 let back := r.pos
                 r.pos := r.pos + 1
-                if peek(r) = 'u' then
+                if peek(r) = ord('u') then
                     r.pos := r.pos + 1
                     let low := try hex4(var r)
                     if low >= $DC00 and low < $E000 then
@@ -286,22 +321,24 @@ function text(var r: Reader): Result[String, String]
         else
             r.pos := r.pos - 1
             return Err(failure(r, "invalid escape"))
+    if length(parts) = 1 then
+        return Ok(parts[0])
     return Ok(join(parts))
 
 function array(var r: Reader): Result[JValue, String]
     r.pos := r.pos + 1
     var result: List[JValue] := []
     skipSpace(var r)
-    if peek(r) = ']' then
+    if peek(r) = ord(']') then
         r.pos := r.pos + 1
         return Ok(JArray(items: result))
     while true do
         add(var result, try value(var r))
         skipSpace(var r)
-        if peek(r) = ']' then
+        if peek(r) = ord(']') then
             r.pos := r.pos + 1
             return Ok(JArray(items: result))
-        if peek(r) <> ',' then
+        if peek(r) <> ord(',') then
             return Err(failure(r, "expected ',' or ']'"))
         r.pos := r.pos + 1
     return Ok(JNull())
@@ -310,24 +347,24 @@ function object(var r: Reader): Result[JValue, String]
     r.pos := r.pos + 1
     var members: List[Member] := []
     skipSpace(var r)
-    if peek(r) = '}' then
+    if peek(r) = ord('}') then
         r.pos := r.pos + 1
         return Ok(JObject(members: members))
     while true do
         skipSpace(var r)
-        if peek(r) <> '"' then
+        if peek(r) <> ord('"') then
             return Err(failure(r, "expected a key"))
         let key := try text(var r)
         skipSpace(var r)
-        if peek(r) <> ':' then
+        if peek(r) <> ord(':') then
             return Err(failure(r, "expected ':'"))
         r.pos := r.pos + 1
         add(var members, Member(key: key, value: try value(var r)))
         skipSpace(var r)
-        if peek(r) = '}' then
+        if peek(r) = ord('}') then
             r.pos := r.pos + 1
             return Ok(JObject(members: members))
-        if peek(r) <> ',' then
+        if peek(r) <> ord(',') then
             return Err(failure(r, "expected ',' or '}'"))
         r.pos := r.pos + 1
     return Ok(JNull())
@@ -335,25 +372,22 @@ function object(var r: Reader): Result[JValue, String]
 function value(var r: Reader): Result[JValue, String]
     skipSpace(var r)
     let c := peek(r)
-    if c = '\{' or c = '[' then
+    if c = ord('\{') or c = ord('[') then
         if r.depth = MaxDepth then
             return Err(failure(r, "arrays and objects nested more than {MaxDepth} deep"))
         r.depth := r.depth + 1
-        let j := try (if c = '[' then array(var r) else object(var r))
+        let j := try (if c = ord('[') then array(var r) else object(var r))
         r.depth := r.depth - 1
         return Ok(j)
-    if c = '"' then
+    if c = ord('"') then
         return Ok(JString(value: try text(var r)))
-    if c = 't' then
-        _ := try literal(var r, word: "true")
-        return Ok(JBool(value: true))
-    if c = 'f' then
-        _ := try literal(var r, word: "false")
-        return Ok(JBool(value: false))
-    if c = 'n' then
-        _ := try literal(var r, word: "null")
-        return Ok(JNull())
-    if c = '-' or isDigit(c) then
+    if c = ord('t') then
+        return literal(var r, word: "true")
+    if c = ord('f') then
+        return literal(var r, word: "false")
+    if c = ord('n') then
+        return literal(var r, word: "null")
+    if c = ord('-') or isDigitByte(c) then
         return number(var r)
     return Err(failure(r, "expected a value"))
 
@@ -361,10 +395,7 @@ function value(var r: Reader): Result[JValue, String]
   arrays and objects nested at most `MaxDepth` deep. The error says what was wrong and
   at which character offset. }
 export function parse(s: String): Result[JValue, String]
-    var cs: List[Char] := []
-    for c in s do
-        add(var cs, c)
-    var r := Reader(cs: cs, pos: 0, depth: 0)
+    var r := Reader(text: s, size: byteLen(s), pos: 0, depth: 0)
     let j := try value(var r)
     skipSpace(var r)
     if not atEnd(r) then

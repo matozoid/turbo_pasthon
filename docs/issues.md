@@ -168,9 +168,11 @@ growing with the data loaded; with the two maps taken out into locals first it t
 15–60 ms. If copying is what aliasing needs, a warning at the call would help; better,
 no copy where the two fields are distinct.
 
+## Closed
+
 ### #29 `Json.parse` reads 4–5 MB/s
 
-library · reported 2026-12-06, did
+library · reported 2026-12-06, did · fixed
 
 `lib/json`'s `parse` takes about 600 ms for a 2.7 MB answer of the OSM API
 (`/api/0.6/map.json` for one tile of central Amsterdam: 9,650 elements), which did
@@ -182,7 +184,15 @@ plain characters as one slice of the text (bytes, not decoded characters), which
 should be some ten times faster. To try it: any large JSON file, `Json.parse` of its
 text.
 
-## Closed
+Fixed: the reader takes the text's bytes in place (through `toCString`, no copy), and a
+string's run of plain characters and a number are each one `slice`. On did's 6 MB
+`data/imagery.json`, unchecked: 1,100 ms before, 250 ms after (24 MB/s), the same
+`JValue`s and error messages. The rest is building the tree: the values, strings and
+lists, which any parser that gives `JValue`s has to make. A C library doesn't help: on
+the same file `json_loadb` (jansson) takes 240 ms, `json_tokener_parse` (json-c) 235 ms
+and `cJSON_ParseWithLength` 165 ms, before turning their tree into `JValue`s, and
+jansson and cJSON keep numbers as `double`, not as their text. Parsing off the thread
+that handles input comes with threads (§11.2, §18a item 10).
 
 ### #16 An unused `let` is an error (E0206), also in unfinished code
 
