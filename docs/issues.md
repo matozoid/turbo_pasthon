@@ -18,53 +18,6 @@ the tools, the language and the standard units.
 
 ## Open
 
-### #31 A value parameter is a variable of the routine (Pascal's rule)
-
-language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06
-
-A routine that changes its argument needs a second name today, since a value parameter
-is immutable (`E0340`) and can't be declared again (`E0205`): `var g := graph`, `var
-t := t0`, `var sf2 := sf`. The compiler, std, lib and did have some 143 of these
-copies. The earlier plan, `var x := x`, was one more exception to two rules. As in
-Pascal, a value parameter is instead a variable of the routine: it starts as the
-argument, and the routine may assign it and pass it as `var`. The caller never sees
-the change, as values are copied (§11).
-
-```pascal
-function withVertex(graph: Graph, way: Way): Graph
-    replace(var graph, way)
-    return graph
-```
-
-- `x: T` (§6.2): by value, a variable of the routine. `var x: T` is unchanged: by
-  reference, the caller's variable. `E0340` no longer covers value parameters.
-- **Contracts:** `requires` is checked on entry, so it sees the arguments. `ensures`
-  means the values passed, so a routine whose `ensures` names a parameter may not
-  change that parameter (a new error, `E0342`); there is no `old`.
-- **Lambdas** capture a parameter as any variable: a copy of the value it has when the
-  lambda is made, which the lambda can't change (`E0341`).
-- **Cost:** none new. Changing a parameter that the caller still holds copies it on
-  the first change, as `var g := graph` does today; a parameter the caller passed its
-  last use of is changed in place.
-- **Tools:** nothing changes: a parameter is already colored and found as a parameter,
-  not as a constant.
-- **What it gives up:** a reader can no longer take a parameter to hold what was passed
-  all through the routine. Locals and loop variables already change, routines are
-  short, and `ensures` keeps the one place where the passed value matters.
-- **Steps:** the compiler accepts it (one step: nothing that compiles today changes
-  meaning). Once a seed release knows it, std, the compiler and lib drop the copies
-  that only exist to change a parameter, helped by a warning with a fix in `pst
-  check`: a `var y := x` of a value parameter `x` that isn't read afterwards (`W0803`:
-  "change `x` itself"). A copy whose source is still read after it (a cursor `var i :=
-  start` with `start` used later) is not flagged. did moves over the same way.
-
-Step 1 done (2026-12-06): the checker lets a routine assign a value parameter and pass
-it as `var` (a lambda's parameters stay immutable), with `E0342` for one that `ensures`
-names; the code generator gives a changed parameter of a managed type its own
-reference on entry, released on exit, so the first change copies what the caller still
-holds. SPEC §6.2; cases `build.value-params` (under valgrind) and `check.value-params`.
-Open: the migration, once a seed release knows it.
-
 ### #32 One wait for everything a program waits on
 
 library · request · from SPEC §18a, moved here 2026-12-06
@@ -293,7 +246,260 @@ building for another target than `linux`, architecture variants
 (`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
 signatures, and renaming a name in all of them at once.
 
+### #35 `Encoding`: Base64, hex, percent-encoding and UTF-16
+
+library · request · reported 2026-12-06
+
+A std unit, in Pasthon: Base64 (standard and URL-safe, with and without padding),
+hex, percent-encoding of URL parts and form data, and UTF-16 to and from `String` (for
+C APIs and file formats that use it). Decoding gives a `Result` naming the first bad
+position. Uses: data URLs, HTTP headers and authentication, JSON that carries bytes,
+configuration, Windows and Java file formats.
+
+### #36 `Hashes`: checksums and non-cryptographic hashes
+
+library · request · reported 2026-12-06
+
+A std unit, in Pasthon: CRC-32, Adler-32, FNV-1a and xxHash64 over `List[Byte]` and
+`String`, each also as a value that takes data in parts (`update`, `digest`), and
+SHA-1 and SHA-256 for checksums of files and content addresses. Not for secrets: keys,
+passwords and signatures go through a library made for them (`Crypto`, #48), and the
+unit says so. Uses: file integrity, caches keyed by content, ETags, deduplication,
+zip and PNG (which use CRC-32).
+
+### #37 `Url`: parsing, building and resolving URLs
+
+library · request · reported 2026-12-06
+
+A std unit, in Pasthon, after RFC 3986: `parse(text): Result[Url, String]` into
+scheme, user, host, port, path, query and fragment; `toString`; resolving a reference
+against a base (`resolve(base, "../a?b")`); the query as ordered key-value pairs, with
+percent-encoding through `Encoding`. Hosts stay as written (no IDNA). Uses: every HTTP
+client (`Curl` takes strings today), crawlers, links in HTML and XML, tile URL
+templates as did's.
+
+### #38 `Binary`: reading and writing binary data
+
+library · request · reported 2026-12-06
+
+A std unit, in Pasthon: a `ByteReader` over a `List[Byte]` and a `ByteWriter` that
+builds one, for integers of each width in big and little endian, `Real` and `Real32`,
+LEB128 and zigzag varints (protobuf), length-prefixed strings and byte runs. A read past
+the end gives `Err`, not a panic. Uses: binary file formats (images, fonts, archives,
+OSM's PBF), network protocols, protobuf, the data files a program writes itself.
+
+### #39 `Args`: parsing the command line
+
+library · request · reported 2026-12-06
+
+A std unit, in Pasthon: options (`-v`, `--verbose`, `--out FILE`, `--out=FILE`,
+`-abc`), positional arguments, `--` and subcommands, declared as values; errors that
+name the bad argument; `--help` and usage text written from the declarations. Typed
+results (`Integer`, `Real`, enum, repeated values) without reflection; with #33, from a
+record. Uses: every command line tool; the compiler's own `pst` front end.
+
+Not on C: glibc's `getopt_long` keeps global state (`optind`) and has no subcommands or
+help; `argp` writes help but works through callbacks with C structs. Either wrapper is
+more unsafe code than parsing the arguments, a few hundred lines of Pasthon.
+
+### #40 More `Collections`: a priority queue, sorted maps and sets, binary search
+
+library · request · reported 2026-12-06
+
+Std's `Collections` has only `Deque`. Add `PriorityQueue[T: Ordered]` (a binary heap:
+`push`, `pop`, `peek`), `SortedMap[K: Ordered, V]` and `SortedSet[T: Ordered]` (ordered
+iteration, `first`, `last`, the entries from or up to a key), and `binarySearch` and
+`lowerBound` on a sorted `List`. Uses: scheduling and timers (#32), shortest paths
+(routing on did's map data), event queues, ordered indexes, ranges of keys.
+
+### #41 `Numbers`: integers and decimals of any size
+
+library · request · reported 2026-12-06
+
+A std unit, in Pasthon: `BigInt` (any size, signed; the arithmetic, comparison,
+`toString` and parsing in any base) and `Decimal` (a `BigInt` with a scale: exact
+decimal arithmetic with chosen rounding). The compiler's own `Decimal` unit already
+does natural numbers of any size for real literals and can move onto it. Uses: money,
+exact decimal input and output, cryptography's arithmetic, identifiers wider than 64
+bits.
+
+### #42 `Terminal`: styles, size and raw input
+
+library · request · reported 2026-12-06
+
+A std unit, on `LibC`: whether a stream is a terminal, its size, styled text (bold,
+colors) that falls back to plain text off a terminal or with `NO_COLOR`, and raw input
+(keys one at a time, without echo) restored on exit. Uses: command line tools (the
+compiler's diagnostics, the test runner's report), progress bars, prompts, simple
+full-screen programs.
+
+### #43 `Net`: TCP and UDP sockets, and name lookup
+
+library · request · reported 2026-12-06
+
+A std unit, on `LibC`: `lookup(host): Result[List[Address], String]`, TCP `connect`
+and `listen`/`accept`, UDP `send` and `receive`, with timeouts; each socket a resource
+record (§11.1). A socket is a source for #32's `wait`, so a program serves several
+clients from one loop without threads. Uses: servers (a language server over TCP,
+small HTTP services), custom protocols, local services, tests that need a port.
+
+### #44 `Csv` and `Toml`: two more formats, written in Pasthon
+
+library · request · reported 2026-12-06
+
+Libraries as `Json` and `Xml` are, in `lib/csv` and `lib/toml`. `Csv`: RFC 4180 with
+a chosen separator and quote, a pull reader of records and a writer that quotes only
+where needed. `Toml`: TOML 1.0 into a tree of values (tables, arrays, dates as `Time`'s
+values), errors with line and column, and a writer. Both get #33's binding to records.
+Uses: spreadsheets and data exchange (CSV); configuration files (TOML).
+
+Not on C: libcsv calls back for each field and record, and making each field a
+`String` is most of the work, so it wouldn't be faster (Pasthon's `Json` reads some 24
+MB/s, `Xml` 16 MB/s, and CSV is simpler). The C TOML parsers (tomlc99, tomlc17) aren't
+packaged in Ubuntu 24.04, so every user would build one, and toml++ is C++ with no C
+interface. Both grammars are small; in Pasthon they are safe, need nothing installed,
+port with the compiler (#34) and give errors with line and column.
+
+### #45 `Zlib`: compression, on zlib
+
+library · request · reported 2026-12-06
+
+A library on zlib (`libz.so.1`), in `lib/zlib`: deflate and inflate, gzip files and
+streams, in one call or in parts for large data, and zlib's CRC-32 and Adler-32 (which
+`Hashes` has in Pasthon too). Uses: gzip'ed HTTP bodies and files, PNG, zip, PDF,
+compressed caches.
+
+### #46 `Sqlite`: an embedded database, on SQLite
+
+library · request · reported 2026-12-06
+
+A library on SQLite (`libsqlite3.so.0`), in `lib/sqlite`: a database as a resource
+record, prepared statements with bound parameters (never text pasted into SQL),
+rows read as typed values, transactions, and errors with SQLite's message. Uses:
+application data, caches (did's tiles and presets), queues, test fixtures, reading
+other programs' databases.
+
+### #47 `Regex`: regular expressions, on PCRE2
+
+library · request · reported 2026-12-06
+
+A library on PCRE2 (`libpcre2-8.so.0`), in `lib/pcre2`: `compile(pattern)` with
+the error position, `matches`, `find` and `findAll` giving the match and its groups (by
+number and name) as byte ranges of the `String`, `replace` with group references, and
+UTF-8 mode always on. Uses: validating input, parsing logs and text formats, search and
+replace in tools and editors.
+
+### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
+
+library · request · reported 2026-12-06
+
+Two units in `lib/openssl`, one per library: `Crypto` on `libcrypto.so.3` (SHA-2,
+HMAC, AES-GCM and ChaCha20-Poly1305, Ed25519 and X25519, PBKDF2 and scrypt, random
+bytes from the system, constant-time comparison) and `Tls` on `libssl.so.3` (a TLS
+client and server over `Net`'s sockets, with certificate checking on by default). Uses:
+passwords, tokens and signatures, encrypted files, HTTPS servers, any protocol over
+TLS. (libsodium is the smaller alternative for `Crypto`; OpenSSL has TLS too.)
+
+### #49 `Pango` and `PangoCairo`: text layout, on Pango
+
+library · request · reported 2026-12-06
+
+Two units in `lib/pango`, one per library: `Pango` (`libpango-1.0.so.0`: fonts,
+layout of paragraphs with wrapping, alignment, markup, bidirectional text, measuring)
+and `PangoCairo` (`libpangocairo-1.0.so.0`: drawing a layout with a `Cairo` surface).
+Cairo's own text calls lay out nothing and handle few scripts. Uses: labels on maps
+(did draws street names), charts, generated images and PDFs, custom GTK widgets.
+
+### #50 `Sdl`: windows, input and audio for games, on SDL2
+
+library · request · reported 2026-12-06
+
+A library on SDL2 (`libSDL2-2.0.so.0`), in `lib/sdl2`: a window with a renderer or
+a pixel buffer, keyboard, mouse, gamepad and touch events as values (polled, as `Gtk`'s
+are), audio output from a buffer the program fills, and timing. Uses: games, emulators,
+visualizations and media tools, where GTK's widgets aren't wanted. A source for #32's
+`wait`.
+
+### #51 `Proj`: coordinate transformations, on PROJ
+
+library · request · reported 2026-12-06
+
+A library on PROJ (`libproj.so.25`), in `lib/proj`: a transformation between two
+coordinate reference systems (EPSG codes, WKT, PROJ strings) as a resource record,
+applied to one point or a list, with the axis order made explicit. Uses: maps and GIS
+(did shows imagery in other projections than Web Mercator), surveying data, GPS
+tracks.
+
+### #52 `Postgres`: a PostgreSQL client, on libpq
+
+library · request · reported 2026-12-06
+
+A library on libpq (`libpq.so.5`), in `lib/postgres`: a connection as a resource
+record, queries with bound parameters, rows read as typed values, transactions,
+`LISTEN`/`NOTIFY`, and the connection as a source for #32's `wait` (libpq's
+non-blocking calls). Uses: web services and tools that work with a shared database.
+
+### #53 `Archive`: zip and tar, on libarchive
+
+library · request · reported 2026-12-06
+
+A library on libarchive (`libarchive.so.13`), in `lib/archive`: reading the entries of
+a zip, tar, tar.gz or 7z file (name, size, time, mode, contents) and writing zip and
+tar files. Uses: installers and packages (the remote units of §3.5 could fetch
+archives), backups, file formats that are zip inside (OpenDocument, EPUB, JAR,
+KMZ).
+
 ## Closed
+
+### #31 A value parameter is a variable of the routine (Pascal's rule)
+
+language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06 · fixed in 8993099
+
+A routine that changes its argument needs a second name today, since a value parameter
+is immutable (`E0340`) and can't be declared again (`E0205`): `var g := graph`, `var
+t := t0`, `var sf2 := sf`. The compiler, std, lib and did have some 143 of these
+copies. The earlier plan, `var x := x`, was one more exception to two rules. As in
+Pascal, a value parameter is instead a variable of the routine: it starts as the
+argument, and the routine may assign it and pass it as `var`. The caller never sees
+the change, as values are copied (§11).
+
+```pascal
+function withVertex(graph: Graph, way: Way): Graph
+    replace(var graph, way)
+    return graph
+```
+
+- `x: T` (§6.2): by value, a variable of the routine. `var x: T` is unchanged: by
+  reference, the caller's variable. `E0340` no longer covers value parameters.
+- **Contracts:** `requires` is checked on entry, so it sees the arguments. `ensures`
+  means the values passed, so a routine whose `ensures` names a parameter may not
+  change that parameter (a new error, `E0342`); there is no `old`.
+- **Lambdas** capture a parameter as any variable: a copy of the value it has when the
+  lambda is made, which the lambda can't change (`E0341`).
+- **Cost:** none new. Changing a parameter that the caller still holds copies it on
+  the first change, as `var g := graph` does today; a parameter the caller passed its
+  last use of is changed in place.
+- **Tools:** nothing changes: a parameter is already colored and found as a parameter,
+  not as a constant.
+- **What it gives up:** a reader can no longer take a parameter to hold what was passed
+  all through the routine. Locals and loop variables already change, routines are
+  short, and `ensures` keeps the one place where the passed value matters.
+- **Steps:** the compiler accepts it (one step: nothing that compiles today changes
+  meaning). Once a seed release knows it, std, the compiler and lib drop the copies
+  that only exist to change a parameter, helped by a warning with a fix in `pst
+  check`: a `var y := x` of a value parameter `x` that isn't read afterwards (`W0803`:
+  "change `x` itself"). A copy whose source is still read after it (a cursor `var i :=
+  start` with `start` used later) is not flagged. did moves over the same way.
+
+Step 1 done (2026-12-06): the checker lets a routine assign a value parameter and pass
+it as `var` (a lambda's parameters stay immutable), with `E0342` for one that `ensures`
+names; the code generator gives a changed parameter of a managed type its own
+reference on entry, released on exit, so the first change copies what the caller still
+holds. SPEC §6.2; cases `build.value-params` (under valgrind) and `check.value-params`.
+Step 2 done (2026-12-06), with v0.8 as the seed: `W0803` with its fix (case
+`check.param-copy`), applied to std, the compiler and lib: 24 copies went. The other
+copies keep the value passed (their source is read after them) or are made in a block.
+did has 78 to apply.
 
 ### #30 The language server doesn't color comments that span lines
 
