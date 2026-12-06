@@ -171,6 +171,14 @@ function utf16(t: Text, line: Integer, col: Integer): Integer
         i := i + 1
     return n
 
+{ The column just after the last character of the 1-based line `line`. }
+function lineEnd(t: Text, line: Integer): Integer
+    let start := t.lineStarts[line - 1]
+    var stop := length(t.chars)
+    if line < length(t.lineStarts) then
+        stop := t.lineStarts[line] - 1
+    return stop - start + 1
+
 { The 1-based column (in code points) of the 0-based UTF-16 offset `character` on the
   1-based line `line`. }
 function column(t: Text, line: Integer, character: Integer): Integer
@@ -1296,9 +1304,20 @@ function semanticTokens(s: Server, path: String): String
             ty := 13
         if ty >= 0 and tok.span.line = tok.span.endLine and tok.span.end > tok.span.start then
             add(var found, Semantic(start: tok.span.start, span: tok.span, kind: ty, mods: mods))
-    for c in lexed.comments do
-        if c.span.line = c.span.endLine then
-            add(var found, Semantic(start: c.span.start, span: c.span, kind: 12, mods: 0))
+    for c in lexed.comments do  { a token per line: LSP's tokens don't span lines }
+        for line := c.span.line to c.span.endLine do
+            let from := if line = c.span.line then c.span.col else 1
+            let upTo := if line = c.span.endLine then c.span.endCol else lineEnd(t, line)
+            if upTo > from then
+                let part := Span(
+                    start: t.lineStarts[line - 1] + from - 1,
+                    end: t.lineStarts[line - 1] + upTo - 1,
+                    line: line,
+                    col: from,
+                    endLine: line,
+                    endCol: upTo,
+                )
+                add(var found, Semantic(start: part.start, span: part, kind: 12, mods: 0))
     sort(var found, less: semBefore)
     var data: List[String] := []
     var line := 0

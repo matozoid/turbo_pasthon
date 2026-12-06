@@ -19,6 +19,18 @@ None.
 
 ## Closed
 
+### #30 The language server doesn't color comments that span lines
+
+lsp · reported 2026-12-06 · fixed in COMMIT
+
+A `{ ... }` comment on one line is colored as a comment; one that goes over several
+lines isn't colored anymore, so it reads as code. It used to work.
+
+Fixed: the semantic tokens left out every comment that spans lines, since a token of
+LSP's is one line unless the client says otherwise; that showed once `{ }` comments
+replaced lines of `#`. Each line of such a comment is now a token of its own. Case
+`lsp.semantic`.
+
 ### #28 Two `var` arguments that are fields of one record copy them at every change
 
 code generator · reported 2026-12-06, did · fixed in 2a9e0c7
