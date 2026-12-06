@@ -5,7 +5,7 @@ the tools, the language and the standard units.
 
 - **To report one**, add it at the end of *Open* with the next number: a heading that
   says what is wrong, a line with the area (bug, runtime, code generator, tooling,
-  diagnostics, language) and the date and who reports it, then what happens, how to see
+  diagnostics, language, library) and the date and who reports it, then what happens, how to see
   it and, for a request, what is asked for. One issue per problem.
 - **To close one**, move it to *Closed*, newest first, with a line that says how it
   ended: `fixed in COMMIT`, `won't do: why`, or `duplicate of #N`. Numbers are never
@@ -163,6 +163,22 @@ record that other languages would pass as a reference. In did it gave two bugs t
 compiled cleanly: `put(ui, parent, label(var ui, …))` handed `put` the `ui` from
 before the label was made. A diagnostic could catch it: a variable passed by value in
 a call that also passes it as `var` in a nested call.
+
+### #21 There is no XML library
+
+library · reported 2026-12-05
+
+Asked for: a library `lib/xml` next to `lib/json` (SPEC §14.1), to read and write XML.
+Possibly a wrapper around a C library instead of a parser written in Pasthon, as `Json`
+is. To decide:
+
+- Which C library, if any: expat (`libexpat.so.1`, small, reports events through
+  callbacks, which Pasthon can give it when they capture nothing, §10.3) or libxml2
+  (`libxml2.so.2`, builds a tree, much larger). Either becomes a `DT_NEEDED` entry of
+  every program that uses the unit, so that program needs the library installed.
+- What the unit gives: a tree like `JValue` (elements with attributes and children,
+  text), events for large documents, or both.
+- How much of XML: namespaces, entities, encodings other than UTF-8, DTDs.
 
 ## Closed
 
