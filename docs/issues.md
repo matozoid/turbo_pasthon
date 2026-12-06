@@ -223,8 +223,8 @@ made with phase 1's code in hand. The likely ones:
   phase 1 can't make at compile time. Being part of the unit, it reaches non-exported
   fields too.
 - **Marks and tags as syntax** next to what they mark, instead of a procedure
-  elsewhere in the unit: `reflect(Json.key("max_zoom"), Xml.attribute) maxZoom:
-  Integer`, checked where they are written.
+  elsewhere in the unit: annotations (#58), `[Json.key("max_zoom")]` above the field,
+  checked where they are written.
 - **A trait function without `this`,** chosen by `This` where the generic is
   instantiated: `Decodable = trait` with `function decode[D: Decoder](var d: D):
   Result[This, String]`. Then `Json.decode[Order](text)` is ordinary generic code and
@@ -624,6 +624,59 @@ Questions, with what is known today:
 Outcome: a short write-up in `docs/` choosing a way, with one small example as the
 yardstick (a list with a detail view, text input and a network call, on two platforms
 besides Linux), and the issues it finds.
+
+### #58 Annotations: typed, checked metadata on declarations, read at compile time
+
+language · request · reported 2026-12-06
+
+Backend frameworks (#56, Quarkus), reflection (#33), validation and tools all want to
+say things about a declaration: this routine answers `GET /orders/{id}`, this field is
+the JSON key `max_zoom`, this value lies in 1 to 100, this routine is deprecated.
+Comments stay comments, and #33's `reflection()` procedure puts the marks away from
+what they mark. Annotations put them on the declaration, as data the checker checks:
+
+```pascal
+type
+    export Order = record
+        [Json.key("order_id")]
+        export id: Integer
+        [Range(1, 100)]
+        export count: Integer := 1
+
+[Get("/orders/{id}"), Deprecated("use findOrder")]
+function order(id: Integer): Result[Order, String]
+```
+
+- **An annotation is a value of a type declared for it:** a record (or wrapper or
+  enum) marked `annotation`, which says what it may be put on (unit, type, field,
+  enum member, routine, parameter): `export annotation Range = record` with `low,
+  high: Integer`, `on field, parameter`. `[T(args)]` builds it as `T(args)` is built,
+  with constant arguments only (§5.1), so its value is known when the program is
+  compiled. A wrong name, argument or target is a compile error.
+- **Data, never code:** nothing runs in the compiler (no macros, §17), and an
+  annotation changes no meaning by itself. What reads it: the compiler, for the few
+  it knows (`Deprecated` gives a warning where the routine is used); generators,
+  through `pst index --json`, `pst ast` and the compiler's units, which give each
+  annotation's type and evaluated arguments (#33's phase 1, #56's routes, injection
+  and configuration resolved at build time); and the running program, through #33's
+  descriptions (`FieldInfo.annotations`) for a reflected type.
+- **Syntax, after Delphi's attributes** (and C#'s): a line in square brackets
+  directly above the declaration, several annotations separated by commas or on lines
+  of their own. The brackets stand alone on their line, with a declaration on the next:
+  that tells them from a statement that starts with a list literal, which goes on
+  after the `]` (`[1, 2].show()`).
+- **One way to say it:** #33's tags become annotations (`Json.key`,
+  `Xml.attribute`), its `reflect` mark becomes `Reflect`, and its phase 2 item
+  "marks and tags as syntax" is this issue.
+- **Tools:** hover shows an annotation's type and value; completion offers the
+  annotation types that may go there; rename and references include them; `pst fmt`
+  puts the brackets on lines of their own above what they mark.
+- **Questions:** whether a unit may annotate another unit's declarations (no, as
+  with operator routines?); repeated annotations of one type; whether an annotation
+  type may hold lists; the name of the `on` clause.
+- Steps: syntax, the annotation declaration and checking; annotations in `pst
+  index`/`pst ast` and the compiler's units, for generators; `Deprecated`; then
+  #33's descriptions.
 
 ## Closed
 
