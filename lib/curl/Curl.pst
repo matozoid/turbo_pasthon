@@ -5,15 +5,9 @@ unit Curl
   a `Response` are resource records (SPEC §11.1): what they hold in C is freed when the
   last reference to them goes. }
 
-uses C, IO, OS
-
-external "libc.so.6"
-    function openMemstream(buf: Ptr[Pointer], size: Ptr[CSize]): Pointer name "open_memstream"
-    function fopen(path, mode: CString): Pointer
-    function fwrite(data: Pointer, size, count: CSize, file: Pointer): CSize
-    function fclose(file: Pointer): CInt
-    function malloc(size: CSize): Pointer
-    procedure free(p: Pointer)
+{ libcurl's default writer takes a `FILE *`: a memory stream (`LibC.openMemstream`)
+  collects the body. }
+uses C, IO, OS, LibC
 
 external "libcurl.so.4"
     type
@@ -250,12 +244,11 @@ export function text(r: ref Response): String
     return fromCBytes(r.data, r.size)
 
 { Writes the body to a file. }
-export function saveTo(r: ref Response, path: String): Boolean
-    let f := fopen(toCString(path), toCString("wb"))
-    if isNull(f) then
-        return false
-    let n := fwrite(r.data, 1, CSize(r.size), file: f)
-    return fclose(f) = 0 and Integer(n) = r.size
+export unsafe function saveTo(r: ref Response, path: String): Boolean
+    if create(path) is Ok(f) then
+        let written := writeRaw(f, r.data, count: r.size)
+        return close(f).isOk() and written = Ok(r.size)
+    return false
 
 { Runs the downloads of `net` to their ends, for at most ten seconds. }
 function finish(net: ref Net): List[ref Response]

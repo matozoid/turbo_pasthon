@@ -2,57 +2,7 @@ unit OS
 
 { The process environment, on libc. }
 
-uses C
-
-external "libc.so.6"
-    function getenv(name: CString): CString
-    function getcwd(buf: Pointer, size: CSize): CString
-    function cStat(path: CString, st: Ptr[Stat]): CInt name "stat"
-    procedure free(p: CString)
-    procedure freeMemory(p: Pointer) name "free"
-    function malloc(size: CSize): Pointer
-    function strdup(s: CString): CString
-    function readlink(path: CString, buf: Pointer, size: CSize): CLong
-    function realpath(path: CString, resolved: Pointer): CString
-    function mkdtemp(template: CString): CString
-    function unlink(path: CString): CInt
-    function rmdir(path: CString): CInt
-    function mkdir(path: CString, mode: CInt): CInt
-    function chdir(path: CString): CInt
-    function fork(): CInt
-    function execv(path: CString, argv: Ptr[CString]): CInt
-    procedure cExit(code: CInt) name "_exit"
-    function alarm(seconds: CUInt): CUInt
-    function waitpid(pid: CInt, status: Ptr[CInt], options: CInt): CInt
-    function errnoLocation(): Ptr[CInt] name "__errno_location"
-    function cOpen(path: CString, flags: CInt, ...): CInt name "open"
-    function dup2(fd: CInt, fd2: CInt): CInt
-    function opendir(path: CString): Pointer
-    function readdir(dir: Pointer): Ptr[Byte]
-    function closedir(dir: Pointer): CInt
-    function strerror(code: CInt): CString
-    type
-        { glibc's `struct stat` on x86-64: 144 bytes; `st_mode` is the low half of
-          `w3`. }
-        Stat = record
-            w0: UInt64
-            w1: UInt64
-            w2: UInt64
-            w3: UInt64
-            w4: UInt64
-            w5: UInt64
-            w6: UInt64
-            w7: UInt64
-            w8: UInt64
-            w9: UInt64
-            w10: UInt64
-            w11: UInt64
-            w12: UInt64
-            w13: UInt64
-            w14: UInt64
-            w15: UInt64
-            w16: UInt64
-            w17: UInt64
+uses C, LibC
 
 external "pst"
     { The program's `argv`: a pointer to C strings, the program name first, ending with a
@@ -85,7 +35,7 @@ export unsafe function currentDir(): String
     if isNull(p) then
         return "."
     let dir := fromCString(p)
-    free(p)
+    free(cast[Pointer](p))
     return dir
 
 { The absolute path of `path`, with symbolic links, `.` and `..` resolved. }
@@ -95,10 +45,10 @@ export unsafe function realPath(path: String): Result[String, String]
     let buf := malloc(CSize(4096))
     if isNull(realpath(toCString(path), buf)) then
         let message := "{path}: {lastError()}"
-        freeMemory(buf)
+        free(buf)
         return Err(message)
     let real := fromCString(cast[CString](buf))
-    freeMemory(buf)
+    free(buf)
     return Ok(real)
 
 { The file type bits of `path` (following symbolic links), or -1 if it doesn't exist. }
@@ -164,7 +114,7 @@ export unsafe function programPath(): String
     var path := ""
     if n > 0 then
         path := fromCBytes(buf, Integer(n))
-    freeMemory(buf)
+    free(buf)
     return path
 
 { Creates a new directory, readable only by the user, under `TMPDIR` (or `/tmp`) and
@@ -176,10 +126,10 @@ export unsafe function tempDir(): Result[String, String]
     let template := strdup(toCString("{base}/pst-XXXXXX"))
     if isNull(mkdtemp(template)) then
         let message := "{base}: {lastError()}"
-        free(template)
+        free(cast[Pointer](template))
         return Err(message)
     let dir := fromCString(template)
-    free(template)
+    free(cast[Pointer](template))
     return Ok(dir)
 
 { Makes `path` the current directory. }
@@ -286,8 +236,8 @@ unsafe function launch(
     if pid > 0 and waitpid(pid, addr(var status), options: CInt(0)) < 0 then
         message := lastError()
     for i := 0 to n do
-        free(deref(argv + i))
-    freeMemory(cast[Pointer](argv))
+        free(cast[Pointer](deref(argv + i)))
+    free(cast[Pointer](argv))
     if message <> "" then
         return Err("{path}: {message}")
     let s := Integer(status)

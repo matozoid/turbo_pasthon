@@ -3,11 +3,7 @@ unit Cairo
 { Drawing with cairo into an image in memory. `Gtk` shows such an image in a
   window; nothing here depends on the platform. Colors are `$RRGGBB` integers. }
 
-uses C, Math
-
-external "libc.so.6"
-    function malloc(size: CSize): Pointer
-    procedure free(p: Pointer)
+uses C, Math, LibC
 
 external "libcairo.so.2"
     type
@@ -31,6 +27,7 @@ external "libcairo.so.2"
     function cairoImageSurfaceGetStride(s: Pointer): CInt name "cairo_image_surface_get_stride"
     procedure cairoSurfaceSetDeviceScale(s: Pointer, x, y: Real) name "cairo_surface_set_device_scale"
     procedure cairoSurfaceDestroy(s: Pointer) name "cairo_surface_destroy"
+    function cairoSurfaceReference(s: Pointer): Pointer name "cairo_surface_reference"
     function cairoSurfaceWriteToPng(s: Pointer, path: CString): CInt name "cairo_surface_write_to_png"
     function cairoCreate(s: Pointer): Pointer name "cairo_create"
     procedure cairoDestroy(cr: Pointer) name "cairo_destroy"
@@ -158,6 +155,30 @@ export function newImage(width, height: Integer): ref Image
 { Frees the image, when the last reference to it goes. }
 procedure destroy(var i: Image)
     cairoSurfaceDestroy(i.handle)
+
+{ ------------------------------------------- for units that hand cairo to C (Gtk) }
+
+{ A reference of its own to the surface's cairo surface, for C code that keeps it after
+  the `ref Surface` may be gone; `releaseHandle` gives it back. }
+export unsafe function retainHandle(s: ref Surface): Pointer
+    return cairoSurfaceReference(s.handle)
+
+{ Gives back a reference from `retainHandle`. }
+export unsafe procedure releaseHandle(handle: Pointer)
+    cairoSurfaceDestroy(handle)
+
+{ Paints the cairo surface `handle` onto `cr`, a cairo context that C gave. }
+export unsafe procedure paintHandle(cr: Pointer, handle: Pointer)
+    cairoSetSourceSurface(cr, handle, 0.0, 0.0)
+    cairoPaint(cr)
+
+{ Fills the image with what `setSource` makes the source of a cairo context on it: C
+  code that has the pixels, such as GDK's `gdk_cairo_set_source_pixbuf`. }
+export unsafe procedure fillFrom(image: ref Image, setSource: procedure(Pointer))
+    let cr := cairoCreate(image.handle)
+    setSource(cr)
+    cairoPaint(cr)
+    cairoDestroy(cr)
 
 { The color of the pixel in column `x` and row `y` of the surface's image, counted in
   pixels from the top left, as `$RRGGBB`; -1 outside the image. }

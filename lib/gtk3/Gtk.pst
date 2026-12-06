@@ -9,96 +9,7 @@ unit Gtk
   back into this unit when something happens; the callbacks only put an event in a
   queue in C memory, which `poll` hands to the program. }
 
-uses C, Strings, Cairo
-
-external "libc.so.6"
-    function malloc(size: CSize): Pointer
-    function calloc(count, size: CSize): Pointer
-    procedure free(p: Pointer)
-    function setlocale(category: CInt, locale: CString): CString
-
-external "libglib-2.0.so.0"
-    procedure gFree(p: CString) name "g_free"
-    procedure gListFree(list: Pointer) name "g_list_free"
-
-external "libgobject-2.0.so.0"
-    function connect2(
-        obj: Pointer,
-        sig: CString,
-        cb: procedure(Pointer, Pointer),
-        hook: Pointer,
-        destroy: procedure(Pointer, Pointer),
-        flags: CInt,
-    ): CLong name "g_signal_connect_data"
-    function connect3(
-        obj: Pointer,
-        sig: CString,
-        cb: procedure(Pointer, Pointer, Pointer),
-        hook: Pointer,
-        destroy: procedure(Pointer, Pointer),
-        flags: CInt,
-    ): CLong name "g_signal_connect_data"
-    function connectEvent(
-        obj: Pointer,
-        sig: CString,
-        cb: function(Pointer, Pointer, Pointer): CInt,
-        hook: Pointer,
-        destroy: procedure(Pointer, Pointer),
-        flags: CInt,
-    ): CLong name "g_signal_connect_data"
-    procedure gObjectUnref(obj: Pointer) name "g_object_unref"
-    procedure gSignalEmitByName(obj: Pointer, sig: CString, ...) name "g_signal_emit_by_name"
-
-external "libgdk_pixbuf-2.0.so.0"
-    function gdkPixbufLoaderNew(): Pointer name "gdk_pixbuf_loader_new"
-    function gdkPixbufLoaderWrite(
-        loader: Pointer,
-        data: Ptr[Byte],
-        count: CSize,
-        error: CLong,
-    ): CInt name "gdk_pixbuf_loader_write"
-    function gdkPixbufLoaderClose(loader: Pointer, error: CLong): CInt name "gdk_pixbuf_loader_close"
-    function gdkPixbufLoaderGetPixbuf(loader: Pointer): Pointer name "gdk_pixbuf_loader_get_pixbuf"
-    function gdkPixbufNewFromFile(path: CString, error: CLong): Pointer name "gdk_pixbuf_new_from_file"
-    function gdkPixbufGetWidth(pixbuf: Pointer): CInt name "gdk_pixbuf_get_width"
-    function gdkPixbufGetHeight(pixbuf: Pointer): CInt name "gdk_pixbuf_get_height"
-    function gdkPixbufSave(
-        pixbuf: Pointer,
-        path,
-        kind: CString,
-        error: CLong,
-        ...,
-    ): CInt name "gdk_pixbuf_save"
-
-external "libcairo.so.2"
-    function cairoCreate(surface: Pointer): Pointer name "cairo_create"
-    procedure cairoDestroy(cr: Pointer) name "cairo_destroy"
-    procedure cairoPaint(cr: Pointer) name "cairo_paint"
-    function cairoSurfaceReference(surface: Pointer): Pointer name "cairo_surface_reference"
-    procedure cairoSurfaceDestroy(surface: Pointer) name "cairo_surface_destroy"
-    procedure cairoSetSourceSurface(
-        cr: Pointer,
-        surface: Ptr[Byte],
-        x,
-        y: Real,
-    ) name "cairo_set_source_surface"
-
-external "libgdk-3.so.0"
-    procedure gdkCairoSetSourcePixbuf(
-        cr: Pointer,
-        pixbuf: Ptr[Byte],
-        x,
-        y: Real,
-    ) name "gdk_cairo_set_source_pixbuf"
-    function gdkEventGetEventType(event: Pointer): CInt name "gdk_event_get_event_type"
-    function gdkEventGetCoords(event: Pointer, x, y: Ptr[Real]): CInt name "gdk_event_get_coords"
-    function gdkEventGetState(event: Pointer, state: Ptr[CUInt]): CInt name "gdk_event_get_state"
-    function gdkEventGetButton(event: Pointer, button: Ptr[CUInt]): CInt name "gdk_event_get_button"
-    function gdkEventGetKeyval(event: Pointer, keyval: Ptr[CUInt]): CInt name "gdk_event_get_keyval"
-    function gdkEventGetScrollDirection(event: Pointer, direction: Ptr[CInt]): CInt name "gdk_event_get_scroll_direction"
-    function gdkEventGetScrollDeltas(event: Pointer, x, y: Ptr[Real]): CInt name "gdk_event_get_scroll_deltas"
-    function gdkCursorNewFromName(display: Pointer, name: CString): Pointer name "gdk_cursor_new_from_name"
-    procedure gdkWindowSetCursor(window: Pointer, cursor: Ptr[Byte]) name "gdk_window_set_cursor"
+uses C, Strings, Cairo, LibC, Glib, GObject, GdkPixbuf, Gdk
 
 external "libgtk-3.so.0"
     function gtkInitCheck(argc, argv: Pointer): CInt name "gtk_init_check"
@@ -479,8 +390,7 @@ unsafe function onKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
 unsafe function onDraw(widget: Pointer, cr: Pointer, hook: Pointer): CInt
     let surface := deref(cast[Ptr[Integer]](hook) + 2)
     if surface <> 0 then
-        cairoSetSourceSurface(cr, cast[Ptr[Byte]](surface), 0.0, 0.0)
-        cairoPaint(cr)
+        paintHandle(cr, handle: cast[Pointer](surface))
     return 1
 
 unsafe procedure onSizeAllocate(widget: Pointer, allocation: Pointer, hook: Pointer)
@@ -548,7 +458,7 @@ unsafe procedure releaseHook(hook: Pointer, closure: Pointer)
 unsafe procedure releaseDrawHook(hook: Pointer, closure: Pointer)
     let surface := deref(cast[Ptr[Integer]](hook) + 2)
     if surface <> 0 then
-        cairoSurfaceDestroy(cast[Pointer](surface))
+        releaseHandle(cast[Pointer](surface))
     free(hook)
 
 procedure on2(ui: Ui, handle: Pointer, signal: String, cb: procedure(Pointer, Pointer), id: Integer)
@@ -991,10 +901,9 @@ export unsafe procedure present(ui: Ui, widget: Integer, surface: ref Surface)
     assert h.isSome(), "present: the widget isn't a canvas"
     let slot := cast[Ptr[Integer]](h.get()) + 2
     let old := deref(slot)
-    _ := cairoSurfaceReference(surface.handle)
-    deref(slot) := cast[Integer](surface.handle)
+    deref(slot) := cast[Integer](retainHandle(surface))
     if old <> 0 then
-        cairoSurfaceDestroy(cast[Pointer](old))
+        releaseHandle(cast[Pointer](old))
     gtkWidgetQueueDraw(ui.widgets.outer[widget])
 
 { Events }
@@ -1135,10 +1044,7 @@ export function openDialog(ui: Ui, window: Integer, title: String): Option[Strin
 
 unsafe function fromPixbuf(pixbuf: Pointer): ref Image
     let image := newImage(Integer(gdkPixbufGetWidth(pixbuf)), Integer(gdkPixbufGetHeight(pixbuf)))
-    let cr := cairoCreate(image.handle)
-    gdkCairoSetSourcePixbuf(cr, cast[Ptr[Byte]](pixbuf), 0.0, 0.0)
-    cairoPaint(cr)
-    cairoDestroy(cr)
+    fillFrom(image, (cr) => gdkCairoSetSourcePixbuf(cr, cast[Ptr[Byte]](pixbuf), 0.0, 0.0))
     return image
 
 { The picture in `size` bytes at `data`: a PNG, JPEG or other common format. }
