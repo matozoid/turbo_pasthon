@@ -1828,6 +1828,9 @@ procedure routine(tc: ref TC, r: Routine)
             "E0501",
             "function '{sym.name}' doesn't return a value on every path; end it with a 'return'",
         )
+    for st in r.body.stmts do
+        if st is VarDecl(v) then
+            paramCopy(tc, r, v)
     tc.tparams := []
     tc.inRoutine := false
     tc.inUnsafe := false
@@ -2529,6 +2532,57 @@ function caseStmt(tc: ref TC, s: Case): Boolean
     if info.kind = "union" then
         passArm(tc, s)
     return ends and complete
+
+{ W0803: `var y := x`, a statement of the routine's body itself, where `x` is a value
+  parameter that isn't read after it: the routine can change `x` itself (SPEC §6.2). The
+  fix drops the line and renames `y` to `x`. Not in a block, where the copy is made again
+  each time; not for a parameter that `ensures` names. }
+procedure paramCopy(tc: ref TC, r: Routine, v: VarDecl)
+    if not v.mutable or v.declType.isSome() or not (v.value is Name(_)) then
+        return
+    let src := refAt(tc, exprSpan(v.value))
+    let own := symAt(tc, v.name.span)
+    if src.isNone() or own.isNone() or length(src.get().targets) <> 1 then
+        return
+    let x := src.get().targets[0]
+    let y := own.get()
+    if x.kind <> Kind.ParamSym or x.id in tc.ensured then
+        return
+    let byValue := if x.node is Param(p) then not p.isVar else false
+    if not byValue then
+        return
+    var later: List[Span] := []
+    for rf in tc.c.index.refs do
+        if rf.file <> tc.file or rf.span.start < v.span.end or rf.span.start > r.span.end then
+            continue
+        if length(rf.targets) <> 1 then
+            continue
+        if rf.targets[0].id = x.id then
+            return  { read after the copy: the copy keeps the value passed }
+        if rf.targets[0].id = y.id and not rf.isDef then
+            add(var later, rf.span)
+    if sub(tc.src, v.span.end, end: v.span.end + 1) <> "\n" then
+        return  { a comment after it: left to the programmer }
+    var edits := [Edit(
+        span: Span(
+            start: v.span.start - (v.span.col - 1),
+            end: v.span.end + 1,
+            line: v.span.line,
+            col: 1,
+            endLine: v.span.line + 1,
+            endCol: 1,
+        ),
+        text: "",
+    )]
+    for u in later do
+        add(var edits, Edit(span: u, text: x.name))
+    warn(
+        tc,
+        v.span,
+        "W0803",
+        "'{y.name}' only copies parameter '{x.name}', which isn't read after it: change '{x.name}' itself",
+        fixes: [Fix(description: "use '{x.name}' instead of '{y.name}'", edits: edits)],
+    )
 
 { W0802: a `case` over a union with two arms, of which one only does `pass`, is an
   `if ... is` (SPEC §9.1); the fix rewrites it. }
@@ -4013,15 +4067,14 @@ function opCall(tc: ref TC, o: OpCall, given: List[CArg], more: List[Expr], expe
 { An operand that has been typed, as an argument. }
 function given(tc: ref TC, e: Expr, t: Type, isVar: Boolean): CArg
     let f := flex(tc, e)
-    var ty := t
     if known(f) then
-        ty := noType()
+        t := noType()
     return CArg(
         span: exprSpan(e),
         name: None,
         isVar: isVar,
         expr: e,
-        ty: ty,
+        ty: t,
         flex: f,
         receiver: false,
         items: [],

@@ -934,7 +934,9 @@ procedure name[TypeParams](params)
   ```
   `ensures` means the values passed, so a routine may not change a parameter that its
   `ensures` names (`E0342`). A lambda's parameters can't be changed (`E0340`): it has no
-  statements.
+  statements. A `var` that only copies a value parameter which isn't read after it gets
+  warning `W0803` from `pst check`, with a fix that drops the copy and changes the
+  parameter itself; a cursor whose start is still read (`var i := start`) doesn't.
 - `var x: T`: by reference, mutable; the caller sees changes.
 - Default values: `sep: String := ", "`. Only trailing parameters may have defaults.
 - **Parameter groups** (Pascal style): `a, b: T` declares several parameters with one type.
@@ -2399,6 +2401,7 @@ already has a lexical error are not reported.
 | `E0810` | `if` expression without `else` whose branch is itself an `Option` (§9.3) |
 | `E0811` | `wrapper` record without exactly one field (§4.4) |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
+| `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument; §10.1) |
 | `E0902` | unsafe operation outside an `unsafe` routine (§10.4) |
 | `E0903` | invalid declaration in an external block's `type` section (§10.5) |
