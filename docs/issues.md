@@ -186,7 +186,7 @@ text.
 
 ### #16 An unused `let` is an error (E0206), also in unfinished code
 
-language · reported 2026-11-22; more from did, 2026-12-05 · fixed
+language · reported 2026-11-22; more from did, 2026-12-05 · fixed in 6451244
 
 It gets in the way in probes and half-finished code; a warning under `run` might do. Porting the iD editor to Pasthon
 (did, 2026-12-05, some 30,000 lines) it was one of the two most common causes of a
@@ -209,7 +209,7 @@ Fixed: as decided; case `check.unused-warning`.
 
 ### #18 A second parameter of the same type must be passed by name
 
-language · reported 2026-11-22; more from did, 2026-12-05 · fixed
+language · reported 2026-11-22; more from did, 2026-12-05 · fixed in 6451244
 
 As in `lt(1, b: x)`. By design; listed because it is the rule most often broken when writing code. In did
 (2026-12-05) it was the other most common cause of a failed build (E0530), and it
@@ -238,7 +238,7 @@ Fixed: as decided; case `check.arg-names`.
 
 ### #19 `f(x, g(var x))` passes the old `x`
 
-language · reported 2026-12-05, did · fixed
+language · reported 2026-12-05, did · fixed in 6451244
 
 As the SPEC says (value arguments are read first), and what a reader of the call should expect; still a trap where `x` is a
 record that other languages would pass as a reference. In did it gave two bugs that
