@@ -180,7 +180,64 @@ is. To decide:
   text), events for large documents, or both.
 - How much of XML: namespaces, entities, encodings other than UTF-8, DTDs.
 
+### #27 A checked build doesn't notice a release of a freed block
+
+runtime · reported 2026-12-06
+
+Issue #26 released a block that had been freed, and the checked build went on: glibc
+noticed only later, by chance, or not at all (the small test program exited with 0
+or 245). A checked build could catch it where it happens: mark a block when it is
+freed (a refcount of -1, say) and keep it from being reused for a while, and panic
+when a retain or release meets the mark, with the place of the call (P0013-like).
+That costs memory and time only in checked builds.
+
 ## Closed
+
+### #26 A list's buffer is freed twice: "corrupted double-linked list" at exit
+
+bug · reported 2026-12-06, did · fixed
+
+A program of safe code (no `unsafe`, no C library) aborts in a checked build when it
+exits: glibc reports `corrupted double-linked list` from `free`, called by `rt_free`
+from `rt_release`. The unchecked build of the same program exits with 0, which may
+mean its allocator hides the same double free.
+
+To see it: copy `~/dev/did/tests/repro/double-free-after-undo.pst` into
+`~/dev/did/src/` (it uses did's units), `pst build src/ProbeMain.pst -o probe`, run
+`./probe`. It makes did's context with a small graph, runs the circularize operation
+on three ways that form a ring (the operation adds a temporary way, circularizes it and
+deletes it again), and undoes it. Without the undo it exits cleanly, but asking the
+history for its changes instead (`changes(history)`, which also builds a
+`coreDifference`) aborts the same way, in did's test of that operation. Small changes to
+the data hide it (one more way in the graph, or glibc's `MALLOC_CHECK_=3`), so it
+depends on where blocks land.
+
+What gdb shows (heap addresses with ASLR off, as under gdb):
+- The chunk that glibc finds damaged is a freed block whose links hold what looks like
+  a hash table's entry: a hash value, a pointer and the address of code in
+  `System.rehash[String, Change]`.
+- Watching it: the block at 0x535b00 is the buffer of a list. During `undo`,
+  `CoreDifference.coreDifference` → `checkEntityID` → `System.entryOf[String, Change]` →
+  `System.add[String]` → `rt_list_resize` grows it from 336 to 576 bytes, and `realloc`
+  moves it. At exit `rt_release` frees 0x535b00 again.
+- So some value still held the old buffer after it was handed to the map in
+  `checkEntityID`: most likely a release that went one too far earlier, which freed the
+  buffer while it was in use, after which `malloc` gave it to the new map. Before the
+  undo, the same address was freed and reused by `CoreGraph.arrayDifference`,
+  `CoreGraph.children`, `CoreGraph.updateParents`/`updateOwn`/`updateCalculated` (via
+  `replace`) and `ActionCircularize`: one of those releases is the likely culprit, not
+  found yet.
+
+Fixed: calling a function value in a record's field, `o.run(x)`, released the function
+value after the call without having retained it, so every call dropped a reference
+that wasn't there. In the repro, `o.run(context)` freed the closure of the operation's
+`run` while `o` still held it; its memory went to a list that `checkEntityID` grew with
+`realloc`, and at exit releasing `o` released the moved list. The type checker didn't
+record the callee's type for this form (`(o.run)(x)` and `let f := o.run` were
+right), so the code generator took the field for an unmanaged value and left out the
+retain. Case `build.field-call`. Found with valgrind and a gdb script that listed, at
+each growth of the block, the live blocks that held it: two holders for a refcount
+of 1.
 
 ### #22 `Cairo` and `Curl` hand out C handles that can be freed twice
 
