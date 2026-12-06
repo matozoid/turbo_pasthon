@@ -18,37 +18,45 @@ the tools, the language and the standard units.
 
 ## Open
 
-### #31 Rebinding a parameter: `var x := x`
+### #31 A value parameter is a variable of the routine (Pascal's rule)
 
-language · request · from SPEC §18a, moved here 2026-12-06
+language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06
 
-`var x := x`, where `x` is a value parameter of the routine,
-declares a variable `x` that starts as the argument and stands for the name from
-there on, so a routine that changes its argument needs no second name (`var graph :=
-given`). It is the one exception to `E0205` (§5.2): the parameter itself stays
-immutable (`E0340`), the change is marked with `var`, and the copy is a line of the
-code.
+A routine that changes its argument needs a second name today, since a value parameter
+is immutable (`E0340`) and can't be declared again (`E0205`): `var g := graph`, `var
+t := t0`, `var sf2 := sf`. The compiler, std, lib and did have some 143 of these
+copies. The earlier plan, `var x := x`, was one more exception to two rules. As in
+Pascal, a value parameter is instead a variable of the routine: it starts as the
+argument, and the routine may assign it and pass it as `var`. The caller never sees
+the change, as values are copied (§11).
+
 ```pascal
 function withVertex(graph: Graph, way: Way): Graph
-   var graph := graph
-   replace(var graph, way)
-   return graph
+    replace(var graph, way)
+    return graph
 ```
-- Only this form, as a statement of the routine's body itself, not inside a block of
- an `if`, a loop or a `case`: the name then means one thing up to that line and
- one thing after it. `let x := x`, a type (`var x: T := x`), another value (`var x :=
- f(x)`), a `var` parameter (it is a variable already) and a second rebinding of the
- same name stay `E0205`.
-- The caller never sees the variable: only `var x: T` changes the caller's variable.
-- `requires` and `ensures` are part of the signature, so `x` in them is the
- parameter: the value the caller passed.
-- A lambda has no statements, so its parameters can't be rebound; one that captures
- the variable copies the value it has then, as for any `var` (`E0341` stays).
-- The parameter and the variable are two symbols for the tools: definition, hover and
- references on a use lead to the one it means, and renaming either leaves valid
- code (the line becomes an ordinary `var` with another name).
-One step: the old form stays valid, so nothing moves over; the compiler may use it
-once a seed release knows it.
+
+- `x: T` (§6.2): by value, a variable of the routine. `var x: T` is unchanged: by
+  reference, the caller's variable. `E0340` no longer covers value parameters.
+- **Contracts:** `requires` is checked on entry, so it sees the arguments. `ensures`
+  means the values passed, so a routine whose `ensures` names a parameter may not
+  change that parameter (a new error, `E0342`); there is no `old`.
+- **Lambdas** capture a parameter as any variable: a copy of the value it has when the
+  lambda is made, which the lambda can't change (`E0341`).
+- **Cost:** none new. Changing a parameter that the caller still holds copies it on
+  the first change, as `var g := graph` does today; a parameter the caller passed its
+  last use of is changed in place.
+- **Tools:** nothing changes: a parameter is already colored and found as a parameter,
+  not as a constant.
+- **What it gives up:** a reader can no longer take a parameter to hold what was passed
+  all through the routine. Locals and loop variables already change, routines are
+  short, and `ensures` keeps the one place where the passed value matters.
+- **Steps:** the compiler accepts it (one step: nothing that compiles today changes
+  meaning). Once a seed release knows it, std, the compiler and lib drop the copies
+  that only exist to change a parameter, helped by a warning with a fix in `pst
+  check`: a `var y := x` of a value parameter `x` that isn't read afterwards (`W0803`:
+  "change `x` itself"). A copy whose source is still read after it (a cursor `var i :=
+  start` with `start` used later) is not flagged. did moves over the same way.
 
 ### #32 One wait for everything a program waits on
 
