@@ -12,7 +12,12 @@ program Run
 
   Usage, from the repository's root: `build/pst run tests/Run.pst [-- [--update] NAME...]`.
   With names, only the cases whose names start with one of them run. With `--update`, the
-  transcripts are written to `expected.out` instead. }
+  transcripts are written to `expected.out` instead.
+
+  The cases run in as many worker processes as there are processors (`$JOBS` to choose):
+  this program again, with `--worker DIR`. Each takes the next case that no other has
+  taken (by making `DIR/claims/NAME`, which only one can) and writes its transcript to
+  `DIR/results`; the first process reports them in order. }
 
 uses IO, OS, Strings
 
@@ -121,19 +126,93 @@ function selected(name: String, only: List[String]): Boolean
             return true
     return length(only) = 0
 
+{ The directory of `dir` with symbolic links resolved: how a case's shell sees it. }
+function physical(dir: String): String
+    let out := "{dir}/stdout"
+    _ := sh("cd -P {quote(dir)} && pwd", dir: "", output: out, errors: "/dev/null")
+    return trim(readText(out))
+
+{ The cases to run, in order: those with a `case` file that `only` selects. }
+function caseNames(only: List[String]): List[String]
+    var names: List[String] := []
+    case listDir("tests/cases") of
+        Ok(n):
+            names := n
+        Err(e):
+            fatal(e)
+    sort(var names)
+    var out: List[String] := []
+    for name in names do
+        if isFile("tests/cases/{name}/case") and selected(name, only: only) then
+            add(var out, name)
+    return out
+
+{ The shell lines that set a case's environment, with the dump programs in `tools`. }
+function setupLines(root: String, pst: String, tools: String): String
+    var valgrind := ""
+    if sh("command -v valgrind", dir: "", output: "/dev/null", errors: "/dev/null") = 0 then
+        valgrind := "valgrind -q --leak-check=full --error-exitcode=9"
+    { `LC_ALL=C`: tools such as `sort` order and match by bytes, as on CI, not by the
+      locale of the machine. }
+    return "export LC_ALL=C PST={quote(pst)} VALGRIND={quote(valgrind)} ROOT={quote(root)} STD={quote("{root}/std")} TOOLS={quote(tools)}\n"
+
+{ Where the compiler `pst` finds the standard units: `units` next to its executable. }
+function unitsOf(pst: String, tmp: String): String
+    let out := "{tmp}/stdout"
+    _ := sh("dirname \"$(readlink -f {quote(pst)})\"", dir: "", output: out, errors: "/dev/null")
+    return "{trim(readText(out))}/units"
+
+{ A worker: runs the cases that it claims first, in a temporary directory of its own
+  (made as the first process's is: a case may show its path, so the length matters),
+  and writes their transcripts to `dir/results`. }
+procedure work(dir: String, only: List[String], pst: String)
+    let root := currentDir()
+    var tmp := ""
+    case tempDir() of
+        Ok(d):
+            tmp := d
+        Err(e):
+            fatal(e)
+    let setup := setupLines(root, pst: pst, tools: "{dir}/tools")
+    let units := unitsOf(pst, tmp: tmp)
+    let real := physical(tmp)
+    let names := caseNames(only)
+    for name in names do
+        if makeDir("{dir}/claims/{name}").isErr() then
+            continue
+        writeText("{dir}/results/{name}", text: runCase(
+            name,
+            tmp: tmp,
+            real: real,
+            setup: setup,
+            units: units,
+        ))
+    _ := sh("rm -rf {quote(tmp)}", dir: "", output: "/dev/null", errors: "/dev/null")
+
 let root := currentDir()
 if not isDir("tests/cases") then
     fatal("no tests/cases here: run from the repository's root")
 var update := false
 var only: List[String] := []
-for a in args() do
+var workDir := ""
+let given := args()
+var ai := 0
+while ai < length(given) do
+    let a := given[ai]
     if a = "--update" then
         update := true
+    else if a = "--worker" and ai + 1 < length(given) then
+        workDir := given[ai + 1]
+        ai := ai + 1
     else
         add(var only, a)
+    ai := ai + 1
 let pst := env("PST").getOr("{root}/build/pst")
 if not isFile(pst) then
     fatal("no compiler at {pst}: run scripts/bootstrap.sh")
+if workDir <> "" then
+    work(workDir, only: only, pst: pst)
+    exit(0)
 
 var tmp := ""
 case tempDir() of
@@ -143,13 +222,10 @@ case tempDir() of
         fatal(e)
 let out := "{tmp}/stdout"
 let err := "{tmp}/stderr"
-_ := sh("cd -P {quote(tmp)} && pwd", dir: "", output: out, errors: err)
-let real := trim(readText(out))
-var valgrind := ""
-if sh("command -v valgrind", dir: "", output: out, errors: err) = 0 then
-    valgrind := "valgrind -q --leak-check=full --error-exitcode=9"
 let tools := "{tmp}/tools"
 _ := makeDir(tools)
+_ := makeDir("{tmp}/results")
+_ := makeDir("{tmp}/claims")
 for tool in ["ResolveDump", "CheckDump", "AsmDump", "ExplainCheck"] do
     if sh(
         "{quote(pst)} build compiler/{tool}.pst -o {quote("{tools}/{tool}")}",
@@ -158,28 +234,26 @@ for tool in ["ResolveDump", "CheckDump", "AsmDump", "ExplainCheck"] do
         errors: err,
     ) <> 0 then
         fatal("building {tool}:\n{readText(out)}{readText(err)}")
-{ Where the compiler finds the standard units: `units` next to its executable. }
-_ := sh("dirname \"$(readlink -f {quote(pst)})\"", dir: "", output: out, errors: err)
-let units := "{trim(readText(out))}/units"
-{ `LC_ALL=C`: tools such as `sort` order and match by bytes, as on CI, not by the
-  locale of the machine. }
-let setup := "export LC_ALL=C PST={quote(pst)} VALGRIND={quote(valgrind)} ROOT={quote(root)} STD={quote("{root}/std")} TOOLS={quote(tools)}\n"
-
-var names: List[String] := []
-case listDir("tests/cases") of
-    Ok(n):
-        names := n
-    Err(e):
-        fatal(e)
-sort(var names)
+var jobs := parseInt(env("JOBS").getOr("")).getOr(0)
+if jobs < 1 then
+    _ := sh("nproc", dir: "", output: out, errors: err)
+    jobs := max(parseInt(trim(readText(out))).getOr(1), 1)
+let names := caseNames(only)
+var onlyArgs: List[String] := []
+for o in only do
+    add(var onlyArgs, quote(o))
+var starts: List[String] := []
+for k := 1 to jobs do
+    add(var starts, "{quote(programPath())} --worker {quote(tmp)} {join(onlyArgs, sep: " ")} &")
+if sh("{join(starts, sep: "\n")}\nwait", dir: root, output: out, errors: err) <> 0 then
+    fatal(readText(err))
 var passed := 0
 var failed := 0
 for name in names do
-    if not isFile("tests/cases/{name}/case") then
-        continue
-    if not selected(name, only: only) then
-        continue
-    let actual := runCase(name, tmp: tmp, real: real, setup: setup, units: units)
+    let result := "{tmp}/results/{name}"
+    if not isFile(result) then
+        fatal("no result for {name}:\n{readText(err)}")
+    let actual := readText(result)
     let golden := "tests/cases/{name}/expected.out"
     if update then
         writeText(golden, text: actual)
