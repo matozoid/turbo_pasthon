@@ -1,0 +1,1250 @@
+unit Gtk
+
+{ A user interface with GTK 3: windows, buttons, text fields, lists and a canvas, with
+  the events they give. A program that is to run on another platform too keeps its
+  calls to this unit in one unit of its own, which gets a platform file per target
+  (SPEC §3.5).
+
+  Widgets are named by the number that the routine that makes them returns. GTK calls
+  back into this unit when something happens; the callbacks only put an event in a
+  queue in C memory, which `poll` hands to the program. }
+
+uses C, Strings, Cairo
+
+external "libc.so.6"
+    function malloc(size: CSize): Pointer
+    function calloc(count, size: CSize): Pointer
+    procedure free(p: Pointer)
+    function setlocale(category: CInt, locale: CString): CString
+
+external "libglib-2.0.so.0"
+    procedure gFree(p: CString) name "g_free"
+    procedure gListFree(list: Pointer) name "g_list_free"
+
+external "libgobject-2.0.so.0"
+    function connect2(
+        obj: Pointer,
+        sig: CString,
+        cb: procedure(Pointer, Pointer),
+        hook: Pointer,
+        destroy: CLong,
+        flags: CInt,
+    ): CLong name "g_signal_connect_data"
+    function connect3(
+        obj: Pointer,
+        sig: CString,
+        cb: procedure(Pointer, Pointer, Pointer),
+        hook: Pointer,
+        destroy: CLong,
+        flags: CInt,
+    ): CLong name "g_signal_connect_data"
+    function connectEvent(
+        obj: Pointer,
+        sig: CString,
+        cb: function(Pointer, Pointer, Pointer): CInt,
+        hook: Pointer,
+        destroy: CLong,
+        flags: CInt,
+    ): CLong name "g_signal_connect_data"
+    procedure gObjectUnref(obj: Pointer) name "g_object_unref"
+    procedure gSignalEmitByName(obj: Pointer, sig: CString, ...) name "g_signal_emit_by_name"
+
+external "libgdk_pixbuf-2.0.so.0"
+    function gdkPixbufLoaderNew(): Pointer name "gdk_pixbuf_loader_new"
+    function gdkPixbufLoaderWrite(
+        loader: Pointer,
+        data: Ptr[Byte],
+        count: CSize,
+        error: CLong,
+    ): CInt name "gdk_pixbuf_loader_write"
+    function gdkPixbufLoaderClose(loader: Pointer, error: CLong): CInt name "gdk_pixbuf_loader_close"
+    function gdkPixbufLoaderGetPixbuf(loader: Pointer): Pointer name "gdk_pixbuf_loader_get_pixbuf"
+    function gdkPixbufNewFromFile(path: CString, error: CLong): Pointer name "gdk_pixbuf_new_from_file"
+    function gdkPixbufGetWidth(pixbuf: Pointer): CInt name "gdk_pixbuf_get_width"
+    function gdkPixbufGetHeight(pixbuf: Pointer): CInt name "gdk_pixbuf_get_height"
+    function gdkPixbufSave(
+        pixbuf: Pointer,
+        path,
+        kind: CString,
+        error: CLong,
+        ...,
+    ): CInt name "gdk_pixbuf_save"
+
+external "libcairo.so.2"
+    function cairoCreate(surface: Pointer): Pointer name "cairo_create"
+    procedure cairoDestroy(cr: Pointer) name "cairo_destroy"
+    procedure cairoPaint(cr: Pointer) name "cairo_paint"
+    procedure cairoSetSourceSurface(
+        cr: Pointer,
+        surface: Ptr[Byte],
+        x,
+        y: Real,
+    ) name "cairo_set_source_surface"
+
+external "libgdk-3.so.0"
+    procedure gdkCairoSetSourcePixbuf(
+        cr: Pointer,
+        pixbuf: Ptr[Byte],
+        x,
+        y: Real,
+    ) name "gdk_cairo_set_source_pixbuf"
+    function gdkEventGetEventType(event: Pointer): CInt name "gdk_event_get_event_type"
+    function gdkEventGetCoords(event: Pointer, x, y: Ptr[Real]): CInt name "gdk_event_get_coords"
+    function gdkEventGetState(event: Pointer, state: Ptr[CUInt]): CInt name "gdk_event_get_state"
+    function gdkEventGetButton(event: Pointer, button: Ptr[CUInt]): CInt name "gdk_event_get_button"
+    function gdkEventGetKeyval(event: Pointer, keyval: Ptr[CUInt]): CInt name "gdk_event_get_keyval"
+    function gdkEventGetScrollDirection(event: Pointer, direction: Ptr[CInt]): CInt name "gdk_event_get_scroll_direction"
+    function gdkEventGetScrollDeltas(event: Pointer, x, y: Ptr[Real]): CInt name "gdk_event_get_scroll_deltas"
+    function gdkCursorNewFromName(display: Pointer, name: CString): Pointer name "gdk_cursor_new_from_name"
+    procedure gdkWindowSetCursor(window: Pointer, cursor: Ptr[Byte]) name "gdk_window_set_cursor"
+
+external "libgtk-3.so.0"
+    function gtkInitCheck(argc, argv: Pointer): CInt name "gtk_init_check"
+    function gtkMainIterationDo(blocking: CInt): CInt name "gtk_main_iteration_do"
+    function gtkEventsPending(): CInt name "gtk_events_pending"
+    function gtkWindowNew(kind: CInt): Pointer name "gtk_window_new"
+    function gtkOffscreenWindowNew(): Pointer name "gtk_offscreen_window_new"
+    function gtkOffscreenWindowGetPixbuf(w: Pointer): Pointer name "gtk_offscreen_window_get_pixbuf"
+    procedure gtkWindowSetTitle(w: Pointer, title: CString) name "gtk_window_set_title"
+    procedure gtkWindowSetDefaultSize(w: Pointer, width, height: CInt) name "gtk_window_set_default_size"
+    procedure gtkWidgetSetSizeRequest(w: Pointer, width, height: CInt) name "gtk_widget_set_size_request"
+    procedure gtkWidgetShowAll(w: Pointer) name "gtk_widget_show_all"
+    procedure gtkWidgetDestroy(w: Pointer) name "gtk_widget_destroy"
+    procedure gtkWidgetSetSensitive(w: Pointer, on: CInt) name "gtk_widget_set_sensitive"
+    procedure gtkWidgetSetTooltipText(w: Pointer, text: CString) name "gtk_widget_set_tooltip_text"
+    procedure gtkWidgetSetCanFocus(w: Pointer, on: CInt) name "gtk_widget_set_can_focus"
+    procedure gtkWidgetAddEvents(w: Pointer, mask: CInt) name "gtk_widget_add_events"
+    procedure gtkWidgetGrabFocus(w: Pointer) name "gtk_widget_grab_focus"
+    procedure gtkWidgetQueueDraw(w: Pointer) name "gtk_widget_queue_draw"
+    function gtkWidgetGetAllocatedWidth(w: Pointer): CInt name "gtk_widget_get_allocated_width"
+    function gtkWidgetGetAllocatedHeight(w: Pointer): CInt name "gtk_widget_get_allocated_height"
+    function gtkWidgetGetScaleFactor(w: Pointer): CInt name "gtk_widget_get_scale_factor"
+    function gtkWidgetGetStyleContext(w: Pointer): Pointer name "gtk_widget_get_style_context"
+    function gtkWidgetGetWindow(w: Pointer): Pointer name "gtk_widget_get_window"
+    function gtkWidgetGetDisplay(w: Pointer): Pointer name "gtk_widget_get_display"
+    procedure gtkWidgetSetMarginStart(w: Pointer, margin: CInt) name "gtk_widget_set_margin_start"
+    procedure gtkWidgetSetMarginEnd(w: Pointer, margin: CInt) name "gtk_widget_set_margin_end"
+    procedure gtkWidgetSetMarginTop(w: Pointer, margin: CInt) name "gtk_widget_set_margin_top"
+    procedure gtkWidgetSetMarginBottom(w: Pointer, margin: CInt) name "gtk_widget_set_margin_bottom"
+    procedure gtkStyleContextAddClass(context: Pointer, name: CString) name "gtk_style_context_add_class"
+    procedure gtkStyleContextRemoveClass(context: Pointer, name: CString) name "gtk_style_context_remove_class"
+    function gtkBoxNew(orientation, spacing: CInt): Pointer name "gtk_box_new"
+    procedure gtkBoxPackStart(
+        box: Pointer,
+        child: Ptr[Byte],
+        expand,
+        fill: CInt,
+        padding: CUInt,
+    ) name "gtk_box_pack_start"
+    procedure gtkContainerAdd(container: Pointer, child: Ptr[Byte]) name "gtk_container_add"
+    function gtkContainerGetChildren(container: Pointer): Pointer name "gtk_container_get_children"
+    procedure gtkContainerSetBorderWidth(container: Pointer, width: CUInt) name "gtk_container_set_border_width"
+    function gtkScrolledWindowNew(h, v: Pointer): Pointer name "gtk_scrolled_window_new"
+    procedure gtkScrolledWindowSetPolicy(w: Pointer, h, v: CInt) name "gtk_scrolled_window_set_policy"
+    function gtkFrameNew(title: CString): Pointer name "gtk_frame_new"
+    function gtkSeparatorNew(orientation: CInt): Pointer name "gtk_separator_new"
+    function gtkButtonNewWithLabel(text: CString): Pointer name "gtk_button_new_with_label"
+    function gtkButtonNewFromIconName(icon: CString, size: CInt): Pointer name "gtk_button_new_from_icon_name"
+    procedure gtkButtonSetLabel(w: Pointer, text: CString) name "gtk_button_set_label"
+    procedure gtkButtonClicked(w: Pointer) name "gtk_button_clicked"
+    function gtkToggleButtonNewWithLabel(text: CString): Pointer name "gtk_toggle_button_new_with_label"
+    function gtkCheckButtonNewWithLabel(text: CString): Pointer name "gtk_check_button_new_with_label"
+    function gtkMenuButtonNew(): Pointer name "gtk_menu_button_new"
+    function gtkMenuNew(): Pointer name "gtk_menu_new"
+    function gtkMenuItemNewWithLabel(text: CString): Pointer name "gtk_menu_item_new_with_label"
+    function gtkSeparatorMenuItemNew(): Pointer name "gtk_separator_menu_item_new"
+    procedure gtkMenuItemActivate(w: Pointer) name "gtk_menu_item_activate"
+    procedure gtkMenuPopupAtRect(
+        menu,
+        window,
+        rect: Pointer,
+        rectAnchor,
+        menuAnchor: CInt,
+        event: Pointer,
+    ) name "gtk_menu_popup_at_rect"
+    procedure gtkWidgetSetVisible(w: Pointer, on: CInt) name "gtk_widget_set_visible"
+    function gtkPopoverNew(relativeTo: Pointer): Pointer name "gtk_popover_new"
+    procedure gtkMenuButtonSetPopover(button, popover: Pointer) name "gtk_menu_button_set_popover"
+    procedure gtkToggleButtonSetActive(w: Pointer, on: CInt) name "gtk_toggle_button_set_active"
+    function gtkLabelNew(text: CString): Pointer name "gtk_label_new"
+    procedure gtkLabelSetMarkup(w: Pointer, markup: CString) name "gtk_label_set_markup"
+    procedure gtkLabelSetXalign(w: Pointer, x: CFloat) name "gtk_label_set_xalign"
+    procedure gtkLabelSetLineWrap(w: Pointer, on: CInt) name "gtk_label_set_line_wrap"
+    procedure gtkLabelSetMaxWidthChars(w: Pointer, count: CInt) name "gtk_label_set_max_width_chars"
+    procedure gtkLabelSetSelectable(w: Pointer, on: CInt) name "gtk_label_set_selectable"
+    function gtkEntryNew(): Pointer name "gtk_entry_new"
+    function gtkSearchEntryNew(): Pointer name "gtk_search_entry_new"
+    procedure gtkEntrySetText(w: Pointer, text: CString) name "gtk_entry_set_text"
+    function gtkEntryGetText(w: Pointer): CString name "gtk_entry_get_text"
+    procedure gtkEntrySetPlaceholderText(w: Pointer, text: CString) name "gtk_entry_set_placeholder_text"
+    procedure gtkEntrySetWidthChars(w: Pointer, count: CInt) name "gtk_entry_set_width_chars"
+    function gtkComboBoxTextNewWithEntry(): Pointer name "gtk_combo_box_text_new_with_entry"
+    function gtkComboBoxTextNew(): Pointer name "gtk_combo_box_text_new"
+    procedure gtkComboBoxTextAppendText(w: Pointer, text: CString) name "gtk_combo_box_text_append_text"
+    procedure gtkComboBoxSetActive(w: Pointer, index: CInt) name "gtk_combo_box_set_active"
+    procedure gtkComboBoxTextRemoveAll(w: Pointer) name "gtk_combo_box_text_remove_all"
+    function gtkComboBoxGetActive(w: Pointer): CInt name "gtk_combo_box_get_active"
+    function gtkBinGetChild(w: Pointer): Pointer name "gtk_bin_get_child"
+    function gtkListBoxNew(): Pointer name "gtk_list_box_new"
+    procedure gtkListBoxInsert(
+        box: Pointer,
+        child: Ptr[Byte],
+        position: CInt,
+    ) name "gtk_list_box_insert"
+    procedure gtkListBoxSetSelectionMode(box: Pointer, mode: CInt) name "gtk_list_box_set_selection_mode"
+    function gtkListBoxRowGetIndex(row: Pointer): CInt name "gtk_list_box_row_get_index"
+    function gtkListBoxGetRowAtIndex(box: Pointer, index: CInt): Pointer name "gtk_list_box_get_row_at_index"
+    function gtkTextViewNew(): Pointer name "gtk_text_view_new"
+    function gtkTextViewGetBuffer(w: Pointer): Pointer name "gtk_text_view_get_buffer"
+    procedure gtkTextViewSetMonospace(w: Pointer, on: CInt) name "gtk_text_view_set_monospace"
+    procedure gtkTextViewSetLeftMargin(w: Pointer, margin: CInt) name "gtk_text_view_set_left_margin"
+    procedure gtkTextViewSetRightMargin(w: Pointer, margin: CInt) name "gtk_text_view_set_right_margin"
+    procedure gtkTextViewSetTopMargin(w: Pointer, margin: CInt) name "gtk_text_view_set_top_margin"
+    procedure gtkTextViewSetBottomMargin(w: Pointer, margin: CInt) name "gtk_text_view_set_bottom_margin"
+    procedure gtkTextBufferSetText(
+        buffer: Pointer,
+        text: CString,
+        length: CInt,
+    ) name "gtk_text_buffer_set_text"
+    procedure gtkTextBufferGetBounds(
+        buffer: Pointer,
+        first,
+        last: Ptr[Byte],
+    ) name "gtk_text_buffer_get_bounds"
+    function gtkTextBufferGetText(
+        buffer: Pointer,
+        first,
+        last: Ptr[Byte],
+        hidden: CInt,
+    ): CString name "gtk_text_buffer_get_text"
+    function gtkDrawingAreaNew(): Pointer name "gtk_drawing_area_new"
+    function gtkMessageDialogNew(
+        parent: Pointer,
+        flags,
+        kind,
+        buttons: CInt,
+        format: CString,
+        ...,
+    ): Pointer name "gtk_message_dialog_new"
+    function gtkDialogRun(dialog: Pointer): CInt name "gtk_dialog_run"
+    function gtkFileChooserDialogNew(
+        title: CString,
+        parent: Pointer,
+        action: CInt,
+        firstButton: Ptr[Byte],
+        ...,
+    ): Pointer name "gtk_file_chooser_dialog_new"
+    procedure gtkFileChooserSetDoOverwriteConfirmation(dialog: Pointer, on: CInt) name "gtk_file_chooser_set_do_overwrite_confirmation"
+    procedure gtkFileChooserSetCurrentName(dialog: Pointer, name: CString) name "gtk_file_chooser_set_current_name"
+    function gtkFileChooserGetFilename(dialog: Pointer): CString name "gtk_file_chooser_get_filename"
+
+type
+    export WidgetKind = (
+        Window,
+        Box,
+        Scroller,
+        Button,
+        Toggle,
+        Label,
+        Entry,
+        Combo,
+        Choice,
+        ListBox,
+        TextArea,
+        Area,
+        Plain,
+        Menu,
+        MenuItem
+    )
+
+    export LabelStyle = (Normal, Heading, Strong, Dim)
+
+    export Cursor = (Arrow, Cross, Hand, Grabbing)
+
+    { What happened:
+      `Click`: a button was pressed.
+      `Change`: the text of an entry changed while typing.
+      `Commit`: the user finished a field: Enter, leaving it, or picking an option.
+      `Row`: row `index` of a list was chosen.
+      `MouseDown`, `MouseUp`, `MouseMove`, `DoubleClick`, `Scroll`, `Key`: on a canvas,
+      at (`x`, `y`); `button` is 1 for the left one; `delta` is the scroll distance in
+      steps, positive downwards; `key` is a lower case character or one of the `Key`
+      constants.
+      `Resize`: a canvas got another size: `x` wide and `y` high.
+      `Quit`: the window was closed. }
+    export EventKind = (
+        Click,
+        Change,
+        Commit,
+        Row,
+        MouseDown,
+        MouseUp,
+        MouseMove,
+        DoubleClick,
+        Scroll,
+        Key,
+        Resize,
+        Quit
+    )
+
+    export Event = record
+        export kind: EventKind
+        export widget: Integer
+        export x: Real
+        export y: Real
+        export button: Integer
+        export key: Integer
+        export index: Integer
+        export delta: Real
+        export ctrl: Boolean
+        export shift: Boolean
+
+    { A row of a list: a title and, if not "", a smaller line under it. }
+    export Row = record
+        export title: String
+        export subtitle: String
+
+    { The widgets made so far. }
+    Widgets = record
+        { The widget to put in a container, and the one that holds the value: they
+          differ for a text area, which sits in a frame. }
+        outer: List[Pointer]
+        inner: List[Pointer]
+        kinds: List[WidgetKind]
+        styles: List[LabelStyle]
+        { The surface that `present` showed last: GTK draws it later, so it is kept. }
+        shown: Option[ref Surface]
+
+    { The connection to the display. Copies of it are the same connection. }
+    export Ui = record
+        queue: Pointer
+        widgets: ref Widgets
+        export offscreen: Boolean
+
+const
+    export KeyBackspace = 8
+    export KeyTab = 9
+    export KeyEnter = 13
+    export KeyEscape = 27
+    export KeyDelete = 127
+    export KeyLeft = 1001
+    export KeyRight = 1002
+    export KeyUp = 1003
+    export KeyDown = 1004
+
+    Capacity = 4000
+    HeaderWords = 8
+    EventWords = 8
+    { Words of the queue's header. }
+    QCount = 0
+    QMuted = 1
+    QSurface = 2
+    { Event codes in the queue, in the order of `EventKind`. }
+    CodeClick = 0
+    CodeChange = 1
+    CodeCommit = 2
+    CodeRow = 3
+    CodeMouseDown = 4
+    CodeMouseUp = 5
+    CodeMouseMove = 6
+    CodeDoubleClick = 7
+    CodeScroll = 8
+    CodeKey = 9
+    CodeResize = 10
+    CodeQuit = 11
+
+{ Callbacks: GTK calls these. `hook` points at two words: the queue and the number of
+  the widget. }
+
+unsafe function nil(): Pointer
+    return cast[Pointer](0)
+
+unsafe function queueOf(hook: Pointer): Ptr[Integer]
+    return cast[Ptr[Integer]](deref(cast[Ptr[Integer]](hook)))
+
+unsafe function muted(hook: Pointer): Boolean
+    return deref(queueOf(hook) + QMuted) <> 0
+
+{ Adds an event to the queue. A mouse move or resize replaces one of the same widget
+  that is still last in the queue. }
+unsafe procedure push(hook: Pointer, code, a, b: Integer, x, y, d: Real)
+    let q := queueOf(hook)
+    let id := deref(cast[Ptr[Integer]](hook) + 1)
+    var n := deref(q + QCount)
+    if n > 0 and (code = CodeMouseMove or code = CodeResize) then
+        let last := q + HeaderWords + (n - 1) * EventWords
+        if deref(last) = code and deref(last + 1) = id then
+            n := n - 1
+    if n >= Capacity then
+        return
+    let e := q + HeaderWords + n * EventWords
+    deref(e) := code
+    deref(e + 1) := id
+    deref(e + 2) := a
+    deref(e + 3) := b
+    deref(cast[Ptr[Real]](e + 4)) := x
+    deref(cast[Ptr[Real]](e + 5)) := y
+    deref(cast[Ptr[Real]](e + 6)) := d
+    deref(q + QCount) := n + 1
+
+unsafe procedure onClicked(widget: Pointer, hook: Pointer)
+    if not muted(hook) then
+        push(hook, CodeClick, 0, 0, 0.0, 0.0, 0.0)
+
+unsafe procedure onChanged(widget: Pointer, hook: Pointer)
+    if not muted(hook) then
+        push(hook, CodeChange, 0, 0, 0.0, 0.0, 0.0)
+
+unsafe procedure onActivate(widget: Pointer, hook: Pointer)
+    if not muted(hook) then
+        push(hook, CodeCommit, -1, 0, 0.0, 0.0, 0.0)
+
+unsafe function onFocusOut(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    if not muted(hook) then
+        push(hook, CodeCommit, -1, 0, 0.0, 0.0, 0.0)
+    return 0
+
+{ A combo box: picking an option finishes the field, typing only changes it. }
+unsafe procedure onComboChanged(widget: Pointer, hook: Pointer)
+    if muted(hook) then
+        return
+    let index := Integer(gtkComboBoxGetActive(widget))
+    if index >= 0 then
+        push(hook, CodeCommit, index, 0, 0.0, 0.0, 0.0)
+    else
+        push(hook, CodeChange, 0, 0, 0.0, 0.0, 0.0)
+
+unsafe procedure onRow(box: Pointer, row: Pointer, hook: Pointer)
+    if not muted(hook) then
+        push(hook, CodeRow, Integer(gtkListBoxRowGetIndex(row)), 0, 0.0, 0.0, 0.0)
+
+unsafe function stateOf(event: Pointer): Integer
+    var state: CUInt := 0
+    _ := gdkEventGetState(event, addr(var state))
+    return Integer(state)
+
+{ Pushes a pointer event with the place and modifier keys of `event`. }
+unsafe procedure pushPointer(hook, event: Pointer, code, button: Integer, d: Real)
+    var x := 0.0
+    var y := 0.0
+    _ := gdkEventGetCoords(event, addr(var x), addr(var y))
+    push(hook, code, button, stateOf(event), x, y, d)
+
+{ Event types: 4 is a press, 5 the second press of a double click, 7 a release. }
+unsafe function onButton(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let kind := gdkEventGetEventType(event)
+    var code := CodeMouseUp
+    if kind = 4 then
+        gtkWidgetGrabFocus(widget)
+        code := CodeMouseDown
+    else if kind = 5 then
+        code := CodeDoubleClick
+    else if kind <> 7 then
+        return 1
+    var button: CUInt := 0
+    _ := gdkEventGetButton(event, addr(var button))
+    pushPointer(hook, event, code, Integer(button), 0.0)
+    return 1
+
+unsafe function onMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    pushPointer(hook, event, CodeMouseMove, 0, 0.0)
+    return 1
+
+{ A wheel gives a direction (0 up, 1 down), a touchpad smooth distances. }
+unsafe function onScroll(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var direction: CInt := 0
+    var d := 0.0
+    if gdkEventGetScrollDirection(event, addr(var direction)) <> 0 then
+        if direction = 0 then
+            d := -1.0
+        else if direction = 1 then
+            d := 1.0
+    else
+        var dx := 0.0
+        _ := gdkEventGetScrollDeltas(event, addr(var dx), addr(var d))
+    if d <> 0.0 then
+        pushPointer(hook, event, CodeScroll, 0, d)
+    return 1
+
+unsafe function onKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var keyval: CUInt := 0
+    _ := gdkEventGetKeyval(event, addr(var keyval))
+    push(hook, CodeKey, Integer(keyval), stateOf(event), 0.0, 0.0, 0.0)
+    return 1
+
+{ Paints the surface that `present` gave. }
+unsafe function onDraw(widget: Pointer, cr: Pointer, hook: Pointer): CInt
+    let surface := deref(queueOf(hook) + QSurface)
+    if surface <> 0 then
+        cairoSetSourceSurface(cr, cast[Ptr[Byte]](surface), 0.0, 0.0)
+        cairoPaint(cr)
+    return 1
+
+unsafe procedure onSizeAllocate(widget: Pointer, allocation: Pointer, hook: Pointer)
+    push(
+        hook,
+        CodeResize,
+        Integer(gtkWidgetGetAllocatedWidth(widget)),
+        Integer(gtkWidgetGetAllocatedHeight(widget)),
+        0.0,
+        0.0,
+        0.0,
+    )
+
+unsafe function onDelete(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    push(hook, CodeQuit, 0, 0, 0.0, 0.0, 0.0)
+    return 1
+
+{ Setting up }
+
+{ Connects to the display. `None` if there is none. With `offscreen`, windows aren't
+  shown: they can only be saved as pictures with `snapshot`. }
+export unsafe function newUi(offscreen: Boolean): Option[Ui]
+    if gtkInitCheck(nil(), nil()) = 0 then
+        return None
+    { GTK switches to the user's locale. Numbers must keep their decimal point: Pasthon
+      formats and parses reals with C's library, and the data is full of them. }
+    _ := setlocale(1, toCString("C"))
+    let queue := calloc(CSize(HeaderWords + Capacity * EventWords), 8)
+    return Some(Ui(
+        queue: queue,
+        widgets: new(Widgets(outer: [], inner: [], kinds: [], styles: [], shown: None)),
+        offscreen: offscreen,
+    ))
+
+function register(
+    ui: Ui,
+    outer: Pointer,
+    inner: Pointer,
+    kind: WidgetKind,
+    style: LabelStyle,
+): Integer
+    let w := ui.widgets
+    add(var w.outer, outer)
+    add(var w.inner, inner)
+    add(var w.kinds, kind)
+    add(var w.styles, style)
+    return length(w.outer) - 1
+
+function plain(ui: Ui, handle: Pointer, kind: WidgetKind): Integer
+    return register(ui, handle, inner: handle, kind: kind, style: LabelStyle.Normal)
+
+unsafe function hook(ui: Ui, id: Integer): Pointer
+    let h := malloc(16)
+    let words := cast[Ptr[Integer]](h)
+    deref(words) := cast[Integer](ui.queue)
+    deref(words + 1) := id
+    return h
+
+procedure on2(ui: Ui, handle: Pointer, signal: String, cb: procedure(Pointer, Pointer), id: Integer)
+    _ := connect2(handle, toCString(signal), cb, hook: hook(ui, id), destroy: 0, flags: 0)
+
+procedure onEvent(
+    ui: Ui,
+    handle: Pointer,
+    signal: String,
+    cb: function(Pointer, Pointer, Pointer): CInt,
+    id: Integer,
+)
+    _ := connectEvent(handle, toCString(signal), cb, hook: hook(ui, id), destroy: 0, flags: 0)
+
+unsafe procedure mute(ui: Ui, on: Boolean)
+    deref(cast[Ptr[Integer]](ui.queue) + QMuted) := if on then 1 else 0
+
+unsafe function asChild(p: Pointer): Ptr[Byte]
+    return cast[Ptr[Byte]](p)
+
+function markup(text: String, style: LabelStyle): String
+    var t := text
+    if pos(t, sub: "&").isSome() then
+        t := replace(t, target: "&", replacement: "&amp;")
+    if pos(t, sub: "<").isSome() then
+        t := replace(t, target: "<", replacement: "&lt;")
+    return case style of
+        Normal: t
+        Heading: "<span size=\"large\" weight=\"bold\">{t}</span>"
+        Strong: "<b>{t}</b>"
+        Dim: "<small>{t}</small>"
+
+{ Containers }
+
+{ A window of `width` by `height`. Closing it gives a `Quit` event. }
+export function window(ui: Ui, title: String, width, height: Integer): Integer
+    if ui.offscreen then
+        let w := gtkOffscreenWindowNew()
+        gtkWidgetSetSizeRequest(w, CInt(width), CInt(height))
+        return plain(ui, w, WidgetKind.Window)
+    let w := gtkWindowNew(0)
+    gtkWindowSetTitle(w, toCString(title))
+    gtkWindowSetDefaultSize(w, CInt(width), CInt(height))
+    let id := plain(ui, w, WidgetKind.Window)
+    onEvent(ui, w, "delete-event", onDelete, id)
+    return id
+
+{ A column of widgets, `spacing` apart, with `margin` around them. }
+export function column(ui: Ui, spacing: Integer := 0, margin: Integer := 0): Integer
+    let b := gtkBoxNew(1, CInt(spacing))
+    gtkContainerSetBorderWidth(b, CUInt(margin))
+    return plain(ui, b, WidgetKind.Box)
+
+{ A row of widgets. }
+export function row(ui: Ui, spacing: Integer := 0, margin: Integer := 0): Integer
+    let b := gtkBoxNew(0, CInt(spacing))
+    gtkContainerSetBorderWidth(b, CUInt(margin))
+    return plain(ui, b, WidgetKind.Box)
+
+{ An area `width` wide that scrolls its content up and down. }
+export function scroller(ui: Ui, width: Integer): Integer
+    let s := gtkScrolledWindowNew(nil(), nil())
+    gtkScrolledWindowSetPolicy(s, 2, 1)
+    gtkWidgetSetSizeRequest(s, CInt(width), -1)
+    return plain(ui, s, WidgetKind.Scroller)
+
+{ Puts `child` in `parent`: after the others in a row or column, taking the room that
+  is left over if `expand`. }
+export procedure put(ui: Ui, parent, child: Integer, expand: Boolean := false)
+    let c := asChild(ui.widgets.outer[child])
+    if ui.widgets.kinds[parent] = WidgetKind.Box then
+        let e: CInt := if expand then 1 else 0
+        gtkBoxPackStart(ui.widgets.outer[parent], c, e, e, 0)
+    else
+        gtkContainerAdd(ui.widgets.outer[parent], c)
+
+{ Removes everything from a container. The widgets that were in it are gone: their
+  numbers can't be used any more. }
+export unsafe procedure clear(ui: Ui, container: Integer)
+    let list := gtkContainerGetChildren(ui.widgets.outer[container])
+    var node := list
+    while not isNull(node) do
+        let words := cast[Ptr[Pointer]](node)
+        gtkWidgetDestroy(deref(words))
+        node := deref(words + 1)
+    gListFree(list)
+
+{ Shows a widget and everything in it. }
+export procedure show(ui: Ui, widget: Integer)
+    gtkWidgetShowAll(ui.widgets.outer[widget])
+
+{ Controls }
+
+export function button(ui: Ui, text: String): Integer
+    let b := gtkButtonNewWithLabel(toCString(text))
+    let id := plain(ui, b, WidgetKind.Button)
+    on2(ui, b, "clicked", onClicked, id)
+    return id
+
+{ A button with one of the desktop's icons, such as `edit-undo-symbolic`. }
+export function iconButton(ui: Ui, icon: String, tooltip: String): Integer
+    let b := gtkButtonNewFromIconName(toCString(icon), 4)
+    gtkWidgetSetTooltipText(b, toCString(tooltip))
+    let id := plain(ui, b, WidgetKind.Button)
+    on2(ui, b, "clicked", onClicked, id)
+    return id
+
+{ A button that stays down while it is active (`setActive`). }
+export function toggle(ui: Ui, text: String): Integer
+    let b := gtkToggleButtonNewWithLabel(toCString(text))
+    let id := plain(ui, b, WidgetKind.Toggle)
+    on2(ui, b, "clicked", onClicked, id)
+    return id
+
+export function label(ui: Ui, text: String, style: LabelStyle := LabelStyle.Normal): Integer
+    let l := gtkLabelNew(toCString(""))
+    gtkLabelSetMarkup(l, toCString(markup(text, style)))
+    gtkLabelSetXalign(l, 0.0)
+    gtkLabelSetLineWrap(l, 1)
+    gtkLabelSetMaxWidthChars(l, 30)
+    return register(ui, l, inner: l, kind: WidgetKind.Label, style: style)
+
+procedure connectEntry(ui: Ui, e: Pointer, id: Integer)
+    on2(ui, e, "changed", onChanged, id)
+    on2(ui, e, "activate", onActivate, id)
+    onEvent(ui, e, "focus-out-event", onFocusOut, id)
+
+{ A line of text to edit. `placeholder` shows while it is empty. }
+export function entry(ui: Ui, text: String, placeholder: String := ""): Integer
+    let e := gtkEntryNew()
+    gtkEntrySetText(e, toCString(text))
+    gtkEntrySetWidthChars(e, 8)
+    if placeholder <> "" then
+        gtkEntrySetPlaceholderText(e, toCString(placeholder))
+    let id := plain(ui, e, WidgetKind.Entry)
+    connectEntry(ui, e, id)
+    return id
+
+{ An entry for searching: it only gives `Change` events, and `Commit` for Enter. }
+export function searchEntry(ui: Ui, placeholder: String): Integer
+    let e := gtkSearchEntryNew()
+    gtkEntrySetPlaceholderText(e, toCString(placeholder))
+    gtkEntrySetWidthChars(e, 8)
+    let id := plain(ui, e, WidgetKind.Entry)
+    on2(ui, e, "changed", onChanged, id)
+    on2(ui, e, "activate", onActivate, id)
+    return id
+
+{ An entry with a list of suggested values. }
+{ A box to tick, with `text` beside it. It is a toggle: `setActive` ticks it, and a
+  click on it gives a `Click`. }
+export function checkBox(ui: Ui, text: String): Integer
+    let b := gtkCheckButtonNewWithLabel(toCString(text))
+    let id := plain(ui, b, WidgetKind.Toggle)
+    on2(ui, b, "clicked", onClicked, id)
+    return id
+
+{ A button that, when pressed, shows `content` (a row or column made before) in a
+  small window hanging from it. }
+export function popoverButton(ui: Ui, text: String, content: Integer): Integer
+    let b := gtkMenuButtonNew()
+    gtkButtonSetLabel(b, toCString(text))
+    { Off screen there is nothing to hang a popover from (GTK complains when it tries
+      to place it); the content's widgets work without being shown. }
+    if not ui.offscreen then
+        let popover := gtkPopoverNew(b)
+        gtkContainerAdd(popover, asChild(ui.widgets.outer[content]))
+        gtkWidgetShowAll(ui.widgets.outer[content])
+        gtkMenuButtonSetPopover(b, popover)
+    return plain(ui, b, WidgetKind.Button)
+
+{ A menu that pops up where it is asked to (`popup`). Its items are put in it with
+  `put`, in order. }
+export function menu(ui: Ui): Integer
+    return plain(ui, gtkMenuNew(), WidgetKind.Menu)
+
+{ An item of a menu: choosing it gives a `Click`. }
+export function menuItem(ui: Ui, text: String): Integer
+    let item := gtkMenuItemNewWithLabel(toCString(text))
+    let id := plain(ui, item, WidgetKind.MenuItem)
+    on2(ui, item, "activate", onClicked, id)
+    return id
+
+{ A line between items of a menu. }
+export function menuSeparator(ui: Ui): Integer
+    return plain(ui, gtkSeparatorMenuItemNew(), WidgetKind.Plain)
+
+{ Shows `menu` with its top left corner at (`x`, `y`) of widget `at` (a canvas, say),
+  or as near as fits on the screen. It goes away when an item is chosen or the user
+  clicks elsewhere. Off screen it isn't shown; `simulateClick` still chooses items. }
+export unsafe procedure popup(ui: Ui, menu: Integer, at: Integer, x, y: Real)
+    if ui.offscreen then
+        return
+    let m := ui.widgets.outer[menu]
+    gtkWidgetShowAll(m)
+    let rect := cast[Ptr[CInt]](calloc(4, 4))
+    deref(rect) := CInt(round(x))
+    deref(rect + 1) := CInt(round(y))
+    deref(rect + 2) := CInt(1)
+    deref(rect + 3) := CInt(1)
+    { GDK_GRAVITY_NORTH_WEST = 1 for both anchors. }
+    gtkMenuPopupAtRect(
+        m,
+        gtkWidgetGetWindow(ui.widgets.outer[at]),
+        cast[Pointer](rect),
+        1,
+        1,
+        event: nil(),
+    )
+    free(cast[Pointer](rect))
+
+export function combo(ui: Ui, options: List[String], text: String): Integer
+    let c := gtkComboBoxTextNewWithEntry()
+    for o in options do
+        gtkComboBoxTextAppendText(c, toCString(o))
+    let e := gtkBinGetChild(c)
+    gtkEntrySetText(e, toCString(text))
+    gtkEntrySetWidthChars(e, 8)
+    let id := register(ui, c, inner: e, kind: WidgetKind.Combo, style: LabelStyle.Normal)
+    on2(ui, c, "changed", onComboChanged, id)
+    on2(ui, e, "activate", onActivate, id)
+    onEvent(ui, e, "focus-out-event", onFocusOut, id)
+    return id
+
+{ A choice of one of `options`. Choosing gives a `Commit` with its `index`. }
+export function choice(ui: Ui, options: List[String], selected: Integer): Integer
+    let c := gtkComboBoxTextNew()
+    for o in options do
+        gtkComboBoxTextAppendText(c, toCString(o))
+    gtkComboBoxSetActive(c, CInt(selected))
+    let id := plain(ui, c, WidgetKind.Choice)
+    on2(ui, c, "changed", onComboChanged, id)
+    return id
+
+{ A list of rows to choose from. }
+export function listBox(ui: Ui, rows: List[Row]): Integer
+    let box := gtkListBoxNew()
+    gtkListBoxSetSelectionMode(box, 0)
+    for r in rows do
+        let l := gtkLabelNew(toCString(""))
+        let title := markup(r.title, LabelStyle.Normal)
+        if r.subtitle = "" then
+            gtkLabelSetMarkup(l, toCString(title))
+        else
+            gtkLabelSetMarkup(l, toCString("{title}\n<small><span alpha=\"60%\">{markup(r.subtitle, LabelStyle.Normal)}</span></small>"))
+        gtkLabelSetXalign(l, 0.0)
+        gtkLabelSetLineWrap(l, 1)
+        gtkLabelSetMaxWidthChars(l, 30)
+        gtkWidgetSetMarginStart(l, 10)
+        gtkWidgetSetMarginEnd(l, 10)
+        gtkWidgetSetMarginTop(l, 6)
+        gtkWidgetSetMarginBottom(l, 6)
+        gtkListBoxInsert(box, asChild(l), -1)
+    let frame := gtkFrameNew(cast0())
+    gtkContainerAdd(frame, asChild(box))
+    let id := register(ui, frame, inner: box, kind: WidgetKind.ListBox, style: LabelStyle.Normal)
+    _ := connect3(box, toCString("row-activated"), onRow, hook: hook(ui, id), destroy: 0, flags: 0)
+    return id
+
+unsafe function cast0(): CString
+    return cast[CString](0)
+
+{ Several lines of text to edit, in a fixed-width font. }
+export function textArea(ui: Ui, text: String): Integer
+    let view := gtkTextViewNew()
+    gtkTextViewSetMonospace(view, 1)
+    gtkTextViewSetLeftMargin(view, 6)
+    gtkTextViewSetRightMargin(view, 6)
+    gtkTextViewSetTopMargin(view, 6)
+    gtkTextViewSetBottomMargin(view, 6)
+    gtkTextBufferSetText(gtkTextViewGetBuffer(view), toCString(text), -1)
+    let frame := gtkFrameNew(cast0())
+    gtkContainerAdd(frame, asChild(view))
+    let id := register(ui, frame, inner: view, kind: WidgetKind.TextArea, style: LabelStyle.Normal)
+    onEvent(ui, view, "focus-out-event", onFocusOut, id)
+    return id
+
+{ A line between widgets: across a column, or down a row if `vertical`. }
+export function separator(ui: Ui, vertical: Boolean := false): Integer
+    let o: CInt := if vertical then 1 else 0
+    return plain(ui, gtkSeparatorNew(o), WidgetKind.Plain)
+
+{ An area the program draws itself (`present`), which gives mouse and key events. }
+export function canvas(ui: Ui): Integer
+    let a := gtkDrawingAreaNew()
+    gtkWidgetSetCanFocus(a, 1)
+    { Pointer motion, button press and release, key press, scroll and smooth scroll. }
+    gtkWidgetAddEvents(a, $A00704)
+    let id := plain(ui, a, WidgetKind.Area)
+    onEvent(ui, a, "draw", onDraw, id)
+    onEvent(ui, a, "button-press-event", onButton, id)
+    onEvent(ui, a, "button-release-event", onButton, id)
+    onEvent(ui, a, "motion-notify-event", onMotion, id)
+    onEvent(ui, a, "scroll-event", onScroll, id)
+    onEvent(ui, a, "key-press-event", onKey, id)
+    _ := connect3(
+        a,
+        toCString("size-allocate"),
+        onSizeAllocate,
+        hook: hook(ui, id),
+        destroy: 0,
+        flags: 0,
+    )
+    return id
+
+{ Properties }
+
+{ The text of an entry, combo box or text area. }
+export unsafe function getText(ui: Ui, widget: Integer): String
+    let w := ui.widgets.inner[widget]
+    if ui.widgets.kinds[widget] = WidgetKind.TextArea then
+        let buffer := gtkTextViewGetBuffer(w)
+        let iters := cast[Ptr[Byte]](malloc(256))
+        gtkTextBufferGetBounds(buffer, iters, iters + 128)
+        let p := gtkTextBufferGetText(buffer, iters, iters + 128, 0)
+        let text := fromCString(p)
+        gFree(p)
+        free(cast[Pointer](iters))
+        return text
+    if ui.widgets.kinds[widget] = WidgetKind.Entry or ui.widgets.kinds[widget] = WidgetKind.Combo then
+        return fromCString(gtkEntryGetText(w))
+    return ""
+
+{ Sets the text of a label, button, entry, combo box or text area, without an event. }
+export procedure setText(ui: Ui, widget: Integer, text: String)
+    let w := ui.widgets.inner[widget]
+    mute(ui, true)
+    case ui.widgets.kinds[widget] of
+        Label: gtkLabelSetMarkup(w, toCString(markup(text, ui.widgets.styles[widget])))
+        Button, Toggle: gtkButtonSetLabel(w, toCString(text))
+        Entry, Combo: gtkEntrySetText(w, toCString(text))
+        TextArea: gtkTextBufferSetText(gtkTextViewGetBuffer(w), toCString(text), -1)
+        Window:
+            if not ui.offscreen then
+                gtkWindowSetTitle(w, toCString(text))
+        else: pass
+    mute(ui, false)
+
+{ The index of the option chosen in a `choice`, or -1. }
+export function selected(ui: Ui, widget: Integer): Integer
+    return Integer(gtkComboBoxGetActive(ui.widgets.inner[widget]))
+
+{ Gives a `choice` other options, with option `index` chosen, without an event. }
+export procedure setOptions(ui: Ui, widget: Integer, options: List[String], index: Integer)
+    let w := ui.widgets.inner[widget]
+    mute(ui, true)
+    gtkComboBoxTextRemoveAll(w)
+    for o in options do
+        gtkComboBoxTextAppendText(w, toCString(o))
+    gtkComboBoxSetActive(w, CInt(index))
+    mute(ui, false)
+
+{ Chooses option `index` of a `choice`, without an event. }
+export procedure choose(ui: Ui, widget: Integer, index: Integer)
+    mute(ui, true)
+    gtkComboBoxSetActive(ui.widgets.inner[widget], CInt(index))
+    mute(ui, false)
+
+{ Shows or hides a widget; a hidden one takes no room. }
+export procedure setVisible(ui: Ui, widget: Integer, on: Boolean)
+    let v: CInt := if on then 1 else 0
+    gtkWidgetSetVisible(ui.widgets.outer[widget], v)
+
+export procedure setEnabled(ui: Ui, widget: Integer, on: Boolean)
+    let v: CInt := if on then 1 else 0
+    gtkWidgetSetSensitive(ui.widgets.outer[widget], v)
+
+{ Whether a toggle is down. Gives no event. }
+export procedure setActive(ui: Ui, widget: Integer, on: Boolean)
+    let v: CInt := if on then 1 else 0
+    mute(ui, true)
+    gtkToggleButtonSetActive(ui.widgets.inner[widget], v)
+    mute(ui, false)
+
+export procedure setTooltip(ui: Ui, widget: Integer, text: String)
+    gtkWidgetSetTooltipText(ui.widgets.outer[widget], toCString(text))
+
+{ Marks a button as the thing to do next, or not. }
+export procedure setSuggested(ui: Ui, widget: Integer, on: Boolean)
+    let context := gtkWidgetGetStyleContext(ui.widgets.outer[widget])
+    if on then
+        gtkStyleContextAddClass(context, toCString("suggested-action"))
+    else
+        gtkStyleContextRemoveClass(context, toCString("suggested-action"))
+
+{ A label whose text can be selected and copied. }
+export procedure setSelectable(ui: Ui, widget: Integer)
+    gtkLabelSetSelectable(ui.widgets.inner[widget], 1)
+
+{ Makes the keyboard go to the widget. }
+export procedure focus(ui: Ui, widget: Integer)
+    gtkWidgetGrabFocus(ui.widgets.inner[widget])
+
+export function width(ui: Ui, widget: Integer): Integer
+    return Integer(gtkWidgetGetAllocatedWidth(ui.widgets.outer[widget]))
+
+export function height(ui: Ui, widget: Integer): Integer
+    return Integer(gtkWidgetGetAllocatedHeight(ui.widgets.outer[widget]))
+
+{ The number of pixels per unit of size on the widget's screen. }
+export function scaleFactor(ui: Ui, widget: Integer): Integer
+    return Integer(gtkWidgetGetScaleFactor(ui.widgets.outer[widget]))
+
+export unsafe procedure setCursor(ui: Ui, widget: Integer, cursor: Cursor)
+    let w := ui.widgets.outer[widget]
+    let window := gtkWidgetGetWindow(w)
+    if isNull(window) then
+        return
+    let name := case cursor of
+        Arrow: "default"
+        Cross: "crosshair"
+        Hand: "pointer"
+        Grabbing: "grabbing"
+    let c := gdkCursorNewFromName(gtkWidgetGetDisplay(w), toCString(name))
+    gdkWindowSetCursor(window, cast[Ptr[Byte]](c))
+    if not isNull(c) then
+        gObjectUnref(c)
+
+{ Shows `surface` in a canvas. The surface must stay alive until another is shown. }
+export unsafe procedure present(ui: Ui, widget: Integer, surface: ref Surface)
+    ui.widgets.shown := Some(surface)
+    deref(cast[Ptr[Integer]](ui.queue) + QSurface) := cast[Integer](surface.handle)
+    gtkWidgetQueueDraw(ui.widgets.outer[widget])
+
+{ Events }
+
+function keyOf(keyval: Integer): Integer
+    if keyval >= 65 and keyval <= 90 then
+        return keyval + 32
+    if keyval < 256 then
+        return keyval
+    return case keyval of
+        $FF08: KeyBackspace
+        $FF09: KeyTab
+        $FF0D, $FF8D: KeyEnter
+        $FF1B: KeyEscape
+        $FFFF: KeyDelete
+        $FF51: KeyLeft
+        $FF52: KeyUp
+        $FF53: KeyRight
+        $FF54: KeyDown
+        $FFAB: 43
+        $FFAD: 45
+        else: 0
+
+function kindOf(code: Integer): EventKind
+    var k := EventKind.Click
+    inc(var k, code)
+    return k
+
+{ Lets the windows do their work and gives the events since the last call. With
+  `wait`, it waits until something happens if nothing has. }
+export unsafe function poll(ui: Ui, wait: Boolean): List[Event]
+    let q := cast[Ptr[Integer]](ui.queue)
+    if wait and deref(q + QCount) = 0 then
+        _ := gtkMainIterationDo(1)
+    while gtkEventsPending() <> 0 do
+        _ := gtkMainIterationDo(0)
+    var events: List[Event] := []
+    let n := deref(q + QCount)
+    for i := 0 to n - 1 do
+        let e := q + HeaderWords + i * EventWords
+        let code := deref(e)
+        let a := deref(e + 2)
+        let b := deref(e + 3)
+        let pointer := code >= CodeMouseDown and code <= CodeScroll
+        add(
+            var events,
+            Event(
+                kind: kindOf(code),
+                widget: deref(e + 1),
+                x: if code = CodeResize then toReal(a) else deref(cast[Ptr[Real]](e + 4)),
+                y: if code = CodeResize then toReal(b) else deref(cast[Ptr[Real]](e + 5)),
+                button: if pointer then a else 0,
+                key: if code = CodeKey then keyOf(a) else 0,
+                index: if code = CodeRow or code = CodeCommit then a else 0,
+                delta: deref(cast[Ptr[Real]](e + 6)),
+                ctrl: (pointer or code = CodeKey) and (b and 4) <> 0,
+                shift: (pointer or code = CodeKey) and (b and 1) <> 0,
+            ),
+        )
+    deref(q + QCount) := 0
+    return events
+
+{ Dialogs }
+
+{ Asks a yes/no question in a dialog. }
+export function confirm(ui: Ui, window: Integer, question: String): Boolean
+    if ui.offscreen then
+        return true
+    let d := gtkMessageDialogNew(
+        ui.widgets.outer[window],
+        3,
+        2,
+        4,
+        toCString("%s"),
+        toCString(question),
+    )
+    let answer := gtkDialogRun(d)
+    gtkWidgetDestroy(d)
+    return answer = -8
+
+{ Shows a message in a dialog. }
+export procedure message(ui: Ui, window: Integer, text: String)
+    if ui.offscreen then
+        return
+    let d := gtkMessageDialogNew(
+        ui.widgets.outer[window],
+        3,
+        0,
+        2,
+        toCString("%s"),
+        toCString(text),
+    )
+    _ := gtkDialogRun(d)
+    gtkWidgetDestroy(d)
+
+unsafe function chooseFile(
+    ui: Ui,
+    window: Integer,
+    title: String,
+    save: Boolean,
+    name: String,
+): Option[String]
+    if ui.offscreen then
+        return None
+    let action: CInt := if save then 1 else 0
+    let accept := if save then "_Save" else "_Open"
+    let d := gtkFileChooserDialogNew(
+        toCString(title),
+        ui.widgets.outer[window],
+        action,
+        cast[Ptr[Byte]](toCString("_Cancel")),
+        CInt(-6),
+        toCString(accept),
+        CInt(-3),
+        nil(),
+    )
+    if save then
+        gtkFileChooserSetDoOverwriteConfirmation(d, 1)
+        gtkFileChooserSetCurrentName(d, toCString(name))
+    var chosen: Option[String] := None
+    if gtkDialogRun(d) = -3 then
+        let p := gtkFileChooserGetFilename(d)
+        if not isNull(p) then
+            chosen := Some(fromCString(p))
+            gFree(p)
+    gtkWidgetDestroy(d)
+    return chosen
+
+{ Asks where to save a file, suggesting `name`. `None` if the user cancels. }
+export function saveDialog(ui: Ui, window: Integer, title: String, name: String): Option[String]
+    return chooseFile(ui, window, title, save: true, name: name)
+
+{ Asks for a file to open. `None` if the user cancels. }
+export function openDialog(ui: Ui, window: Integer, title: String): Option[String]
+    return chooseFile(ui, window, title, save: false, name: "")
+
+{ Pictures }
+
+unsafe function fromPixbuf(pixbuf: Pointer): ref Image
+    let image := newImage(Integer(gdkPixbufGetWidth(pixbuf)), Integer(gdkPixbufGetHeight(pixbuf)))
+    let cr := cairoCreate(image.handle)
+    gdkCairoSetSourcePixbuf(cr, cast[Ptr[Byte]](pixbuf), 0.0, 0.0)
+    cairoPaint(cr)
+    cairoDestroy(cr)
+    return image
+
+{ The picture in `size` bytes at `data`: a PNG, JPEG or other common format. }
+export unsafe function decodeImage(data: Pointer, size: Integer): Option[ref Image]
+    if isNull(data) or size <= 0 then
+        return None
+    let loader := gdkPixbufLoaderNew()
+    let written := gdkPixbufLoaderWrite(loader, cast[Ptr[Byte]](data), CSize(size), 0)
+    let closed := gdkPixbufLoaderClose(loader, 0)
+    let pixbuf := gdkPixbufLoaderGetPixbuf(loader)
+    var image: Option[ref Image] := None
+    if written <> 0 and closed <> 0 and not isNull(pixbuf) then
+        image := Some(fromPixbuf(pixbuf))
+    gObjectUnref(loader)
+    return image
+
+{ The picture in a file. }
+export function loadImage(path: String): Option[ref Image]
+    let pixbuf := gdkPixbufNewFromFile(toCString(path), 0)
+    if isNull(pixbuf) then
+        return None
+    let image := fromPixbuf(pixbuf)
+    gObjectUnref(pixbuf)
+    return Some(image)
+
+{ Saves a picture of an offscreen window as a PNG file. }
+export unsafe function snapshot(ui: Ui, window: Integer, path: String): Boolean
+    if not ui.offscreen then
+        return false
+    let pixbuf := gtkOffscreenWindowGetPixbuf(ui.widgets.outer[window])
+    if isNull(pixbuf) then
+        return false
+    let ok := gdkPixbufSave(pixbuf, toCString(path), toCString("png"), 0, nil())
+    gObjectUnref(pixbuf)
+    return ok <> 0
+
+{ For tests: what the user would do }
+
+{ Presses a button. }
+export procedure simulateClick(ui: Ui, widget: Integer)
+    if ui.widgets.kinds[widget] = WidgetKind.MenuItem then
+        gtkMenuItemActivate(ui.widgets.inner[widget])
+    else
+        gtkButtonClicked(ui.widgets.inner[widget])
+
+{ Types `text` into an entry, combo box or text area and finishes the field. }
+export unsafe procedure simulateText(ui: Ui, widget: Integer, text: String)
+    let w := ui.widgets.inner[widget]
+    if ui.widgets.kinds[widget] = WidgetKind.TextArea then
+        gtkTextBufferSetText(gtkTextViewGetBuffer(w), toCString(text), -1)
+        let h := hook(ui, widget)
+        push(h, CodeCommit, -1, 0, 0.0, 0.0, 0.0)
+        free(h)
+    else
+        gtkEntrySetText(w, toCString(text))
+        gSignalEmitByName(w, toCString("activate"))
+
+{ Chooses row `index` of a list. }
+export procedure simulateRow(ui: Ui, widget: Integer, index: Integer)
+    let box := ui.widgets.inner[widget]
+    let r := gtkListBoxGetRowAtIndex(box, CInt(index))
+    if not isNull(r) then
+        gSignalEmitByName(box, toCString("row-activated"), r)
+
+{ The events that are waiting, after letting the windows do their work a few times. }
+function settle(ui: Ui): List[Event]
+    var all: List[Event] := []
+    for _ in [1, 2, 3] do
+        for e in poll(ui, wait: false) do
+            add(var all, e)
+    return all
+
+function has(events: List[Event], kind: EventKind, widget: Integer): Boolean
+    for e in events do
+        if e.kind = kind and e.widget = widget then
+            return true
+    return false
+
+{ These tests need a display, as GTK does; without one `newUi` gives None and they
+  have nothing to check. }
+test "a button's click and an entry's text come as events"
+    case newUi(offscreen: true) of
+        Some(u):
+            let ui := u.value
+            let win := window(ui, "test", width: 200, height: 100)
+            let box := column(ui)
+            put(ui, win, child: box)
+            let ok := button(ui, "OK")
+            let name := entry(ui, "old")
+            put(ui, box, child: ok)
+            put(ui, box, child: name)
+            show(ui, win)
+            _ := settle(ui)
+            simulateClick(ui, ok)
+            assert has(settle(ui), EventKind.Click, widget: ok)
+            assert getText(ui, name) = "old"
+            simulateText(ui, name, "new")
+            assert has(settle(ui), EventKind.Commit, widget: name)
+            assert getText(ui, name) = "new"
+            setText(ui, name, "set")
+            assert getText(ui, name) = "set"
+        None:
+            pass
+
+test "choosing a menu item comes as a click"
+    case newUi(offscreen: true) of
+        Some(u):
+            let ui := u.value
+            let win := window(ui, "test", width: 200, height: 100)
+            let area := canvas(ui)
+            put(ui, win, child: area)
+            show(ui, win)
+            let m := menu(ui)
+            let first := menuItem(ui, "First")
+            let second := menuItem(ui, "Second")
+            put(ui, m, child: first)
+            put(ui, m, child: menuSeparator(ui))
+            put(ui, m, child: second)
+            setVisible(ui, first, false)
+            popup(ui, m, at: area, x: 10.0, y: 10.0)
+            _ := settle(ui)
+            simulateClick(ui, second)
+            let events := settle(ui)
+            assert has(events, EventKind.Click, widget: second)
+            assert not has(events, EventKind.Click, widget: first)
+        None:
+            pass
+
+test "a presented surface is kept, and a decoded picture has its size"
+    case newUi(offscreen: true) of
+        Some(u):
+            let ui := u.value
+            let win := window(ui, "test", width: 100, height: 100)
+            let area := canvas(ui)
+            put(ui, win, child: area, expand: true)
+            show(ui, win)
+            present(ui, area, newSurface(100, 100, scale: 1))
+            _ := settle(ui)
+            let s := newSurface(3, 2, scale: 1)
+            assert writePng(s, "/tmp/pst-gtk-test.png")
+            case loadImage("/tmp/pst-gtk-test.png") of
+                Some(image):
+                    assert image.value.width = 3 and image.value.height = 2
+                None:
+                    assert false, "the picture didn't load"
+            assert loadImage("/nonexistent-directory/x.png").isNone()
+        None:
+            pass

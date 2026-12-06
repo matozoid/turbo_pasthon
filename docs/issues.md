@@ -182,6 +182,59 @@ is. To decide:
 
 ## Closed
 
+### #22 `Cairo` and `Curl` hand out C handles that can be freed twice
+
+library · reported 2026-12-05 · fixed
+
+`Surface`, `Image` (`lib/cairo/Cairo.pst`), `Net` and `Response` (`lib/curl/Curl.pst`)
+are ordinary records holding C pointers, freed by hand with `destroy(s)` or
+`release(r)`. A record is a value, so a copy of one followed by two frees is a double
+free, and a forgotten free is a leak that the leak report doesn't see. As resource
+records (SPEC §11.1) they would be freed once, when the last reference goes.
+
+`Cairo`'s `destroy(s: Surface)` and `destroy(i: Image)` are also ordinary routines with
+the name of the destroy hook, `procedure destroy(var r: R)`, one `var` away from being
+it. If they stay ordinary routines they need another name.
+
+Fixed: `Surface`, `Image`, `Net` and `Response` are resource records, held behind `ref`
+and freed by their destroy hooks; `destroy(s)` and `release(r)` are gone. `Gtk` keeps the
+surface that `present` showed last, since GTK draws it later.
+
+### #23 `Curl` never frees its multi handle and can't cancel a download
+
+library · reported 2026-12-05 · fixed
+
+Nothing calls `curl_multi_cleanup` for the handle that `newNet` makes, and a transfer
+that `get` started can only run to its end or its timeout (120 s).
+
+Fixed: `Net`'s destroy hook ends the downloads still running and calls
+`curl_multi_cleanup`; `cancel(net, id)` ends one download.
+
+### #24 `Curl` loses what went wrong
+
+library · reported 2026-12-05 · fixed
+
+A download that fails gives a `Response` with `status` 0 and nothing else: curl's result
+code (`CurlMsg.code`) is dropped. The results of `curl_easy_setopt`,
+`curl_multi_add_handle` and `curl_multi_init` (which can be null) are ignored too.
+
+Fixed: a `Response` has curl's `code` and its message in `error`. A download that can't
+start (a failed `curl_easy_setopt` or `curl_multi_add_handle`, no memory) gives such a
+response from the next `poll`; `newNet` panics if `curl_multi_init` gives null.
+
+### #25 The libraries have no tests
+
+library · reported 2026-12-05 · fixed
+
+`Curl`, `Cairo` and `Gtk` have no `test` blocks, and no case in `tests/cases` uses them. `Cairo` can be tested by drawing and reading the pixels back; `Gtk`
+has `newUi(offscreen: true)` and `simulate...` routines made for it; `Curl` can fetch a
+`file://` URL. CI needs the three C libraries installed for that.
+
+Fixed: `Cairo` (5 tests, reading pixels back with the new `pixel`), `Curl` (4, over
+`file://` URLs) and `Gtk` (2, which check nothing where there is no display) have
+`test` blocks; case `unit-tests` runs `pst test -r lib`, and CI installs the C libraries
+and runs the tests under `xvfb-run`.
+
 ### #12 `pst test` on a unit that doesn't compile ends with "0 passed, 0 failed"
 
 tooling · reported 2026-12-05, did · fixed

@@ -1,0 +1,297 @@
+unit Curl
+
+{ HTTP downloads that run alongside the program, on libcurl's multi interface: `get`
+  starts one, `poll` moves them all along and gives the ones that finished. A `Net` and
+  a `Response` are resource records (SPEC §11.1): what they hold in C is freed when the
+  last reference to them goes. }
+
+uses C, IO, OS
+
+external "libc.so.6"
+    function openMemstream(buf: Ptr[Pointer], size: Ptr[CSize]): Pointer name "open_memstream"
+    function fopen(path, mode: CString): Pointer
+    function fwrite(data: Pointer, size, count: CSize, file: Pointer): CSize
+    function fclose(file: Pointer): CInt
+    function malloc(size: CSize): Pointer
+    procedure free(p: Pointer)
+
+external "libcurl.so.4"
+    type
+        { `CURLMsg`: what happened, to which transfer, and its result code. }
+        CurlMsg = record
+            msg: CInt
+            handle: Pointer
+            code: CLong
+    function curlMultiInit(): Pointer name "curl_multi_init"
+    function curlMultiCleanup(m: Pointer): CInt name "curl_multi_cleanup"
+    function curlEasyStrerror(code: CInt): CString name "curl_easy_strerror"
+    function curlMultiSetopt(m: Pointer, opt: CInt, ...): CInt name "curl_multi_setopt"
+    function curlMultiAddHandle(m, h: Pointer): CInt name "curl_multi_add_handle"
+    function curlMultiRemoveHandle(m, h: Pointer): CInt name "curl_multi_remove_handle"
+    function curlMultiPerform(m: Pointer, running: Ptr[CInt]): CInt name "curl_multi_perform"
+    function curlMultiPoll(
+        m,
+        fds: Pointer,
+        count: CUInt,
+        timeout: CInt,
+        ready: Ptr[CInt],
+    ): CInt name "curl_multi_poll"
+    function curlMultiInfoRead(m: Pointer, left: Ptr[CInt]): Ptr[CurlMsg] name "curl_multi_info_read"
+    function curlEasyInit(): Pointer name "curl_easy_init"
+    function curlEasySetopt(h: Pointer, opt: CInt, ...): CInt name "curl_easy_setopt"
+    function curlEasyGetinfo(h: Pointer, info: CInt, ...): CInt name "curl_easy_getinfo"
+    procedure curlEasyCleanup(h: Pointer) name "curl_easy_cleanup"
+
+type
+    Transfer = record
+        id: Integer
+        handle: Pointer
+        file: Pointer
+        { 16 bytes that the memory stream keeps its buffer and size in. }
+        slot: Pointer
+
+    { The downloads of a program. Dropping the last reference ends those still running. }
+    export Net = record
+        multi: Pointer
+        { By the address of the transfer's handle. }
+        transfers: Map[Integer, Transfer]
+        { The downloads that couldn't start, for the next `poll`. }
+        failed: List[ref Response]
+        nextId: Integer
+        agent: String
+
+    { A finished download. `code` is curl's result, 0 when the transfer worked, and
+      `error` its message, "" then. `status` is the HTTP status, or 0 if there was no
+      answer (and for a `file://` URL). The body is `size` bytes at `data`. }
+    export Response = record
+        export id: Integer
+        export code: Integer
+        export error: String
+        export status: Integer
+        export data: Pointer
+        export size: Integer
+        slot: Pointer
+
+const
+    OptUrl = CInt(10002)
+    OptWriteData = CInt(10001)
+    OptUserAgent = CInt(10018)
+    OptFollowLocation = CInt(52)
+    OptTimeout = CInt(13)
+    OptConnectTimeout = CInt(78)
+    OptNoSignal = CInt(99)
+    OptAcceptEncoding = CInt(10102)
+    InfoResponseCode = CInt($200002)
+    MultiMaxHostConnections = CInt(7)
+    MultiMaxTotalConnections = CInt(13)
+    { `CURLE_OUT_OF_MEMORY`. }
+    OutOfMemory = 27
+
+{ Ends the transfer and frees what it holds, its body included. }
+unsafe procedure discard(multi: Pointer, t: Transfer)
+    _ := curlMultiRemoveHandle(multi, t.handle)
+    curlEasyCleanup(t.handle)
+    if not isNull(t.file) then
+        _ := fclose(t.file)
+    free(cast[Pointer](deref(cast[Ptr[Integer]](t.slot))))
+    free(t.slot)
+
+procedure destroy(var net: Net)
+    for _, t in net.transfers do
+        discard(net.multi, t)
+    _ := curlMultiCleanup(net.multi)
+
+procedure destroy(var r: Response)
+    free(r.data)
+    free(r.slot)
+
+{ curl's message for its result `code`; "" for 0. }
+function message(code: Integer): String
+    if code = 0 then
+        return ""
+    return fromCString(curlEasyStrerror(CInt(code)))
+
+{ `agent` is sent as the User-Agent of every request. Panics if curl can't start, which
+  is when memory runs out. }
+export function newNet(agent: String): ref Net
+    let multi := curlMultiInit()
+    assert not isNull(multi), "curl_multi_init failed"
+    _ := curlMultiSetopt(multi, MultiMaxHostConnections, CLong(4))
+    _ := curlMultiSetopt(multi, MultiMaxTotalConnections, CLong(8))
+    return new(Net(multi: multi, transfers: [:], failed: [], nextId: 1, agent: agent))
+
+{ Starts downloading `url`. The result identifies the response that `poll` gives
+  later; a download that can't start gives a response with its `code` there too. }
+export unsafe function get(net: ref Net, url: String): Integer
+    let id := net.nextId
+    net.nextId := id + 1
+    let slot := malloc(16)
+    let words := cast[Ptr[Integer]](slot)
+    deref(words) := 0
+    deref(words + 1) := 0
+    let file := openMemstream(cast[Ptr[Pointer]](slot), cast[Ptr[CSize]](words + 1))
+    let h := curlEasyInit()
+    var code := 0
+    if isNull(h) or isNull(file) then
+        code := OutOfMemory
+    else
+        let results := [
+            curlEasySetopt(h, OptUrl, toCString(url)),
+            curlEasySetopt(h, OptWriteData, file),
+            curlEasySetopt(h, OptUserAgent, toCString(net.agent)),
+            curlEasySetopt(h, OptAcceptEncoding, toCString("")),
+            curlEasySetopt(h, OptFollowLocation, CLong(1)),
+            curlEasySetopt(h, OptNoSignal, CLong(1)),
+            curlEasySetopt(h, OptConnectTimeout, CLong(15)),
+            curlEasySetopt(h, OptTimeout, CLong(120)),
+        ]
+        for r in results do
+            if code = 0 then
+                code := Integer(r)
+        { A multi handle's own errors (`CURLMcode`) have no message of their own here. }
+        if code = 0 and curlMultiAddHandle(net.multi, h) <> 0 then
+            code := OutOfMemory
+    if code <> 0 then
+        if not isNull(h) then
+            curlEasyCleanup(h)
+        if not isNull(file) then
+            _ := fclose(file)
+        free(cast[Pointer](deref(words)))
+        free(slot)
+        add(var net.failed, new(Response(
+            id: id,
+            code: code,
+            error: message(code),
+            status: 0,
+            data: cast[Pointer](0),
+            size: 0,
+            slot: cast[Pointer](0),
+        )))
+        return id
+    net.transfers[cast[Integer](h)] := Transfer(id: id, handle: h, file: file, slot: slot)
+    return id
+
+{ Ends the download `id` if it hasn't finished: `poll` then gives no response for it.
+  Whether there was such a download. }
+export unsafe function cancel(net: ref Net, id: Integer): Boolean
+    for key, t in net.transfers do
+        if t.id = id then
+            discard(net.multi, t)
+            remove(var net.transfers, key)
+            return true
+    return false
+
+{ The number of downloads that haven't finished. }
+export function active(net: ref Net): Integer
+    return length(net.transfers)
+
+{ Waits up to `milliseconds` for something to arrive. }
+export unsafe procedure wait(net: ref Net, milliseconds: Integer)
+    var ready: CInt := 0
+    _ := curlMultiPoll(net.multi, cast[Pointer](0), 0, CInt(milliseconds), addr(var ready))
+
+{ Moves the downloads along. The result is the ones that finished, or couldn't start. }
+export unsafe function poll(net: ref Net): List[ref Response]
+    var done := net.failed
+    net.failed := []
+    if length(net.transfers) = 0 then
+        return done
+    var running: CInt := 0
+    _ := curlMultiPerform(net.multi, addr(var running))
+    while true do
+        var left: CInt := 0
+        let m := curlMultiInfoRead(net.multi, addr(var left))
+        if isNull(m) then
+            break
+        let msg := deref(m)
+        if msg.msg <> 1 then
+            continue
+        let key := cast[Integer](msg.handle)
+        let o := get(net.transfers, key)
+        if o.isNone() then
+            continue
+        let t := o.get()
+        let code := Integer(msg.code) and $FFFFFFFF
+        var status: CLong := 0
+        if code = 0 then
+            _ := curlEasyGetinfo(t.handle, InfoResponseCode, addr(var status))
+        _ := curlMultiRemoveHandle(net.multi, t.handle)
+        curlEasyCleanup(t.handle)
+        _ := fclose(t.file)
+        let words := cast[Ptr[Integer]](t.slot)
+        add(var done, new(Response(
+            id: t.id,
+            code: code,
+            error: message(code),
+            status: Integer(status),
+            data: cast[Pointer](deref(words)),
+            size: deref(words + 1),
+            slot: t.slot,
+        )))
+        remove(var net.transfers, key)
+    return done
+
+{ The body as text. Invalid UTF-8 is replaced with U+FFFD. }
+export function text(r: ref Response): String
+    if isNull(r.data) then
+        return ""
+    return fromCBytes(r.data, r.size)
+
+{ Writes the body to a file. }
+export function saveTo(r: ref Response, path: String): Boolean
+    let f := fopen(toCString(path), toCString("wb"))
+    if isNull(f) then
+        return false
+    let n := fwrite(r.data, 1, CSize(r.size), file: f)
+    return fclose(f) = 0 and Integer(n) = r.size
+
+{ Runs the downloads of `net` to their ends, for at most ten seconds. }
+function finish(net: ref Net): List[ref Response]
+    var all := poll(net)
+    var rounds := 0
+    while active(net) > 0 and rounds < 200 do
+        wait(net, 50)
+        for r in poll(net) do
+            add(var all, r)
+        inc(var rounds)
+    return all
+
+test "a file:// URL gives the file's bytes"
+    let dir := tempDir().get()
+    let path := "{dir}/body.txt"
+    let f := create(path).get()
+    _ := writeAll(f, text: "héllo\n").get()
+    _ := close(f)
+    let net := newNet("pst-test")
+    let id := get(net, "file://{path}")
+    assert active(net) = 1
+    let done := finish(net)
+    assert length(done) = 1 and active(net) = 0
+    let r := done[0]
+    assert r.id = id and r.code = 0 and r.error = "" and r.status = 0
+    assert text(r) = "héllo\n" and r.size = 7
+    assert saveTo(r, "{dir}/copy.txt") and not saveTo(r, "{dir}/none/copy.txt")
+    _ := removeFile("{dir}/copy.txt")
+    _ := removeFile(path)
+    _ := removeDir(dir)
+
+test "a download that fails says why"
+    let net := newNet("pst-test")
+    let missing := get(net, "file:///nonexistent-directory/nothing")
+    let odd := get(net, "nosuchscheme://example")
+    let done := finish(net)
+    assert length(done) = 2
+    for r in done do
+        assert r.id = missing or r.id = odd
+        assert r.code <> 0 and r.error <> "" and r.status = 0 and text(r) = ""
+
+test "a cancelled download gives no response"
+    let net := newNet("pst-test")
+    let id := get(net, "file:///dev/zero")
+    assert cancel(net, id) and not cancel(net, id) and active(net) = 0
+    assert length(finish(net)) = 0
+
+test "a net with downloads still running can be dropped"
+    let net := newNet("pst-test")
+    _ := get(net, "file:///dev/zero")
+    assert active(net) = 1

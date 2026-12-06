@@ -1,0 +1,395 @@
+unit Cairo
+
+{ Drawing with cairo into an image in memory. `Gtk` shows such an image in a
+  window; nothing here depends on the platform. Colors are `$RRGGBB` integers. }
+
+uses C, Math
+
+external "libc.so.6"
+    function malloc(size: CSize): Pointer
+    procedure free(p: Pointer)
+
+external "libcairo.so.2"
+    type
+        TextExtents = record
+            xBearing: Real
+            yBearing: Real
+            width: Real
+            height: Real
+            xAdvance: Real
+            yAdvance: Real
+        Dashes = record
+            on: Real
+            off: Real
+    function cairoImageSurfaceCreate(format, width, height: CInt): Pointer name "cairo_image_surface_create"
+    function cairoImageSurfaceCreateFromPng(path: CString): Pointer name "cairo_image_surface_create_from_png"
+    function cairoImageSurfaceGetWidth(s: Pointer): CInt name "cairo_image_surface_get_width"
+    function cairoImageSurfaceGetHeight(s: Pointer): CInt name "cairo_image_surface_get_height"
+    function cairoSurfaceStatus(s: Pointer): CInt name "cairo_surface_status"
+    procedure cairoSurfaceFlush(s: Pointer) name "cairo_surface_flush"
+    function cairoImageSurfaceGetData(s: Pointer): Ptr[Byte] name "cairo_image_surface_get_data"
+    function cairoImageSurfaceGetStride(s: Pointer): CInt name "cairo_image_surface_get_stride"
+    procedure cairoSurfaceSetDeviceScale(s: Pointer, x, y: Real) name "cairo_surface_set_device_scale"
+    procedure cairoSurfaceDestroy(s: Pointer) name "cairo_surface_destroy"
+    function cairoSurfaceWriteToPng(s: Pointer, path: CString): CInt name "cairo_surface_write_to_png"
+    function cairoCreate(s: Pointer): Pointer name "cairo_create"
+    procedure cairoDestroy(cr: Pointer) name "cairo_destroy"
+    procedure cairoSave(cr: Pointer) name "cairo_save"
+    procedure cairoRestore(cr: Pointer) name "cairo_restore"
+    procedure cairoSetSourceRgba(cr: Pointer, r, g, b, a: Real) name "cairo_set_source_rgba"
+    procedure cairoSetSourceSurface(cr, s: Pointer, x, y: Real) name "cairo_set_source_surface"
+    procedure cairoPaint(cr: Pointer) name "cairo_paint"
+    procedure cairoSetOperator(cr: Pointer, op: CInt) name "cairo_set_operator"
+    procedure cairoPaintWithAlpha(cr: Pointer, alpha: Real) name "cairo_paint_with_alpha"
+    procedure cairoNewPath(cr: Pointer) name "cairo_new_path"
+    procedure cairoNewSubPath(cr: Pointer) name "cairo_new_sub_path"
+    procedure cairoMoveTo(cr: Pointer, x, y: Real) name "cairo_move_to"
+    procedure cairoLineTo(cr: Pointer, x, y: Real) name "cairo_line_to"
+    procedure cairoCurveTo(cr: Pointer, x1, y1, x2, y2, x3, y3: Real) name "cairo_curve_to"
+    procedure cairoClosePath(cr: Pointer) name "cairo_close_path"
+    procedure cairoRectangle(cr: Pointer, x, y, w, h: Real) name "cairo_rectangle"
+    procedure cairoArc(cr: Pointer, x, y, r, a1, a2: Real) name "cairo_arc"
+    procedure cairoStroke(cr: Pointer) name "cairo_stroke"
+    procedure cairoStrokePreserve(cr: Pointer) name "cairo_stroke_preserve"
+    procedure cairoFill(cr: Pointer) name "cairo_fill"
+    procedure cairoFillPreserve(cr: Pointer) name "cairo_fill_preserve"
+    procedure cairoClip(cr: Pointer) name "cairo_clip"
+    procedure cairoSetLineWidth(cr: Pointer, w: Real) name "cairo_set_line_width"
+    procedure cairoSetLineCap(cr: Pointer, cap: CInt) name "cairo_set_line_cap"
+    procedure cairoSetLineJoin(cr: Pointer, join: CInt) name "cairo_set_line_join"
+    procedure cairoSetDash(
+        cr: Pointer,
+        dashes: Ptr[Dashes],
+        count: CInt,
+        offset: Real,
+    ) name "cairo_set_dash"
+    procedure cairoSetDashList(
+        cr: Pointer,
+        dashes: Ptr[Real],
+        count: CInt,
+        offset: Real,
+    ) name "cairo_set_dash"
+    procedure cairoSetFillRule(cr: Pointer, rule: CInt) name "cairo_set_fill_rule"
+    procedure cairoSetMiterLimit(cr: Pointer, limit: Real) name "cairo_set_miter_limit"
+    procedure cairoTranslate(cr: Pointer, x, y: Real) name "cairo_translate"
+    procedure cairoScale(cr: Pointer, x, y: Real) name "cairo_scale"
+    procedure cairoRotate(cr: Pointer, angle: Real) name "cairo_rotate"
+    procedure cairoSelectFontFace(
+        cr: Pointer,
+        family: CString,
+        slant,
+        weight: CInt,
+    ) name "cairo_select_font_face"
+    procedure cairoSetFontSize(cr: Pointer, size: Real) name "cairo_set_font_size"
+    procedure cairoShowText(cr: Pointer, text: CString) name "cairo_show_text"
+    procedure cairoTextPath(cr: Pointer, text: CString) name "cairo_text_path"
+    procedure cairoTextExtents(
+        cr: Pointer,
+        text: CString,
+        extents: Ptr[TextExtents],
+    ) name "cairo_text_extents"
+
+type
+    { An image to draw into, `width` by `height` units of `scale` pixels each. A resource
+      record: it is held as `ref Surface` and freed when the last reference goes. }
+    export Surface = record
+        export handle: Pointer
+        cr: Pointer
+        export width: Integer
+        export height: Integer
+        export scale: Integer
+
+    { A picture that can be drawn, such as a map tile. }
+    export Image = record
+        export handle: Pointer
+        export width: Integer
+        export height: Integer
+
+export function newSurface(width, height, scale: Integer): ref Surface
+    let w := max(width, 1)
+    let h := max(height, 1)
+    let s := max(scale, 1)
+    let handle := cairoImageSurfaceCreate(1, CInt(w * s), CInt(h * s))
+    cairoSurfaceSetDeviceScale(handle, toReal(s), toReal(s))
+    let cr := cairoCreate(handle)
+    cairoSetLineCap(cr, 1)
+    cairoSetLineJoin(cr, 1)
+    return new(Surface(handle: handle, cr: cr, width: w, height: h, scale: s))
+
+{ A surface that starts out see-through, to draw once what is then put on another
+  surface many times with `drawSurface`. }
+export function newSprite(width, height, scale: Integer): ref Surface
+    let w := max(width, 1)
+    let h := max(height, 1)
+    let s := max(scale, 1)
+    let handle := cairoImageSurfaceCreate(0, CInt(w * s), CInt(h * s))
+    cairoSurfaceSetDeviceScale(handle, toReal(s), toReal(s))
+    let cr := cairoCreate(handle)
+    cairoSetLineCap(cr, 1)
+    cairoSetLineJoin(cr, 1)
+    return new(Surface(handle: handle, cr: cr, width: w, height: h, scale: s))
+
+{ Makes all of a surface from `newSprite` see-through again. }
+export procedure erase(s: ref Surface)
+    cairoSave(s.cr)
+    cairoSetOperator(s.cr, 0)
+    cairoPaint(s.cr)
+    cairoRestore(s.cr)
+
+{ Frees the surface, when the last reference to it goes (SPEC §11.1). }
+procedure destroy(var s: Surface)
+    cairoDestroy(s.cr)
+    cairoSurfaceDestroy(s.handle)
+
+{ An image of `width` by `height` pixels to be filled in through `handle`. }
+export function newImage(width, height: Integer): ref Image
+    return new(Image(
+        handle: cairoImageSurfaceCreate(1, CInt(max(width, 1)), CInt(max(height, 1))),
+        width: width,
+        height: height,
+    ))
+
+{ Frees the image, when the last reference to it goes. }
+procedure destroy(var i: Image)
+    cairoSurfaceDestroy(i.handle)
+
+{ The color of the pixel in column `x` and row `y` of the surface's image, counted in
+  pixels from the top left, as `$RRGGBB`; -1 outside the image. }
+export unsafe function pixel(s: ref Surface, x, y: Integer): Integer
+    if x < 0 or y < 0 or x >= s.width * s.scale or y >= s.height * s.scale then
+        return -1
+    cairoSurfaceFlush(s.handle)
+    let row := cairoImageSurfaceGetData(s.handle) + y * Integer(cairoImageSurfaceGetStride(s.handle))
+    let p := row + x * 4
+    return Integer(deref(p + 2)) * 65536 + Integer(deref(p + 1)) * 256 + Integer(deref(p))
+
+export function writePng(s: ref Surface, path: String): Boolean
+    return cairoSurfaceWriteToPng(s.handle, toCString(path)) = 0
+
+export procedure setColor(s: ref Surface, rgb: Integer, alpha: Real := 1.0)
+    cairoSetSourceRgba(
+        s.cr,
+        toReal((rgb shr 16) and $FF) / 255.0,
+        toReal((rgb shr 8) and $FF) / 255.0,
+        toReal(rgb and $FF) / 255.0,
+        alpha,
+    )
+
+{ Fills the whole surface with the color. }
+export procedure clear(s: ref Surface, rgb: Integer)
+    setColor(s, rgb)
+    cairoPaint(s.cr)
+
+export procedure save(s: ref Surface)
+    cairoSave(s.cr)
+
+export procedure restore(s: ref Surface)
+    cairoRestore(s.cr)
+
+export procedure newPath(s: ref Surface)
+    cairoNewPath(s.cr)
+
+export procedure moveTo(s: ref Surface, x, y: Real)
+    cairoMoveTo(s.cr, x, y)
+
+export procedure lineTo(s: ref Surface, x, y: Real)
+    cairoLineTo(s.cr, x, y)
+
+export procedure curveTo(s: ref Surface, x1, y1, x2, y2, x3, y3: Real)
+    cairoCurveTo(s.cr, x1, y1, x2, y2, x3, y3)
+
+export procedure closePath(s: ref Surface)
+    cairoClosePath(s.cr)
+
+export procedure rectangle(s: ref Surface, x, y, w, h: Real)
+    cairoRectangle(s.cr, x, y, w, h)
+
+export procedure circle(s: ref Surface, x, y, r: Real)
+    cairoNewSubPath(s.cr)
+    cairoArc(s.cr, x, y, r, 0.0, 2.0 * Pi)
+
+{ A rectangle with corners rounded by radius `r`. }
+export procedure roundedRect(s: ref Surface, x, y, w, h, r: Real)
+    cairoNewSubPath(s.cr)
+    cairoArc(s.cr, x + w - r, y + r, r, -Pi / 2.0, 0.0)
+    cairoArc(s.cr, x + w - r, y + h - r, r, 0.0, Pi / 2.0)
+    cairoArc(s.cr, x + r, y + h - r, r, Pi / 2.0, Pi)
+    cairoArc(s.cr, x + r, y + r, r, Pi, 1.5 * Pi)
+    cairoClosePath(s.cr)
+
+export procedure stroke(s: ref Surface)
+    cairoStroke(s.cr)
+
+export procedure strokePreserve(s: ref Surface)
+    cairoStrokePreserve(s.cr)
+
+export procedure fill(s: ref Surface)
+    cairoFill(s.cr)
+
+export procedure fillPreserve(s: ref Surface)
+    cairoFillPreserve(s.cr)
+
+export procedure clip(s: ref Surface)
+    cairoClip(s.cr)
+
+export procedure setLineWidth(s: ref Surface, w: Real)
+    cairoSetLineWidth(s.cr, w)
+
+{ Line ends: round if `round`, else cut off flat at the end points. }
+export procedure setRoundCap(s: ref Surface, round: Boolean)
+    let cap: CInt := if round then 1 else 0
+    cairoSetLineCap(s.cr, cap)
+
+{ Dashes of `on` units with gaps of `off`; a solid line when `on` is 0. }
+export unsafe procedure setDash(s: ref Surface, on, off: Real)
+    var d := Dashes(on: on, off: off)
+    let count: CInt := if on > 0.0 then 2 else 0
+    cairoSetDash(s.cr, addr(var d), count, 0.0)
+
+{ Dashes and gaps of the lengths in `dashes`, in turn, starting `offset` along the
+  pattern; a solid line for an empty list. An odd number of lengths is used twice
+  over, as SVG does. }
+export unsafe procedure setDashes(s: ref Surface, dashes: List[Real], offset: Real := 0.0)
+    var all := dashes
+    if length(all) mod 2 = 1 then
+        all := concat(dashes, dashes)
+    let n := length(all)
+    if n = 0 then
+        cairoSetDashList(s.cr, cast[Ptr[Real]](0), 0, 0.0)
+        return
+    let buffer := cast[Ptr[Real]](malloc(CSize(n * 8)))
+    for i := 0 to n - 1 do
+        deref(buffer + i) := all[i]
+    cairoSetDashList(s.cr, buffer, CInt(n), offset)
+    free(cast[Pointer](buffer))
+
+{ Line ends: 0 cut off at the end point (butt), 1 round, 2 square. }
+export procedure setLineCap(s: ref Surface, cap: Integer)
+    cairoSetLineCap(s.cr, CInt(cap))
+
+{ Corners: 0 pointed (miter), 1 round, 2 cut off (bevel). }
+export procedure setLineJoin(s: ref Surface, join: Integer)
+    cairoSetLineJoin(s.cr, CInt(join))
+
+export procedure setMiterLimit(s: ref Surface, limit: Real)
+    cairoSetMiterLimit(s.cr, limit)
+
+{ Whether fills and clips leave out what a path goes around twice (even-odd), as for
+  an area with holes. }
+export procedure setEvenOdd(s: ref Surface, on: Boolean)
+    let rule: CInt := if on then 1 else 0
+    cairoSetFillRule(s.cr, rule)
+
+export procedure translate(s: ref Surface, x, y: Real)
+    cairoTranslate(s.cr, x, y)
+
+export procedure scale(s: ref Surface, x, y: Real)
+    cairoScale(s.cr, x, y)
+
+export procedure rotate(s: ref Surface, angle: Real)
+    cairoRotate(s.cr, angle)
+
+export procedure setFont(s: ref Surface, size: Real, bold: Boolean := false)
+    let weight: CInt := if bold then 1 else 0
+    cairoSelectFontFace(s.cr, toCString("sans-serif"), 0, weight)
+    cairoSetFontSize(s.cr, size)
+
+export unsafe function textWidth(s: ref Surface, text: String): Real
+    var e := TextExtents(
+        xBearing: 0.0,
+        yBearing: 0.0,
+        width: 0.0,
+        height: 0.0,
+        xAdvance: 0.0,
+        yAdvance: 0.0,
+    )
+    cairoTextExtents(s.cr, toCString(text), addr(var e))
+    return e.xAdvance
+
+{ Draws `text` with its baseline starting at (`x`, `y`). }
+export procedure drawText(s: ref Surface, x, y: Real, text: String)
+    cairoMoveTo(s.cr, x, y)
+    cairoShowText(s.cr, toCString(text))
+
+{ Draws `text` in color `rgb` with an outline of color `halo` around the letters. }
+export procedure drawHaloText(s: ref Surface, x, y: Real, text: String, rgb: Integer, halo: Integer)
+    cairoMoveTo(s.cr, x, y)
+    cairoTextPath(s.cr, toCString(text))
+    setColor(s, halo, alpha: 0.9)
+    cairoSetLineWidth(s.cr, 3.0)
+    cairoStrokePreserve(s.cr)
+    setColor(s, rgb)
+    cairoFill(s.cr)
+
+{ Draws `image` scaled into the rectangle. }
+export procedure drawImage(s: ref Surface, image: ref Image, x, y, w, h: Real, alpha: Real := 1.0)
+    cairoSave(s.cr)
+    cairoRectangle(s.cr, x, y, w, h)
+    cairoClip(s.cr)
+    cairoTranslate(s.cr, x, y)
+    cairoScale(s.cr, w / toReal(image.width), h / toReal(image.height))
+    cairoSetSourceSurface(s.cr, image.handle, 0.0, 0.0)
+    cairoPaintWithAlpha(s.cr, alpha)
+    cairoRestore(s.cr)
+
+{ Draws part of `image`: the rectangle at (`sx`, `sy`) of `sw` by `sh` pixels, scaled
+  into the rectangle at (`x`, `y`). }
+export procedure drawImagePart(s: ref Surface, image: ref Image, sx, sy, sw, sh, x, y, w, h: Real)
+    cairoSave(s.cr)
+    cairoRectangle(s.cr, x, y, w, h)
+    cairoClip(s.cr)
+    cairoTranslate(s.cr, x, y)
+    cairoScale(s.cr, w / sw, h / sh)
+    cairoSetSourceSurface(s.cr, image.handle, -sx, -sy)
+    cairoPaint(s.cr)
+    cairoRestore(s.cr)
+
+{ Draws surface `other` with its top left corner at (`x`, `y`). }
+export procedure drawSurface(s: ref Surface, other: ref Surface, x, y: Real)
+    cairoSetSourceSurface(s.cr, other.handle, x, y)
+    cairoPaint(s.cr)
+
+test "a filled rectangle has its color, and the rest the background"
+    let s := newSurface(8, 6, scale: 1)
+    clear(s, $FFFFFF)
+    setColor(s, $CC0000)
+    rectangle(s, 2.0, y: 1.0, w: 3.0, h: 2.0)
+    fill(s)
+    assert pixel(s, 3, y: 2) = $CC0000
+    assert pixel(s, 0, y: 0) = $FFFFFF and pixel(s, 6, y: 4) = $FFFFFF
+    assert pixel(s, 8, y: 0) = -1 and pixel(s, 0, y: -1) = -1
+
+test "scale gives more pixels for the same units"
+    let s := newSurface(4, 4, scale: 2)
+    clear(s, $000000)
+    setColor(s, $00FF00)
+    rectangle(s, 0.0, y: 0.0, w: 2.0, h: 2.0)
+    fill(s)
+    assert pixel(s, 3, y: 3) = $00FF00 and pixel(s, 4, y: 4) = $000000
+    assert pixel(s, 7, y: 7) = $000000 and pixel(s, 8, y: 8) = -1
+
+test "a sprite starts see-through and is drawn onto a surface"
+    let sprite := newSprite(2, 2, scale: 1)
+    setColor(sprite, $0000FF)
+    rectangle(sprite, 0.0, y: 0.0, w: 1.0, h: 2.0)
+    fill(sprite)
+    let s := newSurface(4, 4, scale: 1)
+    clear(s, $FFFFFF)
+    drawSurface(s, other: sprite, x: 1.0, y: 1.0)
+    assert pixel(s, 1, y: 1) = $0000FF and pixel(s, 2, y: 1) = $FFFFFF
+    erase(sprite)
+    clear(s, $FFFFFF)
+    drawSurface(s, other: sprite, x: 1.0, y: 1.0)
+    assert pixel(s, 1, y: 1) = $FFFFFF
+
+test "copies of a surface share it, and it is freed once"
+    let a := newSurface(2, 2, scale: 1)
+    let b := a
+    clear(b, $123456)
+    assert pixel(a, 0, y: 0) = $123456
+
+test "text has a width, and writePng writes a file"
+    let s := newSurface(40, 20, scale: 1)
+    setFont(s, 10.0)
+    assert textWidth(s, "wide text") > textWidth(s, "w") and textWidth(s, "") = 0.0
+    assert not writePng(s, "/nonexistent-directory/x.png")

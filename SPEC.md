@@ -1657,11 +1657,17 @@ Units that ship with the compiler but aren't standard units: ordinary Pasthon, w
 `external "pst"`, kept in `lib/NAME/` in the repository and installed as `lib/` next to
 `units/`. `uses X` finds `lib/*/X.pst` (or its platform file, §3.5) after the standard
 units and the user's own directory, so a program's own `X.pst` hides a library's. A library can use the other units
-in its directory.
+in its directory, and those of the other libraries.
 
 | Library | Units |
 |---|---|
 | `json` | `Json`: `JValue = JNull \| JBool \| JNumber \| JString \| JArray \| JObject` (an object keeps its `Member`s in order; a number keeps its text), `parse(s): Result[JValue, String]` (RFC 8259, arrays and objects nested at most 512 deep; the error gives the character offset), `toText(j)` (one line, no spaces), `quote(s)` (a JSON string literal), and readers that never fail: `field(j, key)` (`JNull` if missing), `isNull`, `asString`, `asBoolean`, `asInteger` (`Option`s), `items` (empty if not an array). Written in Pasthon |
+| `curl` | `Curl`: HTTP downloads that run alongside the program, on libcurl (`libcurl.so.4`): `newNet(agent)` gives a `ref Net`, `get(net, url)` starts a download and gives its id, `poll(net)` moves them along and gives the `ref Response`s that finished (`id`, `code` and `error` from curl, 0 and "" when it worked, `status`, the body as `text(r)` or `saveTo(r, path)`), `cancel(net, id)`, `wait(net, milliseconds)`, `active(net)`. `Net` and `Response` are resource records (§11.1) |
+| `cairo` | `Cairo`: drawing into an image in memory, on cairo (`libcairo.so.2`): a `Surface` from `newSurface(width, height, scale)` or `newSprite`, colors as `$RRGGBB` integers, paths (`moveTo`, `lineTo`, `curveTo`, `rectangle`, `circle`, `roundedRect`), `stroke`, `fill`, `clip`, line and dash settings, `translate`, `scale`, `rotate`, text (`setFont`, `textWidth`, `drawText`, `drawHaloText`), `Image`s (`drawImage`, `drawImagePart`, `drawSurface`), `writePng`, and `pixel(s, x, y)` to read a color back. `Surface` and `Image` are resource records (§11.1), held as `ref Surface` and `ref Image` |
+| `gtk3` | `Gtk`: a user interface on GTK 3 (`libgtk-3.so.0`), using `Cairo`: `newUi`, `window`, containers (`column`, `row`, `scroller`, `put`), widgets named by number (`button`, `toggle`, `label`, `entry`, `checkBox`, `combo`, `choice`, `listBox`, `textArea`, `canvas`, ...), their texts and states, `present(ui, widget, surface)` to show a `Surface`, `poll(ui, wait)` for the `Event`s, dialogs, images, and `simulate...` routines for tests |
+
+A library that wraps a C library is named after it. A program that uses one needs that C
+library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 
 ---
 
@@ -1701,7 +1707,7 @@ transcript (exit status, standard output and standard error) must match the case
 `expected.out`; `-- --update` writes the transcripts instead.
 The standard units and the compiler's units have `test` blocks (§13), which the case
 `unit-tests` runs with `pst test`.
-The code in `std/`, `compiler/`, `examples/` and `tests/Run.pst` is formatted with `pst fmt`;
+The code in `std/`, `compiler/`, `lib/`, `examples/` and `tests/Run.pst` is formatted with `pst fmt`;
 the case `fmt.repo` checks it.
 
 ### 15.1 Diagnostics
