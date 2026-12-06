@@ -2491,6 +2491,95 @@ knew them, std and the compiler moved over, and `0x`/`0b` are gone.
     once), with `after` and `readable`; then `Curl` and `Gtk` get `source`, lose their
     own waits and DiD moves over; the channel and task sources come with threads.
 
+
+11. Testing for a variant in a condition: `x is V(n)`, where `x` is a union (an
+    `Option`, a `Result`, or a union of the program's own) and `V` one of its variants,
+    is true when `x` holds a `V`, and then names it `n` in the `then` branch, as a `case`
+    arm does (§7.6). `Some`, `Ok` and `Err` become wrapper records (below), so `Some(e)`
+    names the value itself, in a `case` arm too: `e`, not `e.value`. With
+    it, an `if` expression without `else` gives an `Option`: the one-value counterpart of
+    the `for` expression (§9.4), which gives a `List`. Together they replace the `case`
+    with an empty arm (issue #15; the compiler and DiD have about 260 `None:` arms) and
+    give the "map" of an `Option` with `if` instead of a routine taking a lambda.
+    ```pascal
+    if hasEntity(graph, id) is Some(e) then        { a case with Some(e) and None: pass }
+        draw(var map, e)
+
+    let name := if found is Some(e) then e.name           { Option[String] }
+    let label := if found is Some(e) then e.name else "?"  { String }
+    let parent := if found is Some(e) then lookup(e.parent) else None
+    let area := if shape is Circle(c) then Pi * c.r * c.r else 0.0
+    if r is Err(e) then
+        writelnErr(e)
+    ```
+    - `is` is a keyword and an operator of level 4 (§9.1), as `in` is: non-associative,
+      so `a is Some(x) = b` is an error. Its right side is a variant with one name in
+      parentheses, as in a `case` arm: `Some(e)`, `Circle(c)`; a variant without
+      a value, `None`, takes no parentheses and binds nothing. Only a variant of the
+      left side's union (`E0603` otherwise, as for a `case` label).
+    - The name is bound in the `then` branch only: the statement's block, or the
+      expression's branch. It is a new name (`E0205` if it hides one), immutable as a
+      `case` arm's is. The left side is evaluated once, and keeps its type: no name
+      changes its type in a branch.
+    - `x is V(n)` binds only as the whole condition of an `if` (statement or
+      expression), or as an operand of `and` in it (`if a is Some(x) and x > 0 then`,
+      `if a is Some(x) and b is Some(y) then x + y`): the names of an operand are seen
+      by the operands after it and by the `then` branch, not by an `else` or `else if`.
+      Under `or` or `not`, in a `while` or anywhere else, a binding form is an error
+      (new `E0809`); `x is None` and other forms that bind nothing are ordinary
+      Boolean expressions and can stand anywhere.
+    - An `if` expression without `else` has type `Option[T]`, where `T` is its branch's
+      type: `Some(branch)` when the condition holds, else `None`. This holds for any
+      condition: `let a := if x > 0 then x` is an `Option[Integer]`. If the branch is
+      itself an `Option`, that is an error (new `E0810`, "write `else None`"): there are
+      no nested options by accident. `else if` chains without a last `else` give an
+      `Option` the same way. `E0801` (an `if` expression without `else`) goes. Where an
+      `Option[T]` meets an expected `T`, the type error says to add `else`.
+    - `case` stays the form for several arms. A `case` statement over a union with two
+      arms of which one only does `pass` gets warning `W0802` from `pst check`, with a
+      fix that rewrites it to an `if ... is`; so does a `case` expression whose arm for
+      `None` is `None`.
+    - The tools see the name as a declaration (definition, hover, references, rename),
+      as they do a `case` arm's; the formatter keeps the condition on one line, or
+      wrapped in parentheses.
+    - A **wrapper record** is declared with `wrapper` instead of `record` and has exactly
+      one field (new `E0811` otherwise). It is a record in every way (construction,
+      `Some(5)` or `Some(value: 5)`, field access, `=`, layout), except that a `case`
+      arm or an `is` that binds it binds its field's value: `Some(e)` makes `e` the
+      `T`. Any other variant binds its record, as now: `Circle(c)` gives `c.r`. That
+      the binding unwraps is written in the type's declaration, where definition and
+      hover lead, not in a rule about the number of fields; adding a field to a record
+      variant changes no binding. `System` declares `Some`, `Ok` and `Err` this way:
+      ```pascal
+      type
+          Some[T] = wrapper
+              value: T
+          Ok[T] = wrapper
+              value: T
+          Err[E] = wrapper
+              error: E
+      ```
+      `wrapper` is a keyword. A program may declare wrappers of its own, for a variant
+      that only carries one value; for a variant with fields that mean something on
+      their own (`Circle` with `r`), a record stays the form.
+      ```pascal
+      case create(out, mode: $1ED) of        { today: f.value and e.error }
+          Ok(f):
+              _ := close(f)
+          Err(e):
+              fatal(e)
+      ```
+    Not planned: binding several values (`Pair(a, b)`) or nested patterns
+    (`Some(Circle(c))`); `case` has neither either.
+    Steps: the compiler knows `is`, else-less `if` expressions and `wrapper`, with W0802
+    and its fix. Then, once a seed release knows them, one commit makes `Some`, `Ok` and
+    `Err` wrappers and moves std, the compiler and `lib/` over: every binding of them
+    loses its `.value` or `.error` (no transition is possible: the binding means one
+    thing or the other; `pst check` gives the fix where a binding of a wrapper is
+    followed by its field's name, new `E0812`), and their `None: pass` cases become
+    `if ... is`. did moves over with that release. `is` and `wrapper` stop being
+    possible names, which nothing in std, the compiler, `lib/` or did uses.
+
 ---
 
 ## 19. Complete example
