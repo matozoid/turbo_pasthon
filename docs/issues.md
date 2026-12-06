@@ -90,14 +90,6 @@ tooling · reported 2026-11-22
 `check.length-of-string` has the units path in its expected text, and `unit-tests` fails with E0106 (std not
 recognised) from an exported tree. The runner could normalize the path.
 
-### #12 `pst test` on a unit that doesn't compile ends with "0 passed, 0 failed"
-
-tooling · reported 2026-12-05, did
-
-It prints that after the errors (exit code 1). A script that reads the last line takes it for a run without
-failures: did's test script lost 39 tests that way without a word (2026-12-05). The
-summary line could say that nothing ran, or be left out.
-
 ### #13 Building an old commit for comparison is clumsy
 
 tooling · reported 2026-11-22
@@ -173,6 +165,17 @@ before the label was made. A diagnostic could catch it: a variable passed by val
 a call that also passes it as `var` in a nested call.
 
 ## Closed
+
+### #12 `pst test` on a unit that doesn't compile ends with "0 passed, 0 failed"
+
+tooling · reported 2026-12-05, did · fixed
+
+It prints that after the errors (exit code 1). A script that reads the last line takes it for a run without
+failures: did's test script lost 39 tests that way without a word (2026-12-05). The
+summary line could say that nothing ran, or be left out.
+
+Fixed: the summary line then ends with `, N files don't compile: their tests didn't
+run`.
 
 ### #20 A `const` that isn't a plain literal is built again at every use
 

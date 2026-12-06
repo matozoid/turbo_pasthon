@@ -1622,7 +1622,9 @@ test "largest of empty list is None"
 - Output, on standard output: one line per test, `ok   Shop.pst:10: double doubles` or
   `FAIL Shop.pst:13: half is wrong`; after a failure, what the test wrote to standard output
   and standard error, indented by 4 spaces, and `exit status N` unless it panicked (status
-  70) or timed out; then `P passed, F failed`. Diagnostics go to standard error. The exit status is 1 if a
+  70) or timed out; then `P passed, F failed`. When files didn't compile, none of their
+  tests ran, and that last line says so: `P passed, F failed, 2 files don't compile:
+  their tests didn't run`. Diagnostics go to standard error. The exit status is 1 if a
   test failed or a file didn't build, else 0.
 - With `--json`, diagnostics and tests are printed as one JSON object per line, without the
   summary. A test's object is its block's position (§15.1), `"test"` (its name), `"passed"`,
