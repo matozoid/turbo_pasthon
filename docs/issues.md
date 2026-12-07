@@ -636,7 +636,7 @@ Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48
 
 ### #81 A unit named twice in a `uses` clause passes without a word
 
-diagnostics · reported 2026-12-07, did · fixed in COMMIT
+diagnostics · reported 2026-12-07, did · fixed in 4ed40ff
 
 `uses Lib from "../b", Lib from "../b"` (or `uses A, A`) checks and builds without an
 error or warning. In did an edit run twice left `UiScale, UiScale` in a long `uses`
