@@ -486,7 +486,7 @@ libc shows. Look at `r8`/`r9`/`r13` around those calls.
 
 ### #32 One wait for everything a program waits on
 
-library · request · from SPEC §18a, moved here 2026-12-06 · fixed in COMMIT
+library · request · from SPEC §18a, moved here 2026-12-06 · fixed in 1b8f6bb
 
 One wait for everything a program waits on. Today each library that waits has its
 own blocking call (`Gtk.poll(ui, wait: true)`, `Curl.wait(net, ms)`), and a program
@@ -591,7 +591,7 @@ own waits and DiD moves over; the channel and task sources come with threads.
 
 ### #35 `Encoding`: Base64, hex, percent-encoding and UTF-16
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A std unit, in Pasthon: Base64 (standard and URL-safe, with and without padding),
 hex, percent-encoding of URL parts and form data, and UTF-16 to and from `String` (for
@@ -601,7 +601,7 @@ configuration, Windows and Java file formats.
 
 ### #36 `Hashes`: checksums and non-cryptographic hashes
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A std unit, in Pasthon: CRC-32, Adler-32, FNV-1a and xxHash64 over `List[Byte]` and
 `String`, each also as a value that takes data in parts (`update`, `digest`), and
@@ -612,7 +612,7 @@ zip and PNG (which use CRC-32).
 
 ### #37 `Url`: parsing, building and resolving URLs
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A std unit, in Pasthon, after RFC 3986: `parse(text): Result[Url, String]` into
 scheme, user, host, port, path, query and fragment; `toString`; resolving a reference
@@ -623,7 +623,7 @@ templates as did's.
 
 ### #38 `Binary`: reading and writing binary data
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A std unit, in Pasthon: a `ByteReader` over a `List[Byte]` and a `ByteWriter` that
 builds one, for integers of each width in big and little endian, `Real` and `Real32`,
@@ -633,7 +633,7 @@ OSM's PBF), network protocols, protobuf, the data files a program writes itself.
 
 ### #39 `Args`: parsing the command line
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A std unit, in Pasthon: options (`-v`, `--verbose`, `--out FILE`, `--out=FILE`,
 `-abc`), positional arguments, `--` and subcommands, declared as values; errors that
@@ -647,7 +647,7 @@ more unsafe code than parsing the arguments, a few hundred lines of Pasthon.
 
 ### #40 More `Collections`: a priority queue, sorted maps and sets, binary search
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 Std's `Collections` has only `Deque`. Add `PriorityQueue[T: Ordered]` (a binary heap:
 `push`, `pop`, `peek`), `SortedMap[K: Ordered, V]` and `SortedSet[T: Ordered]` (ordered
@@ -657,7 +657,7 @@ iteration, `first`, `last`, the entries from or up to a key), and `binarySearch`
 
 ### #41 `Numbers`: integers and decimals of any size
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A std unit, in Pasthon: `BigInt` (any size, signed; the arithmetic, comparison,
 `toString` and parsing in any base) and `Decimal` (a `BigInt` with a scale: exact
@@ -668,7 +668,7 @@ bits.
 
 ### #42 `Terminal`: styles, size and raw input
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A std unit, on `LibC`: whether a stream is a terminal, its size, styled text (bold,
 colors) that falls back to plain text off a terminal or with `NO_COLOR`, and raw input
@@ -678,7 +678,7 @@ full-screen programs.
 
 ### #43 `Net`: TCP and UDP sockets, and name lookup
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A std unit, on `LibC`: `lookup(host): Result[List[Address], String]`, TCP `connect`
 and `listen`/`accept`, UDP `send` and `receive`, with timeouts; each socket a resource
@@ -688,7 +688,7 @@ small HTTP services), custom protocols, local services, tests that need a port.
 
 ### #44 `Csv` and `Toml`: two more formats, written in Pasthon
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 Libraries as `Json` and `Xml` are, in `lib/csv` and `lib/toml`. `Csv`: RFC 4180 with
 a chosen separator and quote, a pull reader of records and a writer that quotes only
@@ -705,7 +705,7 @@ port with the compiler (#34) and give errors with line and column.
 
 ### #45 `Zlib`: compression, on zlib
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A library on zlib (`libz.so.1`), in `lib/zlib`: deflate and inflate, gzip files and
 streams, in one call or in parts for large data, and zlib's CRC-32 and Adler-32 (which
@@ -714,7 +714,7 @@ compressed caches.
 
 ### #47 `Regex`: regular expressions, on PCRE2
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A library on PCRE2 (`libpcre2-8.so.0`), in `lib/pcre2`: `compile(pattern)` with
 the error position, `matches`, `find` and `findAll` giving the match and its groups (by
@@ -724,7 +724,7 @@ replace in tools and editors.
 
 ### #53 `Archive`: zip and tar, on libarchive
 
-library · request · reported 2026-12-06 · fixed in COMMIT
+library · request · reported 2026-12-06 · fixed in 1b8f6bb
 
 A library on libarchive (`libarchive.so.13`), in `lib/archive`: reading the entries of
 a zip, tar, tar.gz or 7z file (name, size, time, mode, contents) and writing zip and
@@ -734,7 +734,7 @@ KMZ).
 
 ### #58 Annotations: typed, checked metadata on declarations, read at compile time
 
-language · request · reported 2026-12-06; rewritten 2026-12-06 · fixed in COMMIT
+language · request · reported 2026-12-06; rewritten 2026-12-06 · fixed in 1b8f6bb
 
 Backend frameworks (#56, Quarkus), reflection (#33), validation and tools all want to
 say things about a declaration: this routine answers `GET /orders/{id}`, this field is
