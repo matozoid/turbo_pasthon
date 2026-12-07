@@ -547,6 +547,15 @@ uses Math, Strings,
 A shorter form for several units of one source (`uses GeoVector, GeoGeom from "../geo"`
 meaning both) would shorten the lines too, but changes what the clause says now.
 
+### #81 A unit named twice in a `uses` clause passes without a word
+
+diagnostics · reported 2026-12-07, did
+
+`uses Lib from "../b", Lib from "../b"` (or `uses A, A`) checks and builds without an
+error or warning. In did an edit run twice left `UiScale, UiScale` in a long `uses`
+line, unnoticed until a later edit missed it. Asked for: a warning (or an error, as
+for a name declared twice) for a unit named twice in one clause.
+
 ## Closed
 
 ### #78 After the next release: let the compiler use what v0.8 can't build
