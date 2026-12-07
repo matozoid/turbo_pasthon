@@ -510,11 +510,40 @@ which asks the same of the UI), #70 (static linking, which newlib and iOS need).
   decides which units those are, and how units are cut so that what every platform can
   do isn't lost with what some can't.
 
+### #73 `OAuth2`: an OAuth 2.0 client, for desktop programs and services
+
+library · request · reported 2026-12-07 by the user, for DiD
+
+DiD will need to sign in to services. A unit, `OAuth2` in `lib/oauth2`, written in
+Pasthon on `Curl`, that gets and keeps access tokens:
+
+- **Authorization code with PKCE** (RFC 7636, RFC 8252 for native apps): opens the
+  system browser at the authorization URL, takes the redirect on a loopback port
+  (`http://127.0.0.1:PORT/`, `Net.listen`), checks `state`, exchanges the code.
+- **Device authorization** (RFC 8628): a code for the user to enter elsewhere, polled
+  until granted; for programs without a browser at hand.
+- **Client credentials**, for services.
+- **Refresh tokens**: an access token is renewed before it expires, and a request
+  that comes back 401 is tried once more with a new one.
+- **Discovery** from `/.well-known/openid-configuration` (RFC 8414), so a provider is
+  set up by its issuer URL. ID token checking (OpenID Connect) needs signatures:
+  after #48.
+
+Tokens are values the program keeps (a file of its own, or the desktop's secret store
+later); they never go into logs or `toString`.
+
+Needs first, each worth an issue of its own when this starts: `Curl` sending a body
+and headers (`post(net, url, headers, body)`, today it only does `get`) and giving
+the response's headers and status; random bytes from the system for `state` and the
+PKCE verifier (`Random` reads `getrandom` only for its seed); a way to open a URL in
+the browser (`OS`, `xdg-open` on Linux; per platform, #71). Has: SHA-256
+(`Hashes`), Base64url (`Encoding`), `Json`, `Net.listen`. Related: #48, #56.
+
 ## Closed
 
 ### #72 The latest release can't build the compiler: CI broken since #61
 
-bug · tooling · reported 2026-12-07, found while starting #69 · fixed in COMMIT
+bug · tooling · reported 2026-12-07, found while starting #69 · fixed in 5605a69
 
 `scripts/bootstrap.sh`, as CI runs it, builds the compiler with the latest release
 (v0.8) and this checkout's std. Since #61 the compiler parenthesized its long unions
