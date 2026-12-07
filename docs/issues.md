@@ -524,29 +524,6 @@ The full report, with file and line for each name, is in this session's transcri
 redo the review before starting, as names move. Several of these units are used by the
 compiler, so their renames wait for a release as #78 does.
 
-### #80 A long `uses` clause can't go over several lines
-
-language · reported 2026-12-07, did
-
-Since units can be in directories, a `uses` clause names a source for each unit of
-another directory, and gets long: did's `ModeSelect` has 31 units from 7 directories on
-one line of about 1400 characters. None of the ways to break it is accepted: a newline
-after a comma (`E0040` expected unit name, found end of line), a second `uses` (`E0044`
-at most once), or a parenthesized list (`E0040` found '('). SPEC §1 continues lines only
-inside `(` and `[`.
-
-Asked for: a way to write a `uses` clause over several lines, for instance continuing
-after a trailing comma, so that each source directory can have its line:
-
-```pascal
-uses Math, Strings,
-    GeoVector from "../geo", GeoGeom from "../geo",
-    OsmEntity from "../osm", OsmNode from "../osm"
-```
-
-A shorter form for several units of one source (`uses GeoVector, GeoGeom from "../geo"`
-meaning both) would shorten the lines too, but changes what the clause says now.
-
 ### #81 A unit named twice in a `uses` clause passes without a word
 
 diagnostics · reported 2026-12-07, did
@@ -584,7 +561,42 @@ Asked for: inner loops of integer arithmetic, list indexing and `deref` that com
 to tight code (registers for the locals, no checks or calls per iteration that can be
 proved away).
 
+### #81 After the next release: the formatter parenthesizes a long `uses` clause
+
+tooling · reported 2026-12-07, from #80
+
+A `uses` clause can be parenthesized since #80, but the formatter leaves one that is too
+long and written without parentheses as it is, because the compiler's own long clauses
+(`Pst`, `Lsp`, `Emit`, `Mcp`, `Query`) would get them and v0.9.1, which builds the
+compiler, can't read them. Once a release has #80: let the formatter put a `uses`
+clause longer than its line in parentheses and fill it, reformat the compiler, and drop
+the sentence about it from SPEC §15.3.
+
 ## Closed
+
+### #80 A long `uses` clause can't go over several lines
+
+language · reported 2026-12-07, did · fixed in COMMIT
+
+Since units can be in directories, a `uses` clause names a source for each unit of
+another directory, and gets long: did's `ModeSelect` has 31 units from 7 directories on
+one line of about 1400 characters. None of the ways to break it is accepted: a newline
+after a comma (`E0040` expected unit name, found end of line), a second `uses` (`E0044`
+at most once), or a parenthesized list (`E0040` found '('). SPEC §1 continues lines only
+inside `(` and `[`.
+
+Asked for: a way to write a `uses` clause over several lines, for instance continuing
+after a trailing comma, so that each source directory can have its line:
+
+```pascal
+uses Math, Strings,
+    GeoVector from "../geo", GeoGeom from "../geo",
+    OsmEntity from "../osm", OsmNode from "../osm"
+```
+
+A shorter form for several units of one source (`uses GeoVector, GeoGeom from "../geo"`
+meaning both) would shorten the lines too, but changes what the clause says now.
+Decided: parentheses, as long unions (#61): lines still continue only inside brackets; one `from` per unit, as now. Done: `uses (` ... `)` may go over several lines, with a trailing comma or not. The formatter puts the units after `(` as many on a line as fit and `)` on its own line, keeps one with comments, and drops the parentheses when the clause fits on one line. It doesn't add them to a long clause written without them yet: the compiler has such lines, and v0.9.1 can't read the parenthesized form, so that waits for the next release (#81). SPEC §3.2, §15.3; case `fmt.uses`.
 
 ### #78 After the next release: let the compiler use what v0.8 can't build
 

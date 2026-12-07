@@ -675,6 +675,9 @@ function headFits(atoms: List[Atom], budget: Integer): Boolean
 procedure renderLine(var w: Writer, var atoms: List[Atom], depth: Integer, above: Boolean)
     let n := length(atoms)
     let budget := Width - 4 * depth
+    if n > 3 and atoms[0].kind = TokenKind.KwUses and atoms[1].close = n - 1 then
+        renderUses(var w, atoms, depth: depth)
+        return
     let starts := directiveStarts(atoms)
     if length(starts) = 0 or flatWidth(atoms, from: 0, stop: n) <= budget then
         decide(var atoms, 0, stop: n, budget: budget)
@@ -691,6 +694,52 @@ procedure renderLine(var w: Writer, var atoms: List[Atom], depth: Integer, above
         newline(var w, depth)
     decide(var atoms, p, stop: n, budget: budget)
     renderSeq(var w, var atoms, p, stop: n, depth: depth)
+
+{ Writes `uses (...)`: on one line without the parentheses if it fits and has no
+  comments, else with the units after `(` on lines as full as fit, and `)` on a line
+  of its own (SPEC §3.5). }
+procedure renderUses(var w: Writer, atoms: List[Atom], depth: Integer)
+    let n := length(atoms)
+    var stop := n - 1
+    if atoms[stop - 1].kind = TokenKind.Comma then
+        stop := stop - 1
+    var commented := atoms[0].after <> "" or atoms[1].after <> ""
+    commented := commented or atoms[n - 1].after <> "" or length(atoms[n - 1].before) > 0
+    for k := 2 to stop - 1 do
+        if atoms[k].after <> "" or length(atoms[k].before) > 0 then
+            commented := true
+    emit(var w, atoms[0])
+    if not commented and 5 + flatWidth(atoms, from: 2, stop: stop) <= Width - 4 * depth then
+        for k := 2 to stop - 1 do
+            emit(var w, atoms[k])
+        return
+    emit(var w, atoms[1])
+    newline(var w, depth + 1)
+    var start := 2
+    while start < stop do
+        var k := start
+        while k < stop and atoms[k].kind <> TokenKind.Comma do
+            k := k + 1
+        { a unit and its comma }
+        let wide := flatWidth(atoms, from: start, stop: k) + (if k < stop then 1 else 0)
+        if not w.empty and (
+            w.pending <> ""
+            or length(atoms[start].before) > 0
+            or charCount(w.cur) + 1 + wide > Width
+        ) then
+            newline(var w, depth + 1)
+        for i := start to k - 1 do
+            emit(var w, atoms[i])
+        if k < stop then
+            emit(var w, atoms[k])
+        start := k + 1
+    for text in atoms[n - 1].before do
+        newline(var w, depth + 1)
+        put(var w, text)
+    newline(var w, depth)
+    var closer := atoms[n - 1]
+    closer.before := []
+    emit(var w, closer)
 
 { The text of `items`. }
 function render(items: List[Item]): String

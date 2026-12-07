@@ -209,7 +209,14 @@ file per target OS instead, `Name.T.pst` (§3.5).
 ### 3.2 Top-level layout
 After the header, in any order (and, in programs, interleaved with statements, §3.3):
 
-- `uses A, B, C`: at most once, directly after the header
+- `uses A, B, C`: at most once, directly after the header. A long one is parenthesized,
+  so it can go over several lines (§2: lines continue only inside brackets):
+  ```pascal
+  uses (
+      IO, Strings, GeoVector from "../geo", GeoGeometry from "../geo",
+      OsmEntity from "../osm", OsmNode from "../osm"
+  )
+  ```
 - `type` sections
 - `const` sections
 - `function` / `procedure` declarations
@@ -2037,7 +2044,10 @@ except for adding a trailing comma to a broken group and rewriting `else` + `if`
 - A parenthesized expression gets no trailing comma; without commas, it breaks before each
   `and` and `or` at its own level instead, and a `for` expression also before each `for`
   clause after the first and before `do`. A parenthesized union (§4.7) breaks before
-  `|`, with as many variants on each line as fit.
+  `|`, with as many variants on each line as fit. A parenthesized `uses` clause (§3.2)
+  has its units after `(`, as many on each line as fit, and `)` on a line of its own,
+  without a trailing comma; one that fits on its line without comments loses the
+  parentheses. (A long `uses` clause written without them is left as it is.)
 - A group stays broken if it ends with a trailing comma, holds a comment, or holds a broken
   group that isn't its last item (or any broken group, in a parenthesized expression with
   its own `and` or `or`). Formatting formatted code changes nothing. To keep a short list one item per line, end it with a
