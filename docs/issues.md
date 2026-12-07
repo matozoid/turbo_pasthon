@@ -561,7 +561,7 @@ Asked for: inner loops of integer arithmetic, list indexing and `deref` that com
 to tight code (registers for the locals, no checks or calls per iteration that can be
 proved away).
 
-### #81 After the next release: the formatter parenthesizes a long `uses` clause
+### #84 After the next release: the formatter parenthesizes a long `uses` clause
 
 tooling · reported 2026-12-07, from #80
 
@@ -600,6 +600,75 @@ function run(graph: Graph, entityId: String, oldTags, replaceTags: Tags): Graph
 
 Asked for: the formatter formats it (or, if it can't, says why without a panic).
 
+### #85 Wrap all of libcurl in `Curl`
+
+library · request · reported 2026-12-07, from the user
+
+`Curl` does one thing: `get` a URL alongside the program, on the multi interface, with
+a user agent, redirects followed and fixed timeouts, and a `Response` of code, status
+and body. Make the rest of libcurl (8.5 here; say which version is the minimum) usable
+from Pasthon. As #66 decided, that means the safe API grows to cover it; the C
+declarations stay private.
+
+What libcurl has, by area:
+
+- **Requests:** any method (`CURLOPT_CUSTOMREQUEST`, `NOBODY` for HEAD), request
+  headers (`HTTPHEADER`, an `slist`), a body from bytes (`POSTFIELDS` with its size) or
+  streamed from a file or a function (`READFUNCTION`, `UPLOAD`, `INFILESIZE_LARGE`),
+  multipart forms (`curl_mime_*`), ranges and resume (`RANGE`, `RESUME_FROM_LARGE`),
+  `ACCEPT_ENCODING` for compressed answers, HTTP versions (1.1, 2, 3).
+- **Responses:** the headers (`curl_easy_header`, `curl_easy_nextheader`, or
+  `HEADERFUNCTION`), and what `curl_easy_getinfo` knows: the effective URL, the content
+  type and length, the redirect count and URL, the primary IP and port, the times
+  (DNS, connect, TLS, first byte, total), sizes and speeds, the HTTP version used, the
+  certificate chain (`CERTINFO`). A body streamed to a file or a function instead of
+  kept in memory, and bodies over `maxBytes` refused early.
+- **Behaviour:** per-request timeouts (total, connect, `LOW_SPEED_*`), redirect limits
+  and which protocols may be followed (`MAXREDIRS`, `REDIR_PROTOCOLS_STR`), allowed
+  protocols, progress (`XFERINFOFUNCTION`), pausing (`curl_easy_pause`), speed limits
+  (`MAX_SEND_SPEED_LARGE`, `MAX_RECV_SPEED_LARGE`).
+- **Authentication:** user and password with the method (`HTTPAUTH`: basic, digest,
+  NTLM, negotiate, any), bearer tokens (`XOAUTH2_BEARER`), `.netrc`, and for proxies
+  the same.
+- **TLS:** CA file and path, or the system's store, verifying peer and host (on unless
+  turned off, per request), client certificates and keys, pinned public keys, minimum
+  TLS versions, ciphers, and the certificate info above.
+- **Connections:** proxies (HTTP, HTTPS, SOCKS4/5, `NOPROXY`, from the environment as
+  curl does), DNS (`RESOLVE` overrides, DNS servers, IPv4 or IPv6 only, DNS-over-HTTPS),
+  the local interface and port, Unix sockets (`UNIX_SOCKET_PATH`), keep-alive, the
+  multi interface's connection limits and HTTP/2 multiplexing
+  (`CURLMOPT_MAX_HOST_CONNECTIONS`, `MAX_TOTAL_CONNECTIONS`, `PIPELINING`).
+- **Cookies:** a cookie engine per `Net` (`COOKIEFILE`, `COOKIEJAR`, `COOKIELIST`),
+  shared between transfers with the share interface (`curl_share_*`, which can also
+  share DNS, TLS sessions and connections).
+- **Other protocols** curl was built with, through the same options: FTP and SFTP
+  (listings, uploads, `QUOTE` commands), SMTP (sending mail: `MAIL_FROM`, `MAIL_RCPT`),
+  IMAP and POP3, `file://`, and more; `curl_version_info` says which this libcurl has.
+- **WebSockets** (`CONNECT_ONLY` 2 with `curl_ws_send`, `curl_ws_recv`, `curl_ws_meta`;
+  experimental before 8.11, so maybe not in 8.5's build).
+- **Helpers:** URL escaping (`curl_easy_escape`, `curl_easy_unescape`), the URL API
+  (`curl_url_*`, against std's `Url`), `curl_easy_reset`, `curl_easy_duphandle`,
+  verbose output and `DEBUGFUNCTION` for tracing.
+
+To decide when this starts:
+
+- The shape of a request: a `Request` record (method, url, headers, body, options)
+  given to `send(net, request)`, with `get` staying as its shortest form, or one
+  routine per method with named defaults. And a `Response` that grows (headers, the
+  `getinfo` facts), or a second record for the details.
+- Streaming: bodies in and out through files or callbacks (§10.3), without breaking
+  `Curl`'s model where nothing calls into the program (#32); and
+  whether a `Net` stays the only way in, or there is a blocking form for scripts.
+- Which areas are worth wrapping at all: all of the HTTP(S) list, and of the other
+  protocols what a program would use (SMTP, FTP/SFTP), or truly everything.
+- How the options' numbers come in (by hand from `curl.h`, or checked against it in a
+  test), and how a missing feature of the installed libcurl is reported (an error
+  from `send`, or a check up front).
+- Tests that don't need the network: against a server of the test's own on `Net.listen`
+  (HTTP; TLS needs a certificate), and `file://`.
+
+Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48.
+
 ## Closed
 
 ### #80 A long `uses` clause can't go over several lines
@@ -624,7 +693,7 @@ uses Math, Strings,
 
 A shorter form for several units of one source (`uses GeoVector, GeoGeom from "../geo"`
 meaning both) would shorten the lines too, but changes what the clause says now.
-Decided: parentheses, as long unions (#61): lines still continue only inside brackets; one `from` per unit, as now. Done: `uses (` ... `)` may go over several lines, with a trailing comma or not. The formatter puts the units after `(` as many on a line as fit and `)` on its own line, keeps one with comments, and drops the parentheses when the clause fits on one line. It doesn't add them to a long clause written without them yet: the compiler has such lines, and v0.9.1 can't read the parenthesized form, so that waits for the next release (#81). SPEC §3.2, §15.3; case `fmt.uses`.
+Decided: parentheses, as long unions (#61): lines still continue only inside brackets; one `from` per unit, as now. Done: `uses (` ... `)` may go over several lines, with a trailing comma or not. The formatter puts the units after `(` as many on a line as fit and `)` on its own line, keeps one with comments, and drops the parentheses when the clause fits on one line. It doesn't add them to a long clause written without them yet: the compiler has such lines, and v0.9.1 can't read the parenthesized form, so that waits for the next release (#84; the commit message says #81, a number did had already used). SPEC §3.2, §15.3; case `fmt.uses`.
 
 ### #78 After the next release: let the compiler use what v0.8 can't build
 
