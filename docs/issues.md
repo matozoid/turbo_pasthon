@@ -572,34 +572,6 @@ compiler, can't read them. Once a release has #80: let the formatter put a `uses
 clause longer than its line in parentheses and fill it, reformat the compiler, and drop
 the sentence about it from SPEC §15.3.
 
-### #83 `pst fmt` panics with "index out of bounds" at Fmt.pst:547
-
-bug · tooling · reported 2026-12-07, did
-
-`pst fmt` on did's `src/actions/ActionUpgradeTags.pst` (which checks and builds) stops
-with `panic P0001: index out of bounds` at `Fmt.pst:547:17` and leaves the file as it
-was. Reduced, keeping only lines that still parse (`pst check` gives no E00xx syntax
-error; the names are undeclared, which the formatter doesn't mind), it is this file:
-
-```
-unit X
-
-function run(graph: Graph, entityId: String, oldTags, replaceTags: Tags): Graph
-    for oldTagKey, oldValue in oldTags do
-        if not (oldTagKey in tags) then
-            if length(vals) = 1 or oldIndex = -1 then
-                if oldTagKey in replaceTags and replaceTags[oldTagKey] <> "" then
-                    semiIndex := oldIndex
-        else
-            if getOr(tags, replaceKey, "") <> "" and replaceKey in oldTags and oldTags[replaceKey] <> "" and semiIndex <> -1 then
-                if indexOf(existingVals, replaceValue) = -1 then
-                    tags[replaceKey] := join(existingVals, ";")
-    return case entity of
-        Relation(r): replaced(graph, update(r, tags: tags))
-```
-
-Asked for: the formatter formats it (or, if it can't, says why without a panic).
-
 ### #85 Wrap all of libcurl in `Curl`
 
 library · request · reported 2026-12-07, from the user
@@ -670,6 +642,35 @@ To decide when this starts:
 Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48.
 
 ## Closed
+
+### #83 `pst fmt` panics with "index out of bounds" at Fmt.pst:547
+
+bug · tooling · reported 2026-12-07, did · fixed in COMMIT
+
+`pst fmt` on did's `src/actions/ActionUpgradeTags.pst` (which checks and builds) stops
+with `panic P0001: index out of bounds` at `Fmt.pst:547:17` and leaves the file as it
+was. Reduced, keeping only lines that still parse (`pst check` gives no E00xx syntax
+error; the names are undeclared, which the formatter doesn't mind), it is this file:
+
+```
+unit X
+
+function run(graph: Graph, entityId: String, oldTags, replaceTags: Tags): Graph
+    for oldTagKey, oldValue in oldTags do
+        if not (oldTagKey in tags) then
+            if length(vals) = 1 or oldIndex = -1 then
+                if oldTagKey in replaceTags and replaceTags[oldTagKey] <> "" then
+                    semiIndex := oldIndex
+        else
+            if getOr(tags, replaceKey, "") <> "" and replaceKey in oldTags and oldTags[replaceKey] <> "" and semiIndex <> -1 then
+                if indexOf(existingVals, replaceValue) = -1 then
+                    tags[replaceKey] := join(existingVals, ";")
+    return case entity of
+        Relation(r): replaced(graph, update(r, tags: tags))
+```
+
+Asked for: the formatter formats it (or, if it can't, says why without a panic).
+Merging an `else` whose block is one `if` into `else if` put the `else` before the line's atoms without moving their brackets' partners (`close`, `open`) one place on; a merged line long enough to break then broke at the atom before a bracket. They move with it now. did's file formats; case `fmt.else-if-merge`, with a merged line that breaks.
 
 ### #80 A long `uses` clause can't go over several lines
 
