@@ -1397,9 +1397,7 @@ function largest[T: Ordered](xs: List[T]): Option[T]
   panics (`P0009`) if `i` is negative, above U+10FFFF or a surrogate, and `Color(i)`
   (`P0003`) if there is no member at `i`, in `--unchecked` builds too. Where a value
   must be rounded, a function says how (`trunc`, `round`, `floor`, `ceil`, above);
-  `Integer(r)` of a `Real` is an error (`E0300`) that names them. (`toInt`, `toReal`
-  and `ord` remain until the compiler, which the previous release builds, has moved to
-  these forms; they go in the release after.)
+  `Integer(r)` of a `Real` is an error (`E0300`) that names them.
 - Integer overflow panics in checked builds (`P0002`) and wraps in `--unchecked` builds.
 - `x is V(v)`, with `x` a union (an `Option`, a `Result`, or a program's own) and `V`
   one of its variants, is true when `x` holds a `V`, and then names its value `v` in the

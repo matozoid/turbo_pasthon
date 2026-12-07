@@ -431,21 +431,6 @@ PKCE verifier (`Random` reads `getrandom` only for its seed); a way to open a UR
 the browser (`OS`, `xdg-open` on Linux; per platform, #71). Has: SHA-256
 (`Hashes`), Base64url (`Encoding`), `Json`, `Net.listen`. Related: #48, #56.
 
-### #78 After the next release: let the compiler use what v0.8 can't build
-
-tooling · reported 2026-12-07, from #69 and #72
-
-The compiler and the std units it uses (`C`, `IO`, `LibC`, `OS`, `Strings`,
-`PosixPaths`, `Json`) are built by the latest release, so they wait for it (#72). Once
-a release has #61, #63 and #69:
-
-- Parenthesize the long unions in `Ast` (`Expr`, `Stmt`), `Types` (`Type`) and
-  `Symbols` (`DeclNode`) again (#61).
-- Write `cc: filled(0)` again in `LibC`'s `offsets` test (#63).
-- Move the compiler and those units to `Real(i)`, `trunc(r)` and `Integer(c)`, then
-  remove `toInt`, `toReal` and `ord` from System, and the note about them in SPEC §9.1
-  (#69).
-
 ### #74 Split `IO` and `OS` by what platforms can do
 
 library · request · reported 2026-12-07, from #71 (docs/platforms.md)
@@ -563,6 +548,22 @@ A shorter form for several units of one source (`uses GeoVector, GeoGeom from ".
 meaning both) would shorten the lines too, but changes what the clause says now.
 
 ## Closed
+
+### #78 After the next release: let the compiler use what v0.8 can't build
+
+tooling · reported 2026-12-07, from #69 and #72 · fixed in COMMIT
+
+The compiler and the std units it uses (`C`, `IO`, `LibC`, `OS`, `Strings`,
+`PosixPaths`, `Json`) are built by the latest release, so they wait for it (#72). Once
+a release has #61, #63 and #69:
+
+- Parenthesize the long unions in `Ast` (`Expr`, `Stmt`), `Types` (`Type`) and
+  `Symbols` (`DeclNode`) again (#61).
+- Write `cc: filled(0)` again in `LibC`'s `offsets` test (#63).
+- Move the compiler and those units to `Real(i)`, `trunc(r)` and `Integer(c)`, then
+  remove `toInt`, `toReal` and `ord` from System, and the note about them in SPEC §9.1
+  (#69).
+Done after v0.9.1, whose compiler builds this one. The long unions of `Ast`, `Types` and `Symbols` are in parentheses again and `LibC`'s `offsets` test writes `filled(0)`. The compiler, `Strings` and `Json` write `Integer(c)` where they had `ord(c)` (no `toInt` or `toReal` was left); `ord`, `toInt` and `toReal` are gone from System, with SPEC §9.1's note on them, and the type errors' hints name `Real(...)` and the rounding functions.
 
 ### #70 Link static C libraries into the executable
 
