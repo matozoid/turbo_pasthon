@@ -429,6 +429,13 @@ To decide: whether `ord` stays (Pascal's name, also for enums) or gives way to
 `toInt` and `toReal`. Touches SPEC §4.1 and §9.1, `convert` in the type checker, the
 `E0300` hints, docs/writing-pasthon.md, and every use in std, lib and the compiler.
 
+- Decided (2026-12-07): a type's name for every conversion that keeps the value, in both
+  directions: `Real(i)`, `Int32(x)`, `Char(i)`, `Integer(c)` (a code point),
+  `Integer(Color.Green)` (a member's place) and `Color(i)`, each checked (panics when
+  the value has no counterpart). From `Real` to an integer, the rounding is named:
+  `trunc(r)` (toward zero), `round(r)` (half away from zero), `floor(r)`, `ceil(r)`.
+  `toInt`, `toReal` and `ord` go.
+
 ### #70 Link static C libraries into the executable
 
 language, tooling · reported 2026-12-07 by the user
@@ -453,6 +460,15 @@ naming the archive); whether glibc itself may be linked statically (it is meant 
 loaded dynamically; a fully static executable would need another libc, such as musl);
 and which relocations are supported first. Then drop the non-goal from SPEC §1 and the
 sentence in §10.1.
+
+- Decided (2026-12-07): the program decides, not the wrapper unit. Pasthon has no
+  project file, so it says so in its source, with a compiler directive before
+  `program` (§5.3, read by the compiler as `deprecated` is): `linkStatic(["z",
+  "pcre2-8"])` names the libraries to link statically, each checked against the
+  `external` blocks of the units it uses (an error if none declares it). Units can't
+  have it. A target that can only link statically (newlib, iOS) links everything so,
+  whatever the program says. Still to settle in the work: how a name ("z") matches an
+  external block's library (`"libz.so.1"`) and finds its archive.
 
 ### #71 Investigate: which std units every platform can have
 
@@ -486,6 +502,12 @@ and issues for the changes: platform files for `LibC` (which can differ per targ
 #66 keeps raw C private), a per-target table for the runtime's C calls, and the moves
 between units. Related: #34 (building for other targets), #57 (a multiplatform UI,
 which asks the same of the UI), #70 (static linking, which newlib and iOS need).
+
+- Decided (2026-12-07): a unit keeps one API on every target that has it, through
+  platform files; a target that can't support a unit doesn't have it, so `uses Net`
+  there is `E0102` when the program is compiled, not a failure when it runs. The scan
+  decides which units those are, and how units are cut so that what every platform can
+  do isn't lost with what some can't.
 
 ## Closed
 
