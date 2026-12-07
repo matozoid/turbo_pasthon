@@ -576,7 +576,7 @@ the sentence about it from SPEC §15.3.
 
 ### #80 A long `uses` clause can't go over several lines
 
-language · reported 2026-12-07, did · fixed in COMMIT
+language · reported 2026-12-07, did · fixed in 5e43125
 
 Since units can be in directories, a `uses` clause names a source for each unit of
 another directory, and gets long: did's `ModeSelect` has 31 units from 7 directories on
