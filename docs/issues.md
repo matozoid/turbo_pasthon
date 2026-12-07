@@ -551,7 +551,7 @@ meaning both) would shorten the lines too, but changes what the clause says now.
 
 ### #78 After the next release: let the compiler use what v0.8 can't build
 
-tooling · reported 2026-12-07, from #69 and #72 · fixed in COMMIT
+tooling · reported 2026-12-07, from #69 and #72 · fixed in 8dd1981
 
 The compiler and the std units it uses (`C`, `IO`, `LibC`, `OS`, `Strings`,
 `PosixPaths`, `Json`) are built by the latest release, so they wait for it (#72). Once
