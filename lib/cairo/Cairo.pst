@@ -23,6 +23,7 @@ external "libcairo.so.2"
     function cairoImageSurfaceGetHeight(s: Pointer): CInt name "cairo_image_surface_get_height"
     function cairoSurfaceStatus(s: Pointer): CInt name "cairo_surface_status"
     procedure cairoSurfaceFlush(s: Pointer) name "cairo_surface_flush"
+    procedure cairoSurfaceMarkDirty(s: Pointer) name "cairo_surface_mark_dirty"
     function cairoImageSurfaceGetData(s: Pointer): Ptr[Byte] name "cairo_image_surface_get_data"
     function cairoImageSurfaceGetStride(s: Pointer): CInt name "cairo_image_surface_get_stride"
     procedure cairoSurfaceSetDeviceScale(s: Pointer, x, y: Real) name "cairo_surface_set_device_scale"
@@ -197,6 +198,63 @@ export unsafe function pixel(s: ref Surface, x, y: Integer): Integer
     let row := cairoImageSurfaceGetData(s.handle) + y * Integer(cairoImageSurfaceGetStride(s.handle))
     let p := row + x * 4
     return Integer(deref(p + 2)) * 65536 + Integer(deref(p + 1)) * 256 + Integer(deref(p))
+
+function channel(x: Real): Real
+    return if x < 0.0 then 0.0 else if x > 1.0 then 1.0 else x
+
+{ Changes the colours of everything drawn on the surface as the CSS filters
+  `brightness(b) contrast(c) saturate(s)` do, in that order, then `invert(1)` if asked
+  (as a browser filters an image). 1, 1, 1 and no invert change nothing. }
+export unsafe procedure filterColors(
+    s: ref Surface,
+    brightness,
+    contrast,
+    saturation: Real,
+    invert: Boolean := false,
+)
+    if brightness = 1.0 and contrast = 1.0 and saturation = 1.0 and not invert then
+        return
+    cairoSurfaceFlush(s.handle)
+    let data := cairoImageSurfaceGetData(s.handle)
+    let stride := Integer(cairoImageSurfaceGetStride(s.handle))
+    let w := s.width * s.scale
+    let h := s.height * s.scale
+    { saturate's matrix (Filter Effects, feColorMatrix type="saturate") }
+    let sat := saturation
+    for y := 0 to h - 1 do
+        let row := data + y * stride
+        for x := 0 to w - 1 do
+            let p := row + x * 4
+            let a := Integer(deref(p + 3))
+            if a = 0 then
+                continue
+            let alpha := Real(a) / 255.0
+            { the bytes are blue, green, red, alpha, with premultiplied alpha }
+            var r := Real(Integer(deref(p + 2))) / 255.0 / alpha
+            var g := Real(Integer(deref(p + 1))) / 255.0 / alpha
+            var b := Real(Integer(deref(p))) / 255.0 / alpha
+            r := channel(r * brightness)
+            g := channel(g * brightness)
+            b := channel(b * brightness)
+            r := channel((r - 0.5) * contrast + 0.5)
+            g := channel((g - 0.5) * contrast + 0.5)
+            b := channel((b - 0.5) * contrast + 0.5)
+            let r2 := channel(
+                (0.213 + 0.787 * sat) * r + (0.715 - 0.715 * sat) * g + (0.072 - 0.072 * sat) * b,
+            )
+            let g2 := channel(
+                (0.213 - 0.213 * sat) * r + (0.715 + 0.285 * sat) * g + (0.072 - 0.072 * sat) * b,
+            )
+            let b2 := channel(
+                (0.213 - 0.213 * sat) * r + (0.715 - 0.715 * sat) * g + (0.072 + 0.928 * sat) * b,
+            )
+            r := if invert then 1.0 - r2 else r2
+            g := if invert then 1.0 - g2 else g2
+            b := if invert then 1.0 - b2 else b2
+            deref(p + 2) := Byte(round(r * alpha * 255.0))
+            deref(p + 1) := Byte(round(g * alpha * 255.0))
+            deref(p) := Byte(round(b * alpha * 255.0))
+    cairoSurfaceMarkDirty(s.handle)
 
 export function writePng(s: ref Surface, path: String): Boolean
     return cairoSurfaceWriteToPng(s.handle, toCString(path)) = 0
@@ -514,6 +572,19 @@ test "after a group, paint is what it was before it"
     rectangle(s, 2.0, y: 0.0, w: 2.0, h: 2.0)
     fill(s)
     assert pixel(s, 0, y: 0) = $CC0000 and pixel(s, 3, y: 0) = $0000CC
+
+test "filterColors works as the CSS filters"
+    let s := newSurface(2, 1, scale: 1)
+    clear(s, $804020)
+    filterColors(s, 2.0, contrast: 1.0, saturation: 1.0)
+    assert pixel(s, 0, y: 0) = $FF8040
+    clear(s, $804020)
+    filterColors(s, 1.0, contrast: 1.0, saturation: 0.0)
+    let grey := pixel(s, 1, y: 0)
+    assert grey div 65536 = (grey div 256) mod 256 and grey mod 256 = (grey div 256) mod 256
+    clear(s, $000000)
+    filterColors(s, 1.0, contrast: 1.0, saturation: 1.0, invert: true)
+    assert pixel(s, 0, y: 0) = $FFFFFF
 
 test "copies of a surface share it, and it is freed once"
     let a := newSurface(2, 2, scale: 1)
