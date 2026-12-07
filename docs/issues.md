@@ -406,7 +406,7 @@ work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop p
 
 ### #63 `Array[T, N]` in C memory
 
-language · reported 2026-12-06, while writing `Terminal` (#42) and for #32 · fixed in COMMIT
+language · reported 2026-12-06, while writing `Terminal` (#42) and for #32 · fixed in 14081db
 
 An `Array` field in a C record (`c_cc: Array[Byte, 32]` in `termios`) and an `Array`
 local passed with `addr` are `E0990` ("Array[...] in C memory is not supported by the
