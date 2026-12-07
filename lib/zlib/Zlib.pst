@@ -4,9 +4,9 @@ unit Zlib
   formats, in one call (`compress`, `decompress`) or in parts for large data (a
   `Deflater` or an `Inflater`, fed with `update` and ended with `finish`), gzip files
   (`readGzip`, `writeGzip`, or `openGzip` and `createGzip` to read and write them in
-  parts), and zlib's `crc32` and `adler32`. Decompression can be given a largest size,
-  so that a small input that unpacks to gigabytes (a "zip bomb") gives an `Err` instead
-  of using up the memory. `Deflater`, `Inflater`, `GzReader` and `GzWriter` are
+  parts); the CRC-32 and Adler-32 checks are in `Hashes`. Decompression can be given a
+  largest size, so that a small input that unpacks to gigabytes (a "zip bomb") gives an
+  `Err` instead of using up the memory. `Deflater`, `Inflater`, `GzReader` and `GzWriter` are
   resource records (SPEC §11.1): what zlib holds for them is freed when the last
   reference goes. }
 
@@ -52,8 +52,6 @@ external "libz.so.1"
     function zInflate(strm: Ptr[ZStream], flush: CInt): CInt name "inflate"
     function inflateEnd(strm: Ptr[ZStream]): CInt
     function inflateReset(strm: Ptr[ZStream]): CInt
-    function crc32z(crc: UInt64, buf: Ptr[Byte], len: CSize): UInt64 name "crc32_z"
-    function adler32z(adler: UInt64, buf: Ptr[Byte], len: CSize): UInt64 name "adler32_z"
     function gzopen(path: CString, mode: CString): Pointer
     function gzread(file: Pointer, buf: Pointer, len: CUInt): CInt
     function gzwrite(file: Pointer, buf: Pointer, len: CUInt): CInt
@@ -65,7 +63,7 @@ type
       Adler-32 check, `Gzip` (RFC 1952) a gzip header and a CRC-32 (as in `.gz` files
       and HTTP bodies), `Raw` (RFC 1951) neither (as inside zip files). `Detect` only
       decompresses: it reads `Zlib` or `Gzip`, whichever the data is. }
-    export Format = (Zlib, Gzip, Raw, Detect)
+    export ZlibFormat = (Zlib, Gzip, Raw, Detect)
 
     { Compresses data given in parts. }
     export Deflater = record
@@ -75,7 +73,7 @@ type
     { Decompresses data given in parts. }
     export Inflater = record
         strm: Ptr[ZStream]
-        format: Format
+        format: ZlibFormat
         maxSize: Integer
         { The bytes given so far. }
         produced: Integer
@@ -119,7 +117,7 @@ procedure destroy(var w: GzWriter)
     if not isNull(w.file) then
         _ := gzclose(w.file)
 
-function windowBits(format: Format): CInt
+function windowBits(format: ZlibFormat): CInt
     return case format of
         Zlib: CInt(15)
         Gzip: CInt(31)
@@ -212,9 +210,12 @@ unsafe function failure(strm: Ptr[ZStream], rc: CInt, limit: Integer): String
         else: "zlib error {rc}"
 
 { A compressor. `level` is 0 (none) to 9 (smallest), or -1 for zlib's default (6). }
-export unsafe function deflater(level: Integer := -1, format: Format := Format.Zlib): ref Deflater
+export unsafe function deflater(
+    level: Integer := -1,
+    format: ZlibFormat := ZlibFormat.Zlib,
+): ref Deflater
     requires level >= -1 and level <= 9
-    requires format <> Format.Detect
+    requires format <> ZlibFormat.Detect
     let strm := newStream()
     let rc := deflateInit2(
         strm,
@@ -273,7 +274,7 @@ export unsafe function finish(d: ref Deflater, data: List[Byte] := []): List[Byt
   with `Gzip` and `Detect`: there it is read as the next member of a gzip file, as
   `gunzip` reads it. }
 export unsafe function inflater(
-    format: Format := Format.Detect,
+    format: ZlibFormat := ZlibFormat.Detect,
     maxSize: Integer := 0,
 ): ref Inflater
     let strm := newStream()
@@ -297,7 +298,7 @@ export unsafe function update(i: ref Inflater, data: List[Byte]): Result[List[By
     var out: List[Byte] := []
     if length(data) = 0 then
         return Ok(out)
-    if i.ended and i.format <> Format.Gzip and i.format <> Format.Detect then
+    if i.ended and i.format <> ZlibFormat.Gzip and i.format <> ZlibFormat.Detect then
         i.failure := failure(i.strm, Trailing, i.maxSize)
         return Err(i.failure)
     if i.ended then
@@ -309,7 +310,7 @@ export unsafe function update(i: ref Inflater, data: List[Byte]): Result[List[By
         data,
         flush: NoFlush,
         inflating: true,
-        multiMember: i.format = Format.Gzip or i.format = Format.Detect,
+        multiMember: i.format = ZlibFormat.Gzip or i.format = ZlibFormat.Detect,
         out: var out,
         produced: var produced,
         limit: i.maxSize,
@@ -344,17 +345,17 @@ export function produced(i: ref Inflater): Integer
 export function compress(
     data: List[Byte],
     level: Integer := -1,
-    format: Format := Format.Zlib,
+    format: ZlibFormat := ZlibFormat.Zlib,
 ): List[Byte]
     requires level >= -1 and level <= 9
-    requires format <> Format.Detect
+    requires format <> ZlibFormat.Detect
     return finish(deflater(level, format), data)
 
 { `data` decompressed: the error says why it can't be, and with `maxSize` above 0 the
   result may be at most that many bytes. }
 export function decompress(
     data: List[Byte],
-    format: Format := Format.Detect,
+    format: ZlibFormat := ZlibFormat.Detect,
     maxSize: Integer := 0,
 ): Result[List[Byte], String]
     return finish(inflater(format, maxSize), data)
@@ -450,24 +451,6 @@ export function writeGzip(
     _ := try write(w, data)
     return close(w)
 
-{ The CRC-32 of `data` (as gzip and zip use it), continuing from `crc`, the CRC-32
-  of the data before it. }
-export unsafe function crc32(data: List[Byte], crc: Integer := 0): Integer
-    requires crc >= 0 and crc <= $FFFFFFFF
-    let buf := buffer(data)
-    let r := crc32z(UInt64(crc), buf, len: CSize(length(data)))
-    free(cast[Pointer](buf))
-    return Integer(r)
-
-{ The Adler-32 of `data` (as zlib's format uses it), continuing from `adler`, the
-  Adler-32 of the data before it. }
-export unsafe function adler32(data: List[Byte], adler: Integer := 1): Integer
-    requires adler >= 0 and adler <= $FFFFFFFF
-    let buf := buffer(data)
-    let r := adler32z(UInt64(adler), buf, len: CSize(length(data)))
-    free(cast[Pointer](buf))
-    return Integer(r)
-
 { The bytes of a text, for the tests. }
 function textBytes(s: String): List[Byte]
     var out: List[Byte] := []
@@ -491,27 +474,27 @@ function sample(count: Integer): List[Byte]
 
 test "compress and decompress give the data back, in each format"
     let data := sample(100000)
-    for format in [Format.Zlib, Format.Gzip, Format.Raw] do
+    for format in [ZlibFormat.Zlib, ZlibFormat.Gzip, ZlibFormat.Raw] do
         let packed := compress(data, 9, format)
         assert length(packed) < length(data) div 10
         assert decompress(packed, format) = Ok(data)
-    assert decompress(compress(data, format: Format.Gzip)) = Ok(data)
+    assert decompress(compress(data, format: ZlibFormat.Gzip)) = Ok(data)
     assert decompress(compress(data)) = Ok(data)
     assert decompress(compress([])) = Ok([])
     assert length(compress(data, 0)) > length(data)
 
 test "gzip data starts with its magic number"
-    let packed := compress(textBytes("hello"), format: Format.Gzip)
+    let packed := compress(textBytes("hello"), format: ZlibFormat.Gzip)
     assert packed[0] = $1F and packed[1] = $8B
 
 test "invalid, truncated and trailing data are errors"
     let packed := compress(sample(5000))
     assert decompress(textBytes("not compressed")).isErr()
     assert decompress(cut(packed, 0, length(packed) - 3)) = Err("the compressed data ends early")
-    let trailing := decompress(concat(packed, textBytes("abc")), Format.Zlib)
+    let trailing := decompress(concat(packed, textBytes("abc")), ZlibFormat.Zlib)
     assert decompress(concat(packed, textBytes("abc"))).isErr()
     assert trailing = Err("there is data after the end of the compressed data")
-    assert decompress(packed, Format.Gzip).isErr()
+    assert decompress(packed, ZlibFormat.Gzip).isErr()
 
 test "decompression stops at the largest size"
     let bomb := compress(sample(10000000), 9)
@@ -521,14 +504,14 @@ test "decompression stops at the largest size"
     assert length(decompress(bomb, maxSize: 10000000).get()) = 10000000
 
 test "concatenated gzip members read as one"
-    let a := compress(textBytes("one "), format: Format.Gzip)
-    let b := compress(textBytes("two"), format: Format.Gzip)
+    let a := compress(textBytes("one "), format: ZlibFormat.Gzip)
+    let b := compress(textBytes("two"), format: ZlibFormat.Gzip)
     assert decompress(concat(a, b)) = Ok(textBytes("one two"))
-    assert decompress(concat(a, b), Format.Gzip) = Ok(textBytes("one two"))
+    assert decompress(concat(a, b), ZlibFormat.Gzip) = Ok(textBytes("one two"))
 
 test "a stream compresses and decompresses in parts"
     let data := sample(300000)
-    let d := deflater(6, Format.Gzip)
+    let d := deflater(6, ZlibFormat.Gzip)
     var packed: List[Byte] := []
     var at := 0
     while at < length(data) do
@@ -536,7 +519,7 @@ test "a stream compresses and decompresses in parts"
         inc(var at, 7777)
     packed := concat(packed, finish(d))
     assert decompress(packed) = Ok(data)
-    let i := inflater(Format.Gzip)
+    let i := inflater(ZlibFormat.Gzip)
     var out: List[Byte] := []
     at := 0
     while at < length(packed) do
@@ -588,12 +571,3 @@ test "a gzip writer that isn't closed is closed when dropped"
     _ := write(w, textBytes("kept")).get()
     _ := removeFile(path)
     _ := removeDir(dir)
-
-test "crc32 and adler32 give zlib's checks"
-    assert crc32(textBytes("123456789")) = $CBF43926
-    assert adler32(textBytes("Wikipedia")) = $11E60398
-    assert crc32([]) = 0 and adler32([]) = 1
-    let part := crc32(textBytes("12345"))
-    assert crc32(textBytes("6789"), part) = $CBF43926
-    let a := adler32(textBytes("Wiki"))
-    assert adler32(textBytes("pedia"), a) = $11E60398

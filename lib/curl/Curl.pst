@@ -11,7 +11,7 @@ unit Curl
           arrived(var app, r)
   ```
 
-  A `Net` is a resource record (SPEC §11.1): the downloads still running end when the
+  A `Transfers` is a resource record (SPEC §11.1): the downloads still running end when the
   last reference to it goes. The unit holds no C memory of its own: curl writes a body
   into a list through a callback, and tells which sockets and time it waits on through
   two more. }
@@ -93,7 +93,7 @@ type
         timer: Source
 
     { The downloads of a program. Dropping the last reference ends those still running. }
-    export Net = record
+    export Transfers = record
         multi: Pointer
         { By the address of the transfer's handle. }
         transfers: Map[Integer, Transfer]
@@ -153,7 +153,7 @@ unsafe procedure discard(multi: Pointer, t: Transfer)
     if not isNull(t.headers) then
         curlSlistFreeAll(t.headers)
 
-procedure destroy(var net: Net)
+procedure destroy(var net: Transfers)
     for _, t in net.transfers do
         discard(net.multi, t)
     _ := curlMultiCleanup(net.multi)
@@ -208,7 +208,7 @@ unsafe function onTimer(multi: Pointer, milliseconds: CLong, watch: Pointer): CI
 { `agent` is sent as the User-Agent of every request. A download whose body would be
   larger than `maxBytes` ends with curl's code 63 ("Maximum file size exceeded"): the
   body is held in memory. Panics if curl can't start, which is when memory runs out. }
-export function newNet(agent: String, maxBytes: Integer := 256 * 1024 * 1024): ref Net
+export function transfers(agent: String, maxBytes: Integer := 256 * 1024 * 1024): ref Transfers
     let multi := curlMultiInit()
     assert not isNull(multi), "curl_multi_init failed"
     let watch := new(Watch(sockets: [:], timer: nothing()))
@@ -218,7 +218,7 @@ export function newNet(agent: String, maxBytes: Integer := 256 * 1024 * 1024): r
     _ := curlMultiSetopt(multi, MultiSocketData, handle(watch))
     _ := curlMultiSetTimerFunction(multi, MultiTimerFunction, onTimer)
     _ := curlMultiSetopt(multi, MultiTimerData, handle(watch))
-    return new(Net(
+    return new(Transfers(
         multi: multi,
         transfers: [:],
         failed: [],
@@ -230,7 +230,7 @@ export function newNet(agent: String, maxBytes: Integer := 256 * 1024 * 1024): r
 
 { Starts downloading `url`. The result identifies the response that `poll` gives
   later; a download that can't start gives a response with its `code` there too. }
-export unsafe function get(net: ref Net, url: String): Integer
+export unsafe function get(net: ref Transfers, url: String): Integer
     return start(net, "GET", url, [], [])
 
 { Starts a request of `method` ("GET", "POST", "PUT", "DELETE"…) to `url` with the
@@ -238,8 +238,9 @@ export unsafe function get(net: ref Net, url: String): Integer
   empty: then it is sent as `Content-Length: 0`). Its response comes from `poll`, as a
   download's. }
 export unsafe function request(
-    net: ref Net,
-    method, url: String,
+    net: ref Transfers,
+    method,
+    url: String,
     headers: List[String] := [],
     body: List[Byte] := [],
 ): Integer
@@ -247,14 +248,21 @@ export unsafe function request(
 
 { The same with a text body, sent as its UTF-8 bytes. }
 export unsafe function request(
-    net: ref Net,
-    method, url: String,
+    net: ref Transfers,
+    method,
+    url: String,
     headers: List[String] := [],
     body: String,
 ): Integer
     return start(net, method, url, headers, bytes(body))
 
-unsafe function start(net: ref Net, method, url: String, headers: List[String], body: List[Byte]): Integer
+unsafe function start(
+    net: ref Transfers,
+    method,
+    url: String,
+    headers: List[String],
+    body: List[Byte],
+): Integer
     let id := net.nextId
     net.nextId := id + 1
     let received := new(Body(bytes: []))
@@ -305,12 +313,18 @@ unsafe function start(net: ref Net, method, url: String, headers: List[String], 
             curlSlistFreeAll(list)
         add(var net.failed, Response(id: id, code: code, error: message(code), status: 0, body: []))
         return id
-    net.transfers[cast[Integer](h)] := Transfer(id: id, handle: h, body: received, outgoing: outgoing, headers: list)
+    net.transfers[cast[Integer](h)] := Transfer(
+        id: id,
+        handle: h,
+        body: received,
+        outgoing: outgoing,
+        headers: list,
+    )
     return id
 
 { Ends the download `id` if it hasn't finished: `poll` then gives no response for it.
   Whether there was such a download. }
-export unsafe function cancel(net: ref Net, id: Integer): Boolean
+export unsafe function cancel(net: ref Transfers, id: Integer): Boolean
     for key, t in net.transfers do
         if t.id = id then
             discard(net.multi, t)
@@ -319,12 +333,12 @@ export unsafe function cancel(net: ref Net, id: Integer): Boolean
     return false
 
 { The number of downloads that haven't finished. }
-export function active(net: ref Net): Integer
+export function activeCount(net: ref Transfers): Integer
     return length(net.transfers)
 
 { What the downloads wait on, for `Sources.wait`: ready when `poll` has something to
   do. Never ready without downloads, except for a download that couldn't start. }
-export function source(net: ref Net): Source
+export function source(net: ref Transfers): Source
     if length(net.failed) > 0 then
         return after(0)
     if length(net.transfers) = 0 then
@@ -340,7 +354,7 @@ export function source(net: ref Net): Source
 
 { Moves the downloads along, without waiting. The result is the ones that finished, or
   couldn't start. }
-export unsafe function poll(net: ref Net): List[Response]
+export unsafe function poll(net: ref Transfers): List[Response]
     var done := net.failed
     net.failed := []
     if length(net.transfers) = 0 then
@@ -395,10 +409,10 @@ export unsafe function saveTo(r: Response, path: String): Result[Integer, String
 
 { Runs the downloads of `net` to their ends, waiting on its source, for at most ten
   seconds. }
-function finish(net: ref Net): List[Response]
+function finish(net: ref Transfers): List[Response]
     var all := poll(net)
     let limit := after(10000)
-    while active(net) > 0 and wait([source(net), limit]) <> [1] do
+    while activeCount(net) > 0 and wait([source(net), limit]) <> [1] do
         for r in poll(net) do
             add(var all, r)
     return all
@@ -409,11 +423,11 @@ test "a file:// URL gives the file's bytes"
     let f := create(path).get()
     _ := writeAll(f, text: "héllo\n").get()
     _ := close(f)
-    let net := newNet("pst-test")
+    let net := transfers("pst-test")
     let id := get(net, "file://{path}")
-    assert active(net) = 1
+    assert activeCount(net) = 1
     let done := finish(net)
-    assert length(done) = 1 and active(net) = 0
+    assert length(done) = 1 and activeCount(net) = 0
     let r := done[0]
     assert r.id = id and r.code = 0 and r.error = "" and r.status = 0
     assert text(r) = "héllo\n" and length(r.body) = 7
@@ -423,7 +437,7 @@ test "a file:// URL gives the file's bytes"
     _ := removeDir(dir)
 
 test "a download that fails says why"
-    let net := newNet("pst-test")
+    let net := transfers("pst-test")
     let missing := get(net, "file:///nonexistent-directory/nothing")
     let odd := get(net, "nosuchscheme://example")
     let done := finish(net)
@@ -433,18 +447,18 @@ test "a download that fails says why"
         assert r.code <> 0 and r.error <> "" and r.status = 0 and text(r) = ""
 
 test "a cancelled download gives no response"
-    let net := newNet("pst-test")
+    let net := transfers("pst-test")
     let id := get(net, "file:///dev/zero")
-    assert cancel(net, id) and not cancel(net, id) and active(net) = 0
+    assert cancel(net, id) and not cancel(net, id) and activeCount(net) = 0
     assert length(finish(net)) = 0
 
 test "a net with downloads still running can be dropped"
-    let net := newNet("pst-test")
+    let net := transfers("pst-test")
     _ := get(net, "file:///dev/zero")
-    assert active(net) = 1
+    assert activeCount(net) = 1
 
 test "a body larger than the limit ends the download"
-    let net := newNet("pst-test", maxBytes: 100000)
+    let net := transfers("pst-test", maxBytes: 100000)
     let id := get(net, "file:///dev/zero")
     let done := finish(net)
     assert length(done) = 1 and done[0].id = id
@@ -453,13 +467,18 @@ test "a body larger than the limit ends the download"
 { Serves one HTTP request on `l` with a body of `size` bytes while `net` downloads it,
   all in one wait, as a program with a window and downloads does. The responses, and
   the request's first line. }
-unsafe function serveOne(net: ref Net, l: ref Listener, size: Integer, bodyBytes: Integer := 0): Pair[List[Response], String]
+unsafe function serveOne(
+    net: ref Transfers,
+    l: ref Listener,
+    size: Integer,
+    bodyBytes: Integer := 0,
+): Pair[List[Response], String]
     var all := poll(net)
     let limit := after(10000)
     var conns: List[ref Connection] := []
     var request := ""
     var served := false
-    while active(net) > 0 do
+    while activeCount(net) > 0 do
         var sources := [source(net), limit, readable([fd(l)])]
         if length(conns) > 0 and not served then
             add(var sources, readable([fd(conns[0])]))
@@ -483,19 +502,25 @@ unsafe function serveOne(net: ref Net, l: ref Listener, size: Integer, bodyBytes
 
 test "an HTTP download over loopback, waited for with the program's other sources"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
-    let net := newNet("pst-test")
+    let net := transfers("pst-test")
     let id := get(net, "http://127.0.0.1:{localPort(l)}/x")
     let got := serveOne(net, l, size: 300_000)
     assert split(got.second, sep: "\r\n")[0] = "GET /x HTTP/1.1"
-    assert length(got.first) = 1 and active(net) = 0
+    assert length(got.first) = 1 and activeCount(net) = 0
     let r := got.first[0]
     assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 300_000
     assert r.body[0] = Byte(Integer('x')) and r.body[299_999] = Byte(Integer('x'))
 
 test "a PUT with headers and a body, and a POST with an empty one"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
-    let net := newNet("pst-test")
-    let id := request(net, "PUT", "http://127.0.0.1:{localPort(l)}/c", headers: ["Content-Type: text/xml", "Authorization: Bearer t"], body: "<osm/>")
+    let net := transfers("pst-test")
+    let id := request(
+        net,
+        "PUT",
+        "http://127.0.0.1:{localPort(l)}/c",
+        headers: ["Content-Type: text/xml", "Authorization: Bearer t"],
+        body: "<osm/>",
+    )
     let got := serveOne(net, l, size: 2, bodyBytes: 6)
     let lines := split(got.second, sep: "\r\n")
     assert lines[0] = "PUT /c HTTP/1.1"
@@ -508,7 +533,7 @@ test "a PUT with headers and a body, and a POST with an empty one"
     assert posted.first[0].id = empty
 
 test "a source without downloads is never ready, and one that couldn't start is"
-    let net := newNet("pst-test")
+    let net := transfers("pst-test")
     assert isNothing(source(net))
     _ := get(net, "nosuchscheme://example")
     assert wait([source(net)]) = [0]
@@ -518,7 +543,7 @@ test "a refused connection ends the download with curl's error"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
     let port := localPort(l)
     _ := close(l)
-    let net := newNet("pst-test")
+    let net := transfers("pst-test")
     _ := get(net, "http://127.0.0.1:{port}/")
     let done := finish(net)
     assert length(done) = 1 and done[0].code = 7 and done[0].status = 0

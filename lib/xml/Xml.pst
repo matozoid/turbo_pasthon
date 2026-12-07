@@ -17,14 +17,14 @@ type
         export local: String
         export uri: String
 
-    export Attribute = record
+    export XmlAttribute = record
         export name: QName
         export value: String
 
     { An element's start tag. `<a/>` gives a `StartTag` and an `EndTag`. }
     export StartTag = record
         export name: QName
-        export attributes: List[Attribute]
+        export attributes: List[XmlAttribute]
 
     export EndTag = wrapper
         export name: QName
@@ -49,12 +49,12 @@ type
 
     export EndOfDocument = record
 
-    export Event = StartTag | EndTag | Text | Comment | Instruction | Doctype | EndOfDocument
+    export XmlEvent = StartTag | EndTag | Text | Comment | Instruction | Doctype | EndOfDocument
 
     export Element = record
         export name: QName
         { As written, `xmlns` declarations included. }
-        export attributes: List[Attribute]
+        export attributes: List[XmlAttribute]
         export children: List[Node]
 
     export Node = Element | Text | Comment | Instruction
@@ -140,7 +140,7 @@ unsafe function byteAt(s: String, i: Integer): Integer
     return Integer(deref(cast[Ptr[Byte]](toCString(s)) + i))
 
 { A reader of `text`. A byte order mark at its start is skipped. }
-export function reader(text: String): XmlReader
+export function xmlReader(text: String): XmlReader
     var r := XmlReader(
         text: text,
         size: byteLen(text),
@@ -406,11 +406,11 @@ function lookupPrefix(r: XmlReader, prefix: String): Option[String]
         return Some("")
     return None
 
-function startTag(var r: XmlReader): Result[Event, String]
+function startTag(var r: XmlReader): Result[XmlEvent, String]
     let at := r.pos
     r.pos := r.pos + 1
     var tag := try rawName(var r)
-    var attributes: List[Attribute] := []
+    var attributes: List[XmlAttribute] := []
     var empty := false
     while true do
         let space := skipSpace(var r)
@@ -435,7 +435,7 @@ function startTag(var r: XmlReader): Result[Event, String]
             if other.name.local = an.local and other.name.prefix = an.prefix then
                 r.pos := attrAt
                 return Err(failure(r, "a second attribute '{qualified(an)}'"))
-        add(var attributes, Attribute(name: an, value: value))
+        add(var attributes, XmlAttribute(name: an, value: value))
     add(var r.marks, length(r.scopes))
     for a in attributes do
         if a.name.prefix = "xmlns" or (a.name.prefix = "" and a.name.local = "xmlns") then
@@ -475,7 +475,7 @@ function startTag(var r: XmlReader): Result[Event, String]
     return Ok(StartTag(name: tag, attributes: attributes))
 
 { Closes the innermost open element. }
-function closeElement(var r: XmlReader): Event
+function closeElement(var r: XmlReader): XmlEvent
     let n := length(r.open)
     let tag := r.open[n - 1]
     removeLast(var r.open)
@@ -485,7 +485,7 @@ function closeElement(var r: XmlReader): Event
         removeLast(var r.scopes)
     return EndTag(name: tag)
 
-function endTag(var r: XmlReader): Result[Event, String]
+function endTag(var r: XmlReader): Result[XmlEvent, String]
     let at := r.pos
     r.pos := r.pos + 2
     let tag := try rawName(var r)
@@ -508,7 +508,7 @@ function upTo(var r: XmlReader, close: String, what: String): Result[String, Str
         return Ok(s)
     return Err(failure(r, "{what} without its '{close}'"))
 
-function comment(var r: XmlReader): Result[Event, String]
+function comment(var r: XmlReader): Result[XmlEvent, String]
     r.pos := r.pos + 4
     let at := r.pos
     let s := try upTo(var r, close: "-->", what: "a comment")
@@ -517,7 +517,7 @@ function comment(var r: XmlReader): Result[Event, String]
         return Err(failure(r, "a comment can't hold '--'"))
     return Ok(Comment(value: lineEnds(s)))
 
-function instruction(var r: XmlReader): Result[Event, String]
+function instruction(var r: XmlReader): Result[XmlEvent, String]
     let at := r.pos
     r.pos := r.pos + 2
     let target := try rawName(var r)
@@ -540,7 +540,7 @@ function instruction(var r: XmlReader): Result[Event, String]
         return Ok(EndOfDocument())  { the caller skips it }
     return Ok(Instruction(target: qualified(target), data: lineEnds(data)))
 
-function doctype(var r: XmlReader): Result[Event, String]
+function doctype(var r: XmlReader): Result[XmlEvent, String]
     let at := r.pos
     if r.seenRoot or r.seenDoctype then
         return Err(failure(
@@ -589,7 +589,7 @@ function isSpaceOnly(s: String): Boolean
   and then `EndOfDocument`, again at each call. White space outside the root element
   gives no event. An error says what is wrong and where; the reader isn't to be used
   after one. }
-export function next(var r: XmlReader): Result[Event, String]
+export function next(var r: XmlReader): Result[XmlEvent, String]
     if r.pendingEnd then
         r.pendingEnd := false
         return Ok(closeElement(var r))
@@ -642,7 +642,7 @@ export function next(var r: XmlReader): Result[Event, String]
 
 { The document in `s`, elements nested at most `MaxDepth` deep. }
 export function parse(s: String): Result[Document, String]
-    var r := reader(s)
+    var r := xmlReader(s)
     var doc := Document(
         doctype: "",
         prolog: [],
@@ -843,13 +843,13 @@ procedure write(var parts: List[String], e: Element, indent: String, level: Inte
 
 { `e` as XML text. With an `indent`, an element that holds only elements (and white
   space) has each on a line of its own, indented; text is written as it is. }
-export function toText(e: Element, indent: String := ""): String
+export function toString(e: Element, indent: String := ""): String
     var parts: List[String] := []
     write(var parts, e, indent: indent, level: 0)
     return join(parts)
 
 { `doc` as XML text, with an XML declaration if `declaration`. }
-export function toText(doc: Document, indent: String := "", declaration: Boolean := true): String
+export function toString(doc: Document, indent: String := "", declaration: Boolean := true): String
     var parts: List[String] := []
     if declaration then
         add(var parts, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
@@ -919,7 +919,7 @@ export function written(w: XmlWriter): String
 
 { ----------------------------------------------------------------------- tests }
 
-function describe(e: Event): String
+function describe(e: XmlEvent): String
     case e of
         StartTag(t):
             var parts: List[String] := ["<{qualified(t.name)}\{{t.name.uri}}"]
@@ -941,7 +941,7 @@ function describe(e: Event): String
 
 { The events of `s`, or the error after those before it. }
 function events(s: String): String
-    var r := reader(s)
+    var r := xmlReader(s)
     var parts: List[String] := []
     while true do
         case next(var r) of
@@ -957,7 +957,7 @@ function events(s: String): String
 function roundTrip(s: String, indent: String := ""): String
     case parse(s) of
         Ok(d):
-            return toText(d, indent: indent, declaration: false)
+            return toString(d, indent: indent, declaration: false)
         Err(e):
             return "error: {e}"
 
@@ -1016,8 +1016,8 @@ test "write back"
     ) = "<a>\n  <b>1</b>\n  <c>\n    <d/>\n  </c>\n</a>"
     assert roundTrip("<a>x<b/></a>", indent: "  ") = "<a>x<b/></a>"
     let d := parse("<!DOCTYPE a><a/>").get()
-    assert toText(d) = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE a>\n<a/>"
-    assert parse(toText(d)).get() = d
+    assert toString(d) = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE a>\n<a/>"
+    assert parse(toString(d)).get() = d
 
 test "nesting is limited"
     let deep := "{repeated("<a>", count: MaxDepth + 1)}{repeated("</a>", count: MaxDepth + 1)}"

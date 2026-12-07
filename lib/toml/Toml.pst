@@ -39,13 +39,14 @@ type
     export TArray = wrapper
         export items: List[TValue]
 
-    export Entry = record
+    { A key of a table and its value. }
+    export TEntry = record
         export key: String
         export value: TValue
 
     { A table, with its keys in the order they were defined. }
     export TTable = wrapper
-        export entries: List[Entry]
+        export entries: List[TEntry]
 
     export TValue = (
         TString | TInteger | TFloat | TBoolean | TDateTime | TLocalDateTime | TLocalDate
@@ -114,7 +115,7 @@ export function asInteger(t: TValue): Option[Integer]
     return if t is TInteger(i) then i
 
 { The float, or `None` if `t` isn't one (an integer isn't). }
-export function asFloat(t: TValue): Option[Real]
+export function asReal(t: TValue): Option[Real]
     return if t is TFloat(x) then x
 
 export function asBoolean(t: TValue): Option[Boolean]
@@ -126,10 +127,10 @@ export function asDateTime(t: TValue): Option[DateTime]
 export function asLocalDateTime(t: TValue): Option[LocalDateTime]
     return if t is TLocalDateTime(d) then d
 
-export function asDate(t: TValue): Option[LocalDate]
+export function asLocalDate(t: TValue): Option[LocalDate]
     return if t is TLocalDate(d) then d
 
-export function asTime(t: TValue): Option[LocalTime]
+export function asLocalTime(t: TValue): Option[LocalTime]
     return if t is TLocalTime(d) then d
 
 { The items of an array; empty if `t` isn't one. }
@@ -139,7 +140,7 @@ export function items(t: TValue): List[TValue]
     return []
 
 { The entries of a table, in order; empty if `t` isn't one. }
-export function entries(t: TValue): List[Entry]
+export function entries(t: TValue): List[TEntry]
     if t is TTable(es) then
         return es
     return []
@@ -248,8 +249,13 @@ function isTable(t: TValue): Boolean
 
 { Writes the table `es` at `path`: its values first, then its tables, then its arrays
   of tables. }
-procedure writeTable(var out: List[String], path: List[String], es: List[Entry], element: Boolean)
-    var values: List[Entry] := []
+procedure writeTable(
+    var out: List[String],
+    path: List[String],
+    es: List[TEntry],
+    element: Boolean,
+)
+    var values: List[TEntry] := []
     var nested := 0
     for e in es do
         if isTable(e.value) or isTableArray(e.value) then
@@ -283,7 +289,7 @@ procedure writeTable(var out: List[String], path: List[String], es: List[Entry],
   (other arrays and the tables in them are written inline). Reading it back gives the
   same tree, but for the order of keys that this moves. A value that isn't a table is
   written as `valueText` writes it. Offsets with seconds lose the seconds. }
-export function toText(t: TValue): String
+export function toString(t: TValue): String
     if t is TTable(es) then
         var out: List[String] := []
         writeTable(var out, path: [], es: es, element: false)
@@ -662,7 +668,7 @@ function build(p: Parser, i: Integer): TValue
         TableArray:
             return TArray(items: for k in n.items do build(p, k))
         Table:
-            let es := for j := 0 to length(n.keys) - 1 do Entry(key: n.keys[j], value: build(p, n.children[j]))
+            let es := for j := 0 to length(n.keys) - 1 do TEntry(key: n.keys[j], value: build(p, n.children[j]))
             return TTable(entries: es)
 
 { ----------------------------------------------------------------- values }
@@ -778,7 +784,7 @@ function timeOfDay(var p: Parser): Result[LocalTime, String]
             p.pos := p.pos + 1
     if not isValidTime(h, mi, s, ns) then
         return Err(failureAt(p, start, what: "not a valid time"))
-    return Ok(time(h, mi, second: s, nano: ns))
+    return Ok(localTime(h, mi, second: s, nano: ns))
 
 { Reads a date, and the time and offset after it if there are. }
 function dateValue(var p: Parser): Result[TValue, String]
@@ -790,13 +796,13 @@ function dateValue(var p: Parser): Result[TValue, String]
     let d := try fixedDigits(var p, 2)
     if not isValidDate(y, m, d) then
         return Err(failureAt(p, start, what: "not a valid date"))
-    let ld := date(y, m, d)
+    let ld := localDate(y, m, d)
     let b := peek(p)
     let spaced := b = Integer(' ') and isDigitByte(peek(p, 1)) and isDigitByte(peek(p, 2)) and peek(p, 3) = Integer(':')
     if b <> Integer('T') and b <> Integer('t') and not spaced then
         return Ok(TLocalDate(value: ld))
     p.pos := p.pos + 1
-    let dt := dateTime(ld, try timeOfDay(var p))
+    let dt := localDateTime(ld, try timeOfDay(var p))
     let o := peek(p)
     if o = Integer('Z') or o = Integer('z') then
         p.pos := p.pos + 1
@@ -945,7 +951,7 @@ export function parse(text: String): Result[TValue, String]
 function roundTrip(s: String): String
     case parse(s) of
         Ok(t):
-            return toText(t)
+            return toString(t)
         Err(e):
             return "error: {e}"
 
@@ -994,10 +1000,10 @@ test "the example of the TOML spec"
     assert asBoolean(lookup(t, path: "database.enabled").get()) = Some(true)
     let ports := for x in items(lookup(t, path: "database.ports").get()) do asInteger(x).get()
     assert ports = [8000, 8001, 8002]
-    assert asFloat(lookup(t, path: "database.temp_targets.case").get()) = Some(72.0)
+    assert asReal(lookup(t, path: "database.temp_targets.case").get()) = Some(72.0)
     assert asString(lookup(t, path: "servers.beta.role").get()) = Some("backend")
     assert lookup(t, path: "servers.gamma").isNone() and lookup(t, path: "title.x").isNone()
-    let written := toText(t)
+    let written := toString(t)
     assert parse(written).get() = t
     assert pos(written, sub: "[servers.alpha]\nip = \"10.0.0.1\"\n").isSome()
     assert pos(
@@ -1012,7 +1018,7 @@ test "keys"
     assert keys(t) = ["bare_key-1", "quoted key", "lit.key", "", "a", "1234"]
     assert asInteger(lookup(t, path: "a.b.c").get()) = Some(5)
     assert asInteger(field(t, key: "lit.key").get()) = Some(3)
-    assert toText(t) = "bare_key-1 = 1\n\"quoted key\" = 2\n\"lit.key\" = 3\n\"\" = 4\n1234 = 6\n\n[a.b]\nc = 5\n"
+    assert toString(t) = "bare_key-1 = 1\n\"quoted key\" = 2\n\"lit.key\" = 3\n\"\" = 4\n1234 = 6\n\n[a.b]\nc = 5\n"
     let fruit := parse("fruit.apple.color = \"red\"\nfruit.apple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true").get()
     assert asBoolean(lookup(fruit, path: "fruit.apple.texture.smooth").get()) = Some(true)
     assert asBoolean(lookup(fruit, path: "fruit.apple.taste.sweet").get()) = Some(true)
@@ -1053,23 +1059,23 @@ test "floats"
     assert one("6.626e-34") = TFloat(value: 6.626e-34) and one("224_617.445_991_228") = TFloat(value: 224617.445991228)
     assert one("inf") = TFloat(value: 1.0 / Real(0)) and one("+inf") = one("inf")
     assert one("-inf") = TFloat(value: -1.0 / Real(0))
-    assert asFloat(one("nan")).get() <> asFloat(one("nan")).get() and asFloat(one("-nan")).isSome()
-    assert asFloat(one("+nan")).isSome() and asFloat(one("1")).isNone()
+    assert asReal(one("nan")).get() <> asReal(one("nan")).get() and asReal(one("-nan")).isSome()
+    assert asReal(one("+nan")).isSome() and asReal(one("1")).isNone()
 
 test "booleans, dates and times"
     assert one("true") = TBoolean(value: true) and one("false") = TBoolean(value: false)
     assert valueText(one("1979-05-27T07:32:00Z")) = "1979-05-27T07:32:00Z"
     assert valueText(one("1979-05-27T00:32:00.999999-07:00")) = "1979-05-27T00:32:00.999999-07:00"
     assert valueText(one("1979-05-27 07:32:00z")) = "1979-05-27T07:32:00Z"
-    assert one("1979-05-27T07:32:00") = TLocalDateTime(value: dateTime(date(1979, 5, 27), time(7, 32)))
+    assert one("1979-05-27T07:32:00") = TLocalDateTime(value: localDateTime(localDate(1979, 5, 27), localTime(7, 32)))
     assert valueText(one("1979-05-27t00:32:00.999999")) = "1979-05-27T00:32:00.999999"
-    assert one("1979-05-27") = TLocalDate(value: date(1979, 5, 27))
-    assert one("07:32:00") = TLocalTime(value: time(7, 32))
-    assert one("00:32:00.1234567891") = TLocalTime(value: time(0, 32, nano: 123456789))
-    assert asDate(one("2024-02-29")).isSome() and asTime(one("23:59:59")).isSome()
-    assert asLocalDateTime(one("2000-01-01T00:00:00")).isSome() and asDate(one("1")).isNone()
+    assert one("1979-05-27") = TLocalDate(value: localDate(1979, 5, 27))
+    assert one("07:32:00") = TLocalTime(value: localTime(7, 32))
+    assert one("00:32:00.1234567891") = TLocalTime(value: localTime(0, 32, nano: 123456789))
+    assert asLocalDate(one("2024-02-29")).isSome() and asLocalTime(one("23:59:59")).isSome()
+    assert asLocalDateTime(one("2000-01-01T00:00:00")).isSome() and asLocalDate(one("1")).isNone()
     let d := parse("d = 1979-05-27 # a date, then a comment").get()
-    assert asDate(field(d, key: "d").get()) = Some(date(1979, 5, 27))
+    assert asLocalDate(field(d, key: "d").get()) = Some(localDate(1979, 5, 27))
 
 test "arrays and inline tables"
     assert valueText(one("[ 1, 2, 3 ]")) = "[1, 2, 3]"
@@ -1088,13 +1094,13 @@ test "arrays of tables"
     let t := parse(doc).get()
     let ps := items(field(t, key: "products").get())
     assert length(ps) = 3 and entries(ps[1]) = [] and asString(field(ps[2], key: "color").get()) = Some("gray")
-    assert toText(t) = "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]\n\n[[products]]\nname = \"Nail\"\ncolor = \"gray\"\n"
+    assert toString(t) = "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]\n\n[[products]]\nname = \"Nail\"\ncolor = \"gray\"\n"
     let fruits := "[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n[[fruits.varieties]]\nname = \"plantain\""
     let f := parse(fruits).get()
     let fs := items(field(f, key: "fruits").get())
     assert length(fs) = 2 and length(items(field(fs[0], key: "varieties").get())) = 2
     assert asString(lookup(fs[0], path: "physical.color").get()) = Some("red")
-    assert parse(toText(f)).get() = f
+    assert parse(toString(f)).get() = f
 
 test "errors give line and column"
     assert errorOf("a = 1\na = 2") = "'a' is defined twice at line 2, column 1"
@@ -1149,24 +1155,24 @@ test "nesting is limited"
     assert errorOf(deeper) = "arrays and inline tables nested more than 512 deep at line 1, column 517"
 
 test "empty documents and white space"
-    assert parse("").get() = TTable(entries: []) and toText(parse("").get()) = ""
+    assert parse("").get() = TTable(entries: []) and toString(parse("").get()) = ""
     assert parse("\u{FEFF}# only a comment\r\n\n   \t\n").get() = TTable(entries: [])
     assert asInteger(field(parse("\ta = 1\r\n").get(), key: "a").get()) = Some(1)
     assert parse("a = 1\r").isErr()
 
 test "writing"
     let t := TTable(entries: [
-        Entry(key: "name", value: TString(value: "x\"y\\z\n\u{1}")),
-        Entry(key: "a b", value: TFloat(value: 1.0e16)),
-        Entry(key: "n", value: TFloat(value: -1.0 / Real(0))),
-        Entry(key: "list", value: TArray(items: [TInteger(value: 1), TBoolean(value: false)])),
-        Entry(key: "when", value: TDateTime(value: inZone(ofEpochSecond(0), fixedZone(5400)))),
-        Entry(key: "sub", value: TTable(entries: [Entry(key: "deep", value: TTable(entries: []))])),
+        TEntry(key: "name", value: TString(value: "x\"y\\z\n\u{1}")),
+        TEntry(key: "a b", value: TFloat(value: 1.0e16)),
+        TEntry(key: "n", value: TFloat(value: -1.0 / Real(0))),
+        TEntry(key: "list", value: TArray(items: [TInteger(value: 1), TBoolean(value: false)])),
+        TEntry(key: "when", value: TDateTime(value: inZone(ofEpochSecond(0), fixedZone(5400)))),
+        TEntry(key: "sub", value: TTable(entries: [TEntry(key: "deep", value: TTable(entries: []))])),
     ])
-    let text := toText(t)
+    let text := toString(t)
     assert text = "name = \"x\\\"y\\\\z\\n\\u0001\"\n\"a b\" = 1.0e+16\nn = -inf\nlist = [1, false]\nwhen = 1970-01-01T01:30:00+01:30\n\n[sub.deep]\n"
     assert parse(text).get() = t
-    assert quote("é\u{7F}") = "\"é\\u007F\"" and toText(TInteger(value: 3)) = "3"
+    assert quote("é\u{7F}") = "\"é\\u007F\"" and toString(TInteger(value: 3)) = "3"
     assert roundTrip("a.b = 1\n[c]\nd = 2") = "[a]\nb = 1\n\n[c]\nd = 2\n"
 
 test "readers never fail"
@@ -1174,9 +1180,9 @@ test "readers never fail"
     let s := field(t, key: "s").get()
     let i := field(t, key: "i").get()
     assert asString(s) = Some("x") and asString(i).isNone()
-    assert asInteger(i) = Some(1) and asInteger(s).isNone() and asFloat(i).isNone()
+    assert asInteger(i) = Some(1) and asInteger(s).isNone() and asReal(i).isNone()
     assert asBoolean(s).isNone() and asDateTime(s).isNone() and asLocalDateTime(s).isNone()
-    assert asDate(s).isNone() and asTime(s).isNone()
+    assert asLocalDate(s).isNone() and asLocalTime(s).isNone()
     assert field(s, key: "x").isNone() and field(t, key: "missing").isNone()
     assert items(s) = [] and entries(s) = [] and keys(s) = [] and keys(t) = ["s", "i", "sub"]
     assert lookup(t, path: "sub.k") = Some(TInteger(value: 2)) and lookup(t, path: "sub.k.x").isNone()

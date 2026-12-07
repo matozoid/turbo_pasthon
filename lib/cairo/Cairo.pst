@@ -118,7 +118,7 @@ function created(format: CInt, width, height: Integer): Pointer
     assert cairoSurfaceStatus(handle) = 0, "cairo can't make a surface that large"
     return handle
 
-export function newSurface(width, height, scale: Integer): ref Surface
+export function surface(width, height, scale: Integer): ref Surface
     let w := max(width, 1)
     let h := max(height, 1)
     let s := max(scale, 1)
@@ -131,7 +131,7 @@ export function newSurface(width, height, scale: Integer): ref Surface
 
 { A surface that starts out see-through, to draw once what is then put on another
   surface many times with `drawSurface`. }
-export function newSprite(width, height, scale: Integer): ref Surface
+export function sprite(width, height, scale: Integer): ref Surface
     let w := max(width, 1)
     let h := max(height, 1)
     let s := max(scale, 1)
@@ -156,7 +156,7 @@ procedure destroy(var s: Surface)
 
 { An image of `width` by `height` pixels (at least 1), see-through, to be filled in
   through `handle`: cairo's ARGB32 format, with premultiplied alpha. }
-export function newImage(width, height: Integer): ref Image
+export function image(width, height: Integer): ref Image
     let w := max(width, 1)
     let h := max(height, 1)
     return new(Image(handle: created(0, w, h), width: w, height: h))
@@ -311,8 +311,11 @@ export unsafe procedure blur(s: ref Surface, sigma: Real)
             boxLine(data, var line, start: x * 4, n: h, step: stride, radius: radius)
     cairoSurfaceMarkDirty(s.handle)
 
-export function writePng(s: ref Surface, path: String): Boolean
-    return cairoSurfaceWriteToPng(s.handle, toCString(path)) = 0
+{ Writes the surface to the PNG file `path`. }
+export function writePng(s: ref Surface, path: String): Result[Integer, String]
+    if cairoSurfaceWriteToPng(s.handle, toCString(path)) <> 0 then
+        return Err("can't write the picture to {path}")
+    return Ok(0)
 
 export procedure setColor(s: ref Surface, rgb: Integer, alpha: Real := 1.0)
     cairoSetSourceRgba(
@@ -324,7 +327,7 @@ export procedure setColor(s: ref Surface, rgb: Integer, alpha: Real := 1.0)
     )
 
 { Fills the whole surface with the color. }
-export procedure clear(s: ref Surface, rgb: Integer)
+export procedure paint(s: ref Surface, rgb: Integer)
     setColor(s, rgb)
     cairoPaint(s.cr)
 
@@ -552,8 +555,8 @@ export procedure endGroup(s: ref Surface, alpha: Real)
     cairoPatternDestroy(layer)
 
 test "a filled rectangle has its color, and the rest the background"
-    let s := newSurface(8, 6, scale: 1)
-    clear(s, $FFFFFF)
+    let s := surface(8, 6, scale: 1)
+    paint(s, $FFFFFF)
     setColor(s, $CC0000)
     rectangle(s, 2.0, y: 1.0, w: 3.0, h: 2.0)
     fill(s)
@@ -562,24 +565,24 @@ test "a filled rectangle has its color, and the rest the background"
     assert pixel(s, 8, y: 0) = -1 and pixel(s, 0, y: -1) = -1
 
 test "an empty image, a bad dash or a 0 scale doesn't stop later drawing"
-    let s := newSurface(4, 4, scale: 1)
-    drawImage(s, newImage(0, 0), 0.0, y: 0.0, w: 0.0, h: 0.0)
-    drawImage(s, newImage(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
+    let s := surface(4, 4, scale: 1)
+    drawImage(s, image(0, 0), 0.0, y: 0.0, w: 0.0, h: 0.0)
+    drawImage(s, image(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
     setDash(s, 2.0, off: -1.0)
     setDashes(s, [0.0, 0.0])
     scale(s, 0.0, y: 1.0)
-    clear(s, $FF0000)
+    paint(s, $FF0000)
     assert pixel(s, 1, y: 1) = $FF0000
 
 test "a new image is see-through"
-    let s := newSurface(2, 2, scale: 1)
-    clear(s, $FFFFFF)
-    drawImage(s, newImage(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
+    let s := surface(2, 2, scale: 1)
+    paint(s, $FFFFFF)
+    drawImage(s, image(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
     assert pixel(s, 0, y: 0) = $FFFFFF
 
 test "scale gives more pixels for the same units"
-    let s := newSurface(4, 4, scale: 2)
-    clear(s, $000000)
+    let s := surface(4, 4, scale: 2)
+    paint(s, $000000)
     setColor(s, $00FF00)
     rectangle(s, 0.0, y: 0.0, w: 2.0, h: 2.0)
     fill(s)
@@ -587,32 +590,32 @@ test "scale gives more pixels for the same units"
     assert pixel(s, 7, y: 7) = $000000 and pixel(s, 8, y: 8) = -1
 
 test "a sprite starts see-through and is drawn onto a surface"
-    let sprite := newSprite(2, 2, scale: 1)
+    let sprite := sprite(2, 2, scale: 1)
     setColor(sprite, $0000FF)
     rectangle(sprite, 0.0, y: 0.0, w: 1.0, h: 2.0)
     fill(sprite)
-    let s := newSurface(4, 4, scale: 1)
-    clear(s, $FFFFFF)
+    let s := surface(4, 4, scale: 1)
+    paint(s, $FFFFFF)
     drawSurface(s, other: sprite, x: 1.0, y: 1.0)
     assert pixel(s, 1, y: 1) = $0000FF and pixel(s, 2, y: 1) = $FFFFFF
     erase(sprite)
-    clear(s, $FFFFFF)
+    paint(s, $FFFFFF)
     drawSurface(s, other: sprite, x: 1.0, y: 1.0)
     assert pixel(s, 1, y: 1) = $FFFFFF
 
 test "tiles repeat from where they are put, and a group is painted with its opacity"
-    let tile := newSprite(2, 2, scale: 1)
+    let tile := sprite(2, 2, scale: 1)
     setColor(tile, $CC0000)
     rectangle(tile, 0.0, y: 0.0, w: 1.0, h: 2.0)
     fill(tile)
-    let s := newSurface(8, 4, scale: 1)
-    clear(s, $FFFFFF)
+    let s := surface(8, 4, scale: 1)
+    paint(s, $FFFFFF)
     setTiles(s, tile, 1.0, y: 0.0)
     rectangle(s, 0.0, y: 0.0, w: 8.0, h: 4.0)
     fill(s)
     assert pixel(s, 1, y: 0) = $CC0000 and pixel(s, 3, y: 3) = $CC0000 and pixel(s, 7, y: 1) = $CC0000
     assert pixel(s, 2, y: 0) = $FFFFFF and pixel(s, 0, y: 2) = $FFFFFF
-    clear(s, $FFFFFF)
+    paint(s, $FFFFFF)
     beginGroup(s)
     setColor(s, $000000)
     rectangle(s, 0.0, y: 0.0, w: 4.0, h: 4.0)
@@ -625,8 +628,8 @@ test "tiles repeat from where they are put, and a group is painted with its opac
     assert pixel(s, 7, y: 1) = $FFFFFF
 
 test "after a group, paint is what it was before it"
-    let s := newSurface(4, 2, scale: 1)
-    clear(s, $FFFFFF)
+    let s := surface(4, 2, scale: 1)
+    paint(s, $FFFFFF)
     setColor(s, $0000CC)
     beginGroup(s)
     setColor(s, $CC0000)
@@ -638,21 +641,21 @@ test "after a group, paint is what it was before it"
     assert pixel(s, 0, y: 0) = $CC0000 and pixel(s, 3, y: 0) = $0000CC
 
 test "filterColors works as the CSS filters"
-    let s := newSurface(2, 1, scale: 1)
-    clear(s, $804020)
+    let s := surface(2, 1, scale: 1)
+    paint(s, $804020)
     filterColors(s, 2.0, contrast: 1.0, saturation: 1.0)
     assert pixel(s, 0, y: 0) = $FF8040
-    clear(s, $804020)
+    paint(s, $804020)
     filterColors(s, 1.0, contrast: 1.0, saturation: 0.0)
     let grey := pixel(s, 1, y: 0)
     assert grey div 65536 = (grey div 256) mod 256 and grey mod 256 = (grey div 256) mod 256
-    clear(s, $000000)
+    paint(s, $000000)
     filterColors(s, 1.0, contrast: 1.0, saturation: 1.0, invert: true)
     assert pixel(s, 0, y: 0) = $FFFFFF
 
 test "blur spreads a dot and keeps its sum; overlay darkens dark and lightens light"
-    let s := newSurface(21, 21, scale: 1)
-    clear(s, $000000)
+    let s := surface(21, 21, scale: 1)
+    paint(s, $000000)
     setColor(s, $FFFFFF)
     moveTo(s, 10.0, y: 10.0)
     lineTo(s, 11.0, y: 10.0)
@@ -663,30 +666,30 @@ test "blur spreads a dot and keeps its sum; overlay darkens dark and lightens li
     let centre := pixel(s, 10, y: 10) mod 256
     let near := pixel(s, 12, y: 10) mod 256
     assert centre < 255 and near > 0 and near < centre and pixel(s, 0, y: 0) = 0
-    let base := newSurface(2, 1, scale: 1)
-    clear(base, $404040)
-    let top := newSurface(2, 1, scale: 1)
-    clear(top, $202020)
+    let base := surface(2, 1, scale: 1)
+    paint(base, $404040)
+    let top := surface(2, 1, scale: 1)
+    paint(top, $202020)
     overlaySurface(base, other: top, x: 0.0, y: 0.0)
     assert pixel(base, 0, y: 0) mod 256 < $40
 
 test "copies of a surface share it, and it is freed once"
-    let a := newSurface(2, 2, scale: 1)
+    let a := surface(2, 2, scale: 1)
     let b := a
-    clear(b, $123456)
+    paint(b, $123456)
     assert pixel(a, 0, y: 0) = $123456
 
 test "text has a width, and writePng writes a file"
-    let s := newSurface(40, 20, scale: 1)
+    let s := surface(40, 20, scale: 1)
     setFont(s, 10.0)
     assert textWidth(s, "wide text") > textWidth(s, "w") and textWidth(s, "") = 0.0
-    assert not writePng(s, "/nonexistent-directory/x.png")
+    assert writePng(s, "/nonexistent-directory/x.png").isErr()
 
 { Whether a line 20 long at y 2, drawn with `dashes`, is solid: whether pixel 5, in
   the first gap of a pattern 4 on and 4 off, is drawn. }
 function solidWith(dashes: List[Real]): Boolean
-    let s := newSurface(20, 4, scale: 1)
-    clear(s, $FFFFFF)
+    let s := surface(20, 4, scale: 1)
+    paint(s, $FFFFFF)
     setColor(s, $000000)
     setRoundCap(s, false)
     setLineWidth(s, 2.0)

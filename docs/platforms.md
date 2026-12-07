@@ -60,7 +60,7 @@ library has `malloc`, `free`, `realloc`, `memcpy`, `memmove`, `memset`, `memcmp`
 | `System`, `Collections`, `Strings`, `Numbers`, `Binary`, `Encoding`, `Hashes`, `Url` | memory | yes | nothing |
 | `Math` | libm | yes (newlib has libm) | nothing |
 | `Args` | nothing: it parses a list | yes | nothing; only `Env.args()` is per platform |
-| `Random` | entropy for `randomize()` | the generator, yes; the seed per platform | platform files for the seed; on bare metal from the board's RNG, else no `randomize()` (see below) |
+| `Random` | entropy for `generator()` | the generator, yes; the seed per platform | platform files for the seed; on bare metal from the board's RNG, else no `generator()` without a seed (see below) |
 | `Paths` | nothing, but POSIX rules | Windows paths differ | `Paths.windows.pst` with drive letters, `\` and UNC paths, same API (done, #77: `PosixPaths` and `WindowsPaths` for either kind on any target, `Paths` for the target's) |
 | `Time` | a clock (`now`), zone data (`zone`, `systemZone`) | the arithmetic, yes; the clock and zones, not on bare metal or WASI | split: `Time` keeps values, arithmetic, parsing, `utc` and fixed offsets; a new `Clock` has `now`, `zone`, `systemZone` (done, #75; `Time` makes zones from TZif data with `tzif` and from POSIX rules with `posixZone`, for a platform's `Clock` file) |
 | `IO` | a console; files | the console on all but bare metal without a UART; files not on bare metal | split: `IO` keeps the console (`write`, `writeln`, `readln`; to the log on iOS and Android); a new `Files` has `open`, `create`, `readAll`, `writeAll` and the rest (done, #74) |
@@ -84,8 +84,8 @@ What this gives, by target:
 - **A program on iOS or Android is a library**, started by the platform: `main` is
   called from Objective-C or Java (#57). Whether its top-level statements still run
   first, and how it gets its events, belongs to #57.
-- **`randomize()` without entropy:** on a board without an RNG, should `Random` drop
-  `randomize()` (by a platform file that leaves it out, so a call is a compile error)
+- **`generator()` without entropy:** on a board without an RNG, should `Random` drop
+  `generator()` (by a platform file that leaves it out, so a call is a compile error)
   or take the seed from the board's stubs? The rule above says leave it out.
 - **Static linking (#70)** is required for newlib (one `libc.a`) and the usual way for
   iOS (an app's own code), and so must not assume glibc.

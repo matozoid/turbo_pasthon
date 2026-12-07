@@ -513,12 +513,12 @@ procedure destroy(var w: Widgets)
 
 { Setting up }
 
-{ Connects to the display. `None` if there is none. With `offscreen`, windows aren't
+{ Connects to the display, an error if there is none. With `offscreen`, windows aren't
   shown: they can only be saved as pictures with `snapshot`. }
-export unsafe function newUi(offscreen: Boolean): Option[Ui]
+export unsafe function ui(offscreen: Boolean): Result[Ui, String]
     if gtkInitCheck(nil(), nil()) = 0 then
-        return None
-    return Some(Ui(
+        return Err("can't open the display")
+    return Ok(Ui(
         queue: new(Queue(events: [], muted: false)),
         widgets: new(Widgets(
             outer: [],
@@ -953,7 +953,7 @@ export function canvas(ui: Ui): Integer
 { Properties }
 
 { The text of an entry, combo box or text area. }
-export unsafe function getText(ui: Ui, widget: Integer): String
+export unsafe function text(ui: Ui, widget: Integer): String
     let w := ui.widgets.inner[widget]
     if ui.widgets.kinds[widget] = WidgetKind.TextArea then
         let buffer := gtkTextViewGetBuffer(w)
@@ -979,7 +979,7 @@ function shownText(ui: Ui, widget: Integer): String
         Label: return orEmpty(gtkLabelGetLabel(w))
         Button, Toggle: return orEmpty(gtkButtonGetLabel(w))
         Entry, Combo: return orEmpty(gtkEntryGetText(w))
-        TextArea: return getText(ui, widget)
+        TextArea: return text(ui, widget)
         Window: return orEmpty(gtkWindowGetTitle(w))
         else: return ""
 
@@ -1336,7 +1336,7 @@ export function openDialog(ui: Ui, window: Integer, title: String): Option[Strin
 { Pictures }
 
 unsafe function fromPixbuf(pixbuf: Pointer): ref Image
-    let image := newImage(Integer(gdkPixbufGetWidth(pixbuf)), Integer(gdkPixbufGetHeight(pixbuf)))
+    let image := image(Integer(gdkPixbufGetWidth(pixbuf)), Integer(gdkPixbufGetHeight(pixbuf)))
     fillFrom(image, (cr) => gdkCairoSetSourcePixbuf(cr, cast[Ptr[Byte]](pixbuf), 0.0, 0.0))
     return image
 
@@ -1370,24 +1370,26 @@ export function decodeImage(data: List[Byte]): Option[ref Image]
     return image
 
 { The picture in a file. }
-export function loadImage(path: String): Option[ref Image]
+export function loadImage(path: String): Result[ref Image, String]
     let pixbuf := gdkPixbufNewFromFile(toCString(path), 0)
     if isNull(pixbuf) then
-        return None
+        return Err("can't read the picture in {path}")
     let image := fromPixbuf(pixbuf)
     gObjectUnref(pixbuf)
-    return Some(image)
+    return Ok(image)
 
 { Saves a picture of an offscreen window as a PNG file. }
-export unsafe function snapshot(ui: Ui, window: Integer, path: String): Boolean
+export unsafe function snapshot(ui: Ui, window: Integer, path: String): Result[Integer, String]
     if not ui.offscreen then
-        return false
+        return Err("only an offscreen window can be saved")
     let pixbuf := gtkOffscreenWindowGetPixbuf(ui.widgets.outer[window])
     if isNull(pixbuf) then
-        return false
+        return Err("the window has no picture yet")
     let ok := gdkPixbufSave(pixbuf, toCString(path), toCString("png"), 0, nil())
     gObjectUnref(pixbuf)
-    return ok <> 0
+    if ok = 0 then
+        return Err("can't write the picture to {path}")
+    return Ok(0)
 
 { For tests: what the user would do }
 
@@ -1432,7 +1434,7 @@ function has(events: List[Event], kind: EventKind, widget: Integer): Boolean
 { These tests need a display, as GTK does; without one `newUi` gives None and they
   have nothing to check. }
 test "a button's click and an entry's text come as events"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let win := window(ui, "test", width: 200, height: 100)
         let box := column(ui)
@@ -1445,15 +1447,15 @@ test "a button's click and an entry's text come as events"
         _ := settle(ui)
         simulateClick(ui, ok)
         assert has(settle(ui), EventKind.Click, widget: ok)
-        assert getText(ui, name) = "old"
+        assert text(ui, name) = "old"
         simulateText(ui, name, "new")
         assert has(settle(ui), EventKind.Commit, widget: name)
-        assert getText(ui, name) = "new"
+        assert text(ui, name) = "new"
         setText(ui, name, "set")
-        assert getText(ui, name) = "set"
+        assert text(ui, name) = "set"
 
 test "choosing a menu item comes as a click"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let win := window(ui, "test", width: 200, height: 100)
         let area := canvas(ui)
@@ -1474,25 +1476,25 @@ test "choosing a menu item comes as a click"
         assert not has(events, EventKind.Click, widget: first)
 
 test "a presented surface is kept, and a decoded picture has its size"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let win := window(ui, "test", width: 100, height: 100)
         let area := canvas(ui)
         put(ui, win, child: area, expand: true)
         show(ui, win)
-        present(ui, area, newSurface(100, 100, scale: 1))
+        present(ui, area, surface(100, 100, scale: 1))
         _ := settle(ui)
-        let s := newSurface(3, 2, scale: 1)
-        assert writePng(s, "/tmp/pst-gtk-test.png")
+        let s := surface(3, 2, scale: 1)
+        assert writePng(s, "/tmp/pst-gtk-test.png").isOk()
         case loadImage("/tmp/pst-gtk-test.png") of
-            Some(image):
+            Ok(image):
                 assert image.width = 3 and image.height = 2
-            None:
-                assert false, "the picture didn't load"
-        assert loadImage("/nonexistent-directory/x.png").isNone()
+            Err(e):
+                assert false, e
+        assert loadImage("/nonexistent-directory/x.png").isErr()
 
 test "poll never waits, and source is ready at once while events wait"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let win := window(ui, "test", width: 200, height: 100)
         let ok := button(ui, "OK")
@@ -1508,7 +1510,7 @@ test "poll never waits, and source is ready at once while events wait"
         assert wait([soon, after(0)]) = [1], "poll and source didn't wait"
 
 test "source waits on the display, and is quiet once GTK's work is done"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let win := window(ui, "test", width: 200, height: 100)
         put(ui, win, child: label(ui, "quiet"))
@@ -1533,7 +1535,7 @@ unsafe function quiets(ui: Ui): Boolean
     return false
 
 test "setting a widget to what it shows leaves the source quiet"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let win := window(ui, "test", width: 300, height: 200)
         let box := column(ui)
@@ -1570,7 +1572,7 @@ test "setting a widget to what it shows leaves the source quiet"
                 assert ready = [1], "setter {which} woke the source"
 
 test "mouse moves and resizes of a widget are merged, and a muted queue takes nothing"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let a := looseHook(ui, 1)
         let b := looseHook(ui, 2)
@@ -1591,23 +1593,23 @@ test "mouse moves and resizes of a widget are merged, and a muted queue takes no
         assert events[3].key = KeyLeft and events[3].ctrl and not events[3].shift
 
 test "a text area's text, and its commit"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let win := window(ui, "test", width: 200, height: 100)
         let area := textArea(ui, "two\nlines")
         put(ui, win, child: area)
         show(ui, win)
         _ := settle(ui)
-        assert getText(ui, area) = "two\nlines"
+        assert text(ui, area) = "two\nlines"
         simulateText(ui, area, "één ✓")
         assert has(settle(ui), EventKind.Commit, widget: area)
-        assert getText(ui, area) = "één ✓"
+        assert text(ui, area) = "één ✓"
         setText(ui, area, "")
-        assert getText(ui, area) = "" and settle(ui) = []
+        assert text(ui, area) = "" and settle(ui) = []
         assert length(ui.widgets.hooks) = 1, "the commit kept no hook"
 
 test "clear drops the hooks of the widgets it takes away, and a canvas there"
-    if newUi(offscreen: true) is Some(u) then
+    if ui(offscreen: true) is Ok(u) then
         let ui := u
         let win := window(ui, "test", width: 200, height: 100)
         let box := column(ui)
@@ -1617,7 +1619,7 @@ test "clear drops the hooks of the widgets it takes away, and a canvas there"
         let area := canvas(ui)
         put(ui, box, child: area)
         show(ui, win)
-        present(ui, area, newSurface(10, 10, scale: 1))
+        present(ui, area, surface(10, 10, scale: 1))
         _ := settle(ui)
         assert length(ui.widgets.hooks) > hooks + 1
         clear(ui, box)
@@ -1626,7 +1628,7 @@ test "clear drops the hooks of the widgets it takes away, and a canvas there"
 
 { A button's hook, with the `Ui` it was made with gone. }
 function orphanHook(): Option[ref Hook]
-    if newUi(offscreen: true) is Some(ui) then
+    if ui(offscreen: true) is Ok(ui) then
         let win := window(ui, "test", width: 100, height: 100)
         put(ui, win, child: button(ui, "a"))
         show(ui, win)
@@ -1636,12 +1638,12 @@ function orphanHook(): Option[ref Hook]
 test "a Ui that goes disconnects its signals"
     if orphanHook() is Some(h) then
         assert not h.connected
-        if newUi(offscreen: true) is Some(ui) then
+        if ui(offscreen: true) is Ok(ui) then
             _ := settle(ui)
 
 { The bytes of a PNG picture of `width` by `height` pixels, each of another color. }
 unsafe function pngBytes(width, height: Integer): List[Byte]
-    let s := newSurface(width, height, scale: 1)
+    let s := surface(width, height, scale: 1)
     for x := 0 to width - 1 do
         for y := 0 to height - 1 do
             let v := x * 131 + y * 7 + 1
@@ -1649,14 +1651,14 @@ unsafe function pngBytes(width, height: Integer): List[Byte]
             rectangle(s, Real(x), y: Real(y), w: 1.0, h: 1.0)
             fill(s)
     let path := "/tmp/pst-gtk-decode.png"
-    assert writePng(s, path)
+    assert writePng(s, path).isOk()
     let f := open(path).get()
     let bytes := readBytes(f).get()
     _ := close(f)
     return bytes
 
 test "decodeImage reads a picture from bytes, and gives None for others"
-    if newUi(offscreen: true).isSome() then
+    if ui(offscreen: true).isOk() then
         let small := pngBytes(3, 2)
         case decodeImage(small) of
             Some(image):

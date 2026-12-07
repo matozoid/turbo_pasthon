@@ -440,50 +440,6 @@ PKCE verifier (`Random` reads `getrandom` only for its seed); a way to open a UR
 the browser (`OS`, `xdg-open` on Linux; per platform, #71). Has: SHA-256
 (`Hashes`), Base64url (`Encoding`), `Json`, `Net.listen`. Related: #48, #56.
 
-### #79 Naming across std and lib is inconsistent
-
-library, language · reported 2026-12-07, by a review the user asked for
-
-A review of every exported name in std and lib (2026-12-07). The spec has no rule on
-abbreviations, constructors or changed copies (§2.5 covers only case), so most of this
-is judgment; the first step is to write those rules, then rename. The findings, most
-important first:
-
-- **Time contradicts SPEC §4.4:** `compare(a, b): Integer`, `plus`, `minus`, `times` and
-  `contains` aren't `operator` routines, so `a + d` and `a < b` don't work on its values,
-  and `compare` means two things in std (Numbers returns `Order`). `DateTime` is the
-  zoned type, but `dateTime(...)` and `parseDateTime` give a `LocalDateTime`
-  (`parseZoned` gives a `DateTime`); Toml's `asDate`/`asTime` are local types too.
-- **Missing rules in §2.5:** full words (`byteLen`, `parseInt`, `sep:` in
-  `split`/`join` against `separator` in Csv, `hexStr`/`binStr` against
-  `Encoding.toHex`); constructors named after their type (`newCrc32` in Hashes,
-  `newNet`, `newSurface`, `newUi` in lib, `reader()` in Xml and Csv beside
-  `xmlWriter()`; `randomize()` returns a `Generator`); a changed copy as a participle
-  (`normalized`, `repeated`, `filled`, but `Paths.normalize`).
-- **Bytes and text:** `read`/`readAll`/`readBytes` mean different things in `IO`,
-  `Net`, `Binary` and `Zlib`; `timeout` is seconds in `OS.runFor` and milliseconds
-  elsewhere; "at offset N" in errors counts characters in Json, Url and Time but bytes
-  in Encoding, Binary and Regex, while `slice` takes bytes.
-- **Clashing type names:** `Toml.Entry` and `Archive.Entry` against `System.Entry`;
-  `Archive.Reader`, `Writer`, `Entries` and `Zlib.Format` unprefixed; `Xml.Attribute`,
-  `Event`, `Text` against `Terminal.Attribute` and `Gtk.Event`. Form and query pairs are
-  `Url.QueryParam` in one unit and `Pair[String, String]` in another, where
-  `System.Entry` would do.
-- **Duplicates and lone exceptions:** `OS.exit` beside `halt`; `SortedMap.put` and
-  `hasKey` beside no `[]` operators; `Net.parseAddress` returns `Option` where every
-  other `parse` returns `Result`, and `Url.parseQuery` can't fail; `Gtk.getText` (the
-  only `get...`); `Json.JBool` beside `TBoolean`; `Cairo.writePng` and `Gtk.snapshot`
-  return `Boolean` and `Gtk.loadImage`/`newUi` an `Option` where std uses
-  `Result[_, String]`; `Zlib.crc32` returns `Integer` and `Hashes.crc32` a `UInt32`;
-  `Archive`'s `perm` against `mode` in `IO` and `OS`; `Curl.active` is a count;
-  `Cairo.clear` fills while `Gtk.clear` empties; `Regex.replace`'s `template` against
-  `replacement`; `toText` in the libraries against `toString` in std (`"{j}"` then
-  doesn't work).
-
-The full report, with file and line for each name, is in this session's transcript;
-redo the review before starting, as names move. Several of these units are used by the
-compiler, so their renames wait for a release as #78 does.
-
 ### #84 After the next release: the formatter parenthesizes a long `uses` clause
 
 tooling · reported 2026-12-07, from #80
@@ -594,7 +550,69 @@ the compiler uses `Env`, and the release that builds it knows `argv` only in a u
 named `OS`. Once a release has #74: declare `argv` in `Env` (`external "pst"`), let
 `Emit` know it there (`u = "Env"`), and delete `OS`.
 
+### #88 After the next release: the names of the units the compiler uses
+
+library · reported 2026-12-07, from #79
+
+The naming rules of SPEC §2.5 (#79) were applied to every unit but those the compiler
+uses, which the release that builds it must still know by their old names: `Strings`,
+`Json`, `IO`, `Files`, `Net`'s reading. Once a release has #79, rename, in the compiler
+too, and with `Emit`'s intrinsics (`byteLen`):
+
+- `Strings`: `byteLen` → `byteLength`, `parseInt` → `parseInteger`, `sep:` →
+  `separator:` in `split` and `join` (as in `Csv`), and `hexStr`/`binStr` → `hexText`
+  and `binaryText` (`Encoding.toHex` is for bytes); `pos` → `find`.
+- `Json`: `toText` → `toString`, `JBool` → `JBoolean`, byte offsets in its errors.
+- Reading: `read` gives bytes and `readText` text in every unit; `readAll` gives all of
+  the text and `readAllBytes` all of the bytes (`Files.readBytes` and `Net.readAll` today;
+  `IO.read(count)` reads text, `Binary.readBytes(count)` keeps its count).
+
 ## Closed
+
+### #79 Naming across std and lib is inconsistent
+
+library, language · reported 2026-12-07, by a review the user asked for · fixed in COMMIT
+
+A review of every exported name in std and lib (2026-12-07). The spec has no rule on
+abbreviations, constructors or changed copies (§2.5 covers only case), so most of this
+is judgment; the first step is to write those rules, then rename. The findings, most
+important first:
+
+- **Time contradicts SPEC §4.4:** `compare(a, b): Integer`, `plus`, `minus`, `times` and
+  `contains` aren't `operator` routines, so `a + d` and `a < b` don't work on its values,
+  and `compare` means two things in std (Numbers returns `Order`). `DateTime` is the
+  zoned type, but `dateTime(...)` and `parseDateTime` give a `LocalDateTime`
+  (`parseZoned` gives a `DateTime`); Toml's `asDate`/`asTime` are local types too.
+- **Missing rules in §2.5:** full words (`byteLen`, `parseInt`, `sep:` in
+  `split`/`join` against `separator` in Csv, `hexStr`/`binStr` against
+  `Encoding.toHex`); constructors named after their type (`newCrc32` in Hashes,
+  `newNet`, `newSurface`, `newUi` in lib, `reader()` in Xml and Csv beside
+  `xmlWriter()`; `randomize()` returns a `Generator`); a changed copy as a participle
+  (`normalized`, `repeated`, `filled`, but `Paths.normalize`).
+- **Bytes and text:** `read`/`readAll`/`readBytes` mean different things in `IO`,
+  `Net`, `Binary` and `Zlib`; `timeout` is seconds in `OS.runFor` and milliseconds
+  elsewhere; "at offset N" in errors counts characters in Json, Url and Time but bytes
+  in Encoding, Binary and Regex, while `slice` takes bytes.
+- **Clashing type names:** `Toml.Entry` and `Archive.Entry` against `System.Entry`;
+  `Archive.Reader`, `Writer`, `Entries` and `Zlib.Format` unprefixed; `Xml.Attribute`,
+  `Event`, `Text` against `Terminal.Attribute` and `Gtk.Event`. Form and query pairs are
+  `Url.QueryParam` in one unit and `Pair[String, String]` in another, where
+  `System.Entry` would do.
+- **Duplicates and lone exceptions:** `OS.exit` beside `halt`; `SortedMap.put` and
+  `hasKey` beside no `[]` operators; `Net.parseAddress` returns `Option` where every
+  other `parse` returns `Result`, and `Url.parseQuery` can't fail; `Gtk.getText` (the
+  only `get...`); `Json.JBool` beside `TBoolean`; `Cairo.writePng` and `Gtk.snapshot`
+  return `Boolean` and `Gtk.loadImage`/`newUi` an `Option` where std uses
+  `Result[_, String]`; `Zlib.crc32` returns `Integer` and `Hashes.crc32` a `UInt32`;
+  `Archive`'s `perm` against `mode` in `IO` and `OS`; `Curl.active` is a count;
+  `Cairo.clear` fills while `Gtk.clear` empties; `Regex.replace`'s `template` against
+  `replacement`; `toText` in the libraries against `toString` in std (`"{j}"` then
+  doesn't work).
+
+The full report, with file and line for each name, is in this session's transcript;
+redo the review before starting, as names move. Several of these units are used by the
+compiler, so their renames wait for a release as #78 does.
+Redid the review, then wrote the rules first: SPEC §2.5 now has whole words, a value made by the routine named after its type (no `newT`: `new` is the built-in), parts read without `get`, changed copies as participles and changes in place as verbs, operators for order and arithmetic (`compare` always returns `Order`), `toString`/`parse`, `Result[T, String]` for what can fail (`Option` only for "there is none", never a `Boolean`), times in milliseconds and positions in bytes, and no type names that hide `System`'s or each other's. Then renamed, in every unit the compiler doesn't use. `Time`: `+ - * <`, unary `-` and `in` through operator routines (`isBefore`, `isAfter`, `isLonger`, `isShorter` gone); `localDate`, `localTime`, `localDateTime`, `parseLocalDate`, `parseLocalTime`, `parseLocalDateTime`, and `parseDateTime` for the zoned one (`parseZoned`; also in `Clock`); decided: a `DateTime` orders by its instant, then its zone's name, so that `<` agrees with `=`. Constructors: `Hashes.crc32()` ... `sha256()`, `Curl.transfers()` (the type `Net` is `Transfers`, `active` is `activeCount`), `Cairo.surface`, `sprite`, `image`, `Gtk.ui`, `xmlReader`, `csvReader`, `Random.generator()` (`randomize`). `Gtk.text` (`getText`); `Paths.normalized`; `SortedMap`'s `m[k] := v` and `k in m` (`put`, `hasKey`). `Result` from `Net.parseAddress`, `Cairo.writePng`, `Gtk.ui`, `loadImage` and `snapshot`. `toString` in `Xml`, `Toml` and `Csv`; `Toml.asReal`, `asLocalDate`, `asLocalTime`. Types: `ArchiveEntry`, `ArchiveEntryKind`, `ArchiveReader`, `ArchiveWriter`, `ArchiveEntries`, `Toml.TEntry`, `XmlEvent`, `XmlAttribute`, `ZlibFormat`; `Url`'s query and `Encoding`'s form fields are `Entry[String, String]` (`QueryParam`, `Pair`). `Zlib.crc32`/`adler32` went (`Hashes` has them), `Archive`'s `perm` is `mode`, `Cairo.clear` is `paint`, `Regex`'s `template` is `replacement`; `Url` and `Time` give byte offsets. `OS.exit` and `runFor`'s seconds went with #74. Left for after the release, as the compiler uses them: `Strings`, `Json` and the reading routines, in #88.
 
 ### #76 The runtime's C calls and `LibC`, per target
 
