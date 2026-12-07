@@ -604,24 +604,26 @@ To decide when this starts:
 
 Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48.
 
-### #86 Locals in registers, and the rest of a tight inner loop
+### #86 More local improvements in the emitter, after #82
 
 code generator · reported 2026-12-07, from #82
 
-After #82 `Cairo.blur`'s inner loop is still about 110 instructions a step where C needs
-some 15: every local lives in the frame and is loaded and stored at each use, a binary
-operation whose right side isn't a constant or a variable pushes the left side and pops
-it back, constants are loaded into a register before they are used (`mov ecx, 4; imul
-rax, rcx`), and an element's address takes four instructions where a scaled-index load
-(`mov rax, [rax + rcx*8 + 32]`, which `X86` can't encode yet) is one. Bounds checks run
-on every read, also where the loop's range proves them.
+Matching C isn't a goal (SPEC §1: no optimization passes, only simple local
+improvements). Within that, #82's benchmark (`Cairo.blur`, now about 270 ms) still shows
+some waste that the emitter could avoid at the spot where it writes the code:
 
-Asked for, in about this order of effect: Integer locals of a routine (or of its inner
-loops) in callee-saved registers; immediate forms for `+`, `-`, `*` and comparisons with
-constants; the right side computed first when the left is a variable or constant;
-scaled-index addressing for elements; bounds checks hoisted out of a counting loop when
-the index is the loop variable plus a constant. Measure with `blur` (#82's benchmark) and
-the compiler's own build time.
+- A constant operand is first loaded into a register (`mov ecx, 4; imul rax, rcx`);
+  `add`, `sub`, `imul` and `cmp` have forms that take it directly.
+- In `c + (i - r) * 4` the left side is pushed and popped around the right; when the
+  left is a variable or a constant, the right can be computed first, for `+`, `*` and
+  comparisons.
+- An element's address is four instructions (`shl`, `add`, `lea`, `mov`) where a
+  scaled-index load (`mov rax, [rax + rcx*8 + 32]`) is one; `X86` can't encode it yet.
+
+Not asked for: locals in registers across a routine, or bounds checks lifted out of
+loops. Both need knowledge of the whole routine, which is the kind of pass §1 leaves
+out; they would need a decision first. Measure with #82's benchmark and the compiler's
+own build time, and keep an improvement only where it is clearly simpler or faster.
 
 ## Closed
 
