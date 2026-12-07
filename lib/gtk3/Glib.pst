@@ -7,3 +7,57 @@ uses C
 external "libglib-2.0.so.0"
     export procedure gFree(p: CString) name "g_free"
     export procedure gListFree(list: Pointer) name "g_list_free"
+    { The main context that GTK runs in (`GMainContext *`). }
+    export function gMainContextDefault(): Pointer name "g_main_context_default"
+    { Makes the calling thread the context's owner, as `prepare`, `query`, `check` and
+      `dispatch` need; 0 if another thread owns it. }
+    export function gMainContextAcquire(context: Pointer): CInt name "g_main_context_acquire"
+    export procedure gMainContextRelease(context: Pointer) name "g_main_context_release"
+    { Gets the sources ready to be polled, and the priority of the most urgent one that
+      is ready at once into `priority`; non-zero if one is. }
+    export function gMainContextPrepare(
+        context: Pointer,
+        priority: Ptr[CInt],
+    ): CInt name "g_main_context_prepare"
+    { Writes up to `count` `GPollFD`s (an `int` descriptor, then `gushort` events and
+      revents: 8 bytes, a word each at `fds`) to poll for sources of priority up to
+      `priority`, and the milliseconds to wait at most to `timeout` (-1: no limit). Gives
+      how many descriptors there are, which may be more than `count`. }
+    export function gMainContextQuery(
+        context: Pointer,
+        priority: CInt,
+        timeout: Ptr[CInt],
+        fds: Ptr[UInt64],
+        count: CInt,
+    ): CInt name "g_main_context_query"
+    { Takes the descriptors from `query` with their revents filled in; non-zero if a
+      source is then ready to be dispatched. }
+    export function gMainContextCheck(
+        context: Pointer,
+        priority: CInt,
+        fds: Ptr[UInt64],
+        count: CInt,
+    ): CInt name "g_main_context_check"
+    { Runs the sources that `check` found ready. }
+    export procedure gMainContextDispatch(context: Pointer) name "g_main_context_dispatch"
+    { libc's `poll` on `count` `GPollFD`s. }
+    export function gPoll(fds: Ptr[UInt64], count: CUInt, timeout: CInt): CInt name "g_poll"
+
+{ One round of the default main context with no sources: what it would wait on (the
+  count of descriptors and the timeout), and whether `check` finds anything ready. }
+unsafe function idleRound(): List[Integer]
+    let context := gMainContextDefault()
+    assert gMainContextAcquire(context) <> 0
+    var priority: CInt := 0
+    let ready := gMainContextPrepare(context, addr(var priority))
+    var fds: UInt64 := 0
+    var timeout: CInt := 0
+    let n := gMainContextQuery(context, priority, addr(var timeout), addr(var fds), count: 1)
+    let polled := gPoll(addr(var fds), CUInt(min(Integer(n), 1)), 0)
+    let checked := gMainContextCheck(context, priority, addr(var fds), count: min(n, 1))
+    gMainContextRelease(context)
+    return [Integer(ready), Integer(n), Integer(timeout), Integer(polled), Integer(checked)]
+
+test "an idle main context waits on its wakeup descriptor only, with no time limit"
+    let r := idleRound()
+    assert r[0] = 0 and r[1] = 1 and r[2] = -1 and r[3] = 0 and r[4] = 0

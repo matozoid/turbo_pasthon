@@ -1,0 +1,638 @@
+unit Archive
+
+{ Reading and writing archives on libarchive (`libarchive.so.13`). Reading takes zip,
+  tar (plain or compressed with gzip, bzip2 or xz), 7z, cpio, ar and ISO 9660, from a
+  file (`openArchive`) or from memory (`openArchiveBytes`): `entries(r)` is an iterator
+  of `Entry`s, each with its path, kind, size, time, permissions and contents.
+  Writing makes zip, tar, tar.gz, tar.bz2, tar.xz or 7z, into a file (`createArchive`)
+  or into memory (`createArchiveBytes`), from files given as names and bytes:
+  `addFile`, `addDir`, then `close`. `writeArchive` and `readArchive` do it all in one
+  call. A `Reader` and a `Writer` are resource records (SPEC §11.1): what libarchive
+  holds for them is freed when the last reference goes. }
+
+uses C, IO, LibC, OS, Strings, Time
+
+external "libarchive.so.13"
+    type
+        { Where an archive written into memory collects its bytes. }
+        Sink = record
+            data: Ptr[Byte]
+            size: CSize
+            capacity: CSize
+    function archiveReadNew(): Pointer name "archive_read_new"
+    function archiveReadSupportFilterAll(a: Pointer): CInt name "archive_read_support_filter_all"
+    function archiveReadSupportFormatAll(a: Pointer): CInt name "archive_read_support_format_all"
+    function archiveReadOpenFilename(
+        a: Pointer,
+        path: CString,
+        blockSize: CSize,
+    ): CInt name "archive_read_open_filename"
+    function archiveReadOpenMemory(a, buf: Pointer, size: CSize): CInt name "archive_read_open_memory"
+    function archiveReadNextHeader2(a, entry: Pointer): CInt name "archive_read_next_header2"
+    function archiveReadData(a, buf: Pointer, size: CSize): CLong name "archive_read_data"
+    function archiveReadFree(a: Pointer): CInt name "archive_read_free"
+    function archiveErrorString(a: Pointer): CString name "archive_error_string"
+    function archiveEntryNew(): Pointer name "archive_entry_new"
+    procedure archiveEntryFree(entry: Pointer) name "archive_entry_free"
+    function archiveEntryClear(entry: Pointer): Pointer name "archive_entry_clear"
+    function archiveEntryPathnameUtf8(entry: Pointer): CString name "archive_entry_pathname_utf8"
+    function archiveEntryPathname(entry: Pointer): CString name "archive_entry_pathname"
+    function archiveEntrySymlink(entry: Pointer): CString name "archive_entry_symlink"
+    function archiveEntrySymlinkW(entry: Pointer): Ptr[UInt32] name "archive_entry_symlink_w"
+    function archiveEntrySymlinkUtf8(entry: Pointer): CString name "archive_entry_symlink_utf8"
+    function archiveEntrySize(entry: Pointer): Int64 name "archive_entry_size"
+    function archiveEntryMtime(entry: Pointer): Int64 name "archive_entry_mtime"
+    function archiveEntryFiletype(entry: Pointer): CUInt name "archive_entry_filetype"
+    function archiveEntryPerm(entry: Pointer): CUInt name "archive_entry_perm"
+    procedure archiveEntrySetPathnameUtf8(entry: Pointer, path: CString) name "archive_entry_set_pathname_utf8"
+    function archiveEntryPathnameW(entry: Pointer): Ptr[UInt32] name "archive_entry_pathname_w"
+    procedure archiveEntrySetSymlinkUtf8(entry: Pointer, target: CString) name "archive_entry_set_symlink_utf8"
+    procedure archiveEntrySetSize(entry: Pointer, size: Int64) name "archive_entry_set_size"
+    procedure archiveEntrySetFiletype(entry: Pointer, kind: CUInt) name "archive_entry_set_filetype"
+    procedure archiveEntrySetPerm(entry: Pointer, perm: CUInt) name "archive_entry_set_perm"
+    procedure archiveEntrySetMtime(
+        entry: Pointer,
+        seconds: Int64,
+        nanos: CLong,
+    ) name "archive_entry_set_mtime"
+    function archiveWriteNew(): Pointer name "archive_write_new"
+    function archiveWriteSetFormatZip(a: Pointer): CInt name "archive_write_set_format_zip"
+    function archiveWriteSetFormatPaxRestricted(a: Pointer): CInt name "archive_write_set_format_pax_restricted"
+    function archiveWriteSetFormat7zip(a: Pointer): CInt name "archive_write_set_format_7zip"
+    function archiveWriteAddFilterGzip(a: Pointer): CInt name "archive_write_add_filter_gzip"
+    function archiveWriteAddFilterBzip2(a: Pointer): CInt name "archive_write_add_filter_bzip2"
+    function archiveWriteAddFilterXz(a: Pointer): CInt name "archive_write_add_filter_xz"
+    function archiveWriteSetBytesInLastBlock(a: Pointer, count: CInt): CInt name "archive_write_set_bytes_in_last_block"
+    function archiveWriteOpenFilename(a: Pointer, path: CString): CInt name "archive_write_open_filename"
+    function archiveWriteOpen(
+        a,
+        client,
+        opened: Pointer,
+        write: function(Pointer, Pointer, Pointer, CSize): CLong,
+        closed: Pointer,
+    ): CInt name "archive_write_open"
+    function archiveWriteHeader(a, entry: Pointer): CInt name "archive_write_header"
+    function archiveWriteData(a, buf: Pointer, size: CSize): CLong name "archive_write_data"
+    function archiveWriteClose(a: Pointer): CInt name "archive_write_close"
+    function archiveWriteFree(a: Pointer): CInt name "archive_write_free"
+
+type
+    { The archives that can be written. }
+    export ArchiveFormat = (Zip, Tar, TarGz, TarBz2, TarXz, SevenZip)
+
+    export EntryKind = (File, Directory, Symlink, Other)
+
+    { An entry of an archive. `path` uses `/`, as in the archive; `mtime` is in seconds
+      since 1970 (UTC); `perm` the permission bits (as `$1A4` for octal 644); `link`
+      the target of a symbolic link ("" for others); `data` the contents of a file
+      (empty for others). }
+    export Entry = record
+        export path: String
+        export kind: EntryKind
+        export size: Integer
+        export mtime: Integer
+        export perm: Integer
+        export link: String
+        export data: List[Byte]
+
+    { An archive being read. }
+    export Reader = record
+        handle: Pointer
+        entry: Pointer
+        { The archive's bytes, for an archive read from memory; null otherwise. }
+        memory: Pointer
+        maxSize: Integer
+        { Whether the last entry was read, or an error ended the reading. }
+        finished: Boolean
+
+    { The entries of an archive, as `for e in entries(r)` reads them: each a `Result`,
+      the last an `Err` if reading fails. }
+    export Entries = record
+        reader: ref Reader
+
+    { An archive being written; `close` ends it. }
+    export Writer = record
+        handle: Pointer
+        entry: Pointer
+        { Where an archive written into memory collects its bytes; null for a file. }
+        sink: Ptr[Sink]
+        closed: Boolean
+
+const
+    Ok0 = CInt(0)
+    Eof = CInt(1)
+    Warn = CInt(-20)
+    TypeMask = 61440
+    RegularFile = 32768
+    DirectoryType = 16384
+    SymlinkType = 40960
+    ChunkSize = 65536
+    LcCtype = CInt(0)
+
+unsafe procedure destroy(var r: Reader)
+    _ := archiveReadFree(r.handle)
+    archiveEntryFree(r.entry)
+    free(r.memory)
+
+unsafe procedure destroy(var w: Writer)
+    _ := archiveWriteFree(w.handle)
+    archiveEntryFree(w.entry)
+    if not isNull(w.sink) then
+        free(cast[Pointer](deref(w.sink).data))
+        free(cast[Pointer](w.sink))
+
+{ libarchive's message for the last error of `a`. }
+function failure(a: Pointer): String
+    let msg := archiveErrorString(a)
+    if isNull(msg) then
+        return "libarchive failed"
+    return fromCString(msg)
+
+{ `data` in memory from `malloc`, for C to read; at least one byte, so never null. }
+unsafe function buffer(data: List[Byte]): Ptr[Byte]
+    let n := length(data)
+    let p := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
+    assert not isNull(p), "out of memory"
+    for i := 0 to n - 1 do
+        deref(p + i) := data[i]
+    return p
+
+{ A reader that takes every format and filter libarchive has. }
+unsafe function newReader(maxSize: Integer): ref Reader
+    let a := archiveReadNew()
+    assert not isNull(a), "out of memory"
+    _ := archiveReadSupportFilterAll(a)
+    _ := archiveReadSupportFormatAll(a)
+    return new(Reader(
+        handle: a,
+        entry: archiveEntryNew(),
+        memory: cast[Pointer](0),
+        maxSize: maxSize,
+        finished: false,
+    ))
+
+{ Opens the archive file `path` for reading. With `maxSize` above 0, an entry whose
+  contents are larger than that is an error, so that an archive that unpacks to
+  gigabytes (a "zip bomb") can't use up the memory. }
+export function openArchive(path: String, maxSize: Integer := 0): Result[ref Reader, String]
+    let r := newReader(maxSize)
+    if archiveReadOpenFilename(r.handle, toCString(path), blockSize: 65536) <> Ok0 then
+        return Err("{path}: {failure(r.handle)}")
+    return Ok(r)
+
+{ Opens the archive in `data` for reading, as `openArchive` does a file. }
+export unsafe function openArchiveBytes(data: List[Byte], maxSize: Integer := 0): Result[ref Reader, String]
+    let r := newReader(maxSize)
+    r.memory := cast[Pointer](buffer(data))
+    if archiveReadOpenMemory(r.handle, r.memory, size: CSize(length(data))) <> Ok0 then
+        return Err(failure(r.handle))
+    return Ok(r)
+
+{ The contents of the entry just read. }
+unsafe function readData(r: ref Reader, path: String): Result[List[Byte], String]
+    let chunk := malloc(CSize(ChunkSize))
+    assert not isNull(chunk), "out of memory"
+    var out: List[Byte] := []
+    while true do
+        let n := archiveReadData(r.handle, chunk, size: CSize(ChunkSize))
+        if n = 0 then
+            break
+        if n < 0 then
+            free(chunk)
+            return Err("{path}: {failure(r.handle)}")
+        let bytes := cast[Ptr[Byte]](chunk)
+        for i := 0 to Integer(n) - 1 do
+            add(var out, deref(bytes + i))
+        if r.maxSize > 0 and length(out) > r.maxSize then
+            free(chunk)
+            return Err("{path}: the entry is larger than {r.maxSize} bytes")
+    free(chunk)
+    return Ok(out)
+
+{ The text of a C string, or "" for null. }
+function textOf(s: CString): String
+    if isNull(s) then
+        return ""
+    return fromCString(s)
+
+{ Makes the C library's character type locale "C.UTF-8", in which libarchive can
+  convert names of every format to and from UTF-8. The result is the locale it was,
+  for `restoreLocale`. }
+unsafe function utf8Locale(): CString
+    let saved := strdup(setlocale(LcCtype, cast[CString](0)))
+    _ := setlocale(LcCtype, toCString("C.UTF-8"))
+    return saved
+
+unsafe procedure restoreLocale(saved: CString)
+    _ := setlocale(LcCtype, saved)
+    free(cast[Pointer](saved))
+
+{ A name that libarchive gives in three forms, of which those it can't convert to in
+  the C locale are null: UTF-8, bytes (which are UTF-8 in the archives written here)
+  and `wchar_t`s. }
+function nameOf(utf8, bytes: CString, wide: Ptr[UInt32]): String
+    if not isNull(utf8) then
+        return fromCString(utf8)
+    if not isNull(bytes) then
+        return fromCString(bytes)
+    return fromWide(wide)
+
+{ The next entry of the archive with its contents, or `None` after the last one. After
+  an error, the reader gives `None`. }
+export unsafe function nextEntry(r: ref Reader): Result[Option[Entry], String]
+    if r.finished then
+        return Ok(None)
+    { 7z names are UTF-16, which libarchive converts through the locale. }
+    let saved := utf8Locale()
+    defer restoreLocale(saved)
+    let rc := archiveReadNextHeader2(r.handle, r.entry)
+    if rc = Eof then
+        r.finished := true
+        return Ok(None)
+    if rc <> Ok0 and rc <> Warn then
+        r.finished := true
+        return Err(failure(r.handle))
+    let path := nameOf(
+        archiveEntryPathnameUtf8(r.entry),
+        bytes: archiveEntryPathname(r.entry),
+        wide: archiveEntryPathnameW(r.entry),
+    )
+    let kind := case Integer(archiveEntryFiletype(r.entry)) and TypeMask of
+        RegularFile: EntryKind.File
+        DirectoryType: EntryKind.Directory
+        SymlinkType: EntryKind.Symlink
+        else: EntryKind.Other
+    var data: List[Byte] := []
+    if kind = EntryKind.File then
+        case readData(r, path) of
+            Ok(d):
+                data := d
+            Err(e):
+                r.finished := true
+                return Err(e)
+    var size := Integer(archiveEntrySize(r.entry))
+    if kind = EntryKind.File then
+        size := length(data)
+    return Ok(Some(Entry(
+        path: path,
+        kind: kind,
+        size: size,
+        mtime: Integer(archiveEntryMtime(r.entry)),
+        perm: Integer(archiveEntryPerm(r.entry)),
+        link: nameOf(
+            archiveEntrySymlinkUtf8(r.entry),
+            bytes: archiveEntrySymlink(r.entry),
+            wide: archiveEntrySymlinkW(r.entry),
+        ),
+        data: data,
+    )))
+
+{ The entries of the archive that haven't been read yet, for `for`. }
+export function entries(r: ref Reader): Entries
+    return Entries(reader: r)
+
+export function next(var it: Entries): Option[Result[Entry, String]]
+    case nextEntry(it.reader) of
+        Ok(o):
+            if o is Some(e) then
+                return Some(Ok(e))
+            return None
+        Err(e):
+            return Some(Err(e))
+
+{ All entries of the archive file `path`, as `openArchive` reads them. }
+export function readArchive(path: String, maxSize: Integer := 0): Result[List[Entry], String]
+    let r := try openArchive(path, maxSize)
+    var all: List[Entry] := []
+    for e in entries(r) do
+        add(var all, try e)
+    return Ok(all)
+
+{ All entries of the archive in `data`. }
+export function readArchiveBytes(
+    data: List[Byte],
+    maxSize: Integer := 0,
+): Result[List[Entry], String]
+    let r := try openArchiveBytes(data, maxSize)
+    var all: List[Entry] := []
+    for e in entries(r) do
+        add(var all, try e)
+    return Ok(all)
+
+{ A writer of `format`, not yet opened. }
+unsafe function newWriter(format: ArchiveFormat): ref Writer
+    let a := archiveWriteNew()
+    assert not isNull(a), "out of memory"
+    let rc := case format of
+        Zip: archiveWriteSetFormatZip(a)
+        SevenZip: archiveWriteSetFormat7zip(a)
+        else: archiveWriteSetFormatPaxRestricted(a)
+    assert rc = Ok0, "libarchive can't write this format"
+    let filtered := case format of
+        TarGz: archiveWriteAddFilterGzip(a)
+        TarBz2: archiveWriteAddFilterBzip2(a)
+        TarXz: archiveWriteAddFilterXz(a)
+        else: Ok0
+    assert filtered = Ok0 or filtered = Warn, "libarchive can't compress for this format"
+    return new(Writer(
+        handle: a,
+        entry: archiveEntryNew(),
+        sink: cast[Ptr[Sink]](0),
+        closed: false,
+    ))
+
+{ `p`, C's `wchar_t` text (UTF-32), as a `String`; "" for null. }
+unsafe function fromWide(p: Ptr[UInt32]): String
+    if isNull(p) then
+        return ""
+    var parts: List[String] := []
+    var i := 0
+    while deref(p + i) <> 0 do
+        add(var parts, "{Char(Integer(deref(p + i)))}")
+        inc(var i)
+    return join(parts)
+
+{ Starts the next entry: clears it and gives it its path, and a symbolic link its
+  target. }
+procedure startEntry(w: ref Writer, path: String, target: String := "")
+    _ := archiveEntryClear(w.entry)
+    archiveEntrySetPathnameUtf8(w.entry, toCString(path))
+    if target <> "" then
+        archiveEntrySetSymlinkUtf8(w.entry, toCString(target))
+
+{ Creates (or empties) the archive file `path` for writing, in `format`. }
+export function createArchive(path: String, format: ArchiveFormat): Result[ref Writer, String]
+    let w := newWriter(format)
+    if archiveWriteOpenFilename(w.handle, toCString(path)) <> Ok0 then
+        w.closed := true
+        return Err("{path}: {failure(w.handle)}")
+    return Ok(w)
+
+{ libarchive's write callback for an archive in memory: adds `size` bytes at `buf` to
+  the `Sink` at `client`. }
+unsafe function collectBytes(a, client, buf: Pointer, size: CSize): CLong
+    let s := cast[Ptr[Sink]](client)
+    var sink := deref(s)
+    let needed := sink.size + size
+    if needed > sink.capacity then
+        var capacity := max(sink.capacity * 2, CSize(ChunkSize))
+        while capacity < needed do
+            capacity := capacity * 2
+        let grown := realloc(cast[Pointer](sink.data), capacity)
+        if isNull(grown) then
+            return -1
+        sink.data := cast[Ptr[Byte]](grown)
+        sink.capacity := capacity
+    _ := memcpy(cast[Pointer](sink.data + Integer(sink.size)), src: buf, n: size)
+    sink.size := needed
+    deref(s) := sink
+    return CLong(size)
+
+{ A writer of an archive in `format` into memory; `written` gives its bytes after
+  `close`. }
+export unsafe function createArchiveBytes(format: ArchiveFormat): ref Writer
+    let w := newWriter(format)
+    let sink := cast[Ptr[Sink]](calloc(1, 24))
+    assert not isNull(sink), "out of memory"
+    w.sink := sink
+    _ := archiveWriteSetBytesInLastBlock(w.handle, 1)
+    let rc := archiveWriteOpen(
+        w.handle,
+        client: cast[Pointer](sink),
+        opened: cast[Pointer](0),
+        write: collectBytes,
+        closed: cast[Pointer](0),
+    )
+    assert rc = Ok0, "archive_write_open failed"
+    return w
+
+{ Writes the header of the entry that `startEntry` began. libarchive converts names
+  through the C library's locale, which in a program is "C", where nothing but ASCII
+  converts: its pax writer then crashes on a name given as UTF-8 (it reads a null
+  name) and its 7z writer drops it. So the locale is "C.UTF-8" while it writes. }
+unsafe function writeHeaderNow(w: ref Writer): CInt
+    let saved := utf8Locale()
+    let rc := archiveWriteHeader(w.handle, w.entry)
+    restoreLocale(saved)
+    return rc
+
+{ Writes the header of an entry. }
+function writeHeader(
+    w: ref Writer,
+    path: String,
+    kind: Integer,
+    perm: Integer,
+    mtime: Integer,
+    size: Integer,
+): Result[Integer, String]
+    startEntry(w, path)
+    archiveEntrySetFiletype(w.entry, CUInt(kind))
+    archiveEntrySetPerm(w.entry, CUInt(perm))
+    archiveEntrySetMtime(w.entry, mtime, nanos: 0)
+    archiveEntrySetSize(w.entry, size)
+    let rc := writeHeaderNow(w)
+    if rc <> Ok0 and rc <> Warn then
+        return Err("{path}: {failure(w.handle)}")
+    return Ok(0)
+
+{ The time to give an entry: `mtime`, or now if it is -1. }
+function timeOf(mtime: Integer): Integer
+    if mtime = -1 then
+        return epochSecond(now())
+    return mtime
+
+{ Adds the file `path` (with `/` between directories) with the contents `data`.
+  `perm` is its permission bits (`$1A4` is octal 644); `mtime` its time in seconds
+  since 1970, now if -1. }
+export unsafe function addFile(
+    w: ref Writer,
+    path: String,
+    data: List[Byte],
+    perm: Integer := $1A4,
+    mtime: Integer := -1,
+): Result[Integer, String]
+    requires not w.closed
+    _ := try writeHeader(w, path, RegularFile, perm, mtime: timeOf(mtime), size: length(data))
+    if length(data) > 0 then
+        let buf := buffer(data)
+        let n := archiveWriteData(w.handle, cast[Pointer](buf), size: CSize(length(data)))
+        free(cast[Pointer](buf))
+        if n < 0 then
+            return Err("{path}: {failure(w.handle)}")
+    return Ok(0)
+
+{ Adds the directory `path`; `perm` and `mtime` as for `addFile`. }
+export function addDir(
+    w: ref Writer,
+    path: String,
+    perm: Integer := $1ED,
+    mtime: Integer := -1,
+): Result[Integer, String]
+    requires not w.closed
+    return writeHeader(w, path, DirectoryType, perm, mtime: timeOf(mtime), size: 0)
+
+{ Adds a symbolic link `path` to `target`; zip and 7z keep it too. }
+export function addSymlink(
+    w: ref Writer,
+    path: String,
+    target: String,
+    mtime: Integer := -1,
+): Result[Integer, String]
+    requires not w.closed
+    startEntry(w, path, target)
+    archiveEntrySetFiletype(w.entry, CUInt(SymlinkType))
+    archiveEntrySetPerm(w.entry, CUInt($1FF))
+    archiveEntrySetMtime(w.entry, timeOf(mtime), nanos: 0)
+    let rc := writeHeaderNow(w)
+    if rc <> Ok0 and rc <> Warn then
+        return Err("{path}: {failure(w.handle)}")
+    return Ok(0)
+
+{ Ends the archive. Only then is all of it written. }
+export function close(w: ref Writer): Result[Integer, String]
+    requires not w.closed
+    w.closed := true
+    let rc := archiveWriteClose(w.handle)
+    if rc <> Ok0 and rc <> Warn then
+        return Err(failure(w.handle))
+    return Ok(0)
+
+{ The bytes of an archive written into memory, once it is closed. }
+export unsafe function written(w: ref Writer): List[Byte]
+    requires w.closed and not isNull(w.sink)
+    let sink := deref(w.sink)
+    var out: List[Byte] := []
+    for i := 0 to Integer(sink.size) - 1 do
+        add(var out, deref(sink.data + i))
+    return out
+
+{ Writes the files `files`, by path, into the archive file `path`, in `format`. }
+export function writeArchive(
+    path: String,
+    format: ArchiveFormat,
+    files: Map[String, List[Byte]],
+): Result[Integer, String]
+    let w := try createArchive(path, format)
+    for name, data in files do
+        _ := try addFile(w, name, data)
+    return close(w)
+
+{ The files `files`, by path, as an archive in `format`. }
+export function archiveBytes(
+    format: ArchiveFormat,
+    files: Map[String, List[Byte]],
+): Result[List[Byte], String]
+    let w := createArchiveBytes(format)
+    for name, data in files do
+        _ := try addFile(w, name, data)
+    _ := try close(w)
+    return Ok(written(w))
+
+{ The bytes of a text, for the tests. }
+function textBytes(s: String): List[Byte]
+    var out: List[Byte] := []
+    for c in s do
+        add(var out, Byte(ord(c)))
+    return out
+
+{ Writes an archive with a directory, two files and a link, and reads it back. }
+function roundTrip(format: ArchiveFormat, dir, name: String): Boolean
+    let path := "{dir}/{name}"
+    var big: List[Byte] := []
+    for i := 0 to 199999 do
+        add(var big, Byte(i mod 251))
+    let w := createArchive(path, format).get()
+    _ := addDir(w, "docs", mtime: 1700000000).get()
+    _ := addFile(w, "docs/readme.txt", textBytes("read me\n"), mtime: 1700000000).get()
+    _ := addFile(w, "data.bin", big, perm: $1ED, mtime: 1700000000).get()
+    _ := addFile(w, "empty", []).get()
+    if format <> ArchiveFormat.SevenZip then
+        _ := addSymlink(w, "link", target: "docs/readme.txt").get()
+    _ := close(w).get()
+    let list := readArchive(path).get()
+    assert length(list) = (if format = ArchiveFormat.SevenZip then 4 else 5)
+    var all: Map[String, Entry] := [:]
+    for e in list do
+        all[e.path] := e
+    assert list[0].path = "docs/" or list[0].path = "docs" or format = ArchiveFormat.SevenZip
+    let d := getOr(all, "docs/", default: getOr(all, "docs", default: list[0]))
+    assert d.kind = EntryKind.Directory and d.mtime = 1700000000
+    let readme := all["docs/readme.txt"]
+    assert readme.kind = EntryKind.File
+    assert readme.data = textBytes("read me\n") and readme.size = 8 and readme.mtime = 1700000000
+    assert all["data.bin"].data = big and all["data.bin"].size = 200000
+    assert all["empty"].data = [] and all["empty"].kind = EntryKind.File
+    if format <> ArchiveFormat.SevenZip then
+        assert all["link"].kind = EntryKind.Symlink and all["link"].link = "docs/readme.txt"
+    if format <> ArchiveFormat.SevenZip and format <> ArchiveFormat.Zip then
+        assert all["data.bin"].perm = $1ED and readme.perm = $1A4
+    assert readArchive(path, maxSize: 1000).isErr()
+    return true
+
+test "a zip file is written and read back"
+    let dir := tempDir().get()
+    assert roundTrip(ArchiveFormat.Zip, dir, "a.zip")
+    _ := removeFile("{dir}/a.zip")
+    _ := removeDir(dir)
+
+test "a tar.gz file is written and read back"
+    let dir := tempDir().get()
+    assert roundTrip(ArchiveFormat.TarGz, dir, "a.tar.gz")
+    _ := removeFile("{dir}/a.tar.gz")
+    _ := removeDir(dir)
+
+test "tar, tar.bz2, tar.xz and 7z files are written and read back"
+    let dir := tempDir().get()
+    assert roundTrip(ArchiveFormat.Tar, dir, "a.tar")
+    assert roundTrip(ArchiveFormat.TarBz2, dir, "a.tar.bz2")
+    assert roundTrip(ArchiveFormat.TarXz, dir, "a.tar.xz")
+    assert roundTrip(ArchiveFormat.SevenZip, dir, "a.7z")
+    for name in ["a.tar", "a.tar.bz2", "a.tar.xz", "a.7z"] do
+        _ := removeFile("{dir}/{name}")
+    _ := removeDir(dir)
+
+test "archives are written into memory and read from it"
+    let files := ["héllo.txt": textBytes("hi"), "sub/two.txt": textBytes("second")]
+    for format in ArchiveFormat do
+        let bytes := archiveBytes(format, files).get()
+        let all := readArchiveBytes(bytes).get()
+        assert length(all) = 2
+        assert all[0].path = "héllo.txt" and all[0].data = textBytes("hi")
+        assert all[1].path = "sub/two.txt" and all[1].data = textBytes("second")
+    let zip := archiveBytes(ArchiveFormat.Zip, files).get()
+    assert zip[0] = 80 and zip[1] = 75
+
+test "writeArchive writes the files of a map"
+    let dir := tempDir().get()
+    let path := "{dir}/m.zip"
+    assert writeArchive(path, ArchiveFormat.Zip, ["a": textBytes("1"), "b": textBytes("2")]) = Ok(0)
+    let r := openArchive(path).get()
+    var names: List[String] := []
+    for e in entries(r) do
+        add(var names, e.get().path)
+    assert names = ["a", "b"]
+    assert nextEntry(r) = Ok(None)
+    _ := removeFile(path)
+    _ := removeDir(dir)
+
+test "what isn't an archive is an error"
+    assert openArchive("/nonexistent/x.zip").isErr()
+    assert readArchiveBytes(textBytes("this is not an archive at all")).isErr()
+    let dir := tempDir().get()
+    assert createArchive("{dir}/none/x.zip", ArchiveFormat.Zip).isErr()
+    let bytes := archiveBytes(ArchiveFormat.TarGz, ["f": textBytes("data")]).get()
+    var cut: List[Byte] := []
+    for i := 0 to length(bytes) div 2 do
+        add(var cut, bytes[i])
+    assert readArchiveBytes(cut).isErr()
+    let junk := "{dir}/junk.zip"
+    let f := create(junk).get()
+    _ := writeAll(f, text: "PK\u{3}\u{4} this is not really a zip file").get()
+    _ := close(f)
+    assert readArchive(junk).isErr()
+    _ := removeFile(junk)
+    _ := removeDir(dir)
+
+test "a writer that isn't closed is freed when dropped"
+    let w := createArchiveBytes(ArchiveFormat.Zip)
+    _ := addFile(w, "x", textBytes("unfinished")).get()

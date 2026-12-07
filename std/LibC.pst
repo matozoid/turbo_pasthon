@@ -50,12 +50,23 @@ external "libc.so.6"
     export function snprintf(buf: Pointer, size: CSize, fmt: CString, ...): CInt
     { `category` 1 is `LC_NUMERIC`. }
     export function setlocale(category: CInt, locale: CString): CString
+    { A locale object (`locale_t`) with the categories in `mask` (`LC_NUMERIC_MASK` is 2)
+      from `locale`, the rest from `base` (null: "C"); null on failure. For "C" with a
+      null `base`, glibc gives its own static object without allocating. }
+    export function newlocale(mask: CInt, locale: CString, base: Pointer): Pointer
+    { Makes `locale` the calling thread's locale, and gives the one it had (null: no
+      change, just the current one; `LC_GLOBAL_LOCALE`, -1, is the global one). }
+    export function uselocale(locale: Pointer): Pointer
+    { Frees a locale object from `newlocale` (nothing for glibc's static "C" one). }
+    export procedure freelocale(locale: Pointer)
     export function openMemstream(
         buf: Ptr[Pointer],
         size: Ptr[CSize],
     ): Pointer name "open_memstream"
     export function fclose(file: Pointer): CInt
     export function poll(fds: Ptr[UInt64], count: CSize, timeout: CInt): CInt
+    { Two descriptors at `fds`: the reading end, then the writing end. }
+    export function pipe(fds: Ptr[CInt]): CInt
     type
         { glibc's `struct stat` on x86-64: 144 bytes; `st_mode` is the low half of
           `w3`. }
@@ -83,6 +94,110 @@ external "libc.so.6"
             export sec: Int64
             export nsec: Int64
 
+{ Terminals and sockets, for `Terminal` and `Net`. Socket addresses (`struct sockaddr_in`,
+  `sockaddr_in6`) are passed as bytes: the family (`AF_INET` 2, `AF_INET6` 10) in host
+  order at offset 0, the port in network order at 2, then the IPv4 address at 4 (16 bytes
+  in all), or the flow info at 4, the IPv6 address at 8 and the scope id at 24 (28 in
+  all). }
+external "libc.so.6"
+    export function isatty(fd: CInt): CInt
+    { `request` `TIOCGWINSZ` ($5413) takes a `Ptr[Winsize]`. }
+    export function ioctl(fd: CInt, request: UInt64, ...): CInt
+    export function tcgetattr(fd: CInt, t: Ptr[Termios]): CInt
+    { `action` 0 is `TCSANOW`, 2 `TCSAFLUSH`. }
+    export function tcsetattr(fd: CInt, action: CInt, t: Ptr[Termios]): CInt
+    export function fcntl(fd: CInt, cmd: CInt, ...): CInt
+    export function socket(domain, kind, protocol: CInt): CInt
+    export function cConnect(fd: CInt, address: Pointer, length: CUInt): CInt name "connect"
+    export function bind(fd: CInt, address: Pointer, length: CUInt): CInt
+    export function cListen(fd: CInt, backlog: CInt): CInt name "listen"
+    export function accept4(fd: CInt, address: Pointer, length: Ptr[CUInt], flags: CInt): CInt
+    export function getsockname(fd: CInt, address: Pointer, length: Ptr[CUInt]): CInt
+    export function getpeername(fd: CInt, address: Pointer, length: Ptr[CUInt]): CInt
+    export function setsockopt(
+        fd: CInt,
+        level: CInt,
+        option: CInt,
+        value: Pointer,
+        length: CUInt,
+    ): CInt
+    export function getsockopt(
+        fd: CInt,
+        level: CInt,
+        option: CInt,
+        value: Pointer,
+        length: Ptr[CUInt],
+    ): CInt
+    export function shutdown(fd: CInt, how: CInt): CInt
+    export function cSend(fd: CInt, buf: Pointer, count: CSize, flags: CInt): CLong name "send"
+    export function cRecv(fd: CInt, buf: Pointer, count: CSize, flags: CInt): CLong name "recv"
+    export function sendto(
+        fd: CInt,
+        buf: Pointer,
+        count: CSize,
+        flags: CInt,
+        address: Pointer,
+        length: CUInt,
+    ): CLong
+    export function recvfrom(
+        fd: CInt,
+        buf: Pointer,
+        count: CSize,
+        flags: CInt,
+        address: Pointer,
+        length: Ptr[CUInt],
+    ): CLong
+    { `hints` and the results are `AddrInfo`s; free the results with `freeaddrinfo`. }
+    export function getaddrinfo(
+        host: CString,
+        service: CString,
+        hints: Ptr[AddrInfo],
+        results: Ptr[Ptr[AddrInfo]],
+    ): CInt
+    export procedure freeaddrinfo(results: Ptr[AddrInfo])
+    { The message for an error code of `getaddrinfo`. }
+    export function gaiStrerror(code: CInt): CString name "gai_strerror"
+    { `family` 2 or 10; `dst` gets 4 or 16 bytes. 1 if `src` is an address of that family. }
+    export function inetPton(family: CInt, src: CString, dst: Pointer): CInt name "inet_pton"
+    export function inetNtop(
+        family: CInt,
+        src: Pointer,
+        dst: Pointer,
+        size: CUInt,
+    ): CString name "inet_ntop"
+    type
+        { glibc's `struct winsize`. }
+        export Winsize = record
+            export rows: UInt16
+            export columns: UInt16
+            export xPixels: UInt16
+            export yPixels: UInt16
+        { glibc's `struct termios` on x86-64 (60 bytes; this record is 64): the four flag
+          words, then from offset 16 `c_line` (1 byte), `c_cc` (32 bytes) and
+          `c_ispeed`, in the words `w0` to `w4` (`c_cc[i]` is byte 17 + i: `VTIME`, i 5,
+          is byte 6 of `w0` and `VMIN`, i 6, its byte 7), and `c_ospeed` at 56. }
+        export Termios = record
+            export iflag: CUInt
+            export oflag: CUInt
+            export cflag: CUInt
+            export lflag: CUInt
+            export w0: UInt64
+            export w1: UInt64
+            export w2: UInt64
+            export w3: UInt64
+            export w4: UInt64
+            export ospeed: CUInt
+        { glibc's `struct addrinfo` (48 bytes). `next` is a `Ptr[AddrInfo]`. }
+        export AddrInfo = record
+            export flags: CInt
+            export family: CInt
+            export socktype: CInt
+            export protocol: CInt
+            export addrlen: CUInt
+            export addr: Pointer
+            export canonname: CString
+            export next: Pointer
+
 { Allocates 4 cleared bytes, sets the first, copies them, and reads the copy back. }
 unsafe function roundTrip(): List[Integer]
     let a := cast[Ptr[Byte]](calloc(4, 1))
@@ -99,3 +214,42 @@ unsafe function roundTrip(): List[Integer]
 
 test "calloc clears, memcpy copies and realloc keeps the bytes"
     assert roundTrip() = [7, 0, 0, 0]
+
+{ The byte offsets of `Termios.ospeed`, `AddrInfo.addrlen` and `AddrInfo.addr`, and of
+  `Winsize.columns`, as glibc has them: 56, 16, 24 and 2. }
+unsafe function offsets(): List[Integer]
+    var t := Termios(
+        iflag: 0,
+        oflag: 0,
+        cflag: 0,
+        lflag: 0,
+        w0: 0,
+        w1: 0,
+        w2: 0,
+        w3: 0,
+        w4: 0,
+        ospeed: 0,
+    )
+    var a := AddrInfo(
+        flags: 0,
+        family: 0,
+        socktype: 0,
+        protocol: 0,
+        addrlen: 0,
+        addr: cast[Pointer](0),
+        canonname: cast[CString](0),
+        next: cast[Pointer](0),
+    )
+    var w := Winsize(rows: 0, columns: 0, xPixels: 0, yPixels: 0)
+    let tp := cast[Integer](addr(var t))
+    let ap := cast[Integer](addr(var a))
+    let wp := cast[Integer](addr(var w))
+    return [
+        cast[Integer](addr(var t.ospeed)) - tp,
+        cast[Integer](addr(var a.addrlen)) - ap,
+        cast[Integer](addr(var a.addr)) - ap,
+        cast[Integer](addr(var w.columns)) - wp,
+    ]
+
+test "C records have glibc's layout"
+    assert offsets() = [56, 16, 24, 2]

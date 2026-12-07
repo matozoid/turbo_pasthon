@@ -1,0 +1,190 @@
+unit Sources
+
+{ One wait for everything a program waits on: the window, the network, a timer, a
+  file. A `Source` says what to wait for, file descriptors and a time; `wait` blocks
+  until at least one of a list of them is ready and says which:
+
+  ```pascal
+  while running do
+      let ready := wait([source(ui), source(net), after(500)])
+      if 0 in ready then
+          for e in poll(ui) do
+              handle(var app, e)
+      ...
+  ```
+
+  A library that waits gives its own source (`Gtk.source(ui)`, `Curl.source(net)`),
+  made anew for each wait, as what it waits on changes from one call to the next; its
+  `poll` then never blocks. `wait` is one `poll` call of libc's. }
+
+uses C, LibC
+
+type
+    { What to wait for: descriptors, each for reading, writing or both, and a time on
+      the monotonic clock. Ready when one of the descriptors is, or at the time. }
+    export Source = record
+        fds: List[Integer]
+        { `PollIn`, `PollOut` or both, for each of `fds`. }
+        events: List[Integer]
+        { Milliseconds on the monotonic clock; -1 for no time. }
+        deadline: Integer
+
+const
+    PollIn = 1
+    PollOut = 4
+    { `POLLERR`, `POLLHUP` and `POLLNVAL`: a descriptor with one of these is ready too,
+      for the next read or write to report it. }
+    PollTrouble = 8 + 16 + 32
+    EIntr = 4
+
+{ Milliseconds on the monotonic clock. }
+unsafe function clock(): Integer
+    var ts := Timespec(sec: 0, nsec: 0)
+    _ := clockGettime(1, ts: addr(var ts))
+    return Integer(ts.sec) * 1000 + Integer(ts.nsec) div 1_000_000
+
+{ Ready `milliseconds` after it is made (at once for 0 or less). }
+export function after(milliseconds: Integer): Source
+    return Source(fds: [], events: [], deadline: clock() + max(milliseconds, 0))
+
+{ Ready when one of `fds` can be read without blocking, or is at its end. }
+export function readable(fds: List[Integer]): Source
+    return watching(fds, events: PollIn)
+
+{ Ready when one of `fds` can be written without blocking. }
+export function writable(fds: List[Integer]): Source
+    return watching(fds, events: PollOut)
+
+function watching(fds: List[Integer], events: Integer): Source
+    var all: List[Integer] := []
+    for _ in fds do
+        add(var all, events)
+    return Source(fds: fds, events: all, deadline: -1)
+
+{ Never ready: for a library with nothing to wait on. }
+export function nothing(): Source
+    return Source(fds: [], events: [], deadline: -1)
+
+{ `s`, ready `milliseconds` from now at the latest; a negative time leaves it as it is. }
+export function within(s: Source, milliseconds: Integer): Source
+    if milliseconds < 0 then
+        return s
+    let due := clock() + milliseconds
+    if s.deadline < 0 or due < s.deadline then
+        s.deadline := due
+    return s
+
+{ Ready when one of `sources` is: for a library that waits on several things. }
+export function anyOf(sources: List[Source]): Source
+    var out := nothing()
+    for s in sources do
+        for i := 0 to length(s.fds) - 1 do
+            add(var out.fds, s.fds[i])
+            add(var out.events, s.events[i])
+        if s.deadline >= 0 and (out.deadline < 0 or s.deadline < out.deadline) then
+            out.deadline := s.deadline
+    return out
+
+{ Whether `s` waits for anything: a source that doesn't is never ready. }
+export function isNothing(s: Source): Boolean
+    return length(s.fds) = 0 and s.deadline < 0
+
+{ Waits until at least one of `sources` is ready, and gives the positions of those that
+  are, in order. A signal that interrupts the wait doesn't end it. Gives [] at once if
+  none of them waits for anything, as nothing could end the wait. }
+export unsafe function wait(sources: List[Source]): List[Integer]
+    var count := 0
+    var waits := false
+    for s in sources do
+        count := count + length(s.fds)
+        waits := waits or not isNothing(s)
+    if not waits then
+        return []
+    let block := malloc(CSize(max(count, 1) * 8))
+    assert not isNull(block), "out of memory"
+    let fds := cast[Ptr[UInt64]](block)
+    var k := 0
+    for s in sources do
+        for i := 0 to length(s.fds) - 1 do
+            deref(fds + k) := UInt64(s.fds[i]) or (UInt64(s.events[i]) shl 32)
+            k := k + 1
+    var ready: List[Integer] := []
+    while length(ready) = 0 do
+        var timeout := -1
+        let now := clock()
+        for s in sources do
+            if s.deadline >= 0 then
+                let left := max(s.deadline - now, 0)
+                if timeout < 0 or left < timeout then
+                    timeout := left
+        let r := poll(fds, CSize(count), CInt(timeout))
+        if r < 0 and Integer(deref(errnoLocation())) <> EIntr then
+            free(block)
+            assert false, "poll failed"
+        let after := clock()
+        k := 0
+        for j := 0 to length(sources) - 1 do
+            let s := sources[j]
+            var on := s.deadline >= 0 and s.deadline <= after
+            for i := 0 to length(s.fds) - 1 do
+                let revents := Integer(deref(fds + k) shr 48)
+                if r > 0 and (revents and (s.events[i] or PollTrouble)) <> 0 then
+                    on := true
+                k := k + 1
+            if on then
+                add(var ready, j)
+    free(block)
+    return ready
+
+test "a time is ready when it has come"
+    let start := clock()
+    assert wait([after(30)]) = [0]
+    assert clock() - start >= 30
+    assert wait([after(0)]) = [0] and wait([after(-5)]) = [0]
+
+test "the earliest time wins, and later ones aren't ready"
+    let ready := wait([after(1000), after(10), nothing()])
+    assert ready = [1]
+
+test "nothing to wait for gives nothing"
+    assert wait([]) = [] and wait([nothing(), readable([])]) = []
+    assert isNothing(nothing()) and not isNothing(after(5)) and not isNothing(readable([0]))
+
+test "within puts a time on a source"
+    let s := within(nothing(), milliseconds: 5)
+    assert wait([s]) = [0]
+    let t := within(after(10000), milliseconds: 5)
+    assert wait([t]) = [0]
+    assert isNothing(within(nothing(), milliseconds: -1))
+
+{ A pipe's reading and writing ends. }
+unsafe function newPipe(): List[Integer]
+    var both: UInt64 := 0
+    assert pipe(cast[Ptr[CInt]](addr(var both))) = 0
+    return [Integer(both and $FFFFFFFF), Integer(both shr 32)]
+
+{ Writes one byte to `fd`. }
+unsafe procedure poke(fd: Integer)
+    _ := cWrite(CInt(fd), cast[Pointer](toCString("A")), 1)
+
+test "descriptors are ready to read or write"
+    let ends := newPipe()
+    let r := ends[0]
+    let w := ends[1]
+    assert wait([readable([r]), writable([w])]) = [1]
+    poke(w)
+    assert wait([readable([r]), after(1000)]) = [0]
+    assert wait([anyOf([readable([r]), writable([w])])]) = [0]
+    _ := cClose(CInt(w))
+    _ := cClose(CInt(r))
+
+test "a closed end is ready, for the read to see the end"
+    let ends := newPipe()
+    _ := cClose(CInt(ends[1]))
+    assert wait([readable([ends[0]]), after(1000)]) = [0]
+    _ := cClose(CInt(ends[0]))
+
+test "anyOf takes the earliest time and every descriptor"
+    let s := anyOf([after(5000), after(20), readable([3, 4])])
+    assert s.fds = [3, 4] and s.events = [PollIn, PollIn]
+    assert s.deadline <= clock() + 20

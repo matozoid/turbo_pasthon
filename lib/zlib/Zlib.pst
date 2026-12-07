@@ -1,0 +1,599 @@
+unit Zlib
+
+{ Compression on zlib (`libz.so.1`): deflate and inflate in the zlib, gzip and raw
+  formats, in one call (`compress`, `decompress`) or in parts for large data (a
+  `Deflater` or an `Inflater`, fed with `update` and ended with `finish`), gzip files
+  (`readGzip`, `writeGzip`, or `openGzip` and `createGzip` to read and write them in
+  parts), and zlib's `crc32` and `adler32`. Decompression can be given a largest size,
+  so that a small input that unpacks to gigabytes (a "zip bomb") gives an `Err` instead
+  of using up the memory. `Deflater`, `Inflater`, `GzReader` and `GzWriter` are
+  resource records (SPEC §11.1): what zlib holds for them is freed when the last
+  reference goes. }
+
+uses C, LibC, OS
+
+external "libz.so.1"
+    type
+        { zlib's `z_stream` on x86-64: 112 bytes. }
+        ZStream = record
+            nextIn: Ptr[Byte]
+            availIn: CUInt
+            totalIn: UInt64
+            nextOut: Ptr[Byte]
+            availOut: CUInt
+            totalOut: UInt64
+            msg: CString
+            state: Pointer
+            zalloc: Pointer
+            zfree: Pointer
+            opaque: Pointer
+            dataType: CInt
+            adler: UInt64
+            reserved: UInt64
+    function zlibVersion(): CString
+    function deflateInit2(
+        strm: Ptr[ZStream],
+        level,
+        method,
+        windowBits,
+        memLevel,
+        strategy: CInt,
+        version: CString,
+        size: CInt,
+    ): CInt name "deflateInit2_"
+    function zDeflate(strm: Ptr[ZStream], flush: CInt): CInt name "deflate"
+    function deflateEnd(strm: Ptr[ZStream]): CInt
+    function inflateInit2(
+        strm: Ptr[ZStream],
+        windowBits: CInt,
+        version: CString,
+        size: CInt,
+    ): CInt name "inflateInit2_"
+    function zInflate(strm: Ptr[ZStream], flush: CInt): CInt name "inflate"
+    function inflateEnd(strm: Ptr[ZStream]): CInt
+    function inflateReset(strm: Ptr[ZStream]): CInt
+    function crc32z(crc: UInt64, buf: Ptr[Byte], len: CSize): UInt64 name "crc32_z"
+    function adler32z(adler: UInt64, buf: Ptr[Byte], len: CSize): UInt64 name "adler32_z"
+    function gzopen(path: CString, mode: CString): Pointer
+    function gzread(file: Pointer, buf: Pointer, len: CUInt): CInt
+    function gzwrite(file: Pointer, buf: Pointer, len: CUInt): CInt
+    function gzclose(file: Pointer): CInt
+    function gzerror(file: Pointer, errnum: Ptr[CInt]): CString
+
+type
+    { How compressed data is wrapped. `Zlib` (RFC 1950) has a small header and an
+      Adler-32 check, `Gzip` (RFC 1952) a gzip header and a CRC-32 (as in `.gz` files
+      and HTTP bodies), `Raw` (RFC 1951) neither (as inside zip files). `Detect` only
+      decompresses: it reads `Zlib` or `Gzip`, whichever the data is. }
+    export Format = (Zlib, Gzip, Raw, Detect)
+
+    { Compresses data given in parts. }
+    export Deflater = record
+        strm: Ptr[ZStream]
+        finished: Boolean
+
+    { Decompresses data given in parts. }
+    export Inflater = record
+        strm: Ptr[ZStream]
+        format: Format
+        maxSize: Integer
+        { The bytes given so far. }
+        produced: Integer
+        { Whether the end of the compressed data was reached. }
+        ended: Boolean
+        { The first error, which every later call gives too; "" while there is none. }
+        failure: String
+
+    { A gzip file being read. }
+    export GzReader = record
+        file: Pointer
+
+    { A gzip file being written; `close` ends it. }
+    export GzWriter = record
+        file: Pointer
+
+const
+    NoFlush = CInt(0)
+    Finish = CInt(4)
+    StreamEnd = CInt(1)
+    BufError = CInt(-5)
+    ChunkSize = 65536
+    { What `update` gives for the data past the end of a stream that isn't gzip. }
+    Trailing = CInt(-100)
+    { What `update` gives when the output grows past the largest size. }
+    TooLarge = CInt(-101)
+
+unsafe procedure destroy(var d: Deflater)
+    _ := deflateEnd(d.strm)
+    free(cast[Pointer](d.strm))
+
+unsafe procedure destroy(var i: Inflater)
+    _ := inflateEnd(i.strm)
+    free(cast[Pointer](i.strm))
+
+procedure destroy(var r: GzReader)
+    if not isNull(r.file) then
+        _ := gzclose(r.file)
+
+procedure destroy(var w: GzWriter)
+    if not isNull(w.file) then
+        _ := gzclose(w.file)
+
+function windowBits(format: Format): CInt
+    return case format of
+        Zlib: CInt(15)
+        Gzip: CInt(31)
+        Raw: CInt(-15)
+        Detect: CInt(47)
+
+{ `data` in memory from `malloc`, for C to read; at least one byte, so never null. }
+unsafe function buffer(data: List[Byte]): Ptr[Byte]
+    let n := length(data)
+    let p := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
+    assert not isNull(p), "out of memory"
+    for i := 0 to n - 1 do
+        deref(p + i) := data[i]
+    return p
+
+{ Adds the `count` bytes at `p` to `out`. }
+unsafe procedure append(var out: List[Byte], p: Ptr[Byte], count: Integer)
+    for i := 0 to count - 1 do
+        add(var out, deref(p + i))
+
+{ A cleared `z_stream` in memory that doesn't move, as zlib requires. }
+unsafe function newStream(): Ptr[ZStream]
+    let s := cast[Ptr[ZStream]](calloc(1, 112))
+    assert not isNull(s), "out of memory"
+    return s
+
+{ Runs `deflate` or `inflate` over `data` with `flush`, adding the output to `out`
+  and counting it in `produced`. The result is zlib's last code, `Trailing` if data is
+  left after the end of the stream, or `TooLarge` when `produced` passes `limit` (if
+  it is above 0). For a gzip stream, data after the end is the next member. }
+unsafe function pump(
+    strm: Ptr[ZStream],
+    data: List[Byte],
+    flush: CInt,
+    inflating: Boolean,
+    multiMember: Boolean,
+    var out: List[Byte],
+    var produced: Integer,
+    limit: Integer,
+): CInt
+    let input := buffer(data)
+    let chunk := cast[Ptr[Byte]](malloc(CSize(ChunkSize)))
+    assert not isNull(chunk), "out of memory"
+    deref(strm).nextIn := input
+    deref(strm).availIn := CUInt(length(data))
+    var rc: CInt := 0
+    while true do
+        deref(strm).nextOut := chunk
+        deref(strm).availOut := CUInt(ChunkSize)
+        if inflating then
+            rc := zInflate(strm, flush)
+        else
+            rc := zDeflate(strm, flush)
+        let made := ChunkSize - Integer(deref(strm).availOut)
+        append(var out, chunk, made)
+        inc(var produced, made)
+        if limit > 0 and produced > limit then
+            rc := TooLarge
+            break
+        if rc = StreamEnd and inflating and deref(strm).availIn > 0 then
+            if multiMember then
+                _ := inflateReset(strm)
+                continue
+            rc := Trailing
+            break
+        if rc <> 0 then
+            break
+        if deref(strm).availOut > 0 and flush <> Finish then
+            break
+    deref(strm).nextIn := cast[Ptr[Byte]](0)
+    deref(strm).availIn := 0
+    free(cast[Pointer](input))
+    free(cast[Pointer](chunk))
+    return rc
+
+{ What went wrong, from zlib's code `rc` and its message. }
+unsafe function failure(strm: Ptr[ZStream], rc: CInt, limit: Integer): String
+    if rc = TooLarge then
+        return "the data decompresses to more than {limit} bytes"
+    if rc = Trailing then
+        return "there is data after the end of the compressed data"
+    let msg := deref(strm).msg
+    if not isNull(msg) then
+        return fromCString(msg)
+    return case Integer(rc) of
+        -2: "invalid compression settings"
+        -3: "invalid compressed data"
+        -4: "out of memory"
+        -5: "the compressed data ends early"
+        else: "zlib error {rc}"
+
+{ A compressor. `level` is 0 (none) to 9 (smallest), or -1 for zlib's default (6). }
+export unsafe function deflater(level: Integer := -1, format: Format := Format.Zlib): ref Deflater
+    requires level >= -1 and level <= 9
+    requires format <> Format.Detect
+    let strm := newStream()
+    let rc := deflateInit2(
+        strm,
+        level: CInt(level),
+        method: 8,
+        windowBits: windowBits(format),
+        memLevel: 8,
+        strategy: 0,
+        version: zlibVersion(),
+        size: 112,
+    )
+    assert rc = 0, "deflateInit2 failed"
+    return new(Deflater(strm: strm, finished: false))
+
+{ Compresses the next part of the data. The result is the compressed bytes ready so
+  far, often none: zlib keeps some until `finish`. }
+export unsafe function update(d: ref Deflater, data: List[Byte]): List[Byte]
+    requires not d.finished
+    var out: List[Byte] := []
+    var produced := 0
+    let rc := pump(
+        d.strm,
+        data,
+        flush: NoFlush,
+        inflating: false,
+        multiMember: false,
+        out: var out,
+        produced: var produced,
+        limit: 0,
+    )
+    assert rc = 0 or rc = BufError, "deflate failed"
+    return out
+
+{ Compresses the last part of the data and ends the compressed data. The result is
+  the rest of the compressed bytes. The deflater can't be used after it. }
+export unsafe function finish(d: ref Deflater, data: List[Byte] := []): List[Byte]
+    requires not d.finished
+    var out: List[Byte] := []
+    var produced := 0
+    let rc := pump(
+        d.strm,
+        data,
+        flush: Finish,
+        inflating: false,
+        multiMember: false,
+        out: var out,
+        produced: var produced,
+        limit: 0,
+    )
+    assert rc = StreamEnd, "deflate failed"
+    d.finished := true
+    return out
+
+{ A decompressor. With `maxSize` above 0, decompressing more than that many bytes in
+  all is an error. Data after the end of the compressed data is an error too, except
+  with `Gzip` and `Detect`: there it is read as the next member of a gzip file, as
+  `gunzip` reads it. }
+export unsafe function inflater(
+    format: Format := Format.Detect,
+    maxSize: Integer := 0,
+): ref Inflater
+    let strm := newStream()
+    let rc := inflateInit2(strm, windowBits(format), version: zlibVersion(), size: 112)
+    assert rc = 0, "inflateInit2 failed"
+    return new(Inflater(
+        strm: strm,
+        format: format,
+        maxSize: maxSize,
+        produced: 0,
+        ended: false,
+        failure: "",
+    ))
+
+{ Decompresses the next part of the data. The result is the bytes it gives, or the
+  error: invalid data, data after the end, or more than the largest size. After an
+  error every call gives it again. }
+export unsafe function update(i: ref Inflater, data: List[Byte]): Result[List[Byte], String]
+    if i.failure <> "" then
+        return Err(i.failure)
+    var out: List[Byte] := []
+    if length(data) = 0 then
+        return Ok(out)
+    if i.ended and i.format <> Format.Gzip and i.format <> Format.Detect then
+        i.failure := failure(i.strm, Trailing, i.maxSize)
+        return Err(i.failure)
+    if i.ended then
+        _ := inflateReset(i.strm)
+        i.ended := false
+    var produced := i.produced
+    let rc := pump(
+        i.strm,
+        data,
+        flush: NoFlush,
+        inflating: true,
+        multiMember: i.format = Format.Gzip or i.format = Format.Detect,
+        out: var out,
+        produced: var produced,
+        limit: i.maxSize,
+    )
+    i.produced := produced
+    if rc = StreamEnd then
+        i.ended := true
+    else if rc <> 0 and rc <> BufError then
+        i.failure := failure(i.strm, rc, i.maxSize)
+        return Err(i.failure)
+    return Ok(out)
+
+{ Decompresses the last part of the data, and checks that the compressed data ended
+  there. }
+export unsafe function finish(i: ref Inflater, data: List[Byte] := []): Result[List[Byte], String]
+    let out := try update(i, data)
+    if not i.ended then
+        i.failure := "the compressed data ends early"
+        return Err(i.failure)
+    return Ok(out)
+
+{ Whether the decompressor has reached the end of the compressed data. }
+export function ended(i: ref Inflater): Boolean
+    return i.ended
+
+{ The number of bytes the decompressor has given so far. }
+export function produced(i: ref Inflater): Integer
+    return i.produced
+
+{ `data` compressed. `level` is 0 (none) to 9 (smallest), or -1 for zlib's default
+  (6). }
+export function compress(
+    data: List[Byte],
+    level: Integer := -1,
+    format: Format := Format.Zlib,
+): List[Byte]
+    requires level >= -1 and level <= 9
+    requires format <> Format.Detect
+    return finish(deflater(level, format), data)
+
+{ `data` decompressed: the error says why it can't be, and with `maxSize` above 0 the
+  result may be at most that many bytes. }
+export function decompress(
+    data: List[Byte],
+    format: Format := Format.Detect,
+    maxSize: Integer := 0,
+): Result[List[Byte], String]
+    return finish(inflater(format, maxSize), data)
+
+{ C's message for the last error of a gzip file. }
+unsafe function gzFailure(file: Pointer): String
+    var code: CInt := 0
+    let msg := gzerror(file, addr(var code))
+    if code = -1 then
+        return fromCString(strerror(deref(errnoLocation())))
+    if isNull(msg) then
+        return "zlib error {code}"
+    return fromCString(msg)
+
+{ Opens the gzip file `path` for reading. A file that isn't gzip reads as it is. }
+export unsafe function openGzip(path: String): Result[ref GzReader, String]
+    let file := gzopen(toCString(path), mode: toCString("rb"))
+    if isNull(file) then
+        return Err("{path}: {fromCString(strerror(deref(errnoLocation())))}")
+    return Ok(new(GzReader(file: file)))
+
+{ Up to `count` decompressed bytes from the file; none at its end. }
+export unsafe function read(
+    r: ref GzReader,
+    count: Integer := ChunkSize,
+): Result[List[Byte], String]
+    requires count > 0 and count <= $7FFFFFFF
+    let buf := cast[Ptr[Byte]](malloc(CSize(count)))
+    assert not isNull(buf), "out of memory"
+    let n := gzread(r.file, buf: cast[Pointer](buf), len: CUInt(count))
+    var out: List[Byte] := []
+    if n < 0 then
+        free(cast[Pointer](buf))
+        return Err(gzFailure(r.file))
+    append(var out, buf, Integer(n))
+    free(cast[Pointer](buf))
+    return Ok(out)
+
+{ The decompressed contents of the gzip file `path` (a file that isn't gzip as it
+  is). With `maxSize` above 0, more than that many bytes is an error. }
+export function readGzip(path: String, maxSize: Integer := 0): Result[List[Byte], String]
+    let r := try openGzip(path)
+    var all: List[Byte] := []
+    while true do
+        let part := try read(r)
+        if length(part) = 0 then
+            break
+        all := concat(all, part)
+        if maxSize > 0 and length(all) > maxSize then
+            return Err("{path}: the data decompresses to more than {maxSize} bytes")
+    return Ok(all)
+
+{ Creates (or empties) the gzip file `path` for writing, compressing at `level` (1 to
+  9). }
+export unsafe function createGzip(path: String, level: Integer := 6): Result[ref GzWriter, String]
+    requires level >= 1 and level <= 9
+    let file := gzopen(toCString(path), mode: toCString("wb{level}"))
+    if isNull(file) then
+        return Err("{path}: {fromCString(strerror(deref(errnoLocation())))}")
+    return Ok(new(GzWriter(file: file)))
+
+{ Compresses `data` into the file. The result is the number of bytes taken. }
+export unsafe function write(w: ref GzWriter, data: List[Byte]): Result[Integer, String]
+    requires not isNull(w.file)
+    if length(data) = 0 then
+        return Ok(0)
+    let buf := buffer(data)
+    let n := gzwrite(w.file, buf: cast[Pointer](buf), len: CUInt(length(data)))
+    free(cast[Pointer](buf))
+    if n <= 0 then
+        return Err(gzFailure(w.file))
+    return Ok(Integer(n))
+
+{ Ends the compressed data and closes the file. Only then is all of it written. }
+export unsafe function close(w: ref GzWriter): Result[Integer, String]
+    requires not isNull(w.file)
+    let rc := gzclose(w.file)
+    w.file := cast[Pointer](0)
+    if rc <> 0 then
+        if rc = -1 then
+            return Err(fromCString(strerror(deref(errnoLocation()))))
+        return Err("zlib error {rc} closing the file")
+    return Ok(0)
+
+{ Writes `data` compressed to the gzip file `path`. }
+export function writeGzip(
+    path: String,
+    data: List[Byte],
+    level: Integer := 6,
+): Result[Integer, String]
+    requires level >= 1 and level <= 9
+    let w := try createGzip(path, level)
+    _ := try write(w, data)
+    return close(w)
+
+{ The CRC-32 of `data` (as gzip and zip use it), continuing from `crc`, the CRC-32
+  of the data before it. }
+export unsafe function crc32(data: List[Byte], crc: Integer := 0): Integer
+    requires crc >= 0 and crc <= $FFFFFFFF
+    let buf := buffer(data)
+    let r := crc32z(UInt64(crc), buf, len: CSize(length(data)))
+    free(cast[Pointer](buf))
+    return Integer(r)
+
+{ The Adler-32 of `data` (as zlib's format uses it), continuing from `adler`, the
+  Adler-32 of the data before it. }
+export unsafe function adler32(data: List[Byte], adler: Integer := 1): Integer
+    requires adler >= 0 and adler <= $FFFFFFFF
+    let buf := buffer(data)
+    let r := adler32z(UInt64(adler), buf, len: CSize(length(data)))
+    free(cast[Pointer](buf))
+    return Integer(r)
+
+{ The bytes of a text, for the tests. }
+function textBytes(s: String): List[Byte]
+    var out: List[Byte] := []
+    for c in s do
+        add(var out, Byte(ord(c)))
+    return out
+
+{ The bytes of `xs` from `start` up to `stop`, for the tests. }
+function cut(xs: List[Byte], start, stop: Integer): List[Byte]
+    var out: List[Byte] := []
+    for i := start to stop - 1 do
+        add(var out, xs[i])
+    return out
+
+{ `count` bytes that compress well. }
+function sample(count: Integer): List[Byte]
+    var out: List[Byte] := []
+    for i := 0 to count - 1 do
+        add(var out, Byte(i mod 7 + i div 1000 mod 50))
+    return out
+
+test "compress and decompress give the data back, in each format"
+    let data := sample(100000)
+    for format in [Format.Zlib, Format.Gzip, Format.Raw] do
+        let packed := compress(data, 9, format)
+        assert length(packed) < length(data) div 10
+        assert decompress(packed, format) = Ok(data)
+    assert decompress(compress(data, format: Format.Gzip)) = Ok(data)
+    assert decompress(compress(data)) = Ok(data)
+    assert decompress(compress([])) = Ok([])
+    assert length(compress(data, 0)) > length(data)
+
+test "gzip data starts with its magic number"
+    let packed := compress(textBytes("hello"), format: Format.Gzip)
+    assert packed[0] = $1F and packed[1] = $8B
+
+test "invalid, truncated and trailing data are errors"
+    let packed := compress(sample(5000))
+    assert decompress(textBytes("not compressed")).isErr()
+    assert decompress(cut(packed, 0, length(packed) - 3)) = Err("the compressed data ends early")
+    let trailing := decompress(concat(packed, textBytes("abc")), Format.Zlib)
+    assert decompress(concat(packed, textBytes("abc"))).isErr()
+    assert trailing = Err("there is data after the end of the compressed data")
+    assert decompress(packed, Format.Gzip).isErr()
+
+test "decompression stops at the largest size"
+    let bomb := compress(sample(10000000), 9)
+    assert length(bomb) < 200000
+    let r := decompress(bomb, maxSize: 1000000)
+    assert r = Err("the data decompresses to more than 1000000 bytes")
+    assert length(decompress(bomb, maxSize: 10000000).get()) = 10000000
+
+test "concatenated gzip members read as one"
+    let a := compress(textBytes("one "), format: Format.Gzip)
+    let b := compress(textBytes("two"), format: Format.Gzip)
+    assert decompress(concat(a, b)) = Ok(textBytes("one two"))
+    assert decompress(concat(a, b), Format.Gzip) = Ok(textBytes("one two"))
+
+test "a stream compresses and decompresses in parts"
+    let data := sample(300000)
+    let d := deflater(6, Format.Gzip)
+    var packed: List[Byte] := []
+    var at := 0
+    while at < length(data) do
+        packed := concat(packed, update(d, cut(data, at, min(at + 7777, length(data)))))
+        inc(var at, 7777)
+    packed := concat(packed, finish(d))
+    assert decompress(packed) = Ok(data)
+    let i := inflater(Format.Gzip)
+    var out: List[Byte] := []
+    at := 0
+    while at < length(packed) do
+        let part := cut(packed, at, min(at + 1000, length(packed)))
+        out := concat(out, update(i, part).get())
+        inc(var at, 1000)
+    assert ended(i) and produced(i) = length(data)
+    assert finish(i) = Ok([])
+    assert out = data
+
+test "a stream that ends early is an error at finish"
+    let packed := compress(sample(1000))
+    let i := inflater()
+    _ := update(i, cut(packed, 0, 10)).get()
+    assert not ended(i)
+    assert finish(i).isErr()
+    assert update(i, textBytes("x")).isErr()
+
+test "a stream stops at the largest size"
+    let i := inflater(maxSize: 50000)
+    let packed := compress(sample(200000))
+    assert update(i, packed).isErr()
+
+test "gzip files are written and read"
+    let dir := tempDir().get()
+    let path := "{dir}/data.gz"
+    let data := sample(200000)
+    assert writeGzip(path, data, 9) = Ok(0)
+    assert readGzip(path) = Ok(data)
+    assert readGzip(path, maxSize: 1000).isErr()
+    let w := createGzip("{dir}/parts.gz").get()
+    _ := write(w, textBytes("part one, ")).get()
+    _ := write(w, textBytes("part two")).get()
+    assert close(w) = Ok(0)
+    let r := openGzip("{dir}/parts.gz").get()
+    assert read(r, 4) = Ok(textBytes("part"))
+    assert read(r) = Ok(textBytes(" one, part two"))
+    assert read(r) = Ok([])
+    assert readGzip("{dir}/none.gz").isErr()
+    assert createGzip("{dir}/no/such.gz").isErr()
+    _ := removeFile(path)
+    _ := removeFile("{dir}/parts.gz")
+    _ := removeDir(dir)
+
+test "a gzip writer that isn't closed is closed when dropped"
+    let dir := tempDir().get()
+    let path := "{dir}/dropped.gz"
+    let w := createGzip(path).get()
+    _ := write(w, textBytes("kept")).get()
+    _ := removeFile(path)
+    _ := removeDir(dir)
+
+test "crc32 and adler32 give zlib's checks"
+    assert crc32(textBytes("123456789")) = $CBF43926
+    assert adler32(textBytes("Wikipedia")) = $11E60398
+    assert crc32([]) = 0 and adler32([]) = 1
+    let part := crc32(textBytes("12345"))
+    assert crc32(textBytes("6789"), part) = $CBF43926
+    let a := adler32(textBytes("Wiki"))
+    assert adler32(textBytes("pedia"), a) = $11E60398

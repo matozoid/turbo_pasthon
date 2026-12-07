@@ -410,6 +410,8 @@ export function headOf(a: Analysis, sym: ref Symbol): String
             if u.path = sym.file then
                 kind := u.parsed.file.kind
     var head := "{kind} {sym.name}"
+    if sym.kind = Kind.AnnotationSym and sym.file = "" then
+        return "annotation deprecated(message: String := \"\")"
     case sym.node of
         Routine(r):
             head := sub(a.texts[sym.file], r.sig.span.start, end: r.sig.span.end)
@@ -423,6 +425,8 @@ export function headOf(a: Analysis, sym: ref Symbol): String
             head := "const {firstLine(a, sym.file, d.span)}"
         FieldDecl(d):
             head := "field {firstLine(a, sym.file, d.span)}"
+        AnnotationDecl(d):
+            head := firstLine(a, sym.file, d.span)
         else:
             if a.checked.env is Some(env) then
                 if get(env.symTypes, sym.id) is Some(t) then
@@ -727,8 +731,41 @@ export function docOf(sym: ref Symbol): Option[String]
             return d.doc
         FieldDecl(d):
             return d.doc
+        AnnotationDecl(d):
+            return d.doc
         else:
+            if sym.kind = Kind.AnnotationSym and sym.name = "deprecated" then
+                return Some("Known to the compiler: a use of what it is on, from another file, is warning W0804, with the message.")
             return None
+
+{ The annotations on the declaration of `sym` (SPEC §5.3). }
+export function annotationsOf(a: Analysis, sym: ref Symbol): List[Annotation]
+    case sym.node of
+        Routine(r):
+            return r.sig.annotations
+        ExternDecl(e):
+            return e.sig.annotations
+        Signature(g):
+            return g.annotations
+        TypeDecl(d):
+            return d.annotations
+        ConstDecl(d):
+            return d.annotations
+        FieldDecl(d):
+            return d.annotations
+        Param(p):
+            return p.annotations
+        SourceFile(f):
+            return f.annotations
+        else:
+            if sym.kind <> Kind.EnumMember or a.checked.env.isNone() then
+                return []
+            if get(a.checked.env.get().owner, sym.id) is Some(o) and o.node is TypeDecl(d) then
+                if d.body is EnumType(e) then
+                    for i := 0 to length(e.memberAnnotations) - 1 do
+                        if e.members[i].name = sym.name then
+                            return e.memberAnnotations[i]
+            return []
 
 { The signature of calling a routine or constructing a record. }
 function callSig(env: ref Env, sym: ref Symbol): Option[Sig]
@@ -982,6 +1019,8 @@ procedure names(var c: Completions, a: Analysis, path: String, offset: Integer)
             for sym in syms do
                 if sym.exported then
                     offer(var c, a, sym: sym, rank: "2")
+    if inside.isNone() then
+        annotationNames(var c, a, path: path)
     for word, _ in keywords() do
         if startsWith(word, prefix: c.prefix) and not (word in c.seen) then
             add(var c.seen, word)
@@ -992,6 +1031,29 @@ procedure names(var c: Completions, a: Analysis, path: String, offset: Integer)
                 detail: "",
                 sortText: "3{word}",
             ))
+
+{ The annotations the document can put on its declarations (SPEC §5.3): its own, those
+  its units export, and `deprecated`. }
+procedure annotationNames(var c: Completions, a: Analysis, path: String)
+    for u in a.checked.resolved.units do
+        if u.path = path then
+            for _, sym in u.annotations do
+                offer(var c, a, sym: sym, rank: "2")
+    for u in usedUnits(a, path) do
+        for _, sym in u.annotations do
+            if sym.exported then
+                offer(var c, a, sym: sym, rank: "2")
+    if get(a.checked.resolved.checker.builtinAnnotations, "deprecated") is Some(d) then
+        offer(var c, a, sym: d, rank: "2")
+    else if startsWith("deprecated", prefix: c.prefix) and not ("deprecated" in c.seen) then
+        add(var c.seen, "deprecated")
+        add(var c.items, Candidate(
+            label: "deprecated",
+            kind: "annotation",
+            lspKind: 6,
+            detail: "annotation deprecated(message: String := \"\")",
+            sortText: "2deprecated",
+        ))
 
 function completion(s: Server, path: String, params: JValue): String
     let text := get(s.texts, path)

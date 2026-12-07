@@ -1,7 +1,7 @@
 unit Collections
 
-{ Collections beyond `List`, `Map` and `Set`: a double-ended queue, a priority queue, and a
-  map kept in key order. }
+{ Collections beyond `List`, `Map` and `Set`: a double-ended queue, a priority queue, a
+  map and a set kept in key order, and binary search in a sorted list. }
 
 type
     { A ring buffer: element `i` is at `items[(head + i) mod length(items)]`, for `i` below
@@ -22,15 +22,44 @@ type
         items: List[T]
         less: function(T, T): Boolean
 
-    { A map whose keys stay in ascending order: `keys[i]` maps to `values[i]`. Finding a key
-      takes O(log n) steps; `put` and `remove` move the entries after it, O(n). }
-    export SortedMap[K: Ordered, V] = record
+    { Some entries of a sorted map, in ascending key order: `keys[i]` maps to `values[i]`. }
+    Chunk[K, V] = record
         keys: List[K]
         values: List[V]
 
+    { A map whose keys stay in ascending order, kept as a B-tree of two levels: a list of
+      chunks, none empty and none longer than `ChunkMax`, each key of a chunk below those
+      of the next. Finding a key is a binary search over the chunks' last keys and then
+      in one chunk; `put` and `remove` move at most `ChunkMax` entries in the chunk, and
+      the chunks after it when one splits or goes. }
+    export SortedMap[K: Ordered, V] = record
+        chunks: List[Chunk[K, V]]
+        count: Integer
+
+    { The entries from chunk `chunk`, position `pos`, up to but not including those at
+      `endChunk`, `endPos`. A position past a chunk's end is that of the next chunk's first
+      entry, `(length(chunks), 0)` the end of the map. }
     export SortedMapIter[K: Ordered, V] = record
         source: SortedMap[K, V]
+        chunk: Integer
         pos: Integer
+        endChunk: Integer
+        endPos: Integer
+
+    export SortedKeyIter[K: Ordered, V] = record
+        entries: SortedMapIter[K, V]
+
+    { A set whose elements stay in ascending order: a sorted map to nothing in particular. }
+    export SortedSet[T: Ordered] = record
+        map: SortedMap[T, Boolean]
+
+    { Where an entry is in a sorted map: see `SortedMapIter`. }
+    Place = record
+        chunk: Integer
+        pos: Integer
+
+const
+    ChunkMax = 128
 
 { ---------------------------------------------------------------------- deques }
 
@@ -210,105 +239,328 @@ procedure swap[T](var xs: List[T], i, j: Integer)
     xs[i] := xs[j]
     xs[j] := x
 
-{ ---------------------------------------------------------------- sorted maps }
+{ ------------------------------------------------------------- binary search }
 
-{ An empty map. }
-export function sortedMap[K: Ordered, V](): SortedMap[K, V]
-    return SortedMap(keys: [], values: [])
-
-{ The position of the first key that isn't below `key`. }
-function search[K: Ordered, V](m: SortedMap[K, V], key: K): Integer
+{ The position of the first element of the sorted `xs` that isn't below `x`, or
+  `length(xs)`: where `x` goes to keep `xs` sorted, before the elements equal to it.
+  O(log n). }
+export function lowerBound[T: Ordered](xs: List[T], x: T): Integer
     var lo := 0
-    var hi := length(m.keys)
+    var hi := length(xs)
     while lo < hi do
         let mid := (lo + hi) div 2
-        if m.keys[mid] < key then
+        if xs[mid] < x then
             lo := mid + 1
         else
             hi := mid
     return lo
 
-{ Whether `key` is at position `i`. }
-function at[K: Ordered, V](m: SortedMap[K, V], i: Integer, key: K): Boolean
-    return i < length(m.keys) and m.keys[i] = key
+{ The position of the first element of the sorted `xs` above `x`, or `length(xs)`: where
+  `x` goes to keep `xs` sorted, after the elements equal to it. O(log n). }
+export function upperBound[T: Ordered](xs: List[T], x: T): Integer
+    var lo := 0
+    var hi := length(xs)
+    while lo < hi do
+        let mid := (lo + hi) div 2
+        if xs[mid] <= x then
+            lo := mid + 1
+        else
+            hi := mid
+    return lo
+
+{ The position of an element of the sorted `xs` equal to `x`, the first if there are
+  several, if any. O(log n). }
+export function binarySearch[T: Ordered](xs: List[T], x: T): Option[Integer]
+    let i := lowerBound(xs, x)
+    if i < length(xs) and xs[i] = x then
+        return Some(i)
+    return None
+
+{ ---------------------------------------------------------------- sorted maps }
+
+{ An empty map. }
+export function sortedMap[K: Ordered, V](): SortedMap[K, V]
+    return SortedMap(chunks: [], count: 0)
 
 { Number of entries. }
 export function length[K: Ordered, V](m: SortedMap[K, V]): Integer
-    return length(m.keys)
+    return m.count
 
-{ Sets the value of `key`, adding it if it is missing. }
+{ The place of the first key that isn't below `key`, or with `after`, that is above it. }
+function seek[K: Ordered, V](m: SortedMap[K, V], key: K, after: Boolean): Place
+    var lo := 0
+    var hi := length(m.chunks)
+    while lo < hi do
+        let mid := (lo + hi) div 2
+        let top := m.chunks[mid].keys[length(m.chunks[mid].keys) - 1]
+        if top < key or (after and top = key) then
+            lo := mid + 1
+        else
+            hi := mid
+    if lo = length(m.chunks) then
+        return Place(chunk: lo, pos: 0)
+    let keys := m.chunks[lo].keys
+    return Place(chunk: lo, pos: if after then upperBound(keys, key) else lowerBound(keys, key))
+
+{ The place after the last entry. }
+function endOf[K: Ordered, V](m: SortedMap[K, V]): Place
+    return Place(chunk: length(m.chunks), pos: 0)
+
+{ Whether the entry at `p` has key `key`. }
+function holds[K: Ordered, V](m: SortedMap[K, V], p: Place, key: K): Boolean
+    return p.chunk < length(m.chunks) and m.chunks[p.chunk].keys[p.pos] = key
+
+{ The entry at `p`, which must be one. }
+function entryAt[K: Ordered, V](m: SortedMap[K, V], p: Place): Entry[K, V]
+    let c := m.chunks[p.chunk]
+    return Entry(key: c.keys[p.pos], value: c.values[p.pos])
+
+{ Sets the value of `key`, adding it if it is missing. O(log n + ChunkMax), and more
+  when a chunk splits: once in `ChunkMax / 2` additions at most. }
 export procedure put[K: Ordered, V](var m: SortedMap[K, V], key: K, value: V)
-    let i := search(m, key)
-    if at(m, i, key) then
-        m.values[i] := value
-    else
-        insert(var m.keys, i, x: key)
-        insert(var m.values, i, x: value)
+    var p := seek(m, key, after: false)
+    if holds(m, p, key) then
+        m.chunks[p.chunk].values[p.pos] := value
+        return
+    if length(m.chunks) = 0 then
+        add(var m.chunks, Chunk(keys: [key], values: [value]))
+        m.count := 1
+        return
+    if p.chunk = length(m.chunks) then
+        p := Place(chunk: p.chunk - 1, pos: length(m.chunks[p.chunk - 1].keys))
+    insert(var m.chunks[p.chunk].keys, p.pos, x: key)
+    insert(var m.chunks[p.chunk].values, p.pos, x: value)
+    inc(var m.count)
+    if length(m.chunks[p.chunk].keys) > ChunkMax then
+        split(var m.chunks, p.chunk)
 
-{ The value of `key`, if present. }
+{ Splits chunk `c` into two halves. }
+procedure split[K, V](var chunks: List[Chunk[K, V]], c: Integer)
+    let n := length(chunks[c].keys)
+    var high := Chunk[K, V](keys: [], values: [])
+    for i := n div 2 to n - 1 do
+        add(var high.keys, chunks[c].keys[i])
+        add(var high.values, chunks[c].values[i])
+    while length(chunks[c].keys) > n div 2 do
+        removeLast(var chunks[c].keys)
+        removeLast(var chunks[c].values)
+    insert(var chunks, c + 1, x: high)
+
+{ Moves the entries of chunk `c + 1` to the end of chunk `c`. }
+procedure merge[K, V](var chunks: List[Chunk[K, V]], c: Integer)
+    let following := chunks[c + 1]
+    for i := 0 to length(following.keys) - 1 do
+        add(var chunks[c].keys, following.keys[i])
+        add(var chunks[c].values, following.values[i])
+    remove(var chunks, c + 1)
+
+{ The value of `key`, if present. O(log n). }
 export function get[K: Ordered, V](m: SortedMap[K, V], key: K): Option[V]
-    let i := search(m, key)
-    if at(m, i, key) then
-        return Some(m.values[i])
+    let p := seek(m, key, after: false)
+    if holds(m, p, key) then
+        return Some(m.chunks[p.chunk].values[p.pos])
     return None
 
 { The value of `key`, or `default` if it is missing. }
 export function getOr[K: Ordered, V](m: SortedMap[K, V], key: K, default: V): V
-    let i := search(m, key)
-    if at(m, i, key) then
-        return m.values[i]
+    let p := seek(m, key, after: false)
+    if holds(m, p, key) then
+        return m.chunks[p.chunk].values[p.pos]
     return default
 
 { Whether `key` is present. }
 export function hasKey[K: Ordered, V](m: SortedMap[K, V], key: K): Boolean
-    return at(m, search(m, key), key)
+    return holds(m, seek(m, key, after: false), key)
 
-{ Removes `key`, if present. }
+{ `key in m`: whether `key` is present. }
+operator function contains[K: Ordered, V](m: SortedMap[K, V], key: K): Boolean
+    return hasKey(m, key)
+
+{ Removes `key`, if present. O(log n + ChunkMax), and more when a chunk goes. }
 export procedure remove[K: Ordered, V](var m: SortedMap[K, V], key: K)
-    let i := search(m, key)
-    if at(m, i, key) then
-        remove(var m.keys, i)
-        remove(var m.values, i)
+    let p := seek(m, key, after: false)
+    if not holds(m, p, key) then
+        return
+    remove(var m.chunks[p.chunk].keys, p.pos)
+    remove(var m.chunks[p.chunk].values, p.pos)
+    dec(var m.count)
+    let n := length(m.chunks[p.chunk].keys)
+    if n = 0 then
+        remove(var m.chunks, p.chunk)
+    else if p.chunk + 1 < length(m.chunks) and n + length(m.chunks[p.chunk + 1].keys) <= ChunkMax div 2 then
+        merge(var m.chunks, p.chunk)
 
 { The keys, in ascending order. }
 export function keys[K: Ordered, V](m: SortedMap[K, V]): List[K]
-    return m.keys
+    var out: List[K] := []
+    for c in m.chunks do
+        for k in c.keys do
+            add(var out, k)
+    return out
 
 { The values, in the order of their keys. }
 export function values[K: Ordered, V](m: SortedMap[K, V]): List[V]
-    return m.values
+    var out: List[V] := []
+    for c in m.chunks do
+        for v in c.values do
+            add(var out, v)
+    return out
+
+{ The entry with the smallest key, if any. }
+export function first[K: Ordered, V](m: SortedMap[K, V]): Option[Entry[K, V]]
+    if m.count = 0 then
+        return None
+    return Some(entryAt(m, Place(chunk: 0, pos: 0)))
+
+{ The entry with the largest key, if any. }
+export function last[K: Ordered, V](m: SortedMap[K, V]): Option[Entry[K, V]]
+    if m.count = 0 then
+        return None
+    let c := length(m.chunks) - 1
+    return Some(entryAt(m, Place(chunk: c, pos: length(m.chunks[c].keys) - 1)))
 
 { The smallest key, if any. }
 export function firstKey[K: Ordered, V](m: SortedMap[K, V]): Option[K]
-    if length(m.keys) = 0 then
-        return None
-    return Some(m.keys[0])
+    return if first(m) is Some(e) then e.key
 
 { The largest key, if any. }
 export function lastKey[K: Ordered, V](m: SortedMap[K, V]): Option[K]
-    if length(m.keys) = 0 then
-        return None
-    return Some(m.keys[length(m.keys) - 1])
+    return if last(m) is Some(e) then e.key
 
-{ The entries, in ascending key order. }
+{ The entries from `start` up to `stop`, none if `stop` comes first. }
+function span[K: Ordered, V](m: SortedMap[K, V], start, stop: Place): SortedMapIter[K, V]
+    var it := SortedMapIter(
+        source: m,
+        chunk: start.chunk,
+        pos: start.pos,
+        endChunk: stop.chunk,
+        endPos: stop.pos,
+    )
+    if stop.chunk < start.chunk or (stop.chunk = start.chunk and stop.pos < start.pos) then
+        it.endChunk := start.chunk
+        it.endPos := start.pos
+    return it
+
+{ The entries, in ascending key order: `for e in entries(m)`. }
 export function entries[K: Ordered, V](m: SortedMap[K, V]): SortedMapIter[K, V]
-    return SortedMapIter(source: m, pos: 0)
+    return span(m, Place(chunk: 0, pos: 0), stop: endOf(m))
+
+{ The entries with a key from `key` up, in ascending key order. }
+export function entriesFrom[K: Ordered, V](m: SortedMap[K, V], key: K): SortedMapIter[K, V]
+    return span(m, seek(m, key, after: false), stop: endOf(m))
+
+{ The entries with a key below `key`, in ascending key order. }
+export function entriesBelow[K: Ordered, V](m: SortedMap[K, V], key: K): SortedMapIter[K, V]
+    return span(m, Place(chunk: 0, pos: 0), stop: seek(m, key, after: false))
+
+{ The entries with a key up to `key`, itself included, in ascending key order. }
+export function entriesUpTo[K: Ordered, V](m: SortedMap[K, V], key: K): SortedMapIter[K, V]
+    return span(m, Place(chunk: 0, pos: 0), stop: seek(m, key, after: true))
+
+{ The entries with a key from `low` up to but not including `high`, in ascending key
+  order. }
+export function entriesBetween[K: Ordered, V](m: SortedMap[K, V], low, high: K): SortedMapIter[K, V]
+    return span(m, seek(m, low, after: false), stop: seek(m, high, after: false))
 
 export function next[K: Ordered, V](var it: SortedMapIter[K, V]): Option[Entry[K, V]]
-    if it.pos >= length(it.source.keys) then
+    if it.chunk > it.endChunk or (it.chunk = it.endChunk and it.pos >= it.endPos) then
         return None
+    let e := entryAt(it.source, Place(chunk: it.chunk, pos: it.pos))
     inc(var it.pos)
-    return Some(Entry(key: it.source.keys[it.pos - 1], value: it.source.values[it.pos - 1]))
+    if it.pos = length(it.source.chunks[it.chunk].keys) then
+        inc(var it.chunk)
+        it.pos := 0
+    return Some(e)
+
+{ The keys, in ascending order: `for k in m`. }
+export function iter[K: Ordered, V](m: SortedMap[K, V]): SortedKeyIter[K, V]
+    return SortedKeyIter(entries: entries(m))
+
+export function next[K: Ordered, V](var it: SortedKeyIter[K, V]): Option[K]
+    return if next(var it.entries) is Some(e) then e.key
 
 { The entries as `[k: v]`, in ascending key order; `[:]` when empty. }
 export function toString[K: Ordered + Printable, V: Printable](m: SortedMap[K, V]): String
-    if length(m.keys) = 0 then
+    if m.count = 0 then
         return "[:]"
-    var out := "["
-    for i := 0 to length(m.keys) - 1 do
-        if i > 0 then
+    var out := ""
+    for e in entries(m) do
+        if out <> "" then
             out := "{out}, "
-        out := "{out}{m.keys[i]}: {m.values[i]}"
+        out := "{out}{e.key}: {e.value}"
+    return "[{out}]"
+
+{ `a = b`: the same keys with equal values. }
+operator function equals[K: Ordered, V: Equatable](a, b: SortedMap[K, V]): Boolean
+    return a.count = b.count and keys(a) = keys(b) and values(a) = values(b)
+
+operator procedure hash[K: Ordered + Hashable, V: Hashable](var h: Hasher, m: SortedMap[K, V])
+    combine(var h, m.count)
+    for e in entries(m) do
+        combine(var h, e.key)
+        combine(var h, e.value)
+
+{ ---------------------------------------------------------------- sorted sets }
+
+{ An empty set. }
+export function sortedSet[T: Ordered](): SortedSet[T]
+    return SortedSet(map: sortedMap[T, Boolean]())
+
+{ Number of elements. }
+export function length[T: Ordered](s: SortedSet[T]): Integer
+    return s.map.count
+
+{ Adds `x`, if it isn't there yet. O(log n + ChunkMax), as `put` on a sorted map. }
+export procedure add[T: Ordered](var s: SortedSet[T], x: T)
+    put(var s.map, x, true)
+
+{ Removes `x`, if present. }
+export procedure remove[T: Ordered](var s: SortedSet[T], x: T)
+    remove(var s.map, x)
+
+{ `x in s`: whether `x` is an element. O(log n). }
+operator function contains[T: Ordered](s: SortedSet[T], x: T): Boolean
+    return hasKey(s.map, x)
+
+{ The smallest element, if any. }
+export function first[T: Ordered](s: SortedSet[T]): Option[T]
+    return firstKey(s.map)
+
+{ The largest element, if any. }
+export function last[T: Ordered](s: SortedSet[T]): Option[T]
+    return lastKey(s.map)
+
+{ The elements, in ascending order: `for x in s`. }
+export function iter[T: Ordered](s: SortedSet[T]): SortedKeyIter[T, Boolean]
+    return iter(s.map)
+
+{ The elements from `x` up, in ascending order. }
+export function elementsFrom[T: Ordered](s: SortedSet[T], x: T): SortedKeyIter[T, Boolean]
+    return SortedKeyIter(entries: entriesFrom(s.map, x))
+
+{ The elements below `x`, in ascending order. }
+export function elementsBelow[T: Ordered](s: SortedSet[T], x: T): SortedKeyIter[T, Boolean]
+    return SortedKeyIter(entries: entriesBelow(s.map, x))
+
+{ The elements up to `x`, itself included, in ascending order. }
+export function elementsUpTo[T: Ordered](s: SortedSet[T], x: T): SortedKeyIter[T, Boolean]
+    return SortedKeyIter(entries: entriesUpTo(s.map, x))
+
+{ The elements from `low` up to but not including `high`, in ascending order. }
+export function elementsBetween[T: Ordered](s: SortedSet[T], low, high: T): SortedKeyIter[T, Boolean]
+    return SortedKeyIter(entries: entriesBetween(s.map, low, high))
+
+{ The elements, in ascending order. }
+export function toList[T: Ordered](s: SortedSet[T]): List[T]
+    return keys(s.map)
+
+{ The elements as `[a, b]`, in ascending order. }
+export function toString[T: Ordered + Printable](s: SortedSet[T]): String
+    var out := "["
+    for x in s do
+        if out <> "[" then
+            out := "{out}, "
+        out := "{out}{x}"
     return "{out}]"
 
 test "a priority queue gives its smallest element first"
@@ -366,6 +618,156 @@ test "a sorted map's entries come in key order"
         assert e.key > last
         last := e.key
     assert toString(sortedMap[Integer, Integer]()) = "[:]"
+
+test "binary search finds elements and where they go"
+    let xs := [1, 3, 3, 3, 7, 9]
+    assert binarySearch(xs, 3) = Some(1)
+    assert binarySearch(xs, 9) = Some(5)
+    assert binarySearch(xs, 4) = None
+    assert binarySearch(xs, 0) = None and binarySearch(xs, 10) = None
+    assert lowerBound(xs, 3) = 1 and upperBound(xs, 3) = 4
+    assert lowerBound(xs, 0) = 0 and upperBound(xs, 9) = 6
+    assert lowerBound(xs, 8) = 5 and upperBound(xs, 8) = 5
+    let none: List[String] := []
+    assert binarySearch(none, "a") = None and lowerBound(none, "a") = 0
+    assert lowerBound(["ant", "bee", "cow"], "bat") = 1
+
+{ Whether `m`'s chunks are in order, none empty or too long, and counted right. }
+function wellFormed[K: Ordered, V](m: SortedMap[K, V]): Boolean
+    var n := 0
+    var previous: Option[K] := None
+    for c in m.chunks do
+        if length(c.keys) = 0 or length(c.keys) > ChunkMax or length(c.values) <> length(c.keys) then
+            return false
+        for k in c.keys do
+            if previous is Some(p) and not (p < k) then
+                return false
+            previous := Some(k)
+        inc(var n, length(c.keys))
+    return n = m.count
+
+test "a sorted map agrees with a map through many changes"
+    var m := sortedMap[Integer, Integer]()
+    var reference: Map[Integer, Integer] := [:]
+    var x := 7
+    for i := 1 to 6000 do
+        x := (x * 1103515245 + 12345) mod 2147483648
+        let key := x mod 2000
+        if i mod 3 = 0 then
+            remove(var m, key)
+            remove(var reference, key)
+        else
+            put(var m, key, i)
+            reference[key] := i
+    assert wellFormed(m)
+    assert length(m) = length(reference)
+    var expected := for k in reference do k
+    sort(var expected)
+    assert keys(m) = expected
+    assert values(m) = (for k in expected do reference[k])
+    for k := -1 to 2000 do
+        assert get(m, k) = get(reference, k)
+        assert (k in m) = (k in reference)
+    for k in expected do
+        remove(var m, k)
+    assert wellFormed(m) and length(m) = 0 and length(m.chunks) = 0
+
+test "a sorted map gives its entries from, below, up to and between keys"
+    var m := sortedMap[Integer, String]()
+    for i := 999 downto 0 do
+        put(var m, 3 * i, "{i}")
+    assert wellFormed(m) and length(m.chunks) > 2
+    assert first(m) = Some(Entry(key: 0, value: "0"))
+    assert last(m) = Some(Entry(key: 2997, value: "999"))
+    assert (for e in entriesFrom(m, 2990) do e.key) = [2991, 2994, 2997]
+    assert (for e in entriesFrom(m, 2991) do e.key) = [2991, 2994, 2997]
+    assert count(entriesFrom(m, 2998)) = 0
+    assert count(entriesFrom(m, -5)) = 1000
+    assert (for e in entriesBelow(m, 9) do e.key) = [0, 3, 6]
+    assert (for e in entriesUpTo(m, 9) do e.key) = [0, 3, 6, 9]
+    assert count(entriesBelow(m, 0)) = 0 and count(entriesUpTo(m, 5000)) = 1000
+    assert (for e in entriesBetween(m, 380, 390) do e.value) = ["127", "128", "129"]
+    assert count(entriesBetween(m, 382, 384)) = 0
+    assert count(entriesBetween(m, 900, 300)) = 0
+    assert count(entriesBetween(m, 0, 3000)) = 1000
+    var total := 0
+    for k in m do
+        inc(var total, k)
+    assert total = 3 * 999 * 1000 div 2
+
+test "sorted maps with the same entries are equal, however they were built"
+    var a := sortedMap[Integer, Integer]()
+    var b := sortedMap[Integer, Integer]()
+    for i := 1 to 500 do
+        put(var a, i, i * i)
+        put(var b, 501 - i, (501 - i) * (501 - i))
+    assert a.chunks <> b.chunks
+    assert a = b
+    let s: Set[SortedMap[Integer, Integer]] := [a, b]
+    assert length(s) = 1
+    put(var b, 7, 0)
+    assert a <> b
+    assert first(sortedMap[Integer, Integer]()) = None
+    assert lastKey(sortedMap[Integer, Integer]()) = None
+
+test "a sorted set keeps its elements in order"
+    var s := sortedSet[String]()
+    for w in ["pear", "apple", "fig", "kiwi", "apple"] do
+        add(var s, w)
+    assert length(s) = 4
+    assert toString(s) = "[apple, fig, kiwi, pear]"
+    assert "fig" in s and not ("plum" in s)
+    assert first(s) = Some("apple") and last(s) = Some("pear")
+    assert collect(elementsFrom(s, "b")) = ["fig", "kiwi", "pear"]
+    assert collect(elementsBelow(s, "kiwi")) = ["apple", "fig"]
+    assert collect(elementsUpTo(s, "kiwi")) = ["apple", "fig", "kiwi"]
+    assert collect(elementsBetween(s, "b", "l")) = ["fig", "kiwi"]
+    remove(var s, "fig")
+    remove(var s, "plum")
+    assert toList(s) = ["apple", "kiwi", "pear"]
+    var t := sortedSet[String]()
+    for w in ["pear", "kiwi", "apple"] do
+        add(var t, w)
+    assert s = t
+    let sets: Set[SortedSet[String]] := [s, t]
+    assert length(sets) = 1
+    assert toString(sortedSet[Integer]()) = "[]" and first(sortedSet[Integer]()) = None
+
+test "empty sorted maps and sets have nothing to give"
+    var m := sortedMap[String, Integer]()
+    remove(var m, "a")
+    assert length(m) = 0 and keys(m) = [] and values(m) = []
+    assert get(m, "a") = None and getOr(m, "a", 5) = 5 and not hasKey(m, "a") and not ("a" in m)
+    assert first(m) = None and last(m) = None and firstKey(m) = None
+    assert count(entries(m)) = 0 and count(iter(m)) = 0
+    assert count(entriesFrom(m, "a")) = 0 and count(entriesBelow(m, "a")) = 0
+    assert count(entriesUpTo(m, "a")) = 0 and count(entriesBetween(m, "a", "z")) = 0
+    assert m = sortedMap[String, Integer]()
+    put(var m, "only", 1)
+    assert first(m) = last(m) and count(entriesBetween(m, "only", "only")) = 0
+    assert collect(entriesUpTo(m, "only")) = [Entry(key: "only", value: 1)]
+    remove(var m, "only")
+    assert length(m) = 0 and length(m.chunks) = 0
+    var s := sortedSet[Integer]()
+    remove(var s, 1)
+    assert length(s) = 0 and toList(s) = [] and last(s) = None and not (1 in s)
+    assert count(iter(s)) = 0 and count(elementsFrom(s, 0)) = 0 and count(elementsUpTo(s, 0)) = 0
+    add(var s, 3)
+    add(var s, 3)
+    assert length(s) = 1 and collect(elementsBetween(s, 3, 4)) = [3] and count(elementsBelow(s, 3)) = 0
+    var out: List[Integer] := []
+    for x in s do
+        add(var out, x)
+    assert out = [3]
+
+test "a priority queue with one element, and with equal ones"
+    var q := priorityQueue[String]()
+    push(var q, "x")
+    assert peek(q) = Some("x") and length(q) = 1
+    assert pop(var q) = Some("x") and length(q) = 0
+    for i := 1 to 3 do
+        push(var q, "same")
+    assert pop(var q) = Some("same") and length(q) = 2
 
 test "a deque takes elements at both ends"
     var d := deque[Integer]()

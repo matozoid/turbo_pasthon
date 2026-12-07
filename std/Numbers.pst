@@ -1,0 +1,920 @@
+unit Numbers
+
+{ Integers of any size and exact decimal numbers.
+
+  A `BigInt` has `+`, `-`, `*`, unary `-`, `=` and `<` through operator routines (SPEC
+  §4.4), also with an `Integer` on either side of `+`, `-` and `*`. Division is
+  `quotient`, `remainder` and `divMod`, which truncate toward zero as `div` and `mod` do.
+  A `Decimal` is a `BigInt` divided by a power of ten: `+`, `-` and `*` are exact, and
+  `quotient` divides to a chosen number of digits with a chosen `Rounding`. }
+
+uses Strings
+
+type
+    { An integer of any size: a sign, and the magnitude in limbs of 31 bits, least
+      significant first, with no zero limb on top. Zero has no limbs and isn't negative,
+      so each number has one form. }
+    export BigInt = record
+        negative: Boolean
+        limbs: List[Integer]
+
+    { What `divMod` gives: `a = quotient * b + remainder`, the quotient truncated toward
+      zero and the remainder with the sign of `a`, as `div` and `mod` give them. }
+    export BigDivision = record
+        export quotient: BigInt
+        export remainder: BigInt
+
+    { A quotient and remainder of magnitudes. }
+    MagDivision = record
+        q: List[Integer]
+        r: List[Integer]
+
+    { The largest power of a base that is a limb: `base` to the `digits`. }
+    Group = record
+        digits: Integer
+        power: Integer
+
+    { Which way a result between two numbers of the wanted scale goes: `Down` toward
+      zero, `Up` away from zero, `Floor` and `Ceiling` down and up; the `Half` modes to
+      the nearer one, and from halfway to the even one, away from zero (`HalfUp`) or
+      toward zero (`HalfDown`). }
+    export Rounding = (HalfEven, HalfUp, HalfDown, Down, Up, Floor, Ceiling)
+
+    { The number `value` / 10^`places`: `-12.340` is -12340 with 3 places, its scale.
+      Equal numbers of different scales, `1.5` and `1.50`, are `=`; `toString` shows the
+      scale. }
+    export Decimal = record
+        value: BigInt
+        places: Integer
+
+const
+    Bits = 31
+    Base = $80000000
+    Mask = $7FFFFFFF
+    MinInt = -9223372036854775807 - 1
+
+{ ----------------------------------------------------------------- magnitudes }
+
+{ Removes the zero limbs on top. }
+procedure trim(var x: List[Integer])
+    while length(x) > 0 and x[length(x) - 1] = 0 do
+        removeLast(var x)
+
+{ `n` zero limbs. }
+function zeros(n: Integer): List[Integer]
+    var out: List[Integer] := []
+    for i := 1 to n do
+        add(var out, 0)
+    return out
+
+{ -1, 0 or 1 as `x` is below, equal to or above `y`. }
+function magCompare(x, y: List[Integer]): Integer
+    if length(x) <> length(y) then
+        return if length(x) < length(y) then -1 else 1
+    for i := length(x) - 1 downto 0 do
+        if x[i] <> y[i] then
+            return if x[i] < y[i] then -1 else 1
+    return 0
+
+function magAdd(x, y: List[Integer]): List[Integer]
+    var out: List[Integer] := []
+    var carry := 0
+    for i := 0 to max(length(x), length(y)) - 1 do
+        var s := carry
+        if i < length(x) then
+            inc(var s, x[i])
+        if i < length(y) then
+            inc(var s, y[i])
+        add(var out, s and Mask)
+        carry := s shr Bits
+    if carry > 0 then
+        add(var out, carry)
+    return out
+
+{ `x - y`, for `y` at most `x`. }
+function magSub(x, y: List[Integer]): List[Integer]
+    var out: List[Integer] := []
+    var borrow := 0
+    for i := 0 to length(x) - 1 do
+        var d := x[i] - borrow
+        if i < length(y) then
+            dec(var d, y[i])
+        borrow := 0
+        if d < 0 then
+            inc(var d, Base)
+            borrow := 1
+        add(var out, d)
+    trim(var out)
+    return out
+
+{ `x * y`, schoolbook: O(length(x) * length(y)). A limb product and two limbs fit in 63
+  bits. }
+function magMul(x, y: List[Integer]): List[Integer]
+    if length(x) = 0 or length(y) = 0 then
+        return []
+    var out := zeros(length(x) + length(y))
+    for i := 0 to length(x) - 1 do
+        let xi := x[i]
+        if xi <> 0 then
+            var carry := 0
+            for j := 0 to length(y) - 1 do
+                let t := out[i + j] + xi * y[j] + carry
+                out[i + j] := t and Mask
+                carry := t shr Bits
+            out[i + length(y)] := carry
+    trim(var out)
+    return out
+
+{ `x * m + c`, for `m` and `c` limbs. }
+function magMulAdd(x: List[Integer], m, c: Integer): List[Integer]
+    var out: List[Integer] := []
+    for limb in x do
+        let t := limb * m + c
+        add(var out, t and Mask)
+        c := t shr Bits
+    if c > 0 then
+        add(var out, c)
+    trim(var out)
+    return out
+
+{ `x` divided by `d`, a limb above 0. }
+function magDivSmall(x: List[Integer], d: Integer): MagDivision
+    var q := x
+    var r := 0
+    for i := length(x) - 1 downto 0 do
+        let t := r * Base + x[i]
+        q[i] := t div d
+        r := t mod d
+    trim(var q)
+    var rest: List[Integer] := []
+    if r > 0 then
+        add(var rest, r)
+    return MagDivision(q: q, r: rest)
+
+{ `x * 2^s`, for `s` from 0 below 31, with one limb more than `x`, maybe zero. }
+function shiftedUp(x: List[Integer], s: Integer): List[Integer]
+    var out: List[Integer] := []
+    var carry := 0
+    for limb in x do
+        let t := (limb shl s) or carry
+        add(var out, t and Mask)
+        carry := t shr Bits
+    add(var out, carry)
+    return out
+
+{ `x div 2^s`, for `s` from 0 below 31. }
+function shiftedDown(x: List[Integer], s: Integer): List[Integer]
+    var out: List[Integer] := []
+    for i := 0 to length(x) - 1 do
+        var t := x[i] shr s
+        if i + 1 < length(x) then
+            t := t or ((x[i + 1] shl (Bits - s)) and Mask)
+        add(var out, t)
+    trim(var out)
+    return out
+
+{ `u` divided by `v`, not zero: Knuth's algorithm D (TAOCP volume 2, 4.3.1). Each
+  quotient limb is guessed from the top limbs, after scaling `v` so that its top limb has
+  its high bit set; the guess is at most one too large after the test against the second
+  limb, and then `v` is added back. O(length(u) * length(v)). }
+function magDivMod(u, v: List[Integer]): MagDivision
+    if magCompare(u, v) < 0 then
+        return MagDivision(q: [], r: u)
+    let n := length(v)
+    if n = 1 then
+        return magDivSmall(u, v[0])
+    var s := 0
+    while (v[n - 1] shl s) < $40000000 do
+        inc(var s)
+    let vn := shiftedUp(v, s)
+    var un := shiftedUp(u, s)
+    let m := length(u) - n
+    var q := zeros(m + 1)
+    let top := vn[n - 1]
+    for j := m downto 0 do
+        let num := un[j + n] * Base + un[j + n - 1]
+        var qhat := num div top
+        var rhat := num mod top
+        while qhat >= Base or qhat * vn[n - 2] > rhat * Base + un[j + n - 2] do
+            dec(var qhat)
+            inc(var rhat, top)
+            if rhat >= Base then
+                break
+        var carry := 0
+        var borrow := 0
+        for i := 0 to n - 1 do
+            let p := qhat * vn[i] + carry
+            carry := p shr Bits
+            var t := un[i + j] - (p and Mask) - borrow
+            borrow := 0
+            if t < 0 then
+                inc(var t, Base)
+                borrow := 1
+            un[i + j] := t
+        let t := un[j + n] - carry - borrow
+        un[j + n] := t
+        if t < 0 then
+            dec(var qhat)
+            var c := 0
+            for i := 0 to n - 1 do
+                let sum := un[i + j] + vn[i] + c
+                un[i + j] := sum and Mask
+                c := sum shr Bits
+            un[j + n] := t + c
+        q[j] := qhat
+    trim(var q)
+    var r := for i := 0 to n - 1 do un[i]
+    trim(var r)
+    return MagDivision(q: q, r: shiftedDown(r, s))
+
+{ The largest power of `base` that is a limb, and its exponent. }
+function group(base: Integer): Group
+    var g := Group(digits: 1, power: base)
+    while g.power * base <= Mask do
+        g.power := g.power * base
+        inc(var g.digits)
+    return g
+
+{ ------------------------------------------------------------------- integers }
+
+{ The number with sign `negative` and magnitude `limbs`; zero is never negative. }
+function make(negative: Boolean, limbs: List[Integer]): BigInt
+    return BigInt(negative: negative and length(limbs) > 0, limbs: limbs)
+
+{ `x` as a `BigInt`. }
+export function bigInt(x: Integer): BigInt
+    var limbs: List[Integer] := []
+    var v := x
+    while v <> 0 do
+        let r := v mod Base  { the sign of v, so -v can't overflow }
+        add(var limbs, if r < 0 then -r else r)
+        v := v div Base
+    return BigInt(negative: x < 0, limbs: limbs)
+
+{ `a` as an `Integer`, if it fits. }
+export function toInteger(a: BigInt): Option[Integer]
+    if length(a.limbs) > 3 then
+        return None
+    var v := 0  { the magnitude negated, so that MinInt fits }
+    for i := length(a.limbs) - 1 downto 0 do
+        if v < (MinInt + a.limbs[i]) div Base then
+            return None
+        v := v * Base - a.limbs[i]
+    if a.negative then
+        return Some(v)
+    if v = MinInt then
+        return None
+    return Some(-v)
+
+{ Whether `a` is 0. }
+export function isZero(a: BigInt): Boolean
+    return length(a.limbs) = 0
+
+{ -1, 0 or 1 as `a` is below, equal to or above 0. }
+export function sign(a: BigInt): Integer
+    if length(a.limbs) = 0 then
+        return 0
+    return if a.negative then -1 else 1
+
+{ Whether `a` is odd. }
+export function isOdd(a: BigInt): Boolean
+    return length(a.limbs) > 0 and (a.limbs[0] and 1) = 1
+
+{ `|a|`. }
+export function abs(a: BigInt): BigInt
+    return make(false, a.limbs)
+
+{ The number of bits of `|a|`: 0 for 0, 8 for 255. }
+export function bitLength(a: BigInt): Integer
+    let n := length(a.limbs)
+    if n = 0 then
+        return 0
+    var bits := Bits * (n - 1)
+    var top := a.limbs[n - 1]
+    while top > 0 do
+        inc(var bits)
+        top := top shr 1
+    return bits
+
+{ `-a`. }
+operator function negate(a: BigInt): BigInt
+    return make(not a.negative, a.limbs)
+
+{ `a + b`. }
+operator function plus(a, b: BigInt): BigInt
+    if a.negative = b.negative then
+        return make(a.negative, magAdd(a.limbs, b.limbs))
+    let c := magCompare(a.limbs, b.limbs)
+    if c >= 0 then
+        return make(a.negative, magSub(a.limbs, b.limbs))
+    return make(b.negative, magSub(b.limbs, a.limbs))
+
+{ `a - b`. }
+operator function minus(a, b: BigInt): BigInt
+    return a + make(not b.negative, b.limbs)
+
+{ `a * b`. }
+operator function times(a, b: BigInt): BigInt
+    return make(a.negative <> b.negative, magMul(a.limbs, b.limbs))
+
+operator function plus(a: BigInt, b: Integer): BigInt
+    return a + bigInt(b)
+
+operator function plus(a: Integer, b: BigInt): BigInt
+    return bigInt(a) + b
+
+operator function minus(a: BigInt, b: Integer): BigInt
+    return a - bigInt(b)
+
+operator function minus(a: Integer, b: BigInt): BigInt
+    return bigInt(a) - b
+
+operator function times(a: BigInt, b: Integer): BigInt
+    return a * bigInt(b)
+
+operator function times(a: Integer, b: BigInt): BigInt
+    return bigInt(a) * b
+
+{ The order of numbers: `a < b`, and `a = b`. }
+operator function compare(a, b: BigInt): Order
+    if a.negative <> b.negative then
+        return if a.negative then Order.Less else Order.Greater
+    var c := magCompare(a.limbs, b.limbs)
+    if a.negative then
+        c := -c
+    return if c < 0 then Order.Less else if c > 0 then Order.Greater else Order.Equal
+
+operator procedure hash(var h: Hasher, a: BigInt)
+    combine(var h, a.negative)
+    for limb in a.limbs do
+        combine(var h, limb)
+
+{ `a div b` and `a mod b`, for `b` not 0 (`P0010` if it is). O(length(a) *
+  length(b)) in limbs. }
+export function divMod(a, b: BigInt): BigDivision
+    requires not isZero(b)
+    let d := magDivMod(a.limbs, b.limbs)
+    return BigDivision(
+        quotient: make(a.negative <> b.negative, d.q),
+        remainder: make(a.negative, d.r),
+    )
+
+{ `a div b`: the quotient truncated toward zero, for `b` not 0. }
+export function quotient(a, b: BigInt): BigInt
+    return divMod(a, b).quotient
+
+{ `a mod b`: the remainder, with the sign of `a`, for `b` not 0. }
+export function remainder(a, b: BigInt): BigInt
+    return divMod(a, b).remainder
+
+{ `a` to the power `n`, for `n` at least 0; `pow(x, 0)` is 1. }
+export function pow(a: BigInt, n: Integer): BigInt
+    requires n >= 0
+    var result := bigInt(1)
+    while n > 0 do
+        if (n and 1) = 1 then
+            result := result * a
+        n := n shr 1
+        if n > 0 then
+            a := a * a
+    return result
+
+{ `a` to the power `exponent`, modulo `modulus`: in 0 up to `modulus`, for `exponent` at
+  least 0 and `modulus` above 0. }
+export function powMod(a: BigInt, exponent: BigInt, modulus: BigInt): BigInt
+    requires not exponent.negative and sign(modulus) > 0
+    var result := remainder(bigInt(1), modulus)
+    var square := remainder(a, modulus)
+    if square.negative then
+        square := square + modulus
+    for i := 0 to bitLength(exponent) - 1 do
+        if (exponent.limbs[i div Bits] shr (i mod Bits) and 1) = 1 then
+            result := remainder(result * square, modulus)
+        square := remainder(square * square, modulus)
+    return result
+
+{ The greatest common divisor of `a` and `b`, at least 0: 0 only if both are 0. }
+export function gcd(a, b: BigInt): BigInt
+    var x := abs(a)
+    var y := abs(b)
+    while not isZero(y) do
+        let r := remainder(x, y)
+        x := y
+        y := r
+    return x
+
+{ The value of digit `b` (`0`-`9`, `a`-`z`, `A`-`Z`), or 99 if it isn't one. }
+function digitValue(b: Byte): Integer
+    let c := Integer(b)
+    if c >= 48 and c <= 57 then
+        return c - 48
+    if c >= 97 and c <= 122 then
+        return c - 87
+    if c >= 65 and c <= 90 then
+        return c - 55
+    return 99
+
+{ The integer written in `s` in base `base`, 2 to 36: an optional `-` or `+`, then one or
+  more digits, `0` to `9` and the letters for 10 and up, in either case. }
+export function parseBigInt(s: String, base: Integer := 10): Result[BigInt, String]
+    requires base >= 2 and base <= 36
+    let bs := bytes(s)
+    var i := 0
+    var negative := false
+    if length(bs) > 0 and (bs[0] = 45 or bs[0] = 43) then
+        negative := bs[0] = 45
+        i := 1
+    if i = length(bs) then
+        return Err("'{s}' is not an integer")
+    let g := group(base)
+    var limbs: List[Integer] := []
+    var chunk := 0
+    var power := 1
+    while i < length(bs) do
+        let d := digitValue(bs[i])
+        if d >= base then
+            return Err("'{s}' is not an integer in base {base}")
+        chunk := chunk * base + d
+        power := power * base
+        if power = g.power then
+            limbs := magMulAdd(limbs, g.power, c: chunk)
+            chunk := 0
+            power := 1
+        inc(var i)
+    if power > 1 then
+        limbs := magMulAdd(limbs, power, c: chunk)
+    return Ok(make(negative, limbs))
+
+{ Adds the digits of `n`, below `base`^`width` if `width` is above 0, to `out`: at least
+  `width` of them, and at least one. }
+procedure addDigits(var out: List[Byte], n: Integer, base: Integer, width: Integer)
+    var digits: List[Byte] := []
+    while n > 0 or length(digits) < width or length(digits) = 0 do
+        let d := n mod base
+        add(var digits, Byte(if d < 10 then 48 + d else 87 + d))
+        n := n div base
+    for i := length(digits) - 1 downto 0 do
+        add(var out, digits[i])
+
+{ `a` in base `base`, 2 to 36: a `-` if it is negative, then its digits, with lower-case
+  letters for 10 and up. O(n²) in its length. }
+export function toString(a: BigInt, base: Integer): String
+    requires base >= 2 and base <= 36
+    let g := group(base)
+    var groups: List[Integer] := []  { least significant first }
+    var x := a.limbs
+    while length(x) > 0 do
+        let d := magDivSmall(x, g.power)
+        add(var groups, if length(d.r) = 0 then 0 else d.r[0])
+        x := d.q
+    var out: List[Byte] := []
+    if a.negative then
+        add(var out, Byte(45))
+    if length(groups) = 0 then
+        add(var groups, 0)
+    addDigits(var out, groups[length(groups) - 1], base, width: 0)
+    for i := length(groups) - 2 downto 0 do
+        addDigits(var out, groups[i], base, width: g.digits)
+    return fromBytes(out)
+
+{ `a` in decimal: `-123`. }
+export function toString(a: BigInt): String
+    return toString(a, 10)
+
+{ ------------------------------------------------------------------- decimals }
+
+{ 10^`n`. }
+function powerOfTen(n: Integer): BigInt
+    return pow(bigInt(10), n)
+
+{ `x` / 10^`scale`, for `scale` at least 0: `decimal(1234, scale: 2)` is 12.34. }
+export function decimal(x: Integer, scale: Integer := 0): Decimal
+    requires scale >= 0
+    return Decimal(value: bigInt(x), places: scale)
+
+{ `x` / 10^`scale`, for `scale` at least 0. }
+export function decimal(x: BigInt, scale: Integer := 0): Decimal
+    requires scale >= 0
+    return Decimal(value: x, places: scale)
+
+{ The digits of `d` as an integer: 12340 for 12.340. }
+export function unscaled(d: Decimal): BigInt
+    return d.value
+
+{ The number of digits of `d` after the point: 3 for 12.340. }
+export function scale(d: Decimal): Integer
+    return d.places
+
+{ `d`'s value times 10^`scale`, for `scale` at least `d`'s. }
+function widened(d: Decimal, scale: Integer): BigInt
+    if scale = d.places then
+        return d.value
+    return d.value * powerOfTen(scale - d.places)
+
+{ `n / d` rounded to an integer by `mode`. }
+function rounded(n, d: BigInt, mode: Rounding): BigInt
+    let qr := divMod(n, d)
+    if isZero(qr.remainder) then
+        return qr.quotient
+    let negative := n.negative <> d.negative
+    let half := magCompare(magAdd(qr.remainder.limbs, qr.remainder.limbs), d.limbs)
+    let away := case mode of
+        Down: false
+        Up: true
+        Floor: negative
+        Ceiling: not negative
+        HalfUp: half >= 0
+        HalfDown: half > 0
+        HalfEven: half > 0 or (half = 0 and isOdd(qr.quotient))
+    if not away then
+        return qr.quotient
+    return if negative then qr.quotient - 1 else qr.quotient + 1
+
+{ `d` with `scale` digits after the point, at least 0: exact if that's as many as `d` has
+  or more, else rounded by `rounding`. }
+export function rescaled(
+    d: Decimal,
+    scale: Integer,
+    rounding: Rounding := Rounding.HalfEven,
+): Decimal
+    requires scale >= 0
+    if scale >= d.places then
+        return Decimal(value: widened(d, scale), places: scale)
+    return Decimal(value: rounded(d.value, powerOfTen(d.places - scale), rounding), places: scale)
+
+{ `d` with as few digits after the point as its value needs: 1.5 for 1.500, 100 for
+  100.0. }
+export function normalized(d: Decimal): Decimal
+    while d.places > 0 do
+        let qr := magDivSmall(d.value.limbs, 10)
+        if length(qr.r) > 0 then
+            return d
+        d := Decimal(value: make(d.value.negative, qr.q), places: d.places - 1)
+    return d
+
+{ `-a`. }
+operator function negate(a: Decimal): Decimal
+    return Decimal(value: -a.value, places: a.places)
+
+{ `a + b`, exact: with the larger scale of the two. }
+operator function plus(a, b: Decimal): Decimal
+    let s := max(a.places, b.places)
+    return Decimal(value: widened(a, s) + widened(b, s), places: s)
+
+{ `a - b`, exact: with the larger scale of the two. }
+operator function minus(a, b: Decimal): Decimal
+    let s := max(a.places, b.places)
+    return Decimal(value: widened(a, s) - widened(b, s), places: s)
+
+{ `a * b`, exact: its scale is the sum of theirs. }
+operator function times(a, b: Decimal): Decimal
+    return Decimal(value: a.value * b.value, places: a.places + b.places)
+
+operator function plus(a: Decimal, b: Integer): Decimal
+    return a + decimal(b)
+
+operator function plus(a: Integer, b: Decimal): Decimal
+    return decimal(a) + b
+
+operator function minus(a: Decimal, b: Integer): Decimal
+    return a - decimal(b)
+
+operator function minus(a: Integer, b: Decimal): Decimal
+    return decimal(a) - b
+
+operator function times(a: Decimal, b: Integer): Decimal
+    return Decimal(value: a.value * b, places: a.places)
+
+operator function times(a: Integer, b: Decimal): Decimal
+    return Decimal(value: a * b.value, places: b.places)
+
+{ `a / b` with `scale` digits after the point, at least 0, rounded by `rounding`; for
+  `b` not 0 (`P0010` if it is). }
+export function quotient(
+    a,
+    b: Decimal,
+    scale: Integer,
+    rounding: Rounding := Rounding.HalfEven,
+): Decimal
+    requires scale >= 0
+    requires not isZero(b.value)
+    { a / b * 10^scale = a.value * 10^(b.places + scale - a.places) / b.value }
+    let e := b.places + scale - a.places
+    var n := a.value
+    var d := b.value
+    if e >= 0 then
+        n := n * powerOfTen(e)
+    else
+        d := d * powerOfTen(-e)
+    return Decimal(value: rounded(n, d, rounding), places: scale)
+
+{ The order of the numbers, whatever their scales: `1.5 = 1.50`. }
+operator function compare(a, b: Decimal): Order
+    let s := max(a.places, b.places)
+    let x := widened(a, s)
+    let y := widened(b, s)
+    return if x < y then Order.Less else if x = y then Order.Equal else Order.Greater
+
+operator procedure hash(var h: Hasher, d: Decimal)
+    let n := normalized(d)
+    combine(var h, n.value)
+    combine(var h, n.places)
+
+{ `d` with all its digits after the point: `-12.340`, `0.05`, `7`. }
+export function toString(d: Decimal): String
+    var digits: List[Byte] := []
+    for i := charCount(toString(abs(d.value))) to d.places do
+        add(var digits, Byte(48))  { zeros in front: at least one digit before the point }
+    digits := concat(digits, bytes(toString(abs(d.value))))
+    var out: List[Byte] := []
+    if d.value.negative then
+        add(var out, Byte(45))
+    for i := 0 to length(digits) - 1 do
+        if i = length(digits) - d.places then
+            add(var out, Byte(46))
+        add(var out, digits[i])
+    return fromBytes(out)
+
+{ The decimal written in `s`: an optional `-` or `+`, digits, and optionally a `.` and
+  more digits, whose number is the scale: `-12.340` has scale 3. }
+export function parseDecimal(s: String): Result[Decimal, String]
+    let bs := bytes(s)
+    var digits: List[Byte] := []
+    var places := 0
+    var point := false
+    var i := 0
+    if length(bs) > 0 and (bs[0] = 45 or bs[0] = 43) then
+        add(var digits, bs[0])
+        i := 1
+    let start := i
+    while i < length(bs) do
+        if bs[i] = 46 and not point and i > start then
+            point := true
+        else if digitValue(bs[i]) < 10 then
+            add(var digits, bs[i])
+            if point then
+                inc(var places)
+        else
+            return Err("'{s}' is not a decimal number")
+        inc(var i)
+    if i = start or bs[i - 1] = 46 then
+        return Err("'{s}' is not a decimal number")
+    return Ok(Decimal(value: try parseBigInt(fromBytes(digits)), places: places))
+
+{ ---------------------------------------------------------------------- tests }
+
+{ A pseudo-random number from `seed`, which it moves on. }
+function nextRandom(var seed: Integer): Integer
+    seed := (seed * 1103515245 + 12345) mod 2147483648
+    return seed
+
+{ A number of up to `size` limbs, often with limbs that make carries and borrows: 0, 1,
+  the largest and the high bit alone. }
+function randomBig(var seed: Integer, size: Integer): BigInt
+    var limbs: List[Integer] := []
+    for i := 1 to 1 + nextRandom(var seed) mod size do
+        let limb := case nextRandom(var seed) mod 6 of
+            0: 0
+            1: Mask
+            2: $40000000
+            3: 1
+            else: nextRandom(var seed) and Mask
+        add(var limbs, limb)
+    trim(var limbs)
+    return make(nextRandom(var seed) mod 2 = 0, limbs)
+
+function big(s: String): BigInt
+    return parseBigInt(s).get()
+
+function num(s: String): Decimal
+    return parseDecimal(s).get()
+
+test "integers convert to big integers and back"
+    let edges := [
+        0,
+        1,
+        -1,
+        2,
+        Mask,
+        Base,
+        -Base,
+        Base + 1,
+        Base * Base,
+        -(Base * Base) - 1,
+        9223372036854775807,
+        -9223372036854775807 - 1,
+        123456789012345678,
+    ]
+    for x in edges do
+        assert toInteger(bigInt(x)) = Some(x)
+        assert toString(bigInt(x)) = toString(x)
+        assert parseBigInt(toString(x)) = Ok(bigInt(x))
+    assert bigInt(0) = big("-0") and not bigInt(0).negative
+    assert toInteger(big("9223372036854775808")) = None
+    assert toInteger(big("-9223372036854775809")) = None
+    assert toInteger(big("-9223372036854775808")) = Some(-9223372036854775807 - 1)
+    assert toInteger(big("100000000000000000000000000000")) = None
+    assert toInteger(bigInt(9223372036854775807) + 1) = None
+
+test "big integer arithmetic agrees with Integer's"
+    let xs := [0, 1, -1, 7, -7, 2, Mask, -Mask, Base, -Base, 3037000499, -3037000499, 1000000007]
+    for a in xs do
+        for b in xs do
+            let x := bigInt(a)
+            let y := bigInt(b)
+            assert x + y = bigInt(a + b)
+            assert x - y = bigInt(a - b)
+            assert x * y = bigInt(a * b)
+            assert (x < y) = (a < b) and (x = y) = (a = b) and (x >= y) = (a >= b)
+            if b <> 0 then
+                assert quotient(x, y) = bigInt(a div b)
+                assert remainder(x, y) = bigInt(a mod b)
+                assert divMod(x, y) = BigDivision(
+                    quotient: bigInt(a div b),
+                    remainder: bigInt(a mod b),
+                )
+    assert -bigInt(5) = bigInt(-5) and -bigInt(0) = bigInt(0)
+    assert bigInt(3) + 4 = bigInt(7) and 4 + bigInt(3) = bigInt(7)
+    assert bigInt(3) - 4 = bigInt(-1) and 4 - bigInt(3) = bigInt(1)
+    assert bigInt(3) * -4 = bigInt(-12) and 4 * bigInt(-3) = bigInt(-12)
+
+test "carries and borrows cross limbs"
+    let top := big("2147483647")  { the largest limb }
+    assert toString(top + 1) = "2147483648"
+    assert toString(pow(bigInt(2), 62) + pow(bigInt(2), 62)) = "9223372036854775808"
+    let b93 := pow(bigInt(2), 93)
+    assert b93 - 1 + 1 = b93
+    assert toString(b93 - 1) = "9903520314283042199192993791"
+    assert -(b93 - 1) - 1 = -b93
+    assert (b93 - 1) * (b93 - 1) = pow(b93, 2) - 2 * b93 + 1
+    assert b93 - b93 = bigInt(0) and isZero(b93 - b93)
+    assert toString(bigInt(1) - b93) = "-9903520314283042199192993791"
+
+test "big integers are ordered and hashed by value"
+    let a := big("-100000000000000000000")
+    let b := big("-99999999999999999999")
+    let c := big("99999999999999999999")
+    let d := big("100000000000000000000")
+    assert a < b and b < bigInt(0) and bigInt(0) < c and c < d
+    assert max(a, d) = d and min(b, c) = b
+    var xs := [d, a, c, bigInt(0), b]
+    sort(var xs)
+    assert xs = [a, b, bigInt(0), c, d]
+    let s: Set[BigInt] := [d, big("100000000000000000000"), -a]
+    assert length(s) = 1
+    assert sign(a) = -1 and sign(bigInt(0)) = 0 and sign(d) = 1
+    assert abs(a) = d and abs(d) = d
+    assert isOdd(c) and not isOdd(d) and not isOdd(bigInt(0)) and isOdd(bigInt(-3))
+    assert bitLength(bigInt(0)) = 0 and bitLength(bigInt(255)) = 8 and bitLength(bigInt(-256)) = 9
+    assert bitLength(pow(bigInt(2), 100)) = 101
+
+test "big integers print and parse in every base"
+    assert toString(pow(bigInt(2), 100)) = "1267650600228229401496703205376"
+    assert toString(bigInt(255), 16) = "ff" and toString(bigInt(-255), 2) = "-11111111"
+    assert toString(bigInt(0), 7) = "0" and toString(bigInt(1295), 36) = "zz"
+    assert parseBigInt("FF", base: 16) = Ok(bigInt(255))
+    assert parseBigInt("-zZ", base: 36) = Ok(bigInt(-1295))
+    assert parseBigInt("+000123") = Ok(bigInt(123))
+    assert parseBigInt("1000000000000000000000000000000", base: 2) = Ok(bigInt(1073741824))
+    var seed := 99
+    for base := 2 to 36 do
+        for size := 1 to 6 do
+            let x := randomBig(var seed, size: size)
+            assert parseBigInt(toString(x, base), base: base) = Ok(x)
+    let thirty := "265252859812191058636308480000000"
+    var f := bigInt(1)
+    for i := 2 to 30 do
+        f := f * i
+    assert toString(f) = thirty and big(thirty) = f
+
+test "text that isn't an integer is an error"
+    assert parseBigInt("") = Err("'' is not an integer")
+    assert parseBigInt("-") = Err("'-' is not an integer")
+    assert parseBigInt("+") = Err("'+' is not an integer")
+    assert parseBigInt("12a") = Err("'12a' is not an integer in base 10")
+    assert parseBigInt("102", base: 2) = Err("'102' is not an integer in base 2")
+    assert isErr(parseBigInt(" 1")) and isErr(parseBigInt("1 ")) and isErr(parseBigInt("1_000"))
+    assert isErr(parseBigInt("--1")) and isErr(parseBigInt("g", base: 16))
+    assert parseBigInt("g", base: 17) = Ok(bigInt(16))
+
+test "division of large numbers keeps a = q * b + r"
+    var seed := 2026
+    for k := 1 to 3000 do
+        let a := randomBig(var seed, size: 12)
+        var b := randomBig(var seed, size: 7)
+        if isZero(b) then
+            b := bigInt(k)
+        let qr := divMod(a, b)
+        assert qr.quotient * b + qr.remainder = a
+        assert abs(qr.remainder) < abs(b)
+        assert isZero(qr.remainder) or qr.remainder.negative = a.negative
+        assert quotient(a * b, b) = a and isZero(remainder(a * b, b))
+        let r := abs(qr.remainder)
+        assert divMod(abs(a) * abs(b) + r, abs(b)) = BigDivision(quotient: abs(a), remainder: r)
+
+test "division where the guessed quotient limb is too large"
+    { Divisors whose second limb is small after normalizing, and numerators just below a
+      multiple of them, need the add-back step of algorithm D. }
+    let base := bigInt(Base)
+    let v := pow(base, 2) * $40000000 + base * 0 + 1
+    for k := 1 to 50 do
+        let q := pow(base, 3) - k
+        let u := q * v - 1
+        let qr := divMod(u, v)
+        assert qr.quotient = q - 1 and qr.remainder = v - 1
+    let w := big("170141183460469231731687303715884105727")  { 2^127 - 1 }
+    let n := pow(w, 3) - 1
+    assert divMod(n, w) = BigDivision(quotient: pow(w, 2) - 1, remainder: w - 1)
+
+test "powers and greatest common divisors"
+    assert pow(bigInt(3), 0) = bigInt(1) and pow(bigInt(0), 0) = bigInt(1)
+    assert pow(bigInt(0), 5) = bigInt(0) and pow(bigInt(-2), 3) = bigInt(-8)
+    assert pow(bigInt(-2), 64) = big("18446744073709551616")
+    assert toString(pow(bigInt(10), 40)) = "1{repeated("0", count: 40)}"
+    let a := pow(bigInt(2), 100) * pow(bigInt(3), 50)
+    let b := pow(bigInt(2), 60) * pow(bigInt(3), 70) * 5
+    assert gcd(a, b) = pow(bigInt(2), 60) * pow(bigInt(3), 50)
+    assert gcd(-a, b) = gcd(a, -b) and sign(gcd(-a, -b)) = 1
+    assert gcd(bigInt(0), bigInt(-7)) = bigInt(7) and gcd(bigInt(0), bigInt(0)) = bigInt(0)
+    assert gcd(bigInt(17), bigInt(5)) = bigInt(1)
+    assert powMod(bigInt(4), exponent: bigInt(13), modulus: bigInt(497)) = bigInt(445)
+    assert powMod(bigInt(-4), exponent: bigInt(3), modulus: bigInt(10)) = bigInt(6)
+    assert powMod(bigInt(5), exponent: bigInt(0), modulus: bigInt(1)) = bigInt(0)
+    let p := pow(bigInt(2), 127) - 1  { a Mersenne prime }
+    for x in [2, 3, 10, 123456789] do
+        assert powMod(bigInt(x), exponent: p - 1, modulus: p) = bigInt(1)
+
+test "decimals print and parse with their scale"
+    for s in [
+        "0",
+        "-12.340",
+        "0.001",
+        "-0.5",
+        "100",
+        "123456789012345678901234567890.0000000001",
+        "7.00",
+    ] do
+        assert toString(num(s)) = s
+    assert toString(num("+1.5")) = "1.5" and toString(num("-0.00")) = "0.00"
+    assert toString(num("007.10")) = "7.10"
+    assert scale(num("-12.340")) = 3 and unscaled(num("-12.340")) = bigInt(-12340)
+    assert toString(decimal(1234, scale: 2)) = "12.34" and toString(decimal(-5, scale: 3)) = "-0.005"
+    assert toString(decimal(pow(bigInt(10), 20), scale: 20)) = "1.00000000000000000000"
+    assert toString(decimal(42)) = "42"
+    for s in ["", "-", ".5", "5.", "1.2.3", "1e5", "1,5", " 1", "+-1", "-.5"] do
+        assert parseDecimal(s) = Err("'{s}' is not a decimal number")
+
+test "decimal arithmetic is exact"
+    assert toString(num("0.1") + num("0.2")) = "0.3"
+    assert toString(num("1.5") + num("2.25")) = "3.75"
+    assert toString(num("1.50") - num("2")) = "-0.50"
+    assert toString(num("-1.5") * num("0.25")) = "-0.375"
+    assert toString(num("0.10") * num("0.10")) = "0.0100"
+    assert toString(-num("3.0")) = "-3.0"
+    assert toString(num("19.99") * 3) = "59.97" and toString(3 * num("0.5")) = "1.5"
+    assert toString(num("1.25") + 1) = "2.25" and toString(1 - num("1.25")) = "-0.25"
+    assert toString(num("1.25") - 2) = "-0.75" and toString(2 + num("0.5")) = "2.5"
+    let many := num("99999999999999999999.99")
+    assert toString(many + num("0.01")) = "100000000000000000000.00"
+
+test "decimals compare by value"
+    assert num("1.5") = num("1.50") and num("1.5") <> num("1.51")
+    assert num("-0.1") < num("0") and num("0.09") < num("0.1") and num("10") > num("9.999")
+    assert num("0.00") = num("0") and num("-0") = num("0")
+    let s: Set[Decimal] := [num("1.5"), num("1.50"), num("1.500"), num("2")]
+    assert length(s) = 2
+    assert toString(normalized(num("1.500"))) = "1.5" and toString(normalized(num("100.00"))) = "100"
+    assert toString(normalized(num("-0.0"))) = "0" and toString(normalized(num("12"))) = "12"
+
+test "decimals round in every mode"
+    let values := ["5.5", "2.5", "1.6", "1.1", "1.0", "-1.0", "-1.1", "-1.6", "-2.5", "-5.5"]
+    let expected: Map[Rounding, List[Integer]] := [
+        Rounding.Up: [6, 3, 2, 2, 1, -1, -2, -2, -3, -6],
+        Rounding.Down: [5, 2, 1, 1, 1, -1, -1, -1, -2, -5],
+        Rounding.Ceiling: [6, 3, 2, 2, 1, -1, -1, -1, -2, -5],
+        Rounding.Floor: [5, 2, 1, 1, 1, -1, -2, -2, -3, -6],
+        Rounding.HalfUp: [6, 3, 2, 1, 1, -1, -1, -2, -3, -6],
+        Rounding.HalfDown: [5, 2, 2, 1, 1, -1, -1, -2, -2, -5],
+        Rounding.HalfEven: [6, 2, 2, 1, 1, -1, -1, -2, -2, -6],
+    ]
+    for mode, results in expected do
+        for i := 0 to length(values) - 1 do
+            assert rescaled(num(values[i]), 0, mode) = decimal(results[i])
+    assert toString(rescaled(num("1.005"), 2, Rounding.HalfUp)) = "1.01"
+    assert toString(rescaled(num("1.005"), 2)) = "1.00"
+    assert toString(rescaled(num("-0.4"), 0, Rounding.Floor)) = "-1"
+    assert toString(rescaled(num("1.5"), 3)) = "1.500"
+
+test "decimal division rounds to the scale asked for"
+    assert toString(quotient(num("1"), num("3"), 5)) = "0.33333"
+    assert toString(quotient(num("2"), num("3"), 5)) = "0.66667"
+    assert toString(quotient(num("-2"), num("3"), 5, Rounding.Down)) = "-0.66666"
+    assert toString(quotient(num("10.00"), num("4"), 1)) = "2.5"
+    assert toString(quotient(num("10"), num("4"), 0)) = "2"
+    assert toString(quotient(num("10"), num("4"), 0, Rounding.HalfUp)) = "3"
+    assert toString(quotient(num("1"), num("0.0001"), 2)) = "10000.00"
+    assert toString(quotient(num("123.456"), num("-0.01"), 0)) = "-12346"
+    assert toString(quotient(num("0"), num("-7"), 3)) = "0.000"
+    let third := quotient(num("1"), num("3"), 60)
+    assert toString(third) = "0.{repeated("3", count: 60)}"
+    assert toString(quotient(num("355"), num("113"), 30)) = "3.141592920353982300884955752212"

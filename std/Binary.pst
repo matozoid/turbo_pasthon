@@ -1,0 +1,807 @@
+unit Binary
+
+{ Reading and writing binary data: a `ByteReader` reads values from a `List[Byte]` in
+  order, and a `ByteWriter` builds one. Integers of 8, 16, 32 and 64 bits, signed and
+  unsigned, in big endian (`Be`, network order) or little endian (`Le`); `Real` and
+  `Real32` as their IEEE-754 bits; LEB128 varints as protobuf writes them, unsigned and
+  zigzag signed; strings (UTF-8) and byte runs, raw or with a varint length in front.
+
+  A read past the end gives `Err`, never a panic, and a read that fails leaves the reader
+  where it was. Read a length prefix of another width with its integer read, then
+  `readBytes` or `readString`. }
+
+uses C, Encoding, Strings
+
+type
+    { A position in some bytes, read forward. }
+    export ByteReader = record
+        data: List[Byte]
+        pos: Integer
+
+    { Bytes being written, in order. }
+    export ByteWriter = record
+        data: List[Byte]
+
+{ ---------------------------------------------------------------- IEEE-754 bits }
+
+unsafe function realBits(x: Real): UInt64
+    return deref(cast[Ptr[UInt64]](addr(var x)))
+
+unsafe function realOfBits(bits: UInt64): Real
+    return deref(cast[Ptr[Real]](addr(var bits)))
+
+unsafe function real32Bits(x: Real32): UInt32
+    return deref(cast[Ptr[UInt32]](addr(var x)))
+
+unsafe function real32OfBits(bits: UInt32): Real32
+    return deref(cast[Ptr[Real32]](addr(var bits)))
+
+{ The two's-complement integer of the low `bits` bits of `u`. }
+function signed(u: UInt64, bits: Integer): Integer
+    if bits = 64 then
+        if u >= $8000000000000000 then
+            return -Integer(not u) - 1
+        return Integer(u)
+    let v := Integer(u)
+    if v >= 1 shl (bits - 1) then
+        return v - 1 shl bits
+    return v
+
+{ The low `bits` bits of the two's complement of `x`. }
+function unsigned(x: Integer, bits: Integer): UInt64
+    if x >= 0 then
+        return UInt64(x)
+    let all := not UInt64(-(x + 1))
+    if bits = 64 then
+        return all
+    return all and (UInt64(1) shl bits - 1)
+
+{ ----------------------------------------------------------------------- reading }
+
+{ A reader at the start of `data`. }
+export function byteReader(data: List[Byte]): ByteReader
+    return ByteReader(data: data, pos: 0)
+
+{ The offset of the next byte to read. }
+export function position(r: ByteReader): Integer
+    return r.pos
+
+{ The number of bytes left to read. }
+export function remaining(r: ByteReader): Integer
+    return length(r.data) - r.pos
+
+{ Whether every byte has been read. }
+export function atEnd(r: ByteReader): Boolean
+    return r.pos >= length(r.data)
+
+{ An error unless `count` more bytes can be read. }
+function need(r: ByteReader, count: Integer): Result[Integer, String]
+    if count < 0 then
+        return Err("negative byte count {count} at offset {r.pos}")
+    if count > remaining(r) then
+        return Err("read past the end: {count} bytes wanted at offset {r.pos}, {remaining(r)} left")
+    return Ok(count)
+
+{ Moves the reader `count` bytes forward; gives the new position. }
+export function skip(var r: ByteReader, count: Integer): Result[Integer, String]
+    _ := try need(r, count)
+    r.pos := r.pos + count
+    return Ok(r.pos)
+
+{ Moves the reader to offset `offset`, from 0 up to the length of the data; gives it. }
+export function seek(var r: ByteReader, offset: Integer): Result[Integer, String]
+    if offset < 0 or offset > length(r.data) then
+        return Err("can't seek to offset {offset} of {length(r.data)} bytes")
+    r.pos := offset
+    return Ok(offset)
+
+{ The next `size` bytes as an unsigned integer, the first byte the highest if `bigEndian`. }
+function readUnsigned(var r: ByteReader, size: Integer, bigEndian: Boolean): Result[UInt64, String]
+    _ := try need(r, size)
+    var u: UInt64 := 0
+    for k := 0 to size - 1 do
+        let b := UInt64(r.data[r.pos + (if bigEndian then k else size - 1 - k)])
+        u := u shl 8 or b
+    r.pos := r.pos + size
+    return Ok(u)
+
+{ The next byte. }
+export function readByte(var r: ByteReader): Result[Byte, String]
+    return Ok(Byte(try readUnsigned(var r, 1, bigEndian: true)))
+
+{ The next byte, as a signed integer. }
+export function readInt8(var r: ByteReader): Result[Int8, String]
+    return Ok(Int8(signed(try readUnsigned(var r, 1, bigEndian: true), bits: 8)))
+
+{ The next 2 bytes, big endian. }
+export function readUInt16Be(var r: ByteReader): Result[UInt16, String]
+    return Ok(UInt16(try readUnsigned(var r, 2, bigEndian: true)))
+
+{ The next 2 bytes, little endian. }
+export function readUInt16Le(var r: ByteReader): Result[UInt16, String]
+    return Ok(UInt16(try readUnsigned(var r, 2, bigEndian: false)))
+
+{ The next 2 bytes, big endian, signed. }
+export function readInt16Be(var r: ByteReader): Result[Int16, String]
+    return Ok(Int16(signed(try readUnsigned(var r, 2, bigEndian: true), bits: 16)))
+
+{ The next 2 bytes, little endian, signed. }
+export function readInt16Le(var r: ByteReader): Result[Int16, String]
+    return Ok(Int16(signed(try readUnsigned(var r, 2, bigEndian: false), bits: 16)))
+
+{ The next 4 bytes, big endian. }
+export function readUInt32Be(var r: ByteReader): Result[UInt32, String]
+    return Ok(UInt32(try readUnsigned(var r, 4, bigEndian: true)))
+
+{ The next 4 bytes, little endian. }
+export function readUInt32Le(var r: ByteReader): Result[UInt32, String]
+    return Ok(UInt32(try readUnsigned(var r, 4, bigEndian: false)))
+
+{ The next 4 bytes, big endian, signed. }
+export function readInt32Be(var r: ByteReader): Result[Int32, String]
+    return Ok(Int32(signed(try readUnsigned(var r, 4, bigEndian: true), bits: 32)))
+
+{ The next 4 bytes, little endian, signed. }
+export function readInt32Le(var r: ByteReader): Result[Int32, String]
+    return Ok(Int32(signed(try readUnsigned(var r, 4, bigEndian: false), bits: 32)))
+
+{ The next 8 bytes, big endian. }
+export function readUInt64Be(var r: ByteReader): Result[UInt64, String]
+    return readUnsigned(var r, 8, bigEndian: true)
+
+{ The next 8 bytes, little endian. }
+export function readUInt64Le(var r: ByteReader): Result[UInt64, String]
+    return readUnsigned(var r, 8, bigEndian: false)
+
+{ The next 8 bytes, big endian, signed. }
+export function readInt64Be(var r: ByteReader): Result[Integer, String]
+    return Ok(signed(try readUnsigned(var r, 8, bigEndian: true), bits: 64))
+
+{ The next 8 bytes, little endian, signed. }
+export function readInt64Le(var r: ByteReader): Result[Integer, String]
+    return Ok(signed(try readUnsigned(var r, 8, bigEndian: false), bits: 64))
+
+{ The next 4 bytes, big endian, as the bits of a `Real32`. }
+export function readReal32Be(var r: ByteReader): Result[Real32, String]
+    return Ok(real32OfBits(UInt32(try readUnsigned(var r, 4, bigEndian: true))))
+
+{ The next 4 bytes, little endian, as the bits of a `Real32`. }
+export function readReal32Le(var r: ByteReader): Result[Real32, String]
+    return Ok(real32OfBits(UInt32(try readUnsigned(var r, 4, bigEndian: false))))
+
+{ The next 8 bytes, big endian, as the bits of a `Real`. }
+export function readRealBe(var r: ByteReader): Result[Real, String]
+    return Ok(realOfBits(try readUnsigned(var r, 8, bigEndian: true)))
+
+{ The next 8 bytes, little endian, as the bits of a `Real`. }
+export function readRealLe(var r: ByteReader): Result[Real, String]
+    return Ok(realOfBits(try readUnsigned(var r, 8, bigEndian: false)))
+
+{ An unsigned LEB128 varint, as protobuf's `uint64`: 7 bits a byte, the low ones first, the
+  high bit set on every byte but the last. At most 10 bytes, and its value must fit in 64
+  bits. }
+export function readVarUInt(var r: ByteReader): Result[UInt64, String]
+    var u: UInt64 := 0
+    var at := r.pos
+    var shift := 0
+    while true do
+        if at >= length(r.data) then
+            return Err("read past the end: varint at offset {r.pos} is cut short")
+        let b := r.data[at]
+        let low := UInt64(b and $7F)
+        if shift = 63 and low > 1 then
+            return Err("varint at offset {r.pos} doesn't fit in 64 bits")
+        u := u or low shl shift
+        at := at + 1
+        if b < $80 then
+            break
+        shift := shift + 7
+        if shift > 63 then
+            return Err("varint at offset {r.pos} is longer than 10 bytes")
+    r.pos := at
+    return Ok(u)
+
+{ A zigzag-encoded signed varint, as protobuf's `sint64`: 0, -1, 1, -2 ... are written as
+  0, 1, 2, 3 ... }
+export function readVarInt(var r: ByteReader): Result[Integer, String]
+    let u := try readVarUInt(var r)
+    if (u and 1) = 0 then
+        return Ok(Integer(u shr 1))
+    return Ok(-Integer(u shr 1) - 1)
+
+{ The next `count` bytes. }
+export function readBytes(var r: ByteReader, count: Integer): Result[List[Byte], String]
+    _ := try need(r, count)
+    let out := for i := r.pos to r.pos + count - 1 do r.data[i]
+    r.pos := r.pos + count
+    return Ok(out)
+
+{ The next `count` bytes, as UTF-8 text; bytes that aren't UTF-8 are an error. }
+export function readString(var r: ByteReader, count: Integer): Result[String, String]
+    var c := r
+    let data := try readBytes(var c, count)
+    case fromUtf8(data) of
+        Ok(s):
+            r := c
+            return Ok(s)
+        Err(e): return Err("in the string at offset {r.pos}: {e}")
+
+{ A byte run with its length in front, as a varint (protobuf's `bytes`). }
+export function readSizedBytes(var r: ByteReader): Result[List[Byte], String]
+    var c := r
+    let count := try readVarUInt(var c)
+    if count > UInt64(remaining(c)) then
+        return Err("read past the end: {count} bytes wanted at offset {c.pos}, {remaining(c)} left")
+    let data := try readBytes(var c, Integer(count))
+    r := c
+    return Ok(data)
+
+{ A UTF-8 string with its length in bytes in front, as a varint (protobuf's `string`). }
+export function readSizedString(var r: ByteReader): Result[String, String]
+    var c := r
+    let count := try readVarUInt(var c)
+    if count > UInt64(remaining(c)) then
+        return Err("read past the end: {count} bytes wanted at offset {c.pos}, {remaining(c)} left")
+    let s := try readString(var c, Integer(count))
+    r := c
+    return Ok(s)
+
+{ ----------------------------------------------------------------------- writing }
+
+{ A writer with nothing written yet. }
+export function byteWriter(): ByteWriter
+    return ByteWriter(data: [])
+
+{ The bytes written so far. }
+export function toBytes(w: ByteWriter): List[Byte]
+    return w.data
+
+{ The number of bytes written so far. }
+export function length(w: ByteWriter): Integer
+    return length(w.data)
+
+{ Appends the low `size` bytes of `u`, the highest first if `bigEndian`. }
+procedure writeUnsigned(var w: ByteWriter, u: UInt64, size: Integer, bigEndian: Boolean)
+    for k := 0 to size - 1 do
+        let shift := 8 * (if bigEndian then size - 1 - k else k)
+        add(var w.data, Byte(u shr shift and $FF))
+
+{ Appends a byte. }
+export procedure writeByte(var w: ByteWriter, b: Byte)
+    add(var w.data, b)
+
+{ Appends a signed byte. }
+export procedure writeInt8(var w: ByteWriter, x: Int8)
+    writeUnsigned(var w, unsigned(Integer(x), bits: 8), 1, bigEndian: true)
+
+{ Appends 2 bytes, big endian. }
+export procedure writeUInt16Be(var w: ByteWriter, x: UInt16)
+    writeUnsigned(var w, UInt64(x), 2, bigEndian: true)
+
+{ Appends 2 bytes, little endian. }
+export procedure writeUInt16Le(var w: ByteWriter, x: UInt16)
+    writeUnsigned(var w, UInt64(x), 2, bigEndian: false)
+
+{ Appends 2 bytes, big endian, signed. }
+export procedure writeInt16Be(var w: ByteWriter, x: Int16)
+    writeUnsigned(var w, unsigned(Integer(x), bits: 16), 2, bigEndian: true)
+
+{ Appends 2 bytes, little endian, signed. }
+export procedure writeInt16Le(var w: ByteWriter, x: Int16)
+    writeUnsigned(var w, unsigned(Integer(x), bits: 16), 2, bigEndian: false)
+
+{ Appends 4 bytes, big endian. }
+export procedure writeUInt32Be(var w: ByteWriter, x: UInt32)
+    writeUnsigned(var w, UInt64(x), 4, bigEndian: true)
+
+{ Appends 4 bytes, little endian. }
+export procedure writeUInt32Le(var w: ByteWriter, x: UInt32)
+    writeUnsigned(var w, UInt64(x), 4, bigEndian: false)
+
+{ Appends 4 bytes, big endian, signed. }
+export procedure writeInt32Be(var w: ByteWriter, x: Int32)
+    writeUnsigned(var w, unsigned(Integer(x), bits: 32), 4, bigEndian: true)
+
+{ Appends 4 bytes, little endian, signed. }
+export procedure writeInt32Le(var w: ByteWriter, x: Int32)
+    writeUnsigned(var w, unsigned(Integer(x), bits: 32), 4, bigEndian: false)
+
+{ Appends 8 bytes, big endian. }
+export procedure writeUInt64Be(var w: ByteWriter, x: UInt64)
+    writeUnsigned(var w, x, 8, bigEndian: true)
+
+{ Appends 8 bytes, little endian. }
+export procedure writeUInt64Le(var w: ByteWriter, x: UInt64)
+    writeUnsigned(var w, x, 8, bigEndian: false)
+
+{ Appends 8 bytes, big endian, signed. }
+export procedure writeInt64Be(var w: ByteWriter, x: Integer)
+    writeUnsigned(var w, unsigned(x, bits: 64), 8, bigEndian: true)
+
+{ Appends 8 bytes, little endian, signed. }
+export procedure writeInt64Le(var w: ByteWriter, x: Integer)
+    writeUnsigned(var w, unsigned(x, bits: 64), 8, bigEndian: false)
+
+{ Appends the 4 bytes of a `Real32`'s bits, big endian. }
+export procedure writeReal32Be(var w: ByteWriter, x: Real32)
+    writeUnsigned(var w, UInt64(real32Bits(x)), 4, bigEndian: true)
+
+{ Appends the 4 bytes of a `Real32`'s bits, little endian. }
+export procedure writeReal32Le(var w: ByteWriter, x: Real32)
+    writeUnsigned(var w, UInt64(real32Bits(x)), 4, bigEndian: false)
+
+{ Appends the 8 bytes of a `Real`'s bits, big endian. }
+export procedure writeRealBe(var w: ByteWriter, x: Real)
+    writeUnsigned(var w, realBits(x), 8, bigEndian: true)
+
+{ Appends the 8 bytes of a `Real`'s bits, little endian. }
+export procedure writeRealLe(var w: ByteWriter, x: Real)
+    writeUnsigned(var w, realBits(x), 8, bigEndian: false)
+
+{ Appends an unsigned LEB128 varint (protobuf's `uint64`): 1 to 10 bytes. }
+export procedure writeVarUInt(var w: ByteWriter, x: UInt64)
+    while x >= $80 do
+        add(var w.data, Byte(x and $7F or $80))
+        x := x shr 7
+    add(var w.data, Byte(x))
+
+{ Appends a zigzag-encoded signed varint (protobuf's `sint64`). }
+export procedure writeVarInt(var w: ByteWriter, x: Integer)
+    if x >= 0 then
+        writeVarUInt(var w, UInt64(x) shl 1)
+    else
+        writeVarUInt(var w, UInt64(-(x + 1)) shl 1 or 1)
+
+{ Appends bytes as they are. }
+export procedure writeBytes(var w: ByteWriter, data: List[Byte])
+    for b in data do
+        add(var w.data, b)
+
+{ Appends the UTF-8 bytes of `s`, with nothing to say where they end. }
+export procedure writeString(var w: ByteWriter, s: String)
+    writeBytes(var w, bytes(s))
+
+{ Appends a byte run with its length in front, as a varint (protobuf's `bytes`). }
+export procedure writeSizedBytes(var w: ByteWriter, data: List[Byte])
+    writeVarUInt(var w, UInt64(length(data)))
+    writeBytes(var w, data)
+
+{ Appends the UTF-8 bytes of `s` with their number in front, as a varint (protobuf's
+  `string`). }
+export procedure writeSizedString(var w: ByteWriter, s: String)
+    writeSizedBytes(var w, bytes(s))
+
+{ ------------------------------------------------------------------------ tests }
+
+function byteList(xs: List[Integer]): List[Byte]
+    return for x in xs do Byte(x)
+
+test "integers in both byte orders"
+    var w := byteWriter()
+    writeByte(var w, $AB)
+    writeInt8(var w, -2)
+    writeUInt16Be(var w, $1234)
+    writeUInt16Le(var w, $1234)
+    writeInt16Be(var w, -2)
+    writeUInt32Be(var w, $DEADBEEF)
+    writeUInt32Le(var w, $DEADBEEF)
+    writeInt32Le(var w, -2)
+    writeUInt64Be(var w, $0102030405060708)
+    writeUInt64Le(var w, $FFFFFFFFFFFFFFFE)
+    writeInt64Be(var w, -9223372036854775807 - 1)
+    let expected := byteList([
+        $AB,
+        $FE,
+        $12,
+        $34,
+        $34,
+        $12,
+        $FF,
+        $FE,
+        $DE,
+        $AD,
+        $BE,
+        $EF,
+        $EF,
+        $BE,
+        $AD,
+        $DE,
+        $FE,
+        $FF,
+        $FF,
+        $FF,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        $FE,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $80,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ])
+    assert toBytes(w) = expected
+    assert length(w) = 44
+    var r := byteReader(toBytes(w))
+    assert readByte(var r) = Ok($AB)
+    assert readInt8(var r) = Ok(-2)
+    assert readUInt16Be(var r) = Ok($1234)
+    assert readUInt16Le(var r) = Ok($1234)
+    assert readInt16Be(var r) = Ok(-2)
+    assert readUInt32Be(var r) = Ok($DEADBEEF)
+    assert readUInt32Le(var r) = Ok($DEADBEEF)
+    assert readInt32Le(var r) = Ok(-2)
+    assert readUInt64Be(var r) = Ok($0102030405060708)
+    assert readUInt64Le(var r) = Ok($FFFFFFFFFFFFFFFE)
+    assert readInt64Be(var r) = Ok(-9223372036854775807 - 1)
+    assert atEnd(r)
+
+test "signed limits"
+    var w := byteWriter()
+    writeInt16Le(var w, -32768)
+    writeInt16Le(var w, 32767)
+    writeInt32Be(var w, -2147483648)
+    writeInt32Be(var w, 2147483647)
+    writeInt64Le(var w, -1)
+    writeInt64Le(var w, 9223372036854775807)
+    var r := byteReader(toBytes(w))
+    assert readInt16Le(var r) = Ok(-32768)
+    assert readInt16Le(var r) = Ok(32767)
+    assert readInt32Be(var r) = Ok(-2147483648)
+    assert readInt32Be(var r) = Ok(2147483647)
+    assert readInt64Le(var r) = Ok(-1)
+    assert readInt64Le(var r) = Ok(9223372036854775807)
+
+test "reals as IEEE bits"
+    var w := byteWriter()
+    writeRealBe(var w, 1.0)
+    writeRealLe(var w, -2.5)
+    writeReal32Be(var w, Real32(1.0))
+    writeReal32Le(var w, Real32(0.1))
+    assert toBytes(w) = byteList([
+        $3F,
+        $F0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        $C0,
+        $3F,
+        $80,
+        0,
+        0,
+        $CD,
+        $CC,
+        $CC,
+        $3D,
+    ])
+    var r := byteReader(toBytes(w))
+    assert readRealBe(var r) = Ok(1.0)
+    assert readRealLe(var r) = Ok(-2.5)
+    assert readReal32Be(var r) = Ok(Real32(1.0))
+    assert readReal32Le(var r) = Ok(Real32(0.1))
+
+test "varints as protobuf writes them"
+    var w := byteWriter()
+    writeVarUInt(var w, 0)
+    writeVarUInt(var w, 1)
+    writeVarUInt(var w, 300)
+    writeVarUInt(var w, $FFFFFFFFFFFFFFFF)
+    writeVarInt(var w, 0)
+    writeVarInt(var w, -1)
+    writeVarInt(var w, 1)
+    writeVarInt(var w, -2)
+    writeVarInt(var w, -9223372036854775807 - 1)
+    writeVarInt(var w, 9223372036854775807)
+    assert toBytes(w) = byteList([
+        0,
+        1,
+        $AC,
+        2,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        1,
+        0,
+        1,
+        2,
+        3,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        1,
+        $FE,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        $FF,
+        1,
+    ])
+    var r := byteReader(toBytes(w))
+    assert readVarUInt(var r) = Ok(0)
+    assert readVarUInt(var r) = Ok(1)
+    assert readVarUInt(var r) = Ok(300)
+    assert readVarUInt(var r) = Ok($FFFFFFFFFFFFFFFF)
+    assert readVarInt(var r) = Ok(0)
+    assert readVarInt(var r) = Ok(-1)
+    assert readVarInt(var r) = Ok(1)
+    assert readVarInt(var r) = Ok(-2)
+    assert readVarInt(var r) = Ok(-9223372036854775807 - 1)
+    assert readVarInt(var r) = Ok(9223372036854775807)
+    assert atEnd(r)
+
+test "bad varints"
+    var r := byteReader(byteList([$80, $80]))
+    assert readVarUInt(var r) = Err("read past the end: varint at offset 0 is cut short")
+    assert position(r) = 0
+    r := byteReader(byteList([$FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, 2]))
+    assert readVarUInt(var r) = Err("varint at offset 0 doesn't fit in 64 bits")
+    r := byteReader(byteList([$FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $81, 0]))
+    assert readVarUInt(var r) = Err("varint at offset 0 is longer than 10 bytes")
+
+test "strings and byte runs"
+    var w := byteWriter()
+    writeSizedString(var w, "héllo")
+    writeSizedBytes(var w, byteList([1, 2, 3]))
+    writeString(var w, "ab")
+    writeBytes(var w, byteList([9]))
+    assert toBytes(w) = byteList([6, $68, $C3, $A9, $6C, $6C, $6F, 3, 1, 2, 3, $61, $62, 9])
+    var r := byteReader(toBytes(w))
+    assert readSizedString(var r) = Ok("héllo")
+    assert readSizedBytes(var r) = Ok(byteList([1, 2, 3]))
+    assert readString(var r, 2) = Ok("ab")
+    assert readBytes(var r, 1) = Ok(byteList([9]))
+    assert readBytes(var r, 0) = Ok(byteList([]))
+    assert atEnd(r)
+
+test "position, remaining, skip and seek"
+    var r := byteReader(byteList([1, 2, 3, 4, 5]))
+    assert position(r) = 0 and remaining(r) = 5
+    assert skip(var r, 2) = Ok(2)
+    assert readByte(var r) = Ok(3)
+    assert remaining(r) = 2
+    assert skip(var r, 3).isErr()
+    assert position(r) = 3
+    assert seek(var r, 1) = Ok(1)
+    assert readByte(var r) = Ok(2)
+    assert seek(var r, 6).isErr()
+    assert seek(var r, 5) = Ok(5)
+    assert atEnd(r)
+
+test "a read past the end is an error, and moves nothing"
+    var r := byteReader(byteList([1, 2, 3]))
+    assert readUInt32Le(var r) = Err("read past the end: 4 bytes wanted at offset 0, 3 left")
+    assert readUInt16Be(var r) = Ok($0102)
+    assert readUInt16Be(var r).isErr()
+    assert readInt64Be(var r).isErr()
+    assert readRealLe(var r).isErr()
+    assert readBytes(var r, 2).isErr()
+    assert readBytes(var r, -1).isErr()
+    assert position(r) = 2
+    assert readByte(var r) = Ok(3)
+    assert readByte(var r).isErr()
+    assert readInt8(var r).isErr()
+    r := byteReader(byteList([5, 1, 2]))
+    assert readSizedBytes(var r) = Err("read past the end: 5 bytes wanted at offset 1, 2 left")
+    assert position(r) = 0
+    r := byteReader(byteList([2, $C3, $28]))
+    assert readSizedString(var r) = Err("in the string at offset 1: bad UTF-8 byte at index 1")
+    assert position(r) = 0
+    r := byteReader(byteList([]))
+    assert readVarInt(var r).isErr()
+
+test "an empty reader and writer"
+    var r := byteReader(byteList([]))
+    assert atEnd(r) and remaining(r) = 0 and position(r) = 0
+    assert skip(var r, 0) = Ok(0)
+    assert seek(var r, 0) = Ok(0)
+    assert readBytes(var r, 0) = Ok(byteList([]))
+    assert readString(var r, 0) = Ok("")
+    assert readByte(var r) = Err("read past the end: 1 bytes wanted at offset 0, 0 left")
+    assert readSizedBytes(var r).isErr() and readSizedString(var r).isErr()
+    let w := byteWriter()
+    assert toBytes(w) = [] and length(w) = 0
+
+test "every read past the end is an error and leaves the position"
+    { Each fixed-width read, on one byte too few after one byte already read. }
+    let data := byteList([9, 1, 2, 3, 4, 5, 6, 7])
+    var r := byteReader(byteList([9]))
+    assert readByte(var r) = Ok(9)
+    assert readByte(var r).isErr() and readInt8(var r).isErr()
+    r := byteReader(byteList([9, 1]))
+    _ := skip(var r, 1)
+    assert readUInt16Be(var r).isErr() and readUInt16Le(var r).isErr()
+    assert readInt16Be(var r).isErr() and readInt16Le(var r).isErr()
+    r := byteReader(byteList([9, 1, 2, 3]))
+    _ := skip(var r, 1)
+    assert readUInt32Be(var r).isErr() and readUInt32Le(var r).isErr()
+    assert readInt32Be(var r).isErr() and readInt32Le(var r).isErr()
+    assert readReal32Be(var r).isErr() and readReal32Le(var r).isErr()
+    r := byteReader(data)
+    _ := skip(var r, 1)
+    assert readUInt64Be(var r).isErr() and readUInt64Le(var r).isErr()
+    assert readInt64Be(var r).isErr() and readInt64Le(var r).isErr()
+    assert readRealBe(var r) = Err("read past the end: 8 bytes wanted at offset 1, 7 left")
+    assert readRealLe(var r).isErr()
+    assert readBytes(var r, 8).isErr() and readString(var r, 8).isErr()
+    assert position(r) = 1 and remaining(r) = 7
+    assert readBytes(var r, 7) = Ok(byteList([1, 2, 3, 4, 5, 6, 7]))
+    assert atEnd(r)
+
+test "limits of every width"
+    var w := byteWriter()
+    writeByte(var w, 0)
+    writeByte(var w, 255)
+    writeInt8(var w, -128)
+    writeInt8(var w, 127)
+    writeUInt16Le(var w, $FFFF)
+    writeUInt32Be(var w, $FFFFFFFF)
+    writeUInt64Be(var w, 0)
+    writeInt16Be(var w, 0)
+    writeInt32Le(var w, -1)
+    writeInt64Be(var w, -1)
+    assert length(w) = 2 + 2 + 2 + 4 + 8 + 2 + 4 + 8
+    var r := byteReader(toBytes(w))
+    assert readByte(var r) = Ok(0)
+    assert readByte(var r) = Ok(255)
+    assert readInt8(var r) = Ok(-128)
+    assert readInt8(var r) = Ok(127)
+    assert readUInt16Le(var r) = Ok($FFFF)
+    assert readUInt32Be(var r) = Ok($FFFFFFFF)
+    assert readUInt64Be(var r) = Ok(0)
+    assert readInt16Be(var r) = Ok(0)
+    assert readInt32Le(var r) = Ok(-1)
+    assert readInt64Be(var r) = Ok(-1)
+    assert atEnd(r)
+    r := byteReader(toBytes(w))
+    assert readUInt16Be(var r) = Ok($00FF)
+    assert readInt16Le(var r) = Ok(32640)
+
+test "special reals"
+    let inf := 1.0 / 0.0
+    var w := byteWriter()
+    writeRealBe(var w, inf)
+    writeRealLe(var w, -inf)
+    writeRealBe(var w, -0.0)
+    writeRealBe(var w, 0.0 / 0.0)
+    writeReal32Le(var w, Real32(inf))
+    writeReal32Be(var w, Real32(-0.0))
+    writeRealLe(var w, 1.7976931348623157e308)
+    writeRealBe(var w, 5.0e-324)
+    let b := toBytes(w)
+    var r := byteReader(b)
+    assert readBytes(var r, 8) = Ok(byteList([$7F, $F0, 0, 0, 0, 0, 0, 0]))
+    assert seek(var r, 0) = Ok(0)
+    assert readRealBe(var r) = Ok(inf)
+    assert readRealLe(var r) = Ok(-inf)
+    assert readUInt64Be(var r) = Ok($8000000000000000)
+    case readRealBe(var r) of
+        Ok(x): assert x <> x
+        Err(_): assert false
+    assert readReal32Le(var r) = Ok(Real32(inf))
+    assert readUInt32Be(var r) = Ok($80000000)
+    assert readRealLe(var r) = Ok(1.7976931348623157e308)
+    assert readRealBe(var r) = Ok(5.0e-324)
+    assert atEnd(r)
+
+test "varint sizes at the 7-bit edges"
+    let values: List[UInt64] := [0, 127, 128, 16383, 16384, $7FFFFFFFFFFFFFFF, $8000000000000000]
+    let sizes := [1, 1, 2, 2, 3, 9, 10]
+    for i := 0 to length(values) - 1 do
+        var w := byteWriter()
+        writeVarUInt(var w, values[i])
+        assert length(w) = sizes[i]
+        var r := byteReader(toBytes(w))
+        assert readVarUInt(var r) = Ok(values[i])
+        assert atEnd(r)
+    let signed := [0, -1, 1, -64, 63, -65, 64, 1000000, -1000000]
+    let zigzag := [1, 1, 1, 1, 1, 2, 2, 3, 3]
+    for i := 0 to length(signed) - 1 do
+        var w := byteWriter()
+        writeVarInt(var w, signed[i])
+        assert length(w) = zigzag[i]
+        var r := byteReader(toBytes(w))
+        assert readVarInt(var r) = Ok(signed[i])
+    var r := byteReader(byteList([1, $80]))
+    assert readVarUInt(var r) = Ok(1)
+    assert readVarInt(var r) = Err("read past the end: varint at offset 1 is cut short")
+    assert position(r) = 1
+
+test "bad strings and runs leave the position"
+    var r := byteReader(byteList([$41, $FF, $42]))
+    assert readString(var r, 3) = Err("in the string at offset 0: bad UTF-8 byte at index 1")
+    assert position(r) = 0
+    assert readString(var r, 4).isErr()
+    assert readString(var r, -1).isErr()
+    assert readString(var r, 1) = Ok("A")
+    r := byteReader(byteList([$80]))
+    assert readSizedBytes(var r) = Err("read past the end: varint at offset 0 is cut short")
+    assert position(r) = 0
+    r := byteReader(byteList([$FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, 1]))
+    assert readSizedString(var r) = Err(
+        "read past the end: 18446744073709551615 bytes wanted at offset 10, 0 left",
+    )
+    assert position(r) = 0
+    var w := byteWriter()
+    writeSizedBytes(var w, byteList([]))
+    writeSizedString(var w, "")
+    writeString(var w, "")
+    writeBytes(var w, byteList([]))
+    assert toBytes(w) = [0, 0]
+    r := byteReader(toBytes(w))
+    assert readSizedBytes(var r) = Ok(byteList([]))
+    assert readSizedString(var r) = Ok("")
+    assert atEnd(r)
+
+test "a long sized run round-trips"
+    let data := for i := 0 to 999 do Byte(i and $FF)
+    var w := byteWriter()
+    writeSizedBytes(var w, data)
+    writeSizedString(var w, "€")
+    assert toBytes(w)[0] = $E8 and toBytes(w)[1] = 7
+    var r := byteReader(toBytes(w))
+    assert readSizedBytes(var r) = Ok(data)
+    assert readSizedString(var r) = Ok("€")
+    assert atEnd(r)
+
+test "skip and seek out of range"
+    var r := byteReader(byteList([1, 2, 3]))
+    assert skip(var r, -1).isErr()
+    assert skip(var r, 4) = Err("read past the end: 4 bytes wanted at offset 0, 3 left")
+    assert seek(var r, -1) = Err("can't seek to offset -1 of 3 bytes")
+    assert position(r) = 0
+    assert skip(var r, 3) = Ok(3)
+    assert atEnd(r)
+    assert seek(var r, 0) = Ok(0)
+    assert readByte(var r) = Ok(1)
+
+test "readers and writers are values"
+    var w := byteWriter()
+    writeByte(var w, 1)
+    var copy := w
+    writeByte(var copy, 2)
+    assert toBytes(w) = [1] and toBytes(copy) = [1, 2]
+    var r := byteReader(toBytes(copy))
+    let before := r
+    _ := readByte(var r)
+    assert position(before) = 0 and position(r) = 1

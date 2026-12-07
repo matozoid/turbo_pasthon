@@ -1604,10 +1604,12 @@ procedure mismatch(tc: ref TC, span: Span, actual, expected: Type)
 procedure run(tc: ref TC)
     let items := tc.home.parsed.file.items
     var rest: List[Stmt] := []
+    checkAnnotations(tc, tc.home.parsed.file.annotations, target: "unit")
     for item in items do
         case item of
             Decl(d):
                 runDecl(tc, d)
+                declAnnotations(tc, d)
             Stmt(s):
                 add(var rest, s)
     body(tc, rest)
@@ -1639,6 +1641,246 @@ procedure runDecl(tc: ref TC, d: Decl)
                                 cSignature(tc, s, x.sig)
         TestBlock(t):
             body(tc, t.body.stmts)
+        AnnotationDecl(a):
+            annotationDecl(tc, a)
+
+{ Checks the annotations in declaration `d`. }
+procedure declAnnotations(tc: ref TC, d: Decl)
+    case d of
+        TypeSection(ts):
+            typeAnnotations(tc, ts)
+        ConstSection(cs):
+            for cd in cs.decls do
+                checkAnnotations(tc, cd.annotations, target: "constant")
+        Routine(r):
+            sigAnnotations(tc, r.sig)
+        ExternBlock(b):
+            for item in b.decls do
+                case item of
+                    TypeSection(ts):
+                        typeAnnotations(tc, ts)
+                    ExternDecl(x):
+                        sigAnnotations(tc, x.sig)
+        TestBlock(t):
+            checkAnnotations(tc, t.annotations, target: "test")
+        AnnotationDecl(a):
+            for p in a.params do
+                if length(p.annotations) > 0 then
+                    fail(
+                        tc,
+                        p.annotations[0].span,
+                        "E0816",
+                        "an annotation's parameters can't be annotated",
+                    )
+
+procedure sigAnnotations(tc: ref TC, sig: Signature)
+    checkAnnotations(tc, sig.annotations, target: "routine")
+    for p in sig.params do
+        checkAnnotations(tc, p.annotations, target: "parameter")
+
+procedure typeAnnotations(tc: ref TC, ts: TypeSection)
+    for td in ts.decls do
+        checkAnnotations(tc, td.annotations, target: "type")
+        case td.body of
+            EnumType(e):
+                for list in e.memberAnnotations do
+                    checkAnnotations(tc, list, target: "member")
+            RecordType(r):
+                for f in r.fields do
+                    checkAnnotations(tc, f.annotations, target: "field")
+            TraitType(t):
+                for f in t.fields do
+                    checkAnnotations(tc, f.annotations, target: "field")
+                for sig in t.routines do
+                    sigAnnotations(tc, sig)
+            else:
+                pass
+
+{ ------------------------------------------------------------------ annotations }
+
+{ The kinds `annotation[...]` may name (SPEC §5.3). }
+function annotationTargets(): List[String]
+    return ["unit", "type", "field", "member", "constant", "routine", "parameter", "test"]
+
+{ Whether an annotation's parameter may have type `t`: a number, `Boolean`, `Char`,
+  `String`, an enum, or a list of these. }
+function annotationType(tc: ref TC, t: Type): Boolean
+    let b := base(tc.env, t)
+    if hasError(b) or isNumeric(b) then
+        return true
+    if b is PrimT(name) then
+        return name = "Boolean" or name = "Char" or name = "String"
+    if kindOf(tc.env, b) = "enum" then
+        return true
+    if b is BuiltinT(x) then
+        return x.name = "List" and length(x.args) = 1 and annotationType(tc, x.args[0])
+    return false
+
+{ Whether `e`, in `file`, has a value known when the program is compiled: a literal,
+  an enum member, a constant with such a value, arithmetic on these, or a list of them. }
+function fixedValue(tc: ref TC, e: Expr, file: String): Boolean
+    case e of
+        IntLit(_): return true
+        RealLit(_): return true
+        CharLit(_): return true
+        BoolLit(_): return true
+        StringLit(_): return true
+        Paren(x): return fixedValue(tc, x.inner, file)
+        Unary(x): return x.op <> "try" and fixedValue(tc, x.operand, file)
+        Binary(x): return fixedValue(tc, x.left, file) and fixedValue(tc, x.right, file)
+        ListLit(x):
+            for item in x.items do
+                if not fixedValue(tc, item, file) then
+                    return false
+            return true
+        Name(x): return fixedName(tc, x.span, file)
+        FieldAccess(x): return fixedName(tc, x.name.span, file)
+        else: return false
+
+function fixedName(tc: ref TC, span: Span, file: String): Boolean
+    let targets := if lookup(tc.env.index, file, span) is Some(found) then found.targets else []
+    if length(targets) <> 1 then
+        return false
+    let s := targets[0]
+    if s.kind = Kind.EnumMember then
+        return true
+    if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
+        return fixedValue(tc, cd.value, s.file)
+    return false
+
+{ Checks an `annotation` declaration: its parameters, their defaults and its `on`. }
+procedure annotationDecl(tc: ref TC, a: AnnotationDecl)
+    for p in a.params do
+        if p.isVar or p.isThis or p.isVarargs then
+            fail(tc, p.span, "E0816", "an annotation's parameters are values: 'name: Type'")
+            continue
+        let t := optTypeOf(tc.env, p.declType, tc.file, thisOk: false)
+        if not annotationType(tc, t) then
+            fail(
+                tc,
+                typeSpan(p.declType.get()),
+                "E0816",
+                "an annotation's parameter is a number, Boolean, Char, String, an enum or a List of these, not {show(t)}",
+            )
+        if p.default is Some(d) then
+            _ := check(tc, d, t)
+            if not fixedValue(tc, d, tc.file) then
+                fail(
+                    tc,
+                    exprSpan(d),
+                    "E0817",
+                    "a default here must be known when the program is compiled: a literal, an enum member or such a constant",
+                )
+    for t in a.targets do
+        if not (t.name in annotationTargets()) then
+            fail(
+                tc,
+                t.span,
+                "E0816",
+                "an annotation goes on {join(annotationTargets(), sep: ", ")}; not on '{t.name}'",
+            )
+
+{ Checks the annotations on a declaration of kind `target` (one of
+  `annotationTargets()`): where they may go, and their arguments. }
+procedure checkAnnotations(tc: ref TC, list: List[Annotation], target: String)
+    var seen: List[String] := []
+    for a in list do
+        let targets := if refAt(tc, a.name.span) is Some(found) then found.targets else []
+        if length(targets) <> 1 then
+            continue  { reported by the resolver }
+        let s := targets[0]
+        if s.kind <> Kind.AnnotationSym then
+            continue
+        if s.name in seen then
+            fail(tc, a.span, "E0816", "'{s.name}' is already on this declaration")
+        add(var seen, s.name)
+        var names: List[String] := []
+        var types: List[Type] := []
+        var optional: List[Boolean] := []
+        var allowed: List[String] := []
+        case s.node of
+            AnnotationDecl(d):
+                for p in d.params do
+                    let t := optTypeOf(tc.env, p.declType, s.file, thisOk: false)
+                    for n in p.names do
+                        add(var names, n.name)
+                        add(var types, t)
+                        add(var optional, isSome(p.default))
+                for t in d.targets do
+                    add(var allowed, t.name)
+            else:
+                add(var names, "message")  { `deprecated` }
+                add(var types, stringT())
+                add(var optional, true)
+        if length(allowed) > 0 and not (target in allowed) then
+            fail(
+                tc,
+                a.name.span,
+                "E0816",
+                "'{s.name}' can't go on a {target}; it goes on {join(allowed, sep: ", ")}",
+            )
+        var given: List[Boolean] := []
+        for _ in names do
+            add(var given, false)
+        var next := 0
+        for arg in a.args do
+            var k := next
+            if arg.name is Some(n) then
+                k := -1
+                for i := 0 to length(names) - 1 do
+                    if names[i] = n.name then
+                        k := i
+                if k < 0 then
+                    fail(tc, n.span, "E0816", "'{s.name}' has no parameter '{n.name}'")
+                    continue
+            else
+                next := next + 1
+            if k >= length(names) then
+                fail(
+                    tc,
+                    arg.span,
+                    "E0816",
+                    "'{s.name}' takes {length(names)} argument{if length(names) = 1 then "" else "s"}",
+                )
+                continue
+            if given[k] then
+                fail(tc, arg.span, "E0816", "'{names[k]}' is given twice")
+            given[k] := true
+            if arg.isVar then
+                fail(tc, arg.span, "E0816", "an annotation's arguments are values, not 'var'")
+            _ := check(tc, arg.value, types[k])
+            if not fixedValue(tc, arg.value, tc.file) then
+                fail(
+                    tc,
+                    exprSpan(arg.value),
+                    "E0817",
+                    "an annotation's argument must be known when the program is compiled: a literal, an enum member or such a constant",
+                )
+        for i := 0 to length(names) - 1 do
+            if not given[i] and not optional[i] then
+                fail(tc, a.span, "E0816", "'{s.name}' needs its argument '{names[i]}'")
+
+{ W0804 at each use, outside its own file, of a declaration marked `deprecated`. }
+procedure deprecations(env: ref Env)
+    var done: Set[String] := []
+    for r in env.c.index.refs do
+        if r.isDef or length(r.targets) <> 1 then
+            continue
+        let s := r.targets[0]
+        if s.deprecated.isNone() or s.file = r.file then
+            continue
+        let message := s.deprecated.get()
+        let key := "{r.file}:{r.span.start}"
+        if key in done then
+            continue
+        add(var done, key)
+        let latest := if lookup(env.c.index, r.file, r.span) is Some(l) then l.targets else []
+        if length(latest) <> 1 or not (latest[0] = s) then
+            continue
+        let why := if message = "" then "" else ": {message}"
+        error(env.c, r.file, "W0804", r.span, message: "'{s.name}' is deprecated{why}")
+        let n := length(env.c.diagnostics)
+        env.c.diagnostics[n - 1].severity := Severity.Warning
 
 { The program body or a test block. }
 procedure body(tc: ref TC, ss: List[Stmt])
@@ -1881,6 +2123,8 @@ procedure walkDecl(tc: ref TC, d: Decl)
                         walkSignature(tc, x.sig)
         TestBlock(t):
             walkStmts(tc, t.body.stmts)
+        AnnotationDecl(_):
+            pass
 
 procedure walkTypeSection(tc: ref TC, ts: TypeSection)
     for td in ts.decls do
@@ -4164,6 +4408,8 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
         return construct(tc, e, s0, explicit, expected)
     if s0.isExtern and s0.unitName = "C" and s0.name = "cast" then
         return cast(tc, e, explicit)
+    if s0.isExtern and s0.unitName = "C" and s0.name = "fromHandle" then
+        requireUnsafe(tc, e.span, "'fromHandle'")
     if s0.isExtern and s0.unitName = "C" and s0.name = "addr" then
         let t := call(tc, request(e, name, candidates(tc, syms), explicit, expected, Some(span)))
         addr(tc, e, t)
@@ -5690,6 +5936,7 @@ export function typecheck(
         for u in r.units do
             run(checker(e, u))
         checkBounds(e)
+        deprecations(e)
         if not keep then
             e.checkers := [:]
             e.constCheckers := [:]

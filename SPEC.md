@@ -115,14 +115,14 @@ Casing is enforced (error `E0020`), decided by the first letter:
 ### 2.6 Keywords
 
 ```
-and       assert    break     case      const     continue  defer
-div       do        downto    else      ensures   export    external
-false     for       function  if        in        is        let
-mod       not       of        or        pass      procedure program
-record    ref       repeat    requires  return    shl       shr
-test      then      this      This      to        trait     true
-try       type      unit      unsafe    until     uses      var
-while     wrapper   xor       deref     _
+and        annotation assert     break      case       const      continue
+defer      div        do         downto     else       ensures    export
+external   false      for        function   if         in         is
+let        mod        not        of         or         pass       procedure
+program    record     ref        repeat     requires   return     shl
+shr        test       then       this       This       to         trait
+true       try        type       unit       unsafe     until      uses
+var        while      wrapper    xor        deref      _
 ```
 
 ### 2.7 Literals
@@ -903,6 +903,74 @@ let name := "bob"            { immutable binding }
   language server, so a routine written top-down, a value kept for the next step or a
   line commented out while looking for a bug doesn't stop a run. `pst check` and `pst
   build` keep it an error, so a finished program has no unused names.
+
+### 5.3 Annotations
+Annotations are typed data on a declaration, checked by the compiler and read by tools,
+generators and the compiler itself. They are written as modifiers: lower case, first on
+the declaration's line, before `export`, `unsafe` and `operator`.
+
+```pascal
+{ The JSON key of a field; tools/Reflect reads it. }
+export annotation[field] jsonKey(key: String)
+export annotation[field, parameter] range(low, high: Integer)
+
+type
+    reflect export Order = record
+        jsonKey("order_id") export id: Integer
+        range(1, 100) export count: Integer := 1
+
+get("/orders/{id}")
+deprecated("use findOrder")
+export function order(range(1, 10) limit: Integer): Result[Order, String]
+```
+
+- **Declaration:** `annotation[kinds] name(params)`, lowerCamel, exported as any
+  declaration. The parameters are values (no `var`, `this` or `...`) of a number type,
+  `Boolean`, `Char`, `String`, an enum, or a `List` of these, with optional defaults;
+  without parameters it is written without parentheses (`reflect`). The brackets list
+  what it may be put on: `unit`, `type`, `field`, `member` (of an enum), `constant`, `routine`
+  (trait routines and external declarations too), `parameter`, `test`; without them,
+  anything. Wrong parameters and kinds are `E0816`.
+- **Use:** `name`, `name(args)` or `Unit.name(args)`, with arguments as in a call
+  (positional, then named; defaults may be left out). An argument is known when the
+  program is compiled: a literal, an enum member, a constant whose value is one of these
+  or arithmetic on them, or a list of these (`E0817`). A wrong number or name of
+  arguments, an annotation twice on one declaration, or one where its kinds don't
+  allow it is `E0816`.
+- **Names:** annotations are a namespace of their own: where an annotation stands only
+  annotations are looked up, in the unit, then those that used units export, then the
+  compiler's (`deprecated`). An annotation `range` and a function `range` don't clash.
+  When two used units export one of the same name, write it with its unit (`E0510`). An
+  annotation can't have a keyword's name.
+- **Where:** on a unit or program (before `unit` or `program`), a type (and so a union
+  variant, at its record), a field, an enum member (`(Small, deprecated Medium,
+  Large)`), a constant, a routine or operator routine, a trait's routine, a parameter,
+  an external declaration and a test. Not on locals or statements. They go on the
+  declaration's line, or on lines of their own directly above it, at the same
+  indentation, wherever no statement can stand: everywhere in a unit (§3.3), and in a
+  program inside `type` and `const` sections, records, traits and `external` blocks.
+  The parser looks no names up: before a declaration, lowerCamel names with optional
+  arguments are annotations (an annotation's name is lowerCamel, §2.5, and no
+  declaration starts with one). Directly above a routine or test at a program's top
+  level a line is a call, so there they stay on the declaration's line; a line there
+  that names only annotations is `E0815`, with a fix that joins the lines.
+  Inside brackets newlines are free (§2.2), so parameters and enum members take one
+  line each with their annotations.
+- **For other languages' habits,** `@get("/x")` (Java, Kotlin, Python) and
+  `[Get("/x")]` (C#, Delphi) are `E0814`, with a fix to `get("/x")`.
+- **Meaning:** none by itself; nothing runs in the compiler (§17). The compiler reads
+  `deprecated(message := "")`: a use of what it is on, from another file, is warning
+  `W0804` with the message. Tools read the rest: `pst ast` and `pst index` show each
+  declaration's annotations, with their unit and each argument's parameter, type and
+  text, `pst query annotated NAME [PATH] [-r]` lists the declarations that have one, and
+  the MCP server's `pst_symbols` takes `annotated` for the same. In the editor, hover
+  shows an annotation's declaration and doc comment, completion offers the annotations
+  outside routine bodies, and references and rename include them. An annotation's doc
+  comment says what reads it.
+- **Formatting (§15.3):** annotations stay on the declaration's line while it fits;
+  in a routine the parameter list is broken first, one per line, and only when the
+  line up to `(` is still too long do the annotations go one per line above it, except
+  at a program's top level.
 
 ---
 
@@ -1739,10 +1807,19 @@ test "largest of empty list is None"
 | `Math` | `Pi`, `sqrt`, `sin`, `cos`, `abs`, `floor`, `ceil`. Written in Pasthon on libm |
 | `OS` | `args(): List[String]` (without the program name), `env(name): Option[String]`, `exit(code)`, `currentDir(): String`, `realPath(path): Result[String, String]` (absolute, with symbolic links, `.` and `..` resolved), `isFile(path): Boolean` (a regular file, following symbolic links), `isDir(path): Boolean`, `listDir(path): Result[List[String], String]` (the entry names, without `.` and `..`, in no particular order), `programPath(): String` (the running executable, from `/proc/self/exe`), `tempDir(): Result[String, String]` (a new private directory under `TMPDIR`, or `/tmp`), `makeDir(path, mode := $1ED)` (octal 755), `removeFile(path)` and `removeDir(path)` (an empty directory; all three `Result[Integer, String]`), `run(path, args, output := "", errors := "", input := "", dir := ""): Result[Integer, String]` (runs an executable and waits: its exit status, or minus the signal that ended it; 127 if it can't be started; with `output`, its standard output goes to that file, and its standard error too unless `errors` names another file; with `input`, it reads that file; with `dir`, it runs in that directory, while the file paths stay relative to the caller's). Written in Pasthon on libc (`getcwd`, `realpath`, `stat`, `readlink`, `mkdtemp`, `mkdir`, `unlink`, `rmdir`, `opendir`, `readdir`, `fork`, `dup2`, `chdir`, `execv`, `waitpid`); `args` reads `argv`, which the program's entry point keeps in a writable word after the GOT (§15.2) |
 | `Paths` | file paths as text, POSIX style and lexical only (the file system is never consulted; `OS.realPath` follows links): `isAbsolute`, `joinPath(base, rest)` (`rest` if it's absolute), `baseName` and `dirName` (trailing slashes ignored; `c` and `a/b` for `a/b/c`, `.` as the directory of a bare name), `extension` (with its dot; leading dots don't start one, so `.profile` has none), `stem`, `withExtension(path, ext)`, `components` (`/` first for an absolute path; `.` and empty parts left out), `normalize` (repeated slashes, `.`, and each `..` with the part before it removed; `.` if nothing is left), `relativeTo(path, base): Option[String]` (both absolute or both relative; `None` when the way out of `base` passes a `..`). Written in Pasthon on `Strings` |
-| `Collections` | `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `put`, `get` (`Option[V]`), `getOr`, `hasKey`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n), `put` and `remove` O(n). Written in Pasthon |
+| `Collections` | `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `put`, `get` (`Option[V]`), `getOr`, `hasKey`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n); a two-level B-tree (chunks of up to 128 entries), so `put` and `remove` are O(log n + 128); also `first`/`last` entries, `k in m`, `for k in m`, entries `entriesFrom`/`entriesBelow`/`entriesUpTo`/`entriesBetween` (lo ≤ k < hi), and `=` and `hash` by contents. `SortedSet[T: Ordered]`: `sortedSet()`, `add`, `remove`, `in`, `length`, `first`, `last`, `for x in s`, `elementsFrom`/`elementsBelow`/`elementsUpTo`/`elementsBetween`, `toList`, `toString`, `=` and `hash`. On a sorted `List`: `binarySearch(xs, x)` (`Option[Integer]`), `lowerBound`, `upperBound`. Written in Pasthon |
 | `Random` | pseudo-random numbers from a `Generator` value (xoshiro256**, seeded through SplitMix64; not cryptographic): `generator(seed)` (the same seed gives the same numbers), `randomize()` (seeded from `getrandom`), `random(var g, n)` (0 to `n` - 1, unbiased), `random(var g)` (a `Real` from 0 up to 1), `nextBits(var g)` (a `UInt64`), `randomFrom(var g, xs)`, `shuffle(var g, var xs)`. Written in Pasthon |
 | `Threads` | reserved for §11.2; not in v0.1 |
-| `C` | C interop types, `toCString`, `fromCString`, `fromCBytes`, `isNull`, `addr`, `cast` |
+| `C` | C interop types, `toCString`, `fromCString`, `fromCBytes`, `isNull`, `addr`, `cast`, and `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p): ref T`, to give a box to C as a callback's user data and have it back in the callback (the pointer doesn't count as a reference: the program keeps the box as long as C may call with it) |
+| `Sources` | one wait for everything a program waits on: a `Source` is descriptors to read or write and a time; `wait(sources): List[Integer]` blocks until at least one is ready and gives the positions of those that are (one `poll`; a signal doesn't end it; `[]` at once if none waits for anything). `after(milliseconds)`, and for libraries `readable(fds)`, `writable(fds)`, `within(s, milliseconds)`, `anyOf(sources)`, `nothing()`, `isNothing(s)`. Libraries give their own (`Gtk.source(ui)`, `Curl.source(net)`), made anew for each wait; their `poll` never blocks. Written in Pasthon on libc |
+| `Encoding` | Base64 (RFC 4648): `toBase64`/`toBase64Url(data or string, padded := true)`, `fromBase64`/`fromBase64Url` (padding optional); hex: `toHex(data, upper := false)`, `fromHex`; percent-encoding: `percentEncode(s, keep := "")` (RFC 3986 unreserved characters stay), `percentDecode`; form data (`application/x-www-form-urlencoded`, space as `+`): `formEncode` of a string or of `List[Pair[String, String]]`, `formDecode`, `formFields`; strict UTF-8 `fromUtf8(bytes)`; UTF-16: `toUtf16`/`fromUtf16` (`List[UInt16]`), `toUtf16Le`/`toUtf16Be`/`fromUtf16Le`/`fromUtf16Be` (bytes; surrogate pairs; a BOM is kept as U+FEFF). Bytes are `List[Byte]`; decoding returns `Result[_, String]` naming the first bad offset or index. Written in Pasthon |
+| `Hashes` | checksums and non-cryptographic hashes of a `List[Byte]` or a `String` (its UTF-8): `crc32` (IEEE, as zlib and PNG), `adler32` (`UInt32`), `fnv1a64`, `xxHash64(data, seed := 0)` (`UInt64`), `sha1`, `sha256` (`List[Byte]`), `sha1Hex`, `sha256Hex`; each also as a value taking data in parts: `newCrc32()` ... `newSha256()`, `update(var h, data)`, then `value(h)` or `digest(h)` (the SHAs), which leave `h` going. Not for secrets (passwords, keys, signatures). Written in Pasthon |
+| `Binary` | `ByteReader` over a `List[Byte]` (`byteReader`, `position`, `remaining`, `atEnd`, `skip`, `seek`) and `ByteWriter` (`byteWriter`, `toBytes`, `length`): `read`/`write` of `Byte`, `Int8`, `UInt16`/`Int16`/`UInt32`/`Int32`/`UInt64`/`Int64` with `Be` or `Le`, `Real32`/`Real` (IEEE bits, `Be`/`Le`), `VarUInt` (LEB128) and `VarInt` (zigzag, as protobuf), `Bytes(count)`, `String(count)` (strict UTF-8), and `SizedBytes`/`SizedString` with a varint length prefix. Reads return `Result[_, String]`: past the end is `Err` with the offset, never a panic, and a failed read leaves the reader where it was. Written in Pasthon |
+| `Url` | URI references after RFC 3986: `Url` (`scheme`, `userInfo`, `host`, `port`, `path`, `query`, `fragment`; parts as written, percent-encoded; IPv6 hosts in brackets), `parse(text): Result[Url, String]` (character offset in the error), `toString`, `isAbsolute`, `resolve(base, reference)` (§5.2 of the RFC, a `Url` or text), and the query as ordered pairs: `QueryParam`, `parseQuery`, `buildQuery` (form style, `+` for space), `queryParams`, `queryValue`, `withQuery`. Written in Pasthon |
+| `Args` | command line parsing from declarations: a `Command` (`name`, `about`, `options`, `arguments`, `commands`) of `flag`, `counter`, `option` (text, optional `choices`), `integerOption`, `realOption` (each `long`, `short`, `value`, `help`, `default`) and `argument`/`arguments` (the rest); `parse(command, args): Result[Parsed, String]` (`-v`, `--out FILE`, `--out=FILE`, `-oFILE`, `-abc`, `--`, subcommands; the error names the argument), read by name with `flag`, `count`, `text`/`texts`, `integer`/`integers`, `real`/`reals`; `Parsed.command` and `Parsed.help`; `usage(command, path)` writes the help. Written in Pasthon |
+| `Numbers` | `BigInt`, integers of any size: `bigInt(i)`, `toInteger` (`Option`), `parseBigInt(s, base := 10)` (`Result`), `toString(a, base)` (bases 2..36), `+ - *` (also with `Integer`), unary `-`, comparison and `hash`, `divMod`/`quotient`/`remainder` truncating like `div`/`mod`, `pow`, `powMod`, `gcd`, `abs`, `sign`, `isZero`, `isOdd`, `bitLength`. `Decimal`, a `BigInt` over 10^scale: `decimal(x, scale := 0)`, `parseDecimal` (`[+-]digits[.digits]`), `toString` keeping the scale, exact `+ - *`, `quotient(a, b, scale, rounding := HalfEven)`, `rescaled`, `normalized`, `unscaled`, `scale`, comparison by value. `Rounding` = `HalfEven`, `HalfUp`, `HalfDown`, `Down`, `Up`, `Floor`, `Ceiling`. Written in Pasthon |
+| `Terminal` | `isTerminal(stream)` (`Stream = Input \| Output \| Error`), `size(stream): Option[Size]` (`TIOCGWINSZ`, else `COLUMNS`/`LINES`), styled text: `style()` with `bold`, `dim`, `italic`, `underline`, `foreground`/`background` (`basic(BasicColor)`, `indexed(n)`, `rgb(r, g, b)`, `defaultColor()`), `styled(text, style, stream)` (plain unless `colorEnabled(stream)`: a terminal, `NO_COLOR` unset or empty, `TERM` not `dumb`); escape strings `cursorTo`, `cursorUp`/`Down`/`Right`/`Left`, `hideCursor`, `showCursor`, `clearScreen`, `clearLine`, `clearToEndOfLine`; raw input: `enterRawMode()` gives a `ref RawMode` (a resource record that restores the terminal), `leaveRawMode`, `readKey(r, timeout): Option[Key]` (`Character`, `Control`, `Enter`, `Escape`, `Backspace`, `Tab`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `FunctionKey`, `Unknown`). Written in Pasthon on libc |
+| `Net` | TCP and UDP over IPv4 and IPv6: `Address` (`ipv4(a, b, c, d)`, `parseAddress`, `isIpv6`, `bytes`, `toString`), `Endpoint`, `lookup(host): Result[List[Address], String]`; `connect(address or host, port, timeout)`, `listen(port)` / `listen(address, port)`, `accept(l, timeout)`, `read`, `readText`, `readAll`, `write` (bytes or text), `closeWrite`; `udp(port)` / `udp(address, port)`, `send(u, data, address, port)`, `receive(u, max, timeout): Result[Datagram, String]`; `close`, `fd` (for `Sources`), `local`, `peer`, `localPort`. Timeouts in milliseconds (-1: none; `"timed out"`). `Connection`, `Listener` and `UdpSocket` are resource records (§11.1) that close their non-blocking socket. Written in Pasthon on libc |
 | `LibC` | The C library (`libc.so.6`) as std, the libraries and the compiler use it, raw and exported (§10.1): the heap (`malloc`, `calloc`, `realloc`, `free`, `memcpy`), files and processes (`cOpen`, `cRead`, `cWrite`, `fork`, `execv`, `waitpid`, ...), `strtod`, `snprintf`, `clockGettime`, `setlocale`, and the `Stat` and `Timespec` records |
 | `Time` | dates and times modeled on Joda-Time, with nanosecond precision and the proleptic Gregorian calendar (years -999_999 to 999_999). Immutable values: `Instant` (seconds and nanoseconds since 1970-01-01T00:00:00Z), `Duration` (seconds and 0 to 999_999_999 nanoseconds), `LocalDate`, `LocalTime`, `LocalDateTime`, and the enum `Weekday`. Made with `now()`, `ofEpochSecond(s, nanos := 0)`, `ofEpochMilli`, `ofSeconds(s, nanos := 0)`, `ofDays`, `ofHours`, `ofMinutes`, `ofMillis`, `ofNanos`, `date(y, m, d)`, `time(h, m, second := 0, nano := 0)` (both panic `P0010` on invalid parts; `isValidDate`, `isValidTime` check first), `dateTime(date, time)`, `ofEpochDay`, `ofNanoOfDay`. Read with accessors (`year`, `month`, `day`, `weekday`, `dayOfYear`, `hour`, `minute`, `second`, `nano`, also on a `LocalDateTime` and a `DateTime` (its local date-time in its zone); `epochSecond`, `toEpochMilli`, `toEpochDay`, `toNanoOfDay`, `seconds`, `nanos`, `toMillis`, `toNanos`). Arithmetic: `plus`/`minus` with a `Duration` (a `LocalTime` wraps around midnight), `plusDays`, `plusMonths` (a day past the new month's end becomes its last day), `plusYears`, `between(a, b)`, `daysBetween`, `negated`, `abs`, `times`; `compare`, `isBefore`, `isAfter` (`isLonger`, `isShorter` for durations). `toLocalDateTime(i, offsetSeconds := 0)` and `toInstant(dt, offsetSeconds := 0)` convert at a fixed UTC offset. `toString` writes ISO-8601 (`2026-11-10T09:30:00.250Z`, `PT8H6M12.5S` as `PT8H6M12.500S`: fractions in 3, 6 or 9 digits, years past 9999 with `+`); `parseDate`, `parseTime`, `parseDateTime`, `parseInstant` (`Z` or `±hh:mm`), `parseDuration` (`[±]PnDTnHnMn.nS`, a day being 24 hours) return `Result[_, String]` with the character offset of the error. Time zones: a `Zone` comes from `zone(name)` (an IANA name, read from the TZif file (RFC 8536, versions 1 to 4, leap seconds ignored) under `TZDIR` or `/usr/share/zoneinfo`, with the POSIX TZ rule in its footer for instants after its last transition), `systemZone()` (`TZ`: a name, a file, or a POSIX TZ rule; else `/etc/localtime`), `utc()` or `fixedZone(offsetSeconds)`; `offsetAt(z, i)`, `isDstAt`, `abbreviationAt`, `name`. A `DateTime` is an `Instant` in a `Zone`: `inZone(i, z)`, `now(z)`, `atZone(localDateTime, z)` (in a gap the time moves forward by the gap's length, in an overlap the earlier instant is taken), `toInstant`, `zone`, `offset`, `toLocalDateTime`, `date`, `time`; `plus`/`minus` add exact durations, `plusDays`/`plusMonths`/`plusYears` move the local date-time and resolve it again; `toString` gives `2026-11-10T09:30:00+01:00[Europe/Amsterdam]` (no brackets for a fixed offset, `Z` for offset 0), `parseZoned` reads it back (the offset gives the instant). A `Period` is calendar years, months and days, each may be negative: `period(years := 0, months := 0, days := 0)`, `years`, `months`, `days`, `plus`, `negated`, `normalized` (whole years out of the months), `between(a, b)` for dates (adding it to `a` gives `b` when `b` isn't before `a`), and `plus`/`minus` on a `LocalDate`, `LocalDateTime` or `DateTime` (years and months first, clamping the day, then days; a `DateTime` is resolved again with `atZone`); `toString` gives `P1Y2M3D` (`P0D` for zero), `parsePeriod` reads `[±]PnYnMnWnD` (a week is 7 days, a part may have its own sign). An `Interval` is the instants from a start up to, not including, an end: `interval(start, end)`, `interval(start, d)`, `start`, `end`, `duration`, `contains`, `overlaps`, `abuts`, `overlap` and `gap` (`Option`s); `toString` gives `start/end`, `parseInterval` reads `start/end`, `start/duration` or `duration/end`. Written in Pasthon on libc's `clock_gettime` |
 
@@ -1758,9 +1835,14 @@ in its directory, and those of the other libraries.
 |---|---|
 | `json` | `Json`: `JValue = JNull \| JBool \| JNumber \| JString \| JArray \| JObject` (an object keeps its `Member`s in order; a number keeps its text), `parse(s): Result[JValue, String]` (RFC 8259, arrays and objects nested at most 512 deep; the error gives the character offset), `toText(j)` (one line, no spaces), `quote(s)` (a JSON string literal), and readers that never fail: `field(j, key)` (`JNull` if missing), `isNull`, `asString`, `asBoolean`, `asInteger` (`Option`s), `items` (empty if not an array). Written in Pasthon |
 | `xml` | `Xml`: XML 1.0 with namespaces, UTF-8, written in Pasthon. A pull reader, `reader(text)` and `next(var r): Result[Event, String]`, with `Event = StartTag \| EndTag \| Text \| Comment \| Instruction \| Doctype \| EndOfDocument` (`<a/>` gives a start and an end; every `QName` has its `prefix`, `local` and resolved `uri`; text has its references replaced and line ends made `\n`; a CDATA section is a `Text` with `cdata`). A tree on it: `parse(s): Result[Document, String]` (a `Document`'s `root: Element` holds `children: List[Node]`, `Node = Element \| Text \| Comment \| Instruction`; elements nested at most 512 deep), read with `elements`, `children(e, local, uri := "*")`, `child`, `attribute(e, local, uri := "")` and `textContent`. A writer: `toText(e or doc, indent := "")` (indenting only elements that hold no text) and a stream, `xmlWriter()`, `writeStart`, `writeAttribute`, `writeText`, `writeCData`, `writeComment`, `writeEnd`, `written`. Only the five predefined entities and character references are read: a DTD is kept as text, and an entity it declares is an error where it is used. Errors give line and column |
-| `curl` | `Curl`: HTTP downloads that run alongside the program, on libcurl (`libcurl.so.4`): `newNet(agent)` gives a `ref Net`, `get(net, url)` starts a download and gives its id, `poll(net)` moves them along and gives the `ref Response`s that finished (`id`, `code` and `error` from curl, 0 and "" when it worked, `status`, the body as `text(r)` or `saveTo(r, path)`), `cancel(net, id)`, `wait(net, milliseconds)`, `active(net)`. `Net` and `Response` are resource records (§11.1) |
+| `curl` | `Curl`: HTTP downloads that run alongside the program, on libcurl (`libcurl.so.4`): `newNet(agent)` gives a `ref Net`, `get(net, url)` starts a download and gives its id, `poll(net)` moves them along without waiting and gives the `Response`s that finished (`id`, `code` and `error` from curl, 0 and "" when it worked, `status`, `body: List[Byte]`, also as `text(r)` or `saveTo(r, path): Result[Integer, String]`), `source(net)` for `Sources.wait` (the sockets and time curl waits on, from its socket and timer callbacks), `cancel(net, id)`, `active(net)`. `Net` is a resource record (§11.1); the unit holds no C memory of its own |
+| `zlib` | `Zlib`: compression on zlib (`libz.so.1`): `compress(data, level, format)` and `decompress(data, format, maxSize)` (`Format` `Zlib`, `Gzip`, `Raw`, or `Detect` for reading either of the first two; `maxSize` turns a "zip bomb" into an `Err`), in parts with a `Deflater` or `Inflater` (`update`, `finish`), gzip files (`readGzip`, `writeGzip`, or `openGzip`/`read` and `createGzip`/`write`/`close`), `crc32` and `adler32`. `Deflater`, `Inflater`, `GzReader` and `GzWriter` are resource records (§11.1) |
+| `pcre2` | `Regex`: regular expressions on PCRE2 (`libpcre2-8.so.0`), always UTF-8, JIT where available: `compile(pattern, flags)` gives `Result[ref Regex, String]` (the message and byte offset), `matches` (the whole text), `find(re, text, start)`, `findAll`, a `Match` with groups by number or name (`group`, `groupText`) as byte ranges and text, `replace`/`replaceAll` with `$1`, `${name}` and `$$`, `split`, `escape`. `Regex` is a resource record (§11.1) |
+| `archive` | `Archive`: archives on libarchive (`libarchive.so.13`). Reading zip, tar (plain, gzip, bzip2, xz), 7z and more from a file or memory (`openArchive`, `openArchiveBytes`, then `entries(r)` or `nextEntry`, or `readArchive`), each `Entry` with `path`, `kind`, `size`, `mtime`, `perm`, `link` and `data`, with an optional largest entry size. Writing zip, tar, tar.gz/bz2/xz and 7z to a file or memory (`createArchive`, `createArchiveBytes`, `addFile`, `addDir`, `addSymlink`, `close`, `written`, or `writeArchive`/`archiveBytes` from a `Map[String, List[Byte]]`). `Reader` and `Writer` are resource records (§11.1) |
+| `csv` | `Csv`: RFC 4180 with a chosen separator and quote: a pull reader, `reader(text, separator, quote)` and `next(var r): Result[Option[List[String]], String]`, and `parse` for all records (CRLF, LF or CR line ends; empty lines skipped; errors give line and column); a writer that quotes only where needed: `formatField`, `formatRecord`, `toText(records, separator, quote, lineEnd := "\r\n")`. Written in Pasthon |
+| `toml` | `Toml`: TOML 1.0 into `TValue = TString \| TInteger \| TFloat \| TBoolean \| TDateTime \| TLocalDateTime \| TLocalDate \| TLocalTime \| TArray \| TTable` (a table keeps its `Entry`s in order; dates and times are `Time`'s values), `parse(s): Result[TValue, String]` (duplicate keys and redefined tables are errors; nesting at most 512 deep; errors give line and column), readers that never fail: `field`, `lookup(t, "a.b")`, `asString`, `asInteger`, `asFloat`, `asBoolean`, `asDateTime`, `asLocalDateTime`, `asDate`, `asTime`, `items`, `entries`, `keys`; a writer, `toText(t)`, `valueText`, `quote`. Written in Pasthon on `Time` |
 | `cairo` | `Cairo`: drawing into an image in memory, on cairo (`libcairo.so.2`): a `Surface` from `newSurface(width, height, scale)` or `newSprite`, colors as `$RRGGBB` integers, paths (`moveTo`, `lineTo`, `curveTo`, `rectangle`, `circle`, `roundedRect`), `stroke`, `fill`, `clip`, line and dash settings, `translate`, `scale`, `rotate`, text (`setFont`, `textWidth`, `drawText`, `drawHaloText`), `Image`s (`drawImage`, `drawImagePart`, `drawSurface`), `writePng`, and `pixel(s, x, y)` to read a color back. `Surface` and `Image` are resource records (§11.1), held as `ref Surface` and `ref Image`. For units that hand cairo to C, such as `Gtk`, unsafe: `retainHandle`/`releaseHandle` (a surface's own reference, for C to keep), `paintHandle(cr, handle)` and `fillFrom(image, setSource)` |
-| `gtk3` | `Gtk`: a user interface on GTK 3 (`libgtk-3.so.0`, with `Glib`, `GObject`, `GdkPixbuf` and `Gdk` for its other libraries), using `Cairo`: `newUi`, `window`, containers (`column`, `row`, `scroller`, `put`), widgets named by number (`button`, `toggle`, `label`, `entry`, `checkBox`, `combo`, `choice`, `listBox`, `textArea`, `canvas`, ...), their texts and states, `present(ui, widget, surface)` to show a `Surface`, `poll(ui, wait)` for the `Event`s, dialogs, images, and `simulate...` routines for tests |
+| `gtk3` | `Gtk`: a user interface on GTK 3 (`libgtk-3.so.0`, with `Glib`, `GObject`, `GdkPixbuf` and `Gdk` for its other libraries), using `Cairo`: `newUi`, `window`, containers (`column`, `row`, `scroller`, `put`), widgets named by number (`button`, `toggle`, `label`, `entry`, `checkBox`, `combo`, `choice`, `listBox`, `textArea`, `canvas`, ...), their texts and states, `present(ui, widget, surface)` to show a `Surface`, `poll(ui)` for the `Event`s (it never waits) and `source(ui)` for `Sources.wait` (GLib's main context: the display, its timers and idle work), dialogs, images (`decodeImage(bytes)`), and `simulate...` routines for tests. It holds no C memory of its own: callbacks find their hook through `C.handle` |
 
 A library that wraps a C library is named after it. A program that uses one needs that C
 library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
@@ -2012,6 +2094,7 @@ one-shot commands with JSON output. Each command takes a position as `File.pst:l
 | `pst query hover File.pst:12:5` | everything hover shows, structured |
 | `pst query complete File.pst:12:9` | completion items with kinds and signatures |
 | `pst query symbols [File.pst]` | symbols of one file, or the project |
+| `pst query annotated NAME [PATH] [-r]` | the declarations with annotation `NAME`, with their annotations' arguments (§5.3) |
 | `pst query impls Measurable` | types and functions satisfying a trait |
 | `pst query callers restock` / `callees restock` | call graph edges |
 | `pst query accepts Item` | what `x.` can call on a value of that type (§6.6) |
@@ -2225,20 +2308,23 @@ All tooling layers share one front end, so each layer after the first is small:
 `DISCARD` is `_` or any word starting with `_` (§7.9).
 
 ```ebnf
-file        = header [uses] { topDecl | stmt } ;   (* stmt: program only *)
+file        = {annotation [NEWLINE]} header [uses] { topDecl | stmt } ;   (* stmt: program only *)
 header      = ("program" | "unit") IDENT NEWLINE ;
+annotation  = IDENT ["." IDENT] [args] ;       (* before a declaration, §5.3 *)
+annotDecl   = ["export"] "annotation" IDENT ["(" [param { "," param }] ")"]
+              ["on" IDENT { "," IDENT }] NEWLINE ;
 uses        = "uses" IDENT { "," IDENT } NEWLINE ;
-topDecl     = typeSect | constSect | routine | externBlk | testBlk ;
+topDecl     = typeSect | constSect | annotDecl | { annotation } (routine | testBlk) | externBlk ;
 
 typeSect    = "type" NEWLINE INDENT { typeDecl } DEDENT ;
-typeDecl    = ["export"] IDENT [typeParams] "=" typeBody ;
+typeDecl    = { annotation } ["export"] IDENT [typeParams] "=" typeBody ;
 typeBody    = typeExpr NEWLINE
-            | "(" IDENT { "," IDENT } ")" NEWLINE                      (* enum *)
+            | "(" {annotation} IDENT { "," {annotation} IDENT } ")" NEWLINE   (* enum *)
             | constExpr ".." constExpr NEWLINE                         (* subrange *)
             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE           (* union *)
             | ("record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
             | "trait" NEWLINE INDENT { field | signature NEWLINE } DEDENT ;
-field       = ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
+field       = { annotation } ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
 typeExpr    = IDENT { "." IDENT } [typeArgs] | "This" | "ref" typeExpr
             | ("function" | "procedure") "(" [typeExpr {"," typeExpr}] ")" [":" typeExpr] ;
 typeParams  = "[" typeParam { "," typeParam } "]" ;
@@ -2246,17 +2332,17 @@ typeParam   = IDENT [":" bound { "+" bound }] ;
 bound       = IDENT [typeArgs] ;
 typeArgs    = "[" (typeExpr | constExpr) { "," (typeExpr | constExpr) } "]" ;
 
-constSect   = "const" NEWLINE INDENT { ["export"] IDENT "=" expr NEWLINE } DEDENT ;
+constSect   = "const" NEWLINE INDENT { { annotation } ["export"] IDENT "=" expr NEWLINE } DEDENT ;
 
 routine     = ["export"] ["unsafe" | "operator"] signature routineBody ;  (* operator: a word *)
 signature   = ("function" | "procedure") IDENT [typeParams]
               "(" [param { "," param }] ")" [":" typeExpr] ;
-param       = ["var"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
+param       = { annotation } ["var"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
 routineBody = NEWLINE INDENT { "requires" expr NEWLINE } { "ensures" expr NEWLINE }
               stmt { stmt } DEDENT ;
 
 externBlk   = "external" STRING NEWLINE INDENT { externDecl NEWLINE | typeSect } DEDENT ;
-externDecl  = ["export"] signature ["name" STRING] ;
+externDecl  = { annotation } ["export"] signature ["name" STRING] ;
 testBlk     = "test" STRING block ;
 
 stmt        = varDecl | assign | callStmt | ifStmt | whileStmt | repeatStmt
@@ -2401,8 +2487,13 @@ already has a lexical error are not reported.
 | `E0809` | `is` that names the variant's value outside the condition of an `if` or an `and` in it (§9.1) |
 | `E0810` | `if` expression without `else` whose branch is itself an `Option` (§9.3) |
 | `E0811` | `wrapper` record without exactly one field (§4.4) |
+| `E0814` | annotation written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
+| `E0815` | annotation on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
+| `E0816` | annotation where its kinds (`annotation[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
+| `E0817` | annotation argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
+| `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
 | `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument; §10.1) |
 | `E0902` | unsafe operation outside an `unsafe` routine (§10.4) |
 | `E0903` | invalid declaration in an external block's `type` section (§10.5) |

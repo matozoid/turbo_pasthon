@@ -203,18 +203,7 @@ procedure expr(e: Expr, d: Integer, label: String)
         Call(x):
             line(d, label, kind: "Call", span: x.span, scalars: "")
             expr(x.callee, c, label: one("callee"))
-            for i := 0 to length(x.args) - 1 do
-                let a := x.args[i]
-                line(
-                    c,
-                    item("args", i),
-                    kind: "Arg",
-                    span: a.span,
-                    scalars: flag("is_var", value: a.isVar),
-                )
-                if isSome(a.name) then
-                    ident(get(a.name), c + 1, label: one("name"))
-                expr(a.value, c + 1, label: one("value"))
+            args(x.args, c)
         Index(x):
             line(d, label, kind: "Index", span: x.span, scalars: "")
             expr(x.target, c, label: one("target"))
@@ -396,7 +385,24 @@ procedure stmt(s: Stmt, d: Integer, label: String)
             optExpr(x.value, c, label: one("value"))
         ErrorStmt(x): line(d, label, kind: "ErrorStmt", span: x.span, scalars: "")
 
+procedure args(xs: List[Arg], d: Integer)
+    for i := 0 to length(xs) - 1 do
+        let a := xs[i]
+        line(d, item("args", i), kind: "Arg", span: a.span, scalars: flag("is_var", value: a.isVar))
+        if isSome(a.name) then
+            ident(get(a.name), d + 1, label: one("name"))
+        expr(a.value, d + 1, label: one("value"))
+
 { ------------------------------------------------------------------ declarations }
+
+procedure annotations(xs: List[Annotation], d: Integer, field: String := "annotations")
+    for i := 0 to length(xs) - 1 do
+        let a := xs[i]
+        line(d, item(field, i), kind: "Annotation", span: a.span, scalars: "")
+        if a.unitName is Some(u) then
+            ident(u, d + 1, label: one("unit"))
+        ident(a.name, d + 1, label: one("name"))
+        args(a.args, d + 1)
 
 procedure fieldDecls(fs: List[FieldDecl], d: Integer)
     for i := 0 to length(fs) - 1 do
@@ -406,6 +412,7 @@ procedure fieldDecls(fs: List[FieldDecl], d: Integer)
         ident(f.name, d + 1, label: one("name"))
         typeExpr(f.declType, d + 1, label: one("type"))
         optExpr(f.default, d + 1, label: one("default"))
+        annotations(f.annotations, d + 1)
 
 procedure signature(s: Signature, d: Integer, label: String)
     let scalars := "{flag("is_function", value: s.isFunction)}{optStr("doc", value: s.doc)}"
@@ -420,7 +427,9 @@ procedure signature(s: Signature, d: Integer, label: String)
         idents(p.names, c + 1, field: "names")
         optType(p.declType, c + 1, label: one("type"))
         optExpr(p.default, c + 1, label: one("default"))
+        annotations(p.annotations, c + 1)
     optType(s.result, c, label: one("result"))
+    annotations(s.annotations, c)
 
 procedure typeBody(b: TypeBody, d: Integer, label: String)
     let c := d + 1
@@ -429,6 +438,8 @@ procedure typeBody(b: TypeBody, d: Integer, label: String)
         EnumType(x):
             line(d, label, kind: "EnumType", span: x.span, scalars: "")
             idents(x.members, c, field: "members")
+            for i := 0 to length(x.memberAnnotations) - 1 do
+                annotations(x.memberAnnotations[i], c, field: "member{i}_annotations")
         SubrangeType(x):
             line(d, label, kind: "SubrangeType", span: x.span, scalars: "")
             expr(x.low, c, label: one("low"))
@@ -455,6 +466,7 @@ procedure typeSection(s: TypeSection, d: Integer, label: String)
         ident(t.name, c + 1, label: one("name"))
         typeParams(t.params, c + 1, field: "params")
         typeBody(t.body, c + 1, label: one("body"))
+        annotations(t.annotations, c + 1)
 
 procedure decl(x: Decl, d: Integer, label: String)
     let c := d + 1
@@ -468,6 +480,7 @@ procedure decl(x: Decl, d: Integer, label: String)
                 line(c, item("decls", i), kind: "ConstDecl", span: k.span, scalars: scalars)
                 ident(k.name, c + 1, label: one("name"))
                 expr(k.value, c + 1, label: one("value"))
+                annotations(k.annotations, c + 1)
         Routine(r):
             let scalars := "{flag("exported", value: r.exported)}{flag("unsafe", value: r.isUnsafe)}{flag("operator", value: r.isOperator)}{optStr("doc", value: r.doc)}{optSpan("end_marker", value: r.endMarker)}"
             line(d, label, kind: "Routine", span: r.span, scalars: scalars)
@@ -489,6 +502,18 @@ procedure decl(x: Decl, d: Integer, label: String)
             let scalars := "{str("name", value: t.name)}{optSpan("end_marker", value: t.endMarker)}"
             line(d, label, kind: "TestBlock", span: t.span, scalars: scalars)
             block(t.body, c, label: one("body"))
+            annotations(t.annotations, c)
+        AnnotationDecl(a):
+            let scalars := "{flag("exported", value: a.exported)}{optStr("doc", value: a.doc)}"
+            line(d, label, kind: "AnnotationDecl", span: a.span, scalars: scalars)
+            ident(a.name, c, label: one("name"))
+            for i := 0 to length(a.params) - 1 do
+                let p := a.params[i]
+                line(c, item("params", i), kind: "Param", span: p.span, scalars: "")
+                idents(p.names, c + 1, field: "names")
+                optType(p.declType, c + 1, label: one("type"))
+                optExpr(p.default, c + 1, label: one("default"))
+            idents(a.targets, c, field: "kinds")
 
 { Prints the dump of source `text`, from `file`. Whether it has errors. }
 export function dumpAst(text: String, file: String): Boolean
@@ -497,6 +522,7 @@ export function dumpAst(text: String, file: String): Boolean
     line(0, "", kind: "File", span: f.span, scalars: str("kind", value: f.kind))
     ident(f.name, 1, label: one("name"))
     idents(f.units, 1, field: "uses")
+    annotations(f.annotations, 1)
     for i := 0 to length(f.sources) - 1 do
         if f.sources[i] is Some(u) then
             let x := u

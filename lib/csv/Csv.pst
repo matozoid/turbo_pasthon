@@ -1,0 +1,267 @@
+unit Csv
+
+{ CSV after RFC 4180, with a chosen separator and quote character: a pull reader that
+  gives one record (a `List[String]`) at a time (`reader`, `next`), `parse` for all of
+  them, and a writer that quotes a field only where it has to (`formatRecord`,
+  `toText`). Fields may be quoted, and then hold separators, line ends and doubled quotes.
+  Lines end with CRLF, LF or CR. Empty lines are skipped. The text is UTF-8. }
+
+uses Strings, C
+
+type
+    { The pull reader. }
+    export CsvReader = record
+        text: String
+        { The text's length in bytes. }
+        size: Integer
+        { A byte offset. }
+        pos: Integer
+        sep: Integer
+        quote: Integer
+        { The line at `pos`, from 1, and the byte offset where it starts. }
+        line: Integer
+        lineStart: Integer
+
+{ The byte at offset `i` of `s`, which must be less than `byteLen(s)`. }
+unsafe function byteAt(s: String, i: Integer): Integer
+    return Integer(deref(cast[Ptr[Byte]](toCString(s)) + i))
+
+{ A reader of the records in `text`, with fields separated by `separator` and quoted
+  with `quote`. Both are ASCII characters other than a line end, and not the same. }
+export function reader(text: String, separator: Char := ',', quote: Char := '"'): CsvReader
+    requires ord(separator) < $80 and ord(quote) < $80 and separator <> quote
+    requires separator <> '\n' and separator <> '\r' and quote <> '\n' and quote <> '\r'
+    return CsvReader(
+        text: text,
+        size: byteLen(text),
+        pos: 0,
+        sep: ord(separator),
+        quote: ord(quote),
+        line: 1,
+        lineStart: 0,
+    )
+
+{ `what`, with where: line and column, counted in characters from 1. }
+function failure(r: CsvReader, at, line, lineStart: Integer, what: String): String
+    return "{what} at line {line}, column {charCount(slice(r.text, lineStart, at)) + 1}"
+
+function peek(r: CsvReader): Integer
+    if r.pos < r.size then
+        return byteAt(r.text, r.pos)
+    return -1
+
+{ Moves past the line end at the position (CRLF, LF or CR), if there is one. }
+function skipLineEnd(var r: CsvReader): Boolean
+    let b := peek(r)
+    if b = ord('\r') then
+        r.pos := r.pos + 1
+        if peek(r) = ord('\n') then
+            r.pos := r.pos + 1
+    else if b = ord('\n') then
+        r.pos := r.pos + 1
+    else
+        return false
+    r.line := r.line + 1
+    r.lineStart := r.pos
+    return true
+
+{ Reads a quoted field, from its opening quote, up to its closing quote. }
+function quoted(var r: CsvReader): Result[String, String]
+    let openLine := r.line
+    let openStart := r.lineStart
+    let openAt := r.pos
+    r.pos := r.pos + 1
+    var parts: List[String] := []
+    var start := r.pos
+    while true do
+        let b := peek(r)
+        if b < 0 then
+            return Err(failure(
+                r,
+                at: openAt,
+                line: openLine,
+                lineStart: openStart,
+                what: "a quoted field without its closing quote",
+            ))
+        if b = r.quote then
+            add(var parts, slice(r.text, start, r.pos))
+            r.pos := r.pos + 1
+            if peek(r) <> r.quote then
+                break
+            { A doubled quote stands for one. }
+            start := r.pos
+            r.pos := r.pos + 1
+        else if b = ord('\r') or b = ord('\n') then
+            _ := skipLineEnd(var r)
+        else
+            r.pos := r.pos + 1
+    return Ok(if length(parts) = 1 then parts[0] else join(parts))
+
+{ The next record, or `None` at the end of the text. The error gives the line and column
+  where the text breaks the format: a quote inside an unquoted field, text after a
+  closing quote, or a quoted field that isn't closed. }
+export function next(var r: CsvReader): Result[Option[List[String]], String]
+    while skipLineEnd(var r) do
+        pass
+    if r.pos >= r.size then
+        return Ok(None)
+    var fields: List[String] := []
+    while true do
+        if peek(r) = r.quote then
+            add(var fields, try quoted(var r))
+            let b := peek(r)
+            if b >= 0 and b <> r.sep and b <> ord('\r') and b <> ord('\n') then
+                return Err(failure(
+                    r,
+                    at: r.pos,
+                    line: r.line,
+                    lineStart: r.lineStart,
+                    what: "expected a separator or a line end after the closing quote",
+                ))
+        else
+            let start := r.pos
+            while r.pos < r.size do
+                let b := byteAt(r.text, r.pos)
+                if b = r.sep or b = ord('\r') or b = ord('\n') then
+                    break
+                if b = r.quote then
+                    return Err(failure(
+                        r,
+                        at: r.pos,
+                        line: r.line,
+                        lineStart: r.lineStart,
+                        what: "a quote inside a field that isn't quoted",
+                    ))
+                r.pos := r.pos + 1
+            add(var fields, slice(r.text, start, r.pos))
+        if peek(r) = r.sep then
+            r.pos := r.pos + 1
+        else
+            _ := skipLineEnd(var r)
+            return Ok(Some(fields))
+    return Ok(Some(fields))
+
+{ All the records of `text` (see `reader` and `next`). }
+export function parse(
+    text: String,
+    separator: Char := ',',
+    quote: Char := '"',
+): Result[List[List[String]], String]
+    var r := reader(text, separator, quote: quote)
+    var records: List[List[String]] := []
+    while true do
+        case try next(var r) of
+            Some(fields):
+                add(var records, fields)
+            None:
+                break
+    return Ok(records)
+
+{ ----------------------------------------------------------------------- writing }
+
+{ `field` as written in a record: in quotes, with its quotes doubled, if it holds the
+  separator, the quote or a line end; else as it is. }
+export function formatField(field: String, separator: Char := ',', quote: Char := '"'): String
+    var needs := false
+    for c in field do
+        if c = separator or c = quote or c = '\n' or c = '\r' then
+            needs := true
+            break
+    if not needs then
+        return field
+    let q := toString(quote)
+    return "{q}{replace(field, target: q, replacement: "{q}{q}")}{q}"
+
+{ The fields as one record, without a line end. A record of one empty field is written
+  as two quotes, since an empty line is no record. }
+export function formatRecord(
+    fields: List[String],
+    separator: Char := ',',
+    quote: Char := '"',
+): String
+    if length(fields) = 1 and fields[0] = "" then
+        return "{quote}{quote}"
+    let parts := for f in fields do formatField(f, separator, quote: quote)
+    return join(parts, sep: toString(separator))
+
+{ The records as CSV text, each ending with `lineEnd` (CRLF, as RFC 4180 has it, unless
+  given). }
+export function toText(
+    records: List[List[String]],
+    separator: Char := ',',
+    quote: Char := '"',
+    lineEnd: String := "\r\n",
+): String
+    var out: List[String] := []
+    for fields in records do
+        add(var out, formatRecord(fields, separator, quote: quote))
+        add(var out, lineEnd)
+    return join(out)
+
+{ ----------------------------------------------------------------------- tests }
+
+function show(text: String, separator: Char := ','): String
+    case parse(text, separator) of
+        Ok(records):
+            let rs := for fields in records do "[{join(fields, sep: "|")}]"
+            return join(rs)
+        Err(e):
+            return "error: {e}"
+
+test "records and fields"
+    assert show("a,b,c\r\n1,2,3\r\n") = "[a|b|c][1|2|3]"
+    assert show("a,b\n1,2") = "[a|b][1|2]"
+    assert show("a,,\n,x\r\n") = "[a||][|x]"
+    assert show("") = "" and show("\n\r\n\n") = ""
+    assert show("a\r\rb\r") = "[a][b]"
+    assert show(" a , b ") = "[ a | b ]"
+    assert show("é;ü\n", separator: ';') = "[é|ü]"
+    assert show("x\ty", separator: '\t') = "[x|y]"
+
+test "quoted fields"
+    assert show("\"a,b\",\"say \"\"hi\"\"\"\n") = "[a,b|say \"hi\"]"
+    assert show("\"two\r\nlines\",x\n\"\"") = "[two\r\nlines|x][]"
+    assert show("\"\",\"\"") = "[|]"
+    assert show("a,\"\"\"\"") = "[a|\"]"
+    let r := parse("'it''s',b", quote: '\'').get()
+    assert r = [["it's", "b"]]
+
+test "errors give line and column"
+    assert show("a,b\nc,d\"e\n") = "error: a quote inside a field that isn't quoted at line 2, column 4"
+    assert show("a\n\"b\"x,c") = "error: expected a separator or a line end after the closing quote at line 2, column 4"
+    assert show("a\nb,\"never\nclosed") = "error: a quoted field without its closing quote at line 2, column 3"
+    assert show("é,\"ü\"!") = "error: expected a separator or a line end after the closing quote at line 1, column 6"
+
+test "pulling records"
+    var r := reader("h1,h2\n1,2\n")
+    assert next(var r) = Ok(Some(["h1", "h2"]))
+    assert next(var r) = Ok(Some(["1", "2"]))
+    assert next(var r) = Ok(None)
+    assert next(var r) = Ok(None)
+
+test "writing quotes only where needed"
+    assert formatField("plain") = "plain" and formatField("a,b") = "\"a,b\""
+    assert formatField("say \"hi\"") = "\"say \"\"hi\"\"\"" and formatField("x\ny") = "\"x\ny\""
+    assert formatField("a,b", separator: ';') = "a,b" and formatField("it's", quote: '\'') = "'it''s'"
+    assert formatRecord([""]) = "\"\"" and formatRecord(["", ""]) = ","
+    let records := [["a", "b,c", "d\"e"], [""], ["multi\r\nline", " sp "]]
+    let text := toText(records)
+    assert text = "a,\"b,c\",\"d\"\"e\"\r\n\"\"\r\n\"multi\r\nline\", sp \r\n"
+    assert parse(text).get() = records
+    assert toText([["a", "b"]], separator: '\t', lineEnd: "\n") = "a\tb\n"
+
+test "RFC 4180 cases and edges"
+    assert show("aaa,bbb,ccc\r\nzzz,yyy,xxx") = "[aaa|bbb|ccc][zzz|yyy|xxx]"
+    assert show("\"aaa\",\"b\r\nbb\",\"ccc\"\r\nzzz,yyy,xxx") = "[aaa|b\r\nbb|ccc][zzz|yyy|xxx]"
+    assert show("\"aaa\",\"b\"\"bb\",\"ccc\"") = "[aaa|b\"bb|ccc]"
+    assert show(",") = "[|]" and show("a,") = "[a|]" and show("\"a\"") = "[a]"
+    assert show("a\"") = "error: a quote inside a field that isn't quoted at line 1, column 2"
+    assert show("\"") = "error: a quoted field without its closing quote at line 1, column 1"
+    assert toText([]) = "" and formatRecord([]) = "" and formatField("") = ""
+    assert formatField(" lead") = " lead" and formatField("cr\r") = "\"cr\r\""
+    let records := [["a;b", "c"], ["'", ""]]
+    let text := toText(records, separator: ';', quote: '\'', lineEnd: "\n")
+    assert text = "'a;b';c\n'''';\n"
+    assert parse(text, separator: ';', quote: '\'').get() = records
+    var r := reader("", separator: ';')
+    assert next(var r) = Ok(None)

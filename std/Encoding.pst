@@ -1,0 +1,625 @@
+unit Encoding
+
+{ Bytes as text and text as bytes: Base64 (RFC 4648, standard and URL-safe, with or without
+  padding), hex, percent-encoding of URL parts (RFC 3986) and of form data
+  (`application/x-www-form-urlencoded`, as browsers send it), strict UTF-8, and UTF-16 (for
+  C APIs and file formats that use it). Bytes are a `List[Byte]`. Decoding gives a
+  `Result` whose error names the first bad position: a byte offset into the text, or an
+  index into the bytes or code units. }
+
+uses Strings
+
+const
+    StandardAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    UrlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    LowerDigits = "0123456789abcdef"
+    UpperDigits = "0123456789ABCDEF"
+    { `=`, the Base64 padding. }
+    Pad = Byte(61)
+
+{ ----------------------------------------------------------------------- Base64 }
+
+function base64(data: List[Byte], alphabet: String, padded: Boolean): String
+    let table := bytes(alphabet)
+    var out: List[Byte] := []
+    var i := 0
+    let n := length(data)
+    while i + 2 < n do
+        let v := Integer(data[i]) shl 16 or Integer(data[i + 1]) shl 8 or Integer(data[i + 2])
+        add(var out, table[v shr 18 and 63])
+        add(var out, table[v shr 12 and 63])
+        add(var out, table[v shr 6 and 63])
+        add(var out, table[v and 63])
+        i := i + 3
+    if n - i = 1 then
+        let v := Integer(data[i]) shl 16
+        add(var out, table[v shr 18 and 63])
+        add(var out, table[v shr 12 and 63])
+        if padded then
+            add(var out, Pad)
+            add(var out, Pad)
+    else if n - i = 2 then
+        let v := Integer(data[i]) shl 16 or Integer(data[i + 1]) shl 8
+        add(var out, table[v shr 18 and 63])
+        add(var out, table[v shr 12 and 63])
+        add(var out, table[v shr 6 and 63])
+        if padded then
+            add(var out, Pad)
+    return fromBytes(out)
+
+{ The value of Base64 digit `b` in `alphabet`'s last two digits (`plus` and `slash`), or -1. }
+function base64Digit(b: Byte, plus: Byte, slash: Byte): Integer
+    if b >= 65 and b <= 90 then
+        return Integer(b) - 65
+    if b >= 97 and b <= 122 then
+        return Integer(b) - 71
+    if b >= 48 and b <= 57 then
+        return Integer(b) + 4
+    if b = plus then
+        return 62
+    if b = slash then
+        return 63
+    return -1
+
+function fromBase64(text: String, plus: Byte, slash: Byte): Result[List[Byte], String]
+    let src := bytes(text)
+    { The digits end where the padding starts. }
+    var n := length(src)
+    while n > 0 and src[n - 1] = Pad do
+        n := n - 1
+    let padding := length(src) - n
+    if padding > 0 and (padding > 2 or length(src) mod 4 <> 0) then
+        return Err("bad Base64 padding at offset {n}")
+    var out: List[Byte] := []
+    var acc := 0
+    var bits := 0
+    for i := 0 to n - 1 do
+        let d := base64Digit(src[i], plus, slash: slash)
+        if d < 0 then
+            return Err("bad Base64 character at offset {i}")
+        acc := (acc shl 6 or d) and $FFFFFF
+        bits := bits + 6
+        if bits >= 8 then
+            bits := bits - 8
+            add(var out, Byte(acc shr bits and $FF))
+    if n mod 4 = 1 then
+        return Err("Base64 text ends in the middle of a byte at offset {n - 1}")
+    return Ok(out)
+
+{ `data` in Base64 with the standard alphabet (`+` and `/`), padded with `=` to a multiple
+  of 4 characters unless `padded` is false. }
+export function toBase64(data: List[Byte], padded: Boolean := true): String
+    return base64(data, StandardAlphabet, padded)
+
+{ The UTF-8 bytes of `s` in Base64, as for HTTP basic authentication. }
+export function toBase64(s: String, padded: Boolean := true): String
+    return base64(bytes(s), StandardAlphabet, padded)
+
+{ `data` in URL- and file-name-safe Base64 (`-` and `_` instead of `+` and `/`), padded
+  unless `padded` is false (JSON Web Tokens leave the padding out). }
+export function toBase64Url(data: List[Byte], padded: Boolean := true): String
+    return base64(data, UrlAlphabet, padded)
+
+{ The UTF-8 bytes of `s` in URL-safe Base64. }
+export function toBase64Url(s: String, padded: Boolean := true): String
+    return base64(bytes(s), UrlAlphabet, padded)
+
+{ The bytes of standard Base64 text, with or without its padding. Anything outside the
+  alphabet, whitespace too, is an error. }
+export function fromBase64(text: String): Result[List[Byte], String]
+    return fromBase64(text, 43, slash: 47)
+
+{ The bytes of URL-safe Base64 text, with or without its padding. }
+export function fromBase64Url(text: String): Result[List[Byte], String]
+    return fromBase64(text, 45, slash: 95)
+
+{ -------------------------------------------------------------------------- hex }
+
+{ `data` as two hex digits per byte, lower case unless `upper`. }
+export function toHex(data: List[Byte], upper: Boolean := false): String
+    let digits := bytes(if upper then UpperDigits else LowerDigits)
+    var out: List[Byte] := []
+    for b in data do
+        add(var out, digits[Integer(b) shr 4])
+        add(var out, digits[Integer(b) and 15])
+    return fromBytes(out)
+
+{ The value of hex digit `b` (either case), or -1. }
+function hexDigit(b: Byte): Integer
+    if b >= 48 and b <= 57 then
+        return Integer(b) - 48
+    if b >= 97 and b <= 102 then
+        return Integer(b) - 87
+    if b >= 65 and b <= 70 then
+        return Integer(b) - 55
+    return -1
+
+{ The bytes of hex text: pairs of digits, in either case, nothing between them. }
+export function fromHex(text: String): Result[List[Byte], String]
+    let src := bytes(text)
+    var out: List[Byte] := []
+    var i := 0
+    while i < length(src) do
+        let high := hexDigit(src[i])
+        if high < 0 then
+            return Err("bad hex digit at offset {i}")
+        if i + 1 = length(src) then
+            return Err("odd number of hex digits: the last one is at offset {i}")
+        let low := hexDigit(src[i + 1])
+        if low < 0 then
+            return Err("bad hex digit at offset {i + 1}")
+        add(var out, Byte(high * 16 + low))
+        i := i + 2
+    return Ok(out)
+
+{ ------------------------------------------------------------- percent-encoding }
+
+{ Whether `b` is an RFC 3986 unreserved character: a letter, digit, `-`, `.`, `_` or `~`. }
+function isUnreserved(b: Byte): Boolean
+    return (
+        (b >= 65 and b <= 90)
+        or (b >= 97 and b <= 122)
+        or (b >= 48 and b <= 57)
+        or b = 45
+        or b = 46
+        or b = 95
+        or b = 126
+    )
+
+procedure addEscape(var out: List[Byte], b: Byte)
+    let digits := bytes(UpperDigits)
+    add(var out, Byte(37))
+    add(var out, digits[Integer(b) shr 4])
+    add(var out, digits[Integer(b) and 15])
+
+{ `s` with every UTF-8 byte that isn't an unreserved character (a letter, digit, `-`, `.`,
+  `_` or `~`) written as `%XX`, for a part of a URL: a path segment, a query key or value.
+  The ASCII characters in `keep` stay as they are too: `keep: "/"` for a whole path. }
+export function percentEncode(s: String, keep: String := ""): String
+    let kept := bytes(keep)
+    var out: List[Byte] := []
+    for b in bytes(s) do
+        if isUnreserved(b) or (b < 128 and b in kept) then
+            add(var out, b)
+        else
+            addEscape(var out, b)
+    return fromBytes(out)
+
+{ The bytes of `src` with each `%XX` replaced by its byte, and with `+` as a space if
+  `plusIsSpace`; offsets in errors are into `src`. }
+function unescape(src: List[Byte], plusIsSpace: Boolean): Result[List[Byte], String]
+    var out: List[Byte] := []
+    var i := 0
+    while i < length(src) do
+        let b := src[i]
+        if b = 37 then
+            if i + 2 >= length(src) then
+                return Err("incomplete percent escape at offset {i}")
+            let high := hexDigit(src[i + 1])
+            let low := hexDigit(src[i + 2])
+            if high < 0 or low < 0 then
+                return Err("bad percent escape at offset {i}")
+            add(var out, Byte(high * 16 + low))
+            i := i + 3
+        else
+            add(var out, if plusIsSpace and b = 43 then Byte(32) else b)
+            i := i + 1
+    return Ok(out)
+
+{ `s` with each `%XX` replaced by its byte; `+` stays `+`. The bytes must be UTF-8. }
+export function percentDecode(s: String): Result[String, String]
+    let raw := try unescape(bytes(s), plusIsSpace: false)
+    return fromUtf8(raw)
+
+{ `s` as a key or value of form data (`application/x-www-form-urlencoded`): a space is `+`,
+  letters, digits, `*`, `-`, `.` and `_` stay, every other UTF-8 byte is `%XX`. }
+export function formEncode(s: String): String
+    var out: List[Byte] := []
+    for b in bytes(s) do
+        if b = 32 then
+            add(var out, Byte(43))
+        else if (
+            (b >= 65 and b <= 90)
+            or (b >= 97 and b <= 122)
+            or (b >= 48 and b <= 57)
+            or b = 42
+            or b = 45
+            or b = 46
+            or b = 95
+        ) then
+            add(var out, b)
+        else
+            addEscape(var out, b)
+    return fromBytes(out)
+
+{ Form data from key-value pairs, in their order: `a=1&b=x+y`. }
+export function formEncode(fields: List[Pair[String, String]]): String
+    let parts := for f in fields do "{formEncode(f.first)}={formEncode(f.second)}"
+    return join(parts, sep: "&")
+
+{ A key or value of form data: `+` is a space and `%XX` a byte. The bytes must be UTF-8. }
+export function formDecode(s: String): Result[String, String]
+    let raw := try unescape(bytes(s), plusIsSpace: true)
+    return fromUtf8(raw)
+
+{ The key-value pairs of form data, in their order: `a=1&b=x+y` gives `a`, `1` and `b`,
+  `x y`. A part without `=` has an empty value; empty parts (`a=1&&b=2`) are skipped.
+  Offsets in errors are into `s`. }
+export function formFields(s: String): Result[List[Pair[String, String]], String]
+    var fields: List[Pair[String, String]] := []
+    var start := 0
+    for part in split(s, sep: "&") do
+        if byteLen(part) > 0 then
+            let eq := getOr(pos(part, sub: "="), byteLen(part))
+            let key := formDecode(slice(part, 0, eq))
+            let value := formDecode(slice(part, min(eq + 1, byteLen(part)), byteLen(part)))
+            case key of
+                Ok(k):
+                    case value of
+                        Ok(v): add(var fields, Pair(first: k, second: v))
+                        Err(e): return Err("in the value of the field at offset {start}: {e}")
+                Err(e): return Err("in the field at offset {start}: {e}")
+        start := start + byteLen(part) + 1
+    return Ok(fields)
+
+{ ------------------------------------------------------------------------ UTF-8 }
+
+{ The string whose UTF-8 encoding is `data`. Unlike `Strings.fromBytes`, which replaces
+  bad bytes, anything that isn't UTF-8 (a stray continuation byte, a sequence cut short,
+  an overlong form, a surrogate, a code point past U+10FFFF) is an error naming its index. }
+export function fromUtf8(data: List[Byte]): Result[String, String]
+    let n := length(data)
+    var i := 0
+    while i < n do
+        let b := Integer(data[i])
+        if b < $80 then
+            i := i + 1
+        else
+            { The sequence's length, and the allowed range of its second byte, which rules
+              out overlong forms, surrogates and code points past U+10FFFF. }
+            var size := 0
+            var low := $80
+            var high := $BF
+            if b >= $C2 and b <= $DF then
+                size := 2
+            else if b = $E0 then
+                size := 3
+                low := $A0
+            else if b = $ED then
+                size := 3
+                high := $9F
+            else if b >= $E1 and b <= $EF then
+                size := 3
+            else if b = $F0 then
+                size := 4
+                low := $90
+            else if b >= $F1 and b <= $F3 then
+                size := 4
+            else if b = $F4 then
+                size := 4
+                high := $8F
+            else
+                return Err("bad UTF-8 byte at index {i}")
+            if i + size > n then
+                return Err("UTF-8 sequence cut short at index {i}")
+            let second := Integer(data[i + 1])
+            if second < low or second > high then
+                return Err("bad UTF-8 byte at index {i + 1}")
+            for k := 2 to size - 1 do
+                let c := Integer(data[i + k])
+                if c < $80 or c > $BF then
+                    return Err("bad UTF-8 byte at index {i + k}")
+            i := i + size
+    return Ok(fromBytes(data))
+
+{ Appends the UTF-8 encoding of code point `c`. }
+procedure addUtf8(var out: List[Byte], c: Integer)
+    if c < $80 then
+        add(var out, Byte(c))
+    else if c < $800 then
+        add(var out, Byte($C0 or c shr 6))
+        add(var out, Byte($80 or c and $3F))
+    else if c < $10000 then
+        add(var out, Byte($E0 or c shr 12))
+        add(var out, Byte($80 or c shr 6 and $3F))
+        add(var out, Byte($80 or c and $3F))
+    else
+        add(var out, Byte($F0 or c shr 18))
+        add(var out, Byte($80 or c shr 12 and $3F))
+        add(var out, Byte($80 or c shr 6 and $3F))
+        add(var out, Byte($80 or c and $3F))
+
+{ ----------------------------------------------------------------------- UTF-16 }
+
+{ The UTF-16 code units of `s`: one per character below U+10000, a surrogate pair for the
+  others. No byte order mark. }
+export function toUtf16(s: String): List[UInt16]
+    var out: List[UInt16] := []
+    for c in s do
+        let v := ord(c)
+        if v < $10000 then
+            add(var out, UInt16(v))
+        else
+            add(var out, UInt16($D800 + (v - $10000) shr 10))
+            add(var out, UInt16($DC00 + ((v - $10000) and $3FF)))
+    return out
+
+{ The string of UTF-16 code units `units`. A surrogate without its partner is an error
+  naming its index. A byte order mark is kept, as U+FEFF. }
+export function fromUtf16(units: List[UInt16]): Result[String, String]
+    return decodeUtf16(units, unitSize: 1)
+
+{ The string of code units `units`; an error names the index of a bad unit times
+  `unitSize`, so that byte forms name a byte. }
+function decodeUtf16(units: List[UInt16], unitSize: Integer): Result[String, String]
+    var out: List[Byte] := []
+    var i := 0
+    while i < length(units) do
+        let u := Integer(units[i])
+        if u >= $D800 and u <= $DBFF then
+            if i + 1 = length(units) then
+                return Err("UTF-16 high surrogate without a low one at index {i * unitSize}")
+            let next := Integer(units[i + 1])
+            if next < $DC00 or next > $DFFF then
+                return Err("UTF-16 high surrogate without a low one at index {i * unitSize}")
+            addUtf8(var out, $10000 + (u - $D800) shl 10 + (next - $DC00))
+            i := i + 2
+        else if u >= $DC00 and u <= $DFFF then
+            return Err("UTF-16 low surrogate without a high one at index {i * unitSize}")
+        else
+            addUtf8(var out, u)
+            i := i + 1
+    return Ok(fromBytes(out))
+
+{ `s` in UTF-16, little endian (as Windows uses it), without a byte order mark. }
+export function toUtf16Le(s: String): List[Byte]
+    var out: List[Byte] := []
+    for u in toUtf16(s) do
+        add(var out, Byte(u and $FF))
+        add(var out, Byte(u shr 8))
+    return out
+
+{ `s` in UTF-16, big endian, without a byte order mark. }
+export function toUtf16Be(s: String): List[Byte]
+    var out: List[Byte] := []
+    for u in toUtf16(s) do
+        add(var out, Byte(u shr 8))
+        add(var out, Byte(u and $FF))
+    return out
+
+{ The code units of UTF-16 bytes, the first byte of each the high one if `bigEndian`. }
+function units(data: List[Byte], bigEndian: Boolean): Result[List[UInt16], String]
+    if length(data) mod 2 = 1 then
+        return Err("odd number of UTF-16 bytes: the last one is at index {length(data) - 1}")
+    var out: List[UInt16] := []
+    var i := 0
+    while i < length(data) do
+        let a := UInt16(data[i])
+        let b := UInt16(data[i + 1])
+        add(var out, if bigEndian then a shl 8 or b else b shl 8 or a)
+        i := i + 2
+    return Ok(out)
+
+{ The string of little-endian UTF-16 bytes. Errors name a byte index. A byte order mark is
+  kept, as U+FEFF. }
+export function fromUtf16Le(data: List[Byte]): Result[String, String]
+    return fromUtf16Bytes(data, bigEndian: false)
+
+{ The string of big-endian UTF-16 bytes. Errors name a byte index. }
+export function fromUtf16Be(data: List[Byte]): Result[String, String]
+    return fromUtf16Bytes(data, bigEndian: true)
+
+function fromUtf16Bytes(data: List[Byte], bigEndian: Boolean): Result[String, String]
+    return decodeUtf16(try units(data, bigEndian), unitSize: 2)
+
+{ ------------------------------------------------------------------------ tests }
+
+function asBytes(s: String): List[Byte]
+    return bytes(s)
+
+function byteList(xs: List[Integer]): List[Byte]
+    return for x in xs do Byte(x)
+
+function unitList(xs: List[Integer]): List[UInt16]
+    return for x in xs do UInt16(x)
+
+test "Base64 after RFC 4648"
+    let cases := ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+    let encoded := ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    for i := 0 to length(cases) - 1 do
+        assert toBase64(cases[i]) = encoded[i]
+        assert fromBase64(encoded[i]) = Ok(asBytes(cases[i]))
+        assert fromBase64(replace(encoded[i], target: "=", replacement: "")) = Ok(asBytes(cases[i]))
+    assert toBase64("fo", padded: false) = "Zm8"
+    assert toBase64("Aladdin:open sesame") = "QWxhZGRpbjpvcGVuIHNlc2FtZQ=="
+
+test "URL-safe Base64"
+    let data: List[Byte] := [$FB, $FF, $BF, $FE]
+    assert toBase64(data) = "+/+//g=="
+    assert toBase64Url(data) = "-_-__g=="
+    assert toBase64Url(data, padded: false) = "-_-__g"
+    assert fromBase64Url("-_-__g") = Ok(data)
+    assert fromBase64Url("-_-__g==") = Ok(data)
+    assert fromBase64("-_-__g").isErr()
+    assert fromBase64Url("+/+//g==").isErr()
+
+test "every byte survives Base64"
+    var all: List[Byte] := []
+    for i := 0 to 255 do
+        add(var all, Byte(i))
+    for n := 0 to 5 do
+        var part := all
+        for k := 1 to n do
+            removeLast(var part)
+        assert fromBase64(toBase64(part)) = Ok(part)
+        assert fromBase64Url(toBase64Url(part, padded: false)) = Ok(part)
+
+test "bad Base64 names its position"
+    assert fromBase64("Zm9v YmFy") = Err("bad Base64 character at offset 4")
+    assert fromBase64("Zm9vY") = Err("Base64 text ends in the middle of a byte at offset 4")
+    assert fromBase64("Zm8==") = Err("bad Base64 padding at offset 3")
+    assert fromBase64("Zg===") = Err("bad Base64 padding at offset 2")
+    assert fromBase64("Z=m9") = Err("bad Base64 character at offset 1")
+
+test "hex"
+    let data: List[Byte] := [0, 1, $AB, $FF, $10]
+    assert toHex(data) = "0001abff10"
+    assert toHex(data, upper: true) = "0001ABFF10"
+    assert fromHex("0001abFF10") = Ok(data)
+    assert fromHex("") = Ok([])
+    assert fromHex("0g") = Err("bad hex digit at offset 1")
+    assert fromHex("abc") = Err("odd number of hex digits: the last one is at offset 2")
+
+test "percent-encoding"
+    assert percentEncode("a b&c=d/é~") = "a%20b%26c%3Dd%2F%C3%A9~"
+    assert percentEncode("/a b/c", keep: "/") = "/a%20b/c"
+    assert percentDecode("a%20b%26c%3dd%2F%C3%A9~+") = Ok("a b&c=d/é~+")
+    assert percentDecode("100%") = Err("incomplete percent escape at offset 3")
+    assert percentDecode("%zz") = Err("bad percent escape at offset 0")
+    assert percentDecode("%C3") = Err("UTF-8 sequence cut short at index 0")
+
+test "form data"
+    assert formEncode("a b+c~*") = "a+b%2Bc%7E*"
+    assert formDecode("a+b%2Bc%7E*") = Ok("a b+c~*")
+    let fields := [Pair(first: "name", second: "Zoë Q"), Pair(first: "x", second: "1&2=3")]
+    assert formEncode(fields) = "name=Zo%C3%AB+Q&x=1%262%3D3"
+    assert formFields("name=Zo%C3%AB+Q&x=1%262%3D3") = Ok(fields)
+    assert formFields("a&&b=") = Ok([Pair(first: "a", second: ""), Pair(first: "b", second: "")])
+    assert formFields("") = Ok([])
+    assert formFields("a=1&b=%4") = Err(
+        "in the value of the field at offset 4: incomplete percent escape at offset 0",
+    )
+
+test "strict UTF-8"
+    assert fromUtf8(asBytes("héllo €𝄞")) = Ok("héllo €𝄞")
+    assert fromUtf8(byteList([$61, $80])) = Err("bad UTF-8 byte at index 1")
+    assert fromUtf8(byteList([$C0, $80])) = Err("bad UTF-8 byte at index 0")
+    assert fromUtf8(byteList([$E0, $80, $80])) = Err("bad UTF-8 byte at index 1")
+    assert fromUtf8(byteList([$ED, $A0, $80])) = Err("bad UTF-8 byte at index 1")
+    assert fromUtf8(byteList([$F4, $90, $80, $80])) = Err("bad UTF-8 byte at index 1")
+    assert fromUtf8(byteList([$E2, $82])) = Err("UTF-8 sequence cut short at index 0")
+    assert fromUtf8(byteList([$E2, $82, $41])) = Err("bad UTF-8 byte at index 2")
+
+test "UTF-16 with surrogate pairs"
+    let s := "aé€𝄞"
+    let units: List[UInt16] := [$61, $E9, $20AC, $D834, $DD1E]
+    assert toUtf16(s) = units
+    assert fromUtf16(units) = Ok(s)
+    assert toUtf16Le(s) = [$61, 0, $E9, 0, $AC, $20, $34, $D8, $1E, $DD]
+    assert toUtf16Be(s) = [0, $61, 0, $E9, $20, $AC, $D8, $34, $DD, $1E]
+    assert fromUtf16Le(toUtf16Le(s)) = Ok(s)
+    assert fromUtf16Be(toUtf16Be(s)) = Ok(s)
+    assert fromUtf16Le(byteList([$FF, $FE, $41, 0])) = Ok("\u{FEFF}A")
+    assert toUtf16("") = []
+
+test "bad UTF-16 names its position"
+    assert fromUtf16(unitList([$41, $D834])) = Err(
+        "UTF-16 high surrogate without a low one at index 1",
+    )
+    assert fromUtf16(unitList([$D834, $41])) = Err(
+        "UTF-16 high surrogate without a low one at index 0",
+    )
+    assert fromUtf16(unitList([$41, $DD1E])) = Err(
+        "UTF-16 low surrogate without a high one at index 1",
+    )
+    assert fromUtf16Le(byteList([$41, 0, $1E, $DD])) = Err("UTF-16 low surrogate without a high one at index 2")
+    assert fromUtf16Be(byteList([0, $41, 0])) = Err(
+        "odd number of UTF-16 bytes: the last one is at index 2",
+    )
+
+test "Base16 after RFC 4648, and every byte through hex"
+    assert toHex(asBytes("foobar"), upper: true) = "666F6F626172"
+    assert toHex(asBytes("f")) = "66"
+    assert toHex(byteList([])) = ""
+    assert fromHex("666F6F626172") = Ok(asBytes("foobar"))
+    let all := for i := 0 to 255 do Byte(i)
+    assert fromHex(toHex(all)) = Ok(all)
+    assert fromHex(toHex(all, upper: true)) = Ok(all)
+    assert fromHex("g0") = Err("bad hex digit at offset 0")
+    assert fromHex("0 ") = Err("bad hex digit at offset 1")
+    assert fromHex("a") = Err("odd number of hex digits: the last one is at offset 0")
+
+test "Base64 edges"
+    assert toBase64(byteList([])) = "" and toBase64("", padded: false) = ""
+    assert fromBase64("") = Ok([]) and fromBase64Url("") = Ok([])
+    assert toBase64Url("foob") = "Zm9vYg==" and toBase64Url("foob", padded: false) = "Zm9vYg"
+    assert toBase64Url(byteList([$FF])) = "_w==" and toBase64(byteList([$FF])) = "/w=="
+    assert toBase64(byteList([0, 0, 0])) = "AAAA"
+    assert fromBase64("=") = Err("bad Base64 padding at offset 0")
+    assert fromBase64("====") = Err("bad Base64 padding at offset 0")
+    assert fromBase64("Z") = Err("Base64 text ends in the middle of a byte at offset 0")
+    assert fromBase64("Zg=") = Err("bad Base64 padding at offset 2")
+    assert fromBase64("Zm9v=") = Err("bad Base64 padding at offset 4")
+    assert fromBase64("Zm9vYmFy\n") = Err("bad Base64 character at offset 8")
+    assert fromBase64Url("Zm9v_-.") = Err("bad Base64 character at offset 6")
+    assert fromBase64("Zm9vYg") = Ok(asBytes("foob"))
+    assert fromBase64(toBase64("héllo")) = Ok(asBytes("héllo"))
+
+test "percent-encoding edges and round trips"
+    assert percentEncode("") = "" and percentDecode("") = Ok("")
+    assert percentEncode("AZaz09-._~") = "AZaz09-._~"
+    assert percentEncode("+%") = "%2B%25"
+    assert percentEncode("a/b?c", keep: "/?") = "a/b?c"
+    assert percentEncode("é", keep: "é") = "%C3%A9"
+    assert percentDecode("%c3%A9") = Ok("é")
+    assert percentDecode("%2F") = Ok("/")
+    assert percentDecode("%FF") = Err("bad UTF-8 byte at index 0")
+    assert percentDecode("a%") = Err("incomplete percent escape at offset 1")
+    assert percentDecode("a%4") = Err("incomplete percent escape at offset 1")
+    assert percentDecode("%4g") = Err("bad percent escape at offset 0")
+    let text := " !\"#$%&'()*+,-./:;<=>?@[\\]^_`\{|}~ héllo €𝄞\n\t"
+    assert percentDecode(percentEncode(text)) = Ok(text)
+    assert percentDecode(percentEncode(text, keep: "/?:@")) = Ok(text)
+
+test "form data edges and round trips"
+    assert formEncode("") = "" and formDecode("") = Ok("")
+    assert formEncode("  ") = "++"
+    assert formEncode("a~b") = "a%7Eb"
+    assert formDecode("%2B+") = Ok("+ ")
+    assert formDecode("%") = Err("incomplete percent escape at offset 0")
+    assert formDecode("%E2%82") = Err("UTF-8 sequence cut short at index 0")
+    let text := " !\"#$%&'()*+,-./:;<=>?@[\\]^_`\{|}~ héllo €𝄞\n\t"
+    assert formDecode(formEncode(text)) = Ok(text)
+    let empty: List[Pair[String, String]] := []
+    assert formEncode(empty) = ""
+    assert formEncode([Pair(first: "", second: "")]) = "="
+    assert formFields("a=b=c") = Ok([Pair(first: "a", second: "b=c")])
+    assert formFields("=x&y") = Ok([Pair(first: "", second: "x"), Pair(first: "y", second: "")])
+    assert formFields("a=1&%zz=2") = Err("in the field at offset 4: bad percent escape at offset 0")
+    let fields := [Pair(first: "a b", second: "&="), Pair(first: "a b", second: text)]
+    assert formFields(formEncode(fields)) = Ok(fields)
+
+test "strict UTF-8 edges"
+    assert fromUtf8(byteList([])) = Ok("")
+    assert fromUtf8(byteList([$7F, $C2, $80, $EF, $BF, $BF])) = Ok("\u{7F}\u{80}\u{FFFF}")
+    assert fromUtf8(byteList([$F4, $8F, $BF, $BF])) = Ok("\u{10FFFF}")
+    assert fromUtf8(byteList([$ED, $9F, $BF, $EE, $80, $80])) = Ok("\u{D7FF}\u{E000}")
+    assert fromUtf8(byteList([$80])) = Err("bad UTF-8 byte at index 0")
+    assert fromUtf8(byteList([$C1, $BF])) = Err("bad UTF-8 byte at index 0")
+    assert fromUtf8(byteList([$F5, $80, $80, $80])) = Err("bad UTF-8 byte at index 0")
+    assert fromUtf8(byteList([$FF])) = Err("bad UTF-8 byte at index 0")
+    assert fromUtf8(byteList([$F0, $8F, $BF, $BF])) = Err("bad UTF-8 byte at index 1")
+    assert fromUtf8(byteList([$F0, $90, $80])) = Err("UTF-8 sequence cut short at index 0")
+    assert fromUtf8(byteList([$41, $C3])) = Err("UTF-8 sequence cut short at index 1")
+    assert fromUtf8(byteList([$F0, $90, $80, $41])) = Err("bad UTF-8 byte at index 3")
+    let text := "aé€𝄞\u{10FFFF}"
+    assert fromUtf8(asBytes(text)) = Ok(text)
+
+test "UTF-16 edges"
+    let edges := "\u{D7FF}\u{E000}\u{FFFF}\u{10000}\u{10FFFF}"
+    assert toUtf16(edges) = unitList([$D7FF, $E000, $FFFF, $D800, $DC00, $DBFF, $DFFF])
+    assert fromUtf16(toUtf16(edges)) = Ok(edges)
+    assert fromUtf16Le(toUtf16Le(edges)) = Ok(edges)
+    assert fromUtf16Be(toUtf16Be(edges)) = Ok(edges)
+    assert toUtf16Le("") = [] and toUtf16Be("") = []
+    assert fromUtf16(unitList([])) = Ok("")
+    assert fromUtf16Le(byteList([])) = Ok("") and fromUtf16Be(byteList([])) = Ok("")
+    assert fromUtf16Be(byteList([$FE, $FF, 0, $41])) = Ok("\u{FEFF}A")
+    assert fromUtf16(unitList([$DC00, $D800])) = Err(
+        "UTF-16 low surrogate without a high one at index 0",
+    )
+    assert fromUtf16(unitList([$D800, $D800, $DC00])) = Err("UTF-16 high surrogate without a low one at index 0")
+    assert fromUtf16Be(byteList([0, $41, $D8, $34])) = Err("UTF-16 high surrogate without a low one at index 2")
+    assert fromUtf16Le(byteList([$41])) = Err(
+        "odd number of UTF-16 bytes: the last one is at index 0",
+    )

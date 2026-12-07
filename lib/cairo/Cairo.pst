@@ -3,7 +3,7 @@ unit Cairo
 { Drawing with cairo into an image in memory. `Gtk` shows such an image in a
   window; nothing here depends on the platform. Colors are `$RRGGBB` integers. }
 
-uses C, Math, LibC
+uses C, Math
 
 external "libcairo.so.2"
     type
@@ -17,6 +17,27 @@ external "libcairo.so.2"
         Dashes = record
             on: Real
             off: Real
+        { Eight dash lengths, and eight of those: the most `setDashes` gives cairo. They
+          stand for an `Array[Real, 64]`, which the code generator can't put in a C record
+          yet (E0990); `setDashes` writes them through a `Ptr[Real]`. }
+        EightLengths = record
+            a: Real
+            b: Real
+            c: Real
+            d: Real
+            e: Real
+            f: Real
+            g: Real
+            h: Real
+        DashLengths = record
+            a: EightLengths
+            b: EightLengths
+            c: EightLengths
+            d: EightLengths
+            e: EightLengths
+            f: EightLengths
+            g: EightLengths
+            h: EightLengths
     function cairoImageSurfaceCreate(format, width, height: CInt): Pointer name "cairo_image_surface_create"
     function cairoImageSurfaceCreateFromPng(path: CString): Pointer name "cairo_image_surface_create_from_png"
     function cairoImageSurfaceGetWidth(s: Pointer): CInt name "cairo_image_surface_get_width"
@@ -276,25 +297,28 @@ export unsafe procedure setDash(s: ref Surface, on, off: Real)
 
 { Dashes and gaps of the lengths in `dashes`, in turn, starting `offset` along the
   pattern; a solid line for an empty list, or one with a length below 0 or none above.
-  An odd number of lengths is used twice over, as SVG does. }
+  An odd number of lengths is used twice over, as SVG does. Only the first 64 lengths
+  of that are used: a longer pattern is cut there. }
 export unsafe procedure setDashes(s: ref Surface, dashes: List[Real], offset: Real := 0.0)
     var all := dashes
     if length(all) mod 2 = 1 then
         all := concat(dashes, dashes)
-    var n := length(all)
+    var n := min(length(all), 64)
     var some := false
-    for d in all do
-        if d < 0.0 then
+    for i := 0 to n - 1 do
+        if all[i] < 0.0 then
             n := 0
-        some := some or d > 0.0
+            break
+        some := some or all[i] > 0.0
     if n = 0 or not some then
         cairoSetDashList(s.cr, cast[Ptr[Real]](0), 0, 0.0)
         return
-    let buffer := cast[Ptr[Real]](malloc(CSize(n * 8)))
+    let z := EightLengths(a: 0.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0, g: 0.0, h: 0.0)
+    var lengths := DashLengths(a: z, b: z, c: z, d: z, e: z, f: z, g: z, h: z)
+    let buffer := cast[Ptr[Real]](addr(var lengths))
     for i := 0 to n - 1 do
         deref(buffer + i) := all[i]
     cairoSetDashList(s.cr, buffer, CInt(n), offset)
-    free(cast[Pointer](buffer))
 
 { Line ends: 0 cut off at the end point (butt), 1 round, 2 square. }
 export procedure setLineCap(s: ref Surface, cap: Integer)
@@ -449,3 +473,34 @@ test "text has a width, and writePng writes a file"
     setFont(s, 10.0)
     assert textWidth(s, "wide text") > textWidth(s, "w") and textWidth(s, "") = 0.0
     assert not writePng(s, "/nonexistent-directory/x.png")
+
+{ Whether a line 20 long at y 2, drawn with `dashes`, is solid: whether pixel 5, in
+  the first gap of a pattern 4 on and 4 off, is drawn. }
+function solidWith(dashes: List[Real]): Boolean
+    let s := newSurface(20, 4, scale: 1)
+    clear(s, $FFFFFF)
+    setColor(s, $000000)
+    setRoundCap(s, false)
+    setLineWidth(s, 2.0)
+    setDashes(s, dashes)
+    moveTo(s, 0.0, y: 2.0)
+    lineTo(s, 20.0, y: 2.0)
+    stroke(s)
+    assert pixel(s, 1, y: 2) = $000000
+    return pixel(s, 5, y: 2) = $000000
+
+test "setDashes leaves gaps, and a solid line for no lengths or bad ones"
+    assert not solidWith([4.0, 4.0]) and not solidWith([4.0])
+    assert solidWith([]) and solidWith([0.0, 0.0]) and solidWith([4.0, -1.0])
+
+test "setDashes cuts a pattern longer than 64 lengths"
+    var long: List[Real] := []
+    for i := 1 to 100 do
+        add(var long, 4.0)
+    assert not solidWith(long)
+    { Lengths past the 64th don't count: all that is left is 0, a solid line. }
+    var zeros: List[Real] := []
+    for i := 1 to 64 do
+        add(var zeros, 0.0)
+    assert solidWith(concat(zeros, [4.0, 4.0]))
+    assert not solidWith(concat([4.0, 4.0], zeros))

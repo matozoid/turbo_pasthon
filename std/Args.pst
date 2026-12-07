@@ -1,0 +1,656 @@
+unit Args
+
+{ Command line parsing. A `Command` declares its options (`flag`, `counter`, `option`,
+  `integerOption`, `realOption`), its positional arguments (`argument`, `arguments`) and
+  its subcommands as values; `parse(command, args)` reads a list of arguments (as
+  `OS.args()` gives them) into a `Parsed`, which is read by name (`flag`, `count`, `text`,
+  `integer`, `real` and their plurals). `usage` writes the help text from the
+  declarations.
+
+  ```pascal
+  let cli := Command(
+      name: "grep",
+      about: "Finds lines that hold a pattern.",
+      options: [
+          flag("ignore-case", short: "i", help: "Ignore upper and lower case"),
+          integerOption("max-count", short: "m", value: "NUM", help: "Stop after NUM lines"),
+      ],
+      arguments: [argument("pattern"), arguments("files", help: "Files to read")],
+  )
+  case parse(cli, args()) of
+      Ok(p):
+          if p.help then
+              write(usage(cli, p.command))
+          ...
+      Err(e):
+          writelnErr("grep: {e}")
+  ```
+
+  Options are written `-v`, `--verbose`, `--out FILE`, `--out=FILE`, `-o FILE` or
+  `-oFILE`; short flags group (`-abc`, also `-vo FILE`). `--` ends the options: what
+  follows is positional, also when it starts with `-`. `-` alone, and a negative number
+  where no short option is a digit, is positional too. `-h` and `--help` are declared
+  for every command, unless it declares them itself. A command with subcommands takes
+  the subcommand as its first positional argument and has no arguments of its own; the
+  options of the commands around a subcommand are valid after it too. }
+
+uses Strings
+
+type
+    Kind = (Flag, Count, Text, Whole, Decimal)
+
+    { An option: `--long`, and `-s` when `short` (one character) isn't empty. Made with
+      `flag`, `counter`, `option`, `integerOption` or `realOption`. }
+    export OptionSpec = record
+        export long: String
+        export short: String
+        export help: String
+        { The value's name in the help text, as `FILE` in `--out FILE`; empty for flags. }
+        export valueName: String
+        { The value when the option isn't given; empty for none. }
+        export default: String
+        { The values allowed, if not empty. }
+        export choices: List[String]
+        kind: Kind
+
+    { A positional argument, made with `argument` or `arguments`. }
+    export ArgumentSpec = record
+        export name: String
+        export help: String
+        export required: Boolean
+        { Takes all the remaining arguments, at least `atLeast` of them. }
+        export many: Boolean
+        export atLeast: Integer
+
+    { A program or subcommand: its name, a sentence about it for the help text, and what
+      it takes. A command with `commands` takes one of them as its first positional
+      argument and has no `arguments` of its own. }
+    export Command = record
+        export name: String
+        export about: String := ""
+        export options: List[OptionSpec] := []
+        export arguments: List[ArgumentSpec] := []
+        export commands: List[Command] := []
+
+    { What `parse` read. `command` is the subcommand chosen, with the subcommands around
+      it, joined by spaces (`remote add`), or empty. `help` is true when `-h` or `--help`
+      was given: then nothing after it was read and nothing is missing. }
+    export Parsed = record
+        export command: String
+        export help: Boolean
+        { The values given for each option and argument, by name, or its default. }
+        values: Map[String, List[String]]
+        { How often each flag and counter was given. }
+        counts: Map[String, Integer]
+        { The kind of each option, by long name; arguments are `Text`. }
+        kinds: Map[String, Kind]
+
+{ ------------------------------------------------------------------ declaring }
+
+{ A flag, without a value: `--verbose`, `-v`. `flag(p, long)` says whether it was given. }
+export function flag(long: String, short: String := "", help: String := ""): OptionSpec
+    requires charCount(short) <= 1
+    return OptionSpec(
+        long: long,
+        short: short,
+        help: help,
+        valueName: "",
+        default: "",
+        choices: [],
+        kind: Kind.Flag,
+    )
+
+{ A flag that counts how often it is given: `-vvv` gives 3 for `count(p, long)`. }
+export function counter(long: String, short: String := "", help: String := ""): OptionSpec
+    requires charCount(short) <= 1
+    return OptionSpec(
+        long: long,
+        short: short,
+        help: help,
+        valueName: "",
+        default: "",
+        choices: [],
+        kind: Kind.Count,
+    )
+
+{ An option with a text value, `--out FILE`, read with `text(p, long)`, or `texts` for
+  every time it was given. With `choices`, the value must be one of them. }
+export function option(
+    long: String,
+    short: String := "",
+    value: String := "VALUE",
+    help: String := "",
+    default: String := "",
+    choices: List[String] := [],
+): OptionSpec
+    requires charCount(short) <= 1
+    return OptionSpec(
+        long: long,
+        short: short,
+        help: help,
+        valueName: value,
+        default: default,
+        choices: choices,
+        kind: Kind.Text,
+    )
+
+{ An option with an `Integer` value, read with `integer(p, long)` or `integers`. }
+export function integerOption(
+    long: String,
+    short: String := "",
+    value: String := "N",
+    help: String := "",
+    default: String := "",
+): OptionSpec
+    requires charCount(short) <= 1
+    return OptionSpec(
+        long: long,
+        short: short,
+        help: help,
+        valueName: value,
+        default: default,
+        choices: [],
+        kind: Kind.Whole,
+    )
+
+{ An option with a `Real` value, read with `real(p, long)` or `reals`. }
+export function realOption(
+    long: String,
+    short: String := "",
+    value: String := "X",
+    help: String := "",
+    default: String := "",
+): OptionSpec
+    requires charCount(short) <= 1
+    return OptionSpec(
+        long: long,
+        short: short,
+        help: help,
+        valueName: value,
+        default: default,
+        choices: [],
+        kind: Kind.Decimal,
+    )
+
+{ One positional argument, read with `text(p, name)`. }
+export function argument(name: String, help: String := "", required: Boolean := true): ArgumentSpec
+    return ArgumentSpec(name: name, help: help, required: required, many: false, atLeast: 0)
+
+{ All the remaining positional arguments, at least `atLeast` of them, read with
+  `texts(p, name)`. It comes last. }
+export function arguments(name: String, help: String := "", atLeast: Integer := 0): ArgumentSpec
+    return ArgumentSpec(name: name, help: help, required: atLeast > 0, many: true, atLeast: atLeast)
+
+{ ------------------------------------------------------------------ reading }
+
+function kindOf(p: Parsed, name: String): Kind
+    requires name in p.kinds
+    return p.kinds[name]
+
+{ Whether the flag or counter `long` was given. }
+export function flag(p: Parsed, long: String): Boolean
+    requires kindOf(p, long) = Kind.Flag or kindOf(p, long) = Kind.Count
+    return getOr(p.counts, long, 0) > 0
+
+{ How often the flag or counter `long` was given. }
+export function count(p: Parsed, long: String): Integer
+    requires kindOf(p, long) = Kind.Flag or kindOf(p, long) = Kind.Count
+    return getOr(p.counts, long, 0)
+
+{ Every value of the option or argument `name`, in order: its default if it wasn't
+  given and has one. }
+export function texts(p: Parsed, name: String): List[String]
+    requires name in p.kinds
+    return getOr(p.values, name, [])
+
+{ The last value of the option or argument `name`, or its default. }
+export function text(p: Parsed, name: String): Option[String]
+    let vs := texts(p, name)
+    return if length(vs) > 0 then vs[length(vs) - 1]
+
+{ Every value of the integer option `long`. }
+export function integers(p: Parsed, long: String): List[Integer]
+    requires kindOf(p, long) = Kind.Whole
+    return for s in texts(p, long) do parseInt(s).get()
+
+{ The last value of the integer option `long`, or its default. }
+export function integer(p: Parsed, long: String): Option[Integer]
+    requires kindOf(p, long) = Kind.Whole
+    return if text(p, long) is Some(s) then parseInt(s).get()
+
+{ Every value of the real option `long`. }
+export function reals(p: Parsed, long: String): List[Real]
+    requires kindOf(p, long) = Kind.Decimal
+    return for s in texts(p, long) do parseReal(s).get()
+
+{ The last value of the real option `long`, or its default. }
+export function real(p: Parsed, long: String): Option[Real]
+    requires kindOf(p, long) = Kind.Decimal
+    return if text(p, long) is Some(s) then parseReal(s).get()
+
+{ ------------------------------------------------------------------ parsing }
+
+function takesValue(o: OptionSpec): Boolean
+    return o.kind = Kind.Text or o.kind = Kind.Whole or o.kind = Kind.Decimal
+
+{ Whether the commands declare an option `--long`. }
+function hasLong(chain: List[Command], long: String): Boolean
+    for c in chain do
+        for o in c.options do
+            if o.long = long then
+                return true
+    return false
+
+function hasShort(chain: List[Command], short: String): Boolean
+    for c in chain do
+        for o in c.options do
+            if o.short = short then
+                return true
+    return false
+
+{ The option `--long`, innermost command first. }
+function findLong(chain: List[Command], long: String): Option[OptionSpec]
+    for i := length(chain) - 1 downto 0 do
+        for o in chain[i].options do
+            if o.long = long then
+                return Some(o)
+    return None
+
+function findShort(chain: List[Command], short: String): Option[OptionSpec]
+    for i := length(chain) - 1 downto 0 do
+        for o in chain[i].options do
+            if o.short = short then
+                return Some(o)
+    return None
+
+{ Checks `value` for option `o`, written `written` on the command line. }
+function check(o: OptionSpec, written: String, value: String): Result[String, String]
+    if o.kind = Kind.Whole and parseInt(value).isErr() then
+        return Err("option '{written}' needs an integer, not '{value}'")
+    if o.kind = Kind.Decimal and parseReal(value).isErr() then
+        return Err("option '{written}' needs a number, not '{value}'")
+    if length(o.choices) > 0 and not (value in o.choices) then
+        return Err("option '{written}' must be one of {join(o.choices, sep: ", ")}, not '{value}'")
+    return Ok(value)
+
+procedure addValue(var p: Parsed, name: String, value: String)
+    if name in p.values then
+        add(var p.values[name], value)
+    else
+        p.values[name] := [value]
+
+procedure given(var p: Parsed, o: OptionSpec)
+    p.counts[o.long] := getOr(p.counts, o.long, 0) + 1
+
+{ Whether `a` is a negative number rather than options, for commands without digit
+  options. }
+function isNegativeNumber(chain: List[Command], a: String): Boolean
+    for c := '0' to '9' do
+        if hasShort(chain, short: toString(c)) then
+            return false
+    return parseReal(a).isOk()
+
+{ Puts the positional arguments `words` into `p` for `command`'s declarations. }
+function positionals(var p: Parsed, command: Command, words: List[String]): Result[Integer, String]
+    var i := 0
+    for spec in command.arguments do
+        if spec.many then
+            if length(words) - i < spec.atLeast then
+                return Err("missing argument '{spec.name}'")
+            p.values[spec.name] := []
+            while i < length(words) do
+                addValue(var p, spec.name, value: words[i])
+                i := i + 1
+        else if i < length(words) then
+            p.values[spec.name] := [words[i]]
+            i := i + 1
+        else if spec.required then
+            return Err("missing argument '{spec.name}'")
+    if i < length(words) then
+        return Err("unexpected argument '{words[i]}'")
+    return Ok(i)
+
+{ The arguments `args` read for `command`: the options, arguments and subcommands it
+  declares. The error names the argument that was wrong: an unknown option or command,
+  a missing or bad value, a missing or unexpected argument. }
+export function parse(command: Command, args: List[String]): Result[Parsed, String]
+    var p := Parsed(command: "", help: false, values: [:], counts: [:], kinds: [:])
+    var chain: List[Command] := [command]
+    var words: List[String] := []
+    var onlyPositional := false
+    var i := 0
+    while i < length(args) do
+        let a := args[i]
+        i := i + 1
+        let current := chain[length(chain) - 1]
+        if onlyPositional or a = "-" or not startsWith(a, prefix: "-") or isNegativeNumber(chain, a) then
+            if length(current.commands) > 0 then
+                var found := false
+                for sub in current.commands do
+                    if sub.name = a then
+                        add(var chain, sub)
+                        p.command := if p.command = "" then a else "{p.command} {a}"
+                        found := true
+                        break
+                if not found then
+                    return Err("unknown command '{a}'")
+            else
+                add(var words, a)
+        else if a = "--" then
+            onlyPositional := true
+        else if startsWith(a, prefix: "--") then
+            var long := slice(a, 2, byteLen(a))
+            var inline: Option[String] := None
+            if pos(long, sub: "=") is Some(at) then
+                inline := Some(slice(long, at + 1, byteLen(long)))
+                long := slice(long, 0, at)
+            if long = "help" and not hasLong(chain, long) then
+                p.help := true
+                break
+            let written := "--{long}"
+            case findLong(chain, long) of
+                Some(o):
+                    if takesValue(o) then
+                        var value := ""
+                        if inline is Some(v) then
+                            value := v
+                        else if i < length(args) then
+                            value := args[i]
+                            i := i + 1
+                        else
+                            return Err("option '{written}' needs a value")
+                        addValue(var p, o.long, value: try check(o, written, value))
+                    else if inline.isSome() then
+                        return Err("option '{written}' doesn't take a value")
+                    else
+                        given(var p, o)
+                None:
+                    return Err("unknown option '{written}'")
+        else
+            { Short options, grouped: `-abc`, `-oFILE`, `-vo FILE`. }
+            let cs := for c in slice(a, 1, byteLen(a)) do toString(c)
+            var k := 0
+            while k < length(cs) do
+                let short := cs[k]
+                k := k + 1
+                let written := "-{short}"
+                if short = "h" and not hasShort(chain, short) then
+                    p.help := true
+                    break
+                case findShort(chain, short) of
+                    Some(o):
+                        if takesValue(o) then
+                            var value := ""
+                            if k < length(cs) then
+                                value := join(for j := k to length(cs) - 1 do cs[j])
+                                k := length(cs)
+                            else if i < length(args) then
+                                value := args[i]
+                                i := i + 1
+                            else
+                                return Err("option '{written}' needs a value")
+                            addValue(var p, o.long, value: try check(o, written, value))
+                        else
+                            given(var p, o)
+                    None:
+                        if length(cs) > 1 then
+                            return Err("unknown option '{written}' in '{a}'")
+                        return Err("unknown option '{written}'")
+            if p.help then
+                break
+    for c in chain do
+        for o in c.options do
+            p.kinds[o.long] := o.kind
+            if o.default <> "" and not (o.long in p.values) then
+                p.values[o.long] := [try check(o, written: "--{o.long}", value: o.default)]
+        for spec in c.arguments do
+            p.kinds[spec.name] := Kind.Text
+    if p.help then
+        return Ok(p)
+    let last := chain[length(chain) - 1]
+    if length(last.commands) > 0 then
+        let names := for c in last.commands do c.name
+        return Err("missing command: one of {join(names, sep: ", ")}")
+    _ := try positionals(var p, last, words)
+    return Ok(p)
+
+{ ------------------------------------------------------------------ help }
+
+{ The commands from `command` down to the subcommand path `path` (as `Parsed.command`
+  gives it); as far as the names are found. }
+function chainTo(command: Command, path: String): List[Command]
+    var chain: List[Command] := [command]
+    if path = "" then
+        return chain
+    for name in split(path, sep: " ") do
+        for sub in chain[length(chain) - 1].commands do
+            if sub.name = name then
+                add(var chain, sub)
+                break
+    return chain
+
+function optionLabel(o: OptionSpec): String
+    let s := if o.short = "" then "    " else "-{o.short}, "
+    let v := if o.valueName = "" then "" else " {o.valueName}"
+    return "{s}--{o.long}{v}"
+
+function optionHelp(o: OptionSpec): String
+    var parts: List[String] := []
+    if o.help <> "" then
+        add(var parts, o.help)
+    if length(o.choices) > 0 then
+        add(var parts, "(one of {join(o.choices, sep: ", ")})")
+    if o.default <> "" then
+        add(var parts, "(default: {o.default})")
+    return join(parts, sep: " ")
+
+{ Two columns, the second lined up, each row indented by two spaces. }
+function table(labels: List[String], helps: List[String]): String
+    var width := 0
+    for l in labels do
+        width := max(width, charCount(l))
+    var lines: List[String] := []
+    for i := 0 to length(labels) - 1 do
+        if helps[i] = "" then
+            add(var lines, "  {labels[i]}\n")
+        else
+            add(var lines, "  {justify(labels[i], -width)}  {helps[i]}\n")
+    return join(lines)
+
+{ The help text for `command`, or for its subcommand `path` (as `Parsed.command` gives
+  it): a usage line, the command's `about`, and its arguments, options (those of the
+  commands around it too) and subcommands with their help. }
+export function usage(command: Command, path: String := ""): String
+    let chain := chainTo(command, path)
+    let last := chain[length(chain) - 1]
+    let names := for c in chain do c.name
+    var line := ["Usage: {join(names, sep: " ")} [options]"]
+    if length(last.commands) > 0 then
+        add(var line, "<command> ...")
+    for spec in last.arguments do
+        if spec.many then
+            add(var line, if spec.atLeast > 0 then "<{spec.name}>..." else "[<{spec.name}>...]")
+        else
+            add(var line, if spec.required then "<{spec.name}>" else "[<{spec.name}>]")
+    var out := ["{join(line, sep: " ")}\n"]
+    if last.about <> "" then
+        add(var out, "\n{last.about}\n")
+    if length(last.arguments) > 0 then
+        let labels := for spec in last.arguments do spec.name
+        let helps := for spec in last.arguments do spec.help
+        add(var out, "\nArguments:\n{table(labels, helps: helps)}")
+    var options: List[OptionSpec] := []
+    for c in chain do
+        options := concat(options, c.options)
+    if not hasLong(chain, long: "help") then
+        let short := if hasShort(chain, short: "h") then "" else "h"
+        add(var options, flag("help", short: short, help: "Show this help"))
+    let labels := for o in options do optionLabel(o)
+    let helps := for o in options do optionHelp(o)
+    add(var out, "\nOptions:\n{table(labels, helps: helps)}")
+    if length(last.commands) > 0 then
+        let cl := for c in last.commands do c.name
+        let ch := for c in last.commands do c.about
+        add(var out, "\nCommands:\n{table(cl, helps: ch)}")
+    return join(out)
+
+{ ----------------------------------------------------------------------- tests }
+
+function grep(): Command
+    return Command(
+        name: "grep",
+        about: "Finds lines that hold a pattern.",
+        options: [
+            flag("ignore-case", short: "i", help: "Ignore upper and lower case"),
+            counter("verbose", short: "v", help: "Say more; again for more still"),
+            integerOption("max-count", short: "m", value: "NUM", help: "Stop after NUM lines"),
+            realOption("ratio", default: "0.5"),
+            option("color", value: "WHEN", choices: ["auto", "always", "never"], default: "auto"),
+            option("exclude", short: "e", value: "GLOB", help: "Skip files that match"),
+        ],
+        arguments: [
+            argument("pattern", help: "What to look for"),
+            arguments("files", help: "Files to read"),
+        ],
+    )
+
+function failure(args: List[String]): String
+    case parse(grep(), args) of
+        Ok(_):
+            return "parsed"
+        Err(e):
+            return e
+
+test "options in every form"
+    let p := parse(grep(), [
+        "-iv",
+        "--max-count",
+        "3",
+        "-e*.o",
+        "x",
+        "--exclude=*.a",
+        "-vm4",
+        "a",
+        "b",
+    ]).get()
+    assert flag(p, long: "ignore-case") and count(p, long: "verbose") = 2
+    assert integer(p, long: "max-count") = Some(4) and integers(p, long: "max-count") = [3, 4]
+    assert texts(p, name: "exclude") = ["*.o", "*.a"] and text(p, name: "exclude") = Some("*.a")
+    assert text(p, name: "pattern") = Some("x") and texts(p, name: "files") = ["a", "b"]
+    assert real(p, long: "ratio") = Some(0.5) and text(p, name: "color") = Some("auto")
+    assert not p.help and p.command = ""
+
+test "defaults, absent options and positional dashes"
+    let p := parse(grep(), [
+        "--ratio",
+        "-1.5e2",
+        "-e",
+        "-x",
+        "--",
+        "-v",
+        "-",
+        "--color=never",
+    ]).get()
+    assert real(p, long: "ratio") = Some(-150.0) and texts(p, name: "exclude") = ["-x"]
+    assert text(p, name: "pattern") = Some("-v") and texts(p, name: "files") = ["-", "--color=never"]
+    assert not flag(p, long: "ignore-case") and count(p, long: "verbose") = 0
+    assert integer(p, long: "max-count").isNone() and text(p, name: "color") = Some("auto")
+    let n := parse(grep(), ["-3", "-5"]).get()
+    assert text(n, name: "pattern") = Some("-3") and texts(n, name: "files") = ["-5"]
+
+test "errors name the argument"
+    assert failure(["--colour", "x"]) = "unknown option '--colour'"
+    assert failure(["-ix", "p"]) = "unknown option '-x' in '-ix'"
+    assert failure(["-q", "p"]) = "unknown option '-q'"
+    assert failure(["p", "-m"]) = "option '-m' needs a value"
+    assert failure(["--max-count=x", "p"]) = "option '--max-count' needs an integer, not 'x'"
+    assert failure(["-mx", "p"]) = "option '-m' needs an integer, not 'x'"
+    assert failure(["--ratio", "1/2", "p"]) = "option '--ratio' needs a number, not '1/2'"
+    assert failure(["--color", "pink", "p"]) = "option '--color' must be one of auto, always, never, not 'pink'"
+    assert failure(["--ignore-case=yes", "p"]) = "option '--ignore-case' doesn't take a value"
+    assert failure([]) = "missing argument 'pattern'"
+    let one := Command(name: "cat", arguments: [argument("file"), argument("out", required: false)])
+    assert parse(one, ["a", "b", "c"]) = Err("unexpected argument 'c'")
+    assert text(parse(one, ["a"]).get(), name: "out").isNone()
+    let two := Command(name: "cp", arguments: [arguments("files", atLeast: 2)])
+    assert parse(two, ["a"]) = Err("missing argument 'files'")
+
+test "help"
+    let p := parse(grep(), ["-i", "--help", "--bogus"]).get()
+    assert p.help and flag(p, long: "ignore-case")
+    assert parse(grep(), ["-ih"]).get().help
+    let expected := [
+        "Usage: grep [options] <pattern> [<files>...]",
+        "",
+        "Finds lines that hold a pattern.",
+        "",
+        "Arguments:",
+        "  pattern  What to look for",
+        "  files    Files to read",
+        "",
+        "Options:",
+        "  -i, --ignore-case    Ignore upper and lower case",
+        "  -v, --verbose        Say more; again for more still",
+        "  -m, --max-count NUM  Stop after NUM lines",
+        "      --ratio X        (default: 0.5)",
+        "      --color WHEN     (one of auto, always, never) (default: auto)",
+        "  -e, --exclude GLOB   Skip files that match",
+        "  -h, --help           Show this help",
+        "",
+    ]
+    assert usage(grep()) = join(expected, sep: "\n")
+
+test "subcommands"
+    let git := Command(
+        name: "git",
+        options: [flag("quiet", short: "q")],
+        commands: [
+            Command(
+                name: "init",
+                about: "Make a repository",
+                arguments: [argument("dir", required: false)],
+            ),
+            Command(
+                name: "remote",
+                about: "Manage remotes",
+                commands: [
+                    Command(
+                        name: "add",
+                        options: [option("branch", short: "b")],
+                        arguments: [argument("name"), argument("url")],
+                    ),
+                ],
+            ),
+        ],
+    )
+    let p := parse(git, ["remote", "-q", "add", "-b", "main", "origin", "u"]).get()
+    assert p.command = "remote add" and flag(p, long: "quiet") and text(p, name: "branch") = Some("main")
+    assert text(p, name: "url") = Some("u")
+    assert parse(git, ["init"]).get().command = "init"
+    assert parse(git, ["fetch"]) = Err("unknown command 'fetch'")
+    assert parse(git, ["remote"]) = Err("missing command: one of add")
+    assert parse(git, ["init", "-b", "x"]) = Err("unknown option '-b'")
+    let h := parse(git, ["remote", "--help"]).get()
+    assert h.help and h.command = "remote"
+    let text := usage(git, h.command)
+    assert startsWith(text, prefix: "Usage: git remote [options] <command> ...\n\nManage remotes\n")
+    assert endsWith(text, suffix: "\nCommands:\n  add\n")
+    assert pos(usage(git), sub: "  init    Make a repository\n").isSome()
+
+test "commands without declarations, empty values and repeated reals"
+    let bare := Command(name: "t")
+    let p := parse(bare, []).get()
+    assert p.command = "" and not p.help
+    assert parse(bare, ["x"]) = Err("unexpected argument 'x'")
+    assert usage(bare) = "Usage: t [options]\n\nOptions:\n  -h, --help  Show this help\n"
+    let c := Command(name: "t", options: [realOption("w", short: "w"), option("out", short: "o")])
+    let q := parse(c, ["-w", "1", "--w=2.5", "-w-3", "--out="]).get()
+    assert reals(q, long: "w") = [1.0, 2.5, -3.0] and real(q, long: "w") = Some(-3.0)
+    assert text(q, name: "out") = Some("") and texts(q, name: "out") = [""]
+    assert integers(parse(grep(), ["p"]).get(), long: "max-count") = []
+
+test "a command's own -h and --help"
+    let c := Command(name: "t", options: [flag("human", short: "h"), counter("help")])
+    let p := parse(c, ["-hh", "--help"]).get()
+    assert not p.help and flag(p, long: "human") and count(p, long: "help") = 1
+    assert pos(usage(c), sub: "  -h, --human\n      --help\n").isSome()

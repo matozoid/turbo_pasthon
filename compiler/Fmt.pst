@@ -311,7 +311,7 @@ function spaced(a: TokenKind, unary: Boolean, b: TokenKind): Boolean
             TokenKind.KwFunction,
             TokenKind.KwProcedure,
             TokenKind.KwThisType,
-        ])
+        ]) and not (a = TokenKind.KwAnnotation and b = TokenKind.Lbracket)
     return true
 
 { The width of atoms `from` up to `stop` on one line. }
@@ -580,6 +580,81 @@ procedure explodeGroup(var w: Writer, var atoms: List[Atom], c: Integer, depth: 
     closer.before := []
     emit(var w, closer)
 
+{ Where the annotations that begin a logical line start (SPEC §5.3), followed by where
+  the declaration they are on starts; empty if the line doesn't begin with any. }
+function annotationStarts(atoms: List[Atom]): List[Integer]
+    let n := length(atoms)
+    var starts: List[Integer] := []
+    var k := 0
+    while k < n do
+        if declStarts(atoms, k) then
+            if length(starts) = 0 then
+                return []
+            add(var starts, k)
+            return starts
+        if atoms[k].kind <> TokenKind.Ident then
+            return []
+        add(var starts, k)
+        k := k + 1
+        if k + 1 < n and atoms[k].kind = TokenKind.Dot and atoms[k + 1].kind = TokenKind.Ident then
+            k := k + 2
+        if k < n and atoms[k].kind = TokenKind.Lparen and atoms[k].close >= 0 then
+            k := atoms[k].close + 1
+    return []
+
+{ Whether a declaration that annotations can be on starts at atom `k`. }
+function declStarts(atoms: List[Atom], k: Integer): Boolean
+    let t := atoms[k].kind
+    if t in [
+        TokenKind.KwFunction,
+        TokenKind.KwProcedure,
+        TokenKind.KwTest,
+        TokenKind.KwExport,
+        TokenKind.KwUnsafe,
+        TokenKind.KwUnit,
+        TokenKind.KwProgram,
+    ] then
+        return true
+    if t <> TokenKind.Ident or k + 1 >= length(atoms) then
+        return false
+    let next := atoms[k + 1].kind
+    if atoms[k].text = "operator" and (
+        next = TokenKind.KwFunction
+        or next = TokenKind.KwProcedure
+    ) then
+        return true
+    return next = TokenKind.Colon or next = TokenKind.Eq or next = TokenKind.Lbracket
+
+{ Whether the first line of `atoms`, up to its first broken group, fits `budget`. }
+function headFits(atoms: List[Atom], budget: Integer): Boolean
+    for k := 0 to length(atoms) - 1 do
+        if atoms[k].explode then
+            return flatWidth(atoms, from: 0, stop: k + 1) <= budget
+    return flatWidth(atoms, from: 0, stop: length(atoms)) <= budget
+
+{ Writes a logical line at `depth`. Annotations stay on a declaration's line while it
+  fits, with its parameter list broken first; else, where `above` allows, they go one per
+  line above it (SPEC §5.3). }
+procedure renderLine(var w: Writer, var atoms: List[Atom], depth: Integer, above: Boolean)
+    let n := length(atoms)
+    let budget := Width - 4 * depth
+    let starts := annotationStarts(atoms)
+    if length(starts) = 0 or flatWidth(atoms, from: 0, stop: n) <= budget then
+        decide(var atoms, 0, stop: n, budget: budget)
+        renderSeq(var w, var atoms, 0, stop: n, depth: depth)
+        return
+    let p := starts[length(starts) - 1]
+    var trial := atoms
+    decide(var trial, p, stop: n, budget: budget - flatWidth(atoms, from: 0, stop: p) - 1)
+    if headFits(trial, budget) or not above then
+        renderSeq(var w, var trial, 0, stop: n, depth: depth)
+        return
+    for i := 0 to length(starts) - 2 do
+        renderSeq(var w, var atoms, starts[i], stop: starts[i + 1], depth: depth)
+        newline(var w, depth)
+    decide(var atoms, p, stop: n, budget: budget)
+    renderSeq(var w, var atoms, p, stop: n, depth: depth)
+
 { The text of `items`. }
 function render(items: List[Item]): String
     var w := Writer(
@@ -591,6 +666,14 @@ function render(items: List[Item]): String
         prevUnary: false,
         pending: "",
     )
+    var isUnit := false
+    for it in items do
+        if length(it.atoms) > 0 then
+            isUnit := it.atoms[length(it.atoms) - 1].kind = TokenKind.KwUnit or (
+                length(it.atoms) > 1
+                and it.atoms[length(it.atoms) - 2].kind = TokenKind.KwUnit
+            )
+            break
     for i := 0 to length(items) - 1 do
         let it := items[i]
         if i > 0 then
@@ -603,8 +686,7 @@ function render(items: List[Item]): String
         else
             var atoms := it.atoms
             markForced(var atoms)
-            decide(var atoms, 0, stop: length(atoms), budget: Width - 4 * it.depth)
-            renderSeq(var w, var atoms, 0, stop: length(atoms), depth: it.depth)
+            renderLine(var w, var atoms, depth: it.depth, above: isUnit or it.depth > 0)
         newline(var w, 0)
     if length(w.lines) = 0 then
         return ""

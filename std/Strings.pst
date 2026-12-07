@@ -99,6 +99,9 @@ export unsafe function join(parts: List[String], sep: String := ""): String
 
 const
     MinInt = -9223372036854775807 - 1
+    { `LC_NUMERIC`, and its bit in a `newlocale` mask. }
+    LcNumeric = CInt(1)
+    LcNumericMask = CInt(2)
 
 function isSpace(b: Byte): Boolean
     return b = 32 or b = 9 or b = 10 or b = 13
@@ -173,7 +176,12 @@ export unsafe function parseReal(s: String): Result[Real, String]
         i := i + 1
     if digits = 0 then
         return Err("'{s}' is not a real")
+    { In the "C" locale, as a C library (GTK) may have set one with a decimal comma. }
+    let c := newlocale(LcNumericMask, toCString("C"), base: cast[Pointer](0))
+    let previous := uselocale(c)
     let x := strtod(toCString(s), end: cast[Pointer](0))
+    _ := uselocale(previous)
+    freelocale(c)
     if x - x <> 0.0 then  { an infinity }
         return Err("'{s}' doesn't fit in a Real")
     return Ok(x)
@@ -417,6 +425,32 @@ test "parseReal"
     assert parseReal("").isErr() and parseReal(".5").isErr() and parseReal("1.").isErr()
     assert parseReal("1e").isErr() and parseReal("inf").isErr() and parseReal(" 1").isErr()
     assert parseReal("1.0e400").isErr()
+
+{ Sets `LC_NUMERIC` to the first of a few locales with a decimal comma that is
+  installed, and gives the one it was, to put back; None if none is installed. }
+unsafe function commaLocale(): Option[String]
+    let old := fromCString(setlocale(LcNumeric, cast[CString](0)))
+    for name in ["nl_NL.utf8", "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"] do
+        let set := setlocale(LcNumeric, toCString(name))
+        if not isNull(set) then
+            return Some(old)
+    return None
+
+unsafe procedure restoreLocale(old: String)
+    _ := setlocale(LcNumeric, toCString(old))
+
+unsafe function threadLocale(): Pointer
+    return uselocale(cast[Pointer](0))
+
+test "reals are read and written with a point whatever C's locale"
+    if commaLocale() is Some(old) then
+        let before := threadLocale()
+        assert parseReal("2.25") = Ok(2.25) and parseReal("-1.5e2") = Ok(-150.0)
+        assert parseReal("2,25").isErr()
+        assert toString(1.5) = "1.5" and "{2.25:0:2}" = "2.25" and toString(Real32(0.1)) = "0.1"
+        assert threadLocale() = before, "writing a real put the thread's locale back"
+        assert threadLocale() = before, "parseReal put the thread's locale back"
+        restoreLocale(old)
 
 test "bytes and fromBytes"
     assert bytes("é") = [195, 169]

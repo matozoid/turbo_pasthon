@@ -25,6 +25,8 @@ type
         export parsed: ParseResult
         export symbol: ref Symbol
         export top: Map[String, List[ref Symbol]]
+        { Its annotations, by name: a namespace of their own (SPEC §6.7). }
+        export annotations: Map[String, ref Symbol] := [:]
         { Explicit `uses`, then System. Weak, since units can use each other (an
           error, E0107); the checker's `units` own them. }
         export used: List[Weak[Unit]]
@@ -52,6 +54,8 @@ type
         export index: ref SymbolIndex
         export diagnostics: List[Diagnostic]
         nextSymbol: Integer
+        { The annotations the compiler knows without a declaration: `deprecated`. }
+        export builtinAnnotations: Map[String, ref Symbol] := [:]
         nextUnit: Integer
 
     export Resolved = record
@@ -1108,6 +1112,19 @@ procedure declaration(c: ref Checker, u: ref Unit, d: Decl)
                         addTop(c, u, sym)
         TestBlock(_):
             return
+        AnnotationDecl(a):
+            let sym := declare(c, u, Kind.AnnotationSym, a.name, exported: a.exported, node: a)
+            case get(u.annotations, a.name.name) of
+                Some(prev):
+                    error(
+                        c,
+                        u.path,
+                        "E0108",
+                        a.name.span,
+                        message: "annotation '{a.name.name}' is already declared ({location(prev)})",
+                    )
+                None:
+                    u.annotations[a.name.name] := sym
 
 { A new symbol for a declaration in `u`, entered in the index. }
 function declare(
@@ -1251,12 +1268,14 @@ procedure endCtx(r: ref Resolver)
 
 procedure run(r: ref Resolver)
     let items := r.cur.parsed.file.items
+    let misplaced := misplacedAnnotations(r, items)
     { Main first, so E0103 knows every top-level local. }
     startCtx(r, isMain: true)
     for item in items do
         case item of
             Stmt(s):
-                stmt(r, s)
+                if not (stmtSpan(s).start in misplaced) then
+                    stmt(r, s)
             Decl(_):
                 continue
     finishCtx(r)
@@ -1273,6 +1292,7 @@ procedure run(r: ref Resolver)
                 resolveDecl(r, d)
             Stmt(_):
                 continue
+    annotations(r, r.cur.parsed.file.annotations)
     checkCasing(r)
 
 procedure resolveDecl(r: ref Resolver, d: Decl)
@@ -1282,6 +1302,7 @@ procedure resolveDecl(r: ref Resolver, d: Decl)
                 typeDecl(r, td)
         ConstSection(cs):
             for cd in cs.decls do
+                annotations(r, cd.annotations, owner: Some(cd.name))
                 expr(r, cd.value)
         Routine(rt):
             routine(r, rt)
@@ -1294,9 +1315,167 @@ procedure resolveDecl(r: ref Resolver, d: Decl)
                     ExternDecl(e):
                         signature(r, e.sig)
         TestBlock(t):
+            annotations(r, t.annotations)
             startCtx(r, isMain: false)
             stmts(r, t.body.stmts)
             endCtx(r)
+        AnnotationDecl(a):
+            for p in a.params do
+                paramTypes(r, p)
+
+{ ------------------------------------------------------------------ annotations }
+
+{ The unit (or "") and the name of `e` if it has an annotation's shape: `slow`,
+  `range(1, 2)`, `Json.key("x")`. }
+function annotationShape(e: Expr): Option[Pair[String, Ident]]
+    var callee := e
+    if e is Call(c) then
+        callee := c.callee
+    if callee is Name(n) then
+        return Some(Pair(first: "", second: Ident(span: n.span, name: n.name)))
+    if callee is FieldAccess(f) and f.target is Name(u) then
+        return Some(Pair(first: u.name, second: f.name))
+    return None
+
+{ Whether `name`, in unit `unitName` (or unqualified for ""), is an annotation and not a
+  value or routine, as a line above a program's routine names it. }
+function onlyAnnotation(r: ref Resolver, unitName: String, name: String): Boolean
+    if unitName <> "" then
+        if get(r.unitNames, unitName) is Some(u) then
+            return annotationIn(r, u, name).isSome() and length(exports(u, name)) = 0
+        return false
+    if length(lookup(r, name).symbols) > 0 then
+        return false
+    if annotationIn(r, r.cur, name).isSome() or builtinAnnotation(r, name).isSome() then
+        return true
+    for u in usedUnits(r.cur) do
+        if annotationIn(r, u, name).isSome() then
+            return true
+    return false
+
+{ In a program, annotations on lines of their own directly above a top-level routine or
+  test parse as calls (SPEC §5.3): E0815 for each run of them, with a fix that moves
+  them to the declaration's line. The result is where their statements start, which
+  aren't resolved. }
+function misplacedAnnotations(r: ref Resolver, items: List[TopItem]): Set[Integer]
+    var skip: Set[Integer] := []
+    if r.cur.parsed.file.kind <> "program" then
+        return skip
+    for j := 1 to length(items) - 1 do
+        var line := -1
+        var declStart := 0
+        if items[j] is Decl(d) then
+            if d is Routine(rt) then
+                line := rt.span.line
+                declStart := rt.span.start
+            else if d is TestBlock(t) then
+                line := t.span.line
+                declStart := t.span.start
+        var spans: List[Span] := []
+        var k := j - 1
+        while line > 0 and k >= 0 do
+            var found := false
+            if items[k] is Stmt(st) and st is ExprStmt(x) and x.span.endLine = line - 1 then
+                if annotationShape(x.expr) is Some(shape) then
+                    found := onlyAnnotation(r, shape.first, name: shape.second.name)
+                    if found then
+                        insert(var spans, 0, x.span)
+                        line := x.span.line
+            if not found then
+                break
+            k := k - 1
+        if length(spans) = 0 then
+            continue
+        var edits: List[Edit] := []
+        for i := 0 to length(spans) - 1 do
+            let next := if i + 1 < length(spans) then spans[i + 1].start else declStart
+            add(var edits, Edit(span: span(r.cur.src, spans[i].end, end: next), text: " "))
+            add(var skip, spans[i].start)
+        { A bare name above was E0047 (not a statement) to the parser. }
+        var kept: List[Diagnostic] := []
+        for g in r.c.diagnostics do
+            if not (g.code = "E0047" and g.file = r.file and g.span.start in skip) then
+                add(var kept, g)
+        r.c.diagnostics := kept
+        error(
+            r.c,
+            r.file,
+            "E0815",
+            join(spans[0], b: spans[length(spans) - 1]),
+            message: "annotations go on the line of a routine or test at a program's top level, where a line above is a call",
+            fixes: [Fix(description: "move them to the declaration's line", edits: edits)],
+        )
+    return skip
+
+{ The annotation `name` that unit `u` exports, or declares when it is the resolver's own. }
+function annotationIn(r: ref Resolver, u: ref Unit, name: String): Option[ref Symbol]
+    if get(u.annotations, name) is Some(s) and (s.exported or u.id = r.cur.id) then
+        return Some(s)
+    return None
+
+{ A compiler-provided annotation (SPEC §6.7): `deprecated`. }
+function builtinAnnotation(r: ref Resolver, name: String): Option[ref Symbol]
+    if name <> "deprecated" then
+        return None
+    if get(r.c.builtinAnnotations, name) is Some(s) then
+        return Some(s)
+    let s := newSymbol(r.c, Kind.AnnotationSym, name, span: None, file: "", unitName: "System")
+    s.exported := true
+    r.c.builtinAnnotations[name] := s
+    return Some(s)
+
+{ Resolves annotations in their own namespace: the unit's, then those its used units
+  export, then the compiler's; `Unit.name` in that unit only. Their arguments resolve
+  as expressions. }
+procedure annotations(r: ref Resolver, list: List[Annotation], owner: Option[Ident] := None)
+    for a in list do
+        var found: List[ref Symbol] := []
+        case a.unitName of
+            Some(un):
+                if get(r.unitNames, un.name) is Some(u) then
+                    note(r, un.span, [u.symbol])
+                    if annotationIn(r, u, a.name.name) is Some(s) then
+                        add(var found, s)
+                else
+                    unknown(r, un.name, un.span)
+                    continue
+            None:
+                if annotationIn(r, r.cur, a.name.name) is Some(s) then
+                    add(var found, s)
+                else
+                    for u in usedUnits(r.cur) do
+                        if annotationIn(r, u, a.name.name) is Some(s) then
+                            add(var found, s)
+                    if length(found) = 0 and builtinAnnotation(r, a.name.name) is Some(s) then
+                        add(var found, s)
+        if length(found) = 0 then
+            fail(r, "E0100", a.name.span, message: "unknown annotation '{a.name.name}'")
+        else if length(found) > 1 then
+            var names: List[String] := []
+            for s in found do
+                add(var names, "{s.unitName}.{s.name}")
+            fail(
+                r,
+                "E0510",
+                a.name.span,
+                message: "annotation '{a.name.name}' is ambiguous: {join(names, sep: ", ")}; write it with its unit",
+            )
+        else
+            note(r, a.name.span, found)
+            if found[0].file = "" and found[0].name = "deprecated" and owner is Some(o) then
+                deprecate(r, o, a)
+        for arg in a.args do
+            expr(r, arg.value)
+
+{ Marks the declaration of `owner` deprecated, with the message `a` gives, for W0804
+  at its uses. }
+procedure deprecate(r: ref Resolver, owner: Ident, a: Annotation)
+    var message := ""
+    if length(a.args) > 0 and a.args[0].value is StringLit(s) then
+        message := s.value
+    if lookup(r.c.index, r.file, owner.span) is Some(found) then
+        for s in found.targets do
+            s.deprecated := Some(message)
 
 { ----------------------------------------------------------------------- lookup }
 
@@ -1672,6 +1851,7 @@ function typeName(r: ref Resolver, t: TypeName): List[ref Symbol]
 
 procedure fields(r: ref Resolver, fs: List[FieldDecl])
     for f in fs do
+        annotations(r, f.annotations, owner: Some(f.name))
         _ := typeExpr(r, f.declType)
         case f.default of
             Some(d):
@@ -1680,6 +1860,7 @@ procedure fields(r: ref Resolver, fs: List[FieldDecl])
                 continue
 
 procedure typeDecl(r: ref Resolver, d: TypeDecl)
+    annotations(r, d.annotations, owner: Some(d.name))
     pushTypeParams(r, d.params)
     case d.body of
         TypeExpr(t):
@@ -1699,13 +1880,15 @@ procedure typeDecl(r: ref Resolver, d: TypeDecl)
             for sig in tt.routines do
                 signature(r, sig)
             r.inTrait := false
-        EnumType(_):
-            pass
+        EnumType(e):
+            for i := 0 to length(e.memberAnnotations) - 1 do
+                annotations(r, e.memberAnnotations[i], owner: Some(e.members[i]))
     popTypeParams(r)
 
 { --------------------------------------------------------------------- routines }
 
 procedure paramTypes(r: ref Resolver, p: Param)
+    annotations(r, p.annotations)
     if p.declType is Some(t) then
         _ := typeExpr(r, t)
     if p.default is Some(d) then
@@ -1717,6 +1900,7 @@ procedure resultType(r: ref Resolver, sig: Signature)
 
 { Resolves a signature without a body (extern, trait member). }
 procedure signature(r: ref Resolver, sig: Signature)
+    annotations(r, sig.annotations, owner: Some(sig.name))
     pushTypeParams(r, sig.typeParams)
     for p in sig.params do
         paramTypes(r, p)
@@ -1725,6 +1909,7 @@ procedure signature(r: ref Resolver, sig: Signature)
 
 procedure routine(r: ref Resolver, rt: Routine)
     let sig := rt.sig
+    annotations(r, sig.annotations, owner: Some(sig.name))
     pushTypeParams(r, sig.typeParams)
     startCtx(r, isMain: false)
     for p in sig.params do

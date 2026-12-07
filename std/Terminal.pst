@@ -1,0 +1,699 @@
+unit Terminal
+
+{ The terminal: whether a stream is one, its size, styled text, cursor movement, and raw
+  input, key by key, on libc (`isatty`, `ioctl`, `tcgetattr`, `tcsetattr`). Styled text
+  and escape sequences are strings for the program to write; `styled` gives plain text
+  when the stream isn't a terminal or `NO_COLOR` is set. }
+
+uses C, LibC, OS, Strings
+
+type
+    { Standard input, output and error: file descriptors 0, 1 and 2. }
+    export Stream = (Input, Output, Error)
+
+    { The size of a terminal in character cells. }
+    export Size = record
+        export columns: Integer
+        export rows: Integer
+
+    { The 16 colors that every color terminal has; the bright ones are 8 to 15. }
+    export BasicColor = (
+        Black,
+        Red,
+        Green,
+        Yellow,
+        Blue,
+        Magenta,
+        Cyan,
+        White,
+        BrightBlack,
+        BrightRed,
+        BrightGreen,
+        BrightYellow,
+        BrightBlue,
+        BrightMagenta,
+        BrightCyan,
+        BrightWhite,
+    )
+
+    { A text or background color: the terminal's own, a `BasicColor`, one of the 256 of
+      the palette, or 24-bit RGB. Made with `defaultColor`, `basic`, `indexed` and `rgb`. }
+    export Color = record
+        { 0 the terminal's own, 1 basic, 2 indexed, 3 RGB. }
+        kind: Integer
+        { The color's number, or $RRGGBB. }
+        value: Integer
+
+    export Attribute = (Bold, Dim, Italic, Underline)
+
+    { How text looks. `style()` is plain; `bold`, `dim`, `italic`, `underline`,
+      `foreground` and `background` each give a style with one more thing:
+      `style().bold().foreground(BasicColor.Red)`. }
+    export Style = record
+        attributes: BitSet[Attribute]
+        fore: Color
+        back: Color
+
+    { Keys that `readKey` gives. A printable character, Ctrl with a letter (or `@`, `[`,
+      `\`, `]`, `^`, `_`) as the lower-case letter, a key without a character, a function
+      key F1 to F12 by its number, or bytes that mean none of these. Enter is Ctrl-M (and
+      Ctrl-J), Tab Ctrl-I, Backspace Ctrl-H and DEL (127), Escape Ctrl-[ . }
+    export Character = wrapper
+        export value: Char
+    export Control = wrapper
+        export letter: Char
+    export FunctionKey = wrapper
+        export number: Integer
+    export Unknown = wrapper
+        export bytes: List[Byte]
+    export Enter = record
+    export Escape = record
+    export Backspace = record
+    export Tab = record
+    export ArrowUp = record
+    export ArrowDown = record
+    export ArrowLeft = record
+    export ArrowRight = record
+    export Home = record
+    export End = record
+    export PageUp = record
+    export PageDown = record
+    export Insert = record
+    export Delete = record
+    export Key = Character | Control | FunctionKey | Unknown | Enter | Escape | Backspace | Tab | ArrowUp | ArrowDown | ArrowLeft | ArrowRight | Home | End | PageUp | PageDown | Insert | Delete
+
+    { A key decoded from the start of some bytes, and how many of them it took. }
+    Decoded = record
+        key: Key
+        used: Integer
+
+    { Standard input in raw mode: keys come one at a time, without echo, and Ctrl-C and
+      Ctrl-Z come as keys instead of signals. The settings it had before are restored by
+      `leaveRawMode`, or when the last reference goes away. }
+    export RawMode = record
+        saved: Termios
+        active: Boolean
+        { Bytes read that are not yet given as keys. }
+        pending: List[Byte]
+
+const
+    Esc = "\u{1B}"
+    TiocGWinSz = UInt64($5413)
+    { `c_lflag` bits. }
+    Isig = $1
+    Icanon = $2
+    Echo = $8
+    Iexten = $8000
+    { `c_iflag` bits. }
+    Brkint = $2
+    Inpck = $10
+    Istrip = $20
+    Icrnl = $100
+    Ixon = $400
+    TcsaFlush = CInt(2)
+    PollIn = UInt64(1)
+    EIntr = 4
+    { How long to wait for the rest of an escape sequence, in milliseconds. }
+    SequenceWait = 30
+
+{ ----------------------------------------------------------------- the terminal }
+
+function fdOf(s: Stream): CInt
+    case s of
+        Input: return 0
+        Output: return 1
+        Error: return 2
+
+{ Whether `s` is a terminal. }
+export function isTerminal(s: Stream): Boolean
+    return isatty(fdOf(s)) = 1
+
+{ The size of the terminal `s` is, else from the environment variables `COLUMNS` and
+  `LINES`. `None` if neither says. }
+export unsafe function size(s: Stream := Stream.Output): Option[Size]
+    var w := Winsize(rows: 0, columns: 0, xPixels: 0, yPixels: 0)
+    if ioctl(fdOf(s), TiocGWinSz, addr(var w)) = 0 and w.columns > 0 and w.rows > 0 then
+        return Some(Size(columns: Integer(w.columns), rows: Integer(w.rows)))
+    return sizeFrom(env("COLUMNS"), rows: env("LINES"))
+
+{ The size that the values of `COLUMNS` and `LINES` give: both positive whole numbers. }
+function sizeFrom(columns: Option[String], rows: Option[String]): Option[Size]
+    let c := positive(columns)
+    let r := positive(rows)
+    if c > 0 and r > 0 then
+        return Some(Size(columns: c, rows: r))
+    return None
+
+{ The positive whole number in `text`, or 0. }
+function positive(text: Option[String]): Integer
+    if text is Some(t) and parseInt(trim(t)) is Ok(n) and n > 0 then
+        return n
+    return 0
+
+{ Whether `styled` gives escape sequences for `s`: it is a terminal, `NO_COLOR` is unset
+  or empty (no-color.org), and `TERM` isn't `dumb`. }
+export function colorEnabled(s: Stream := Stream.Output): Boolean
+    return colorWanted(isTerminal(s), noColor: env("NO_COLOR"), term: env("TERM"))
+
+function colorWanted(terminal: Boolean, noColor: Option[String], term: Option[String]): Boolean
+    return terminal and noColor.getOr("") = "" and term.getOr("") <> "dumb"
+
+{ ----------------------------------------------------------------------- styles }
+
+{ The terminal's own color. }
+export function defaultColor(): Color
+    return Color(kind: 0, value: 0)
+
+export function basic(c: BasicColor): Color
+    return Color(kind: 1, value: ord(c))
+
+{ Color `n` of the 256-color palette: 0 to 15 the basic ones, 16 to 231 a 6×6×6 cube,
+  232 to 255 grays. }
+export function indexed(n: Integer): Color
+    requires n >= 0 and n <= 255
+    return Color(kind: 2, value: n)
+
+{ A 24-bit color; each part 0 to 255. }
+export function rgb(red, green, blue: Integer): Color
+    requires red >= 0 and red <= 255 and green >= 0 and green <= 255
+    requires blue >= 0 and blue <= 255
+    return Color(kind: 3, value: (red shl 16) or (green shl 8) or blue)
+
+{ Plain text, in the terminal's own colors. }
+export function style(): Style
+    return Style(attributes: [], fore: defaultColor(), back: defaultColor())
+
+function with(s: Style, a: Attribute): Style
+    s.attributes := s.attributes + [a]
+    return s
+
+export function bold(s: Style): Style
+    return with(s, Attribute.Bold)
+
+export function dim(s: Style): Style
+    return with(s, Attribute.Dim)
+
+export function italic(s: Style): Style
+    return with(s, Attribute.Italic)
+
+export function underline(s: Style): Style
+    return with(s, Attribute.Underline)
+
+{ `s` with text color `c`. }
+export function foreground(s: Style, c: Color): Style
+    s.fore := c
+    return s
+
+export function foreground(s: Style, c: BasicColor): Style
+    return foreground(s, basic(c))
+
+{ `s` with background color `c`. }
+export function background(s: Style, c: Color): Style
+    s.back := c
+    return s
+
+export function background(s: Style, c: BasicColor): Style
+    return background(s, basic(c))
+
+{ The SGR parameters of color `c`: `base` is 30 for text, 40 for the background. }
+function colorCode(c: Color, base: Integer): String
+    case c.kind of
+        1:
+            if c.value < 8 then
+                return "{base + c.value}"
+            return "{base + 60 + c.value - 8}"
+        2: return "{base + 8};5;{c.value}"
+        3: return "{base + 8};2;{(c.value shr 16) and $FF};{(c.value shr 8) and $FF};{c.value and $FF}"
+        else: return ""
+
+{ `text` with the escape sequences of style `s` around it, whatever the stream; plain if
+  `s` is. }
+function applyStyle(text: String, s: Style): String
+    var codes: List[String] := []
+    if Attribute.Bold in s.attributes then
+        add(var codes, "1")
+    if Attribute.Dim in s.attributes then
+        add(var codes, "2")
+    if Attribute.Italic in s.attributes then
+        add(var codes, "3")
+    if Attribute.Underline in s.attributes then
+        add(var codes, "4")
+    if s.fore.kind <> 0 then
+        add(var codes, colorCode(s.fore, base: 30))
+    if s.back.kind <> 0 then
+        add(var codes, colorCode(s.back, base: 40))
+    if length(codes) = 0 then
+        return text
+    return "{Esc}[{join(codes, sep: ";")}m{text}{Esc}[0m"
+
+{ `text` in style `s` for writing to stream `stream`: with escape sequences if
+  `colorEnabled(stream)`, else unchanged. }
+export function styled(text: String, s: Style, stream: Stream := Stream.Output): String
+    if colorEnabled(stream) then
+        return applyStyle(text, s)
+    return text
+
+{ ----------------------------------------------------------------------- cursor }
+
+{ Moves the cursor to `row` and `column`, counted from 1 at the top left. }
+export function cursorTo(row: Integer, column: Integer): String
+    return "{Esc}[{row};{column}H"
+
+export function cursorUp(n: Integer := 1): String
+    return "{Esc}[{n}A"
+
+export function cursorDown(n: Integer := 1): String
+    return "{Esc}[{n}B"
+
+export function cursorRight(n: Integer := 1): String
+    return "{Esc}[{n}C"
+
+export function cursorLeft(n: Integer := 1): String
+    return "{Esc}[{n}D"
+
+export function hideCursor(): String
+    return "{Esc}[?25l"
+
+export function showCursor(): String
+    return "{Esc}[?25h"
+
+{ Clears the screen and moves the cursor to the top left. }
+export function clearScreen(): String
+    return "{Esc}[2J{Esc}[H"
+
+{ Clears the line the cursor is on; the cursor stays. }
+export function clearLine(): String
+    return "{Esc}[2K"
+
+{ Clears from the cursor to the end of its line. }
+export function clearToEndOfLine(): String
+    return "{Esc}[K"
+
+{ --------------------------------------------------------------------- raw mode }
+
+procedure destroy(var r: RawMode)
+    if r.active then
+        _ := restore(r.saved)
+
+unsafe function restore(saved: Termios): CInt
+    return tcsetattr(0, action: TcsaFlush, t: addr(var saved))
+
+{ The message for C's `errno`. }
+unsafe function lastError(): String
+    return fromCString(strerror(deref(errnoLocation())))
+
+{ Puts standard input, a terminal, in raw mode: keys come one at a time without echo,
+  Ctrl-C and Ctrl-Z come as keys, and Enter as `Enter`. Output is unchanged, so `\n` still
+  starts a new line. Leave it with `leaveRawMode`; it is also left when the last reference
+  goes away, but not on a panic or `halt`. }
+export unsafe function enterRawMode(): Result[ref RawMode, String]
+    if not isTerminal(Stream.Input) then
+        return Err("standard input is not a terminal")
+    var t := Termios(
+        iflag: 0,
+        oflag: 0,
+        cflag: 0,
+        lflag: 0,
+        w0: 0,
+        w1: 0,
+        w2: 0,
+        w3: 0,
+        w4: 0,
+        ospeed: 0,
+    )
+    if tcgetattr(0, addr(var t)) <> 0 then
+        return Err(lastError())
+    let saved := t
+    t.iflag := t.iflag and not CUInt(Brkint + Inpck + Istrip + Icrnl + Ixon)
+    t.lflag := t.lflag and not CUInt(Isig + Icanon + Echo + Iexten)
+    { VMIN 1 (byte 7 of `w0`) and VTIME 0 (byte 6): `read` waits for one byte. }
+    t.w0 := (t.w0 and $0000_FFFF_FFFF_FFFF) or (UInt64(1) shl 56)
+    if tcsetattr(0, action: TcsaFlush, t: addr(var t)) <> 0 then
+        return Err(lastError())
+    return Ok(new(RawMode(saved: saved, active: true, pending: [])))
+
+{ Restores the settings standard input had before `enterRawMode`. Again does nothing. }
+export unsafe function leaveRawMode(r: ref RawMode): Result[Integer, String]
+    if not r.active then
+        return Ok(0)
+    r.active := false
+    if restore(r.saved) <> 0 then
+        return Err(lastError())
+    return Ok(0)
+
+{ Waits up to `timeout` milliseconds (-1: as long as it takes) for standard input to
+  have bytes, and appends those it has to `pending`. False if none came. }
+unsafe function readMore(var pending: List[Byte], timeout: Integer): Boolean
+    var pfd: UInt64 := PollIn shl 32
+    let ready := poll(addr(var pfd), 1, CInt(timeout))
+    if ready <= 0 then
+        return false
+    let buf := cast[Ptr[Byte]](malloc(64))
+    let n := cRead(0, cast[Pointer](buf), 64)
+    for i := 0 to Integer(n) - 1 do
+        add(var pending, deref(buf + i))
+    free(cast[Pointer](buf))
+    if n <= 0 then
+        return false
+    return true
+
+{ The next key from standard input in raw mode, waiting up to `timeout` milliseconds (-1:
+  as long as it takes). `None` if no key came in that time, if the input ended, or after
+  `leaveRawMode`. }
+export unsafe function readKey(r: ref RawMode, timeout: Integer := -1): Option[Key]
+    if not r.active then
+        return None
+    var pending := r.pending
+    r.pending := []
+    var result: Option[Key] := None
+    while true do
+        if length(pending) > 0 then
+            if decode(pending, final: false) is Some(d) then
+                pending := dropFirst(pending, d.used)
+                result := Some(d.key)
+                break
+            if not readMore(var pending, SequenceWait) then
+                let d := decode(pending, final: true).get()
+                pending := dropFirst(pending, d.used)
+                result := Some(d.key)
+                break
+        else if not readMore(var pending, timeout) then
+            break
+    r.pending := pending
+    return result
+
+function dropFirst(bytes: List[Byte], n: Integer): List[Byte]
+    var rest: List[Byte] := []
+    for i := n to length(bytes) - 1 do
+        add(var rest, bytes[i])
+    return rest
+
+{ ----------------------------------------------------------------- key decoding }
+
+{ The key at the start of `bytes`, which must not be empty. `None` if more bytes may
+  complete it (an escape sequence or a UTF-8 character cut short), unless `final`: then
+  a lone escape is `Escape` and other cut-short bytes are `Unknown`. }
+function decode(bytes: List[Byte], final: Boolean): Option[Decoded]
+    let b := Integer(bytes[0])
+    if b = $1B then
+        return decodeEscape(bytes, final)
+    if b < $80 then
+        return Some(Decoded(key: controlKey(b), used: 1))
+    { A UTF-8 lead byte, and the bits it gives. }
+    var count := 0
+    var code := 0
+    if b >= $C2 and b <= $DF then
+        count := 2
+        code := b and $1F
+    else if b >= $E0 and b <= $EF then
+        count := 3
+        code := b and $0F
+    else if b >= $F0 and b <= $F4 then
+        count := 4
+        code := b and $07
+    else
+        return Some(Decoded(key: Unknown([bytes[0]]), used: 1))
+    var i := 1
+    while i < count do
+        if i >= length(bytes) then
+            if final then
+                return Some(Decoded(key: Unknown(dropLast(bytes, i)), used: i))
+            return None
+        let c := Integer(bytes[i])
+        if (c and $C0) <> $80 then
+            return Some(Decoded(key: Unknown(dropLast(bytes, i)), used: i))
+        code := (code shl 6) or (c and $3F)
+        inc(var i)
+    let tooSmall := (count = 3 and code < $800) or (count = 4 and code < $10000)
+    if tooSmall or code > $10FFFF or (code >= $D800 and code <= $DFFF) then
+        return Some(Decoded(key: Unknown(dropLast(bytes, count)), used: count))
+    return Some(Decoded(key: Character(Char(code)), used: count))
+
+{ The first `n` bytes. }
+function dropLast(bytes: List[Byte], n: Integer): List[Byte]
+    var r: List[Byte] := []
+    for i := 0 to n - 1 do
+        add(var r, bytes[i])
+    return r
+
+{ The key of an ASCII byte other than escape. }
+function controlKey(b: Integer): Key
+    case b of
+        9: return Tab
+        10, 13: return Enter
+        8, 127: return Backspace
+        0..7, 11, 12, 14..31: return Control(lowerCase(Char(b + 64)))
+        else: return Character(Char(b))
+
+{ The key of the escape sequence at the start of `bytes`: `ESC [` or `ESC O`, numbers
+  separated by `;`, and a final byte. }
+function decodeEscape(bytes: List[Byte], final: Boolean): Option[Decoded]
+    let lone := Some(Decoded(key: Escape, used: 1))
+    if length(bytes) = 1 then
+        if final then
+            return lone
+        return None
+    let intro := Integer(bytes[1])
+    if intro <> ord('[') and intro <> ord('O') then
+        return lone
+    { The parameters, up to the final byte ($40 to $7E). }
+    var params: List[Integer] := [0]
+    var i := 2
+    while true do
+        if i >= length(bytes) then
+            if final then
+                return Some(Decoded(key: Unknown(bytes), used: length(bytes)))
+            return None
+        let c := Integer(bytes[i])
+        if c >= ord('0') and c <= ord('9') then
+            let last := length(params) - 1
+            params[last] := params[last] * 10 + c - ord('0')
+        else if c = ord(';') then
+            add(var params, 0)
+        else if c >= $40 and c <= $7E then
+            break
+        else if c < $20 or c > $3F then
+            { Not a sequence after all. }
+            return Some(Decoded(key: Unknown(dropLast(bytes, i)), used: i))
+        inc(var i)
+    let used := i + 1
+    let key := sequenceKey(Char(bytes[i]), params[0])
+    if key is Unknown(_) then
+        return Some(Decoded(key: Unknown(dropLast(bytes, used)), used: used))
+    return Some(Decoded(key: key, used: used))
+
+{ The key of an escape sequence with final byte `final` and first parameter `n`. }
+function sequenceKey(final: Char, n: Integer): Key
+    case final of
+        'A': return ArrowUp
+        'B': return ArrowDown
+        'C': return ArrowRight
+        'D': return ArrowLeft
+        'H': return Home
+        'F': return End
+        'P': return FunctionKey(1)
+        'Q': return FunctionKey(2)
+        'R': return FunctionKey(3)
+        'S': return FunctionKey(4)
+        '~':
+            case n of
+                1, 7: return Home
+                2: return Insert
+                3: return Delete
+                4, 8: return End
+                5: return PageUp
+                6: return PageDown
+                11..15: return FunctionKey(n - 10)
+                17..21: return FunctionKey(n - 11)
+                23, 24: return FunctionKey(n - 12)
+                else: return Unknown([])
+        else: return Unknown([])
+
+{ The keys of `bytes`, as `readKey` would give them if they came at once. }
+function decodeAll(bytes: List[Byte]): List[Key]
+    var keys: List[Key] := []
+    while length(bytes) > 0 do
+        let d := decode(bytes, final: true).get()
+        add(var keys, d.key)
+        bytes := dropFirst(bytes, d.used)
+    return keys
+
+{ ------------------------------------------------------------------------- tests }
+
+function bs(xs: List[Integer]): List[Byte]
+    var r: List[Byte] := []
+    for x in xs do
+        add(var r, Byte(x))
+    return r
+
+function ks(xs: List[Key]): List[Key]
+    return xs
+
+test "keys from bytes"
+    assert decodeAll(bytes("ab")) = ks([Character('a'), Character('b')])
+    assert decodeAll(bs([13, 10, 9, 127, 8, 3, 0, 27, 27])) = ks([
+        Enter,
+        Enter,
+        Tab,
+        Backspace,
+        Backspace,
+        Control('c'),
+        Control('@'),
+        Escape,
+        Escape,
+    ])
+    assert decodeAll(bytes("é€😀")) = ks([Character('é'), Character('€'), Character('😀')])
+    assert decodeAll(bs([27])) = ks([Escape])
+    assert decodeAll(bs([27, ord('x')])) = ks([Escape, Character('x')])
+
+test "escape sequences"
+    assert decodeAll(bytes("\u{1B}[A\u{1B}[B\u{1B}[C\u{1B}[D")) = ks([
+        ArrowUp,
+        ArrowDown,
+        ArrowRight,
+        ArrowLeft,
+    ])
+    assert decodeAll(bytes("\u{1B}OA\u{1B}[1;5D\u{1B}[H\u{1B}OF")) = ks([
+        ArrowUp,
+        ArrowLeft,
+        Home,
+        End,
+    ])
+    assert decodeAll(bytes("\u{1B}[2~\u{1B}[3~\u{1B}[5~\u{1B}[6~")) = ks([
+        Insert,
+        Delete,
+        PageUp,
+        PageDown,
+    ])
+    assert decodeAll(bytes("\u{1B}OP\u{1B}[15~\u{1B}[24~")) = ks([
+        FunctionKey(1),
+        FunctionKey(5),
+        FunctionKey(12),
+    ])
+    assert decodeAll(bytes("\u{1B}[99~x")) = ks([Unknown(bytes("\u{1B}[99~")), Character('x')])
+
+test "cut-short input waits for more unless it is final"
+    assert decode(bs([27]), final: false).isNone()
+    assert decode(bs([27, ord('[')]), final: false).isNone()
+    let cut := bs([27, ord('['), ord('1')])
+    assert decode(cut, final: true) = Some(Decoded(key: Unknown(cut), used: 3))
+    assert decode(bs([$E2, $82]), final: false).isNone()
+    assert decodeAll(bs([$E2, $82, ord('a')])) = ks([Unknown(bs([$E2, $82])), Character('a')])
+    assert decodeAll(bs([$FF, $C0, $80])) = ks([
+        Unknown(bs([$FF])),
+        Unknown(bs([$C0])),
+        Unknown(bs([$80])),
+    ])
+
+test "basic attributes"
+    assert applyStyle("x", style()) = "x"
+    assert applyStyle("", style()) = ""
+    assert applyStyle("x", style().bold()) = "\u{1B}[1mx\u{1B}[0m"
+    assert applyStyle("x", style().dim()) = "\u{1B}[2mx\u{1B}[0m"
+    assert applyStyle("x", style().italic()) = "\u{1B}[3mx\u{1B}[0m"
+    assert applyStyle("x", style().underline()) = "\u{1B}[4mx\u{1B}[0m"
+    assert applyStyle("x", style().underline().bold()) = "\u{1B}[1;4mx\u{1B}[0m"
+    assert style().bold().bold() = style().bold()
+    assert applyStyle("x y", style().italic().dim()) = "\u{1B}[2;3mx y\u{1B}[0m"
+
+test "colors"
+    let red := style().foreground(BasicColor.Red)
+    assert applyStyle("x", red) = "\u{1B}[31mx\u{1B}[0m"
+    assert red = style().foreground(basic(BasicColor.Red))
+    assert applyStyle("x", style().foreground(BasicColor.Black)) = "\u{1B}[30mx\u{1B}[0m"
+    assert applyStyle("x", style().foreground(BasicColor.White)) = "\u{1B}[37mx\u{1B}[0m"
+    assert applyStyle("x", style().foreground(BasicColor.BrightBlack)) = "\u{1B}[90mx\u{1B}[0m"
+    assert applyStyle("x", style().foreground(BasicColor.BrightWhite)) = "\u{1B}[97mx\u{1B}[0m"
+    assert applyStyle("x", style().background(BasicColor.Blue)) = "\u{1B}[44mx\u{1B}[0m"
+    assert applyStyle("x", style().background(BasicColor.BrightWhite)) = "\u{1B}[107mx\u{1B}[0m"
+    assert applyStyle("x", style().foreground(indexed(0))) = "\u{1B}[38;5;0mx\u{1B}[0m"
+    assert applyStyle("x", style().background(indexed(255))) = "\u{1B}[48;5;255mx\u{1B}[0m"
+    assert applyStyle(
+        "x",
+        style().foreground(rgb(255, 128, 0)),
+    ) = "\u{1B}[38;2;255;128;0mx\u{1B}[0m"
+    assert applyStyle("x", style().background(rgb(0, 0, 0))) = "\u{1B}[48;2;0;0;0mx\u{1B}[0m"
+    let all := style().bold().foreground(indexed(208)).background(rgb(1, 2, 3))
+    assert applyStyle("x", all) = "\u{1B}[1;38;5;208;48;2;1;2;3mx\u{1B}[0m"
+    { The terminal's own color again. }
+    assert applyStyle("x", red.foreground(defaultColor())) = "x"
+    assert red.background(defaultColor()) = red
+
+test "styled text is plain off a terminal"
+    { `pst test` gives a test's process pipes, not a terminal. }
+    assert not isTerminal(Stream.Output)
+    assert not isTerminal(Stream.Error)
+    assert not colorEnabled(Stream.Output)
+    assert not colorEnabled(Stream.Error)
+    assert styled("x", style().bold()) = "x"
+    assert styled("x", style().bold(), stream: Stream.Error) = "x"
+    assert styled("é", style().foreground(BasicColor.Green), stream: Stream.Input) = "é"
+
+test "when color is wanted"
+    assert colorWanted(true, noColor: None, term: Some("xterm"))
+    assert colorWanted(true, noColor: Some(""), term: None)
+    assert not colorWanted(false, noColor: None, term: Some("xterm"))
+    assert not colorWanted(true, noColor: Some("1"), term: Some("xterm"))
+    assert not colorWanted(true, noColor: None, term: Some("dumb"))
+
+test "size from COLUMNS and LINES"
+    assert sizeFrom(Some("80"), rows: Some("24")) = Some(Size(columns: 80, rows: 24))
+    assert sizeFrom(Some(" 132 "), rows: Some("50\n")) = Some(Size(columns: 132, rows: 50))
+    assert sizeFrom(None, rows: Some("24")).isNone()
+    assert sizeFrom(Some("80"), rows: None).isNone()
+    assert sizeFrom(Some("0"), rows: Some("24")).isNone()
+    assert sizeFrom(Some("-80"), rows: Some("24")).isNone()
+    assert sizeFrom(Some("wide"), rows: Some("24")).isNone()
+    { Off a terminal, `size` is what the environment says. }
+    assert size() = sizeFrom(env("COLUMNS"), rows: env("LINES"))
+    assert size(Stream.Error) = size(Stream.Input)
+
+test "no raw mode off a terminal"
+    if not isTerminal(Stream.Input) then
+        assert enterRawMode() = Err("standard input is not a terminal")
+
+test "cursor"
+    assert cursorTo(3, column: 7) = "\u{1B}[3;7H"
+    assert cursorTo(1, column: 1) = "\u{1B}[1;1H"
+    assert cursorUp() = "\u{1B}[1A"
+    assert cursorUp(5) = "\u{1B}[5A"
+    assert cursorDown() = "\u{1B}[1B"
+    assert cursorDown(2) = "\u{1B}[2B"
+    assert cursorRight() = "\u{1B}[1C"
+    assert cursorRight(10) = "\u{1B}[10C"
+    assert cursorLeft() = "\u{1B}[1D"
+    assert cursorLeft(4) = "\u{1B}[4D"
+    assert hideCursor() = "\u{1B}[?25l"
+    assert showCursor() = "\u{1B}[?25h"
+    assert clearScreen() = "\u{1B}[2J\u{1B}[H"
+    assert clearLine() = "\u{1B}[2K"
+    assert clearToEndOfLine() = "\u{1B}[K"
+
+{ The part of the test below that runs on a terminal: keys typed `a`, Up, Ctrl-C, Enter. }
+unsafe procedure onTerminal()
+    assert isTerminal(Stream.Input) and isTerminal(Stream.Output)
+    assert colorEnabled()
+    assert styled("x", style().bold()) = "\u{1B}[1mx\u{1B}[0m"
+    assert size().isSome()
+    let r := enterRawMode().get()
+    var keys: List[Key] := []
+    while length(keys) < 4 do
+        add(var keys, readKey(r, timeout: 5000).get())
+    assert keys = ks([Character('a'), ArrowUp, Control('c'), Enter])
+    assert readKey(r, timeout: 0).isNone()
+    assert leaveRawMode(r) = Ok(0)
+    assert leaveRawMode(r) = Ok(0)
+    assert readKey(r, timeout: 0).isNone()
+
+test "raw mode on a terminal, under script(1)"
+    { The test runs itself again (its executable and argument) in a terminal that
+      `script` makes, where it types keys. Skipped without `script`. }
+    if env("PST_TERMINAL_CHILD").isSome() then
+        onTerminal()
+    else if isFile("/usr/bin/script") then
+        let dir := tempDir().get()
+        let child := "env PST_TERMINAL_CHILD=1 TERM=xterm NO_COLOR= COLUMNS=80 LINES=24 {programPath()} {args()[0]}"
+        let typing := "sleep 1; printf 'a\\033[A\\003\\r'; sleep 1"
+        let command := "({typing}) | /usr/bin/script -qec '{child}' /dev/null"
+        assert run("/bin/sh", ["-c", command], output: "{dir}/out") = Ok(0)
+        assert removeFile("{dir}/out").isOk() and removeDir(dir).isOk()

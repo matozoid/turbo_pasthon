@@ -1,13 +1,22 @@
 unit Curl
 
 { HTTP downloads that run alongside the program, on libcurl's multi interface: `get`
-  starts one, `poll` moves them all along and gives the ones that finished. A `Net` and
-  a `Response` are resource records (SPEC §11.1): what they hold in C is freed when the
-  last reference to them goes. }
+  starts one, and `poll` moves them all along and gives the ones that finished. It never
+  blocks: a program waits with `Sources.wait` on `source(net)`, with its other sources:
 
-{ libcurl's default writer takes a `FILE *`: a memory stream (`LibC.openMemstream`)
-  collects the body. }
-uses C, IO, OS, LibC
+  ```pascal
+  let ready := wait([source(ui), source(net)])
+  if 1 in ready then
+      for r in poll(net) do
+          arrived(var app, r)
+  ```
+
+  A `Net` is a resource record (SPEC §11.1): the downloads still running end when the
+  last reference to it goes. The unit holds no C memory of its own: curl writes a body
+  into a list through a callback, and tells which sockets and time it waits on through
+  two more. }
+
+uses C, IO, OS, Strings, Sources, Net
 
 external "libcurl.so.4"
     type
@@ -20,29 +29,52 @@ external "libcurl.so.4"
     function curlMultiCleanup(m: Pointer): CInt name "curl_multi_cleanup"
     function curlEasyStrerror(code: CInt): CString name "curl_easy_strerror"
     function curlMultiSetopt(m: Pointer, opt: CInt, ...): CInt name "curl_multi_setopt"
+    { `curl_multi_setopt` with a callback, declared without `...`, as a function value
+      isn't a C variadic argument. }
+    function curlMultiSetSocketFunction(
+        m: Pointer,
+        opt: CInt,
+        f: function(Pointer, CInt, CInt, Pointer, Pointer): CInt,
+    ): CInt name "curl_multi_setopt"
+    function curlMultiSetTimerFunction(
+        m: Pointer,
+        opt: CInt,
+        f: function(Pointer, CLong, Pointer): CInt,
+    ): CInt name "curl_multi_setopt"
     function curlMultiAddHandle(m, h: Pointer): CInt name "curl_multi_add_handle"
     function curlMultiRemoveHandle(m, h: Pointer): CInt name "curl_multi_remove_handle"
-    function curlMultiPerform(m: Pointer, running: Ptr[CInt]): CInt name "curl_multi_perform"
-    function curlMultiPoll(
-        m,
-        fds: Pointer,
-        count: CUInt,
-        timeout: CInt,
-        ready: Ptr[CInt],
-    ): CInt name "curl_multi_poll"
+    function curlMultiSocketAction(
+        m: Pointer,
+        socket: CInt,
+        mask: CInt,
+        running: Ptr[CInt],
+    ): CInt name "curl_multi_socket_action"
     function curlMultiInfoRead(m: Pointer, left: Ptr[CInt]): Ptr[CurlMsg] name "curl_multi_info_read"
     function curlEasyInit(): Pointer name "curl_easy_init"
     function curlEasySetopt(h: Pointer, opt: CInt, ...): CInt name "curl_easy_setopt"
+    function curlEasySetWriteFunction(
+        h: Pointer,
+        opt: CInt,
+        f: function(Ptr[Byte], CSize, CSize, Pointer): CSize,
+    ): CInt name "curl_easy_setopt"
     function curlEasyGetinfo(h: Pointer, info: CInt, ...): CInt name "curl_easy_getinfo"
     procedure curlEasyCleanup(h: Pointer) name "curl_easy_cleanup"
 
 type
+    { A body as it arrives: curl's write callback finds it by its handle. }
+    Body = record
+        bytes: List[Byte]
+
     Transfer = record
         id: Integer
         handle: Pointer
-        file: Pointer
-        { 16 bytes that the memory stream keeps its buffer and size in. }
-        slot: Pointer
+        body: ref Body
+
+    { What curl waits on, as its socket and timer callbacks say: each socket with what
+      it waits for (`PollIn`, `PollOut`, both), and the time it next has to act. }
+    Watch = record
+        sockets: Map[Integer, Integer]
+        timer: Source
 
     { The downloads of a program. Dropping the last reference ends those still running. }
     export Net = record
@@ -50,7 +82,8 @@ type
         { By the address of the transfer's handle. }
         transfers: Map[Integer, Transfer]
         { The downloads that couldn't start, for the next `poll`. }
-        failed: List[ref Response]
+        failed: List[Response]
+        watch: ref Watch
         nextId: Integer
         agent: String
         { The largest body a download may have. }
@@ -58,19 +91,18 @@ type
 
     { A finished download. `code` is curl's result, 0 when the transfer worked, and
       `error` its message, "" then. `status` is the HTTP status, or 0 if there was no
-      answer (and for a `file://` URL). The body is `size` bytes at `data`. }
+      answer (and for a `file://` URL). }
     export Response = record
         export id: Integer
         export code: Integer
         export error: String
         export status: Integer
-        export data: Pointer
-        export size: Integer
-        slot: Pointer
+        export body: List[Byte]
 
 const
     OptUrl = CInt(10002)
     OptWriteData = CInt(10001)
+    OptWriteFunction = CInt(20011)
     OptUserAgent = CInt(10018)
     OptFollowLocation = CInt(52)
     OptTimeout = CInt(13)
@@ -79,28 +111,28 @@ const
     OptAcceptEncoding = CInt(10102)
     OptMaxFileSizeLarge = CInt(30117)
     InfoResponseCode = CInt($200002)
+    MultiSocketFunction = CInt(20001)
+    MultiSocketData = CInt(10002)
+    MultiTimerFunction = CInt(20004)
+    MultiTimerData = CInt(10005)
     MultiMaxHostConnections = CInt(7)
     MultiMaxTotalConnections = CInt(13)
+    { `CURL_SOCKET_TIMEOUT`: act on what is due, not on a socket. }
+    SocketTimeout = CInt(-1)
+    { `CURL_POLL_REMOVE`. }
+    PollRemove = 4
     { `CURLE_OUT_OF_MEMORY`. }
     OutOfMemory = 27
 
-{ Ends the transfer and frees what it holds, its body included. }
+{ Ends the transfer and frees what curl holds for it. }
 unsafe procedure discard(multi: Pointer, t: Transfer)
     _ := curlMultiRemoveHandle(multi, t.handle)
     curlEasyCleanup(t.handle)
-    if not isNull(t.file) then
-        _ := fclose(t.file)
-    free(cast[Pointer](deref(cast[Ptr[Integer]](t.slot))))
-    free(t.slot)
 
 procedure destroy(var net: Net)
     for _, t in net.transfers do
         discard(net.multi, t)
     _ := curlMultiCleanup(net.multi)
-
-procedure destroy(var r: Response)
-    free(r.data)
-    free(r.slot)
 
 { curl's message for its result `code`; "" for 0. }
 function message(code: Integer): String
@@ -108,18 +140,55 @@ function message(code: Integer): String
         return ""
     return fromCString(curlEasyStrerror(CInt(code)))
 
+{ curl's write callback: adds the bytes to the transfer's body. }
+unsafe function onWrite(data: Ptr[Byte], size, count: CSize, body: Pointer): CSize
+    let b := fromHandle[Body](body)
+    let n := Integer(size) * Integer(count)
+    for i := 0 to n - 1 do
+        add(var b.bytes, deref(data + i))
+    return CSize(n)
+
+{ curl's socket callback: what to wait for on socket `s` (`CURL_POLL_IN` 1, `OUT` 2,
+  `INOUT` 3, `REMOVE` 4). }
+unsafe function onSocket(
+    easy: Pointer,
+    s: CInt,
+    what: CInt,
+    watch: Pointer,
+    socketData: Pointer,
+): CInt
+    let w := fromHandle[Watch](watch)
+    let fd := Integer(s)
+    if Integer(what) = PollRemove then
+        remove(var w.sockets, fd)
+    else
+        w.sockets[fd] := Integer(what)
+    return 0
+
+{ curl's timer callback: when it next has to act; -1 for no time. }
+unsafe function onTimer(multi: Pointer, milliseconds: CLong, watch: Pointer): CInt
+    let w := fromHandle[Watch](watch)
+    w.timer := if milliseconds < 0 then nothing() else after(Integer(milliseconds))
+    return 0
+
 { `agent` is sent as the User-Agent of every request. A download whose body would be
   larger than `maxBytes` ends with curl's code 63 ("Maximum file size exceeded"): the
   body is held in memory. Panics if curl can't start, which is when memory runs out. }
 export function newNet(agent: String, maxBytes: Integer := 256 * 1024 * 1024): ref Net
     let multi := curlMultiInit()
     assert not isNull(multi), "curl_multi_init failed"
+    let watch := new(Watch(sockets: [:], timer: nothing()))
     _ := curlMultiSetopt(multi, MultiMaxHostConnections, CLong(4))
     _ := curlMultiSetopt(multi, MultiMaxTotalConnections, CLong(8))
+    _ := curlMultiSetSocketFunction(multi, MultiSocketFunction, onSocket)
+    _ := curlMultiSetopt(multi, MultiSocketData, handle(watch))
+    _ := curlMultiSetTimerFunction(multi, MultiTimerFunction, onTimer)
+    _ := curlMultiSetopt(multi, MultiTimerData, handle(watch))
     return new(Net(
         multi: multi,
         transfers: [:],
         failed: [],
+        watch: watch,
         nextId: 1,
         agent: agent,
         maxBytes: maxBytes,
@@ -130,19 +199,16 @@ export function newNet(agent: String, maxBytes: Integer := 256 * 1024 * 1024): r
 export unsafe function get(net: ref Net, url: String): Integer
     let id := net.nextId
     net.nextId := id + 1
-    let slot := malloc(16)
-    let words := cast[Ptr[Integer]](slot)
-    deref(words) := 0
-    deref(words + 1) := 0
-    let file := openMemstream(cast[Ptr[Pointer]](slot), cast[Ptr[CSize]](words + 1))
+    let body := new(Body(bytes: []))
     let h := curlEasyInit()
     var code := 0
-    if isNull(h) or isNull(file) then
+    if isNull(h) then
         code := OutOfMemory
     else
         let results := [
             curlEasySetopt(h, OptUrl, toCString(url)),
-            curlEasySetopt(h, OptWriteData, file),
+            curlEasySetWriteFunction(h, OptWriteFunction, onWrite),
+            curlEasySetopt(h, OptWriteData, handle(body)),
             curlEasySetopt(h, OptUserAgent, toCString(net.agent)),
             curlEasySetopt(h, OptAcceptEncoding, toCString("")),
             curlEasySetopt(h, OptFollowLocation, CLong(1)),
@@ -160,21 +226,9 @@ export unsafe function get(net: ref Net, url: String): Integer
     if code <> 0 then
         if not isNull(h) then
             curlEasyCleanup(h)
-        if not isNull(file) then
-            _ := fclose(file)
-        free(cast[Pointer](deref(words)))
-        free(slot)
-        add(var net.failed, new(Response(
-            id: id,
-            code: code,
-            error: message(code),
-            status: 0,
-            data: cast[Pointer](0),
-            size: 0,
-            slot: cast[Pointer](0),
-        )))
+        add(var net.failed, Response(id: id, code: code, error: message(code), status: 0, body: []))
         return id
-    net.transfers[cast[Integer](h)] := Transfer(id: id, handle: h, file: file, slot: slot)
+    net.transfers[cast[Integer](h)] := Transfer(id: id, handle: h, body: body)
     return id
 
 { Ends the download `id` if it hasn't finished: `poll` then gives no response for it.
@@ -191,19 +245,36 @@ export unsafe function cancel(net: ref Net, id: Integer): Boolean
 export function active(net: ref Net): Integer
     return length(net.transfers)
 
-{ Waits up to `milliseconds` for something to arrive. }
-export unsafe procedure wait(net: ref Net, milliseconds: Integer)
-    var ready: CInt := 0
-    _ := curlMultiPoll(net.multi, cast[Pointer](0), 0, CInt(milliseconds), addr(var ready))
+{ What the downloads wait on, for `Sources.wait`: ready when `poll` has something to
+  do. Never ready without downloads, except for a download that couldn't start. }
+export function source(net: ref Net): Source
+    if length(net.failed) > 0 then
+        return after(0)
+    if length(net.transfers) = 0 then
+        return nothing()
+    var reading: List[Integer] := []
+    var writing: List[Integer] := []
+    for fd, what in net.watch.sockets do
+        if (what and 1) <> 0 then
+            add(var reading, fd)
+        if (what and 2) <> 0 then
+            add(var writing, fd)
+    return anyOf([readable(reading), writable(writing), net.watch.timer])
 
-{ Moves the downloads along. The result is the ones that finished, or couldn't start. }
-export unsafe function poll(net: ref Net): List[ref Response]
+{ Moves the downloads along, without waiting. The result is the ones that finished, or
+  couldn't start. }
+export unsafe function poll(net: ref Net): List[Response]
     var done := net.failed
     net.failed := []
     if length(net.transfers) = 0 then
         return done
     var running: CInt := 0
-    _ := curlMultiPerform(net.multi, addr(var running))
+    var fds: List[Integer] := []
+    for fd, _ in net.watch.sockets do
+        add(var fds, fd)
+    for fd in fds do
+        _ := curlMultiSocketAction(net.multi, CInt(fd), mask: 0, running: addr(var running))
+    _ := curlMultiSocketAction(net.multi, SocketTimeout, mask: 0, running: addr(var running))
     while true do
         var left: CInt := 0
         let m := curlMultiInfoRead(net.multi, addr(var left))
@@ -221,44 +292,38 @@ export unsafe function poll(net: ref Net): List[ref Response]
         var status: CLong := 0
         if code = 0 then
             _ := curlEasyGetinfo(t.handle, InfoResponseCode, addr(var status))
-        _ := curlMultiRemoveHandle(net.multi, t.handle)
-        curlEasyCleanup(t.handle)
-        _ := fclose(t.file)
-        let words := cast[Ptr[Integer]](t.slot)
-        add(var done, new(Response(
+        discard(net.multi, t)
+        add(var done, Response(
             id: t.id,
             code: code,
             error: message(code),
             status: Integer(status),
-            data: cast[Pointer](deref(words)),
-            size: deref(words + 1),
-            slot: t.slot,
-        )))
+            body: t.body.bytes,
+        ))
         remove(var net.transfers, key)
     return done
 
 { The body as text. Invalid UTF-8 is replaced with U+FFFD. }
-export function text(r: ref Response): String
-    if isNull(r.data) then
-        return ""
-    return fromCBytes(r.data, r.size)
+export unsafe function text(r: Response): String
+    return fromBytes(r.body)
 
-{ Writes the body to a file. }
-export unsafe function saveTo(r: ref Response, path: String): Boolean
-    if create(path) is Ok(f) then
-        let written := writeRaw(f, r.data, count: r.size)
-        return close(f).isOk() and written = Ok(r.size)
-    return false
+{ Writes the body to a file: the number of bytes written, or why it couldn't. }
+export unsafe function saveTo(r: Response, path: String): Result[Integer, String]
+    let f := try create(path)
+    let written := writeBytes(f, r.body)
+    let closed := close(f)
+    let n := try written
+    _ := try closed
+    return Ok(n)
 
-{ Runs the downloads of `net` to their ends, for at most ten seconds. }
-function finish(net: ref Net): List[ref Response]
+{ Runs the downloads of `net` to their ends, waiting on its source, for at most ten
+  seconds. }
+function finish(net: ref Net): List[Response]
     var all := poll(net)
-    var rounds := 0
-    while active(net) > 0 and rounds < 200 do
-        wait(net, 50)
+    let limit := after(10000)
+    while active(net) > 0 and wait([source(net), limit]) <> [1] do
         for r in poll(net) do
             add(var all, r)
-        inc(var rounds)
     return all
 
 test "a file:// URL gives the file's bytes"
@@ -274,8 +339,8 @@ test "a file:// URL gives the file's bytes"
     assert length(done) = 1 and active(net) = 0
     let r := done[0]
     assert r.id = id and r.code = 0 and r.error = "" and r.status = 0
-    assert text(r) = "héllo\n" and r.size = 7
-    assert saveTo(r, "{dir}/copy.txt") and not saveTo(r, "{dir}/none/copy.txt")
+    assert text(r) = "héllo\n" and length(r.body) = 7
+    assert saveTo(r, "{dir}/copy.txt") = Ok(7) and saveTo(r, "{dir}/none/copy.txt").isErr()
     _ := removeFile("{dir}/copy.txt")
     _ := removeFile(path)
     _ := removeDir(dir)
@@ -306,4 +371,61 @@ test "a body larger than the limit ends the download"
     let id := get(net, "file:///dev/zero")
     let done := finish(net)
     assert length(done) = 1 and done[0].id = id
-    assert done[0].code = 63 and done[0].size <= 200000
+    assert done[0].code = 63 and length(done[0].body) <= 200000
+
+{ Serves one HTTP request on `l` with a body of `size` bytes while `net` downloads it,
+  all in one wait, as a program with a window and downloads does. The responses, and
+  the request's first line. }
+unsafe function serveOne(net: ref Net, l: ref Listener, size: Integer): Pair[List[Response], String]
+    var all := poll(net)
+    let limit := after(10000)
+    var conns: List[ref Connection] := []
+    var request := ""
+    var served := false
+    while active(net) > 0 do
+        var sources := [source(net), limit, readable([fd(l)])]
+        if length(conns) > 0 and not served then
+            add(var sources, readable([fd(conns[0])]))
+        let ready := wait(sources)
+        if 1 in ready then
+            break
+        if 2 in ready then
+            add(var conns, accept(l).get())
+        if 3 in ready then
+            request := "{request}{readText(conns[0], timeout: 0).getOr("")}"
+            if pos(request, sub: "\r\n\r\n").isSome() then
+                let head := "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                _ := write(conns[0], text: "{head}{repeated("x", count: size)}").get()
+                _ := close(conns[0])
+                served := true
+        if 0 in ready then
+            for r in poll(net) do
+                add(var all, r)
+    return Pair(first: all, second: split(request, sep: "\r\n")[0])
+
+test "an HTTP download over loopback, waited for with the program's other sources"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := newNet("pst-test")
+    let id := get(net, "http://127.0.0.1:{localPort(l)}/x")
+    let got := serveOne(net, l, size: 300_000)
+    assert got.second = "GET /x HTTP/1.1"
+    assert length(got.first) = 1 and active(net) = 0
+    let r := got.first[0]
+    assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 300_000
+    assert r.body[0] = Byte(ord('x')) and r.body[299_999] = Byte(ord('x'))
+
+test "a source without downloads is never ready, and one that couldn't start is"
+    let net := newNet("pst-test")
+    assert isNothing(source(net))
+    _ := get(net, "nosuchscheme://example")
+    assert wait([source(net)]) = [0]
+    assert length(poll(net)) = 1 and isNothing(source(net))
+
+test "a refused connection ends the download with curl's error"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let port := localPort(l)
+    _ := close(l)
+    let net := newNet("pst-test")
+    _ := get(net, "http://127.0.0.1:{port}/")
+    let done := finish(net)
+    assert length(done) = 1 and done[0].code = 7 and done[0].status = 0

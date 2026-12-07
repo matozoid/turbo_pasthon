@@ -18,106 +18,6 @@ the tools, the language and the standard units.
 
 ## Open
 
-### #32 One wait for everything a program waits on
-
-library · request · from SPEC §18a, moved here 2026-12-06
-
-One wait for everything a program waits on. Today each library that waits has its
-own blocking call (`Gtk.poll(ui, wait: true)`, `Curl.wait(net, ms)`), and a program
-can be in only one of them: DiD, which shows a window and downloads map tiles,
-polls the window without waiting while tiles load and then waits 10 ms in curl, so
-it wakes 100 times a second and answers a click up to 10 ms late. Threads (§11.2)
-don't help: a worker that downloads makes "wait in curl" "wait on a channel", and
-the main thread still can't wait on that and the window together. The plan keeps
-the model that `Gtk` and `Curl` already have, where nothing calls into the program:
-a library hands over what happened as values when the program asks (`poll`), and
-the program finds a reply by the id that the request gave. It adds the one thing
-missing, a single place where the program blocks.
-```pascal
-uses Sources, Gtk, Curl
-
-while running do
-    let ready := wait([source(ui), source(net), after(500)])
-    if 0 in ready then
-        for e in poll(ui) do
-            handle(var app, e)
-    if 1 in ready then
-        for r in poll(net) do
-            arrived(var app, r)
-    if 2 in ready then
-        blink(var app)
-```
-- A new standard unit `Sources`. A `Source` is a value that says what to wait for:
-  file descriptors to read or write, and a time. `wait(sources: List[Source]):
-  List[Integer]` blocks until at least one source is ready and gives the positions
-  of those that are, in order; it is one `poll` call (libc) under the hood, and
-  a signal that interrupts it is retried. `after(milliseconds)` is ready that long
-  after it is made. For libraries: `readable(fds)`, `writable(fds)` and `within(s,
-  milliseconds)` (ready by then at the latest) build a source. A source is made
-  anew for each wait, as what a library waits on changes from one call to the next.
-- `wait` is the only routine that blocks to wait for something else to happen
-  (the network, the window, a timer, another thread), besides a blocking `IO` read
-  and `join` (below). The libraries lose their own waits: `Curl.wait`
-  goes, and `Gtk.poll(ui, wait)` becomes `poll(ui)`, which never blocks. A program
-  that needs no loop calls `wait` on one source.
-- `Curl.source(net)`: the sockets and the timeout that curl asks for, through its
-  socket and timer callbacks (`CURLMOPT_SOCKETFUNCTION`, `CURLMOPT_TIMERFUNCTION`),
-  which only note them in C memory, as `Gtk`'s callbacks queue events; `poll(net)`
-  then runs `curl_multi_socket_action`. (`curl_multi_waitfds` would be simpler but
-  needs libcurl 8.8; Ubuntu 24.04 has 8.5.)
-- `Gtk.source(ui)`: the descriptors and the timeout of GLib's main context, from
-  `g_main_context_prepare` and `g_main_context_query`; `poll(ui)` then does
-  `g_main_context_check` and `g_main_context_dispatch`, so GTK's timers and idle
-  work still run.
-- A `Curl.Response` holds its body as a value, `body: List[Byte]` (`text(r)` stays),
-  instead of a C pointer and a size, so no `Pointer` is exported from a safe unit
-  and a response can be sent to another thread; `Gtk.decodeImage` takes the bytes.
-  `Response` is then an ordinary record, not a resource record. The bytes go
-  straight into the list from curl's write callback (`CURLOPT_WRITEFUNCTION`, a
-  Pasthon routine, as `Gtk`'s callbacks are), instead of into a C buffer from
-  `open_memstream`; `saveTo` writes them with `IO`'s `create` and `writeBytes` and
-  gives their error message (`Result[Integer, String]`, not `Boolean`).
-- No library in `lib/` holds C memory of its own. Today `Curl` reads a body with
-  `open_memstream` and `fclose`, and `Cairo` and `Gtk` take memory from `LibC`'s
-  `malloc`, `calloc` and `free`, and `Gtk` calls `setlocale`. What replaces them:
-  - `C` gets `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p: Pointer):
-    ref T`, to give a box to C as a callback's user data and have it back in the
-    callback. The pointer doesn't count as a reference: the program keeps the box
-    as long as C may call with it. `Curl`'s write callback finds the transfer's
-    body this way (`CURLOPT_WRITEDATA`), and `Gtk`'s signal callbacks their widget
-    and the queue: the queue becomes a `List[Event]` in a `ref` record, and each
-    callback's hook a `ref` record (queue, widget id) kept in `Widgets`, instead
-    of words in memory from `calloc` and `malloc`.
-  - Memory that C fills in during one call is a C record (§10.5) in a variable,
-    passed as `addr(var r)`: `Gtk`'s rectangle for `popup` (`GdkRectangle`) and
-    the two `GtkTextIter`s of `getText`; `Cairo`'s dash lengths in a C record with
-    an `Array[Real, 64]` (a longer pattern is cut at 64 lengths, which `setDashes`
-    says).
-  - Reals are written and read by std without C's locale (`Strings`, `toString`,
-    the `{x:0:2}` specifiers; `newlocale` and `uselocale` around `snprintf` and
-    `strtod`, or code of its own), so the locale a C library sets can't change
-    them. `Gtk` then lets GTK set the user's locale and no longer puts
-    `LC_NUMERIC` back to "C" with `setlocale`.
-- Threads (§11.2) join the same wait: `source(ch)` is ready when a value waits on a
-  `Channel[T]` (an `eventfd` that `send` writes and `receive` empties) and
-  `source(task)` when a `Task[T]` has finished, so a worker's results come in
-  through the loop like the window's events. `receive` stays non-blocking; `join`
-  blocks, for a program without a loop.
-- Nothing in the language changes: no keyword, no async kind of routine, no
-  callbacks into the program, no hidden scheduler. Each wait and each change is a
-  line of the code. Its forerunners: Concurrent ML's and Racket's `sync` over events
-  as values (Racket's place channels are events, so its share-nothing workers come
-  in through the same wait), Rust's mio (sources registered with a token, `poll`
-  giving the ready ones), and Windows' `MsgWaitForMultipleObjects` (handles and
-  the window's messages in one wait).
-- Not planned: waiting for a process to end (`pidfd`), for a signal (`signalfd`),
-  or on another platform than Linux; those come as sources when a program needs
-  them. `Sources` has a platform file per target once there is a second one
-  (#34).
-Steps: `Sources` first (it uses only what a seed release knows, so std can have it at
-once), with `after` and `readable`; then `Curl` and `Gtk` get `source`, lose their
-own waits and DiD moves over; the channel and task sources come with threads.
-
 ### #33 Reflection: a generator first, then the language support it shows is needed
 
 language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06
@@ -246,129 +146,6 @@ building for another target than `linux`, architecture variants
 (`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
 signatures, and renaming a name in all of them at once.
 
-### #35 `Encoding`: Base64, hex, percent-encoding and UTF-16
-
-library · request · reported 2026-12-06
-
-A std unit, in Pasthon: Base64 (standard and URL-safe, with and without padding),
-hex, percent-encoding of URL parts and form data, and UTF-16 to and from `String` (for
-C APIs and file formats that use it). Decoding gives a `Result` naming the first bad
-position. Uses: data URLs, HTTP headers and authentication, JSON that carries bytes,
-configuration, Windows and Java file formats.
-
-### #36 `Hashes`: checksums and non-cryptographic hashes
-
-library · request · reported 2026-12-06
-
-A std unit, in Pasthon: CRC-32, Adler-32, FNV-1a and xxHash64 over `List[Byte]` and
-`String`, each also as a value that takes data in parts (`update`, `digest`), and
-SHA-1 and SHA-256 for checksums of files and content addresses. Not for secrets: keys,
-passwords and signatures go through a library made for them (`Crypto`, #48), and the
-unit says so. Uses: file integrity, caches keyed by content, ETags, deduplication,
-zip and PNG (which use CRC-32).
-
-### #37 `Url`: parsing, building and resolving URLs
-
-library · request · reported 2026-12-06
-
-A std unit, in Pasthon, after RFC 3986: `parse(text): Result[Url, String]` into
-scheme, user, host, port, path, query and fragment; `toString`; resolving a reference
-against a base (`resolve(base, "../a?b")`); the query as ordered key-value pairs, with
-percent-encoding through `Encoding`. Hosts stay as written (no IDNA). Uses: every HTTP
-client (`Curl` takes strings today), crawlers, links in HTML and XML, tile URL
-templates as did's.
-
-### #38 `Binary`: reading and writing binary data
-
-library · request · reported 2026-12-06
-
-A std unit, in Pasthon: a `ByteReader` over a `List[Byte]` and a `ByteWriter` that
-builds one, for integers of each width in big and little endian, `Real` and `Real32`,
-LEB128 and zigzag varints (protobuf), length-prefixed strings and byte runs. A read past
-the end gives `Err`, not a panic. Uses: binary file formats (images, fonts, archives,
-OSM's PBF), network protocols, protobuf, the data files a program writes itself.
-
-### #39 `Args`: parsing the command line
-
-library · request · reported 2026-12-06
-
-A std unit, in Pasthon: options (`-v`, `--verbose`, `--out FILE`, `--out=FILE`,
-`-abc`), positional arguments, `--` and subcommands, declared as values; errors that
-name the bad argument; `--help` and usage text written from the declarations. Typed
-results (`Integer`, `Real`, enum, repeated values) without reflection; with #33, from a
-record. Uses: every command line tool; the compiler's own `pst` front end.
-
-Not on C: glibc's `getopt_long` keeps global state (`optind`) and has no subcommands or
-help; `argp` writes help but works through callbacks with C structs. Either wrapper is
-more unsafe code than parsing the arguments, a few hundred lines of Pasthon.
-
-### #40 More `Collections`: a priority queue, sorted maps and sets, binary search
-
-library · request · reported 2026-12-06
-
-Std's `Collections` has only `Deque`. Add `PriorityQueue[T: Ordered]` (a binary heap:
-`push`, `pop`, `peek`), `SortedMap[K: Ordered, V]` and `SortedSet[T: Ordered]` (ordered
-iteration, `first`, `last`, the entries from or up to a key), and `binarySearch` and
-`lowerBound` on a sorted `List`. Uses: scheduling and timers (#32), shortest paths
-(routing on did's map data), event queues, ordered indexes, ranges of keys.
-
-### #41 `Numbers`: integers and decimals of any size
-
-library · request · reported 2026-12-06
-
-A std unit, in Pasthon: `BigInt` (any size, signed; the arithmetic, comparison,
-`toString` and parsing in any base) and `Decimal` (a `BigInt` with a scale: exact
-decimal arithmetic with chosen rounding). The compiler's own `Decimal` unit already
-does natural numbers of any size for real literals and can move onto it. Uses: money,
-exact decimal input and output, cryptography's arithmetic, identifiers wider than 64
-bits.
-
-### #42 `Terminal`: styles, size and raw input
-
-library · request · reported 2026-12-06
-
-A std unit, on `LibC`: whether a stream is a terminal, its size, styled text (bold,
-colors) that falls back to plain text off a terminal or with `NO_COLOR`, and raw input
-(keys one at a time, without echo) restored on exit. Uses: command line tools (the
-compiler's diagnostics, the test runner's report), progress bars, prompts, simple
-full-screen programs.
-
-### #43 `Net`: TCP and UDP sockets, and name lookup
-
-library · request · reported 2026-12-06
-
-A std unit, on `LibC`: `lookup(host): Result[List[Address], String]`, TCP `connect`
-and `listen`/`accept`, UDP `send` and `receive`, with timeouts; each socket a resource
-record (§11.1). A socket is a source for #32's `wait`, so a program serves several
-clients from one loop without threads. Uses: servers (a language server over TCP,
-small HTTP services), custom protocols, local services, tests that need a port.
-
-### #44 `Csv` and `Toml`: two more formats, written in Pasthon
-
-library · request · reported 2026-12-06
-
-Libraries as `Json` and `Xml` are, in `lib/csv` and `lib/toml`. `Csv`: RFC 4180 with
-a chosen separator and quote, a pull reader of records and a writer that quotes only
-where needed. `Toml`: TOML 1.0 into a tree of values (tables, arrays, dates as `Time`'s
-values), errors with line and column, and a writer. Both get #33's binding to records.
-Uses: spreadsheets and data exchange (CSV); configuration files (TOML).
-
-Not on C: libcsv calls back for each field and record, and making each field a
-`String` is most of the work, so it wouldn't be faster (Pasthon's `Json` reads some 24
-MB/s, `Xml` 16 MB/s, and CSV is simpler). The C TOML parsers (tomlc99, tomlc17) aren't
-packaged in Ubuntu 24.04, so every user would build one, and toml++ is C++ with no C
-interface. Both grammars are small; in Pasthon they are safe, need nothing installed,
-port with the compiler (#34) and give errors with line and column.
-
-### #45 `Zlib`: compression, on zlib
-
-library · request · reported 2026-12-06
-
-A library on zlib (`libz.so.1`), in `lib/zlib`: deflate and inflate, gzip files and
-streams, in one call or in parts for large data, and zlib's CRC-32 and Adler-32 (which
-`Hashes` has in Pasthon too). Uses: gzip'ed HTTP bodies and files, PNG, zip, PDF,
-compressed caches.
-
 ### #46 `Sqlite`: an embedded database, on SQLite
 
 library · request · reported 2026-12-06
@@ -378,16 +155,6 @@ record, prepared statements with bound parameters (never text pasted into SQL),
 rows read as typed values, transactions, and errors with SQLite's message. Uses:
 application data, caches (did's tiles and presets), queues, test fixtures, reading
 other programs' databases.
-
-### #47 `Regex`: regular expressions, on PCRE2
-
-library · request · reported 2026-12-06
-
-A library on PCRE2 (`libpcre2-8.so.0`), in `lib/pcre2`: `compile(pattern)` with
-the error position, `matches`, `find` and `findAll` giving the match and its groups (by
-number and name) as byte ranges of the `String`, `replace` with group references, and
-UTF-8 mode always on. Uses: validating input, parsing logs and text formats, search and
-replace in tools and editors.
 
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
@@ -448,16 +215,6 @@ A library on libpq (`libpq.so.5`), in `lib/postgres`: a connection as a resource
 record, queries with bound parameters, rows read as typed values, transactions,
 `LISTEN`/`NOTIFY`, and the connection as a source for #32's `wait` (libpq's
 non-blocking calls). Uses: web services and tools that work with a shared database.
-
-### #53 `Archive`: zip and tar, on libarchive
-
-library · request · reported 2026-12-06
-
-A library on libarchive (`libarchive.so.13`), in `lib/archive`: reading the entries of
-a zip, tar, tar.gz or 7z file (name, size, time, mode, contents) and writing zip and
-tar files. Uses: installers and packages (the remote units of §3.5 could fetch
-archives), backups, file formats that are zip inside (OpenDocument, EPUB, JAR,
-KMZ).
 
 ### #54 `Sdl3` and its companions: SDL3
 
@@ -625,9 +382,359 @@ Outcome: a short write-up in `docs/` choosing a way, with one small example as t
 yardstick (a list with a detail view, text input and a network call, on two platforms
 besides Linux), and the issues it finds.
 
+### #59 wxWidgets, through a C layer
+
+library · request · low priority · reported 2026-12-06
+
+wxWidgets (named wxWindows until 2004) draws with each platform's own widgets: GTK on
+Linux, Win32 on Windows, Cocoa on macOS. One unit would give native-looking desktop
+programs on all three, where `Gtk` looks foreign outside Linux. Like Qt (#55) it is C++
+with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
+
+1. **wxC,** the C layer wxHaskell built (and wxEiffel before it): a flat C function per
+   method, with callbacks for events. It is old and follows wxWidgets 3.0 at best, and
+   it isn't packaged in Ubuntu.
+2. **Our own C glue:** a small C++ library exposing the frames, sizers, controls and
+   events that programs use, built with a C++ compiler and shipped as its own `.so` in
+   `lib/wx`, with a unit over it shaped as `Gtk`. CI then needs a C++ toolchain and
+   `libwxgtk3.2-dev`.
+
+Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
+work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
+
+### #60 A list literal argument takes its element type from the parameter
+
+language · reported 2026-12-06, while writing the std units of #35 to #44
+
+`f([1, 2])` with `f(xs: List[Byte])` is `E0300` ("expected List[Byte], found
+List[Integer]"), and `add(var bs, 61)` with `bs: List[Byte]` finds no overload
+(`E0511`); `[Enter, Tab]` compared with a `List[Key]` is typed `List[Enter]`. The same
+literal works where a `let`'s type or a comparison gives the expected type. Arguments
+are typed before the overload is chosen, so they don't get the parameter's type; a
+literal (integer, list of integers, a union's variant) should take it when every
+candidate agrees, as it does for `let` (§9). The units work around it with `Byte(...)`,
+typed constants and test helpers (`byteList`, `bs`, `ks`).
+
+### #61 A union over several lines
+
+language · reported 2026-12-06, while writing `Terminal` (#42)
+
+A union with many variants can't be broken over lines: a leading `|` on the next line
+is `E0041` ("unexpected indentation"), so `Terminal.Key` is one line of some 200
+characters, which the formatter can't break either. Allow, and format as:
+```pascal
+export Key = Character | Control | FunctionKey | Unknown
+    | Enter | Escape | Backspace | Tab
+```
+or with each variant on a line of its own after `=`, as the formatter breaks a list.
+
+### #62 `assert` with a message that has placeholders
+
+language · reported 2026-12-06, while writing `Zlib` (#45)
+
+`assert c, "text {x}"` is `E0990` (the code generator takes only a literal message).
+The message is built only when the assertion fails; build it then, as for `panic`.
+
+### #63 `Array[T, N]` in C memory
+
+language · reported 2026-12-06, while writing `Terminal` (#42) and for #32
+
+An `Array` field in a C record (`c_cc: Array[Byte, 32]` in `termios`) and an `Array`
+local passed with `addr` are `E0990` ("Array[...] in C memory is not supported by the
+code generator yet"), and a local `Array[CInt, 2]` can't go to `pipe` (`E0901`).
+C structs are full of fixed arrays; `Terminal` uses raw `UInt64` words instead, and
+`Cairo`'s dash lengths (#32) want an `Array[Real, 64]`. Lay an `Array` out inline, as C
+does, in C records and for `addr`.
+
+### #64 Two loop variables over a type of one's own
+
+language · reported 2026-12-06, while writing `Collections` (#40)
+
+`for k, v in m` needs a `Map` (`E0350`), so `SortedMap` can't be iterated so: it takes
+`for e in entries(m)`. Let a type whose iterator gives `Entry[K, V]` (or a `Pair`) take
+two loop variables too.
+
+### #65 `List[T]` is `Hashable` when `T` is
+
+language · reported 2026-12-06, while writing `Numbers` (#41)
+
+`combine(var h, xs)` on a `List[Integer]` is `E0700`, so `BigInt`'s `hash` feeds its
+limbs one by one. Lists (and `Option`, `Pair`) of hashable values should be hashable,
+element by element, as their `=` is.
+
+### #66 Are a library's raw C declarations exported?
+
+library · reported 2026-12-06, while writing `Zlib`, `Regex` and `Archive` (#45, #47, #53)
+
+§10.1 says a library's C declarations are exported, raw, as `LibC`'s are, but `Curl`,
+`Cairo`, `Zlib`, `Regex` and `Archive` keep theirs private and export a safe API, while
+`lib/gtk3`'s small units (`Glib`, `GObject`, ...) export theirs for `Gtk`. Settle the
+rule: a unit per `.so` with its raw declarations exported, used by the safe unit, or
+private declarations in the safe unit.
+
+### #67 `1.0e20` prints as `1e+e.00` under valgrind
+
+bug · reported 2026-12-06
+
+`writeln(1.0e20)` prints `1.0e+20`, but under valgrind `1e+e.00`; v0.8 does the same.
+`rtRealToStr` tries `%.1g` (`1e+20`), finds the exponent and inserts `.0`; under
+valgrind the insertion goes to the wrong place, so a register it relies on across a C
+call (`strtol`, `memmove`) is probably not kept, which valgrind's different code for
+libc shows. Look at `r8`/`r9`/`r13` around those calls.
+
+## Closed
+
+### #32 One wait for everything a program waits on
+
+library · request · from SPEC §18a, moved here 2026-12-06 · fixed in COMMIT
+
+One wait for everything a program waits on. Today each library that waits has its
+own blocking call (`Gtk.poll(ui, wait: true)`, `Curl.wait(net, ms)`), and a program
+can be in only one of them: DiD, which shows a window and downloads map tiles,
+polls the window without waiting while tiles load and then waits 10 ms in curl, so
+it wakes 100 times a second and answers a click up to 10 ms late. Threads (§11.2)
+don't help: a worker that downloads makes "wait in curl" "wait on a channel", and
+the main thread still can't wait on that and the window together. The plan keeps
+the model that `Gtk` and `Curl` already have, where nothing calls into the program:
+a library hands over what happened as values when the program asks (`poll`), and
+the program finds a reply by the id that the request gave. It adds the one thing
+missing, a single place where the program blocks.
+```pascal
+uses Sources, Gtk, Curl
+
+while running do
+    let ready := wait([source(ui), source(net), after(500)])
+    if 0 in ready then
+        for e in poll(ui) do
+            handle(var app, e)
+    if 1 in ready then
+        for r in poll(net) do
+            arrived(var app, r)
+    if 2 in ready then
+        blink(var app)
+```
+- A new standard unit `Sources`. A `Source` is a value that says what to wait for:
+  file descriptors to read or write, and a time. `wait(sources: List[Source]):
+  List[Integer]` blocks until at least one source is ready and gives the positions
+  of those that are, in order; it is one `poll` call (libc) under the hood, and
+  a signal that interrupts it is retried. `after(milliseconds)` is ready that long
+  after it is made. For libraries: `readable(fds)`, `writable(fds)` and `within(s,
+  milliseconds)` (ready by then at the latest) build a source. A source is made
+  anew for each wait, as what a library waits on changes from one call to the next.
+- `wait` is the only routine that blocks to wait for something else to happen
+  (the network, the window, a timer, another thread), besides a blocking `IO` read
+  and `join` (below). The libraries lose their own waits: `Curl.wait`
+  goes, and `Gtk.poll(ui, wait)` becomes `poll(ui)`, which never blocks. A program
+  that needs no loop calls `wait` on one source.
+- `Curl.source(net)`: the sockets and the timeout that curl asks for, through its
+  socket and timer callbacks (`CURLMOPT_SOCKETFUNCTION`, `CURLMOPT_TIMERFUNCTION`),
+  which only note them in C memory, as `Gtk`'s callbacks queue events; `poll(net)`
+  then runs `curl_multi_socket_action`. (`curl_multi_waitfds` would be simpler but
+  needs libcurl 8.8; Ubuntu 24.04 has 8.5.)
+- `Gtk.source(ui)`: the descriptors and the timeout of GLib's main context, from
+  `g_main_context_prepare` and `g_main_context_query`; `poll(ui)` then does
+  `g_main_context_check` and `g_main_context_dispatch`, so GTK's timers and idle
+  work still run.
+- A `Curl.Response` holds its body as a value, `body: List[Byte]` (`text(r)` stays),
+  instead of a C pointer and a size, so no `Pointer` is exported from a safe unit
+  and a response can be sent to another thread; `Gtk.decodeImage` takes the bytes.
+  `Response` is then an ordinary record, not a resource record. The bytes go
+  straight into the list from curl's write callback (`CURLOPT_WRITEFUNCTION`, a
+  Pasthon routine, as `Gtk`'s callbacks are), instead of into a C buffer from
+  `open_memstream`; `saveTo` writes them with `IO`'s `create` and `writeBytes` and
+  gives their error message (`Result[Integer, String]`, not `Boolean`).
+- No library in `lib/` holds C memory of its own. Today `Curl` reads a body with
+  `open_memstream` and `fclose`, and `Cairo` and `Gtk` take memory from `LibC`'s
+  `malloc`, `calloc` and `free`, and `Gtk` calls `setlocale`. What replaces them:
+  - `C` gets `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p: Pointer):
+    ref T`, to give a box to C as a callback's user data and have it back in the
+    callback. The pointer doesn't count as a reference: the program keeps the box
+    as long as C may call with it. `Curl`'s write callback finds the transfer's
+    body this way (`CURLOPT_WRITEDATA`), and `Gtk`'s signal callbacks their widget
+    and the queue: the queue becomes a `List[Event]` in a `ref` record, and each
+    callback's hook a `ref` record (queue, widget id) kept in `Widgets`, instead
+    of words in memory from `calloc` and `malloc`.
+  - Memory that C fills in during one call is a C record (§10.5) in a variable,
+    passed as `addr(var r)`: `Gtk`'s rectangle for `popup` (`GdkRectangle`) and
+    the two `GtkTextIter`s of `getText`; `Cairo`'s dash lengths in a C record with
+    an `Array[Real, 64]` (a longer pattern is cut at 64 lengths, which `setDashes`
+    says).
+  - Reals are written and read by std without C's locale (`Strings`, `toString`,
+    the `{x:0:2}` specifiers; `newlocale` and `uselocale` around `snprintf` and
+    `strtod`, or code of its own), so the locale a C library sets can't change
+    them. `Gtk` then lets GTK set the user's locale and no longer puts
+    `LC_NUMERIC` back to "C" with `setlocale`.
+- Threads (§11.2) join the same wait: `source(ch)` is ready when a value waits on a
+  `Channel[T]` (an `eventfd` that `send` writes and `receive` empties) and
+  `source(task)` when a `Task[T]` has finished, so a worker's results come in
+  through the loop like the window's events. `receive` stays non-blocking; `join`
+  blocks, for a program without a loop.
+- Done: `Sources`, `C.handle`/`fromHandle`, `Curl` and `Gtk` as above, and reals
+  written (runtime) and read (`parseReal`) in C's locale whatever a library set. Left:
+  `Cairo`'s dashes are 64 lengths in a C record of eight records of eight, until an
+  `Array` can be in C memory (#63); `source(ch)` and `source(task)` come with threads
+  (§11.2).
+- Nothing in the language changes: no keyword, no async kind of routine, no
+  callbacks into the program, no hidden scheduler. Each wait and each change is a
+  line of the code. Its forerunners: Concurrent ML's and Racket's `sync` over events
+  as values (Racket's place channels are events, so its share-nothing workers come
+  in through the same wait), Rust's mio (sources registered with a token, `poll`
+  giving the ready ones), and Windows' `MsgWaitForMultipleObjects` (handles and
+  the window's messages in one wait).
+- Not planned: waiting for a process to end (`pidfd`), for a signal (`signalfd`),
+  or on another platform than Linux; those come as sources when a program needs
+  them. `Sources` has a platform file per target once there is a second one
+  (#34).
+Steps: `Sources` first (it uses only what a seed release knows, so std can have it at
+once), with `after` and `readable`; then `Curl` and `Gtk` get `source`, lose their
+own waits and DiD moves over; the channel and task sources come with threads.
+
+### #35 `Encoding`: Base64, hex, percent-encoding and UTF-16
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A std unit, in Pasthon: Base64 (standard and URL-safe, with and without padding),
+hex, percent-encoding of URL parts and form data, and UTF-16 to and from `String` (for
+C APIs and file formats that use it). Decoding gives a `Result` naming the first bad
+position. Uses: data URLs, HTTP headers and authentication, JSON that carries bytes,
+configuration, Windows and Java file formats.
+
+### #36 `Hashes`: checksums and non-cryptographic hashes
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A std unit, in Pasthon: CRC-32, Adler-32, FNV-1a and xxHash64 over `List[Byte]` and
+`String`, each also as a value that takes data in parts (`update`, `digest`), and
+SHA-1 and SHA-256 for checksums of files and content addresses. Not for secrets: keys,
+passwords and signatures go through a library made for them (`Crypto`, #48), and the
+unit says so. Uses: file integrity, caches keyed by content, ETags, deduplication,
+zip and PNG (which use CRC-32).
+
+### #37 `Url`: parsing, building and resolving URLs
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A std unit, in Pasthon, after RFC 3986: `parse(text): Result[Url, String]` into
+scheme, user, host, port, path, query and fragment; `toString`; resolving a reference
+against a base (`resolve(base, "../a?b")`); the query as ordered key-value pairs, with
+percent-encoding through `Encoding`. Hosts stay as written (no IDNA). Uses: every HTTP
+client (`Curl` takes strings today), crawlers, links in HTML and XML, tile URL
+templates as did's.
+
+### #38 `Binary`: reading and writing binary data
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A std unit, in Pasthon: a `ByteReader` over a `List[Byte]` and a `ByteWriter` that
+builds one, for integers of each width in big and little endian, `Real` and `Real32`,
+LEB128 and zigzag varints (protobuf), length-prefixed strings and byte runs. A read past
+the end gives `Err`, not a panic. Uses: binary file formats (images, fonts, archives,
+OSM's PBF), network protocols, protobuf, the data files a program writes itself.
+
+### #39 `Args`: parsing the command line
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A std unit, in Pasthon: options (`-v`, `--verbose`, `--out FILE`, `--out=FILE`,
+`-abc`), positional arguments, `--` and subcommands, declared as values; errors that
+name the bad argument; `--help` and usage text written from the declarations. Typed
+results (`Integer`, `Real`, enum, repeated values) without reflection; with #33, from a
+record. Uses: every command line tool; the compiler's own `pst` front end.
+
+Not on C: glibc's `getopt_long` keeps global state (`optind`) and has no subcommands or
+help; `argp` writes help but works through callbacks with C structs. Either wrapper is
+more unsafe code than parsing the arguments, a few hundred lines of Pasthon.
+
+### #40 More `Collections`: a priority queue, sorted maps and sets, binary search
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+Std's `Collections` has only `Deque`. Add `PriorityQueue[T: Ordered]` (a binary heap:
+`push`, `pop`, `peek`), `SortedMap[K: Ordered, V]` and `SortedSet[T: Ordered]` (ordered
+iteration, `first`, `last`, the entries from or up to a key), and `binarySearch` and
+`lowerBound` on a sorted `List`. Uses: scheduling and timers (#32), shortest paths
+(routing on did's map data), event queues, ordered indexes, ranges of keys.
+
+### #41 `Numbers`: integers and decimals of any size
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A std unit, in Pasthon: `BigInt` (any size, signed; the arithmetic, comparison,
+`toString` and parsing in any base) and `Decimal` (a `BigInt` with a scale: exact
+decimal arithmetic with chosen rounding). The compiler's own `Decimal` unit already
+does natural numbers of any size for real literals and can move onto it. Uses: money,
+exact decimal input and output, cryptography's arithmetic, identifiers wider than 64
+bits.
+
+### #42 `Terminal`: styles, size and raw input
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A std unit, on `LibC`: whether a stream is a terminal, its size, styled text (bold,
+colors) that falls back to plain text off a terminal or with `NO_COLOR`, and raw input
+(keys one at a time, without echo) restored on exit. Uses: command line tools (the
+compiler's diagnostics, the test runner's report), progress bars, prompts, simple
+full-screen programs.
+
+### #43 `Net`: TCP and UDP sockets, and name lookup
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A std unit, on `LibC`: `lookup(host): Result[List[Address], String]`, TCP `connect`
+and `listen`/`accept`, UDP `send` and `receive`, with timeouts; each socket a resource
+record (§11.1). A socket is a source for #32's `wait`, so a program serves several
+clients from one loop without threads. Uses: servers (a language server over TCP,
+small HTTP services), custom protocols, local services, tests that need a port.
+
+### #44 `Csv` and `Toml`: two more formats, written in Pasthon
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+Libraries as `Json` and `Xml` are, in `lib/csv` and `lib/toml`. `Csv`: RFC 4180 with
+a chosen separator and quote, a pull reader of records and a writer that quotes only
+where needed. `Toml`: TOML 1.0 into a tree of values (tables, arrays, dates as `Time`'s
+values), errors with line and column, and a writer. Both get #33's binding to records.
+Uses: spreadsheets and data exchange (CSV); configuration files (TOML).
+
+Not on C: libcsv calls back for each field and record, and making each field a
+`String` is most of the work, so it wouldn't be faster (Pasthon's `Json` reads some 24
+MB/s, `Xml` 16 MB/s, and CSV is simpler). The C TOML parsers (tomlc99, tomlc17) aren't
+packaged in Ubuntu 24.04, so every user would build one, and toml++ is C++ with no C
+interface. Both grammars are small; in Pasthon they are safe, need nothing installed,
+port with the compiler (#34) and give errors with line and column.
+
+### #45 `Zlib`: compression, on zlib
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A library on zlib (`libz.so.1`), in `lib/zlib`: deflate and inflate, gzip files and
+streams, in one call or in parts for large data, and zlib's CRC-32 and Adler-32 (which
+`Hashes` has in Pasthon too). Uses: gzip'ed HTTP bodies and files, PNG, zip, PDF,
+compressed caches.
+
+### #47 `Regex`: regular expressions, on PCRE2
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A library on PCRE2 (`libpcre2-8.so.0`), in `lib/pcre2`: `compile(pattern)` with
+the error position, `matches`, `find` and `findAll` giving the match and its groups (by
+number and name) as byte ranges of the `String`, `replace` with group references, and
+UTF-8 mode always on. Uses: validating input, parsing logs and text formats, search and
+replace in tools and editors.
+
+### #53 `Archive`: zip and tar, on libarchive
+
+library · request · reported 2026-12-06 · fixed in COMMIT
+
+A library on libarchive (`libarchive.so.13`), in `lib/archive`: reading the entries of
+a zip, tar, tar.gz or 7z file (name, size, time, mode, contents) and writing zip and
+tar files. Uses: installers and packages (the remote units of §3.5 could fetch
+archives), backups, file formats that are zip inside (OpenDocument, EPUB, JAR,
+KMZ).
+
 ### #58 Annotations: typed, checked metadata on declarations, read at compile time
 
-language · request · reported 2026-12-06; rewritten 2026-12-06
+language · request · reported 2026-12-06; rewritten 2026-12-06 · fixed in COMMIT
 
 Backend frameworks (#56, Quarkus), reflection (#33), validation and tools all want to
 say things about a declaration: this routine answers `GET /orders/{id}`, this field is
@@ -647,9 +754,9 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
 
 - **Declared as a kind of its own,** with parameters as a routine has, and lowerCamel
   as routines are (§2.5; types stay UpperCamel, so an annotation can't be a record
-  type): `export annotation range(low, high: Integer) on field, parameter`, `export
-  annotation deprecated(message: String := "") on routine, type, field`. `on` says
-  what it may be put on (the kinds below); without `on`, anything. The parameters are numbers, `Char`, `String`, `Boolean`, enums, or
+  type): `export annotation[field, parameter] range(low, high: Integer)`, `export
+  annotation[routine, type, field] deprecated(message: String := "")`. The brackets
+  say what it may be put on (the kinds below); without them, anything. The parameters are numbers, `Char`, `String`, `Boolean`, enums, or
   lists of these, and an argument is a literal, an enum member, or a constant whose
   value is one of these (not one that calls a routine, which §5.1 builds at its first
   use), so every value is known when the program is compiled. Without
@@ -739,7 +846,7 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
   and `[Get("/x")]` (C#, Delphi) are rewritten to `get("/x")`; an annotation on a line
   above a routine or test at a program's top level, which parses as a call, is
   reported as such ("annotations here go on the routine's line") with a fix that moves
-  it there; an annotation where its `on` doesn't allow it names the kinds it allows.
+  it there; an annotation where its kinds don't allow it names the kinds it allows.
 - **Considered and not taken:** a prefix (`@get(...)`, as Java ended up with) or
   brackets above the declaration (`[Get(...)]`, Delphi's and C#'s): both are syntax
   that modifiers don't need here. Pascal's trailing directives (Delphi's `function F:
@@ -753,8 +860,13 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
 - Steps: the `annotation` declaration, the syntax and checking; annotations in `pst
   index`/`pst ast` and the compiler's units, for generators; `deprecated`; then #33's
   descriptions.
-
-## Closed
+- Done as SPEC §5.3 says. Decided: an annotation twice on one declaration is `E0816`;
+  the kinds go in brackets after the keyword (`annotation[field, parameter] range(...)`),
+  reading as `List[Integer]` does, an annotation of those kinds, and leaving `on` free
+  as a name; `annotation` is a keyword; the parser takes only lowerCamel names as annotations, so
+  a broken line in a section isn't taken for one; `deprecated` warns (`W0804`) at uses
+  from other files only. Left for later: `pst test` selecting and reporting tests by
+  their annotations, and #33's descriptions for the running program.
 
 ### #31 A value parameter is a variable of the routine (Pascal's rule)
 

@@ -5621,6 +5621,17 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         if not inScope(g, slot) then
             own(g, slot)
         addImm(a, Rax, value: BytesAt)
+    else if u = "C" and n = "handle" then
+        expr(g, args[0])
+        if g.bad then
+            return
+        push(a, Rax)
+        drop(g, 1)  { the pointer doesn't count as a reference }
+    else if u = "C" and n = "fromHandle" then
+        expr(g, args[0])
+        if g.bad then
+            return
+        retain(g)
     else if u = "C" and n = "isNull" then
         expr(g, args[0])
         if g.bad then
@@ -7404,10 +7415,40 @@ procedure rtIntToStr(g: ref Em, fmt: String)
     addImm(a, Rsp, value: 32)
     ret(a)
 
+{ Switches the thread to C's way of writing numbers, whatever locale a C library set
+  (`uselocale(newlocale(LC_NUMERIC_MASK, "C", 0))`, glibc's static C locale, which
+  needs no freeing), and pushes the locale it had, for `numbersRestore`. Keeps rax and
+  rsi. }
+procedure numbersInC(g: ref Em)
+    let a := g.a
+    push(a, Rax)
+    push(a, Rsi)
+    movImm(a, Rdi, value: 2)
+    var c := utf8("C")
+    add(var c, Byte(0))
+    leaData(a, Rsi, label: data(a, c))
+    xor32(a, Rdx, Rdx)
+    ccall(g, "newlocale")
+    mov(a, Rdi, Rax)
+    ccall(g, "uselocale")
+    pop(a, Rsi)
+    pop(a, Rcx)
+    push(a, Rax)
+    mov(a, Rax, Rcx)
+
+{ Pops the locale `numbersInC` pushed and switches back to it. Keeps rax. }
+procedure numbersRestore(g: ref Em)
+    let a := g.a
+    pop(a, Rdi)
+    push(a, Rax)
+    ccall(g, "uselocale")
+    pop(a, Rax)
+
 { rax := the real rax as text with rsi digits after the point (`%.*f`), rsi clamped to 0
   to 100. }
 procedure rtRealFixed(g: ref Em)
     let a := g.a
+    numbersInC(g)
     let l := labels(a, "x", 2)
     let low := l[0]
     let high := l[1]
@@ -7433,6 +7474,7 @@ procedure rtRealFixed(g: ref Em)
     mov(a, Rsi, Rax)
     callRuntime(g, "rt_str_from")
     addImm(a, Rsp, value: size)
+    numbersRestore(g)
     ret(a)
 
 { rax := the real rax (a single if `single`) as text: the fewest significant digits
@@ -7472,6 +7514,7 @@ procedure rtRealToStr(g: ref Em, single: Boolean)
     leaData(a, Rax, label: literal(g, "nan"))  { whatever its sign bit }
     ret(a)
     label(a, number)
+    numbersInC(g)
     let saved := [Rbx, R12, R13]
     pushAll(a, saved)
     subImm(a, Rsp, value: 48)
@@ -7561,6 +7604,7 @@ procedure rtRealToStr(g: ref Em, single: Boolean)
     callRuntime(g, "rt_str_from")
     addImm(a, Rsp, value: 48)
     popAll(a, saved)
+    numbersRestore(g)
     ret(a)
 
 { rax := "true" or "false". }

@@ -1,0 +1,954 @@
+unit Hashes
+
+{ Checksums and hashes of bytes and strings: CRC-32 (IEEE, as zlib, zip and PNG use it),
+  Adler-32 (zlib), FNV-1a (64-bit), xxHash64, SHA-1 and SHA-256. Each comes as a function
+  of all the data at once, `crc32(data)`, and as a value that takes the data in parts:
+  `var h := newCrc32()`, `update(var h, part)` for each part, then `value(h)` (or
+  `digest(h)` for the SHAs), which leaves `h` as it was, so more parts can follow. A
+  string is hashed as its UTF-8 bytes.
+
+  For file integrity, caches keyed by content, ETags and deduplication. Not for secrets:
+  these hashes are fast, so they are fast to guess, and SHA-1 has known collisions.
+  Passwords, keys, signatures and MACs go through a library made for them (`Crypto`). }
+
+uses Encoding, Strings
+
+type
+    { CRC-32 being computed. }
+    export Crc32 = record
+        { The register, inverted. }
+        crc: Integer
+
+    { Adler-32 being computed. }
+    export Adler32 = record
+        a: Integer
+        b: Integer
+
+    { FNV-1a (64-bit) being computed. }
+    export Fnv1a64 = record
+        h: UInt64
+
+    { xxHash64 being computed. }
+    export XxHash64 = record
+        seed: UInt64
+        v1: UInt64
+        v2: UInt64
+        v3: UInt64
+        v4: UInt64
+        { The bytes after the last whole 32-byte stripe. }
+        pending: List[Byte]
+        total: Integer
+
+    { SHA-1 being computed. }
+    export Sha1 = record
+        { Five 32-bit words. }
+        state: List[Integer]
+        { The bytes after the last whole 64-byte block. }
+        pending: List[Byte]
+        total: Integer
+
+    { SHA-256 being computed. }
+    export Sha256 = record
+        { Eight 32-bit words. }
+        state: List[Integer]
+        pending: List[Byte]
+        total: Integer
+
+const
+    Mask32 = $FFFFFFFF
+    CrcTable = crcTable()
+    AdlerMod = 65521
+    FnvOffset = UInt64($CBF29CE484222325)
+    FnvPrime = UInt64($100000001B3)
+    Prime1 = UInt64($9E3779B185EBCA87)
+    Prime2 = UInt64($C2B2AE3D27D4EB4F)
+    Prime3 = UInt64($165667B19E3779F9)
+    Prime4 = UInt64($85EBCA77C2B2AE63)
+    Prime5 = UInt64($27D4EB2F165667C5)
+    Sha256K = [
+        $428A2F98,
+        $71374491,
+        $B5C0FBCF,
+        $E9B5DBA5,
+        $3956C25B,
+        $59F111F1,
+        $923F82A4,
+        $AB1C5ED5,
+        $D807AA98,
+        $12835B01,
+        $243185BE,
+        $550C7DC3,
+        $72BE5D74,
+        $80DEB1FE,
+        $9BDC06A7,
+        $C19BF174,
+        $E49B69C1,
+        $EFBE4786,
+        $0FC19DC6,
+        $240CA1CC,
+        $2DE92C6F,
+        $4A7484AA,
+        $5CB0A9DC,
+        $76F988DA,
+        $983E5152,
+        $A831C66D,
+        $B00327C8,
+        $BF597FC7,
+        $C6E00BF3,
+        $D5A79147,
+        $06CA6351,
+        $14292967,
+        $27B70A85,
+        $2E1B2138,
+        $4D2C6DFC,
+        $53380D13,
+        $650A7354,
+        $766A0ABB,
+        $81C2C92E,
+        $92722C85,
+        $A2BFE8A1,
+        $A81A664B,
+        $C24B8B70,
+        $C76C51A3,
+        $D192E819,
+        $D6990624,
+        $F40E3585,
+        $106AA070,
+        $19A4C116,
+        $1E376C08,
+        $2748774C,
+        $34B0BCB5,
+        $391C0CB3,
+        $4ED8AA4A,
+        $5B9CCA4F,
+        $682E6FF3,
+        $748F82EE,
+        $78A5636F,
+        $84C87814,
+        $8CC70208,
+        $90BEFFFA,
+        $A4506CEB,
+        $BEF9A3F7,
+        $C67178F2,
+    ]
+
+{ --------------------------------------------------------------------- 64-bit }
+
+{ `a + b`, wrapping around at 2^64. }
+function plus64(a, b: UInt64): UInt64
+    let room := $FFFFFFFFFFFFFFFF - b
+    if a > room then
+        return a - room - 1
+    return a + b
+
+{ `a * b`, wrapping around at 2^64, from 32-bit halves: the language has no wrapping
+  operators, and its arithmetic panics on overflow. }
+function times64(a, b: UInt64): UInt64
+    let aLo := a and $FFFFFFFF
+    let bLo := b and $FFFFFFFF
+    let cross := ((a shr 32) * bLo and $FFFFFFFF) + (aLo * (b shr 32) and $FFFFFFFF)
+    return plus64(aLo * bLo, cross shl 32)
+
+function rotl64(x: UInt64, k: Integer): UInt64
+    return (x shl k) or (x shr (64 - k))
+
+{ The 32-bit word `x` rotated right by `by` bits. }
+function rotr32(x: Integer, by: Integer): Integer
+    return (x shr by or x shl (32 - by)) and Mask32
+
+function rotl32(x: Integer, by: Integer): Integer
+    return (x shl by or x shr (32 - by)) and Mask32
+
+{ ----------------------------------------------------------------------- CRC-32 }
+
+function crcTable(): List[Integer]
+    var table: List[Integer] := []
+    for n := 0 to 255 do
+        var c := n
+        for k := 0 to 7 do
+            c := if (c and 1) = 1 then $EDB88320 xor c shr 1 else c shr 1
+        add(var table, c)
+    return table
+
+{ CRC-32 before any data. }
+export function newCrc32(): Crc32
+    return Crc32(crc: Mask32)
+
+{ Adds `data` to the CRC. }
+export procedure update(var h: Crc32, data: List[Byte])
+    let table := CrcTable
+    var c := h.crc
+    for b in data do
+        c := table[(c xor Integer(b)) and $FF] xor c shr 8
+    h.crc := c
+
+{ Adds the UTF-8 bytes of `s` to the CRC. }
+export procedure update(var h: Crc32, s: String)
+    update(var h, bytes(s))
+
+{ The CRC-32 of the data so far. }
+export function value(h: Crc32): UInt32
+    return UInt32(h.crc xor Mask32)
+
+{ The CRC-32 of `data` (IEEE 802.3, reflected, as zlib's `crc32`): `crc32("123456789")`
+  is `$CBF43926`. }
+export function crc32(data: List[Byte]): UInt32
+    var h := newCrc32()
+    update(var h, data)
+    return value(h)
+
+{ The CRC-32 of the UTF-8 bytes of `s`. }
+export function crc32(s: String): UInt32
+    return crc32(bytes(s))
+
+{ --------------------------------------------------------------------- Adler-32 }
+
+{ Adler-32 before any data. }
+export function newAdler32(): Adler32
+    return Adler32(a: 1, b: 0)
+
+{ Adds `data` to the checksum. }
+export procedure update(var h: Adler32, data: List[Byte])
+    var a := h.a
+    var b := h.b
+    for x in data do
+        a := (a + Integer(x)) mod AdlerMod
+        b := (b + a) mod AdlerMod
+    h.a := a
+    h.b := b
+
+{ Adds the UTF-8 bytes of `s` to the checksum. }
+export procedure update(var h: Adler32, s: String)
+    update(var h, bytes(s))
+
+{ The Adler-32 of the data so far. }
+export function value(h: Adler32): UInt32
+    return UInt32(h.b shl 16 or h.a)
+
+{ The Adler-32 of `data`, as zlib's `adler32`. }
+export function adler32(data: List[Byte]): UInt32
+    var h := newAdler32()
+    update(var h, data)
+    return value(h)
+
+{ The Adler-32 of the UTF-8 bytes of `s`. }
+export function adler32(s: String): UInt32
+    return adler32(bytes(s))
+
+{ ---------------------------------------------------------------------- FNV-1a }
+
+{ FNV-1a (64-bit) before any data. }
+export function newFnv1a64(): Fnv1a64
+    return Fnv1a64(h: FnvOffset)
+
+{ Adds `data` to the hash. }
+export procedure update(var h: Fnv1a64, data: List[Byte])
+    var x := h.h
+    for b in data do
+        x := times64(x xor UInt64(b), FnvPrime)
+    h.h := x
+
+{ Adds the UTF-8 bytes of `s` to the hash. }
+export procedure update(var h: Fnv1a64, s: String)
+    update(var h, bytes(s))
+
+{ The FNV-1a hash of the data so far. }
+export function value(h: Fnv1a64): UInt64
+    return h.h
+
+{ The 64-bit FNV-1a hash of `data`. }
+export function fnv1a64(data: List[Byte]): UInt64
+    var h := newFnv1a64()
+    update(var h, data)
+    return value(h)
+
+{ The 64-bit FNV-1a hash of the UTF-8 bytes of `s`. }
+export function fnv1a64(s: String): UInt64
+    return fnv1a64(bytes(s))
+
+{ -------------------------------------------------------------------- xxHash64 }
+
+{ The little-endian 64-bit word at `at`. }
+function lane64(data: List[Byte], at: Integer): UInt64
+    var x: UInt64 := 0
+    for k := 7 downto 0 do
+        x := x shl 8 or UInt64(data[at + k])
+    return x
+
+function lane32(data: List[Byte], at: Integer): UInt64
+    var x: UInt64 := 0
+    for k := 3 downto 0 do
+        x := x shl 8 or UInt64(data[at + k])
+    return x
+
+function xxRound(acc, input: UInt64): UInt64
+    return times64(rotl64(plus64(acc, times64(input, Prime2)), 31), Prime1)
+
+function xxMerge(acc, v: UInt64): UInt64
+    return plus64(times64(acc xor xxRound(0, v), Prime1), Prime4)
+
+{ xxHash64 with `seed` before any data. }
+export function newXxHash64(seed: UInt64 := 0): XxHash64
+    return XxHash64(
+        seed: seed,
+        v1: plus64(seed, plus64(Prime1, Prime2)),
+        v2: plus64(seed, Prime2),
+        v3: seed,
+        v4: plus64(seed, $FFFFFFFFFFFFFFFF - Prime1 + 1),
+        pending: [],
+        total: 0,
+    )
+
+procedure stripe(var h: XxHash64, data: List[Byte], at: Integer)
+    h.v1 := xxRound(h.v1, lane64(data, at))
+    h.v2 := xxRound(h.v2, lane64(data, at + 8))
+    h.v3 := xxRound(h.v3, lane64(data, at + 16))
+    h.v4 := xxRound(h.v4, lane64(data, at + 24))
+
+{ Adds `data` to the hash. }
+export procedure update(var h: XxHash64, data: List[Byte])
+    h.total := h.total + length(data)
+    var i := 0
+    if length(h.pending) > 0 then
+        while length(h.pending) < 32 and i < length(data) do
+            add(var h.pending, data[i])
+            i := i + 1
+        if length(h.pending) < 32 then
+            return
+        let block := h.pending
+        stripe(var h, block, 0)
+        h.pending := []
+    while i + 32 <= length(data) do
+        stripe(var h, data, i)
+        i := i + 32
+    while i < length(data) do
+        add(var h.pending, data[i])
+        i := i + 1
+
+{ Adds the UTF-8 bytes of `s` to the hash. }
+export procedure update(var h: XxHash64, s: String)
+    update(var h, bytes(s))
+
+{ The xxHash64 of the data so far. }
+export function value(h: XxHash64): UInt64
+    var x: UInt64 := 0
+    if h.total >= 32 then
+        x := plus64(
+            plus64(rotl64(h.v1, 1), rotl64(h.v2, 7)),
+            plus64(rotl64(h.v3, 12), rotl64(h.v4, 18)),
+        )
+        x := xxMerge(x, h.v1)
+        x := xxMerge(x, h.v2)
+        x := xxMerge(x, h.v3)
+        x := xxMerge(x, h.v4)
+    else
+        x := plus64(h.seed, Prime5)
+    x := plus64(x, UInt64(h.total))
+    let rest := h.pending
+    var i := 0
+    while i + 8 <= length(rest) do
+        x := x xor xxRound(0, lane64(rest, i))
+        x := plus64(times64(rotl64(x, 27), Prime1), Prime4)
+        i := i + 8
+    if i + 4 <= length(rest) then
+        x := x xor times64(lane32(rest, i), Prime1)
+        x := plus64(times64(rotl64(x, 23), Prime2), Prime3)
+        i := i + 4
+    while i < length(rest) do
+        x := x xor times64(UInt64(rest[i]), Prime5)
+        x := times64(rotl64(x, 11), Prime1)
+        i := i + 1
+    x := times64(x xor x shr 33, Prime2)
+    x := times64(x xor x shr 29, Prime3)
+    return x xor x shr 32
+
+{ The xxHash64 of `data` with `seed`. }
+export function xxHash64(data: List[Byte], seed: UInt64 := 0): UInt64
+    var h := newXxHash64(seed)
+    update(var h, data)
+    return value(h)
+
+{ The xxHash64 of the UTF-8 bytes of `s` with `seed`. }
+export function xxHash64(s: String, seed: UInt64 := 0): UInt64
+    return xxHash64(bytes(s), seed)
+
+{ ------------------------------------------------------------------------- SHA }
+
+{ The big-endian 32-bit word at `at`. }
+function word32(data: List[Byte], at: Integer): Integer
+    return (
+        Integer(data[at]) shl 24
+        or Integer(data[at + 1]) shl 16
+        or Integer(data[at + 2]) shl 8
+        or Integer(data[at + 3])
+    )
+
+{ The padding that ends a SHA message of `total` bytes: `$80`, zeros, and the length in
+  bits, big endian, so that the whole is a multiple of 64 bytes. }
+function shaPadding(total: Integer): List[Byte]
+    var pad: List[Byte] := [Byte($80)]
+    while (total + length(pad)) mod 64 <> 56 do
+        add(var pad, Byte(0))
+    let bits := total * 8
+    for k := 7 downto 0 do
+        add(var pad, Byte(bits shr (8 * k) and $FF))
+    return pad
+
+{ The state words as big-endian bytes. }
+function wordBytes(words: List[Integer]): List[Byte]
+    var out: List[Byte] := []
+    for w in words do
+        add(var out, Byte(w shr 24))
+        add(var out, Byte(w shr 16 and $FF))
+        add(var out, Byte(w shr 8 and $FF))
+        add(var out, Byte(w and $FF))
+    return out
+
+{ SHA-1 before any data. }
+export function newSha1(): Sha1
+    return Sha1(
+        state: [$67452301, $EFCDAB89, $98BADCFE, $10325476, $C3D2E1F0],
+        pending: [],
+        total: 0,
+    )
+
+procedure sha1Block(var state: List[Integer], data: List[Byte], at: Integer)
+    var w: List[Integer] := []
+    for t := 0 to 15 do
+        add(var w, word32(data, at + 4 * t))
+    for t := 16 to 79 do
+        add(var w, rotl32(w[t - 3] xor w[t - 8] xor w[t - 14] xor w[t - 16], by: 1))
+    var a := state[0]
+    var b := state[1]
+    var c := state[2]
+    var d := state[3]
+    var e := state[4]
+    for t := 0 to 79 do
+        var f := 0
+        var k := 0
+        if t < 20 then
+            f := (b and c) or ((b xor Mask32) and d)
+            k := $5A827999
+        else if t < 40 then
+            f := b xor c xor d
+            k := $6ED9EBA1
+        else if t < 60 then
+            f := (b and c) or (b and d) or (c and d)
+            k := $8F1BBCDC
+        else
+            f := b xor c xor d
+            k := $CA62C1D6
+        let temp := (rotl32(a, by: 5) + f + e + k + w[t]) and Mask32
+        e := d
+        d := c
+        c := rotl32(b, by: 30)
+        b := a
+        a := temp
+    state[0] := (state[0] + a) and Mask32
+    state[1] := (state[1] + b) and Mask32
+    state[2] := (state[2] + c) and Mask32
+    state[3] := (state[3] + d) and Mask32
+    state[4] := (state[4] + e) and Mask32
+
+{ Adds `data` to the hash. }
+export procedure update(var h: Sha1, data: List[Byte])
+    h.total := h.total + length(data)
+    var i := 0
+    if length(h.pending) > 0 then
+        while length(h.pending) < 64 and i < length(data) do
+            add(var h.pending, data[i])
+            i := i + 1
+        if length(h.pending) < 64 then
+            return
+        let block := h.pending
+        sha1Block(var h.state, block, 0)
+        h.pending := []
+    while i + 64 <= length(data) do
+        sha1Block(var h.state, data, i)
+        i := i + 64
+    while i < length(data) do
+        add(var h.pending, data[i])
+        i := i + 1
+
+{ Adds the UTF-8 bytes of `s` to the hash. }
+export procedure update(var h: Sha1, s: String)
+    update(var h, bytes(s))
+
+{ The SHA-1 of the data so far: 20 bytes. }
+export function digest(h: Sha1): List[Byte]
+    let total := h.total
+    update(var h, shaPadding(total))
+    return wordBytes(h.state)
+
+{ The SHA-1 of `data`: 20 bytes. }
+export function sha1(data: List[Byte]): List[Byte]
+    var h := newSha1()
+    update(var h, data)
+    return digest(h)
+
+{ The SHA-1 of the UTF-8 bytes of `s`: 20 bytes. }
+export function sha1(s: String): List[Byte]
+    return sha1(bytes(s))
+
+{ The SHA-1 of `data` in 40 lower-case hex digits, as `sha1sum` writes it. }
+export function sha1Hex(data: List[Byte]): String
+    return toHex(sha1(data))
+
+{ The SHA-1 of the UTF-8 bytes of `s` in hex. }
+export function sha1Hex(s: String): String
+    return toHex(sha1(bytes(s)))
+
+{ SHA-256 before any data. }
+export function newSha256(): Sha256
+    return Sha256(
+        state: [
+            $6A09E667,
+            $BB67AE85,
+            $3C6EF372,
+            $A54FF53A,
+            $510E527F,
+            $9B05688C,
+            $1F83D9AB,
+            $5BE0CD19,
+        ],
+        pending: [],
+        total: 0,
+    )
+
+procedure sha256Block(var state: List[Integer], data: List[Byte], at: Integer)
+    let k := Sha256K
+    var w: List[Integer] := []
+    for t := 0 to 15 do
+        add(var w, word32(data, at + 4 * t))
+    for t := 16 to 63 do
+        let s0 := rotr32(w[t - 15], by: 7) xor rotr32(w[t - 15], by: 18) xor w[t - 15] shr 3
+        let s1 := rotr32(w[t - 2], by: 17) xor rotr32(w[t - 2], by: 19) xor w[t - 2] shr 10
+        add(var w, (w[t - 16] + s0 + w[t - 7] + s1) and Mask32)
+    var a := state[0]
+    var b := state[1]
+    var c := state[2]
+    var d := state[3]
+    var e := state[4]
+    var f := state[5]
+    var g := state[6]
+    var hh := state[7]
+    for t := 0 to 63 do
+        let s1 := rotr32(e, by: 6) xor rotr32(e, by: 11) xor rotr32(e, by: 25)
+        let ch := (e and f) xor ((e xor Mask32) and g)
+        let t1 := (hh + s1 + ch + k[t] + w[t]) and Mask32
+        let s0 := rotr32(a, by: 2) xor rotr32(a, by: 13) xor rotr32(a, by: 22)
+        let maj := (a and b) xor (a and c) xor (b and c)
+        let t2 := (s0 + maj) and Mask32
+        hh := g
+        g := f
+        f := e
+        e := (d + t1) and Mask32
+        d := c
+        c := b
+        b := a
+        a := (t1 + t2) and Mask32
+    state[0] := (state[0] + a) and Mask32
+    state[1] := (state[1] + b) and Mask32
+    state[2] := (state[2] + c) and Mask32
+    state[3] := (state[3] + d) and Mask32
+    state[4] := (state[4] + e) and Mask32
+    state[5] := (state[5] + f) and Mask32
+    state[6] := (state[6] + g) and Mask32
+    state[7] := (state[7] + hh) and Mask32
+
+{ Adds `data` to the hash. }
+export procedure update(var h: Sha256, data: List[Byte])
+    h.total := h.total + length(data)
+    var i := 0
+    if length(h.pending) > 0 then
+        while length(h.pending) < 64 and i < length(data) do
+            add(var h.pending, data[i])
+            i := i + 1
+        if length(h.pending) < 64 then
+            return
+        let block := h.pending
+        sha256Block(var h.state, block, 0)
+        h.pending := []
+    while i + 64 <= length(data) do
+        sha256Block(var h.state, data, i)
+        i := i + 64
+    while i < length(data) do
+        add(var h.pending, data[i])
+        i := i + 1
+
+{ Adds the UTF-8 bytes of `s` to the hash. }
+export procedure update(var h: Sha256, s: String)
+    update(var h, bytes(s))
+
+{ The SHA-256 of the data so far: 32 bytes. }
+export function digest(h: Sha256): List[Byte]
+    let total := h.total
+    update(var h, shaPadding(total))
+    return wordBytes(h.state)
+
+{ The SHA-256 of `data`: 32 bytes. }
+export function sha256(data: List[Byte]): List[Byte]
+    var h := newSha256()
+    update(var h, data)
+    return digest(h)
+
+{ The SHA-256 of the UTF-8 bytes of `s`: 32 bytes. }
+export function sha256(s: String): List[Byte]
+    return sha256(bytes(s))
+
+{ The SHA-256 of `data` in 64 lower-case hex digits, as `sha256sum` writes it. }
+export function sha256Hex(data: List[Byte]): String
+    return toHex(sha256(data))
+
+{ The SHA-256 of the UTF-8 bytes of `s` in hex. }
+export function sha256Hex(s: String): String
+    return toHex(sha256(bytes(s)))
+
+{ ------------------------------------------------------------------------ tests }
+
+{ 1000 bytes that aren't all alike: `(7 i + 3) mod 256`. }
+function sample(): List[Byte]
+    return for i := 0 to 999 do Byte((i * 7 + 3) and $FF)
+
+{ `data` cut into parts of 1, 2, 3, ... bytes, so that parts end inside and across blocks. }
+function parts(data: List[Byte]): List[List[Byte]]
+    var result: List[List[Byte]] := []
+    var at := 0
+    var size := 1
+    while at < length(data) do
+        var part: List[Byte] := []
+        while length(part) < size and at < length(data) do
+            add(var part, data[at])
+            at := at + 1
+        add(var result, part)
+        size := size + 1
+    return result
+
+{ The first `n` bytes of `data`. }
+function prefix(data: List[Byte], n: Integer): List[Byte]
+    return for i := 0 to n - 1 do data[i]
+
+test "CRC-32"
+    assert crc32("123456789") = $CBF43926
+    assert crc32("") = 0
+    assert crc32(sample()) = $17BC2A46
+    var h := newCrc32()
+    for p in parts(sample()) do
+        update(var h, p)
+    assert value(h) = $17BC2A46
+
+test "Adler-32"
+    assert adler32("Wikipedia") = $11E60398
+    assert adler32("") = 1
+    assert adler32(sample()) = $38ADEDFC
+    var h := newAdler32()
+    for p in parts(sample()) do
+        update(var h, p)
+    assert value(h) = $38ADEDFC
+
+test "FNV-1a"
+    assert fnv1a64("") = $CBF29CE484222325
+    assert fnv1a64("a") = $AF63DC4C8601EC8C
+    assert fnv1a64("abc") = $E71FA2190541574B
+    assert fnv1a64(sample()) = $93CDF9B77B086AF5
+    var h := newFnv1a64()
+    for p in parts(sample()) do
+        update(var h, p)
+    assert value(h) = $93CDF9B77B086AF5
+
+test "xxHash64"
+    assert xxHash64("") = $EF46DB3751D8E999
+    assert xxHash64("a") = $D24EC4F1A98C6E5B
+    assert xxHash64("abc") = $44BC2CF5AD770999
+    assert xxHash64("abc", seed: 1) = $BEA9CA8199328908
+    assert xxHash64("Nobody inspects the spammish repetition") = $FBCEA83C8A378BF1
+    assert xxHash64(sample()) = $5F235FA033F1A3FB
+    var h := newXxHash64()
+    for p in parts(sample()) do
+        update(var h, p)
+    assert value(h) = $5F235FA033F1A3FB
+
+test "SHA-1"
+    assert sha1Hex("") = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    assert sha1Hex("abc") = "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert sha1Hex(
+        "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+    ) = "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+    assert sha1Hex(sample()) = "4231a8a50a10fa9758db8ec71fdef855b751048a"
+    assert length(sha1("abc")) = 20
+    var h := newSha1()
+    for p in parts(sample()) do
+        update(var h, p)
+    assert toHex(digest(h)) = "4231a8a50a10fa9758db8ec71fdef855b751048a"
+
+test "SHA-256"
+    assert sha256Hex("") = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256Hex("abc") = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    assert sha256Hex(sample()) = "1e9bc38cbf860b9ec31918b065f9b52476c549a782e0e7990bed8ce3868d2371"
+    assert length(sha256("abc")) = 32
+    var h := newSha256()
+    for p in parts(sample()) do
+        update(var h, p)
+    assert toHex(digest(h)) = "1e9bc38cbf860b9ec31918b065f9b52476c549a782e0e7990bed8ce3868d2371"
+
+test "a digest leaves the hash going"
+    var h := newSha256()
+    update(var h, "ab")
+    _ := digest(h)
+    update(var h, "c")
+    assert toHex(digest(h)) = sha256Hex("abc")
+    var c := newCrc32()
+    update(var c, "1234")
+    _ := value(c)
+    update(var c, "56789")
+    assert value(c) = $CBF43926
+    var a := newAdler32()
+    var f := newFnv1a64()
+    var x := newXxHash64()
+    var s := newSha1()
+    update(var a, "1234")
+    update(var f, "1234")
+    update(var x, "1234")
+    update(var s, "1234")
+    _ := value(a)
+    _ := value(f)
+    _ := value(x)
+    _ := digest(s)
+    update(var a, "56789")
+    update(var f, "56789")
+    update(var x, "56789")
+    update(var s, "56789")
+    assert value(a) = adler32("123456789")
+    assert value(f) = fnv1a64("123456789")
+    assert value(x) = xxHash64("123456789")
+    assert digest(s) = sha1("123456789")
+
+test "a million a's"
+    let a := bytes(repeated("a", 1000))
+    var h := newSha256()
+    for i := 1 to 1000 do
+        update(var h, a)
+    assert toHex(digest(h)) = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+
+test "lengths around stripe and block edges, whole and in parts"
+    { Reference values from zlib, hashlib and the xxHash reference algorithm. }
+    let sizes: List[Integer] := [
+        3,
+        4,
+        7,
+        8,
+        31,
+        32,
+        33,
+        55,
+        56,
+        63,
+        64,
+        65,
+        100,
+    ]
+    let crcs: List[UInt32] := [
+        $6D58AF33,
+        $7ED34E62,
+        $54491CDB,
+        $E2E35978,
+        $D07F9B5B,
+        $A10E8695,
+        $6BC53502,
+        $30C94412,
+        $CB5E10B8,
+        $B7350C2A,
+        $CBD9ECF0,
+        $6D195777,
+        $AA316B09,
+    ]
+    let adlers: List[UInt32] := [
+        $0031001F,
+        $00680037,
+        $01E300A9,
+        $02C000DD,
+        $8D8F0D15,
+        $9B800DF1,
+        $AA540ED4,
+        $5D591741,
+        $751E17C5,
+        $2C4C1C25,
+        $492D1CE1,
+        $66D11DA4,
+        $AEE02E87,
+    ]
+    let fnvs: List[UInt64] := [
+        $E20B021871089E3B,
+        $2152B28811A4B579,
+        $9C6063DA7C6CAE43,
+        $247823416CAC7435,
+        $F095B4A795D4441B,
+        $A2A6BFC397B0DE25,
+        $12369F5AC18A8A72,
+        $77907A7AB3AF9553,
+        $DA15F57F535B9C55,
+        $F76870A08A75FCFB,
+        $DC73A7CB467BACA5,
+        $14328468C425F152,
+        $BFC95364374650F9,
+    ]
+    let xxs: List[UInt64] := [
+        $31D2363F52E564C9,
+        $9BB64B7D66EE9FDA,
+        $9A7B149959CE60D8,
+        $DAB99D95C6F90092,
+        $A2AA5F33CC4A6119,
+        $23C3C17EF790FD97,
+        $50A7CFC7BA588784,
+        $0A815463DD86507A,
+        $ED350C04E51A88E9,
+        $5E3E54B431C7493C,
+        $0EB64B3EF6EEB01F,
+        $A383B724B2BD12F1,
+        $A61F8D4C170FE531,
+    ]
+    let xxSeeded: List[UInt64] := [
+        $E422054A9BC43A06,
+        $1C1305B583B5E78C,
+        $76C17F70933C79ED,
+        $91981F79E1F7D960,
+        $931DF7FF3B1D1E4A,
+        $2CD9B29BF8EED6BF,
+        $DBBAC9766BB3ADF7,
+        $7EA735B2CA0325B1,
+        $0A43EF367BC699E3,
+        $4DC01BDAFE25FCBC,
+        $E90717D28B13C3E9,
+        $E75F1116C7E3C58C,
+        $7D5CA39DFCFBEACA,
+    ]
+    let sha1s := [
+        "4201de9f98cb0a9b8cf52398be7802b55d45266a",
+        "a9ca94e2a9be52cdcef145facf2bad04e553cb0b",
+        "8f61e051db8f5bfa67d8eff0c40cf868f68e70bb",
+        "cef03cc4db41ecf2c7956e8b06dc6b0b8015f260",
+        "d21a51503aa50e23029493030a1d0704a84cb2ea",
+        "64b5168088b6692cfd749ab0b699a8b5b225189b",
+        "66f198bd988723981464f3e589667631c29d174d",
+        "ddf57317ef34bfee3b6df83d359098930eb278bc",
+        "a0d492bb0fc889d0eca3bc137066ab6f4f74f369",
+        "c55856749bef509bdfe6bfebfc7bf4e793e82132",
+        "bede92be29c3874e1b54ddc77988d606fc857a8e",
+        "b05a80522b053d6dc7e0a517d0e70212c7dad11f",
+        "be7fd41586f415665d261af19613a4ba6f4346bb",
+    ]
+    let sha256s := [
+        "6ab0dba1f4f1dfbb37b4f9eeb092c09fca4900ad32bdcd147d8dde35d6c87c35",
+        "42a146d9caf95c0d29b3ea8e3574f3c47758bec2cdcb99e6f10381de77ab6d54",
+        "ab764db46a4b504f034619a51475e900366a04738693b13a742845930daf74e4",
+        "0865c1be255b33b69c4c1b7df3646cd2b7feab36f595044ab191176f1668d9ad",
+        "721f1b54dd0f746ef819ba479fcd63b6117bfbe44acc432bf0cb0a639fd41766",
+        "ab5f8b5cb9435354c7b58603592d5faf081e17ceb05f7a7c67f4b666f12ca457",
+        "90f90857a7d1aad4925c6d5edbda0abfc8270e3fe5d6da2dd5eae75009cd7609",
+        "e7313d333c272e639f790978283f9eb392e843d0f29b7016828bb1daa4aac70b",
+        "4324d65f3c103567f5589c710bc08f8523f929a9272e3af36fc968e52abc6c27",
+        "81c80242132f230c3bd41b3e63bbcff16107339549214a99614ff26664625055",
+        "39e3d7b6b5d075d37d053ad89b24b41bef4f3c29760c84447cab3f3be1882241",
+        "aacca6ff74fdbb296d165a45cecfa04e5127bc008770fbbdd48006f2d2fae95e",
+        "5a2cda2351d1cdd9dd7957e57c0b3c8522451f25b6494569b7e94388c46f0980",
+    ]
+    for i := 0 to length(sizes) - 1 do
+        let d := prefix(sample(), sizes[i])
+        assert crc32(d) = crcs[i]
+        assert adler32(d) = adlers[i]
+        assert fnv1a64(d) = fnvs[i]
+        assert xxHash64(d) = xxs[i]
+        assert xxHash64(d, seed: $FFFFFFFFFFFFFFFF) = xxSeeded[i]
+        assert sha1Hex(d) = sha1s[i]
+        assert sha256Hex(d) = sha256s[i]
+        var c := newCrc32()
+        var a := newAdler32()
+        var f := newFnv1a64()
+        var x := newXxHash64(seed: $FFFFFFFFFFFFFFFF)
+        var s1 := newSha1()
+        var s2 := newSha256()
+        for p in parts(d) do
+            update(var c, p)
+            update(var a, p)
+            update(var f, p)
+            update(var x, p)
+            update(var s1, p)
+            update(var s2, p)
+        assert value(c) = crcs[i]
+        assert value(a) = adlers[i]
+        assert value(f) = fnvs[i]
+        assert value(x) = xxSeeded[i]
+        assert toHex(digest(s1)) = sha1s[i]
+        assert toHex(digest(s2)) = sha256s[i]
+
+test "more reference vectors (RFC 3174, FIPS 180-2, zlib)"
+    let long := "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+    assert sha1Hex(long) = "a49b2446a02c645bf419f995b67091253a04a259"
+    assert sha256Hex(long) = "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
+    assert sha1Hex(repeated("01234567", 80)) = "dea356a2cddd90c7a7ecedc5ebb563934f460452"
+    let a := bytes(repeated("a", 1000))
+    var h := newSha1()
+    for i := 1 to 1000 do
+        update(var h, a)
+    assert toHex(digest(h)) = "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+    assert crc32("The quick brown fox jumps over the lazy dog") = $414FA339
+    assert adler32("abc") = $024D0127
+
+test "a string hashes as its UTF-8 bytes"
+    let s := "héllo, wörld €𝄞"
+    let b := bytes(s)
+    assert crc32(s) = crc32(b)
+    assert adler32(s) = adler32(b)
+    assert fnv1a64(s) = fnv1a64(b)
+    assert xxHash64(s, seed: 7) = xxHash64(b, seed: 7)
+    assert sha1(s) = sha1(b) and sha1Hex(s) = sha1Hex(b)
+    assert sha256(s) = sha256(b) and sha256Hex(s) = sha256Hex(b)
+    assert toHex(sha1(b)) = sha1Hex(s)
+    assert toHex(sha256(b)) = sha256Hex(s)
+    var c := newCrc32()
+    var d := newAdler32()
+    var f := newFnv1a64()
+    var x := newXxHash64(seed: 7)
+    var s1 := newSha1()
+    var s2 := newSha256()
+    for part in ["héllo, ", "wörld", "", " €𝄞"] do
+        update(var c, part)
+        update(var d, part)
+        update(var f, part)
+        update(var x, part)
+        update(var s1, part)
+        update(var s2, part)
+    assert value(c) = crc32(s)
+    assert value(d) = adler32(s)
+    assert value(f) = fnv1a64(s)
+    assert value(x) = xxHash64(s, seed: 7)
+    assert digest(s1) = sha1(s)
+    assert digest(s2) = sha256(s)
+
+test "no data is the hash of empty input"
+    let empty: List[Byte] := []
+    assert value(newCrc32()) = crc32(empty) and crc32(empty) = 0
+    assert value(newAdler32()) = adler32(empty) and adler32(empty) = 1
+    assert value(newFnv1a64()) = fnv1a64(empty)
+    assert value(newXxHash64()) = xxHash64(empty)
+    assert value(newXxHash64(seed: 1)) = xxHash64("", seed: 1)
+    assert xxHash64("", seed: 1) <> xxHash64("")
+    assert digest(newSha1()) = sha1(empty)
+    assert digest(newSha256()) = sha256(empty)
+    var h := newSha256()
+    update(var h, empty)
+    update(var h, "")
+    assert toHex(digest(h)) = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert length(sha1(empty)) = 20 and length(sha256(empty)) = 32
+
+test "every byte value counts"
+    var seen: Set[UInt32] := []
+    for i := 0 to 255 do
+        let one: List[Byte] := [Byte(i)]
+        add(var seen, crc32(one))
+    assert length(seen) = 256
+    let a: List[Byte] := [1, 2]
+    let b: List[Byte] := [2, 1]
+    assert crc32(a) <> crc32(b) and adler32(a) <> adler32(b) and fnv1a64(a) <> fnv1a64(b)
+    assert xxHash64(a) <> xxHash64(b) and sha1(a) <> sha1(b) and sha256(a) <> sha256(b)

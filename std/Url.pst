@@ -1,0 +1,516 @@
+unit Url
+
+{ URLs after RFC 3986: `parse` splits a URI reference into its parts, `toString` puts
+  them back together, `resolve` resolves a reference against a base (§5.2), and the query
+  is read and built as ordered key-value pairs (`queryParams`, `withQuery`).
+  The parts keep their percent-encoding, as written; hosts stay as written too (no IDNA),
+  IPv6 literals with their brackets. Characters outside ASCII are accepted where the RFC
+  allows a percent-encoded byte, so IRIs read as well. }
+
+uses Strings
+
+type
+    { A URI reference. `scheme` is empty for a relative reference and written in lower
+      case. `host` is `None` without an authority (`mailto:x`, `a/b`) and `Some("")` for
+      an empty one (`file:///x`); `userInfo` and `port` belong to the authority. A query
+      or fragment that is present but empty is `Some("")`. }
+    export Url = record
+        export scheme: String := ""
+        export userInfo: Option[String] := None
+        export host: Option[String] := None
+        export port: Option[Integer] := None
+        export path: String := ""
+        export query: Option[String] := None
+        export fragment: Option[String] := None
+
+    { One `key=value` of a query, decoded. }
+    export QueryParam = record
+        export key: String
+        export value: String
+
+const
+    MaxPort = 65535
+
+{ ----------------------------------------------------------------- characters }
+
+function isAlpha(b: Integer): Boolean
+    return (b >= ord('a') and b <= ord('z')) or (b >= ord('A') and b <= ord('Z'))
+
+function isDigitByte(b: Integer): Boolean
+    return b >= ord('0') and b <= ord('9')
+
+function isHexByte(b: Integer): Boolean
+    return isDigitByte(b) or (b >= ord('a') and b <= ord('f')) or (b >= ord('A') and b <= ord('F'))
+
+function hexValue(b: Integer): Integer
+    if isDigitByte(b) then
+        return b - ord('0')
+    if b >= ord('a') and b <= ord('f') then
+        return b - ord('a') + 10
+    return b - ord('A') + 10
+
+{ RFC 3986's unreserved characters: letters, digits, `-`, `.`, `_` and `~`. }
+function isUnreserved(b: Integer): Boolean
+    return isAlpha(b) or isDigitByte(b) or b = ord('-') or b = ord('.') or b = ord('_') or b = ord('~')
+
+function isSubDelim(b: Integer): Boolean
+    return b = ord('!') or b = ord('$') or b = ord('&') or b = ord('\'') or b = ord('(') or b = ord(')') or b = ord('*') or b = ord('+') or b = ord(',') or b = ord(';') or b = ord('=')
+
+{ Whether byte `b` may stand in a part, `extra` holding the characters it allows besides
+  the unreserved ones and the sub-delimiters. Bytes of characters outside ASCII are
+  allowed everywhere. }
+function allowedIn(b: Integer, extra: String): Boolean
+    if b >= $80 or isUnreserved(b) or isSubDelim(b) then
+        return true
+    for c in extra do
+        if ord(c) = b then
+            return true
+    return false
+
+{ `what`, with where: the offset in characters. }
+function failure(text: String, at: Integer, what: String): String
+    return "{what} at offset {charCount(slice(text, 0, at))}"
+
+{ Checks the bytes from `i` up to `stop` of `text` against `allowedIn(b, extra)`, and its
+  percent escapes. }
+function checkPart(
+    text: String,
+    bs: List[Byte],
+    i,
+    stop: Integer,
+    extra: String,
+    what: String,
+): Result[Integer, String]
+    while i < stop do
+        let b := Integer(bs[i])
+        if b = ord('%') then
+            if i + 2 >= stop then
+                return Err(failure(text, i, what: "a '%' without two hex digits in the {what}"))
+            if not isHexByte(Integer(bs[i + 1])) or not isHexByte(Integer(bs[i + 2])) then
+                return Err(failure(text, i, what: "a '%' without two hex digits in the {what}"))
+            i := i + 3
+        else if not allowedIn(b, extra) then
+            let c := slice(text, i, i + 1)
+            return Err(failure(text, i, what: "'{c}' isn't allowed in the {what}"))
+        else
+            i := i + 1
+    return Ok(stop)
+
+{ The offset of the first of the bytes in `stops` from `i` on, else `stop`. }
+function findAny(bs: List[Byte], i, stop: Integer, stops: String): Integer
+    while i < stop do
+        for c in stops do
+            if Integer(bs[i]) = ord(c) then
+                return i
+        i := i + 1
+    return stop
+
+{ ----------------------------------------------------------------- parsing }
+
+{ Reads the authority between `start` and `stop` into `u`. }
+function authority(
+    text: String,
+    bs: List[Byte],
+    start,
+    stop: Integer,
+    var u: Url,
+): Result[Integer, String]
+    var hostStart := start
+    let at := findAny(bs, start, stop, stops: "@")
+    if at < stop then
+        _ := try checkPart(text, bs, start, at, extra: ":", what: "user info")
+        u.userInfo := Some(slice(text, start, at))
+        hostStart := at + 1
+    var hostStop := stop
+    if hostStart < stop and Integer(bs[hostStart]) = ord('[') then
+        let close := findAny(bs, hostStart, stop, stops: "]")
+        if close = stop then
+            return Err(failure(text, hostStart, what: "an IP literal without its ']'"))
+        _ := try checkPart(text, bs, hostStart + 1, close, extra: ":", what: "IP literal")
+        if close = hostStart + 1 then
+            return Err(failure(text, hostStart, what: "an empty IP literal"))
+        hostStop := close + 1
+        if hostStop < stop and Integer(bs[hostStop]) <> ord(':') then
+            return Err(failure(text, hostStop, what: "expected ':' after the IP literal"))
+    else
+        hostStop := findAny(bs, hostStart, stop, stops: ":")
+        _ := try checkPart(text, bs, hostStart, hostStop, extra: "", what: "host")
+    u.host := Some(slice(text, hostStart, hostStop))
+    if hostStop < stop then
+        { The port, after the ':'; an empty one is as none. }
+        var port := 0
+        var i := hostStop + 1
+        while i < stop do
+            let b := Integer(bs[i])
+            if not isDigitByte(b) then
+                return Err(failure(text, i, what: "the port can only hold digits"))
+            port := port * 10 + b - ord('0')
+            if port > MaxPort then
+                return Err(failure(text, hostStop + 1, what: "a port above {MaxPort}"))
+            i := i + 1
+        if stop > hostStop + 1 then
+            u.port := Some(port)
+    return Ok(stop)
+
+{ The URI reference `text` (RFC 3986 §4.1): an absolute URL such as
+  `https://user@example.com:8080/a/b?x=1#top`, or a relative reference such as
+  `../a?b`, `//host/p` or `#frag`. Each part is checked for the characters it may hold
+  and for well-formed percent escapes; the error says what was wrong and at which
+  character offset. A port above 65535 is an error. }
+export function parse(text: String): Result[Url, String]
+    let bs := bytes(text)
+    let size := length(bs)
+    var u := Url()
+    var i := 0
+    { A scheme is the text before a ':' that comes before any '/', '?' or '#'. }
+    let colon := findAny(bs, 0, size, stops: ":/?#")
+    if colon < size and Integer(bs[colon]) = ord(':') then
+        if colon = 0 or not isAlpha(Integer(bs[0])) then
+            return Err(failure(text, 0, what: "a scheme must start with a letter"))
+        for k := 1 to colon - 1 do
+            let b := Integer(bs[k])
+            if not isAlpha(b) and not isDigitByte(b) and b <> ord('+') and b <> ord('-') and b <> ord('.') then
+                return Err(failure(
+                    text,
+                    k,
+                    what: "'{slice(text, k, k + 1)}' isn't allowed in the scheme",
+                ))
+        u.scheme := lowerCase(slice(text, 0, colon))
+        i := colon + 1
+    if i + 1 < size and Integer(bs[i]) = ord('/') and Integer(bs[i + 1]) = ord('/') then
+        let stop := findAny(bs, i + 2, size, stops: "/?#")
+        _ := try authority(text, bs, i + 2, stop, var u)
+        i := stop
+    let pathStop := findAny(bs, i, size, stops: "?#")
+    _ := try checkPart(text, bs, i, pathStop, extra: ":@/", what: "path")
+    u.path := slice(text, i, pathStop)
+    i := pathStop
+    if i < size and Integer(bs[i]) = ord('?') then
+        let stop := findAny(bs, i + 1, size, stops: "#")
+        _ := try checkPart(text, bs, i + 1, stop, extra: ":@/?", what: "query")
+        u.query := Some(slice(text, i + 1, stop))
+        i := stop
+    if i < size then
+        _ := try checkPart(text, bs, i + 1, size, extra: ":@/?", what: "fragment")
+        u.fragment := Some(slice(text, i + 1, size))
+    return Ok(u)
+
+{ Whether `u` has a scheme, as an absolute URL has. }
+export function isAbsolute(u: Url): Boolean
+    return u.scheme <> ""
+
+{ The URL as text (RFC 3986 §5.3): the parts as they are, with the delimiters that
+  separate them. }
+export function toString(u: Url): String
+    var parts: List[String] := []
+    if u.scheme <> "" then
+        add(var parts, "{u.scheme}:")
+    if u.host is Some(h) then
+        add(var parts, "//")
+        if u.userInfo is Some(ui) then
+            add(var parts, "{ui}@")
+        add(var parts, h)
+        if u.port is Some(p) then
+            add(var parts, ":{p}")
+    add(var parts, u.path)
+    if u.query is Some(q) then
+        add(var parts, "?{q}")
+    if u.fragment is Some(f) then
+        add(var parts, "#{f}")
+    return join(parts)
+
+{ ----------------------------------------------------------------- resolving }
+
+{ The path `input` without its `.` and `..` segments (RFC 3986 §5.2.4). }
+function removeDotSegments(input: String): String
+    var output: List[String] := []
+    while input <> "" do
+        if startsWith(input, prefix: "../") then
+            input := slice(input, 3, byteLen(input))
+        else if startsWith(input, prefix: "./") then
+            input := slice(input, 2, byteLen(input))
+        else if startsWith(input, prefix: "/./") then
+            input := slice(input, 2, byteLen(input))
+        else if input = "/." then
+            input := "/"
+        else if startsWith(input, prefix: "/../") or input = "/.." then
+            input := if input = "/.." then "/" else slice(input, 3, byteLen(input))
+            if length(output) > 0 then
+                removeLast(var output)
+        else if input = "." or input = ".." then
+            input := ""
+        else
+            { The first segment, with its leading '/' if it has one. }
+            let next := getOr(pos(input, sub: "/", start: 1), byteLen(input))
+            add(var output, slice(input, 0, next))
+            input := slice(input, next, byteLen(input))
+    return join(output)
+
+{ The reference's path appended to the base's directory (RFC 3986 §5.2.3). }
+function merge(base: Url, path: String): String
+    if base.host.isSome() and base.path = "" then
+        return "/{path}"
+    var last := -1
+    var start := 0
+    while start < byteLen(base.path) do
+        case pos(base.path, sub: "/", start: start) of
+            Some(at):
+                last := at
+                start := at + 1
+            None:
+                break
+    return "{slice(base.path, 0, last + 1)}{path}"
+
+{ The reference `reference` resolved against `base`, which should be absolute (RFC 3986 §5.2.2):
+  what a link `reference` in the document at `base` points to. }
+export function resolve(base: Url, reference: Url): Url
+    let r := reference
+    var t := Url()
+    if r.scheme <> "" then
+        t := r
+        t.path := removeDotSegments(r.path)
+        return t
+    if r.host.isSome() then
+        t := r
+        t.path := removeDotSegments(r.path)
+    else
+        t.userInfo := base.userInfo
+        t.host := base.host
+        t.port := base.port
+        if r.path = "" then
+            t.path := base.path
+            t.query := if r.query.isSome() then r.query else base.query
+        else
+            if startsWith(r.path, prefix: "/") then
+                t.path := removeDotSegments(r.path)
+            else
+                t.path := removeDotSegments(merge(base, path: r.path))
+            t.query := r.query
+    t.scheme := base.scheme
+    t.fragment := r.fragment
+    return t
+
+{ The reference `reference`, as text, resolved against `base`: `resolve(base, "../a?b")`;
+  an error if it doesn't parse. }
+export function resolve(base: Url, reference: String): Result[Url, String]
+    let r := try parse(reference)
+    return Ok(resolve(base, reference: r))
+
+{ ----------------------------------------------------------------- queries }
+
+function hexDigit(n: Integer): Byte
+    return Byte(if n < 10 then ord('0') + n else ord('A') + n - 10)
+
+{ `s` percent-decoded, with `+` as a space when `form`. A `%` without two hex digits
+  stays as it is; bytes that aren't UTF-8 become U+FFFD. }
+function decode(s: String, form: Boolean): String
+    if pos(s, sub: "%").isNone() and (not form or pos(s, sub: "+").isNone()) then
+        return s
+    let bs := bytes(s)
+    var out: List[Byte] := []
+    var i := 0
+    while i < length(bs) do
+        let b := Integer(bs[i])
+        if b = ord('%') and i + 2 < length(bs) and isHexByte(Integer(bs[i + 1])) and isHexByte(Integer(bs[i + 2])) then
+            add(var out, Byte(hexValue(Integer(bs[i + 1])) * 16 + hexValue(Integer(bs[i + 2]))))
+            i := i + 3
+        else
+            add(var out, if form and b = ord('+') then Byte(ord(' ')) else bs[i])
+            i := i + 1
+    return fromBytes(out)
+
+{ `s` percent-encoded for a query's key or value in form style: unreserved characters
+  stay, a space becomes `+`, every other byte of its UTF-8 becomes `%XX`. }
+function encodeForm(s: String): String
+    var out: List[Byte] := []
+    for b in bytes(s) do
+        if isUnreserved(Integer(b)) then
+            add(var out, b)
+        else if Integer(b) = ord(' ') then
+            add(var out, Byte(ord('+')))
+        else
+            add(var out, Byte(ord('%')))
+            add(var out, hexDigit(Integer(b) div 16))
+            add(var out, hexDigit(Integer(b) mod 16))
+    return fromBytes(out)
+
+{ The `key=value` pairs of `query` (without its `?`), separated by `&`, in their order
+  and decoded as HTML forms encode them (`+` is a space). A pair without `=` has an
+  empty value; empty pairs are left out. }
+export function parseQuery(query: String): List[QueryParam]
+    var params: List[QueryParam] := []
+    if query = "" then
+        return params
+    for part in split(query, sep: "&") do
+        if part <> "" then
+            case pos(part, sub: "=") of
+                Some(at):
+                    let key := decode(slice(part, 0, at), form: true)
+                    add(var params, QueryParam(key: key, value: decode(slice(part, at + 1, byteLen(part)), form: true)))
+                None:
+                    add(var params, QueryParam(key: decode(part, form: true), value: ""))
+    return params
+
+{ The query (without `?`) for `params`, in their order: `key=value` joined with `&`,
+  encoded as HTML forms do (a space as `+`, all but the unreserved characters as
+  `%XX`). }
+export function buildQuery(params: List[QueryParam]): String
+    let parts := for p in params do "{encodeForm(p.key)}={encodeForm(p.value)}"
+    return join(parts, sep: "&")
+
+{ The pairs of `u`'s query (see `parseQuery`); none without a query. }
+export function queryParams(u: Url): List[QueryParam]
+    if u.query is Some(q) then
+        return parseQuery(q)
+    return []
+
+{ The value of the first pair of `u`'s query with key `key`. }
+export function queryValue(u: Url, key: String): Option[String]
+    for p in queryParams(u) do
+        if p.key = key then
+            return Some(p.value)
+    return None
+
+{ `u` with its query built from `params` (see `buildQuery`), or without a query when
+  `params` is empty. }
+export function withQuery(u: Url, params: List[QueryParam]): Url
+    u.query := if length(params) = 0 then None else Some(buildQuery(params))
+    return u
+
+{ ----------------------------------------------------------------------- tests }
+
+{ `s` parsed and written back, or the error. }
+function roundTrip(s: String): String
+    case parse(s) of
+        Ok(u):
+            return toString(u)
+        Err(e):
+            return "error: {e}"
+
+function resolved(reference: String): String
+    let base := parse("http://a/b/c/d;p?q").get()
+    return toString(resolve(base, reference).get())
+
+test "parse splits the parts"
+    let u := parse("HTTPS://user:pw@Example.com:8080/a/b%20c?x=1&y#top").get()
+    assert u.scheme = "https" and u.userInfo = Some("user:pw") and u.host = Some("Example.com")
+    assert u.port = Some(8080) and u.path = "/a/b%20c" and u.query = Some("x=1&y")
+    assert u.fragment = Some("top") and isAbsolute(u)
+    let m := parse("mailto:someone@example.com").get()
+    assert m.host.isNone() and m.path = "someone@example.com" and m.query.isNone()
+    let f := parse("file:///etc/hosts").get()
+    assert f.host = Some("") and f.path = "/etc/hosts"
+    let v6 := parse("http://[2001:db8::7]:80/c=GB?objectClass?one").get()
+    assert v6.host = Some("[2001:db8::7]") and v6.port = Some(80) and v6.query = Some("objectClass?one")
+    let rel := parse("../a?b").get()
+    assert not isAbsolute(rel) and rel.path = "../a" and rel.query = Some("b")
+    let empty := parse("http://h:/?#").get()
+    assert empty.port.isNone() and empty.path = "/" and empty.query = Some("") and empty.fragment = Some("")
+    assert parse("").get() = Url()
+
+test "toString writes the parts back"
+    assert roundTrip("https://user:pw@example.com:8080/a/b%20c?x=1&y#top") = "https://user:pw@example.com:8080/a/b%20c?x=1&y#top"
+    assert roundTrip("urn:isbn:0451450523") = "urn:isbn:0451450523"
+    assert roundTrip("ldap://[2001:db8::7]/c=GB?objectClass?one") = "ldap://[2001:db8::7]/c=GB?objectClass?one"
+    assert roundTrip("//host/p") = "//host/p" and roundTrip("#f") = "#f" and roundTrip("http://h:/") = "http://h/"
+    assert roundTrip("http://ünïcode.example/päth") = "http://ünïcode.example/päth"
+    let built := Url(scheme: "https", host: Some("example.com"), path: "/search")
+    assert toString(withQuery(built, [QueryParam(key: "q", value: "a b&c")])) = "https://example.com/search?q=a+b%26c"
+
+test "parse errors"
+    assert roundTrip("1http://x") = "error: a scheme must start with a letter at offset 0"
+    assert roundTrip("ht tp://x") = "error: ' ' isn't allowed in the scheme at offset 2"
+    assert roundTrip("http://a b/") = "error: ' ' isn't allowed in the host at offset 8"
+    assert roundTrip("http://h/a b") = "error: ' ' isn't allowed in the path at offset 10"
+    assert roundTrip("http://h/%zz") = "error: a '%' without two hex digits in the path at offset 9"
+    assert roundTrip("http://h/%4") = "error: a '%' without two hex digits in the path at offset 9"
+    assert roundTrip("http://h:8x/") = "error: the port can only hold digits at offset 10"
+    assert roundTrip("http://h:65536/") = "error: a port above 65535 at offset 9"
+    assert roundTrip("http://[::1/") = "error: an IP literal without its ']' at offset 7"
+    assert roundTrip("http://[::1]x/") = "error: expected ':' after the IP literal at offset 12"
+    assert roundTrip("http://h/?a#b#c") = "error: '#' isn't allowed in the fragment at offset 13"
+    assert roundTrip("http://a@b@c/") = "error: '@' isn't allowed in the host at offset 10"
+
+test "resolve: the normal examples of RFC 3986 5.4.1"
+    assert resolved("g:h") = "g:h"
+    assert resolved("g") = "http://a/b/c/g"
+    assert resolved("./g") = "http://a/b/c/g"
+    assert resolved("g/") = "http://a/b/c/g/"
+    assert resolved("/g") = "http://a/g"
+    assert resolved("//g") = "http://g"
+    assert resolved("?y") = "http://a/b/c/d;p?y"
+    assert resolved("g?y") = "http://a/b/c/g?y"
+    assert resolved("#s") = "http://a/b/c/d;p?q#s"
+    assert resolved("g#s") = "http://a/b/c/g#s"
+    assert resolved("g?y#s") = "http://a/b/c/g?y#s"
+    assert resolved(";x") = "http://a/b/c/;x"
+    assert resolved("g;x") = "http://a/b/c/g;x"
+    assert resolved("g;x?y#s") = "http://a/b/c/g;x?y#s"
+    assert resolved("") = "http://a/b/c/d;p?q"
+    assert resolved(".") = "http://a/b/c/"
+    assert resolved("./") = "http://a/b/c/"
+    assert resolved("..") = "http://a/b/"
+    assert resolved("../") = "http://a/b/"
+    assert resolved("../g") = "http://a/b/g"
+    assert resolved("../..") = "http://a/"
+    assert resolved("../../") = "http://a/"
+    assert resolved("../../g") = "http://a/g"
+
+test "resolve: the abnormal examples of RFC 3986 5.4.2"
+    assert resolved("../../../g") = "http://a/g"
+    assert resolved("../../../../g") = "http://a/g"
+    assert resolved("/./g") = "http://a/g"
+    assert resolved("/../g") = "http://a/g"
+    assert resolved("g.") = "http://a/b/c/g."
+    assert resolved(".g") = "http://a/b/c/.g"
+    assert resolved("g..") = "http://a/b/c/g.."
+    assert resolved("..g") = "http://a/b/c/..g"
+    assert resolved("./../g") = "http://a/b/g"
+    assert resolved("./g/.") = "http://a/b/c/g/"
+    assert resolved("g/./h") = "http://a/b/c/g/h"
+    assert resolved("g/../h") = "http://a/b/c/h"
+    assert resolved("g;x=1/./y") = "http://a/b/c/g;x=1/y"
+    assert resolved("g;x=1/../y") = "http://a/b/c/y"
+    assert resolved("g?y/./x") = "http://a/b/c/g?y/./x"
+    assert resolved("g?y/../x") = "http://a/b/c/g?y/../x"
+    assert resolved("g#s/./x") = "http://a/b/c/g#s/./x"
+    assert resolved("g#s/../x") = "http://a/b/c/g#s/../x"
+    assert resolved("http:g") = "http:g"
+
+test "resolve against a base without a path"
+    let base := parse("http://example.com").get()
+    assert toString(resolve(base, "a/b").get()) = "http://example.com/a/b"
+    assert resolve(base, "a b").isErr()
+
+test "query pairs"
+    let u := parse("http://h/?a=1&b=x+y%2Bz&a=2&flag&&c=%C3%A9").get()
+    let ps := queryParams(u)
+    assert length(ps) = 5
+    assert ps[0] = QueryParam(key: "a", value: "1") and ps[1] = QueryParam(key: "b", value: "x y+z")
+    assert ps[3] = QueryParam(key: "flag", value: "") and ps[4].value = "é"
+    assert queryValue(u, key: "a") = Some("1") and queryValue(u, key: "zz").isNone()
+    assert buildQuery([QueryParam(key: "é k", value: "a/b=c~")]) = "%C3%A9+k=a%2Fb%3Dc~"
+    assert parseQuery(buildQuery(ps)) = ps
+    assert parseQuery("bad=%zz%4") = [QueryParam(key: "bad", value: "%zz%4")]
+    assert withQuery(u, []).query.isNone() and queryParams(parse("http://h/").get()) = []
+
+test "empty and edge inputs"
+    assert not isAbsolute(Url()) and toString(Url()) = ""
+    assert parseQuery("") = [] and buildQuery([]) = "" and parseQuery("&&") = []
+    assert parseQuery("=v") = [QueryParam(key: "", value: "v")] and parseQuery("k=") = [QueryParam(key: "k", value: "")]
+    assert parseQuery("a=b=c") = [QueryParam(key: "a", value: "b=c")]
+    assert queryValue(parse("http://h/").get(), key: "a").isNone()
+    let u := parse("x+y-z.1:rest").get()
+    assert u.scheme = "x+y-z.1" and u.path = "rest"
+    assert parse("http://h:0/").get().port = Some(0) and parse("http://h:65535/").get().port = Some(65535)
+    assert parse("http://[]/").isErr() and parse(":x").isErr()
+    assert parse("http://u@h").get().userInfo = Some("u") and parse("http://@h").get().userInfo = Some("")
+    assert parse("a/b:c").get().path = "a/b:c" and parse("?q").get().query = Some("q")
+
+test "resolve keeps the reference's authority and drops dot segments"
+    let base := parse("http://u@a:81/b/c?q#f").get()
+    assert toString(resolve(base, "//other/./x/../y").get()) = "http://other/y"
+    assert toString(resolve(base, "").get()) = "http://u@a:81/b/c?q"
+    assert toString(resolve(base, "HTTPS://Z/a/./b").get()) = "https://Z/a/b"
+    let r := parse("../d").get()
+    assert toString(resolve(base, reference: r)) = "http://u@a:81/d"
