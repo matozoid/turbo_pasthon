@@ -481,9 +481,11 @@ element by element, as their `=` is.
   `Hashable`, as records whose fields are already are (§4.4); a record with its own
   `equals` still needs its own `hash`.
 
+## Closed
+
 ### #66 Are a library's raw C declarations exported?
 
-library · reported 2026-12-06, while writing `Zlib`, `Regex` and `Archive` (#45, #47, #53)
+library · reported 2026-12-06, while writing `Zlib`, `Regex` and `Archive` (#45, #47, #53) · fixed in COMMIT
 
 §10.1 says a library's C declarations are exported, raw, as `LibC`'s are, but `Curl`,
 `Cairo`, `Zlib`, `Regex` and `Archive` keep theirs private and export a safe API, while
@@ -496,12 +498,11 @@ private declarations in the safe unit.
   Exceptions are units that exist to give other units C: `LibC` for std, and
   `lib/gtk3`'s `Glib`, `GObject`, `GdkPixbuf` and `Gdk` for `Gtk`. To do: §10.1 says
   so, and units exporting raw declarations otherwise stop.
-
-## Closed
+- Done: the units already did so (one unit per `.so`, C declarations private except `LibC` and `lib/gtk3`'s helpers); §10.1 now says it.
 
 ### #67 `1.0e20` prints as `1e+e.00` under valgrind
 
-bug · reported 2026-12-06 · fixed in COMMIT
+bug · reported 2026-12-06 · fixed in cb295fe
 
 `writeln(1.0e20)` prints `1.0e+20`, but under valgrind `1e+e.00`; v0.8 does the same.
 `rtRealToStr` tries `%.1g` (`1e+20`), finds the exponent and inserts `.0`; under
