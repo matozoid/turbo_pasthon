@@ -1,0 +1,225 @@
+unit SvgPath
+
+{ The path data of SVG (the `d` attribute of a `path`, SVG 1.1 §8.3) as Cairo paths:
+  moveto, lineto, horizontal and vertical lineto, closepath, cubic and quadratic Bézier
+  curves with their shorthands (S, T), each absolute (upper case) or relative (lower
+  case). Elliptical arcs (A) are drawn as straight lines to their end. Numbers may be
+  run together as SVG allows (`1.5.5`, `1-2`). Text that isn't path data ends the
+  path there. }
+
+uses Strings, Cairo
+
+type
+    Scanner = record
+        text: String
+        data: List[Byte]
+        at: Integer := 0
+
+function isDigit(b: Byte): Boolean
+    return b >= 48 and b <= 57
+
+procedure skipSeparators(var sc: Scanner)
+    while sc.at < length(sc.data) do
+        let b := sc.data[sc.at]
+        if b = 32 or b = 44 or b = 9 or b = 10 or b = 13 then
+            inc(var sc.at)
+        else
+            return
+
+{ The next number, if one comes next. }
+function number(var sc: Scanner): Option[Real]
+    skipSeparators(var sc)
+    let n := length(sc.data)
+    let start := sc.at
+    var i := sc.at
+    if i < n and (sc.data[i] = 45 or sc.data[i] = 43) then
+        inc(var i)
+    var digits := false
+    while i < n and isDigit(sc.data[i]) do
+        inc(var i)
+        digits := true
+    if i < n and sc.data[i] = 46 then
+        inc(var i)
+        while i < n and isDigit(sc.data[i]) do
+            inc(var i)
+            digits := true
+    if not digits then
+        return None
+    if i < n and (sc.data[i] = 101 or sc.data[i] = 69) then
+        var j := i + 1
+        if j < n and (sc.data[j] = 45 or sc.data[j] = 43) then
+            inc(var j)
+        if j < n and isDigit(sc.data[j]) then
+            while j < n and isDigit(sc.data[j]) do
+                inc(var j)
+            i := j
+    sc.at := i
+    if parseReal(slice(sc.text, start, i)) is Ok(v) then
+        return Some(v)
+    return None
+
+{ Adds the path `d` to the current path of `s`, its units those of the surface's user
+  space (scale and translate first to place an icon). }
+export procedure appendSvgPath(s: ref Surface, d: String)
+    var sc := Scanner(text: d, data: bytes(d))
+    var command: Byte := 0
+    var x := 0.0
+    var y := 0.0
+    var startX := 0.0
+    var startY := 0.0
+    { the last control point, for S and T }
+    var cx := 0.0
+    var cy := 0.0
+    var lastCurve: Byte := 0
+    while true do
+        skipSeparators(var sc)
+        if sc.at >= length(sc.data) then
+            return
+        let b := sc.data[sc.at]
+        if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) then
+            command := b
+            inc(var sc.at)
+            if b = 90 or b = 122 then
+                { Z }
+                closePath(s)
+                x := startX
+                y := startY
+                lastCurve := 0
+                continue
+        else if command = 0 then
+            return
+        let rel := command >= 97
+        let upper := if rel then command - 32 else command
+        let ox := if rel then x else 0.0
+        let oy := if rel then y else 0.0
+        if upper = 77 or upper = 76 or upper = 84 then
+            { M, L, T: a point }
+            let px := number(var sc)
+            let py := number(var sc)
+            if px.isNone() or py.isNone() then
+                return
+            let nx := ox + px.get()
+            let ny := oy + py.get()
+            if upper = 77 then
+                moveTo(s, nx, ny)
+                startX := nx
+                startY := ny
+                { further pairs are lineto }
+                command := if rel then 108 else 76
+                lastCurve := 0
+            else if upper = 76 then
+                lineTo(s, nx, ny)
+                lastCurve := 0
+            else
+                let qx := if lastCurve = 81 then 2.0 * x - cx else x
+                let qy := if lastCurve = 81 then 2.0 * y - cy else y
+                curveTo(
+                    s,
+                    x + 2.0 / 3.0 * (qx - x),
+                    y + 2.0 / 3.0 * (qy - y),
+                    nx + 2.0 / 3.0 * (qx - nx),
+                    ny + 2.0 / 3.0 * (qy - ny),
+                    nx,
+                    ny,
+                )
+                cx := qx
+                cy := qy
+                lastCurve := 81
+            x := nx
+            y := ny
+        else if upper = 72 or upper = 86 then
+            { H, V }
+            let v := number(var sc)
+            if v.isNone() then
+                return
+            if upper = 72 then
+                x := (if rel then x else 0.0) + v.get()
+            else
+                y := (if rel then y else 0.0) + v.get()
+            lineTo(s, x, y)
+            lastCurve := 0
+        else if upper = 67 or upper = 83 or upper = 81 then
+            { C, S, Q }
+            let count := if upper = 67 then 6 else 4
+            var values: List[Real] := []
+            while length(values) < count do
+                let v := number(var sc)
+                if v.isNone() then
+                    return
+                add(var values, v.get())
+            if upper = 67 then
+                let x1 := ox + values[0]
+                let y1 := oy + values[1]
+                cx := ox + values[2]
+                cy := oy + values[3]
+                let nx := ox + values[4]
+                let ny := oy + values[5]
+                curveTo(s, x1, y1, cx, cy, nx, ny)
+                x := nx
+                y := ny
+                lastCurve := 67
+            else if upper = 83 then
+                let x1 := if lastCurve = 67 then 2.0 * x - cx else x
+                let y1 := if lastCurve = 67 then 2.0 * y - cy else y
+                cx := ox + values[0]
+                cy := oy + values[1]
+                let nx := ox + values[2]
+                let ny := oy + values[3]
+                curveTo(s, x1, y1, cx, cy, nx, ny)
+                x := nx
+                y := ny
+                lastCurve := 67
+            else
+                let qx := ox + values[0]
+                let qy := oy + values[1]
+                let nx := ox + values[2]
+                let ny := oy + values[3]
+                curveTo(
+                    s,
+                    x + 2.0 / 3.0 * (qx - x),
+                    y + 2.0 / 3.0 * (qy - y),
+                    nx + 2.0 / 3.0 * (qx - nx),
+                    ny + 2.0 / 3.0 * (qy - ny),
+                    nx,
+                    ny,
+                )
+                cx := qx
+                cy := qy
+                x := nx
+                y := ny
+                lastCurve := 81
+        else if upper = 65 then
+            { A: rx ry rotation large-arc sweep x y, drawn straight }
+            var values: List[Real] := []
+            while length(values) < 7 do
+                let v := number(var sc)
+                if v.isNone() then
+                    return
+                add(var values, v.get())
+            x := ox + values[5]
+            y := oy + values[6]
+            lineTo(s, x, y)
+            lastCurve := 0
+        else
+            return
+
+test "a square path fills its square"
+    let s := newSurface(20, 20, scale: 1)
+    clear(s, $FFFFFF)
+    newPath(s)
+    appendSvgPath(s, "M2 2h10v10H2z")
+    setColor(s, $000000)
+    fill(s)
+    assert pixel(s, 6, y: 6) = $000000 and pixel(s, 15, y: 15) = $FFFFFF
+
+test "relative commands, curves and numbers run together"
+    let s := newSurface(20, 20, scale: 1)
+    clear(s, $FFFFFF)
+    newPath(s)
+    appendSvgPath(s, "m2,2l10,0c0,0 0,5 0,10s0,0-10,0q0-5 0-10z")
+    setColor(s, $000000)
+    fill(s)
+    assert pixel(s, 6, y: 6) = $000000 and pixel(s, 16, y: 16) = $FFFFFF
+    newPath(s)
+    appendSvgPath(s, "M1.5.5L3-2 nonsense")
+    appendSvgPath(s, "")
