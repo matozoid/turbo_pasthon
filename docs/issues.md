@@ -598,7 +598,7 @@ named `OS`. Once a release has #74: declare `argv` in `Env` (`external "pst"`), 
 
 ### #76 The runtime's C calls and `LibC`, per target
 
-code generator, library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in COMMIT
+code generator, library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in 8fe5c87
 
 The generated code calls glibc-only functions: `strverscmp` (write it in Pasthon),
 `dprintf` and `write` for panics (`_write` on Windows, a board stub on newlib),
