@@ -454,6 +454,39 @@ loaded dynamically; a fully static executable would need another libc, such as m
 and which relocations are supported first. Then drop the non-goal from SPEC §1 and the
 sentence in §10.1.
 
+### #71 Investigate: which std units every platform can have
+
+language, library · request · reported 2026-12-07 by the user
+
+std is written for Linux with glibc: LibC's records are glibc's, the runtime calls GNU
+functions (`dprintf`, `strverscmp`, `newlocale`/`uselocale`, `sigaltstack`), and units
+like `OS`, `Net`, `Terminal`, `Sources` and `Time` assume POSIX. Scan the platforms
+Pasthon may target, and define the set of std units that works on all of them, and
+which units, or parts of units, only some platforms have.
+
+Platforms: Linux (glibc, and musl), Windows, macOS, iOS, Android (bionic), embedded ARM
+and RISC-V (newlib, bare metal or an RTOS), and possibly WebAssembly (WASI, and the
+browser) and the BSDs.
+
+For each, find out:
+
+- **What is there:** files and directories, processes and their arguments and
+  environment, clocks and time zones, sockets, a terminal, threads, signals, a locale,
+  a heap (how big), standard input and output. Which C library, and which of the C
+  functions the runtime calls it has.
+- **What a unit's API can promise everywhere:** `IO` without a console (Android, iOS,
+  embedded), `OS.args()` without a command line, `Time` without a clock (bare
+  metal), paths with drive letters (Windows) or inside a sandbox (iOS).
+- **How a unit is split:** one unit whose platform files (`X.T.pst`, §3.5) give the
+  same API everywhere; a core unit plus a hosted one; or a unit some targets lack, an
+  `E0102` at `uses` there, so a program that needs it fails to compile, not to run.
+
+Result: a table of units by platform, the rule that decides where a new unit belongs,
+and issues for the changes: platform files for `LibC` (which can differ per target, as
+#66 keeps raw C private), a per-target table for the runtime's C calls, and the moves
+between units. Related: #34 (building for other targets), #57 (a multiplatform UI,
+which asks the same of the UI), #70 (static linking, which newlib and iOS need).
+
 ## Closed
 
 ### #63 `Array[T, N]` in C memory
