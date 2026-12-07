@@ -411,35 +411,6 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
 
-### #73 `OAuth2`: an OAuth 2.0 client, for desktop programs and services
-
-library · request · reported 2026-12-07 by the user, for DiD
-
-DiD will need to sign in to services. A unit, `OAuth2` in `lib/oauth2`, written in
-Pasthon on `Curl`, that gets and keeps access tokens:
-
-- **Authorization code with PKCE** (RFC 7636, RFC 8252 for native apps): opens the
-  system browser at the authorization URL, takes the redirect on a loopback port
-  (`http://127.0.0.1:PORT/`, `Net.listen`), checks `state`, exchanges the code.
-- **Device authorization** (RFC 8628): a code for the user to enter elsewhere, polled
-  until granted; for programs without a browser at hand.
-- **Client credentials**, for services.
-- **Refresh tokens**: an access token is renewed before it expires, and a request
-  that comes back 401 is tried once more with a new one.
-- **Discovery** from `/.well-known/openid-configuration` (RFC 8414), so a provider is
-  set up by its issuer URL. ID token checking (OpenID Connect) needs signatures:
-  after #48.
-
-Tokens are values the program keeps (a file of its own, or the desktop's secret store
-later); they never go into logs or `toString`.
-
-Needs first, each worth an issue of its own when this starts: `Curl` sending a body
-and headers (`post(net, url, headers, body)`, today it only does `get`) and giving
-the response's headers and status; random bytes from the system for `state` and the
-PKCE verifier (`Random` reads `getrandom` only for its seed); a way to open a URL in
-the browser (`OS`, `xdg-open` on Linux; per platform, #71). Has: SHA-256
-(`Hashes`), Base64url (`Encoding`), `Json`, `Net.listen`. Related: #48, #56.
-
 ### #84 After the next release: the formatter parenthesizes a long `uses` clause
 
 tooling · reported 2026-12-07, from #80
@@ -568,6 +539,36 @@ too, and with `Emit`'s intrinsics (`byteLen`):
   `IO.read(count)` reads text, `Binary.readBytes(count)` keeps its count).
 
 ## Closed
+
+### #73 `OAuth2`: an OAuth 2.0 client, for desktop programs and services
+
+library · request · reported 2026-12-07 by the user, for DiD · fixed in COMMIT
+
+DiD will need to sign in to services. A unit, `OAuth2` in `lib/oauth2`, written in
+Pasthon on `Curl`, that gets and keeps access tokens:
+
+- **Authorization code with PKCE** (RFC 7636, RFC 8252 for native apps): opens the
+  system browser at the authorization URL, takes the redirect on a loopback port
+  (`http://127.0.0.1:PORT/`, `Net.listen`), checks `state`, exchanges the code.
+- **Device authorization** (RFC 8628): a code for the user to enter elsewhere, polled
+  until granted; for programs without a browser at hand.
+- **Client credentials**, for services.
+- **Refresh tokens**: an access token is renewed before it expires, and a request
+  that comes back 401 is tried once more with a new one.
+- **Discovery** from `/.well-known/openid-configuration` (RFC 8414), so a provider is
+  set up by its issuer URL. ID token checking (OpenID Connect) needs signatures:
+  after #48.
+
+Tokens are values the program keeps (a file of its own, or the desktop's secret store
+later); they never go into logs or `toString`.
+
+Needs first, each worth an issue of its own when this starts: `Curl` sending a body
+and headers (`post(net, url, headers, body)`, today it only does `get`) and giving
+the response's headers and status; random bytes from the system for `state` and the
+PKCE verifier (`Random` reads `getrandom` only for its seed); a way to open a URL in
+the browser (`OS`, `xdg-open` on Linux; per platform, #71). Has: SHA-256
+(`Hashes`), Base64url (`Encoding`), `Json`, `Net.listen`. Related: #48, #56.
+DiD's session had already written `Curl.request` (any method, headers, body), `lib/oauth2` with PKCE, the loopback redirect and the token answer, and `lib/secret` for the keyring (606b70f, c48f4ff, 5bb71cb); I built on those. Added the rest of the issue. The device flow: `deviceForm`, `parseDeviceCode`, `deviceTokenForm`, `parseDevicePoll` (`Pending`, `SlowDown` growing the interval, `Granted`). Client credentials. A `Token` record from `parseToken(body, now)`, with `needsRefresh` (a minute ahead), `refreshForm` (keeping the old refresh token when the answer has none), `authorization`, and a `toString` without the secrets. Discovery after RFC 8414 (`discoveryUrl`, `parseProvider` checking the issuer). `post(net, endpoint, form)` on `Curl`. The needs: `Random.randomBytes(count)` from `getrandom`, `Processes.openUrl` (`xdg-open` through `sh`, the URL passed as `$1`; other platforms with #71). Decided: the unit stays free of I/O as DiD made it, making forms and reading answers while the program sends them, so it waits on all its sources at once; a 401 is retried after a refresh by the program, as the unit's comment says; the response headers aren't needed. SHA-256 comes from `Hashes` now, not GLib, so OAuth2 doesn't need GTK's libraries. The forms and parsers follow #79 (`codeForm`, `parseToken` for DiD's `tokenRequestBody` and `accessToken`). ID tokens wait for signatures (#48). SPEC §14 and §14.1.
 
 ### #79 Naming across std and lib is inconsistent
 
