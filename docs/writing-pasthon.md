@@ -78,9 +78,13 @@ reference; `pst query explain CODE` explains an error code.
 - Conversions: `Integer(x)` and the like between integer types, `toInt(r)` or `round(r)` from
   `Real` to `Integer`, `toReal(i)` from `Integer`, `Char(i)` from a code point, `ord(c)` to
   one. There's no `Color(1)`.
-- An `Option` or `Result` isn't its value. Unwrap it with `try f()` (in a routine that returns
-  an `Option` or `Result`), `getOr(r, default)`, `case`, or `.get()` (which panics on
-  `None`/`Err`).
+- An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
+  `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch
+  only, and `and` can add more (`if a is Some(x) and b is Some(y) then`). Or use
+  `try f()` (in a routine that returns an `Option` or `Result`), `getOr(r, default)`,
+  `case`, or `.get()` (which panics on `None`/`Err`). An `if` expression without `else`
+  gives an `Option`: `let name := if found is Some(e) then e.name` is an
+  `Option[String]`, and `if r is Ok(v) then v * 2` one without the error.
 
 ## Collections
 
