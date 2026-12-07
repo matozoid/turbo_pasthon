@@ -1,7 +1,7 @@
 unit Curl
 
 { HTTP downloads that run alongside the program, on libcurl's multi interface: `get`
-  starts one, and `poll` moves them all along and gives the ones that finished. It never
+  starts one (`request` one of another method, with headers and a body), and `poll` moves them all along and gives the ones that finished. It never
   blocks: a program waits with `Sources.wait` on `source(net)`, with its other sources:
 
   ```pascal
@@ -59,16 +59,32 @@ external "libcurl.so.4"
     ): CInt name "curl_easy_setopt"
     function curlEasyGetinfo(h: Pointer, info: CInt, ...): CInt name "curl_easy_getinfo"
     procedure curlEasyCleanup(h: Pointer) name "curl_easy_cleanup"
+    function curlEasySetReadFunction(
+        h: Pointer,
+        opt: CInt,
+        f: function(Ptr[Byte], CSize, CSize, Pointer): CSize,
+    ): CInt name "curl_easy_setopt"
+    function curlSlistAppend(list: Pointer, s: CString): Pointer name "curl_slist_append"
+    procedure curlSlistFreeAll(list: Pointer) name "curl_slist_free_all"
 
 type
     { A body as it arrives: curl's write callback finds it by its handle. }
     Body = record
         bytes: List[Byte]
 
+    { A body to send, and how much of it curl has read: its read callback finds it by its
+      handle. }
+    Outgoing = record
+        bytes: List[Byte]
+        sent: Integer
+
     Transfer = record
         id: Integer
         handle: Pointer
         body: ref Body
+        { the request's body and headers (a `curl_slist`, or null), kept until it ends }
+        outgoing: ref Outgoing
+        headers: Pointer
 
     { What curl waits on, as its socket and timer callbacks say: each socket with what
       it waits for (`PollIn`, `PollOut`, both), and the time it next has to act. }
@@ -110,6 +126,12 @@ const
     OptNoSignal = CInt(99)
     OptAcceptEncoding = CInt(10102)
     OptMaxFileSizeLarge = CInt(30117)
+    OptPost = CInt(47)
+    OptPostFieldSizeLarge = CInt(30120)
+    OptReadFunction = CInt(20012)
+    OptReadData = CInt(10009)
+    OptCustomRequest = CInt(10036)
+    OptHttpHeader = CInt(10023)
     InfoResponseCode = CInt($200002)
     MultiSocketFunction = CInt(20001)
     MultiSocketData = CInt(10002)
@@ -128,6 +150,8 @@ const
 unsafe procedure discard(multi: Pointer, t: Transfer)
     _ := curlMultiRemoveHandle(multi, t.handle)
     curlEasyCleanup(t.handle)
+    if not isNull(t.headers) then
+        curlSlistFreeAll(t.headers)
 
 procedure destroy(var net: Net)
     for _, t in net.transfers do
@@ -146,6 +170,16 @@ unsafe function onWrite(data: Ptr[Byte], size, count: CSize, body: Pointer): CSi
     let n := Integer(size) * Integer(count)
     for i := 0 to n - 1 do
         add(var b.bytes, deref(data + i))
+    return CSize(n)
+
+{ curl's read callback: copies the next bytes of the body to send to `buffer`. }
+unsafe function onRead(buffer: Ptr[Byte], size, count: CSize, outgoing: Pointer): CSize
+    let o := fromHandle[Outgoing](outgoing)
+    let room := Integer(size) * Integer(count)
+    let n := min(room, length(o.bytes) - o.sent)
+    for i := 0 to n - 1 do
+        deref(buffer + i) := o.bytes[o.sent + i]
+    o.sent := o.sent + n
     return CSize(n)
 
 { curl's socket callback: what to wait for on socket `s` (`CURL_POLL_IN` 1, `OUT` 2,
@@ -197,9 +231,35 @@ export function newNet(agent: String, maxBytes: Integer := 256 * 1024 * 1024): r
 { Starts downloading `url`. The result identifies the response that `poll` gives
   later; a download that can't start gives a response with its `code` there too. }
 export unsafe function get(net: ref Net, url: String): Integer
+    return start(net, "GET", url, [], [])
+
+{ Starts a request of `method` ("GET", "POST", "PUT", "DELETE"…) to `url` with the
+  `headers` ("Content-Type: text/xml"…) and, except for GET, the `body` (which may be
+  empty: then it is sent as `Content-Length: 0`). Its response comes from `poll`, as a
+  download's. }
+export unsafe function request(
+    net: ref Net,
+    method, url: String,
+    headers: List[String] := [],
+    body: List[Byte] := [],
+): Integer
+    return start(net, method, url, headers, body)
+
+{ The same with a text body, sent as its UTF-8 bytes. }
+export unsafe function request(
+    net: ref Net,
+    method, url: String,
+    headers: List[String] := [],
+    body: String,
+): Integer
+    return start(net, method, url, headers, bytes(body))
+
+unsafe function start(net: ref Net, method, url: String, headers: List[String], body: List[Byte]): Integer
     let id := net.nextId
     net.nextId := id + 1
-    let body := new(Body(bytes: []))
+    let received := new(Body(bytes: []))
+    let outgoing := new(Outgoing(bytes: body, sent: 0))
+    var list := cast[Pointer](0)
     let h := curlEasyInit()
     var code := 0
     if isNull(h) then
@@ -208,7 +268,7 @@ export unsafe function get(net: ref Net, url: String): Integer
         let results := [
             curlEasySetopt(h, OptUrl, toCString(url)),
             curlEasySetWriteFunction(h, OptWriteFunction, onWrite),
-            curlEasySetopt(h, OptWriteData, handle(body)),
+            curlEasySetopt(h, OptWriteData, handle(received)),
             curlEasySetopt(h, OptUserAgent, toCString(net.agent)),
             curlEasySetopt(h, OptAcceptEncoding, toCString("")),
             curlEasySetopt(h, OptFollowLocation, CLong(1)),
@@ -220,15 +280,32 @@ export unsafe function get(net: ref Net, url: String): Integer
         for r in results do
             if code = 0 then
                 code := Integer(r)
+        if code = 0 and method <> "GET" then
+            let sending := [
+                curlEasySetopt(h, OptPost, CLong(1)),
+                curlEasySetopt(h, OptPostFieldSizeLarge, length(body)),
+                curlEasySetReadFunction(h, OptReadFunction, onRead),
+                curlEasySetopt(h, OptReadData, handle(outgoing)),
+                curlEasySetopt(h, OptCustomRequest, toCString(method)),
+            ]
+            for r in sending do
+                if code = 0 then
+                    code := Integer(r)
+        for header in headers do
+            list := curlSlistAppend(list, toCString(header))
+        if code = 0 and not isNull(list) then
+            code := Integer(curlEasySetopt(h, OptHttpHeader, list))
         { A multi handle's own errors (`CURLMcode`) have no message of their own here. }
         if code = 0 and curlMultiAddHandle(net.multi, h) <> 0 then
             code := OutOfMemory
     if code <> 0 then
         if not isNull(h) then
             curlEasyCleanup(h)
+        if not isNull(list) then
+            curlSlistFreeAll(list)
         add(var net.failed, Response(id: id, code: code, error: message(code), status: 0, body: []))
         return id
-    net.transfers[cast[Integer](h)] := Transfer(id: id, handle: h, body: body)
+    net.transfers[cast[Integer](h)] := Transfer(id: id, handle: h, body: received, outgoing: outgoing, headers: list)
     return id
 
 { Ends the download `id` if it hasn't finished: `poll` then gives no response for it.
@@ -376,7 +453,7 @@ test "a body larger than the limit ends the download"
 { Serves one HTTP request on `l` with a body of `size` bytes while `net` downloads it,
   all in one wait, as a program with a window and downloads does. The responses, and
   the request's first line. }
-unsafe function serveOne(net: ref Net, l: ref Listener, size: Integer): Pair[List[Response], String]
+unsafe function serveOne(net: ref Net, l: ref Listener, size: Integer, bodyBytes: Integer := 0): Pair[List[Response], String]
     var all := poll(net)
     let limit := after(10000)
     var conns: List[ref Connection] := []
@@ -393,7 +470,8 @@ unsafe function serveOne(net: ref Net, l: ref Listener, size: Integer): Pair[Lis
             add(var conns, accept(l).get())
         if 3 in ready then
             request := "{request}{readText(conns[0], timeout: 0).getOr("")}"
-            if pos(request, sub: "\r\n\r\n").isSome() then
+            let headEnd := pos(request, sub: "\r\n\r\n")
+            if headEnd.isSome() and byteLen(request) - headEnd.get() - 4 >= bodyBytes then
                 let head := "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
                 _ := write(conns[0], text: "{head}{repeated("x", count: size)}").get()
                 _ := close(conns[0])
@@ -401,18 +479,33 @@ unsafe function serveOne(net: ref Net, l: ref Listener, size: Integer): Pair[Lis
         if 0 in ready then
             for r in poll(net) do
                 add(var all, r)
-    return Pair(first: all, second: split(request, sep: "\r\n")[0])
+    return Pair(first: all, second: request)
 
 test "an HTTP download over loopback, waited for with the program's other sources"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
     let net := newNet("pst-test")
     let id := get(net, "http://127.0.0.1:{localPort(l)}/x")
     let got := serveOne(net, l, size: 300_000)
-    assert got.second = "GET /x HTTP/1.1"
+    assert split(got.second, sep: "\r\n")[0] = "GET /x HTTP/1.1"
     assert length(got.first) = 1 and active(net) = 0
     let r := got.first[0]
     assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 300_000
     assert r.body[0] = Byte(Integer('x')) and r.body[299_999] = Byte(Integer('x'))
+
+test "a PUT with headers and a body, and a POST with an empty one"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := newNet("pst-test")
+    let id := request(net, "PUT", "http://127.0.0.1:{localPort(l)}/c", headers: ["Content-Type: text/xml", "Authorization: Bearer t"], body: "<osm/>")
+    let got := serveOne(net, l, size: 2, bodyBytes: 6)
+    let lines := split(got.second, sep: "\r\n")
+    assert lines[0] = "PUT /c HTTP/1.1"
+    assert "Content-Type: text/xml" in lines and "Authorization: Bearer t" in lines and "Content-Length: 6" in lines
+    assert endsWith(got.second, suffix: "\r\n\r\n<osm/>")
+    assert got.first[0].id = id and got.first[0].status = 200
+    let empty := request(net, "POST", "http://127.0.0.1:{localPort(l)}/e")
+    let posted := serveOne(net, l, size: 0)
+    assert split(posted.second, sep: "\r\n")[0] = "POST /e HTTP/1.1" and "Content-Length: 0" in split(posted.second, sep: "\r\n")
+    assert posted.first[0].id = empty
 
 test "a source without downloads is never ready, and one that couldn't start is"
     let net := newNet("pst-test")
