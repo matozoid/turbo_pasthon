@@ -1,0 +1,250 @@
+unit Files
+
+{ Files and directories, on libc: reading and writing files, and listing, making and
+  removing directories. }
+
+uses C, Strings, LibC
+
+type
+    { An open file. Closed automatically when the last reference goes away. }
+    export File = record
+        fd: Integer
+
+const
+    ReadOnly = 0
+    WriteOnly = 1
+    Create = $40
+    Truncate = $200
+    CloseOnExec = $80000
+
+procedure destroy(var f: File)
+    if f.fd >= 0 then
+        _ := cClose(CInt(f.fd))
+
+{ The message for C's `errno`. }
+unsafe function lastError(): String
+    return fromCString(strerror(deref(errnoLocation())))
+
+unsafe function openWith(path: String, flags: Integer, mode: Integer): Result[ref File, String]
+    let fd := cOpen(toCString(path), CInt(flags + CloseOnExec), CInt(mode))
+    if fd < 0 then
+        return Err("{path}: {lastError()}")
+    return Ok(new(File(fd: Integer(fd))))
+
+{ Opens the file at `path` for reading. }
+export function open(path: String): Result[ref File, String]
+    return openWith(path, ReadOnly, mode: 0)
+
+{ Creates the file at `path` for writing, or empties it if it exists. A new file gets the
+  permissions `mode` (less the process's umask): `$1ED` (octal 755) for an executable. }
+export function create(path: String, mode: Integer := $1A4): Result[ref File, String]
+    return openWith(path, WriteOnly + Create + Truncate, mode: mode)
+
+{ Closes the file now, instead of when the last reference goes away. }
+export unsafe function close(f: ref File): Result[Integer, String]
+    if f.fd < 0 then
+        return Err("the file is already closed")
+    let r := cClose(CInt(f.fd))
+    f.fd := -1
+    if r < 0 then
+        return Err(lastError())
+    return Ok(0)
+
+{ Reads the rest of file descriptor `fd` into a buffer from `malloc`, to be freed by the
+  caller, and sets `n` to the number of bytes read. }
+unsafe function readFd(fd: Integer, var n: Integer): Result[Ptr[Byte], String]
+    var size := 4096
+    var buf: Ptr[Byte] := cast[Ptr[Byte]](malloc(CSize(size)))
+    n := 0
+    while true do
+        if n = size then
+            size := size * 2
+            buf := cast[Ptr[Byte]](realloc(cast[Pointer](buf), CSize(size)))
+        let got := cRead(CInt(fd), cast[Pointer](buf + n), CSize(size - n))
+        if got < 0 then
+            let message := lastError()
+            free(cast[Pointer](buf))
+            return Err(message)
+        if got = 0 then
+            return Ok(buf)
+        n := n + Integer(got)
+
+{ Writes the `n` bytes at `p` to file descriptor `fd`. }
+unsafe function writeFd(fd: Integer, p: Ptr[Byte], n: Integer): Result[Integer, String]
+    var done := 0
+    while done < n do
+        let w := cWrite(CInt(fd), cast[Pointer](p + done), CSize(n - done))
+        if w < 0 then
+            return Err(lastError())
+        done := done + Integer(w)
+    return Ok(n)
+
+{ The rest of the file as text. Invalid UTF-8 is replaced with U+FFFD. }
+export unsafe function readAll(f: ref File): Result[String, String]
+    var n := 0
+    let buf := try readFd(f.fd, n: var n)
+    let text := fromCBytes(cast[Pointer](buf), n)
+    free(cast[Pointer](buf))
+    return Ok(text)
+
+{ The rest of the file as bytes. }
+export unsafe function readBytes(f: ref File): Result[List[Byte], String]
+    var n := 0
+    let buf := try readFd(f.fd, n: var n)
+    var bytes: List[Byte] := []
+    var i := 0
+    while i < n do
+        add(var bytes, deref(buf + i))
+        i := i + 1
+    free(cast[Pointer](buf))
+    return Ok(bytes)
+
+{ Writes `text` to the file. The result is the number of bytes written. }
+export unsafe function writeAll(f: ref File, text: String): Result[Integer, String]
+    return writeFd(f.fd, cast[Ptr[Byte]](toCString(text)), n: byteLen(text))
+
+{ Writes the `count` bytes at `data`, memory that C gave, to the file. The result is the
+  number of bytes written. }
+export unsafe function writeRaw(f: ref File, data: Pointer, count: Integer): Result[Integer, String]
+    return writeFd(f.fd, cast[Ptr[Byte]](data), n: count)
+
+{ Writes `data` to the file. The result is the number of bytes written. }
+export unsafe function writeBytes(f: ref File, data: List[Byte]): Result[Integer, String]
+    let n := length(data)
+    let buf := cast[Ptr[Byte]](malloc(CSize(n + 1)))
+    var i := 0
+    while i < n do
+        deref(buf + i) := data[i]
+        i := i + 1
+    let r := writeFd(f.fd, buf, n: n)
+    free(cast[Pointer](buf))
+    return r
+
+{ The current working directory. }
+export unsafe function currentDir(): String
+    let p := getcwd(cast[Pointer](0), CSize(0))
+    if isNull(p) then
+        return "."
+    let dir := fromCString(p)
+    free(cast[Pointer](p))
+    return dir
+
+{ The absolute path of `path`, with symbolic links, `.` and `..` resolved. }
+export unsafe function realPath(path: String): Result[String, String]
+    { A buffer of PATH_MAX bytes: the unversioned symbol is glibc's first `realpath`,
+      which doesn't allocate one. }
+    let buf := malloc(CSize(4096))
+    if isNull(realpath(toCString(path), buf)) then
+        let message := "{path}: {lastError()}"
+        free(buf)
+        return Err(message)
+    let real := fromCString(cast[CString](buf))
+    free(buf)
+    return Ok(real)
+
+{ The file type bits of `path` (following symbolic links), or -1 if it doesn't exist. }
+unsafe function fileType(path: String): Integer
+    var st := Stat(
+        w0: 0,
+        w1: 0,
+        w2: 0,
+        w3: 0,
+        w4: 0,
+        w5: 0,
+        w6: 0,
+        w7: 0,
+        w8: 0,
+        w9: 0,
+        w10: 0,
+        w11: 0,
+        w12: 0,
+        w13: 0,
+        w14: 0,
+        w15: 0,
+        w16: 0,
+        w17: 0,
+    )
+    if cStat(toCString(path), addr(var st)) <> 0 then
+        return -1
+    return Integer(st.w3 and $F000)
+
+{ Whether `path` names a regular file (following symbolic links). }
+export function isFile(path: String): Boolean
+    return fileType(path) = $8000
+
+{ Whether `path` names a directory (following symbolic links). }
+export function isDir(path: String): Boolean
+    return fileType(path) = $4000
+
+{ The names of the entries of directory `path`, without `.` and `..`, in no particular
+  order. }
+export unsafe function listDir(path: String): Result[List[String], String]
+    let dir := opendir(toCString(path))
+    if isNull(dir) then
+        return Err("{path}: {lastError()}")
+    var names: List[String] := []
+    while true do
+        let entry := readdir(dir)
+        if isNull(entry) then
+            break
+        let name := fromCString(cast[CString](entry + 19))  { glibc's `d_name` }
+        if name <> "." and name <> ".." then
+            add(var names, name)
+    _ := closedir(dir)
+    return Ok(names)
+
+{ Creates a new directory, readable only by the user, under `TMPDIR` (or `/tmp`) and
+  returns its path. }
+export unsafe function tempDir(): Result[String, String]
+    var base := "/tmp"
+    let p := getenv(toCString("TMPDIR"))
+    if not isNull(p) and fromCString(p) <> "" then
+        base := fromCString(p)
+    let template := strdup(toCString("{base}/pst-XXXXXX"))
+    if isNull(mkdtemp(template)) then
+        let message := "{base}: {lastError()}"
+        free(cast[Pointer](template))
+        return Err(message)
+    let dir := fromCString(template)
+    free(cast[Pointer](template))
+    return Ok(dir)
+
+{ Makes `path` the current directory. }
+export unsafe function changeDir(path: String): Result[Integer, String]
+    if chdir(toCString(path)) <> 0 then
+        return Err("{path}: {lastError()}")
+    return Ok(0)
+
+{ Deletes the file at `path`. }
+export unsafe function removeFile(path: String): Result[Integer, String]
+    if unlink(toCString(path)) <> 0 then
+        return Err("{path}: {lastError()}")
+    return Ok(0)
+
+{ Creates the directory `path`, with permissions `mode` less the umask. }
+export unsafe function makeDir(path: String, mode: Integer := $1ED): Result[Integer, String]
+    if mkdir(toCString(path), CInt(mode)) <> 0 then
+        return Err("{path}: {lastError()}")
+    return Ok(0)
+
+{ Deletes the empty directory at `path`. }
+export unsafe function removeDir(path: String): Result[Integer, String]
+    if rmdir(toCString(path)) <> 0 then
+        return Err("{path}: {lastError()}")
+    return Ok(0)
+
+test "directories"
+    let dir := tempDir().get()
+    assert isDir(dir) and not isFile(dir)
+    assert realPath("{dir}/.").get() = realPath(dir).get()
+    assert makeDir("{dir}/sub").isOk()
+    assert makeDir("{dir}/sub").isErr()
+    assert listDir(dir).get() = ["sub"]
+    assert removeDir("{dir}/sub").isOk()
+    assert length(listDir(dir).get()) = 0
+    assert removeDir(dir).isOk()
+    assert not isDir(dir)
+    assert realPath(dir).isErr()
+
+test "the current directory"
+    assert currentDir() <> ""

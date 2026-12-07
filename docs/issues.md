@@ -431,30 +431,6 @@ PKCE verifier (`Random` reads `getrandom` only for its seed); a way to open a UR
 the browser (`OS`, `xdg-open` on Linux; per platform, #71). Has: SHA-256
 (`Hashes`), Base64url (`Encoding`), `Json`, `Net.listen`. Related: #48, #56.
 
-### #74 Split `IO` and `OS` by what platforms can do
-
-library · request · reported 2026-12-07, from #71 (docs/platforms.md)
-
-`IO` mixes the console with files, and `OS` mixes the command line and environment with
-directories and processes; no platform but the desktop ones has all of either, so by
-#71's rule a phone or a board would have neither. Cut them: `IO` keeps the console
-(`write`, `writeln`, `readln`), a new `Files` has file and directory routines (from
-`IO`: `open`, `create`, `readAll`, `writeAll` and the rest; from `OS`: `currentDir`,
-`changeDir`, `listDir`, `isFile`, `isDir`, `makeDir`, `removeDir`, `removeFile`,
-`tempDir`, `realPath`), `Env` has `args`, `env`, `exit` and `programPath`, and
-`Processes` has `run` and `runFor`. `IO` and `OS` are used by the compiler, so the
-compiler moves after the release that has the new units (as #69).
-
-### #75 Split the clock and the zones out of `Time`
-
-library · request · reported 2026-12-07, from #71 (docs/platforms.md)
-
-Date arithmetic works everywhere; `now`, `zone(name)` and `systemZone` need a clock and
-time zone data that bare metal and WASI lack, and that differ per platform (TZif files
-on Linux and macOS, a packed file on Android, Windows zone names). Keep values,
-arithmetic, parsing, `utc` and fixed offsets in `Time`; move `now`, `zone` and
-`systemZone` to a new `Clock`, with platform files for where the zones come from.
-
 ### #76 The runtime's C calls and `LibC`, per target
 
 code generator, library · request · reported 2026-12-07, from #71 (docs/platforms.md)
@@ -469,16 +445,6 @@ target is one place to fill in, and give `LibC` a platform file per C library
 `termios`, `stat` and `addrinfo` differ). Windows calls go in a `Win32` unit per DLL.
 Do the parts that need no second target now (`strverscmp`, the table) so Linux code
 doesn't grow more of them.
-
-### #77 `Paths` for Windows
-
-library · request · reported 2026-12-07, from #71 (docs/platforms.md)
-
-`Paths` is lexical and POSIX: `/` separators, absolute from `/`. Windows paths have
-drive letters (`C:\x`, and the drive-relative `C:x`), `\` and `/` both as separators,
-UNC paths (`\\server\share`) and `\\?\` paths. Give `Paths` a `Paths.windows.pst` with
-the same API and Windows' rules, and decide whether a program can also handle the
-other platform's paths (`Paths.posix` on Windows), as tools that read archives need.
 
 ### #79 Naming across std and lib is inconsistent
 
@@ -625,7 +591,53 @@ loops. Both need knowledge of the whole routine, which is the kind of pass §1 l
 out; they would need a decision first. Measure with #82's benchmark and the compiler's
 own build time, and keep an improvement only where it is clearly simpler or faster.
 
+### #87 After the next release: `argv` in `Env`, and `OS` goes
+
+library · reported 2026-12-07, from #74
+
+`Env.args` calls `OS.arguments`, because the `argv` built-in is still declared in `OS`:
+the compiler uses `Env`, and the release that builds it knows `argv` only in a unit
+named `OS`. Once a release has #74: declare `argv` in `Env` (`external "pst"`), let
+`Emit` know it there (`u = "Env"`), and delete `OS`.
+
 ## Closed
+
+### #77 `Paths` for Windows
+
+library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in COMMIT
+
+`Paths` is lexical and POSIX: `/` separators, absolute from `/`. Windows paths have
+drive letters (`C:\x`, and the drive-relative `C:x`), `\` and `/` both as separators,
+UNC paths (`\\server\share`) and `\\?\` paths. Give `Paths` a `Paths.windows.pst` with
+the same API and Windows' rules, and decide whether a program can also handle the
+other platform's paths (`Paths.posix` on Windows), as tools that read archives need.
+Decided: both rule sets as units of their own, usable on every target, and `Paths` as the target's. `PosixPaths` is the old `Paths`; `WindowsPaths` has the same routines with Windows' rules as Python's `ntpath` has them (drives, UNC shares, `\\\\?\\` device paths, `\\` and `/`, names compared without case), checked against `ntpath` on 272 cases; it differs only where Python 3.13 changed too (`\\x` isn't absolute). `Paths.pst` forwards to `PosixPaths`, `Paths.windows.pst` to `WindowsPaths`. The compiler's own `PosixPaths` (a different API) is now `HostPaths`, so the std unit doesn't hide it. SPEC §3.5, §14.
+
+### #75 Split the clock and the zones out of `Time`
+
+library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in COMMIT
+
+Date arithmetic works everywhere; `now`, `zone(name)` and `systemZone` need a clock and
+time zone data that bare metal and WASI lack, and that differ per platform (TZif files
+on Linux and macOS, a packed file on Android, Windows zone names). Keep values,
+arithmetic, parsing, `utc` and fixed offsets in `Time`; move `now`, `zone` and
+`systemZone` to a new `Clock`, with platform files for where the zones come from.
+`Time` keeps the values, arithmetic, parsing, `utc` and `fixedZone`, and now makes zones from data: `tzif(name, data)` for TZif bytes and `posixZone(rule)` for a POSIX TZ rule, so a platform's zones can come from anywhere. `parseZoned(s, find)` takes the lookup of a zone name. The new `Clock` has `now()`, `now(z)`, `zone(name)` (the tzdata files), `systemZone()` and `parseZoned(s)`. `Time`'s tests use `posixZone` and no longer need the system; the ones on the tzdata files moved to `Clock`, which checks each zone against its POSIX rule. Platform files for `Clock` come with a second target (#76). SPEC §14.
+
+### #74 Split `IO` and `OS` by what platforms can do
+
+library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in COMMIT
+
+`IO` mixes the console with files, and `OS` mixes the command line and environment with
+directories and processes; no platform but the desktop ones has all of either, so by
+#71's rule a phone or a board would have neither. Cut them: `IO` keeps the console
+(`write`, `writeln`, `readln`), a new `Files` has file and directory routines (from
+`IO`: `open`, `create`, `readAll`, `writeAll` and the rest; from `OS`: `currentDir`,
+`changeDir`, `listDir`, `isFile`, `isDir`, `makeDir`, `removeDir`, `removeFile`,
+`tempDir`, `realPath`), `Env` has `args`, `env`, `exit` and `programPath`, and
+`Processes` has `run` and `runFor`. `IO` and `OS` are used by the compiler, so the
+compiler moves after the release that has the new units (as #69).
+`IO` keeps the console (`write`, `writeln`, `writeErr`, `writelnErr`, `readln`, `read`). New: `Files` (the `File` routines from `IO`, the directory ones from `OS`), `Env` (`args`, `env`, `programPath`) and `Processes` (`run`). Decided with #79 in mind, as the units were new anyway: no `exit` (`halt` does it), and `runFor` is `run`'s `timeout`, in milliseconds like the rest of std (`setitimer` in `LibC`). The compiler moved too, except for one thing: the release that builds it knows the `argv` built-in only in a unit named `OS`, so `OS` stays with that alone and `Env.args` calls it until the next release (#87). Every user in the repository moved (a script added the units that each file's unknown names came from). SPEC §14, README, docs.
 
 ### #82 A loop over bytes costs about 245 instructions an iteration
 

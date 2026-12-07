@@ -2,9 +2,10 @@ unit Time
 
 { Dates, times and durations, modeled on Joda-Time: immutable values with nanosecond
   precision, read from and written as ISO-8601 text. Dates use the proleptic Gregorian
-  calendar, with years from -999_999 to 999_999. The clock comes from libc. }
+  calendar, with years from -999_999 to 999_999. Time zones are made from fixed offsets,
+  POSIX TZ rules or TZif data; the clock, and the zones of the system, are in `Clock`. }
 
-uses C, Strings, IO, OS, LibC
+uses C, Strings
 
 const
     NanosPerSecond = 1_000_000_000
@@ -210,12 +211,6 @@ export function toString(d: Duration): String
     return join(parts)
 
 { ------------------------------------------------------------------------ instants }
-
-{ The current time from the system's real-time clock. }
-export unsafe function now(): Instant
-    var ts := Timespec(sec: 0, nsec: 0)
-    _ := clockGettime(0, ts: addr(var ts))
-    return Instant(secs: Integer(ts.sec), ns: Integer(ts.nsec))
 
 { The instant `seconds` after 1970-01-01T00:00:00Z, plus `nanos` (which may be any
   value; it is carried into the seconds). }
@@ -779,13 +774,6 @@ export function parseDuration(s: String): Result[Duration, String]
 
 { -------------------------------------------------------------------- time zones }
 
-{ The directory with the tzdata files: `TZDIR`, or `/usr/share/zoneinfo`. }
-function zoneDir(): String
-    if env("TZDIR") is Some(d) then
-        if byteLen(d) > 0 then
-            return d
-    return "/usr/share/zoneinfo"
-
 { Coordinated Universal Time. }
 export function utc(): Zone
     return Zone(
@@ -811,52 +799,24 @@ export function fixedZone(offsetSeconds: Integer): Zone
         rule: None,
     )
 
-{ The IANA time zone `name`, such as `Europe/Amsterdam`, read from the tzdata files. }
-export unsafe function zone(name: String): Result[Zone, String]
-    if byteLen(name) = 0 or startsWith(name, prefix: "/") or pos(name, sub: "..").isSome() then
-        return Err("invalid time zone name '{name}'")
-    return readZone("{zoneDir()}/{name}", name: name)
+{ The zone `name` from the TZif data `data` (RFC 8536, versions 1 to 4; leap seconds are
+  ignored), such as a file of the tzdata database. }
+export unsafe function tzif(name: String, data: List[Byte]): Result[Zone, String]
+    return parseTzif(data, name: name)
 
-{ The system's time zone: the one `TZ` names (a tzdata name, a file, or a POSIX TZ rule),
-  or else the one `/etc/localtime` links to. }
-export unsafe function systemZone(): Result[Zone, String]
-    var tz := getOr(env("TZ"), default: "")
-    if startsWith(tz, prefix: ":") then
-        tz := slice(tz, 1, stop: byteLen(tz))
-    if byteLen(tz) > 0 then
-        if startsWith(tz, prefix: "/") then
-            return readZone(tz, name: nameFromPath(tz))
-        if zone(tz) is Ok(z) then
-            return Ok(z)
-        let rule := try parseRule(tz)
-        return Ok(Zone(
-            zid: tz,
-            times: [],
-            kinds: [],
-            offsets: [rule.stdOffset],
-            dsts: [false],
-            abbrevs: [rule.stdAbbr],
-            rule: Some(rule),
-        ))
-    let path := getOr(realPath("/etc/localtime"), default: "/etc/localtime")
-    return readZone(path, name: nameFromPath(path))
-
-{ The zone name in a path under a `zoneinfo` directory, or the path itself. }
-function nameFromPath(path: String): String
-    case pos(path, sub: "/zoneinfo/") of
-        Some(at):
-            return slice(path, at + 10, stop: byteLen(path))
-        None:
-            return path
-
-unsafe function readZone(path: String, name: String): Result[Zone, String]
-    let f := try open(path)
-    let data := try readBytes(f)
-    case parseTzif(data, name: name) of
-        Ok(z):
-            return Ok(z)
-        Err(e):
-            return Err("{path}: {e}")
+{ The zone of a POSIX TZ rule, such as `CET-1CEST,M3.5.0,M10.5.0/3` or `<-03>3`: standard
+  time, and daylight saving time between two days of each year. Its name is the rule. }
+export function posixZone(rule: String): Result[Zone, String]
+    let r := try parseRule(rule)
+    return Ok(Zone(
+        zid: rule,
+        times: [],
+        kinds: [],
+        offsets: [r.stdOffset],
+        dsts: [false],
+        abbrevs: [r.stdAbbr],
+        rule: Some(r),
+    ))
 
 { The zone's name, such as `Europe/Amsterdam`; empty for a fixed offset. }
 export function name(z: Zone): String
@@ -1118,10 +1078,6 @@ function ruleIsDst(rule: Rule, seconds: Integer): Boolean
 export function inZone(i: Instant, z: Zone): DateTime
     return DateTime(inst: i, tz: z)
 
-{ The current time in zone `z`. }
-export unsafe function now(z: Zone): DateTime
-    return DateTime(inst: now(), tz: z)
-
 { `dt` in zone `z`. In a gap (when clocks go forward) the time moves forward by the gap's
   length; in an overlap (when clocks go back) the earlier of the two instants is taken.
   Assumes a zone's offset changes at most once within a day of `dt`. }
@@ -1232,8 +1188,12 @@ export function toString(dt: DateTime): String
 
 { Reads ISO-8601 text with an offset and an optional zone name in brackets, such as
   `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`. Without a name the zone is the fixed
-  offset. With one, the instant comes from the offset, and the zone is read with `zone`. }
-export unsafe function parseZoned(s: String): Result[DateTime, String]
+  offset. With one, the instant comes from the offset, and the zone is the one `find`
+  gives for the name (`Clock.parseZoned` finds it in the tzdata files). }
+export unsafe function parseZoned(
+    s: String,
+    find: function(String): Result[Zone, String],
+): Result[DateTime, String]
     var r := reader(s)
     let dt := try readDateTime(var r)
     let offset := try readOffset(var r)
@@ -1247,7 +1207,7 @@ export unsafe function parseZoned(s: String): Result[DateTime, String]
         r.pos := r.pos + 1
     _ := try expect(var r, c: ']')
     _ := try finish(r)
-    let z := try zone(join(parts))
+    let z := try find(join(parts))
     return Ok(DateTime(inst: i, tz: z))
 
 { ------------------------------------------------------------------------- periods }
@@ -1516,7 +1476,6 @@ test "instants"
     let later := time(23, 13, second: 20, nano: 5_000_000)
     assert toLocalDateTime(i, offsetSeconds: 3600) = dateTime(date(2023, 11, 14), time: later)
     assert toInstant(toLocalDateTime(i, offsetSeconds: -18_000), offsetSeconds: -18_000) = i
-    assert isAfter(now(), b: i)
     let dt := dateTime(date(2024, 2, 28), time: time(23, 30))
     assert plus(dt, d: ofHours(1)) = dateTime(date(2024, 2, 29), time: time(0, 30))
     assert toString(plusMonths(dt, months: 12)) = "2025-02-28T23:30:00"
@@ -1564,59 +1523,24 @@ test "POSIX TZ rules"
     assert parseRule("AB1") = Err("expected a time zone abbreviation at offset 0")
     assert parseRule("EST5EDT,M13.1.0,M11.1.0") = Err("day rule out of range at offset 8")
 
-test "tzdata zones"
-    let ams := zone("Europe/Amsterdam").get()
-    let winter := parseInstant("2026-01-15T12:00:00Z").get()
-    let summer := parseInstant("2026-07-15T12:00:00Z").get()
-    assert offsetAt(ams, i: winter) = 3600 and abbreviationAt(ams, i: winter) = "CET"
-    assert offsetAt(ams, i: summer) = 7200 and isDstAt(ams, i: summer)
-    assert toString(inZone(summer, z: ams)) = "2026-07-15T14:00:00+02:00[Europe/Amsterdam]"
-    let future := parseInstant("2100-07-15T12:00:00Z").get()
-    assert offsetAt(ams, i: future) = 7200 and abbreviationAt(ams, i: future) = "CEST"
-    let syd := zone("Australia/Sydney").get()
-    assert offsetAt(syd, i: winter) = 39_600 and offsetAt(syd, i: summer) = 36_000
-    { Past the last transition the rule takes over; it must agree with the transitions. }
-    let ny := zone("America/New_York").get()
-    for z in [ams, ny, syd] do
-        let rule := z.rule.get()
-        for day := 0 to 365 do
-            let i := plus(
-                parseInstant("2027-01-01T00:30:00Z").get(),
-                d: ofHours(day * 24 + day mod 24),
-            )
-            assert offsetAt(z, i: i) = (
-                if ruleIsDst(rule, seconds: i.secs) then rule.dstOffset else rule.stdOffset
-            )
-    assert zone("Nope/Where").isErr() and zone("../etc/passwd").isErr()
-    assert zone("zone.tab") = Err("{zoneDir()}/zone.tab: not a TZif file")
-
 test "zoned date-times"
-    let ams := zone("Europe/Amsterdam").get()
+    let ams := posixZone("CET-1CEST,M3.5.0,M10.5.0/3").get()
     let gap := atZone(parseDateTime("2026-03-29T02:30").get(), z: ams)
-    assert toString(gap) = "2026-03-29T03:30:00+02:00[Europe/Amsterdam]"
+    assert toString(toLocalDateTime(gap)) = "2026-03-29T03:30:00" and offset(gap) = 7200
     let overlap := atZone(parseDateTime("2026-10-25T02:30").get(), z: ams)
     assert offset(overlap) = 7200 and offset(plus(overlap, d: ofHours(1))) = 3600
     let noon := atZone(parseDateTime("2026-03-28T12:00").get(), z: ams)
     assert time(plusDays(noon, days: 1)) = time(12, 0)
     assert time(plus(noon, d: ofDays(1))) = time(13, 0)
     assert date(plusMonths(noon, months: 1)) = date(2026, 4, 28)
-    let parsed := parseZoned("2026-11-10T09:30:00+01:00[Europe/Amsterdam]").get()
-    assert toString(parsed) = "2026-11-10T09:30:00+01:00[Europe/Amsterdam]"
-    assert name(zone(parsed)) = "Europe/Amsterdam"
-    let fixed := parseZoned("2026-11-10T09:30:00-03:00").get()
-    assert toString(fixed) = "2026-11-10T09:30:00-03:00" and compare(fixed, b: parsed) > 0
-    assert toString(zone(fixed)) = "-03:00"
+    let fixed := parseZoned("2026-11-10T09:30:00-03:00", find: (n) => posixZone(n)).get()
+    assert toString(fixed) = "2026-11-10T09:30:00-03:00" and toString(zone(fixed)) = "-03:00"
+    let named := parseZoned("2026-11-10T09:30:00+01:00[<+01>-1]", find: (n) => posixZone(n)).get()
+    assert offset(named) = 3600 and name(zone(named)) = "<+01>-1"
+    assert parseZoned("2026-11-10T09:30:00+01:00[x]", find: (n) => posixZone(n)).isErr()
     assert toString(inZone(ofEpochSecond(0), z: utc())) = "1970-01-01T00:00:00Z[UTC]"
     assert offsetText(-12_345) = "-03:25:45" and toString(fixedZone(19_800)) = "+05:30"
-    let local := toLocalDateTime(parsed)
-    assert year(parsed) = 2026 and month(parsed) = 11 and day(parsed) = 10
-    assert dayOfYear(parsed) = 314 and weekday(parsed) = Weekday.Tuesday
-    assert hour(parsed) = 9 and minute(parsed) = 30 and second(parsed) = 0 and nano(parsed) = 0
-    assert year(local) = 2026 and dayOfYear(local) = 314 and weekday(local) = Weekday.Tuesday
-    assert hour(local) = 9 and minute(local) = 30 and second(local) = 0 and nano(local) = 0
-    assert hour(fixed) = 9 and day(inZone(toInstant(fixed), z: ams)) = 10
-    let epoch := inZone(ofEpochSecond(0), z: utc())
-    assert name(zone(now(utc()))) = "UTC" and isAfter(now(utc()), b: epoch)
+    assert posixZone("AB1") = Err("expected a time zone abbreviation at offset 0")
 
 test "periods"
     let p := period(years: 1, months: 2, days: 3)
@@ -1634,7 +1558,7 @@ test "periods"
     for k := 0 to 800 do
         let b := plusDays(a, days: k)
         assert plus(a, p: between(a, b: b)) = b
-    let ams := zone("Europe/Amsterdam").get()
+    let ams := posixZone("CET-1CEST,M3.5.0,M10.5.0/3").get()
     let noon := atZone(parseDateTime("2026-03-28T12:00").get(), z: ams)
     assert time(plus(noon, p: period(days: 1))) = time(12, 0)
     assert parsePeriod("P1Y2M3D") = Ok(p) and parsePeriod("P2W1D") = Ok(period(days: 15))

@@ -1,0 +1,128 @@
+unit Clock
+
+{ The system's clock and time zones, for `Time`'s values: `now`, the tzdata zones by
+  name (`zone`), the system's zone, and zoned text with a zone name. On Linux, from libc's
+  `clock_gettime` and the TZif files under `TZDIR` or `/usr/share/zoneinfo`. }
+
+uses C, Strings, LibC, Files, Env, Time
+
+{ The current time from the system's real-time clock. }
+export unsafe function now(): Instant
+    var ts := Timespec(sec: 0, nsec: 0)
+    _ := clockGettime(0, ts: addr(var ts))
+    return ofEpochSecond(Integer(ts.sec), nanos: Integer(ts.nsec))
+
+{ The directory with the tzdata files: `TZDIR`, or `/usr/share/zoneinfo`. }
+function zoneDir(): String
+    if env("TZDIR") is Some(d) then
+        if byteLen(d) > 0 then
+            return d
+    return "/usr/share/zoneinfo"
+
+{ The IANA time zone `name`, such as `Europe/Amsterdam`, read from the tzdata files. }
+export unsafe function zone(name: String): Result[Zone, String]
+    if byteLen(name) = 0 or startsWith(name, prefix: "/") or pos(name, sub: "..").isSome() then
+        return Err("invalid time zone name '{name}'")
+    return readZone("{zoneDir()}/{name}", name: name)
+
+{ The system's time zone: the one `TZ` names (a tzdata name, a file, or a POSIX TZ rule),
+  or else the one `/etc/localtime` links to. }
+export unsafe function systemZone(): Result[Zone, String]
+    var tz := getOr(env("TZ"), default: "")
+    if startsWith(tz, prefix: ":") then
+        tz := slice(tz, 1, stop: byteLen(tz))
+    if byteLen(tz) > 0 then
+        if startsWith(tz, prefix: "/") then
+            return readZone(tz, name: nameFromPath(tz))
+        if zone(tz) is Ok(z) then
+            return Ok(z)
+        return posixZone(tz)
+    let path := getOr(realPath("/etc/localtime"), default: "/etc/localtime")
+    return readZone(path, name: nameFromPath(path))
+
+{ The zone name in a path under a `zoneinfo` directory, or the path itself. }
+function nameFromPath(path: String): String
+    case pos(path, sub: "/zoneinfo/") of
+        Some(at):
+            return slice(path, at + 10, stop: byteLen(path))
+        None:
+            return path
+
+unsafe function readZone(path: String, name: String): Result[Zone, String]
+    let f := try open(path)
+    let data := try readBytes(f)
+    case tzif(name, data: data) of
+        Ok(z):
+            return Ok(z)
+        Err(e):
+            return Err("{path}: {e}")
+
+{ The current time in zone `z`. }
+export unsafe function now(z: Zone): DateTime
+    return inZone(now(), z: z)
+
+{ Reads ISO-8601 text with an offset and an optional zone name in brackets, such as
+  `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`, the name's zone read with `zone`
+  (`Time.parseZoned`). }
+export unsafe function parseZoned(s: String): Result[DateTime, String]
+    return Time.parseZoned(s, find: (name) => zone(name))
+
+test "the clock"
+    let i := ofEpochSecond(1_700_000_000)
+    assert isAfter(now(), b: i)
+    let epoch := inZone(ofEpochSecond(0), z: utc())
+    assert name(Time.zone(now(utc()))) = "UTC" and isAfter(now(utc()), b: epoch)
+
+test "tzdata zones"
+    let ams := zone("Europe/Amsterdam").get()
+    let winter := parseInstant("2026-01-15T12:00:00Z").get()
+    let summer := parseInstant("2026-07-15T12:00:00Z").get()
+    assert offsetAt(ams, i: winter) = 3600 and abbreviationAt(ams, i: winter) = "CET"
+    assert offsetAt(ams, i: summer) = 7200 and isDstAt(ams, i: summer)
+    assert toString(inZone(summer, z: ams)) = "2026-07-15T14:00:00+02:00[Europe/Amsterdam]"
+    let future := parseInstant("2100-07-15T12:00:00Z").get()
+    assert offsetAt(ams, i: future) = 7200 and abbreviationAt(ams, i: future) = "CEST"
+    let syd := zone("Australia/Sydney").get()
+    assert offsetAt(syd, i: winter) = 39_600 and offsetAt(syd, i: summer) = 36_000
+    { Past the last transition each zone follows its POSIX rule. }
+    let rules := [
+        "CET-1CEST,M3.5.0,M10.5.0/3",
+        "EST5EDT,M3.2.0,M11.1.0",
+        "AEST-10AEDT,M10.1.0,M4.1.0/3",
+    ]
+    let zones := [ams, zone("America/New_York").get(), syd]
+    for k := 0 to 2 do
+        let rule := posixZone(rules[k]).get()
+        for day := 0 to 365 do
+            let i := plus(
+                parseInstant("2027-01-01T00:30:00Z").get(),
+                d: ofHours(day * 24 + day mod 24),
+            )
+            assert offsetAt(zones[k], i: i) = offsetAt(rule, i: i)
+    assert zone("Nope/Where").isErr() and zone("../etc/passwd").isErr()
+    assert zone("zone.tab") = Err("{zoneDir()}/zone.tab: not a TZif file")
+
+test "zoned date-times"
+    let ams := zone("Europe/Amsterdam").get()
+    let gap := atZone(parseDateTime("2026-03-29T02:30").get(), z: ams)
+    assert toString(gap) = "2026-03-29T03:30:00+02:00[Europe/Amsterdam]"
+    let overlap := atZone(parseDateTime("2026-10-25T02:30").get(), z: ams)
+    assert offset(overlap) = 7200 and offset(plus(overlap, d: ofHours(1))) = 3600
+    let noon := atZone(parseDateTime("2026-03-28T12:00").get(), z: ams)
+    assert time(plusDays(noon, days: 1)) = time(12, 0)
+    assert time(plus(noon, d: ofDays(1))) = time(13, 0)
+    assert date(plusMonths(noon, months: 1)) = date(2026, 4, 28)
+    let parsed := parseZoned("2026-11-10T09:30:00+01:00[Europe/Amsterdam]").get()
+    assert toString(parsed) = "2026-11-10T09:30:00+01:00[Europe/Amsterdam]"
+    assert name(zone(parsed)) = "Europe/Amsterdam"
+    let fixed := parseZoned("2026-11-10T09:30:00-03:00").get()
+    assert toString(fixed) = "2026-11-10T09:30:00-03:00" and compare(fixed, b: parsed) > 0
+    assert toString(zone(fixed)) = "-03:00"
+    assert toString(inZone(ofEpochSecond(0), z: utc())) = "1970-01-01T00:00:00Z[UTC]"
+    let local := toLocalDateTime(parsed)
+    assert year(parsed) = 2026 and month(parsed) = 11 and day(parsed) = 10
+    assert dayOfYear(parsed) = 314 and weekday(parsed) = Weekday.Tuesday
+    assert hour(parsed) = 9 and minute(parsed) = 30 and second(parsed) = 0 and nano(parsed) = 0
+    assert year(local) = 2026 and dayOfYear(local) = 314 and weekday(local) = Weekday.Tuesday
+    assert hour(local) = 9 and minute(local) = 30 and second(local) = 0 and nano(local) = 0
+    assert hour(fixed) = 9 and day(inZone(toInstant(fixed), z: ams)) = 10

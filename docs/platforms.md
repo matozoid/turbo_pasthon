@@ -59,12 +59,12 @@ library has `malloc`, `free`, `realloc`, `memcpy`, `memmove`, `memset`, `memcmp`
 |---|---|---|---|
 | `System`, `Collections`, `Strings`, `Numbers`, `Binary`, `Encoding`, `Hashes`, `Url` | memory | yes | nothing |
 | `Math` | libm | yes (newlib has libm) | nothing |
-| `Args` | nothing: it parses a list | yes | nothing; only `OS.args()` is per platform |
+| `Args` | nothing: it parses a list | yes | nothing; only `Env.args()` is per platform |
 | `Random` | entropy for `randomize()` | the generator, yes; the seed per platform | platform files for the seed; on bare metal from the board's RNG, else no `randomize()` (see below) |
-| `Paths` | nothing, but POSIX rules | Windows paths differ | `Paths.windows.pst` with drive letters, `\` and UNC paths, same API |
-| `Time` | a clock (`now`), zone data (`zone`, `systemZone`) | the arithmetic, yes; the clock and zones, not on bare metal or WASI | split: `Time` keeps values, arithmetic, parsing, `utc` and fixed offsets; a new `Clock` has `now`, `zone`, `systemZone` |
-| `IO` | a console; files | the console on all but bare metal without a UART; files not on bare metal | split: `IO` keeps the console (`write`, `writeln`, `readln`; to the log on iOS and Android); a new `Files` has `open`, `create`, `readAll`, `writeAll` and the rest |
-| `OS` | arguments, environment, directories, processes | no part is everywhere | split by what platforms have: `Env` (`args`, `env`, `exit`, `programPath`), the directory routines into `Files`, `Processes` (`run`, `runFor`): desktop targets only |
+| `Paths` | nothing, but POSIX rules | Windows paths differ | `Paths.windows.pst` with drive letters, `\` and UNC paths, same API (done, #77: `PosixPaths` and `WindowsPaths` for either kind on any target, `Paths` for the target's) |
+| `Time` | a clock (`now`), zone data (`zone`, `systemZone`) | the arithmetic, yes; the clock and zones, not on bare metal or WASI | split: `Time` keeps values, arithmetic, parsing, `utc` and fixed offsets; a new `Clock` has `now`, `zone`, `systemZone` (done, #75; `Time` makes zones from TZif data with `tzif` and from POSIX rules with `posixZone`, for a platform's `Clock` file) |
+| `IO` | a console; files | the console on all but bare metal without a UART; files not on bare metal | split: `IO` keeps the console (`write`, `writeln`, `readln`; to the log on iOS and Android); a new `Files` has `open`, `create`, `readAll`, `writeAll` and the rest (done, #74) |
+| `OS` | arguments, environment, directories, processes | no part is everywhere | split by what platforms have: `Env` (`args`, `env`, `programPath`), the directory routines into `Files`, `Processes` (`run`): desktop targets only (done, #74; `exit` went, as `halt` does it, and `runFor` is `run`'s `timeout`) |
 | `Net` | sockets | not bare metal (without lwIP) or WASI preview 1 | keep; Winsock in `Net.windows.pst` |
 | `Sources` | waiting on descriptors and time | not on bare metal | keep; `WaitForMultipleObjects` on Windows; the `Source` of a socket and of a window differ there |
 | `Terminal` | a terminal | Linux, macOS, the BSDs, Windows | keep, desktop only; `Terminal.windows.pst` on the console API |

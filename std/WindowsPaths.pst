@@ -1,0 +1,288 @@
+unit WindowsPaths
+
+{ File paths as text, Windows style, as Python's `ntpath` reads them: `\` and `/` both
+  separate parts, and `\` is what these routines write. A path may start with a drive
+  (`C:`), a UNC share (`\\server\share`) or a device path (`\\?\C:`, `\\.\pipe`,
+  `\\?\UNC\server\share`), and then a root (`\`). It is absolute with a drive and a root
+  (`C:\x`), or on a share; `\x` (rooted on the current drive) and `C:x` (relative to
+  drive C's current directory) aren't. Names are compared without case, as Windows does.
+  Everything is lexical: the file system is never looked at. The same routines as
+  `PosixPaths`, which `Paths` is on every target but Windows. }
+
+uses Strings
+
+type
+    { A path cut in three: the drive or share, whether a root follows it, and the rest. }
+    Cut = record
+        drive: String
+        rooted: Boolean
+        rest: String
+
+function isSep(s: String, at: Integer): Boolean
+    if at >= byteLen(s) then
+        return false
+    let c := slice(s, at, at + 1)
+    return c = "\\" or c = "/"
+
+{ The offset of the first separator in `s` at or after `start`, or the length of `s`. }
+function nextSep(s: String, start: Integer): Integer
+    while start < byteLen(s) and not isSep(s, start) do
+        start := start + 1
+    return start
+
+{ `s` with every `/` written as `\`. }
+function backslashed(s: String): String
+    return replace(s, target: "/", replacement: "\\")
+
+{ Cuts `path` into its drive, root and rest. }
+function cut(path: String): Cut
+    let n := byteLen(path)
+    var drive := ""
+    var at := 0
+    if isSep(path, 0) and isSep(path, 1) then
+        { a UNC share, or a device path: `\\?\` and `\\.\` name a device, `\\?\UNC\` a share }
+        var start := 2
+        let third := if n > 2 then slice(path, 2, 3) else ""
+        if (third = "?" or third = ".") and isSep(path, 3) then
+            start := 4
+            if upperCase(slice(path, 4, min(n, 7))) = "UNC" and isSep(path, 7) then
+                start := 8
+            else
+                at := nextSep(path, start)
+                drive := slice(path, 0, at)
+        if drive = "" then
+            let server := nextSep(path, start)
+            at := if server < n then nextSep(path, server + 1) else n
+            drive := slice(path, 0, at)
+    else if n >= 2 and slice(path, 1, 2) = ":" then
+        drive := slice(path, 0, 2)
+        at := 2
+    let rooted := isSep(path, at)
+    if rooted then
+        at := at + 1
+    return Cut(drive: drive, rooted: rooted, rest: slice(path, at, n))
+
+{ Whether `path` is absolute: a drive and a root, or a share. }
+export function isAbsolute(path: String): Boolean
+    let c := cut(path)
+    return (c.drive <> "" and c.rooted) or startsWith(backslashed(c.drive), prefix: "\\\\")
+
+{ The parts of a path's rest, without empty parts and `.`. }
+function names(rest: String): List[String]
+    var parts: List[String] := []
+    for part in split(backslashed(rest), sep: "\\") do
+        if part <> "" and part <> "." then
+            add(var parts, part)
+    return parts
+
+{ The drive and root of `c`, as written by these routines: `C:\`, `\\server\share\`, `\`,
+  `C:` or empty. }
+function head(c: Cut): String
+    let drive := backslashed(c.drive)
+    return if c.rooted then "{drive}\\" else drive
+
+{ `rest` appended to `base`: `rest` if it has a drive and a root, or another drive; on
+  `base`'s drive if it has a root only (`\x`); else after a `\`. `rest` if `base` is
+  empty. }
+export function joinPath(base, rest: String): String
+    if base = "" then
+        return rest
+    let b := cut(base)
+    let r := cut(rest)
+    var drive := b.drive
+    var root := rootOf(base, b)
+    var path := b.rest
+    if r.rooted then
+        if r.drive <> "" then
+            drive := r.drive
+        root := rootOf(rest, r)
+        path := r.rest
+    else if r.drive <> "" and lowerCase(r.drive) <> lowerCase(b.drive) then
+        return rest
+    else
+        if r.drive <> "" then
+            drive := r.drive
+        if path <> "" and not isSep(path, byteLen(path) - 1) then
+            path := "{path}\\"
+        path := "{path}{r.rest}"
+    if path <> "" and root = "" and drive <> "" and not endsWith(drive, suffix: ":") then
+        return "{drive}\\{path}"
+    return "{drive}{root}{path}"
+
+{ The root of `path`, cut as `c`, as it is written there (`\` or `/`), or empty. }
+function rootOf(path: String, c: Cut): String
+    if not c.rooted then
+        return ""
+    let at := byteLen(c.drive)
+    return slice(path, at, at + 1)
+
+{ `path` without trailing separators after its drive and root. }
+function trimmed(path: String): Cut
+    let c := cut(path)
+    var stop := byteLen(c.rest)
+    while stop > 0 and isSep(c.rest, stop - 1) do
+        stop := stop - 1
+    return Cut(drive: c.drive, rooted: c.rooted, rest: slice(c.rest, 0, stop))
+
+{ The offset of the last separator in `s`, or -1. }
+function lastSep(s: String): Integer
+    var at := byteLen(s) - 1
+    while at >= 0 and not isSep(s, at) do
+        at := at - 1
+    return at
+
+{ The last part of `path`, after trailing separators are dropped: `c` for `a\b\c\`;
+  the drive and root for a path that is only those (`C:\`). }
+export function baseName(path: String): String
+    let c := trimmed(path)
+    if c.rest = "" then
+        return head(c)
+    return slice(c.rest, lastSep(c.rest) + 1, byteLen(c.rest))
+
+{ `path` without its last part: `a\b` for `a\b\c`, `C:\` for `C:\c`, `C:` for `C:c`, `.`
+  for `c`. }
+export function dirName(path: String): String
+    let c := trimmed(path)
+    let at := lastSep(c.rest)
+    if at < 0 then
+        let h := head(c)
+        return if h = "" then "." else h
+    var stop := at
+    while stop > 0 and isSep(c.rest, stop - 1) do
+        stop := stop - 1
+    return "{head(c)}{backslashed(slice(c.rest, 0, stop))}"
+
+{ Byte offset of the `.` that starts the extension of `name`, a path's last part. Leading
+  dots don't count, so `.profile` and `..` have no extension. }
+function extensionDot(name: String): Option[Integer]
+    var start := 0
+    while start < byteLen(name) and slice(name, start, start + 1) = "." do
+        start := start + 1
+    var dot: Option[Integer] := None
+    for at := start to byteLen(name) - 1 do
+        if slice(name, at, at + 1) = "." then
+            dot := Some(at)
+    return dot
+
+{ The extension of the last part, with its dot: `.gz` for `a\b.tar.gz`, empty for `a\b`
+  and `.profile`. }
+export function extension(path: String): String
+    let name := baseName(path)
+    case extensionDot(name) of
+        Some(at):
+            return slice(name, at, byteLen(name))
+        None:
+            return ""
+
+{ The last part without its extension: `b.tar` for `a\b.tar.gz`. }
+export function stem(path: String): String
+    let name := baseName(path)
+    case extensionDot(name) of
+        Some(at):
+            return slice(name, 0, at)
+        None:
+            return name
+
+{ `path` with its extension replaced by `ext` (written with its dot, or empty to drop it). }
+export function withExtension(path, ext: String): String
+    requires ext = "" or startsWith(ext, prefix: ".")
+    let dir := dirName(path)
+    let name := "{stem(path)}{ext}"
+    if dir = "." and not (startsWith(path, prefix: ".\\") or startsWith(path, prefix: "./")) then
+        return name
+    return joinPath(dir, name)
+
+{ The parts of `path` with `.` and empty parts left out; the drive and root come first
+  as one part, as `head` writes them (`C:\`, `\\server\share\`, `\`, `C:`). }
+export function components(path: String): List[String]
+    let c := cut(path)
+    var parts: List[String] := []
+    let h := head(c)
+    if h <> "" then
+        add(var parts, h)
+    for part in names(c.rest) do
+        add(var parts, part)
+    return parts
+
+{ `path` in its shortest form, written with `\`: repeated separators, `.` parts and
+  trailing separators removed, and each `..` removed together with the part before it (at
+  the root a `..` stays at the root). An empty result is the drive and root, or `.`. }
+export function normalize(path: String): String
+    let c := cut(path)
+    var parts: List[String] := []
+    for part in names(c.rest) do
+        if part = ".." then
+            if length(parts) > 0 and parts[length(parts) - 1] <> ".." then
+                removeLast(var parts)
+            else if not c.rooted then
+                add(var parts, part)
+        else
+            add(var parts, part)
+    let h := head(c)
+    let s := join(parts, sep: "\\")
+    if h = "" and s = "" then
+        return "."
+    return "{h}{s}"
+
+{ The path that leads from directory `base` to `path`, so that `joinPath(base, result)`
+  normalizes to `normalize(path)`. Both must be absolute, or both relative. `None` when
+  they are on different drives, or when the way back out of `base` passes a `..`, whose
+  name isn't known. Names are compared without case. }
+export function relativeTo(path, base: String): Option[String]
+    requires isAbsolute(path) = isAbsolute(base)
+    let dest := components(normalize(path))
+    let from := components(normalize(base))
+    if lowerCase(head(cut(path))) <> lowerCase(head(cut(base))) then
+        return None
+    var common := 0
+    while common < length(dest) and common < length(from) and lowerCase(dest[common]) = lowerCase(
+        from[common],
+    ) do
+        common := common + 1
+    var parts: List[String] := []
+    for i := common to length(from) - 1 do
+        if from[i] = ".." then
+            return None
+        add(var parts, "..")
+    for i := common to length(dest) - 1 do
+        add(var parts, dest[i])
+    if length(parts) = 0 then
+        return Some(".")
+    return Some(join(parts, sep: "\\"))
+
+test "drives, shares and roots"
+    assert isAbsolute("C:\\a") and isAbsolute("c:/a") and isAbsolute("\\\\server\\share\\a")
+    assert isAbsolute("\\\\?\\C:\\a") and isAbsolute("\\\\server\\share")
+    assert not isAbsolute("\\a") and not isAbsolute("C:a") and not isAbsolute("a\\b")
+    assert components("C:\\a\\\\b\\.\\c") = ["C:\\", "a", "b", "c"]
+    assert components("//server/share/x") = ["\\\\server\\share\\", "x"]
+    assert components("\\\\?\\UNC\\srv\\sh\\x") = ["\\\\?\\UNC\\srv\\sh\\", "x"]
+    assert components("\\\\?\\C:\\x") = ["\\\\?\\C:\\", "x"]
+    assert components("C:a") = ["C:", "a"] and components("\\a") = ["\\", "a"]
+
+test "names"
+    assert baseName("a\\b\\c") = "c" and baseName("a/b/c\\") = "c" and baseName("c") = "c"
+    assert baseName("C:\\") = "C:\\" and baseName("C:") = "C:" and baseName("") = ""
+    assert dirName("a\\b\\c") = "a\\b" and dirName("a\\b\\\\c\\\\") = "a\\b" and dirName("c") = "."
+    assert dirName("C:\\c") = "C:\\" and dirName("C:c") = "C:" and dirName("C:\\") = "C:\\"
+    assert dirName("\\\\srv\\sh\\x") = "\\\\srv\\sh\\" and dirName("") = "."
+    assert extension("a\\b.tar.gz") = ".gz" and extension("a.d\\b") = ""
+    assert extension(".profile") = ""
+    assert stem("C:\\b.tar.gz") = "b.tar" and withExtension("a\\b.pst", ".c") = "a\\b.c"
+    assert withExtension("b.pst", "") = "b" and withExtension("C:\\b", ".txt") = "C:\\b.txt"
+
+test "joining and normalizing"
+    assert joinPath("a", "b") = "a\\b" and joinPath("a\\", "b") = "a\\b" and joinPath("", "b") = "b"
+    assert joinPath("C:\\a", "D:\\b") = "D:\\b" and joinPath("C:\\a", "\\b") = "C:\\b"
+    assert joinPath("C:\\a", "D:b") = "D:b" and joinPath("C:\\a", "c:b") = "c:\\a\\b"
+    assert joinPath("C:", "b") = "C:b" and joinPath("\\\\srv\\sh", "x") = "\\\\srv\\sh\\x"
+    assert normalize("a//b/./c\\") = "a\\b\\c" and normalize("a\\..\\..") = ".."
+    assert normalize("C:\\..\\a\\..") = "C:\\" and normalize("") = "." and normalize("C:") = "C:"
+    assert normalize("C:a\\..") = "C:" and normalize("\\\\srv\\sh\\a\\..\\..") = "\\\\srv\\sh\\"
+
+test "relative paths"
+    assert relativeTo("C:\\a\\b\\c", base: "c:\\A\\d").get() = "..\\b\\c"
+    assert relativeTo("C:\\a", base: "C:\\a\\").get() = "."
+    assert relativeTo("C:\\a", base: "D:\\a").isNone()
+    assert relativeTo("a\\b", base: "c").get() = "..\\a\\b"
+    assert relativeTo("a", base: "..\\b").isNone()

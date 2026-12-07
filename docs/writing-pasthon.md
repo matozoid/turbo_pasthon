@@ -11,7 +11,8 @@ reference; `pst query explain CODE` explains an error code.
   `.pst` (`E0105`).
 - `writeln`, `write` and `readln` come from `IO`: write `uses IO`. Text helpers (`split`,
   `join`, `trim`, `pos`, `parseInt`) come from `Strings`; `abs` from `Math` (`min` and `max`
-  are in `System`); `args()` and files from `OS`. Only `System` is used implicitly.
+  are in `System`); files and directories from `Files`, `args()` and `env` from
+  `Env`, running programs from `Processes`. Only `System` is used implicitly.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
 - Declarations go in indented `type` and `const` blocks, one record field per line:
 

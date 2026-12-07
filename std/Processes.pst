@@ -1,0 +1,103 @@
+unit Processes
+
+{ Running other programs, on libc: `run` starts one and waits for it. }
+
+uses C, LibC
+
+{ The message for C's `errno`. }
+unsafe function lastError(): String
+    return fromCString(strerror(deref(errnoLocation())))
+
+{ Runs the executable at `path` with arguments `args` and waits for it to finish. The
+  result is its exit status, or minus the signal that ended it. If the program can't be
+  started, the child process exits with status 127. With `output`, the program's standard
+  output goes to that file, created or emptied, and so does its standard error unless
+  `errors` names another file for it. With `input`, the program reads that file as its
+  standard input. With `dir`, it runs in that directory; the paths of the files are
+  relative to the current directory, not to `dir`. With `timeout`, in milliseconds, the
+  program is ended with the signal SIGALRM (14) if it is still running then. }
+export function run(
+    path: String,
+    args: List[String],
+    output: String := "",
+    errors: String := "",
+    input: String := "",
+    dir: String := "",
+    timeout: Integer := 0,
+): Result[Integer, String]
+    requires timeout >= 0
+    return launch(path, args, files: [output, errors, input, dir], timeout: timeout)
+
+{ `run`, with its `output`, `errors`, `input` and `dir` in `files`, and the alarm after
+  `timeout` milliseconds unless it is 0. }
+unsafe function launch(
+    path: String,
+    args: List[String],
+    files: List[String],
+    timeout: Integer,
+): Result[Integer, String]
+    let output := files[0]
+    let errors := files[1]
+    let input := files[2]
+    let dir := files[3]
+    let n := length(args)
+    let argv := cast[Ptr[CString]](malloc(CSize(8 * (n + 2))))
+    deref(argv) := strdup(toCString(path))
+    for i := 0 to n - 1 do
+        deref(argv + (i + 1)) := strdup(toCString(args[i]))
+    deref(argv + (n + 1)) := cast[CString](0)
+    let out := toCString(output)
+    let err := toCString(errors)
+    let inp := toCString(input)
+    let cwd := toCString(dir)
+    let pid := fork()
+    if pid = 0 then
+        if input <> "" then
+            let fd := cOpen(inp, CInt(0))
+            if fd < 0 or dup2(fd, fd2: CInt(0)) < 0 then
+                cExit(CInt(127))
+        if output <> "" then
+            let fd := cOpen(out, CInt(1 + $40 + $200), CInt($1A4))
+            if fd < 0 or dup2(fd, fd2: CInt(1)) < 0 then
+                cExit(CInt(127))
+            if errors = "" and dup2(fd, fd2: CInt(2)) < 0 then
+                cExit(CInt(127))
+        if errors <> "" then
+            let fd := cOpen(err, CInt(1 + $40 + $200), CInt($1A4))
+            if fd < 0 or dup2(fd, fd2: CInt(2)) < 0 then
+                cExit(CInt(127))
+        if dir <> "" and chdir(cwd) <> 0 then
+            cExit(CInt(127))
+        if timeout > 0 then
+            var timer := ITimerVal(
+                intervalSeconds: 0,
+                intervalMicros: 0,
+                seconds: timeout div 1000,
+                micros: timeout mod 1000 * 1000,
+            )
+            _ := setitimer(CInt(0), addr(var timer), old: cast[Ptr[ITimerVal]](0))  { ITIMER_REAL }
+        _ := execv(deref(argv), argv)
+        cExit(CInt(127))
+    var message := ""
+    if pid < 0 then
+        message := lastError()
+    var status := CInt(0)
+    if pid > 0 and waitpid(pid, addr(var status), options: CInt(0)) < 0 then
+        message := lastError()
+    for i := 0 to n do
+        free(cast[Pointer](deref(argv + i)))
+    free(cast[Pointer](argv))
+    if message <> "" then
+        return Err("{path}: {message}")
+    let s := Integer(status)
+    if (s and $7F) = 0 then
+        return Ok((s shr 8) and $FF)
+    return Ok(-(s and $7F))
+
+test "running a program"
+    assert run("/bin/sh", ["-c", "pwd; echo err >&2; exit 3"], output: "/dev/null") = Ok(3)
+    assert run("/bin/sh", ["-c", "test \"$(pwd)\" = /"], dir: "/") = Ok(0)
+    assert run("/bin/sh", ["-c", "read x; test \"$x\" = root"], input: "/etc/passwd") = Ok(1)
+    assert run("/nonexistent", []) = Ok(127)
+    assert run("/bin/sh", ["-c", "while true; do :; done"], timeout: 200) = Ok(-14)
+    assert run("/bin/sh", ["-c", "exit 4"], timeout: 1000) = Ok(4)
