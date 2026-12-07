@@ -402,41 +402,6 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
 
-### #70 Link static C libraries into the executable
-
-language, tooling · reported 2026-12-07 by the user
-
-pst writes dynamically linked executables only: each library an `external` block names
-becomes a `DT_NEEDED` entry, loaded by `ld-linux` at start (SPEC §10.1). SPEC lists
-"static linking of C libraries" as a non-goal (§1), and §10.1 says pst doesn't link
-`.a` or `.o` files. But it is useful: a program that uses a library the target machine
-doesn't have installed (or has in another version) could still ship as one file, and a
-library with no shared build could be used at all.
-
-What it takes: pst would read ELF relocatable objects (in `ar` archives for `.a`), lay
-out their sections (`.text`, `.data`, `.rodata`, `.bss`) next to the program's, resolve
-their symbols against each other, against the program, and against the shared libraries
-still linked dynamically (libc above all), and apply their relocations
-(`R_X86_64_PC32`, `PLT32`, `GOTPCREL` and the like). That is a small linker in `Elf`,
-in the spirit of compiling without an external linker. C++ objects, TLS, and
-constructors (`.init_array`) are a further step.
-
-To decide: how a program asks for it (`external static "libz.a"`, or a build option
-naming the archive); whether glibc itself may be linked statically (it is meant to be
-loaded dynamically; a fully static executable would need another libc, such as musl);
-and which relocations are supported first. Then drop the non-goal from SPEC §1 and the
-sentence in §10.1.
-
-- Decided (2026-12-07): the program decides, not the wrapper unit. Pasthon has no
-  project file, so it says so in its source, with a compiler directive before
-  `program` (§5.3, read by the compiler as `deprecated` is): `linkStatic(["z",
-  "pcre2-8"])` names the libraries to link statically, each checked against the
-  `external` blocks of the units it uses. A library named there that the program never
-  uses is an error: no unit it uses declares it, or nothing the program calls, itself
-  or through those units, is in it. Units can't have it. A target that can only link statically (newlib, iOS) links everything so,
-  whatever the program says. Still to settle in the work: how a name ("z") matches an
-  external block's library (`"libz.so.1"`) and finds its archive.
-
 ### #73 `OAuth2`: an OAuth 2.0 client, for desktop programs and services
 
 library · request · reported 2026-12-07 by the user, for DiD
@@ -575,6 +540,42 @@ redo the review before starting, as names move. Several of these units are used 
 compiler, so their renames wait for a release as #78 does.
 
 ## Closed
+
+### #70 Link static C libraries into the executable
+
+language, tooling · reported 2026-12-07 by the user · fixed in COMMIT
+
+pst writes dynamically linked executables only: each library an `external` block names
+becomes a `DT_NEEDED` entry, loaded by `ld-linux` at start (SPEC §10.1). SPEC lists
+"static linking of C libraries" as a non-goal (§1), and §10.1 says pst doesn't link
+`.a` or `.o` files. But it is useful: a program that uses a library the target machine
+doesn't have installed (or has in another version) could still ship as one file, and a
+library with no shared build could be used at all.
+
+What it takes: pst would read ELF relocatable objects (in `ar` archives for `.a`), lay
+out their sections (`.text`, `.data`, `.rodata`, `.bss`) next to the program's, resolve
+their symbols against each other, against the program, and against the shared libraries
+still linked dynamically (libc above all), and apply their relocations
+(`R_X86_64_PC32`, `PLT32`, `GOTPCREL` and the like). That is a small linker in `Elf`,
+in the spirit of compiling without an external linker. C++ objects, TLS, and
+constructors (`.init_array`) are a further step.
+
+To decide: how a program asks for it (`external static "libz.a"`, or a build option
+naming the archive); whether glibc itself may be linked statically (it is meant to be
+loaded dynamically; a fully static executable would need another libc, such as musl);
+and which relocations are supported first. Then drop the non-goal from SPEC §1 and the
+sentence in §10.1.
+
+- Decided (2026-12-07): the program decides, not the wrapper unit. Pasthon has no
+  project file, so it says so in its source, with a compiler directive before
+  `program` (§5.3, read by the compiler as `deprecated` is): `linkStatic(["z",
+  "pcre2-8"])` names the libraries to link statically, each checked against the
+  `external` blocks of the units it uses. A library named there that the program never
+  uses is an error: no unit it uses declares it, or nothing the program calls, itself
+  or through those units, is in it. Units can't have it. A target that can only link statically (newlib, iOS) links everything so,
+  whatever the program says. Still to settle in the work: how a name ("z") matches an
+  external block's library (`"libz.so.1"`) and finds its archive.
+Done as decided. `linkStatic(["z", "pcre2-8"])` before `program` is a directive the compiler knows, as `deprecated` (on a unit it is `E0816`). A name is the library an external block names without `lib` and `.so`; pst reads `libNAME.a` from the usual directories. The new `Link` unit reads the archive's ELF objects, takes the members that define what the program calls and what those need, lays out their code and read-only data after the program's code and their data after its data, and applies their relocations (64-bit, PC-relative, PLT, GOT-relative); what they take from shared libraries becomes an import as the program's own C calls are, called through a stub. `Elf` writes the address of a statically linked function into its GOT slot, with no relocation for the loader. `E0818` (when the program is built, as only then is it known what it calls): a name no used unit declares, a library nothing called is in, no archive, or a member pst can't link (thread-local data, constructors, a shared symbol's address in data). Tried with zlib and PCRE2 (with its JIT): only `libc.so.6` is needed, valgrind is clean. Still to do, when targets need them: archives for other targets (#34, #71), constructors, thread-local data. SPEC §1, §5.3, §10.1. Case `build.link-static`; CI installs `zlib1g-dev` and `libpcre2-dev` for it.
 
 ### #71 Investigate: which std units every platform can have
 

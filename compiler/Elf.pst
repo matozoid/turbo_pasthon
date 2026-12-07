@@ -4,7 +4,10 @@ unit Elf
 
   The executable is dynamically linked against libc, which the runtime uses for memory,
   copying, comparing, number formatting and I/O, and against the libraries named by the
-  program's extern blocks (SPEC §10.1), each a `DT_NEEDED` entry.
+  program's extern blocks (SPEC §10.1), each a `DT_NEEDED` entry, but for those it links
+  statically (`linkStatic`, `Link`): their code and data are part of the code and data
+  here, and the GOT slots of what the program calls in them hold its address from the
+  start, with no relocation.
   File layout, loaded at `Base`:
 
       ELF header, program headers           \
@@ -84,23 +87,33 @@ export function align(n, a: Integer): Integer
 function interpLen(): Integer
     return length(bytes(Interp)) + 1
 
+{ The imports the dynamic loader finds: those not linked statically (`statics`). }
+function dynamicImports(imports, statics: List[String]): List[String]
+    var out: List[String] := []
+    for s in imports do
+        if not (s in statics) then
+            add(var out, s)
+    return out
+
 function layout(
     codeLen,
     rodataLen: Integer,
     imports,
     needed: List[String],
     globals: Integer,
+    statics: List[String],
 ): Layout
-    let n := length(imports)
+    let dyn := dynamicImports(imports, statics: statics)
+    let n := length(dyn)
     let interp := CodeOffset + align(codeLen, 16)
     let dynstr := interp + interpLen()
-    let dynsym := align(dynstr + length(dynamicStrings(imports, needed: needed)), 8)
+    let dynsym := align(dynstr + length(dynamicStrings(dyn, needed: needed)), 8)
     let hash := dynsym + 24 * (n + 1)
     let rela := align(hash + 4 * (3 + n + 1), 8)
     let roEnd := rela + 24 * n
     let dynamic := align(roEnd, 8)
     let got := dynamic + 16 * (DynamicEntries + length(needed))
-    let rodata := align(got + 8 * (n + globals), 16)
+    let rodata := align(got + 8 * (length(imports) + globals), 16)
     return Layout(
         codeLen: codeLen,
         interp: interp,
@@ -131,13 +144,19 @@ export function rodataOffset(
     imports,
     needed: List[String],
     globals: Integer,
+    statics: List[String] := [],
 ): Integer
-    let lay := layout(codeLen, 0, imports, needed: needed, globals: globals)
+    let lay := layout(codeLen, 0, imports, needed: needed, globals: globals, statics: statics)
     return fromCode(lay, lay.rodata)
 
 { Where the GOT is, counted from the start of the code (in memory). }
-export function gotOffset(codeLen: Integer, imports, needed: List[String]): Integer
-    let lay := layout(codeLen, 0, imports, needed: needed, globals: 0)
+export function gotOffset(
+    codeLen: Integer,
+    imports,
+    needed: List[String],
+    statics: List[String] := [],
+): Integer
+    let lay := layout(codeLen, 0, imports, needed: needed, globals: 0, statics: statics)
     return fromCode(lay, lay.got)
 
 procedure putString(var bs: List[Byte], s: String)
@@ -175,8 +194,9 @@ procedure programHeader(var out: List[Byte], i: Integer, h: List[Integer])
 
 { An executable whose code starts at `CodeOffset`; `entry` is an offset into `code`.
   `imports` are the C functions the code calls through the GOT, found in the `needed`
-  libraries. `globals` zeroed words follow the GOT. `symbols` are names for places in
-  the code, by offset (see `symbolTable`). }
+  libraries, but for those `resolved` gives the address of: linked statically, their
+  slot holds that address from the start. `globals` zeroed words follow the GOT.
+  `symbols` are names for places in the code, by offset (see `symbolTable`). }
 export function executable(
     code,
     rodata: List[Byte],
@@ -185,9 +205,21 @@ export function executable(
     needed: List[String],
     globals: Integer,
     symbols: Map[String, Integer] := [:],
+    resolved: Map[String, Integer] := [:],
 ): List[Byte]
-    let lay := layout(length(code), length(rodata), imports, needed: needed, globals: globals)
-    let n := length(imports)
+    var statics: List[String] := []
+    for name, _ in resolved do
+        add(var statics, name)
+    let lay := layout(
+        length(code),
+        length(rodata),
+        imports,
+        needed: needed,
+        globals: globals,
+        statics: statics,
+    )
+    let dynImports := dynamicImports(imports, statics: statics)
+    let n := length(dynImports)
     var out: List[Byte] := []
     for i := 1 to lay.end do
         add(var out, Byte(0))
@@ -232,7 +264,7 @@ export function executable(
     var interp: List[Byte] := []
     putString(var interp, Interp)
     put(var out, lay.interp, data: interp)
-    let strings := dynamicStrings(imports, needed: needed)
+    let strings := dynamicStrings(dynImports, needed: needed)
     put(var out, lay.dynstr, data: strings)
     var libs: List[Integer] := []
     var name := 1
@@ -243,10 +275,14 @@ export function executable(
         let sym := lay.dynsym + 24 * (i + 1)
         putInt(var out, sym, name, n: 4)
         putInt(var out, sym + 4, $12, n: 1)  { global function, undefined }
-        name := name + length(bytes(imports[i])) + 1
+        name := name + length(bytes(dynImports[i])) + 1
         let rela := lay.rela + 24 * i
-        putInt(var out, rela, addr(lay, lay.got + 8 * i), n: 8)
+        let slot := indexOf(imports, dynImports[i])
+        putInt(var out, rela, addr(lay, lay.got + 8 * slot), n: 8)
         putInt(var out, rela + 8, (i + 1) * 4294967296 + RX8664GlobDat, n: 8)
+    for slot := 0 to length(imports) - 1 do
+        if imports[slot] in resolved then
+            putInt(var out, lay.got + 8 * slot, resolved[imports[slot]], n: 8)
     { A hash table with one empty bucket: the executable defines no symbols. }
     putInt(var out, lay.hash, 1, n: 4)
     putInt(var out, lay.hash + 4, n + 1, n: 4)

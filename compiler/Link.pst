@@ -1,0 +1,505 @@
+unit Link
+
+{ Links static C libraries into an executable (SPEC §10.1, #70): reads `ar` archives of
+  ELF relocatable objects (`.a`), takes the members that define what the program calls
+  and what those need in turn, lays out their sections, and applies their relocations.
+
+  It is done in two steps, as the executable's layout needs the sizes and the
+  addresses need the layout. `select` picks the members and places their sections: code
+  and read-only data in `text`, which goes after the program's code; writable and zeroed
+  data in `data`, which goes after the program's data. It also lists what the members
+  take from shared libraries (`imports`), which the executable imports as the program's
+  own C calls are. `place` then has the addresses and fills in the relocations.
+
+  A symbol the members take from a shared library is reached through the executable's
+  GOT slot for it: a call goes through a stub, `jmp [rip + slot]`, in `text`. A symbol
+  defined in the members that code reaches through the GOT (`GOTPCREL`) gets a word of
+  its own in `data`. Thread-local data and constructors (`.init_array`) aren't
+  supported: such a member is an error. Unwinding tables (`.eh_frame`) are left out. }
+
+uses IO, OS, Strings, X86, Elf
+
+const
+    ShtSymtab = 2
+    ShtRela = 4
+    ShtNobits = 8
+    ShtInitArray = 14
+    ShtFiniArray = 15
+    ShtPreinitArray = 16
+    ShfWrite = 1
+    ShfAlloc = 2
+    ShfExec = 4
+    ShfTls = $400
+    ShnUndef = 0
+    ShnAbs = $FFF1
+    ShnCommon = $FFF2
+    StbLocal = 0
+    StbWeak = 2
+    SttSection = 3
+    RNone = 0
+    R64 = 1
+    Pc32 = 2
+    Plt32 = 4
+    GotPcRel = 9
+    R32 = 10
+    R32S = 11
+    Pc64 = 24
+    GotPcRelX = 41
+    RexGotPcRelX = 42
+    { The directories `select` looks for `libNAME.a` in, in order. }
+    Dirs = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib"]
+
+type
+    Sec = record
+        name: String
+        kind: Integer
+        flags: Integer
+        offset: Integer
+        size: Integer
+        align: Integer
+        link: Integer
+        info: Integer
+        { Where it goes: 0 nowhere, 1 in `text`, 2 in `data`; `at` its offset there. }
+        area: Integer
+        at: Integer
+
+    Sym = record
+        name: String
+        bind: Integer
+        kind: Integer
+        shndx: Integer
+        value: Integer
+        size: Integer
+
+    { A member of an archive: `data` is the whole archive, the member starts at `base`. }
+    Obj = record
+        name: String
+        data: List[Byte]
+        base: Integer
+        secs: List[Sec]
+        syms: List[Sym]
+
+    { Which object, and which of its symbols. }
+    Ref = record
+        obj: Integer
+        sym: Integer
+
+    export Selection = record
+        objs: List[Obj]
+        chosen: List[Boolean]
+        defs: Map[String, Ref]
+        { The offset in `data` of each common symbol. }
+        commons: Map[String, Integer]
+        { The offset in `text` of the stub for each import called directly. }
+        stubs: Map[String, Integer]
+        { The offset in `data` of the word that holds a defined symbol reached through the
+          GOT. }
+        words: Map[String, Integer]
+        export textLen: Integer
+        export dataLen: Integer
+        { What the chosen members take from shared libraries. }
+        export imports: List[String]
+
+    export Placed = record
+        export text: List[Byte]
+        export data: List[Byte]
+        { The address of each name `select` was asked for. }
+        export addresses: Map[String, Integer]
+
+{ The archive for library `name` ("z" for `libz.a`), if one of `Dirs` has it. }
+export function archiveFor(name: String): Option[String]
+    for d in Dirs do
+        let path := "{d}/lib{name}.a"
+        if isFile(path) then
+            return Some(path)
+    return None
+
+{ The name `linkStatic` uses for the library an `external` block names: "z" for
+  "libz.so.1", "pcre2-8" for "libpcre2-8.so.0". }
+export function shortName(library: String): String
+    var s := library
+    if startsWith(library, prefix: "lib") then
+        s := slice(library, 3, byteLen(library))
+    let parts := split(s, sep: ".so")
+    return parts[0]
+
+{ ------------------------------------------------------------------- reading }
+
+{ The `n`-byte little-endian number at `at`; 8 bytes give a signed one. }
+function num(bs: List[Byte], at, n: Integer): Integer
+    var v := 0
+    for i := n - 1 downto 0 do
+        v := (v shl 8) or Integer(bs[at + i])
+    return v
+
+{ The `n`-byte little-endian number at `at`, signed. }
+function signed(bs: List[Byte], at, n: Integer): Integer
+    let v := num(bs, at, n)
+    if n < 8 and v >= 1 shl (8 * n - 1) then
+        return v - (1 shl (8 * n))
+    return v
+
+{ The NUL-terminated string at `at`. }
+unsafe function cText(bs: List[Byte], at: Integer): String
+    var out: List[Byte] := []
+    while at < length(bs) and bs[at] <> Byte(0) do
+        add(var out, bs[at])
+        at := at + 1
+    return fromBytes(out)
+
+{ `n` bytes at `at` as text, without the spaces after it. }
+unsafe function field(bs: List[Byte], at, n: Integer): String
+    var out: List[Byte] := []
+    for i := at to at + n - 1 do
+        add(var out, bs[i])
+    var s := fromBytes(out)
+    while byteLen(s) > 0 and endsWith(s, suffix: " ") do
+        s := slice(s, 0, byteLen(s) - 1)
+    return s
+
+function decimal(s: String): Integer
+    var v := 0
+    for c in s do
+        if c >= '0' and c <= '9' then
+            v := v * 10 + (ord(c) - ord('0'))
+    return v
+
+{ The members of the archive at `path`, read as ELF objects. }
+unsafe function readArchive(path: String): Result[List[Obj], String]
+    var bs: List[Byte] := []
+    case open(path) of
+        Ok(f):
+            case readBytes(f) of
+                Ok(b):
+                    bs := b
+                Err(e):
+                    return Err("can't read {path}: {e}")
+        Err(e):
+            return Err("can't open {path}: {e}")
+    if length(bs) < 8 or field(bs, 0, 8) <> "!<arch>\n" then
+        return Err("{path} isn't an archive")
+    var out: List[Obj] := []
+    var longNames := 0  { the offset of the long names member's data, if any }
+    var pos := 8
+    while pos + 60 <= length(bs) do
+        var name := field(bs, pos, 16)
+        let size := decimal(field(bs, pos + 48, 10))
+        let start := pos + 60
+        if name = "//" then
+            longNames := start
+        else if name <> "/" and name <> "/SYM64/" then
+            if startsWith(name, prefix: "/") then  { `/123`: at offset 123 of the long names }
+                var j := longNames + decimal(slice(name, 1, byteLen(name)))
+                var b: List[Byte] := []
+                while j < length(bs) and bs[j] <> Byte(10) do
+                    add(var b, bs[j])
+                    j := j + 1
+                name := fromBytes(b)
+            if endsWith(name, suffix: "/") then
+                name := slice(name, 0, byteLen(name) - 1)
+            add(var out, try readObject(bs, start, name: "{path}({name})"))
+        pos := start + size + size mod 2
+    return Ok(out)
+
+{ The ELF relocatable object at `base` of `bs`. }
+unsafe function readObject(bs: List[Byte], base: Integer, name: String): Result[Obj, String]
+    if num(bs, base, 4) <> $464C457F or Integer(bs[base + 4]) <> 2 or Integer(bs[base + 5]) <> 1 then
+        return Err("{name} isn't a 64-bit little-endian ELF object")
+    if num(bs, base + 16, 2) <> 1 or num(bs, base + 18, 2) <> $3E then
+        return Err("{name} isn't an x86-64 relocatable object")
+    let shoff := num(bs, base + 40, 8)
+    let shnum := num(bs, base + 60, 2)
+    let shstrndx := num(bs, base + 62, 2)
+    var secs: List[Sec] := []
+    for i := 0 to shnum - 1 do
+        let h := base + shoff + 64 * i
+        add(var secs, Sec(
+            name: "",
+            kind: num(bs, h + 4, 4),
+            flags: num(bs, h + 8, 8),
+            offset: num(bs, h + 24, 8),
+            size: num(bs, h + 32, 8),
+            align: num(bs, h + 48, 8),
+            link: num(bs, h + 40, 4),
+            info: num(bs, h + 44, 4),
+            area: 0,
+            at: 0,
+        ))
+    let names := secs[shstrndx].offset
+    for i := 0 to shnum - 1 do
+        secs[i].name := cText(bs, base + names + num(bs, base + shoff + 64 * i, 4))
+    var syms: List[Sym] := []
+    for s in secs do
+        if s.kind = ShtSymtab then
+            let strtab := secs[s.link].offset
+            for k := 0 to s.size div 24 - 1 do
+                let e := base + s.offset + 24 * k
+                let info := Integer(bs[e + 4])
+                add(var syms, Sym(
+                    name: cText(bs, base + strtab + num(bs, e, 4)),
+                    bind: info shr 4,
+                    kind: info and 15,
+                    shndx: num(bs, e + 6, 2),
+                    value: num(bs, e + 8, 8),
+                    size: num(bs, e + 16, 8),
+                ))
+    return Ok(Obj(name: name, data: bs, base: base, secs: secs, syms: syms))
+
+{ ------------------------------------------------------------------ selecting }
+
+{ Whether symbol `s` is defined in its object, for other objects to use. }
+function defines(s: Sym): Boolean
+    return s.bind <> StbLocal and s.shndx <> ShnUndef and s.name <> ""
+
+{ Takes from the archives at `paths` the members that define `wanted` (the C functions
+  the program calls in them) and what those need, and places their sections. }
+export unsafe function select(paths, wanted: List[String]): Result[Selection, String]
+    var objs: List[Obj] := []
+    for p in paths do
+        for o in try readArchive(p) do
+            add(var objs, o)
+    var defs: Map[String, Ref] := [:]
+    for i := 0 to length(objs) - 1 do
+        for k := 0 to length(objs[i].syms) - 1 do
+            let s := objs[i].syms[k]
+            if defines(s) and not (s.name in defs) then
+                defs[s.name] := Ref(obj: i, sym: k)
+    var chosen: List[Boolean] := []
+    for _ in objs do
+        add(var chosen, false)
+    var work: List[String] := []
+    for w in wanted do
+        if not (w in defs) then
+            return Err("'{w}' isn't in {join(paths, sep: ", ")}")
+        add(var work, w)
+    var undefined: List[String] := []
+    while length(work) > 0 do
+        let name := work[length(work) - 1]
+        removeLast(var work)
+        if name in defs then
+            let i := defs[name].obj
+            if not chosen[i] then
+                chosen[i] := true
+                for s in objs[i].syms do
+                    if s.bind <> StbLocal and s.shndx = ShnUndef and s.name <> "" then
+                        add(var work, s.name)
+        else if not (name in undefined) then
+            add(var undefined, name)
+    var sel := Selection(
+        objs: objs,
+        chosen: chosen,
+        defs: defs,
+        commons: [:],
+        stubs: [:],
+        words: [:],
+        textLen: 0,
+        dataLen: 0,
+        imports: [],
+    )
+    _ := try layOut(var sel)
+    { What no member defines comes from the shared libraries; but a weak reference no one
+      defines stays 0, as a linker leaves it. }
+    for name in undefined do
+        if not weakOnly(sel, name) then
+            add(var sel.imports, name)
+    _ := try reach(var sel)
+    return Ok(sel)
+
+{ Whether every chosen member that refers to `name` does so weakly. }
+function weakOnly(sel: Selection, name: String): Boolean
+    for i := 0 to length(sel.objs) - 1 do
+        if sel.chosen[i] then
+            for s in sel.objs[i].syms do
+                if s.name = name and s.shndx = ShnUndef and s.bind <> StbWeak then
+                    return false
+    return true
+
+{ Places the sections of the chosen members, and their common symbols. }
+function layOut(var sel: Selection): Result[Integer, String]
+    for i := 0 to length(sel.objs) - 1 do
+        if sel.chosen[i] then
+            let o := sel.objs[i]
+            for k := 0 to length(o.secs) - 1 do
+                let s := o.secs[k]
+                if s.kind = ShtInitArray or s.kind = ShtFiniArray or s.kind = ShtPreinitArray or startsWith(s.name, prefix: ".ctors") or startsWith(s.name, prefix: ".dtors") then
+                    if s.size > 0 then
+                        return Err("{o.name} has constructors or destructors ({s.name}), which static linking doesn't run")
+                else if (s.flags and ShfTls) <> 0 then
+                    if s.size > 0 then
+                        return Err("{o.name} has thread-local data ({s.name}), which static linking doesn't support")
+                else if (s.flags and ShfAlloc) <> 0 and s.size > 0 and not startsWith(s.name, prefix: ".eh_frame") then
+                    let al := if s.align > 1 then s.align else 1
+                    if (s.flags and ShfWrite) <> 0 or s.kind = ShtNobits then
+                        sel.dataLen := align(sel.dataLen, al)
+                        sel.objs[i].secs[k].area := 2
+                        sel.objs[i].secs[k].at := sel.dataLen
+                        sel.dataLen := sel.dataLen + s.size
+                    else
+                        sel.textLen := align(sel.textLen, al)
+                        sel.objs[i].secs[k].area := 1
+                        sel.objs[i].secs[k].at := sel.textLen
+                        sel.textLen := sel.textLen + s.size
+            for s in o.syms do
+                if s.shndx = ShnCommon and defines(s) and not (s.name in sel.commons) then
+                    let al := if s.value > 1 then s.value else 1
+                    sel.dataLen := align(sel.dataLen, al)
+                    sel.commons[s.name] := sel.dataLen
+                    sel.dataLen := sel.dataLen + s.size
+    return Ok(0)
+
+{ The relocations of the placed sections: a stub for each import they call or jump to
+  directly, and a word for each defined symbol they reach through the GOT. }
+function reach(var sel: Selection): Result[Integer, String]
+    for i := 0 to length(sel.objs) - 1 do
+        if sel.chosen[i] then
+            let o := sel.objs[i]
+            for rs in o.secs do
+                if rs.kind = ShtRela and o.secs[rs.info].area > 0 then
+                    for k := 0 to rs.size div 24 - 1 do
+                        let e := o.base + rs.offset + 24 * k
+                        let info := num(o.data, e + 8, 8)
+                        let kind := info and $FFFFFFFF
+                        let s := o.syms[info shr 32]
+                        let imported := s.bind <> StbLocal and s.shndx = ShnUndef and s.name in sel.imports
+                        if kind = Pc32 or kind = Plt32 then
+                            if imported and not (s.name in sel.stubs) then
+                                sel.stubs[s.name] := 0
+                        else if kind = GotPcRel or kind = GotPcRelX or kind = RexGotPcRelX then
+                            if not imported and not (s.name in sel.words) then
+                                sel.words[s.name] := 0
+                        else if kind = R64 or kind = R32 or kind = R32S or kind = Pc64 then
+                            if imported then
+                                return Err("{o.name} needs the address of '{s.name}' from a shared library in its data, which static linking doesn't support")
+                        else if kind <> RNone then
+                            return Err("{o.name} has a relocation of type {kind} (to '{s.name}'), which static linking doesn't support")
+    for name, _ in sel.stubs do
+        sel.textLen := align(sel.textLen, 8)
+        sel.stubs[name] := sel.textLen
+        sel.textLen := sel.textLen + 8
+    for name, _ in sel.words do
+        sel.dataLen := align(sel.dataLen, 8)
+        sel.words[name] := sel.dataLen
+        sel.dataLen := sel.dataLen + 8
+    return Ok(0)
+
+{ ------------------------------------------------------------------- placing }
+
+{ The address of symbol `k` of object `i`, for a relocation of type `kind`: a function
+  from a shared library is its stub's. }
+function address(
+    sel: Selection,
+    i,
+    k: Integer,
+    textAddr,
+    dataAddr: Integer,
+): Integer
+    let o := sel.objs[i]
+    let s := o.syms[k]
+    if s.shndx = ShnAbs then
+        return s.value
+    if s.shndx = ShnCommon then
+        return dataAddr + sel.commons[s.name]
+    if s.shndx = ShnUndef or (
+        s.bind <> StbLocal
+        and s.name in sel.defs
+        and sel.defs[s.name].obj <> i
+    ) then
+        if s.name in sel.defs then
+            let d := sel.defs[s.name]
+            if d.obj <> i or d.sym <> k then
+                return address(sel, d.obj, d.sym, textAddr, dataAddr)
+        if s.name in sel.stubs then
+            return textAddr + sel.stubs[s.name]
+        return 0  { a weak reference no one defines }
+    let sec := o.secs[s.shndx]
+    let at := if sec.area = 1 then textAddr + sec.at else dataAddr + sec.at
+    if s.kind = SttSection then
+        return at
+    return at + s.value
+
+{ Fills in the placed sections at `textAddr` and `dataAddr`; `got` has the address of
+  the GOT slot of each import. }
+export function place(
+    sel: Selection,
+    wanted: List[String],
+    textAddr,
+    dataAddr: Integer,
+    got: Map[String, Integer],
+): Result[Placed, String]
+    var text: List[Byte] := []
+    while length(text) < sel.textLen do
+        add(var text, Byte($CC))
+    var data: List[Byte] := []
+    while length(data) < sel.dataLen do
+        add(var data, Byte(0))
+    for i := 0 to length(sel.objs) - 1 do
+        if sel.chosen[i] then
+            let o := sel.objs[i]
+            for s in o.secs do
+                if s.area > 0 and s.kind <> ShtNobits then
+                    for j := 0 to s.size - 1 do
+                        if s.area = 1 then
+                            text[s.at + j] := o.data[o.base + s.offset + j]
+                        else
+                            data[s.at + j] := o.data[o.base + s.offset + j]
+    for i := 0 to length(sel.objs) - 1 do
+        if sel.chosen[i] then
+            let o := sel.objs[i]
+            for rs in o.secs do
+                if rs.kind = ShtRela and o.secs[rs.info].area > 0 then
+                    let target := o.secs[rs.info]
+                    for k := 0 to rs.size div 24 - 1 do
+                        let e := o.base + rs.offset + 24 * k
+                        let at := target.at + num(o.data, e, 8)
+                        let info := num(o.data, e + 8, 8)
+                        let kind := info and $FFFFFFFF
+                        let addend := num(o.data, e + 16, 8)
+                        let si := info shr 32
+                        let s := o.syms[si]
+                        let p := if target.area = 1 then textAddr + at else dataAddr + at
+                        var v := 0
+                        var n := 4
+                        if kind = RNone then
+                            n := 0
+                        else if kind = GotPcRel or kind = GotPcRelX or kind = RexGotPcRelX then
+                            var slot := 0
+                            if s.name in sel.words then
+                                slot := dataAddr + sel.words[s.name]
+                            else
+                                slot := got[s.name]
+                            v := slot + addend - p
+                        else
+                            let sv := address(sel, i, si, textAddr, dataAddr)
+                            if kind = R64 then
+                                v := sv + addend
+                                n := 8
+                            else if kind = Pc64 then
+                                v := sv + addend - p
+                                n := 8
+                            else if kind = Pc32 or kind = Plt32 or kind = R32S then
+                                v := sv + addend
+                                if kind <> R32S then
+                                    v := v - p
+                                if v < -(1 shl 31) or v >= 1 shl 31 then
+                                    return Err("{o.name}: '{s.name}' is out of reach of a 32-bit relocation")
+                            else
+                                v := sv + addend  { R32 }
+                                if v < 0 or v >= 1 shl 32 then
+                                    return Err("{o.name}: '{s.name}' is out of reach of a 32-bit relocation")
+                        if n > 0 then
+                            if target.area = 1 then
+                                setLE(var text, at, v, n: n)
+                            else
+                                setLE(var data, at, v, n: n)
+    for name, off in sel.stubs do  { jmp [rip + slot] }
+        text[off] := Byte($FF)
+        text[off + 1] := Byte($25)
+        setLE(var text, off + 2, got[name] - (textAddr + off + 6), n: 4)
+    for name, off in sel.words do
+        let d := sel.defs[name]
+        setLE(var data, off, address(sel, d.obj, d.sym, textAddr, dataAddr), n: 8)
+    var addresses: Map[String, Integer] := [:]
+    for w in wanted do
+        let d := sel.defs[w]
+        addresses[w] := address(sel, d.obj, d.sym, textAddr, dataAddr)
+    return Ok(Placed(text: text, data: data, addresses: addresses))

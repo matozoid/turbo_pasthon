@@ -46,7 +46,7 @@ unit Emit
   `bad`, which makes the emitting routines return at once until the statement being
   compiled ends. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, PosixPaths, X86, Elf, Decimal
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, PosixPaths, X86, Elf, Link, Decimal
 
 const
     PanicStatus = 70
@@ -325,6 +325,8 @@ type
         stubs: List[OpStub]
         { Shared libraries, in DT_NEEDED order. }
         needed: List[String]
+        { C symbol -> the library of the external block that declares it. }
+        symbolLibs: Map[String, String]
         { File and id of an extern declaration -> its library. }
         library: Map[String, String]
         units: Map[String, ref Unit]
@@ -1423,6 +1425,7 @@ export function build(result: Checked, checked: Boolean := true, tests: Boolean 
         drops: [],
         stubs: [],
         needed: [Libc],
+        symbolLibs: [:],
         library: library,
         units: units,
         types: types,
@@ -1524,9 +1527,67 @@ function run(g: ref Em): Built
     emitRuntime(g)
     if length(g.diagnostics) > 0 then
         return Built(executable: None, diagnostics: g.diagnostics)
-    let got := gotOffset(length(a.code), a.imports, needed: g.needed)
-    let ro := rodataOffset(length(a.code), a.imports, needed: g.needed, globals: length(a.globals))
+    { Static libraries (`linkStatic`, SPEC §10.1): the C functions the program calls in
+      them, the members that define those, and what those take from shared libraries. }
+    let statics := staticLibraries(g)
+    var wanted: List[String] := []
+    var paths: List[String] := []
+    for _, path in statics do
+        add(var paths, path)
+    var kept: List[String] := []
+    for lib in g.needed do
+        if not (lib in statics) then
+            add(var kept, lib)
+    g.needed := kept
+    for name in a.imports do
+        if get(g.symbolLibs, name) is Some(lib) and lib in statics then
+            add(var wanted, name)
+    var sel: Option[Selection] := None
+    if length(paths) > 0 then
+        case select(paths, wanted: wanted) of
+            Ok(sl):
+                for name in sl.imports do
+                    if indexOf(a.imports, name) < 0 then
+                        add(var a.imports, name)
+                sel := Some(sl)
+            Err(e):
+                linkError(g, e)
+    if length(g.diagnostics) > 0 then
+        return Built(executable: None, diagnostics: g.diagnostics)
+    let progLen := align(length(a.code), 16)
+    var codeLen := length(a.code)
+    if sel is Some(sl) then
+        codeLen := progLen + sl.textLen
+    let got := gotOffset(codeLen, a.imports, needed: g.needed, statics: wanted)
+    let ro := rodataOffset(
+        codeLen,
+        a.imports,
+        needed: g.needed,
+        globals: length(a.globals),
+        statics: wanted,
+    )
     finish(a, ro, gotOffset: got, codeAddr: Base + CodeOffset)
+    var resolved: Map[String, Integer] := [:]
+    if sel is Some(sl) then
+        let codeAddr := Base + CodeOffset
+        let dataAt := align(length(a.rodata), 16)
+        var slots: Map[String, Integer] := [:]
+        for k := 0 to length(a.imports) - 1 do
+            slots[a.imports[k]] := codeAddr + got + 8 * k
+        case place(sl, wanted, codeAddr + progLen, dataAddr: codeAddr + ro + dataAt, got: slots) of
+            Ok(pl):
+                while length(a.code) < progLen do
+                    add(var a.code, Byte($CC))
+                for b in pl.text do
+                    add(var a.code, b)
+                while length(a.rodata) < dataAt do
+                    add(var a.rodata, Byte(0))
+                for b in pl.data do
+                    add(var a.rodata, b)
+                resolved := pl.addresses
+            Err(e):
+                linkError(g, e)
+                return Built(executable: None, diagnostics: g.diagnostics)
     let exe := executable(
         a.code,
         a.rodata,
@@ -1535,8 +1596,81 @@ function run(g: ref Em): Built
         needed: g.needed,
         globals: length(a.globals),
         symbols: if g.checked then symbols(a) else [:],
+        resolved: resolved,
     )
     return Built(executable: Some(exe), diagnostics: [])
+
+{ The libraries the program's `linkStatic` names, each with its archive: library (as its
+  external blocks name it) -> path. E0818 for a name no external block of the units it
+  uses declares, one that nothing the program calls is in, or one without an archive. }
+function staticLibraries(g: ref Em): Map[String, String]
+    var out: Map[String, String] := [:]
+    for d in g.main.parsed.file.directives do
+        if d.unitName.isNone() and d.name.name = "linkStatic" and length(d.args) = 1 then
+            var names: List[StringLit] := []
+            case d.args[0].value of
+                ListLit(l):
+                    for it in l.items do
+                        if itemExpr(it) is StringLit(sl) then
+                            add(var names, sl)
+                        else
+                            staticError(
+                                g,
+                                exprSpan(itemExpr(it)),
+                                "write each library as a string: 'linkStatic([\"z\"])'",
+                            )
+                else:
+                    staticError(
+                        g,
+                        exprSpan(d.args[0].value),
+                        "write the libraries as a list of strings: 'linkStatic([\"z\"])'",
+                    )
+            for n in names do
+                var lib := ""
+                for _, l in g.library do
+                    if shortName(l) = n.value then
+                        lib := l
+                if lib = "" then
+                    staticError(
+                        g,
+                        n.span,
+                        "no unit this program uses declares the library '{n.value}' in an external block",
+                    )
+                else if not (lib in g.needed) then
+                    staticError(
+                        g,
+                        n.span,
+                        "nothing this program calls is in '{lib}'; take '{n.value}' out of 'linkStatic'",
+                    )
+                else
+                    case archiveFor(n.value) of
+                        Some(path):
+                            out[lib] := path
+                        None:
+                            staticError(
+                                g,
+                                n.span,
+                                "no lib{n.value}.a, the static library of '{lib}', in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib or /usr/local/lib",
+                            )
+    return out
+
+procedure staticError(g: ref Em, span: Span, message: String)
+    add(var g.diagnostics, Diagnostic(
+        file: g.main.path,
+        span: span,
+        severity: Severity.Error,
+        code: "E0818",
+        message: message,
+        fixes: [],
+    ))
+
+{ A static library that can't be linked: at the program's `linkStatic`. }
+procedure linkError(g: ref Em, message: String)
+    var span := g.main.parsed.file.name.span
+    for d in g.main.parsed.file.directives do
+        if d.name.name = "linkStatic" then
+            span := d.span
+    staticError(g, span, message)
 
 { The routines, by where their code starts: every label not local to one (local ones
   start with a dot). Checked builds name them in a symbol table, for debuggers and
@@ -5057,6 +5191,7 @@ procedure cCall(g: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
     let lib := g.library["{sym.file}:{xd.id}"]
     if not (lib in g.needed) then
         add(var g.needed, lib)
+    g.symbolLibs[getOr(xd.symbol, sym.name)] := lib
     var args: List[CArgT] := []  { whether each is a C record passed by value }
     let result := subT(g, subst(m.result, m.s))
     var big := false  { a C record result of more than 16 bytes, which C writes to memory }

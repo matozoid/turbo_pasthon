@@ -32,7 +32,7 @@ Non-goals:
 
 - The fastest generated code. There are no separate optimization passes, but the emitter makes
   simple local improvements (borrowed arguments, unboxed unions, fewer stack round trips).
-- C calling Pasthon libraries, and static linking of C libraries.
+- C calling Pasthon libraries.
 
 ---
 
@@ -986,7 +986,8 @@ export function order(range(1, 10) limit: Integer): Result[Order, String]
   `[Get("/x")]` (C#, Delphi) are `E0814`, with a fix to `get("/x")`.
 - **Meaning:** none by itself; nothing runs in the compiler (§17). The compiler reads
   `deprecated(message := "")`: a use of what it is on, from another file, is warning
-  `W0804` with the message. Tools read the rest: `pst ast` and `pst index` show each
+  `W0804` with the message; and `linkStatic(libraries: List[String])` before `program`,
+  which links those C libraries into the executable (§10.1). Tools read the rest: `pst ast` and `pst index` show each
   declaration's directives, with their unit and each argument's parameter, type and
   text, `pst query directive NAME [PATH] [-r]` lists the declarations that have one, and
   the MCP server's `pst_symbols` takes `directive` for the same. In the editor, hover
@@ -1573,7 +1574,28 @@ external "libm.so.6"
   `Glib`, `GObject`, `GdkPixbuf` and `Gdk` for `Gtk`. A program declares what else it
   needs itself.
 - Only Pasthon calling C, and C calling back (§10.3), are supported. pst doesn't build
-  libraries for C to call, and doesn't link static C libraries (`.a`, `.o`).
+  libraries for C to call.
+- **Static linking:** an executable loads the libraries its `external` blocks name when
+  it starts, unless the program links them in. A program says which, with the compiler's
+  directive `linkStatic` before `program` (never a unit's: how a program is linked is
+  the program's choice, so a wrapper unit can't make it):
+
+  ```pascal
+  linkStatic(["z", "pcre2-8"])
+  program Main
+
+  uses Zlib, Regex
+  ```
+
+  A name is the library an `external` block names without `lib` and `.so`: `"z"` for
+  `"libz.so.1"`. pst reads `libNAME.a` from `/usr/lib/x86_64-linux-gnu`, `/usr/lib64`,
+  `/usr/lib` or `/usr/local/lib`, takes the members that define what the program
+  calls in it, and what those need in turn, and links them in; what they take from
+  other libraries, libc above all, still comes from those when the program starts.
+  Building the program is `E0818` for a name no `external` block of the units it uses
+  declares, for a library nothing it calls is in, for one without an archive, and for
+  an archive member pst can't link: one with thread-local data, with constructors
+  (`.init_array`), or that needs the address of a shared library's symbol in its data.
 
 ### 10.2 Strings
 - A `String` is never converted to a `CString` implicitly: write `strlen(toCString(s))`.
@@ -2540,6 +2562,7 @@ already has a lexical error are not reported.
 | `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
 | `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
 | `E0817` | directive argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
+| `E0818` | a library in `linkStatic` that no used unit declares, that nothing the program calls is in, that has no archive, or whose archive can't be linked (§10.1) |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
