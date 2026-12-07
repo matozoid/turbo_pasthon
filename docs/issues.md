@@ -429,6 +429,31 @@ To decide: whether `ord` stays (Pascal's name, also for enums) or gives way to
 `toInt` and `toReal`. Touches SPEC §4.1 and §9.1, `convert` in the type checker, the
 `E0300` hints, docs/writing-pasthon.md, and every use in std, lib and the compiler.
 
+### #70 Link static C libraries into the executable
+
+language, tooling · reported 2026-12-07 by the user
+
+pst writes dynamically linked executables only: each library an `external` block names
+becomes a `DT_NEEDED` entry, loaded by `ld-linux` at start (SPEC §10.1). SPEC lists
+"static linking of C libraries" as a non-goal (§1), and §10.1 says pst doesn't link
+`.a` or `.o` files. But it is useful: a program that uses a library the target machine
+doesn't have installed (or has in another version) could still ship as one file, and a
+library with no shared build could be used at all.
+
+What it takes: pst would read ELF relocatable objects (in `ar` archives for `.a`), lay
+out their sections (`.text`, `.data`, `.rodata`, `.bss`) next to the program's, resolve
+their symbols against each other, against the program, and against the shared libraries
+still linked dynamically (libc above all), and apply their relocations
+(`R_X86_64_PC32`, `PLT32`, `GOTPCREL` and the like). That is a small linker in `Elf`,
+in the spirit of compiling without an external linker. C++ objects, TLS, and
+constructors (`.init_array`) are a further step.
+
+To decide: how a program asks for it (`external static "libz.a"`, or a build option
+naming the archive); whether glibc itself may be linked statically (it is meant to be
+loaded dynamically; a fully static executable would need another libc, such as musl);
+and which relocations are supported first. Then drop the non-goal from SPEC §1 and the
+sentence in §10.1.
+
 ## Closed
 
 ### #63 `Array[T, N]` in C memory
