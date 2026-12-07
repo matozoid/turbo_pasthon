@@ -146,6 +146,15 @@ building for another target than `linux`, architecture variants
 (`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
 signatures, and renaming a name in all of them at once.
 
+With the second target, from #76: its list in `Emit`'s table of C functions
+(`StandardC`, and its own beside `LinuxC`), with its replacements for `dprintf` and
+`write` in panics (`_write` on Windows, a board stub on newlib), for the C locale
+(`newlocale`/`uselocale`: other calls on Windows, none on newlib) and for catching a
+stack overflow (`sigaction`/`sigaltstack`: a vectored handler on Windows, a stack limit
+on WASI and bare metal); a `LibC` platform file per C library (`errnoLocation` is
+`__error` on macOS and `__errno` on Android and newlib; `termios`, `stat` and `addrinfo`
+are laid out differently); and Windows' calls in a `Win32` unit per DLL.
+
 ### #46 `Sqlite`: an embedded database, on SQLite
 
 library · request · reported 2026-12-06
@@ -431,21 +440,6 @@ PKCE verifier (`Random` reads `getrandom` only for its seed); a way to open a UR
 the browser (`OS`, `xdg-open` on Linux; per platform, #71). Has: SHA-256
 (`Hashes`), Base64url (`Encoding`), `Json`, `Net.listen`. Related: #48, #56.
 
-### #76 The runtime's C calls and `LibC`, per target
-
-code generator, library · request · reported 2026-12-07, from #71 (docs/platforms.md)
-
-The generated code calls glibc-only functions: `strverscmp` (write it in Pasthon),
-`dprintf` and `write` for panics (`_write` on Windows, a board stub on newlib),
-`newlocale`/`uselocale` (other calls on Windows, none on newlib), and
-`sigaction`/`sigaltstack` for stack overflow (a vectored handler on Windows, a stack
-limit on WASI and bare metal). Gather them in one table per target in `Emit`, so a
-target is one place to fill in, and give `LibC` a platform file per C library
-(`errnoLocation` is `__error` on macOS, `__errno` on Android and newlib; the layouts of
-`termios`, `stat` and `addrinfo` differ). Windows calls go in a `Win32` unit per DLL.
-Do the parts that need no second target now (`strverscmp`, the table) so Linux code
-doesn't grow more of them.
-
 ### #79 Naming across std and lib is inconsistent
 
 library, language · reported 2026-12-07, by a review the user asked for
@@ -601,6 +595,22 @@ named `OS`. Once a release has #74: declare `argv` in `Env` (`external "pst"`), 
 `Emit` know it there (`u = "Env"`), and delete `OS`.
 
 ## Closed
+
+### #76 The runtime's C calls and `LibC`, per target
+
+code generator, library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in COMMIT
+
+The generated code calls glibc-only functions: `strverscmp` (write it in Pasthon),
+`dprintf` and `write` for panics (`_write` on Windows, a board stub on newlib),
+`newlocale`/`uselocale` (other calls on Windows, none on newlib), and
+`sigaction`/`sigaltstack` for stack overflow (a vectored handler on Windows, a stack
+limit on WASI and bare metal). Gather them in one table per target in `Emit`, so a
+target is one place to fill in, and give `LibC` a platform file per C library
+(`errnoLocation` is `__error` on macOS, `__errno` on Android and newlib; the layouts of
+`termios`, `stat` and `addrinfo` differ). Windows calls go in a `Win32` unit per DLL.
+Do the parts that need no second target now (`strverscmp`, the table) so Linux code
+doesn't grow more of them.
+Done what needs no second target, as the issue asked: the leak report no longer calls `strverscmp`: the compiler sorts the places in Pasthon (`naturalLess`, digit runs as numbers) and writes them in that order, so the report compares their addresses. The runtime's C calls go through `ccall`, which only takes a name from one table in `Emit`: `StandardC` (in every C library) and `LinuxC` (`dprintf`, `write`, `newlocale`, `uselocale`, `sigaction`, `sigaltstack`); the program's own C calls go through `callC`. The rest needs the second target, and is in #34: its list of C functions, `LibC`'s platform files and the `Win32` units.
 
 ### #77 `Paths` for Windows
 
