@@ -115,8 +115,8 @@ Casing is enforced (error `E0020`), decided by the first letter:
 ### 2.6 Keywords
 
 ```
-and        annotation assert     break      case       const      continue
-defer      div        do         downto     else       ensures    export
+and        assert     break      case       const      continue   defer
+directive  div        do         downto     else       ensures    export
 external   false      for        function   if         in         is
 let        mod        not        of         or         pass       procedure
 program    record     ref        repeat     requires   return     shl
@@ -904,15 +904,18 @@ let name := "bob"            { immutable binding }
   line commented out while looking for a bug doesn't stop a run. `pst check` and `pst
   build` keep it an error, so a finished program has no unused names.
 
-### 5.3 Annotations
-Annotations are typed data on a declaration, checked by the compiler and read by tools,
+### 5.3 Directives
+Directives are typed data on a declaration, checked by the compiler and read by tools,
 generators and the compiler itself. They are written as modifiers: lower case, first on
-the declaration's line, before `export`, `unsafe` and `operator`.
+the declaration's line, before `export`, `unsafe` and `operator`. The name is
+Pascal's: `forward`, `external` and Free Pascal's hint directives (`deprecated`,
+`platform`) are directives. Java and Kotlin call them annotations; C#, Rust and Delphi
+call them attributes.
 
 ```pascal
 { The JSON key of a field; tools/Reflect reads it. }
-export annotation[field] jsonKey(key: String)
-export annotation[field, parameter] range(low, high: Integer)
+export directive[field] jsonKey(key: String)
+export directive[field, parameter] range(low, high: Integer)
 
 type
     reflect export Order = record
@@ -924,7 +927,7 @@ deprecated("use findOrder")
 export function order(range(1, 10) limit: Integer): Result[Order, String]
 ```
 
-- **Declaration:** `annotation[kinds] name(params)`, lowerCamel, exported as any
+- **Declaration:** `directive[kinds] name(params)`, lowerCamel, exported as any
   declaration. The parameters are values (no `var`, `this` or `...`) of a number type,
   `Boolean`, `Char`, `String`, an enum, or a `List` of these, with optional defaults;
   without parameters it is written without parentheses (`reflect`). The brackets list
@@ -935,13 +938,13 @@ export function order(range(1, 10) limit: Integer): Result[Order, String]
   (positional, then named; defaults may be left out). An argument is known when the
   program is compiled: a literal, an enum member, a constant whose value is one of these
   or arithmetic on them, or a list of these (`E0817`). A wrong number or name of
-  arguments, an annotation twice on one declaration, or one where its kinds don't
+  arguments, a directive twice on one declaration, or one where its kinds don't
   allow it is `E0816`.
-- **Names:** annotations are a namespace of their own: where an annotation stands only
-  annotations are looked up, in the unit, then those that used units export, then the
-  compiler's (`deprecated`). An annotation `range` and a function `range` don't clash.
+- **Names:** directives are a namespace of their own: where a directive stands only
+  directives are looked up, in the unit, then those that used units export, then the
+  compiler's (`deprecated`). A directive `range` and a function `range` don't clash.
   When two used units export one of the same name, write it with its unit (`E0510`). An
-  annotation can't have a keyword's name.
+  directive can't have a keyword's name.
 - **Where:** on a unit or program (before `unit` or `program`), a type (and so a union
   variant, at its record), a field, an enum member (`(Small, deprecated Medium,
   Large)`), a constant, a routine or operator routine, a trait's routine, a parameter,
@@ -950,26 +953,26 @@ export function order(range(1, 10) limit: Integer): Result[Order, String]
   indentation, wherever no statement can stand: everywhere in a unit (§3.3), and in a
   program inside `type` and `const` sections, records, traits and `external` blocks.
   The parser looks no names up: before a declaration, lowerCamel names with optional
-  arguments are annotations (an annotation's name is lowerCamel, §2.5, and no
+  arguments are directives (a directive's name is lowerCamel, §2.5, and no
   declaration starts with one). Directly above a routine or test at a program's top
   level a line is a call, so there they stay on the declaration's line; a line there
-  that names only annotations is `E0815`, with a fix that joins the lines.
+  that names only directives is `E0815`, with a fix that joins the lines.
   Inside brackets newlines are free (§2.2), so parameters and enum members take one
-  line each with their annotations.
+  line each with their directives.
 - **For other languages' habits,** `@get("/x")` (Java, Kotlin, Python) and
   `[Get("/x")]` (C#, Delphi) are `E0814`, with a fix to `get("/x")`.
 - **Meaning:** none by itself; nothing runs in the compiler (§17). The compiler reads
   `deprecated(message := "")`: a use of what it is on, from another file, is warning
   `W0804` with the message. Tools read the rest: `pst ast` and `pst index` show each
-  declaration's annotations, with their unit and each argument's parameter, type and
-  text, `pst query annotated NAME [PATH] [-r]` lists the declarations that have one, and
-  the MCP server's `pst_symbols` takes `annotated` for the same. In the editor, hover
-  shows an annotation's declaration and doc comment, completion offers the annotations
-  outside routine bodies, and references and rename include them. An annotation's doc
+  declaration's directives, with their unit and each argument's parameter, type and
+  text, `pst query directive NAME [PATH] [-r]` lists the declarations that have one, and
+  the MCP server's `pst_symbols` takes `directive` for the same. In the editor, hover
+  shows a directive's declaration and doc comment, completion offers the directives
+  outside routine bodies, and references and rename include them. A directive's doc
   comment says what reads it.
-- **Formatting (§15.3):** annotations stay on the declaration's line while it fits;
+- **Formatting (§15.3):** directives stay on the declaration's line while it fits;
   in a routine the parameter list is broken first, one per line, and only when the
-  line up to `(` is still too long do the annotations go one per line above it, except
+  line up to `(` is still too long do the directives go one per line above it, except
   at a program's top level.
 
 ---
@@ -2094,7 +2097,7 @@ one-shot commands with JSON output. Each command takes a position as `File.pst:l
 | `pst query hover File.pst:12:5` | everything hover shows, structured |
 | `pst query complete File.pst:12:9` | completion items with kinds and signatures |
 | `pst query symbols [File.pst]` | symbols of one file, or the project |
-| `pst query annotated NAME [PATH] [-r]` | the declarations with annotation `NAME`, with their annotations' arguments (§5.3) |
+| `pst query directive NAME [PATH] [-r]` | the declarations with directive `NAME`, with their directives' arguments (§5.3) |
 | `pst query impls Measurable` | types and functions satisfying a trait |
 | `pst query callers restock` / `callees restock` | call graph edges |
 | `pst query accepts Item` | what `x.` can call on a value of that type (§6.6) |
@@ -2308,23 +2311,23 @@ All tooling layers share one front end, so each layer after the first is small:
 `DISCARD` is `_` or any word starting with `_` (§7.9).
 
 ```ebnf
-file        = {annotation [NEWLINE]} header [uses] { topDecl | stmt } ;   (* stmt: program only *)
+file        = {directive [NEWLINE]} header [uses] { topDecl | stmt } ;   (* stmt: program only *)
 header      = ("program" | "unit") IDENT NEWLINE ;
-annotation  = IDENT ["." IDENT] [args] ;       (* before a declaration, §5.3 *)
-annotDecl   = ["export"] "annotation" IDENT ["(" [param { "," param }] ")"]
+directive  = IDENT ["." IDENT] [args] ;       (* before a declaration, §5.3 *)
+annotDecl   = ["export"] "directive" IDENT ["(" [param { "," param }] ")"]
               ["on" IDENT { "," IDENT }] NEWLINE ;
 uses        = "uses" IDENT { "," IDENT } NEWLINE ;
-topDecl     = typeSect | constSect | annotDecl | { annotation } (routine | testBlk) | externBlk ;
+topDecl     = typeSect | constSect | annotDecl | { directive } (routine | testBlk) | externBlk ;
 
 typeSect    = "type" NEWLINE INDENT { typeDecl } DEDENT ;
-typeDecl    = { annotation } ["export"] IDENT [typeParams] "=" typeBody ;
+typeDecl    = { directive } ["export"] IDENT [typeParams] "=" typeBody ;
 typeBody    = typeExpr NEWLINE
-            | "(" {annotation} IDENT { "," {annotation} IDENT } ")" NEWLINE   (* enum *)
+            | "(" {directive} IDENT { "," {directive} IDENT } ")" NEWLINE   (* enum *)
             | constExpr ".." constExpr NEWLINE                         (* subrange *)
             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE           (* union *)
             | ("record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
             | "trait" NEWLINE INDENT { field | signature NEWLINE } DEDENT ;
-field       = { annotation } ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
+field       = { directive } ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
 typeExpr    = IDENT { "." IDENT } [typeArgs] | "This" | "ref" typeExpr
             | ("function" | "procedure") "(" [typeExpr {"," typeExpr}] ")" [":" typeExpr] ;
 typeParams  = "[" typeParam { "," typeParam } "]" ;
@@ -2332,17 +2335,17 @@ typeParam   = IDENT [":" bound { "+" bound }] ;
 bound       = IDENT [typeArgs] ;
 typeArgs    = "[" (typeExpr | constExpr) { "," (typeExpr | constExpr) } "]" ;
 
-constSect   = "const" NEWLINE INDENT { { annotation } ["export"] IDENT "=" expr NEWLINE } DEDENT ;
+constSect   = "const" NEWLINE INDENT { { directive } ["export"] IDENT "=" expr NEWLINE } DEDENT ;
 
 routine     = ["export"] ["unsafe" | "operator"] signature routineBody ;  (* operator: a word *)
 signature   = ("function" | "procedure") IDENT [typeParams]
               "(" [param { "," param }] ")" [":" typeExpr] ;
-param       = { annotation } ["var"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
+param       = { directive } ["var"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
 routineBody = NEWLINE INDENT { "requires" expr NEWLINE } { "ensures" expr NEWLINE }
               stmt { stmt } DEDENT ;
 
 externBlk   = "external" STRING NEWLINE INDENT { externDecl NEWLINE | typeSect } DEDENT ;
-externDecl  = { annotation } ["export"] signature ["name" STRING] ;
+externDecl  = { directive } ["export"] signature ["name" STRING] ;
 testBlk     = "test" STRING block ;
 
 stmt        = varDecl | assign | callStmt | ifStmt | whileStmt | repeatStmt
@@ -2487,10 +2490,10 @@ already has a lexical error are not reported.
 | `E0809` | `is` that names the variant's value outside the condition of an `if` or an `and` in it (§9.1) |
 | `E0810` | `if` expression without `else` whose branch is itself an `Option` (§9.3) |
 | `E0811` | `wrapper` record without exactly one field (§4.4) |
-| `E0814` | annotation written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
-| `E0815` | annotation on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
-| `E0816` | annotation where its kinds (`annotation[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
-| `E0817` | annotation argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
+| `E0814` | directive written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
+| `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
+| `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
+| `E0817` | directive argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |

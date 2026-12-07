@@ -1604,12 +1604,12 @@ procedure mismatch(tc: ref TC, span: Span, actual, expected: Type)
 procedure run(tc: ref TC)
     let items := tc.home.parsed.file.items
     var rest: List[Stmt] := []
-    checkAnnotations(tc, tc.home.parsed.file.annotations, target: "unit")
+    checkDirectives(tc, tc.home.parsed.file.directives, target: "unit")
     for item in items do
         case item of
             Decl(d):
                 runDecl(tc, d)
-                declAnnotations(tc, d)
+                declDirectives(tc, d)
             Stmt(s):
                 add(var rest, s)
     body(tc, rest)
@@ -1641,70 +1641,70 @@ procedure runDecl(tc: ref TC, d: Decl)
                                 cSignature(tc, s, x.sig)
         TestBlock(t):
             body(tc, t.body.stmts)
-        AnnotationDecl(a):
-            annotationDecl(tc, a)
+        DirectiveDecl(a):
+            directiveDecl(tc, a)
 
-{ Checks the annotations in declaration `d`. }
-procedure declAnnotations(tc: ref TC, d: Decl)
+{ Checks the directives in declaration `d`. }
+procedure declDirectives(tc: ref TC, d: Decl)
     case d of
         TypeSection(ts):
-            typeAnnotations(tc, ts)
+            typeDirectives(tc, ts)
         ConstSection(cs):
             for cd in cs.decls do
-                checkAnnotations(tc, cd.annotations, target: "constant")
+                checkDirectives(tc, cd.directives, target: "constant")
         Routine(r):
-            sigAnnotations(tc, r.sig)
+            sigDirectives(tc, r.sig)
         ExternBlock(b):
             for item in b.decls do
                 case item of
                     TypeSection(ts):
-                        typeAnnotations(tc, ts)
+                        typeDirectives(tc, ts)
                     ExternDecl(x):
-                        sigAnnotations(tc, x.sig)
+                        sigDirectives(tc, x.sig)
         TestBlock(t):
-            checkAnnotations(tc, t.annotations, target: "test")
-        AnnotationDecl(a):
+            checkDirectives(tc, t.directives, target: "test")
+        DirectiveDecl(a):
             for p in a.params do
-                if length(p.annotations) > 0 then
+                if length(p.directives) > 0 then
                     fail(
                         tc,
-                        p.annotations[0].span,
+                        p.directives[0].span,
                         "E0816",
-                        "an annotation's parameters can't be annotated",
+                        "a directive's parameters can't have directives",
                     )
 
-procedure sigAnnotations(tc: ref TC, sig: Signature)
-    checkAnnotations(tc, sig.annotations, target: "routine")
+procedure sigDirectives(tc: ref TC, sig: Signature)
+    checkDirectives(tc, sig.directives, target: "routine")
     for p in sig.params do
-        checkAnnotations(tc, p.annotations, target: "parameter")
+        checkDirectives(tc, p.directives, target: "parameter")
 
-procedure typeAnnotations(tc: ref TC, ts: TypeSection)
+procedure typeDirectives(tc: ref TC, ts: TypeSection)
     for td in ts.decls do
-        checkAnnotations(tc, td.annotations, target: "type")
+        checkDirectives(tc, td.directives, target: "type")
         case td.body of
             EnumType(e):
-                for list in e.memberAnnotations do
-                    checkAnnotations(tc, list, target: "member")
+                for list in e.memberDirectives do
+                    checkDirectives(tc, list, target: "member")
             RecordType(r):
                 for f in r.fields do
-                    checkAnnotations(tc, f.annotations, target: "field")
+                    checkDirectives(tc, f.directives, target: "field")
             TraitType(t):
                 for f in t.fields do
-                    checkAnnotations(tc, f.annotations, target: "field")
+                    checkDirectives(tc, f.directives, target: "field")
                 for sig in t.routines do
-                    sigAnnotations(tc, sig)
+                    sigDirectives(tc, sig)
             else:
                 pass
 
-{ ------------------------------------------------------------------ annotations }
+{ ------------------------------------------------------------------ directives }
 
-{ The kinds `annotation[...]` may name (SPEC §5.3). }
-function annotationTargets(): List[String]
+{ The kinds `directive[...]` may name (SPEC §5.3). }
+function directiveTargets(): List[String]
     return ["unit", "type", "field", "member", "constant", "routine", "parameter", "test"]
 
-{ Whether an annotation's parameter may have type `t`: a number, `Boolean`, `Char`,
+{ Whether a directive's parameter may have type `t`: a number, `Boolean`, `Char`,
   `String`, an enum, or a list of these. }
-function annotationType(tc: ref TC, t: Type): Boolean
+function directiveType(tc: ref TC, t: Type): Boolean
     let b := base(tc.env, t)
     if hasError(b) or isNumeric(b) then
         return true
@@ -1713,7 +1713,7 @@ function annotationType(tc: ref TC, t: Type): Boolean
     if kindOf(tc.env, b) = "enum" then
         return true
     if b is BuiltinT(x) then
-        return x.name = "List" and length(x.args) = 1 and annotationType(tc, x.args[0])
+        return x.name = "List" and length(x.args) = 1 and directiveType(tc, x.args[0])
     return false
 
 { Whether `e`, in `file`, has a value known when the program is compiled: a literal,
@@ -1748,19 +1748,19 @@ function fixedName(tc: ref TC, span: Span, file: String): Boolean
         return fixedValue(tc, cd.value, s.file)
     return false
 
-{ Checks an `annotation` declaration: its parameters, their defaults and its `on`. }
-procedure annotationDecl(tc: ref TC, a: AnnotationDecl)
+{ Checks an `directive` declaration: its parameters, their defaults and its `on`. }
+procedure directiveDecl(tc: ref TC, a: DirectiveDecl)
     for p in a.params do
         if p.isVar or p.isThis or p.isVarargs then
-            fail(tc, p.span, "E0816", "an annotation's parameters are values: 'name: Type'")
+            fail(tc, p.span, "E0816", "a directive's parameters are values: 'name: Type'")
             continue
         let t := optTypeOf(tc.env, p.declType, tc.file, thisOk: false)
-        if not annotationType(tc, t) then
+        if not directiveType(tc, t) then
             fail(
                 tc,
                 typeSpan(p.declType.get()),
                 "E0816",
-                "an annotation's parameter is a number, Boolean, Char, String, an enum or a List of these, not {show(t)}",
+                "a directive's parameter is a number, Boolean, Char, String, an enum or a List of these, not {show(t)}",
             )
         if p.default is Some(d) then
             _ := check(tc, d, t)
@@ -1772,24 +1772,24 @@ procedure annotationDecl(tc: ref TC, a: AnnotationDecl)
                     "a default here must be known when the program is compiled: a literal, an enum member or such a constant",
                 )
     for t in a.targets do
-        if not (t.name in annotationTargets()) then
+        if not (t.name in directiveTargets()) then
             fail(
                 tc,
                 t.span,
                 "E0816",
-                "an annotation goes on {join(annotationTargets(), sep: ", ")}; not on '{t.name}'",
+                "a directive goes on {join(directiveTargets(), sep: ", ")}; not on '{t.name}'",
             )
 
-{ Checks the annotations on a declaration of kind `target` (one of
-  `annotationTargets()`): where they may go, and their arguments. }
-procedure checkAnnotations(tc: ref TC, list: List[Annotation], target: String)
+{ Checks the directives on a declaration of kind `target` (one of
+  `directiveTargets()`): where they may go, and their arguments. }
+procedure checkDirectives(tc: ref TC, list: List[Directive], target: String)
     var seen: List[String] := []
     for a in list do
         let targets := if refAt(tc, a.name.span) is Some(found) then found.targets else []
         if length(targets) <> 1 then
             continue  { reported by the resolver }
         let s := targets[0]
-        if s.kind <> Kind.AnnotationSym then
+        if s.kind <> Kind.DirectiveSym then
             continue
         if s.name in seen then
             fail(tc, a.span, "E0816", "'{s.name}' is already on this declaration")
@@ -1799,7 +1799,7 @@ procedure checkAnnotations(tc: ref TC, list: List[Annotation], target: String)
         var optional: List[Boolean] := []
         var allowed: List[String] := []
         case s.node of
-            AnnotationDecl(d):
+            DirectiveDecl(d):
                 for p in d.params do
                     let t := optTypeOf(tc.env, p.declType, s.file, thisOk: false)
                     for n in p.names do
@@ -1847,14 +1847,14 @@ procedure checkAnnotations(tc: ref TC, list: List[Annotation], target: String)
                 fail(tc, arg.span, "E0816", "'{names[k]}' is given twice")
             given[k] := true
             if arg.isVar then
-                fail(tc, arg.span, "E0816", "an annotation's arguments are values, not 'var'")
+                fail(tc, arg.span, "E0816", "a directive's arguments are values, not 'var'")
             _ := check(tc, arg.value, types[k])
             if not fixedValue(tc, arg.value, tc.file) then
                 fail(
                     tc,
                     exprSpan(arg.value),
                     "E0817",
-                    "an annotation's argument must be known when the program is compiled: a literal, an enum member or such a constant",
+                    "a directive's argument must be known when the program is compiled: a literal, an enum member or such a constant",
                 )
         for i := 0 to length(names) - 1 do
             if not given[i] and not optional[i] then
@@ -2123,7 +2123,7 @@ procedure walkDecl(tc: ref TC, d: Decl)
                         walkSignature(tc, x.sig)
         TestBlock(t):
             walkStmts(tc, t.body.stmts)
-        AnnotationDecl(_):
+        DirectiveDecl(_):
             pass
 
 procedure walkTypeSection(tc: ref TC, ts: TypeSection)

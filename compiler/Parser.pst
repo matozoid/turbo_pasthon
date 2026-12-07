@@ -203,9 +203,9 @@ function isDeclStart(k: TokenKind): Boolean
         or k = TokenKind.KwUnsafe
     )
 
-{ Whether an `annotation` declaration starts here. }
-function atAnnotationDecl(p: ref State): Boolean
-    return peek(p).kind = TokenKind.KwAnnotation
+{ Whether an `directive` declaration starts here. }
+function atDirectiveDecl(p: ref State): Boolean
+    return peek(p).kind = TokenKind.KwDirective
 
 { Whether `operator function` or `operator procedure` starts here: `operator` is a
   word, not a keyword. }
@@ -779,9 +779,9 @@ function stringConst(p: ref State, what: String): Parsed[String]
 function parseFile(p: ref State): SourceFile
     let start := peek(p).span
     var name := Ident(span: point(start), name: "")
-    var fileAnnotations: List[Annotation] := []
-    case annotations(p, isHeader, lines: true) of
-        Ok(list): fileAnnotations := list
+    var fileDirectives: List[Directive] := []
+    case directives(p, isHeader, lines: true) of
+        Ok(list): fileDirectives := list
         Err(_): sync(p)
     if at(p, TokenKind.KwProgram) or at(p, TokenKind.KwUnit) then
         p.kind := advance(p).text
@@ -809,7 +809,7 @@ function parseFile(p: ref State): SourceFile
         units: p.units,
         sources: p.sources,
         items: items,
-        annotations: fileAnnotations,
+        directives: fileDirectives,
     )
 
 procedure usesClause(p: ref State)
@@ -879,13 +879,13 @@ function topItem(p: ref State): Parsed[Option[TopItem]]
             tok.span,
             message: "unexpected '{tok.text}': a file has exactly one header",
         )
-    if isDeclStart(tok.kind) or atOperator(p) or atAnnotationDecl(p) then
+    if isDeclStart(tok.kind) or atOperator(p) or atDirectiveDecl(p) then
         let d: TopItem := try decl(p)
         return Ok(Some(d))
     if tok.kind = TokenKind.Ident or tok.kind = TokenKind.Lbracket then
-        let list := try annotations(p, isTopDecl, lines: p.kind = "unit")
+        let list := try directives(p, isTopDecl, lines: p.kind = "unit")
         if length(list) > 0 then
-            let d: TopItem := try decl(p, annotations: list)
+            let d: TopItem := try decl(p, directives: list)
             return Ok(Some(d))
     let s: Stmt := try stmt(p)
     if p.kind = "unit" then
@@ -898,8 +898,8 @@ function topItem(p: ref State): Parsed[Option[TopItem]]
     let t: TopItem := s
     return Ok(Some(t))
 
-function decl(p: ref State, annotations: List[Annotation] := []): Parsed[Decl]
-    let start := if length(annotations) > 0 then annotations[0].span else peek(p).span
+function decl(p: ref State, directives: List[Directive] := []): Parsed[Decl]
+    let start := if length(directives) > 0 then directives[0].span else peek(p).span
     if at(p, TokenKind.KwType) then
         let s := try typeSection(p)
         return Ok(s)
@@ -911,14 +911,14 @@ function decl(p: ref State, annotations: List[Annotation] := []): Parsed[Decl]
         return Ok(e)
     if at(p, TokenKind.KwTest) then
         var t := try testBlock(p)
-        t.annotations := annotations
+        t.directives := directives
         return Ok(t)
-    if atAnnotationDecl(p) then
-        let a := try annotationDecl(p, exported: false, start: start)
+    if atDirectiveDecl(p) then
+        let a := try directiveDecl(p, exported: false, start: start)
         return Ok(a)
     let exported := accept(p, TokenKind.KwExport)
-    if exported and atAnnotationDecl(p) then
-        let a := try annotationDecl(p, exported: true, start: start)
+    if exported and atDirectiveDecl(p) then
+        let a := try directiveDecl(p, exported: true, start: start)
         return Ok(a)
     if exported and (at(p, TokenKind.KwType) or at(p, TokenKind.KwConst)) then
         report(
@@ -930,7 +930,7 @@ function decl(p: ref State, annotations: List[Annotation] := []): Parsed[Decl]
         return decl(p)
     if at(p, TokenKind.KwUnsafe) or at(p, TokenKind.KwFunction) or at(p, TokenKind.KwProcedure) or atOperator(p) then
         var r := try routine(p, exported, start: start)
-        r.sig.annotations := annotations
+        r.sig.directives := directives
         return Ok(r)
     return fail(
         p,
@@ -939,7 +939,7 @@ function decl(p: ref State, annotations: List[Annotation] := []): Parsed[Decl]
         message: "expected 'function' or 'procedure' after 'export', found {describe(peek(p))}",
     )
 
-{ ------------------------------------------------------------------- annotations }
+{ ------------------------------------------------------------------- directives }
 
 function kindAt(p: ref State, k: Integer): TokenKind
     return p.toks[if k < length(p.toks) then k else length(p.toks) - 1].kind
@@ -952,11 +952,11 @@ function lowerAt(p: ref State, k: Integer): Boolean
         return isLower(c)
     return false
 
-{ Where the annotation starting at token `k` ends (`slow`, `range(1, 2)`,
+{ Where the directive starting at token `k` ends (`slow`, `range(1, 2)`,
   `Json.key("x")`), or -1 if none starts there. Names aren't looked up (SPEC §5.3), but
-  an annotation's name is lowerCamel, as no declaration's that follows one is; with
+  a directive's name is lowerCamel, as no declaration's that follows one is; with
   `anyCase`, inside brackets, any name. }
-function annotationEnd(p: ref State, k: Integer, anyCase: Boolean := false): Integer
+function directiveEnd(p: ref State, k: Integer, anyCase: Boolean := false): Integer
     if kindAt(p, k) <> TokenKind.Ident then
         return -1
     var j := k + 1
@@ -979,17 +979,17 @@ function annotationEnd(p: ref State, k: Integer, anyCase: Boolean := false): Int
     until depth = 0
     return j
 
-{ The token at which the declaration that annotations from the current token lead to
+{ The token at which the declaration that directives from the current token lead to
   starts, as `isItem` tells, or -1 if they lead to none. With `lines`, they may stand on
   lines of their own above it. }
-function annotatedItem(
+function itemAfterDirectives(
     p: ref State,
     isItem: function(ref State, Integer): Boolean,
     lines: Boolean,
 ): Integer
     var k := p.i
     while not isItem(p, k) do
-        let e := annotationEnd(p, k)
+        let e := directiveEnd(p, k)
         if e < 0 then
             return -1
         k := e
@@ -997,37 +997,37 @@ function annotatedItem(
             k := k + 1
     return if k > p.i then k else -1
 
-function annotationUse(p: ref State): Parsed[Annotation]
+function directiveUse(p: ref State): Parsed[Directive]
     let start := peek(p).span
     var unitName: Option[Ident] := None
-    var name := try ident(p, "annotation name")
+    var name := try ident(p, "directive name")
     if accept(p, TokenKind.Dot) then
         unitName := Some(name)
-        name := try ident(p, "annotation name")
+        name := try ident(p, "directive name")
     var args: List[Arg] := []
     if at(p, TokenKind.Lparen) then
         args := try callArgs(p)
-    return Ok(Annotation(span: finish(p, start), unitName: unitName, name: name, args: args))
+    return Ok(Directive(span: finish(p, start), unitName: unitName, name: name, args: args))
 
-{ The annotations before a declaration, which `isItem` says starts at a token: none if
+{ The directives before a declaration, which `isItem` says starts at a token: none if
   the tokens here don't lead to one. With `lines` they may stand on lines above it
   (where a program's top level has a call instead, which the resolver tells, E0815).
   Brackets around them (C#, Delphi) are an error with a fix that drops them. }
-function annotations(
+function directives(
     p: ref State,
     isItem: function(ref State, Integer): Boolean,
     lines: Boolean,
-): Parsed[List[Annotation]]
-    var out: List[Annotation] := []
+): Parsed[List[Directive]]
+    var out: List[Directive] := []
     if at(p, TokenKind.Lbracket) then
         out := try bracketed(p, isItem)
-    let k := annotatedItem(p, isItem, lines: lines)
+    let k := itemAfterDirectives(p, isItem, lines: lines)
     if k < 0 then
         return Ok(out)
     while p.i < k do
         if accept(p, TokenKind.Newline) then
             continue
-        add(var out, try annotationUse(p))
+        add(var out, try directiveUse(p))
     return Ok(out)
 
 { `[Get("/x"), Slow]` before a declaration, as C# and Delphi write them: reported with a
@@ -1035,14 +1035,14 @@ function annotations(
 function bracketed(
     p: ref State,
     isItem: function(ref State, Integer): Boolean,
-): Parsed[List[Annotation]]
+): Parsed[List[Directive]]
     var j := p.i + 1
     var first := true
     while first or kindAt(p, j) = TokenKind.Comma do
         if not first then
             j := j + 1
         first := false
-        j := annotationEnd(p, j, anyCase: true)
+        j := directiveEnd(p, j, anyCase: true)
         if j < 0 then
             return Ok([])
     if kindAt(p, j) <> TokenKind.Rbracket then
@@ -1050,16 +1050,16 @@ function bracketed(
     var after := j + 1
     if kindAt(p, after) = TokenKind.Newline then
         after := after + 1
-    if not (isItem(p, after) or annotationEnd(p, after) >= 0) then
+    if not (isItem(p, after) or directiveEnd(p, after) >= 0) then
         return Ok([])
     let open := advance(p)
     var edits: List[Edit] := [Edit(span: open.span, text: "")]
-    var out: List[Annotation] := []
+    var out: List[Directive] := []
     while not at(p, TokenKind.Rbracket) do
         if at(p, TokenKind.Comma) then
             add(var edits, Edit(span: advance(p).span, text: ""))
             continue
-        var a := try annotationUse(p)
+        var a := try directiveUse(p)
         let lower := lowerFirst(a.name.name)
         if lower <> a.name.name then
             add(var edits, Edit(span: a.name.span, text: lower))
@@ -1071,7 +1071,7 @@ function bracketed(
         p,
         "E0814",
         join(open.span, b: close.span),
-        message: "annotations are written without brackets, in lower case: 'get(\"/x\") slow'",
+        message: "directives are written without brackets, in lower case: 'get(\"/x\") slow'",
         fixes: [Fix(description: "write them as modifiers", edits: edits)],
     )
     skipOver(p, TokenKind.Newline)
@@ -1083,7 +1083,7 @@ function lowerFirst(s: String): String
         out := if out = "" then "{lowerCase(c)}" else "{out}{c}"
     return out
 
-{ Where annotations can lead: the header, top-level declarations, section entries,
+{ Where directives can lead: the header, top-level declarations, section entries,
   members, parameters and enum members. }
 function isHeader(p: ref State, k: Integer): Boolean
     return kindAt(p, k) = TokenKind.KwUnit or kindAt(p, k) = TokenKind.KwProgram
@@ -1132,23 +1132,23 @@ function isParam(p: ref State, k: Integer): Boolean
 function isEnumMember(p: ref State, k: Integer): Boolean
     return kindAt(p, k) = TokenKind.Ident and kindAt(p, k + 1) in [TokenKind.Comma, TokenKind.Rparen]
 
-{ A kind in `annotation[...]`: a name, or the keywords `type` and `test`. }
-function annotationTarget(p: ref State): Parsed[Ident]
+{ A kind in `directive[...]`: a name, or the keywords `type` and `test`. }
+function directiveTarget(p: ref State): Parsed[Ident]
     if at(p, TokenKind.KwType) or at(p, TokenKind.KwTest) then
         let tok := advance(p)
         return Ok(Ident(span: tok.span, name: tok.text))
-    return ident(p, "what the annotation can be put on")
+    return ident(p, "what the directive can be put on")
 
-{ `annotation[field, parameter] range(low, high: Integer)` (SPEC §5.3). }
-function annotationDecl(p: ref State, exported: Boolean, start: Span): Parsed[AnnotationDecl]
+{ `directive[field, parameter] range(low, high: Integer)` (SPEC §5.3). }
+function directiveDecl(p: ref State, exported: Boolean, start: Span): Parsed[DirectiveDecl]
     step(p)
     var targets: List[Ident] := []
     if accept(p, TokenKind.Lbracket) then
-        add(var targets, try annotationTarget(p))
+        add(var targets, try directiveTarget(p))
         while accept(p, TokenKind.Comma) do
-            add(var targets, try annotationTarget(p))
-        try expect(p, TokenKind.Rbracket, what: "']' to close what the annotation goes on")
-    let name := try ident(p, "annotation name")
+            add(var targets, try directiveTarget(p))
+        try expect(p, TokenKind.Rbracket, what: "']' to close what the directive goes on")
+    let name := try ident(p, "directive name")
     var params: List[Param] := []
     if accept(p, TokenKind.Lparen) then
         while not at(p, TokenKind.Rparen) do
@@ -1157,7 +1157,7 @@ function annotationDecl(p: ref State, exported: Boolean, start: Span): Parsed[An
                 break
         try expect(p, TokenKind.Rparen, what: "')' to close the parameter list")
     try endLine(p)
-    return Ok(AnnotationDecl(
+    return Ok(DirectiveDecl(
         span: finish(p, start),
         exported: exported,
         name: name,
@@ -1175,7 +1175,7 @@ function typeSection(p: ref State): Parsed[TypeSection]
 
 function typeDecl(p: ref State): Parsed[TypeDecl]
     let start := peek(p).span
-    let list := try annotations(p, isTypeDecl, lines: true)
+    let list := try directives(p, isTypeDecl, lines: true)
     let exported := accept(p, TokenKind.KwExport)
     let name := try ident(p, "type name")
     var params: List[TypeParam] := []
@@ -1191,7 +1191,7 @@ function typeDecl(p: ref State): Parsed[TypeDecl]
         body: body,
         doc: doc(p, start),
         endMarker: None,
-        annotations: list,
+        directives: list,
     ))
 
 function typeBody(p: ref State): Parsed[TypeBody]
@@ -1225,12 +1225,12 @@ function typeBody(p: ref State): Parsed[TypeBody]
         return Ok(TraitType(span: finish(p, start), fields: fieldsOf(members), routines: routines))
     if accept(p, TokenKind.Lparen) then
         var members: List[Ident] := []
-        var memberAnnotations: List[List[Annotation]] := []
+        var memberDirectives: List[List[Directive]] := []
         var any := false
         repeat
-            let list := try annotations(p, isEnumMember, lines: false)
+            let list := try directives(p, isEnumMember, lines: false)
             any := any or length(list) > 0
-            add(var memberAnnotations, list)
+            add(var memberDirectives, list)
             add(var members, try ident(p, "enum member"))
         until not accept(p, TokenKind.Comma) or at(p, TokenKind.Rparen)
         try expect(p, TokenKind.Rparen, what: "')' to close the enum")
@@ -1238,7 +1238,7 @@ function typeBody(p: ref State): Parsed[TypeBody]
         return Ok(EnumType(
             span: finish(p, start),
             members: members,
-            memberAnnotations: if any then memberAnnotations else [],
+            memberDirectives: if any then memberDirectives else [],
         ))
 
     var variants: List[TypeExpr] := []
@@ -1275,12 +1275,12 @@ function fieldsOf(members: List[Member]): List[FieldDecl]
 
 function member(p: ref State, inTrait: Boolean): Parsed[Member]
     let start := peek(p).span
-    let list := try annotations(p, if inTrait then isTraitMember else isField, lines: true)
+    let list := try directives(p, if inTrait then isTraitMember else isField, lines: true)
     if inTrait and (at(p, TokenKind.KwFunction) or at(p, TokenKind.KwProcedure)) then
         var sig := try signature(p)
         try endLine(p)
         sig.doc := doc(p, start)
-        sig.annotations := list
+        sig.directives := list
         return Ok(sig)
     var exported := accept(p, TokenKind.KwExport)
     if exported and inTrait then
@@ -1298,7 +1298,7 @@ function member(p: ref State, inTrait: Boolean): Parsed[Member]
         declType: declType,
         default: default,
         doc: doc(p, start),
-        annotations: list,
+        directives: list,
     ))
 
 { `:= value`, if there is one. }
@@ -1437,7 +1437,7 @@ function constSection(p: ref State): Parsed[ConstSection]
 
 function constDecl(p: ref State): Parsed[ConstDecl]
     let start := peek(p).span
-    let list := try annotations(p, isConstDecl, lines: true)
+    let list := try directives(p, isConstDecl, lines: true)
     let exported := accept(p, TokenKind.KwExport)
     let name := try ident(p, "constant name")
     if at(p, TokenKind.Assign) then
@@ -1459,7 +1459,7 @@ function constDecl(p: ref State): Parsed[ConstDecl]
         name: name,
         value: value,
         doc: doc(p, start),
-        annotations: list,
+        directives: list,
     ))
 
 function routine(p: ref State, exported: Boolean, start: Span): Parsed[Routine]
@@ -1559,7 +1559,7 @@ function signature(p: ref State): Parsed[Signature]
 
 function param(p: ref State): Parsed[Param]
     let start := peek(p).span
-    let list := try annotations(p, isParam, lines: false)
+    let list := try directives(p, isParam, lines: false)
     if accept(p, TokenKind.Ellipsis) then
         return Ok(Param(
             span: start,
@@ -1569,7 +1569,7 @@ function param(p: ref State): Parsed[Param]
             default: None,
             isThis: false,
             isVarargs: true,
-            annotations: list,
+            directives: list,
         ))
     let isVar := accept(p, TokenKind.KwVar)
     if at(p, TokenKind.KwThis) then
@@ -1582,7 +1582,7 @@ function param(p: ref State): Parsed[Param]
             default: None,
             isThis: true,
             isVarargs: false,
-            annotations: list,
+            directives: list,
         ))
     var names: List[Ident] := [try ident(p, "parameter name")]
     while (
@@ -1603,7 +1603,7 @@ function param(p: ref State): Parsed[Param]
         default: default,
         isThis: false,
         isVarargs: false,
-        annotations: list,
+        directives: list,
     ))
 
 function externBlock(p: ref State): Parsed[ExternBlock]
@@ -1617,7 +1617,7 @@ function externDecl(p: ref State): Parsed[ExternItem]
     if at(p, TokenKind.KwType) then
         let s := try cRecords(p)
         return Ok(s)
-    let list := try annotations(p, isExternDecl, lines: true)
+    let list := try directives(p, isExternDecl, lines: true)
     let exported := accept(p, TokenKind.KwExport)
     if not (at(p, TokenKind.KwFunction) or at(p, TokenKind.KwProcedure)) then
         return fail(
@@ -1627,7 +1627,7 @@ function externDecl(p: ref State): Parsed[ExternItem]
             message: "expected 'function' or 'procedure', found {describe(peek(p))}",
         )
     var sig := try signature(p)
-    sig.annotations := list
+    sig.directives := list
     var symbol: Option[String] := None
     if acceptWord(p, "name") then
         symbol := Some(try stringConst(p, "C symbol name"))

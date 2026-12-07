@@ -123,7 +123,7 @@ made with phase 1's code in hand. The likely ones:
   phase 1 can't make at compile time. Being part of the unit, it reaches non-exported
   fields too.
 - **Marks and tags as syntax** next to what they mark, instead of a procedure
-  elsewhere in the unit: annotations (#58), `jsonKey("max_zoom") maxZoom: Integer`,
+  elsewhere in the unit: directives (#58), `jsonKey("max_zoom") maxZoom: Integer`,
   checked where they are written.
 - **A trait function without `this`,** chosen by `This` where the generic is
   instantiated: `Decodable = trait` with `function decode[D: Decoder](var d: D):
@@ -324,7 +324,7 @@ for each whether and how it carries over:
   dependency injection (ArC), entities with a simple active-record layer (Panache),
   SmallRye's health, metrics, OpenAPI, fault tolerance (retry, timeout, circuit
   breaker) and JWT, OpenTelemetry. Which of these are worth having, and as what in
-  a language without annotations (#33's `reflection()` declarations, or syntax)?
+  a language without directives (#33's `reflection()` declarations, or syntax)?
 - **Imperative and reactive together:** request handlers written as plain blocking
   code on worker threads, or on the event loop (Vert.x) for many connections, in one
   service. For Pasthon: #32's loop and threads (§11.2), and which a handler runs on.
@@ -481,6 +481,23 @@ bug · reported 2026-12-06
 valgrind the insertion goes to the wrong place, so a register it relies on across a C
 call (`strtol`, `memmove`) is probably not kept, which valgrind's different code for
 libc shows. Look at `r8`/`r9`/`r13` around those calls.
+
+### #68 A Gtk program that sets its widgets each turn never waits
+
+bug · library · reported 2026-12-07 by did
+
+did burns 60-75% CPU while idle (reported under broadway; X11 too): each turn it sets
+its status label, toolbar, sidebar and menus, and `Gtk.setText` hands GTK the text even
+when it is unchanged. GTK lays the widget out and draws it again, so `source(ui)` is
+ready at once and the next `Sources.wait` returns without waiting. A label set to the
+same text each turn wakes a program about 60 times a second under broadway and 120 on
+X11; an idle window wakes a few times in 3 seconds.
+
+- Setters given what a widget already shows do nothing, so a program may set its
+  widgets on each turn: `setText` (compare with what GTK shows: a label's markup, a button's label, a title),
+  `setOptions` (rebuilds the list each time), and check `setTooltip`, `setVisible`,
+  `setEnabled`, `setActive`, `setSuggested`.
+- Test: setting each widget to its value leaves `wait([source(ui), after(200)])` idle.
 
 ## Closed
 
@@ -867,6 +884,9 @@ get("/orders/{id}") deprecated("use findOrder") export function order(id: Intege
   a broken line in a section isn't taken for one; `deprecated` warns (`W0804`) at uses
   from other files only. Left for later: `pst test` selecting and reporting tests by
   their annotations, and #33's descriptions for the running program.
+- Renamed to directives on 2026-12-07 (SPEC §5.3): Pascal's word for modifiers on
+  declarations (`forward`, hint directives), and `annotation` is a common name (did's
+  history and operations use it).
 
 ### #31 A value parameter is a variable of the routine (Pascal's rule)
 
