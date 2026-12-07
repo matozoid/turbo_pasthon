@@ -437,45 +437,6 @@ sentence in §10.1.
   whatever the program says. Still to settle in the work: how a name ("z") matches an
   external block's library (`"libz.so.1"`) and finds its archive.
 
-### #71 Investigate: which std units every platform can have
-
-language, library · request · reported 2026-12-07 by the user
-
-std is written for Linux with glibc: LibC's records are glibc's, the runtime calls GNU
-functions (`dprintf`, `strverscmp`, `newlocale`/`uselocale`, `sigaltstack`), and units
-like `OS`, `Net`, `Terminal`, `Sources` and `Time` assume POSIX. Scan the platforms
-Pasthon may target, and define the set of std units that works on all of them, and
-which units, or parts of units, only some platforms have.
-
-Platforms: Linux (glibc, and musl), Windows, macOS, iOS, Android (bionic), embedded ARM
-and RISC-V (newlib, bare metal or an RTOS), and possibly WebAssembly (WASI, and the
-browser) and the BSDs.
-
-For each, find out:
-
-- **What is there:** files and directories, processes and their arguments and
-  environment, clocks and time zones, sockets, a terminal, threads, signals, a locale,
-  a heap (how big), standard input and output. Which C library, and which of the C
-  functions the runtime calls it has.
-- **What a unit's API can promise everywhere:** `IO` without a console (Android, iOS,
-  embedded), `OS.args()` without a command line, `Time` without a clock (bare
-  metal), paths with drive letters (Windows) or inside a sandbox (iOS).
-- **How a unit is split:** one unit whose platform files (`X.T.pst`, §3.5) give the
-  same API everywhere; a core unit plus a hosted one; or a unit some targets lack, an
-  `E0102` at `uses` there, so a program that needs it fails to compile, not to run.
-
-Result: a table of units by platform, the rule that decides where a new unit belongs,
-and issues for the changes: platform files for `LibC` (which can differ per target, as
-#66 keeps raw C private), a per-target table for the runtime's C calls, and the moves
-between units. Related: #34 (building for other targets), #57 (a multiplatform UI,
-which asks the same of the UI), #70 (static linking, which newlib and iOS need).
-
-- Decided (2026-12-07): a unit keeps one API on every target that has it, through
-  platform files; a target that can't support a unit doesn't have it, so `uses Net`
-  there is `E0102` when the program is compiled, not a failure when it runs. The scan
-  decides which units those are, and how units are cut so that what every platform can
-  do isn't lost with what some can't.
-
 ### #73 `OAuth2`: an OAuth 2.0 client, for desktop programs and services
 
 library · request · reported 2026-12-07 by the user, for DiD
@@ -520,11 +481,100 @@ a release has #61, #63 and #69:
   remove `toInt`, `toReal` and `ord` from System, and the note about them in SPEC §9.1
   (#69).
 
+### #74 Split `IO` and `OS` by what platforms can do
+
+library · request · reported 2026-12-07, from #71 (docs/platforms.md)
+
+`IO` mixes the console with files, and `OS` mixes the command line and environment with
+directories and processes; no platform but the desktop ones has all of either, so by
+#71's rule a phone or a board would have neither. Cut them: `IO` keeps the console
+(`write`, `writeln`, `readln`), a new `Files` has file and directory routines (from
+`IO`: `open`, `create`, `readAll`, `writeAll` and the rest; from `OS`: `currentDir`,
+`changeDir`, `listDir`, `isFile`, `isDir`, `makeDir`, `removeDir`, `removeFile`,
+`tempDir`, `realPath`), `Env` has `args`, `env`, `exit` and `programPath`, and
+`Processes` has `run` and `runFor`. `IO` and `OS` are used by the compiler, so the
+compiler moves after the release that has the new units (as #69).
+
+### #75 Split the clock and the zones out of `Time`
+
+library · request · reported 2026-12-07, from #71 (docs/platforms.md)
+
+Date arithmetic works everywhere; `now`, `zone(name)` and `systemZone` need a clock and
+time zone data that bare metal and WASI lack, and that differ per platform (TZif files
+on Linux and macOS, a packed file on Android, Windows zone names). Keep values,
+arithmetic, parsing, `utc` and fixed offsets in `Time`; move `now`, `zone` and
+`systemZone` to a new `Clock`, with platform files for where the zones come from.
+
+### #76 The runtime's C calls and `LibC`, per target
+
+code generator, library · request · reported 2026-12-07, from #71 (docs/platforms.md)
+
+The generated code calls glibc-only functions: `strverscmp` (write it in Pasthon),
+`dprintf` and `write` for panics (`_write` on Windows, a board stub on newlib),
+`newlocale`/`uselocale` (other calls on Windows, none on newlib), and
+`sigaction`/`sigaltstack` for stack overflow (a vectored handler on Windows, a stack
+limit on WASI and bare metal). Gather them in one table per target in `Emit`, so a
+target is one place to fill in, and give `LibC` a platform file per C library
+(`errnoLocation` is `__error` on macOS, `__errno` on Android and newlib; the layouts of
+`termios`, `stat` and `addrinfo` differ). Windows calls go in a `Win32` unit per DLL.
+Do the parts that need no second target now (`strverscmp`, the table) so Linux code
+doesn't grow more of them.
+
+### #77 `Paths` for Windows
+
+library · request · reported 2026-12-07, from #71 (docs/platforms.md)
+
+`Paths` is lexical and POSIX: `/` separators, absolute from `/`. Windows paths have
+drive letters (`C:\x`, and the drive-relative `C:x`), `\` and `/` both as separators,
+UNC paths (`\\server\share`) and `\\?\` paths. Give `Paths` a `Paths.windows.pst` with
+the same API and Windows' rules, and decide whether a program can also handle the
+other platform's paths (`Paths.posix` on Windows), as tools that read archives need.
+
 ## Closed
+
+### #71 Investigate: which std units every platform can have
+
+language, library · request · reported 2026-12-07 by the user · fixed in COMMIT
+
+std is written for Linux with glibc: LibC's records are glibc's, the runtime calls GNU
+functions (`dprintf`, `strverscmp`, `newlocale`/`uselocale`, `sigaltstack`), and units
+like `OS`, `Net`, `Terminal`, `Sources` and `Time` assume POSIX. Scan the platforms
+Pasthon may target, and define the set of std units that works on all of them, and
+which units, or parts of units, only some platforms have.
+
+Platforms: Linux (glibc, and musl), Windows, macOS, iOS, Android (bionic), embedded ARM
+and RISC-V (newlib, bare metal or an RTOS), and possibly WebAssembly (WASI, and the
+browser) and the BSDs.
+
+For each, find out:
+
+- **What is there:** files and directories, processes and their arguments and
+  environment, clocks and time zones, sockets, a terminal, threads, signals, a locale,
+  a heap (how big), standard input and output. Which C library, and which of the C
+  functions the runtime calls it has.
+- **What a unit's API can promise everywhere:** `IO` without a console (Android, iOS,
+  embedded), `OS.args()` without a command line, `Time` without a clock (bare
+  metal), paths with drive letters (Windows) or inside a sandbox (iOS).
+- **How a unit is split:** one unit whose platform files (`X.T.pst`, §3.5) give the
+  same API everywhere; a core unit plus a hosted one; or a unit some targets lack, an
+  `E0102` at `uses` there, so a program that needs it fails to compile, not to run.
+
+Result: a table of units by platform, the rule that decides where a new unit belongs,
+and issues for the changes: platform files for `LibC` (which can differ per target, as
+#66 keeps raw C private), a per-target table for the runtime's C calls, and the moves
+between units. Related: #34 (building for other targets), #57 (a multiplatform UI,
+which asks the same of the UI), #70 (static linking, which newlib and iOS need).
+
+- Decided (2026-12-07): a unit keeps one API on every target that has it, through
+  platform files; a target that can't support a unit doesn't have it, so `uses Net`
+  there is `E0102` when the program is compiled, not a failure when it runs. The scan
+  decides which units those are, and how units are cut so that what every platform can
+  do isn't lost with what some can't.
+The scan is docs/platforms.md: Linux, macOS, Windows, iOS, Android, WASI and embedded (newlib) by what they offer (command line, console, files, processes, sockets, terminal, waiting, clock, zones, entropy, signals), the runtime's C calls that aren't everywhere, and std unit by unit with what each needs and which targets get it. Facts not yet tried on a platform are marked. The cuts it asks for are issues: #74 (`IO` and `OS` into `IO`, `Files`, `Env`, `Processes`), #75 (`Clock` out of `Time`), #76 (the runtime's C calls and `LibC` per target), #77 (`Paths` for Windows).
 
 ### #69 Conversions are named in two styles that don't pair up
 
-language · reported 2026-12-07 by the user · fixed in COMMIT
+language · reported 2026-12-07 by the user · fixed in edb51e4
 
 Conversions mix a type's name with verbs, taken from different languages:
 `Integer(x)` and `Int32(x)` between integer types (Pascal/Delphi typecast syntax, here

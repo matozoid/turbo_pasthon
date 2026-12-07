@@ -111,6 +111,8 @@ others. The test suite runs with `build/pst run tests/Run.pst`.
   coming from other languages. Start here when writing Pasthon.
 - [docs/vscode.md](docs/vscode.md) and [docs/lsp4ij.md](docs/lsp4ij.md): the language
   server in VS Code and in JetBrains IDEs.
+- [docs/platforms.md](docs/platforms.md): what each platform Pasthon may target offers,
+  and which standard units each can have.
 - [docs/issues.md](docs/issues.md): the issue tracker, with open issues and closed ones
   and how they were fixed.
 - [docs/compiler-notes.md](docs/compiler-notes.md): what was tried in the compiler and
