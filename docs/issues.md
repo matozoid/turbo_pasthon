@@ -512,6 +512,23 @@ which asks the same of the UI), #70 (static linking, which newlib and iOS need).
 
 ## Closed
 
+### #72 The latest release can't build the compiler: CI broken since #61
+
+bug · tooling · reported 2026-12-07, found while starting #69 · fixed in COMMIT
+
+`scripts/bootstrap.sh`, as CI runs it, builds the compiler with the latest release
+(v0.8) and this checkout's std. Since #61 the compiler parenthesized its long unions
+(`Expr`, `Stmt` in `Ast`, `Type` in `Types`, `DeclNode` in `Symbols`), which v0.8
+can't parse (`E0040`), and since #63 `LibC`, which the compiler uses, wrote
+`filled(0)` with its length from the expected type, which v0.8 can't infer (`E0302`).
+The compiler and the units it uses may use only what the latest release supports
+(bootstrap.sh's own rule).
+
+The three unions are on one line again, as before #61, and `LibC` writes
+`filled[UInt8, 32](0)`; after the next release both can go back. Checked by
+bootstrapping from a v0.8 built with `scripts/build-commit.sh v0.8`: stage 2 and
+stage 3 are identical.
+
 ### #63 `Array[T, N]` in C memory
 
 language · reported 2026-12-06, while writing `Terminal` (#42) and for #32 · fixed in 14081db
