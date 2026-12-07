@@ -571,7 +571,7 @@ too, and with `Emit`'s intrinsics (`byteLen`):
 
 ### #79 Naming across std and lib is inconsistent
 
-library, language · reported 2026-12-07, by a review the user asked for · fixed in COMMIT
+library, language · reported 2026-12-07, by a review the user asked for · fixed in b65a833
 
 A review of every exported name in std and lib (2026-12-07). The spec has no rule on
 abbreviations, constructors or changed copies (§2.5 covers only case), so most of this
