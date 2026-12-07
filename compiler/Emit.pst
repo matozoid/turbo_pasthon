@@ -4979,6 +4979,34 @@ procedure convert(g: ref Em, c: Call)
         if target <> dst then
             inRange(g, target, c.span)
         return
+    if isInt(src) and isRealT(dst) then  { `Real(i)`: the nearest real }
+        expr(g, c.args[0].value)
+        if g.bad then
+            return
+        if src = uint64T() then
+            uint64ToReal(g)
+        else
+            cvtsi2sd(a, Xmm0, r: Rax)
+        if dst = realT() then
+            movqFromXmm(a, Rax, x: Xmm0)
+        else
+            singleFromXmm(a, Rax, x: Xmm0)
+        return
+    if kind(g, dst) = "enum" and isInt(src) then  { `Color(i)`: checked in every build }
+        expr(g, c.args[0].value)
+        if g.bad then
+            return
+        cmpImm(a, Rax, value: length(decl(g.env, namedSym(dst).get()).members))
+        jcc(a, "ae", label: panic(
+            g,
+            "P0003",
+            "no member of {show(dst)} at that place",
+            span: c.span,
+        ))  { also < 0 }
+        return
+    var from := src
+    if src = charT() or src = booleanT() or kind(g, src) = "enum" then  { a code point, or a place }
+        from := integerT()
     if isRealT(src) and isRealT(dst) then  { `Real(x)` widens exactly, `Real32(x)` rounds }
         expr(g, c.args[0].value)
         if g.bad then
@@ -4990,18 +5018,37 @@ procedure convert(g: ref Em, c: Call)
             movqToXmm(a, Xmm0, r: Rax)
             singleFromXmm(a, Rax, x: Xmm0)
         return
-    if not (isInt(src) and isInt(dst)) then
+    if not (isInt(from) and isInt(dst)) then
         unsupported(g, c.span, "converting {show(src)} to {show(dst)}")
         return
     expr(g, c.args[0].value)
     if g.bad then
         return
-    if g.checked and (src = uint64T()) <> (dst = uint64T()) and (src = uint64T() or not intSigned(dst)) then
+    if g.checked and (from = uint64T()) <> (dst = uint64T()) and (from = uint64T() or not intSigned(dst)) then
         testR(a, Rax, Rax)  { UInt64 above Int64's range, or a negative value to UInt64 }
         jcc(a, "s", label: panic(g, "P0002", "integer overflow", span: c.span))
     fit(g, dst, c.span)
     if target <> dst then
         inRange(g, target, c.span)
+
+{ xmm0 := the UInt64 in rax as the nearest real. Above Int64's range it is halved,
+  keeping the low bit so it rounds the same, converted and doubled. }
+procedure uint64ToReal(g: ref Em)
+    let a := g.a
+    let big := newLabel(a, "u2r")
+    let done := newLabel(a, "u2r")
+    testR(a, Rax, Rax)
+    jcc(a, "s", label: big)
+    cvtsi2sd(a, Xmm0, r: Rax)
+    jmp(a, done)
+    label(a, big)
+    mov(a, Rcx, Rax)
+    shrImm(a, Rcx, n: 1)
+    andImm(a, Rax, value: 1)
+    orR(a, Rcx, Rax)
+    cvtsi2sd(a, Xmm0, r: Rcx)
+    realOp(a, "+", Xmm0, src: Xmm0)
+    label(a, done)
 
 { Calls a C function (SPEC §10.1) through the GOT, with the System V ABI. C records of
   up to 16 bytes are passed and returned in registers. }
@@ -5531,12 +5578,23 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
             return
         cvtsi2sd(a, Xmm0, r: Rax)
         movqFromXmm(a, Rax, x: Xmm0)
-    else if sysU and (n = "toInt" or n = "round") then
+    else if sysU and (n = "toInt" or n = "trunc" or n = "round" or n = "floor" or n = "ceil") then
         expr(g, args[0])
         if g.bad then
             return
         movqToXmm(a, Xmm0, r: Rax)
         truncate(g, c.span)
+        if n = "floor" or n = "ceil" then  { one step from the truncated value where it was cut }
+            let fin := newLabel(a, "rounded")
+            cvtsi2sd(a, Xmm1, r: Rax)
+            ucomisd(a, Xmm0, y: Xmm1)
+            if n = "floor" then
+                jcc(a, "ae", label: fin)
+                decR(a, Rax)
+            else
+                jcc(a, "be", label: fin)
+                incR(a, Rax)
+            label(a, fin)
         if n = "round" then  { half away from zero: compare the dropped fraction to 1/2 }
             cvtsi2sd(a, Xmm1, r: Rax)
             realOp(a, "-", Xmm0, src: Xmm1)

@@ -75,9 +75,11 @@ reference; `pst query explain CODE` explains an error code.
   Hasher, r: R)`. `+ - * /`, unary `-`, `in` and `c[k]` stand for `operator` routines
   `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `get` and `set`; no other
   operator can be given a meaning.
-- Conversions: `Integer(x)` and the like between integer types, `toInt(r)` or `round(r)` from
-  `Real` to `Integer`, `toReal(i)` from `Integer`, `Char(i)` from a code point, `ord(c)` to
-  one. There's no `Color(1)`.
+- Conversions that keep the value use the type's name, both ways: `Int32(x)` between
+  integer types, `Real(i)`, `Integer(c)` and `Char(i)` for code points,
+  `Integer(Color.Green)` and `Color(i)` for an enum member's place. From `Real` to
+  `Integer`, say how to round: `trunc(r)`, `round(r)`, `floor(r)` or `ceil(r)`; there is
+  no `Integer(r)`. Not `ord`, `chr`, `toInt` or `toReal`.
 - An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
   `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch
   only, and `and` can add more (`if a is Some(x) and b is Some(y) then`). Or use

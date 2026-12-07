@@ -412,7 +412,9 @@ type
 ```
 
 - Members are always written qualified (`Color.Red`), **except** as `case` labels where the type is known (`Red:`).
-- Enums are ordinal: `ord(Color.Green) = 1`, comparable with `<`, usable in `for` and as `BitSet` elements.
+- Enums are ordinal: a member has a place, `Integer(Color.Green) = 1`, and `Color(1)` is the
+  member at a place (it panics, `P0003`, in every build, if there is none). Enums are
+  comparable with `<`, usable in `for` and as `BitSet` elements.
 - Enums are `Printable`: a member prints as its name.
 
 ### 4.4 Records
@@ -581,7 +583,7 @@ the literals, `x in s` and the operators is Pasthon in System.
 A `BitSet` is the Pascal set: a record in System holding 256 bits, one per possible
 element: Boolean, Byte, Int8, an enum, or a subrange with at most 256 values
 (`BitSet[Char]` and `BitSet[Integer]` are `E0700`; use a subrange like `'a'..'z'`, or a
-`Set`). Element `x` is bit `ord(x)` minus the `ord` of the type's first value. The
+`Set`). Element `x` is bit `Integer(x)` minus that of the type's first value. The
 compiler provides the literals, `x in s`, the operators and the element-to-bit mapping;
 the rest is Pasthon in System.
 
@@ -591,7 +593,7 @@ the rest is Pasthon in System.
   a range is a `BitSet` even with nothing expected: `d in ['0'..'4']` is `BitSet[Digit]`
   for a `d: Digit`; elsewhere, `a..b` is `E0305`.
 - The operators, `add`, `remove`, `length` and `in` are those of `Set`.
-- Iterating gives the elements in `ord` order. `BitSet(...)` can't be written outside
+- Iterating gives the elements in order of their place (`Integer(x)`). `BitSet(...)` can't be written outside
   System (`E0306`).
 
 The only aliasing in the language comes from `ref T` (§4.9).
@@ -715,7 +717,7 @@ satisfied built-in by primitives (except C types), enums, and subranges, and str
 (a visible `toString`) by everything else.
 System declares `toString` for `List`, `Map`, `Set` and `BitSet` with Printable items, so
 they print as `[1, 2]`, `[a: 1, b: 2]` (insertion order; `[:]` when empty), `[b, a]`
-(unspecified order) and `[Red, Blue]` (`ord` order); items show by their own `toString`, so strings appear without quotes. It
+(unspecified order) and `[Red, Blue]` (in order of place); items show by their own `toString`, so strings appear without quotes. It
 declares one for `Option` and `Result` with Printable contents too: `Some(1)`, `None`,
 `Ok(12)`, `Err(no digits)`.
 A `Real` prints with the fewest significant digits that read back as the same value,
@@ -1314,7 +1316,7 @@ export function totalArea[T: Measurable](xs: List[T]): Real
     return round2(sum)            { not a bound member: resolved here, in Geometry }
 
 function round2(x: Real): Real
-    return toReal(round(x * 100.0)) / 100.0
+    return Real(round(x * 100.0)) / 100.0
 ```
 
 ```pascal
@@ -1377,17 +1379,26 @@ function largest[T: Ordered](xs: List[T]): Option[T]
   and then rounded to the nearest single, so it gives the single-precision result. A
   `Real32` literal is the single nearest its decimal value. `Real(x)` widens a `Real32`
   exactly and `Real32(x)` rounds a `Real` to the nearest single.
-- `toInt(r)` truncates toward zero and `round(r)` rounds half away from zero
-  (`round(2.5) = 3`, `round(-2.5) = -3`). A result outside `Integer`, or a NaN, panics
-  (`P0002`) in checked builds.
+- From `Real` to `Integer` the rounding is named: `trunc(r)` toward zero, `round(r)` half
+  away from zero (`round(2.5) = 3`, `round(-2.5) = -3`), `floor(r)` down and `ceil(r)`
+  up. A result outside `Integer`, or a NaN, panics (`P0002`) in checked builds.
 - `and`, `or`, `xor` and `not` are logical on Booleans (`and` and `or` short-circuit) and
   bitwise on integers, as in Pascal: both operands of one integer type, and the result
   wraps to its width (`not b` of a `Byte` is `255 - b`). A comparison binds tighter, so
   write `(x and $FF) = 0`. `x shl n` and `x shr n` shift an integer by an `Integer` count:
   `shr` shifts in zeros, and a count outside 0 to width - 1 gives 0.
-- Mixed numeric types are an error. Convert explicitly: `toReal(i)`, `toInt(r)` (truncates), `round(r)`, `Int32(x)` (checked narrowing). `ord(c)` is a `Char`'s code point and
-  `Char(i)` the `Char` of code point `i`; it panics (`P0009`) if `i` is negative, above
-  U+10FFFF or a surrogate, in `--unchecked` builds too.
+- Mixed numeric types are an error. Convert explicitly. A conversion that keeps the
+  value is written with the target type's name, in both directions: `Int32(x)` between
+  integer types (checked: `P0002` if the value doesn't fit), `Real(i)` (the nearest
+  real), `Integer(c)` a `Char`'s code point and `Char(i)` the `Char` of code point `i`,
+  `Integer(Color.Green)` an enum member's place and `Color(i)` the member at a place,
+  `Integer(b)` of a `Boolean` (0 or 1), and `Integer(x)` of any `T: Ordinal`. `Char(i)`
+  panics (`P0009`) if `i` is negative, above U+10FFFF or a surrogate, and `Color(i)`
+  (`P0003`) if there is no member at `i`, in `--unchecked` builds too. Where a value
+  must be rounded, a function says how (`trunc`, `round`, `floor`, `ceil`, above);
+  `Integer(r)` of a `Real` is an error (`E0300`) that names them. (`toInt`, `toReal`
+  and `ord` remain until the compiler, which the previous release builds, has moved to
+  these forms; they go in the release after.)
 - Integer overflow panics in checked builds (`P0002`) and wraps in `--unchecked` builds.
 - `x is V(v)`, with `x` a union (an `Option`, a `Result`, or a program's own) and `V`
   one of its variants, is true when `x` holds a `V`, and then names its value `v` in the
@@ -1779,7 +1790,7 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
 |---|---|
 | `P0001` | index out of bounds |
 | `P0002` | integer overflow |
-| `P0003` | subrange violation, or `inc`/`dec` past an enum's ends |
+| `P0003` | subrange violation, `inc`/`dec` past an enum's ends, or `Color(i)` with no member at `i` |
 | `P0004` | division by zero |
 | `P0005` | `get` on `None` / `Err` |
 | `P0006` | string byte offset not on a `Char` boundary |
@@ -1837,10 +1848,10 @@ test "largest of empty list is None"
 
 | Unit | Contents |
 |---|---|
-| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `ord`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
+| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
 | `IO` | `write`, `writeln` (standard output), `writeErr`, `writelnErr` (standard error), `readln(): Option[String]`, `read(count): Option[String]` (exactly `count` bytes, `None` if the input ends first); files: `open` (reading), `create(path, mode := $1A4)` (octal 644) (writing; creates or empties), `close`, `readAll`, `readBytes`, `writeAll`, `writeBytes`, `writeRaw(f, data, count)` (bytes that C gave) returning `Result[_, String]` with C's error message. A `File` closes when its last reference goes away. Written in Pasthon on libc's `open`, `read`, `write`, `close` |
 | `Strings` | `bytes`, `fromBytes` (invalid UTF-8 becomes U+FFFD), `charCount`, `byteLen`, `slice`, `pos` (byte offsets), `split`, `join`, `trim`, `replace`, `startsWith`, `endsWith`, `parseInt`, `parseReal` (`[+-]digits[.digits][(e|E)[+-]digits]`), `repeated(s, count)`, `upperCase`/`lowerCase` of a `String` or a `Char` (ASCII letters only), `isDigit`, `isHexDigit`, `isLetter`, `isLetterOrDigit`, `isUpper`, `isLower` (ASCII) and `isWhiteSpace` of a `Char`, `lines` (split at `\n` or `\r\n`; a break at the end starts no line), `hexStr(n, digits := 1)` and `binStr(n, digits := 1)` (upper case, zero-padded, `-` for negatives), `globMatch(text, pattern)` (the whole text; `*`, `?`, `[a-z]`, `[!...]`). `split` and `replace` require a non-empty separator. Written in Pasthon on libc's `memmem`, `memcpy`, `strtod` and `snprintf`, except `charCount`, `byteLen`, `slice` and `startsWith` (compiler intrinsics) |
-| `Math` | `Pi`, `sqrt`, `sin`, `cos`, `abs`, `floor`, `ceil`. Written in Pasthon on libm |
+| `Math` | `Pi`, `sqrt`, `sin`, `cos`, `abs`. Written in Pasthon on libm |
 | `OS` | `args(): List[String]` (without the program name), `env(name): Option[String]`, `exit(code)`, `currentDir(): String`, `realPath(path): Result[String, String]` (absolute, with symbolic links, `.` and `..` resolved), `isFile(path): Boolean` (a regular file, following symbolic links), `isDir(path): Boolean`, `listDir(path): Result[List[String], String]` (the entry names, without `.` and `..`, in no particular order), `programPath(): String` (the running executable, from `/proc/self/exe`), `tempDir(): Result[String, String]` (a new private directory under `TMPDIR`, or `/tmp`), `makeDir(path, mode := $1ED)` (octal 755), `removeFile(path)` and `removeDir(path)` (an empty directory; all three `Result[Integer, String]`), `run(path, args, output := "", errors := "", input := "", dir := ""): Result[Integer, String]` (runs an executable and waits: its exit status, or minus the signal that ended it; 127 if it can't be started; with `output`, its standard output goes to that file, and its standard error too unless `errors` names another file; with `input`, it reads that file; with `dir`, it runs in that directory, while the file paths stay relative to the caller's). Written in Pasthon on libc (`getcwd`, `realpath`, `stat`, `readlink`, `mkdtemp`, `mkdir`, `unlink`, `rmdir`, `opendir`, `readdir`, `fork`, `dup2`, `chdir`, `execv`, `waitpid`); `args` reads `argv`, which the program's entry point keeps in a writable word after the GOT (§15.2) |
 | `Paths` | file paths as text, POSIX style and lexical only (the file system is never consulted; `OS.realPath` follows links): `isAbsolute`, `joinPath(base, rest)` (`rest` if it's absolute), `baseName` and `dirName` (trailing slashes ignored; `c` and `a/b` for `a/b/c`, `.` as the directory of a bare name), `extension` (with its dot; leading dots don't start one, so `.profile` has none), `stem`, `withExtension(path, ext)`, `components` (`/` first for an absolute path; `.` and empty parts left out), `normalize` (repeated slashes, `.`, and each `..` with the part before it removed; `.` if nothing is left), `relativeTo(path, base): Option[String]` (both absolute or both relative; `None` when the way out of `base` passes a `..`). Written in Pasthon on `Strings` |
 | `Collections` | `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `put`, `get` (`Option[V]`), `getOr`, `hasKey`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n); a two-level B-tree (chunks of up to 128 entries), so `put` and `remove` are O(log n + 128); also `first`/`last` entries, `k in m`, `for k in m`, entries `entriesFrom`/`entriesBelow`/`entriesUpTo`/`entriesBetween` (lo ≤ k < hi), and `=` and `hash` by contents. `SortedSet[T: Ordered]`: `sortedSet()`, `add`, `remove`, `in`, `length`, `first`, `last`, `for x in s`, `elementsFrom`/`elementsBelow`/`elementsUpTo`/`elementsBetween`, `toList`, `toString`, `=` and `hash`. On a sorted `List`: `binarySearch(xs, x)` (`Option[Integer]`), `lowerBound`, `upperBound`. Written in Pasthon |
@@ -2471,7 +2482,7 @@ already has a lexical error are not reported.
 
 | Code | Meaning |
 |---|---|
-| `E0300` | type mismatch (hints: `toReal`, `round`, `Int32(...)`) |
+| `E0300` | type mismatch (hints: `Real(...)`, `trunc`, `round`, `Int32(...)`) |
 | `E0301` | type of an empty `[]` / `[:]` unknown (declare the variable's type) |
 | `E0302` | type argument can't be inferred, or an overloaded/generic routine used as a value |
 | `E0303` | wrong number of type arguments |
