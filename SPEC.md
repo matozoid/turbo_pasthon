@@ -1227,7 +1227,9 @@ A discard can't be read (`E0104`), only assigned. Discards appear in exactly thr
 - as a `for` loop variable: `for _ in items do`
 
 ### 7.10 assert
-`assert cond` or `assert cond, "message"`. Panics with `P0020`. Always active (also in `--unchecked`).
+`assert cond` or `assert cond, message`. Panics with `P0020`. Always active (also in `--unchecked`).
+The message is any `String` expression (`"{x} is too big"`, `describe(x)`), evaluated only
+when the assertion fails.
 
 ---
 

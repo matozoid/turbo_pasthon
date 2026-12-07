@@ -443,16 +443,6 @@ or with each variant on a line of its own after `=`, as the formatter breaks a l
   ```
   Not taken: leading `|` lines without brackets, the only continuation outside them.
 
-### #62 `assert` with a message that has placeholders
-
-language · reported 2026-12-06, while writing `Zlib` (#45)
-
-`assert c, "text {x}"` is `E0990` (the code generator takes only a literal message).
-The message is built only when the assertion fails; build it then, as for `panic`.
-
-- Decided (2026-12-07): the message is any `String` expression, evaluated only when the
-  assertion fails, as `panic`'s.
-
 ### #63 `Array[T, N]` in C memory
 
 language · reported 2026-12-06, while writing `Terminal` (#42) and for #32
@@ -535,6 +525,16 @@ X11; an idle window wakes a few times in 3 seconds.
 - Test: setting each widget to its value leaves `wait([source(ui), after(200)])` idle.
 
 ## Closed
+
+### #62 `assert` with a message that has placeholders
+
+language · reported 2026-12-06, while writing `Zlib` (#45) · fixed in COMMIT
+
+`assert c, "text {x}"` is `E0990` (the code generator takes only a literal message).
+The message is built only when the assertion fails; build it then, as for `panic`.
+
+- Decided (2026-12-07): the message is any `String` expression, evaluated only when the
+  assertion fails, as `panic`'s.
 
 ### #32 One wait for everything a program waits on
 

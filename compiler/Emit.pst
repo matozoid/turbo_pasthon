@@ -2003,22 +2003,34 @@ procedure stmtHere(g: ref Em, s: Stmt)
             forValue(g, x)
         Assert(x):
             var message := "assertion failed: {text(g, exprSpan(x.cond))}"
+            var built: Option[Expr] := None  { a message made only when the assertion fails }
             if x.message is Some(m) then
-                case m of
-                    StringLit(sl):
-                        message := "{message}: {sl.value}"
-                    else:
-                        unsupported(
-                            g,
-                            exprSpan(m),
-                            "an assert message other than a string literal",
-                        )
-                        return
+                if m is StringLit(sl) then
+                    message := "{message}: {sl.value}"
+                else
+                    built := Some(m)
             expr(g, x.cond)
             if g.bad then
                 return
             testR(a, Rax, Rax)
-            jcc(a, "e", label: panic(g, "P0020", message, span: x.span))
+            if built is Some(m) then
+                let holds := newLabel(a, "assert")
+                jcc(a, "ne", label: holds)
+                var parts: List[InterpPart] := [TextPart(text: "panic P0020: {message}: ")]
+                add(var parts, m)
+                add(var parts, TextPart(text: "\n    at {where(g, x.span)}\n"))
+                stringOf(g, parts)
+                if g.bad then
+                    return
+                lea(a, Rsi, Rax, disp: BytesAt)
+                load(a, Rdx, Rax, disp: Len)
+                if isStd(g, g.f.file) then
+                    callRuntime(g, "rt_panic_std")
+                else
+                    callRuntime(g, "rt_panic")
+                label(a, holds)
+            else
+                jcc(a, "e", label: panic(g, "P0020", message, span: x.span))
         ErrorStmt(x):
             unsupported(g, x.span, "the 'ErrorStmt' statement")
 
