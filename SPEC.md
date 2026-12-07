@@ -387,7 +387,11 @@ All type declarations live in `type` sections and have the form `Name = <type-ex
 | `String` | immutable UTF-8 text, refcounted; iterated, not indexed (§4.5.1) |
 
 An integer literal's type is `Integer` unless the expected type is another integer type
-and the value fits.
+and the value fits. An argument's expected type is its parameter's, once the other
+arguments have fixed any type parameters, and that reaches into a list literal:
+`total([1, 2])` for `total(xs: List[Byte])`, and `both([1, 2], y: b)` with `b: Byte`
+for `both[T](xs: List[T], y: T)`. Without an expected type (`let xs := [1, 2]`) it is
+`Integer`.
 
 ### 4.2 Aliases and subranges
 

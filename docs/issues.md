@@ -402,23 +402,6 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
 
-### #60 A list literal argument takes its element type from the parameter
-
-language · reported 2026-12-06, while writing the std units of #35 to #44
-
-`f([1, 2])` with `f(xs: List[Byte])` is `E0300` ("expected List[Byte], found
-List[Integer]"), and `add(var bs, 61)` with `bs: List[Byte]` finds no overload
-(`E0511`); `[Enter, Tab]` compared with a `List[Key]` is typed `List[Enter]`. The same
-literal works where a `let`'s type or a comparison gives the expected type. Arguments
-are typed before the overload is chosen, so they don't get the parameter's type; a
-literal (integer, list of integers, a union's variant) should take it when every
-candidate agrees, as it does for `let` (§9). The units work around it with `Byte(...)`,
-typed constants and test helpers (`byteList`, `bs`, `ks`).
-
-- Decided (2026-12-07): the arguments that aren't literals are typed first and give
-  the generic parameters (`T = Byte` from `bs`); then each literal takes its
-  parameter's type. That covers `f([1, 2])` and `add(var bs, 61)`.
-
 ### #63 `Array[T, N]` in C memory
 
 language · reported 2026-12-06, while writing `Terminal` (#42) and for #32
@@ -436,9 +419,27 @@ does, in C records and for `addr`.
 
 ## Closed
 
+### #60 A list literal argument takes its element type from the parameter
+
+language · reported 2026-12-06, while writing the std units of #35 to #44 · fixed in COMMIT
+
+`f([1, 2])` with `f(xs: List[Byte])` is `E0300` ("expected List[Byte], found
+List[Integer]"), and `add(var bs, 61)` with `bs: List[Byte]` finds no overload
+(`E0511`); `[Enter, Tab]` compared with a `List[Key]` is typed `List[Enter]`. The same
+literal works where a `let`'s type or a comparison gives the expected type. Arguments
+are typed before the overload is chosen, so they don't get the parameter's type; a
+literal (integer, list of integers, a union's variant) should take it when every
+candidate agrees, as it does for `let` (§9). The units work around it with `Byte(...)`,
+typed constants and test helpers (`byteList`, `bs`, `ks`).
+
+- Decided (2026-12-07): the arguments that aren't literals are typed first and give
+  the generic parameters (`T = Byte` from `bs`); then each literal takes its
+  parameter's type. That covers `f([1, 2])` and `add(var bs, 61)`.
+- Done: `add(var bs, 61)` and union variants already worked; a list literal's integer and real literal items now take the element type, after the other items and arguments. `Binary` and `Net` dropped their helpers.
+
 ### #61 A union over several lines
 
-language · reported 2026-12-06, while writing `Terminal` (#42) · fixed in COMMIT
+language · reported 2026-12-06, while writing `Terminal` (#42) · fixed in e3326f6
 
 A union with many variants can't be broken over lines: a leading `|` on the next line
 is `E0041` ("unexpected indentation"), so `Terminal.Key` is one line of some 200

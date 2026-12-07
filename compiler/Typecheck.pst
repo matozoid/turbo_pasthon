@@ -95,6 +95,9 @@ type
         export receiver: Boolean
         { The item types of a list literal. }
         export items: List[Type]
+        { Each item's `flex`: an integer or real literal takes the element type it is
+          given, as an argument does (`[1, 2]` for a `List[Byte]`). }
+        export itemFlex: List[Type] := []
 
     Fail = record
         code: String
@@ -4735,10 +4738,13 @@ function prepare(tc: ref TC, args: List[Arg]): List[CArg]
         var f := flex(tc, a.value)
         var t := noType()
         var items: List[Type] := []
+        var itemFlex: List[Type] := []
         case a.value of
             ListLit(l):
                 if length(l.items) > 0 then
                     items := listItems(tc, l)
+                    for item in l.items do
+                        add(var itemFlex, flex(tc, item))
                     f := listLitT()
                     if same(items) then
                         t := builtin("List", [items[0]])
@@ -4755,6 +4761,7 @@ function prepare(tc: ref TC, args: List[Arg]): List[CArg]
             flex: f,
             receiver: false,
             items: items,
+            itemFlex: itemFlex,
         ))
     return out
 
@@ -5230,7 +5237,14 @@ function listFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Int
         return -1
     let elem := argsOf(want)[0]
     var s2 := s
-    for t in a.items do
+    var tier := 1
+    { Items of fixed types first, so they decide `T`; then the literals take theirs. }
+    var literals: List[Integer] := []
+    for i := 0 to length(a.items) - 1 do
+        let t := a.items[i]
+        if i < length(a.itemFlex) and (a.itemFlex[i] = intLitT() or a.itemFlex[i] = realLitT()) then
+            add(var literals, i)
+            continue
         var s3 := s2
         if unify(elem, t, var s3, vars) or inject(tc, elem, t, var s3, vars) then
             s2 := s3
@@ -5238,8 +5252,37 @@ function listFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Int
             let w := subst(elem, s2)
             if mentions(w, vars) or not assignable(tc, t, w) then
                 return -1
+    for i in literals do
+        let item := CArg(
+            span: a.span,
+            name: None,
+            isVar: false,
+            expr: listItemAt(a.expr, i),
+            ty: noType(),
+            flex: a.itemFlex[i],
+            receiver: false,
+            items: [],
+        )
+        let fit := flexFit(tc, item, subst(elem, s2), var s2, vars)
+        if fit < 0 then
+            return -1
+        tier := maxInt(tier, fit)
     s := s2
-    return 1
+    return tier
+
+{ Whether a list literal argument has integer or real literal items, which are checked
+  again once their element type is known. }
+function hasLiteralItem(a: CArg): Boolean
+    for f in a.itemFlex do
+        if f = intLitT() or f = realLitT() then
+            return true
+    return false
+
+{ Item `i` of the list literal `e` (in parentheses or not). }
+function listItemAt(e: Expr, i: Integer): Expr
+    if unparen(e) is ListLit(l) then
+        return l.items[i]
+    return e
 
 procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Span])
     let g := m.sig
@@ -5254,7 +5297,7 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
         let p := m.params[i]
         let want := subst(p.ty, m.s)
         if a.flex = listLitT() then
-            if isBuiltin(want, "Array") or isAnySet(tc.env, want) then
+            if isBuiltin(want, "Array") or isAnySet(tc.env, want) or hasLiteralItem(a) then
                 _ := check(tc, a.expr, want)
             else if not known(a.ty) or not assignable(tc, a.ty, want) then
                 tc.types[exprId(a.expr)] := want
