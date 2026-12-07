@@ -507,9 +507,11 @@ valgrind the insertion goes to the wrong place, so a register it relies on acros
 call (`strtol`, `memmove`) is probably not kept, which valgrind's different code for
 libc shows. Look at `r8`/`r9`/`r13` around those calls.
 
+## Closed
+
 ### #68 A Gtk program that sets its widgets each turn never waits
 
-bug · library · reported 2026-12-07 by did
+bug · library · reported 2026-12-07 by did · fixed in COMMIT
 
 did burns 60-75% CPU while idle (reported under broadway; X11 too): each turn it sets
 its status label, toolbar, sidebar and menus, and `Gtk.setText` hands GTK the text even
@@ -523,12 +525,11 @@ X11; an idle window wakes a few times in 3 seconds.
   `setOptions` (rebuilds the list each time), and check `setTooltip`, `setVisible`,
   `setEnabled`, `setActive`, `setSuggested`.
 - Test: setting each widget to its value leaves `wait([source(ui), after(200)])` idle.
-
-## Closed
+- Done: `setText`, `setOptions` and `setTooltip` compare with what the widget shows; the others GTK already skips. A test sets each to its value and waits for quiet.
 
 ### #62 `assert` with a message that has placeholders
 
-language · reported 2026-12-06, while writing `Zlib` (#45) · fixed in COMMIT
+language · reported 2026-12-06, while writing `Zlib` (#45) · fixed in c0732c8
 
 `assert c, "text {x}"` is `E0990` (the code generator takes only a literal message).
 The message is built only when the assertion fails; build it then, as for `panic`.

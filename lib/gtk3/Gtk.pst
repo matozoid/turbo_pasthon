@@ -18,6 +18,10 @@ unit Gtk
               handle(var app, e)
   ```
 
+  A program may set its widgets on every turn: a setter (`setText`, `setOptions`,
+  `setTooltip`, ...) given what a widget already shows does nothing. Else GTK would lay
+  the widget out and draw it again, and that work would end the next wait at once.
+
   The unit holds no C memory of its own: what C fills in during a call is a C record
   in a variable, and what GTK gives back to a callback is a `ref` record that the
   unit keeps. }
@@ -30,12 +34,14 @@ external "libgtk-3.so.0"
     function gtkOffscreenWindowNew(): Pointer name "gtk_offscreen_window_new"
     function gtkOffscreenWindowGetPixbuf(w: Pointer): Pointer name "gtk_offscreen_window_get_pixbuf"
     procedure gtkWindowSetTitle(w: Pointer, title: CString) name "gtk_window_set_title"
+    function gtkWindowGetTitle(w: Pointer): CString name "gtk_window_get_title"
     procedure gtkWindowSetDefaultSize(w: Pointer, width, height: CInt) name "gtk_window_set_default_size"
     procedure gtkWidgetSetSizeRequest(w: Pointer, width, height: CInt) name "gtk_widget_set_size_request"
     procedure gtkWidgetShowAll(w: Pointer) name "gtk_widget_show_all"
     procedure gtkWidgetDestroy(w: Pointer) name "gtk_widget_destroy"
     procedure gtkWidgetSetSensitive(w: Pointer, on: CInt) name "gtk_widget_set_sensitive"
     procedure gtkWidgetSetTooltipText(w: Pointer, text: CString) name "gtk_widget_set_tooltip_text"
+    function gtkWidgetGetTooltipText(w: Pointer): CString name "gtk_widget_get_tooltip_text"
     procedure gtkWidgetSetCanFocus(w: Pointer, on: CInt) name "gtk_widget_set_can_focus"
     procedure gtkWidgetAddEvents(w: Pointer, mask: CInt) name "gtk_widget_add_events"
     procedure gtkWidgetGrabFocus(w: Pointer) name "gtk_widget_grab_focus"
@@ -70,6 +76,7 @@ external "libgtk-3.so.0"
     function gtkButtonNewWithLabel(text: CString): Pointer name "gtk_button_new_with_label"
     function gtkButtonNewFromIconName(icon: CString, size: CInt): Pointer name "gtk_button_new_from_icon_name"
     procedure gtkButtonSetLabel(w: Pointer, text: CString) name "gtk_button_set_label"
+    function gtkButtonGetLabel(w: Pointer): CString name "gtk_button_get_label"
     procedure gtkButtonClicked(w: Pointer) name "gtk_button_clicked"
     function gtkToggleButtonNewWithLabel(text: CString): Pointer name "gtk_toggle_button_new_with_label"
     function gtkCheckButtonNewWithLabel(text: CString): Pointer name "gtk_check_button_new_with_label"
@@ -92,6 +99,7 @@ external "libgtk-3.so.0"
     procedure gtkToggleButtonSetActive(w: Pointer, on: CInt) name "gtk_toggle_button_set_active"
     function gtkLabelNew(text: CString): Pointer name "gtk_label_new"
     procedure gtkLabelSetMarkup(w: Pointer, markup: CString) name "gtk_label_set_markup"
+    function gtkLabelGetLabel(w: Pointer): CString name "gtk_label_get_label"
     procedure gtkLabelSetXalign(w: Pointer, x: CFloat) name "gtk_label_set_xalign"
     procedure gtkLabelSetLineWrap(w: Pointer, on: CInt) name "gtk_label_set_line_wrap"
     procedure gtkLabelSetMaxWidthChars(w: Pointer, count: CInt) name "gtk_label_set_max_width_chars"
@@ -301,6 +309,8 @@ type
         hooks: List[ref Hook]
         { The hooks of the canvases' "draw" signals, by widget. }
         drawHooks: Map[Integer, ref Hook]
+        { The options of each `choice`, by widget, as last given to GTK. }
+        options: Map[Integer, List[String]]
 
     { The connection to the display. Copies of it are the same connection. }
     export Ui = record
@@ -501,6 +511,7 @@ export unsafe function newUi(offscreen: Boolean): Option[Ui]
             styles: [],
             hooks: [],
             drawHooks: [:],
+            options: [:],
         )),
         offscreen: offscreen,
     ))
@@ -821,6 +832,7 @@ export function choice(ui: Ui, options: List[String], selected: Integer): Intege
         gtkComboBoxTextAppendText(c, toCString(o))
     gtkComboBoxSetActive(c, CInt(selected))
     let id := plain(ui, c, WidgetKind.Choice)
+    ui.widgets.options[id] := options
     on2(ui, c, "changed", onComboChanged, id)
     return id
 
@@ -910,9 +922,28 @@ export unsafe function getText(ui: Ui, widget: Integer): String
 function emptyIter(): TextIter
     return TextIter(w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0, w8: 0, w9: 0)
 
+{ What `setText` gave GTK for `widget` last, or what the user typed since: a label's
+  markup, a button's label, an entry's or text area's text, a window's title. }
+function shownText(ui: Ui, widget: Integer): String
+    let w := ui.widgets.inner[widget]
+    case ui.widgets.kinds[widget] of
+        Label: return orEmpty(gtkLabelGetLabel(w))
+        Button, Toggle: return orEmpty(gtkButtonGetLabel(w))
+        Entry, Combo: return orEmpty(gtkEntryGetText(w))
+        TextArea: return getText(ui, widget)
+        Window: return orEmpty(gtkWindowGetTitle(w))
+        else: return ""
+
+{ The text of `p`, or "" for null. }
+function orEmpty(p: CString): String
+    return if isNull(p) then "" else fromCString(p)
+
 { Sets the text of a label, button, entry, combo box or text area, without an event. }
 export procedure setText(ui: Ui, widget: Integer, text: String)
     let w := ui.widgets.inner[widget]
+    let wanted := if ui.widgets.kinds[widget] = WidgetKind.Label then markup(text, ui.widgets.styles[widget]) else text
+    if shownText(ui, widget) = wanted then
+        return
     mute(ui, true)
     case ui.widgets.kinds[widget] of
         Label: gtkLabelSetMarkup(w, toCString(markup(text, ui.widgets.styles[widget])))
@@ -933,10 +964,13 @@ export function selected(ui: Ui, widget: Integer): Integer
 export procedure setOptions(ui: Ui, widget: Integer, options: List[String], index: Integer)
     let w := ui.widgets.inner[widget]
     mute(ui, true)
-    gtkComboBoxTextRemoveAll(w)
-    for o in options do
-        gtkComboBoxTextAppendText(w, toCString(o))
-    gtkComboBoxSetActive(w, CInt(index))
+    if getOr(ui.widgets.options, widget, []) <> options then
+        gtkComboBoxTextRemoveAll(w)
+        for o in options do
+            gtkComboBoxTextAppendText(w, toCString(o))
+        ui.widgets.options[widget] := options
+    if Integer(gtkComboBoxGetActive(w)) <> index then
+        gtkComboBoxSetActive(w, CInt(index))
     mute(ui, false)
 
 { Chooses option `index` of a `choice`, without an event. }
@@ -962,7 +996,13 @@ export procedure setActive(ui: Ui, widget: Integer, on: Boolean)
     mute(ui, false)
 
 export procedure setTooltip(ui: Ui, widget: Integer, text: String)
-    gtkWidgetSetTooltipText(ui.widgets.outer[widget], toCString(text))
+    let w := ui.widgets.outer[widget]
+    let p := gtkWidgetGetTooltipText(w)
+    let shown := orEmpty(p)
+    if not isNull(p) then
+        gFree(p)
+    if shown <> text then
+        gtkWidgetSetTooltipText(w, toCString(text))
 
 { Marks a button as the thing to do next, or not. }
 export procedure setSuggested(ui: Ui, widget: Integer, on: Boolean)
@@ -1381,6 +1421,52 @@ test "source waits on the display, and is quiet once GTK's work is done"
                 quiet := true
                 break
         assert quiet, "GTK kept the source ready"
+
+{ Whether `ui`'s source goes quiet: a wait on it and a later time gives the time. }
+unsafe function quiets(ui: Ui): Boolean
+    for round := 1 to 50 do
+        let ready := wait([source(ui), after(30)])
+        _ := poll(ui)
+        if ready = [1] then
+            return true
+    return false
+
+test "setting a widget to what it shows leaves the source quiet"
+    if newUi(offscreen: true) is Some(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let status := label(ui, "ready", style: LabelStyle.Heading)
+        let ok := button(ui, "OK")
+        let bold := toggle(ui, "Bold")
+        let name := entry(ui, "name")
+        let pick := choice(ui, ["a", "b"], selected: 1)
+        let notes := textArea(ui, "one\ntwo")
+        for w in [status, ok, bold, name, pick, notes] do
+            put(ui, box, child: w)
+        show(ui, win)
+        setTooltip(ui, ok, "press")
+        setSuggested(ui, ok, true)
+        assert quiets(ui), "GTK kept the source ready"
+        for which := 0 to 9 do
+            for _ in [1, 2, 3] do
+                case which of
+                    0: setText(ui, status, "ready")
+                    1: setText(ui, ok, "OK")
+                    2: setText(ui, name, "name")
+                    3: setText(ui, notes, "one\ntwo")
+                    4: setText(ui, win, "test")
+                    5: setOptions(ui, pick, ["a", "b"], index: 1)
+                    6: setTooltip(ui, ok, "press")
+                    7: setSuggested(ui, ok, true)
+                    8:
+                        setVisible(ui, ok, true)
+                        setEnabled(ui, ok, true)
+                    else: setActive(ui, bold, false)
+                let ready := wait([source(ui), after(30)])
+                _ := poll(ui)
+                assert ready = [1], "setter {which} woke the source"
 
 test "mouse moves and resizes of a widget are merged, and a muted queue takes nothing"
     if newUi(offscreen: true) is Some(u) then
