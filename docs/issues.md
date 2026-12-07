@@ -465,8 +465,9 @@ sentence in §10.1.
   project file, so it says so in its source, with a compiler directive before
   `program` (§5.3, read by the compiler as `deprecated` is): `linkStatic(["z",
   "pcre2-8"])` names the libraries to link statically, each checked against the
-  `external` blocks of the units it uses (an error if none declares it). Units can't
-  have it. A target that can only link statically (newlib, iOS) links everything so,
+  `external` blocks of the units it uses. A library named there that the program never
+  uses is an error: no unit it uses declares it, or nothing the program calls, itself
+  or through those units, is in it. Units can't have it. A target that can only link statically (newlib, iOS) links everything so,
   whatever the program says. Still to settle in the work: how a name ("z") matches an
   external block's library (`"libz.so.1"`) and finds its archive.
 
