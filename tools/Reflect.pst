@@ -1,0 +1,952 @@
+program Reflect
+
+{ Phase 1 of reflection (#33, SPEC §14 `Reflect`): writes, for a unit `Orders.pst`, the
+  unit `OrdersReflect.pst` beside it with the codecs, descriptions and `invoke` of what
+  `Orders`'s `reflection()` procedure marks:
+
+      pst run tools/Reflect.pst -- [--check] [--pst PATH] Orders.pst ...
+
+  What a unit declares comes from `pst index` (resolved types, docs, defaults), the marks
+  from the calls in `reflection()`: `reflect[T]()`, `reflect(routine)`, and a format's tag
+  routines, which name the record's type and the field's, and take a lambda that reads
+  the field (`jsonKey[Order, Integer]((o) => o.maxZoom, "max_zoom")`: format `json`, kind
+  `key`). The checker has already checked
+  those calls; what is left to say is what the generated unit can't do, such as reading
+  a field that isn't exported. With `--check` nothing is written: a unit whose generated
+  file differs is named, and the exit status is 1. }
+
+uses IO, Strings, Files, Env, Processes, Json, Paths
+
+type
+    { A type as written, parsed: `Map[String, List[Integer]]`. }
+    TypeRef = record
+        name: String
+        args: List[TypeRef]
+
+    FieldDecl = record
+        name: String
+        typeText: String
+        doc: String
+        default: String
+        exported: Boolean
+        tags: List[String]
+
+    TypeDecl = record
+        name: String
+        doc: String
+        { record, wrapper, union, enum, alias }
+        kind: String
+        params: List[String]
+        fields: List[FieldDecl]
+        variants: List[String]
+        members: List[String]
+
+    Param = record
+        name: String
+        typeText: String
+        isVar: Boolean
+        default: String
+
+    RoutineDecl = record
+        name: String
+        doc: String
+        isFunction: Boolean
+        isUnsafe: Boolean
+        params: List[Param]
+        result: String
+
+    { What one unit declares and marks. }
+    Source = record
+        unitName: String
+        path: String
+        types: List[TypeDecl]
+        routines: List[RoutineDecl]
+        { the names of the marked types, the variants of marked unions included }
+        marked: List[String]
+        markedRoutines: List[String]
+        { per field `Type.field`, the tags as Pasthon expressions }
+        tags: Map[String, List[String]]
+        { the codecs the unit declares itself: `decodeT` and `encodeT` }
+        own: List[String]
+        errors: List[String]
+
+{ ---------------------------------------------------------------- reading the unit }
+
+{ Runs `pst index` on `path` and gives its JSON. }
+unsafe function index(pst, path: String): Result[JValue, String]
+    let out := "{getOr(tempDir(), default: "/tmp")}/pst-reflect-{byteLen(path)}.json"
+    let status := try run(pst, ["index", path], output: out)
+    let f := try open(out)
+    let text := try readAll(f)
+    _ := removeFile(out)
+    if status <> 0 then
+        return Err("pst index {path} failed: {text}")
+    return Json.parse(text)
+
+function text(j: JValue, key: String): String
+    return getOr(asString(field(j, key)), "")
+
+{ The text after `:= ` in a declaration, or "". }
+function defaultOf(declaration: String): String
+    case pos(declaration, sub: " := ") of
+        Some(at):
+            return slice(declaration, at + 4, byteLen(declaration))
+        None:
+            return ""
+
+{ `s` split at the commas that aren't inside brackets, parentheses or strings. }
+function topLevel(s: String): List[String]
+    var parts: List[String] := []
+    var depth := 0
+    var inString := false
+    var start := 0
+    let bs := bytes(s)
+    for k := 0 to length(bs) - 1 do
+        let c := Char(Integer(bs[k]))
+        if inString then
+            if c = '\\' then
+                continue
+            if c = '"' and (k = 0 or Char(Integer(bs[k - 1])) <> '\\') then
+                inString := false
+        else if c = '"' then
+            inString := true
+        else if c = '(' or c = '[' then
+            depth := depth + 1
+        else if c = ')' or c = ']' then
+            depth := depth - 1
+        else if c = ',' and depth = 0 then
+            add(var parts, trim(slice(s, start, k)))
+            start := k + 1
+    if trim(slice(s, start, byteLen(s))) <> "" then
+        add(var parts, trim(slice(s, start, byteLen(s))))
+    return parts
+
+function parseType(s: String): TypeRef
+    let t := trim(s)
+    case pos(t, sub: "[") of
+        Some(at):
+            let inner := slice(t, at + 1, byteLen(t) - 1)
+            return TypeRef(name: slice(t, 0, at), args: for a in topLevel(inner) do parseType(a))
+        None:
+            return TypeRef(name: t, args: [])
+
+function show(t: TypeRef): String
+    if length(t.args) = 0 then
+        return t.name
+    return "{t.name}[{join(for a in t.args do show(a), sep: ", ")}]"
+
+{ The parameters of a declaration's `(...)`, `a, b: Integer` given as two. }
+function paramsOf(inside: String): List[Param]
+    var out: List[Param] := []
+    var pending: List[String] := []
+    for part in topLevel(inside) do
+        var p := part
+        var isVar := false
+        if startsWith(p, prefix: "var ") then
+            isVar := true
+            p := slice(p, 4, byteLen(p))
+        case pos(p, sub: ":") of
+            Some(at):
+                let name := trim(slice(p, 0, at))
+                var rest := trim(slice(p, at + 1, byteLen(p)))
+                var default := ""
+                if pos(rest, sub: " := ") is Some(d) then
+                    default := slice(rest, d + 4, byteLen(rest))
+                    rest := slice(rest, 0, d)
+                for n in pending do
+                    add(var out, Param(name: n, typeText: rest, isVar: isVar, default: default))
+                pending := []
+                add(var out, Param(name: name, typeText: rest, isVar: isVar, default: default))
+            None:
+                add(var pending, trim(p))
+    return out
+
+{ The routine of a declaration such as `function f(a: Integer): String`. }
+function routineOf(name, declaration, doc, line: String): RoutineDecl
+    let isFunction := startsWith(declaration, prefix: "function")
+    let open := getOr(pos(declaration, sub: "("), default: 0)
+    var depth := 0
+    var close := open
+    for k := open to byteLen(declaration) - 1 do
+        let c := slice(declaration, k, k + 1)
+        if c = "(" or c = "[" then
+            depth := depth + 1
+        else if c = ")" or c = "]" then
+            depth := depth - 1
+            if depth = 0 then
+                close := k
+                break
+    let result := if isFunction then trim(slice(
+        declaration,
+        close + 2,
+        byteLen(declaration),
+    )) else ""
+    return RoutineDecl(
+        name: name,
+        doc: doc,
+        isFunction: isFunction,
+        isUnsafe: pos(line, sub: "unsafe ").isSome(),
+        params: paramsOf(slice(declaration, open + 1, close)),
+        result: result,
+    )
+
+{ The kind of a type from its declaration, `type Order = record` and the like. }
+function typeOf(name, declaration, doc: String): TypeDecl
+    let rhs := trim(slice(
+        declaration,
+        getOr(pos(declaration, sub: " = "), default: 0) + 3,
+        byteLen(declaration),
+    ))
+    var params: List[String] := []
+    let head := slice(declaration, 5, getOr(pos(declaration, sub: " = "), default: 5))
+    if pos(head, sub: "[") is Some(at) then
+        params := topLevel(slice(head, at + 1, byteLen(head) - 1))
+    var kind := "alias"
+    var variants: List[String] := []
+    if rhs = "record" then
+        kind := "record"
+    else if rhs = "wrapper" then
+        kind := "wrapper"
+    else if startsWith(rhs, prefix: "(") then
+        kind := "enum"
+    else if pos(rhs, sub: " | ").isSome() then
+        kind := "union"
+        variants := for v in split(rhs, sep: "|") do trim(v)
+    return TypeDecl(
+        name: name,
+        doc: doc,
+        kind: kind,
+        params: params,
+        fields: [],
+        variants: variants,
+        members: [],
+    )
+
+{ Whether the source line declares its field with `export`. }
+function exportedAt(source: List[String], line, col: Integer): Boolean
+    if line < 1 or line > length(source) then
+        return false
+    return pos(slice(source[line - 1], 0, col - 1), sub: "export").isSome()
+
+{ The statements of `reflection()`'s body, from line `line` (its declaration) on, each on
+  one line. }
+function body(source: List[String], line: Integer): List[String]
+    var out: List[String] := []
+    var current := ""
+    var depth := 0
+    for k := line to length(source) - 1 do
+        let l := source[k]
+        if trim(l) = "" then
+            continue
+        if not startsWith(l, prefix: " ") and depth = 0 then
+            break
+        current := if current = "" then trim(l) else "{current} {trim(l)}"
+        for c in l do
+            if c = '(' or c = '[' then
+                depth := depth + 1
+            else if c = ')' or c = ']' then
+                depth := depth - 1
+        if depth = 0 then
+            add(var out, current)
+            current := ""
+    return out
+
+{ A string literal's text, for the simple ones a tag takes. }
+function literalText(s: String): String
+    let t := trim(s)
+    if startsWith(t, prefix: "\"") and endsWith(t, suffix: "\"") then
+        return slice(t, 1, byteLen(t) - 1)
+    return t
+
+{ `jsonKey` as format `json`, kind `key`. }
+function tagName(routine: String): Pair[String, String]
+    var k := 0
+    for c in routine do
+        if isUpper(c) then
+            break
+        k := k + 1
+    let rest := slice(routine, k, byteLen(routine))
+    let kind := if rest = "" then "" else "{lowerCase(slice(rest, 0, 1))}{slice(rest, 1, byteLen(rest))}"
+    return Pair(first: slice(routine, 0, k), second: kind)
+
+{ Reads the statement `s` of `reflection()` into `src`. }
+procedure mark(var src: Source, s: String)
+    if s = "pass" or startsWith(s, prefix: "\{") then
+        return
+    if startsWith(s, prefix: "reflect[") and endsWith(s, suffix: "]()") then
+        { a generic type is marked with any type argument: `reflect[Page[String]]()` }
+        add(var src.marked, parseType(slice(s, 8, byteLen(s) - 3)).name)
+        return
+    if startsWith(s, prefix: "reflect(") then
+        add(var src.markedRoutines, trim(slice(s, 8, byteLen(s) - 1)))
+        return
+    { jsonKey[Order, Integer]((o) => o.maxZoom, "max_zoom") }
+    let bracket := getOr(pos(s, sub: "["), default: -1)
+    let open := getOr(pos(s, sub: "]("), default: -1) + 1
+    if bracket < 0 or open <= bracket or not endsWith(s, suffix: ")") then
+        add(var src.errors, "not a mark or a tag: {s}")
+        return
+    var callee := slice(s, 0, bracket)
+    if pos(callee, sub: ".") is Some(at) then
+        callee := slice(callee, at + 1, byteLen(callee))
+    let typeArgs := topLevel(slice(s, bracket + 1, open - 1))
+    let args := topLevel(slice(s, open + 1, byteLen(s) - 1))
+    let lambda := if length(args) > 0 then args[0] else ""
+    let dot := getOr(pos(lambda, sub: "."), default: -1)
+    if length(typeArgs) = 0 or dot < 0 or pos(lambda, sub: "=>").isNone() then
+        add(
+            var src.errors,
+            "a tag names the record's type and takes a lambda that reads the field: {s}",
+        )
+        return
+    let typeName := parseType(typeArgs[0]).name
+    let fieldName := trim(slice(lambda, dot + 1, byteLen(lambda)))
+    let tn := tagName(callee)
+    let value := if length(args) > 1 then literalText(args[1]) else ""
+    let tag := "Tag(format: \"{tn.first}\", kind: \"{tn.second}\", value: \"{value}\")"
+    let key := "{typeName}.{fieldName}"
+    var list := getOr(src.tags, key, [])
+    add(var list, tag)
+    src.tags[key] := list
+
+unsafe function read(pst, path: String): Result[Source, String]
+    let j := try index(pst, path)
+    let source := lines(try readAll(try open(path)))
+    var src := Source(
+        unitName: stem(path),
+        path: path,
+        types: [],
+        routines: [],
+        marked: [],
+        markedRoutines: [],
+        tags: [:],
+        own: [],
+        errors: [],
+    )
+    var reflection := -1
+    for s in items(field(j, "symbols")) do
+        let location := field(s, "location")
+        if text(location, "file") <> path then
+            continue
+        let kind := text(s, "kind")
+        let name := text(s, "name")
+        let line := getOr(asInteger(field(location, "line")), 0)
+        let col := getOr(asInteger(field(location, "col")), 0)
+        if kind = "unit" then
+            src.unitName := name
+        else if kind = "type" then
+            add(var src.types, typeOf(
+                name,
+                declaration: text(s, "declaration"),
+                doc: text(s, "doc"),
+            ))
+        else if kind = "field" or kind = "enum member" then
+            let container := text(s, "container")
+            for k := 0 to length(src.types) - 1 do
+                if src.types[k].name = container then
+                    if kind = "field" then
+                        add(var src.types[k].fields, FieldDecl(
+                            name: name,
+                            typeText: text(s, "type"),
+                            doc: text(s, "doc"),
+                            default: defaultOf(text(s, "declaration")),
+                            exported: exportedAt(source, line, col: col),
+                            tags: [],
+                        ))
+                    else
+                        add(var src.types[k].members, name)
+        else if kind = "function" or kind = "procedure" then
+            if name = "reflection" then
+                reflection := line
+            else
+                if startsWith(name, prefix: "decode") or startsWith(name, prefix: "encode") then
+                    add(var src.own, name)
+                let at := if line >= 1 then source[line - 1] else ""
+                add(var src.routines, routineOf(
+                    name,
+                    declaration: text(s, "declaration"),
+                    doc: text(s, "doc"),
+                    line: at,
+                ))
+    if reflection < 0 then
+        return Err("{path}: no procedure reflection()")
+    for s in body(source, line: reflection) do
+        mark(var src, s)
+    { the variants of a marked union are marked too }
+    var k := 0
+    while k < length(src.marked) do
+        if typeNamed(src, src.marked[k]) is Some(t) then
+            for v in t.variants do
+                if not (v in src.marked) then
+                    add(var src.marked, v)
+        k := k + 1
+    return Ok(src)
+
+function typeNamed(src: Source, name: String): Option[TypeDecl]
+    for t in src.types do
+        if t.name = name then
+            return Some(t)
+    return None
+
+function routineNamed(src: Source, name: String): Option[RoutineDecl]
+    for r in src.routines do
+        if r.name = name then
+            return Some(r)
+    return None
+
+{ ------------------------------------------------------------------- writing code }
+
+{ `s` as a Pasthon string literal. }
+function literal(s: String): String
+    var out: List[String] := ["\""]
+    for c in s do
+        case c of
+            '"':
+                add(var out, "\\\"")
+            '\\':
+                add(var out, "\\\\")
+            '\{':
+                add(var out, "\\\{")
+            '\n':
+                add(var out, "\\n")
+            else:
+                add(var out, toString(c))
+    add(var out, "\"")
+    return join(out)
+
+{ Whether the unit has a codec for type `name`: one it declares or one generated. }
+function hasCodec(src: Source, name: String): Boolean
+    return name in src.marked or "decode{name}" in src.own
+
+{ An expression of type `Result[T, String]` that reads a `t` from `d`; `params` are the
+  type parameters of the type being decoded. }
+function decodeExpr(
+    var src: Source,
+    t: TypeRef,
+    d: String,
+    params: List[String],
+    depth: Integer,
+): String
+    let v := "x{depth}"
+    case t.name of
+        "String":
+            return "readString({d})"
+        "Integer":
+            return "readInteger({d})"
+        "Real":
+            return "readReal({d})"
+        "Boolean":
+            return "readBoolean({d})"
+        "Option":
+            return "decodeOption({d}, item: ({v}) => {decodeExpr(var src, t.args[0], d: v, params: params, depth: depth + 1)})"
+        "List":
+            return "decodeList({d}, item: ({v}) => {decodeExpr(var src, t.args[0], d: v, params: params, depth: depth + 1)})"
+        "Map":
+            if t.args[0].name <> "String" then
+                add(var src.errors, "a map's keys must be strings: {show(t)}")
+            return "decodeMap({d}, item: ({v}) => {decodeExpr(var src, t.args[1], d: v, params: params, depth: depth + 1)})"
+        else:
+            pass
+    if t.name in params then
+        return "decode{t.name}({d})"
+    if not hasCodec(src, t.name) then
+        add(
+            var src.errors,
+            "no codec for {show(t)}: mark it with reflect[{t.name}](), or declare decode{t.name}",
+        )
+    var call := "decode{t.name}({d}"
+    if typeNamed(src, t.name) is Some(decl) then
+        for k := 0 to length(t.args) - 1 do
+            let inner := decodeExpr(var src, t.args[k], d: v, params: params, depth: depth + 1)
+            call := "{call}, decode{decl.params[k]}: ({v}) => {inner}"
+    return "{call})"
+
+{ A statement that writes `x`, a `t`, to `e`. }
+function encodeStmt(
+    var src: Source,
+    t: TypeRef,
+    e,
+    x: String,
+    params: List[String],
+    depth: Integer,
+): String
+    let w := "w{depth}"
+    let v := "v{depth}"
+    case t.name of
+        "String":
+            return "writeString({e}, {x})"
+        "Integer":
+            return "writeInteger({e}, {x})"
+        "Real":
+            return "writeReal({e}, {x})"
+        "Boolean":
+            return "writeBoolean({e}, {x})"
+        "Option":
+            return "encodeOption({e}, {x}, item: ({w}, {v}) => {encodeStmt(var src, t.args[0], e: w, x: v, params: params, depth: depth + 1)})"
+        "List":
+            return "encodeList({e}, {x}, item: ({w}, {v}) => {encodeStmt(var src, t.args[0], e: w, x: v, params: params, depth: depth + 1)})"
+        "Map":
+            return "encodeMap({e}, {x}, item: ({w}, {v}) => {encodeStmt(var src, t.args[1], e: w, x: v, params: params, depth: depth + 1)})"
+        else:
+            pass
+    if t.name in params then
+        return "encode{t.name}({e}, {x})"
+    var call := "encode{t.name}({e}, {x}"
+    if typeNamed(src, t.name) is Some(decl) then
+        for k := 0 to length(t.args) - 1 do
+            let inner := encodeStmt(
+                var src,
+                t.args[k],
+                e: w,
+                x: v,
+                params: params,
+                depth: depth + 1,
+            )
+            call := "{call}, encode{decl.params[k]}: ({w}, {v}) => {inner}"
+    return "{call})"
+
+{ `maxZoom` as `MaxZoom`, for the names of the decoder's variables. }
+function capitalized(s: String): String
+    return "{upperCase(slice(s, 0, 1))}{slice(s, 1, byteLen(s))}"
+
+function tagsOf(src: Source, typeName, fieldName: String): String
+    return "[{join(getOr(src.tags, "{typeName}.{fieldName}", []), sep: ", ")}]"
+
+{ The type parameters of a generic codec, after `D: Decoder` or `E: Encoder`, and its
+  codec parameters. }
+function generics(t: TypeDecl): String
+    return join(for p in t.params do ", {p}", sep: "")
+
+function selfType(src: Source, t: TypeDecl): String
+    if length(t.params) = 0 then
+        return q(src, t.name)
+    return "{q(src, t.name)}[{join(t.params, sep: ", ")}]"
+
+{ `name` qualified with the unit if the unit declares it, so that a type named as one of
+  `System`'s (`Order`) is still the unit's. }
+function q(src: Source, name: String): String
+    return if typeNamed(src, name).isSome() then "{src.unitName}.{name}" else name
+
+{ The type `text` with the unit's own types qualified. }
+function qualified(src: Source, text: String): String
+    return showQ(src, parseType(text))
+
+function showQ(src: Source, t: TypeRef): String
+    if length(t.args) = 0 then
+        return q(src, t.name)
+    return "{q(src, t.name)}[{join(for a in t.args do showQ(src, a), sep: ", ")}]"
+
+procedure recordCodecs(var src: Source, t: TypeDecl, var out: List[String])
+    let self := selfType(src, t)
+    var decodeParams := ""
+    var encodeParams := ""
+    for p in t.params do
+        decodeParams := "{decodeParams}, decode{p}: function(D): Result[{p}, String]"
+        encodeParams := "{encodeParams}, encode{p}: procedure(E, {p})"
+    for f in t.fields do
+        if not f.exported then
+            add(
+                var src.errors,
+                "{t.name}.{f.name} isn't exported, so the generated unit can't reach it",
+            )
+    add(var out, "")
+    add(var out, "\{ The decoder of `{t.name}`. }")
+    add(
+        var out,
+        "export function decode{t.name}[D: Decoder{generics(t)}](d: D{decodeParams}): Result[{self}, String]",
+    )
+    let keys := for f in t.fields do "fieldKey(d, \"{f.name}\", {tagsOf(src, typeName: t.name, fieldName: f.name)})"
+    if length(t.fields) > 0 then
+        add(var out, "    let keys := [{join(keys, sep: ", ")}]")
+    for f in t.fields do
+        add(
+            var out,
+            "    var field{capitalized(f.name)}: Option[{qualified(src, f.typeText)}] := None",
+        )
+    add(var out, "    _ := try beginRecord(d, \"{t.name}\")")
+    add(var out, "    while true do")
+    add(var out, "        case try nextField(d) of")
+    add(var out, "            Some(k):")
+    var first := true
+    for i := 0 to length(t.fields) - 1 do
+        let f := t.fields[i]
+        let ft := parseType(f.typeText)
+        let var_ := "field{capitalized(f.name)}"
+        add(var out, "                {if first then "if" else "else if"} k = keys[{i}] then")
+        first := false
+        if ft.name = "List" then
+            add(var out, "                    if repeatsLists(d) then")
+            add(var out, "                        var items := getOr({var_}, default: [])")
+            add(
+                var out,
+                "                        add(var items, try {decodeExpr(var src, ft.args[0], d: "d", params: t.params, depth: 1)})",
+            )
+            add(var out, "                        {var_} := Some(items)")
+            add(var out, "                    else")
+            add(
+                var out,
+                "                        {var_} := Some(try {decodeExpr(var src, ft, d: "d", params: t.params, depth: 1)})",
+            )
+        else
+            add(
+                var out,
+                "                    {var_} := Some(try {decodeExpr(var src, ft, d: "d", params: t.params, depth: 1)})",
+            )
+    if first then
+        add(var out, "                _ := try unknownField(d, k)")
+    else
+        add(var out, "                else")
+        add(var out, "                    _ := try unknownField(d, k)")
+    add(var out, "            None:")
+    add(var out, "                break")
+    var built: List[String] := []
+    for f in t.fields do
+        let ft := parseType(f.typeText)
+        let var_ := "field{capitalized(f.name)}"
+        if f.default <> "" then
+            add(var built, "{f.name}: getOr({var_}, default: {f.default})")
+        else if ft.name = "Option" then
+            add(var built, "{f.name}: getOr({var_}, default: None)")
+        else if ft.name = "List" then
+            add(var built, "{f.name}: getOr({var_}, default: [])")
+        else
+            add(var built, "{f.name}: try required(d, x: {var_}, name: \"{f.name}\")")
+    if length(t.fields) = 0 then
+        add(var out, "    return Ok({q(src, t.name)})")
+    else
+        add(var out, "    return Ok({self}(")
+        for b in built do
+            add(var out, "        {b},")
+        add(var out, "    ))")
+    add(var out, "")
+    add(var out, "\{ The encoder of `{t.name}`; a field that is `None` is left out. }")
+    add(
+        var out,
+        "export procedure encode{t.name}[E: Encoder{generics(t)}](e: E, x: {self}{encodeParams})",
+    )
+    add(var out, "    beginRecord(e, \"{t.name}\")")
+    for f in t.fields do
+        let ft := parseType(f.typeText)
+        let tags := tagsOf(src, typeName: t.name, fieldName: f.name)
+        if ft.name = "Option" then
+            add(var out, "    if x.{f.name} is Some(v) then")
+            add(var out, "        beginField(e, \"{f.name}\", {tags})")
+            add(
+                var out,
+                "        {encodeStmt(var src, ft.args[0], e: "e", x: "v", params: t.params, depth: 1)}",
+            )
+        else
+            add(var out, "    beginField(e, \"{f.name}\", {tags})")
+            add(
+                var out,
+                "    {encodeStmt(var src, ft, e: "e", x: "x.{f.name}", params: t.params, depth: 1)}",
+            )
+    add(var out, "    endRecord(e)")
+
+procedure wrapperCodecs(var src: Source, t: TypeDecl, var out: List[String])
+    let f := t.fields[0]
+    if not f.exported then
+        add(
+            var src.errors,
+            "{t.name}.{f.name} isn't exported, so the generated unit can't reach it",
+        )
+    let ft := parseType(f.typeText)
+    add(var out, "")
+    add(var out, "\{ The decoder of `{t.name}`: its one field's value. }")
+    add(
+        var out,
+        "export function decode{t.name}[D: Decoder](d: D): Result[{q(src, t.name)}, String]",
+    )
+    add(
+        var out,
+        "    return Ok({q(src, t.name)}(try {decodeExpr(var src, ft, d: "d", params: [], depth: 1)}))",
+    )
+    add(var out, "")
+    add(var out, "export procedure encode{t.name}[E: Encoder](e: E, x: {q(src, t.name)})")
+    add(var out, "    {encodeStmt(var src, ft, e: "e", x: "x.{f.name}", params: [], depth: 1)}")
+
+procedure enumCodecs(src: Source, t: TypeDecl, var out: List[String])
+    add(var out, "")
+    add(var out, "\{ The decoder of `{t.name}`: its member's name. }")
+    add(
+        var out,
+        "export function decode{t.name}[D: Decoder](d: D): Result[{q(src, t.name)}, String]",
+    )
+    add(var out, "    let s := try readString(d)")
+    add(var out, "    case s of")
+    for m in t.members do
+        add(var out, "        \"{m}\":")
+        add(var out, "            return Ok({q(src, t.name)}.{m})")
+    add(var out, "        else:")
+    add(var out, "            return Err(failure(d, \"'\{s}' isn't a {t.name}\"))")
+    add(var out, "")
+    add(var out, "export procedure encode{t.name}[E: Encoder](e: E, x: {q(src, t.name)})")
+    add(var out, "    writeString(e, \"\{x}\")")
+
+procedure unionCodecs(src: Source, t: TypeDecl, var out: List[String])
+    add(var out, "")
+    add(var out, "\{ The decoder of `{t.name}`: a record with one field, its variant's name. }")
+    add(
+        var out,
+        "export function decode{t.name}[D: Decoder](d: D): Result[{q(src, t.name)}, String]",
+    )
+    add(var out, "    _ := try beginRecord(d, \"{t.name}\")")
+    add(var out, "    let name := try nextField(d)")
+    add(var out, "    var x: Option[{q(src, t.name)}] := None")
+    var first := true
+    for v in t.variants do
+        add(var out, "    {if first then "if" else "else if"} name = Some(\"{v}\") then")
+        add(var out, "        let y: {q(src, t.name)} := try decode{v}(d)")
+        add(var out, "        x := Some(y)")
+        first := false
+    add(var out, "    else")
+    add(var out, "        return Err(failure(d, \"expected a variant of {t.name}\"))")
+    add(var out, "    if (try nextField(d)).isSome() then")
+    add(var out, "        return Err(failure(d, \"more than one variant of {t.name}\"))")
+    add(var out, "    return Ok(x.get())")
+    add(var out, "")
+    add(var out, "export procedure encode{t.name}[E: Encoder](e: E, x: {q(src, t.name)})")
+    add(var out, "    beginRecord(e, \"{t.name}\")")
+    add(var out, "    case x of")
+    for v in t.variants do
+        let decl := typeNamed(src, v)
+        let empty := if decl is Some(d) then d.kind = "record" and length(d.fields) = 0 else false
+        let wrapped := if decl is Some(d) then d.kind = "wrapper" else false
+        if empty then
+            add(var out, "        {v}:")
+            add(var out, "            beginField(e, \"{v}\", [])")
+            add(var out, "            encode{v}(e, {q(src, v)})")
+        else if wrapped then
+            add(var out, "        {v}(y):")
+            add(var out, "            beginField(e, \"{v}\", [])")
+            add(var out, "            encode{v}(e, {q(src, v)}(y))")
+        else
+            add(var out, "        {v}(y):")
+            add(var out, "            beginField(e, \"{v}\", [])")
+            add(var out, "            encode{v}(e, y)")
+    add(var out, "    endRecord(e)")
+
+procedure descriptions(src: Source, var out: List[String])
+    add(var out, "")
+    add(var out, "\{ The marked types of `{src.unitName}`, as declared. }")
+    add(var out, "export function types(): List[TypeInfo]")
+    add(var out, "    var out: List[TypeInfo] := []")
+    for name in src.marked do
+        if typeNamed(src, name) is Some(t) then
+            let kind := case t.kind of
+                "wrapper": "WrapperKind"
+                "union": "UnionKind"
+                "enum": "EnumKind"
+                else: "RecordKind"
+            var fields: List[String] := []
+            for f in t.fields do
+                let tags := tagsOf(src, typeName: t.name, fieldName: f.name)
+                add(
+                    var fields,
+                    "FieldInfo(name: {literal(f.name)}, typeName: {literal(f.typeText)}, doc: {literal(f.doc)}, tags: {tags}, default: {literal(f.default)})",
+                )
+            add(var out, "    add(var out, TypeInfo(")
+            add(var out, "        name: {literal(t.name)},")
+            add(var out, "        unitName: {literal(src.unitName)},")
+            add(var out, "        doc: {literal(t.doc)},")
+            add(var out, "        kind: Kind.{kind},")
+            add(var out, "        fields: [{join(fields, sep: ", ")}],")
+            add(
+                var out,
+                "        variants: [{join(for v in t.variants do literal(v), sep: ", ")}],",
+            )
+            add(var out, "        members: [{join(for m in t.members do literal(m), sep: ", ")}],")
+            add(var out, "    ))")
+    add(var out, "    return out")
+    add(var out, "")
+    add(var out, "\{ The marked routines of `{src.unitName}`, as declared. }")
+    add(var out, "export function routines(): List[RoutineInfo]")
+    add(var out, "    var out: List[RoutineInfo] := []")
+    for name in src.markedRoutines do
+        if routineNamed(src, name) is Some(r) then
+            let params := for p in r.params do "ParameterInfo(name: {literal(p.name)}, typeName: {literal(p.typeText)}, isVar: {p.isVar}, default: {literal(p.default)})"
+            add(var out, "    add(var out, RoutineInfo(")
+            add(var out, "        name: {literal(r.name)},")
+            add(var out, "        doc: {literal(r.doc)},")
+            add(var out, "        parameters: [{join(params, sep: ", ")}],")
+            add(var out, "        result: {literal(r.result)},")
+            add(var out, "    ))")
+    add(var out, "    return out")
+
+procedure invoker(var src: Source, var out: List[String])
+    var unsafe_ := false
+    for name in src.markedRoutines do
+        case routineNamed(src, name) of
+            Some(r):
+                if r.isUnsafe then
+                    unsafe_ := true
+            None:
+                add(var src.errors, "reflect({name}): no routine '{name}' in the unit")
+    add(var out, "")
+    add(
+        var out,
+        "\{ Calls the marked routine `name` with `args`, each read into its parameter's type;",
+    )
+    add(var out, "  a procedure gives `VNone`. }")
+    add(
+        var out,
+        "export {if unsafe_ then "unsafe " else ""}function invoke(name: String, args: List[Value]): Result[Value, String]",
+    )
+    add(var out, "    case name of")
+    for name in src.markedRoutines do
+        if routineNamed(src, name) is Some(r) then
+            add(var out, "        \"{r.name}\":")
+            let n := length(r.params)
+            add(var out, "            if length(args) <> {n} then")
+            add(
+                var out,
+                "                return Err(\"'{r.name}' takes {n} arguments, not \{length(args)}\")",
+            )
+            var call: List[String] := []
+            for k := 0 to n - 1 do
+                let p := r.params[k]
+                if p.isVar then
+                    add(
+                        var src.errors,
+                        "{r.name}: a var parameter ({p.name}) can't be given a Value",
+                    )
+                let read := decodeExpr(var src, parseType(p.typeText), d: "d", params: [], depth: 1)
+                add(
+                    var out,
+                    "            let a{k} := try fromValue(args[{k}], with: (d) => {read})",
+                )
+                add(var call, if k = 0 then "a0" else "{p.name}: a{k}")
+            let callText := "{r.name}({join(call, sep: ", ")})"
+            if r.isFunction then
+                let write := encodeStmt(
+                    var src,
+                    parseType(r.result),
+                    e: "e",
+                    x: "y",
+                    params: [],
+                    depth: 1,
+                )
+                add(var out, "            return Ok(toValue({callText}, with: (e, y) => {write}))")
+            else
+                add(var out, "            {callText}")
+                add(var out, "            return Ok(VNone)")
+    add(var out, "        else:")
+    add(var out, "            return Err(\"no reflected routine '\{name}'\")")
+
+{ The generated unit for `src`, as text. }
+function generate(var src: Source): String
+    var out: List[String] := []
+    add(var out, "unit {src.unitName}Reflect")
+    add(var out, "")
+    add(
+        var out,
+        "\{ Written by tools/Reflect from {baseName(src.path)}, and written again by it: don't edit. }",
+    )
+    add(var out, "")
+    add(var out, "uses Reflect, {src.unitName}")
+    for name in src.marked do
+        case typeNamed(src, name) of
+            Some(t):
+                if "decode{name}" in src.own then
+                    continue
+                case t.kind of
+                    "record":
+                        recordCodecs(var src, t, out: var out)
+                    "wrapper":
+                        wrapperCodecs(var src, t, out: var out)
+                    "enum":
+                        enumCodecs(src, t, out: var out)
+                    "union":
+                        unionCodecs(src, t, out: var out)
+                    else:
+                        add(
+                            var src.errors,
+                            "reflect[{name}](): an alias is reflected as the type it names; mark that",
+                        )
+            None:
+                add(var src.errors, "reflect[{name}](): no type '{name}' in the unit")
+    descriptions(src, out: var out)
+    invoker(var src, out: var out)
+    return "{join(out, sep: "\n")}\n"
+
+{ ----------------------------------------------------------------------- the program }
+
+{ Writes `text` to the file at `path`. }
+unsafe function write(path, text: String): Boolean
+    case create(path) of
+        Ok(f):
+            let ok := writeAll(f, text).isOk()
+            _ := close(f)
+            return ok
+        Err(_):
+            return false
+
+{ The text of the file at `path`, or "" if it can't be read. }
+unsafe function textOf(path: String): String
+    case open(path) of
+        Ok(f):
+            return getOr(readAll(f), default: "")
+        Err(_):
+            return ""
+
+{ `pst` on the `PATH`. }
+unsafe function findPst(): String
+    for dir in split(getOr(env("PATH"), default: ""), sep: ":") do
+        if dir <> "" and isFile("{dir}/pst") then
+            return "{dir}/pst"
+    return "pst"
+
+unsafe procedure main()
+    var check := false
+    var pst := ""
+    var paths: List[String] := []
+    let a := args()
+    var k := 0
+    while k < length(a) do
+        if a[k] = "--check" then
+            check := true
+        else if a[k] = "--pst" and k + 1 < length(a) then
+            k := k + 1
+            pst := a[k]
+        else
+            add(var paths, a[k])
+        k := k + 1
+    if pst = "" then
+        pst := findPst()
+    if length(paths) = 0 then
+        writelnErr("usage: pst run tools/Reflect.pst -- [--check] [--pst PATH] UNIT.pst ...")
+        halt(2)
+    var failed := false
+    for path in paths do
+        case read(pst, path) of
+            Err(e):
+                writelnErr("{path}: {e}")
+                failed := true
+            Ok(src):
+                var s := src
+                let code := generate(var s)
+                if length(s.errors) > 0 then
+                    var said: Set[String] := []
+                    for e in s.errors do
+                        if e in said then
+                            continue
+                        add(var said, e)
+                        writelnErr("{path}: {e}")
+                    failed := true
+                    continue
+                let target := joinPath(dirName(path), rest: "{s.unitName}Reflect.pst")
+                let written := if check then "{getOr(tempDir(), default: "/tmp")}/{s.unitName}Reflect.pst" else target
+                if not write(written, text: code) then
+                    writelnErr("{written}: can't write it")
+                    failed := true
+                    continue
+                _ := run(pst, ["fmt", written], output: "/dev/null")
+                if check then
+                    if textOf(written) <> textOf(target) then
+                        writeln("{target} is out of date: run tools/Reflect on {path}")
+                        failed := true
+                    _ := removeFile(written)
+    if failed then
+        halt(1)
+
+main()

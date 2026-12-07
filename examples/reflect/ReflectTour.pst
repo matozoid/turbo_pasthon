@@ -1,0 +1,58 @@
+program ReflectTour
+
+{ Reflection, phase 1 (#33): the codecs, descriptions and `invoke` that tools/Reflect
+  wrote for `Orders` into `OrdersReflect.pst`. }
+
+uses IO, Strings, Reflect, JsonCodec, XmlCodec, Orders, OrdersReflect
+
+let purchase := Purchase(
+    id: 7,
+    items: [Item(name: "nails", count: 100), Item(name: "hammer")],
+    note: Some("before noon"),
+    color: Color.Green,
+    prices: ["nails": 0.05, "hammer": 12.5],
+    delivery: Post("Main Street 1"),
+)
+
+{ JSON, straight from the text into the record and back. }
+let json := JsonCodec.encode(purchase, with: encodePurchase[ref JsonEncoder])
+writeln(json)
+let back := JsonCodec.decode(json, with: decodePurchase[ref JsonDecoder]).get()
+writeln("the same purchase again: {back = purchase}")
+let short := "\{\"id\": 8, \"color\": \"Red\", \"prices\": \{}, \"delivery\": \{\"Undecided\": \{}}}"
+let defaults := JsonCodec.decode(short, with: decodePurchase[ref JsonDecoder]).get()
+writeln(
+    "defaults: max_zoom {defaults.maxZoom}, {length(defaults.items)} items, paid {defaults.paid}",
+)
+if JsonCodec.decode("\{\"id\": \"8\"}", with: decodePurchase[ref JsonDecoder]) is Err(e) then
+    writeln("error: {e}")
+if JsonCodec.decode(
+    "\{\"id\": 8, \"colour\": 1}",
+    with: decodePurchase[ref JsonDecoder],
+) is Err(e) then
+    writeln("error: {e}")
+
+{ XML: `id` and an item's `count` are attributes, the items repeated elements. }
+let xml := XmlCodec.encode(purchase, with: encodePurchase[ref XmlEncoder])
+writeln(xml)
+writeln("from XML: {XmlCodec.decode(xml, with: decodePurchase[ref XmlDecoder]).get() = purchase}")
+
+{ A generic record: its codec takes its items' codec. }
+let page := Page(items: ["a", "b"], next: Some("p2"))
+let pageJson := JsonCodec.encode(page, with: (e, p) => encodePage(e, p, encodeT: (w, s) => writeString(w, s)))
+writeln(pageJson)
+
+{ The dynamic path: descriptions, values and calls by name. }
+for t in OrdersReflect.types() do
+    let fields := join(for f in t.fields do "{f.name}: {f.typeName}", sep: ", ")
+    writeln("{t.kind} {t.name}: {t.doc} ({fields}{join(t.variants, sep: " | ")}{join(t.members, sep: ", ")})")
+for r in OrdersReflect.routines() do
+    writeln("{r.name}({join(for p in r.parameters do "{p.name}: {p.typeName}", sep: ", ")}): {r.result}: {r.doc}")
+let v := toValue(purchase, with: encodePurchase[ref ValueEncoder])
+writeln(getOr(field(v, "note"), VNone))
+let total := OrdersReflect.invoke("total", [v]).get()
+writeln("total: {total}")
+let more := OrdersReflect.invoke("restock", [v, VString("glue"), VInteger(2)]).get()
+writeln("restocked total: {OrdersReflect.invoke("total", [more]).get()}")
+writeln("{OrdersReflect.invoke("total", [VInteger(1)])}")
+writeln("{OrdersReflect.invoke("refund", [])}")

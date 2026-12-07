@@ -18,123 +18,6 @@ the tools, the language and the standard units.
 
 ## Open
 
-### #33 Reflection: a generator first, then the language support it shows is needed
-
-language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06
-
-A program asks at run time which types and routines a unit has, and reads and builds
-values of them by name. It has to fit every probable use, not only did's:
-
-| Use | Needs |
-|---|---|
-| JSON, XML, YAML/TOML configuration, binary formats | field names and types, defaults, mapping to a schema it doesn't control (`"@id"`, `"max_zoom"`, attribute or element) |
-| database rows, CSV columns | the same, plus a field's position and column name |
-| RPC, MCP tools, command line subcommands | routines by name, their parameters, `invoke` |
-| JSON Schema, MCP tool descriptions, `--help` | doc comments, types, which fields may be missing |
-| debug printing, structural diff, property editors | reading and setting fields, enum members, union variants |
-| generic code over "any decodable `T`" | a trait function that builds a `This` from nothing |
-
-Left out on purpose: types made at run time, proxies, an `Any` type, and reaching
-into types that aren't marked. Each goes against §17 or the opt-in model.
-
-**Checked at compile time wherever it can be.** Only the data is checked when the
-program runs: a missing key, a string where a number belongs. Mistakes in the program
-are compile errors: a misspelled tag, a tag for a field that doesn't exist, a tag with
-an argument of the wrong type, a field read as the wrong type, a converter that doesn't fit its
-field. So the generator validates nothing that the checker can: it writes code, and
-checking that code is the check. The run-time `Value` path is only for what is dynamic
-by nature (an RPC call by name, a property editor), at the program's boundary.
-
-**Phase 1: a code generator, with no compiler support.** A Pasthon program (`tools/`)
-that ships without a seed release and fixes nothing in the language, to find the
-design by using it.
-
-- **What is reflected** is declared in code, never in comments: comments stay
-  comments, for people. A unit has a procedure that nothing calls, which the generator
-  reads and the checker checks as any code:
-  ```pascal
-  { What tools/Reflect generates code for; never called. }
-  procedure reflection()
-      reflect[Order]()                                { a type }
-      reflect(restock)                                { a routine }
-      Json.key((o: Order) => o.maxZoom, "max_zoom")   { a field's tags }
-      Xml.attribute((o: Order) => o.id)
-  ```
-  Each library declares its own tag routines, with typed parameters. A field is named
-  by a lambda that reads it, so a field that doesn't exist, a tag for the wrong type
-  or an argument of the wrong type is a compile error; the routines do nothing when
-  called. The generator finds the procedure by its name and reads its calls.
-- **Input:** the compiler's own units, as `ResolveDump` uses them (or `pst index FILE
-  --json` and `pst ast`): resolved types, aliases and types of other units, doc
-  comments (as text for the descriptions, never as instructions), locations.
-- **Output:** a unit of its own next to the source, `OrdersReflect.pst` for `Orders`,
-  rewritten on each run; the source file is never edited. That unit sees only what
-  `Orders` exports, so in phase 1 a marked type must export its fields, and the
-  generator says so when one doesn't. Phase 2 lifts this: then all fields of a marked
-  type are reflected, since the mark is the type's author's consent.
-- **Typed codecs, the main path.** `Reflect` (std) declares two traits that a format
-  implements on its reader and writer: `Decoder` (`readString(var this)`,
-  `readInteger`, `readReal`, `readBoolean`, `beginRecord`, `nextField(var this):
-  Option[String]`, `beginList`, `nextItem`, `skip`, ...) and `Encoder` (the writes to
-  match). For each marked type the generator writes `decodeOrder[D: Decoder](var d: D):
-  Result[Order, String]` and `encodeOrder[E: Encoder](var e: E, x: Order)`: each field
-  read and written with its own type, nested types through their own codecs, and the
-  record built with every field named. No intermediate tree: values go straight from
-  the reader into records (serde's model). A missing field takes its default, or is an
-  error naming it; the decoder's options say whether an unknown field is an error or is
-  skipped.
-- **Your own codec wins:** a `decodeT` or `encodeT` that the unit declares itself is
-  used for every field of that type, for data that doesn't fit the generated mapping
-  (did's presets write `'area'` for `['area']`). It is checked against the signature
-  the generated code calls it with.
-- **Generics:** a marked `Page[T]` gets codecs that take `T`'s codec as a parameter,
-  since the generator doesn't know which instances the program makes; passing one that
-  doesn't fit is a compile error. `List`, `Option`, `Map`, `Set`, enums and unions are
-  covered by `Reflect` itself.
-- **The entry point names the type:** `Json.decode(text, with: decodeOrder)`, since
-  without the trait form a result type can't choose the codec.
-- **Bindings:** `Json` and `Xml` implement `Decoder` and `Encoder` (a record is an
-  object; or an element whose fields are child elements, or attributes with
-  `Xml.attribute`, a `List` field repeated elements, an `Option` one that may be
-  missing).
-- **The dynamic path, for what can only be run-time checked:** the descriptions,
-  `TypeInfo` (name, unit, doc, kind: record, wrapper, union, enum or alias; fields;
-  variants; enum members), `FieldInfo` (name, type, doc, its tags, its default or
-  none) and `RoutineInfo` (name, doc, parameters with name, type, `var` and default;
-  result); `Value = VNone | VBool | VInteger | VReal | VString | VList | VMap |
-  VRecord | VVariant`, with `toValue`/`fromValue` generated through the same codecs (a
-  `Value` is one more format); field reads and writes by name; and `invoke(name,
-  args: List[Value]): Result[Value, String]` as a `case` over the marked routines.
-- **Staleness:** a removed, renamed or retyped field, or a new one without a default,
-  makes the generated code fail to compile. A new field with a default doesn't: it
-  goes unread and unwritten until the generator runs again, which a test case catches
-  by rerunning it on the repository and failing on a difference, as `fmt.repo` does.
-  Only phase 2's hidden unit closes this at compile time.
-- Steps: `reflect` and the tag routines, and the generator's reading of them; `Decoder`,
-  `Encoder` and the codecs; the `Json` binding, with one of did's decoders moved over
-  to judge it; the `Xml` binding and writing; then the dynamic path and `invoke`.
-
-**Phase 2: language support for what phase 1 shows hurts.** Each is its own decision,
-made with phase 1's code in hand. The likely ones:
-
-- **The generated code made by the compiler,** as the AST of a hidden unit after the
-  check pass, checked and emitted as source is; `pst reflect FILE` prints it. Nothing
-  to run and nothing to go stale, so a new field is always encoded: the one check that
-  phase 1 can't make at compile time. Being part of the unit, it reaches non-exported
-  fields too.
-- **Marks and tags as syntax** next to what they mark, instead of a procedure
-  elsewhere in the unit: directives (#58), `jsonKey("max_zoom") maxZoom: Integer`,
-  checked where they are written.
-- **A trait function without `this`,** chosen by `This` where the generic is
-  instantiated: `Decodable = trait` with `function decode[D: Decoder](var d: D):
-  Result[This, String]`. Then `Json.decode[Order](text)` is ordinary generic code and
-  the explicit `with:` goes. Worth having on its own: `parse(s): This`, `default():
-  This`.
-- **Generic trait functions,** for a typed field visitor (`function field[F](var this,
-  name: String, value: F)`), so generic code walks a record's fields with their own
-  types instead of through `Value`.
-- **Per instance generics,** once the compiler knows which `Page[T]` a program uses.
-
 ### #34 Platform units: the rest
 
 tooling · request · from SPEC §18a, moved here 2026-12-06
@@ -538,7 +421,154 @@ too, and with `Emit`'s intrinsics (`byteLen`):
   the text and `readAllBytes` all of the bytes (`Files.readBytes` and `Net.readAll` today;
   `IO.read(count)` reads text, `Binary.readBytes(count)` keeps its count).
 
+### #89 Reflection, phase 2: what phase 1 showed the language needs
+
+language · request · from #33, 2026-12-08
+
+Phase 1 (#33) is in: `Reflect`, `tools/Reflect`, `JsonCodec`, `XmlCodec`,
+`examples/reflect`. Using it showed where the language makes it awkward. Each point
+below is its own decision, with phase 1's code to judge it by:
+
+- **Lambda parameters can't have types.** So `jsonKey((o: Order) => o.maxZoom, "k")`
+  doesn't parse, and a tag names both types instead:
+  `jsonKey[Order, Integer]((o) => o.maxZoom, "k")`. The other way would be partial
+  type arguments (`jsonKey[Order]`, the rest inferred). Phase 2's marks as syntax would
+  make this moot.
+- **Function types can't have `var` parameters.** So a codec can't be a
+  `function(var D): ...` value. Readers and writers live behind a `ref`, and the traits
+  take `this`, not `var this`.
+- **A generic routine is a value only once instantiated.** The entry point therefore
+  names the format: `decodeOrder[ref JsonDecoder]`. The trait function without
+  `this` (below) would remove that.
+- **Inference doesn't widen to the union.** `Entry(key: "a", value: VInteger(1))` is an
+  `Entry[String, VInteger]`, and so is a `List` of `Entry(key, TString(...))`, so
+  `Toml` kept its own `TEntry`. The expected type could guide the type arguments.
+- **A user type named as one of `System`'s** (`Order`) is ambiguous, so the generated
+  code qualifies the unit's types (`Orders.Order`).
+- From #33's plan, still to decide: the generated code made by the compiler (nothing to
+  go stale, non-exported fields reachable); marks and tags as syntax (#58); a trait
+  function without `this` (`Json.decode[Order](text)`); generic trait functions for a
+  typed field visitor; per-instance generics.
+
 ## Closed
+
+### #33 Reflection: a generator first, then the language support it shows is needed
+
+language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06 · fixed in COMMIT
+
+A program asks at run time which types and routines a unit has, and reads and builds
+values of them by name. It has to fit every probable use, not only did's:
+
+| Use | Needs |
+|---|---|
+| JSON, XML, YAML/TOML configuration, binary formats | field names and types, defaults, mapping to a schema it doesn't control (`"@id"`, `"max_zoom"`, attribute or element) |
+| database rows, CSV columns | the same, plus a field's position and column name |
+| RPC, MCP tools, command line subcommands | routines by name, their parameters, `invoke` |
+| JSON Schema, MCP tool descriptions, `--help` | doc comments, types, which fields may be missing |
+| debug printing, structural diff, property editors | reading and setting fields, enum members, union variants |
+| generic code over "any decodable `T`" | a trait function that builds a `This` from nothing |
+
+Left out on purpose: types made at run time, proxies, an `Any` type, and reaching
+into types that aren't marked. Each goes against §17 or the opt-in model.
+
+**Checked at compile time wherever it can be.** Only the data is checked when the
+program runs: a missing key, a string where a number belongs. Mistakes in the program
+are compile errors: a misspelled tag, a tag for a field that doesn't exist, a tag with
+an argument of the wrong type, a field read as the wrong type, a converter that doesn't fit its
+field. So the generator validates nothing that the checker can: it writes code, and
+checking that code is the check. The run-time `Value` path is only for what is dynamic
+by nature (an RPC call by name, a property editor), at the program's boundary.
+
+**Phase 1: a code generator, with no compiler support.** A Pasthon program (`tools/`)
+that ships without a seed release and fixes nothing in the language, to find the
+design by using it.
+
+- **What is reflected** is declared in code, never in comments: comments stay
+  comments, for people. A unit has a procedure that nothing calls, which the generator
+  reads and the checker checks as any code:
+  ```pascal
+  { What tools/Reflect generates code for; never called. }
+  procedure reflection()
+      reflect[Order]()                                { a type }
+      reflect(restock)                                { a routine }
+      Json.key((o: Order) => o.maxZoom, "max_zoom")   { a field's tags }
+      Xml.attribute((o: Order) => o.id)
+  ```
+  Each library declares its own tag routines, with typed parameters. A field is named
+  by a lambda that reads it, so a field that doesn't exist, a tag for the wrong type
+  or an argument of the wrong type is a compile error; the routines do nothing when
+  called. The generator finds the procedure by its name and reads its calls.
+- **Input:** the compiler's own units, as `ResolveDump` uses them (or `pst index FILE
+  --json` and `pst ast`): resolved types, aliases and types of other units, doc
+  comments (as text for the descriptions, never as instructions), locations.
+- **Output:** a unit of its own next to the source, `OrdersReflect.pst` for `Orders`,
+  rewritten on each run; the source file is never edited. That unit sees only what
+  `Orders` exports, so in phase 1 a marked type must export its fields, and the
+  generator says so when one doesn't. Phase 2 lifts this: then all fields of a marked
+  type are reflected, since the mark is the type's author's consent.
+- **Typed codecs, the main path.** `Reflect` (std) declares two traits that a format
+  implements on its reader and writer: `Decoder` (`readString(var this)`,
+  `readInteger`, `readReal`, `readBoolean`, `beginRecord`, `nextField(var this):
+  Option[String]`, `beginList`, `nextItem`, `skip`, ...) and `Encoder` (the writes to
+  match). For each marked type the generator writes `decodeOrder[D: Decoder](var d: D):
+  Result[Order, String]` and `encodeOrder[E: Encoder](var e: E, x: Order)`: each field
+  read and written with its own type, nested types through their own codecs, and the
+  record built with every field named. No intermediate tree: values go straight from
+  the reader into records (serde's model). A missing field takes its default, or is an
+  error naming it; the decoder's options say whether an unknown field is an error or is
+  skipped.
+- **Your own codec wins:** a `decodeT` or `encodeT` that the unit declares itself is
+  used for every field of that type, for data that doesn't fit the generated mapping
+  (did's presets write `'area'` for `['area']`). It is checked against the signature
+  the generated code calls it with.
+- **Generics:** a marked `Page[T]` gets codecs that take `T`'s codec as a parameter,
+  since the generator doesn't know which instances the program makes; passing one that
+  doesn't fit is a compile error. `List`, `Option`, `Map`, `Set`, enums and unions are
+  covered by `Reflect` itself.
+- **The entry point names the type:** `Json.decode(text, with: decodeOrder)`, since
+  without the trait form a result type can't choose the codec.
+- **Bindings:** `Json` and `Xml` implement `Decoder` and `Encoder` (a record is an
+  object; or an element whose fields are child elements, or attributes with
+  `Xml.attribute`, a `List` field repeated elements, an `Option` one that may be
+  missing).
+- **The dynamic path, for what can only be run-time checked:** the descriptions,
+  `TypeInfo` (name, unit, doc, kind: record, wrapper, union, enum or alias; fields;
+  variants; enum members), `FieldInfo` (name, type, doc, its tags, its default or
+  none) and `RoutineInfo` (name, doc, parameters with name, type, `var` and default;
+  result); `Value = VNone | VBool | VInteger | VReal | VString | VList | VMap |
+  VRecord | VVariant`, with `toValue`/`fromValue` generated through the same codecs (a
+  `Value` is one more format); field reads and writes by name; and `invoke(name,
+  args: List[Value]): Result[Value, String]` as a `case` over the marked routines.
+- **Staleness:** a removed, renamed or retyped field, or a new one without a default,
+  makes the generated code fail to compile. A new field with a default doesn't: it
+  goes unread and unwritten until the generator runs again, which a test case catches
+  by rerunning it on the repository and failing on a difference, as `fmt.repo` does.
+  Only phase 2's hidden unit closes this at compile time.
+- Steps: `reflect` and the tag routines, and the generator's reading of them; `Decoder`,
+  `Encoder` and the codecs; the `Json` binding, with one of did's decoders moved over
+  to judge it; the `Xml` binding and writing; then the dynamic path and `invoke`.
+
+**Phase 2: language support for what phase 1 shows hurts.** Each is its own decision,
+made with phase 1's code in hand. The likely ones:
+
+- **The generated code made by the compiler,** as the AST of a hidden unit after the
+  check pass, checked and emitted as source is; `pst reflect FILE` prints it. Nothing
+  to run and nothing to go stale, so a new field is always encoded: the one check that
+  phase 1 can't make at compile time. Being part of the unit, it reaches non-exported
+  fields too.
+- **Marks and tags as syntax** next to what they mark, instead of a procedure
+  elsewhere in the unit: directives (#58), `jsonKey("max_zoom") maxZoom: Integer`,
+  checked where they are written.
+- **A trait function without `this`,** chosen by `This` where the generic is
+  instantiated: `Decodable = trait` with `function decode[D: Decoder](var d: D):
+  Result[This, String]`. Then `Json.decode[Order](text)` is ordinary generic code and
+  the explicit `with:` goes. Worth having on its own: `parse(s): This`, `default():
+  This`.
+- **Generic trait functions,** for a typed field visitor (`function field[F](var this,
+  name: String, value: F)`), so generic code walks a record's fields with their own
+  types instead of through `Value`.
+- **Per instance generics,** once the compiler knows which `Page[T]` a program uses.
+Phase 1 as planned, with no compiler change. `std/Reflect`: `reflect[T]()` and `reflect(routine)`; the `Decoder` and `Encoder` traits; codecs for `List`, `Option` and `Map`; `Tag`; `Value` with `ValueDecoder` and `ValueEncoder` as one more format; `field` and `withField`; the `TypeInfo`, `FieldInfo`, `RoutineInfo` and `ParameterInfo` descriptions. `tools/Reflect.pst` reads `pst index` and `reflection()`'s calls, and writes and formats `XReflect.pst`: `decodeT` and `encodeT` for marked records, wrappers, enums and unions (external tagging), and for generic records taking their type arguments' codecs; a unit's own `decodeT` wins; `types()`, `routines()` and `invoke`. It reports unexported fields, unmarked types without a codec, and `var` parameters. `--check` backs the new case `reflect.repo`. `lib/json/JsonCodec` is a pull reader with no `JValue` in between, plus a writer and `jsonKey`. `lib/xml/XmlCodec` maps attributes (`xmlAttribute`) and repeated elements for lists, plus `xmlName`. Both are units of their own beside `Json` and `Xml`, because the compiler uses `Json` and must keep building with the release. `examples/reflect` shows all of it, run by `examples.reflect-tour`. Decided, as the plan left open: a missing `List` field is `[]` (XML can't write an empty repeated list); a `None` field is left out; a union is an object with its variant's name as the one key; nested types are marked one by one, keeping reflection opt-in. Changed from the plan, because the language can't do it yet: a tag names its types (`jsonKey[Order, Integer]((o) => o.maxZoom, "k")`), readers sit behind a `ref`, and the entry point names the instance. These and the rest of phase 2 are in #89. Not done: moving one of did's decoders over to judge it, which is DiD's to try.
 
 ### #73 `OAuth2`: an OAuth 2.0 client, for desktop programs and services
 

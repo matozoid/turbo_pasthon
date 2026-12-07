@@ -1,0 +1,365 @@
+unit XmlCodec
+
+{ XML for the codecs `tools/Reflect` generates (SPEC §14, `Reflect`), on `Xml`'s pull
+  reader. A record is an element named after its type (or after its field, inside
+  another); its fields are child elements, or attributes when `xmlAttribute(field)` says
+  so in `reflection()`; a list field is its element repeated, and an `Option` field may
+  be missing; `xmlName(field, name)` gives a field another name. A map is an element
+  whose children are its entries, named by their keys.
+
+      XmlCodec.decode(text, with: decodeOrder[ref XmlDecoder])
+      XmlCodec.encode(order, with: encodeOrder[ref XmlEncoder])
+
+  Namespaces aren't looked at: names are matched by their local part. }
+
+uses Strings, Xml, Reflect
+
+type
+    export XmlDecoder = record
+        r: XmlReader
+        { the attributes of the element last started, not read yet }
+        attributes: List[XmlAttribute]
+        { the value here if it is an attribute's }
+        attributeValue: Option[String]
+        { whether the root element is still to come }
+        atRoot: Boolean
+        skipUnknown: Boolean
+
+    { An element being written. }
+    Building = record
+        name: String
+        attributes: List[String]
+        body: List[String]
+        isList: Boolean
+        { the field being written, and whether it is an attribute }
+        key: String
+        isAttribute: Boolean
+
+    export XmlEncoder = record
+        frames: List[Building]
+        result: List[String]
+
+{ Writes field `field` (a lambda that reads it) as an attribute, in `reflection()`. Does
+  nothing when called. }
+export procedure xmlAttribute[R, F](field: function(R): F)
+    pass
+
+{ Gives field `field` the element or attribute name `name`, in `reflection()`. Does
+  nothing when called. }
+export procedure xmlName[R, F](field: function(R): F, name: String)
+    pass
+
+{ Reads the XML `text` with the decoder `with` (`decodeOrder[ref XmlDecoder]`). }
+export function decode[T](
+    text: String,
+    with: function(ref XmlDecoder): Result[T, String],
+    skipUnknown: Boolean := false,
+): Result[T, String]
+    let d := new(XmlDecoder(
+        r: xmlReader(text),
+        attributes: [],
+        attributeValue: None,
+        atRoot: true,
+        skipUnknown: skipUnknown,
+    ))
+    return with(d)
+
+{ `x` as XML text, written by `with` (`encodeOrder[ref XmlEncoder]`). }
+export function encode[T](x: T, with: procedure(ref XmlEncoder, T)): String
+    let e := new(XmlEncoder(frames: [], result: []))
+    with(e, x)
+    return join(e.result)
+
+{ ------------------------------------------------------------------ the reader }
+
+export function failure(d: ref XmlDecoder, message: String): String
+    return message
+
+{ The next event that matters: text that is only spaces, comments, instructions and
+  the doctype are passed over. }
+function event(d: ref XmlDecoder): Result[XmlEvent, String]
+    while true do
+        let e := try next(var d.r)
+        case e of
+            Text(t):
+                if trim(t.value) <> "" then
+                    return Ok(e)
+            Comment(_), Instruction(_), Doctype(_):
+                pass
+            else:
+                return Ok(e)
+    return Err("unreachable")
+
+{ Moves to the root element, if the reader hasn't yet. }
+function root(d: ref XmlDecoder): Result[Integer, String]
+    if not d.atRoot then
+        return Ok(0)
+    d.atRoot := false
+    case try event(d) of
+        StartTag(t):
+            d.attributes := plain(t.attributes)
+            return Ok(0)
+        else:
+            return Err("expected an element")
+
+{ The attributes that are fields: not namespace declarations. }
+function plain(attributes: List[XmlAttribute]): List[XmlAttribute]
+    var out: List[XmlAttribute] := []
+    for a in attributes do
+        if a.name.local <> "xmlns" and a.name.prefix <> "xmlns" then
+            add(var out, a)
+    return out
+
+{ The text here: an attribute's value, or an element's text up to its end. }
+export function readString(d: ref XmlDecoder): Result[String, String]
+    _ := try root(d)
+    if d.attributeValue is Some(v) then
+        d.attributeValue := None
+        return Ok(v)
+    var parts: List[String] := []
+    while true do
+        let e := try next(var d.r)
+        case e of
+            Text(t):
+                add(var parts, t.value)
+            EndTag(_):
+                break
+            StartTag(t):
+                return Err("expected text, found the element '{t.name.local}'")
+            EndOfDocument:
+                return Err("the document ends in an element")
+            else:
+                pass
+    return Ok(join(parts))
+
+export function readInteger(d: ref XmlDecoder): Result[Integer, String]
+    let s := trim(try readString(d))
+    case parseInt(s) of
+        Ok(i):
+            return Ok(i)
+        Err(_):
+            return Err("expected an integer, found '{s}'")
+
+export function readReal(d: ref XmlDecoder): Result[Real, String]
+    let s := trim(try readString(d))
+    case parseReal(s) of
+        Ok(r):
+            return Ok(r)
+        Err(_):
+            return Err("expected a number, found '{s}'")
+
+export function readBoolean(d: ref XmlDecoder): Result[Boolean, String]
+    let s := trim(try readString(d))
+    if s = "true" then
+        return Ok(true)
+    if s = "false" then
+        return Ok(false)
+    return Err("expected true or false, found '{s}'")
+
+{ A field that is there is never a null: `None` is a field left out. }
+export function isNull(d: ref XmlDecoder): Boolean
+    return false
+
+export function readNull(d: ref XmlDecoder): Result[Integer, String]
+    return Err("XML has no null")
+
+{ Enters the element here: its attributes are its first fields. }
+export function beginRecord(d: ref XmlDecoder, name: String): Result[Integer, String]
+    _ := try root(d)
+    if d.attributeValue.isSome() then
+        return Err("expected an element, found an attribute")
+    return Ok(0)
+
+export function nextField(d: ref XmlDecoder): Result[Option[String], String]
+    if length(d.attributes) > 0 then
+        let a := d.attributes[0]
+        remove(var d.attributes, 0)
+        d.attributeValue := Some(a.value)
+        return Ok(Some(a.name.local))
+    case try event(d) of
+        StartTag(t):
+            d.attributes := plain(t.attributes)
+            return Ok(Some(t.name.local))
+        EndTag(_):
+            return Ok(None)
+        Text(t):
+            return Err("text '{trim(t.value)}' among the fields")
+        else:
+            return Err("the document ends in an element")
+
+export function beginList(d: ref XmlDecoder): Result[Integer, String]
+    return Err("XML has lists only as repeated fields")
+
+export function nextItem(d: ref XmlDecoder): Result[Boolean, String]
+    return Err("XML has lists only as repeated fields")
+
+{ Passes over the value here: an attribute, or the element and all it holds. }
+export function skip(d: ref XmlDecoder): Result[Integer, String]
+    _ := try root(d)
+    if d.attributeValue.isSome() then
+        d.attributeValue := None
+        return Ok(0)
+    d.attributes := []
+    var depth := 1
+    while depth > 0 do
+        case try next(var d.r) of
+            StartTag(_):
+                depth := depth + 1
+            EndTag(_):
+                depth := depth - 1
+            EndOfDocument:
+                return Err("the document ends in an element")
+            else:
+                pass
+    return Ok(0)
+
+export function unknownField(d: ref XmlDecoder, key: String): Result[Integer, String]
+    if d.skipUnknown then
+        return skip(d)
+    return Err("no field '{key}' in this record")
+
+export function fieldKey(d: ref XmlDecoder, name: String, tags: List[Tag]): String
+    return keyFor("xml", name: name, tags: tags)
+
+export function repeatsLists(d: ref XmlDecoder): Boolean
+    return true
+
+{ ------------------------------------------------------------------ the writer }
+
+{ The name of the element a value written now goes in. }
+function elementName(e: ref XmlEncoder, otherwise: String): String
+    let n := length(e.frames) - 1
+    if n < 0 then
+        return otherwise
+    return e.frames[n].key
+
+{ Puts the rendered element `text` where the value goes. }
+procedure emit(e: ref XmlEncoder, text: String)
+    let n := length(e.frames) - 1
+    if n < 0 then
+        add(var e.result, text)
+    else
+        add(var e.frames[n].body, text)
+
+procedure leaf(e: ref XmlEncoder, text: String)
+    let n := length(e.frames) - 1
+    if n >= 0 and e.frames[n].isAttribute then
+        add(var e.frames[n].attributes, " {e.frames[n].key}=\"{escapeAttribute(text)}\"")
+        return
+    let name := elementName(e, otherwise: "value")
+    emit(e, "<{name}>{escapeText(text)}</{name}>")
+
+export procedure writeString(e: ref XmlEncoder, s: String)
+    leaf(e, s)
+
+export procedure writeInteger(e: ref XmlEncoder, i: Integer)
+    leaf(e, "{i}")
+
+export procedure writeReal(e: ref XmlEncoder, r: Real)
+    leaf(e, "{r}")
+
+export procedure writeBoolean(e: ref XmlEncoder, b: Boolean)
+    leaf(e, "{b}")
+
+{ A null in a list is an empty element; elsewhere nothing. }
+export procedure writeNull(e: ref XmlEncoder)
+    let n := length(e.frames) - 1
+    if n >= 0 and e.frames[n].isList then
+        emit(e, "<{e.frames[n].key}/>")
+
+export procedure beginRecord(e: ref XmlEncoder, name: String)
+    let element := elementName(e, otherwise: if name = "" then "map" else name)
+    add(var e.frames, Building(
+        name: element,
+        attributes: [],
+        body: [],
+        isList: false,
+        key: "",
+        isAttribute: false,
+    ))
+
+export procedure beginField(e: ref XmlEncoder, name: String, tags: List[Tag])
+    let n := length(e.frames) - 1
+    e.frames[n].key := keyFor("xml", name: name, tags: tags)
+    e.frames[n].isAttribute := hasTag(tags, format: "xml", kind: "attribute")
+
+export procedure endRecord(e: ref XmlEncoder)
+    let b := e.frames[length(e.frames) - 1]
+    removeLast(var e.frames)
+    let head := "<{b.name}{join(b.attributes)}"
+    emit(e, if length(b.body) = 0 then "{head}/>" else "{head}>{join(b.body)}</{b.name}>")
+
+{ The items of a list are elements named as the list's field, one after the other. }
+export procedure beginList(e: ref XmlEncoder)
+    let name := elementName(e, otherwise: "item")
+    add(var e.frames, Building(
+        name: name,
+        attributes: [],
+        body: [],
+        isList: true,
+        key: name,
+        isAttribute: false,
+    ))
+
+export procedure endList(e: ref XmlEncoder)
+    let b := e.frames[length(e.frames) - 1]
+    removeLast(var e.frames)
+    for x in b.body do
+        emit(e, x)
+
+{ A record of two fields, by hand as `tools/Reflect` would write it. }
+type
+    Point = record
+        x: Integer
+        tags: List[String]
+
+function decodePoint[D: Decoder](d: D): Result[Point, String]
+    let keys := [fieldKey(d, "x", [Tag(format: "xml", kind: "attribute")]), fieldKey(d, "tags", [])]
+    var x: Option[Integer] := None
+    var tags: List[String] := []
+    _ := try beginRecord(d, "Point")
+    while true do
+        case try nextField(d) of
+            Some(k):
+                if k = keys[0] then
+                    x := Some(try readInteger(d))
+                else if k = keys[1] then
+                    if repeatsLists(d) then
+                        add(var tags, try readString(d))
+                    else
+                        tags := try decodeList(d, item: (y) => readString(y))
+                else
+                    _ := try unknownField(d, k)
+            None:
+                break
+    return Ok(Point(x: try required(d, x: x, name: "x"), tags: tags))
+
+procedure encodePoint[E: Encoder](e: E, p: Point)
+    beginRecord(e, "Point")
+    beginField(e, "x", [Tag(format: "xml", kind: "attribute")])
+    writeInteger(e, p.x)
+    beginField(e, "tags", [])
+    encodeList(e, p.tags, item: (w, s) => writeString(w, s))
+    endRecord(e)
+
+test "a record in XML"
+    let p := Point(x: 3, tags: ["a", "b & c"])
+    let text := encode(p, with: encodePoint[ref XmlEncoder])
+    assert text = "<Point x=\"3\"><tags>a</tags><tags>b &amp; c</tags></Point>"
+    assert decode(text, with: decodePoint[ref XmlDecoder]) = Ok(p)
+    let spaced := "<?xml version=\"1.0\"?>\n<Point x=\" 3 \">\n  <!-- c -->\n  <tags>a</tags>\n</Point>"
+    assert decode(spaced, with: decodePoint[ref XmlDecoder]) = Ok(Point(x: 3, tags: ["a"]))
+    assert decode(
+        "<Point><tags/></Point>",
+        with: decodePoint[ref XmlDecoder],
+    ) = Err("the field 'x' is missing")
+    assert decode(
+        "<Point x=\"1\"><y>2</y></Point>",
+        with: decodePoint[ref XmlDecoder],
+    ) = Err("no field 'y' in this record")
+    let lenient := decode(
+        "<Point x=\"1\"><y><z/>2</y></Point>",
+        with: decodePoint[ref XmlDecoder],
+        skipUnknown: true,
+    )
+    assert lenient = Ok(Point(x: 1, tags: []))
