@@ -402,6 +402,33 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
 
+### #69 Conversions are named in two styles that don't pair up
+
+language · reported 2026-12-07 by the user
+
+Conversions mix a type's name with verbs, taken from different languages:
+`Integer(x)` and `Int32(x)` between integer types (Pascal/Delphi typecast syntax, here
+checked), `Char(i)` from a code point (Delphi; Pascal has `chr`), `round(r)` (Pascal),
+`toInt(r)` (Kotlin; Pascal has `trunc`), `toReal(i)` (Kotlin; Pascal converts
+implicitly) and `ord(c)` (Pascal, Python). The directions don't match: `Char(i)` goes
+back with `ord(c)`, `toReal(i)` with `toInt(r)`. An enum has `ord(Color.Green)` but
+nothing back from an integer (`Color(1)` is an error). The rule the compiler follows,
+that a type's name converts only between integer types or to `Char`, is written down
+nowhere.
+
+A consistent rule could be:
+
+- The type's name for every conversion that keeps the value: `Int32(x)`, `Real(i)`,
+  `Char(i)`, `Integer(c)`, and `Color(i)`, each checked (panics when the value has no
+  counterpart).
+- A verb only where how to round must be chosen, from `Real` to an integer: `trunc`,
+  `round`, `floor`, `ceil`.
+
+To decide: whether `ord` stays (Pascal's name, also for enums) or gives way to
+`Integer(c)` and `Integer(Color.Green)`; whether `Color(i)` is allowed; what replaces
+`toInt` and `toReal`. Touches SPEC §4.1 and §9.1, `convert` in the type checker, the
+`E0300` hints, docs/writing-pasthon.md, and every use in std, lib and the compiler.
+
 ## Closed
 
 ### #63 `Array[T, N]` in C memory
