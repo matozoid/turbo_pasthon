@@ -645,7 +645,7 @@ Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48
 
 ### #83 `pst fmt` panics with "index out of bounds" at Fmt.pst:547
 
-bug · tooling · reported 2026-12-07, did · fixed in COMMIT
+bug · tooling · reported 2026-12-07, did · fixed in 4f079dd
 
 `pst fmt` on did's `src/actions/ActionUpgradeTags.pst` (which checks and builds) stops
 with `panic P0001: index out of bounds` at `Fmt.pst:547:17` and leaves the file as it
