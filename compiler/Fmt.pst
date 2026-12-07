@@ -396,7 +396,7 @@ function worth(
     if before > budget or after > budget or inside < before or inside < after then
         return false
     for i := g + 1 to c - 1 do
-        if atoms[i].close >= 0 or isLogical(atoms[i].kind) then
+        if atoms[i].close >= 0 or isLogical(atoms[i].kind) or atoms[i].kind = TokenKind.Pipe then
             return true
     return itemCount(atoms, g) > 1 or inside <= budget - 5
 
@@ -429,7 +429,10 @@ procedure decide(var atoms: List[Atom], from: Integer, stop: Integer, budget: In
     while true do
         let c := atoms[g].close
         let h := atoms[c - 1].open
-        if h < 0 or (isParenExpr(atoms, g) and hasLogical(atoms, g)) or flatWidth(atoms, from: from, stop: h + 1) > budget then
+        if h < 0 or (
+            isParenExpr(atoms, g)
+            and (hasLogical(atoms, g) or hasPipe(atoms, g))
+        ) or flatWidth(atoms, from: from, stop: h + 1) > budget then
             break
         if 2 * flatWidth(atoms, from: h, stop: c) <= flatWidth(atoms, from: g + 1, stop: c) then
             break
@@ -515,6 +518,17 @@ function splits(k: TokenKind, clauses: Boolean): Boolean
     return isLogical(k) or (clauses and (k = TokenKind.KwFor or k = TokenKind.KwDo))
 
 { Whether the group opened at `o` has an `and` or `or` of its own. }
+{ Whether the group opened at `o` has a `|` of its own: a union over several lines. }
+function hasPipe(atoms: List[Atom], o: Integer): Boolean
+    var k := o + 1
+    while k < atoms[o].close do
+        if atoms[k].kind = TokenKind.Pipe then
+            return true
+        if atoms[k].close >= 0 then
+            k := atoms[k].close
+        k := k + 1
+    return false
+
 function hasLogical(atoms: List[Atom], o: Integer): Boolean
     var k := o + 1
     while k < atoms[o].close do
@@ -535,7 +549,30 @@ procedure explodeGroup(var w: Writer, var atoms: List[Atom], c: Integer, depth: 
     let budget := Width - 4 * (depth + 1)
     var start := o + 1
     var k := o + 1
-    if paren and itemCount(atoms, o) <= 1 then
+    if paren and itemCount(atoms, o) <= 1 and hasPipe(atoms, o) then
+        { A union (`(A | B | C)`): lines break before a `|`, each as full as fits. }
+        var bar := o + 1  { where the last variant on the line so far starts }
+        while k <= c do
+            if k < c and atoms[k].close >= 0 then
+                k := atoms[k].close + 1
+                continue
+            if k < c and (k = bar or atoms[k].kind <> TokenKind.Pipe) then
+                k := k + 1
+                continue
+            { variants start..k; a line, if they no longer fit and an earlier one did }
+            if bar > start and flatWidth(atoms, from: start, stop: k) > budget then
+                newline(var w, depth + 1)
+                decide(var atoms, start, stop: bar, budget: budget)
+                renderSeq(var w, var atoms, start, stop: bar, depth: depth + 1)
+                start := bar
+            if k = c then
+                newline(var w, depth + 1)
+                decide(var atoms, start, stop: c, budget: budget)
+                renderSeq(var w, var atoms, start, stop: c, depth: depth + 1)
+                break
+            bar := k
+            k := k + 1
+    else if paren and itemCount(atoms, o) <= 1 then
         var clauses := atoms[o + 1].kind = TokenKind.KwFor  { until the `do` }
         while start < c do
             if k < c and atoms[k].close >= 0 then

@@ -605,6 +605,15 @@ type
 ```
 
 - Each variant is an existing type. Variant types in one union must be distinct.
+- A long union is parenthesized, so it can go over several lines (§2: lines continue
+  only inside brackets); `(A | B)` is a union, `(A, B)` an enum. The formatter breaks
+  it before `|`, each line as full as fits:
+  ```pascal
+  export Key = (
+      Character | Control | FunctionKey | Unknown | Enter | Escape | Backspace | Tab
+      | ArrowUp | ArrowDown | ArrowLeft | ArrowRight | Home | End | Delete
+  )
+  ```
 - A value of variant type converts implicitly to the union (`var s: Shape := Circle(r: 1.0)`).
   This is the only implicit conversion in the language.
 - The conversion reaches into list literals wherever a `List[Shape]` is expected, including
@@ -1983,7 +1992,8 @@ except for adding a trailing comma to a broken group and rewriting `else` + `if`
   line; otherwise the line stays long.
 - A parenthesized expression gets no trailing comma; without commas, it breaks before each
   `and` and `or` at its own level instead, and a `for` expression also before each `for`
-  clause after the first and before `do`.
+  clause after the first and before `do`. A parenthesized union (§4.7) breaks before
+  `|`, with as many variants on each line as fit.
 - A group stays broken if it ends with a trailing comma, holds a comment, or holds a broken
   group that isn't its last item (or any broken group, in a parenthesized expression with
   its own `and` or `or`). Formatting formatted code changes nothing. To keep a short list one item per line, end it with a
@@ -2336,6 +2346,7 @@ typeBody    = typeExpr NEWLINE
             | "(" {directive} IDENT { "," {directive} IDENT } ")" NEWLINE   (* enum *)
             | constExpr ".." constExpr NEWLINE                         (* subrange *)
             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE           (* union *)
+            | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE   (* union *)
             | ("record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
             | "trait" NEWLINE INDENT { field | signature NEWLINE } DEDENT ;
 field       = { directive } ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)

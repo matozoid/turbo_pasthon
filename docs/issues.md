@@ -419,9 +419,26 @@ typed constants and test helpers (`byteList`, `bs`, `ks`).
   the generic parameters (`T = Byte` from `bs`); then each literal takes its
   parameter's type. That covers `f([1, 2])` and `add(var bs, 61)`.
 
+### #63 `Array[T, N]` in C memory
+
+language · reported 2026-12-06, while writing `Terminal` (#42) and for #32
+
+An `Array` field in a C record (`c_cc: Array[Byte, 32]` in `termios`) and an `Array`
+local passed with `addr` are `E0990` ("Array[...] in C memory is not supported by the
+code generator yet"), and a local `Array[CInt, 2]` can't go to `pipe` (`E0901`).
+C structs are full of fixed arrays; `Terminal` uses raw `UInt64` words instead, and
+`Cairo`'s dash lengths (#32) want an `Array[Real, 64]`. Lay an `Array` out inline, as C
+does, in C records and for `addr`.
+
+- Decided (2026-12-07): an `Array` is laid out inline in C records, and `addr(var a)` on
+  an `Array` gives a `Ptr[T]` to its first element, in unsafe code only, as for a
+  record. No implicit decay to a pointer. Then `Terminal` and `Cairo` drop their words.
+
+## Closed
+
 ### #61 A union over several lines
 
-language · reported 2026-12-06, while writing `Terminal` (#42)
+language · reported 2026-12-06, while writing `Terminal` (#42) · fixed in COMMIT
 
 A union with many variants can't be broken over lines: a leading `|` on the next line
 is `E0041` ("unexpected indentation"), so `Terminal.Key` is one line of some 200
@@ -442,27 +459,11 @@ or with each variant on a line of its own after `=`, as the formatter breaks a l
   )
   ```
   Not taken: leading `|` lines without brackets, the only continuation outside them.
-
-### #63 `Array[T, N]` in C memory
-
-language · reported 2026-12-06, while writing `Terminal` (#42) and for #32
-
-An `Array` field in a C record (`c_cc: Array[Byte, 32]` in `termios`) and an `Array`
-local passed with `addr` are `E0990` ("Array[...] in C memory is not supported by the
-code generator yet"), and a local `Array[CInt, 2]` can't go to `pipe` (`E0901`).
-C structs are full of fixed arrays; `Terminal` uses raw `UInt64` words instead, and
-`Cairo`'s dash lengths (#32) want an `Array[Real, 64]`. Lay an `Array` out inline, as C
-does, in C records and for `addr`.
-
-- Decided (2026-12-07): an `Array` is laid out inline in C records, and `addr(var a)` on
-  an `Array` gives a `Ptr[T]` to its first element, in unsafe code only, as for a
-  record. No implicit decay to a pointer. Then `Terminal` and `Cairo` drop their words.
-
-## Closed
+- Done: `(A | B ...)` is a union, told from an enum by the `|` after its first type; the formatter fills lines, breaking before `|`. The long unions in std, lib and the compiler are broken so.
 
 ### #64 Two loop variables over a type of one's own
 
-language · reported 2026-12-06, while writing `Collections` (#40) · fixed in COMMIT
+language · reported 2026-12-06, while writing `Collections` (#40) · fixed in c8ef244
 
 `for k, v in m` needs a `Map` (`E0350`), so `SortedMap` can't be iterated so: it takes
 `for e in entries(m)`. Let a type whose iterator gives `Entry[K, V]` (or a `Pair`) take
