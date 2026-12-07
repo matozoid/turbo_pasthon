@@ -539,6 +539,29 @@ The full report, with file and line for each name, is in this session's transcri
 redo the review before starting, as names move. Several of these units are used by the
 compiler, so their renames wait for a release as #78 does.
 
+### #80 A long `uses` clause can't go over several lines
+
+language · reported 2026-12-07, did
+
+Since units can be in directories, a `uses` clause names a source for each unit of
+another directory, and gets long: did's `ModeSelect` has 31 units from 7 directories on
+one line of about 1400 characters. None of the ways to break it is accepted: a newline
+after a comma (`E0040` expected unit name, found end of line), a second `uses` (`E0044`
+at most once), or a parenthesized list (`E0040` found '('). SPEC §1 continues lines only
+inside `(` and `[`.
+
+Asked for: a way to write a `uses` clause over several lines, for instance continuing
+after a trailing comma, so that each source directory can have its line:
+
+```pascal
+uses Math, Strings,
+    GeoVector from "../geo", GeoGeom from "../geo",
+    OsmEntity from "../osm", OsmNode from "../osm"
+```
+
+A shorter form for several units of one source (`uses GeoVector, GeoGeom from "../geo"`
+meaning both) would shorten the lines too, but changes what the clause says now.
+
 ## Closed
 
 ### #70 Link static C libraries into the executable
