@@ -1014,8 +1014,67 @@ procedure branchCond(g: ref Em, e: Expr, fail: String)
                     own(g, b)
     condJump(g, e, fail: fail)
 
-procedure condJump(g: ref Em, e: Expr, fail: String)
+{ The comparison that holds when `op` doesn't. }
+function negatedCompare(op: String): String
+    case op of
+        "=": return "<>"
+        "<>": return "="
+        "<": return ">="
+        "<=": return ">"
+        ">": return "<="
+        else: return "<"
+
+{ The type a comparison `x` is made in, if it is of plain values that `cmp` compares:
+  integers of any size, characters, Booleans, enums and pointers. }
+function plainCompare(g: ref Em, x: Binary): Option[Type]
+    if not isCompare(x.op) then
+        return None
+    let t := typeOfExpr(g, x.left)
+    let r := typeOfExpr(g, x.right)
+    let plain := (ordinal(g, t) and ordinal(g, r)) or (isPointer(t) and isPointer(r))
+    if not plain or heldOp(g.env.checkers[g.f.file], t, "compare").isSome() then
+        return None
+    return Some(t)
+
+{ Jumps to `fail` unless the condition `e`, which binds no names, holds: a comparison
+  of plain values (`plainCompare`) as `cmp` and a jump, `and` as two such jumps, and
+  anything else as its Boolean value. }
+procedure jumpUnless(g: ref Em, e: Expr, fail: String)
     let a := g.a
+    if unparen(e) is Binary(b) then
+        if b.op = "and" then
+            jumpUnless(g, b.left, fail: fail)
+            if g.bad then
+                return
+            jumpUnless(g, b.right, fail: fail)
+            return
+        if plainCompare(g, b) is Some(t) then
+            coerce(g, b.left, t)
+            if g.bad then
+                return
+            if direct(g, b.right, t) then
+                loadDirect(g, b.right, t, r: Rcx)
+            else
+                push(a, Rax)
+                coerce(g, b.right, t)
+                if g.bad then
+                    return
+                mov(a, Rcx, Rax)
+                pop(a, Rax)
+            cmp(a, Rax, Rcx)
+            let op := negatedCompare(b.op)
+            if t = uint64T() or typeOfExpr(g, b.right) = uint64T() then
+                jcc(a, unsignedCC(op), label: fail)
+            else
+                jcc(a, compareCC(op), label: fail)
+            return
+    expr(g, e)
+    if g.bad then
+        return
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: fail)
+
+procedure condJump(g: ref Em, e: Expr, fail: String)
     case unparen(e) of
         IsExpr(x):
             isJump(g, x, fail: fail)
@@ -1029,11 +1088,7 @@ procedure condJump(g: ref Em, e: Expr, fail: String)
                 return
         else:
             pass
-    expr(g, e)
-    if g.bad then
-        return
-    testR(a, Rax, Rax)
-    jcc(a, "e", label: fail)
+    jumpUnless(g, e, fail: fail)
 
 { Evaluates `x`'s subject into its slot, jumps to `fail` unless it holds the variant,
   and binds the name to the variant's value (retained, owned by the branch's scope). }
@@ -2073,11 +2128,9 @@ procedure stmtHere(g: ref Em, s: Stmt)
                         return
                     leaveBranch(g, depth, fin: fin, fail: nxt)
                     continue
-                expr(g, b.cond)
+                jumpUnless(g, b.cond, fail: nxt)
                 if g.bad then
                     return
-                testR(a, Rax, Rax)
-                jcc(a, "e", label: nxt)
                 block(g, b.body)
                 if g.bad then
                     return
@@ -2092,11 +2145,9 @@ procedure stmtHere(g: ref Em, s: Stmt)
             let top := newLabel(a, "while")
             let fin := newLabel(a, "wend")
             label(a, top)
-            expr(g, x.cond)
+            jumpUnless(g, x.cond, fail: fin)
             if g.bad then
                 return
-            testR(a, Rax, Rax)
-            jcc(a, "e", label: fin)
             loop(g, x.body, fin, cont: top)
             if g.bad then
                 return
@@ -3337,11 +3388,7 @@ procedure exprHere(g: ref Em, e: Expr)
                 if binds(b.cond) then
                     branchCond(g, b.cond, fail: nxt)
                 else
-                    expr(g, b.cond)
-                    if g.bad then
-                        return
-                    testR(a, Rax, Rax)
-                    jcc(a, "e", label: nxt)
+                    jumpUnless(g, b.cond, fail: nxt)
                 if g.bad then
                     return
                 if x.hasElse then
@@ -3547,6 +3594,19 @@ procedure eIndex(g: ref Em, x: Index, e: Expr)
         return
     if not isList(t) then
         unsupported(g, x.span, "indexing {show(t)}")
+        return
+    if steadyPath(g, x.target, other: itemExpr(x.items[0])) then
+        { the list can't change while the index is computed: borrowed, so no retain and
+          release around the read }
+        expr(g, itemExpr(x.items[0]))
+        if g.bad then
+            return
+        mov(a, Rcx, Rax)
+        pathLoad(g, x.target)
+        element(g, Rax, Rcx, span: x.span)
+        load(a, Rax, Rax)
+        if managed(g, arg0(t)) then
+            retain(g)
         return
     expr(g, x.target)
     if g.bad then
@@ -4273,13 +4333,26 @@ procedure pointerArith(g: ref Em, x: Binary)
     expr(g, x.left)
     if g.bad then
         return
-    push(a, Rax)
-    expr(g, x.right)
-    if g.bad then
-        return
-    movImm(a, Rcx, value: size)
-    imul(a, Rcx, Rax)
-    pop(a, Rax)
+    let rt := typeOfExpr(g, x.right)
+    if direct(g, x.right, rt) then
+        loadDirect(g, x.right, rt, r: Rcx)
+    else
+        push(a, Rax)
+        expr(g, x.right)
+        if g.bad then
+            return
+        mov(a, Rcx, Rax)
+        pop(a, Rax)
+    var k := 0  { size = 2^k: a shift, or nothing for bytes }
+    while k < 6 and 1 shl k <> size do
+        k := k + 1
+    if k = 6 then
+        push(a, Rax)
+        movImm(a, Rax, value: size)
+        imul(a, Rcx, Rax)
+        pop(a, Rax)
+    else if k > 0 then
+        shlImm(a, Rcx, n: k)
     if x.op = "+" then
         add(a, Rax, Rcx)
     else
@@ -4332,8 +4405,7 @@ procedure divide(g: ref Em, op: String, t: Type, span: Span)
         bits := intBits(t)
         signed := intSigned(t)
     if not signed then
-        xor32(a, Rdx, Rdx)
-        divR(a, Rcx)
+        divide64(g, signed: false)
         if op = "mod" then
             mov(a, Rax, Rdx)
         return
@@ -4346,13 +4418,34 @@ procedure divide(g: ref Em, op: String, t: Type, span: Span)
         xor32(a, Rax, Rax)
     jmp(a, done)
     label(a, normal)
-    cqo(a)
-    idiv(a, Rcx)
+    divide64(g, signed: true)
     if op = "mod" then
         mov(a, Rax, Rdx)
     label(a, done)
     if bits < 64 then
         fit(g, t, span)  { MIN div -1 }
+
+{ rax := rax / rcx, rdx := the remainder. When both fit in 32 bits without a sign (the
+  usual case) a 32-bit `div` does it, which takes a fraction of the time of a 64-bit
+  `idiv` or `div`, as clang does it. }
+procedure divide64(g: ref Em, signed: Boolean)
+    let a := g.a
+    let wide := newLabel(a, "wide")
+    let done := newLabel(a, "divided")
+    mov(a, Rdx, Rax)
+    orR(a, Rdx, Rcx)
+    shrImm(a, Rdx, n: 32)
+    jcc(a, "ne", label: wide)
+    div32(a, Rcx)  { edx is 0 }
+    jmp(a, done)
+    label(a, wide)
+    if signed then
+        cqo(a)
+        idiv(a, Rcx)
+    else
+        xor32(a, Rdx, Rdx)
+        divR(a, Rcx)
+    label(a, done)
 
 { ---------------------------------------------------------------------- strings }
 
@@ -4837,6 +4930,21 @@ function borrowable(g: ref Em, e: Expr, m: Match): Boolean
                             if changes(g, sl.get().expr, s.id) then
                                 return false
                     return true
+                None:
+                    return false
+        else:
+            return false
+
+{ Whether `e` is a path (`isPath`, not through `ref`s) that computing `other` can't
+  change, so its value can be read after `other`, borrowed. }
+function steadyPath(g: ref Em, e: Expr, other: Expr): Boolean
+    if not isPath(g, e, throughRefs: false) then
+        return false
+    case pathRoot(e) of
+        Name(n):
+            case refSym(g, n.span) of
+                Some(s):
+                    return not changes(g, other, s.id)
                 None:
                     return false
         else:

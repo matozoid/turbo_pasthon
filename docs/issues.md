@@ -524,34 +524,6 @@ The full report, with file and line for each name, is in this session's transcri
 redo the review before starting, as names move. Several of these units are used by the
 compiler, so their renames wait for a release as #78 does.
 
-### #82 A loop over bytes costs about 245 instructions an iteration
-
-code generator · reported 2026-12-07, did
-
-Cairo's new `blur` (three box blurs, a running sum per line: per pixel and channel a
-`deref` read into a `List[Integer]`, two list reads, an add, a `div` and a `deref`
-write) takes 475 ms for a 940 by 720 surface, `--unchecked` 440 ms. Under callgrind a
-200 by 200 surface takes 235 million instructions for about a million steps of the
-inner loops, 71% of them in one routine (`boxLine`). C does the same in a few ms. In
-did the background's sharpness option blurs the imagery on every frame of the map, so
-it can't be used while panning.
-
-To see it:
-
-```
-program Bench
-uses IO, Time, Cairo
-let s := newSurface(940, 720, scale: 1)
-clear(s, $336699)
-let t0 := now()
-blur(s, 3.0)
-writeln("blur {toMillis(between(t0, now()))} ms")
-```
-
-Asked for: inner loops of integer arithmetic, list indexing and `deref` that compile
-to tight code (registers for the locals, no checks or calls per iteration that can be
-proved away).
-
 ### #84 After the next release: the formatter parenthesizes a long `uses` clause
 
 tooling · reported 2026-12-07, from #80
@@ -632,7 +604,55 @@ To decide when this starts:
 
 Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48.
 
+### #86 Locals in registers, and the rest of a tight inner loop
+
+code generator · reported 2026-12-07, from #82
+
+After #82 `Cairo.blur`'s inner loop is still about 110 instructions a step where C needs
+some 15: every local lives in the frame and is loaded and stored at each use, a binary
+operation whose right side isn't a constant or a variable pushes the left side and pops
+it back, constants are loaded into a register before they are used (`mov ecx, 4; imul
+rax, rcx`), and an element's address takes four instructions where a scaled-index load
+(`mov rax, [rax + rcx*8 + 32]`, which `X86` can't encode yet) is one. Bounds checks run
+on every read, also where the loop's range proves them.
+
+Asked for, in about this order of effect: Integer locals of a routine (or of its inner
+loops) in callee-saved registers; immediate forms for `+`, `-`, `*` and comparisons with
+constants; the right side computed first when the left is a variable or constant;
+scaled-index addressing for elements; bounds checks hoisted out of a counting loop when
+the index is the loop variable plus a constant. Measure with `blur` (#82's benchmark) and
+the compiler's own build time.
+
 ## Closed
+
+### #82 A loop over bytes costs about 245 instructions an iteration
+
+code generator · reported 2026-12-07, did · fixed in COMMIT
+
+Cairo's new `blur` (three box blurs, a running sum per line: per pixel and channel a
+`deref` read into a `List[Integer]`, two list reads, an add, a `div` and a `deref`
+write) takes 475 ms for a 940 by 720 surface, `--unchecked` 440 ms. Under callgrind a
+200 by 200 surface takes 235 million instructions for about a million steps of the
+inner loops, 71% of them in one routine (`boxLine`). C does the same in a few ms. In
+did the background's sharpness option blurs the imagery on every frame of the map, so
+it can't be used while panning.
+
+To see it:
+
+```
+program Bench
+uses IO, Time, Cairo
+let s := newSurface(940, 720, scale: 1)
+clear(s, $336699)
+let t0 := now()
+blur(s, 3.0)
+writeln("blur {toMillis(between(t0, now()))} ms")
+```
+
+Asked for: inner loops of integer arithmetic, list indexing and `deref` that compile
+to tight code (registers for the locals, no checks or calls per iteration that can be
+proved away).
+Three of the costs are gone. A list element read from a variable (or a field path of one) that the index can't change is read borrowed: no retain and release calls around it, which were two calls per read. A division whose operands both fit in 32 bits without a sign uses a 32-bit `div` after a quick check, as clang does; the 64-bit `idiv` was half the loop's time on an i5-6500. Conditions of `if`, `while` and `if` expressions that compare integers, characters, Booleans, enums or pointers are a `cmp` and a jump, `and` two jumps, without a Boolean in between; and `Ptr + n` scales by a shift, nothing for bytes. The issue's benchmark: 514 ms to about 270 ms (`--unchecked` 449 to about 260), and the 200 by 200 surface from 235 to 145 million instructions. Locals in registers and the rest are #86.
 
 ### #81 A unit named twice in a `uses` clause passes without a word
 
