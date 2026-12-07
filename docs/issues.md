@@ -402,9 +402,11 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
 
+## Closed
+
 ### #63 `Array[T, N]` in C memory
 
-language · reported 2026-12-06, while writing `Terminal` (#42) and for #32
+language · reported 2026-12-06, while writing `Terminal` (#42) and for #32 · fixed in COMMIT
 
 An `Array` field in a C record (`c_cc: Array[Byte, 32]` in `termios`) and an `Array`
 local passed with `addr` are `E0990` ("Array[...] in C memory is not supported by the
@@ -416,12 +418,11 @@ does, in C records and for `addr`.
 - Decided (2026-12-07): an `Array` is laid out inline in C records, and `addr(var a)` on
   an `Array` gives a `Ptr[T]` to its first element, in unsafe code only, as for a
   record. No implicit decay to a pointer. Then `Terminal` and `Cairo` drop their words.
-
-## Closed
+Done as decided, with one limit the decision didn't foresee: an `Array` variable keeps each element in an 8-byte word (a list block), not packed as in C, so `addr(var a)` on a variable is allowed only for 8-byte elements (`Integer`, `Real`, `UInt64`, pointers); other arrays go to C as a field of a C record (`E0901` says so). In C memory an `Array` is laid out as C does (`cLayout`, and `cLeaves` for the System V classes); its elements are read and written in place with a bounds check (`P0001`), a whole one is copied between the packed bytes and an `Array` value, and `addr(var r.arr)` gives a `Ptr[T]` to its first element. New `filled(x)` in System makes an `Array` of copies of `x`, its length from the expected type; for that, an argument of a call with a single candidate now gets its parameter's type as a hint (`Termios(..., cc: filled(0))`). LibC's `Termios` is glibc's struct (`line`, `cc: Array[UInt8, 32]`, `ispeed`, `ospeed`) and Terminal sets `cc[VMin]` and `cc[VTime]`; Cairo's dash lengths are an `Array[Real, 64]` (the two stand-in records are gone); a new LibC `PipeEnds` record replaces Sources' `UInt64` for `pipe`. SPEC §4.13, §10.5. Case `build.c-arrays` (valgrind).
 
 ### #60 A list literal argument takes its element type from the parameter
 
-language · reported 2026-12-06, while writing the std units of #35 to #44 · fixed in COMMIT
+language · reported 2026-12-06, while writing the std units of #35 to #44 · fixed in fe24b64
 
 `f([1, 2])` with `f(xs: List[Byte])` is `E0300` ("expected List[Byte], found
 List[Integer]"), and `add(var bs, 61)` with `bs: List[Byte]` finds no overload

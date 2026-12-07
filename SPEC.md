@@ -512,7 +512,7 @@ operator procedure set(var g: Grid, x, y: Integer, value: Integer)
 
 | Type | Semantics |
 |---|---|
-| `Array[T, N]` | fixed length `N` (compile-time constant), inline value, C-compatible |
+| `Array[T, N]` | fixed length `N` (compile-time constant), a value, C-compatible inside C records (§10.5); `filled(x)` makes one |
 | `List[T]` | growable, 0-based |
 | `Map[K, V]` | hash map in insertion order; `K` must satisfy `Hashable` |
 | `Set[T]` | hash set; `T` must satisfy `Hashable` |
@@ -794,7 +794,11 @@ Available from the `C` unit:
 `addr(var x): Ptr[T]` gives the address of a variable, or of a field of a C record in one
 (§10.5). It is allowed only inside `unsafe` functions, and only for C-compatible types
 (§10.1). The pointer is valid while the variable is in scope and not reassigned (assigning
-a C record variable may move its bytes).
+a C record variable may move its bytes). Of an `Array[T, N]` it gives a `Ptr[T]` to the
+first element, as C passes arrays: `pipe(addr(var p.ends))`. An `Array` variable keeps
+each element in an 8-byte word, so it may go to C this way only if `T` is 8 bytes in C
+(`Integer`, `Int64`, `UInt64`, `Real`, pointers); other arrays go to C as a field of a C
+record (`E0901`).
 
 Sized integers (`Int8` … `UInt64`) are checked like `Integer`: arithmetic that leaves the
 type's range panics (`P0002`) in checked builds and wraps in `--unchecked` ones. Conversions
@@ -1628,6 +1632,11 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 
 - Fields must be C-compatible (§10.1): no `String`, unions, `ref`, `List`, or Pasthon
   records. Fields have no defaults and are all exported.
+- An `Array[T, N]` field is `N` elements one after another, as a C array is: `c_cc` of
+  `struct termios` is `cc: Array[UInt8, 32]`. Its elements are read and changed in place
+  (`t.cc[VMin] := 1`, panicking `P0001` outside it); read whole, it is an `Array` value.
+  `filled(x)` makes an `Array` of copies of `x`, its length from the expected type
+  (`Termios(..., cc: filled(0), ...)`).
 - Outside `unsafe`, a C record is used like any record: construction, field access, `=`.
   Assignment copies the bytes.
 - Only C records can be passed to C by value or through `Ptr[T]`.
@@ -1828,7 +1837,7 @@ test "largest of empty list is None"
 
 | Unit | Contents |
 |---|---|
-| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `add`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `ord`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
+| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `ord`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
 | `IO` | `write`, `writeln` (standard output), `writeErr`, `writelnErr` (standard error), `readln(): Option[String]`, `read(count): Option[String]` (exactly `count` bytes, `None` if the input ends first); files: `open` (reading), `create(path, mode := $1A4)` (octal 644) (writing; creates or empties), `close`, `readAll`, `readBytes`, `writeAll`, `writeBytes`, `writeRaw(f, data, count)` (bytes that C gave) returning `Result[_, String]` with C's error message. A `File` closes when its last reference goes away. Written in Pasthon on libc's `open`, `read`, `write`, `close` |
 | `Strings` | `bytes`, `fromBytes` (invalid UTF-8 becomes U+FFFD), `charCount`, `byteLen`, `slice`, `pos` (byte offsets), `split`, `join`, `trim`, `replace`, `startsWith`, `endsWith`, `parseInt`, `parseReal` (`[+-]digits[.digits][(e|E)[+-]digits]`), `repeated(s, count)`, `upperCase`/`lowerCase` of a `String` or a `Char` (ASCII letters only), `isDigit`, `isHexDigit`, `isLetter`, `isLetterOrDigit`, `isUpper`, `isLower` (ASCII) and `isWhiteSpace` of a `Char`, `lines` (split at `\n` or `\r\n`; a break at the end starts no line), `hexStr(n, digits := 1)` and `binStr(n, digits := 1)` (upper case, zero-padded, `-` for negatives), `globMatch(text, pattern)` (the whole text; `*`, `?`, `[a-z]`, `[!...]`). `split` and `replace` require a non-empty separator. Written in Pasthon on libc's `memmem`, `memcpy`, `strtod` and `snprintf`, except `charCount`, `byteLen`, `slice` and `startsWith` (compiler intrinsics) |
 | `Math` | `Pi`, `sqrt`, `sin`, `cos`, `abs`, `floor`, `ceil`. Written in Pasthon on libm |
@@ -2523,7 +2532,7 @@ already has a lexical error are not reported.
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
-| `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument; §10.1) |
+| `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument, `addr` of an `Array` variable of elements C doesn't keep in 8 bytes; §10.1) |
 | `E0902` | unsafe operation outside an `unsafe` routine (§10.4) |
 | `E0903` | invalid declaration in an external block's `type` section (§10.5) |
 | `E0904` | `cast` between types other than pointers and integers (§10.4) |

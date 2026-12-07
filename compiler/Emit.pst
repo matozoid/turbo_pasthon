@@ -2787,6 +2787,8 @@ function isCPlace(g: ref Em, e: Expr): Boolean
             return isPtr(typeOfExpr(g, d.target))
         FieldAccess(fa):
             return isCRecord(g, unboxed(typeOfExpr(g, fa.target)))
+        Index(ix):  { an element of an `Array` in C memory }
+            return arrayCount(typeOfExpr(g, ix.target)) >= 0 and isCPlace(g, ix.target)
         else:
             return false
 
@@ -2810,6 +2812,23 @@ procedure cplace(g: ref Em, e0: Expr)
                 if g.bad then
                     return
                 addImm(a, Rax, value: off)
+                return
+        Index(ix):
+            let tt := typeOfExpr(g, ix.target)
+            if arrayCount(tt) >= 0 and isCPlace(g, ix.target) then
+                expr(g, itemExpr(ix.items[0]))
+                if g.bad then
+                    return
+                push(a, Rax)
+                cplace(g, ix.target)
+                if g.bad then
+                    return
+                pop(a, Rcx)
+                cmpImm(a, Rcx, value: arrayCount(tt))
+                jcc(a, "ae", label: panic(g, "P0001", "index out of bounds", span: ix.span))  { also < 0 }
+                movImm(a, Rdx, value: cLayout(g, arg0(tt), ix.span).size)
+                imul(a, Rcx, Rdx)
+                add(a, Rax, Rcx)
                 return
         else:
             pass
@@ -2862,8 +2881,17 @@ function cLayout(g: ref Em, t: Type, span: Span): CStruct
         return cSize(4, al: 4)
     if isCRecord(g, t) then
         return cStruct(g, t, span)
+    if arrayCount(t) >= 0 then  { its elements one after another, as in C }
+        let e := cLayout(g, arg0(t), span)
+        return cSize(arrayCount(t) * e.size, al: e.align)
     unsupported(g, span, "{show(t)} in C memory")
     return cSize(8, al: 8)
+
+{ The length of `t` if it is an `Array`, else -1. }
+function arrayCount(t: Type): Integer
+    if isBuiltin(t, "Array") and argsOf(t)[1] is ConstT(n) and n.isInt then
+        return n.value
+    return -1
 
 { The fields of C record `t` with their offsets, its size and alignment. }
 function cStruct(g: ref Em, t: Type, span: Span): CStruct
@@ -2892,16 +2920,26 @@ function cOffset(g: ref Em, t: Type, name: String, span: Span): Integer
 function cLeaves(g: ref Em, t: Type, span: Span): List[CField]
     var out: List[CField] := []
     for f in cStruct(g, t, span).fields do
-        if isCRecord(g, f.ty) then
-            for inner in cLeaves(g, f.ty, span) do
-                add(var out, CField(
-                    name: inner.name,
-                    ty: inner.ty,
-                    offset: f.offset + inner.offset,
-                ))
-        else
-            add(var out, f)
+        addLeaves(g, var out, f, span)
     return out
+
+{ Adds field `f` to `out`, or the fields of a C record or the elements of an `Array` in
+  it, each at its offset. }
+procedure addLeaves(g: ref Em, var out: List[CField], f: CField, span: Span)
+    if isCRecord(g, f.ty) then
+        for inner in cLeaves(g, f.ty, span) do
+            add(var out, CField(name: inner.name, ty: inner.ty, offset: f.offset + inner.offset))
+    else if arrayCount(f.ty) >= 0 then
+        let size := cLayout(g, arg0(f.ty), span).size
+        for i := 0 to arrayCount(f.ty) - 1 do
+            addLeaves(
+                g,
+                var out,
+                CField(name: f.name, ty: arg0(f.ty), offset: f.offset + i * size),
+                span,
+            )
+    else
+        add(var out, f)
 
 { The descriptor kind of each word of C record `t`: 2 for a `Real`, and for words holding
   `Real32`s 3 (in the low half), 4 (in the high half) or 5 (in both), so `=` compares
@@ -2980,8 +3018,91 @@ procedure loadC(g: ref Em, t: Type, span: Span)
         ccall(g, "memcpy")
         pop(a, Rax)
         addImm(a, Rsp, value: 8)
+    else if arrayCount(t) >= 0 then
+        cArrayLoad(g, t, span)
     else
         unsupported(g, span, "reading {show(t)} from C memory")
+
+{ rax := a new `Array` `t` (owned) with the elements of the C array at address rax. }
+procedure cArrayLoad(g: ref Em, t: Type, span: Span)
+    let a := g.a
+    let et := arg0(t)
+    let size := cLayout(g, et, span).size
+    let top := newLabel(a, "ca")
+    let done := newLabel(a, "ca")
+    push(a, Rax)  { [rsp+16] the C array }
+    leaData(a, Rdi, label: listDesc(g, t))
+    movImm(a, Rsi, value: arrayCount(t))
+    callRuntime(g, "rt_list_new")
+    push(a, Rax)  { [rsp+8] the list }
+    movImm(a, Rax, value: 0)
+    push(a, Rax)  { [rsp] the index }
+    label(a, top)
+    load(a, Rcx, Rsp, disp: 0)
+    cmpImm(a, Rcx, value: arrayCount(t))
+    jcc(a, "ge", label: done)
+    mov(a, Rax, Rcx)
+    movImm(a, Rdx, value: size)
+    imul(a, Rax, Rdx)
+    load(a, Rdx, Rsp, disp: 16)
+    add(a, Rax, Rdx)
+    loadC(g, et, span)
+    if g.bad then
+        return
+    load(a, Rcx, Rsp, disp: 0)
+    load(a, Rdx, Rsp, disp: 8)
+    shlImm(a, Rcx, n: 3)
+    add(a, Rdx, Rcx)
+    store(a, Rdx, disp: Elems, src: Rax)
+    load(a, Rcx, Rsp, disp: 0)
+    incR(a, Rcx)
+    store(a, Rsp, disp: 0, src: Rcx)
+    jmp(a, top)
+    label(a, done)
+    addImm(a, Rsp, value: 8)
+    pop(a, Rax)
+    addImm(a, Rsp, value: 8)
+
+{ Stores the owned `Array` rcx of type `t` into the C array at address rax. }
+procedure cArrayStore(g: ref Em, t: Type, span: Span)
+    let a := g.a
+    let et := arg0(t)
+    let size := cLayout(g, et, span).size
+    let top := newLabel(a, "cs")
+    let done := newLabel(a, "cs")
+    push(a, Rcx)  { [rsp+16] the list }
+    push(a, Rax)  { [rsp+8] the C array }
+    movImm(a, Rax, value: 0)
+    push(a, Rax)  { [rsp] the index }
+    label(a, top)
+    load(a, Rcx, Rsp, disp: 0)
+    cmpImm(a, Rcx, value: arrayCount(t))
+    jcc(a, "ge", label: done)
+    load(a, Rdx, Rsp, disp: 16)
+    mov(a, Rax, Rcx)
+    shlImm(a, Rax, n: 3)
+    add(a, Rax, Rdx)
+    load(a, Rax, Rax, disp: Elems)  { the element, borrowed }
+    if managed(g, et) then
+        retain(g)  { storeC takes it }
+    mov(a, R8, Rax)
+    mov(a, Rax, Rcx)
+    movImm(a, Rdx, value: size)
+    imul(a, Rax, Rdx)
+    load(a, Rdx, Rsp, disp: 8)
+    add(a, Rax, Rdx)
+    mov(a, Rcx, R8)
+    storeC(g, et, span)
+    if g.bad then
+        return
+    load(a, Rcx, Rsp, disp: 0)
+    incR(a, Rcx)
+    store(a, Rsp, disp: 0, src: Rcx)
+    jmp(a, top)
+    label(a, done)
+    addImm(a, Rsp, value: 16)
+    pop(a, Rdi)
+    release(g, Rdi)
 
 { Stores the owned value rcx of type `t` in C memory at address rax. }
 procedure storeC(g: ref Em, t: Type, span: Span)
@@ -3001,6 +3122,8 @@ procedure storeC(g: ref Em, t: Type, span: Span)
         movImm(a, Rdx, value: cLayout(g, t, span).size)
         ccall(g, "memcpy")
         drop(g, 1)
+    else if arrayCount(t) >= 0 then
+        cArrayStore(g, t, span)
     else
         unsupported(g, span, "writing {show(t)} to C memory")
 
@@ -3281,6 +3404,12 @@ procedure eIndex(g: ref Em, x: Index, e: Expr)
     let t := typeOfExpr(g, x.target)
     if isMap(g.env, t) then
         mapValue(g, x, t)
+        return
+    if isCPlace(g, e) then  { an element of an `Array` in C memory }
+        cplace(g, e)
+        if g.bad then
+            return
+        loadC(g, typeOfExpr(g, e), x.span)
         return
     if not isList(t) then
         unsupported(g, x.span, "indexing {show(t)}")
@@ -5429,6 +5558,30 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
             jcc(a, "b", label: fin)
             decR(a, Rax)
             label(a, fin)
+    else if sysU and n = "filled" then
+        let t := typeOfExpr(g, c)
+        let count := arrayCount(t)
+        expr(g, args[0])
+        if g.bad then
+            return
+        save(g, arg0(t))  { the value, owned }
+        leaData(a, Rdi, label: listDesc(g, t))
+        movImm(a, Rsi, value: count)
+        callRuntime(g, "rt_list_new")
+        pop(a, Rcx)
+        let mg := managed(g, arg0(t))
+        for i := 0 to count - 1 do  { each element a reference of its own, the last the value's }
+            store(a, Rax, disp: Elems + 8 * i, src: Rcx)
+            if mg and i < count - 1 then
+                push(a, Rax)
+                mov(a, Rax, Rcx)
+                retain(g)
+                mov(a, Rcx, Rax)
+                pop(a, Rax)
+        if count = 0 and mg then
+            push(a, Rax)
+            release(g, Rcx)
+            pop(a, Rax)
     else if sysU and n = "halt" then
         expr(g, args[0])
         if g.bad then
@@ -5680,6 +5833,13 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         let place := unparen(args[0])
         if isCRecord(g, typeOfExpr(g, place)) or isCPlace(g, place) then
             cplace(g, place)
+        else if arrayCount(typeOfExpr(g, place)) >= 0 then  { its first element, made unique }
+            address(g, place)
+            if g.bad then
+                return
+            mov(a, Rdi, Rax)
+            callRuntime(g, "rt_unique")
+            addImm(a, Rax, value: Elems)
         else
             address(g, place)
     else if (n = "byteLen" or n = "charCount") and (sysU or u = "Strings") then

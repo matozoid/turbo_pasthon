@@ -4440,8 +4440,7 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
         requireUnsafe(tc, e.span, "'fromHandle'")
     if s0.isExtern and s0.unitName = "C" and s0.name = "addr" then
         let t := call(tc, request(e, name, candidates(tc, syms), explicit, expected, Some(span)))
-        addr(tc, e, t)
-        return t
+        return addr(tc, e, t)
     if isRoutine(s0.kind) then
         return call(tc, request(e, name, candidates(tc, syms), explicit, expected, Some(span)))
     let ct := asValue(tc, symValue(tc, syms, span, noType()), callee)
@@ -4473,14 +4472,44 @@ function cast(tc: ref TC, e: Call, explicit: Option[List[Type]]): Type
         )
     return target
 
-{ `addr(var x)`: the address of a variable, or of a field of a C record in one. }
-procedure addr(tc: ref TC, e: Call, t: Type)
+{ `addr(var x)`: the address of a variable, or of a field of a C record in one; of an
+  `Array`, a `Ptr` to its first element. }
+function addr(tc: ref TC, e: Call, t: Type): Type
     requireUnsafe(tc, e.span, "'addr'")
     if length(e.args) <> 1 or hasError(t) then
-        return
+        return t
     let arg := e.args[0].value
-    if not cCompatible(tc, argsOf(t)[0], exprSpan(arg), false) then
-        return
+    let target := argsOf(t)[0]
+    if isBuiltin(target, "Array") then
+        let elem := argsOf(target)[0]
+        if not cCompatible(tc, elem, exprSpan(arg), true) then
+            return t
+        { An `Array` variable holds a word per element; C sees that only for 8-byte ones. }
+        if unparen(arg) is Name(_) and not wordSized(tc, elem) then
+            fail(
+                tc,
+                exprSpan(arg),
+                "E0901",
+                "an Array variable keeps each element in 8 bytes, so C reads it only for 8-byte elements, not {show(elem)}; make it a field of a C record and take 'addr' of that field",
+            )
+            return builtin("Ptr", [elem])
+        addrPlace(tc, arg)
+        return builtin("Ptr", [elem])
+    if not cCompatible(tc, target, exprSpan(arg), false) then
+        return t
+    addrPlace(tc, arg)
+    return t
+
+{ Whether C sees a value of type `t` as one 8-byte word, as an `Array` variable keeps
+  it: `Integer`, `Int64`, `UInt64`, `Real` and pointers. }
+function wordSized(tc: ref TC, t: Type): Boolean
+    let b := base(tc.env, t)
+    if b is PrimT(name) then
+        return name in ["Int64", "UInt64", "Real64", "Pointer", "CString"]
+    return isBuiltin(b, "Ptr")
+
+{ E0905 unless `arg`, given to `addr`, is a variable or a field of a C record in one. }
+procedure addrPlace(tc: ref TC, arg: Expr)
     var place := arg
     var going := true
     while going do
@@ -4732,9 +4761,34 @@ function flex(tc: ref TC, v: Expr): Type
                 return OverloadsT(syms: r.targets)
     return noType()
 
-function prepare(tc: ref TC, args: List[Arg]): List[CArg]
-    var out: List[CArg] := []
+{ For a call with one candidate, the type each of `args` (after `pos` others) is
+  given to, as a hint for its type (`Fds(fds: filled(0))`): its parameter's, by name or
+  place, unless that has the candidate's type parameters in it. }
+function argHints(c: Cand, args: List[Arg], pos: Integer): List[Type]
+    var out: List[Type] := []
+    let ps := c.sig.params
+    let vars := setOf(c.sig.tparams)
     for a in args do
+        var t := noType()
+        if a.name is Some(n) then
+            for p in ps do
+                if p.name = n.name and not p.varargs then
+                    t := p.ty
+        else
+            if pos < length(ps) and not ps[pos].varargs then
+                t := ps[pos].ty
+            pos := pos + 1
+        t := subst(t, c.pre)
+        if mentions(t, vars) then
+            t := noType()
+        add(var out, t)
+    return out
+
+function prepare(tc: ref TC, args: List[Arg], hints: List[Type] := []): List[CArg]
+    var out: List[CArg] := []
+    var i := -1
+    for a in args do
+        i := i + 1
         var f := flex(tc, a.value)
         var t := noType()
         var items: List[Type] := []
@@ -4751,7 +4805,7 @@ function prepare(tc: ref TC, args: List[Arg]): List[CArg]
                         tc.types[exprId(a.value)] := t
             else:
                 if not known(f) then
-                    t := value(tc, a.value, noType())
+                    t := value(tc, a.value, if i < length(hints) then hints[i] else noType())
         add(var out, CArg(
             span: a.span,
             name: a.name,
@@ -4832,7 +4886,10 @@ function call(tc: ref TC, req: CallReq): Type
         add(var rest, req.e.args[i])
     for a in req.given do
         add(var args, a)
-    for a in prepare(tc, rest) do
+    var hints: List[Type] := []
+    if length(req.cands) = 1 then
+        hints := argHints(req.cands[0], rest, pos: length(args))
+    for a in prepare(tc, rest, hints: hints) do
         add(var args, a)
     var matches: List[Match] := []
     var fails: List[Fail] := []
