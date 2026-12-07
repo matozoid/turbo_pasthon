@@ -458,9 +458,11 @@ does, in C records and for `addr`.
   an `Array` gives a `Ptr[T]` to its first element, in unsafe code only, as for a
   record. No implicit decay to a pointer. Then `Terminal` and `Cairo` drop their words.
 
+## Closed
+
 ### #64 Two loop variables over a type of one's own
 
-language · reported 2026-12-06, while writing `Collections` (#40)
+language · reported 2026-12-06, while writing `Collections` (#40) · fixed in COMMIT
 
 `for k, v in m` needs a `Map` (`E0350`), so `SortedMap` can't be iterated so: it takes
 `for e in entries(m)`. Let a type whose iterator gives `Entry[K, V]` (or a `Pair`) take
@@ -468,12 +470,11 @@ two loop variables too.
 
 - Decided (2026-12-07): `for k, v in x` takes apart the `Entry[K, V]` that `x`'s
   iterator gives, whatever `x`'s type; `Map` already does so. Nothing new to declare.
-
-## Closed
+- Done: two loop variables take apart the Entry items of `entries(x)` when a visible `entries` takes `x` (so `SortedMap`, whose own iterator gives keys as `Map`'s does, works like `Map`), else of `x`'s own items (a `List[Entry[K, V]]`, an iterator).
 
 ### #65 `List[T]` is `Hashable` when `T` is
 
-language · reported 2026-12-06, while writing `Numbers` (#41) · fixed in COMMIT
+language · reported 2026-12-06, while writing `Numbers` (#41) · fixed in 9cbcaf9
 
 `combine(var h, xs)` on a `List[Integer]` is `E0700`, so `BigInt`'s `hash` feeds its
 limbs one by one. Lists (and `Option`, `Pair`) of hashable values should be hashable,

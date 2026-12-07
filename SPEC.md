@@ -814,8 +814,10 @@ type
 - `List`, `Array`, `String` (chars) and enum types (`for c in Color do`, all members in
   order) are iterated directly by the compiler, without `iter`. `Map`, `Set` and
   `BitSet` have an `iter` in System: a map's yields its keys, a set's its elements.
-- `for k, v in m do` works on `Map`: it iterates `entries(m)`, which yields
-  `Entry[K, V]` (fields `key`, `value`) and binds the two fields.
+- `for k, v in x do` binds the two fields of `Entry[K, V]` items (`key`, `value`): those
+  of `entries(x)` if a visible `entries` takes `x` (`Map`, `SortedMap`), else those
+  `x` gives itself (a `List[Entry[K, V]]`, an iterator of entries). Other items are
+  `E0350`.
 - **Snapshot semantics.** An iterator holds its own copy of the collection. With
   copy-on-write (§4.6) this is O(1). Mutating the collection inside the loop copies the
   buffer, and the loop keeps iterating the original contents. Iterators never dangle and

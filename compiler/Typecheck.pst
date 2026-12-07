@@ -2720,35 +2720,60 @@ function elements(tc: ref TC, t0: Type, n: Integer, e: Expr): List[Type]
         if n = 2 then
             return args
         return [args[0]]
+    var item := oneElement(tc, t)
     if n = 2 then
+        if madeItem(tc, t, routine: "entries") is Some(x) then
+            item := Some(x)
+    if item.isNone() then
         fail(
             tc,
             exprSpan(e),
             "E0350",
-            "two loop variables ('for k, v in m') need a Map, not {show(t)}",
+            "can't iterate over {show(t)}: it isn't a List, Array, Set, Map, String, enum, or iterator, and no 'iter' function takes it",
         )
         return bad
+    if n = 2 then
+        if entryParts(tc.env, item.get()) is Some(kv) then
+            return kv
+        fail(
+            tc,
+            exprSpan(e),
+            "E0350",
+            "two loop variables ('for k, v in x') need Entry[K, V] items, from 'entries(x)' or x's iterator, and {show(t)} gives {show(item.get())}",
+        )
+        return bad
+    return [item.get()]
+
+{ The key and value types of `t` if it is System's `Entry[K, V]`, which two loop
+  variables take apart. }
+export function entryParts(env: ref Env, t: Type): Option[List[Type]]
+    if namedSym(t) is Some(s) and sys(env, "Entry") is Some(entry) and s = entry then
+        return Some(argsOf(t))
+    return None
+
+{ What one loop variable over `t` gets: a list's or array's element, a string's
+  characters, or what `t`'s iterator, or the one an `iter` function makes of it, gives. }
+function oneElement(tc: ref TC, t: Type): Option[Type]
     if isBuiltin(t, "List") or isBuiltin(t, "Array") then
-        return [argsOf(t)[0]]
+        return Some(argsOf(t)[0])
     if t = stringT() then
-        return [charT()]
+        return Some(charT())
     if iteratorItem(tc, t) is Some(x) then
-        return [x]
-    for f in visibleRoutines(tc, "iter") do
+        return Some(x)
+    return madeItem(tc, t, routine: "iter")
+
+{ What the iterator that a visible one-parameter `routine` (`iter`, `entries`) makes of
+  `t` gives. }
+function madeItem(tc: ref TC, t: Type, routine: String): Option[Type]
+    for f in visibleRoutines(tc, routine) do
         let fs := sig(tc.env, f)
         if length(fs.params) <> 1 or isSignatureNode(f) then
             continue
         var sf: Subst := [:]
         if unify(fs.params[0].ty, t, var sf, setOf(fs.tparams)) then
             if iteratorItem(tc, subst(fs.result, sf)) is Some(x) then
-                return [x]
-    fail(
-        tc,
-        exprSpan(e),
-        "E0350",
-        "can't iterate over {show(t)}: it isn't a List, Array, Set, Map, String, enum, or iterator, and no 'iter' function takes it",
-    )
-    return bad
+                return Some(x)
+    return None
 
 export function iteratorItem(tc: ref TC, t: Type): Option[Type]
     let it := sys(tc.env, "Iterator")
