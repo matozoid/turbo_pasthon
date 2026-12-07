@@ -627,7 +627,7 @@ the compiler's own build time.
 
 ### #82 A loop over bytes costs about 245 instructions an iteration
 
-code generator · reported 2026-12-07, did · fixed in COMMIT
+code generator · reported 2026-12-07, did · fixed in e6e595d
 
 Cairo's new `blur` (three box blurs, a running sum per line: per pixel and channel a
 `deref` read into a `List[Integer]`, two list reads, an add, a `div` and a `deref`
