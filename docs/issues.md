@@ -530,11 +530,55 @@ UNC paths (`\\server\share`) and `\\?\` paths. Give `Paths` a `Paths.windows.pst
 the same API and Windows' rules, and decide whether a program can also handle the
 other platform's paths (`Paths.posix` on Windows), as tools that read archives need.
 
+### #79 Naming across std and lib is inconsistent
+
+library, language · reported 2026-12-07, by a review the user asked for
+
+A review of every exported name in std and lib (2026-12-07). The spec has no rule on
+abbreviations, constructors or changed copies (§2.5 covers only case), so most of this
+is judgment; the first step is to write those rules, then rename. The findings, most
+important first:
+
+- **Time contradicts SPEC §4.4:** `compare(a, b): Integer`, `plus`, `minus`, `times` and
+  `contains` aren't `operator` routines, so `a + d` and `a < b` don't work on its values,
+  and `compare` means two things in std (Numbers returns `Order`). `DateTime` is the
+  zoned type, but `dateTime(...)` and `parseDateTime` give a `LocalDateTime`
+  (`parseZoned` gives a `DateTime`); Toml's `asDate`/`asTime` are local types too.
+- **Missing rules in §2.5:** full words (`byteLen`, `parseInt`, `sep:` in
+  `split`/`join` against `separator` in Csv, `hexStr`/`binStr` against
+  `Encoding.toHex`); constructors named after their type (`newCrc32` in Hashes,
+  `newNet`, `newSurface`, `newUi` in lib, `reader()` in Xml and Csv beside
+  `xmlWriter()`; `randomize()` returns a `Generator`); a changed copy as a participle
+  (`normalized`, `repeated`, `filled`, but `Paths.normalize`).
+- **Bytes and text:** `read`/`readAll`/`readBytes` mean different things in `IO`,
+  `Net`, `Binary` and `Zlib`; `timeout` is seconds in `OS.runFor` and milliseconds
+  elsewhere; "at offset N" in errors counts characters in Json, Url and Time but bytes
+  in Encoding, Binary and Regex, while `slice` takes bytes.
+- **Clashing type names:** `Toml.Entry` and `Archive.Entry` against `System.Entry`;
+  `Archive.Reader`, `Writer`, `Entries` and `Zlib.Format` unprefixed; `Xml.Attribute`,
+  `Event`, `Text` against `Terminal.Attribute` and `Gtk.Event`. Form and query pairs are
+  `Url.QueryParam` in one unit and `Pair[String, String]` in another, where
+  `System.Entry` would do.
+- **Duplicates and lone exceptions:** `OS.exit` beside `halt`; `SortedMap.put` and
+  `hasKey` beside no `[]` operators; `Net.parseAddress` returns `Option` where every
+  other `parse` returns `Result`, and `Url.parseQuery` can't fail; `Gtk.getText` (the
+  only `get...`); `Json.JBool` beside `TBoolean`; `Cairo.writePng` and `Gtk.snapshot`
+  return `Boolean` and `Gtk.loadImage`/`newUi` an `Option` where std uses
+  `Result[_, String]`; `Zlib.crc32` returns `Integer` and `Hashes.crc32` a `UInt32`;
+  `Archive`'s `perm` against `mode` in `IO` and `OS`; `Curl.active` is a count;
+  `Cairo.clear` fills while `Gtk.clear` empties; `Regex.replace`'s `template` against
+  `replacement`; `toText` in the libraries against `toString` in std (`"{j}"` then
+  doesn't work).
+
+The full report, with file and line for each name, is in this session's transcript;
+redo the review before starting, as names move. Several of these units are used by the
+compiler, so their renames wait for a release as #78 does.
+
 ## Closed
 
 ### #71 Investigate: which std units every platform can have
 
-language, library · request · reported 2026-12-07 by the user · fixed in COMMIT
+language, library · request · reported 2026-12-07 by the user · fixed in f55c974
 
 std is written for Linux with glibc: LibC's records are glibc's, the runtime calls GNU
 functions (`dprintf`, `strverscmp`, `newlocale`/`uselocale`, `sigaltstack`), and units
