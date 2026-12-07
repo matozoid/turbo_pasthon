@@ -454,7 +454,7 @@ below is its own decision, with phase 1's code to judge it by:
 
 ### #33 Reflection: a generator first, then the language support it shows is needed
 
-language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06 · fixed in COMMIT
+language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06 · fixed in bdc632f
 
 A program asks at run time which types and routines a unit has, and reads and builds
 values of them by name. It has to fit every probable use, not only did's:
