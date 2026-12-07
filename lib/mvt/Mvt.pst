@@ -1,0 +1,342 @@
+unit Mvt
+
+{ Mapbox vector tiles (the Mapbox Vector Tile specification 2.1): the layers of a tile,
+  each with its features, their properties and their geometry, read from the protobuf
+  bytes. `lonLat` places a point of a tile `z/x/y` on the earth (Web Mercator), as
+  vector-tile-js's `toGeoJSON` does; `rings` sorts a polygon's rings into polygons by
+  their winding, as its `classifyRings` does.
+
+  A property's value is kept as text: a string as it is, a number as the shortest text
+  that reads back the same (an integer without a point), a boolean as `true` or
+  `false`. Unknown fields are skipped. }
+
+uses Math, Strings, Binary
+
+external "libm.so.6"
+    function atan(x: Real): Real
+    function exp(x: Real): Real
+
+type
+    { A point in the tile's own units, 0 to `extent` across the tile. }
+    export MvtPoint = record
+        export x: Real
+        export y: Real
+
+    export GeomType = (Unknown, Point, LineString, Polygon)
+
+    export MvtFeature = record
+        export id: Integer := 0
+        export kind: GeomType := GeomType.Unknown
+        export properties: Map[String, String] := [:]
+        { the geometry's parts: the points of a point feature (one part), the lines of a
+          line, the rings of a polygon }
+        export parts: List[List[MvtPoint]] := []
+
+    export MvtLayer = record
+        export name: String := ""
+        export extent: Integer := 4096
+        export version: Integer := 1
+        export features: List[MvtFeature] := []
+
+    export MvtTile = record
+        export layers: List[MvtLayer] := []
+
+    { A field of a protobuf message: its number and wire type, its varint value or the
+      bytes it holds. }
+    Field = record
+        number: Integer
+        wire: Integer
+        varint: UInt64 := 0
+        bytes: List[Byte] := []
+
+function nextField(var r: ByteReader): Result[Field, String]
+    let key := try readVarUInt(var r)
+    let number := Integer(key shr 3)
+    let wire := Integer(key and 7)
+    if wire = 0 then
+        let v := try readVarUInt(var r)
+        return Ok(Field(number: number, wire: wire, varint: v))
+    if wire = 1 then
+        return Ok(Field(number: number, wire: wire, bytes: try readBytes(var r, 8)))
+    if wire = 2 then
+        return Ok(Field(number: number, wire: wire, bytes: try readSizedBytes(var r)))
+    if wire = 5 then
+        return Ok(Field(number: number, wire: wire, bytes: try readBytes(var r, 4)))
+    return Err("unsupported protobuf wire type {wire} at offset {position(r)}")
+
+{ A packed repeated uint32 field's values. }
+function packed(bytes: List[Byte]): Result[List[Integer], String]
+    var r := byteReader(bytes)
+    var out: List[Integer] := []
+    while not atEnd(r) do
+        add(var out, Integer(try readVarUInt(var r)))
+    return Ok(out)
+
+function numberText(x: Real): String
+    if x = Real(trunc(x)) and abs(x) < 1.0e15 then
+        return "{trunc(x)}"
+    return "{x}"
+
+function readValue(bytes: List[Byte]): Result[String, String]
+    var r := byteReader(bytes)
+    var text := ""
+    while not atEnd(r) do
+        let f := try nextField(var r)
+        if f.number = 1 and f.wire = 2 then
+            var fr := byteReader(f.bytes)
+            text := try readString(var fr, length(f.bytes))
+        else if f.number = 2 and f.wire = 5 then
+            var fr := byteReader(f.bytes)
+            text := numberText(Real(try readReal32Le(var fr)))
+        else if f.number = 3 and f.wire = 1 then
+            var fr := byteReader(f.bytes)
+            text := numberText(try readRealLe(var fr))
+        else if (f.number = 4 or f.number = 5) and f.wire = 0 then
+            text := if f.number = 4 then "{Integer(f.varint)}" else "{f.varint}"
+        else if f.number = 6 and f.wire = 0 then
+            let u := f.varint
+            text := if (u and 1) = 0 then "{Integer(u shr 1)}" else "{-Integer(u shr 1) - 1}"
+        else if f.number = 7 and f.wire = 0 then
+            text := if f.varint <> 0 then "true" else "false"
+    return Ok(text)
+
+{ The geometry commands (MoveTo 1, LineTo 2, ClosePath 7) as parts. }
+function geometry(commands: List[Integer]): List[List[MvtPoint]]
+    var parts: List[List[MvtPoint]] := []
+    var part: List[MvtPoint] := []
+    var x := 0
+    var y := 0
+    var i := 0
+    while i < length(commands) do
+        let command := commands[i] and 7
+        let count := commands[i] shr 3
+        inc(var i)
+        if command = 1 or command = 2 then
+            var k := 0
+            while k < count and i + 1 < length(commands) do
+                let dx := commands[i]
+                let dy := commands[i + 1]
+                x := x + (if (dx and 1) = 0 then dx shr 1 else -(dx shr 1) - 1)
+                y := y + (if (dy and 1) = 0 then dy shr 1 else -(dy shr 1) - 1)
+                i := i + 2
+                if command = 1 and length(part) > 0 then
+                    add(var parts, part)
+                    part := []
+                add(var part, MvtPoint(x: Real(x), y: Real(y)))
+                inc(var k)
+        else if command = 7 then
+            if length(part) > 0 then
+                add(var part, part[0])
+        else
+            break
+    if length(part) > 0 then
+        add(var parts, part)
+    return parts
+
+function readFeature(bytes: List[Byte], keys, values: List[String]): Result[MvtFeature, String]
+    var r := byteReader(bytes)
+    var feature := MvtFeature()
+    var tags: List[Integer] := []
+    var commands: List[Integer] := []
+    while not atEnd(r) do
+        let f := try nextField(var r)
+        if f.number = 1 and f.wire = 0 then
+            feature.id := Integer(f.varint)
+        else if f.number = 2 and f.wire = 2 then
+            tags := try packed(f.bytes)
+        else if f.number = 3 and f.wire = 0 then
+            let t := Integer(f.varint)
+            feature.kind := if t = 1 then GeomType.Point else if t = 2 then GeomType.LineString else if t = 3 then GeomType.Polygon else GeomType.Unknown
+        else if f.number = 4 and f.wire = 2 then
+            commands := try packed(f.bytes)
+    var i := 0
+    while i + 1 < length(tags) do
+        let k := tags[i]
+        let v := tags[i + 1]
+        if k >= 0 and k < length(keys) and v >= 0 and v < length(values) then
+            feature.properties[keys[k]] := values[v]
+        i := i + 2
+    feature.parts := geometry(commands)
+    return Ok(feature)
+
+function readLayer(bytes: List[Byte]): Result[MvtLayer, String]
+    var r := byteReader(bytes)
+    var layer := MvtLayer()
+    var keys: List[String] := []
+    var values: List[String] := []
+    var featureBytes: List[List[Byte]] := []
+    while not atEnd(r) do
+        let f := try nextField(var r)
+        if f.number = 15 and f.wire = 0 then
+            layer.version := Integer(f.varint)
+        else if f.number = 1 and f.wire = 2 then
+            var fr := byteReader(f.bytes)
+            layer.name := try readString(var fr, length(f.bytes))
+        else if f.number = 2 and f.wire = 2 then
+            add(var featureBytes, f.bytes)
+        else if f.number = 3 and f.wire = 2 then
+            var fr := byteReader(f.bytes)
+            add(var keys, try readString(var fr, length(f.bytes)))
+        else if f.number = 4 and f.wire = 2 then
+            add(var values, try readValue(f.bytes))
+        else if f.number = 5 and f.wire = 0 then
+            layer.extent := Integer(f.varint)
+    for b in featureBytes do
+        add(var layer.features, try readFeature(b, keys: keys, values: values))
+    return Ok(layer)
+
+{ The tile in `data`. }
+export function readTile(data: List[Byte]): Result[MvtTile, String]
+    var r := byteReader(data)
+    var tile := MvtTile()
+    while not atEnd(r) do
+        let f := try nextField(var r)
+        if f.number = 3 and f.wire = 2 then
+            add(var tile.layers, try readLayer(f.bytes))
+    return Ok(tile)
+
+{ The layer named `name`, if the tile has it. }
+export function layer(tile: MvtTile, name: String): Option[MvtLayer]
+    for l in tile.layers do
+        if l.name = name then
+            return Some(l)
+    return None
+
+{ Where a point of the tile `z`/`x`/`y` is: its longitude and latitude in degrees. }
+export function lonLat(p: MvtPoint, extent, x, y, z: Integer): MvtPoint
+    let size := Real(extent) * Real(1 shl z)
+    let x0 := Real(extent) * Real(x)
+    let y0 := Real(extent) * Real(y)
+    let y2 := 180.0 - (p.y + y0) * 360.0 / size
+    return MvtPoint(
+        x: (p.x + x0) * 360.0 / size - 180.0,
+        y: 360.0 / Pi * atan(exp(y2 * Pi / 180.0)) - 90.0,
+    )
+
+function signedArea(ring: List[MvtPoint]): Real
+    var sum := 0.0
+    var j := length(ring) - 1
+    for i := 0 to length(ring) - 1 do
+        sum := sum + (ring[j].x - ring[i].x) * (ring[i].y + ring[j].y)
+        j := i
+    return sum
+
+{ `classifyRings`: a polygon feature's rings as polygons, each its outer ring first and
+  then its holes. The first ring's winding is the outer rings'. }
+export function rings(parts: List[List[MvtPoint]]): List[List[List[MvtPoint]]]
+    var polygons: List[List[List[MvtPoint]]] := []
+    var polygon: List[List[MvtPoint]] := []
+    var ccw := 0
+    for ring in parts do
+        let area := signedArea(ring)
+        if area = 0.0 then
+            continue
+        let isCcw := if area < 0.0 then -1 else 1
+        if ccw = 0 then
+            ccw := isCcw
+        if isCcw = ccw then
+            if length(polygon) > 0 then
+                add(var polygons, polygon)
+            polygon := [ring]
+        else
+            add(var polygon, ring)
+    if length(polygon) > 0 then
+        add(var polygons, polygon)
+    return polygons
+
+{ A tile with layer "issues" (extent 4096) and one point feature at 2048,2048 with
+  item=8300, class=1 and uuid "abc", written as protobuf. }
+function sampleTile(): List[Byte]
+    let layer: List[Byte] := [
+        $78,
+        $02,
+        $0A,
+        $06,
+        Byte('i'),
+        Byte('s'),
+        Byte('s'),
+        Byte('u'),
+        Byte('e'),
+        Byte('s'),
+        $12,
+        $13,
+        $08,
+        $07,
+        $12,
+        $06,
+        $00,
+        $00,
+        $01,
+        $01,
+        $02,
+        $02,
+        $18,
+        $01,
+        $22,
+        $05,
+        $09,
+        $80,
+        $20,
+        $80,
+        $20,
+        $1A,
+        $04,
+        Byte('i'),
+        Byte('t'),
+        Byte('e'),
+        Byte('m'),
+        $1A,
+        $05,
+        Byte('c'),
+        Byte('l'),
+        Byte('a'),
+        Byte('s'),
+        Byte('s'),
+        $1A,
+        $04,
+        Byte('u'),
+        Byte('u'),
+        Byte('i'),
+        Byte('d'),
+        $22,
+        $03,
+        $28,
+        $EC,
+        $40,
+        $22,
+        $02,
+        $28,
+        $01,
+        $22,
+        $05,
+        $0A,
+        $03,
+        Byte('a'),
+        Byte('b'),
+        Byte('c'),
+        $28,
+        $80,
+        $20,
+    ]
+    return concat([$1A, Byte(length(layer))], layer)
+
+test "a vector tile's layer, feature, properties and point"
+    let tile := readTile(sampleTile()).get()
+    let issues := layer(tile, "issues").get()
+    assert issues.extent = 4096 and issues.version = 2 and length(issues.features) = 1
+    let f := issues.features[0]
+    assert f.id = 7 and f.kind = GeomType.Point
+    assert f.properties["item"] = "8300" and f.properties["class"] = "1" and f.properties["uuid"] = "abc"
+    assert f.parts[0][0] = MvtPoint(x: 2048.0, y: 2048.0)
+    let ll := lonLat(f.parts[0][0], 4096, x: 0, y: 0, z: 0)
+    assert abs(ll.x) < 1.0e-9 and abs(ll.y) < 1.0e-9
+
+test "geometry commands: lines, closed rings and their polygons"
+    { MoveTo(0,0) LineTo(10,0)(0,10) ClosePath, then MoveTo(2,2) LineTo(2,6)(5,2)
+      ClosePath, a hole the other way round }
+    let parts := geometry([9, 0, 0, 18, 20, 0, 19, 20, 15, 9, 4, 15, 18, 0, 8, 6, 7, 15])
+    assert length(parts) = 2 and length(parts[0]) = 4 and parts[0][3] = parts[0][0]
+    assert parts[0][1] = MvtPoint(x: 10.0, y: 0.0) and parts[0][2] = MvtPoint(x: 0.0, y: 10.0)
+    let polygons := rings(parts)
+    assert length(polygons) = 1 and length(polygons[0]) = 2
+    assert readTile([$1A]).isErr()
