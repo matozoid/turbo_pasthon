@@ -38,7 +38,9 @@ external "libcairo.so.2"
     function cairoGetSource(cr: Pointer): Pointer name "cairo_get_source"
     procedure cairoPatternSetExtend(pattern: Pointer, extend: CInt) name "cairo_pattern_set_extend"
     procedure cairoPushGroup(cr: Pointer) name "cairo_push_group"
-    procedure cairoPopGroupToSource(cr: Pointer) name "cairo_pop_group_to_source"
+    function cairoPopGroup(cr: Pointer): Pointer name "cairo_pop_group"
+    procedure cairoSetSource(cr, pattern: Pointer) name "cairo_set_source"
+    procedure cairoPatternDestroy(pattern: Pointer) name "cairo_pattern_destroy"
     procedure cairoPaint(cr: Pointer) name "cairo_paint"
     procedure cairoSetOperator(cr: Pointer, op: CInt) name "cairo_set_operator"
     procedure cairoPaintWithAlpha(cr: Pointer, alpha: Real) name "cairo_paint_with_alpha"
@@ -99,6 +101,8 @@ type
         export width: Integer
         export height: Integer
         export scale: Integer
+        { The groups `beginGroup` began that `endGroup` hasn't ended. }
+        groups: Integer
 
     { A picture that can be drawn, such as a map tile. }
     export Image = record
@@ -122,7 +126,7 @@ export function newSurface(width, height, scale: Integer): ref Surface
     let cr := cairoCreate(handle)
     cairoSetLineCap(cr, 1)
     cairoSetLineJoin(cr, 1)
-    return new(Surface(handle: handle, cr: cr, width: w, height: h, scale: s))
+    return new(Surface(handle: handle, cr: cr, width: w, height: h, scale: s, groups: 0))
 
 { A surface that starts out see-through, to draw once what is then put on another
   surface many times with `drawSurface`. }
@@ -135,7 +139,7 @@ export function newSprite(width, height, scale: Integer): ref Surface
     let cr := cairoCreate(handle)
     cairoSetLineCap(cr, 1)
     cairoSetLineJoin(cr, 1)
-    return new(Surface(handle: handle, cr: cr, width: w, height: h, scale: s))
+    return new(Surface(handle: handle, cr: cr, width: w, height: h, scale: s, groups: 0))
 
 { Makes all of a surface from `newSprite` see-through again. }
 export procedure erase(s: ref Surface)
@@ -394,23 +398,36 @@ export procedure drawSurface(s: ref Surface, other: ref Surface, x, y: Real)
     cairoSetSourceSurface(s.cr, other.handle, x, y)
     cairoPaint(s.cr)
 
+const
+    { `CAIRO_EXTEND_REPEAT`: a pattern repeated past its edges. }
+    ExtendRepeat = CInt(1)
+
 { What `fill` and `stroke` paint with next, instead of a color: `tile` repeated in
   every direction, with a corner of one copy at (`x`, `y`). (An SVG pattern with
   `patternUnits="userSpaceOnUse"`.) `setColor` goes back to a color. }
 export procedure setTiles(s: ref Surface, tile: ref Surface, x, y: Real)
     cairoSetSourceSurface(s.cr, tile.handle, x, y)
-    cairoPatternSetExtend(cairoGetSource(s.cr), 1)   { CAIRO_EXTEND_REPEAT }
+    cairoPatternSetExtend(cairoGetSource(s.cr), ExtendRepeat)
 
 { What is drawn from here on goes into a layer of its own, until `endGroup` puts the
   layer onto the surface with an opacity: so that overlapping parts of what is drawn
-  in between aren't seen through each other. The source of paint isn't kept. }
+  in between aren't seen through each other. Groups nest. }
 export procedure beginGroup(s: ref Surface)
     cairoPushGroup(s.cr)
+    s.groups := s.groups + 1
 
-{ Puts the layer that `beginGroup` began onto the surface, with opacity `alpha`. }
+{ Puts the layer that the last `beginGroup` began onto the surface, with opacity
+  `alpha`. The paint, the line and the clip are again what they were at `beginGroup`:
+  what was set in the group ends with it. }
 export procedure endGroup(s: ref Surface, alpha: Real)
-    cairoPopGroupToSource(s.cr)
+    requires s.groups > 0
+    let layer := cairoPopGroup(s.cr)
+    s.groups := s.groups - 1
+    cairoSave(s.cr)
+    cairoSetSource(s.cr, layer)
     cairoPaintWithAlpha(s.cr, alpha)
+    cairoRestore(s.cr)
+    cairoPatternDestroy(layer)
 
 test "a filled rectangle has its color, and the rest the background"
     let s := newSurface(8, 6, scale: 1)
@@ -484,6 +501,19 @@ test "tiles repeat from where they are put, and a group is painted with its opac
     { the overlap is no darker than the rest }
     assert pixel(s, 1, y: 1) = pixel(s, 3, y: 1) and pixel(s, 1, y: 1) <> $FFFFFF and pixel(s, 1, y: 1) <> $000000
     assert pixel(s, 7, y: 1) = $FFFFFF
+
+test "after a group, paint is what it was before it"
+    let s := newSurface(4, 2, scale: 1)
+    clear(s, $FFFFFF)
+    setColor(s, $0000CC)
+    beginGroup(s)
+    setColor(s, $CC0000)
+    rectangle(s, 0.0, y: 0.0, w: 2.0, h: 2.0)
+    fill(s)
+    endGroup(s, 1.0)
+    rectangle(s, 2.0, y: 0.0, w: 2.0, h: 2.0)
+    fill(s)
+    assert pixel(s, 0, y: 0) = $CC0000 and pixel(s, 3, y: 0) = $0000CC
 
 test "copies of a surface share it, and it is freed once"
     let a := newSurface(2, 2, scale: 1)
