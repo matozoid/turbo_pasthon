@@ -556,6 +556,34 @@ error or warning. In did an edit run twice left `UiScale, UiScale` in a long `us
 line, unnoticed until a later edit missed it. Asked for: a warning (or an error, as
 for a name declared twice) for a unit named twice in one clause.
 
+### #82 A loop over bytes costs about 245 instructions an iteration
+
+code generator · reported 2026-12-07, did
+
+Cairo's new `blur` (three box blurs, a running sum per line: per pixel and channel a
+`deref` read into a `List[Integer]`, two list reads, an add, a `div` and a `deref`
+write) takes 475 ms for a 940 by 720 surface, `--unchecked` 440 ms. Under callgrind a
+200 by 200 surface takes 235 million instructions for about a million steps of the
+inner loops, 71% of them in one routine (`boxLine`). C does the same in a few ms. In
+did the background's sharpness option blurs the imagery on every frame of the map, so
+it can't be used while panning.
+
+To see it:
+
+```
+program Bench
+uses IO, Time, Cairo
+let s := newSurface(940, 720, scale: 1)
+clear(s, $336699)
+let t0 := now()
+blur(s, 3.0)
+writeln("blur {toMillis(between(t0, now()))} ms")
+```
+
+Asked for: inner loops of integer arithmetic, list indexing and `deref` that compile
+to tight code (registers for the locals, no checks or calls per iteration that can be
+proved away).
+
 ## Closed
 
 ### #78 After the next release: let the compiler use what v0.8 can't build

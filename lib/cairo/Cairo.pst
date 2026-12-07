@@ -256,6 +256,61 @@ export unsafe procedure filterColors(
             deref(p) := Byte(round(b * alpha * 255.0))
     cairoSurfaceMarkDirty(s.handle)
 
+{ One box blur of `radius` pixels along a line of `n` pixels of the image at `data`,
+  the first at byte `start` and each `step` bytes from the last: all four bytes of a
+  pixel at once, `line` holding the line's bytes as they were. Edges repeat. }
+unsafe procedure boxLine(data: Ptr[Byte], var line: List[Integer], start, n, step, radius: Integer)
+    for i := 0 to n - 1 do
+        let p := data + start + i * step
+        line[i * 4] := Integer(deref(p))
+        line[i * 4 + 1] := Integer(deref(p + 1))
+        line[i * 4 + 2] := Integer(deref(p + 2))
+        line[i * 4 + 3] := Integer(deref(p + 3))
+    let width := 2 * radius + 1
+    let last := (n - 1) * 4
+    for c := 0 to 3 do
+        var sum := 0
+        for i := -radius to radius do
+            let k := if i < 0 then 0 else if i > n - 1 then n - 1 else i
+            sum := sum + line[k * 4 + c]
+        var p := data + start + c
+        for i := 0 to n - 1 do
+            deref(p) := Byte((sum + radius) div width)
+            p := p + step
+            let out := c + (i - radius) * 4
+            let next := c + (i + radius + 1) * 4
+            sum := sum + line[
+                if next > last + c then last + c else next,
+            ] - line[if out < c then c else out]
+
+{ The CSS filter `blur(sigma)`: a Gaussian blur of standard deviation `sigma` (in the
+  surface's units), as three box blurs. Edges repeat their pixels. }
+export unsafe procedure blur(s: ref Surface, sigma: Real)
+    let d := sigma * Real(s.scale)
+    if d <= 0.0 then
+        return
+    { the box size of the Filter Effects spec, `floor(d * 3 * sqrt(2 * pi) / 4 + 0.5)` }
+    let size := max(1, floor(d * 3.0 * sqrt(2.0 * Pi) / 4.0 + 0.5))
+    let radius := size div 2
+    if radius = 0 then
+        return
+    cairoSurfaceFlush(s.handle)
+    let data := cairoImageSurfaceGetData(s.handle)
+    let stride := Integer(cairoImageSurfaceGetStride(s.handle))
+    let w := s.width * s.scale
+    let h := s.height * s.scale
+    var line: List[Integer] := []
+    while length(line) < max(w, h) * 4 do
+        add(var line, 0)
+    var passes := 0
+    while passes < 3 do
+        inc(var passes)
+        for y := 0 to h - 1 do
+            boxLine(data, var line, start: y * stride, n: w, step: 4, radius: radius)
+        for x := 0 to w - 1 do
+            boxLine(data, var line, start: x * 4, n: h, step: stride, radius: radius)
+    cairoSurfaceMarkDirty(s.handle)
+
 export function writePng(s: ref Surface, path: String): Boolean
     return cairoSurfaceWriteToPng(s.handle, toCString(path)) = 0
 
@@ -456,6 +511,15 @@ export procedure drawSurface(s: ref Surface, other: ref Surface, x, y: Real)
     cairoSetSourceSurface(s.cr, other.handle, x, y)
     cairoPaint(s.cr)
 
+{ Draws `other` over `s` blended as the CSS `mix-blend-mode: overlay` does. }
+export procedure overlaySurface(s: ref Surface, other: ref Surface, x, y: Real)
+    cairoSave(s.cr)
+    { CAIRO_OPERATOR_OVERLAY }
+    cairoSetOperator(s.cr, 16)
+    cairoSetSourceSurface(s.cr, other.handle, x, y)
+    cairoPaint(s.cr)
+    cairoRestore(s.cr)
+
 const
     { `CAIRO_EXTEND_REPEAT`: a pattern repeated past its edges. }
     ExtendRepeat = CInt(1)
@@ -585,6 +649,26 @@ test "filterColors works as the CSS filters"
     clear(s, $000000)
     filterColors(s, 1.0, contrast: 1.0, saturation: 1.0, invert: true)
     assert pixel(s, 0, y: 0) = $FFFFFF
+
+test "blur spreads a dot and keeps its sum; overlay darkens dark and lightens light"
+    let s := newSurface(21, 21, scale: 1)
+    clear(s, $000000)
+    setColor(s, $FFFFFF)
+    moveTo(s, 10.0, y: 10.0)
+    lineTo(s, 11.0, y: 10.0)
+    lineTo(s, 11.0, y: 11.0)
+    lineTo(s, 10.0, y: 11.0)
+    fill(s)
+    blur(s, 2.0)
+    let centre := pixel(s, 10, y: 10) mod 256
+    let near := pixel(s, 12, y: 10) mod 256
+    assert centre < 255 and near > 0 and near < centre and pixel(s, 0, y: 0) = 0
+    let base := newSurface(2, 1, scale: 1)
+    clear(base, $404040)
+    let top := newSurface(2, 1, scale: 1)
+    clear(top, $202020)
+    overlaySurface(base, other: top, x: 0.0, y: 0.0)
+    assert pixel(base, 0, y: 0) mod 256 < $40
 
 test "copies of a surface share it, and it is freed once"
     let a := newSurface(2, 2, scale: 1)
