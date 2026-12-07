@@ -604,7 +604,7 @@ named `OS`. Once a release has #74: declare `argv` in `Env` (`external "pst"`), 
 
 ### #77 `Paths` for Windows
 
-library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in COMMIT
+library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in 22fa52f
 
 `Paths` is lexical and POSIX: `/` separators, absolute from `/`. Windows paths have
 drive letters (`C:\x`, and the drive-relative `C:x`), `\` and `/` both as separators,
@@ -615,7 +615,7 @@ Decided: both rule sets as units of their own, usable on every target, and `Path
 
 ### #75 Split the clock and the zones out of `Time`
 
-library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in COMMIT
+library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in 22fa52f
 
 Date arithmetic works everywhere; `now`, `zone(name)` and `systemZone` need a clock and
 time zone data that bare metal and WASI lack, and that differ per platform (TZif files
@@ -626,7 +626,7 @@ arithmetic, parsing, `utc` and fixed offsets in `Time`; move `now`, `zone` and
 
 ### #74 Split `IO` and `OS` by what platforms can do
 
-library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in COMMIT
+library · request · reported 2026-12-07, from #71 (docs/platforms.md) · fixed in 22fa52f
 
 `IO` mixes the console with files, and `OS` mixes the command line and environment with
 directories and processes; no platform but the desktop ones has all of either, so by
