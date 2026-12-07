@@ -1,0 +1,212 @@
+unit OAuth2
+
+{ Signing a desktop program in with OAuth 2.0, as RFC 8252 describes for native apps: the
+  authorization code flow with PKCE (RFC 7636) and a loopback redirect.
+
+  1. `pkce()` makes the secret verifier, its SHA-256 challenge and a state.
+  2. `loopback(port)` listens on 127.0.0.1; its `redirectUri` is the redirect URI
+     registered with the server (a fixed port: servers compare the URI as written).
+  3. The program opens `authorizeUrl(…)` in the browser. The user signs in there and
+     the server sends the browser to the redirect URI with a code.
+  4. The program waits on `source(lb)` with its other sources and calls `poll(lb,
+     state)`, which answers the browser with a page and gives the code once it came
+     (or the server's error).
+  5. It POSTs `tokenRequestBody(…)` to the token endpoint (`Content-Type:
+     application/x-www-form-urlencoded`) and reads the token with `accessToken`.
+
+  The program sends the token as `Authorization: Bearer <token>`. Randomness comes from
+  the kernel (`getrandom`), SHA-256 from GLib. }
+
+uses C, LibC, Glib, Strings, Encoding, Url, Net, Sources, Json
+
+type
+    export Pkce = record
+        { the secret the token request proves the code is ours with }
+        export verifier: String
+        { base64url(SHA-256(verifier)), sent with the authorization request }
+        export challenge: String
+        { sent with the authorization request and given back with the code }
+        export state: String
+
+    { A loopback listener for the redirect. }
+    export Loopback = record
+        listener: ref Listener
+        export port: Integer
+        connections: List[ref Connection]
+        requests: List[String]
+
+{ `count` random bytes from the kernel, as base64url without padding. }
+export unsafe function randomToken(count: Integer := 32): String
+    var data: List[Byte] := []
+    var word: Integer := 0
+    while length(data) < count do
+        _ := getrandom(cast[Pointer](addr(var word)), 8, flags: 0)
+        for k := 0 to 7 do
+            if length(data) < count then
+                add(var data, Byte((word shr (8 * k)) and 255))
+    return toBase64Url(data, padded: false)
+
+{ SHA-256 of the UTF-8 bytes of `s`, as lower-case hex. }
+export unsafe function sha256Hex(s: String): String
+    let c := gComputeChecksumForString(CInt(2), toCString(s), Int64(byteLen(s)))
+    let hex := fromCString(c)
+    gFree(c)
+    return hex
+
+{ The PKCE challenge of `verifier` (method S256). }
+export function challengeOf(verifier: String): String
+    return toBase64Url(fromHex(sha256Hex(verifier)).get(), padded: false)
+
+export function pkce(): Pkce
+    let verifier := randomToken(32)
+    return Pkce(verifier: verifier, challenge: challengeOf(verifier), state: randomToken(16))
+
+{ The address to send the browser to: `endpoint` is the server's authorization endpoint
+  (`https://…/oauth2/authorize`); `scope` the scopes separated by spaces. }
+export function authorizeUrl(
+    endpoint, clientId, redirectUri, scope: String,
+    p: Pkce,
+    extra: List[QueryParam] := [],
+): String
+    var params := [
+        QueryParam(key: "response_type", value: "code"),
+        QueryParam(key: "client_id", value: clientId),
+        QueryParam(key: "redirect_uri", value: redirectUri),
+        QueryParam(key: "scope", value: scope),
+        QueryParam(key: "state", value: p.state),
+        QueryParam(key: "code_challenge", value: p.challenge),
+        QueryParam(key: "code_challenge_method", value: "S256"),
+    ]
+    for q in extra do
+        add(var params, q)
+    return "{endpoint}?{buildQuery(params)}"
+
+{ Listens on 127.0.0.1 `port` (0: one the system chooses). }
+export function loopback(port: Integer := 0): Result[ref Loopback, String]
+    let l := try listen(ipv4(127, 0, 0, 1), port)
+    return Ok(new(Loopback(listener: l, port: localPort(l), connections: [], requests: [])))
+
+export function redirectUri(lb: ref Loopback): String
+    return "http://127.0.0.1:{lb.port}/"
+
+{ Ready when the browser connects or sends. }
+export function source(lb: ref Loopback): Source
+    return readable(concat([fd(lb.listener)], for c in lb.connections do fd(c)))
+
+unsafe procedure answer(c: ref Connection, status, page: String)
+    let body := "<!doctype html><meta charset=utf-8><title>{page}</title><p>{page}</p>"
+    _ := write(c, text: "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {byteLen(body)}\r\nConnection: close\r\n\r\n{body}", timeout: 1000)
+    _ := close(c)
+
+{ What the redirect `target` (`/?code=…&state=…`) says: the code if its state is `state`,
+  the server's error, or None if it is something else (`/favicon.ico`). }
+export function redirected(target: String, state: String): Option[Result[String, String]]
+    let query := if pos(target, sub: "?") is Some(at) then slice(target, at + 1, byteLen(target)) else ""
+    var found: Map[String, String] := [:]
+    for q in parseQuery(query) do
+        found[q.key] := q.value
+    if "error" in found then
+        let description := getOr(found, "error_description", "")
+        return Some(Err(if description <> "" then description else found["error"]))
+    if "code" in found then
+        if getOr(found, "state", "") <> state then
+            return Some(Err("the answer's state isn't the one sent"))
+        return Some(Ok(found["code"]))
+    return None
+
+{ Takes the browser's connections and requests, without waiting. Each request is
+  answered with a page (`done` when the code came, `failed` when it didn't); the result
+  is the code, the server's error, or None while neither came. }
+export unsafe function poll(
+    lb: ref Loopback,
+    state: String,
+    done: String := "Signed in. You can close this window.",
+    failed: String := "Signing in failed. You can close this window.",
+): Option[Result[String, String]]
+    while true do
+        if accept(lb.listener, timeout: 0) is Ok(c) then
+            add(var lb.connections, c)
+            add(var lb.requests, "")
+        else
+            break
+    var result: Option[Result[String, String]] := None
+    var keep: List[ref Connection] := []
+    var kept: List[String] := []
+    for i := 0 to length(lb.connections) - 1 do
+        let c := lb.connections[i]
+        let text := "{lb.requests[i]}{getOr(readText(c, timeout: 0), "")}"
+        if pos(text, sub: "\r\n\r\n").isNone() then
+            add(var keep, c)
+            add(var kept, text)
+            continue
+        let words := split(split(text, sep: "\r\n")[0], sep: " ")
+        var found: Option[Result[String, String]] := None
+        if length(words) >= 2 and words[0] = "GET" then
+            found := redirected(words[1], state: state)
+        case found of
+            Some(r):
+                answer(c, "200 OK", if r.isOk() then done else failed)
+                if result.isNone() then
+                    result := Some(r)
+            None: answer(c, "404 Not Found", "Not found")
+    lb.connections := keep
+    lb.requests := kept
+    return result
+
+export unsafe procedure close(lb: ref Loopback)
+    for c in lb.connections do
+        _ := close(c)
+    lb.connections := []
+    _ := close(lb.listener)
+
+{ The form to POST to the token endpoint for the code. }
+export function tokenRequestBody(code, redirectUri, clientId, verifier: String): String
+    return buildQuery([
+        QueryParam(key: "grant_type", value: "authorization_code"),
+        QueryParam(key: "code", value: code),
+        QueryParam(key: "redirect_uri", value: redirectUri),
+        QueryParam(key: "client_id", value: clientId),
+        QueryParam(key: "code_verifier", value: verifier),
+    ])
+
+{ The access token of the token endpoint's answer, or its error. }
+export function accessToken(body: String): Result[String, String]
+    let j := try Json.parse(body)
+    if field(j, "access_token") is JString(token) then
+        return Ok(token)
+    if field(j, "error_description") is JString(d) then
+        return Err(d)
+    if field(j, "error") is JString(e) then
+        return Err(e)
+    return Err("no access token in the answer")
+
+test "the PKCE challenge of RFC 7636's example"
+    assert challengeOf("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    let p := pkce()
+    assert byteLen(p.verifier) = 43 and p.verifier <> pkce().verifier and challengeOf(p.verifier) = p.challenge
+
+test "the authorization address and the redirect's answers"
+    let p := Pkce(verifier: "v", challenge: "c", state: "s")
+    let url := authorizeUrl("https://example.org/oauth2/authorize", "id", "http://127.0.0.1:8111/", "read_prefs write_api", p)
+    assert url = "https://example.org/oauth2/authorize?response_type=code&client_id=id&redirect_uri=http%3A%2F%2F127.0.0.1%3A8111%2F&scope=read_prefs+write_api&state=s&code_challenge=c&code_challenge_method=S256"
+    assert redirected("/?code=abc&state=s", state: "s") = Some(Ok("abc"))
+    assert redirected("/?code=abc&state=x", state: "s").get().isErr()
+    assert redirected("/?error=access_denied&error_description=The+user+said+no", state: "s") = Some(Err("The user said no"))
+    assert redirected("/favicon.ico", state: "s").isNone()
+    assert accessToken("\{\"access_token\":\"t\",\"token_type\":\"Bearer\"}") = Ok("t")
+    assert accessToken("\{\"error\":\"invalid_grant\"}") = Err("invalid_grant")
+
+test "the browser's redirect over loopback"
+    let lb := loopback().get()
+    let browser := connect(ipv4(127, 0, 0, 1), lb.port).get()
+    _ := write(browser, text: "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n").get()
+    var got: Option[Result[String, String]] := None
+    let limit := after(5000)
+    while got.isNone() do
+        assert wait([source(lb), limit]) <> [1]
+        got := poll(lb, "s")
+        if got.isNone() and length(lb.connections) = 0 then
+            let again := connect(ipv4(127, 0, 0, 1), lb.port).get()
+            _ := write(again, text: "GET /?code=abc&state=s HTTP/1.1\r\nHost: x\r\n\r\n").get()
+    assert got = Some(Ok("abc"))
+    close(lb)
