@@ -415,6 +415,10 @@ literal (integer, list of integers, a union's variant) should take it when every
 candidate agrees, as it does for `let` (§9). The units work around it with `Byte(...)`,
 typed constants and test helpers (`byteList`, `bs`, `ks`).
 
+- Decided (2026-12-07): the arguments that aren't literals are typed first and give
+  the generic parameters (`T = Byte` from `bs`); then each literal takes its
+  parameter's type. That covers `f([1, 2])` and `add(var bs, 61)`.
+
 ### #61 A union over several lines
 
 language · reported 2026-12-06, while writing `Terminal` (#42)
@@ -428,12 +432,26 @@ export Key = Character | Control | FunctionKey | Unknown
 ```
 or with each variant on a line of its own after `=`, as the formatter breaks a list.
 
+- Decided (2026-12-07): as everywhere else, a line continues only inside brackets
+  (§2): a union may be parenthesized, `export Key = (Character | Control | ...)`, and
+  the formatter breaks it before `|`, as before `and`/`or`, filling each line:
+  ```pascal
+  export Key = (
+      Character | Control | FunctionKey
+      | Enter | Escape | Backspace | Tab
+  )
+  ```
+  Not taken: leading `|` lines without brackets, the only continuation outside them.
+
 ### #62 `assert` with a message that has placeholders
 
 language · reported 2026-12-06, while writing `Zlib` (#45)
 
 `assert c, "text {x}"` is `E0990` (the code generator takes only a literal message).
 The message is built only when the assertion fails; build it then, as for `panic`.
+
+- Decided (2026-12-07): the message is any `String` expression, evaluated only when the
+  assertion fails, as `panic`'s.
 
 ### #63 `Array[T, N]` in C memory
 
@@ -446,6 +464,10 @@ C structs are full of fixed arrays; `Terminal` uses raw `UInt64` words instead, 
 `Cairo`'s dash lengths (#32) want an `Array[Real, 64]`. Lay an `Array` out inline, as C
 does, in C records and for `addr`.
 
+- Decided (2026-12-07): an `Array` is laid out inline in C records, and `addr(var a)` on
+  an `Array` gives a `Ptr[T]` to its first element, in unsafe code only, as for a
+  record. No implicit decay to a pointer. Then `Terminal` and `Cairo` drop their words.
+
 ### #64 Two loop variables over a type of one's own
 
 language · reported 2026-12-06, while writing `Collections` (#40)
@@ -454,6 +476,9 @@ language · reported 2026-12-06, while writing `Collections` (#40)
 `for e in entries(m)`. Let a type whose iterator gives `Entry[K, V]` (or a `Pair`) take
 two loop variables too.
 
+- Decided (2026-12-07): `for k, v in x` takes apart the `Entry[K, V]` that `x`'s
+  iterator gives, whatever `x`'s type; `Map` already does so. Nothing new to declare.
+
 ### #65 `List[T]` is `Hashable` when `T` is
 
 language · reported 2026-12-06, while writing `Numbers` (#41)
@@ -461,6 +486,10 @@ language · reported 2026-12-06, while writing `Numbers` (#41)
 `combine(var h, xs)` on a `List[Integer]` is `E0700`, so `BigInt`'s `hash` feeds its
 limbs one by one. Lists (and `Option`, `Pair`) of hashable values should be hashable,
 element by element, as their `=` is.
+
+- Decided (2026-12-07): `List`, `Option`, `Pair` and `Entry` of hashable values are
+  `Hashable`, as records whose fields are already are (§4.4); a record with its own
+  `equals` still needs its own `hash`.
 
 ### #66 Are a library's raw C declarations exported?
 
@@ -471,6 +500,12 @@ library · reported 2026-12-06, while writing `Zlib`, `Regex` and `Archive` (#45
 `lib/gtk3`'s small units (`Glib`, `GObject`, ...) export theirs for `Gtk`. Settle the
 rule: a unit per `.so` with its raw declarations exported, used by the safe unit, or
 private declarations in the safe unit.
+
+- Decided (2026-12-07): a library unit exports only its safe API and keeps its C
+  declarations private; a unit that needs more of the library grows the safe API.
+  Exceptions are units that exist to give other units C: `LibC` for std, and
+  `lib/gtk3`'s `Glib`, `GObject`, `GdkPixbuf` and `Gdk` for `Gtk`. To do: §10.1 says
+  so, and units exporting raw declarations otherwise stop.
 
 ### #67 `1.0e20` prints as `1e+e.00` under valgrind
 
