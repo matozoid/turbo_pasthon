@@ -35,6 +35,10 @@ external "libcairo.so.2"
     procedure cairoRestore(cr: Pointer) name "cairo_restore"
     procedure cairoSetSourceRgba(cr: Pointer, r, g, b, a: Real) name "cairo_set_source_rgba"
     procedure cairoSetSourceSurface(cr, s: Pointer, x, y: Real) name "cairo_set_source_surface"
+    function cairoGetSource(cr: Pointer): Pointer name "cairo_get_source"
+    procedure cairoPatternSetExtend(pattern: Pointer, extend: CInt) name "cairo_pattern_set_extend"
+    procedure cairoPushGroup(cr: Pointer) name "cairo_push_group"
+    procedure cairoPopGroupToSource(cr: Pointer) name "cairo_pop_group_to_source"
     procedure cairoPaint(cr: Pointer) name "cairo_paint"
     procedure cairoSetOperator(cr: Pointer, op: CInt) name "cairo_set_operator"
     procedure cairoPaintWithAlpha(cr: Pointer, alpha: Real) name "cairo_paint_with_alpha"
@@ -390,6 +394,24 @@ export procedure drawSurface(s: ref Surface, other: ref Surface, x, y: Real)
     cairoSetSourceSurface(s.cr, other.handle, x, y)
     cairoPaint(s.cr)
 
+{ What `fill` and `stroke` paint with next, instead of a color: `tile` repeated in
+  every direction, with a corner of one copy at (`x`, `y`). (An SVG pattern with
+  `patternUnits="userSpaceOnUse"`.) `setColor` goes back to a color. }
+export procedure setTiles(s: ref Surface, tile: ref Surface, x, y: Real)
+    cairoSetSourceSurface(s.cr, tile.handle, x, y)
+    cairoPatternSetExtend(cairoGetSource(s.cr), 1)   { CAIRO_EXTEND_REPEAT }
+
+{ What is drawn from here on goes into a layer of its own, until `endGroup` puts the
+  layer onto the surface with an opacity: so that overlapping parts of what is drawn
+  in between aren't seen through each other. The source of paint isn't kept. }
+export procedure beginGroup(s: ref Surface)
+    cairoPushGroup(s.cr)
+
+{ Puts the layer that `beginGroup` began onto the surface, with opacity `alpha`. }
+export procedure endGroup(s: ref Surface, alpha: Real)
+    cairoPopGroupToSource(s.cr)
+    cairoPaintWithAlpha(s.cr, alpha)
+
 test "a filled rectangle has its color, and the rest the background"
     let s := newSurface(8, 6, scale: 1)
     clear(s, $FFFFFF)
@@ -438,6 +460,30 @@ test "a sprite starts see-through and is drawn onto a surface"
     clear(s, $FFFFFF)
     drawSurface(s, other: sprite, x: 1.0, y: 1.0)
     assert pixel(s, 1, y: 1) = $FFFFFF
+
+test "tiles repeat from where they are put, and a group is painted with its opacity"
+    let tile := newSprite(2, 2, scale: 1)
+    setColor(tile, $CC0000)
+    rectangle(tile, 0.0, y: 0.0, w: 1.0, h: 2.0)
+    fill(tile)
+    let s := newSurface(8, 4, scale: 1)
+    clear(s, $FFFFFF)
+    setTiles(s, tile, 1.0, y: 0.0)
+    rectangle(s, 0.0, y: 0.0, w: 8.0, h: 4.0)
+    fill(s)
+    assert pixel(s, 1, y: 0) = $CC0000 and pixel(s, 3, y: 3) = $CC0000 and pixel(s, 7, y: 1) = $CC0000
+    assert pixel(s, 2, y: 0) = $FFFFFF and pixel(s, 0, y: 2) = $FFFFFF
+    clear(s, $FFFFFF)
+    beginGroup(s)
+    setColor(s, $000000)
+    rectangle(s, 0.0, y: 0.0, w: 4.0, h: 4.0)
+    fill(s)
+    rectangle(s, 2.0, y: 0.0, w: 4.0, h: 4.0)
+    fill(s)
+    endGroup(s, 0.5)
+    { the overlap is no darker than the rest }
+    assert pixel(s, 1, y: 1) = pixel(s, 3, y: 1) and pixel(s, 1, y: 1) <> $FFFFFF and pixel(s, 1, y: 1) <> $000000
+    assert pixel(s, 7, y: 1) = $FFFFFF
 
 test "copies of a surface share it, and it is freed once"
     let a := newSurface(2, 2, scale: 1)
