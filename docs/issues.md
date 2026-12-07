@@ -543,7 +543,7 @@ compiler, so their renames wait for a release as #78 does.
 
 ### #70 Link static C libraries into the executable
 
-language, tooling · reported 2026-12-07 by the user · fixed in COMMIT
+language, tooling · reported 2026-12-07 by the user · fixed in 9aed03b
 
 pst writes dynamically linked executables only: each library an `external` block names
 becomes a `DT_NEEDED` entry, loaded by `ld-linux` at start (SPEC §10.1). SPEC lists
