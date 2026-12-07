@@ -694,7 +694,9 @@ Built-in traits in `System`: `Iterator[T]` (§4.14), `Sendable` (§11.2), `Equat
 `Equatable` and `Hashable`), `Printable` (`toString(this): String`).
 
 `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable` are decided by the compiler from the
-type's structure (e.g. a record is `Equatable` if all its fields are), or by a record's own
+type's structure (e.g. a record is `Equatable` if all its fields are; a record, a union
+and a `List` are `Hashable` if their fields, variants or elements are, so `Option[String]`,
+`Pair[Integer, String]` and `List[List[Char]]` can be map keys), or by a record's own
 operator routines `equals`, `compare` and `hash` (§4.4). `Printable` is
 satisfied built-in by primitives (except C types), enums, and subranges, and structurally
 (a visible `toString`) by everything else.

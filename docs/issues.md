@@ -469,9 +469,11 @@ two loop variables too.
 - Decided (2026-12-07): `for k, v in x` takes apart the `Entry[K, V]` that `x`'s
   iterator gives, whatever `x`'s type; `Map` already does so. Nothing new to declare.
 
+## Closed
+
 ### #65 `List[T]` is `Hashable` when `T` is
 
-language · reported 2026-12-06, while writing `Numbers` (#41)
+language · reported 2026-12-06, while writing `Numbers` (#41) · fixed in COMMIT
 
 `combine(var h, xs)` on a `List[Integer]` is `E0700`, so `BigInt`'s `hash` feeds its
 limbs one by one. Lists (and `Option`, `Pair`) of hashable values should be hashable,
@@ -480,12 +482,11 @@ element by element, as their `=` is.
 - Decided (2026-12-07): `List`, `Option`, `Pair` and `Entry` of hashable values are
   `Hashable`, as records whose fields are already are (§4.4); a record with its own
   `equals` still needs its own `hash`.
-
-## Closed
+- Done: lists and unions are `Hashable` by their parts (records already were; `Pair` and `Entry` are records); `rtHash` already walked them. `BigInt`'s hash combines its limbs as one list.
 
 ### #66 Are a library's raw C declarations exported?
 
-library · reported 2026-12-06, while writing `Zlib`, `Regex` and `Archive` (#45, #47, #53) · fixed in COMMIT
+library · reported 2026-12-06, while writing `Zlib`, `Regex` and `Archive` (#45, #47, #53) · fixed in 9a8a217
 
 §10.1 says a library's C declarations are exported, raw, as `LibC`'s are, but `Curl`,
 `Cairo`, `Zlib`, `Regex` and `Archive` keep theirs private and export a safe API, while
