@@ -2498,7 +2498,7 @@ already has a lexical error are not reported.
 | `E0105` | `program` / `unit` name doesn't match the file name (fix: rename); or a platform file `X.T.pst` of a `program`, or for a `T` that isn't a target |
 | `E0106` | `external "pst"` outside the standard units |
 | `E0107` | cyclic `uses` |
-| `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list |
+| `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list; or a unit named twice in a `uses` clause |
 | `E0109` | name not exported by its unit |
 | `E0110` | unqualified name ambiguous between used units (fix: qualify) |
 | `E0111` | `This` outside a trait |

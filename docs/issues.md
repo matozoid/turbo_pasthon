@@ -524,15 +524,6 @@ The full report, with file and line for each name, is in this session's transcri
 redo the review before starting, as names move. Several of these units are used by the
 compiler, so their renames wait for a release as #78 does.
 
-### #81 A unit named twice in a `uses` clause passes without a word
-
-diagnostics · reported 2026-12-07, did
-
-`uses Lib from "../b", Lib from "../b"` (or `uses A, A`) checks and builds without an
-error or warning. In did an edit run twice left `UiScale, UiScale` in a long `uses`
-line, unnoticed until a later edit missed it. Asked for: a warning (or an error, as
-for a name declared twice) for a unit named twice in one clause.
-
 ### #82 A loop over bytes costs about 245 instructions an iteration
 
 code generator · reported 2026-12-07, did
@@ -642,6 +633,16 @@ To decide when this starts:
 Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48.
 
 ## Closed
+
+### #81 A unit named twice in a `uses` clause passes without a word
+
+diagnostics · reported 2026-12-07, did · fixed in COMMIT
+
+`uses Lib from "../b", Lib from "../b"` (or `uses A, A`) checks and builds without an
+error or warning. In did an edit run twice left `UiScale, UiScale` in a long `uses`
+line, unnoticed until a later edit missed it. Asked for: a warning (or an error, as
+for a name declared twice) for a unit named twice in one clause.
+A unit named a second time in a `uses` clause is `E0108` at that mention, as a name declared twice: "'X' is already in this 'uses' clause; take this one out". An error rather than a warning, as the second mention means nothing (with another source it was already `E0112`). SPEC §16, Explain; case `check.uses-twice`.
 
 ### #83 `pst fmt` panics with "index out of bounds" at Fmt.pst:547
 
