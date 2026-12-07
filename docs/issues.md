@@ -497,21 +497,22 @@ private declarations in the safe unit.
   `lib/gtk3`'s `Glib`, `GObject`, `GdkPixbuf` and `Gdk` for `Gtk`. To do: §10.1 says
   so, and units exporting raw declarations otherwise stop.
 
+## Closed
+
 ### #67 `1.0e20` prints as `1e+e.00` under valgrind
 
-bug · reported 2026-12-06
+bug · reported 2026-12-06 · fixed in COMMIT
 
 `writeln(1.0e20)` prints `1.0e+20`, but under valgrind `1e+e.00`; v0.8 does the same.
 `rtRealToStr` tries `%.1g` (`1e+20`), finds the exponent and inserts `.0`; under
 valgrind the insertion goes to the wrong place, so a register it relies on across a C
 call (`strtol`, `memmove`) is probably not kept, which valgrind's different code for
 libc shows. Look at `r8`/`r9`/`r13` around those calls.
-
-## Closed
+- Done: `rtRealToStr` read `r8` after `memmove`, which C may change (valgrind's does); it keeps it now. A scan of the runtime found no other register read after a C call.
 
 ### #68 A Gtk program that sets its widgets each turn never waits
 
-bug · library · reported 2026-12-07 by did · fixed in COMMIT
+bug · library · reported 2026-12-07 by did · fixed in d4522ce
 
 did burns 60-75% CPU while idle (reported under broadway; X11 too): each turn it sets
 its status label, toolbar, sidebar and menus, and `Gtk.setText` hands GTK the text even
