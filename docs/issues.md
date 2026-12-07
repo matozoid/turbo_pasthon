@@ -542,7 +542,7 @@ too, and with `Emit`'s intrinsics (`byteLen`):
 
 ### #73 `OAuth2`: an OAuth 2.0 client, for desktop programs and services
 
-library · request · reported 2026-12-07 by the user, for DiD · fixed in COMMIT
+library · request · reported 2026-12-07 by the user, for DiD · fixed in 76acdb8
 
 DiD will need to sign in to services. A unit, `OAuth2` in `lib/oauth2`, written in
 Pasthon on `Curl`, that gets and keeps access tokens:
