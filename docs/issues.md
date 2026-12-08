@@ -575,17 +575,42 @@ Fix: a field read from a place (an element, a field of a field, a `ref`'s target
 the record: it reads the field through the place without counting a reference, and
 retains only the field's value if that is refcounted.
 
-### #104 `sqrt` is a call to libc
+### #104 Math functions that x86-64 has an instruction for are calls
 
 code generator · speed · reported 2026-12-09, from measurements
 
-`Math.sqrt` is declared in an `external` block, so every use is a call to libc's
-`sqrt` through its address in the GOT. x86-64 has `sqrtsd`, which gives the same correctly rounded
-result. In n-body, `sqrt` takes 5% of the time.
+Several of the Real functions in `Math` and `System` are calls although x86-64 does
+them in one or two instructions:
 
-Fix: `Emit` emits `sqrtsd` for `Math.sqrt`, as it does for its other built-ins. Being
-a built-in, it needs two steps (as #87 and #88 did): first `Emit` knows it, then, after
-a release, `Math` declares it as `external "pst"`.
+- `Math.sqrt` calls libc's `sqrt` through its address in the GOT; `sqrtsd` gives the
+  same correctly rounded result. In n-body, `sqrt` takes 5% of the time.
+- `Math.abs(x: Real)` is a call and a branch. Clearing the sign bit (`andpd` with a
+  mask) is one instruction, and it also makes `abs(-0.0)` `0.0`, as IEEE 754's `abs`
+  does; now it gives `-0.0`. `abs(x: Integer)` is a call too, where `neg` and `cmov`
+  will do.
+- `Math.isNaN` is a call, and `isInfinite` a call that calls `isNaN` twice. `ucomisd` of
+  `x` with itself and the parity flag give the first; comparing `abs(x)`'s bits with
+  infinity's the second.
+- `System.min` and `max` are generic calls. For `Real` they are `minsd` and `maxsd`,
+  which return the second operand when one is NaN: with the operands in the order
+  `if b < a then b else a` compares them in, the result is the same as now. For
+  `Integer`, a compare and `cmov`.
+- `floor`, `ceil`, `round` and `trunc` are built-ins already, but `floor` and `ceil`
+  convert and then branch to correct by one. `roundsd` (SSE4.1) rounds in the wanted
+  direction first. `Emit` already uses `popcnt` for `popCount`, so it already needs a
+  CPU of that generation (x86-64-v2), which has SSE4.1. Say so in SPEC.
+
+The others stay calls to libm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`,
+`sinh`, `cosh`, `tanh`, `exp`, `ln`, `log10`, `log2`, `power` and `hypot` have no SSE
+instruction. x87's `fsin`, `fcos`, `fptan`, `fpatan` and `fyl2x` are slower than glibc's
+code, and `fsin` is wrong in many bits near multiples of Pi. For these the call's own cost
+is small next to the work.
+
+Fix: `Emit` emits these as built-ins. `sqrt` (an external) and the routines written in
+Pasthon (`abs`, `isNaN`, `isInfinite`, `min`, `max`) take two steps, as #87 and #88
+did: first `Emit` knows them, then, after a release, `Math` and `System` declare them in
+`external "pst"`. Tests: `abs(-0.0)`, NaN and infinities for each, and `min`/`max`
+with a NaN on either side.
 
 ### #105 Every write to a list element calls the copy-on-write check
 
