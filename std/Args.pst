@@ -211,12 +211,12 @@ export function text(p: Parsed, name: String): Option[String]
 { Every value of the integer option `long`. }
 export function integers(p: Parsed, long: String): List[Integer]
     requires kindOf(p, long) = Kind.Whole
-    return for s in texts(p, long) do parseInt(s).get()
+    return for s in texts(p, long) do parseInteger(s).get()
 
 { The last value of the integer option `long`, or its default. }
 export function integer(p: Parsed, long: String): Option[Integer]
     requires kindOf(p, long) = Kind.Whole
-    return if text(p, long) is Some(s) then parseInt(s).get()
+    return if text(p, long) is Some(s) then parseInteger(s).get()
 
 { Every value of the real option `long`. }
 export function reals(p: Parsed, long: String): List[Real]
@@ -265,12 +265,14 @@ function findShort(chain: List[Command], short: String): Option[OptionSpec]
 
 { Checks `value` for option `o`, written `written` on the command line. }
 function check(o: OptionSpec, written: String, value: String): Result[String, String]
-    if o.kind = Kind.Whole and parseInt(value).isErr() then
+    if o.kind = Kind.Whole and parseInteger(value).isErr() then
         return Err("option '{written}' needs an integer, not '{value}'")
     if o.kind = Kind.Decimal and parseReal(value).isErr() then
         return Err("option '{written}' needs a number, not '{value}'")
     if length(o.choices) > 0 and not (value in o.choices) then
-        return Err("option '{written}' must be one of {join(o.choices, sep: ", ")}, not '{value}'")
+        return Err(
+            "option '{written}' must be one of {join(o.choices, separator: ", ")}, not '{value}'",
+        )
     return Ok(value)
 
 procedure addValue(var p: Parsed, name: String, value: String)
@@ -341,7 +343,7 @@ export function parse(command: Command, args: List[String]): Result[Parsed, Stri
         else if startsWith(a, prefix: "--") then
             var long := slice(a, 2, byteLen(a))
             var inline: Option[String] := None
-            if pos(long, sub: "=") is Some(at) then
+            if find(long, sub: "=") is Some(at) then
                 inline := Some(slice(long, at + 1, byteLen(long)))
                 long := slice(long, 0, at)
             if long = "help" and not hasLong(chain, long) then
@@ -410,7 +412,7 @@ export function parse(command: Command, args: List[String]): Result[Parsed, Stri
     let last := chain[length(chain) - 1]
     if length(last.commands) > 0 then
         let names := for c in last.commands do c.name
-        return Err("missing command: one of {join(names, sep: ", ")}")
+        return Err("missing command: one of {join(names, separator: ", ")}")
     _ := try positionals(var p, last, words)
     return Ok(p)
 
@@ -422,7 +424,7 @@ function chainTo(command: Command, path: String): List[Command]
     var chain: List[Command] := [command]
     if path = "" then
         return chain
-    for name in split(path, sep: " ") do
+    for name in split(path, separator: " ") do
         for sub in chain[length(chain) - 1].commands do
             if sub.name = name then
                 add(var chain, sub)
@@ -439,10 +441,10 @@ function optionHelp(o: OptionSpec): String
     if o.help <> "" then
         add(var parts, o.help)
     if length(o.choices) > 0 then
-        add(var parts, "(one of {join(o.choices, sep: ", ")})")
+        add(var parts, "(one of {join(o.choices, separator: ", ")})")
     if o.default <> "" then
         add(var parts, "(default: {o.default})")
-    return join(parts, sep: " ")
+    return join(parts, separator: " ")
 
 { Two columns, the second lined up, each row indented by two spaces. }
 function table(labels: List[String], helps: List[String]): String
@@ -464,7 +466,7 @@ export function usage(command: Command, path: String := ""): String
     let chain := chainTo(command, path)
     let last := chain[length(chain) - 1]
     let names := for c in chain do c.name
-    var line := ["Usage: {join(names, sep: " ")} [options]"]
+    var line := ["Usage: {join(names, separator: " ")} [options]"]
     if length(last.commands) > 0 then
         add(var line, "<command> ...")
     for spec in last.arguments do
@@ -472,7 +474,7 @@ export function usage(command: Command, path: String := ""): String
             add(var line, if spec.atLeast > 0 then "<{spec.name}>..." else "[<{spec.name}>...]")
         else
             add(var line, if spec.required then "<{spec.name}>" else "[<{spec.name}>]")
-    var out := ["{join(line, sep: " ")}\n"]
+    var out := ["{join(line, separator: " ")}\n"]
     if last.about <> "" then
         add(var out, "\n{last.about}\n")
     if length(last.arguments) > 0 then
@@ -598,7 +600,7 @@ test "help"
         "  -h, --help           Show this help",
         "",
     ]
-    assert usage(grep()) = join(expected, sep: "\n")
+    assert usage(grep()) = join(expected, separator: "\n")
 
 test "subcommands"
     let git := Command(
@@ -635,7 +637,7 @@ test "subcommands"
     let text := usage(git, h.command)
     assert startsWith(text, prefix: "Usage: git remote [options] <command> ...\n\nManage remotes\n")
     assert endsWith(text, suffix: "\nCommands:\n  add\n")
-    assert pos(usage(git), sub: "  init    Make a repository\n").isSome()
+    assert find(usage(git), sub: "  init    Make a repository\n").isSome()
 
 test "commands without declarations, empty values and repeated reals"
     let bare := Command(name: "t")
@@ -653,4 +655,4 @@ test "a command's own -h and --help"
     let c := Command(name: "t", options: [flag("human", short: "h"), counter("help")])
     let p := parse(c, ["-hh", "--help"]).get()
     assert not p.help and flag(p, long: "human") and count(p, long: "help") = 1
-    assert pos(usage(c), sub: "  -h, --human\n      --help\n").isSome()
+    assert find(usage(c), sub: "  -h, --human\n      --help\n").isSome()

@@ -397,7 +397,7 @@ Step 1 is done: `Emit` knows `argv` in `Env` as well as in `OS`. v0.10 didn't, b
 #74 left `Emit` alone, so `Env` can't declare it until a release has step 1. Step 2,
 after that release: declare `argv` in `Env`, drop `OS` from `Emit` and delete the unit.
 
-### #88 After the next release: the names of the units the compiler uses
+### #88 After the release after v0.10: `byteLen` becomes `byteLength`
 
 library · reported 2026-12-07, from #79
 
@@ -413,6 +413,15 @@ too, and with `Emit`'s intrinsics (`byteLen`):
 - Reading: `read` gives bytes and `readText` text in every unit; `readAll` gives all of
   the text and `readAllBytes` all of the bytes (`Files.readBytes` and `Net.readAll` today;
   `IO.read(count)` reads text, `Binary.readBytes(count)` keeps its count).
+
+Done after v0.10, in std, lib, the compiler, the tools, the examples, the tests and SPEC:
+`parseInteger`, `find`, `separator:`, `hexText`, `binaryText`, `Json.toString`,
+`JBoolean`, `Json`'s errors in byte offsets, and `Files.readAllBytes`. Reading needed no
+other change: `Net` has `read` (bytes), `readText` and `readAll` (text) already. These
+are plain routines, which the seed compiles from this checkout's std, so one step was
+enough. `byteLen` isn't: `Emit` recognizes it by name. Step 1 is done: `Emit` knows
+`byteLength` too. Step 2, after a release that has step 1: rename `byteLen` in
+`Strings`, `System` and everywhere, and drop the old name from `Emit`.
 
 ### #89 Reflection, phase 2: what phase 1 showed the language needs
 

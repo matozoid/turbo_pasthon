@@ -13,7 +13,7 @@ unsafe function byteAt(s: String, i: Integer): Integer
 type
     export JNull = record
 
-    export JBool = wrapper
+    export JBoolean = wrapper
         export value: Boolean
 
     { A number, as written: `-12`, `3.5e2`. }
@@ -34,7 +34,7 @@ type
     export JObject = wrapper
         export members: List[Member]
 
-    export JValue = JNull | JBool | JNumber | JString | JArray | JObject
+    export JValue = JNull | JBoolean | JNumber | JString | JArray | JObject
 
     { The parser's state: the text's characters and the position in them. }
     { Reads the UTF-8 bytes of `text`: every byte that JSON gives a meaning is ASCII, so
@@ -84,7 +84,7 @@ export function asString(j: JValue): Option[String]
 { The Boolean, or `None` if `j` isn't one. }
 export function asBoolean(j: JValue): Option[Boolean]
     case j of
-        JBool(b):
+        JBoolean(b):
             return Some(b)
         else:
             return None
@@ -93,7 +93,7 @@ export function asBoolean(j: JValue): Option[Boolean]
 export function asInteger(j: JValue): Option[Integer]
     case j of
         JNumber(n):
-            case parseInt(n) of
+            case parseInteger(n) of
                 Ok(i):
                     return Some(i)
                 Err(_):
@@ -139,11 +139,11 @@ export function quote(s: String): String
     return join(parts)
 
 { `j` as JSON text on one line, without spaces. }
-export function toText(j: JValue): String
+export function toString(j: JValue): String
     case j of
         JNull(_):
             return "null"
-        JBool(b):
+        JBoolean(b):
             if b then
                 return "true"
             return "false"
@@ -154,13 +154,13 @@ export function toText(j: JValue): String
         JArray(a):
             var parts: List[String] := []
             for item in a do
-                add(var parts, toText(item))
-            return "[{join(parts, sep: ",")}]"
+                add(var parts, toString(item))
+            return "[{join(parts, separator: ",")}]"
         JObject(o):
             var parts: List[String] := []
             for m in o do
-                add(var parts, "{quote(m.key)}:{toText(m.value)}")
-            return "\{{join(parts, sep: ",")}}"
+                add(var parts, "{quote(m.key)}:{toString(m.value)}")
+            return "\{{join(parts, separator: ",")}}"
 
 { ----------------------------------------------------------------------- parsing }
 
@@ -186,14 +186,14 @@ unsafe procedure skipSpace(var r: Reader)
         i := i + 1
     r.pos := i
 
-{ `what`, with where: the offset in characters, as the text is a `String`. }
+{ `what`, with where: the byte offset of the character it is in. }
 function failure(r: Reader, what: String): String
     if atEnd(r) then
         return "{what} at the end of the text"
     var at := r.pos
     while at > 0 and byteAt(r.text, at) >= $80 and byteAt(r.text, at) < $C0 do
         at := at - 1  { the start of the character }
-    return "{what} at offset {charCount(slice(r.text, 0, at))}"
+    return "{what} at offset {at}"
 
 function hexValue(b: Integer): Integer
     if isDigitByte(b) then
@@ -212,7 +212,7 @@ function literal(var r: Reader, word: String): Result[JValue, String]
         r.pos := r.pos + 1
     if word = "null" then
         return Ok(JNull())
-    return Ok(JBool(value: word = "true"))
+    return Ok(JBoolean(value: word = "true"))
 
 { Reads one or more digits; false if there is none. }
 unsafe function digits(var r: Reader): Boolean
@@ -390,7 +390,7 @@ function value(var r: Reader): Result[JValue, String]
 
 { The value in `s`, which must hold one JSON value and nothing else but white space, with
   arrays and objects nested at most `MaxDepth` deep. The error says what was wrong and
-  at which character offset. }
+  at which byte offset. }
 export function parse(s: String): Result[JValue, String]
     var r := Reader(text: s, size: byteLen(s), pos: 0, depth: 0)
     let j := try value(var r)
@@ -405,7 +405,7 @@ export function parse(s: String): Result[JValue, String]
 function roundTrip(s: String): String
     case parse(s) of
         Ok(j):
-            return toText(j)
+            return toString(j)
         Err(e):
             return "error: {e}"
 
@@ -422,6 +422,7 @@ test "errors"
     assert roundTrip("[1,]") = "error: expected a value at offset 3"
     assert roundTrip("01") = "error: unexpected text after the value at offset 1"
     assert roundTrip("\{\"a\" 1}") = "error: expected ':' at offset 5"
+    assert roundTrip("[\"é\" 1]") = "error: expected ',' or ']' at offset 6"
     assert roundTrip("\"abc") = "error: unterminated string at the end of the text"
     assert roundTrip("-") = "error: expected a digit at the end of the text"
     assert roundTrip("tru") = "error: expected 'true' at the end of the text"

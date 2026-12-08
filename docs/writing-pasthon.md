@@ -10,7 +10,7 @@ reference; `pst query explain CODE` explains an error code.
 - A file starts with `program Name` or `unit Name`, and `Name` is the file name without
   `.pst` (`E0105`).
 - `writeln`, `write` and `readln` come from `IO`: write `uses IO`. Text helpers (`split`,
-  `join`, `trim`, `pos`, `parseInt`) come from `Strings`; `abs` from `Math` (`min` and `max`
+  `join`, `trim`, `pos`, `parseInteger`) come from `Strings`; `abs` from `Math` (`min` and `max`
   are in `System`); files and directories from `Files`, `args()` and `env` from
   `Env`, running programs from `Processes`. Only `System` is used implicitly.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
@@ -59,7 +59,7 @@ reference; `pst query explain CODE` explains an error code.
 ## Calls
 
 - A parameter with the same type as an earlier, separately declared one must be passed by
-  name (`E0530`): `copyFile("a", dst: "b")`, `join(parts, sep: ", ")`.
+  name (`E0530`): `copyFile("a", dst: "b")`, `join(parts, separator: ", ")`.
 - `var` parameters are marked at the call too: `add(var xs, 3)`, `sort(var xs)`.
 - Routines can be called with a dot: `xs.length()` is `length(xs)`.
 
