@@ -102,6 +102,11 @@ external "libgtk-3.so.0"
     procedure gtkExpanderSetLabel(e: Pointer, label: CString) name "gtk_expander_set_label"
     procedure gtkWidgetSetDefaultDirection(dir: CInt) name "gtk_widget_set_default_direction"
     function gtkGestureLongPressNew(w: Pointer): Pointer name "gtk_gesture_long_press_new"
+    procedure gtkDragDestSet(widget: Pointer, flags: CInt, targets: Pointer, count: CInt, actions: CInt) name "gtk_drag_dest_set"
+    procedure gtkDragDestAddUriTargets(widget: Pointer) name "gtk_drag_dest_add_uri_targets"
+    function gtkSelectionDataGetUris(data: Pointer): Pointer name "gtk_selection_data_get_uris"
+    function gFilenameFromUri(uri: Pointer, hostname: Pointer, error: Pointer): Pointer name "g_filename_from_uri"
+    procedure gStrfreev(list: Pointer) name "g_strfreev"
     function gtkGestureZoomNew(w: Pointer): Pointer name "gtk_gesture_zoom_new"
     procedure gtkGestureSingleSetTouchOnly(g: Pointer, on: CInt) name "gtk_gesture_single_set_touch_only"
     function gtkGestureGetBoundingBoxCenter(g: Pointer, x: Ptr[CDouble], y: Ptr[CDouble]): CInt name "gtk_gesture_get_bounding_box_center"
@@ -309,7 +314,10 @@ type
         LongPress,
         { Two fingers on a canvas spread or pinched: `delta` is the scale since they
           touched, x, y the point between them. }
-        Pinch
+        Pinch,
+        { Files were dropped on a widget given to `acceptFileDrops`, at x, y;
+          `droppedFiles` gives their paths. }
+        FileDrop
     )
 
     export Event = record
@@ -348,6 +356,8 @@ type
     Queue = record
         events: List[Event]
         muted: Boolean
+        { the files of the last drop (`FileDrop`) }
+        dropped: List[String] := []
 
     { What a signal's callback gets from GTK, through `handle`: the queue and the
       widget's number. `Widgets` keeps it for as long as GTK may call with it. }
@@ -540,6 +550,27 @@ unsafe procedure unrefGesture(gesture: Pointer)
 
 unsafe procedure onLongPress(gesture: Pointer, x, y: CDouble, hook: Pointer)
     push(hookOf(hook), EventKind.LongPress, 0, 0, Real(x), Real(y), 0.0)
+
+{ Files dropped: their local paths (those that are files), then the event. }
+unsafe procedure onDragData(widget, context: Pointer, x, y: CInt, data: Pointer, info, time: CUInt, hook: Pointer)
+    let h := hookOf(hook)
+    var paths: List[String] := []
+    let uris := gtkSelectionDataGetUris(data)
+    if not isNull(uris) then
+        var i := 0
+        while true do
+            let uri := deref(cast[Ptr[Pointer]](uris) + i)
+            if isNull(uri) then
+                break
+            let path := gFilenameFromUri(uri, hostname: cast[Pointer](0), error: cast[Pointer](0))
+            if not isNull(path) then
+                add(var paths, fromCString(cast[CString](path)))
+                gFree(cast[CString](path))
+            inc(var i)
+        gStrfreev(uris)
+    if length(paths) > 0 then
+        h.queue.dropped := paths
+        push(h, EventKind.FileDrop, 0, 0, Real(x), Real(y), 0.0)
 
 unsafe procedure onPinch(gesture: Pointer, scale: CDouble, hook: Pointer)
     var x: CDouble := 0.0
@@ -1113,6 +1144,19 @@ export unsafe procedure copyText(ui: Ui, text: String)
 { One of the desktop's icons (as `avatar-default-symbolic`), at the size of a toolbar's. }
 export function themeIcon(ui: Ui, name: String): Integer
     return plain(ui, gtkImageNewFromIconName(toCString(name), CInt(3)), WidgetKind.Plain)
+
+{ Files of the desktop may be dropped on `widget`: each drop gives a `FileDrop` event. }
+export unsafe procedure acceptFileDrops(ui: Ui, widget: Integer)
+    let w := ui.widgets.inner[widget]
+    { GTK_DEST_DEFAULT_ALL, GDK_ACTION_COPY }
+    gtkDragDestSet(w, CInt(7), targets: cast[Pointer](0), count: CInt(0), actions: CInt(1))
+    gtkDragDestAddUriTargets(w)
+    let h := newHook(ui, widget)
+    connected(h, w, connectDragData(w, toCString("drag-data-received"), onDragData, hook: handle(h), destroy: released, flags: 0))
+
+{ The paths of the files of the last `FileDrop`. }
+export function droppedFiles(ui: Ui): List[String]
+    return ui.queue.dropped
 
 { A line of `badges` (as a row's). }
 export function badgeLabel(ui: Ui, badges: List[Badge]): Integer
