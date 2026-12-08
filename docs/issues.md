@@ -504,6 +504,10 @@ Asked for: `formatReal(x, decimals)` (fixed), `formatReal(x, maxDecimals:)` (at 
 a JSON/JavaScript form (perhaps `Json.number(x)` returning a `JValue`), and
 `round(x: Real, decimals: Integer): Real`.
 
+Note: fixed decimals are there already, in interpolation: `"{x:0:2}"` writes `3.14` and
+`2.50` (SPEC §3, rounded half to even as C's `%.*f`). What's missing is the at-most form,
+the JSON form and `round` to decimals.
+
 ### #100 Reading numbers: other bases, the number at the start of a text, JavaScript's `Number`
 
 library · request · reported 2026-12-08 by did
@@ -537,6 +541,10 @@ system clock is set, a 250 ms fade or a 300 ms debounce waits for hours or ends 
 
 Asked for: `Clock.monotonicMillis(): Integer` (and perhaps nanoseconds) on
 `clock_gettime(CLOCK_MONOTONIC)`, or a `Stopwatch`/`Deadline` type built on it.
+
+Note: `Sources` has this function already, unexported (`clock()`, milliseconds on
+`CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
+`Sources` uses it.
 
 ## Closed
 
