@@ -450,17 +450,6 @@ below is its own decision, with phase 1's code to judge it by:
   function without `this` (`Json.decode[Order](text)`); generic trait functions for a
   typed field visitor; per-instance generics.
 
-### #91 `Math`: the rest of libm
-
-library · request · medium priority · reported 2026-12-08
-
-`Math` has `Pi`, `sqrt`, `sin`, `cos` and `abs`; `System` has `trunc`, `round`, `floor`,
-`ceil`, `min` and `max`. Missing are what libm gives and programs commonly need, map
-projection for one (did's tiles, `Mvt`): `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`,
-`ln`, `log10`, `log2`, `pow`, `hypot`, `sinh`/`cosh`/`tanh`, `E`, and `isNaN`/`isInfinite`.
-They are thin calls to libm, in the style of `sqrt`. Free Pascal's `Math` goes further
-(statistics, rounding modes); those wait for a use.
-
 ### #93 Reading and writing in pieces
 
 library · request · low priority · reported 2026-12-08
@@ -489,7 +478,29 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+### #97 Gtk's test "setting a widget to what it shows leaves the source quiet" fails under load
+
+bug · reported 2026-12-08
+
+Run alone it passes (6 of 6), but in a run of `unit-tests` beside other cases it once
+failed: `assertion failed: ready = [1]: setter 2 woke the source`. Setter 2 is
+`setText` on an entry. Something in GTK, perhaps an entry's cursor blink or a deferred
+redraw, makes the main context ready, and the test then sees it as a wake from the setter. Find
+what woke it and make the test wait for it or tell it apart.
+
 ## Closed
+
+### #91 `Math`: the rest of libm
+
+library · request · medium priority · reported 2026-12-08 · fixed in COMMIT
+
+`Math` has `Pi`, `sqrt`, `sin`, `cos` and `abs`; `System` has `trunc`, `round`, `floor`,
+`ceil`, `min` and `max`. Missing are what libm gives and programs commonly need, map
+projection for one (did's tiles, `Mvt`): `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`,
+`ln`, `log10`, `log2`, `pow`, `hypot`, `sinh`/`cosh`/`tanh`, `E`, and `isNaN`/`isInfinite`.
+They are thin calls to libm, in the style of `sqrt`. Free Pascal's `Math` goes further
+(statistics, rounding modes); those wait for a use.
+All of the list, in `Math` on libm: `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`, `ln` (libm's `log`), `log10`, `log2`, `power` (`pow`; a whole word, as SPEC §2.5 and Free Pascal have it), `hypot`, `E`, and `isNaN` and `isInfinite` in Pasthon. `Mvt` no longer declares `atan` and `exp` itself. Decided: `Math` is the one unit that declares libm, and SPEC says so.
 
 ### #96 An HTTP server
 
