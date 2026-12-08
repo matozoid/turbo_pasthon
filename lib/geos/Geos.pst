@@ -1,0 +1,199 @@
+unit Geos
+
+{ Polygon operations on GEOS (`libgeos_c.so.1`, the geometry engine of PostGIS and QGIS):
+  `union` of the parts of a geometry, `difference` of two, and their `area` (planar,
+  in the coordinates' units). Geometries go in and out as WKT text; `multiPolygonWkt`
+  and `readMultiPolygon` turn polygons (rings of x, y) into WKT and back. Invalid input
+  (self-intersecting rings and the like) is made valid first (`GEOSMakeValid`). Each
+  call uses a GEOS context of its own, so calls don't share state. }
+
+uses C, Strings, Math
+
+external "libgeos_c.so.1"
+    function geosInit(): Pointer name "GEOS_init_r"
+    procedure geosFinish(h: Pointer) name "GEOS_finish_r"
+    function wktReaderCreate(h: Pointer): Pointer name "GEOSWKTReader_create_r"
+    procedure wktReaderDestroy(h, reader: Pointer) name "GEOSWKTReader_destroy_r"
+    function wktRead(h, reader: Pointer, wkt: CString): Pointer name "GEOSWKTReader_read_r"
+    function wktWriterCreate(h: Pointer): Pointer name "GEOSWKTWriter_create_r"
+    procedure wktWriterDestroy(h, writer: Pointer) name "GEOSWKTWriter_destroy_r"
+    procedure wktWriterSetTrim(h, writer: Pointer, trim: CChar) name "GEOSWKTWriter_setTrim_r"
+    function wktWrite(h, writer, geometry: Pointer): CString name "GEOSWKTWriter_write_r"
+    function makeValid(h, geometry: Pointer): Pointer name "GEOSMakeValid_r"
+    function unaryUnion(h, geometry: Pointer): Pointer name "GEOSUnaryUnion_r"
+    function geosDifference(h, a, b: Pointer): Pointer name "GEOSDifference_r"
+    function geosArea(h, geometry: Pointer, area: Ptr[CDouble]): CInt name "GEOSArea_r"
+    procedure geomDestroy(h, geometry: Pointer) name "GEOSGeom_destroy_r"
+    procedure geosFree(h: Pointer, p: CString) name "GEOSFree_r"
+
+type
+    export Coordinate = record
+        export x: Real
+        export y: Real
+
+    { A polygon: its outer ring, then its holes; each ring closed or not. }
+    export Polygon = List[List[Coordinate]]
+
+{ Reads `wkt` and makes it valid; null (and nothing to free) if it can't be read. }
+unsafe function readValid(h: Pointer, wkt: String): Pointer
+    let reader := wktReaderCreate(h)
+    let g := wktRead(h, reader, toCString(wkt))
+    wktReaderDestroy(h, reader)
+    if isNull(g) then
+        return g
+    let valid := makeValid(h, g)
+    geomDestroy(h, g)
+    return valid
+
+unsafe function written(h, g: Pointer): String
+    let writer := wktWriterCreate(h)
+    wktWriterSetTrim(h, writer, CChar(1))
+    let text := wktWrite(h, writer, g)
+    wktWriterDestroy(h, writer)
+    let result := fromCString(text)
+    geosFree(h, text)
+    return result
+
+{ The union of the parts of the geometry `wkt` (a MULTIPOLYGON's polygons merged where
+  they touch or overlap), as WKT. }
+export unsafe function union(wkt: String): Result[String, String]
+    let h := geosInit()
+    let g := readValid(h, wkt)
+    if isNull(g) then
+        geosFinish(h)
+        return Err("the geometry can't be read")
+    let u := unaryUnion(h, g)
+    geomDestroy(h, g)
+    if isNull(u) then
+        geosFinish(h)
+        return Err("the union failed")
+    let result := written(h, u)
+    geomDestroy(h, u)
+    geosFinish(h)
+    return Ok(result)
+
+{ What of `a` isn't in `b`, as WKT. }
+export unsafe function difference(a, b: String): Result[String, String]
+    let h := geosInit()
+    let ga := readValid(h, a)
+    let gb := readValid(h, b)
+    if isNull(ga) or isNull(gb) then
+        if not isNull(ga) then
+            geomDestroy(h, ga)
+        if not isNull(gb) then
+            geomDestroy(h, gb)
+        geosFinish(h)
+        return Err("a geometry can't be read")
+    let d := geosDifference(h, ga, gb)
+    geomDestroy(h, ga)
+    geomDestroy(h, gb)
+    if isNull(d) then
+        geosFinish(h)
+        return Err("the difference failed")
+    let result := written(h, d)
+    geomDestroy(h, d)
+    geosFinish(h)
+    return Ok(result)
+
+{ The planar area of the geometry `wkt`. }
+export unsafe function area(wkt: String): Result[Real, String]
+    let h := geosInit()
+    let g := readValid(h, wkt)
+    if isNull(g) then
+        geosFinish(h)
+        return Err("the geometry can't be read")
+    var a: CDouble := 0.0
+    let ok := geosArea(h, g, addr(var a))
+    geomDestroy(h, g)
+    geosFinish(h)
+    if ok = 0 then
+        return Err("the area failed")
+    return Ok(Real(a))
+
+function ringWkt(ring: List[Coordinate]): String
+    var parts := for c in ring do "{c.x} {c.y}"
+    { WKT rings are closed }
+    if length(ring) > 0 and ring[0] <> ring[length(ring) - 1] then
+        add(var parts, "{ring[0].x} {ring[0].y}")
+    return "({join(parts, sep: ", ")})"
+
+{ Polygons as a WKT MULTIPOLYGON. }
+export function multiPolygonWkt(polygons: List[Polygon]): String
+    if length(polygons) = 0 then
+        return "MULTIPOLYGON EMPTY"
+    return "MULTIPOLYGON ({join(for p in polygons do "({join(for r in p do ringWkt(r), sep: ", ")})", sep: ", ")})"
+
+{ The polygons of a WKT POLYGON or MULTIPOLYGON (also inside a GEOMETRYCOLLECTION, other
+  parts left out); none for anything else. }
+export function readMultiPolygon(wkt: String): List[Polygon]
+    var polygons: List[Polygon] := []
+    var depth := 0
+    var polygon: Polygon := []
+    var ring: List[Coordinate] := []
+    var number := ""
+    var numbers: List[Real] := []
+    { the depth that rings are at: 2 in a POLYGON, 3 in a MULTIPOLYGON }
+    var ringDepth := 0
+    var word := ""
+    var kinds: List[String] := []
+    for ch in wkt do
+        if ch = '(' then
+            if word <> "" then
+                add(var kinds, upperCase(trim(word)))
+                word := ""
+            inc(var depth)
+            if length(kinds) > 0 and depth = 1 then
+                ringDepth := 0
+            let kind := if length(kinds) > 0 then kinds[length(kinds) - 1] else ""
+            if kind = "POLYGON" and ringDepth = 0 then
+                ringDepth := depth + 1
+            else if kind = "MULTIPOLYGON" and ringDepth = 0 then
+                ringDepth := depth + 2
+        else if ch = ')' or ch = ',' then
+            if number <> "" then
+                add(var numbers, getOr(parseReal(number), 0.0))
+                number := ""
+            if ringDepth > 0 and depth = ringDepth then
+                if length(numbers) >= 2 then
+                    add(var ring, Coordinate(x: numbers[0], y: numbers[1]))
+                numbers := []
+                if ch = ')' then
+                    add(var polygon, ring)
+                    ring := []
+            else if ringDepth > 0 and depth = ringDepth - 1 and ch = ')' then
+                if length(polygon) > 0 then
+                    add(var polygons, polygon)
+                polygon := []
+            if ch = ')' then
+                dec(var depth)
+                if ringDepth > 0 and depth < ringDepth - 2 then
+                    ringDepth := 0
+                if ringDepth > 0 and depth = 0 then
+                    ringDepth := 0
+        else if ch = ' ' then
+            if number <> "" then
+                add(var numbers, getOr(parseReal(number), 0.0))
+                number := ""
+        else if (ch >= '0' and ch <= '9') or ch = '-' or ch = '.' or ch = 'e' or ch = 'E' or ch = '+' then
+            if depth > 0 then
+                number := "{number}{ch}"
+            else
+                word := "{word}{ch}"
+        else
+            word := "{word}{ch}"
+    return polygons
+
+test "two overlapping squares become one, and a hole is cut"
+    let a := [[Coordinate(x: 0.0, y: 0.0), Coordinate(x: 2.0, y: 0.0), Coordinate(x: 2.0, y: 2.0), Coordinate(x: 0.0, y: 2.0)]]
+    let b := [[Coordinate(x: 1.0, y: 0.0), Coordinate(x: 3.0, y: 0.0), Coordinate(x: 3.0, y: 2.0), Coordinate(x: 1.0, y: 2.0)]]
+    let u := union(multiPolygonWkt([a, b])).get()
+    assert abs(area(u).get() - 6.0) < 1.0e-9
+    let polygons := readMultiPolygon(u)
+    assert length(polygons) = 1 and length(polygons[0]) = 1
+    let hole := [[Coordinate(x: 1.0, y: 0.5), Coordinate(x: 1.5, y: 0.5), Coordinate(x: 1.5, y: 1.5), Coordinate(x: 1.0, y: 1.5)]]
+    let d := difference(u, multiPolygonWkt([hole])).get()
+    assert abs(area(d).get() - 5.5) < 1.0e-9
+    let cut := readMultiPolygon(d)
+    assert length(cut) = 1 and length(cut[0]) = 2
+    let apart := readMultiPolygon(union(multiPolygonWkt([a, [[Coordinate(x: 5.0, y: 5.0), Coordinate(x: 6.0, y: 5.0), Coordinate(x: 6.0, y: 6.0)]]])).get())
+    assert length(apart) = 2
