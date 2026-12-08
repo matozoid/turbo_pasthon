@@ -452,6 +452,22 @@ below is its own decision, with phase 1's code to judge it by:
 
 ## Closed
 
+### #90 Reflection: what did's first use showed
+
+tools · report · from DiD, 2026-12-08 · fixed in COMMIT
+
+DiD decoded OSM Calendar's events JSON with `tools/Reflect` and `JsonCodec`: nested
+records, an `Option` record that is `null` or missing, `List[Real]`, defaults and the
+API's extra keys all worked, and the generated code compiled first time. The friction:
+
+1. Without `pst` on `PATH`, `tools/Reflect` failed with "pst index … failed: " and no
+   reason (the exit status 127 of a program that couldn't start).
+2. A top-level array took a hand-written loop over `beginList`/`nextItem`.
+3. Unknown keys are an error unless `skipUnknown`, which a web API's answers need but the
+   doc of `decode` doesn't lead with.
+4. `Option[Record]` can't be interpolated (E0421), so a debugging print needs a `case`.
+1: `tools/Reflect` now tells a program that can't start (status 127: "can't run 'pst': give the compiler's path with --pst") from one that failed (its status and output). It still finds `pst` on `PATH`, because a program doesn't know which compiler ran it. 2: no new entry point is needed. `decode`'s `with` gives a lambda its parameter type, so a top-level array is `with: (d) => decodeList(d, decodeEvent[ref JsonDecoder])`. `decode`'s doc and SPEC now show this, and the tour runs it. 3: `decode`'s doc now opens with unknown keys: an error, as a configuration's typo should be, or skipped with `skipUnknown`, as a web API's answers need. Decided: the default stays strict. 4: as designed (§4.10): a record is `Printable` only with a `toString` of its own, and so is an `Option` of it. Generating `toString` for marked records is left for #89.
+
 ### #33 Reflection: a generator first, then the language support it shows is needed
 
 language · request · from SPEC §18a, moved here 2026-12-06; rewritten 2026-12-06 · fixed in bdc632f
