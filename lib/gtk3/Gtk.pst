@@ -145,6 +145,7 @@ external "libgtk-3.so.0"
     ) name "gtk_list_box_insert"
     procedure gtkListBoxSetSelectionMode(box: Pointer, mode: CInt) name "gtk_list_box_set_selection_mode"
     function gtkListBoxRowGetIndex(row: Pointer): CInt name "gtk_list_box_row_get_index"
+    function gtkListBoxGetRowAtY(box: Pointer, y: CInt): Pointer name "gtk_list_box_get_row_at_y"
     function gtkListBoxGetRowAtIndex(box: Pointer, index: CInt): Pointer name "gtk_list_box_get_row_at_index"
     function gtkTextViewNew(): Pointer name "gtk_text_view_new"
     function gtkTextViewGetBuffer(w: Pointer): Pointer name "gtk_text_view_get_buffer"
@@ -276,7 +277,10 @@ type
         Scroll,
         Key,
         Resize,
-        Quit
+        Quit,
+        { The pointer came onto or left a widget given to `trackHover`: `index` is the
+          row under it in a list box, 0 over another widget, -1 when it left. }
+        Hover
     )
 
     export Event = record
@@ -392,7 +396,7 @@ procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real)
         y: if resize then Real(b) else y,
         button: if pointer then a else 0,
         key: if kind = EventKind.Key then keyOf(a) else 0,
-        index: if kind = EventKind.Row or kind = EventKind.Commit then a else 0,
+        index: if kind = EventKind.Row or kind = EventKind.Commit or kind = EventKind.Hover then a else 0,
         delta: d,
         ctrl: keys and (b and 4) <> 0,
         shift: keys and (b and 1) <> 0,
@@ -400,7 +404,7 @@ procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real)
     )
     let q := hook.queue
     let n := length(q.events)
-    if n > 0 and (kind = EventKind.MouseMove or resize) then
+    if n > 0 and (kind = EventKind.MouseMove or resize or kind = EventKind.Hover) then
         let last := q.events[n - 1]
         if last.kind = kind and last.widget = hook.widget then
             q.events[n - 1] := e
@@ -463,6 +467,27 @@ unsafe function onButton(widget: Pointer, event: Pointer, hook: Pointer): CInt
     _ := gdkEventGetButton(event, addr(var button))
     pushPointer(hook, event, code, Integer(button), 0.0)
     return 1
+
+{ `trackHover`'s signals. A list box gives the row under the pointer as it moves. }
+unsafe function onHoverMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var x := 0.0
+    var y := 0.0
+    _ := gdkEventGetCoords(event, addr(var x), addr(var y))
+    let row := gtkListBoxGetRowAtY(widget, CInt(trunc(y)))
+    pushUnmuted(hookOf(hook), EventKind.Hover, if isNull(row) then -1 else Integer(gtkListBoxRowGetIndex(row)))
+    return 0
+
+unsafe function onEnter(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    pushUnmuted(hookOf(hook), EventKind.Hover, 0)
+    return 0
+
+{ Leaving for a child window of the widget (`GDK_NOTIFY_INFERIOR`, the crossing's
+  `detail` at byte 76) is still being over it. }
+unsafe function onLeave(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let detail := deref(cast[Ptr[CInt]](cast[Integer](event) + 76))
+    if detail <> CInt(2) then
+        pushUnmuted(hookOf(hook), EventKind.Hover, -1)
+    return 0
 
 unsafe function onMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
     pushPointer(hook, event, EventKind.MouseMove, 0, 0.0)
@@ -944,6 +969,19 @@ export function listBox(ui: Ui, rows: List[Row]): Integer
     let id := register(ui, frame, inner: box, kind: WidgetKind.ListBox, style: LabelStyle.Normal)
     on3(ui, box, "row-activated", onRow, id)
     return id
+
+{ Hover events of `widget` (`EventKind.Hover`): when the pointer comes onto it and
+  leaves it, and for a list box the row under it as it moves. }
+export unsafe procedure trackHover(ui: Ui, widget: Integer)
+    let w := ui.widgets.inner[widget]
+    { pointer motion, enter and leave }
+    gtkWidgetAddEvents(w, $3004)
+    if ui.widgets.kinds[widget] = WidgetKind.ListBox then
+        _ := onEvent(ui, w, "enter-notify-event", onHoverMotion, widget)
+        _ := onEvent(ui, w, "motion-notify-event", onHoverMotion, widget)
+    else
+        _ := onEvent(ui, w, "enter-notify-event", onEnter, widget)
+    _ := onEvent(ui, w, "leave-notify-event", onLeave, widget)
 
 unsafe function cast0(): CString
     return cast[CString](0)
@@ -1671,6 +1709,11 @@ test "mouse moves and resizes of a widget are merged, and a muted queue takes no
         assert events[1].kind = EventKind.MouseMove and events[1].widget = 2
         assert events[2].kind = EventKind.Resize and events[2].x = 40.0 and events[2].y = 25.0
         assert events[3].key = KeyLeft and events[3].ctrl and not events[3].shift
+        { hovers of a widget are merged to the last, which says where the pointer is }
+        push(a, EventKind.Hover, 2, 0, 0.0, 0.0, 0.0)
+        push(a, EventKind.Hover, -1, 0, 0.0, 0.0, 0.0)
+        let hovers := poll(ui)
+        assert length(hovers) = 1 and hovers[0].kind = EventKind.Hover and hovers[0].index = -1
 
 test "a text area's text, and its commit"
     if ui(offscreen: true) is Ok(u) then
