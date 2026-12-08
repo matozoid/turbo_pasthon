@@ -201,7 +201,16 @@ external "libgtk-3.so.0"
     procedure gtkFileChooserSetDoOverwriteConfirmation(dialog: Pointer, on: CInt) name "gtk_file_chooser_set_do_overwrite_confirmation"
     procedure gtkFileChooserSetCurrentName(dialog: Pointer, name: CString) name "gtk_file_chooser_set_current_name"
     function gtkFileChooserGetFilename(dialog: Pointer): CString name "gtk_file_chooser_get_filename"
+    function gtkColorButtonNewWithRgba(rgba: Ptr[GdkRgba]): Pointer name "gtk_color_button_new_with_rgba"
+    procedure gtkColorChooserGetRgba(chooser: Pointer, rgba: Ptr[GdkRgba]) name "gtk_color_chooser_get_rgba"
+    procedure gtkColorChooserSetRgba(chooser: Pointer, rgba: Ptr[GdkRgba]) name "gtk_color_chooser_set_rgba"
     type
+        { GDK's `GdkRGBA` }
+        GdkRgba = record
+            red: CDouble
+            green: CDouble
+            blue: CDouble
+            alpha: CDouble
         { GDK's `GdkRectangle`. }
         GdkRectangle = record
             x: CInt
@@ -1041,6 +1050,34 @@ export function choice(ui: Ui, options: List[String], selected: Integer): Intege
     ui.widgets.options[id] := options
     on2(ui, c, "changed", onComboChanged, id)
     return id
+
+function rgbaOf(color: Integer): GdkRgba
+    return GdkRgba(red: CDouble(Real(color div 65536) / 255.0), green: CDouble(Real((color div 256) mod 256) / 255.0), blue: CDouble(Real(color mod 256) / 255.0), alpha: CDouble(1.0))
+
+{ A button showing the colour `color` (0xRRGGBB) that lets the user choose another;
+  choosing gives a `Commit` (`chosenColor` says which). }
+export unsafe function colorButton(ui: Ui, color: Integer): Integer
+    var rgba := rgbaOf(color)
+    let b := gtkColorButtonNewWithRgba(addr(var rgba))
+    let id := plain(ui, b, WidgetKind.Plain)
+    on2(ui, b, "color-set", onActivate, id)
+    return id
+
+{ The colour of a `colorButton`, as 0xRRGGBB. }
+export unsafe function chosenColor(ui: Ui, widget: Integer): Integer
+    var rgba := rgbaOf(0)
+    gtkColorChooserGetRgba(ui.widgets.outer[widget], addr(var rgba))
+    let r := round(Real(rgba.red) * 255.0)
+    let g := round(Real(rgba.green) * 255.0)
+    let bl := round(Real(rgba.blue) * 255.0)
+    return r * 65536 + g * 256 + bl
+
+{ Shows `color` (0xRRGGBB) in a `colorButton`, without an event. }
+export unsafe procedure setButtonColor(ui: Ui, widget: Integer, color: Integer)
+    var rgba := rgbaOf(color)
+    mute(ui, true)
+    gtkColorChooserSetRgba(ui.widgets.outer[widget], addr(var rgba))
+    mute(ui, false)
 
 { A line of `badges` (as a row's). }
 export function badgeLabel(ui: Ui, badges: List[Badge]): Integer
@@ -1944,3 +1981,11 @@ test "decodeImage reads a picture from bytes, and gives None for others"
         for i := 0 to 19 do
             add(var cut, large[i])
         assert decodeImage(cut).isNone(), "a picture cut before its size"
+
+test "a colour button keeps its colour"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let b := colorButton(ui, $336699)
+        assert chosenColor(ui, b) = $336699
+        setButtonColor(ui, b, $FFAA00)
+        assert chosenColor(ui, b) = $FFAA00
