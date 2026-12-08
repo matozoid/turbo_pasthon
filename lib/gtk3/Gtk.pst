@@ -107,6 +107,10 @@ external "libgtk-3.so.0"
     function gtkSelectionDataGetUris(data: Pointer): Pointer name "gtk_selection_data_get_uris"
     function gFilenameFromUri(uri: Pointer, hostname: Pointer, error: Pointer): Pointer name "g_filename_from_uri"
     procedure gStrfreev(list: Pointer) name "g_strfreev"
+    function gdkEventGetSourceDevice(event: Pointer): Pointer name "gdk_event_get_source_device"
+    function gdkDeviceGetSource(device: Pointer): CInt name "gdk_device_get_source"
+    function gtkGetCurrentEvent(): Pointer name "gtk_get_current_event"
+    procedure gdkEventFree(event: Pointer) name "gdk_event_free"
     function gtkGestureZoomNew(w: Pointer): Pointer name "gtk_gesture_zoom_new"
     procedure gtkGestureSingleSetTouchOnly(g: Pointer, on: CInt) name "gtk_gesture_single_set_touch_only"
     function gtkGestureGetBoundingBoxCenter(g: Pointer, x: Ptr[CDouble], y: Ptr[CDouble]): CInt name "gtk_gesture_get_bounding_box_center"
@@ -333,6 +337,9 @@ type
         export shift: Boolean
         { Alt (GDK's Mod1) }
         export alt: Boolean := false
+        { what pointed, as a browser's `pointerType`: "mouse", "touch" or "pen" (a
+          pointer event's or a click's) }
+        export pointerType: String := "mouse"
 
     { A row of a list: a title and, if not "", a smaller line under it, and if not "", a
       picture file (PNG, SVG…) before them, 20 pixels high. }
@@ -437,7 +444,7 @@ unsafe function hookOf(hook: Pointer): ref Hook
 { Adds an event for the hook's widget to its queue: `a` is the button, key value, index
   or width, `b` the modifier keys or height. A mouse move or resize replaces one of the
   same widget that is still last in the queue. }
-procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real)
+procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real, pointerType: String := "mouse")
     let pointer := kind = EventKind.MouseDown or kind = EventKind.MouseUp or kind = EventKind.MouseMove or kind = EventKind.DoubleClick or kind = EventKind.Scroll
     let keys := pointer or kind = EventKind.Key or kind = EventKind.KeyUp
     let resize := kind = EventKind.Resize
@@ -453,6 +460,7 @@ procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real)
         ctrl: keys and (b and 4) <> 0,
         shift: keys and (b and 1) <> 0,
         alt: keys and (b and 8) <> 0,
+        pointerType: pointerType,
     )
     let q := hook.queue
     let n := length(q.events)
@@ -469,7 +477,14 @@ procedure pushUnmuted(hook: ref Hook, kind: EventKind, a: Integer := 0)
         push(hook, kind, a, 0, 0.0, 0.0, 0.0)
 
 unsafe procedure onClicked(widget: Pointer, hook: Pointer)
-    pushUnmuted(hookOf(hook), EventKind.Click)
+    { what clicked: the event GTK is handling }
+    let current := gtkGetCurrentEvent()
+    let pointerType := pointerTypeOf(current)
+    if not isNull(current) then
+        gdkEventFree(current)
+    let h := hookOf(hook)
+    if not h.queue.muted then
+        push(h, EventKind.Click, 0, 0, 0.0, 0.0, 0.0, pointerType: pointerType)
 
 unsafe procedure onChanged(widget: Pointer, hook: Pointer)
     pushUnmuted(hookOf(hook), EventKind.Change)
@@ -502,7 +517,19 @@ unsafe procedure pushPointer(hook, event: Pointer, kind: EventKind, button: Inte
     var x := 0.0
     var y := 0.0
     _ := gdkEventGetCoords(event, addr(var x), addr(var y))
-    push(hookOf(hook), kind, button, stateOf(event), x, y, d)
+    push(hookOf(hook), kind, button, stateOf(event), x, y, d, pointerType: pointerTypeOf(event))
+
+{ The kind of device of a GDK event: a touch screen is "touch", a pen or eraser "pen",
+  else "mouse". }
+unsafe function pointerTypeOf(event: Pointer): String
+    if isNull(event) then
+        return "mouse"
+    let device := gdkEventGetSourceDevice(event)
+    if isNull(device) then
+        return "mouse"
+    let source := Integer(gdkDeviceGetSource(device))
+    { GDK_SOURCE_PEN, GDK_SOURCE_ERASER, GDK_SOURCE_TOUCHSCREEN }
+    return if source = 1 or source = 2 then "pen" else if source = 5 then "touch" else "mouse"
 
 { Event types: 4 is a press, 5 the second press of a double click, 7 a release. }
 unsafe function onButton(widget: Pointer, event: Pointer, hook: Pointer): CInt
