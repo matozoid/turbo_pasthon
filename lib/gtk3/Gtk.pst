@@ -101,6 +101,10 @@ external "libgtk-3.so.0"
     function gtkExpanderGetExpanded(e: Pointer): CInt name "gtk_expander_get_expanded"
     procedure gtkExpanderSetLabel(e: Pointer, label: CString) name "gtk_expander_set_label"
     procedure gtkWidgetSetDefaultDirection(dir: CInt) name "gtk_widget_set_default_direction"
+    function gtkGestureLongPressNew(w: Pointer): Pointer name "gtk_gesture_long_press_new"
+    function gtkGestureZoomNew(w: Pointer): Pointer name "gtk_gesture_zoom_new"
+    procedure gtkGestureSingleSetTouchOnly(g: Pointer, on: CInt) name "gtk_gesture_single_set_touch_only"
+    function gtkGestureGetBoundingBoxCenter(g: Pointer, x: Ptr[CDouble], y: Ptr[CDouble]): CInt name "gtk_gesture_get_bounding_box_center"
     function gtkImageNewFromIconName(icon: CString, size: CInt): Pointer name "gtk_image_new_from_icon_name"
     procedure gtkButtonSetImage(button, image: Pointer) name "gtk_button_set_image"
     procedure gtkButtonSetAlwaysShowImage(button: Pointer, on: CInt) name "gtk_button_set_always_show_image"
@@ -288,7 +292,12 @@ type
           row under it in a list box, 0 over another widget, -1 when it left. }
         Hover,
         { A key of a canvas was let go (`key` as for `Key`). }
-        KeyUp
+        KeyUp,
+        { A finger held still on a canvas, at x, y (touch only). }
+        LongPress,
+        { Two fingers on a canvas spread or pinched: `delta` is the scale since they
+          touched, x, y the point between them. }
+        Pinch
     )
 
     export Event = record
@@ -503,6 +512,18 @@ unsafe function onLeave(widget: Pointer, event: Pointer, hook: Pointer): CInt
     if detail <> CInt(2) then
         pushUnmuted(hookOf(hook), EventKind.Hover, -1)
     return 0
+
+unsafe procedure unrefGesture(gesture: Pointer)
+    gObjectUnref(gesture)
+
+unsafe procedure onLongPress(gesture: Pointer, x, y: CDouble, hook: Pointer)
+    push(hookOf(hook), EventKind.LongPress, 0, 0, Real(x), Real(y), 0.0)
+
+unsafe procedure onPinch(gesture: Pointer, scale: CDouble, hook: Pointer)
+    var x: CDouble := 0.0
+    var y: CDouble := 0.0
+    _ := gtkGestureGetBoundingBoxCenter(gesture, addr(var x), y: addr(var y))
+    push(hookOf(hook), EventKind.Pinch, 0, 0, Real(x), Real(y), Real(scale))
 
 unsafe function onMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
     pushPointer(hook, event, EventKind.MouseMove, 0, 0.0)
@@ -1106,6 +1127,18 @@ export function canvas(ui: Ui): Integer
     _ := onEvent(ui, a, "scroll-event", onScroll, id)
     _ := onEvent(ui, a, "key-press-event", onKey, id)
     _ := onEvent(ui, a, "key-release-event", onKey, id)
+    { touch: a long press, and pinching to zoom (the gestures live as long as the
+      program) }
+    let longPress := gtkGestureLongPressNew(a)
+    gtkGestureSingleSetTouchOnly(longPress, 1)
+    let hp := newHook(ui, id)
+    connected(hp, longPress, connectPoint(longPress, toCString("pressed"), onLongPress, hook: handle(hp), destroy: released, flags: 0))
+    let zoom := gtkGestureZoomNew(a)
+    let hz := newHook(ui, id)
+    connected(hz, zoom, connectDouble(zoom, toCString("scale-changed"), onPinch, hook: handle(hz), destroy: released, flags: 0))
+    { the gestures go with the canvas }
+    gObjectSetDataFull(a, toCString("pst-long-press"), data: longPress, destroy: unrefGesture)
+    gObjectSetDataFull(a, toCString("pst-zoom"), data: zoom, destroy: unrefGesture)
     on3(ui, a, "size-allocate", onSizeAllocate, id)
     return id
 
