@@ -580,6 +580,19 @@ unsafe function onKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
     )
     return 1
 
+{ A text area's Ctrl+Enter (or Super+Enter): a Key event of Return, instead of a new
+  line; other keys type as usual. }
+unsafe function onTextAreaKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var keyval: CUInt := 0
+    _ := gdkEventGetKeyval(event, addr(var keyval))
+    let state := stateOf(event)
+    { GDK_CONTROL_MASK, GDK_SUPER_MASK, GDK_META_MASK }
+    let withCommand := (state and 4) <> 0 or (state and $4000000) <> 0 or (state and $10000000) <> 0
+    if (Integer(keyval) = $FF0D or Integer(keyval) = $FF8D) and withCommand then
+        push(hookOf(hook), EventKind.Key, $FF0D, state, 0.0, 0.0, 0.0)
+        return 1
+    return 0
+
 { Paints the surface that `present` gave the canvas. }
 unsafe function onDraw(widget: Pointer, cr: Pointer, hook: Pointer): CInt
     let surface := hookOf(hook).surface
@@ -1164,7 +1177,8 @@ export unsafe procedure trackHover(ui: Ui, widget: Integer)
 unsafe function cast0(): CString
     return cast[CString](0)
 
-{ Several lines of text to edit, in a fixed-width font. }
+{ Several lines of text to edit, in a fixed-width font; Ctrl+Enter in it gives a Key
+  event of Return. }
 export function textArea(ui: Ui, text: String): Integer
     let view := gtkTextViewNew()
     gtkTextViewSetMonospace(view, 1)
@@ -1180,6 +1194,7 @@ export function textArea(ui: Ui, text: String): Integer
     gtkContainerAdd(frame, asChild(view))
     let id := register(ui, frame, inner: view, kind: WidgetKind.TextArea, style: LabelStyle.Normal)
     _ := onEvent(ui, view, "focus-out-event", onFocusOut, id)
+    _ := onEvent(ui, view, "key-press-event", onTextAreaKey, id)
     return id
 
 { A line between widgets: across a column, or down a row if `vertical`. }
@@ -1928,7 +1943,7 @@ test "a text area's text, and its commit"
         assert text(ui, area) = "één ✓"
         setText(ui, area, "")
         assert text(ui, area) = "" and settle(ui) = []
-        assert length(ui.widgets.hooks) = 1, "the commit kept no hook"
+        assert length(ui.widgets.hooks) = 2, "the focus-out and key hooks, kept once each"
 
 test "clear drops the hooks of the widgets it takes away, and a canvas there"
     if ui(offscreen: true) is Ok(u) then
