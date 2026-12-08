@@ -492,7 +492,7 @@ what woke it and make the test wait for it or tell it apart.
 
 ### #91 `Math`: the rest of libm
 
-library · request · medium priority · reported 2026-12-08 · fixed in COMMIT
+library · request · medium priority · reported 2026-12-08 · fixed in 6b5719d
 
 `Math` has `Pi`, `sqrt`, `sin`, `cos` and `abs`; `System` has `trunc`, `round`, `floor`,
 `ceil`, `min` and `max`. Missing are what libm gives and programs commonly need, map
