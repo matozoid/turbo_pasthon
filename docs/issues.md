@@ -478,17 +478,18 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+## Closed
+
 ### #97 Gtk's test "setting a widget to what it shows leaves the source quiet" fails under load
 
-bug · reported 2026-12-08
+bug · reported 2026-12-08 · fixed in COMMIT
 
 Run alone it passes (6 of 6), but in a run of `unit-tests` beside other cases it once
 failed: `assertion failed: ready = [1]: setter 2 woke the source`. Setter 2 is
 `setText` on an entry. Something in GTK, perhaps an entry's cursor blink or a deferred
 redraw, makes the main context ready, and the test then sees it as a wake from the setter. Find
 what woke it and make the test wait for it or tell it apart.
-
-## Closed
+Reproduced with 12 runs in parallel: 10 failed, each blaming a different setter, so GTK's own work woke the source, not the setters. `quiets` now waits for three quiet waits of 30 ms in a row, not one. A setter now fails only when all three of its rounds wake the source, which one that really wakes it does every time. After the change, 12 of 12 parallel runs pass, and a setter changed to set a new text each round still fails the test.
 
 ### #98 C functions declared outside their library's unit
 
