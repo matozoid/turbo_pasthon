@@ -543,7 +543,7 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 
 ### #84 After the next release: the formatter parenthesizes a long `uses` clause
 
-tooling · reported 2026-12-07, from #80 · fixed in COMMIT
+tooling · reported 2026-12-07, from #80 · fixed in ef7a420
 
 A `uses` clause can be parenthesized since #80, but the formatter leaves one that is too
 long and written without parentheses as it is, because the compiler's own long clauses
