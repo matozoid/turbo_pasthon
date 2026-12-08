@@ -1,0 +1,42 @@
+unit Collation
+
+{ Comparing texts as the user's language sorts them, on GLib (`libglib-2.0.so.0`, which
+  GTK loads anyway): `collate` follows the locale's collation (LC_COLLATE, set from the
+  environment by `Gtk.ui` or `useLocale`), as JavaScript's `localeCompare`; `natural`
+  also orders runs of digits by their value ("Bus 9" before "Bus 10"), as
+  `localeCompare` with `numeric: true`. Without a locale (the C locale) both compare
+  bytes, `natural` still with numbers by value. }
+
+uses C, LibC, Strings
+
+external "libglib-2.0.so.0"
+    function gUtf8Collate(a, b: CString): CInt name "g_utf8_collate"
+    function gUtf8CollateKeyForFilename(s: CString, length: CLong): Pointer name "g_utf8_collate_key_for_filename"
+    procedure gFree(p: Pointer) name "g_free"
+    function gStrcmp0(a, b: Pointer): CInt name "g_strcmp0"
+
+{ Takes the collation from the environment (LANG, LC_ALL, LC_COLLATE), as a GTK program
+  does when it starts. }
+export unsafe procedure useLocale()
+    { LC_COLLATE is 3 }
+    _ := setlocale(CInt(3), toCString(""))
+
+{ Below 0 when `a` sorts before `b`, 0 when they sort alike, above 0 after. }
+export unsafe function collate(a, b: String): Integer
+    return Integer(gUtf8Collate(toCString(a), toCString(b)))
+
+{ As `collate`, with runs of digits compared by their value. }
+export unsafe function natural(a, b: String): Integer
+    let ka := gUtf8CollateKeyForFilename(toCString(a), CLong(-1))
+    let kb := gUtf8CollateKeyForFilename(toCString(b), CLong(-1))
+    let order := Integer(gStrcmp0(ka, kb))
+    gFree(ka)
+    gFree(kb)
+    return order
+
+test "texts in order, and numbers by their value"
+    assert collate("apple", "banana") < 0 and collate("banana", "apple") > 0
+    assert collate("same", "same") = 0
+    assert natural("Bus 9", "Bus 10") < 0 and natural("Bus 10", "Bus 9") > 0
+    assert natural("r2", "r10") < 0
+    assert collate("Bus 9", "Bus 10") > 0
