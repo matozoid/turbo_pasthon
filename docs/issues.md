@@ -40,7 +40,7 @@ are laid out differently); and Windows' calls in a `Win32` unit per DLL.
 
 ### #46 `Sqlite`: an embedded database, on SQLite
 
-library · request · reported 2026-12-06
+library · request · medium priority · reported 2026-12-06
 
 A library on SQLite (`libsqlite3.so.0`), in `lib/sqlite`: a database as a resource
 record, prepared statements with bound parameters (never text pasted into SQL),
@@ -461,16 +461,6 @@ projection for one (did's tiles, `Mvt`): `tan`, `asin`, `acos`, `atan`, `atan2`,
 They are thin calls to libm, in the style of `sqrt`. Free Pascal's `Math` goes further
 (statistics, rounding modes); those wait for a use.
 
-### #92 SQLite
-
-library · request · medium priority · reported 2026-12-08
-
-A desktop program keeps data between runs: did's cache and places, for one. Nothing in
-`std` or `lib` stores more than a file. A `lib/sqlite` on `libsqlite3.so.0`, in the style
-of `Regex` (no C types in the API, `Result` for what can fail): open a database, run a
-statement with parameters, step through rows with typed columns, transactions. No general
-database layer like Free Pascal's `SQLDB`: one engine, used directly.
-
 ### #93 Reading and writing in pieces
 
 library · request · low priority · reported 2026-12-08
@@ -493,20 +483,31 @@ numbers and dates. Wait for a program with users in another language.
 
 library · request · low priority · reported 2026-12-08
 
-`String` is UTF-8 only, and `fromBytes` turns invalid UTF-8 into U+FFFD. Text in
-another encoding (Latin-1, Windows-1252, UTF-16 from a file or an old server) can't be read
-as written. Free Pascal has code page units and `cwstring`. A conversion to and from UTF-8
-(iconv in libc, or tables for the few that matter) would be enough. Wait for a need.
+`String` is UTF-8 only, and `fromBytes` turns invalid UTF-8 into U+FFFD. `Encoding`
+converts UTF-16 (#35), but text in a legacy 8-bit encoding (Latin-1, Windows-1252) from
+a file or an old server can't be read as written. Free Pascal has code page units and
+`cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
+matter) would be enough. Wait for a need.
+
+## Closed
 
 ### #96 An HTTP server
 
-library · request · low priority · reported 2026-12-08
+library · request · low priority · reported 2026-12-08 · duplicate of #56
 
 `Net` has TCP and `Curl` is a client; there is no way to answer HTTP requests, which
 Free Pascal's `fcl-web` gives. Useful for a local service or a callback page (OAuth2's
 redirect is served today by hand on `Net`). Wait for a program that needs more than that.
 
-## Closed
+### #92 SQLite
+
+library · request · medium priority · reported 2026-12-08 · duplicate of #46
+
+A desktop program keeps data between runs: did's cache and places, for one. Nothing in
+`std` or `lib` stores more than a file. A `lib/sqlite` on `libsqlite3.so.0`, in the style
+of `Regex` (no C types in the API, `Result` for what can fail): open a database, run a
+statement with parameters, step through rows with typed columns, transactions. No general
+database layer like Free Pascal's `SQLDB`: one engine, used directly.
 
 ### #90 Reflection: what did's first use showed
 
