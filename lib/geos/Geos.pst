@@ -2,8 +2,8 @@ unit Geos
 
 { Polygon operations on GEOS (`libgeos_c.so.1`, the geometry engine of PostGIS and QGIS):
   `union` of the parts of a geometry, `difference` of two, and their `area` (planar,
-  in the coordinates' units). Geometries go in and out as WKT text; `multiPolygonWkt`
-  and `readMultiPolygon` turn polygons (rings of x, y) into WKT and back. Invalid input
+  in the coordinates' units). Geometries go in and out as WKT text; `toWkt` and
+  `parseWkt` turn polygons (rings of x, y) into WKT and back. Invalid input
   (self-intersecting rings and the like) is made valid first (`GEOSMakeValid`). Each
   call uses a GEOS context of its own, so calls don't share state. }
 
@@ -118,14 +118,15 @@ function ringWkt(ring: List[Coordinate]): String
     return "({join(parts, sep: ", ")})"
 
 { Polygons as a WKT MULTIPOLYGON. }
-export function multiPolygonWkt(polygons: List[Polygon]): String
+export function toWkt(polygons: List[Polygon]): String
     if length(polygons) = 0 then
         return "MULTIPOLYGON EMPTY"
     return "MULTIPOLYGON ({join(for p in polygons do "({join(for r in p do ringWkt(r), sep: ", ")})", sep: ", ")})"
 
 { The polygons of a WKT POLYGON or MULTIPOLYGON (also inside a GEOMETRYCOLLECTION, other
-  parts left out); none for anything else. }
-export function readMultiPolygon(wkt: String): List[Polygon]
+  parts left out); none for other geometries. An error for a number that isn't one, or
+  brackets that don't match. }
+export unsafe function parseWkt(wkt: String): Result[List[Polygon], String]
     var polygons: List[Polygon] := []
     var depth := 0
     var polygon: Polygon := []
@@ -151,7 +152,7 @@ export function readMultiPolygon(wkt: String): List[Polygon]
                 ringDepth := depth + 2
         else if ch = ')' or ch = ',' then
             if number <> "" then
-                add(var numbers, getOr(parseReal(number), 0.0))
+                add(var numbers, try parseReal(number))
                 number := ""
             if ringDepth > 0 and depth = ringDepth then
                 if length(numbers) >= 2 then
@@ -172,28 +173,60 @@ export function readMultiPolygon(wkt: String): List[Polygon]
                     ringDepth := 0
         else if ch = ' ' then
             if number <> "" then
-                add(var numbers, getOr(parseReal(number), 0.0))
+                add(var numbers, try parseReal(number))
                 number := ""
         else if (ch >= '0' and ch <= '9') or ch = '-' or ch = '.' or ch = 'e' or ch = 'E' or ch = '+' then
             if depth > 0 then
                 number := "{number}{ch}"
             else
                 word := "{word}{ch}"
+        else if ringDepth > 0 and depth >= ringDepth and ch <> '\t' and ch <> '\n' and ch <> '\r' then
+            return Err("'{ch}' in a coordinate")
         else
             word := "{word}{ch}"
-    return polygons
+        if depth < 0 then
+            return Err("a ')' without its '('")
+    if depth <> 0 then
+        return Err("a '(' without its ')'")
+    return Ok(polygons)
 
 test "two overlapping squares become one, and a hole is cut"
-    let a := [[Coordinate(x: 0.0, y: 0.0), Coordinate(x: 2.0, y: 0.0), Coordinate(x: 2.0, y: 2.0), Coordinate(x: 0.0, y: 2.0)]]
-    let b := [[Coordinate(x: 1.0, y: 0.0), Coordinate(x: 3.0, y: 0.0), Coordinate(x: 3.0, y: 2.0), Coordinate(x: 1.0, y: 2.0)]]
-    let u := union(multiPolygonWkt([a, b])).get()
+    let a := [[
+        Coordinate(x: 0.0, y: 0.0),
+        Coordinate(x: 2.0, y: 0.0),
+        Coordinate(x: 2.0, y: 2.0),
+        Coordinate(x: 0.0, y: 2.0),
+    ]]
+    let b := [[
+        Coordinate(x: 1.0, y: 0.0),
+        Coordinate(x: 3.0, y: 0.0),
+        Coordinate(x: 3.0, y: 2.0),
+        Coordinate(x: 1.0, y: 2.0),
+    ]]
+    let u := union(toWkt([a, b])).get()
     assert abs(area(u).get() - 6.0) < 1.0e-9
-    let polygons := readMultiPolygon(u)
+    let polygons := parseWkt(u).get()
     assert length(polygons) = 1 and length(polygons[0]) = 1
-    let hole := [[Coordinate(x: 1.0, y: 0.5), Coordinate(x: 1.5, y: 0.5), Coordinate(x: 1.5, y: 1.5), Coordinate(x: 1.0, y: 1.5)]]
-    let d := difference(u, multiPolygonWkt([hole])).get()
+    let hole := [[
+        Coordinate(x: 1.0, y: 0.5),
+        Coordinate(x: 1.5, y: 0.5),
+        Coordinate(x: 1.5, y: 1.5),
+        Coordinate(x: 1.0, y: 1.5),
+    ]]
+    let d := difference(u, toWkt([hole])).get()
     assert abs(area(d).get() - 5.5) < 1.0e-9
-    let cut := readMultiPolygon(d)
+    let cut := parseWkt(d).get()
     assert length(cut) = 1 and length(cut[0]) = 2
-    let apart := readMultiPolygon(union(multiPolygonWkt([a, [[Coordinate(x: 5.0, y: 5.0), Coordinate(x: 6.0, y: 5.0), Coordinate(x: 6.0, y: 6.0)]]])).get())
+    let apart := parseWkt(
+        union(toWkt([a, [[
+            Coordinate(x: 5.0, y: 5.0),
+            Coordinate(x: 6.0, y: 5.0),
+            Coordinate(x: 6.0, y: 6.0),
+        ]]])).get(),
+    ).get()
     assert length(apart) = 2
+
+test "WKT that isn't well formed is an error"
+    assert parseWkt("POLYGON ((0 0, 1 x, 1 1))").isErr()
+    assert parseWkt("POLYGON ((0 0, 1 0, 1 1)").isErr()
+    assert parseWkt("POINT (1 2)").get() = []

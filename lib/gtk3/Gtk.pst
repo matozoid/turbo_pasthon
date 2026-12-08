@@ -26,7 +26,7 @@ unit Gtk
   in a variable, and what GTK gives back to a callback is a `ref` record that the
   unit keeps. }
 
-uses C, Strings, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files
+uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files
 
 external "libgtk-3.so.0"
     function gtkInitCheck(argc, argv: Pointer): CInt name "gtk_init_check"
@@ -103,10 +103,20 @@ external "libgtk-3.so.0"
     procedure gtkWidgetSetDefaultDirection(dir: CInt) name "gtk_widget_set_default_direction"
     function gtkGestureLongPressNew(w: Pointer): Pointer name "gtk_gesture_long_press_new"
     procedure gtkWidgetSetOpacity(widget: Pointer, opacity: CDouble) name "gtk_widget_set_opacity"
-    procedure gtkDragDestSet(widget: Pointer, flags: CInt, targets: Pointer, count: CInt, actions: CInt) name "gtk_drag_dest_set"
+    procedure gtkDragDestSet(
+        widget: Pointer,
+        flags: CInt,
+        targets: Pointer,
+        count: CInt,
+        actions: CInt,
+    ) name "gtk_drag_dest_set"
     procedure gtkDragDestAddUriTargets(widget: Pointer) name "gtk_drag_dest_add_uri_targets"
     function gtkSelectionDataGetUris(data: Pointer): Pointer name "gtk_selection_data_get_uris"
-    function gFilenameFromUri(uri: Pointer, hostname: Pointer, error: Pointer): Pointer name "g_filename_from_uri"
+    function gFilenameFromUri(
+        uri: Pointer,
+        hostname: Pointer,
+        error: Pointer,
+    ): Pointer name "g_filename_from_uri"
     procedure gStrfreev(list: Pointer) name "g_strfreev"
     function gdkEventGetSourceDevice(event: Pointer): Pointer name "gdk_event_get_source_device"
     function gdkDeviceGetSource(device: Pointer): CInt name "gdk_device_get_source"
@@ -212,12 +222,33 @@ external "libgtk-3.so.0"
     procedure gtkFileChooserSetCurrentName(dialog: Pointer, name: CString) name "gtk_file_chooser_set_current_name"
     function gtkFileChooserGetFilename(dialog: Pointer): CString name "gtk_file_chooser_get_filename"
     function gtkClipboardGet(selection: Pointer): Pointer name "gtk_clipboard_get"
-    procedure gtkClipboardSetText(clipboard: Pointer, text: CString, length: CInt) name "gtk_clipboard_set_text"
-    function gtkShowUriOnWindow(parent: Pointer, uri: CString, timestamp: CUInt, error: Ptr[Pointer]): CInt name "gtk_show_uri_on_window"
+    procedure gtkClipboardSetText(
+        clipboard: Pointer,
+        text: CString,
+        length: CInt,
+    ) name "gtk_clipboard_set_text"
+    function gtkShowUriOnWindow(
+        parent: Pointer,
+        uri: CString,
+        timestamp: CUInt,
+        error: Ptr[Pointer],
+    ): CInt name "gtk_show_uri_on_window"
     function gtkColorButtonNewWithRgba(rgba: Ptr[GdkRgba]): Pointer name "gtk_color_button_new_with_rgba"
-    procedure gtkColorChooserGetRgba(chooser: Pointer, rgba: Ptr[GdkRgba]) name "gtk_color_chooser_get_rgba"
-    procedure gtkColorChooserSetRgba(chooser: Pointer, rgba: Ptr[GdkRgba]) name "gtk_color_chooser_set_rgba"
+    procedure gtkColorChooserGetRgba(
+        chooser: Pointer,
+        rgba: Ptr[GdkRgba],
+    ) name "gtk_color_chooser_get_rgba"
+    procedure gtkColorChooserSetRgba(
+        chooser: Pointer,
+        rgba: Ptr[GdkRgba],
+    ) name "gtk_color_chooser_set_rgba"
+    procedure gErrorFree(error: Pointer) name "g_error_free"
     type
+        { GLib's `GError` }
+        GError = record
+            domain: CUInt
+            code: CInt
+            message: CString
         { GDK's `GdkRGBA` }
         GdkRgba = record
             red: CDouble
@@ -320,8 +351,8 @@ type
         { Two fingers on a canvas spread or pinched: `delta` is the scale since they
           touched, x, y the point between them. }
         Pinch,
-        { Files were dropped on a widget given to `acceptFileDrops`, at x, y;
-          `droppedFiles` gives their paths. }
+        { Files were dropped on a widget given to `acceptFileDrops`, at x, y; `files`
+          has their paths. }
         FileDrop
     )
 
@@ -338,9 +369,13 @@ type
         export shift: Boolean
         { Alt (GDK's Mod1) }
         export alt: Boolean := false
-        { what pointed, as a browser's `pointerType`: "mouse", "touch" or "pen" (a
-          pointer event's or a click's) }
-        export pointerType: String := "mouse"
+        { what pointed, for a pointer event or a click }
+        export pointerType: PointerType := PointerType.Mouse
+        { the paths of the files of a `FileDrop` }
+        export files: List[String] := []
+
+    { What a pointer event came from. }
+    export PointerType = (Mouse, Touch, Pen)
 
     { A row of a list: a title and, if not "", a smaller line under it, and if not "", a
       picture file (PNG, SVG…) before them, 20 pixels high. }
@@ -353,19 +388,17 @@ type
         { shown while the pointer rests on the row }
         export tooltip: String := ""
 
-    { A label of a row: text on a background (colours as "#rrggbb"). }
+    { A label of a row: text on a background (colours as $RRGGBB). }
     export Badge = record
         export text: String
-        export background: String
-        export foreground: String
+        export background: Integer
+        export foreground: Integer
 
     { The events that the callbacks put in for `poll`; none while `muted`, when the
       program changes a widget itself. }
     Queue = record
         events: List[Event]
         muted: Boolean
-        { the files of the last drop (`FileDrop`) }
-        dropped: List[String] := []
 
     { What a signal's callback gets from GTK, through `handle`: the queue and the
       widget's number. `Widgets` keeps it for as long as GTK may call with it. }
@@ -445,7 +478,17 @@ unsafe function hookOf(hook: Pointer): ref Hook
 { Adds an event for the hook's widget to its queue: `a` is the button, key value, index
   or width, `b` the modifier keys or height. A mouse move or resize replaces one of the
   same widget that is still last in the queue. }
-procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real, pointerType: String := "mouse")
+procedure push(
+    hook: ref Hook,
+    kind: EventKind,
+    a,
+    b: Integer,
+    x,
+    y,
+    d: Real,
+    pointerType: PointerType := PointerType.Mouse,
+    files: List[String] := [],
+)
     let pointer := kind = EventKind.MouseDown or kind = EventKind.MouseUp or kind = EventKind.MouseMove or kind = EventKind.DoubleClick or kind = EventKind.Scroll
     let keys := pointer or kind = EventKind.Key or kind = EventKind.KeyUp
     let resize := kind = EventKind.Resize
@@ -462,6 +505,7 @@ procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real, po
         shift: keys and (b and 1) <> 0,
         alt: keys and (b and 8) <> 0,
         pointerType: pointerType,
+        files: files,
     )
     let q := hook.queue
     let n := length(q.events)
@@ -520,17 +564,16 @@ unsafe procedure pushPointer(hook, event: Pointer, kind: EventKind, button: Inte
     _ := gdkEventGetCoords(event, addr(var x), addr(var y))
     push(hookOf(hook), kind, button, stateOf(event), x, y, d, pointerType: pointerTypeOf(event))
 
-{ The kind of device of a GDK event: a touch screen is "touch", a pen or eraser "pen",
-  else "mouse". }
-unsafe function pointerTypeOf(event: Pointer): String
+{ The kind of device of a GDK event: a touch screen, a pen (or its eraser), else a mouse. }
+unsafe function pointerTypeOf(event: Pointer): PointerType
     if isNull(event) then
-        return "mouse"
+        return PointerType.Mouse
     let device := gdkEventGetSourceDevice(event)
     if isNull(device) then
-        return "mouse"
+        return PointerType.Mouse
     let source := Integer(gdkDeviceGetSource(device))
     { GDK_SOURCE_PEN, GDK_SOURCE_ERASER, GDK_SOURCE_TOUCHSCREEN }
-    return if source = 1 or source = 2 then "pen" else if source = 5 then "touch" else "mouse"
+    return if source = 1 or source = 2 then PointerType.Pen else if source = 5 then PointerType.Touch else PointerType.Mouse
 
 { Event types: 4 is a press, 5 the second press of a double click, 7 a release. }
 unsafe function onButton(widget: Pointer, event: Pointer, hook: Pointer): CInt
@@ -580,7 +623,16 @@ unsafe procedure onLongPress(gesture: Pointer, x, y: CDouble, hook: Pointer)
     push(hookOf(hook), EventKind.LongPress, 0, 0, Real(x), Real(y), 0.0)
 
 { Files dropped: their local paths (those that are files), then the event. }
-unsafe procedure onDragData(widget, context: Pointer, x, y: CInt, data: Pointer, info, time: CUInt, hook: Pointer)
+unsafe procedure onDragData(
+    widget,
+    context: Pointer,
+    x,
+    y: CInt,
+    data: Pointer,
+    info,
+    time: CUInt,
+    hook: Pointer,
+)
     let h := hookOf(hook)
     var paths: List[String] := []
     let uris := gtkSelectionDataGetUris(data)
@@ -597,8 +649,7 @@ unsafe procedure onDragData(widget, context: Pointer, x, y: CInt, data: Pointer,
             inc(var i)
         gStrfreev(uris)
     if length(paths) > 0 then
-        h.queue.dropped := paths
-        push(h, EventKind.FileDrop, 0, 0, Real(x), Real(y), 0.0)
+        push(h, EventKind.FileDrop, 0, 0, Real(x), Real(y), 0.0, files: paths)
 
 unsafe procedure onPinch(gesture: Pointer, scale: CDouble, hook: Pointer)
     var x: CDouble := 0.0
@@ -848,7 +899,12 @@ export function row(ui: Ui, spacing: Integer := 0, margin: Integer := 0): Intege
 
 { An area `width` wide that scrolls its content up and down; `height` high if given
   (else as high as there is room for). }
-export function scroller(ui: Ui, width: Integer, height: Integer := -1, fixedWidth: Boolean := false): Integer
+export function scroller(
+    ui: Ui,
+    width: Integer,
+    height: Integer := -1,
+    fixedWidth: Boolean := false,
+): Integer
     let s := gtkScrolledWindowNew(nil(), nil())
     { with `fixedWidth`, the width stays `width` whatever the content asks (no
       horizontal scroll bar either: GTK_POLICY_EXTERNAL) }
@@ -1129,7 +1185,12 @@ export function choice(ui: Ui, options: List[String], selected: Integer): Intege
     return id
 
 function rgbaOf(color: Integer): GdkRgba
-    return GdkRgba(red: CDouble(Real(color div 65536) / 255.0), green: CDouble(Real((color div 256) mod 256) / 255.0), blue: CDouble(Real(color mod 256) / 255.0), alpha: CDouble(1.0))
+    return GdkRgba(
+        red: CDouble(Real(color div 65536) / 255.0),
+        green: CDouble(Real((color div 256) mod 256) / 255.0),
+        blue: CDouble(Real(color mod 256) / 255.0),
+        alpha: CDouble(1.0),
+    )
 
 { A button showing the colour `color` (0xRRGGBB) that lets the user choose another;
   choosing gives a `Commit` (`chosenColor` says which). }
@@ -1156,12 +1217,22 @@ export unsafe procedure setButtonColor(ui: Ui, widget: Integer, color: Integer)
     gtkColorChooserSetRgba(ui.widgets.outer[widget], addr(var rgba))
     mute(ui, false)
 
-{ Opens `uri` in the desktop's program for it (a web page in the browser), as a link
-  button does. False if that failed. }
-export unsafe function openUri(ui: Ui, window: Integer, uri: String): Boolean
+{ Opens `url` in the desktop's program for it (a web page in the browser), as a link
+  button does; the error is GTK's message. }
+export unsafe function openUrl(ui: Ui, window: Integer, url: String): Result[Integer, String]
     var error := cast[Pointer](0)
-    let ok := gtkShowUriOnWindow(ui.widgets.outer[window], toCString(uri), CUInt(0), addr(var error)) <> 0
-    return ok
+    if gtkShowUriOnWindow(
+        ui.widgets.outer[window],
+        toCString(url),
+        CUInt(0),
+        addr(var error),
+    ) <> 0 then
+        return Ok(0)
+    if isNull(error) then
+        return Err("can't open {url}")
+    let message := fromCString(deref(cast[Ptr[GError]](error)).message)
+    gErrorFree(error)
+    return Err(message)
 
 { Puts `text` on the desktop's clipboard (what Ctrl+V pastes). }
 export unsafe procedure copyText(ui: Ui, text: String)
@@ -1184,16 +1255,29 @@ export unsafe procedure acceptFileDrops(ui: Ui, widget: Integer)
     gtkDragDestSet(w, CInt(7), targets: cast[Pointer](0), count: CInt(0), actions: CInt(1))
     gtkDragDestAddUriTargets(w)
     let h := newHook(ui, widget)
-    connected(h, w, connectDragData(w, toCString("drag-data-received"), onDragData, hook: handle(h), destroy: released, flags: 0))
+    connected(h, w, connectDragData(
+        w,
+        toCString("drag-data-received"),
+        onDragData,
+        hook: handle(h),
+        destroy: released,
+        flags: 0,
+    ))
 
-{ The paths of the files of the last `FileDrop`. }
-export function droppedFiles(ui: Ui): List[String]
-    return ui.queue.dropped
+{ A colour $RRGGBB as Pango writes it, "#rrggbb". }
+function pangoColor(rgb: Integer): String
+    return "#{toHex([Byte((rgb shr 16) and $FF), Byte((rgb shr 8) and $FF), Byte(rgb and $FF)])}"
+
+function badgeMarkup(b: Badge): String
+    return "<span background=\"{pangoColor(b.background)}\" foreground=\"{pangoColor(b.foreground)}\"> {markup(b.text, LabelStyle.Normal)} </span>"
 
 { A line of `badges` (as a row's). }
 export function badgeLabel(ui: Ui, badges: List[Badge]): Integer
     let l := gtkLabelNew(toCString(""))
-    gtkLabelSetMarkup(l, toCString(join(for b in badges do "<span background=\"{b.background}\" foreground=\"{b.foreground}\"> {markup(b.text, LabelStyle.Normal)} </span>", sep: " ")))
+    gtkLabelSetMarkup(l, toCString(join(
+        for b in badges do badgeMarkup(b),
+        sep: " ",
+    )))
     return plain(ui, l, WidgetKind.Label)
 
 { A list of rows to choose from. }
@@ -1204,7 +1288,7 @@ export function listBox(ui: Ui, rows: List[Row]): Integer
         let l := gtkLabelNew(toCString(""))
         var title := markup(r.title, LabelStyle.Normal)
         for b in r.badges do
-            title := "{title} <span background=\"{b.background}\" foreground=\"{b.foreground}\"> {markup(b.text, LabelStyle.Normal)} </span>"
+            title := "{title} {badgeMarkup(b)}"
         if r.subtitle = "" then
             gtkLabelSetMarkup(l, toCString(title))
         else
@@ -1303,10 +1387,24 @@ export function canvas(ui: Ui): Integer
     let longPress := gtkGestureLongPressNew(a)
     gtkGestureSingleSetTouchOnly(longPress, 1)
     let hp := newHook(ui, id)
-    connected(hp, longPress, connectPoint(longPress, toCString("pressed"), onLongPress, hook: handle(hp), destroy: released, flags: 0))
+    connected(hp, longPress, connectPoint(
+        longPress,
+        toCString("pressed"),
+        onLongPress,
+        hook: handle(hp),
+        destroy: released,
+        flags: 0,
+    ))
     let zoom := gtkGestureZoomNew(a)
     let hz := newHook(ui, id)
-    connected(hz, zoom, connectDouble(zoom, toCString("scale-changed"), onPinch, hook: handle(hz), destroy: released, flags: 0))
+    connected(hz, zoom, connectDouble(
+        zoom,
+        toCString("scale-changed"),
+        onPinch,
+        hook: handle(hz),
+        destroy: released,
+        flags: 0,
+    ))
     { the gestures go with the canvas }
     gObjectSetDataFull(a, toCString("pst-long-press"), data: longPress, destroy: unrefGesture)
     gObjectSetDataFull(a, toCString("pst-zoom"), data: zoom, destroy: unrefGesture)
@@ -2104,3 +2202,7 @@ test "a colour button keeps its colour"
         assert chosenColor(ui, b) = $336699
         setButtonColor(ui, b, color: $FFAA00)
         assert chosenColor(ui, b) = $FFAA00
+
+test "badges in Pango's markup, their colours as #rrggbb"
+    let b := Badge(text: "a & b", background: $336699, foreground: $FFFFFF)
+    assert badgeMarkup(b) = "<span background=\"#336699\" foreground=\"#ffffff\"> a &amp; b </span>"
