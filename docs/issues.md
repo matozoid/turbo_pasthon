@@ -450,6 +450,62 @@ below is its own decision, with phase 1's code to judge it by:
   function without `this` (`Json.decode[Order](text)`); generic trait functions for a
   typed field visitor; per-instance generics.
 
+### #91 `Math`: the rest of libm
+
+library · request · medium priority · reported 2026-12-08
+
+`Math` has `Pi`, `sqrt`, `sin`, `cos` and `abs`; `System` has `trunc`, `round`, `floor`,
+`ceil`, `min` and `max`. Missing are what libm gives and programs commonly need, map
+projection for one (did's tiles, `Mvt`): `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`,
+`ln`, `log10`, `log2`, `pow`, `hypot`, `sinh`/`cosh`/`tanh`, `E`, and `isNaN`/`isInfinite`.
+They are thin calls to libm, in the style of `sqrt`. Free Pascal's `Math` goes further
+(statistics, rounding modes); those wait for a use.
+
+### #92 SQLite
+
+library · request · medium priority · reported 2026-12-08
+
+A desktop program keeps data between runs: did's cache and places, for one. Nothing in
+`std` or `lib` stores more than a file. A `lib/sqlite` on `libsqlite3.so.0`, in the style
+of `Regex` (no C types in the API, `Result` for what can fail): open a database, run a
+statement with parameters, step through rows with typed columns, transactions. No general
+database layer like Free Pascal's `SQLDB`: one engine, used directly.
+
+### #93 Reading and writing in pieces
+
+library · request · low priority · reported 2026-12-08
+
+`Files`, `Zlib`, `Archive`, `Json` and `Xml` work on whole buffers (`readAll`,
+`compress(data)`). That holds until data is bigger than memory, or arrives over time (a
+download). Free Pascal's answer is `TStream` and its subclasses. Pasthon's would be a
+small reader and writer trait (as `Reflect`'s `Decoder` is), that files, memory,
+decompression and `Curl` implement. Wait for a program that needs it.
+
+### #94 Translation and locales
+
+library · request · low priority · reported 2026-12-08
+
+Programs show English text, and numbers and dates as `toString` writes them. Free Pascal
+has `gettext` for translated strings and `FormatSettings` for the locale's way of writing
+numbers and dates. Wait for a program with users in another language.
+
+### #95 Text in other encodings
+
+library · request · low priority · reported 2026-12-08
+
+`String` is UTF-8 only, and `fromBytes` turns invalid UTF-8 into U+FFFD. Text in
+another encoding (Latin-1, Windows-1252, UTF-16 from a file or an old server) can't be read
+as written. Free Pascal has code page units and `cwstring`. A conversion to and from UTF-8
+(iconv in libc, or tables for the few that matter) would be enough. Wait for a need.
+
+### #96 An HTTP server
+
+library · request · low priority · reported 2026-12-08
+
+`Net` has TCP and `Curl` is a client; there is no way to answer HTTP requests, which
+Free Pascal's `fcl-web` gives. Useful for a local service or a callback page (OAuth2's
+redirect is served today by hand on `Net`). Wait for a program that needs more than that.
+
 ## Closed
 
 ### #90 Reflection: what did's first use showed
