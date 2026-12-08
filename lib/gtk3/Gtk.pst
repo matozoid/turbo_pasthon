@@ -280,7 +280,9 @@ type
         Quit,
         { The pointer came onto or left a widget given to `trackHover`: `index` is the
           row under it in a list box, 0 over another widget, -1 when it left. }
-        Hover
+        Hover,
+        { A key of a canvas was let go (`key` as for `Key`). }
+        KeyUp
     )
 
     export Event = record
@@ -363,6 +365,8 @@ const
     export KeyPageDown = 1008
     export KeyPause = 1009
     export KeyMenu = 1010
+    { either Alt key }
+    export KeyAlt = 1011
     { F1 to F12 are `KeyF1 + 0` to `KeyF1 + 11` }
     export KeyF1 = 1101
 
@@ -388,7 +392,7 @@ unsafe function hookOf(hook: Pointer): ref Hook
   same widget that is still last in the queue. }
 procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real)
     let pointer := kind = EventKind.MouseDown or kind = EventKind.MouseUp or kind = EventKind.MouseMove or kind = EventKind.DoubleClick or kind = EventKind.Scroll
-    let keys := pointer or kind = EventKind.Key
+    let keys := pointer or kind = EventKind.Key or kind = EventKind.KeyUp
     let resize := kind = EventKind.Resize
     let e := Event(
         kind: kind,
@@ -396,7 +400,7 @@ procedure push(hook: ref Hook, kind: EventKind, a, b: Integer, x, y, d: Real)
         x: if resize then Real(a) else x,
         y: if resize then Real(b) else y,
         button: if pointer then a else 0,
-        key: if kind = EventKind.Key then keyOf(a) else 0,
+        key: if kind = EventKind.Key or kind = EventKind.KeyUp then keyOf(a) else 0,
         index: if kind = EventKind.Row or kind = EventKind.Commit or kind = EventKind.Hover then a else 0,
         delta: d,
         ctrl: keys and (b and 4) <> 0,
@@ -513,7 +517,8 @@ unsafe function onScroll(widget: Pointer, event: Pointer, hook: Pointer): CInt
 unsafe function onKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
     var keyval: CUInt := 0
     _ := gdkEventGetKeyval(event, addr(var keyval))
-    push(hookOf(hook), EventKind.Key, Integer(keyval), stateOf(event), 0.0, 0.0, 0.0)
+    let released := gdkEventGetEventType(event) = 9
+    push(hookOf(hook), if released then EventKind.KeyUp else EventKind.Key, Integer(keyval), stateOf(event), 0.0, 0.0, 0.0)
     return 1
 
 { Paints the surface that `present` gave the canvas. }
@@ -1014,8 +1019,9 @@ export function separator(ui: Ui, vertical: Boolean := false): Integer
 export function canvas(ui: Ui): Integer
     let a := gtkDrawingAreaNew()
     gtkWidgetSetCanFocus(a, 1)
-    { Pointer motion, button press and release, key press, scroll and smooth scroll. }
-    gtkWidgetAddEvents(a, $A00704)
+    { Pointer motion, button press and release, key press and release, scroll and smooth
+      scroll. }
+    gtkWidgetAddEvents(a, $A00F04)
     let id := plain(ui, a, WidgetKind.Area)
     let w := ui.widgets
     w.drawHooks[id] := onEvent(ui, a, "draw", onDraw, id)
@@ -1024,6 +1030,7 @@ export function canvas(ui: Ui): Integer
     _ := onEvent(ui, a, "motion-notify-event", onMotion, id)
     _ := onEvent(ui, a, "scroll-event", onScroll, id)
     _ := onEvent(ui, a, "key-press-event", onKey, id)
+    _ := onEvent(ui, a, "key-release-event", onKey, id)
     on3(ui, a, "size-allocate", onSizeAllocate, id)
     return id
 
@@ -1232,6 +1239,7 @@ function keyOf(keyval: Integer): Integer
         $FF56, $FF9B: KeyPageDown
         $FF13: KeyPause
         $FF67: KeyMenu
+        $FFE9, $FFEA: KeyAlt
         $FFAB: 43
         $FFAD: 45
         else: if keyval >= $FFBE and keyval <= $FFC9 then KeyF1 + keyval - $FFBE else 0
@@ -1716,6 +1724,10 @@ test "mouse moves and resizes of a widget are merged, and a muted queue takes no
         push(a, EventKind.Hover, -1, 0, 0.0, 0.0, 0.0)
         let hovers := poll(ui)
         assert length(hovers) = 1 and hovers[0].kind = EventKind.Hover and hovers[0].index = -1
+        { a key let go, with the modifiers held }
+        push(a, EventKind.KeyUp, $FFE9, 8, 0.0, 0.0, 0.0)
+        let ups := poll(ui)
+        assert ups[0].kind = EventKind.KeyUp and ups[0].key = KeyAlt and ups[0].alt
 
 test "a text area's text, and its commit"
     if ui(offscreen: true) is Ok(u) then
