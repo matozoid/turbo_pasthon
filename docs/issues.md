@@ -454,7 +454,7 @@ below is its own decision, with phase 1's code to judge it by:
 
 ### #90 Reflection: what did's first use showed
 
-tools · report · from DiD, 2026-12-08 · fixed in COMMIT
+tools · report · from DiD, 2026-12-08 · fixed in cde9504
 
 DiD decoded OSM Calendar's events JSON with `tools/Reflect` and `JsonCodec`: nested
 records, an `Option` record that is `null` or missing, `List[Real]`, defaults and the
