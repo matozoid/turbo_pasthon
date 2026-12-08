@@ -3,7 +3,7 @@ unit Cairo
 { Drawing with cairo into an image in memory. `Gtk` shows such an image in a
   window; nothing here depends on the platform. Colors are `$RRGGBB` integers. }
 
-uses C, Math, Files
+uses C, Math, Files, Glib, GObject, Rsvg
 
 external "libcairo.so.2"
     type
@@ -168,27 +168,6 @@ procedure destroy(var i: Image)
 
 { ----------------------------------------------------------- SVG drawings }
 
-external "librsvg-2.so.2"
-    type
-        RsvgRectangle = record
-            x: Real
-            y: Real
-            width: Real
-            height: Real
-    function rsvgHandleNewFromFile(path: CString, error: Ptr[Pointer]): Pointer name "rsvg_handle_new_from_file"
-    function rsvgHandleRenderDocument(
-        handle,
-        cr: Pointer,
-        viewport: Ptr[RsvgRectangle],
-        error: Ptr[Pointer],
-    ): CInt name "rsvg_handle_render_document"
-
-external "libgobject-2.0.so.0"
-    procedure gObjectUnrefSvg(object: Pointer) name "g_object_unref"
-
-external "libglib-2.0.so.0"
-    procedure gErrorFreeSvg(error: Pointer) name "g_error_free"
-
 type
     { An SVG file, read once and drawn at any size (librsvg). }
     export Drawing = record
@@ -199,14 +178,12 @@ export unsafe function loadDrawing(path: String): Result[ref Drawing, String]
     var error := cast[Pointer](0)
     let h := rsvgHandleNewFromFile(toCString(path), addr(var error))
     if isNull(h) then
-        if not isNull(error) then
-            gErrorFreeSvg(error)
-        return Err("can't read the drawing in {path}")
+        return Err("can't read the drawing in {path}: {errorMessage(error, otherwise: "librsvg gave no reason")}")
     return Ok(new(Drawing(handle: h)))
 
 { Frees the drawing, when the last reference to it goes. }
 procedure destroy(var d: Drawing)
-    gObjectUnrefSvg(d.handle)
+    gObjectUnref(d.handle)
 
 { Draws `d` fitted into the box at `x`, `y` of `w` by `h`; with `rgb` (not -1) in that
   color alone, as a mask: what the drawing covers is painted in it. }
@@ -237,7 +214,7 @@ export unsafe procedure drawDrawing(
         error: addr(var error),
     )
     if not isNull(error) then
-        gErrorFreeSvg(error)
+        gErrorFree(error)
     if rgb >= 0 then
         let pattern := cairoPopGroup(s.cr)
         cairoSetSourceRgba(

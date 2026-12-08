@@ -490,6 +490,28 @@ what woke it and make the test wait for it or tell it apart.
 
 ## Closed
 
+### #98 C functions declared outside their library's unit
+
+library · bug · reported 2026-12-08 · fixed in COMMIT
+
+A scan of every `external` block found that `std` keeps to the rule (libc in `LibC`, libm
+in `Math`), but `lib` doesn't, all around GLib:
+
+- `Gtk` declares `g_filename_from_uri`, `g_strfreev` and `g_error_free` (GLib) and
+  `gdk_event_get_source_device`, `gdk_device_get_source` and `gdk_event_free` (GDK) in
+  its `libgtk-3` block, where they're found only because GTK loads those libraries.
+- `Collation` has a `libglib` block of its own, `g_free` again among it.
+- `Cairo` declares `g_object_unref` and `g_error_free`, and librsvg's functions.
+- `GeoClue` declares `g_cancellable_new` and `g_cancellable_cancel` (GIO) and
+  `g_error_free`; `Secret` declares `g_error_free`.
+- `Cairo`, `GeoClue`, `Secret` and `Gtk` each read a `GError`'s message their own way,
+  two by a byte offset.
+
+To do: each C function in its library's unit (`Glib`, `GObject`, `Gdk`, a new `Gio`, a
+new `Rsvg`), and a `GError` read once, in `Glib`. `Glib`, `GObject` and `Collation` move
+from `lib/gtk3` to `lib/glib`: they aren't GTK's, and `uses` finds a unit in any folder.
+Each C function is now in its library's unit. `Glib` has `g_error_free`, `g_filename_from_uri`, `g_strfreev`, the collation calls and `GError`, plus `errorMessage(error, otherwise)`, which reads and frees a `GError`; `Cairo`, `GeoClue`, `Secret` and `Gtk` now read errors with it. `Gdk` has the device and event calls. The new `Gio` has the cancellable calls, and the new `Rsvg` (in `lib/cairo`) has librsvg's. `Glib`, `GObject`, `Gio` and `Collation` now live in `lib/glib`; the `uses` lines of did and of the libraries stay as they are. Cairo's `loadDrawing` error now carries librsvg's reason. A rescan finds no C function outside its library's unit.
+
 ### #91 `Math`: the rest of libm
 
 library · request · medium priority · reported 2026-12-08 · fixed in 6b5719d
