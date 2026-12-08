@@ -686,7 +686,7 @@ drive letters (`C:\x`, and the drive-relative `C:x`), `\` and `/` both as separa
 UNC paths (`\\server\share`) and `\\?\` paths. Give `Paths` a `Paths.windows.pst` with
 the same API and Windows' rules, and decide whether a program can also handle the
 other platform's paths (`Paths.posix` on Windows), as tools that read archives need.
-Decided: both rule sets as units of their own, usable on every target, and `Paths` as the target's. `PosixPaths` is the old `Paths`; `WindowsPaths` has the same routines with Windows' rules as Python's `ntpath` has them (drives, UNC shares, `\\\\?\\` device paths, `\\` and `/`, names compared without case), checked against `ntpath` on 272 cases; it differs only where Python 3.13 changed too (`\\x` isn't absolute). `Paths.pst` forwards to `PosixPaths`, `Paths.windows.pst` to `WindowsPaths`. The compiler's own `PosixPaths` (a different API) is now `HostPaths`, so the std unit doesn't hide it. SPEC §3.5, §14.
+Decided: both rule sets as units of their own, usable on every target, and `Paths` as the target's. `PosixPaths` is the old `Paths`; `WindowsPaths` has the same routines with Windows' own rules for file paths (drives, UNC shares, `\\\\?\\` device paths, `\\` and `/`, names compared without case; `\\x` is rooted but not absolute). `Paths.pst` forwards to `PosixPaths`, `Paths.windows.pst` to `WindowsPaths`. The compiler's own `PosixPaths` (a different API) is now `HostPaths`, so the std unit doesn't hide it. SPEC §3.5, §14.
 
 ### #75 Split the clock and the zones out of `Time`
 
