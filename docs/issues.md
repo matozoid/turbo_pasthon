@@ -492,7 +492,7 @@ what woke it and make the test wait for it or tell it apart.
 
 ### #98 C functions declared outside their library's unit
 
-library · bug · reported 2026-12-08 · fixed in COMMIT
+library · bug · reported 2026-12-08 · fixed in 1bdf2a9
 
 A scan of every `external` block found that `std` keeps to the rule (libc in `LibC`, libm
 in `Math`), but `lib` doesn't, all around GLib:
