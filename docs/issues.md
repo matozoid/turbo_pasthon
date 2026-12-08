@@ -478,6 +478,66 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+### #99 Writing a `Real`: without `.0`, with a fixed number of decimals, rounded to decimals
+
+library · request · reported 2026-12-08 by did
+
+`"{r}"` writes the shortest text that reads back as `r`, which is good, but always with a
+fraction (`1.0`, `3.0`) and with Pasthon's exponent (`1.0e+21`). Programs that write
+numbers for other programs or for people need three more forms, and did wrote each of
+them itself, several times over:
+
+- **As JSON and JavaScript write it**: a whole number without `.0` (`1`, `-3`), else the
+  shortest round-trip text, an exponent as `1e+21`. did has `jsNumber`/`jsNumberText`
+  four times (ActionReverse, ToGeoJson, UiSuccess, RendererBackgroundSource) and
+  `numberText` three times (UiFeatureList, UiSectionBackgroundOffset, ServiceOsm), all
+  `if r = Real(floor(r)) and abs(r) < 1.0e15 then "{floor(r)}" else "{r}"`, which is
+  wrong past 1e15 and for `-0.0`. `Json` needs it too: a `JNumber` built from a `Real`
+  has to go through text the caller makes.
+- **With a fixed number of decimals** (`toFixed(2)`: `3.14`, `2.50`), and with at most
+  so many (trailing zeros dropped). did's CoreLocalizer writes this by hand for its
+  number formatter.
+- **Rounded to decimals as a `Real`** (`round(x, decimals: 2)`), half away from zero:
+  did's LocationConflation has `round2`.
+
+Asked for: `formatReal(x, decimals)` (fixed), `formatReal(x, maxDecimals:)` (at most),
+a JSON/JavaScript form (perhaps `Json.number(x)` returning a `JValue`), and
+`round(x: Real, decimals: Integer): Real`.
+
+### #100 Reading numbers: other bases, the number at the start of a text, JavaScript's `Number`
+
+library · request · reported 2026-12-08 by did
+
+`parseInt` and `parseReal` read a whole text in base 10 and nothing else. did needed
+more and wrote it itself:
+
+- **An integer in another base**: `hexValue` three times (ToGeoJson for KML colours,
+  ServiceTaginfo, RendererBackgroundSource), each a loop over the digits. `Strings` has
+  `hexStr` and `isHexDigit` but nothing that reads `"ff"` back; `Numbers.parseBigInt`
+  takes a base, for `BigInt` only. Asked for: `parseInt(s, base: 16)`.
+- **The number at the start of a text** (C's `strtod`, JavaScript's `parseFloat`: `"12px"`
+  is 12, `"  .5e3x"` is 500): ToGeoJson's `parseFloatJs` does it with a regular
+  expression. Asked for: a function that gives the number and where it ended, e.g.
+  `parseRealPrefix(s): Option[Pair[Real, Integer]]`.
+- **JavaScript's `Number(text)`** (white space around it is fine, `""` is 0, `".5"` and
+  `"5."` are numbers): ActionReverse and ActionSplit have `jsNumber`, 30 lines each.
+  This one may belong in a unit for porting JavaScript rather than in `Strings`; at
+  least `parseReal` could accept `".5"` and `"5."`, which C's `strtod` does.
+
+### #101 A monotonic clock in milliseconds
+
+library · request · reported 2026-12-08 by did
+
+Timing animations, debouncing and time-outs needs "milliseconds since some fixed point"
+from a clock that doesn't jump. did defines
+`function milliseconds(): Integer return toEpochMilli(Clock.now())` in seven units
+(UiInit, UiInfo, UiPaneIssues, UiSectionOverlayList, CoreValidator, ServiceNsi, and
+ServiceTaginfo through `toEpochMilli(Clock.now())`), and that is wall time: when the
+system clock is set, a 250 ms fade or a 300 ms debounce waits for hours or ends at once.
+
+Asked for: `Clock.monotonicMillis(): Integer` (and perhaps nanoseconds) on
+`clock_gettime(CLOCK_MONOTONIC)`, or a `Stopwatch`/`Deadline` type built on it.
+
 ## Closed
 
 ### #97 Gtk's test "setting a widget to what it shows leaves the source quiet" fails under load
