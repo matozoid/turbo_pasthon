@@ -2092,7 +2092,7 @@ except for adding a trailing comma to a broken group and rewriting `else` + `if`
   `|`, with as many variants on each line as fit. A parenthesized `uses` clause (§3.2)
   has its units after `(`, as many on each line as fit, and `)` on a line of its own,
   without a trailing comma; one that fits on its line without comments loses the
-  parentheses. (A long `uses` clause written without them is left as it is.)
+  parentheses, and one too long for its line gets them.
 - A group stays broken if it ends with a trailing comma, holds a comment, or holds a broken
   group that isn't its last item (or any broken group, in a parenthesized expression with
   its own `and` or `or`). Formatting formatted code changes nothing. To keep a short list one item per line, end it with a

@@ -294,17 +294,6 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
 
-### #84 After the next release: the formatter parenthesizes a long `uses` clause
-
-tooling · reported 2026-12-07, from #80
-
-A `uses` clause can be parenthesized since #80, but the formatter leaves one that is too
-long and written without parentheses as it is, because the compiler's own long clauses
-(`Pst`, `Lsp`, `Emit`, `Mcp`, `Query`) would get them and v0.9.1, which builds the
-compiler, can't read them. Once a release has #80: let the formatter put a `uses`
-clause longer than its line in parentheses and fill it, reformat the compiler, and drop
-the sentence about it from SPEC §15.3.
-
 ### #85 Wrap all of libcurl in `Curl`
 
 library · request · reported 2026-12-07, from the user
@@ -551,6 +540,18 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 `Sources` uses it.
 
 ## Closed
+
+### #84 After the next release: the formatter parenthesizes a long `uses` clause
+
+tooling · reported 2026-12-07, from #80 · fixed in COMMIT
+
+A `uses` clause can be parenthesized since #80, but the formatter leaves one that is too
+long and written without parentheses as it is, because the compiler's own long clauses
+(`Pst`, `Lsp`, `Emit`, `Mcp`, `Query`) would get them and v0.9.1, which builds the
+compiler, can't read them. Once a release has #80: let the formatter put a `uses`
+clause longer than its line in parentheses and fill it, reformat the compiler, and drop
+the sentence about it from SPEC §15.3.
+`pst fmt` now parenthesizes a `uses` clause that is too long for its line, and fills the lines with units. The last unit's comment moves after the `)`. The compiler's `Pst`, `Emit`, `Lsp`, `Mcp`, `Query` and `Resolve` were reformatted, and they build from the v0.10 seed. SPEC §15.3 no longer leaves such a clause as written. The `fmt.uses` case has a long clause written without parentheses (`Bare.pst`).
 
 ### #97 Gtk's test "setting a widget to what it shows leaves the source quiet" fails under load
 
