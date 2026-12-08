@@ -548,6 +548,72 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 `CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
 `Sources` uses it.
 
+### #102 Division and `mod` by a constant use a divide instruction
+
+code generator · speed · reported 2026-12-09, from measurements
+
+`s mod 1000003` and `n div 2` emit `idiv` (or `div` when both fit in 32 bits), some 25
+cycles in a loop's dependency chain. gcc, even at `-O0`, multiplies by the divisor's
+reciprocal instead. A loop doing `s := (s + i * 7) mod 1000003` 300 million times takes
+4.0 s, against 2.1 s for gcc `-O0`. spectral-norm's `(i + j) * (i + j + 1) div 2` pays
+the same price on every call.
+
+Fix: when the divisor is a constant, emit a shift for a power of two and the
+multiply-high sequence otherwise (Granlund–Montgomery), keeping `div`'s and `mod`'s
+rounding as SPEC defines them. A constant divisor of 0 is reported as it is now.
+
+### #103 Reading a field of a list element retains and releases the whole record
+
+code generator · speed · reported 2026-12-09, from measurements
+
+`bodies[i].x`, with `bodies: List[Body]`, loads the record, increments its count, reads
+the field, and then calls `rt_release` on the record. In n-body, which only reads and
+writes the fields of five records in a list, `rt_release` takes 23% of the time and the
+program runs 3.2× as long as gcc `-O0` (6.4 s against 2.0 s).
+
+Fix: a field read from a place (an element, a field of a field, a `ref`'s target) borrows
+the record: it reads the field through the place without counting a reference, and
+retains only the field's value if that is refcounted.
+
+### #104 `sqrt` is a call to libc
+
+code generator · speed · reported 2026-12-09, from measurements
+
+`Math.sqrt` is declared in an `external` block, so every use is a call to libc's
+`sqrt` through its address in the GOT. x86-64 has `sqrtsd`, which gives the same correctly rounded
+result. In n-body, `sqrt` takes 5% of the time.
+
+Fix: `Emit` emits `sqrtsd` for `Math.sqrt`, as it does for its other built-ins. Being
+a built-in, it needs two steps (as #87 and #88 did): first `Emit` knows it, then, after
+a release, `Math` declares it as `external "pst"`.
+
+### #105 Every write to a list element calls the copy-on-write check
+
+code generator · speed · reported 2026-12-09, from measurements
+
+`xs[i] := v` calls `rt_unique` (to copy the list if it is shared) before every store,
+also in a loop where the list is known to be the only copy after the first write. In the
+sieve (20 million entries, `composite[j] := true` in the inner loop) this call is most of
+the loop's work, apart from memory.
+
+Fix: emit the check inline: compare the list's count with 1 and fall through when it
+is, calling `rt_unique` only for a shared list. In the common case this is two
+instructions instead of a call.
+
+### #106 Every list element takes 8 bytes, a `Boolean` or a `Byte` too
+
+code generator · speed · reported 2026-12-09, from measurements
+
+A `List[Boolean]`, `List[Byte]` or `List[Char]` stores each element in 8 bytes. The
+sieve over 20 million entries needs 158 MB where C needs 21 MB, and waits on memory:
+1.8 s against 0.85 s for gcc `-O0`. `List[Byte]` is what `Binary`, `Zlib`, `Encoding`
+and file reading use for data, so they move 8× the memory they need.
+
+Fix: store elements of the small types at their own size (1 byte for `Boolean`, `Byte`,
+`Int8`; 2, 4 for the others), with the element size in the list's header or known from
+its type. This is the largest of #102–#106: indexing, `add`, slicing, the list routines
+in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
+
 ## Closed
 
 ### #84 After the next release: the formatter parenthesizes a long `uses` clause
