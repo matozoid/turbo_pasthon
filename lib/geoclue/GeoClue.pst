@@ -1,0 +1,113 @@
+unit GeoClue
+
+{ Where the computer is, from GeoClue 2 (`libgeoclue-2.so.0`), the location service of
+  Linux desktops: Wi-Fi networks, GPS, or the IP address, as the system has it set up.
+  The desktop may ask the user whether the program may know (GeoClue's agent), so the
+  answer comes later: `locate` starts asking, and once GLib's main loop has run (a GTK
+  program runs it), `result` gives the position or why there is none. `cancel` gives
+  up, for a time limit. `desktopId` is the program's desktop file's name without
+  `.desktop`; GeoClue's configuration may only allow known ones. }
+
+uses C, GObject
+
+external "libgeoclue-2.so.0"
+    procedure gclueSimpleNew(
+        desktopId: CString,
+        accuracy: CInt,
+        cancellable: Pointer,
+        callback: procedure(Pointer, Pointer, Pointer),
+        data: Pointer,
+    ) name "gclue_simple_new"
+    function gclueSimpleNewFinish(result: Pointer, error: Ptr[Pointer]): Pointer name "gclue_simple_new_finish"
+    function gclueSimpleGetLocation(simple: Pointer): Pointer name "gclue_simple_get_location"
+    function gclueLocationGetLatitude(location: Pointer): CDouble name "gclue_location_get_latitude"
+    function gclueLocationGetLongitude(location: Pointer): CDouble name "gclue_location_get_longitude"
+    function gclueLocationGetAccuracy(location: Pointer): CDouble name "gclue_location_get_accuracy"
+
+external "libgio-2.0.so.0"
+    function gCancellableNew(): Pointer name "g_cancellable_new"
+    procedure gCancellableCancel(cancellable: Pointer) name "g_cancellable_cancel"
+
+external "libglib-2.0.so.0"
+    procedure gErrorFree(error: Pointer) name "g_error_free"
+
+type
+    { How exactly to locate (`GClueAccuracyLevel`): a coarser level may be faster and
+      is less to give away. }
+    export Accuracy = (Country, City, Neighborhood, Street, Exact)
+
+    { A position: degrees, and the radius it is within, in metres. }
+    export Position = record
+        export latitude: Real
+        export longitude: Real
+        export accuracy: Real
+
+    { Asking where the computer is. }
+    export Locating = record
+        cancellable: Pointer
+        simple: Pointer
+        done: Boolean
+        position: Option[Position]
+        error: String
+
+function level(a: Accuracy): CInt
+    case a of
+        Accuracy.Country: return CInt(1)
+        Accuracy.City: return CInt(4)
+        Accuracy.Neighborhood: return CInt(5)
+        Accuracy.Street: return CInt(6)
+        Accuracy.Exact: return CInt(8)
+
+{ The message of a `GError`, freed. }
+unsafe function errorText(error: Pointer): String
+    if isNull(error) then
+        return "no location"
+    let message := deref(cast[Ptr[CString]](cast[Integer](error) + 8))
+    let text := if isNull(message) then "no location" else fromCString(message)
+    gErrorFree(error)
+    return text
+
+{ `gclue_simple_new`'s callback: the location, or why there is none. }
+unsafe procedure onReady(source, result, data: Pointer)
+    let l := fromHandle[Locating](data)
+    var error := cast[Pointer](0)
+    let simple := gclueSimpleNewFinish(result, addr(var error))
+    l.done := true
+    if isNull(simple) then
+        l.error := errorText(error)
+        return
+    l.simple := simple
+    let location := gclueSimpleGetLocation(simple)
+    if isNull(location) then
+        l.error := "no location"
+        return
+    l.position := Some(Position(latitude: Real(gclueLocationGetLatitude(location)), longitude: Real(gclueLocationGetLongitude(location)), accuracy: Real(gclueLocationGetAccuracy(location))))
+
+{ Starts asking where the computer is. Keep the result until it is done: GeoClue calls
+  back into it. }
+export unsafe function locate(desktopId: String, accuracy: Accuracy := Accuracy.Exact): ref Locating
+    let l := new(Locating(cancellable: gCancellableNew(), simple: cast[Pointer](0), done: false, position: None, error: ""))
+    gclueSimpleNew(toCString(desktopId), level(accuracy), l.cancellable, callback: onReady, data: handle(l))
+    return l
+
+{ None while GeoClue hasn't answered; then the position, or why there is none. }
+export function result(l: ref Locating): Option[Result[Position, String]]
+    if not l.done then
+        return None
+    if l.position is Some(p) then
+        return Some(Ok(p))
+    return Some(Err(l.error))
+
+{ Gives up asking (the result comes, as an error). }
+export unsafe procedure cancel(l: ref Locating)
+    if not l.done then
+        gCancellableCancel(l.cancellable)
+
+{ Lets go of what GeoClue holds for it, once it is done. }
+export unsafe procedure close(l: ref Locating)
+    if not isNull(l.simple) then
+        gObjectUnref(l.simple)
+        l.simple := cast[Pointer](0)
+
+test "accuracy levels as GeoClue numbers them"
+    assert level(Accuracy.Country) = CInt(1) and level(Accuracy.Exact) = CInt(8)
