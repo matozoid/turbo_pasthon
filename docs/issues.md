@@ -482,7 +482,7 @@ matter) would be enough. Wait for a need.
 
 ### #97 Gtk's test "setting a widget to what it shows leaves the source quiet" fails under load
 
-bug · reported 2026-12-08 · fixed in COMMIT
+bug · reported 2026-12-08 · fixed in c7998d4
 
 Run alone it passes (6 of 6), but in a run of `unit-tests` beside other cases it once
 failed: `assertion failed: ready = [1]: setter 2 woke the source`. Setter 2 is
