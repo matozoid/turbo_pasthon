@@ -194,7 +194,10 @@ let json := "\{\"name\": \"{name}\"}"     { a backslash makes a literal brace }
   clamped to 0..100); `{x:0:2}` is just the decimals. `width` and `decimals` are `Integer`
   expressions; the padding is `System.justify(text, width)`. A `:` in a placeholder that
   is not inside brackets starts the format; the formatter writes it without spaces.
-  Decimals on anything but a real are an error (`E0422`).
+  Decimals on anything but a real are an error (`E0422`). A width written as a literal
+  with a leading zero pads an integer with zeros instead, after its minus sign, as C's
+  `%05d`: `{cents:02}` gives `05`, `{-7:04}` gives `-007`. Only the literal by itself
+  does this (`{x:02 + n}` pads with spaces), and only on an integer (`E0423`).
 - `\{` is a literal `{`. A `}` with no open placeholder is literal and needs no escape.
 - An unterminated `{`, or an empty `{}`, is an error (`E0030`).
 - A string with no placeholders is a plain constant, with no runtime cost.
@@ -2577,6 +2580,7 @@ already has a lexical error are not reported.
 | `E0420` | trait used as the type of a value |
 | `E0421` | interpolated value isn't `Printable` |
 | `E0422` | decimals in a placeholder (`{x:0:2}`) on a value that isn't a real |
+| `E0423` | zero padding (`{x:02}`) on a value that isn't an integer |
 | `E0501` | function doesn't return on every path |
 | `E0502` | function result ignored (fix: `_ := `) |
 | `E0503` | `return` without a value in a function, or with one elsewhere |

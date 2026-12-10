@@ -668,21 +668,6 @@ a line are dropped (editors and `pst fmt` drop them anyway, so keeping them woul
 formatting change the program; a space that must stay is `\u{20}` or `{" "}`), and
 every line break is `\n`, whatever the source file uses. Fifth of #107-#111.
 
-### #108 Interpolation pads only with spaces: no zero padding
-
-language · request · reported 2026-12-10, tweedehands-zoeker
-
-`{x:width}` pads with spaces, and `justify` too. Writing an amount as `12,05` needs the
-cents with a leading zero, and tweedehands-zoeker writes `if cents < 10 then "0{cents}"
-else "{cents}"` for it. Times (`09:05`), dates, file names with numbers and fixed-width
-hexadecimal (`hexText(n, digits)` exists for that one case) need the same. Asked for:
-zero padding in the format, for example `{cents:02}` (a width written with a leading
-zero pads with zeros, as C's `%02d`), on integers.
-
-Decided (2026-12-10): `{x:02}`. A width written as a literal with a leading zero pads an
-integer with zeros, after a minus sign; on anything but an integer it is an error. First
-of #107-#111, before #102-#106.
-
 ### #109 `Files` can't tell when a file was last changed
 
 library · request · reported 2026-12-10, tweedehands-zoeker
@@ -725,6 +710,22 @@ and time with a pattern (`format(dt, "dd-MM-yyyy HH:mm")`, as Joda-Time, which `
 follows, has), and month and weekday names, at least in English.
 
 ## Closed
+
+### #108 Interpolation pads only with spaces: no zero padding
+
+language · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
+
+`{x:width}` pads with spaces, and `justify` too. Writing an amount as `12,05` needs the
+cents with a leading zero, and tweedehands-zoeker writes `if cents < 10 then "0{cents}"
+else "{cents}"` for it. Times (`09:05`), dates, file names with numbers and fixed-width
+hexadecimal (`hexText(n, digits)` exists for that one case) need the same. Asked for:
+zero padding in the format, for example `{cents:02}` (a width written with a leading
+zero pads with zeros, as C's `%02d`), on integers.
+
+Decided (2026-12-10): `{x:02}`. A width written as a literal with a leading zero pads an
+integer with zeros, after a minus sign; on anything but an integer it is an error. First
+of #107-#111, before #102-#106.
+A width written as a literal with a leading zero pads an integer with zeros, after its minus sign, as C's `%05d`: `{cents:02}` gives `05`, `{-7:04}` gives `-007`. Only the literal by itself does it (`{x:02 + n}` pads with spaces); on anything but an integer, or with decimals, it is `E0423`. The parser marks the placeholder (`FormatPart.zeros`), `Emit` calls `System.zeroPadded` instead of `justify`. SPEC §2.8 and §16.3; cases `Strings.test_format_specifiers`, `check.typecheck.Format.test_errors`, `ast.parser.Expressions.test_format_specifiers`.
 
 Decided (2026-12-10): `format(dt, pattern)` with Joda-Time's pattern letters, month and
 weekday names in English by default, and a parameter for the names in another language;
