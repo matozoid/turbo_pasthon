@@ -43,6 +43,9 @@ type
         brackets: List[Bracket]
         { One entry per open string placeholder: the bracket depth when it was opened. }
         placeholders: List[Integer]
+        { Beside each placeholder: the offset of its string's closing `"""` if the string
+          is a text block, or -1. }
+        blockEnds: List[Integer]
         lineHasTokens: Boolean
         keywords: Map[String, TokenKind]
         operators: List[Operator]
@@ -64,6 +67,7 @@ export function lex(text: String, file: String := "<input>"): LexResult
         indents: [0],
         brackets: [],
         placeholders: [],
+        blockEnds: [],
         lineHasTokens: false,
         keywords: keywords(),
         operators: operators(),
@@ -192,8 +196,8 @@ procedure run(var lx: State)
             break
         let c := at(lx, lx.pos)
         if c = '\n' then
-            if length(lx.placeholders) > 0 then
-                abortPlaceholders(var lx)
+            if length(lx.placeholders) > 0 and abortPlaceholders(var lx) then
+                continue
             if length(lx.brackets) > 0 and nextLineStartsStatement(lx, lx.pos + 1) then
                 closeUnclosed(var lx)
             if length(lx.brackets) = 0 then
@@ -208,9 +212,12 @@ procedure run(var lx: State)
             tab(var lx, lx.pos)
             lx.pos := lx.pos + 1
         else if c = '"' then
-            let start := lx.pos
-            lx.pos := lx.pos + 1
-            stringBody(var lx, start, first: true)
+            if hasAt(lx, "\"\"\"", lx.pos) then
+                textBlock(var lx)
+            else
+                let start := lx.pos
+                lx.pos := lx.pos + 1
+                stringBody(var lx, start, first: true, close: -1)
         else if c = '\'' then
             charLiteral(var lx)
         else if isDigit(c) or radixOf(lx, lx.pos) > 0 then
@@ -226,10 +233,12 @@ procedure run(var lx: State)
         else if c = ')' or c = ']' or c = '}' then
             let depth := length(lx.placeholders)
             if c = '}' and depth > 0 and length(lx.brackets) = lx.placeholders[depth - 1] then
+                let close := lx.blockEnds[depth - 1]
                 remove(var lx.placeholders, depth - 1)
+                remove(var lx.blockEnds, depth - 1)
                 let start := lx.pos
                 lx.pos := lx.pos + 1
-                stringBody(var lx, start, first: false)
+                stringBody(var lx, start, first: false, close: close)
             else
                 closeBracket(var lx, c)
         else
@@ -238,7 +247,7 @@ procedure run(var lx: State)
 
 procedure finish(var lx: State)
     if length(lx.placeholders) > 0 then
-        abortPlaceholders(var lx)
+        _ := abortPlaceholders(var lx)
     closeUnclosed(var lx)
     if lx.lineHasTokens then
         emitPlain(var lx, TokenKind.Newline, lx.n, end: lx.n)
@@ -660,25 +669,111 @@ function looksLikeExponent(t: String): Boolean
 
 { ----------------------------------------------------------------------- strings }
 
+{ A text block (SPEC §2.8): `"""` at the end of a line, the text on the lines after it,
+  and `"""` first on a line of its own, whose column is the indentation every line of
+  the text loses. `lx.pos` is at the opening `"""`. }
+procedure textBlock(var lx: State)
+    let start := lx.pos
+    let eol := lineEnd(lx)
+    lx.pos := lx.pos + 3
+    if not onlySpaces(lx, lx.pos, stop: eol) then
+        error(
+            var lx,
+            "E0012",
+            lx.pos,
+            end: eol,
+            message: "a text block's opening '\"\"\"' ends its line; the text starts on the next one",
+        )
+    { The closing line: the first after this one with only spaces before `"""`. }
+    var close := -1
+    var line := eol + 1
+    while close < 0 and line < lx.n do
+        var k := line
+        while k < lx.n and at(lx, k) = ' ' do
+            k := k + 1
+        if hasAt(lx, "\"\"\"", k) then
+            close := k
+        else
+            let next := findNewline(lx, line)
+            line := if next < 0 then lx.n else next + 1
+    if close < 0 then
+        error(
+            var lx,
+            "E0004",
+            start,
+            end: start + 3,
+            message: "unterminated text block: no line starts with its closing '\"\"\"'",
+        )
+        lx.pos := lx.n
+        emit(var lx, TokenKind.StringLit, start, end: lx.n, value: TextValue(text: ""))
+        return
+    lx.pos := eol + 1
+    if lx.pos < close - columnOf(lx, close) then
+        blockIndent(var lx, close: close)
+    stringBody(var lx, start, first: true, close: close)
+
+{ The column of offset `i`: how many characters its line has before it. }
+function columnOf(lx: State, i: Integer): Integer
+    var k := i
+    while k > 0 and at(lx, k - 1) <> '\n' do
+        k := k - 1
+    return i - k
+
+{ At the start of a line of the text block closing at `close`: moves past the
+  indentation the text loses, the closing `"""`'s column. A line with text further left
+  is an error; a line of spaces only is empty. }
+procedure blockIndent(var lx: State, close: Integer)
+    let lineStart := lx.pos
+    let indent := columnOf(lx, close)
+    while lx.pos - lineStart < indent and lx.pos < lx.n and at(lx, lx.pos) = ' ' do
+        lx.pos := lx.pos + 1
+    if lx.pos - lineStart < indent and lx.pos < lx.n and at(lx, lx.pos) <> '\n' then
+        error(
+            var lx,
+            "E0012",
+            lx.pos,
+            end: lx.pos + 1,
+            message: "this line of the text block starts left of its closing '\"\"\"', which says how much indentation the lines lose",
+        )
+
 { Scans string text up to the closing quote or the next placeholder.
 
   `start` is the offset of the opening `"` (first segment) or of the closing brace that ended
-  the previous placeholder. `lx.pos` is just past it. }
-procedure stringBody(var lx: State, start: Integer, first: Boolean)
+  the previous placeholder. `lx.pos` is just past it. `close` is the offset of the
+  closing `"""` of a text block, or -1: a text block's text goes on over its lines, each
+  without the indentation and the spaces at its end, joined with `\n`, and a `"` in it
+  is a quote. }
+procedure stringBody(var lx: State, start: Integer, first: Boolean, close: Integer)
     var buf: List[String] := []
+    { The spaces at the end of `buf` that came from the source, not from escapes. }
+    var spaces := 0
     let whole := if first then TokenKind.StringLit else TokenKind.StringEnd
+    let closeLine := if close < 0 then -1 else close - columnOf(lx, close)
     while true do
+        if close >= 0 and lx.pos >= closeLine - 1 then
+            truncate(var buf, length(buf) - spaces)
+            lx.pos := close + 3
+            emit(var lx, whole, start, end: lx.pos, value: TextValue(text: join(buf)))
+            return
+        if close >= 0 and at(lx, lx.pos) = '\n' then
+            truncate(var buf, length(buf) - spaces)
+            spaces := 0
+            add(var buf, "\n")
+            lx.pos := lx.pos + 1
+            blockIndent(var lx, close: close)
+            continue
         if lx.pos >= lx.n or at(lx, lx.pos) = '\n' then
             error(var lx, "E0004", start, end: lx.pos, message: "unterminated string literal")
             emit(var lx, whole, start, end: lx.pos, value: TextValue(text: join(buf)))
             return
         let c := at(lx, lx.pos)
-        if c = '"' then
+        if c = '"' and close < 0 then
             lx.pos := lx.pos + 1
             emit(var lx, whole, start, end: lx.pos, value: TextValue(text: join(buf)))
             return
         if c = '\\' then
             add(var buf, escape(var lx))
+            spaces := 0
             continue
         if c = '{' then
             var j := lx.pos + 1
@@ -698,6 +793,7 @@ procedure stringBody(var lx: State, start: Integer, first: Boolean)
                     )],
                 )
                 add(var buf, text(lx, lx.pos, end: j + 1))
+                spaces := 0
                 lx.pos := j + 1
                 continue
             lx.pos := lx.pos + 1
@@ -709,12 +805,15 @@ procedure stringBody(var lx: State, start: Integer, first: Boolean)
                 value: TextValue(text: join(buf)),
             )
             add(var lx.placeholders, length(lx.brackets))
+            add(var lx.blockEnds, close)
             return
         add(var buf, toString(c))
+        spaces := if c = ' ' then spaces + 1 else 0
         lx.pos := lx.pos + 1
 
-{ A line ended inside a placeholder: closes every open string on this line. }
-procedure abortPlaceholders(var lx: State)
+{ A line ended inside a placeholder: closes every open string on this line. Whether the
+  outermost string is a text block, which the lexer then skips to its end (true). }
+function abortPlaceholders(var lx: State): Boolean
     error(
         var lx,
         "E0030",
@@ -722,10 +821,16 @@ procedure abortPlaceholders(var lx: State)
         end: lx.pos,
         message: "string placeholder '\{' is not closed on this line; write '\\\{' for a literal brace",
     )
+    let close := lx.blockEnds[0]
     truncate(var lx.brackets, lx.placeholders[0])
     for _ in lx.placeholders do
         emit(var lx, TokenKind.StringEnd, lx.pos, end: lx.pos, value: TextValue(text: ""))
     truncate(var lx.placeholders, 0)
+    truncate(var lx.blockEnds, 0)
+    if close >= 0 then
+        lx.pos := close + 3
+        return true
+    return false
 
 procedure charLiteral(var lx: State)
     let start := lx.pos

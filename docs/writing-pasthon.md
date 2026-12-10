@@ -10,7 +10,7 @@ reference; `pst query explain CODE` explains an error code.
 - A file starts with `program Name` or `unit Name`, and `Name` is the file name without
   `.pst` (`E0105`).
 - `writeln`, `write` and `readln` come from `IO`: write `uses IO`. Text helpers (`split`,
-  `join`, `trim`, `pos`, `parseInteger`) come from `Strings`; `abs` from `Math` (`min` and `max`
+  `join`, `trim`, `find`, `parseInteger`) come from `Strings`; `abs` from `Math` (`min` and `max`
   are in `System`); files and directories from `Files`, `args()` and `env` from
   `Env`, running programs from `Processes`. Only `System` is used implicitly.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
@@ -67,7 +67,10 @@ reference; `pst query explain CODE` explains an error code.
 
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
   literal brace). `length` doesn't take a String: use `charCount` (characters) or `byteLen`.
-  To search, use `pos(s, sub: "x")` from `Strings`, not `in`.
+  To search, use `find(s, sub: "x")` from `Strings`, not `in`. Pad with zeros as
+  `{cents:02}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
+  lines: `"""` ends its line, and the closing `"""` on its own line says how much
+  indentation the lines lose (SPEC §2.8).
 - Enum members are qualified, `Color.Red`, except as `case` labels.
 - Records are built with named fields: `Point(x: 1, y: 2)`.
 - `=` on records compares every field. When that's wrong (a cache field, a circular buffer),

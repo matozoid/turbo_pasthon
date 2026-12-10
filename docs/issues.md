@@ -639,9 +639,11 @@ Fix: store elements of the small types at their own size (1 byte for `Boolean`, 
 its type. This is the largest of #102–#106: indexing, `add`, slicing, the list routines
 in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
 
+## Closed
+
 ### #107 No multi-line string literal: HTML, CSS and scripts become lists of lines
 
-language · request · reported 2026-12-10, tweedehands-zoeker
+language · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
 
 A string literal must fit on one line (SPEC §2.8) and strings can't be joined with `+`,
 so a template of a page has to be written as a `List[String]` of one-line literals and
@@ -667,8 +669,7 @@ own: an empty line before the closing `"""` gives one. No raw form. Spaces at th
 a line are dropped (editors and `pst fmt` drop them anyway, so keeping them would let
 formatting change the program; a space that must stay is `\u{20}` or `{" "}`), and
 every line break is `\n`, whatever the source file uses. Fifth of #107-#111.
-
-## Closed
+Text blocks, as decided: `"""` ends its line, the closing `"""` first on a line of its own sets the indentation the lines lose (a line further left, or text after the opening `"""`, is `E0012`; no closing line is `E0004`), spaces at line ends are dropped, lines are joined with `\\n`, and the last has no line break of its own. They interpolate and escape like other strings; `"` needs no escape. The lexer scans them as one string (`TextBlock` in `Lexer`); a placeholder still fits on one line, and one left open skips to the block's end, so nothing after it cascades. `pst fmt` keeps the block's lines as written; the language server colours each of its lines (semantic tokens per line). SPEC §2.8 and §2.9; cases `build.text-blocks`, `tokens.text-blocks`, `check.text-block-errors`, `lsp.semantic`. The compiler doesn't use them yet: v0.10, its seed, can't read them.
 
 ### #111 `Time` writes only ISO-8601, with every digit of the nanoseconds
 

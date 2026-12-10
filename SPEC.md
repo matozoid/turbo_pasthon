@@ -201,7 +201,27 @@ let json := "\{\"name\": \"{name}\"}"     { a backslash makes a literal brace }
 - `\{` is a literal `{`. A `}` with no open placeholder is literal and needs no escape.
 - An unterminated `{`, or an empty `{}`, is an error (`E0030`).
 - A string with no placeholders is a plain constant, with no runtime cost.
-- A string literal, including its placeholders, must fit on one line. Use `\n` for newlines.
+- A string literal, including its placeholders, must fit on one line. Use `\n` for newlines,
+  or a text block.
+- **Text blocks** hold text of several lines. `"""` ends its line, the text is on the lines
+  after it, and the closing `"""` comes first on a line of its own; what follows it on
+  that line is code again. The closing `"""`'s column is the indentation every line of
+  the text loses, so the block can be indented with the code around it; a line of text
+  further left is an error (`E0012`), and so is anything but spaces after the opening
+  `"""`. Spaces at the end of a line are dropped (a space that must stay is `\u{20}` or
+  `{" "}`), the lines are joined with `\n`, and the last one has no line break of its
+  own: an empty line before the closing `"""` gives one. Otherwise a text block is a
+  string literal like any other: it interpolates, a placeholder fits on one line, the
+  escapes are the same, and `\{` is a literal brace. A `"` in it needs no escape; a
+  line of the text that would start with `"""` writes `\"""`. This is Delphi 12's
+  multi-line string, with Pasthon's quote.
+
+  ```pascal
+  let page := """
+      <h1>{title}</h1>
+      <p class="note">{count} ads</p>
+      """
+  ```
 - Strings in `external` library names, `name` symbol names and `test` names may not contain placeholders.
 
 ### 2.9 Lexical errors
@@ -212,13 +232,14 @@ let json := "\{\"name\": \"{name}\"}"     { a backslash makes a literal brace }
 | `E0001` | tab character outside a string (fix: replace with 4 spaces) |
 | `E0002` | indentation not a multiple of 4 |
 | `E0003` | indentation increases by more than one level |
-| `E0004` | unterminated string literal |
+| `E0004` | unterminated string literal or text block |
 | `E0005` | invalid escape sequence |
 | `E0006` | unexpected character (including non-ASCII outside strings and comments) |
 | `E0007` | malformed number literal, or integer above 2^64 - 1 |
 | `E0008` | invalid char literal |
 | `E0009` | unmatched or unclosed bracket |
 | `E0011` | unclosed `{` comment |
+| `E0012` | text after a text block's opening `"""`, or a line of it left of its closing `"""` |
 | `E0030` | unclosed or empty string placeholder (fix: `\{`) |
 
 The lexer reports every error and continues; it always produces a complete token stream.

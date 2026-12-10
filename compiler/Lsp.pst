@@ -1323,6 +1323,23 @@ function semBefore(a, b: Semantic): Boolean
 
 { The document's names, by what they mean, and its keywords, literals and comments, as
   LSP's relative encoding: five numbers per token. }
+{ Adds the semantic token for `span`, a token per line of it: LSP's tokens don't span
+  lines, and comments and text blocks do. }
+procedure perLine(t: Text, span: Span, kind: Integer, mods: Integer, var found: List[Semantic])
+    for line := span.line to span.endLine do
+        let from := if line = span.line then span.col else 1
+        let upTo := if line = span.endLine then span.endCol else lineEnd(t, line)
+        if upTo > from then
+            let part := Span(
+                start: t.lineStarts[line - 1] + from - 1,
+                end: t.lineStarts[line - 1] + upTo - 1,
+                line: line,
+                col: from,
+                endLine: line,
+                endCol: upTo,
+            )
+            add(var found, Semantic(start: part.start, span: part, kind: kind, mods: mods))
+
 function semanticTokens(s: Server, path: String): String
     let a := analyze(s, path)
     let text := get(a.texts, path)
@@ -1366,22 +1383,10 @@ function semanticTokens(s: Server, path: String): String
             TokenKind.StringEnd,
         ] then
             ty := 13
-        if ty >= 0 and tok.span.line = tok.span.endLine and tok.span.end > tok.span.start then
-            add(var found, Semantic(start: tok.span.start, span: tok.span, kind: ty, mods: mods))
-    for c in lexed.comments do  { a token per line: LSP's tokens don't span lines }
-        for line := c.span.line to c.span.endLine do
-            let from := if line = c.span.line then c.span.col else 1
-            let upTo := if line = c.span.endLine then c.span.endCol else lineEnd(t, line)
-            if upTo > from then
-                let part := Span(
-                    start: t.lineStarts[line - 1] + from - 1,
-                    end: t.lineStarts[line - 1] + upTo - 1,
-                    line: line,
-                    col: from,
-                    endLine: line,
-                    endCol: upTo,
-                )
-                add(var found, Semantic(start: part.start, span: part, kind: 12, mods: 0))
+        if ty >= 0 and tok.span.end > tok.span.start then
+            perLine(t, span: tok.span, kind: ty, mods: mods, found: var found)
+    for c in lexed.comments do
+        perLine(t, span: c.span, kind: 12, mods: 0, found: var found)
     sort(var found, less: semBefore)
     var data: List[String] := []
     var line := 0
