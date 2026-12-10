@@ -698,7 +698,7 @@ follows, has), and month and weekday names, at least in English.
 
 ### #109 `Files` can't tell when a file was last changed
 
-library · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
+library · request · reported 2026-12-10, tweedehands-zoeker · fixed in eb93ea8
 
 There is no way to read a file's modification time (or its size) without `LibC.stat` in
 unsafe code. tweedehands-zoeker keeps a cache of web answers that expire after an hour;
