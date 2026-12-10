@@ -713,7 +713,7 @@ follows, has), and month and weekday names, at least in English.
 
 ### #108 Interpolation pads only with spaces: no zero padding
 
-language · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
+language · request · reported 2026-12-10, tweedehands-zoeker · fixed in 658c6b8
 
 `{x:width}` pads with spaces, and `justify` too. Writing an amount as `12,05` needs the
 cents with a leading zero, and tweedehands-zoeker writes `if cents < 10 then "0{cents}"
