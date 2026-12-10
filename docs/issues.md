@@ -668,17 +668,18 @@ a line are dropped (editors and `pst fmt` drop them anyway, so keeping them woul
 formatting change the program; a space that must stay is `\u{20}` or `{" "}`), and
 every line break is `\n`, whatever the source file uses. Fifth of #107-#111.
 
+## Closed
+
 ### #111 `Time` writes only ISO-8601, with every digit of the nanoseconds
 
-library · request · reported 2026-12-10, tweedehands-zoeker
+library · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
 
 `toString(now())` gives `2026-12-10T22:42:52.825304395Z`. To show a person the time
 ("10-12-2026 23:42", "10 dec 23:42") a program picks the parts out with `year`, `month`,
 `day`, `hour` and `minute` and pads them itself (#108). Asked for: a way to write a date
 and time with a pattern (`format(dt, "dd-MM-yyyy HH:mm")`, as Joda-Time, which `Time`
 follows, has), and month and weekday names, at least in English.
-
-## Closed
+`Time.format(x, pattern, names := English)` writes a `LocalDate`, `LocalTime`, `LocalDateTime` or `DateTime` with all of Joda-Time's pattern letters (`G C Y x w e E D M d a K h H k m s S z Z`), quoted text and `''`. `parseLocalDate`, `parseLocalTime`, `parseLocalDateTime` and `parseDateTime` with a pattern read the same patterns into a `Result`: adjacent numbers by their count (`yyyyMMdd`), `yy` as 2000-2099, names ignoring case, a missing year as `defaultYear` (2000, as Joda; "10 dec" needs the current year passed), other fields checked against the date; `z` can't be read, as in Joda. `DateNames` (`English` the default) gives another language's names. `Clock.parseDateTime(s, pattern, zone)` reads zone names from tzdata. A letter that isn't a pattern letter, or a field the value hasn't, panics. SPEC §14; tests in `Time` (with round trips) and `Clock`.
 
 ### #110 `Curl` gives no response headers
 

@@ -13,6 +13,47 @@ const
     { Days from 0000-03-01 to 1970-01-01. }
     DaysTo1970 = 719_468
     MaxYear = 999_999
+    { The pattern letters, after Joda-Time's `DateTimeFormat`. }
+    Letters = "GCYxwedDEMyaKhHkmsSzZ"
+    { The letters of a date's fields, a time's and a zone's. }
+    DateLetters = "GCYxwedDEMy"
+    TimeLetters = "aKhHkmsS"
+
+    { The English names of months, weekdays, halfdays and eras. }
+    export English = DateNames(
+        months: [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ],
+        shortMonths: [
+            "Jan",
+            "Feb",
+            "Mar",
+            "Apr",
+            "May",
+            "Jun",
+            "Jul",
+            "Aug",
+            "Sep",
+            "Oct",
+            "Nov",
+            "Dec",
+        ],
+        weekdays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+        shortWeekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+        halfdays: ["AM", "PM"],
+        eras: ["BC", "AD"],
+    )
 
 type
     { A point on the time line: seconds since 1970-01-01T00:00:00Z, plus nanoseconds. }
@@ -102,6 +143,44 @@ type
     Reader = record
         cs: List[Char]
         pos: Integer
+
+    { The names that `format` writes and the `parse` functions with a pattern read, for
+      the pattern letters `MMM` and `MMMM`, `E` and `EEEE`, `a` and `G`. `English` has
+      the English ones; a program writes another language's in its own `DateNames`. }
+    export DateNames = record
+        { January to December, and short forms such as `Jan`. }
+        export months: List[String]
+        export shortMonths: List[String]
+        { Monday to Sunday, and short forms such as `Mon`. }
+        export weekdays: List[String]
+        export shortWeekdays: List[String]
+        { Before and after noon: `AM`, `PM`. }
+        export halfdays: List[String]
+        { Before the year 1 and from it on: `BC`, `AD`. }
+        export eras: List[String]
+
+    { A piece of a pattern: a letter written `count` times, or text (letter 0). }
+    Piece = record
+        letter: Char
+        count: Integer
+        text: String
+
+    { What a value gives `format`: a date, a time of day, a UTC offset in seconds with
+      the zone's name and abbreviation; and what it is called in messages. }
+    Fields = record
+        date: Option[LocalDate]
+        time: Option[LocalTime]
+        offset: Option[Integer]
+        zid: String
+        abbrev: String
+        what: String
+
+    { What `parse` read: the values of the pattern letters by letter (`E` and `e` both
+      as `e`; `M` as a number; `a` and `G` as 0 or 1; `S` in nanoseconds; `Z` the offset
+      in seconds), and the zone name `ZZZ` read. }
+    Read = record
+        values: Map[Char, Integer]
+        zid: Option[String]
 
 { --------------------------------------------------------------------- arithmetic }
 
@@ -1189,6 +1268,483 @@ export unsafe function parseDateTime(
     let z := try find(join(parts))
     return Ok(DateTime(inst: i, tz: z))
 
+{ ------------------------------------------------------------------------ patterns }
+
+{ The pieces of `pattern`, after Joda-Time's `DateTimeFormat`: a run of one of the
+  letters in `Letters` is a field, text in single quotes is text (`''` is a quote, in
+  quotes or not), and any other character is itself. Panics on another ASCII letter
+  or a quote that isn't closed: those are mistakes in the program, not in its input. }
+function pieces(pattern: String): List[Piece]
+    var cs: List[Char] := []
+    for c in pattern do
+        add(var cs, c)
+    let n := length(cs)
+    var out: List[Piece] := []
+    var i := 0
+    while i < n do
+        let c := cs[i]
+        if c = '\'' then
+            var text := ""
+            if i + 1 < n and cs[i + 1] = '\'' then
+                text := "'"
+                i := i + 2
+            else
+                i := i + 1
+                var closed := false
+                while i < n and not closed do
+                    if cs[i] <> '\'' then
+                        text := "{text}{cs[i]}"
+                        i := i + 1
+                    else if i + 1 < n and cs[i + 1] = '\'' then
+                        text := "{text}'"
+                        i := i + 2
+                    else
+                        closed := true
+                        i := i + 1
+                assert closed, "the pattern \"{pattern}\" has a quote that isn't closed"
+            addText(var out, text: text)
+        else if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') then
+            assert find(Letters, sub: toString(c)).isSome(), "'{c}' isn't a pattern letter, in \"{pattern}\" (text goes in single quotes)"
+            var count := 1
+            while i + count < n and cs[i + count] = c do
+                count := count + 1
+            add(var out, Piece(letter: c, count: count, text: ""))
+            i := i + count
+        else
+            addText(var out, text: toString(c))
+            i := i + 1
+    return out
+
+procedure addText(var out: List[Piece], text: String)
+    let last := length(out) - 1
+    if last >= 0 and out[last].letter = Char(0) then
+        out[last].text := "{out[last].text}{text}"
+    else
+        add(var out, Piece(letter: Char(0), count: 0, text: text))
+
+{ Whether piece `p` is read as digits. }
+function isNumeric(p: Piece): Boolean
+    if p.letter = 'M' then
+        return p.count < 3
+    return p.letter <> Char(0) and find("CYxwedDyKhHkmsS", sub: toString(p.letter)).isSome()
+
+{ The year of the era: 1 BC is the year 0. }
+function yearOfEra(year: Integer): Integer
+    return if year <= 0 then 1 - year else year
+
+{ ISO 8601's week date of `d`: the year the week belongs to and the week, from 1. A
+  week starts on Monday and belongs to the year its Thursday is in. }
+function weekDate(d: LocalDate): Pair[Integer, Integer]
+    let thursday := plusDays(d, days: 3 - Integer(weekday(d)))
+    return Pair(first: thursday.yr, second: (dayOfYear(thursday) - 1) div 7 + 1)
+
+{ The Monday of ISO 8601's week `week` of `weekYear`. }
+function weekStart(weekYear, week: Integer): LocalDate
+    let jan4 := localDate(weekYear, 1, 4)
+    return plusDays(jan4, days: (week - 1) * 7 - Integer(weekday(jan4)))
+
+{ A year with at least `count` digits, or with `count` 2 its last two. }
+function yearText(year, count: Integer): String
+    if count = 2 then
+        return pad(floorMod(year, 100), 2)
+    if year < 0 then
+        return "-{pad(-year, count)}"
+    return pad(year, count)
+
+{ The text of the field of piece `p` in `f`. }
+function fieldText(f: Fields, p: Piece, names: DateNames): String
+    let c := p.letter
+    let n := p.count
+    if find(DateLetters, sub: toString(c)).isSome() then
+        assert f.date.isSome(), "the pattern letter '{c}' needs a date, which a {f.what} hasn't"
+        let d := f.date.get()
+        let wd := Integer(weekday(d))
+        case c of
+            'G': return names.eras[if d.yr <= 0 then 0 else 1]
+            'C': return pad(yearOfEra(d.yr) div 100, n)
+            'Y': return yearText(yearOfEra(d.yr), count: n)
+            'y': return yearText(d.yr, count: n)
+            'x': return yearText(weekDate(d).first, count: n)
+            'w': return pad(weekDate(d).second, n)
+            'e': return pad(wd + 1, n)
+            'E': return if n >= 4 then names.weekdays[wd] else names.shortWeekdays[wd]
+            'D': return pad(dayOfYear(d), n)
+            'M':
+                if n >= 4 then
+                    return names.months[d.mon - 1]
+                if n = 3 then
+                    return names.shortMonths[d.mon - 1]
+                return pad(d.mon, n)
+            else: return pad(d.dom, n)
+    if find(TimeLetters, sub: toString(c)).isSome() then
+        assert f.time.isSome(), "the pattern letter '{c}' needs a time of day, which a {f.what} hasn't"
+        let t := f.time.get()
+        case c of
+            'a': return names.halfdays[if t.hr < 12 then 0 else 1]
+            'K': return pad(t.hr mod 12, n)
+            'h': return pad(if t.hr mod 12 = 0 then 12 else t.hr mod 12, n)
+            'H': return pad(t.hr, n)
+            'k': return pad(if t.hr = 0 then 24 else t.hr, n)
+            'm': return pad(t.mins, n)
+            's': return pad(t.sec, n)
+            else:
+                var digits := pad(t.ns, 9)
+                while byteLen(digits) < n do
+                    digits := "{digits}0"
+                return slice(digits, 0, stop: n)
+    assert f.offset.isSome(), "the pattern letter '{c}' needs a time zone, which a {f.what} hasn't"
+    if c = 'z' then
+        return f.abbrev
+    if n >= 3 then
+        return f.zid
+    let offset := f.offset.get()
+    let a := if offset < 0 then -offset else offset
+    let sign := if offset < 0 then "-" else "+"
+    let colon := if n = 2 then ":" else ""
+    return "{sign}{pad(a div 3600, 2)}{colon}{pad(a mod 3600 div 60, 2)}"
+
+function formatted(f: Fields, pattern: String, names: DateNames): String
+    var out := ""
+    for p in pieces(pattern) do
+        out := if p.letter = Char(0) then "{out}{p.text}" else "{out}{fieldText(f, p, names: names)}"
+    return out
+
+{ `d` written with `pattern`, Joda-Time's (`DateTimeFormat`): a letter repeated says
+  which field and how. `y` the year (`yy` its last two digits), `M` the month (`MMM`
+  and `MMMM` its name), `d` the day of the month, `D` the day of the year, `E` the
+  weekday's name (`EEEE` in full), `e` its number (Monday 1), `x` and `w` ISO 8601's
+  week year and week, `Y` the year of the era, `G` the era and `C` the century; `H`
+  the hour (0-23), `k` (1-24), `h` (1-12), `K` (0-11), `a` AM or PM, `m` the minute,
+  `s` the second and `S` the fraction of the second; `Z` the offset (`+0100`), `ZZ`
+  (`+01:00`), `ZZZ` the zone's name and `z` its abbreviation. A number is written
+  with at least as many digits as its letter is repeated. Text in single quotes is
+  text, `''` is a quote, and other characters are themselves:
+  `format(d, "EEEE d MMMM yyyy")` gives `Thursday 10 December 2026`. The names come
+  from `names`. A letter for something `d` hasn't (a time), or one that isn't a
+  pattern letter, panics. }
+export function format(d: LocalDate, pattern: String, names: DateNames := English): String
+    let f := Fields(date: Some(d), time: None, offset: None, zid: "", abbrev: "", what: "LocalDate")
+    return formatted(f, pattern, names: names)
+
+{ `t` written with `pattern`, as the `LocalDate` `format` describes: `format(t,
+  "HH:mm")` gives `09:05`. }
+export function format(t: LocalTime, pattern: String, names: DateNames := English): String
+    let f := Fields(date: None, time: Some(t), offset: None, zid: "", abbrev: "", what: "LocalTime")
+    return formatted(f, pattern, names: names)
+
+{ `dt` written with `pattern`, as the `LocalDate` `format` describes: `format(dt,
+  "dd-MM-yyyy HH:mm")` gives `10-12-2026 23:42`. }
+export function format(dt: LocalDateTime, pattern: String, names: DateNames := English): String
+    let f := Fields(
+        date: Some(dt.ld),
+        time: Some(dt.lt),
+        offset: None,
+        zid: "",
+        abbrev: "",
+        what: "LocalDateTime",
+    )
+    return formatted(f, pattern, names: names)
+
+{ `dt` written with `pattern`, as the `LocalDate` `format` describes, with the zone's
+  letters too: `format(dt, "d MMM HH:mm z")` gives `10 Dec 23:42 CET`. }
+export function format(dt: DateTime, pattern: String, names: DateNames := English): String
+    let f := Fields(
+        date: Some(date(dt)),
+        time: Some(time(dt)),
+        offset: Some(offset(dt)),
+        zid: toString(dt.tz),
+        abbrev: abbreviationAt(dt.tz, i: dt.inst),
+        what: "DateTime",
+    )
+    return formatted(f, pattern, names: names)
+
+{ Reads a number: exactly `exact` digits if it isn't 0, else 1 to 9 digits, with a sign
+  first if `signed`. }
+function readNumber(var r: Reader, exact: Integer, signed: Boolean): Result[Integer, String]
+    var negative := false
+    if signed and (peek(r) = '-' or peek(r) = '+') then
+        negative := peek(r) = '-'
+        r.pos := r.pos + 1
+    let most := if exact > 0 then exact else 9
+    var n := 0
+    var count := 0
+    while count < most and isDigit(peek(r)) do
+        n := n * 10 + Integer(peek(r)) - Integer('0')
+        r.pos := r.pos + 1
+        count := count + 1
+    if count = 0 or count < exact then
+        return Err(failure(r, "expected a digit"))
+    return Ok(if negative then -n else n)
+
+{ Reads one of `names`, ignoring case, the longest that fits: its index. }
+function readName(var r: Reader, names: List[String], what: String): Result[Integer, String]
+    var best := -1
+    var bestLength := 0
+    for k := 0 to length(names) - 1 do
+        var cs: List[Char] := []
+        for c in lowerCase(names[k]) do
+            add(var cs, c)
+        var fits := length(cs) > bestLength and r.pos + length(cs) <= length(r.cs)
+        var j := 0
+        while fits and j < length(cs) do
+            fits := lowerCase(r.cs[r.pos + j]) = cs[j]
+            j := j + 1
+        if fits then
+            best := k
+            bestLength := length(cs)
+    if best < 0 then
+        return Err(failure(r, "expected {what}"))
+    r.pos := r.pos + bestLength
+    return Ok(best)
+
+{ Reads an offset: `Z`, or a sign and the hours, then the minutes with or without a
+  colon. }
+function readPatternOffset(var r: Reader): Result[Integer, String]
+    if peek(r) = 'Z' then
+        r.pos := r.pos + 1
+        return Ok(0)
+    if peek(r) <> '+' and peek(r) <> '-' then
+        return Err(failure(r, "expected 'Z' or an offset"))
+    let negative := peek(r) = '-'
+    r.pos := r.pos + 1
+    let hours := try digits(var r, count: 2)
+    if peek(r) = ':' then
+        r.pos := r.pos + 1
+    var minutes := 0
+    if isDigit(peek(r)) then
+        minutes := try digits(var r, count: 2)
+    if hours > 18 or minutes > 59 then
+        return Err("the offset {if negative then "-" else "+"}{pad(hours, 2)}:{pad(minutes, 2)} is out of range")
+    let s := (hours * 60 + minutes) * 60
+    return Ok(if negative then -s else s)
+
+{ Keeps `value` for `letter`, or fails if the text gave another one for it before. }
+function keep(var got: Read, letter: Char, value: Integer): Result[Integer, String]
+    if got.values.get(letter) is Some(before) then
+        if before <> value then
+            return Err("the text gives the field '{letter}' twice, as {before} and as {value}")
+    got.values[letter] := value
+    return Ok(0)
+
+{ Reads `s` with `pattern`: what each letter gave. }
+function readPattern(s: String, pattern: String, names: DateNames): Result[Read, String]
+    let ps := pieces(pattern)
+    var r := reader(s)
+    var got := Read(values: [:], zid: None)
+    for k := 0 to length(ps) - 1 do
+        let p := ps[k]
+        let c := p.letter
+        if c = Char(0) then
+            for t in p.text do
+                _ := try expect(var r, c: t)
+            continue
+        { A number right before another is read with exactly its count of digits, as
+          `yyyyMMdd` needs. }
+        let exact := if k + 1 < length(ps) and isNumeric(ps[k + 1]) then p.count else 0
+        if c = 'y' or c = 'Y' or c = 'x' then
+            if p.count = 2 then
+                _ := try keep(var got, letter: c, value: 2000 + try digits(var r, count: 2))
+            else
+                _ := try keep(
+                    var got,
+                    letter: c,
+                    value: try readNumber(var r, exact: exact, signed: c <> 'Y'),
+                )
+        else if c = 'M' and p.count >= 3 then
+            let months := if p.count = 3 then names.shortMonths else names.months
+            _ := try keep(
+                var got,
+                letter: 'M',
+                value: 1 + try readName(var r, names: months, what: "a month"),
+            )
+        else if c = 'E' then
+            let days := if p.count >= 4 then names.weekdays else names.shortWeekdays
+            _ := try keep(
+                var got,
+                letter: 'e',
+                value: 1 + try readName(var r, names: days, what: "a weekday"),
+            )
+        else if c = 'a' then
+            _ := try keep(var got, letter: 'a', value: try readName(var r, names: names.halfdays, what: "AM or PM"))
+        else if c = 'G' then
+            _ := try keep(var got, letter: 'G', value: try readName(var r, names: names.eras, what: "an era"))
+        else if c = 'S' then
+            let start := r.pos
+            let n := try readNumber(var r, exact: exact, signed: false)
+            var nanos := n
+            for i := r.pos - start + 1 to 9 do
+                nanos := nanos * 10
+            _ := try keep(var got, letter: 'S', value: nanos)
+        else if c = 'Z' and p.count >= 3 then
+            var name := ""
+            while isLetterOrDigit(peek(r)) or find("/_-+:", sub: toString(peek(r))).isSome() do
+                name := "{name}{peek(r)}"
+                r.pos := r.pos + 1
+            if byteLen(name) = 0 then
+                return Err(failure(r, "expected a time zone name"))
+            got.zid := Some(name)
+        else if c = 'Z' then
+            _ := try keep(var got, letter: 'Z', value: try readPatternOffset(var r))
+        else
+            assert c <> 'z', "a zone abbreviation ('z') can't be read: one abbreviation can name several zones; read the offset ('Z') or the zone's name ('ZZZ')"
+            _ := try keep(
+                var got,
+                letter: c,
+                value: try readNumber(var r, exact: exact, signed: false),
+            )
+    _ := try finish(r)
+    return Ok(got)
+
+{ The date `got` gives: from the year, the month and the day, from the year and the
+  day of the year, or from ISO 8601's week year, week and weekday. A year missing is
+  `defaultYear`; a month or day missing is 1. }
+function resolveDate(got: Read, defaultYear: Integer): Result[LocalDate, String]
+    let v := got.values
+    var date := localDate(1970, 1, 1)
+    if v.get('x') is Some(weekYear) then
+        let week := getOr(v, 'w', 1)
+        let wd := getOr(v, 'e', 1)
+        if week < 1 or week > weekDate(localDate(weekYear, 12, 28)).second or wd < 1 or wd > 7 then
+            return Err("there is no day {wd} of week {week} of {weekYear}")
+        date := plusDays(weekStart(weekYear, week: week), days: wd - 1)
+    else
+        var year := defaultYear
+        if v.get('y') is Some(y) then
+            year := y
+        else if v.get('Y') is Some(y) then
+            year := if getOr(v, 'G', 1) = 0 then 1 - y else y
+        if v.get('D') is Some(day) then
+            if day < 1 or day > (if isLeapYear(year) then 366 else 365) then
+                return Err("{year} has no day {day}")
+            date := plusDays(localDate(year, 1, 1), days: day - 1)
+        else
+            let month := getOr(v, 'M', 1)
+            let day := getOr(v, 'd', 1)
+            if not isValidDate(year, month: month, day: day) then
+                return Err("there is no day {day} of month {month} of {year}")
+            date := localDate(year, month, day)
+    { The other fields the text gave must fit the date. }
+    let checks := [
+        Pair(first: 'y', second: date.yr),
+        Pair(first: 'M', second: date.mon),
+        Pair(first: 'd', second: date.dom),
+        Pair(first: 'D', second: dayOfYear(date)),
+        Pair(first: 'e', second: Integer(weekday(date)) + 1),
+        Pair(first: 'w', second: weekDate(date).second),
+        Pair(first: 'C', second: yearOfEra(date.yr) div 100),
+        Pair(first: 'G', second: if date.yr <= 0 then 0 else 1),
+    ]
+    for check in checks do
+        if v.get(check.first) is Some(given) then
+            if given <> check.second then
+                return Err("{date} doesn't fit the field '{check.first}' of the text, {given}")
+    return Ok(date)
+
+{ The time of day `got` gives; a field missing is 0 (`a` missing: before noon). }
+function resolveTime(got: Read): Result[LocalTime, String]
+    let v := got.values
+    let pm := getOr(v, 'a', 0)
+    var hour := 0
+    if v.get('H') is Some(h) then
+        hour := h
+    else if v.get('k') is Some(h) then
+        if h < 1 or h > 24 then
+            return Err("the hour {h} is out of range (1-24)")
+        hour := h mod 24
+    else if v.get('K') is Some(h) then
+        if h > 11 then
+            return Err("the hour {h} is out of range (0-11)")
+        hour := h + 12 * pm
+    else if v.get('h') is Some(h) then
+        if h < 1 or h > 12 then
+            return Err("the hour {h} is out of range (1-12)")
+        hour := h mod 12 + 12 * pm
+    let minute := getOr(v, 'm', 0)
+    let second := getOr(v, 's', 0)
+    if not isValidTime(hour, minute: minute, second: second, nano: 0) then
+        return Err("there is no time {hour}:{pad(minute, 2)}:{pad(second, 2)}")
+    if ('a' in v) and ('H' in v) and (hour >= 12) <> (pm = 1) then
+        return Err("the hour {hour} doesn't fit {if pm = 1 then "after" else "before"} noon")
+    return Ok(localTime(hour, minute: minute, second: second, nano: getOr(v, 'S', 0)))
+
+{ Fails if the text gave a field a `what` hasn't, such as a time for a `LocalDate`. }
+function onlyFields(got: Read, letters: String, what: String): Result[Integer, String]
+    for c, _ in got.values do
+        if find(letters, sub: toString(c)).isNone() then
+            return Err("a {what} has no field '{c}'")
+    if got.zid.isSome() and find(letters, sub: "Z").isNone() then
+        return Err("a {what} has no time zone")
+    return Ok(0)
+
+{ Reads `s` with `pattern`, as `format` writes it (the `LocalDate` `format` describes
+  the letters): `parseLocalDate("10-12-2026", pattern: "dd-MM-yyyy")`. A number is read
+  with 1 to 9 digits, or with exactly as many digits as its letter is repeated when a
+  number follows it at once (`yyyyMMdd`); `yy` reads two digits as 2000 to 2099. Names
+  are read ignoring case. The date comes from the year, month and day (a month or day
+  missing is 1), the year and day of the year, or the week year, week and weekday; a
+  year missing is `defaultYear`, as in Joda-Time, so `parseLocalDate("10 dec",
+  pattern: "d MMM", defaultYear: 2026)` reads 10 December 2026. Other fields the text
+  gives, such as the weekday, must fit the date. }
+export function parseLocalDate(
+    s: String,
+    pattern: String,
+    names: DateNames := English,
+    defaultYear: Integer := 2000,
+): Result[LocalDate, String]
+    let got := try readPattern(s, pattern: pattern, names: names)
+    _ := try onlyFields(got, letters: DateLetters, what: "LocalDate")
+    return resolveDate(got, defaultYear: defaultYear)
+
+{ Reads `s` with `pattern`, as `parseLocalDate` with a pattern does: `parseLocalTime("9:05
+  PM", pattern: "h:mm a")`. A field missing is 0. }
+export function parseLocalTime(
+    s: String,
+    pattern: String,
+    names: DateNames := English,
+): Result[LocalTime, String]
+    let got := try readPattern(s, pattern: pattern, names: names)
+    _ := try onlyFields(got, letters: TimeLetters, what: "LocalTime")
+    return resolveTime(got)
+
+{ Reads `s` with `pattern`, as `parseLocalDate` with a pattern does:
+  `parseLocalDateTime("10-12-2026 23:42", pattern: "dd-MM-yyyy HH:mm")`. }
+export function parseLocalDateTime(
+    s: String,
+    pattern: String,
+    names: DateNames := English,
+    defaultYear: Integer := 2000,
+): Result[LocalDateTime, String]
+    let got := try readPattern(s, pattern: pattern, names: names)
+    _ := try onlyFields(got, letters: "{DateLetters}{TimeLetters}", what: "LocalDateTime")
+    let d := try resolveDate(got, defaultYear: defaultYear)
+    let t := try resolveTime(got)
+    return Ok(localDateTime(d, time: t))
+
+{ Reads `s` with `pattern`, as `parseLocalDate` with a pattern does, with the zone's
+  letters too. The instant is the local time at the offset `Z` read, or else in `zone`.
+  The result is in the zone that `find` gives for the name `ZZZ` read, or else in
+  `zone`: `parseDateTime("10-12-2026 23:42 +0100", pattern: "dd-MM-yyyy HH:mm Z", zone:
+  utc(), find: ...)` is 22:42 in UTC. (`Clock.parseDateTime` with a pattern finds names
+  in the tzdata files.) A zone abbreviation (`z`) can't be read and panics: one
+  abbreviation can name several zones. }
+export unsafe function parseDateTime(
+    s: String,
+    pattern: String,
+    zone: Zone,
+    find: function(String): Result[Zone, String],
+    names: DateNames := English,
+    defaultYear: Integer := 2000,
+): Result[DateTime, String]
+    let got := try readPattern(s, pattern: pattern, names: names)
+    let d := try resolveDate(got, defaultYear: defaultYear)
+    let t := try resolveTime(got)
+    let local := localDateTime(d, time: t)
+    if got.zid is Some(name) then
+        zone := try find(name)
+    if got.values.get('Z') is Some(offset) then
+        return Ok(inZone(toInstant(local, offsetSeconds: offset), z: zone))
+    return Ok(atZone(local, z: zone))
+
 { ------------------------------------------------------------------------- periods }
 
 export function period(years: Integer := 0, months: Integer := 0, days: Integer := 0): Period
@@ -1569,3 +2125,99 @@ test "intervals"
     assert parseInterval("2026-11-10T09:00/PT1H") = Err("expected 'Z' or an offset at offset 16")
     assert parseInterval("2026-11-10T09:00:00Z/PT1X") = Err("expected a unit at offset 24")
     assert parseInterval("PT1H/PT1H") = Err("expected an instant before or after the '/'")
+
+test "writing with a pattern"
+    let d := localDate(2026, 12, 10)
+    assert format(d, pattern: "EEEE d MMMM yyyy") = "Thursday 10 December 2026"
+    assert format(d, pattern: "E dd MMM yy, 'day' D") = "Thu 10 Dec 26, day 344"
+    assert format(d, pattern: "xxxx-'W'ww-e") = "2026-W50-4"
+    assert format(localDate(2027, 1, 1), pattern: "xxxx-'W'ww-e") = "2026-W53-5"
+    assert format(localDate(-44, 3, 15), pattern: "y, Y G, C") = "-44, 45 BC, 0"
+    assert format(d, pattern: "C G") = "20 AD" and format(d, pattern: "yyyyy") = "02026"
+    assert format(d, pattern: "'o''clock' '' - +") = "o'clock ' - +"
+    let t := localTime(21, minute: 5, second: 7, nano: 123_456_789)
+    assert format(t, pattern: "HH:mm:ss.SSS") = "21:05:07.123"
+    assert format(t, pattern: "h:mm a, K, k, SSSSSSSSSSS") = "9:05 PM, 9, 21, 12345678900"
+    assert format(localTime(0, minute: 30), pattern: "kk:mm hh a") = "24:30 12 AM"
+    let dt := localDateTime(d, time: localTime(23, minute: 42))
+    assert format(dt, pattern: "dd-MM-yyyy HH:mm") = "10-12-2026 23:42"
+    let ams := posixZone("CET-1CEST,M3.5.0,M10.5.0/3").get()
+    assert format(
+        atZone(dt, z: ams),
+        pattern: "d MMM HH:mm z Z ZZ",
+    ) = "10 Dec 23:42 CET +0100 +01:00"
+    assert format(inZone(ofEpochSecond(0), z: utc()), pattern: "Z ZZ ZZZ") = "+0000 +00:00 UTC"
+    let dutch := DateNames(
+        months: English.months,
+        shortMonths: [
+            "jan",
+            "feb",
+            "mrt",
+            "apr",
+            "mei",
+            "jun",
+            "jul",
+            "aug",
+            "sep",
+            "okt",
+            "nov",
+            "dec",
+        ],
+        weekdays: ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"],
+        shortWeekdays: ["ma", "di", "wo", "do", "vr", "za", "zo"],
+        halfdays: English.halfdays,
+        eras: English.eras,
+    )
+    assert format(d, pattern: "EEEE d MMM", names: dutch) = "donderdag 10 dec"
+
+test "reading with a pattern"
+    let d := localDate(2026, 12, 10)
+    assert parseLocalDate("10-12-2026", pattern: "dd-MM-yyyy") = Ok(d)
+    assert parseLocalDate("20261210", pattern: "yyyyMMdd") = Ok(d)
+    assert parseLocalDate("10 dec", pattern: "d MMM", defaultYear: 2026) = Ok(d)
+    assert parseLocalDate("THURSDAY 10 December 26", pattern: "EEEE d MMMM yy") = Ok(d)
+    assert parseLocalDate("2026-W53-5", pattern: "xxxx-'W'ww-e") = Ok(localDate(2027, 1, 1))
+    assert parseLocalDate("2026 344", pattern: "yyyy D") = Ok(d)
+    assert parseLocalDate("45 BC 3 15", pattern: "Y G M d") = Ok(localDate(-44, 3, 15))
+    assert parseLocalDate("Fri 10-12-2026", pattern: "E dd-MM-yyyy") = Err("2026-12-10 doesn't fit the field 'e' of the text, 5")
+    assert parseLocalDate("31-02-2026", pattern: "dd-MM-yyyy") = Err("there is no day 31 of month 2 of 2026")
+    assert parseLocalDate("10/12/2026", pattern: "dd-MM-yyyy") = Err("expected '-' at offset 2")
+    assert parseLocalDate(
+        "10-12-2026 9",
+        pattern: "dd-MM-yyyy H",
+    ) = Err("a LocalDate has no field 'H'")
+    assert parseLocalDate("10 Dez", pattern: "d MMM") = Err("expected a month at offset 3")
+    assert parseLocalTime("9:05 PM", pattern: "h:mm a") = Ok(localTime(21, minute: 5))
+    assert parseLocalTime("12:30 am", pattern: "hh:mm a") = Ok(localTime(0, minute: 30))
+    assert parseLocalTime("21:05:07.5", pattern: "HH:mm:ss.S") = Ok(localTime(21, minute: 5, second: 7, nano: 500_000_000))
+    assert parseLocalTime("25:00", pattern: "HH:mm") = Err("there is no time 25:00:00")
+    let dt := localDateTime(d, time: localTime(23, minute: 42))
+    assert parseLocalDateTime("10-12-2026 23:42", pattern: "dd-MM-yyyy HH:mm") = Ok(dt)
+    let ams := posixZone("CET-1CEST,M3.5.0,M10.5.0/3").get()
+    let zones: function(String): Result[Zone, String] := (name) => if name = "Europe/Amsterdam" then Ok(ams) else Err("no zone {name}")
+    let atOffset := parseDateTime(
+        "10-12-2026 23:42 +0100",
+        pattern: "dd-MM-yyyy HH:mm Z",
+        zone: utc(),
+        find: zones,
+    ).get()
+    assert toString(atOffset) = "2026-12-10T22:42:00Z[UTC]"
+    let named := parseDateTime(
+        "10-12-2026 23:42 Europe/Amsterdam",
+        pattern: "dd-MM-yyyy HH:mm ZZZ",
+        zone: utc(),
+        find: zones,
+    ).get()
+    assert offset(named) = 3600 and toLocalDateTime(named) = dt
+    let local := parseDateTime(
+        "10-12-2026 23:42",
+        pattern: "dd-MM-yyyy HH:mm",
+        zone: ams,
+        find: zones,
+    ).get()
+    assert toInstant(local) = toInstant(named)
+    assert parseDateTime("1 x", pattern: "d ZZZ", zone: utc(), find: zones) = Err("no zone x")
+    for pattern in ["yyyy-MM-dd", "d MMMM yyyy", "EEE d MMM yy", "xxxx 'W'ww e", "yyyy D"] do
+        for k := 0 to 800 do
+            let day := plusDays(localDate(2019, 12, 1), days: k * 3)
+            assert parseLocalDate(format(day, pattern: pattern), pattern: pattern) = Ok(day)
