@@ -672,7 +672,7 @@ every line break is `\n`, whatever the source file uses. Fifth of #107-#111.
 
 ### #111 `Time` writes only ISO-8601, with every digit of the nanoseconds
 
-library · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
+library · request · reported 2026-12-10, tweedehands-zoeker · fixed in b666c3e
 
 `toString(now())` gives `2026-12-10T22:42:52.825304395Z`. To show a person the time
 ("10-12-2026 23:42", "10 dec 23:42") a program picks the parts out with `year`, `month`,
