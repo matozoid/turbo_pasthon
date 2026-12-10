@@ -663,7 +663,10 @@ every line loses (a line further left is an error). Every literal is a template,
 text block is one too: `{expr}` interpolates and `\{` is a literal brace, as in §2.8.
 This is Delphi 12's form (`'''`) with Pasthon's quote; Free Pascal has it since 2025,
 beside its own backtick strings. As in Delphi, the last line has no line break of its
-own: an empty line before the closing `"""` gives one. No raw form.
+own: an empty line before the closing `"""` gives one. No raw form. Spaces at the end of
+a line are dropped (editors and `pst fmt` drop them anyway, so keeping them would let
+formatting change the program; a space that must stay is `\u{20}` or `{" "}`), and
+every line break is `\n`, whatever the source file uses. Fifth of #107-#111.
 
 ### #108 Interpolation pads only with spaces: no zero padding
 
@@ -677,7 +680,8 @@ zero padding in the format, for example `{cents:02}` (a width written with a lea
 zero pads with zeros, as C's `%02d`), on integers.
 
 Decided (2026-12-10): `{x:02}`. A width written as a literal with a leading zero pads an
-integer with zeros, after a minus sign; on anything but an integer it is an error.
+integer with zeros, after a minus sign; on anything but an integer it is an error. First
+of #107-#111, before #102-#106.
 
 ### #109 `Files` can't tell when a file was last changed
 
@@ -692,7 +696,7 @@ record with both (and the kind: file, directory, link).
 
 Decided (2026-12-10): `fileInfo(path): Result[FileInfo, String]`, a record with `size`,
 `modified` (an `Instant`) and `kind` (file, directory, link, other); a link is not
-followed.
+followed. Second of #107-#111.
 
 ### #110 `Curl` gives no response headers
 
@@ -708,7 +712,7 @@ not needed (#73); this is a use that needs them. Asked for: the headers on the
 
 Decided (2026-12-10): as asked. `Response.headers` lists the name and value pairs in the
 order received (of the last response, after redirects), and `header(r, name)` finds the
-first, ignoring case.
+first, ignoring case. Third of #107-#111.
 
 ### #111 `Time` writes only ISO-8601, with every digit of the nanoseconds
 
@@ -723,7 +727,10 @@ follows, has), and month and weekday names, at least in English.
 ## Closed
 
 Decided (2026-12-10): `format(dt, pattern)` with Joda-Time's pattern letters, month and
-weekday names in English by default, and a parameter for the names in another language.
+weekday names in English by default, and a parameter for the names in another language;
+`parse(text, pattern)` reads with the same patterns and returns a `Result`, as Joda's
+`DateTimeFormatter` does both. Fourth of #107-#111, after #108, whose zero padding it
+uses.
 
 ### #84 After the next release: the formatter parenthesizes a long `uses` clause
 
