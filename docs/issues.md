@@ -639,7 +639,91 @@ Fix: store elements of the small types at their own size (1 byte for `Boolean`, 
 its type. This is the largest of #102–#106: indexing, `add`, slicing, the list routines
 in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
 
+### #107 No multi-line string literal: HTML, CSS and scripts become lists of lines
+
+language · request · reported 2026-12-10, tweedehands-zoeker
+
+A string literal must fit on one line (SPEC §2.8) and strings can't be joined with `+`,
+so a template of a page has to be written as a `List[String]` of one-line literals and
+`join(lines, separator: "\n")`. tweedehands-zoeker (`Zoeker.pst`) writes an HTML page
+with a stylesheet and a small script that way: 60 lines of `"...",` with every `"`
+escaped as `\"` and every `{` of the CSS and the JavaScript as `\{`. It works, but the
+markup is hard to read and to edit, and any program that writes HTML, SQL, a shell
+script or a help text meets the same.
+
+Asked for: a multi-line string literal, for example one that starts with `"""` on a line
+of its own and takes its indentation from the closing `"""` (as Java's text blocks and
+Swift's multi-line strings), still interpolating `{expr}`. A form in which `{` is literal
+unless written another way (`\{expr}`, or a raw variant) would spare templates of CSS
+and JavaScript, which are full of braces.
+
+Decided (2026-12-10): a text block. `"""` ends its line; the text starts on the next line
+and ends at a closing `"""` on a line of its own, whose column says how much indentation
+every line loses (a line further left is an error). Every literal is a template, so a
+text block is one too: `{expr}` interpolates and `\{` is a literal brace, as in §2.8.
+This is Delphi 12's form (`'''`) with Pasthon's quote; Free Pascal has it since 2025,
+beside its own backtick strings. As in Delphi, the last line has no line break of its
+own: an empty line before the closing `"""` gives one. No raw form.
+
+### #108 Interpolation pads only with spaces: no zero padding
+
+language · request · reported 2026-12-10, tweedehands-zoeker
+
+`{x:width}` pads with spaces, and `justify` too. Writing an amount as `12,05` needs the
+cents with a leading zero, and tweedehands-zoeker writes `if cents < 10 then "0{cents}"
+else "{cents}"` for it. Times (`09:05`), dates, file names with numbers and fixed-width
+hexadecimal (`hexText(n, digits)` exists for that one case) need the same. Asked for:
+zero padding in the format, for example `{cents:02}` (a width written with a leading
+zero pads with zeros, as C's `%02d`), on integers.
+
+Decided (2026-12-10): `{x:02}`. A width written as a literal with a leading zero pads an
+integer with zeros, after a minus sign; on anything but an integer it is an error.
+
+### #109 `Files` can't tell when a file was last changed
+
+library · request · reported 2026-12-10, tweedehands-zoeker
+
+There is no way to read a file's modification time (or its size) without `LibC.stat` in
+unsafe code. tweedehands-zoeker keeps a cache of web answers that expire after an hour;
+it now writes the time into the first line of each cache file and reads it back.
+`make`-like tools, caches and "is this newer than that" checks all need it. Asked for:
+`modified(path): Result[Instant, String]` and `fileSize(path)`, or a `fileInfo(path)`
+record with both (and the kind: file, directory, link).
+
+Decided (2026-12-10): `fileInfo(path): Result[FileInfo, String]`, a record with `size`,
+`modified` (an `Instant`) and `kind` (file, directory, link, other); a link is not
+followed.
+
+### #110 `Curl` gives no response headers
+
+library · request · reported 2026-12-10, tweedehands-zoeker
+
+A `Response` has the status and the body, not the headers. tweedehands-zoeker stops at a
+429 from Marktplaats and would like to honour `Retry-After`; other programs need
+`Content-Type` (to know how to read a body), `Location`, `ETag`/`Last-Modified` (for
+conditional requests), `Set-Cookie`, or rate-limit headers. The OAuth2 work found them
+not needed (#73); this is a use that needs them. Asked for: the headers on the
+`Response`, as a list of name and value pairs in their order (names can repeat), and
+`header(r, name): Option[String]` that ignores case.
+
+Decided (2026-12-10): as asked. `Response.headers` lists the name and value pairs in the
+order received (of the last response, after redirects), and `header(r, name)` finds the
+first, ignoring case.
+
+### #111 `Time` writes only ISO-8601, with every digit of the nanoseconds
+
+library · request · reported 2026-12-10, tweedehands-zoeker
+
+`toString(now())` gives `2026-12-10T22:42:52.825304395Z`. To show a person the time
+("10-12-2026 23:42", "10 dec 23:42") a program picks the parts out with `year`, `month`,
+`day`, `hour` and `minute` and pads them itself (#108). Asked for: a way to write a date
+and time with a pattern (`format(dt, "dd-MM-yyyy HH:mm")`, as Joda-Time, which `Time`
+follows, has), and month and weekday names, at least in English.
+
 ## Closed
+
+Decided (2026-12-10): `format(dt, pattern)` with Joda-Time's pattern letters, month and
+weekday names in English by default, and a parameter for the names in another language.
 
 ### #84 After the next release: the formatter parenthesizes a long `uses` clause
 
