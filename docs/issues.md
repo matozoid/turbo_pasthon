@@ -682,7 +682,7 @@ follows, has), and month and weekday names, at least in English.
 
 ### #110 `Curl` gives no response headers
 
-library · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
+library · request · reported 2026-12-10, tweedehands-zoeker · fixed in 665e976
 
 A `Response` has the status and the body, not the headers. tweedehands-zoeker stops at a
 429 from Marktplaats and would like to honour `Retry-After`; other programs need
