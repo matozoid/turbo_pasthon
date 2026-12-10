@@ -643,7 +643,7 @@ in the runtime, generic code over lists and the C interop for `List[Byte]` all c
 
 ### #107 No multi-line string literal: HTML, CSS and scripts become lists of lines
 
-language · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
+language · request · reported 2026-12-10, tweedehands-zoeker · fixed in 0b01f7c
 
 A string literal must fit on one line (SPEC §2.8) and strings can't be joined with `+`,
 so a template of a page has to be written as a `List[String]` of one-line literals and
