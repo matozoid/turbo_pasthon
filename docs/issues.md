@@ -668,9 +668,21 @@ a line are dropped (editors and `pst fmt` drop them anyway, so keeping them woul
 formatting change the program; a space that must stay is `\u{20}` or `{" "}`), and
 every line break is `\n`, whatever the source file uses. Fifth of #107-#111.
 
-### #110 `Curl` gives no response headers
+### #111 `Time` writes only ISO-8601, with every digit of the nanoseconds
 
 library · request · reported 2026-12-10, tweedehands-zoeker
+
+`toString(now())` gives `2026-12-10T22:42:52.825304395Z`. To show a person the time
+("10-12-2026 23:42", "10 dec 23:42") a program picks the parts out with `year`, `month`,
+`day`, `hour` and `minute` and pads them itself (#108). Asked for: a way to write a date
+and time with a pattern (`format(dt, "dd-MM-yyyy HH:mm")`, as Joda-Time, which `Time`
+follows, has), and month and weekday names, at least in English.
+
+## Closed
+
+### #110 `Curl` gives no response headers
+
+library · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
 
 A `Response` has the status and the body, not the headers. tweedehands-zoeker stops at a
 429 from Marktplaats and would like to honour `Retry-After`; other programs need
@@ -683,18 +695,7 @@ not needed (#73); this is a use that needs them. Asked for: the headers on the
 Decided (2026-12-10): as asked. `Response.headers` lists the name and value pairs in the
 order received (of the last response, after redirects), and `header(r, name)` finds the
 first, ignoring case. Third of #107-#111.
-
-### #111 `Time` writes only ISO-8601, with every digit of the nanoseconds
-
-library · request · reported 2026-12-10, tweedehands-zoeker
-
-`toString(now())` gives `2026-12-10T22:42:52.825304395Z`. To show a person the time
-("10-12-2026 23:42", "10 dec 23:42") a program picks the parts out with `year`, `month`,
-`day`, `hour` and `minute` and pads them itself (#108). Asked for: a way to write a date
-and time with a pattern (`format(dt, "dd-MM-yyyy HH:mm")`, as Joda-Time, which `Time`
-follows, has), and month and weekday names, at least in English.
-
-## Closed
+`Curl.Response` has `headers: List[Header]` (`name`, `value`), in the order they came, from curl's header callback: a status line starts them anew, so after a redirect they are the last response's; an obsolete folded line continues the value before it. `header(r, name): Option[String]` finds the first, ignoring case. SPEC §14; tests in `Curl` over loopback and on the line rules. A program that builds a `Response` itself (tweedehands-zoeker's `Zoeker.pst`) adds `headers: []`.
 
 ### #109 `Files` can't tell when a file was last changed
 

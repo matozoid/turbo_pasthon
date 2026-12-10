@@ -59,6 +59,11 @@ external "libcurl.so.4"
     ): CInt name "curl_easy_setopt"
     function curlEasyGetinfo(h: Pointer, info: CInt, ...): CInt name "curl_easy_getinfo"
     procedure curlEasyCleanup(h: Pointer) name "curl_easy_cleanup"
+    function curlEasySetHeaderFunction(
+        h: Pointer,
+        opt: CInt,
+        f: function(Ptr[Byte], CSize, CSize, Pointer): CSize,
+    ): CInt name "curl_easy_setopt"
     function curlEasySetReadFunction(
         h: Pointer,
         opt: CInt,
@@ -68,9 +73,11 @@ external "libcurl.so.4"
     procedure curlSlistFreeAll(list: Pointer) name "curl_slist_free_all"
 
 type
-    { A body as it arrives: curl's write callback finds it by its handle. }
+    { A body and the response's headers as they arrive: curl's write and header callbacks
+      find it by its handle. }
     Body = record
         bytes: List[Byte]
+        headers: List[Header]
 
     { A body to send, and how much of it curl has read: its read callback finds it by its
       handle. }
@@ -105,14 +112,23 @@ type
         { The largest body a download may have. }
         maxBytes: Integer
 
+    { A response header: `Retry-After: 120` has the name `Retry-After` and the value
+      `120`. }
+    export Header = record
+        export name: String
+        export value: String
+
     { A finished download. `code` is curl's result, 0 when the transfer worked, and
       `error` its message, "" then. `status` is the HTTP status, or 0 if there was no
-      answer (and for a `file://` URL). }
+      answer (and for a `file://` URL). `headers` are the response's, in the order they
+      came (a name can come more than once, as `Set-Cookie`); after a redirect, those of
+      the last response. `header` finds one by name. }
     export Response = record
         export id: Integer
         export code: Integer
         export error: String
         export status: Integer
+        export headers: List[Header]
         export body: List[Byte]
 
 const
@@ -132,6 +148,8 @@ const
     OptReadData = CInt(10009)
     OptCustomRequest = CInt(10036)
     OptHttpHeader = CInt(10023)
+    OptHeaderFunction = CInt(20079)
+    OptHeaderData = CInt(10029)
     InfoResponseCode = CInt($200002)
     MultiSocketFunction = CInt(20001)
     MultiSocketData = CInt(10002)
@@ -171,6 +189,42 @@ unsafe function onWrite(data: Ptr[Byte], size, count: CSize, body: Pointer): CSi
     for i := 0 to n - 1 do
         add(var b.bytes, deref(data + i))
     return CSize(n)
+
+{ curl's header callback: one line of a response's head at a time. }
+unsafe function onHeader(data: Ptr[Byte], size, count: CSize, body: Pointer): CSize
+    let b := fromHandle[Body](body)
+    let n := Integer(size) * Integer(count)
+    addHeaderLine(var b.headers, line: fromCBytes(cast[Pointer](data), n))
+    return CSize(n)
+
+{ Adds a line of a response's head, as curl gives it (with its line break), to
+  `headers`. A status line (`HTTP/1.1 301 ...`) starts a response, which replaces the
+  headers of the one before it (a redirect, or `100 Continue`); a line that starts
+  with a space or a tab continues the value before it (RFC 9112 §5.2's obsolete line
+  folding); the empty line that ends the head adds nothing. }
+procedure addHeaderLine(var headers: List[Header], line: String)
+    while endsWith(line, suffix: "\n") or endsWith(line, suffix: "\r") do
+        line := slice(line, 0, stop: byteLen(line) - 1)
+    if startsWith(line, prefix: "HTTP/") then
+        headers := []
+    else if startsWith(line, prefix: " ") or startsWith(line, prefix: "\t") then
+        let last := length(headers) - 1
+        if last >= 0 then
+            headers[last].value := "{headers[last].value} {trim(line)}"
+    else if find(line, sub: ":") is Some(colon) then
+        add(var headers, Header(
+            name: slice(line, 0, stop: colon),
+            value: trim(slice(line, colon + 1, stop: byteLen(line))),
+        ))
+
+{ The value of the first header named `name`, ignoring case, as HTTP header names are
+  (RFC 9110 §5.1). }
+export function header(r: Response, name: String): Option[String]
+    let wanted := lowerCase(name)
+    for h in r.headers do
+        if lowerCase(h.name) = wanted then
+            return Some(h.value)
+    return None
 
 { curl's read callback: copies the next bytes of the body to send to `buffer`. }
 unsafe function onRead(buffer: Ptr[Byte], size, count: CSize, outgoing: Pointer): CSize
@@ -265,7 +319,7 @@ unsafe function start(
 ): Integer
     let id := net.nextId
     net.nextId := id + 1
-    let received := new(Body(bytes: []))
+    let received := new(Body(bytes: [], headers: []))
     let outgoing := new(Outgoing(bytes: body, sent: 0))
     var list := cast[Pointer](0)
     let h := curlEasyInit()
@@ -277,6 +331,8 @@ unsafe function start(
             curlEasySetopt(h, OptUrl, toCString(url)),
             curlEasySetWriteFunction(h, OptWriteFunction, onWrite),
             curlEasySetopt(h, OptWriteData, handle(received)),
+            curlEasySetHeaderFunction(h, OptHeaderFunction, onHeader),
+            curlEasySetopt(h, OptHeaderData, handle(received)),
             curlEasySetopt(h, OptUserAgent, toCString(net.agent)),
             curlEasySetopt(h, OptAcceptEncoding, toCString("")),
             curlEasySetopt(h, OptFollowLocation, CLong(1)),
@@ -311,7 +367,14 @@ unsafe function start(
             curlEasyCleanup(h)
         if not isNull(list) then
             curlSlistFreeAll(list)
-        add(var net.failed, Response(id: id, code: code, error: message(code), status: 0, body: []))
+        add(var net.failed, Response(
+            id: id,
+            code: code,
+            error: message(code),
+            status: 0,
+            headers: [],
+            body: [],
+        ))
         return id
     net.transfers[cast[Integer](h)] := Transfer(
         id: id,
@@ -389,6 +452,7 @@ export unsafe function poll(net: ref Transfers): List[Response]
             code: code,
             error: message(code),
             status: Integer(status),
+            headers: t.body.headers,
             body: t.body.bytes,
         ))
         remove(var net.transfers, key)
@@ -472,6 +536,7 @@ unsafe function serveOne(
     l: ref Listener,
     size: Integer,
     bodyBytes: Integer := 0,
+    extraHeaders: String := "",
 ): Pair[List[Response], String]
     var all := poll(net)
     let limit := after(10000)
@@ -491,7 +556,7 @@ unsafe function serveOne(
             request := "{request}{readText(conns[0], timeout: 0).getOr("")}"
             let headEnd := find(request, sub: "\r\n\r\n")
             if headEnd.isSome() and byteLen(request) - headEnd.get() - 4 >= bodyBytes then
-                let head := "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                let head := "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n{extraHeaders}Connection: close\r\n\r\n"
                 _ := write(conns[0], text: "{head}{repeated("x", count: size)}").get()
                 _ := close(conns[0])
                 served := true
@@ -510,6 +575,39 @@ test "an HTTP download over loopback, waited for with the program's other source
     let r := got.first[0]
     assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 300_000
     assert r.body[0] = Byte(Integer('x')) and r.body[299_999] = Byte(Integer('x'))
+
+test "the response's headers, in order, found by name in any case"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test")
+    _ := get(net, "http://127.0.0.1:{localPort(l)}/h")
+    let got := serveOne(
+        net,
+        l,
+        size: 1,
+        extraHeaders: "Retry-After: 120\r\nSet-Cookie: a=1\r\nSet-Cookie:  b=2 \r\n",
+    )
+    let r := got.first[0]
+    assert r.status = 200 and length(r.headers) = 5
+    assert r.headers[0].name = "Content-Length" and r.headers[0].value = "1"
+    assert r.headers[3].name = "Set-Cookie" and r.headers[3].value = "b=2"
+    assert header(r, "retry-after") = Some("120") and header(r, "SET-COOKIE") = Some("a=1")
+    assert header(r, "ETag").isNone()
+
+test "a status line starts the headers anew, and a folded line continues a value"
+    var headers: List[Header] := []
+    for line in [
+        "HTTP/1.1 301 Moved\r\n",
+        "Location: /b\r\n",
+        "\r\n",
+        "HTTP/1.1 200 OK\r\n",
+        "X-A: one\r\n",
+        "  two\r\n",
+        "\tthree\r\n",
+        "no colon\r\n",
+        "\r\n",
+    ] do
+        addHeaderLine(var headers, line: line)
+    assert length(headers) = 1 and headers[0].name = "X-A" and headers[0].value = "one two three"
 
 test "a PUT with headers and a body, and a POST with an empty one"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
