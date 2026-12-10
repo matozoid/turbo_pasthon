@@ -668,21 +668,6 @@ a line are dropped (editors and `pst fmt` drop them anyway, so keeping them woul
 formatting change the program; a space that must stay is `\u{20}` or `{" "}`), and
 every line break is `\n`, whatever the source file uses. Fifth of #107-#111.
 
-### #109 `Files` can't tell when a file was last changed
-
-library · request · reported 2026-12-10, tweedehands-zoeker
-
-There is no way to read a file's modification time (or its size) without `LibC.stat` in
-unsafe code. tweedehands-zoeker keeps a cache of web answers that expire after an hour;
-it now writes the time into the first line of each cache file and reads it back.
-`make`-like tools, caches and "is this newer than that" checks all need it. Asked for:
-`modified(path): Result[Instant, String]` and `fileSize(path)`, or a `fileInfo(path)`
-record with both (and the kind: file, directory, link).
-
-Decided (2026-12-10): `fileInfo(path): Result[FileInfo, String]`, a record with `size`,
-`modified` (an `Instant`) and `kind` (file, directory, link, other); a link is not
-followed. Second of #107-#111.
-
 ### #110 `Curl` gives no response headers
 
 library · request · reported 2026-12-10, tweedehands-zoeker
@@ -710,6 +695,22 @@ and time with a pattern (`format(dt, "dd-MM-yyyy HH:mm")`, as Joda-Time, which `
 follows, has), and month and weekday names, at least in English.
 
 ## Closed
+
+### #109 `Files` can't tell when a file was last changed
+
+library · request · reported 2026-12-10, tweedehands-zoeker · fixed in COMMIT
+
+There is no way to read a file's modification time (or its size) without `LibC.stat` in
+unsafe code. tweedehands-zoeker keeps a cache of web answers that expire after an hour;
+it now writes the time into the first line of each cache file and reads it back.
+`make`-like tools, caches and "is this newer than that" checks all need it. Asked for:
+`modified(path): Result[Instant, String]` and `fileSize(path)`, or a `fileInfo(path)`
+record with both (and the kind: file, directory, link).
+
+Decided (2026-12-10): `fileInfo(path): Result[FileInfo, String]`, a record with `size`,
+`modified` (an `Instant`) and `kind` (file, directory, link, other); a link is not
+followed. Second of #107-#111.
+`Files.fileInfo(path): Result[FileInfo, String]`: `kind` (`FileKind`: `RegularFile`, `Directory`, `SymbolicLink`, `Other`), `size` in bytes and `modified` (a `Time.Instant`, to the nanosecond). It uses `lstat` (new in `LibC`), so a symbolic link is described as itself. `Files` now uses `Time`. SPEC §14; test "file info" in `Files`.
 
 ### #108 Interpolation pads only with spaces: no zero padding
 

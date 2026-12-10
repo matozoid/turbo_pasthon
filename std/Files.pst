@@ -3,12 +3,24 @@ unit Files
 { Files and directories, on libc: reading and writing files, and listing, making and
   removing directories. }
 
-uses C, Strings, LibC
+uses C, Strings, LibC, Time
 
 type
     { An open file. Closed automatically when the last reference goes away. }
     export File = record
         fd: Integer
+
+    { What a directory entry is. `fileInfo` doesn't follow a symbolic link: it says what
+      the link is. }
+    export FileKind = (RegularFile, Directory, SymbolicLink, Other)
+
+    { A directory entry, as `fileInfo` gives it. }
+    export FileInfo = record
+        export kind: FileKind
+        { In bytes: a link's is the length of the path it holds. }
+        export size: Integer
+        { When the contents last changed. }
+        export modified: Instant
 
 const
     ReadOnly = 0
@@ -142,9 +154,9 @@ export unsafe function realPath(path: String): Result[String, String]
     free(buf)
     return Ok(real)
 
-{ The file type bits of `path` (following symbolic links), or -1 if it doesn't exist. }
-unsafe function fileType(path: String): Integer
-    var st := Stat(
+{ A `Stat` to be filled in. }
+function emptyStat(): Stat
+    return Stat(
         w0: 0,
         w1: 0,
         w2: 0,
@@ -164,9 +176,30 @@ unsafe function fileType(path: String): Integer
         w16: 0,
         w17: 0,
     )
+
+{ The file type bits of `path` (following symbolic links), or -1 if it doesn't exist. }
+unsafe function fileType(path: String): Integer
+    var st := emptyStat()
     if cStat(toCString(path), addr(var st)) <> 0 then
         return -1
     return Integer(st.w3 and $F000)
+
+{ What `fileInfo` gives: what the entry is, its size in bytes, and when its contents last
+  changed. }
+export unsafe function fileInfo(path: String): Result[FileInfo, String]
+    var st := emptyStat()
+    if cLstat(toCString(path), addr(var st)) <> 0 then
+        return Err("{path}: {lastError()}")
+    let kind := case Integer(st.w3 and $F000) of
+        $8000: FileKind.RegularFile
+        $4000: FileKind.Directory
+        $A000: FileKind.SymbolicLink
+        else: FileKind.Other
+    return Ok(FileInfo(
+        kind: kind,
+        size: Integer(st.w6),
+        modified: ofEpochSecond(Integer(st.w11), nanos: Integer(st.w12)),
+    ))
 
 { Whether `path` names a regular file (following symbolic links). }
 export function isFile(path: String): Boolean
@@ -245,6 +278,22 @@ test "directories"
     assert removeDir(dir).isOk()
     assert not isDir(dir)
     assert realPath(dir).isErr()
+
+test "file info"
+    let dir := tempDir().get()
+    let path := "{dir}/five"
+    let f := create(path).get()
+    assert writeAll(f, text: "hello").isOk() and close(f).isOk()
+    let info := fileInfo(path).get()
+    assert info.kind = FileKind.RegularFile and info.size = 5
+    assert epochSecond(info.modified) > 1_700_000_000
+    assert fileInfo(dir).get().kind = FileKind.Directory
+    assert fileInfo("/proc/self").get().kind = FileKind.SymbolicLink
+    assert fileInfo("/dev/null").get().kind = FileKind.Other
+    assert removeFile(path).isOk() and removeDir(dir).isOk()
+    case fileInfo(path) of
+        Ok(_): assert false
+        Err(e): assert e = "{path}: No such file or directory"
 
 test "the current directory"
     assert currentDir() <> ""
