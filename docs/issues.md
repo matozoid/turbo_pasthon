@@ -372,6 +372,36 @@ To decide when this starts:
 
 Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48.
 
+Decided (2026-12-11), with the user:
+
+- **Scope:** HTTP and HTTPS only: everything libcurl has for them (authentication, TLS,
+  proxies, cookies, DNS, connections, HTTP/2 and 3, timeouts, progress), and WebSockets,
+  which are HTTP. Other protocols (FTP, SFTP, SMTP, IMAP, POP3) wait until a program
+  needs them.
+- **Follow libcurl's structure,** so that its documentation explains Pasthon's names: a
+  request's settings are the fields of a `Request` record, named after the `CURLOPT_*`
+  options (`CURLOPT_MAXREDIRS` → `maxRedirs`), and what curl knows after a transfer
+  are flat fields of `Response`, named after the `CURLINFO_*` items
+  (`CURLINFO_EFFECTIVE_URL` → `effectiveUrl`, `CURLINFO_TOTAL_TIME_T` → `totalTime`).
+  A setting that belongs to the multi handle or the share interface in libcurl
+  (connection limits, shared cookies) belongs to `Transfers` here.
+- **Requests:** `httpRequest(method, url)` gives a `Request` with libcurl's defaults;
+  the program sets the fields it needs and calls `send(net, r)`, which gives the id.
+  `get(net, url)` stays as the shortest form; `request(net, method, url, headers,
+  body)` goes. `Curl` exports `response(id, ...)` with defaults, for programs and tests
+  that build a `Response` themselves.
+- **Streaming,** through `Sources` as now, with nothing calling into the program
+  (#32): a body read from a file and written to a file (`Curl` does the I/O), and in
+  pieces: `poll` gives a download's pieces as they arrive, and `feed(net, id, bytes)`
+  gives an upload the next ones while `Curl` keeps the transfer paused for them
+  (`CURL_READFUNC_PAUSE`, `curl_easy_pause`).
+- **A blocking form** for scripts: `fetch(r): Response` sends one request and waits for
+  it (`curl_easy_perform`), without a `Transfers`.
+- **What the installed libcurl lacks** (HTTP/3, WebSockets, a TLS feature) ends the
+  request at once with curl's own code and message (`CURLE_NOT_BUILT_IN`,
+  `CURLE_UNKNOWN_OPTION`) in the `Response`, as other failures do; `features()` says
+  what this libcurl has, from `curl_version_info`.
+
 ### #86 More local improvements in the emitter, after #82
 
 code generator · reported 2026-12-07, from #82
