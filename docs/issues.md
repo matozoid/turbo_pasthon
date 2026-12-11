@@ -298,26 +298,33 @@ work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop p
 
 library · request · reported 2026-12-07, from the user
 
-`Curl` does one thing: `get` a URL alongside the program, on the multi interface, with
-a user agent, redirects followed and fixed timeouts, and a `Response` of code, status
-and body. Make the rest of libcurl (8.5 here; say which version is the minimum) usable
-from Pasthon. As #66 decided, that means the safe API grows to cover it; the C
-declarations stay private.
+`Curl` runs HTTP requests alongside the program, on the multi interface: `get(net, url)`
+and `request(net, method, url, headers, body)` (any method, request headers, a body of
+text or bytes; added for OAuth2, #73), with a user agent per `Transfers`, redirects
+followed, compressed answers accepted, fixed timeouts (15 s to connect, 120 s in all)
+and a limit on the body's size (`maxBytes`). A `Response` has curl's code and message,
+the status, the headers (#110, with `header(r, name)`) and the body, kept in memory;
+`cancel` ends a request, and `file://` URLs work too. Make the rest of libcurl (8.5
+here; say which version is the minimum) usable from Pasthon. As #66 decided, that means
+the safe API grows to cover it; the C declarations stay private.
+
+What is done is marked as such in the list below; the rest is open.
 
 What libcurl has, by area:
 
-- **Requests:** any method (`CURLOPT_CUSTOMREQUEST`, `NOBODY` for HEAD), request
-  headers (`HTTPHEADER`, an `slist`), a body from bytes (`POSTFIELDS` with its size) or
-  streamed from a file or a function (`READFUNCTION`, `UPLOAD`, `INFILESIZE_LARGE`),
-  multipart forms (`curl_mime_*`), ranges and resume (`RANGE`, `RESUME_FROM_LARGE`),
-  `ACCEPT_ENCODING` for compressed answers, HTTP versions (1.1, 2, 3).
-- **Responses:** the headers (`curl_easy_header`, `curl_easy_nextheader`, or
-  `HEADERFUNCTION`), and what `curl_easy_getinfo` knows: the effective URL, the content
+- **Requests:** done: any method (`CUSTOMREQUEST`), request headers (`HTTPHEADER`), a
+  body from bytes (`READFUNCTION` over a list in memory), `ACCEPT_ENCODING`. Open: HEAD
+  without a body (`NOBODY`), a body streamed from a file (`UPLOAD`,
+  `INFILESIZE_LARGE`), multipart forms (`curl_mime_*`), ranges and resume (`RANGE`,
+  `RESUME_FROM_LARGE`), HTTP versions (1.1, 2, 3).
+- **Responses:** done: the headers (`HEADERFUNCTION`, #110). Open: what
+  `curl_easy_getinfo` knows besides the status: the effective URL, the content
   type and length, the redirect count and URL, the primary IP and port, the times
   (DNS, connect, TLS, first byte, total), sizes and speeds, the HTTP version used, the
   certificate chain (`CERTINFO`). A body streamed to a file or a function instead of
-  kept in memory, and bodies over `maxBytes` refused early.
-- **Behaviour:** per-request timeouts (total, connect, `LOW_SPEED_*`), redirect limits
+  kept in memory. (Done: bodies over `maxBytes` end the request, `MAXFILESIZE_LARGE`.)
+- **Behaviour:** done: redirects followed, fixed timeouts, `cancel`. Open: per-request
+  timeouts (total, connect, `LOW_SPEED_*`), redirect limits
   and which protocols may be followed (`MAXREDIRS`, `REDIR_PROTOCOLS_STR`), allowed
   protocols, progress (`XFERINFOFUNCTION`), pausing (`curl_easy_pause`), speed limits
   (`MAX_SEND_SPEED_LARGE`, `MAX_RECV_SPEED_LARGE`).
@@ -331,7 +338,8 @@ What libcurl has, by area:
   curl does), DNS (`RESOLVE` overrides, DNS servers, IPv4 or IPv6 only, DNS-over-HTTPS),
   the local interface and port, Unix sockets (`UNIX_SOCKET_PATH`), keep-alive, the
   multi interface's connection limits and HTTP/2 multiplexing
-  (`CURLMOPT_MAX_HOST_CONNECTIONS`, `MAX_TOTAL_CONNECTIONS`, `PIPELINING`).
+  (`CURLMOPT_MAX_HOST_CONNECTIONS`, `MAX_TOTAL_CONNECTIONS`, `PIPELINING`; now fixed at
+  4 per host and 8 in all).
 - **Cookies:** a cookie engine per `Net` (`COOKIEFILE`, `COOKIEJAR`, `COOKIELIST`),
   shared between transfers with the share interface (`curl_share_*`, which can also
   share DNS, TLS sessions and connections).
@@ -346,10 +354,11 @@ What libcurl has, by area:
 
 To decide when this starts:
 
-- The shape of a request: a `Request` record (method, url, headers, body, options)
-  given to `send(net, request)`, with `get` staying as its shortest form, or one
-  routine per method with named defaults. And a `Response` that grows (headers, the
-  `getinfo` facts), or a second record for the details.
+- The shape of a request: `request(net, method, url, headers, body)` growing named
+  options, or a `Request` record (method, url, headers, body, options) given to
+  `send(net, request)`, with `get` staying as its shortest form. And a `Response` that
+  keeps growing (it has the headers now; the `getinfo` facts next), or a second record
+  for the details.
 - Streaming: bodies in and out through files or callbacks (§10.3), without breaking
   `Curl`'s model where nothing calls into the program (#32); and
   whether a `Net` stays the only way in, or there is a blocking form for scripts.
