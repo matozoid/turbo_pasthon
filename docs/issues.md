@@ -26,7 +26,10 @@ library · request · split from #85, 2026-12-11
 `ws://` or `wss://` URL, then `curl_ws_send`, `curl_ws_recv` and `curl_ws_meta` on the
 connection, which `Curl` would wait on through `source(net)` as on any transfer. They
 were experimental until libcurl 8.11, and the libcurl 8.5 here is built without them
-(`features().protocols` has no `ws`), so nothing could be tested; this waits for a
+(`features().protocols` has no `ws`), so nothing could be tested. Checked with a C program
+against it: the `curl_ws_*` symbols are there, as stubs, but `curl_ws_send` gives 4
+(`CURLE_NOT_BUILT_IN`) and a `ws://` transfer with `CONNECT_ONLY` 2 gives 1
+(`CURLE_UNSUPPORTED_PROTOCOL`). So this waits for a
 libcurl that has them, or a program that needs them. To decide then: a WebSocket's
 messages through `poll` (as `take` gives a body's pieces) or a unit of their own, and
 what `send` gives for a closed one.
