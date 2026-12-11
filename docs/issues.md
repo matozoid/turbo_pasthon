@@ -587,7 +587,7 @@ in the runtime, generic code over lists and the C interop for `List[Byte]` all c
 
 ### #85 Wrap all of libcurl in `Curl`
 
-library · request · reported 2026-12-07, from the user · fixed in COMMIT
+library · request · reported 2026-12-07, from the user · fixed in 3a35abf
 
 `Curl` runs HTTP requests alongside the program, on the multi interface: `get(net, url)`
 and `request(net, method, url, headers, body)` (any method, request headers, a body of
