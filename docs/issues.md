@@ -18,6 +18,19 @@ the tools, the language and the standard units.
 
 ## Open
 
+### #112 WebSockets in `Curl`
+
+library · request · split from #85, 2026-12-11
+
+#85 decided that `Curl` covers WebSockets, as part of HTTP: `CONNECT_ONLY` 2 on a
+`ws://` or `wss://` URL, then `curl_ws_send`, `curl_ws_recv` and `curl_ws_meta` on the
+connection, which `Curl` would wait on through `source(net)` as on any transfer. They
+were experimental until libcurl 8.11, and the libcurl 8.5 here is built without them
+(`features().protocols` has no `ws`), so nothing could be tested; this waits for a
+libcurl that has them, or a program that needs them. To decide then: a WebSocket's
+messages through `poll` (as `take` gives a body's pieces) or a unit of their own, and
+what `send` gives for a closed one.
+
 ### #34 Platform units: the rest
 
 tooling · request · from SPEC §18a, moved here 2026-12-06
@@ -293,114 +306,6 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
-
-### #85 Wrap all of libcurl in `Curl`
-
-library · request · reported 2026-12-07, from the user
-
-`Curl` runs HTTP requests alongside the program, on the multi interface: `get(net, url)`
-and `request(net, method, url, headers, body)` (any method, request headers, a body of
-text or bytes; added for OAuth2, #73), with a user agent per `Transfers`, redirects
-followed, compressed answers accepted, fixed timeouts (15 s to connect, 120 s in all)
-and a limit on the body's size (`maxBytes`). A `Response` has curl's code and message,
-the status, the headers (#110, with `header(r, name)`) and the body, kept in memory;
-`cancel` ends a request, and `file://` URLs work too. Make the rest of libcurl (8.5
-here; say which version is the minimum) usable from Pasthon. As #66 decided, that means
-the safe API grows to cover it; the C declarations stay private.
-
-What is done is marked as such in the list below; the rest is open.
-
-What libcurl has, by area:
-
-- **Requests:** done: any method (`CUSTOMREQUEST`), request headers (`HTTPHEADER`), a
-  body from bytes (`READFUNCTION` over a list in memory), `ACCEPT_ENCODING`. Open: HEAD
-  without a body (`NOBODY`), a body streamed from a file (`UPLOAD`,
-  `INFILESIZE_LARGE`), multipart forms (`curl_mime_*`), ranges and resume (`RANGE`,
-  `RESUME_FROM_LARGE`), HTTP versions (1.1, 2, 3).
-- **Responses:** done: the headers (`HEADERFUNCTION`, #110). Open: what
-  `curl_easy_getinfo` knows besides the status: the effective URL, the content
-  type and length, the redirect count and URL, the primary IP and port, the times
-  (DNS, connect, TLS, first byte, total), sizes and speeds, the HTTP version used, the
-  certificate chain (`CERTINFO`). A body streamed to a file or a function instead of
-  kept in memory. (Done: bodies over `maxBytes` end the request, `MAXFILESIZE_LARGE`.)
-- **Behaviour:** done: redirects followed, fixed timeouts, `cancel`. Open: per-request
-  timeouts (total, connect, `LOW_SPEED_*`), redirect limits
-  and which protocols may be followed (`MAXREDIRS`, `REDIR_PROTOCOLS_STR`), allowed
-  protocols, progress (`XFERINFOFUNCTION`), pausing (`curl_easy_pause`), speed limits
-  (`MAX_SEND_SPEED_LARGE`, `MAX_RECV_SPEED_LARGE`).
-- **Authentication:** user and password with the method (`HTTPAUTH`: basic, digest,
-  NTLM, negotiate, any), bearer tokens (`XOAUTH2_BEARER`), `.netrc`, and for proxies
-  the same.
-- **TLS:** CA file and path, or the system's store, verifying peer and host (on unless
-  turned off, per request), client certificates and keys, pinned public keys, minimum
-  TLS versions, ciphers, and the certificate info above.
-- **Connections:** proxies (HTTP, HTTPS, SOCKS4/5, `NOPROXY`, from the environment as
-  curl does), DNS (`RESOLVE` overrides, DNS servers, IPv4 or IPv6 only, DNS-over-HTTPS),
-  the local interface and port, Unix sockets (`UNIX_SOCKET_PATH`), keep-alive, the
-  multi interface's connection limits and HTTP/2 multiplexing
-  (`CURLMOPT_MAX_HOST_CONNECTIONS`, `MAX_TOTAL_CONNECTIONS`, `PIPELINING`; now fixed at
-  4 per host and 8 in all).
-- **Cookies:** a cookie engine per `Net` (`COOKIEFILE`, `COOKIEJAR`, `COOKIELIST`),
-  shared between transfers with the share interface (`curl_share_*`, which can also
-  share DNS, TLS sessions and connections).
-- **Other protocols** curl was built with, through the same options: FTP and SFTP
-  (listings, uploads, `QUOTE` commands), SMTP (sending mail: `MAIL_FROM`, `MAIL_RCPT`),
-  IMAP and POP3, `file://`, and more; `curl_version_info` says which this libcurl has.
-- **WebSockets** (`CONNECT_ONLY` 2 with `curl_ws_send`, `curl_ws_recv`, `curl_ws_meta`;
-  experimental before 8.11, so maybe not in 8.5's build).
-- **Helpers:** URL escaping (`curl_easy_escape`, `curl_easy_unescape`), the URL API
-  (`curl_url_*`, against std's `Url`), `curl_easy_reset`, `curl_easy_duphandle`,
-  verbose output and `DEBUGFUNCTION` for tracing.
-
-To decide when this starts:
-
-- The shape of a request: `request(net, method, url, headers, body)` growing named
-  options, or a `Request` record (method, url, headers, body, options) given to
-  `send(net, request)`, with `get` staying as its shortest form. And a `Response` that
-  keeps growing (it has the headers now; the `getinfo` facts next), or a second record
-  for the details.
-- Streaming: bodies in and out through files or callbacks (§10.3), without breaking
-  `Curl`'s model where nothing calls into the program (#32); and
-  whether a `Net` stays the only way in, or there is a blocking form for scripts.
-- Which areas are worth wrapping at all: all of the HTTP(S) list, and of the other
-  protocols what a program would use (SMTP, FTP/SFTP), or truly everything.
-- How the options' numbers come in (by hand from `curl.h`, or checked against it in a
-  test), and how a missing feature of the installed libcurl is reported (an error
-  from `send`, or a check up front).
-- Tests that don't need the network: against a server of the test's own on `Net.listen`
-  (HTTP; TLS needs a certificate), and `file://`.
-
-Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48.
-
-Decided (2026-12-11), with the user:
-
-- **Scope:** HTTP and HTTPS only: everything libcurl has for them (authentication, TLS,
-  proxies, cookies, DNS, connections, HTTP/2 and 3, timeouts, progress), and WebSockets,
-  which are HTTP. Other protocols (FTP, SFTP, SMTP, IMAP, POP3) wait until a program
-  needs them.
-- **Follow libcurl's structure,** so that its documentation explains Pasthon's names: a
-  request's settings are the fields of a `Request` record, named after the `CURLOPT_*`
-  options (`CURLOPT_MAXREDIRS` → `maxRedirs`), and what curl knows after a transfer
-  are flat fields of `Response`, named after the `CURLINFO_*` items
-  (`CURLINFO_EFFECTIVE_URL` → `effectiveUrl`, `CURLINFO_TOTAL_TIME_T` → `totalTime`).
-  A setting that belongs to the multi handle or the share interface in libcurl
-  (connection limits, shared cookies) belongs to `Transfers` here.
-- **Requests:** `httpRequest(method, url)` gives a `Request` with libcurl's defaults;
-  the program sets the fields it needs and calls `send(net, r)`, which gives the id.
-  `get(net, url)` stays as the shortest form; `request(net, method, url, headers,
-  body)` goes. `Curl` exports `response(id, ...)` with defaults, for programs and tests
-  that build a `Response` themselves.
-- **Streaming,** through `Sources` as now, with nothing calling into the program
-  (#32): a body read from a file and written to a file (`Curl` does the I/O), and in
-  pieces: `poll` gives a download's pieces as they arrive, and `feed(net, id, bytes)`
-  gives an upload the next ones while `Curl` keeps the transfer paused for them
-  (`CURL_READFUNC_PAUSE`, `curl_easy_pause`).
-- **A blocking form** for scripts: `fetch(r): Response` sends one request and waits for
-  it (`curl_easy_perform`), without a `Transfers`.
-- **What the installed libcurl lacks** (HTTP/3, WebSockets, a TLS feature) ends the
-  request at once with curl's own code and message (`CURLE_NOT_BUILT_IN`,
-  `CURLE_UNKNOWN_OPTION`) in the `Response`, as other failures do; `features()` says
-  what this libcurl has, from `curl_version_info`.
 
 ### #86 More local improvements in the emitter, after #82
 
@@ -679,6 +584,115 @@ its type. This is the largest of #102–#106: indexing, `add`, slicing, the list
 in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
 
 ## Closed
+
+### #85 Wrap all of libcurl in `Curl`
+
+library · request · reported 2026-12-07, from the user · fixed in COMMIT
+
+`Curl` runs HTTP requests alongside the program, on the multi interface: `get(net, url)`
+and `request(net, method, url, headers, body)` (any method, request headers, a body of
+text or bytes; added for OAuth2, #73), with a user agent per `Transfers`, redirects
+followed, compressed answers accepted, fixed timeouts (15 s to connect, 120 s in all)
+and a limit on the body's size (`maxBytes`). A `Response` has curl's code and message,
+the status, the headers (#110, with `header(r, name)`) and the body, kept in memory;
+`cancel` ends a request, and `file://` URLs work too. Make the rest of libcurl (8.5
+here; say which version is the minimum) usable from Pasthon. As #66 decided, that means
+the safe API grows to cover it; the C declarations stay private.
+
+What is done is marked as such in the list below; the rest is open.
+
+What libcurl has, by area:
+
+- **Requests:** done: any method (`CUSTOMREQUEST`), request headers (`HTTPHEADER`), a
+  body from bytes (`READFUNCTION` over a list in memory), `ACCEPT_ENCODING`. Open: HEAD
+  without a body (`NOBODY`), a body streamed from a file (`UPLOAD`,
+  `INFILESIZE_LARGE`), multipart forms (`curl_mime_*`), ranges and resume (`RANGE`,
+  `RESUME_FROM_LARGE`), HTTP versions (1.1, 2, 3).
+- **Responses:** done: the headers (`HEADERFUNCTION`, #110). Open: what
+  `curl_easy_getinfo` knows besides the status: the effective URL, the content
+  type and length, the redirect count and URL, the primary IP and port, the times
+  (DNS, connect, TLS, first byte, total), sizes and speeds, the HTTP version used, the
+  certificate chain (`CERTINFO`). A body streamed to a file or a function instead of
+  kept in memory. (Done: bodies over `maxBytes` end the request, `MAXFILESIZE_LARGE`.)
+- **Behaviour:** done: redirects followed, fixed timeouts, `cancel`. Open: per-request
+  timeouts (total, connect, `LOW_SPEED_*`), redirect limits
+  and which protocols may be followed (`MAXREDIRS`, `REDIR_PROTOCOLS_STR`), allowed
+  protocols, progress (`XFERINFOFUNCTION`), pausing (`curl_easy_pause`), speed limits
+  (`MAX_SEND_SPEED_LARGE`, `MAX_RECV_SPEED_LARGE`).
+- **Authentication:** user and password with the method (`HTTPAUTH`: basic, digest,
+  NTLM, negotiate, any), bearer tokens (`XOAUTH2_BEARER`), `.netrc`, and for proxies
+  the same.
+- **TLS:** CA file and path, or the system's store, verifying peer and host (on unless
+  turned off, per request), client certificates and keys, pinned public keys, minimum
+  TLS versions, ciphers, and the certificate info above.
+- **Connections:** proxies (HTTP, HTTPS, SOCKS4/5, `NOPROXY`, from the environment as
+  curl does), DNS (`RESOLVE` overrides, DNS servers, IPv4 or IPv6 only, DNS-over-HTTPS),
+  the local interface and port, Unix sockets (`UNIX_SOCKET_PATH`), keep-alive, the
+  multi interface's connection limits and HTTP/2 multiplexing
+  (`CURLMOPT_MAX_HOST_CONNECTIONS`, `MAX_TOTAL_CONNECTIONS`, `PIPELINING`; now fixed at
+  4 per host and 8 in all).
+- **Cookies:** a cookie engine per `Net` (`COOKIEFILE`, `COOKIEJAR`, `COOKIELIST`),
+  shared between transfers with the share interface (`curl_share_*`, which can also
+  share DNS, TLS sessions and connections).
+- **Other protocols** curl was built with, through the same options: FTP and SFTP
+  (listings, uploads, `QUOTE` commands), SMTP (sending mail: `MAIL_FROM`, `MAIL_RCPT`),
+  IMAP and POP3, `file://`, and more; `curl_version_info` says which this libcurl has.
+- **WebSockets** (`CONNECT_ONLY` 2 with `curl_ws_send`, `curl_ws_recv`, `curl_ws_meta`;
+  experimental before 8.11, so maybe not in 8.5's build).
+- **Helpers:** URL escaping (`curl_easy_escape`, `curl_easy_unescape`), the URL API
+  (`curl_url_*`, against std's `Url`), `curl_easy_reset`, `curl_easy_duphandle`,
+  verbose output and `DEBUGFUNCTION` for tracing.
+
+To decide when this starts:
+
+- The shape of a request: `request(net, method, url, headers, body)` growing named
+  options, or a `Request` record (method, url, headers, body, options) given to
+  `send(net, request)`, with `get` staying as its shortest form. And a `Response` that
+  keeps growing (it has the headers now; the `getinfo` facts next), or a second record
+  for the details.
+- Streaming: bodies in and out through files or callbacks (§10.3), without breaking
+  `Curl`'s model where nothing calls into the program (#32); and
+  whether a `Net` stays the only way in, or there is a blocking form for scripts.
+- Which areas are worth wrapping at all: all of the HTTP(S) list, and of the other
+  protocols what a program would use (SMTP, FTP/SFTP), or truly everything.
+- How the options' numbers come in (by hand from `curl.h`, or checked against it in a
+  test), and how a missing feature of the installed libcurl is reported (an error
+  from `send`, or a check up front).
+- Tests that don't need the network: against a server of the test's own on `Net.listen`
+  (HTTP; TLS needs a certificate), and `file://`.
+
+Related: #73 (OAuth2 needs bodies, headers and the response's headers), #66, #48.
+
+Decided (2026-12-11), with the user:
+
+- **Scope:** HTTP and HTTPS only: everything libcurl has for them (authentication, TLS,
+  proxies, cookies, DNS, connections, HTTP/2 and 3, timeouts, progress), and WebSockets,
+  which are HTTP. Other protocols (FTP, SFTP, SMTP, IMAP, POP3) wait until a program
+  needs them.
+- **Follow libcurl's structure,** so that its documentation explains Pasthon's names: a
+  request's settings are the fields of a `Request` record, named after the `CURLOPT_*`
+  options (`CURLOPT_MAXREDIRS` → `maxRedirs`), and what curl knows after a transfer
+  are flat fields of `Response`, named after the `CURLINFO_*` items
+  (`CURLINFO_EFFECTIVE_URL` → `effectiveUrl`, `CURLINFO_TOTAL_TIME_T` → `totalTime`).
+  A setting that belongs to the multi handle or the share interface in libcurl
+  (connection limits, shared cookies) belongs to `Transfers` here.
+- **Requests:** `httpRequest(method, url)` gives a `Request` with libcurl's defaults;
+  the program sets the fields it needs and calls `send(net, r)`, which gives the id.
+  `get(net, url)` stays as the shortest form; `request(net, method, url, headers,
+  body)` goes. `Curl` exports `response(id, ...)` with defaults, for programs and tests
+  that build a `Response` themselves.
+- **Streaming,** through `Sources` as now, with nothing calling into the program
+  (#32): a body read from a file and written to a file (`Curl` does the I/O), and in
+  pieces: `poll` gives a download's pieces as they arrive, and `feed(net, id, bytes)`
+  gives an upload the next ones while `Curl` keeps the transfer paused for them
+  (`CURL_READFUNC_PAUSE`, `curl_easy_pause`).
+- **A blocking form** for scripts: `fetch(r): Response` sends one request and waits for
+  it (`curl_easy_perform`), without a `Transfers`.
+- **What the installed libcurl lacks** (HTTP/3, WebSockets, a TLS feature) ends the
+  request at once with curl's own code and message (`CURLE_NOT_BUILT_IN`,
+  `CURLE_UNKNOWN_OPTION`) in the `Response`, as other failures do; `features()` says
+  what this libcurl has, from `curl_version_info`.
+Done for HTTP and HTTPS, as decided, with these departures. `Request` and `Response` have field defaults (SPEC §4.4), so `Request(url: u, timeoutMs: 5000)` is the request with libcurl's defaults and a program builds a `Response` with only the fields it needs: no `httpRequest` and no `response` constructor. A body arrives in pieces through `take(net, id)`, not through `poll`, which still gives only finished `Response`s; what came after the last `take` is in the response's `body`, so nothing is lost or out of order. `code`, `error`, `status`, `headers` and `body` keep their names; the new fields are named after `CURLINFO_*`. WebSockets are #112: this libcurl is built without them. `Curl` needs libcurl 7.87 (`CURLOPT_PROTOCOLS_STR`, `feature_names`). A test checks every option's number against libcurl's own (`curl_easy_option_by_name`); the `CURLINFO_*` numbers come from `curl.h` by a script, and the tests read most of them. `request(net, method, url, headers, body)` is gone: `send(net, Request(method: "POST", url: u, httpHeader: h, postFields: bytes(b)))`; OAuth2's `post` does that. `Files.readRaw` is new, for a body sent from a file. 22 tests in `Curl`, against a server of their own on `Net.listen` and `file://` URLs.
 
 ### #107 No multi-line string literal: HTML, CSS and scripts become lists of lines
 

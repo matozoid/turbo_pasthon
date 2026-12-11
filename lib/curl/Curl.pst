@@ -1,8 +1,15 @@
 unit Curl
 
-{ HTTP downloads that run alongside the program, on libcurl's multi interface: `get`
-  starts one (`request` one of another method, with headers and a body), and `poll` moves them all along and gives the ones that finished. It never
-  blocks: a program waits with `Sources.wait` on `source(net)`, with its other sources:
+{ HTTP and HTTPS requests on libcurl (7.87 or later): those that run alongside the
+  program, on libcurl's multi interface, and `fetch`, which waits for one.
+
+  A request is a `Request`, whose fields are libcurl's options for it, named after
+  them (`CURLOPT_MAXREDIRS` is `maxRedirs`) and with libcurl's defaults; `send` starts
+  it, and `get` is the shortest form. `poll` moves them all along and gives the ones
+  that finished, as a `Response`: curl's result, the status, the headers and the body,
+  and what curl knows about the transfer, named after libcurl's `CURLINFO_*` items. It
+  never blocks: a program waits with `Sources.wait` on `source(net)`, with its other
+  sources:
 
   ```pascal
   let ready := wait([source(ui), source(net)])
@@ -11,12 +18,16 @@ unit Curl
           arrived(var app, r)
   ```
 
-  A `Transfers` is a resource record (SPEC §11.1): the downloads still running end when the
-  last reference to it goes. The unit holds no C memory of its own: curl writes a body
-  into a list through a callback, and tells which sockets and time it waits on through
-  two more. }
+  A body goes to and from memory, a file, or the program in pieces (`take` and `feed`),
+  so nothing in this unit calls into the program. An option the installed libcurl
+  lacks ends the request with curl's own code, as any failure does; `features` says
+  what it has.
 
-uses C, IO, Strings, Sources, Net, Files
+  A `Transfers` is a resource record (SPEC §11.1): the requests still running end when
+  the last reference to it goes. curl writes a body into a list or a file through a
+  callback, and tells which sockets and time it waits on through two more. }
+
+uses C, LibC, IO, Strings, Sources, Net, Files
 
 external "libcurl.so.4"
     type
@@ -25,6 +36,52 @@ external "libcurl.so.4"
             msg: CInt
             handle: Pointer
             code: CLong
+
+        { `struct curl_slist`. }
+        Slist = record
+            data: Pointer
+            next: Pointer
+
+        { `struct curl_certinfo`: for each certificate a list of `name:content`. }
+        CertInfo = record
+            count: CInt
+            certinfo: Pointer
+
+        { `struct curl_easyoption`. }
+        EasyOption = record
+            name: Pointer
+            id: CInt
+            kind: CInt
+            flags: CUInt
+
+        { `curl_version_info_data` as of `CURLVERSION_ELEVENTH`, libcurl 7.87. }
+        VersionInfo = record
+            age: CInt
+            version: Pointer
+            versionNum: CUInt
+            host: Pointer
+            features: CInt
+            sslVersion: Pointer
+            sslVersionNum: CLong
+            libzVersion: Pointer
+            protocols: Pointer
+            ares: Pointer
+            aresNum: CInt
+            libidn: Pointer
+            iconvVerNum: CInt
+            libsshVersion: Pointer
+            brotliVerNum: CUInt
+            brotliVersion: Pointer
+            nghttp2VerNum: CUInt
+            nghttp2Version: Pointer
+            quicVersion: Pointer
+            cainfo: Pointer
+            capath: Pointer
+            zstdVerNum: CUInt
+            zstdVersion: Pointer
+            hyperVersion: Pointer
+            gsaslVersion: Pointer
+            featureNames: Pointer
     function curlMultiInit(): Pointer name "curl_multi_init"
     function curlMultiCleanup(m: Pointer): CInt name "curl_multi_cleanup"
     function curlEasyStrerror(code: CInt): CString name "curl_easy_strerror"
@@ -51,6 +108,8 @@ external "libcurl.so.4"
     ): CInt name "curl_multi_socket_action"
     function curlMultiInfoRead(m: Pointer, left: Ptr[CInt]): Ptr[CurlMsg] name "curl_multi_info_read"
     function curlEasyInit(): Pointer name "curl_easy_init"
+    function curlEasyPerform(h: Pointer): CInt name "curl_easy_perform"
+    function curlEasyPause(h: Pointer, bitmask: CInt): CInt name "curl_easy_pause"
     function curlEasySetopt(h: Pointer, opt: CInt, ...): CInt name "curl_easy_setopt"
     function curlEasySetWriteFunction(
         h: Pointer,
@@ -69,29 +128,56 @@ external "libcurl.so.4"
         opt: CInt,
         f: function(Ptr[Byte], CSize, CSize, Pointer): CSize,
     ): CInt name "curl_easy_setopt"
+    function curlEasyOptionByName(name: CString): Ptr[EasyOption] name "curl_easy_option_by_name"
     function curlSlistAppend(list: Pointer, s: CString): Pointer name "curl_slist_append"
     procedure curlSlistFreeAll(list: Pointer) name "curl_slist_free_all"
+    function curlMimeInit(h: Pointer): Pointer name "curl_mime_init"
+    procedure curlMimeFree(mime: Pointer) name "curl_mime_free"
+    function curlMimeAddpart(mime: Pointer): Pointer name "curl_mime_addpart"
+    function curlMimeName(part: Pointer, name: CString): CInt name "curl_mime_name"
+    function curlMimeData(part: Pointer, data: Pointer, size: CSize): CInt name "curl_mime_data"
+    function curlMimeFiledata(part: Pointer, path: CString): CInt name "curl_mime_filedata"
+    function curlMimeFilename(part: Pointer, name: CString): CInt name "curl_mime_filename"
+    function curlMimeType(part: Pointer, mimeType: CString): CInt name "curl_mime_type"
+    function curlShareInit(): Pointer name "curl_share_init"
+    function curlShareSetopt(sh: Pointer, opt: CInt, ...): CInt name "curl_share_setopt"
+    function curlShareCleanup(sh: Pointer): CInt name "curl_share_cleanup"
+    function curlVersionInfo(age: CInt): Ptr[VersionInfo] name "curl_version_info"
 
 type
-    { A body and the response's headers as they arrive: curl's write and header callbacks
-      find it by its handle. }
+    { A response's body and headers as they arrive: curl's write and header callbacks
+      find it by its handle. The body goes to `file` if there is one, else to `bytes`. }
     Body = record
         bytes: List[Byte]
         headers: List[Header]
+        file: Option[ref File]
 
-    { A body to send, and how much of it curl has read: its read callback finds it by its
-      handle. }
+    { A body to send: from `bytes`, of which `sent` have gone, or from `file`. With
+      `pieces`, the program gives the bytes with `feed`, and `ended` says the last have
+      come; `waiting`, that curl is paused until more do. curl's read callback finds it
+      by its handle. }
     Outgoing = record
         bytes: List[Byte]
         sent: Integer
+        file: Option[ref File]
+        pieces: Boolean
+        ended: Boolean
+        waiting: Boolean
+
+    { What a transfer holds of curl's until it ends: lists of strings (`curl_slist`)
+      and a form (`curl_mime`), null when none. }
+    Held = record
+        slists: List[Pointer]
+        mime: Pointer
 
     Transfer = record
         id: Integer
         handle: Pointer
         body: ref Body
-        { the request's body and headers (a `curl_slist`, or null), kept until it ends }
         outgoing: ref Outgoing
-        headers: Pointer
+        held: Held
+        { whether the program paused it }
+        paused: Boolean
 
     { What curl waits on, as its socket and timer callbacks say: each socket with what
       it waits for (`PollIn`, `PollOut`, both), and the time it next has to act. }
@@ -99,17 +185,21 @@ type
         sockets: Map[Integer, Integer]
         timer: Source
 
-    { The downloads of a program. Dropping the last reference ends those still running. }
+    { The requests of a program. Dropping the last reference ends those still running. }
     export Transfers = record
         multi: Pointer
+        { What the requests share besides connections: TLS sessions, and cookies with
+          `cookies`. }
+        share: Pointer
+        cookies: Boolean
         { By the address of the transfer's handle. }
         transfers: Map[Integer, Transfer]
-        { The downloads that couldn't start, for the next `poll`. }
+        { The requests that couldn't start, for the next `poll`. }
         failed: List[Response]
         watch: ref Watch
         nextId: Integer
         agent: String
-        { The largest body a download may have. }
+        { The largest body a request may keep in memory. }
         maxBytes: Integer
 
     { A response header: `Retry-After: 120` has the name `Retry-After` and the value
@@ -118,63 +208,409 @@ type
         export name: String
         export value: String
 
-    { A finished download. `code` is curl's result, 0 when the transfer worked, and
+    { `CURL_HTTP_VERSION_*`: the HTTP version a request asks for, and the one a response
+      came in (`AnyVersion` when there was no HTTP). `Http2Tls` is HTTP/2 over HTTPS and
+      HTTP/1.1 over HTTP; `Http3` falls back to an earlier version, `Http3Only` doesn't. }
+    export HttpVersion = (
+        AnyVersion,
+        Http10,
+        Http11,
+        Http2,
+        Http2Tls,
+        Http2PriorKnowledge,
+        Http3,
+        Http3Only
+    )
+
+    { A part of a `multipart/form-data` body (`curl_mime_*`): its `name`, and its
+      contents from `data`, or from the file at `fileData`, which curl reads as it sends
+      it. `fileName` is the name the receiver is told (by default the file's, for
+      `fileData`), `mimeType` its type (`Content-Type`). }
+    export MimePart = record
+        export name: String
+        export data: List[Byte] := []
+        export fileData: String := ""
+        export fileName: String := ""
+        export mimeType: String := ""
+
+    { A request: its fields are libcurl's options for it, named after them, and have
+      libcurl's defaults. A text option left "" isn't set; an `Option` left `None` keeps
+      libcurl's default. libcurl's documentation of each option says what it does.
+
+      The body to send is one of `postFields`, `uploadFile`, `uploadPieces` (bytes the
+      program gives with `feed`) and `mimePost`. A request of another method than GET
+      or HEAD sends one, empty if none is given. The body that comes back is kept in
+      the `Response`, unless it goes to `outputFile` or, with `outputPieces`, to the
+      program as it arrives (`take`). }
+    export Request = record
+        { "GET", "HEAD" (`CURLOPT_NOBODY`), "POST", or another (`CURLOPT_CUSTOMREQUEST`) }
+        export method: String := "GET"
+        export url: String
+        { "Name: value" lines (`CURLOPT_HTTPHEADER`) }
+        export httpHeader: List[String] := []
+        export postFields: List[Byte] := []
+        { the path of a file to send, as `curl --upload-file` does }
+        export uploadFile: String := ""
+        export uploadPieces: Boolean := false
+        export mimePost: List[MimePart] := []
+        { the path of a file to write the body to, as `curl --output` does }
+        export outputFile: String := ""
+        export outputPieces: Boolean := false
+        { "" for the `Transfers`' agent, and none for `fetch` }
+        export userAgent: String := ""
+        export referer: String := ""
+        export autoReferer: Boolean := false
+        { "name=value; name2=value2", sent as it is }
+        export cookie: String := ""
+        export cookieFile: String := ""
+        export cookieJar: String := ""
+        export followLocation: Boolean := false
+        export maxRedirs: Option[Integer] := None
+        { `RedirPost301` and the others, or'ed }
+        export postRedir: Integer := 0
+        export unrestrictedAuth: Boolean := false
+        { "http,https", for instance }
+        export protocolsStr: String := ""
+        export redirProtocolsStr: String := ""
+        { `Some("")` for all the encodings curl knows, `Some("gzip")` for those named;
+          `None`, libcurl's default, asks for none and decodes none }
+        export acceptEncoding: Option[String] := None
+        export httpVersion: HttpVersion := HttpVersion.AnyVersion
+        { "0-499", "500-", "-200" }
+        export range: String := ""
+        export resumeFrom: Integer := 0
+        export timeoutMs: Integer := 0
+        export connectTimeoutMs: Option[Integer] := None
+        export lowSpeedLimit: Integer := 0
+        export lowSpeedTime: Integer := 0
+        { bytes a second; 0 for no limit }
+        export maxSendSpeed: Integer := 0
+        export maxRecvSpeed: Integer := 0
+        { for a body kept in memory, `None` is the `Transfers`' `maxBytes` }
+        export maxFileSize: Option[Integer] := None
+        export failOnError: Boolean := false
+        { curl's trace on the standard error }
+        export verbose: Boolean := false
+        export userName: String := ""
+        export password: String := ""
+        { `AuthBasic` and the others, or'ed; 0 keeps libcurl's default, basic }
+        export httpAuth: Integer := 0
+        export xoauth2Bearer: String := ""
+        { `NetrcIgnored`, `NetrcOptional` or `NetrcRequired` }
+        export netrc: Integer := 0
+        export netrcFile: String := ""
+        export caInfo: String := ""
+        export caPath: String := ""
+        export sslVerifyPeer: Boolean := true
+        export sslVerifyHost: Boolean := true
+        export sslCert: String := ""
+        export sslCertType: String := ""
+        export sslKey: String := ""
+        export sslKeyType: String := ""
+        export keyPasswd: String := ""
+        export pinnedPublicKey: String := ""
+        { the least TLS version: `TlsV12`, `TlsV13`; 0 for libcurl's }
+        export sslVersion: Integer := 0
+        export sslCipherList: String := ""
+        export tls13Ciphers: String := ""
+        { `SslNativeCa` and the others, or'ed }
+        export sslOptions: Integer := 0
+        { fills the response's `certInfo` }
+        export certInfo: Boolean := false
+        { "http://proxy:3128", "socks5h://..."; "" takes it from the environment as curl
+          does (`https_proxy` and the others) }
+        export proxy: String := ""
+        export noProxy: String := ""
+        export proxyUserName: String := ""
+        export proxyPassword: String := ""
+        export proxyAuth: Integer := 0
+        export proxyCaInfo: String := ""
+        export proxySslVerifyPeer: Boolean := true
+        export proxySslVerifyHost: Boolean := true
+        { "host:port:address" lines }
+        export resolve: List[String] := []
+        { "host:port:connect-to-host:connect-to-port" lines }
+        export connectTo: List[String] := []
+        export dnsServers: String := ""
+        { `IpResolveV4` or `IpResolveV6`; 0 for either }
+        export ipResolve: Integer := 0
+        export dohUrl: String := ""
+        export interface: String := ""
+        export localPort: Integer := 0
+        export unixSocketPath: String := ""
+        export tcpKeepAlive: Boolean := false
+        export forbidReuse: Boolean := false
+        export freshConnect: Boolean := false
+
+    { A finished request. `code` is curl's result, 0 when the transfer worked, and
       `error` its message, "" then. `status` is the HTTP status, or 0 if there was no
       answer (and for a `file://` URL). `headers` are the response's, in the order they
       came (a name can come more than once, as `Set-Cookie`); after a redirect, those of
-      the last response. `header` finds one by name. }
+      the last response. `header` finds one by name. `body` is the body kept in memory,
+      or what `take` hadn't taken yet.
+
+      The other fields are what curl knows about the transfer, named after libcurl's
+      `CURLINFO_*` items: its times in microseconds since the request started, its
+      sizes in bytes and its speeds in bytes a second; `contentLengthDownload` is -1
+      when the answer didn't say. }
     export Response = record
-        export id: Integer
-        export code: Integer
-        export error: String
-        export status: Integer
-        export headers: List[Header]
-        export body: List[Byte]
+        export id: Integer := 0
+        export code: Integer := 0
+        export error: String := ""
+        export status: Integer := 0
+        export headers: List[Header] := []
+        export body: List[Byte] := []
+        export effectiveUrl: String := ""
+        export scheme: String := ""
+        export httpVersion: HttpVersion := HttpVersion.AnyVersion
+        export contentType: String := ""
+        export contentLengthDownload: Integer := -1
+        export redirectCount: Integer := 0
+        { where the response redirects to, when `followLocation` didn't follow it }
+        export redirectUrl: String := ""
+        { in seconds, from `Retry-After`; 0 without it }
+        export retryAfter: Integer := 0
+        export primaryIp: String := ""
+        export primaryPort: Integer := 0
+        export localIp: String := ""
+        export localPort: Integer := 0
+        export numConnects: Integer := 0
+        export nameLookupTime: Integer := 0
+        export connectTime: Integer := 0
+        export appConnectTime: Integer := 0
+        export preTransferTime: Integer := 0
+        export startTransferTime: Integer := 0
+        export totalTime: Integer := 0
+        export redirectTime: Integer := 0
+        export sizeDownload: Integer := 0
+        export sizeUpload: Integer := 0
+        export speedDownload: Integer := 0
+        export speedUpload: Integer := 0
+        export headerSize: Integer := 0
+        export requestSize: Integer := 0
+        { the TLS library's result of verifying the peer; 0 when it checked out }
+        export sslVerifyResult: Integer := 0
+        { with the request's `certInfo`: for each certificate in the chain its
+          `name:content` lines, as `Subject:...` and `Expire date:...` }
+        export certInfo: List[List[String]] := []
+        { `errno` of the last failure to connect }
+        export osErrno: Integer := 0
+
+    { How far a request has come: bytes received and sent so far, and how many there
+      will be, -1 when that isn't known. }
+    export Progress = record
+        export sizeDownload: Integer
+        export contentLengthDownload: Integer
+        export sizeUpload: Integer
+        export contentLengthUpload: Integer
+
+    { The installed libcurl (`curl_version_info`): its version, its TLS library's, the
+      protocols it was built with ("http", "https", ...) and its features ("HTTP2",
+      "HTTP3", "IPv6", "SSL", "UnixSockets", ...), named as `curl --version` names them. }
+    export Features = record
+        export version: String
+        export sslVersion: String
+        export protocols: List[String]
+        export features: List[String]
 
 const
+    { `CURLAUTH_*`, for `httpAuth` and `proxyAuth`. }
+    export AuthBasic = 1
+    export AuthDigest = 2
+    export AuthNegotiate = 4
+    export AuthNtlm = 8
+    export AuthBearer = 64
+    export AuthAwsSigv4 = 128
+    { every method but Internet Explorer's digest; `AuthAnySafe` also not basic }
+    export AuthAny = -17
+    export AuthAnySafe = -18
+    { `CURL_REDIR_POST_*`, for `postRedir`: keep POST after these redirects. }
+    export RedirPost301 = 1
+    export RedirPost302 = 2
+    export RedirPost303 = 4
+    { `CURL_NETRC_*`. }
+    export NetrcIgnored = 0
+    export NetrcOptional = 1
+    export NetrcRequired = 2
+    { `CURL_SSLVERSION_*`, for `sslVersion`. }
+    export TlsV12 = 6
+    export TlsV13 = 7
+    { `CURLSSLOPT_*`, for `sslOptions`. }
+    export SslAllowBeast = 1
+    export SslNoRevoke = 2
+    export SslNoPartialChain = 4
+    export SslRevokeBestEffort = 8
+    export SslNativeCa = 16
+    export SslAutoClientCert = 32
+    { `CURL_IPRESOLVE_*`. }
+    export IpResolveV4 = 1
+    export IpResolveV6 = 2
+
     OptUrl = CInt(10002)
     OptWriteData = CInt(10001)
     OptWriteFunction = CInt(20011)
-    OptUserAgent = CInt(10018)
-    OptFollowLocation = CInt(52)
-    OptTimeout = CInt(13)
-    OptConnectTimeout = CInt(78)
-    OptNoSignal = CInt(99)
-    OptAcceptEncoding = CInt(10102)
-    OptMaxFileSizeLarge = CInt(30117)
-    OptPost = CInt(47)
-    OptPostFieldSizeLarge = CInt(30120)
-    OptReadFunction = CInt(20012)
     OptReadData = CInt(10009)
-    OptCustomRequest = CInt(10036)
-    OptHttpHeader = CInt(10023)
-    OptHeaderFunction = CInt(20079)
+    OptReadFunction = CInt(20012)
     OptHeaderData = CInt(10029)
+    OptHeaderFunction = CInt(20079)
+    OptNoSignal = CInt(99)
+    OptShare = CInt(10100)
+    OptCustomRequest = CInt(10036)
+    OptNoBody = CInt(44)
+    OptPost = CInt(47)
+    OptUpload = CInt(46)
+    OptInFileSizeLarge = CInt(30115)
+    OptPostFieldSizeLarge = CInt(30120)
+    OptMimePost = CInt(10269)
+    OptHttpHeader = CInt(10023)
+    OptUserAgent = CInt(10018)
+    OptReferer = CInt(10016)
+    OptAutoReferer = CInt(58)
+    OptCookie = CInt(10022)
+    OptCookieFile = CInt(10031)
+    OptCookieJar = CInt(10082)
+    OptCookieList = CInt(10135)
+    OptFollowLocation = CInt(52)
+    OptMaxRedirs = CInt(68)
+    OptPostRedir = CInt(161)
+    OptUnrestrictedAuth = CInt(105)
+    OptProtocolsStr = CInt(10318)
+    OptRedirProtocolsStr = CInt(10319)
+    OptAcceptEncoding = CInt(10102)
+    OptHttpVersion = CInt(84)
+    OptRange = CInt(10007)
+    OptResumeFromLarge = CInt(30116)
+    OptTimeoutMs = CInt(155)
+    OptConnectTimeoutMs = CInt(156)
+    OptLowSpeedLimit = CInt(19)
+    OptLowSpeedTime = CInt(20)
+    OptMaxSendSpeedLarge = CInt(30145)
+    OptMaxRecvSpeedLarge = CInt(30146)
+    OptMaxFileSizeLarge = CInt(30117)
+    OptFailOnError = CInt(45)
+    OptVerbose = CInt(41)
+    OptUserName = CInt(10173)
+    OptPassword = CInt(10174)
+    OptHttpAuth = CInt(107)
+    OptXoauth2Bearer = CInt(10220)
+    OptNetrc = CInt(51)
+    OptNetrcFile = CInt(10118)
+    OptCaInfo = CInt(10065)
+    OptCaPath = CInt(10097)
+    OptSslVerifyPeer = CInt(64)
+    OptSslVerifyHost = CInt(81)
+    OptSslCert = CInt(10025)
+    OptSslCertType = CInt(10086)
+    OptSslKey = CInt(10087)
+    OptSslKeyType = CInt(10088)
+    OptKeyPasswd = CInt(10026)
+    OptPinnedPublicKey = CInt(10230)
+    OptSslVersion = CInt(32)
+    OptSslCipherList = CInt(10083)
+    OptTls13Ciphers = CInt(10276)
+    OptSslOptions = CInt(216)
+    OptCertInfo = CInt(172)
+    OptProxy = CInt(10004)
+    OptNoProxy = CInt(10177)
+    OptProxyUserName = CInt(10175)
+    OptProxyPassword = CInt(10176)
+    OptProxyAuth = CInt(111)
+    OptProxyCaInfo = CInt(10246)
+    OptProxySslVerifyPeer = CInt(248)
+    OptProxySslVerifyHost = CInt(249)
+    OptResolve = CInt(10203)
+    OptConnectTo = CInt(10243)
+    OptDnsServers = CInt(10211)
+    OptIpResolve = CInt(113)
+    OptDohUrl = CInt(10279)
+    OptInterface = CInt(10062)
+    OptLocalPort = CInt(139)
+    OptUnixSocketPath = CInt(10231)
+    OptTcpKeepAlive = CInt(213)
+    OptForbidReuse = CInt(75)
+    OptFreshConnect = CInt(74)
+
+    { `CURLINFO_*`: the type in the high bits (string $100000, long $200000, list
+      $400000, `curl_off_t` $600000), the item in the low ones. }
+    InfoEffectiveUrl = CInt($100001)
+    InfoContentType = CInt($100012)
+    InfoRedirectUrl = CInt($10001F)
+    InfoPrimaryIp = CInt($100020)
+    InfoLocalIp = CInt($100029)
+    InfoScheme = CInt($100031)
     InfoResponseCode = CInt($200002)
+    InfoHeaderSize = CInt($20000B)
+    InfoRequestSize = CInt($20000C)
+    InfoSslVerifyResult = CInt($20000D)
+    InfoRedirectCount = CInt($200014)
+    InfoOsErrno = CInt($200019)
+    InfoNumConnects = CInt($20001A)
+    InfoPrimaryPort = CInt($200028)
+    InfoLocalPort = CInt($20002A)
+    InfoHttpVersion = CInt($20002E)
+    InfoCookieList = CInt($40001C)
+    InfoCertInfo = CInt($400022)
+    InfoSizeUpload = CInt($600007)
+    InfoSizeDownload = CInt($600008)
+    InfoSpeedDownload = CInt($600009)
+    InfoSpeedUpload = CInt($60000A)
+    InfoContentLengthDownload = CInt($60000F)
+    InfoContentLengthUpload = CInt($600010)
+    InfoTotalTime = CInt($600032)
+    InfoNameLookupTime = CInt($600033)
+    InfoConnectTime = CInt($600034)
+    InfoPreTransferTime = CInt($600035)
+    InfoStartTransferTime = CInt($600036)
+    InfoRedirectTime = CInt($600037)
+    InfoAppConnectTime = CInt($600038)
+    InfoRetryAfter = CInt($600039)
+
     MultiSocketFunction = CInt(20001)
     MultiSocketData = CInt(10002)
     MultiTimerFunction = CInt(20004)
     MultiTimerData = CInt(10005)
+    MultiPipelining = CInt(3)
     MultiMaxHostConnections = CInt(7)
     MultiMaxTotalConnections = CInt(13)
+    { `CURLSHOPT_SHARE` with `CURL_LOCK_DATA_COOKIE` and `_SSL_SESSION`. }
+    ShareShare = CInt(1)
+    LockCookie = CInt(2)
+    LockSslSession = CInt(4)
     { `CURL_SOCKET_TIMEOUT`: act on what is due, not on a socket. }
     SocketTimeout = CInt(-1)
     { `CURL_POLL_REMOVE`. }
     PollRemove = 4
-    { `CURLE_OUT_OF_MEMORY`. }
+    { `CURL_READFUNC_PAUSE`. }
+    ReadPause = $10000001
+    { `CURL_READFUNC_ABORT`: ends the transfer with `CURLE_ABORTED_BY_CALLBACK`. }
+    ReadAbort = $10000000
+    { `CURLPAUSE_ALL` and `CURLPAUSE_CONT`. }
+    PauseAll = CInt(5)
+    PauseContinue = CInt(0)
+    { `CURLE_*`. }
+    BadFunctionArgument = 43
     OutOfMemory = 27
+    ReadError = 26
+    WriteError = 23
 
 { Ends the transfer and frees what curl holds for it. }
 unsafe procedure discard(multi: Pointer, t: Transfer)
     _ := curlMultiRemoveHandle(multi, t.handle)
     curlEasyCleanup(t.handle)
-    if not isNull(t.headers) then
-        curlSlistFreeAll(t.headers)
+    release(t.held)
+
+{ Frees what a transfer held, once its handle is gone. }
+unsafe procedure release(held: Held)
+    for list in held.slists do
+        curlSlistFreeAll(list)
+    if not isNull(held.mime) then
+        curlMimeFree(held.mime)
 
 procedure destroy(var net: Transfers)
     for _, t in net.transfers do
         discard(net.multi, t)
     _ := curlMultiCleanup(net.multi)
+    _ := curlShareCleanup(net.share)
 
 { curl's message for its result `code`; "" for 0. }
 function message(code: Integer): String
@@ -182,10 +618,13 @@ function message(code: Integer): String
         return ""
     return fromCString(curlEasyStrerror(CInt(code)))
 
-{ curl's write callback: adds the bytes to the transfer's body. }
+{ curl's write callback: adds the bytes to the transfer's body, or writes them to its
+  file. Fewer bytes than curl gave end the transfer with `CURLE_WRITE_ERROR`. }
 unsafe function onWrite(data: Ptr[Byte], size, count: CSize, body: Pointer): CSize
     let b := fromHandle[Body](body)
     let n := Integer(size) * Integer(count)
+    if b.file is Some(f) then
+        return CSize(writeRaw(f, data: cast[Pointer](data), count: n).getOr(0))
     for i := 0 to n - 1 do
         add(var b.bytes, deref(data + i))
     return CSize(n)
@@ -226,14 +665,24 @@ export function header(r: Response, name: String): Option[String]
             return Some(h.value)
     return None
 
-{ curl's read callback: copies the next bytes of the body to send to `buffer`. }
+{ curl's read callback: copies the next bytes of the body to send to `buffer`, from its
+  file or from the bytes given. With pieces and none left, it pauses the transfer
+  until `feed` gives more, or ends the body if the last have come. }
 unsafe function onRead(buffer: Ptr[Byte], size, count: CSize, outgoing: Pointer): CSize
     let o := fromHandle[Outgoing](outgoing)
     let room := Integer(size) * Integer(count)
+    if o.file is Some(f) then
+        return CSize(readRaw(f, data: cast[Pointer](buffer), count: room).getOr(ReadAbort))
     let n := min(room, length(o.bytes) - o.sent)
+    if n = 0 and o.pieces and not o.ended then
+        o.waiting := true
+        return CSize(ReadPause)
     for i := 0 to n - 1 do
         deref(buffer + i) := o.bytes[o.sent + i]
     o.sent := o.sent + n
+    if o.pieces and o.sent = length(o.bytes) then
+        o.bytes := []
+        o.sent := 0
     return CSize(n)
 
 { curl's socket callback: what to wait for on socket `s` (`CURL_POLL_IN` 1, `OUT` 2,
@@ -259,21 +708,41 @@ unsafe function onTimer(multi: Pointer, milliseconds: CLong, watch: Pointer): CI
     w.timer := if milliseconds < 0 then nothing() else after(Integer(milliseconds))
     return 0
 
-{ `agent` is sent as the User-Agent of every request. A download whose body would be
-  larger than `maxBytes` ends with curl's code 63 ("Maximum file size exceeded"): the
-  body is held in memory. Panics if curl can't start, which is when memory runs out. }
-export function transfers(agent: String, maxBytes: Integer := 256 * 1024 * 1024): ref Transfers
+{ `agent` is sent as the User-Agent of every request that doesn't give its own. A body
+  kept in memory larger than `maxBytes` ends its request with curl's code 63 ("Maximum
+  file size exceeded"). At most `maxHostConnections` connections go to one host, and
+  `maxTotalConnections` in all (`CURLMOPT_MAX_HOST_CONNECTIONS`,
+  `CURLMOPT_MAX_TOTAL_CONNECTIONS`); `multiplex` sends requests to one host over one
+  HTTP/2 connection (`CURLPIPE_MULTIPLEX`). With `cookies`, the requests keep the
+  cookies servers set and send them back, as a browser does: one cookie engine for all
+  of them (`curl_share_*`), which `cookieList` and `setCookieList` read and change.
+  Panics if curl can't start, which is when memory runs out. }
+export unsafe function transfers(
+    agent: String,
+    maxBytes: Integer := 256 * 1024 * 1024,
+    maxHostConnections: Integer := 4,
+    maxTotalConnections: Integer := 8,
+    multiplex: Boolean := true,
+    cookies: Boolean := false,
+): ref Transfers
     let multi := curlMultiInit()
-    assert not isNull(multi), "curl_multi_init failed"
+    let share := curlShareInit()
+    assert not isNull(multi) and not isNull(share), "curl_multi_init failed"
+    _ := curlShareSetopt(share, ShareShare, LockSslSession)
+    if cookies then
+        _ := curlShareSetopt(share, ShareShare, LockCookie)
     let watch := new(Watch(sockets: [:], timer: nothing()))
-    _ := curlMultiSetopt(multi, MultiMaxHostConnections, CLong(4))
-    _ := curlMultiSetopt(multi, MultiMaxTotalConnections, CLong(8))
+    _ := curlMultiSetopt(multi, MultiMaxHostConnections, CLong(maxHostConnections))
+    _ := curlMultiSetopt(multi, MultiMaxTotalConnections, CLong(maxTotalConnections))
+    _ := curlMultiSetopt(multi, MultiPipelining, CLong(if multiplex then 2 else 0))
     _ := curlMultiSetSocketFunction(multi, MultiSocketFunction, onSocket)
     _ := curlMultiSetopt(multi, MultiSocketData, handle(watch))
     _ := curlMultiSetTimerFunction(multi, MultiTimerFunction, onTimer)
     _ := curlMultiSetopt(multi, MultiTimerData, handle(watch))
     return new(Transfers(
         multi: multi,
+        share: share,
+        cookies: cookies,
         transfers: [:],
         failed: [],
         watch: watch,
@@ -282,98 +751,58 @@ export function transfers(agent: String, maxBytes: Integer := 256 * 1024 * 1024)
         maxBytes: maxBytes,
     ))
 
-{ Starts downloading `url`. The result identifies the response that `poll` gives
-  later; a download that can't start gives a response with its `code` there too. }
+{ Starts downloading `url`, following redirects, with the encodings curl knows, at most
+  15 seconds to connect and 120 in all. The result identifies the response that `poll`
+  gives later; a download that can't start gives a response with its `code` there too. }
 export unsafe function get(net: ref Transfers, url: String): Integer
-    return start(net, "GET", url, [], [])
+    return send(net, Request(
+        url: url,
+        followLocation: true,
+        acceptEncoding: Some(""),
+        connectTimeoutMs: Some(15_000),
+        timeoutMs: 120_000,
+    ))
 
-{ Starts a request of `method` ("GET", "POST", "PUT", "DELETE"…) to `url` with the
-  `headers` ("Content-Type: text/xml"…) and, except for GET, the `body` (which may be
-  empty: then it is sent as `Content-Length: 0`). Its response comes from `poll`, as a
-  download's. }
-export unsafe function request(
-    net: ref Transfers,
-    method,
-    url: String,
-    headers: List[String] := [],
-    body: List[Byte] := [],
-): Integer
-    return start(net, method, url, headers, body)
-
-{ The same with a text body, sent as its UTF-8 bytes. }
-export unsafe function request(
-    net: ref Transfers,
-    method,
-    url: String,
-    headers: List[String] := [],
-    body: String,
-): Integer
-    return start(net, method, url, headers, bytes(body))
-
-unsafe function start(
-    net: ref Transfers,
-    method,
-    url: String,
-    headers: List[String],
-    body: List[Byte],
-): Integer
+{ Starts the request `r`. The result identifies the response that `poll` gives later;
+  a request that can't start, as when the installed libcurl lacks one of its options,
+  gives a response with curl's `code` there too. }
+export unsafe function send(net: ref Transfers, r: Request): Integer
     let id := net.nextId
     net.nextId := id + 1
-    let received := new(Body(bytes: [], headers: []))
-    let outgoing := new(Outgoing(bytes: body, sent: 0))
-    var list := cast[Pointer](0)
+    let received := new(Body(bytes: [], headers: [], file: None))
+    let outgoing := new(Outgoing(
+        bytes: [],
+        sent: 0,
+        file: None,
+        pieces: false,
+        ended: false,
+        waiting: false,
+    ))
+    var held := Held(slists: [], mime: cast[Pointer](0))
+    var why := ""
     let h := curlEasyInit()
     var code := 0
     if isNull(h) then
         code := OutOfMemory
     else
-        let results := [
-            curlEasySetopt(h, OptUrl, toCString(url)),
-            curlEasySetWriteFunction(h, OptWriteFunction, onWrite),
-            curlEasySetopt(h, OptWriteData, handle(received)),
-            curlEasySetHeaderFunction(h, OptHeaderFunction, onHeader),
-            curlEasySetopt(h, OptHeaderData, handle(received)),
-            curlEasySetopt(h, OptUserAgent, toCString(net.agent)),
-            curlEasySetopt(h, OptAcceptEncoding, toCString("")),
-            curlEasySetopt(h, OptFollowLocation, CLong(1)),
-            curlEasySetopt(h, OptNoSignal, CLong(1)),
-            curlEasySetopt(h, OptConnectTimeout, CLong(15)),
-            curlEasySetopt(h, OptTimeout, CLong(120)),
-            curlEasySetopt(h, OptMaxFileSizeLarge, net.maxBytes),
-        ]
-        for r in results do
-            if code = 0 then
-                code := Integer(r)
-        if code = 0 and method <> "GET" then
-            let sending := [
-                curlEasySetopt(h, OptPost, CLong(1)),
-                curlEasySetopt(h, OptPostFieldSizeLarge, length(body)),
-                curlEasySetReadFunction(h, OptReadFunction, onRead),
-                curlEasySetopt(h, OptReadData, handle(outgoing)),
-                curlEasySetopt(h, OptCustomRequest, toCString(method)),
-            ]
-            for r in sending do
-                if code = 0 then
-                    code := Integer(r)
-        for header in headers do
-            list := curlSlistAppend(list, toCString(header))
-        if code = 0 and not isNull(list) then
-            code := Integer(curlEasySetopt(h, OptHttpHeader, list))
+        let limit: Option[Integer] := if r.outputFile = "" and not r.outputPieces then Some(net.maxBytes) else None
+        code := configure(h, r, net.agent, limit, received, outgoing, var held, var why)
+        if code = 0 then
+            code := Integer(curlEasySetopt(h, OptShare, net.share))
+        { "" turns the cookie engine on without reading a file. }
+        if code = 0 and net.cookies and r.cookieFile = "" then
+            code := Integer(curlEasySetopt(h, OptCookieFile, toCString("")))
         { A multi handle's own errors (`CURLMcode`) have no message of their own here. }
         if code = 0 and curlMultiAddHandle(net.multi, h) <> 0 then
             code := OutOfMemory
     if code <> 0 then
         if not isNull(h) then
             curlEasyCleanup(h)
-        if not isNull(list) then
-            curlSlistFreeAll(list)
+        release(held)
         add(var net.failed, Response(
             id: id,
             code: code,
-            error: message(code),
-            status: 0,
-            headers: [],
-            body: [],
+            error: if why <> "" then why else message(code),
         ))
         return id
     net.transfers[cast[Integer](h)] := Transfer(
@@ -381,12 +810,245 @@ unsafe function start(
         handle: h,
         body: received,
         outgoing: outgoing,
-        headers: list,
+        held: held,
+        paused: false,
     )
     return id
 
-{ Ends the download `id` if it hasn't finished: `poll` then gives no response for it.
-  Whether there was such a download. }
+{ An easy handle being set up, and the result of the first option that failed. }
+type
+    Setter = record
+        h: Pointer
+        code: Integer
+
+{ Sets text option `opt` unless `value` is "". }
+unsafe procedure setText(var s: Setter, opt: CInt, value: String)
+    if s.code = 0 and value <> "" then
+        s.code := Integer(curlEasySetopt(s.h, opt, toCString(value)))
+
+{ Sets `long` option `opt` unless `value` is `otherwise`, libcurl's default. }
+unsafe procedure setLong(var s: Setter, opt: CInt, value: Integer, otherwise: Integer)
+    if s.code = 0 and value <> otherwise then
+        s.code := Integer(curlEasySetopt(s.h, opt, CLong(value)))
+
+unsafe procedure setFlag(var s: Setter, opt: CInt, value: Boolean, otherwise: Boolean)
+    setLong(var s, opt, if value then 1 else 0, otherwise: if otherwise then 1 else 0)
+
+{ Sets `curl_off_t` option `opt` unless `value` is 0. }
+unsafe procedure setLarge(var s: Setter, opt: CInt, value: Integer)
+    if s.code = 0 and value <> 0 then
+        s.code := Integer(curlEasySetopt(s.h, opt, value))
+
+{ Sets list option `opt` unless `lines` is empty, keeping the list in `held`. }
+unsafe procedure setList(var s: Setter, opt: CInt, lines: List[String], var held: Held)
+    if s.code <> 0 or length(lines) = 0 then
+        return
+    var list := cast[Pointer](0)
+    for line in lines do
+        list := curlSlistAppend(list, toCString(line))
+    add(var held.slists, list)
+    s.code := Integer(curlEasySetopt(s.h, opt, list))
+
+{ `CURL_HTTP_VERSION_*`. }
+function versionNumber(v: HttpVersion): Integer
+    case v of
+        AnyVersion: return 0
+        Http10: return 1
+        Http11: return 2
+        Http2: return 3
+        Http2Tls: return 4
+        Http2PriorKnowledge: return 5
+        Http3: return 30
+        Http3Only: return 31
+
+function versionOf(n: Integer): HttpVersion
+    for v in [HttpVersion.Http10, HttpVersion.Http11, HttpVersion.Http2, HttpVersion.Http3] do
+        if versionNumber(v) = n then
+            return v
+    return HttpVersion.AnyVersion
+
+{ Sets up the easy handle `h` for `r`: its callbacks, its options, and its body. The
+  result is curl's code, 0 when all went well; for a file that couldn't be opened,
+  `why` says why. `maxBytes` limits a body kept in memory. }
+unsafe function configure(
+    h: Pointer,
+    r: Request,
+    agent: String,
+    maxBytes: Option[Integer],
+    received: ref Body,
+    outgoing: ref Outgoing,
+    var held: Held,
+    var why: String,
+): Integer
+    var s := Setter(h: h, code: 0)
+    for result in [
+        curlEasySetopt(h, OptUrl, toCString(r.url)),
+        curlEasySetWriteFunction(h, OptWriteFunction, onWrite),
+        curlEasySetopt(h, OptWriteData, handle(received)),
+        curlEasySetHeaderFunction(h, OptHeaderFunction, onHeader),
+        curlEasySetopt(h, OptHeaderData, handle(received)),
+        curlEasySetopt(h, OptNoSignal, CLong(1)),
+    ] do
+        if s.code = 0 then
+            s.code := Integer(result)
+    setText(var s, OptUserAgent, value: if r.userAgent <> "" then r.userAgent else agent)
+    setList(var s, OptHttpHeader, r.httpHeader, var held)
+    setText(var s, OptReferer, r.referer)
+    setFlag(var s, OptAutoReferer, r.autoReferer, otherwise: false)
+    setText(var s, OptCookie, r.cookie)
+    setText(var s, OptCookieFile, r.cookieFile)
+    setText(var s, OptCookieJar, r.cookieJar)
+    setFlag(var s, OptFollowLocation, r.followLocation, otherwise: false)
+    if s.code = 0 and r.maxRedirs is Some(n) then
+        s.code := Integer(curlEasySetopt(h, OptMaxRedirs, CLong(n)))
+    setLong(var s, OptPostRedir, r.postRedir, otherwise: 0)
+    setFlag(var s, OptUnrestrictedAuth, r.unrestrictedAuth, otherwise: false)
+    setText(var s, OptProtocolsStr, r.protocolsStr)
+    setText(var s, OptRedirProtocolsStr, r.redirProtocolsStr)
+    if s.code = 0 and r.acceptEncoding is Some(encodings) then
+        s.code := Integer(curlEasySetopt(h, OptAcceptEncoding, toCString(encodings)))
+    setLong(var s, OptHttpVersion, versionNumber(r.httpVersion), otherwise: 0)
+    setText(var s, OptRange, r.range)
+    setLarge(var s, OptResumeFromLarge, r.resumeFrom)
+    setLong(var s, OptTimeoutMs, r.timeoutMs, otherwise: 0)
+    if s.code = 0 and r.connectTimeoutMs is Some(ms) then
+        s.code := Integer(curlEasySetopt(h, OptConnectTimeoutMs, CLong(ms)))
+    setLong(var s, OptLowSpeedLimit, r.lowSpeedLimit, otherwise: 0)
+    setLong(var s, OptLowSpeedTime, r.lowSpeedTime, otherwise: 0)
+    setLarge(var s, OptMaxSendSpeedLarge, r.maxSendSpeed)
+    setLarge(var s, OptMaxRecvSpeedLarge, r.maxRecvSpeed)
+    if r.maxFileSize is Some(n) then
+        setLarge(var s, OptMaxFileSizeLarge, n)
+    else if maxBytes is Some(n) then
+        setLarge(var s, OptMaxFileSizeLarge, n)
+    setFlag(var s, OptFailOnError, r.failOnError, otherwise: false)
+    setFlag(var s, OptVerbose, r.verbose, otherwise: false)
+    setText(var s, OptUserName, r.userName)
+    setText(var s, OptPassword, r.password)
+    setLong(var s, OptHttpAuth, r.httpAuth, otherwise: 0)
+    setText(var s, OptXoauth2Bearer, r.xoauth2Bearer)
+    setLong(var s, OptNetrc, r.netrc, otherwise: 0)
+    setText(var s, OptNetrcFile, r.netrcFile)
+    setText(var s, OptCaInfo, r.caInfo)
+    setText(var s, OptCaPath, r.caPath)
+    setFlag(var s, OptSslVerifyPeer, r.sslVerifyPeer, otherwise: true)
+    { 2 is on: the name in the certificate must match the host's. }
+    setLong(var s, OptSslVerifyHost, if r.sslVerifyHost then 2 else 0, otherwise: 2)
+    setText(var s, OptSslCert, r.sslCert)
+    setText(var s, OptSslCertType, r.sslCertType)
+    setText(var s, OptSslKey, r.sslKey)
+    setText(var s, OptSslKeyType, r.sslKeyType)
+    setText(var s, OptKeyPasswd, r.keyPasswd)
+    setText(var s, OptPinnedPublicKey, r.pinnedPublicKey)
+    setLong(var s, OptSslVersion, r.sslVersion, otherwise: 0)
+    setText(var s, OptSslCipherList, r.sslCipherList)
+    setText(var s, OptTls13Ciphers, r.tls13Ciphers)
+    setLong(var s, OptSslOptions, r.sslOptions, otherwise: 0)
+    setFlag(var s, OptCertInfo, r.certInfo, otherwise: false)
+    setText(var s, OptProxy, r.proxy)
+    setText(var s, OptNoProxy, r.noProxy)
+    setText(var s, OptProxyUserName, r.proxyUserName)
+    setText(var s, OptProxyPassword, r.proxyPassword)
+    setLong(var s, OptProxyAuth, r.proxyAuth, otherwise: 0)
+    setText(var s, OptProxyCaInfo, r.proxyCaInfo)
+    setFlag(var s, OptProxySslVerifyPeer, r.proxySslVerifyPeer, otherwise: true)
+    setLong(var s, OptProxySslVerifyHost, if r.proxySslVerifyHost then 2 else 0, otherwise: 2)
+    setList(var s, OptResolve, r.resolve, var held)
+    setList(var s, OptConnectTo, r.connectTo, var held)
+    setText(var s, OptDnsServers, r.dnsServers)
+    setLong(var s, OptIpResolve, r.ipResolve, otherwise: 0)
+    setText(var s, OptDohUrl, r.dohUrl)
+    setText(var s, OptInterface, r.interface)
+    setLong(var s, OptLocalPort, r.localPort, otherwise: 0)
+    setText(var s, OptUnixSocketPath, r.unixSocketPath)
+    setFlag(var s, OptTcpKeepAlive, r.tcpKeepAlive, otherwise: false)
+    setFlag(var s, OptForbidReuse, r.forbidReuse, otherwise: false)
+    setFlag(var s, OptFreshConnect, r.freshConnect, otherwise: false)
+    if s.code = 0 and r.outputFile <> "" then
+        case create(r.outputFile) of
+            Ok(f): received.file := Some(f)
+            Err(e):
+                why := e
+                s.code := WriteError
+    if s.code <> 0 then
+        return s.code
+    return configureBody(h, r, outgoing, var held, var why)
+
+{ Sets up the body `r` sends, and its method. }
+unsafe function configureBody(
+    h: Pointer,
+    r: Request,
+    outgoing: ref Outgoing,
+    var held: Held,
+    var why: String,
+): Integer
+    var s := Setter(h: h, code: 0)
+    let uploads := r.uploadFile <> "" or r.uploadPieces
+    let sends := uploads or length(r.postFields) > 0 or length(r.mimePost) > 0
+    { The method curl uses for the body, which another replaces. }
+    var verb := r.method
+    if uploads then
+        verb := "PUT"
+    else if sends or (r.method <> "GET" and r.method <> "HEAD") then
+        verb := "POST"
+    if r.method = "HEAD" then
+        setFlag(var s, OptNoBody, true, otherwise: false)
+    if r.method <> verb then
+        setText(var s, OptCustomRequest, r.method)
+    var code := s.code
+    if code <> 0 or not sends and (r.method = "GET" or r.method = "HEAD") then
+        return code
+    if length(r.mimePost) > 0 then
+        held.mime := curlMimeInit(h)
+        for p in r.mimePost do
+            let part := curlMimeAddpart(held.mime)
+            if code = 0 then
+                code := Integer(curlMimeName(part, toCString(p.name)))
+            if code = 0 and p.fileData <> "" then
+                code := Integer(curlMimeFiledata(part, toCString(p.fileData)))
+            else if code = 0 then
+                let n := length(p.data)
+                let buf := cast[Ptr[Byte]](malloc(CSize(n + 1)))
+                for i := 0 to n - 1 do
+                    deref(buf + i) := p.data[i]
+                code := Integer(curlMimeData(part, data: cast[Pointer](buf), size: CSize(n)))
+                free(cast[Pointer](buf))
+            if code = 0 and p.fileName <> "" then
+                code := Integer(curlMimeFilename(part, toCString(p.fileName)))
+            if code = 0 and p.mimeType <> "" then
+                code := Integer(curlMimeType(part, toCString(p.mimeType)))
+        if code = 0 then
+            code := Integer(curlEasySetopt(h, OptMimePost, held.mime))
+        return code
+    var size := length(r.postFields)
+    outgoing.bytes := r.postFields
+    if r.uploadFile <> "" then
+        case fileInfo(r.uploadFile) of
+            Ok(info): size := info.size
+            Err(e):
+                why := e
+                return ReadError
+        case open(r.uploadFile) of
+            Ok(f): outgoing.file := Some(f)
+            Err(e):
+                why := e
+                return ReadError
+    else if r.uploadPieces then
+        { Unknown: HTTP/1.1 sends it in chunks. }
+        size := -1
+        outgoing.pieces := true
+    for result in [
+        if uploads then curlEasySetopt(h, OptUpload, CLong(1)) else curlEasySetopt(h, OptPost, CLong(1)),
+        curlEasySetopt(h, if uploads then OptInFileSizeLarge else OptPostFieldSizeLarge, size),
+        curlEasySetReadFunction(h, OptReadFunction, onRead),
+        curlEasySetopt(h, OptReadData, handle(outgoing)),
+    ] do
+        if code = 0 then
+            code := Integer(result)
+    return code
+
+{ Ends the request `id` if it hasn't finished: `poll` then gives no response for it.
+  Whether there was such a request. }
 export unsafe function cancel(net: ref Transfers, id: Integer): Boolean
     for key, t in net.transfers do
         if t.id = id then
@@ -395,12 +1057,77 @@ export unsafe function cancel(net: ref Transfers, id: Integer): Boolean
             return true
     return false
 
-{ The number of downloads that haven't finished. }
+{ The running request `id`, by its key in `net.transfers`. }
+function keyOf(net: ref Transfers, id: Integer): Option[Integer]
+    for key, t in net.transfers do
+        if t.id = id then
+            return Some(key)
+    return None
+
+{ The bytes of the body of the request `id`, sent with `outputPieces`, that came since
+  the last `take`. What comes after the last `take` is in its response's `body`. }
+export function take(net: ref Transfers, id: Integer): List[Byte]
+    if keyOf(net, id) is Some(key) then
+        let body := net.transfers[key].body
+        let bytes := body.bytes
+        body.bytes := []
+        return bytes
+    return []
+
+{ Gives the request `id`, sent with `uploadPieces`, the next bytes of its body; `last`
+  says they end it. curl sends what it has and waits for more, so a program gives the
+  body in pieces as it has them, the last with `last`. Whether there is such a request
+  still taking pieces. }
+export unsafe function feed(
+    net: ref Transfers,
+    id: Integer,
+    bytes: List[Byte],
+    last: Boolean := false,
+): Boolean
+    if keyOf(net, id) is Some(key) then
+        let t := net.transfers[key]
+        let o := t.outgoing
+        if not o.pieces or o.ended then
+            return false
+        for b in bytes do
+            add(var o.bytes, b)
+        o.ended := last
+        if o.waiting and not t.paused then
+            o.waiting := false
+            _ := curlEasyPause(t.handle, PauseContinue)
+        return true
+    return false
+
+{ Pauses the request `id` in both directions, or lets it go on (`curl_easy_pause`).
+  Whether there is such a request. }
+export unsafe function pause(net: ref Transfers, id: Integer, paused: Boolean): Boolean
+    if keyOf(net, id) is Some(key) then
+        net.transfers[key].paused := paused
+        let o := net.transfers[key].outgoing
+        if not paused then
+            o.waiting := false
+        _ := curlEasyPause(net.transfers[key].handle, if paused then PauseAll else PauseContinue)
+        return true
+    return false
+
+{ How far the running request `id` has come. }
+export unsafe function progress(net: ref Transfers, id: Integer): Option[Progress]
+    if keyOf(net, id) is Some(key) then
+        let h := net.transfers[key].handle
+        return Some(Progress(
+            sizeDownload: large(h, InfoSizeDownload),
+            contentLengthDownload: large(h, InfoContentLengthDownload),
+            sizeUpload: large(h, InfoSizeUpload),
+            contentLengthUpload: large(h, InfoContentLengthUpload),
+        ))
+    return None
+
+{ The number of requests that haven't finished. }
 export function activeCount(net: ref Transfers): Integer
     return length(net.transfers)
 
-{ What the downloads wait on, for `Sources.wait`: ready when `poll` has something to
-  do. Never ready without downloads, except for a download that couldn't start. }
+{ What the requests wait on, for `Sources.wait`: ready when `poll` has something to
+  do. Never ready without requests, except for one that couldn't start. }
 export function source(net: ref Transfers): Source
     if length(net.failed) > 0 then
         return after(0)
@@ -415,7 +1142,7 @@ export function source(net: ref Transfers): Source
             add(var writing, fd)
     return anyOf([readable(reading), writable(writing), net.watch.timer])
 
-{ Moves the downloads along, without waiting. The result is the ones that finished, or
+{ Moves the requests along, without waiting. The result is the ones that finished, or
   couldn't start. }
 export unsafe function poll(net: ref Transfers): List[Response]
     var done := net.failed
@@ -442,21 +1169,185 @@ export unsafe function poll(net: ref Transfers): List[Response]
         if o.isNone() then
             continue
         let t := o.get()
-        let code := Integer(msg.code) and $FFFFFFFF
-        var status: CLong := 0
-        if code = 0 then
-            _ := curlEasyGetinfo(t.handle, InfoResponseCode, addr(var status))
+        add(var done, finished(t.handle, t.id, code: Integer(msg.code) and $FFFFFFFF, body: t.body))
         discard(net.multi, t)
-        add(var done, Response(
-            id: t.id,
-            code: code,
-            error: message(code),
-            status: Integer(status),
-            headers: t.body.headers,
-            body: t.body.bytes,
-        ))
         remove(var net.transfers, key)
     return done
+
+{ The response of the transfer on handle `h`, which ended with `code`. }
+unsafe function finished(h: Pointer, id: Integer, code: Integer, body: ref Body): Response
+    if body.file is Some(f) then
+        let closed := close(f)
+        body.file := None
+        if code = 0 and closed.isErr() then
+            code := WriteError
+    return Response(
+        id: id,
+        code: code,
+        error: message(code),
+        status: long(h, InfoResponseCode),
+        headers: body.headers,
+        body: body.bytes,
+        effectiveUrl: string(h, InfoEffectiveUrl),
+        scheme: lowerCase(string(h, InfoScheme)),
+        httpVersion: versionOf(long(h, InfoHttpVersion)),
+        contentType: string(h, InfoContentType),
+        contentLengthDownload: large(h, InfoContentLengthDownload),
+        redirectCount: long(h, InfoRedirectCount),
+        redirectUrl: string(h, InfoRedirectUrl),
+        retryAfter: large(h, InfoRetryAfter),
+        primaryIp: string(h, InfoPrimaryIp),
+        primaryPort: long(h, InfoPrimaryPort),
+        localIp: string(h, InfoLocalIp),
+        localPort: long(h, InfoLocalPort),
+        numConnects: long(h, InfoNumConnects),
+        nameLookupTime: large(h, InfoNameLookupTime),
+        connectTime: large(h, InfoConnectTime),
+        appConnectTime: large(h, InfoAppConnectTime),
+        preTransferTime: large(h, InfoPreTransferTime),
+        startTransferTime: large(h, InfoStartTransferTime),
+        totalTime: large(h, InfoTotalTime),
+        redirectTime: large(h, InfoRedirectTime),
+        sizeDownload: large(h, InfoSizeDownload),
+        sizeUpload: large(h, InfoSizeUpload),
+        speedDownload: large(h, InfoSpeedDownload),
+        speedUpload: large(h, InfoSpeedUpload),
+        headerSize: long(h, InfoHeaderSize),
+        requestSize: long(h, InfoRequestSize),
+        sslVerifyResult: long(h, InfoSslVerifyResult),
+        certInfo: certificates(h),
+        osErrno: long(h, InfoOsErrno),
+    )
+
+{ A string item of `curl_easy_getinfo`; "" for none. }
+unsafe function string(h: Pointer, info: CInt): String
+    var p := cast[Pointer](0)
+    _ := curlEasyGetinfo(h, info, addr(var p))
+    return if isNull(p) then "" else fromCString(cast[CString](p))
+
+{ A `long` item. }
+unsafe function long(h: Pointer, info: CInt): Integer
+    var n: CLong := 0
+    _ := curlEasyGetinfo(h, info, addr(var n))
+    return Integer(n)
+
+{ A `curl_off_t` item. }
+unsafe function large(h: Pointer, info: CInt): Integer
+    var n := 0
+    _ := curlEasyGetinfo(h, info, addr(var n))
+    return n
+
+{ The strings of a `curl_slist`. }
+unsafe function strings(list: Pointer): List[String]
+    var all: List[String] := []
+    while not isNull(list) do
+        let node := deref(cast[Ptr[Slist]](list))
+        add(var all, fromCString(cast[CString](node.data)))
+        list := node.next
+    return all
+
+{ `CURLINFO_CERTINFO`: the certificate chain, when the request asked for it. }
+unsafe function certificates(h: Pointer): List[List[String]]
+    var p := cast[Pointer](0)
+    _ := curlEasyGetinfo(h, InfoCertInfo, addr(var p))
+    var chain: List[List[String]] := []
+    if isNull(p) then
+        return chain
+    let info := deref(cast[Ptr[CertInfo]](p))
+    for i := 0 to Integer(info.count) - 1 do
+        add(var chain, strings(deref(cast[Ptr[Pointer]](info.certinfo) + i)))
+    return chain
+
+{ Sends the request `r` and waits for its response (`curl_easy_perform`), for a
+  script that has nothing else to do meanwhile. Its body has no limit, and it can't
+  be given in pieces: `uploadPieces` gives curl's code 43. }
+export unsafe function fetch(r: Request): Response
+    if r.uploadPieces then
+        return Response(
+            code: BadFunctionArgument,
+            error: "a fetch has no feed: uploadPieces needs send",
+        )
+    let received := new(Body(bytes: [], headers: [], file: None))
+    let outgoing := new(Outgoing(
+        bytes: [],
+        sent: 0,
+        file: None,
+        pieces: false,
+        ended: false,
+        waiting: false,
+    ))
+    var held := Held(slists: [], mime: cast[Pointer](0))
+    var why := ""
+    let h := curlEasyInit()
+    if isNull(h) then
+        return Response(code: OutOfMemory, error: message(OutOfMemory))
+    var code := configure(h, r, "", None, received, outgoing, var held, var why)
+    if code = 0 then
+        code := Integer(curlEasyPerform(h))
+    var response := finished(h, id: 0, code: code, body: received)
+    if why <> "" then
+        response.error := why
+    curlEasyCleanup(h)
+    release(held)
+    return response
+
+{ The cookies the requests of `net` keep, as libcurl's lines in the Netscape cookie
+  file's format (`CURLINFO_COOKIELIST`); none unless `net` was made with `cookies`. }
+export unsafe function cookieList(net: ref Transfers): List[String]
+    if not net.cookies then
+        return []
+    let h := curlEasyInit()
+    if isNull(h) then
+        return []
+    _ := curlEasySetopt(h, OptShare, net.share)
+    _ := curlEasySetopt(h, OptCookieFile, toCString(""))
+    var list := cast[Pointer](0)
+    _ := curlEasyGetinfo(h, InfoCookieList, addr(var list))
+    let all := strings(list)
+    curlSlistFreeAll(list)
+    curlEasyCleanup(h)
+    return all
+
+{ Changes the cookies of `net` as `CURLOPT_COOKIELIST` does: a `Set-Cookie:` line or a
+  Netscape cookie file's line adds one, "ALL" forgets them all, "SESS" those that end
+  with the session, "RELOAD" reads the request's `cookieFile`s again. Whether `net`
+  keeps cookies and curl took the line. }
+export unsafe function setCookieList(net: ref Transfers, line: String): Boolean
+    if not net.cookies then
+        return false
+    let h := curlEasyInit()
+    if isNull(h) then
+        return false
+    _ := curlEasySetopt(h, OptShare, net.share)
+    _ := curlEasySetopt(h, OptCookieFile, toCString(""))
+    let code := curlEasySetopt(h, OptCookieList, toCString(line))
+    curlEasyCleanup(h)
+    return code = 0
+
+{ What the installed libcurl has. }
+export unsafe function features(): Features
+    let info := deref(curlVersionInfo(10))
+    var names: List[String] := []
+    if info.age >= 10 then
+        names := texts(info.featureNames)
+    return Features(
+        version: fromCString(cast[CString](info.version)),
+        sslVersion: if isNull(info.sslVersion) then "" else fromCString(cast[CString](info.sslVersion)),
+        protocols: texts(info.protocols),
+        features: names,
+    )
+
+{ The strings of a C array of them that ends with null. }
+unsafe function texts(array: Pointer): List[String]
+    var all: List[String] := []
+    if isNull(array) then
+        return all
+    let p := cast[Ptr[CString]](array)
+    var i := 0
+    while not isNull(cast[Pointer](deref(p + i))) do
+        add(var all, fromCString(deref(p + i)))
+        i := i + 1
+    return all
 
 { The body as text. Invalid UTF-8 is replaced with U+FFFD. }
 export unsafe function text(r: Response): String
@@ -471,7 +1362,7 @@ export unsafe function saveTo(r: Response, path: String): Result[Integer, String
     _ := try closed
     return Ok(n)
 
-{ Runs the downloads of `net` to their ends, waiting on its source, for at most ten
+{ Runs the requests of `net` to their ends, waiting on its source, for at most ten
   seconds. }
 function finish(net: ref Transfers): List[Response]
     var all := poll(net)
@@ -480,6 +1371,194 @@ function finish(net: ref Transfers): List[Response]
         for r in poll(net) do
             add(var all, r)
     return all
+
+{ Whether `request` is a whole HTTP request: its head, and the body its head announces
+  (`Content-Length`, or chunks up to the last). }
+unsafe function complete(request: String): Boolean
+    let found := find(request, sub: "\r\n\r\n")
+    if found.isNone() then
+        return false
+    let headEnd := found.get()
+    let head := lowerCase(slice(request, 0, stop: headEnd))
+    if find(head, sub: "transfer-encoding: chunked").isSome() then
+        return endsWith(request, suffix: "\r\n0\r\n\r\n")
+    for line in split(head, separator: "\r\n") do
+        if startsWith(line, prefix: "content-length:") then
+            let n := parseInteger(trim(slice(line, 15, stop: byteLen(line)))).getOr(0)
+            return byteLen(request) - headEnd - 4 >= n
+    return true
+
+{ Serves HTTP requests on `l` while `net` runs them, all in one wait, as a program with
+  a window and downloads does: the first connection gets `replies[0]`, the next
+  `replies[1]`, and so on, each closed after its reply. An `Expect: 100-continue` gets
+  its `100 Continue`. The responses, and the requests as they came. }
+unsafe function serve(
+    net: ref Transfers,
+    l: ref Listener,
+    replies: List[String],
+): Pair[List[Response], List[String]]
+    var all := poll(net)
+    let limit := after(10000)
+    var conns: List[ref Connection] := []
+    var requests: List[String] := []
+    var continued := false
+    var answered := 0
+    while activeCount(net) > 0 do
+        let current := length(requests) - 1
+        var sources := [source(net), limit, readable([fd(l)])]
+        let reading := current >= 0 and current = answered and current < length(replies)
+        if reading then
+            add(var sources, readable([fd(conns[current])]))
+        let ready := wait(sources)
+        if 1 in ready then
+            break
+        if 2 in ready then
+            add(var conns, accept(l).get())
+            add(var requests, "")
+            continued := false
+        if 3 in ready and reading then
+            requests[current] := "{requests[current]}{readText(conns[current], timeout: 0).getOr("")}"
+            let r := requests[current]
+            if complete(r) then
+                _ := write(conns[current], text: replies[current]).get()
+                _ := close(conns[current])
+                answered := answered + 1
+            else if not continued and find(lowerCase(r), sub: "expect: 100-continue").isSome() and find(r, sub: "\r\n\r\n").isSome() then
+                _ := write(conns[current], text: "HTTP/1.1 100 Continue\r\n\r\n").get()
+                continued := true
+        if 0 in ready then
+            for r in poll(net) do
+                add(var all, r)
+    return Pair(first: all, second: requests)
+
+{ A reply of status 200 with a body of `size` bytes, each 'x'. }
+function reply(size: Integer, extraHeaders: String := ""): String
+    return "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n{extraHeaders}Connection: close\r\n\r\n{repeated("x", count: size)}"
+
+{ Serves one request with `reply(size, extraHeaders)`: the responses, and the request. }
+unsafe function serveOne(
+    net: ref Transfers,
+    l: ref Listener,
+    size: Integer,
+    extraHeaders: String := "",
+): Pair[List[Response], String]
+    let got := serve(net, l, [reply(size, extraHeaders: extraHeaders)])
+    return Pair(first: got.first, second: if length(got.second) > 0 then got.second[0] else "")
+
+{ The connection `net` makes to `l`, moving its requests along until it comes. }
+unsafe function connection(net: ref Transfers, l: ref Listener): ref Connection
+    let limit := after(10000)
+    while true do
+        let ready := wait([source(net), readable([fd(l)]), limit])
+        assert not (2 in ready), "no connection came"
+        if 1 in ready then
+            return accept(l).get()
+        assert length(poll(net)) = 0
+
+{ The URL of `path` on the listener `l`. }
+function urlOf(l: ref Listener, path: String): String
+    return "http://127.0.0.1:{localPort(l)}{path}"
+
+{ The number libcurl has for its option `CURLOPT_<name>`. }
+unsafe function optionId(name: String): Option[Integer]
+    let found := curlEasyOptionByName(toCString(name))
+    if isNull(cast[Pointer](found)) then
+        return None
+    return Some(Integer(deref(found).id))
+
+test "every option's number is libcurl's"
+    for o in [
+        Pair(first: "URL", second: OptUrl),
+        Pair(first: "WRITEDATA", second: OptWriteData),
+        Pair(first: "WRITEFUNCTION", second: OptWriteFunction),
+        Pair(first: "READDATA", second: OptReadData),
+        Pair(first: "READFUNCTION", second: OptReadFunction),
+        Pair(first: "HEADERDATA", second: OptHeaderData),
+        Pair(first: "HEADERFUNCTION", second: OptHeaderFunction),
+        Pair(first: "NOSIGNAL", second: OptNoSignal),
+        Pair(first: "SHARE", second: OptShare),
+        Pair(first: "CUSTOMREQUEST", second: OptCustomRequest),
+        Pair(first: "NOBODY", second: OptNoBody),
+        Pair(first: "POST", second: OptPost),
+        Pair(first: "UPLOAD", second: OptUpload),
+        Pair(first: "INFILESIZE_LARGE", second: OptInFileSizeLarge),
+        Pair(first: "POSTFIELDSIZE_LARGE", second: OptPostFieldSizeLarge),
+        Pair(first: "MIMEPOST", second: OptMimePost),
+        Pair(first: "HTTPHEADER", second: OptHttpHeader),
+        Pair(first: "USERAGENT", second: OptUserAgent),
+        Pair(first: "REFERER", second: OptReferer),
+        Pair(first: "AUTOREFERER", second: OptAutoReferer),
+        Pair(first: "COOKIE", second: OptCookie),
+        Pair(first: "COOKIEFILE", second: OptCookieFile),
+        Pair(first: "COOKIEJAR", second: OptCookieJar),
+        Pair(first: "COOKIELIST", second: OptCookieList),
+        Pair(first: "FOLLOWLOCATION", second: OptFollowLocation),
+        Pair(first: "MAXREDIRS", second: OptMaxRedirs),
+        Pair(first: "POSTREDIR", second: OptPostRedir),
+        Pair(first: "UNRESTRICTED_AUTH", second: OptUnrestrictedAuth),
+        Pair(first: "PROTOCOLS_STR", second: OptProtocolsStr),
+        Pair(first: "REDIR_PROTOCOLS_STR", second: OptRedirProtocolsStr),
+        Pair(first: "ACCEPT_ENCODING", second: OptAcceptEncoding),
+        Pair(first: "HTTP_VERSION", second: OptHttpVersion),
+        Pair(first: "RANGE", second: OptRange),
+        Pair(first: "RESUME_FROM_LARGE", second: OptResumeFromLarge),
+        Pair(first: "TIMEOUT_MS", second: OptTimeoutMs),
+        Pair(first: "CONNECTTIMEOUT_MS", second: OptConnectTimeoutMs),
+        Pair(first: "LOW_SPEED_LIMIT", second: OptLowSpeedLimit),
+        Pair(first: "LOW_SPEED_TIME", second: OptLowSpeedTime),
+        Pair(first: "MAX_SEND_SPEED_LARGE", second: OptMaxSendSpeedLarge),
+        Pair(first: "MAX_RECV_SPEED_LARGE", second: OptMaxRecvSpeedLarge),
+        Pair(first: "MAXFILESIZE_LARGE", second: OptMaxFileSizeLarge),
+        Pair(first: "FAILONERROR", second: OptFailOnError),
+        Pair(first: "VERBOSE", second: OptVerbose),
+        Pair(first: "USERNAME", second: OptUserName),
+        Pair(first: "PASSWORD", second: OptPassword),
+        Pair(first: "HTTPAUTH", second: OptHttpAuth),
+        Pair(first: "XOAUTH2_BEARER", second: OptXoauth2Bearer),
+        Pair(first: "NETRC", second: OptNetrc),
+        Pair(first: "NETRC_FILE", second: OptNetrcFile),
+        Pair(first: "CAINFO", second: OptCaInfo),
+        Pair(first: "CAPATH", second: OptCaPath),
+        Pair(first: "SSL_VERIFYPEER", second: OptSslVerifyPeer),
+        Pair(first: "SSL_VERIFYHOST", second: OptSslVerifyHost),
+        Pair(first: "SSLCERT", second: OptSslCert),
+        Pair(first: "SSLCERTTYPE", second: OptSslCertType),
+        Pair(first: "SSLKEY", second: OptSslKey),
+        Pair(first: "SSLKEYTYPE", second: OptSslKeyType),
+        Pair(first: "KEYPASSWD", second: OptKeyPasswd),
+        Pair(first: "PINNEDPUBLICKEY", second: OptPinnedPublicKey),
+        Pair(first: "SSLVERSION", second: OptSslVersion),
+        Pair(first: "SSL_CIPHER_LIST", second: OptSslCipherList),
+        Pair(first: "TLS13_CIPHERS", second: OptTls13Ciphers),
+        Pair(first: "SSL_OPTIONS", second: OptSslOptions),
+        Pair(first: "CERTINFO", second: OptCertInfo),
+        Pair(first: "PROXY", second: OptProxy),
+        Pair(first: "NOPROXY", second: OptNoProxy),
+        Pair(first: "PROXYUSERNAME", second: OptProxyUserName),
+        Pair(first: "PROXYPASSWORD", second: OptProxyPassword),
+        Pair(first: "PROXYAUTH", second: OptProxyAuth),
+        Pair(first: "PROXY_CAINFO", second: OptProxyCaInfo),
+        Pair(first: "PROXY_SSL_VERIFYPEER", second: OptProxySslVerifyPeer),
+        Pair(first: "PROXY_SSL_VERIFYHOST", second: OptProxySslVerifyHost),
+        Pair(first: "RESOLVE", second: OptResolve),
+        Pair(first: "CONNECT_TO", second: OptConnectTo),
+        Pair(first: "DNS_SERVERS", second: OptDnsServers),
+        Pair(first: "IPRESOLVE", second: OptIpResolve),
+        Pair(first: "DOH_URL", second: OptDohUrl),
+        Pair(first: "INTERFACE", second: OptInterface),
+        Pair(first: "LOCALPORT", second: OptLocalPort),
+        Pair(first: "UNIX_SOCKET_PATH", second: OptUnixSocketPath),
+        Pair(first: "TCP_KEEPALIVE", second: OptTcpKeepAlive),
+        Pair(first: "FORBID_REUSE", second: OptForbidReuse),
+        Pair(first: "FRESH_CONNECT", second: OptFreshConnect),
+    ] do
+        assert optionId(o.first) = Some(Integer(o.second)), o.first
+
+test "what the installed libcurl has"
+    let f := features()
+    assert startsWith(f.version, prefix: "7.") or startsWith(f.version, prefix: "8.")
+    assert "http" in f.protocols and "file" in f.protocols
+    assert length(f.features) > 0
 
 test "a file:// URL gives the file's bytes"
     let dir := tempDir().get()
@@ -494,13 +1573,13 @@ test "a file:// URL gives the file's bytes"
     assert length(done) = 1 and activeCount(net) = 0
     let r := done[0]
     assert r.id = id and r.code = 0 and r.error = "" and r.status = 0
-    assert text(r) = "héllo\n" and length(r.body) = 7
+    assert text(r) = "héllo\n" and length(r.body) = 7 and r.scheme = "file"
     assert saveTo(r, "{dir}/copy.txt") = Ok(7) and saveTo(r, "{dir}/none/copy.txt").isErr()
     _ := removeFile("{dir}/copy.txt")
     _ := removeFile(path)
     _ := removeDir(dir)
 
-test "a download that fails says why"
+test "a request that fails says why"
     let net := transfers("pst-test")
     let missing := get(net, "file:///nonexistent-directory/nothing")
     let odd := get(net, "nosuchscheme://example")
@@ -510,76 +1589,46 @@ test "a download that fails says why"
         assert r.id = missing or r.id = odd
         assert r.code <> 0 and r.error <> "" and r.status = 0 and text(r) = ""
 
-test "a cancelled download gives no response"
+test "a cancelled request gives no response"
     let net := transfers("pst-test")
     let id := get(net, "file:///dev/zero")
     assert cancel(net, id) and not cancel(net, id) and activeCount(net) = 0
     assert length(finish(net)) = 0
 
-test "a net with downloads still running can be dropped"
+test "a net with requests still running can be dropped"
     let net := transfers("pst-test")
     _ := get(net, "file:///dev/zero")
     assert activeCount(net) = 1
 
-test "a body larger than the limit ends the download"
+test "a body larger than the limit ends the request"
     let net := transfers("pst-test", maxBytes: 100000)
     let id := get(net, "file:///dev/zero")
     let done := finish(net)
     assert length(done) = 1 and done[0].id = id
     assert done[0].code = 63 and length(done[0].body) <= 200000
 
-{ Serves one HTTP request on `l` with a body of `size` bytes while `net` downloads it,
-  all in one wait, as a program with a window and downloads does. The responses, and
-  the request's first line. }
-unsafe function serveOne(
-    net: ref Transfers,
-    l: ref Listener,
-    size: Integer,
-    bodyBytes: Integer := 0,
-    extraHeaders: String := "",
-): Pair[List[Response], String]
-    var all := poll(net)
-    let limit := after(10000)
-    var conns: List[ref Connection] := []
-    var request := ""
-    var served := false
-    while activeCount(net) > 0 do
-        var sources := [source(net), limit, readable([fd(l)])]
-        if length(conns) > 0 and not served then
-            add(var sources, readable([fd(conns[0])]))
-        let ready := wait(sources)
-        if 1 in ready then
-            break
-        if 2 in ready then
-            add(var conns, accept(l).get())
-        if 3 in ready then
-            request := "{request}{readText(conns[0], timeout: 0).getOr("")}"
-            let headEnd := find(request, sub: "\r\n\r\n")
-            if headEnd.isSome() and byteLen(request) - headEnd.get() - 4 >= bodyBytes then
-                let head := "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n{extraHeaders}Connection: close\r\n\r\n"
-                _ := write(conns[0], text: "{head}{repeated("x", count: size)}").get()
-                _ := close(conns[0])
-                served := true
-        if 0 in ready then
-            for r in poll(net) do
-                add(var all, r)
-    return Pair(first: all, second: request)
-
 test "an HTTP download over loopback, waited for with the program's other sources"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
     let net := transfers("pst-test")
-    let id := get(net, "http://127.0.0.1:{localPort(l)}/x")
-    let got := serveOne(net, l, size: 300_000)
-    assert split(got.second, separator: "\r\n")[0] = "GET /x HTTP/1.1"
+    let id := get(net, urlOf(l, "/x"))
+    let got := serveOne(net, l, size: 300_000, extraHeaders: "Content-Type: text/plain\r\n")
+    let lines := split(got.second, separator: "\r\n")
+    assert lines[0] = "GET /x HTTP/1.1" and "User-Agent: pst-test" in lines
     assert length(got.first) = 1 and activeCount(net) = 0
     let r := got.first[0]
     assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 300_000
     assert r.body[0] = Byte(Integer('x')) and r.body[299_999] = Byte(Integer('x'))
+    assert r.effectiveUrl = urlOf(l, "/x") and r.scheme = "http" and r.httpVersion = HttpVersion.Http11
+    assert r.contentType = "text/plain" and r.contentLengthDownload = 300_000
+    assert r.primaryIp = "127.0.0.1" and r.primaryPort = localPort(l) and r.localIp = "127.0.0.1"
+    assert r.sizeDownload = 300_000 and r.sizeUpload = 0 and r.redirectCount = 0 and r.numConnects = 1
+    assert r.totalTime >= r.startTransferTime and r.startTransferTime >= r.connectTime and r.totalTime > 0
+    assert r.headerSize > 0 and r.requestSize > 0 and r.retryAfter = 0
 
 test "the response's headers, in order, found by name in any case"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
     let net := transfers("pst-test")
-    _ := get(net, "http://127.0.0.1:{localPort(l)}/h")
+    _ := get(net, urlOf(l, "/h"))
     let got := serveOne(
         net,
         l,
@@ -587,7 +1636,7 @@ test "the response's headers, in order, found by name in any case"
         extraHeaders: "Retry-After: 120\r\nSet-Cookie: a=1\r\nSet-Cookie:  b=2 \r\n",
     )
     let r := got.first[0]
-    assert r.status = 200 and length(r.headers) = 5
+    assert r.status = 200 and length(r.headers) = 5 and r.retryAfter = 120
     assert r.headers[0].name = "Content-Length" and r.headers[0].value = "1"
     assert r.headers[3].name = "Set-Cookie" and r.headers[3].value = "b=2"
     assert header(r, "retry-after") = Some("120") and header(r, "SET-COOKIE") = Some("a=1")
@@ -612,36 +1661,226 @@ test "a status line starts the headers anew, and a folded line continues a value
 test "a PUT with headers and a body, and a POST with an empty one"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
     let net := transfers("pst-test")
-    let id := request(
-        net,
-        "PUT",
-        "http://127.0.0.1:{localPort(l)}/c",
-        headers: ["Content-Type: text/xml", "Authorization: Bearer t"],
-        body: "<osm/>",
-    )
-    let got := serveOne(net, l, size: 2, bodyBytes: 6)
+    let id := send(net, Request(
+        method: "PUT",
+        url: urlOf(l, "/c"),
+        httpHeader: ["Content-Type: text/xml", "Authorization: Bearer t"],
+        postFields: bytes("<osm/>"),
+        userAgent: "other",
+    ))
+    let got := serveOne(net, l, size: 2)
     let lines := split(got.second, separator: "\r\n")
-    assert lines[0] = "PUT /c HTTP/1.1"
+    assert lines[0] = "PUT /c HTTP/1.1" and "User-Agent: other" in lines
     assert "Content-Type: text/xml" in lines and "Authorization: Bearer t" in lines and "Content-Length: 6" in lines
     assert endsWith(got.second, suffix: "\r\n\r\n<osm/>")
-    assert got.first[0].id = id and got.first[0].status = 200
-    let empty := request(net, "POST", "http://127.0.0.1:{localPort(l)}/e")
+    assert got.first[0].id = id and got.first[0].status = 200 and got.first[0].sizeUpload = 6
+    let empty := send(net, Request(method: "POST", url: urlOf(l, "/e")))
     let posted := serveOne(net, l, size: 0)
-    assert split(posted.second, separator: "\r\n")[0] = "POST /e HTTP/1.1" and "Content-Length: 0" in split(posted.second, separator: "\r\n")
+    let postedLines := split(posted.second, separator: "\r\n")
+    assert postedLines[0] = "POST /e HTTP/1.1" and "Content-Length: 0" in postedLines
     assert posted.first[0].id = empty
 
-test "a source without downloads is never ready, and one that couldn't start is"
+test "HEAD, a range, a user's name, and cookies sent as given"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test")
+    _ := send(net, Request(
+        method: "HEAD",
+        url: urlOf(l, "/r"),
+        range: "0-9",
+        userName: "ann",
+        password: "secret",
+        cookie: "a=1; b=2",
+        referer: "http://example.org/",
+    ))
+    let got := serveOne(net, l, size: 0)
+    let lines := split(got.second, separator: "\r\n")
+    assert lines[0] = "HEAD /r HTTP/1.1" and "Range: bytes=0-9" in lines
+    assert "Authorization: Basic YW5uOnNlY3JldA==" in lines and "Cookie: a=1; b=2" in lines
+    assert "Referer: http://example.org/" in lines
+    assert got.first[0].code = 0 and got.first[0].status = 200
+
+test "a redirect, followed or not"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test")
+    let moved := "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    _ := send(net, Request(url: urlOf(l, "/a"), followLocation: true))
+    let followed := serve(net, l, [moved, reply(3)])
+    assert length(followed.second) = 2 and startsWith(followed.second[1], prefix: "GET /b HTTP/1.1")
+    let r := followed.first[0]
+    assert r.status = 200 and r.redirectCount = 1 and r.effectiveUrl = urlOf(l, "/b")
+    assert text(r) = "xxx" and r.redirectUrl = "" and r.numConnects = 2
+    _ := send(net, Request(url: urlOf(l, "/a")))
+    let stayed := serve(net, l, [moved])
+    let s := stayed.first[0]
+    assert s.status = 302 and s.redirectCount = 0 and s.redirectUrl = urlOf(l, "/b")
+    _ := send(net, Request(url: urlOf(l, "/a"), followLocation: true, maxRedirs: Some(0)))
+    let limited := serve(net, l, [moved])
+    assert limited.first[0].code = 47
+
+test "a body from a file and to a file"
+    let dir := tempDir().get()
+    let f := create("{dir}/up").get()
+    _ := writeAll(f, text: "uploaded").get()
+    _ := close(f)
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test", maxBytes: 10)
+    let id := send(net, Request(
+        method: "PUT",
+        url: urlOf(l, "/f"),
+        uploadFile: "{dir}/up",
+        outputFile: "{dir}/down",
+    ))
+    let got := serveOne(net, l, size: 1000)
+    let lines := split(got.second, separator: "\r\n")
+    assert lines[0] = "PUT /f HTTP/1.1" and "Content-Length: 8" in lines and endsWith(got.second, suffix: "\r\n\r\nuploaded")
+    assert find(got.second, sub: "Content-Type").isNone()
+    let r := got.first[0]
+    assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 0 and r.sizeDownload = 1000
+    assert fileInfo("{dir}/down").get().size = 1000
+    let missing := send(net, Request(method: "PUT", url: urlOf(l, "/f"), uploadFile: "{dir}/none"))
+    let unwritable := send(net, Request(url: urlOf(l, "/f"), outputFile: "{dir}/none/down"))
+    let failed := poll(net)
+    assert length(failed) = 2 and failed[0].id = missing and failed[0].code = 26
+    assert failed[0].error = "{dir}/none: No such file or directory"
+    assert failed[1].id = unwritable and failed[1].code = 23 and failed[1].error = "{dir}/none/down: No such file or directory"
+    _ := removeFile("{dir}/up")
+    _ := removeFile("{dir}/down")
+    _ := removeDir(dir)
+
+test "a body sent in pieces as the program has them"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test")
+    let id := send(net, Request(method: "POST", url: urlOf(l, "/p"), uploadPieces: true))
+    let c := connection(net, l)
+    var request := ""
+    var fed := 0
+    let limit := after(10000)
+    while not complete(request) do
+        let ready := wait([source(net), readable([fd(c)]), limit])
+        assert not (2 in ready)
+        if 1 in ready then
+            request := "{request}{readText(c, timeout: 0).getOr("")}"
+            if find(request, sub: "\r\n\r\n").isSome() and fed = 0 then
+                if find(lowerCase(request), sub: "expect: 100-continue").isSome() then
+                    _ := write(c, text: "HTTP/1.1 100 Continue\r\n\r\n").get()
+                assert feed(net, id, bytes("abc"))
+                fed := 1
+            else if fed = 1 and endsWith(request, suffix: "abc\r\n") then
+                { What went, with the chunk's framing: "3\r\nabc\r\n". }
+                assert progress(net, id).get().sizeUpload = 8
+                assert feed(net, id, bytes("de"), last: true)
+                fed := 2
+        if 0 in ready then
+            assert length(poll(net)) = 0
+    assert not feed(net, id, bytes("f"))
+    assert find(lowerCase(request), sub: "transfer-encoding: chunked").isSome()
+    assert endsWith(request, suffix: "\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")
+    _ := write(c, text: reply(0)).get()
+    _ := close(c)
+    let done := finish(net)
+    assert length(done) = 1 and done[0].id = id and done[0].status = 200 and done[0].sizeUpload = 20
+
+test "a body taken in pieces as it comes"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test")
+    let id := send(net, Request(url: urlOf(l, "/t"), outputPieces: true))
+    let c := connection(net, l)
+    var request := ""
+    while not complete(request) do
+        let ready := wait([source(net), readable([fd(c)])])
+        if 1 in ready then
+            request := "{request}{readText(c, timeout: 0).getOr("")}"
+        if 0 in ready then
+            assert length(poll(net)) = 0
+    _ := write(
+        c,
+        text: "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc",
+    ).get()
+    var taken: List[Byte] := []
+    let limit := after(10000)
+    while length(taken) < 3 do
+        assert wait([source(net), limit]) = [0]
+        assert length(poll(net)) = 0
+        for b in take(net, id) do
+            add(var taken, b)
+    assert taken = bytes("abc") and progress(net, id).get().contentLengthDownload = 6
+    assert pause(net, id, paused: true) and pause(net, id, paused: false)
+    _ := write(c, text: "def").get()
+    _ := close(c)
+    let done := finish(net)
+    assert length(done) = 1 and text(done[0]) = "def" and take(net, id) = []
+    assert not pause(net, id, paused: true) and progress(net, id).isNone()
+
+test "a multipart form"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test")
+    _ := send(net, Request(
+        method: "POST",
+        url: urlOf(l, "/m"),
+        mimePost: [
+            MimePart(name: "title", data: bytes("Hi")),
+            MimePart(name: "file", data: bytes("<a/>"), fileName: "a.xml", mimeType: "text/xml"),
+        ],
+    ))
+    let got := serveOne(net, l, size: 0)
+    let r := got.second
+    assert startsWith(r, prefix: "POST /m HTTP/1.1")
+    assert find(r, sub: "Content-Type: multipart/form-data; boundary=").isSome()
+    assert find(r, sub: "Content-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n").isSome()
+    assert find(
+        r,
+        sub: "Content-Disposition: form-data; name=\"file\"; filename=\"a.xml\"\r\nContent-Type: text/xml\r\n\r\n<a/>\r\n",
+    ).isSome()
+    assert got.first[0].status = 200
+
+test "cookies kept and sent back, shared by the requests of a net"
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test", cookies: true)
+    _ := get(net, urlOf(l, "/set"))
+    _ := serveOne(net, l, size: 0, extraHeaders: "Set-Cookie: session=42; Path=/\r\n")
+    let kept := cookieList(net)
+    assert length(kept) = 1 and endsWith(kept[0], suffix: "\tsession\t42")
+    _ := get(net, urlOf(l, "/again"))
+    let again := serveOne(net, l, size: 0)
+    assert "Cookie: session=42" in split(again.second, separator: "\r\n")
+    assert setCookieList(net, "ALL") and length(cookieList(net)) = 0
+    let plain := transfers("pst-test")
+    assert length(cookieList(plain)) = 0 and not setCookieList(plain, "ALL")
+
+test "fetch waits for one request"
+    let dir := tempDir().get()
+    let f := create("{dir}/b").get()
+    _ := writeAll(f, text: "fetched").get()
+    _ := close(f)
+    let r := fetch(Request(url: "file://{dir}/b"))
+    assert r.code = 0 and text(r) = "fetched" and r.sizeDownload = 7
+    assert fetch(Request(url: "file://{dir}/none")).code = 37
+    assert fetch(Request(method: "POST", url: "file://{dir}/b", uploadPieces: true)).code = 43
+    _ := removeFile("{dir}/b")
+    _ := removeDir(dir)
+
+test "what the installed libcurl lacks ends the request with curl's code"
+    let net := transfers("pst-test")
+    let unknown := send(net, Request(url: "http://127.0.0.1:1/", protocolsStr: "nosuchprotocol"))
+    let done := poll(net)
+    assert length(done) = 1 and done[0].id = unknown and done[0].code <> 0 and done[0].error <> ""
+    if not ("HTTP3" in features().features) then
+        _ := send(net, Request(url: "https://127.0.0.1:1/", httpVersion: HttpVersion.Http3Only))
+        let r := finish(net)
+        assert length(r) = 1 and r[0].code <> 0
+
+test "a source without requests is never ready, and one that couldn't start is"
     let net := transfers("pst-test")
     assert isNothing(source(net))
     _ := get(net, "nosuchscheme://example")
     assert wait([source(net)]) = [0]
     assert length(poll(net)) = 1 and isNothing(source(net))
 
-test "a refused connection ends the download with curl's error"
+test "a refused connection ends the request with curl's error"
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
     let port := localPort(l)
     _ := close(l)
     let net := transfers("pst-test")
     _ := get(net, "http://127.0.0.1:{port}/")
     let done := finish(net)
-    assert length(done) = 1 and done[0].code = 7 and done[0].status = 0
+    assert length(done) = 1 and done[0].code = 7 and done[0].status = 0 and done[0].osErrno = 111

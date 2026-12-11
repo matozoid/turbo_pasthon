@@ -120,6 +120,14 @@ export unsafe function writeAll(f: ref File, text: String): Result[Integer, Stri
 export unsafe function writeRaw(f: ref File, data: Pointer, count: Integer): Result[Integer, String]
     return writeFd(f.fd, cast[Ptr[Byte]](data), n: count)
 
+{ Reads at most `count` bytes of the file into `data`, memory that C gave. The result is
+  the number read: 0 at the end of the file. }
+export unsafe function readRaw(f: ref File, data: Pointer, count: Integer): Result[Integer, String]
+    let got := cRead(CInt(f.fd), data, CSize(count))
+    if got < 0 then
+        return Err(lastError())
+    return Ok(Integer(got))
+
 { Writes `data` to the file. The result is the number of bytes written. }
 export unsafe function writeBytes(f: ref File, data: List[Byte]): Result[Integer, String]
     let n := length(data)
@@ -279,6 +287,22 @@ test "directories"
     assert not isDir(dir)
     assert realPath(dir).isErr()
 
+{ The counts `readRaw` gives, reading `f` to its end four bytes at a time, and the
+  bytes. }
+unsafe function inFours(f: ref File): Pair[List[Integer], List[Byte]]
+    let buf := cast[Ptr[Byte]](malloc(CSize(4)))
+    var counts: List[Integer] := []
+    var all: List[Byte] := []
+    while true do
+        let n := readRaw(f, data: cast[Pointer](buf), count: 4).get()
+        add(var counts, n)
+        if n = 0 then
+            break
+        for i := 0 to n - 1 do
+            add(var all, deref(buf + i))
+    free(cast[Pointer](buf))
+    return Pair(first: counts, second: all)
+
 test "file info"
     let dir := tempDir().get()
     let path := "{dir}/five"
@@ -290,6 +314,7 @@ test "file info"
     assert fileInfo(dir).get().kind = FileKind.Directory
     assert fileInfo("/proc/self").get().kind = FileKind.SymbolicLink
     assert fileInfo("/dev/null").get().kind = FileKind.Other
+    assert inFours(open(path).get()) = Pair(first: [4, 1, 0], second: bytes("hello"))
     assert removeFile(path).isOk() and removeDir(dir).isOk()
     case fileInfo(path) of
         Ok(_): assert false
