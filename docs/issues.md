@@ -560,7 +560,7 @@ in the runtime, generic code over lists and the C interop for `List[Byte]` all c
 
 ### #102 Division and `mod` by a constant use a divide instruction
 
-code generator · speed · reported 2026-12-09, from measurements · fixed in COMMIT
+code generator · speed · reported 2026-12-09, from measurements · fixed in 4fc1b72
 
 `s mod 1000003` and `n div 2` emit `idiv` (or `div` when both fit in 32 bits), some 25
 cycles in a loop's dependency chain. gcc, even at `-O0`, multiplies by the divisor's
