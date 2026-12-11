@@ -479,20 +479,6 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 `CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
 `Sources` uses it.
 
-### #102 Division and `mod` by a constant use a divide instruction
-
-code generator · speed · reported 2026-12-09, from measurements
-
-`s mod 1000003` and `n div 2` emit `idiv` (or `div` when both fit in 32 bits), some 25
-cycles in a loop's dependency chain. gcc, even at `-O0`, multiplies by the divisor's
-reciprocal instead. A loop doing `s := (s + i * 7) mod 1000003` 300 million times takes
-4.0 s, against 2.1 s for gcc `-O0`. spectral-norm's `(i + j) * (i + j + 1) div 2` pays
-the same price on every call.
-
-Fix: when the divisor is a constant, emit a shift for a power of two and the
-multiply-high sequence otherwise (Granlund–Montgomery), keeping `div`'s and `mod`'s
-rounding as SPEC defines them. A constant divisor of 0 is reported as it is now.
-
 ### #103 Reading a field of a list element retains and releases the whole record
 
 code generator · speed · reported 2026-12-09, from measurements
@@ -571,6 +557,21 @@ its type. This is the largest of #102–#106: indexing, `add`, slicing, the list
 in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
 
 ## Closed
+
+### #102 Division and `mod` by a constant use a divide instruction
+
+code generator · speed · reported 2026-12-09, from measurements · fixed in COMMIT
+
+`s mod 1000003` and `n div 2` emit `idiv` (or `div` when both fit in 32 bits), some 25
+cycles in a loop's dependency chain. gcc, even at `-O0`, multiplies by the divisor's
+reciprocal instead. A loop doing `s := (s + i * 7) mod 1000003` 300 million times takes
+4.0 s, against 2.1 s for gcc `-O0`. spectral-norm's `(i + j) * (i + j + 1) div 2` pays
+the same price on every call.
+
+Fix: when the divisor is a constant, emit a shift for a power of two and the
+multiply-high sequence otherwise (Granlund–Montgomery), keeping `div`'s and `mod`'s
+rounding as SPEC defines them. A constant divisor of 0 is reported as it is now.
+A divisor that is an integer literal from 3 to 2^62, not a power of two (those were already shifts), is now a multiply: `divideByConstant` in `Emit`, Granlund and Montgomery's signed method (1994, figure 5.1), the multiplier worked out at compile time by `multiplierOf`. `mod` is n - q * d. It serves every signed type and the unsigned ones up to 32 bits; `UInt64` keeps the division. The issue's loop, `s := (s + i * 7) mod 1000003` 300 million times, went from 3.33 s to 1.74 s (gcc `-O0`: 2.1 s), with the same result. A divisor in a `const` still divides: only literals are seen. `X86.imulWide` is the one-operand signed `imul`. Case `build.div-by-constant` compares each constant with the same divisor in a variable over the edges of every type and 60000 random values, checked and unchecked; with the shift made wrong on purpose it reported 245552 differences.
 
 ### #112 WebSockets in `Curl`
 

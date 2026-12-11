@@ -4144,6 +4144,10 @@ procedure eBinary(g: ref Em, x: Binary, e: Expr)
     if (op = "div" or op = "mod") and shift > 0 and typeOfExpr(g, x.right) = t then
         divideByShift(g, op, t, shift)
         return
+    let divisor := constantDivisor(x.right)
+    if (op = "div" or op = "mod") and divisor > 0 and typeOfExpr(g, x.right) = t and t <> uint64T() then
+        divideByConstant(g, op, divisor)
+        return
     if direct(g, x.right, t) and not ordered then
         loadDirect(g, x.right, t, r: Rcx)
         scalarBinary(g, x, e, t)
@@ -4392,6 +4396,61 @@ procedure divideByShift(g: ref Em, op: String, t: Type, k: Integer)
     if op = "mod" then
         shlImm(a, Rax, n: k)
         sub(a, Rcx, Rax)
+        mov(a, Rax, Rcx)
+
+{ d when `e` is an integer literal from 3 to 2^62 that isn't a power of two, else 0:
+  a divisor `divideByConstant` multiplies by. }
+function constantDivisor(e: Expr): Integer
+    if unparen(e) is IntLit(x) and x.value < UInt64(1) shl 62 then
+        let d := Integer(x.value)
+        if d >= 3 and (d and (d - 1)) <> 0 then
+            return d
+    return 0
+
+{ The multiplier and the shift that divide by `d` (from 3 to 2^62) with a multiply, as
+  Granlund and Montgomery's "Division by invariant integers using multiplication"
+  (1994, figure 5.1) does it: with l = ceil(log2 d), m = floor(2^(63 + l) / d) + 1,
+  which is from 2^63 to 2^64 and so is held as m - 2^64, and the shift is l - 1. The
+  quotient is worked out a bit at a time; the bits above 64 shift out. }
+function multiplierOf(d: Integer): Pair[Integer, Integer]
+    var l := 0
+    while 1 shl l < d do
+        l := l + 1
+    var q := 0
+    var r := 0
+    var i := 63 + l
+    while i >= 0 do
+        r := r * 2
+        if i = 63 + l then
+            r := r + 1
+        var bit := 0
+        if r >= d then
+            r := r - d
+            bit := 1
+        q := (q shl 1) or bit
+        i := i - 1
+    return Pair(first: q + 1, second: l - 1)
+
+{ rax := rax div/mod `d`, a constant from 3 to 2^62, for a signed integer or one of at
+  most 32 bits, with a multiply instead of a division: n + the high half of n * (m -
+  2^64), shifted right by the shift, then 1 more when n is negative (see
+  `multiplierOf`). Neither can fail; a remainder is n - q * d. }
+procedure divideByConstant(g: ref Em, op: String, d: Integer)
+    let a := g.a
+    let magic := multiplierOf(d)
+    mov(a, Rcx, Rax)
+    movImm(a, Rdx, value: magic.first)
+    imulWide(a, Rdx)
+    add(a, Rdx, Rcx)
+    if magic.second > 0 then
+        sarImm(a, Rdx, n: magic.second)
+    mov(a, Rax, Rcx)
+    shrImm(a, Rax, n: 63)
+    add(a, Rax, Rdx)
+    if op = "mod" then
+        movImm(a, Rdx, value: d)
+        imul(a, Rdx, Rax)
+        sub(a, Rcx, Rdx)
         mov(a, Rax, Rcx)
 
 { rax div/mod rcx, truncating toward zero (the remainder takes the sign of the
