@@ -574,7 +574,7 @@ in the runtime, generic code over lists and the C interop for `List[Byte]` all c
 
 ### #112 WebSockets in `Curl`
 
-library · request · split from #85, 2026-12-11 · fixed in COMMIT
+library · request · split from #85, 2026-12-11 · fixed in 9b36ec1
 
 #85 decided that `Curl` covers WebSockets, as part of HTTP: `CONNECT_ONLY` 2 on a
 `ws://` or `wss://` URL, then `curl_ws_send`, `curl_ws_recv` and `curl_ws_meta` on the
