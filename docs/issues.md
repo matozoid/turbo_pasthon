@@ -18,22 +18,6 @@ the tools, the language and the standard units.
 
 ## Open
 
-### #112 WebSockets in `Curl`
-
-library · request · split from #85, 2026-12-11
-
-#85 decided that `Curl` covers WebSockets, as part of HTTP: `CONNECT_ONLY` 2 on a
-`ws://` or `wss://` URL, then `curl_ws_send`, `curl_ws_recv` and `curl_ws_meta` on the
-connection, which `Curl` would wait on through `source(net)` as on any transfer. They
-were experimental until libcurl 8.11, and the libcurl 8.5 here is built without them
-(`features().protocols` has no `ws`), so nothing could be tested. Checked with a C program
-against it: the `curl_ws_*` symbols are there, as stubs, but `curl_ws_send` gives 4
-(`CURLE_NOT_BUILT_IN`) and a `ws://` transfer with `CONNECT_ONLY` 2 gives 1
-(`CURLE_UNSUPPORTED_PROTOCOL`). So this waits for a
-libcurl that has them, or a program that needs them. To decide then: a WebSocket's
-messages through `poll` (as `take` gives a body's pieces) or a unit of their own, and
-what `send` gives for a closed one.
-
 ### #34 Platform units: the rest
 
 tooling · request · from SPEC §18a, moved here 2026-12-06
@@ -587,6 +571,23 @@ its type. This is the largest of #102–#106: indexing, `add`, slicing, the list
 in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
 
 ## Closed
+
+### #112 WebSockets in `Curl`
+
+library · request · split from #85, 2026-12-11 · fixed in COMMIT
+
+#85 decided that `Curl` covers WebSockets, as part of HTTP: `CONNECT_ONLY` 2 on a
+`ws://` or `wss://` URL, then `curl_ws_send`, `curl_ws_recv` and `curl_ws_meta` on the
+connection, which `Curl` would wait on through `source(net)` as on any transfer. They
+were experimental until libcurl 8.11, and the libcurl 8.5 here is built without them
+(`features().protocols` has no `ws`), so nothing could be tested. Checked with a C program
+against it: the `curl_ws_*` symbols are there, as stubs, but `curl_ws_send` gives 4
+(`CURLE_NOT_BUILT_IN`) and a `ws://` transfer with `CONNECT_ONLY` 2 gives 1
+(`CURLE_UNSUPPORTED_PROTOCOL`). So this waits for a
+libcurl that has them, or a program that needs them. To decide then: a WebSocket's
+messages through `poll` (as `take` gives a body's pieces) or a unit of their own, and
+what `send` gives for a closed one.
+Built after all, to libcurl's documented API, as #85 decided: `send` with a `ws://` or `wss://` URL sets `CONNECT_ONLY` 2; when the handshake is done the handle stays in the multi handle (`curl_ws_send` and `curl_ws_recv` find the connection there) and `source` waits on its socket (`CURLINFO_ACTIVESOCKET`). `wsSend(net, id, data, flags)` queues a message that `poll` sends as the socket takes it; `wsRecv(net, id)` gives the whole messages that came, `WsMessage(data, flags)`, fragments put together. `poll` gives the one `Response` for the id when the WebSocket ends: code 0 after a close frame, curl's code otherwise; messages that came before stay for `wsRecv`. `fetch` refuses a WebSocket (43). Tested here only where libcurl lacks them (code 1, and `wsSend` refusing); the test "a WebSocket's messages both ways, and its end" runs a handshake, a masked text frame, an answer and a close against a server of its own, but only where `features().protocols` has `ws`, so it has not run yet: not on this libcurl 8.5, nor on CI's if that is the same.
 
 ### #85 Wrap all of libcurl in `Curl`
 

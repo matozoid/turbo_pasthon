@@ -19,7 +19,8 @@ unit Curl
   ```
 
   A body goes to and from memory, a file, or the program in pieces (`take` and `feed`),
-  so nothing in this unit calls into the program. An option the installed libcurl
+  so nothing in this unit calls into the program. A `ws://` or `wss://` URL is a
+  WebSocket, whose messages go with `wsSend` and come with `wsRecv`. An option the installed libcurl
   lacks ends the request with curl's own code, as any failure does; `features` says
   what it has.
 
@@ -27,7 +28,7 @@ unit Curl
   the last reference to it goes. curl writes a body into a list or a file through a
   callback, and tells which sockets and time it waits on through two more. }
 
-uses C, LibC, IO, Strings, Sources, Net, Files
+uses C, LibC, IO, Strings, Sources, Net, Files, Hashes, Encoding
 
 external "libcurl.so.4"
     type
@@ -53,6 +54,14 @@ external "libcurl.so.4"
             id: CInt
             kind: CInt
             flags: CUInt
+
+        { `struct curl_ws_frame`: what `curl_ws_recv` got, of which frame. }
+        WsFrame = record
+            age: CInt
+            flags: CInt
+            offset: Int64
+            bytesLeft: Int64
+            length: CSize
 
         { `curl_version_info_data` as of `CURLVERSION_ELEVENTH`, libcurl 7.87. }
         VersionInfo = record
@@ -143,6 +152,21 @@ external "libcurl.so.4"
     function curlShareSetopt(sh: Pointer, opt: CInt, ...): CInt name "curl_share_setopt"
     function curlShareCleanup(sh: Pointer): CInt name "curl_share_cleanup"
     function curlVersionInfo(age: CInt): Ptr[VersionInfo] name "curl_version_info"
+    function curlWsSend(
+        h: Pointer,
+        buffer: Pointer,
+        length: CSize,
+        sent: Ptr[CSize],
+        fragmentSize: Int64,
+        flags: CUInt,
+    ): CInt name "curl_ws_send"
+    function curlWsRecv(
+        h: Pointer,
+        buffer: Pointer,
+        length: CSize,
+        received: Ptr[CSize],
+        meta: Ptr[Pointer],
+    ): CInt name "curl_ws_recv"
 
 type
     { A response's body and headers as they arrive: curl's write and header callbacks
@@ -170,6 +194,26 @@ type
         slists: List[Pointer]
         mime: Pointer
 
+    { A message of a WebSocket: its bytes, and what it is (`WsText`, `WsBinary`,
+      `WsClose`, `WsPing`, `WsPong`). }
+    export WsMessage = record
+        export data: List[Byte]
+        export flags: Integer
+
+    { A transfer's WebSocket, for a `ws://` or `wss://` URL: `open` once curl has made
+      the connection, on socket `fd`; the messages to send, of which the first has
+      `sent` bytes gone; those that came and the program hasn't taken; and the
+      fragments of the one coming in. }
+    WebSocket = record
+        isWebSocket: Boolean
+        open: Boolean
+        fd: Integer
+        queue: List[WsMessage]
+        sent: Integer
+        inbox: List[WsMessage]
+        partial: List[Byte]
+        partialFlags: Integer
+
     Transfer = record
         id: Integer
         handle: Pointer
@@ -178,6 +222,7 @@ type
         held: Held
         { whether the program paused it }
         paused: Boolean
+        socket: ref WebSocket
 
     { What curl waits on, as its socket and timer callbacks say: each socket with what
       it waits for (`PollIn`, `PollOut`, both), and the time it next has to act. }
@@ -196,6 +241,8 @@ type
         transfers: Map[Integer, Transfer]
         { The requests that couldn't start, for the next `poll`. }
         failed: List[Response]
+        { The messages of WebSockets that ended, by id, until `wsRecv` takes them. }
+        leftover: Map[Integer, List[WsMessage]]
         watch: ref Watch
         nextId: Integer
         agent: String
@@ -445,6 +492,14 @@ const
     { `CURL_IPRESOLVE_*`. }
     export IpResolveV4 = 1
     export IpResolveV6 = 2
+    { `CURLWS_*`: what a WebSocket message is. }
+    export WsText = 1
+    export WsBinary = 2
+    export WsClose = 8
+    export WsPing = 16
+    export WsPong = 64
+    { `CURLWS_CONT`: a fragment that more of its message follows. }
+    WsCont = 4
 
     OptUrl = CInt(10002)
     OptWriteData = CInt(10001)
@@ -529,6 +584,7 @@ const
     OptTcpKeepAlive = CInt(213)
     OptForbidReuse = CInt(75)
     OptFreshConnect = CInt(74)
+    OptConnectOnly = CInt(141)
 
     { `CURLINFO_*`: the type in the high bits (string $100000, long $200000, list
       $400000, `curl_off_t` $600000), the item in the low ones. }
@@ -549,6 +605,7 @@ const
     InfoLocalPort = CInt($20002A)
     InfoHttpVersion = CInt($20002E)
     InfoCookieList = CInt($40001C)
+    InfoActiveSocket = CInt($50002C)
     InfoCertInfo = CInt($400022)
     InfoSizeUpload = CInt($600007)
     InfoSizeDownload = CInt($600008)
@@ -589,6 +646,7 @@ const
     PauseContinue = CInt(0)
     { `CURLE_*`. }
     BadFunctionArgument = 43
+    Again = 81
     OutOfMemory = 27
     ReadError = 26
     WriteError = 23
@@ -745,6 +803,7 @@ export unsafe function transfers(
         cookies: cookies,
         transfers: [:],
         failed: [],
+        leftover: [:],
         watch: watch,
         nextId: 1,
         agent: agent,
@@ -812,8 +871,23 @@ export unsafe function send(net: ref Transfers, r: Request): Integer
         outgoing: outgoing,
         held: held,
         paused: false,
+        socket: new(WebSocket(
+            isWebSocket: isWebSocket(r.url),
+            open: false,
+            fd: -1,
+            queue: [],
+            sent: 0,
+            inbox: [],
+            partial: [],
+            partialFlags: 0,
+        )),
     )
     return id
+
+{ Whether `url` is a WebSocket's, `ws://` or `wss://`. }
+function isWebSocket(url: String): Boolean
+    let u := lowerCase(url)
+    return startsWith(u, prefix: "ws://") or startsWith(u, prefix: "wss://")
 
 { An easy handle being set up, and the result of the first option that failed. }
 type
@@ -964,6 +1038,8 @@ unsafe function configure(
     setFlag(var s, OptTcpKeepAlive, r.tcpKeepAlive, otherwise: false)
     setFlag(var s, OptForbidReuse, r.forbidReuse, otherwise: false)
     setFlag(var s, OptFreshConnect, r.freshConnect, otherwise: false)
+    { 2: the WebSocket's handshake, then the connection is the program's. }
+    setLong(var s, OptConnectOnly, if isWebSocket(r.url) then 2 else 0, otherwise: 0)
     if s.code = 0 and r.outputFile <> "" then
         case create(r.outputFile) of
             Ok(f): received.file := Some(f)
@@ -1140,6 +1216,11 @@ export function source(net: ref Transfers): Source
             add(var reading, fd)
         if (what and 2) <> 0 then
             add(var writing, fd)
+    for _, t in net.transfers do
+        if t.socket.open and t.socket.fd >= 0 then
+            add(var reading, t.socket.fd)
+            if length(t.socket.queue) > 0 then
+                add(var writing, t.socket.fd)
     return anyOf([readable(reading), writable(writing), net.watch.timer])
 
 { Moves the requests along, without waiting. The result is the ones that finished, or
@@ -1169,10 +1250,126 @@ export unsafe function poll(net: ref Transfers): List[Response]
         if o.isNone() then
             continue
         let t := o.get()
-        add(var done, finished(t.handle, t.id, code: Integer(msg.code) and $FFFFFFFF, body: t.body))
+        let code := Integer(msg.code) and $FFFFFFFF
+        if code = 0 and t.socket.isWebSocket then
+            { The handshake is done: the handle stays in the multi handle, among whose
+              connections curl_ws_send and curl_ws_recv find its own. }
+            var fd: CInt := -1
+            _ := curlEasyGetinfo(t.handle, InfoActiveSocket, addr(var fd))
+            t.socket.open := true
+            t.socket.fd := Integer(fd)
+            continue
+        add(var done, finished(t.handle, t.id, code: code, body: t.body))
         discard(net.multi, t)
         remove(var net.transfers, key)
+    var ended: List[Integer] := []
+    for key, t in net.transfers do
+        if t.socket.open then
+            if exchange(t.handle, t.socket) is Some(code) then
+                add(var done, finished(t.handle, t.id, code: code, body: t.body))
+                if length(t.socket.inbox) > 0 then
+                    net.leftover[t.id] := t.socket.inbox
+                add(var ended, key)
+    for key in ended do
+        discard(net.multi, net.transfers[key])
+        remove(var net.transfers, key)
     return done
+
+{ Sends what the WebSocket `w` on handle `h` has queued and receives what came, as
+  far as its socket lets it without waiting. `Some` of curl's code once it has ended:
+  0 when the other side closed it. }
+unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
+    while length(w.queue) > 0 do
+        let m := w.queue[0]
+        let n := length(m.data) - w.sent
+        let out := cast[Ptr[Byte]](malloc(CSize(n + 1)))
+        for i := 0 to n - 1 do
+            deref(out + i) := m.data[w.sent + i]
+        var sent: CSize := 0
+        let code := Integer(curlWsSend(
+            h,
+            buffer: cast[Pointer](out),
+            length: CSize(n),
+            sent: addr(var sent),
+            fragmentSize: 0,
+            flags: CUInt(m.flags),
+        ))
+        free(cast[Pointer](out))
+        if code = Again then
+            break
+        if code <> 0 then
+            return Some(code)
+        w.sent := w.sent + Integer(sent)
+        if w.sent >= length(m.data) then
+            remove(var w.queue, index: 0)
+            w.sent := 0
+    let size := 65536
+    let buf := cast[Ptr[Byte]](malloc(CSize(size)))
+    var ended: Option[Integer] := None
+    while true do
+        var got: CSize := 0
+        var meta := cast[Pointer](0)
+        let code := Integer(curlWsRecv(
+            h,
+            buffer: cast[Pointer](buf),
+            length: CSize(size),
+            received: addr(var got),
+            meta: addr(var meta),
+        ))
+        if code = Again then
+            break
+        if code <> 0 then
+            ended := Some(code)
+            break
+        let frame := deref(cast[Ptr[WsFrame]](meta))
+        if length(w.partial) = 0 then
+            w.partialFlags := Integer(frame.flags) and not WsCont
+        for i := 0 to Integer(got) - 1 do
+            add(var w.partial, deref(buf + i))
+        if frame.bytesLeft = 0 and (Integer(frame.flags) and WsCont) = 0 then
+            add(var w.inbox, WsMessage(data: w.partial, flags: w.partialFlags))
+            w.partial := []
+            if (w.partialFlags and WsClose) <> 0 then
+                ended := Some(0)
+                break
+    free(cast[Pointer](buf))
+    return ended
+
+{ Queues a message for the WebSocket `id`, whose `ws://` or `wss://` URL went to
+  `send`: `data` as a frame of `flags` (`WsBinary`, `WsText`, `WsPing`, `WsClose`...).
+  It goes once the connection is made and its socket takes it, as `poll` moves it
+  along. Whether there is such a WebSocket. }
+export function wsSend(
+    net: ref Transfers,
+    id: Integer,
+    data: List[Byte],
+    flags: Integer := WsBinary,
+): Boolean
+    if keyOf(net, id) is Some(key) then
+        let w := net.transfers[key].socket
+        if w.isWebSocket then
+            add(var w.queue, WsMessage(data: data, flags: flags))
+            return true
+    return false
+
+{ The same with a text message, sent as its UTF-8 bytes. }
+export function wsSend(net: ref Transfers, id: Integer, text: String): Boolean
+    return wsSend(net, id, bytes(text), flags: WsText)
+
+{ The messages that came on the WebSocket `id` since the last `wsRecv`, each whole:
+  curl puts a message's fragments together, and answers a ping itself (it still comes
+  here). After the WebSocket has ended, and `poll` gave its response, those that came
+  before it did. }
+export function wsRecv(net: ref Transfers, id: Integer): List[WsMessage]
+    if keyOf(net, id) is Some(key) then
+        let w := net.transfers[key].socket
+        let messages := w.inbox
+        w.inbox := []
+        return messages
+    if get(net.leftover, id) is Some(messages) then
+        remove(var net.leftover, id)
+        return messages
+    return []
 
 { The response of the transfer on handle `h`, which ended with `code`. }
 unsafe function finished(h: Pointer, id: Integer, code: Integer, body: ref Body): Response
@@ -1266,6 +1463,11 @@ export unsafe function fetch(r: Request): Response
         return Response(
             code: BadFunctionArgument,
             error: "a fetch has no feed: uploadPieces needs send",
+        )
+    if isWebSocket(r.url) then
+        return Response(
+            code: BadFunctionArgument,
+            error: "a fetch ends with its response: a WebSocket needs send",
         )
     let received := new(Body(bytes: [], headers: [], file: None))
     let outgoing := new(Outgoing(
@@ -1551,6 +1753,7 @@ test "every option's number is libcurl's"
         Pair(first: "TCP_KEEPALIVE", second: OptTcpKeepAlive),
         Pair(first: "FORBID_REUSE", second: OptForbidReuse),
         Pair(first: "FRESH_CONNECT", second: OptFreshConnect),
+        Pair(first: "CONNECT_ONLY", second: OptConnectOnly),
     ] do
         assert optionId(o.first) = Some(Integer(o.second)), o.first
 
@@ -1884,3 +2087,70 @@ test "a refused connection ends the request with curl's error"
     _ := get(net, "http://127.0.0.1:{port}/")
     let done := finish(net)
     assert length(done) = 1 and done[0].code = 7 and done[0].status = 0 and done[0].osErrno = 111
+
+test "a WebSocket where libcurl has none"
+    if "ws" in features().protocols then
+        return
+    let net := transfers("pst-test")
+    let id := send(net, Request(url: "ws://127.0.0.1:1/"))
+    let done := finish(net)
+    assert length(done) = 1 and done[0].id = id and done[0].code = 1
+    assert not wsSend(net, id, text: "hi") and wsRecv(net, id) = []
+    assert fetch(Request(url: "wss://127.0.0.1:1/")).code = 43
+    let plain := get(net, "file:///dev/null")
+    assert not wsSend(net, plain, text: "hi")
+
+{ The bytes that come on `c` until there are `n`, while `net` moves along. }
+unsafe function readBytes(net: ref Transfers, c: ref Connection, n: Integer): List[Byte]
+    var got: List[Byte] := []
+    let limit := after(10000)
+    while length(got) < n do
+        let ready := wait([source(net), readable([fd(c)]), limit])
+        assert not (2 in ready), "the bytes didn't come"
+        if 1 in ready then
+            for b in read(c, max: n - length(got), timeout: 0).get() do
+                add(var got, b)
+        if 0 in ready then
+            assert length(poll(net)) = 0
+    return got
+
+test "a WebSocket's messages both ways, and its end"
+    if not ("ws" in features().protocols) then
+        return
+    let l := listen(ipv4(127, 0, 0, 1), 0).get()
+    let net := transfers("pst-test")
+    let id := send(net, Request(url: "ws://127.0.0.1:{localPort(l)}/echo"))
+    assert wsSend(net, id, text: "hi")
+    let c := connection(net, l)
+    var request := ""
+    while not complete(request) do
+        request := "{request}{fromBytes(readBytes(net, c, 1))}"
+    var key := ""
+    for line in split(request, separator: "\r\n") do
+        if startsWith(lowerCase(line), prefix: "sec-websocket-key:") then
+            key := trim(slice(line, 18, stop: byteLen(line)))
+    let accepted := toBase64(sha1("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+    _ := write(
+        c,
+        text: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accepted}\r\n\r\n",
+    ).get()
+    { "hi" as a client sends it: final text frame, masked, 2 bytes. }
+    let frame := readBytes(net, c, 8)
+    assert frame[0] = Byte($81) and frame[1] = Byte($82)
+    var text: List[Byte] := []
+    for i := 0 to 1 do
+        add(var text, Byte(Integer(frame[6 + i]) xor Integer(frame[2 + i])))
+    assert text = bytes("hi")
+    _ := write(c, data: [
+        Byte($81),
+        Byte(2),
+        Byte(Integer('o')),
+        Byte(Integer('k')),
+        Byte($88),
+        Byte(0),
+    ]).get()
+    let done := finish(net)
+    assert length(done) = 1 and done[0].id = id and done[0].code = 0 and done[0].status = 101
+    let got := wsRecv(net, id)
+    assert length(got) = 2 and got[0] = WsMessage(data: bytes("ok"), flags: WsText)
+    assert (got[1].flags and WsClose) <> 0 and wsRecv(net, id) = []
