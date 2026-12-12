@@ -507,7 +507,7 @@ descriptor in the runtime.
 
 ### #113 A negated real literal of type `Real32` is the double's bits
 
-type checker · bug · found 2026-12-12, writing the case for #106 · fixed in COMMIT
+type checker · bug · found 2026-12-12, writing the case for #106 · fixed in 2010b0e
 
 `Real32(-7.0)` is `-0.0`, and so is `let x: Real32 := -7.0`. The checker gives the
 negation `-7.0` the type `Real32`, but never checks the literal `7.0` inside it, which
