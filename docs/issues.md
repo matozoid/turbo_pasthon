@@ -505,6 +505,18 @@ descriptor in the runtime.
 
 ## Closed
 
+### #113 A negated real literal of type `Real32` is the double's bits
+
+type checker · bug · found 2026-12-12, writing the case for #106 · fixed in COMMIT
+
+`Real32(-7.0)` is `-0.0`, and so is `let x: Real32 := -7.0`. The checker gives the
+negation `-7.0` the type `Real32`, but never checks the literal `7.0` inside it, which
+keeps the default type `Real`: the code makes the double `7.0` and flips bit 31 of it,
+which leaves the low 32 bits (a single's) zero but for the sign.
+
+Fix: check the literal under the negation with the negation's type.
+The checker now checks the literal under a negation with the negation's type (`unary` in `Typecheck`), so the emitter writes the single's bits for it. Integer literals are untouched: their negation already gives the value, and checking the bare literal would reject `-128` as an `Int8`. Case `build.real32-negative-literal`.
+
 ### #105 Every write to a list element calls the copy-on-write check
 
 code generator · speed · reported 2026-12-09, from measurements · fixed in 7588151
