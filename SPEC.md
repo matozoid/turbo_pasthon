@@ -453,6 +453,14 @@ All type declarations live in `type` sections and have the form `Name = <type-ex
 | `Char` | Unicode scalar value, 32-bit |
 | `String` | immutable UTF-8 text, refcounted; iterated, not indexed (§4.5.1) |
 
+A value is stored at its type's size: 1 byte for a `Boolean`, an `Int8`, a `UInt8` or an
+enum of at most 256 members; 2 for an `Int16` or a `UInt16`; 4 for an `Int32`, a
+`UInt32`, a `Char` or a `Real32`; 8 for the other numbers. A value held by reference (a
+`String`, record, list, map, set, `ref` or union) takes 8 bytes, the address of its
+block. An alias or a subrange is stored as its type. The elements of a list are stored
+this way, so a `List[Byte]` of a million bytes takes a megabyte; a record's fields and
+a routine's variables still take 8 bytes each.
+
 An integer literal's type is `Integer` unless the expected type is another integer type
 and the value fits. An argument's expected type is its parameter's, once the other
 arguments have fixed any type parameters, and that reaches into a list literal:

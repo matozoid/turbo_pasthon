@@ -72,12 +72,14 @@ const
     Chars = 24
     BytesAt = 32
     Fields = 16
-    { A list block: the header, the element count, the capacity, then the elements. }
+    { A list block: the header, the element count, the capacity, then the elements, each
+      as many bytes as its type takes (`elemSize`). }
     Count = 16
     Cap = 24
     Elems = 32
     { Descriptor layout, then one word per field, 1 if it holds a reference. A list's
-      descriptor has count ListCount and one kind word, for all its elements. DEq is 0,
+      descriptor has count ListCount, the size of an element (1, 2, 4 or 8) as its size,
+      and one kind word, for all its elements. DEq is 0,
       or the distance from the descriptor to the code of the type's equality routine;
       DDrop the same for a routine called with the block in rdi when its last reference
       goes; DName the distance to the type's name, NUL-terminated, for leak reports; DHash
@@ -859,7 +861,7 @@ function listDesc(g: ref Em, t: Type): String
     if not (k in g.descs) then
         var bs: List[Byte] := []
         word(var bs, ListCount)
-        word(var bs, Elems)
+        word(var bs, elemSize(g, arg0(t)))
         word(var bs, length(g.descs))
         word(var bs, 0)
         word(var bs, 0)
@@ -2398,9 +2400,9 @@ procedure forIn(g: ref Em, s: ForIn)
     load(a, Rax, Rbp, disp: items)
     cmpMem(a, Rcx, Rax, disp: Count)
     jcc(a, "ge", label: fin)
-    shlImm(a, Rcx, n: 3)
+    scale(a, Rcx, size: elemSize(g, arg0(t)))
     add(a, Rcx, Rax)
-    load(a, Rax, Rcx, disp: Elems)
+    loadElem(g, Rax, Rcx, disp: Elems, t: arg0(t))
     if mg then
         retain(g)
         load(a, Rdi, Rbp, disp: v)
@@ -2886,7 +2888,7 @@ procedure address(g: ref Em, e: Expr, insert: Boolean := false)
                 mov(a, Rdi, Rax)
                 unique(g)
                 pop(a, Rcx)
-                element(g, Rax, Rcx, span: x.span)
+                element(g, Rax, Rcx, arg0(t), span: x.span)
                 return
         Name(n):
             let sym := refSym(g, n.span)
@@ -2938,7 +2940,7 @@ procedure mapEntry(g: ref Em, e: Index, insert: Boolean)
     lea(a, Rdi, Rax, disp: Fields + 8 * fieldIndex(g, t, "values"))
     unique(g)
     pop(a, Rcx)
-    element(g, Rax, Rcx, span: e.span)
+    element(g, Rax, Rcx, argsOf(t)[1], span: e.span)
 
 { The variable a place is in: `e` without its fields, indexes (and derefs, if
   `throughDeref`) and parentheses. }
@@ -3050,14 +3052,20 @@ procedure storeAt(g: ref Em, place: Expr, t: Type)
     if managed(g, t) then
         load(g.a, Rdi, Rax)
         release(g, Rdi)
-    store(g.a, Rax, disp: 0, src: Rcx)
+    if unparen(place) is Index(_) then  { an element of a list, or a map's value }
+        storeElem(g, Rax, src: Rcx, t: t)
+    else
+        store(g.a, Rax, disp: 0, src: Rcx)
 
 { rax := the value of type `t` at address rax of `place` (owned). }
 procedure loadAt(g: ref Em, place: Expr, t: Type)
     if isCPlace(g, place) then
         loadC(g, t, exprSpan(place))
         return
-    load(g.a, Rax, Rax)
+    if unparen(place) is Index(_) then  { an element of a list, or a map's value }
+        loadElem(g, Rax, Rax, t: t)
+    else
+        load(g.a, Rax, Rax)
     if managed(g, t) then
         retain(g)
 
@@ -3250,9 +3258,9 @@ procedure cArrayLoad(g: ref Em, t: Type, span: Span)
         return
     load(a, Rcx, Rsp, disp: 0)
     load(a, Rdx, Rsp, disp: 8)
-    shlImm(a, Rcx, n: 3)
+    scale(a, Rcx, size: elemSize(g, et))
     add(a, Rdx, Rcx)
-    store(a, Rdx, disp: Elems, src: Rax)
+    storeElem(g, Rdx, disp: Elems, src: Rax, t: et)
     load(a, Rcx, Rsp, disp: 0)
     incR(a, Rcx)
     store(a, Rsp, disp: 0, src: Rcx)
@@ -3279,9 +3287,9 @@ procedure cArrayStore(g: ref Em, t: Type, span: Span)
     jcc(a, "ge", label: done)
     load(a, Rdx, Rsp, disp: 16)
     mov(a, Rax, Rcx)
-    shlImm(a, Rax, n: 3)
+    scale(a, Rax, size: elemSize(g, et))
     add(a, Rax, Rdx)
-    load(a, Rax, Rax, disp: Elems)  { the element, borrowed }
+    loadElem(g, Rax, Rax, disp: Elems, t: et)  { the element, borrowed }
     if managed(g, et) then
         retain(g)  { storeC takes it }
     mov(a, R8, Rax)
@@ -3519,7 +3527,7 @@ procedure eListLit(g: ref Em, x: ListLit, e: Expr)
     callRuntime(g, "rt_list_new")
     for i := length(x.items) - 1 downto 0 do
         pop(a, Rcx)
-        store(a, Rax, disp: Elems + 8 * i, src: Rcx)
+        storeElem(g, Rax, disp: Elems + elemSize(g, arg0(t)) * i, src: Rcx, t: arg0(t))
 
 { `[k: v, ...]`: an empty map, then `put` for each entry, in order. }
 procedure eMapLit(g: ref Em, x: MapLit, e: Expr)
@@ -3624,8 +3632,8 @@ procedure eIndex(g: ref Em, x: Index, e: Expr)
             return
         mov(a, Rcx, Rax)
         pathLoad(g, x.target)
-        element(g, Rax, Rcx, span: x.span)
-        load(a, Rax, Rax)
+        element(g, Rax, Rcx, arg0(t), span: x.span)
+        loadElem(g, Rax, Rax, t: arg0(t))
         if managed(g, arg0(t)) then
             retain(g)
         return
@@ -3638,8 +3646,8 @@ procedure eIndex(g: ref Em, x: Index, e: Expr)
         return
     mov(a, Rcx, Rax)
     load(a, Rax, Rsp)
-    element(g, Rax, Rcx, span: x.span)
-    load(a, Rax, Rax)
+    element(g, Rax, Rcx, arg0(t), span: x.span)
+    loadElem(g, Rax, Rax, t: arg0(t))
     if managed(g, arg0(t)) then
         retain(g)
     drop(g, 1)
@@ -3667,22 +3675,57 @@ procedure mapValue(g: ref Em, x: Index, t: Type)
     mov(a, Rcx, Rax)
     load(a, Rax, Rsp)
     load(a, Rax, Rax, disp: Fields + 8 * fieldIndex(g, t, "values"))
-    element(g, Rax, Rcx, span: x.span)
-    load(a, Rax, Rax)
+    element(g, Rax, Rcx, targs[1], span: x.span)
+    loadElem(g, Rax, Rax, t: targs[1])
     if managed(g, targs[1]) then
         retain(g)
     drop(g, 1)
 
 { rax := the address of element `index` of the list `blk`. A checked build panics
   (P0001) if there is no such element. }
-procedure element(g: ref Em, blk, index: Integer, span: Span)
+procedure element(g: ref Em, blk, index: Integer, t: Type, span: Span)
     let a := g.a
     if g.checked then
         cmpMem(a, index, blk, disp: Count)
         jcc(a, "ae", label: panic(g, "P0001", "index out of bounds", span: span))  { also < 0 }
-    shlImm(a, index, n: 3)
+    scale(a, index, size: elemSize(g, t))
     add(a, index, blk)
     lea(a, Rax, index, disp: Elems)
+
+{ The bytes an element of type `t` takes in a list: its type's size (SPEC §4.1), so 1 for
+  a `Boolean`, a `Byte` or an enum of at most 256 members, 4 for a `Char`, and 8 for a
+  value held by reference. }
+function elemSize(g: ref Em, given: Type): Integer
+    let t := base(g.env, given)  { an alias is its type }
+    if isInt(t) then
+        return intBits(t) div 8
+    if t = booleanT() then
+        return 1
+    if t = charT() or t = real32T() then
+        return 4
+    if kind(g, t) = "enum" then
+        if ordinalRange(g.env, t) is Some(r) then
+            if r.hi < 256 then
+                return 1
+    return 8
+
+{ r := r times `size`, 1, 2, 4 or 8. }
+procedure scale(a: ref Assembler, r, size: Integer)
+    if size = 8 then
+        shlImm(a, r, n: 3)
+    else if size = 4 then
+        shlImm(a, r, n: 2)
+    else if size = 2 then
+        shlImm(a, r, n: 1)
+
+{ dst := the element of type `t` at `from` + `disp`, widened to a word as its type is. }
+procedure loadElem(g: ref Em, dst, from: Integer, disp: Integer := 0, t: Type)
+    loadW(g.a, dst, from, disp: disp, bits: 8 * elemSize(g, t), signed: intSigned(base(g.env, t)))
+
+{ Stores the element `src` of type `t` at `base` + `disp`: its low bytes, as many as it
+  takes. }
+procedure storeElem(g: ref Em, base: Integer, disp: Integer := 0, src: Integer, t: Type)
+    storeW(g.a, base, disp: disp, src: src, bits: 8 * elemSize(g, t))
 
 { Whether `e` is as cheap to compute at each use as to keep: a literal without
   placeholders, a name, or arithmetic on those. }
@@ -5119,7 +5162,7 @@ procedure elementLoad(g: ref Em, e: Expr)
                         return
                     mov(a, Rcx, Rax)
                     pathLoad(g, ix.target)
-                    element(g, Rax, Rcx, span: ix.span)
+                    element(g, Rax, Rcx, typeOfExpr(g, x.target), span: ix.span)
                     load(a, Rax, Rax)
                 else:
                     elementLoad(g, x.target)
@@ -6062,7 +6105,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         pop(a, Rcx)
         let mg := managed(g, arg0(t))
         for i := 0 to count - 1 do  { each element a reference of its own, the last the value's }
-            store(a, Rax, disp: Elems + 8 * i, src: Rcx)
+            storeElem(g, Rax, disp: Elems + elemSize(g, arg0(t)) * i, src: Rcx, t: arg0(t))
             if mg and i < count - 1 then
                 push(a, Rax)
                 mov(a, Rax, Rcx)
@@ -6184,7 +6227,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         mov(a, Rdi, Rax)
         unique(g)
         pop(a, Rcx)
-        element(g, Rax, Rcx, span: c.span)
+        element(g, Rax, Rcx, targ0(g, m), span: c.span)
         if managed(g, targ0(g, m)) then
             load(a, Rdi, Rax)
             storeImm(a, Rax, disp: 0, value: 0)
@@ -6759,6 +6802,51 @@ procedure walk(g: ref Em, block, desc, count, vals, step: Integer)
     xor32(a, step, step)
     label(a, go)
 
+{ Jumps to `target` if the slots `walk` set up are a list's elements that hold no
+  references: `step` 0, and a kind word that isn't Managed. }
+procedure skipPlain(g: ref Em, kinds, step: Integer, target: String)
+    let a := g.a
+    let go := newLabel(a, "k")
+    testR(a, step, step)
+    jcc(a, "ne", label: go)
+    cmpMemImm(a, kinds, disp: 0, value: Managed)
+    jcc(a, "ne", label: target)
+    label(a, go)
+
+{ dst := the bytes of the slot `walk` set up whose kind word is at `kinds`: 8 in a
+  record (`step` 8), a list's element size in a list (`step` 0), from the descriptor
+  the kind word is in. }
+procedure slotWidth(g: ref Em, dst, kinds, step: Integer)
+    let a := g.a
+    let done := newLabel(a, "w")
+    movImm(a, dst, value: 8)
+    testR(a, step, step)
+    jcc(a, "ne", label: done)
+    load(a, dst, kinds, disp: DSize - DKinds)
+    label(a, done)
+
+{ dst := the `width` bytes (1, 2, 4 or 8) at `src`, zero-extended. }
+procedure loadWidth(g: ref Em, dst, src, width: Integer)
+    let a := g.a
+    let l := labels(a, "w", 4)
+    cmpImm(a, width, value: 8)
+    jcc(a, "e", label: l[0])
+    cmpImm(a, width, value: 4)
+    jcc(a, "e", label: l[1])
+    cmpImm(a, width, value: 2)
+    jcc(a, "e", label: l[2])
+    loadW(a, dst, src, disp: 0, bits: 8, signed: false)
+    jmp(a, l[3])
+    label(a, l[2])
+    loadW(a, dst, src, disp: 0, bits: 16, signed: false)
+    jmp(a, l[3])
+    label(a, l[1])
+    loadW(a, dst, src, disp: 0, bits: 32, signed: false)
+    jmp(a, l[3])
+    label(a, l[0])
+    load(a, dst, src)
+    label(a, l[3])
+
 { Drops a reference to the block rdi (if not 0). With the last one, runs its drop
   routine, if it has one, releases the references its fields (or elements) hold and
   frees it. Preserves registers.
@@ -6819,6 +6907,7 @@ procedure rtRelease(g: ref Em)
     load(a, Rdx, Rsi, disp: Desc)
     label(a, kept)
     walk(g, Rsi, Rdx, Rcx, R8, R9)
+    skipPlain(g, Rdx, R9, target: free)
     label(a, loop)  { rcx slots left; rdx their kinds, r8 their values }
     testR(a, Rcx, Rcx)
     jcc(a, "e", label: free)
@@ -6880,8 +6969,9 @@ procedure rtListNew(g: ref Em)
     let a := g.a
     push(a, Rdi)
     push(a, Rsi)
+    load(a, Rcx, Rdi, disp: DSize)  { the element size }
     mov(a, Rdi, Rsi)
-    shlImm(a, Rdi, n: 3)
+    imul(a, Rdi, Rcx)
     addImm(a, Rdi, value: Elems)
     callRuntime(g, "rt_alloc")
     pop(a, Rsi)
@@ -6903,12 +6993,14 @@ procedure rtListResize(g: ref Em)
     let shrink := l[2]
     let loop := l[3]
     let done := l[4]
-    let saved := [Rbx, R12, R13, R14]
+    let saved := [Rbx, R12, R13, R14, R15]
     pushAll(a, saved)
     mov(a, Rbx, Rdi)  { the variable }
     mov(a, R12, Rsi)  { the new length }
     unique(g)
     mov(a, R13, Rax)  { the list }
+    load(a, R15, R13, disp: Desc)
+    load(a, R15, R15, disp: DSize)  { the element size }
     load(a, Rcx, R13, disp: Cap)
     cmp(a, R12, Rcx)
     jcc(a, "le", label: fits)
@@ -6920,10 +7012,10 @@ procedure rtListResize(g: ref Em)
     label(a, big)  { r14 := max(2 * cap, length) }
     mov(a, Rdi, R13)
     mov(a, Rsi, R14)
-    shlImm(a, Rsi, n: 3)
+    imul(a, Rsi, R15)
     addImm(a, Rsi, value: Elems)
     mov(a, Rdx, Rcx)
-    shlImm(a, Rdx, n: 3)
+    imul(a, Rdx, R15)
     addImm(a, Rdx, value: Elems)
     if g.checked then
         addImm(a, Rdi, value: -Prefix)
@@ -6946,12 +7038,12 @@ procedure rtListResize(g: ref Em)
     cmp(a, R12, Rcx)
     jcc(a, "l", label: shrink)
     mov(a, Rdi, Rcx)  { zero the new elements }
-    shlImm(a, Rdi, n: 3)
+    imul(a, Rdi, R15)
     add(a, Rdi, R13)
     addImm(a, Rdi, value: Elems)
     mov(a, Rdx, R12)
     sub(a, Rdx, Rcx)
-    shlImm(a, Rdx, n: 3)
+    imul(a, Rdx, R15)
     xor32(a, Rsi, Rsi)
     ccall(g, "memset")
     jmp(a, done)
@@ -7014,12 +7106,15 @@ procedure rtUnique(g: ref Em)
     lea(a, Rdi, R13, disp: Count)
     lea(a, Rsi, R12, disp: Count)
     load(a, Rdx, R12, disp: Count)
-    shlImm(a, Rdx, n: 3)
+    load(a, Rcx, R12, disp: Desc)
+    load(a, Rcx, Rcx, disp: DSize)
+    imul(a, Rdx, Rcx)
     addImm(a, Rdx, value: Elems - Count)
     ccall(g, "memcpy")
     label(a, copied)
     load(a, Rdx, R13, disp: Desc)
     walk(g, R13, Rdx, Rcx, R8, R9)
+    skipPlain(g, Rdx, R9, target: done)
     label(a, loop)  { the copy holds new references to what the slots refer to }
     testR(a, Rcx, Rcx)
     jcc(a, "e", label: done)
@@ -7106,8 +7201,9 @@ procedure rtEq(g: ref Em)
     label(a, loop)  { r14 slots left; r13 their kinds; rbx, r12 the two values }
     testR(a, R14, R14)
     jcc(a, "e", label: yes)
-    load(a, Rdi, Rbx)
-    load(a, Rsi, R12)
+    slotWidth(g, Rdx, R13, R15)
+    loadWidth(g, Rdi, Rbx, Rdx)
+    loadWidth(g, Rsi, R12, Rdx)
     load(a, Rax, R13)
     cmpImm(a, Rax, value: 2)
     jcc(a, "e", label: real)
@@ -7154,8 +7250,9 @@ procedure rtEq(g: ref Em)
     cmp(a, Rdi, Rsi)
     jcc(a, "ne", label: no)
     label(a, nxt)
-    addImm(a, Rbx, value: 8)
-    addImm(a, R12, value: 8)
+    slotWidth(g, Rdx, R13, R15)
+    add(a, Rbx, Rdx)
+    add(a, R12, Rdx)
     add(a, R13, R15)
     decR(a, R14)
     jmp(a, loop)
@@ -7211,7 +7308,8 @@ procedure rtHash(g: ref Em)
     label(a, loop)  { r12 slots left; r13 their kinds; r14 their values }
     testR(a, R12, R12)
     jcc(a, "e", label: done)
-    load(a, Rax, R14)
+    slotWidth(g, Rdx, R13, R15)
+    loadWidth(g, Rax, R14, Rdx)
     cmpMemImm(a, R13, disp: 0, value: Managed)
     jcc(a, "ne", label: plain)
     mov(a, Rdi, Rax)
@@ -7220,8 +7318,9 @@ procedure rtHash(g: ref Em)
     xorR(a, Rbx, Rax)
     movImm(a, R11, value: FnvPrime)
     imul(a, Rbx, R11)
+    slotWidth(g, Rdx, R13, R15)
+    add(a, R14, Rdx)
     add(a, R13, R15)
-    addImm(a, R14, value: 8)
     decR(a, R12)
     jmp(a, loop)
     label(a, done)
@@ -7423,8 +7522,8 @@ procedure rtGrow(g: ref Em)
     ret(a)
 
 { `dst` := the size of the block at `block` (not 0): a string's header and bytes with
-  the NUL after them, a list's header and capacity, or the descriptor's size. `dst` may
-  be `block`. Uses rdx. }
+  the NUL after them, a list's header and capacity times its element size, or the
+  descriptor's size. `dst` may be `block`. Uses rdx. }
 procedure blockSize(g: ref Em, dst, block: Integer)
     let a := g.a
     let l := labels(a, "bs", 3)
@@ -7444,7 +7543,8 @@ procedure blockSize(g: ref Em, dst, block: Integer)
     jmp(a, done)
     label(a, lst)
     load(a, dst, block, disp: Cap)
-    shlImm(a, dst, n: 3)
+    load(a, Rdx, Rdx, disp: DSize)
+    imul(a, dst, Rdx)
     addImm(a, dst, value: Elems)
     label(a, done)
 

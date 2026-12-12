@@ -479,9 +479,11 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 `CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
 `Sources` uses it.
 
+## Closed
+
 ### #106 A list element takes 8 bytes, whatever its type
 
-code generator · speed · reported 2026-12-09, from measurements; rewritten 2026-12-12
+code generator · speed · reported 2026-12-09, from measurements; rewritten 2026-12-12 · fixed in COMMIT
 
 A `List[Boolean]`, `List[Byte]` or `List[Char]` stores each element in 8 bytes. The
 sieve over 20 million entries needs 160 MB where C needs 20 MB, and its loop is now the
@@ -502,8 +504,7 @@ Indexing, `add`, slicing, the runtime's list routines (making, growing, copying 
 releasing a list), generic code over lists and the C interop for `List[Byte]` all
 change. The element size comes from the list's type where code is emitted, and from its
 descriptor in the runtime.
-
-## Closed
+A list element takes its type's size (`elemSize` in `Emit`, of the type an alias or subrange stands for): indexing scales by it and loads and stores that many bytes, widened as the type is signed or not; so do `for`, list literals, `filled`, map values, `C` arrays, and `var` and `inc` on an element (their places are copied in and back, SPEC §6.3). A list's descriptor holds the size where a record's holds the block's, and the runtime reads it there to make, grow, copy and free lists; `=` and hashing load each slot at its width. Freeing or copying a list of values that hold no references no longer walks its elements. Nothing outside the compiler changed: the std units and libraries move bytes between lists and C one element at a time. SPEC §4.1 states the rule. The sieve: 1.45 s and 158 MB to 0.97 s and 21 MB (gcc `-O0`: 0.65 s); n-body unchanged; the compiler building itself, built `--unchecked`: 211 MB to 167 MB. Built checked, its peak grows (316 to 351 MB): the quarantine of freed blocks holds 64 MB of them counted without malloc's overhead per block, and the blocks are now smaller and more. Found writing the case: #113. Case `build.list-element-sizes`: lists of each size through each operation, aliases and subranges, checked, unchecked and under valgrind.
 
 ### #113 A negated real literal of type `Real32` is the double's bits
 
