@@ -315,19 +315,6 @@ loops. Both need knowledge of the whole routine, which is the kind of pass §1 l
 out; they would need a decision first. Measure with #82's benchmark and the compiler's
 own build time, and keep an improvement only where it is clearly simpler or faster.
 
-### #87 After the release after v0.10: `argv` in `Env`, and `OS` goes
-
-library · reported 2026-12-07, from #74
-
-`Env.args` calls `OS.arguments`, because the `argv` built-in is still declared in `OS`:
-the compiler uses `Env`, and the release that builds it knows `argv` only in a unit
-named `OS`. Once a release has #74: declare `argv` in `Env` (`external "pst"`), let
-`Emit` know it there (`u = "Env"`), and delete `OS`.
-
-Step 1 is done: `Emit` knows `argv` in `Env` as well as in `OS`. v0.10 didn't, because
-#74 left `Emit` alone, so `Env` can't declare it until a release has step 1. Step 2,
-after that release: declare `argv` in `Env`, drop `OS` from `Emit` and delete the unit.
-
 ### #88 After the release after v0.10: `byteLen` becomes `byteLength`
 
 library · reported 2026-12-07, from #79
@@ -462,6 +449,20 @@ more and wrote it itself:
   least `parseReal` could accept `".5"` and `"5."`, which C's `strtod` does.
 
 ## Closed
+
+### #87 After the release after v0.10: `argv` in `Env`, and `OS` goes
+
+library · reported 2026-12-07, from #74 · fixed in COMMIT
+
+`Env.args` calls `OS.arguments`, because the `argv` built-in is still declared in `OS`:
+the compiler uses `Env`, and the release that builds it knows `argv` only in a unit
+named `OS`. Once a release has #74: declare `argv` in `Env` (`external "pst"`), let
+`Emit` know it there (`u = "Env"`), and delete `OS`.
+
+Step 1 is done: `Emit` knows `argv` in `Env` as well as in `OS`. v0.10 didn't, because
+#74 left `Emit` alone, so `Env` can't declare it until a release has step 1. Step 2,
+after that release: declare `argv` in `Env`, drop `OS` from `Emit` and delete the unit.
+Step 2 done after v0.11: Env declares `argv` itself and `args` reads it, Emit knows it only in Env, and OS is deleted.
 
 ### #101 A monotonic clock in milliseconds
 
