@@ -479,19 +479,29 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 `CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
 `Sources` uses it.
 
-### #106 Every list element takes 8 bytes, a `Boolean` or a `Byte` too
+### #106 A list element takes 8 bytes, whatever its type
 
-code generator · speed · reported 2026-12-09, from measurements
+code generator · speed · reported 2026-12-09, from measurements; rewritten 2026-12-12
 
 A `List[Boolean]`, `List[Byte]` or `List[Char]` stores each element in 8 bytes. The
-sieve over 20 million entries needs 158 MB where C needs 21 MB, and waits on memory:
-1.8 s against 0.85 s for gcc `-O0`. `List[Byte]` is what `Binary`, `Zlib`, `Encoding`
-and file reading use for data, so they move 8× the memory they need.
+sieve over 20 million entries needs 160 MB where C needs 20 MB, and its loop is now the
+store, waiting on memory: 1.45 s against 0.65 s for gcc `-O0`. `List[Byte]` is what
+`Binary`, `Zlib`, `Encoding` and file reading use for data, so they move 8× the memory
+they need.
 
-Fix: store elements of the small types at their own size (1 byte for `Boolean`, `Byte`,
-`Int8`; 2, 4 for the others), with the element size in the list's header or known from
-its type. This is the largest of #102–#106: indexing, `add`, slicing, the list routines
-in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
+Decided with the user: a general rule, in SPEC, that a value is stored at its type's own
+size: 1 byte for `Boolean`, `Byte`, `UInt8`, `Int8` and an enum of at most 256 values; 2
+for `Int16` and `UInt16`; 4 for `Int32`, `UInt32`, `Char` and `Real32`; 8 for
+`Integer`, `UInt64`, `Real` and every value held by reference (`String`, records,
+lists, maps, `ref`, unions), which stay a pointer to their counted block. #106 applies
+it to list elements. Record fields and the entries of maps and sets follow it later, in
+issues of their own, if a measurement shows they need it; records stored inside a list
+instead of by reference are a different change.
+
+Indexing, `add`, slicing, the runtime's list routines (making, growing, copying and
+releasing a list), generic code over lists and the C interop for `List[Byte]` all
+change. The element size comes from the list's type where code is emitted, and from its
+descriptor in the runtime.
 
 ## Closed
 
