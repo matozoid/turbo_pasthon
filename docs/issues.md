@@ -479,19 +479,6 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 `CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
 `Sources` uses it.
 
-### #105 Every write to a list element calls the copy-on-write check
-
-code generator · speed · reported 2026-12-09, from measurements
-
-`xs[i] := v` calls `rt_unique` (to copy the list if it is shared) before every store,
-also in a loop where the list is known to be the only copy after the first write. In the
-sieve (20 million entries, `composite[j] := true` in the inner loop) this call is most of
-the loop's work, apart from memory.
-
-Fix: emit the check inline: compare the list's count with 1 and fall through when it
-is, calling `rt_unique` only for a shared list. In the common case this is two
-instructions instead of a call.
-
 ### #106 Every list element takes 8 bytes, a `Boolean` or a `Byte` too
 
 code generator · speed · reported 2026-12-09, from measurements
@@ -507,6 +494,20 @@ its type. This is the largest of #102–#106: indexing, `add`, slicing, the list
 in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
 
 ## Closed
+
+### #105 Every write to a list element calls the copy-on-write check
+
+code generator · speed · reported 2026-12-09, from measurements · fixed in COMMIT
+
+`xs[i] := v` calls `rt_unique` (to copy the list if it is shared) before every store,
+also in a loop where the list is known to be the only copy after the first write. In the
+sieve (20 million entries, `composite[j] := true` in the inner loop) this call is most of
+the loop's work, apart from memory.
+
+Fix: emit the check inline: compare the list's count with 1 and fall through when it
+is, calling `rt_unique` only for a shared list. In the common case this is two
+instructions instead of a call.
+Every write that needed a block of its own called `rt_unique`; now `unique` in `Emit` compares the block's count with 1 where it writes, and calls `rt_unique` only for a shared block: a load, a compare and a jump in the common case. All eight places that called it do this (list elements, record fields, map values, a list's length). n-body: 4.01 s to 3.46 s. The sieve: 1.51 s to 1.45 s only, because its loop is now the store itself, missing the cache over 160 MB of 8-byte `Boolean`s: that is #106. Case `build.copy-on-write`: lists, records, maps, fields of elements and nested lists, shared and not, checked, unchecked and under valgrind.
 
 ### #104 Math functions that x86-64 has an instruction for are calls
 
