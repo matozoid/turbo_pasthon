@@ -497,7 +497,7 @@ in the runtime, generic code over lists and the C interop for `List[Byte]` all c
 
 ### #105 Every write to a list element calls the copy-on-write check
 
-code generator · speed · reported 2026-12-09, from measurements · fixed in COMMIT
+code generator · speed · reported 2026-12-09, from measurements · fixed in 7588151
 
 `xs[i] := v` calls `rt_unique` (to copy the list if it is shared) before every store,
 also in a loop where the list is known to be the only copy after the first write. In the
