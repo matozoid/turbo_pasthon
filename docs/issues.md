@@ -465,7 +465,7 @@ more and wrote it itself:
 
 ### #101 A monotonic clock in milliseconds
 
-library · request · reported 2026-12-08 by did · fixed in COMMIT
+library · request · reported 2026-12-08 by did · fixed in 388f2c6
 
 Timing animations, debouncing and time-outs needs "milliseconds since some fixed point"
 from a clock that doesn't jump. did defines
