@@ -66,7 +66,7 @@ reference; `pst query explain CODE` explains an error code.
 ## Values
 
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
-  literal brace). `length` doesn't take a String: use `charCount` (characters) or `byteLen`.
+  literal brace). `length` doesn't take a String: use `charCount` (characters) or `byteLength`.
   To search, use `find(s, sub: "x")` from `Strings`, not `in`. Pad with zeros as
   `{cents:02}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
   lines: `"""` ends its line, and the closing `"""` on its own line says how much

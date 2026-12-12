@@ -315,32 +315,6 @@ loops. Both need knowledge of the whole routine, which is the kind of pass §1 l
 out; they would need a decision first. Measure with #82's benchmark and the compiler's
 own build time, and keep an improvement only where it is clearly simpler or faster.
 
-### #88 After the release after v0.10: `byteLen` becomes `byteLength`
-
-library · reported 2026-12-07, from #79
-
-The naming rules of SPEC §2.5 (#79) were applied to every unit but those the compiler
-uses, which the release that builds it must still know by their old names: `Strings`,
-`Json`, `IO`, `Files`, `Net`'s reading. Once a release has #79, rename, in the compiler
-too, and with `Emit`'s intrinsics (`byteLen`):
-
-- `Strings`: `byteLen` → `byteLength`, `parseInt` → `parseInteger`, `sep:` →
-  `separator:` in `split` and `join` (as in `Csv`), and `hexStr`/`binStr` → `hexText`
-  and `binaryText` (`Encoding.toHex` is for bytes); `pos` → `find`.
-- `Json`: `toText` → `toString`, `JBool` → `JBoolean`, byte offsets in its errors.
-- Reading: `read` gives bytes and `readText` text in every unit; `readAll` gives all of
-  the text and `readAllBytes` all of the bytes (`Files.readBytes` and `Net.readAll` today;
-  `IO.read(count)` reads text, `Binary.readBytes(count)` keeps its count).
-
-Done after v0.10, in std, lib, the compiler, the tools, the examples, the tests and SPEC:
-`parseInteger`, `find`, `separator:`, `hexText`, `binaryText`, `Json.toString`,
-`JBoolean`, `Json`'s errors in byte offsets, and `Files.readAllBytes`. Reading needed no
-other change: `Net` has `read` (bytes), `readText` and `readAll` (text) already. These
-are plain routines, which the seed compiles from this checkout's std, so one step was
-enough. `byteLen` isn't: `Emit` recognizes it by name. Step 1 is done: `Emit` knows
-`byteLength` too. Step 2, after a release that has step 1: rename `byteLen` in
-`Strings`, `System` and everywhere, and drop the old name from `Emit`.
-
 ### #89 Reflection, phase 2: what phase 1 showed the language needs
 
 language · request · from #33, 2026-12-08
@@ -449,6 +423,33 @@ more and wrote it itself:
   least `parseReal` could accept `".5"` and `"5."`, which C's `strtod` does.
 
 ## Closed
+
+### #88 After the release after v0.10: `byteLen` becomes `byteLength`
+
+library · reported 2026-12-07, from #79 · fixed in COMMIT
+
+The naming rules of SPEC §2.5 (#79) were applied to every unit but those the compiler
+uses, which the release that builds it must still know by their old names: `Strings`,
+`Json`, `IO`, `Files`, `Net`'s reading. Once a release has #79, rename, in the compiler
+too, and with `Emit`'s intrinsics (`byteLen`):
+
+- `Strings`: `byteLen` → `byteLength`, `parseInt` → `parseInteger`, `sep:` →
+  `separator:` in `split` and `join` (as in `Csv`), and `hexStr`/`binStr` → `hexText`
+  and `binaryText` (`Encoding.toHex` is for bytes); `pos` → `find`.
+- `Json`: `toText` → `toString`, `JBool` → `JBoolean`, byte offsets in its errors.
+- Reading: `read` gives bytes and `readText` text in every unit; `readAll` gives all of
+  the text and `readAllBytes` all of the bytes (`Files.readBytes` and `Net.readAll` today;
+  `IO.read(count)` reads text, `Binary.readBytes(count)` keeps its count).
+
+Done after v0.10, in std, lib, the compiler, the tools, the examples, the tests and SPEC:
+`parseInteger`, `find`, `separator:`, `hexText`, `binaryText`, `Json.toString`,
+`JBoolean`, `Json`'s errors in byte offsets, and `Files.readAllBytes`. Reading needed no
+other change: `Net` has `read` (bytes), `readText` and `readAll` (text) already. These
+are plain routines, which the seed compiles from this checkout's std, so one step was
+enough. `byteLen` isn't: `Emit` recognizes it by name. Step 1 is done: `Emit` knows
+`byteLength` too. Step 2, after a release that has step 1: rename `byteLen` in
+`Strings`, `System` and everywhere, and drop the old name from `Emit`.
+Step 2 done after v0.11: `byteLen` is `byteLength` in Strings, System, the compiler, std, lib, the tools, the tests and SPEC, and Emit knows only the new name. Programs that call `byteLen` (did, tweedehands-zoeker) rename it.
 
 ### #87 After the release after v0.10: `argv` in `Env`, and `OS` goes
 
