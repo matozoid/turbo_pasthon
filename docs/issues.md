@@ -426,7 +426,7 @@ more and wrote it itself:
 
 ### #88 After the release after v0.10: `byteLen` becomes `byteLength`
 
-library · reported 2026-12-07, from #79 · fixed in COMMIT
+library · reported 2026-12-07, from #79 · fixed in f86acee
 
 The naming rules of SPEC §2.5 (#79) were applied to every unit but those the compiler
 uses, which the release that builds it must still know by their old names: `Strings`,
