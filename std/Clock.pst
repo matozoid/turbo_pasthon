@@ -6,11 +6,28 @@ unit Clock
 
 uses C, Strings, LibC, Files, Env, Time
 
+const
+    { `clock_gettime`'s clocks: the time of day, and one that only goes forward. }
+    RealTime = 0
+    Monotonic = 1
+
 { The current time from the system's real-time clock. }
 export unsafe function now(): Instant
     var ts := Timespec(sec: 0, nsec: 0)
-    _ := clockGettime(0, ts: addr(var ts))
+    _ := clockGettime(CInt(RealTime), ts: addr(var ts))
     return ofEpochSecond(Integer(ts.sec), nanos: Integer(ts.nsec))
+
+{ Milliseconds on the monotonic clock: counted from a fixed point (on Linux, the system's
+  start, without the time it was suspended), and never set back or forward as the time of
+  day can be. For timing, time-outs and animations; `now` is for dates. }
+export unsafe function monotonicMillis(): Integer
+    return monotonicNanos() div 1_000_000
+
+{ Nanoseconds on the monotonic clock (`monotonicMillis`). }
+export unsafe function monotonicNanos(): Integer
+    var ts := Timespec(sec: 0, nsec: 0)
+    _ := clockGettime(CInt(Monotonic), ts: addr(var ts))
+    return Integer(ts.sec) * 1_000_000_000 + Integer(ts.nsec)
 
 { The directory with the tzdata files: `TZDIR`, or `/usr/share/zoneinfo`. }
 function zoneDir(): String
@@ -96,6 +113,15 @@ test "the clock"
     assert now() > i
     let epoch := inZone(ofEpochSecond(0), z: utc())
     assert name(Time.zone(now(utc()))) = "UTC" and now(utc()) > epoch
+
+test "the monotonic clock"
+    let nanos := monotonicNanos()
+    let millis := monotonicMillis()
+    assert nanos > 0 and millis >= nanos div 1_000_000
+    var later := monotonicNanos()
+    while later = nanos do
+        later := monotonicNanos()
+    assert later > nanos and monotonicMillis() >= millis
 
 test "tzdata zones"
     let ams := zone("Europe/Amsterdam").get()

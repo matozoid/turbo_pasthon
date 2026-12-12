@@ -461,9 +461,11 @@ more and wrote it itself:
   This one may belong in a unit for porting JavaScript rather than in `Strings`; at
   least `parseReal` could accept `".5"` and `"5."`, which C's `strtod` does.
 
+## Closed
+
 ### #101 A monotonic clock in milliseconds
 
-library · request · reported 2026-12-08 by did
+library · request · reported 2026-12-08 by did · fixed in COMMIT
 
 Timing animations, debouncing and time-outs needs "milliseconds since some fixed point"
 from a clock that doesn't jump. did defines
@@ -478,8 +480,7 @@ Asked for: `Clock.monotonicMillis(): Integer` (and perhaps nanoseconds) on
 Note: `Sources` has this function already, unexported (`clock()`, milliseconds on
 `CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
 `Sources` uses it.
-
-## Closed
+`Clock.monotonicMillis()` and `Clock.monotonicNanos()`, on `clock_gettime(CLOCK_MONOTONIC)`: an `Integer` counted from a fixed point (on Linux the system's start, without suspended time), never set back or forward. `Sources` and `Net` each had their own copy of the millisecond one, unexported (`clock`, `nowMillis`); both use `Clock`'s now. No `Stopwatch` or `Deadline` type: a difference of two `Integer`s is all the uses in did need. SPEC §14's `Clock` row names them; test "the monotonic clock" in `Clock`. did can replace its seven `toEpochMilli(Clock.now())` functions with `Clock.monotonicMillis()`.
 
 ### #106 A list element takes 8 bytes, whatever its type
 

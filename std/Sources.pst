@@ -17,7 +17,7 @@ unit Sources
   made anew for each wait, as what it waits on changes from one call to the next; its
   `poll` then never blocks. `wait` is one `poll` call of libc's. }
 
-uses C, LibC
+uses C, LibC, Clock
 
 type
     { What to wait for: descriptors, each for reading, writing or both, and a time on
@@ -37,15 +37,9 @@ const
     PollTrouble = 8 + 16 + 32
     EIntr = 4
 
-{ Milliseconds on the monotonic clock. }
-unsafe function clock(): Integer
-    var ts := Timespec(sec: 0, nsec: 0)
-    _ := clockGettime(1, ts: addr(var ts))
-    return Integer(ts.sec) * 1000 + Integer(ts.nsec) div 1_000_000
-
 { Ready `milliseconds` after it is made (at once for 0 or less). }
 export function after(milliseconds: Integer): Source
-    return Source(fds: [], events: [], deadline: clock() + max(milliseconds, 0))
+    return Source(fds: [], events: [], deadline: monotonicMillis() + max(milliseconds, 0))
 
 { Ready when one of `fds` can be read without blocking, or is at its end. }
 export function readable(fds: List[Integer]): Source
@@ -69,7 +63,7 @@ export function nothing(): Source
 export function within(s: Source, milliseconds: Integer): Source
     if milliseconds < 0 then
         return s
-    let due := clock() + milliseconds
+    let due := monotonicMillis() + milliseconds
     if s.deadline < 0 or due < s.deadline then
         s.deadline := due
     return s
@@ -111,7 +105,7 @@ export unsafe function wait(sources: List[Source]): List[Integer]
     var ready: List[Integer] := []
     while length(ready) = 0 do
         var timeout := -1
-        let now := clock()
+        let now := monotonicMillis()
         for s in sources do
             if s.deadline >= 0 then
                 let left := max(s.deadline - now, 0)
@@ -121,7 +115,7 @@ export unsafe function wait(sources: List[Source]): List[Integer]
         if r < 0 and Integer(deref(errnoLocation())) <> EIntr then
             free(block)
             assert false, "poll failed"
-        let after := clock()
+        let after := monotonicMillis()
         k := 0
         for j := 0 to length(sources) - 1 do
             let s := sources[j]
@@ -137,9 +131,9 @@ export unsafe function wait(sources: List[Source]): List[Integer]
     return ready
 
 test "a time is ready when it has come"
-    let start := clock()
+    let start := monotonicMillis()
     assert wait([after(30)]) = [0]
-    assert clock() - start >= 30
+    assert monotonicMillis() - start >= 30
     assert wait([after(0)]) = [0] and wait([after(-5)]) = [0]
 
 test "the earliest time wins, and later ones aren't ready"
@@ -187,4 +181,4 @@ test "a closed end is ready, for the read to see the end"
 test "anyOf takes the earliest time and every descriptor"
     let s := anyOf([after(5000), after(20), readable([3, 4])])
     assert s.fds = [3, 4] and s.events = [PollIn, PollIn]
-    assert s.deadline <= clock() + 20
+    assert s.deadline <= monotonicMillis() + 20
