@@ -506,6 +506,16 @@ change. The element size comes from the list's type where code is emitted, and f
 descriptor in the runtime.
 A list element takes its type's size (`elemSize` in `Emit`, of the type an alias or subrange stands for): indexing scales by it and loads and stores that many bytes, widened as the type is signed or not; so do `for`, list literals, `filled`, map values, `C` arrays, and `var` and `inc` on an element (their places are copied in and back, SPEC §6.3). A list's descriptor holds the size where a record's holds the block's, and the runtime reads it there to make, grow, copy and free lists; `=` and hashing load each slot at its width. Freeing or copying a list of values that hold no references no longer walks its elements. Nothing outside the compiler changed: the std units and libraries move bytes between lists and C one element at a time. SPEC §4.1 states the rule. The sieve: 1.45 s and 158 MB to 0.97 s and 21 MB (gcc `-O0`: 0.65 s); n-body unchanged; the compiler building itself, built `--unchecked`: 211 MB to 167 MB. Built checked, its peak grows (316 to 351 MB): the quarantine of freed blocks holds 64 MB of them counted without malloc's overhead per block, and the blocks are now smaller and more. Found writing the case: #113. Case `build.list-element-sizes`: lists of each size through each operation, aliases and subranges, checked, unchecked and under valgrind.
 
+Measured afterwards (2026-12-12), against the compiler before #106: `=` and hashing had
+become 32% slower on records and lists of `Integer`s (unchecked), because each slot
+found its width. They are back to the 8-byte loops; only a list of elements smaller
+than 8 bytes takes its own path, decided once per call: `=` is a `memcmp` of the
+elements (a `Real32`'s are compared as numbers), the hash is over their bytes (no list
+of reals is `Hashable`). Now the same instructions run as before (8.60 against 8.62
+billion), with 5% more cycles unchecked and none checked, which is code layout, not
+work. 50 MB of bytes written, read, compressed and decompressed with `Zlib`: 3.84 s and
+1.18 GB to 2.92 s and 149 MB.
+
 ### #113 A negated real literal of type `Real32` is the double's bits
 
 type checker · bug · found 2026-12-12, writing the case for #106 · fixed in 2010b0e
