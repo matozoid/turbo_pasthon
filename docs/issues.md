@@ -510,7 +510,7 @@ in the runtime, generic code over lists and the C interop for `List[Byte]` all c
 
 ### #104 Math functions that x86-64 has an instruction for are calls
 
-code generator · speed · reported 2026-12-09, from measurements · fixed in COMMIT
+code generator · speed · reported 2026-12-09, from measurements · fixed in a90e925
 
 Several of the Real functions in `Math` and `System` are calls although x86-64 does
 them in one or two instructions:
