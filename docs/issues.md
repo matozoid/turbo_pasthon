@@ -452,7 +452,7 @@ more and wrote it itself:
 
 ### #87 After the release after v0.10: `argv` in `Env`, and `OS` goes
 
-library · reported 2026-12-07, from #74 · fixed in COMMIT
+library · reported 2026-12-07, from #74 · fixed in c3566ce
 
 `Env.args` calls `OS.arguments`, because the `argv` built-in is still declared in `OS`:
 the compiler uses `Env`, and the release that builds it knows `argv` only in a unit
