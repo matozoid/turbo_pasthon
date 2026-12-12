@@ -483,7 +483,7 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 
 ### #106 A list element takes 8 bytes, whatever its type
 
-code generator · speed · reported 2026-12-09, from measurements; rewritten 2026-12-12 · fixed in COMMIT
+code generator · speed · reported 2026-12-09, from measurements; rewritten 2026-12-12 · fixed in 9bf2923
 
 A `List[Boolean]`, `List[Byte]` or `List[Char]` stores each element in 8 bytes. The
 sieve over 20 million entries needs 160 MB where C needs 20 MB, and its loop is now the
