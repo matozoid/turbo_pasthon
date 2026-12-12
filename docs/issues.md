@@ -479,19 +479,6 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 `CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
 `Sources` uses it.
 
-### #103 Reading a field of a list element retains and releases the whole record
-
-code generator · speed · reported 2026-12-09, from measurements
-
-`bodies[i].x`, with `bodies: List[Body]`, loads the record, increments its count, reads
-the field, and then calls `rt_release` on the record. In n-body, which only reads and
-writes the fields of five records in a list, `rt_release` takes 23% of the time and the
-program runs 3.2× as long as gcc `-O0` (6.4 s against 2.0 s).
-
-Fix: a field read from a place (an element, a field of a field, a `ref`'s target) borrows
-the record: it reads the field through the place without counting a reference, and
-retains only the field's value if that is refcounted.
-
 ### #104 Math functions that x86-64 has an instruction for are calls
 
 code generator · speed · reported 2026-12-09, from measurements
@@ -557,6 +544,20 @@ its type. This is the largest of #102–#106: indexing, `add`, slicing, the list
 in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
 
 ## Closed
+
+### #103 Reading a field of a list element retains and releases the whole record
+
+code generator · speed · reported 2026-12-09, from measurements · fixed in COMMIT
+
+`bodies[i].x`, with `bodies: List[Body]`, loads the record, increments its count, reads
+the field, and then calls `rt_release` on the record. In n-body, which only reads and
+writes the fields of five records in a list, `rt_release` takes 23% of the time and the
+program runs 3.2× as long as gcc `-O0` (6.4 s against 2.0 s).
+
+Fix: a field read from a place (an element, a field of a field, a `ref`'s target) borrows
+the record: it reads the field through the place without counting a reference, and
+retains only the field's value if that is refcounted.
+A field of `xs[i]`, or a field of such a field, is read borrowed when `xs` is a path that computing `i` can't change: `isElementPath` and `elementLoad` in `Emit`, by the rule `eIndex` already used for `xs[i]` itself (`steadyPath`). Only the field read is retained, when it is counted. n-body went from 6.81 s to 4.15 s, with the same output, and `rt_release` from 23% of its time to 0.2%; what is left over gcc `-O0`'s 2.0 s is mostly `rt_unique` on writes (#105) and `sqrt` as a call (#104). An index that changes the list, as `xs[grow(var xs)]`, still retains the element. Case `build.element-fields`: counted fields kept after the list goes, a `ref` element, nested records, such an index, out of bounds; under valgrind too.
 
 ### #102 Division and `mod` by a constant use a divide instruction
 

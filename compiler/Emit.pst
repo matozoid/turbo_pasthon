@@ -3457,6 +3457,13 @@ procedure eFieldAccess(g: ref Em, x: FieldAccess, e: Expr)
         if managed(g, typeOfExpr(g, e)) then
             retain(g)
         return
+    if isElementPath(g, e) then  { the same through an element of a list }
+        elementLoad(g, e)
+        if g.bad then
+            return
+        if managed(g, typeOfExpr(g, e)) then
+            retain(g)
+        return
     if transparent(g, t) and not boxed then
         expr(g, x.target)  { the record is its field }
         return
@@ -5064,6 +5071,55 @@ function isPath(g: ref Em, e: Expr, throughRefs: Boolean): Boolean
             return isPath(g, x.target, throughRefs: throughRefs)
         else:
             return false
+
+{ Whether `e` is a field of `xs[i]`, or a field of such a field, where `xs` is a list
+  that is a path that computing `i` can't change (`steadyPath`): then the element and
+  the records on the way are borrowed, as along a path, and only the field read is
+  retained. }
+function isElementPath(g: ref Em, e: Expr): Boolean
+    case e of
+        FieldAccess(x):
+            var t := typeOfExpr(g, x.target)
+            if isRef(t) then
+                t := unboxed(t)
+            if kind(g, t) <> "record" or isCRecord(g, t) then
+                return false
+            case x.target of
+                Index(ix):
+                    if not isList(typeOfExpr(g, ix.target)) or length(ix.items) <> 1 then
+                        return false
+                    return steadyPath(g, ix.target, other: itemExpr(ix.items[0]))
+                else:
+                    return isElementPath(g, x.target)
+        else:
+            return false
+
+{ rax := the value of `e` (`isElementPath`), borrowed: not retained. }
+procedure elementLoad(g: ref Em, e: Expr)
+    let a := g.a
+    case e of
+        FieldAccess(x):
+            case x.target of
+                Index(ix):
+                    expr(g, itemExpr(ix.items[0]))
+                    if g.bad then
+                        return
+                    mov(a, Rcx, Rax)
+                    pathLoad(g, ix.target)
+                    element(g, Rax, Rcx, span: ix.span)
+                    load(a, Rax, Rax)
+                else:
+                    elementLoad(g, x.target)
+                    if g.bad then
+                        return
+            var t := typeOfExpr(g, x.target)
+            if isRef(t) then
+                load(a, Rax, Rax, disp: Value)
+                t := unboxed(t)
+            if not transparent(g, t) then
+                load(a, Rax, Rax, disp: Fields + 8 * fieldIndex(g, t, x.name.name))
+        else:
+            unsupported(g, exprSpan(e), "loading this element's field")
 
 { The variable a path (`isPath`) starts at. }
 function pathRoot(e: Expr): Expr
