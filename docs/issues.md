@@ -547,7 +547,7 @@ in the runtime, generic code over lists and the C interop for `List[Byte]` all c
 
 ### #103 Reading a field of a list element retains and releases the whole record
 
-code generator · speed · reported 2026-12-09, from measurements · fixed in COMMIT
+code generator · speed · reported 2026-12-09, from measurements · fixed in ee66dcd
 
 `bodies[i].x`, with `bodies: List[Body]`, loads the record, increments its count, reads
 the field, and then calls `rt_release` on the record. In n-body, which only reads and
