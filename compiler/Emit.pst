@@ -4819,6 +4819,8 @@ procedure callExpr(g: ref Em, c: Call)
         return
     let m := mo.get()
     let sym := m.sig.sym.get()
+    if instruction(g, c, sym, m) then
+        return
     var callee := Callee(sym: sym, targs: [], sites: [:])
     case sym.node of
         ExternDecl(xd):
@@ -5906,6 +5908,81 @@ function inScope(g: ref Em, slot: Integer): Boolean
             return true
     return false
 
+{ The calls the compiler does with an instruction or two instead (#104):
+  `Math.sqrt`, `abs`, `isNaN` and `isInfinite`, and `System.min` and `max` of two
+  `Integer`s or two `Real`s. They give what the routines' own code gives: `abs` of
+  `Integer.min` overflows, and `min` and `max` give `a` when `b` isn't less, or
+  greater, as also when either is a NaN, which `minsd` and `maxsd` do with `b` first.
+  Whether `c` was one; rax holds its value then. }
+function instruction(g: ref Em, c: Call, sym: ref Symbol, m: Match): Boolean
+    let a := g.a
+    let u := sym.unitName
+    let n := sym.name
+    var args: List[Expr] := []
+    for sl in m.slots do
+        add(var args, slotExpr(sl))
+    if u = "Math" and length(args) = 1 then
+        let t := typeOfExpr(g, c)
+        let real := t = realT() and typeOfExpr(g, args[0]) = realT()
+        if n = "sqrt" and real then
+            coerce(g, args[0], realT())
+            movqToXmm(a, Xmm0, r: Rax)
+            sqrtsd(a, Xmm0, y: Xmm0)
+            movqFromXmm(a, Rax, x: Xmm0)
+            return true
+        if n = "abs" and real then
+            coerce(g, args[0], realT())
+            shlImm(a, Rax, n: 1)  { the sign bit out }
+            shrImm(a, Rax, n: 1)
+            return true
+        if n = "abs" and t = integerT() then
+            coerce(g, args[0], integerT())
+            mov(a, Rcx, Rax)
+            neg(a, Rax)
+            overflow(g, c.span)
+            cmovcc(a, "s", Rax, src: Rcx)  { it was positive }
+            return true
+        if (n = "isNaN" or n = "isInfinite") and typeOfExpr(g, args[0]) = realT() then
+            coerce(g, args[0], realT())
+            if n = "isNaN" then
+                movqToXmm(a, Xmm0, r: Rax)
+                ucomisd(a, Xmm0, y: Xmm0)
+                setcc(a, "p", Rax)  { unordered }
+            else
+                shlImm(a, Rax, n: 1)
+                movImm64(a, Rcx, value: -9_007_199_254_740_992)  { infinity's bits shifted: $FFE0000000000000 }
+                cmp(a, Rax, Rcx)
+                setcc(a, "e", Rax)
+            movzx8(a, Rax, src: Rax)
+            return true
+        return false
+    if u = "System" and (n = "min" or n = "max") and length(args) = 2 then
+        let t := typeOfExpr(g, c)
+        if t <> integerT() and t <> realT() then
+            return false
+        coerce(g, args[0], t)
+        if g.bad then
+            return true
+        save(g, t)
+        coerce(g, args[1], t)
+        if g.bad then
+            return true
+        mov(a, Rcx, Rax)  { b }
+        pop(a, Rax)  { a }
+        if t = integerT() then
+            cmp(a, Rcx, Rax)
+            cmovcc(a, if n = "min" then "l" else "g", Rax, src: Rcx)
+        else
+            movqToXmm(a, Xmm0, r: Rcx)
+            movqToXmm(a, Xmm1, r: Rax)
+            if n = "min" then
+                minsd(a, Xmm0, y: Xmm1)
+            else
+                maxsd(a, Xmm0, y: Xmm1)
+            movqFromXmm(a, Rax, x: Xmm0)
+        return true
+    return false
+
 { Routines declared `extern "pst"`: implemented by the compiler. }
 procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
     let a := g.a
@@ -5937,18 +6014,9 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         if g.bad then
             return
         movqToXmm(a, Xmm0, r: Rax)
+        if n = "floor" or n = "ceil" then  { rounded the right way first (SSE4.1) }
+            roundsd(a, Xmm0, y: Xmm0, mode: if n = "floor" then 1 else 2)
         truncate(g, c.span)
-        if n = "floor" or n = "ceil" then  { one step from the truncated value where it was cut }
-            let fin := newLabel(a, "rounded")
-            cvtsi2sd(a, Xmm1, r: Rax)
-            ucomisd(a, Xmm0, y: Xmm1)
-            if n = "floor" then
-                jcc(a, "ae", label: fin)
-                decR(a, Rax)
-            else
-                jcc(a, "be", label: fin)
-                incR(a, Rax)
-            label(a, fin)
         if n = "round" then  { half away from zero: compare the dropped fraction to 1/2 }
             cvtsi2sd(a, Xmm1, r: Rax)
             realOp(a, "-", Xmm0, src: Xmm1)

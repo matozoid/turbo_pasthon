@@ -479,9 +479,38 @@ Note: `Sources` has this function already, unexported (`clock()`, milliseconds o
 `CLOCK_MONOTONIC`, for `after` and `within`). It moves to `Clock`, exported, and
 `Sources` uses it.
 
-### #104 Math functions that x86-64 has an instruction for are calls
+### #105 Every write to a list element calls the copy-on-write check
 
 code generator · speed · reported 2026-12-09, from measurements
+
+`xs[i] := v` calls `rt_unique` (to copy the list if it is shared) before every store,
+also in a loop where the list is known to be the only copy after the first write. In the
+sieve (20 million entries, `composite[j] := true` in the inner loop) this call is most of
+the loop's work, apart from memory.
+
+Fix: emit the check inline: compare the list's count with 1 and fall through when it
+is, calling `rt_unique` only for a shared list. In the common case this is two
+instructions instead of a call.
+
+### #106 Every list element takes 8 bytes, a `Boolean` or a `Byte` too
+
+code generator · speed · reported 2026-12-09, from measurements
+
+A `List[Boolean]`, `List[Byte]` or `List[Char]` stores each element in 8 bytes. The
+sieve over 20 million entries needs 158 MB where C needs 21 MB, and waits on memory:
+1.8 s against 0.85 s for gcc `-O0`. `List[Byte]` is what `Binary`, `Zlib`, `Encoding`
+and file reading use for data, so they move 8× the memory they need.
+
+Fix: store elements of the small types at their own size (1 byte for `Boolean`, `Byte`,
+`Int8`; 2, 4 for the others), with the element size in the list's header or known from
+its type. This is the largest of #102–#106: indexing, `add`, slicing, the list routines
+in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
+
+## Closed
+
+### #104 Math functions that x86-64 has an instruction for are calls
+
+code generator · speed · reported 2026-12-09, from measurements · fixed in COMMIT
 
 Several of the Real functions in `Math` and `System` are calls although x86-64 does
 them in one or two instructions:
@@ -515,35 +544,7 @@ Pasthon (`abs`, `isNaN`, `isInfinite`, `min`, `max`) take two steps, as #87 and 
 did: first `Emit` knows them, then, after a release, `Math` and `System` declare them in
 `external "pst"`. Tests: `abs(-0.0)`, NaN and infinities for each, and `min`/`max`
 with a NaN on either side.
-
-### #105 Every write to a list element calls the copy-on-write check
-
-code generator · speed · reported 2026-12-09, from measurements
-
-`xs[i] := v` calls `rt_unique` (to copy the list if it is shared) before every store,
-also in a loop where the list is known to be the only copy after the first write. In the
-sieve (20 million entries, `composite[j] := true` in the inner loop) this call is most of
-the loop's work, apart from memory.
-
-Fix: emit the check inline: compare the list's count with 1 and fall through when it
-is, calling `rt_unique` only for a shared list. In the common case this is two
-instructions instead of a call.
-
-### #106 Every list element takes 8 bytes, a `Boolean` or a `Byte` too
-
-code generator · speed · reported 2026-12-09, from measurements
-
-A `List[Boolean]`, `List[Byte]` or `List[Char]` stores each element in 8 bytes. The
-sieve over 20 million entries needs 158 MB where C needs 21 MB, and waits on memory:
-1.8 s against 0.85 s for gcc `-O0`. `List[Byte]` is what `Binary`, `Zlib`, `Encoding`
-and file reading use for data, so they move 8× the memory they need.
-
-Fix: store elements of the small types at their own size (1 byte for `Boolean`, `Byte`,
-`Int8`; 2, 4 for the others), with the element size in the list's header or known from
-its type. This is the largest of #102–#106: indexing, `add`, slicing, the list routines
-in the runtime, generic code over lists and the C interop for `List[Byte]` all change.
-
-## Closed
+In one step, not two: `Emit` recognises the calls by unit and name (`instruction` in `Emit`) and the routines keep their declarations and their code, which a function value of them still runs, so no release has to know them first and nothing moves to `external "pst"`. `Math.sqrt` is `sqrtsd`; `abs(x: Real)` clears the sign bit, and its own code now gives `0.0` for `-0.0` too (`0.0 - x`), as IEEE 754's `abs` does; `abs(x: Integer)` is `neg` and `cmovs`, overflowing on `Integer.min` as before; `isNaN` is `ucomisd` and the parity flag; `isInfinite` compares the bits without the sign with infinity's; `System.min` and `max` of two `Integer`s are `cmp` and `cmov`, of two `Real`s `minsd` and `maxsd` with `b` first, which give `a` when either is a NaN, as the routines do. `floor` and `ceil` round with `roundsd` and then truncate. SPEC says the code needs x86-64-v2 (`popcnt`, SSE4.1). n-body: 4.15 s to 4.01 s. `X86` has `sqrtsd`, `minsd`, `maxsd`, `roundsd` and `cmovcc`, their bytes checked against GNU `as`; case `build.math-instructions` compares each with the routine called as a function value over NaNs, infinities and zeros of both signs, checked and unchecked.
 
 ### #103 Reading a field of a list element retains and releases the whole record
 
