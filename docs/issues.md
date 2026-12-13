@@ -372,9 +372,11 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+## Closed
+
 ### #114 A unit for code ported from JavaScript: its lenient number reading
 
-library · request · reported 2026-12-13, from #100
+library · request · reported 2026-12-13, from #100 · fixed in COMMIT
 
 #100 asked for two of JavaScript's ways of reading numbers. Neither fits `Strings`, whose
 readers take a whole text or give an error: `parseFloat` reads whatever number starts
@@ -440,8 +442,7 @@ Not needed in the unit:
 - `String.length`: iD counts code points with `utilUnicodeCharsCount`, which is
   `charCount`.
 - `JSON.stringify` of numbers: `Json.number` (#99) covers it.
-
-## Closed
+Decided: one unit, `EcmaScriptNumbers` in `lib/ecmascript`, named for ECMA-262's rules and what they are about. `parseFloat`, `parseInt(s, radix := 0)`, `number(s)` (JavaScript's `Number(s)`), `numberToString` (from `Strings.numberText`, #99) and `toFixed(x, digits)`, which rounds the value the Real holds as JavaScript does (2.675 gives 2.67), exactly, through `Numbers`' BigInt. Results that don't fit a Real are Infinity, no number is NaN, as in JavaScript. did's other `*Js` helpers can come here when a port needs them.
 
 ### #100 Reading numbers: other bases, the number at the start of a text, JavaScript's `Number`
 
@@ -494,6 +495,7 @@ Note: fixed decimals are there already, in interpolation: `"{x:0:2}"` writes `3.
 `2.50` (SPEC §3, rounded half to even as C's `%.*f`). What's missing is the at-most form,
 the JSON form and `round` to decimals.
 Decided: rounding to decimals rounds the number as `{x}` writes it, half away from zero, everywhere: `{x:0:d}` (through `System.fixedText`, which replaces the runtime's `%.*f`), `Math.round(x, decimals)` and `Strings.realText(x, maxDecimals)` (at most so many decimals). `Strings.numberText(x)` writes a Real as JSON and JavaScript do (ECMA-262's Number::toString), and `Json.number(x)` makes a `JNumber` of a finite Real or an Integer. Mvt's own copy of the JavaScript form went.
+Revised with #114: `Strings.numberText` was ECMAScript's Number::toString, JavaScript's convention rather than Pasthon's, and moved to `EcmaScriptNumbers.numberToString` (#114). `Json.number(x)` writes `{x}` (valid JSON that reads back as `x`); a port that must match `JSON.stringify` makes `JNumber(text: numberToString(x))`. `Mvt` writes its numbers with `numberToString`, as vector-tile-js gives them.
 
 ### #88 After the release after v0.10: `byteLen` becomes `byteLength`
 

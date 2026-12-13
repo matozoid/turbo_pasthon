@@ -1,0 +1,368 @@
+unit EcmaScriptNumbers
+
+{ ECMAScript's (JavaScript's) own rules for reading and writing numbers, after ECMA-262,
+  for a program that has to give the same answers as the JavaScript it was ported from. They are not
+  Pasthon's: `Strings` reads a whole text or gives an error, and rounds a number as it is
+  written. Here `parseFloat` reads whatever number starts a text, `number` is `Number(text)`,
+  and `toFixed` rounds the value the `Real` holds. Where JavaScript gives `NaN`, so do they. }
+
+uses Strings, Numbers
+
+{ ------------------------------------------------------------------------ reading }
+
+{ JavaScript's `parseFloat(s)`: the longest decimal number at the start of `s`, after
+  white space: an optional sign, then `Infinity` or digits with an optional `.` and
+  fraction (`.5` and `5.` both count) and an optional exponent. What follows it is
+  ignored: `parseFloat("12px")` is 12, `parseFloat("  .5e3x")` is 500. `NaN` when no
+  number starts the text. }
+export function parseFloat(s: String): Real
+    let cs := charList(s)
+    var i := skipSpace(cs, 0)
+    var negative := false
+    if i < length(cs) and (cs[i] = '-' or cs[i] = '+') then
+        negative := cs[i] = '-'
+        i := i + 1
+    let e := decimalEnd(cs, i)
+    if e = i then
+        return nan()
+    return signed(decimalValue(cs, i, e), negative)
+
+{ JavaScript's `parseInt(s, radix)`: the integer at the start of `s`, after white space
+  and an optional sign, in `radix` (2 to 36). A `radix` of 0, the default, is 10, or 16
+  when the digits start with `0x` or `0X`, which radix 16 skips too. Digits stop at the
+  first character that isn't one: `parseInt("12px")` is 12, `parseInt("0x1F")` is 31,
+  `parseInt("101", radix: 2)` is 5. `NaN` without a digit or with a `radix` out of range.
+  The integer is rounded to the nearest `Real`. }
+export function parseInt(s: String, radix: Integer := 0): Real
+    let cs := charList(s)
+    var i := skipSpace(cs, 0)
+    var negative := false
+    if i < length(cs) and (cs[i] = '-' or cs[i] = '+') then
+        negative := cs[i] = '-'
+        i := i + 1
+    if radix <> 0 and (radix < 2 or radix > 36) then
+        return nan()
+    let prefixed := (radix = 0 or radix = 16) and hexPrefix(cs, i)
+    if radix = 0 then
+        radix := 10
+    if prefixed then
+        radix := 16
+        i := i + 2
+    var digits := ""
+    while i < length(cs) and digitOf(cs[i]) < radix do
+        digits := "{digits}{cs[i]}"
+        i := i + 1
+    if digits = "" then
+        return nan()
+    return signed(integerValue(digits, radix), negative)
+
+{ JavaScript's `Number(s)`: the number that `s` is as a whole, white space around it
+  allowed. Empty or only white space is 0. A decimal number with an optional sign, as
+  `parseFloat` reads it (`.5`, `5.`, `1e3`, `-Infinity`), or without a sign `0x`, `0o` or
+  `0b` and digits in base 16, 8 or 2. Anything else is `NaN`: `number("12px")` is `NaN`. }
+export function number(s: String): Real
+    let all := charList(s)
+    let first := skipSpace(all, 0)
+    var last := length(all)
+    while last > first and isSpace(all[last - 1]) do
+        last := last - 1
+    var cs: List[Char] := []
+    for i := first to last - 1 do
+        add(var cs, all[i])
+    if length(cs) = 0 then
+        return 0.0
+    if length(cs) > 2 and cs[0] = '0' then
+        var r := 0
+        if cs[1] = 'x' or cs[1] = 'X' then
+            r := 16
+        else if cs[1] = 'o' or cs[1] = 'O' then
+            r := 8
+        else if cs[1] = 'b' or cs[1] = 'B' then
+            r := 2
+        if r > 0 then
+            var digits := ""
+            for i := 2 to length(cs) - 1 do
+                if digitOf(cs[i]) >= r then
+                    return nan()
+                digits := "{digits}{cs[i]}"
+            return integerValue(digits, r)
+    var i := 0
+    var negative := false
+    if cs[0] = '-' or cs[0] = '+' then
+        negative := cs[0] = '-'
+        i := 1
+    let e := decimalEnd(cs, i)
+    if e = i or e < length(cs) then
+        return nan()
+    return signed(decimalValue(cs, i, e), negative)
+
+{ ------------------------------------------------------------------------ writing }
+
+{ JavaScript's `String(x)` of a number (ECMA-262's Number::toString): the fewest digits
+  that read back as `x`, without a fraction when it is whole (`1`, `-3`, `2.5`), and with
+  an exponent from 10^21 up and below 10^-6 (`1e+21`, `1.5e-7`). `-0.0` is `0`; `NaN`,
+  `Infinity` and `-Infinity` as JavaScript writes them. }
+export function numberToString(x: Real): String
+    let written := "{x}"
+    if written = "nan" then
+        return "NaN"
+    if written = "inf" then
+        return "Infinity"
+    if written = "-inf" then
+        return "-Infinity"
+    { The digits without the zeros around them, and `point`: how many of them come
+      before the point (the number is 0.digits × 10^point). }
+    var negative := false
+    var digits := ""
+    var point := -1
+    var exponent := 0
+    var exponentSign := 1
+    var inExponent := false
+    for c in chars(written) do
+        if inExponent then
+            if c = '-' then
+                exponentSign := -1
+            else if c <> '+' then
+                exponent := exponent * 10 + Integer(c) - Integer('0')
+        else if c = '-' then
+            negative := true
+        else if c = '.' then
+            point := byteLength(digits)
+        else if c = 'e' then
+            inExponent := true
+        else
+            digits := "{digits}{c}"
+    if point < 0 then
+        point := byteLength(digits)
+    point := point + exponentSign * exponent
+    var first := 0
+    while first < byteLength(digits) and slice(digits, first, first + 1) = "0" do
+        first := first + 1
+    if first = byteLength(digits) then
+        return "0"
+    point := point - first
+    var last := byteLength(digits)
+    while slice(digits, last - 1, last) = "0" do
+        last := last - 1
+    digits := slice(digits, first, last)
+    let k := byteLength(digits)
+    var text := ""
+    if k <= point and point <= 21 then
+        text := "{digits}{repeated("0", count: point - k)}"
+    else if 0 < point and point <= 21 then
+        text := "{slice(digits, 0, point)}.{slice(digits, point, k)}"
+    else if -6 < point and point <= 0 then
+        text := "0.{repeated("0", count: -point)}{digits}"
+    else
+        var mantissa := slice(digits, 0, 1)
+        if k > 1 then
+            mantissa := "{mantissa}.{slice(digits, 1, k)}"
+        var sign := "+"
+        if point - 1 < 0 then
+            sign := "-"
+        text := "{mantissa}e{sign}{max(point - 1, 1 - point)}"
+    if negative then
+        return "-{text}"
+    return text
+
+{ JavaScript's `x.toFixed(digits)`: `x` with exactly `digits` digits after the point (0 to
+  100; no point for 0). Unlike `{x:0:digits}` it rounds the value the `Real` holds, which
+  for 2.675 is a little below it, so `toFixed(2.675, digits: 2)` is `2.67`; an exact half
+  goes away from zero (`toFixed(0.125, digits: 2)` is `0.13`). A negative `x` keeps its
+  minus sign even when only zeros remain (`-0.00`), but `-0.0` has none. From 10^21 up,
+  `numberToString(x)`. }
+export function toFixed(x: Real, digits: Integer): String
+    requires digits >= 0 and digits <= 100
+    if x <> x then
+        return "NaN"
+    var sign := ""
+    if x < 0.0 then
+        sign := "-"
+        x := -x
+    if x >= 1.0e21 then
+        return "{sign}{numberToString(x)}"
+    { x becomes a whole number below 2^53 and `shift` its power of two, so that the value
+      is exactly x × 2^shift; n is the integer with n / 10^digits closest to the value,
+      the larger one of two. }
+    var shift := 0
+    while x >= 9007199254740992.0 do
+        x := x / 2.0
+        shift := shift + 1
+    while x <> Real(trunc(x)) do
+        x := x * 2.0
+        shift := shift - 1
+    let scaled := bigInt(trunc(x)) * pow(bigInt(10), digits)
+    var n := scaled
+    if shift > 0 then
+        n := scaled * pow(bigInt(2), shift)
+    else if shift < 0 then
+        let half := pow(bigInt(2), -shift - 1)
+        n := quotient(scaled + half, pow(bigInt(2), -shift))
+    var text := toString(n)
+    if digits = 0 then
+        return "{sign}{text}"
+    if byteLength(text) <= digits then
+        text := "{repeated("0", count: digits + 1 - byteLength(text))}{text}"
+    let at := byteLength(text) - digits
+    return "{sign}{slice(text, 0, at)}.{slice(text, at, byteLength(text))}"
+
+{ ------------------------------------------------------------------------ helpers }
+
+function nan(): Real
+    let zero := 0.0
+    return zero / zero
+
+function signed(x: Real, negative: Boolean): Real
+    return if negative then -x else x
+
+function charList(s: String): List[Char]
+    var cs: List[Char] := []
+    for c in chars(s) do
+        add(var cs, c)
+    return cs
+
+{ ECMA-262's StrWhiteSpaceChar: white space (tab, vertical tab, form feed, U+FEFF and
+  Unicode's space separators) and line terminators. }
+function isSpace(c: Char): Boolean
+    let n := Integer(c)
+    if (n >= 9 and n <= 13) or n = 32 or n = 160 or n = 5760 or (n >= 8192 and n <= 8202) then
+        return true
+    return n = 8232 or n = 8233 or n = 8239 or n = 8287 or n = 12288 or n = 65279
+
+{ The first position from `i` on that isn't white space. }
+function skipSpace(cs: List[Char], i: Integer): Integer
+    while i < length(cs) and isSpace(cs[i]) do
+        i := i + 1
+    return i
+
+{ The digit `c` is, 0 to 35, or 99 if it is none. }
+function digitOf(c: Char): Integer
+    let n := Integer(c)
+    if n >= 48 and n <= 57 then
+        return n - 48
+    if n >= 97 and n <= 122 then
+        return n - 87
+    if n >= 65 and n <= 90 then
+        return n - 55
+    return 99
+
+function hexPrefix(cs: List[Char], i: Integer): Boolean
+    return i + 1 < length(cs) and cs[i] = '0' and (cs[i + 1] = 'x' or cs[i + 1] = 'X')
+
+{ Where the longest unsigned decimal number starting at `i` ends (ECMA-262's
+  StrUnsignedDecimalLiteral): `Infinity`, or digits with an optional `.` and fraction, or
+  `.` and a fraction, then an optional exponent. `i` itself if none starts there. }
+function decimalEnd(cs: List[Char], i: Integer): Integer
+    let word := "Infinity"
+    var matched := 0
+    for c in chars(word) do
+        if i + matched < length(cs) and cs[i + matched] = c then
+            matched := matched + 1
+    if matched = 8 then
+        return i + 8
+    var j := i
+    var digits := 0
+    while j < length(cs) and isDigit(cs[j]) do
+        j := j + 1
+        digits := digits + 1
+    if j < length(cs) and cs[j] = '.' then
+        var k := j + 1
+        while k < length(cs) and isDigit(cs[k]) do
+            k := k + 1
+            digits := digits + 1
+        if digits > 0 then
+            j := k
+    if digits = 0 then
+        return i
+    if j < length(cs) and (cs[j] = 'e' or cs[j] = 'E') then
+        var k := j + 1
+        if k < length(cs) and (cs[k] = '+' or cs[k] = '-') then
+            k := k + 1
+        let start := k
+        while k < length(cs) and isDigit(cs[k]) do
+            k := k + 1
+        if k > start then
+            j := k
+    return j
+
+{ The value of the decimal number from `i` to `e` that `decimalEnd` found, rounded to the
+  nearest `Real`. }
+function decimalValue(cs: List[Char], i: Integer, e: Integer): Real
+    if cs[i] = 'I' then
+        return 1.0 / 0.0
+    { In the form `parseReal` reads: a digit before the point and one after it. }
+    var text := ""
+    for j := i to e - 1 do
+        let c := cs[j]
+        if c = '.' then
+            if j = i then
+                text := "0"
+            if j + 1 < e and isDigit(cs[j + 1]) then
+                text := "{text}."
+        else
+            text := "{text}{c}"
+    case parseReal(text) of
+        Ok(x):
+            return x
+        Err(_):
+            return 1.0 / 0.0  { too large for a Real: JavaScript's Infinity }
+
+{ The integer `digits` in `radix`, rounded to the nearest `Real`. }
+function integerValue(digits: String, radix: Integer): Real
+    case parseBigInt(digits, base: radix) of
+        Ok(n):
+            case parseReal(toString(n)) of
+                Ok(x):
+                    return x
+                Err(_):
+                    return 1.0 / 0.0
+        Err(_):
+            return nan()
+
+test "parseFloat"
+    assert parseFloat("12px") = 12.0 and parseFloat("  .5e3x") = 500.0 and parseFloat("5.") = 5.0
+    assert parseFloat("-1.5e-3") = -0.0015 and parseFloat("+Infinityx") = 1.0 / 0.0
+    assert parseFloat("1e") = 1.0 and parseFloat("1e+") = 1.0 and parseFloat("\u{A0}\n3") = 3.0
+    assert 1.0 / parseFloat("-0") < 0.0 and parseFloat("1e400") = 1.0 / 0.0
+    let none := parseFloat(".")
+    assert none <> none and parseFloat("x1") <> parseFloat("x1") and parseFloat("") <> parseFloat("")
+
+test "parseInt"
+    assert parseInt("12px") = 12.0 and parseInt("  -42") = -42.0 and parseInt("0x1F") = 31.0
+    assert parseInt("101", radix: 2) = 5.0 and parseInt("ff", radix: 16) = 255.0
+    assert parseInt("0xff", radix: 16) = 255.0 and parseInt("0x10", radix: 10) = 0.0
+    assert parseInt("3.9") = 3.0 and parseInt("z", radix: 36) = 35.0
+    assert parseInt("123456789012345678901234567890") = 123456789012345680000000000000.0
+    let none := parseInt("x")
+    assert none <> none and parseInt("1", radix: 1) <> parseInt("1", radix: 1)
+    assert parseInt("0x") <> parseInt("0x") and 1.0 / parseInt("-0") < 0.0
+
+test "number"
+    assert number("") = 0.0 and number("  ") = 0.0 and number(" 42\n") = 42.0
+    assert number(".5") = 0.5 and number("5.") = 5.0 and number("-1e3") = -1000.0
+    assert number("0x1f") = 31.0 and number("0o17") = 15.0 and number("0b101") = 5.0
+    assert number("-Infinity") = -1.0 / 0.0
+    let bad := number("12px")
+    assert bad <> bad and number("-0x1") <> number("-0x1") and number("0x") <> number("0x")
+    assert number("1 2") <> number("1 2") and number("0xg") <> number("0xg")
+
+test "numberToString"
+    assert numberToString(1.0) = "1" and numberToString(-3.0) = "-3" and numberToString(2.5) = "2.5"
+    assert numberToString(0.0) = "0" and numberToString(-0.0) = "0" and numberToString(0.1) = "0.1"
+    assert numberToString(1.0e21) = "1e+21" and numberToString(1.0e20) = "100000000000000000000"
+    assert numberToString(1.5e-7) = "1.5e-7" and numberToString(0.000001) = "0.000001"
+    assert numberToString(123456789012345680000.0) = "123456789012345680000"
+    assert numberToString(1.0e15 + 0.5) = "1000000000000000.5"
+    assert numberToString(-1.25e-10) = "-1.25e-10"
+    assert numberToString(1.7976931348623157e308) = "1.7976931348623157e+308"
+    assert numberToString(0.0 / 0.0) = "NaN" and numberToString(-1.0 / 0.0) = "-Infinity"
+
+test "toFixed"
+    assert toFixed(2.675, digits: 2) = "2.67" and toFixed(0.125, digits: 2) = "0.13"
+    assert toFixed(2.5, digits: 0) = "3" and toFixed(-2.5, digits: 0) = "-3"
+    assert toFixed(1.005, digits: 2) = "1.00" and toFixed(3.0, digits: 2) = "3.00"
+    assert toFixed(-0.001, digits: 2) = "-0.00" and toFixed(-0.0, digits: 2) = "0.00"
+    assert toFixed(0.000001, digits: 7) = "0.0000010" and toFixed(123.456, digits: 0) = "123"
+    assert toFixed(1.0e20, digits: 2) = "100000000000000000000.00"
+    assert toFixed(1.0e21, digits: 2) = "1e+21" and toFixed(0.0 / 0.0, digits: 2) = "NaN"
+    assert toFixed(0.1, digits: 20) = "0.10000000000000000555"
