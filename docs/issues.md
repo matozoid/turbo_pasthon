@@ -372,9 +372,31 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
-### #99 Writing a `Real`: without `.0`, with a fixed number of decimals, rounded to decimals
+### #100 Reading numbers: other bases, the number at the start of a text, JavaScript's `Number`
 
 library · request · reported 2026-12-08 by did
+
+`parseInt` and `parseReal` read a whole text in base 10 and nothing else. did needed
+more and wrote it itself:
+
+- **An integer in another base**: `hexValue` three times (ToGeoJson for KML colours,
+  ServiceTaginfo, RendererBackgroundSource), each a loop over the digits. `Strings` has
+  `hexStr` and `isHexDigit` but nothing that reads `"ff"` back; `Numbers.parseBigInt`
+  takes a base, for `BigInt` only. Asked for: `parseInt(s, base: 16)`.
+- **The number at the start of a text** (C's `strtod`, JavaScript's `parseFloat`: `"12px"`
+  is 12, `"  .5e3x"` is 500): ToGeoJson's `parseFloatJs` does it with a regular
+  expression. Asked for: a function that gives the number and where it ended, e.g.
+  `parseRealPrefix(s): Option[Pair[Real, Integer]]`.
+- **JavaScript's `Number(text)`** (white space around it is fine, `""` is 0, `".5"` and
+  `"5."` are numbers): ActionReverse and ActionSplit have `jsNumber`, 30 lines each.
+  This one may belong in a unit for porting JavaScript rather than in `Strings`; at
+  least `parseReal` could accept `".5"` and `"5."`, which C's `strtod` does.
+
+## Closed
+
+### #99 Writing a `Real`: without `.0`, with a fixed number of decimals, rounded to decimals
+
+library · request · reported 2026-12-08 by did · fixed in COMMIT
 
 `"{r}"` writes the shortest text that reads back as `r`, which is good, but always with a
 fraction (`1.0`, `3.0`) and with Pasthon's exponent (`1.0e+21`). Programs that write
@@ -401,28 +423,7 @@ a JSON/JavaScript form (perhaps `Json.number(x)` returning a `JValue`), and
 Note: fixed decimals are there already, in interpolation: `"{x:0:2}"` writes `3.14` and
 `2.50` (SPEC §3, rounded half to even as C's `%.*f`). What's missing is the at-most form,
 the JSON form and `round` to decimals.
-
-### #100 Reading numbers: other bases, the number at the start of a text, JavaScript's `Number`
-
-library · request · reported 2026-12-08 by did
-
-`parseInt` and `parseReal` read a whole text in base 10 and nothing else. did needed
-more and wrote it itself:
-
-- **An integer in another base**: `hexValue` three times (ToGeoJson for KML colours,
-  ServiceTaginfo, RendererBackgroundSource), each a loop over the digits. `Strings` has
-  `hexStr` and `isHexDigit` but nothing that reads `"ff"` back; `Numbers.parseBigInt`
-  takes a base, for `BigInt` only. Asked for: `parseInt(s, base: 16)`.
-- **The number at the start of a text** (C's `strtod`, JavaScript's `parseFloat`: `"12px"`
-  is 12, `"  .5e3x"` is 500): ToGeoJson's `parseFloatJs` does it with a regular
-  expression. Asked for: a function that gives the number and where it ended, e.g.
-  `parseRealPrefix(s): Option[Pair[Real, Integer]]`.
-- **JavaScript's `Number(text)`** (white space around it is fine, `""` is 0, `".5"` and
-  `"5."` are numbers): ActionReverse and ActionSplit have `jsNumber`, 30 lines each.
-  This one may belong in a unit for porting JavaScript rather than in `Strings`; at
-  least `parseReal` could accept `".5"` and `"5."`, which C's `strtod` does.
-
-## Closed
+Decided: rounding to decimals rounds the number as `{x}` writes it, half away from zero, everywhere: `{x:0:d}` (through `System.fixedText`, which replaces the runtime's `%.*f`), `Math.round(x, decimals)` and `Strings.realText(x, maxDecimals)` (at most so many decimals). `Strings.numberText(x)` writes a Real as JSON and JavaScript do (ECMA-262's Number::toString), and `Json.number(x)` makes a `JNumber` of a finite Real or an Integer. Mvt's own copy of the JavaScript form went.
 
 ### #88 After the release after v0.10: `byteLen` becomes `byteLength`
 
