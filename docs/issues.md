@@ -398,7 +398,7 @@ differ from Pasthon's, after ECMA-262:
 - Low priority: comparing strings by UTF-16 code units, as the default `Array.sort`
   does, unlike Pasthon's code-point order (they differ above U+FFFF against
   U+E000–U+FFFF). did doesn't depend on it yet.
-Decided: `EcmaScriptStrings` in `lib/ecmascript` with `stringReplace` (GetSubstitution's `$$`, `$&`, `$\``, `$'`; an empty target occurs at the start), `encodeUriComponent` and `encodeUri` (spelled after SPEC §2.5; on `percentEncode`), and `compareCodeUnits(a, b)`. The lenient decoding is the WHATWG URL Standard's, so it went to `Encoding`: `lenientPercentDecode`, `lenientFormDecode` and `lenientFormFields`, which never fail.
+Decided: `EcmaScriptStrings` in `lib/ecmascript` with `stringReplace` (GetSubstitution's `$$`, `$&`, `` $` ``, `$'`; an empty target occurs at the start), `encodeUriComponent` and `encodeUri` (spelled after SPEC §2.5; on `percentEncode`), and `compareCodeUnits(a, b)`. The lenient decoding is the WHATWG URL Standard's, so it went to `Encoding`: `lenientPercentDecode`, `lenientFormDecode` and `lenientFormFields`, which never fail.
 
 ### #116 `Strings.replaceFirst`: only the first occurrence
 
