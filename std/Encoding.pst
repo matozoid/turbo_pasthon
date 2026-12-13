@@ -211,6 +211,51 @@ export function percentDecode(s: String): Result[String, String]
     let raw := try unescape(bytes(s), plusIsSpace: false)
     return fromUtf8(raw)
 
+{ The bytes of `src` with each `%XX` replaced by its byte, and with `+` as a space if
+  `plusIsSpace`; a `%` without two hex digits after it stays as it is. }
+function unescapeLeniently(src: List[Byte], plusIsSpace: Boolean): List[Byte]
+    var out: List[Byte] := []
+    var i := 0
+    while i < length(src) do
+        let b := src[i]
+        if b = 37 and i + 2 < length(src) and hexDigit(src[i + 1]) >= 0 and hexDigit(src[i + 2]) >= 0 then
+            add(var out, Byte(hexDigit(src[i + 1]) * 16 + hexDigit(src[i + 2])))
+            i := i + 3
+        else
+            add(var out, if plusIsSpace and b = 43 then Byte(32) else b)
+            i := i + 1
+    return out
+
+{ `s` with each `%XX` replaced by its byte, as the WHATWG URL Standard's percent-decode
+  does: a `%` without two hex digits after it stays as it is, and bytes that aren't
+  UTF-8 become U+FFFD. Never fails: `lenientPercentDecode("100%")` is `100%`. }
+export function lenientPercentDecode(s: String): String
+    return fromBytes(unescapeLeniently(bytes(s), plusIsSpace: false))
+
+{ A key or value of form data as the WHATWG URL Standard's
+  `application/x-www-form-urlencoded` parser reads it, and so `URLSearchParams`: `+` is a
+  space, and the rest as `lenientPercentDecode`. Never fails. }
+export function lenientFormDecode(s: String): String
+    return fromBytes(unescapeLeniently(bytes(s), plusIsSpace: true))
+
+{ The key-value pairs of form data, in their order, as the WHATWG URL Standard's
+  `application/x-www-form-urlencoded` parser gives them: as `formFields`, but each key
+  and value read by `lenientFormDecode`, so it never fails. A `?` in front is part of the
+  first key, as in the standard; `URLSearchParams` drops it first. }
+export function lenientFormFields(s: String): List[Entry[String, String]]
+    var fields: List[Entry[String, String]] := []
+    for part in split(s, separator: "&") do
+        if byteLength(part) > 0 then
+            let eq := getOr(find(part, sub: "="), byteLength(part))
+            let key := lenientFormDecode(slice(part, 0, eq))
+            let value := lenientFormDecode(slice(
+                part,
+                min(eq + 1, byteLength(part)),
+                byteLength(part),
+            ))
+            add(var fields, Entry(key: key, value: value))
+    return fields
+
 { `s` as a key or value of form data (`application/x-www-form-urlencoded`): a space is `+`,
   letters, digits, `*`, `-`, `.` and `_` stay, every other UTF-8 byte is `%XX`. }
 export function formEncode(s: String): String
@@ -489,6 +534,17 @@ test "form data"
     assert formFields("a=1&b=%4") = Err(
         "in the value of the field at offset 4: incomplete percent escape at offset 0",
     )
+
+test "lenient decoding, after the WHATWG URL Standard"
+    assert lenientPercentDecode("a%20b%zz%4%") = "a b%zz%4%" and lenientPercentDecode("+") = "+"
+    assert lenientPercentDecode("%C3%A9%C3") = "é\u{FFFD}" and lenientPercentDecode("100%") = "100%"
+    assert lenientFormDecode("a+b%2B%x") = "a b+%x"
+    let fields := lenientFormFields("q=50%&&x&y=1=2")
+    assert fields = [
+        Entry(key: "q", value: "50%"),
+        Entry(key: "x", value: ""),
+        Entry(key: "y", value: "1=2"),
+    ]
 
 test "strict UTF-8"
     assert fromUtf8(asBytes("héllo €𝄞")) = Ok("héllo €𝄞")

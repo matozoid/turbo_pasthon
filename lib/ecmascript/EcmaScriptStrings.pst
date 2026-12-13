@@ -1,0 +1,102 @@
+unit EcmaScriptStrings
+
+{ ECMAScript's (JavaScript's) own rules for strings, after ECMA-262, where they differ from
+  Pasthon's, for a program that has to give the same answers as the JavaScript it was
+  ported from: `replace` with its `$` patterns, `encodeURIComponent` and `encodeURI`, and
+  the order of UTF-16 code units that JavaScript's default sort uses. }
+
+uses Strings, Encoding
+
+{ JavaScript's `s.replace(target, replacement)` with a string `target`: only the first
+  occurrence is replaced, and in `replacement` `$$` is a `$`, `$&` the occurrence, `` $` ``
+  what comes before it and `$'` what comes after it (ECMA-262's GetSubstitution). With
+  a string target there are no groups, so `$1` and `$<` stay as they are. An empty
+  `target` occurs at the start. For a replacement taken as it is, `Strings.replaceFirst`. }
+export function stringReplace(s: String, target: String, replacement: String): String
+    var at := 0
+    if byteLength(target) > 0 then
+        case find(s, sub: target) of
+            Some(i):
+                at := i
+            None:
+                return s
+    let after := at + byteLength(target)
+    let before := slice(s, 0, at)
+    let rest := slice(s, after, byteLength(s))
+    var out := ""
+    var dollar := false
+    for c in chars(replacement) do
+        if dollar then
+            dollar := false
+            if c = '$' then
+                out := "{out}$"
+            else if c = '&' then
+                out := "{out}{target}"
+            else if c = '`' then
+                out := "{out}{before}"
+            else if c = '\'' then
+                out := "{out}{rest}"
+            else
+                out := "{out}${c}"
+        else if c = '$' then
+            dollar := true
+        else
+            out := "{out}{c}"
+    if dollar then
+        out := "{out}$"
+    return "{before}{out}{rest}"
+
+{ JavaScript's `encodeURIComponent(s)`: every UTF-8 byte as `%XX` but letters, digits and
+  `- _ . ! ~ * ' ( )`. That is `Encoding.percentEncode` keeping `! ' ( ) *` as well. }
+export function encodeUriComponent(s: String): String
+    return percentEncode(s, keep: "!'()*")
+
+{ JavaScript's `encodeURI(s)`: as `encodeUriComponent`, but a URL's own punctuation stays
+  too: `; , / ? : @ & = + $ #`. }
+export function encodeUri(s: String): String
+    return percentEncode(s, keep: "!'()*;,/?:@&=+$#")
+
+{ Compares `a` and `b` by their UTF-16 code units, as JavaScript compares strings and as
+  its `Array.prototype.sort` orders them by default: below 0 if `a` comes first, 0 if they
+  are equal, above 0 if `b` does. It differs from Pasthon's order of code points where a
+  character above U+FFFF (two units from U+D800 on) meets one from U+E000 to U+FFFF. }
+export function compareCodeUnits(a, b: String): Integer
+    let x := codeUnits(a)
+    let y := codeUnits(b)
+    var i := 0
+    while i < length(x) and i < length(y) do
+        if x[i] <> y[i] then
+            return x[i] - y[i]
+        i := i + 1
+    return length(x) - length(y)
+
+function codeUnits(s: String): List[Integer]
+    var units: List[Integer] := []
+    for c in chars(s) do
+        let n := Integer(c)
+        if n < 65536 then
+            add(var units, n)
+        else
+            add(var units, 55296 + (n - 65536) div 1024)
+            add(var units, 56320 + (n - 65536) mod 1024)
+    return units
+
+test "stringReplace"
+    assert stringReplace("a.b.c", target: ".", replacement: "[$&]") = "a[.]b.c"
+    assert stringReplace(
+        "abc",
+        target: "b",
+        replacement: "$`|$'|$$|$1|$<n>|$",
+    ) = "aa|c|$|$1|$<n>|$c"
+    assert stringReplace("abc", target: "x", replacement: "y") = "abc"
+    assert stringReplace("abc", target: "", replacement: "-") = "-abc"
+
+test "encodeUriComponent and encodeUri"
+    assert encodeUriComponent("a b&c=d/é~!'()*") = "a%20b%26c%3Dd%2F%C3%A9~!'()*"
+    assert encodeUri("http://x.org/a b?q=1&r=é#f") = "http://x.org/a%20b?q=1&r=%C3%A9#f"
+
+test "compareCodeUnits"
+    assert compareCodeUnits("a", b: "b") < 0 and compareCodeUnits("b", b: "a") > 0 and compareCodeUnits("é", b: "é") = 0
+    assert compareCodeUnits("ab", b: "a") > 0
+    { U+1F600 is D83D DE00, below U+FF01, though its code point is above it }
+    assert compareCodeUnits("\u{1F600}", b: "\u{FF01}") < 0 and "\u{1F600}" > "\u{FF01}"
