@@ -372,9 +372,29 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+### #114 A unit for code ported from JavaScript: its lenient number reading
+
+library · request · reported 2026-12-13, from #100
+
+#100 asked for two of JavaScript's ways of reading numbers. Neither fits `Strings`, whose
+readers take a whole text or give an error: `parseFloat` reads whatever number starts
+a text (`"12px"` is 12, `"  .5e3x"` is 500), and `Number(text)` takes white space around
+it, `""` as 0, `.5`, `5.`, `0x1f` and `Infinity`. A program ported from JavaScript, as
+did is, has to give the same answers as the original, so it needs them as JavaScript
+defines them (ECMA-262), not as approximations. did has them as `parseFloatJs` (a
+regular expression) and two 30-line copies of `jsNumber`.
+
+A unit of its own keeps them apart from the language's predictable readers, and its name
+tells a reader that the rules are JavaScript's: for example `lib/javascript`, with
+`parseFloat`, `parseInt(s, radix)` and `number(s)` under JavaScript's own names and
+results (`NaN` where JavaScript gives it). To decide: the unit's name and place, and
+which other JavaScript behaviours a port needs (did's other `*Js` helpers would show).
+
+## Closed
+
 ### #100 Reading numbers: other bases, the number at the start of a text, JavaScript's `Number`
 
-library · request · reported 2026-12-08 by did
+library · request · reported 2026-12-08 by did · fixed in COMMIT
 
 `parseInt` and `parseReal` read a whole text in base 10 and nothing else. did needed
 more and wrote it itself:
@@ -391,8 +411,7 @@ more and wrote it itself:
   `"5."` are numbers): ActionReverse and ActionSplit have `jsNumber`, 30 lines each.
   This one may belong in a unit for porting JavaScript rather than in `Strings`; at
   least `parseReal` could accept `".5"` and `"5."`, which C's `strtod` does.
-
-## Closed
+Done: `parseInteger(s, base := 10)`, bases 2 to 36, letters in either case, no `0x`. Not done, by decision: reading the number at the start of a text, and `parseReal` taking `.5` or `5.`: `Strings`' readers take the whole text or give an error. JavaScript's lenient readers (`parseFloat`, `Number(text)`) are #114, a unit for code ported from JavaScript.
 
 ### #99 Writing a `Real`: without `.0`, with a fixed number of decimals, rounded to decimals
 

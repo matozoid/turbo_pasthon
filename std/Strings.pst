@@ -122,8 +122,11 @@ export function replace(s: String, target: String, replacement: String): String
     requires byteLength(target) > 0
     return join(split(s, separator: target), separator: replacement)
 
-{ The decimal integer `s`: digits with an optional leading `-` or `+`. }
-export unsafe function parseInteger(s: String): Result[Integer, String]
+{ The integer `s` in `base` (2 to 36): its digits with an optional leading `-` or `+`,
+  and nothing else. The digits after 9 are the letters, in either case:
+  `parseInteger("ff", base: 16)` is 255. A prefix such as `0x` is not read. }
+export unsafe function parseInteger(s: String, base: Integer := 10): Result[Integer, String]
+    requires base >= 2 and base <= 36
     let p := cast[Ptr[Byte]](toCString(s))
     let n := byteLength(s)
     var i := 0
@@ -132,21 +135,31 @@ export unsafe function parseInteger(s: String): Result[Integer, String]
         negative := deref(p) = 45
         i := 1
     if i = n then
-        return Err("'{s}' is not an integer")
+        return Err("'{s}' is not an integer{inBase(base)}")
     var value := 0  { accumulated negated, so MinInt fits }
     while i < n do
-        let d := Integer(deref(p + i)) - 48
-        if d < 0 or d > 9 then
-            return Err("'{s}' is not an integer")
-        if value < (MinInt + d) div 10 then
+        let b := Integer(deref(p + i))
+        var d := base
+        if b >= 48 and b <= 57 then
+            d := b - 48
+        else if b >= 97 and b <= 122 then
+            d := b - 87
+        else if b >= 65 and b <= 90 then
+            d := b - 55
+        if d >= base then
+            return Err("'{s}' is not an integer{inBase(base)}")
+        if value < (MinInt + d) div base then
             return Err("'{s}' doesn't fit in an Integer")
-        value := value * 10 - d
+        value := value * base - d
         i := i + 1
     if negative then
         return Ok(value)
     if value = MinInt then
         return Err("'{s}' doesn't fit in an Integer")
     return Ok(-value)
+
+function inBase(base: Integer): String
+    return if base = 10 then "" else " in base {base}"
 
 { The real written in `s`: an optional sign, digits, optionally a `.` and more digits,
   optionally an exponent (`e` or `E`, an optional sign, digits). Rounds to the nearest
@@ -499,6 +512,13 @@ test "parseInteger"
     assert parseInteger("").isErr()
     assert parseInteger("-").isErr()
     assert parseInteger("1x").isErr()
+    assert parseInteger("ff", base: 16) = Ok(255) and parseInteger("-7FFF", base: 16) = Ok(-32767)
+    assert parseInteger("101", base: 2) = Ok(5) and parseInteger("zZ", base: 36) = Ok(1295)
+    assert parseInteger("-8000000000000000", base: 16) = Ok(MinInt)
+    assert parseInteger("8000000000000000", base: 16) = Err("'8000000000000000' doesn't fit in an Integer")
+    assert parseInteger("0xff", base: 16) = Err("'0xff' is not an integer in base 16")
+    assert parseInteger("12", base: 2).isErr() and parseInteger("a", base: 10).isErr()
+    assert parseInteger(hexText(-(MinInt + 1)), base: 16) = Ok(-(MinInt + 1))
 
 test "parseReal"
     assert parseReal("2.5") = Ok(2.5) and parseReal("-0.1") = Ok(-0.1)
