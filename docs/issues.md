@@ -405,6 +405,13 @@ differ from Pasthon's, after ECMA-262:
   (`A–Z a–z 0–9 - _ . ! ~ * ' ( )`, and for `encodeURI` also `; , / ? : @ & = + $ #`).
   did's copy in ServiceOsm is `Encoding.percentEncode(s, keep: "!'()*")`. Named after
   SPEC §2.5 (`encodeUriComponent`), or kept as JavaScript spells them: to decide.
+- Lenient `%XX` decoding, which keeps a `%` not followed by two hex digits as it is.
+  did has two copies (URLSearchParams in RendererBackgroundSource, Taginfo's decode),
+  because `Encoding.percentDecode` and `formDecode` give an error there. The rule is
+  not ECMAScript's (`decodeURIComponent` throws on a bad `%`) but the WHATWG URL
+  Standard's percent-decode and `application/x-www-form-urlencoded` parser, which
+  `URLSearchParams` uses; so it may belong in `Encoding` or a WHATWG-named unit rather
+  than here: to decide.
 - Low priority: comparing strings by UTF-16 code units, as the default `Array.sort`
   does, unlike Pasthon's code-point order (they differ above U+FFFF against
   U+E000–U+FFFF). did doesn't depend on it yet.
