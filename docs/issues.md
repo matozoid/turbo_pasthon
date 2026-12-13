@@ -372,6 +372,43 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+### #115 `EcmaScriptNumbers.mathRound`: JavaScript's `Math.round`
+
+library · request · reported 2026-12-13 by did, after #114
+
+JavaScript's `Math.round(x)` takes a half toward +∞ (`Math.round(-2.5)` is -2,
+`Math.round(2.5)` is 3), where `System.round` takes it away from zero (-3). did has
+`jsRound` in UtilUnits and uses plain `round` where iD has `Math.round`, which differs
+for negative halves. `mathRound(x: Real): Real` in `EcmaScriptNumbers`, after ECMA-262:
+`NaN`, the infinities and `-0.0` stay, a value in [-0.5, 0) gives `-0.0`.
+
+### #116 `Strings.replaceFirst`: only the first occurrence
+
+library · request · reported 2026-12-13 by did, after #114
+
+`Strings.replace` replaces every occurrence of a text. Replacing only the first is a
+general need, not JavaScript's: did has `replaceFirst` and `replaceFirstOf` in
+RendererBackgroundSource. `replaceFirst(s, target, replacement): String`, the
+replacement taken as it is. JavaScript's `$&`, `$1` and `$$` patterns are #117's.
+
+### #117 `EcmaScriptStrings`: JavaScript's string rules for ported code
+
+library · request · reported 2026-12-13 by did, after #114
+
+A sibling of `EcmaScriptNumbers` in `lib/ecmascript`, with JavaScript's rules where they
+differ from Pasthon's, after ECMA-262:
+
+- `String.prototype.replace` with a string target: the first occurrence only, and `$$`,
+  `$&`, `` $` ``, `$'` in the replacement are patterns (with a string target there are
+  no groups, so `$1` stays as written).
+- `encodeURIComponent` and `encodeURI`: which characters each leaves as they are
+  (`A–Z a–z 0–9 - _ . ! ~ * ' ( )`, and for `encodeURI` also `; , / ? : @ & = + $ #`).
+  did's copy in ServiceOsm is `Encoding.percentEncode(s, keep: "!'()*")`. Named after
+  SPEC §2.5 (`encodeUriComponent`), or kept as JavaScript spells them: to decide.
+- Low priority: comparing strings by UTF-16 code units, as the default `Array.sort`
+  does, unlike Pasthon's code-point order (they differ above U+FFFF against
+  U+E000–U+FFFF). did doesn't depend on it yet.
+
 ## Closed
 
 ### #114 A unit for code ported from JavaScript: its lenient number reading
