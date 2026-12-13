@@ -376,7 +376,7 @@ matter) would be enough. Wait for a need.
 
 ### #117 `EcmaScriptStrings`: JavaScript's string rules for ported code
 
-library · request · reported 2026-12-13 by did, after #114 · fixed in COMMIT
+library · request · reported 2026-12-13 by did, after #114 · fixed in c45288b
 
 A sibling of `EcmaScriptNumbers` in `lib/ecmascript`, with JavaScript's rules where they
 differ from Pasthon's, after ECMA-262:
@@ -402,7 +402,7 @@ Decided: `EcmaScriptStrings` in `lib/ecmascript` with `stringReplace` (GetSubsti
 
 ### #116 `Strings.replaceFirst`: only the first occurrence
 
-library · request · reported 2026-12-13 by did, after #114 · fixed in COMMIT
+library · request · reported 2026-12-13 by did, after #114 · fixed in c45288b
 
 `Strings.replace` replaces every occurrence of a text. Replacing only the first is a
 general need, not JavaScript's: did has `replaceFirst` and `replaceFirstOf` in
@@ -412,7 +412,7 @@ replacement taken as it is. JavaScript's `$&`, `$1` and `$$` patterns are #117's
 
 ### #115 `EcmaScriptNumbers.mathRound`: JavaScript's `Math.round`
 
-library · request · reported 2026-12-13 by did, after #114 · fixed in COMMIT
+library · request · reported 2026-12-13 by did, after #114 · fixed in c45288b
 
 JavaScript's `Math.round(x)` takes a half toward +∞ (`Math.round(-2.5)` is -2,
 `Math.round(2.5)` is 3), where `System.round` takes it away from zero (-3). did has
