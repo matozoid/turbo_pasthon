@@ -394,7 +394,7 @@ which other JavaScript behaviours a port needs (did's other `*Js` helpers would 
 
 ### #100 Reading numbers: other bases, the number at the start of a text, JavaScript's `Number`
 
-library · request · reported 2026-12-08 by did · fixed in COMMIT
+library · request · reported 2026-12-08 by did · fixed in eca66d5
 
 `parseInt` and `parseReal` read a whole text in base 10 and nothing else. did needed
 more and wrote it itself:
