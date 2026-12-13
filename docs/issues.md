@@ -376,7 +376,7 @@ matter) would be enough. Wait for a need.
 
 ### #114 A unit for code ported from JavaScript: its lenient number reading
 
-library · request · reported 2026-12-13, from #100 · fixed in COMMIT
+library · request · reported 2026-12-13, from #100 · fixed in c6a4258
 
 #100 asked for two of JavaScript's ways of reading numbers. Neither fits `Strings`, whose
 readers take a whole text or give an error: `parseFloat` reads whatever number starts
