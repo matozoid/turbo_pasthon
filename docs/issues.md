@@ -390,6 +390,57 @@ tells a reader that the rules are JavaScript's: for example `lib/javascript`, wi
 results (`NaN` where JavaScript gives it). To decide: the unit's name and place, and
 which other JavaScript behaviours a port needs (did's other `*Js` helpers would show).
 
+What did has had to copy, by behaviour (added 2026-12-13 from a search of did's source).
+A unit name in brackets is where the copy lives in did.
+
+- **`parseFloat(s)`**: four copies, each with its own rules. One is a regular expression
+  (ToGeoJson `parseFloatJs`, UiFieldRoadspeed `jsParseFloat`). Another tries every
+  prefix until `parseReal` stops accepting it (Sexagesimal `parseFloat`), which is
+  quadratic. Their answers differ on `"1e"`, `".5"`, `"-.5"` and `"Infinity"`.
+- **`parseInt(s, radix)`**: two copies (OsmWay `jsParseInt`, UiFieldRoadspeed
+  `jsParseInt`). They need the whole of JavaScript's rule: leading white space, a sign,
+  digits up to the first non-digit, `0x` when no radix is given, and NaN when no digit
+  comes. They must not overflow on long digit runs; OsmWay stops counting digits.
+- **`Number(s)` and unary `+s`**: three copies (ActionReverse `jsNumber`, ActionSplit
+  `jsNumber`, ToGeoJson `converted`). JavaScript trims white space around the number.
+  It reads `""` as 0 and accepts `.5`, `5.`, `0x1f`, `0b1`, `0o7` and `Infinity`. It
+  gives NaN for anything else, including `"12px"`. `isNaN(text)` is `isNaN(Number(text))`
+  (RendererBackgroundSource).
+- **`Number.prototype.toString()` and `String(x)`**: seven copies (ToGeoJson,
+  RendererBackgroundSource, UiSuccess, UiFieldRoadspeed, ActionReverse, ActionJoin,
+  RendererBackgroundMetadata). Each is "whole numbers without `.0`, else `{x}`". #99's
+  `Strings.numberText` now does this properly, so did will switch to it. In the
+  JavaScript unit it would only need an alias, `toString(x)`.
+- **`x.toFixed(d)`**: three copies (UiSectionBackgroundOffset, RendererBackgroundMetadata,
+  LocationConflation). Each is `round(x * 10^d) / 10^d` and then writes the number
+  out. JavaScript rounds the exact binary value: `(1.005).toFixed(2)` is `"1.00"` and
+  `(1.45).toFixed(1)` is `"1.4"`. #99's `realText` and `round(x, decimals:)` round the
+  number as written, so they give `1.01` and `1.5`. That is the better rule for
+  Pasthon, but not JavaScript's, so `toFixed` belongs in this unit. The idiom
+  `+x.toFixed(d)` (drop the trailing zeros) is then `numberText` of the result.
+- **`Math.round(x)`**: halves go towards +∞, so `Math.round(-2.5)` is `-2`. Pasthon's
+  `round` goes away from zero, which gives `-3`. did has `jsRound` (UtilUnits) and uses
+  plain `round` in other places where iD has `Math.round`; on negative halves those
+  answers differ.
+- **`s.replace(string, string)`**: JavaScript replaces only the first occurrence, and
+  `$&`, `$1` and `$$` in the replacement are patterns even when the target is a string.
+  did has `replaceFirst` and `replaceFirstOf` (RendererBackgroundSource). A
+  `replaceFirst` in `Strings` would be generally useful on its own. The `$` patterns
+  belong in the JavaScript unit.
+- **`encodeURIComponent` and `encodeURI`**: did has its own copy in ServiceOsm, though
+  `Encoding.percentEncode(s, keep: "!'()*")` is the same thing. Named after JavaScript
+  in this unit, the mapping would be obvious to the next porter. (did will switch.)
+- **`Array.prototype.sort()` with no comparator**: this compares UTF-16 code units, so
+  characters from U+E000 to U+FFFF sort after astral ones. Pasthon's code-point order
+  puts them before. did doesn't depend on this yet. A `compareUtf16` in the unit would
+  cover it.
+
+Not needed in the unit:
+- `localeCompare`: lib/gtk3 Collation covers it.
+- `String.length`: iD counts code points with `utilUnicodeCharsCount`, which is
+  `charCount`.
+- `JSON.stringify` of numbers: `Json.number` (#99) covers it.
+
 ## Closed
 
 ### #100 Reading numbers: other bases, the number at the start of a text, JavaScript's `Number`
