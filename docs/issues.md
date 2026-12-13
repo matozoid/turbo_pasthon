@@ -396,7 +396,7 @@ more and wrote it itself:
 
 ### #99 Writing a `Real`: without `.0`, with a fixed number of decimals, rounded to decimals
 
-library · request · reported 2026-12-08 by did · fixed in COMMIT
+library · request · reported 2026-12-08 by did · fixed in 6fb7a6c
 
 `"{r}"` writes the shortest text that reads back as `r`, which is good, but always with a
 fraction (`1.0`, `3.0`) and with Pasthon's exponent (`1.0e+21`). Programs that write
