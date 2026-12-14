@@ -502,7 +502,7 @@ Then file what is worth doing as issues.
 
 ### #139 Investigate: plugins, as a text editor written in Pasthon would load them
 
-language · request · medium priority · reported 2026-12-14, from the user
+language · request · low priority · reported 2026-12-14, from the user
 
 A program that others extend, such as a text editor with plugins for languages,
 formatters and commands, needs a way to load code that wasn't built with it. Pasthon has
