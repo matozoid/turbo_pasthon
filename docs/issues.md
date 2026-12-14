@@ -501,6 +501,30 @@ iD shows Osmose's issue texts and the help pages from Markdown (marked). Asked f
 CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, lists,
 emphasis, code and links. did issue #112.
 
+### #138 Investigate: Java's collections, for their types and their speed
+
+library · request · medium priority · reported 2026-12-14, from the user
+
+Pasthon has `List`, `Map` (insertion order), `Set`, `BitSet` and `Array`, written in
+Pasthon in System on the compiler's blocks (SPEC §4.6). Java's collections framework is
+a well-tried design with fast implementations, and worth learning from on two counts:
+
+- **Types.** What Java has that programs here would use, and how it fits value
+  semantics: a double-ended queue (`ArrayDeque`), a sorted map and set with range
+  queries (`TreeMap`, `NavigableMap`), a priority queue (`PriorityQueue`), maps and sets
+  keyed by an enum (`EnumMap`, `EnumSet`, next to `BitSet`), views (`subList`,
+  `keySet`), and the interfaces they share (`Collection`, `Iterator`, `Comparator`), set
+  against Pasthon's traits.
+- **Speed.** `ArrayList` and `HashMap` are fast. Measure `List` and `Map` against them
+  for adding, indexing, iterating, putting and looking up, and find where Pasthon's time
+  goes: `add` as a routine in System, copy-on-write's check of the refcount on each
+  change, bounds checks, hashing, the growth factor, `Map`'s three lists for its
+  entries and its probing. What can be done is limited to the data structures and their
+  routines and to simple local improvements in the emitter (SPEC §1, #86), not
+  optimization passes.
+
+Then file what is worth doing as issues.
+
 ## Closed
 
 ### #137 `Strings`: character classes by Unicode
