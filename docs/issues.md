@@ -627,8 +627,7 @@ interpreter's agreement) carried over:
 - **The examples** (calc, JSON, Lua, MiniML, a small Python) as Pasthon programs.
 
 Where it lives is to be decided: Lindeboom's own repository, rewritten, or a tool and
-a library here (`tools/`, `lib/`). Pasthon's own compiler keeps its hand-written lexer
-and parser.
+a library here (`tools/`, `lib/`).
 
 ## Closed
 
