@@ -567,6 +567,30 @@ main context is. Uses: programming and reading microcontrollers and their boards
 measuring instruments, MIDI and HID devices without a kernel driver, firmware updates.
 Linux allows a device only to users the udev rules let in, which the docs should say.
 
+### #142 Protocol buffers: messages from `.proto` files
+
+library · request · low priority · reported 2026-12-14, from the user
+
+Protocol buffers are how many services and file formats encode their data: gRPC,
+Mapbox vector tiles (`Mvt` reads them by hand), OSM's PBF, Google's and others' APIs.
+Pasthon has the pieces (`Binary`'s varints and zigzag, #38) but no messages. Asked for:
+
+- **A generator**, `tools/Protobuf.pst`, as `tools/Reflect` is: it reads `.proto` files
+  (proto2 and proto3: messages, nested ones, enums, `repeated`, `map`, `oneof`,
+  `optional`, `import`, packages) with a parser of its own, as `protoc` isn't on every
+  machine, and writes a unit per file: a record per message, an enum per enum, a union
+  per `oneof`, and `decodeT(bytes)` and `encodeT(x)` for each.
+- **A runtime unit**, `Protobuf`, written in Pasthon on `Binary`: the wire format
+  (varint, 64-bit, length-delimited and 32-bit fields, packed and unpacked repeated
+  fields), unknown fields kept and written back, defaults as each syntax gives them,
+  proto3's open enums, and the well-known types where they meet std (`Timestamp` and
+  `Duration` as `Time`'s, wrappers as `Option`).
+- Errors as `Result` with the field and offset, never a panic on bad input.
+
+Then `Mvt` can read its tiles through it. gRPC is a step after this: it needs HTTP/2
+(`Curl` has it), streaming, and the generator writing clients and servers, and belongs
+with #56's services.
+
 ## Closed
 
 ### #127 `Gtk`: an entry with a completing drop-down list
