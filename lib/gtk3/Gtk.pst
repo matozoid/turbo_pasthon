@@ -28,6 +28,21 @@ unit Gtk
 
 uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files
 
+external "libcairo.so.2"
+    type
+        { cairo's `cairo_rectangle_int_t` }
+        CairoRectangleInt = record
+            x: CInt
+            y: CInt
+            width: CInt
+            height: CInt
+    function cairoRegionCreateRectangle(rectangle: Ptr[CairoRectangleInt]): Pointer name "cairo_region_create_rectangle"
+    function cairoRegionSubtractRectangle(
+        region: Pointer,
+        rectangle: Ptr[CairoRectangleInt],
+    ): CInt name "cairo_region_subtract_rectangle"
+    procedure cairoRegionDestroy(region: Pointer) name "cairo_region_destroy"
+
 external "libpango-1.0.so.0"
     function pangoParseMarkup(
         markup: CString,
@@ -61,6 +76,8 @@ external "libgtk-3.so.0"
     procedure gtkWidgetQueueDraw(w: Pointer) name "gtk_widget_queue_draw"
     function gtkWidgetGetAllocatedWidth(w: Pointer): CInt name "gtk_widget_get_allocated_width"
     function gtkWidgetGetAllocatedHeight(w: Pointer): CInt name "gtk_widget_get_allocated_height"
+    function gtkWidgetGetHasWindow(w: Pointer): CInt name "gtk_widget_get_has_window"
+    function gtkWidgetGetVisible(w: Pointer): CInt name "gtk_widget_get_visible"
     function gtkWidgetGetScaleFactor(w: Pointer): CInt name "gtk_widget_get_scale_factor"
     function gtkWidgetGetStyleContext(w: Pointer): Pointer name "gtk_widget_get_style_context"
     function gtkWidgetGetWindow(w: Pointer): Pointer name "gtk_widget_get_window"
@@ -195,6 +212,7 @@ external "libgtk-3.so.0"
     procedure gtkScrolledWindowSetMaxContentHeight(s: Pointer, height: CInt) name "gtk_scrolled_window_set_max_content_height"
     procedure gtkScrolledWindowSetPropagateNaturalHeight(s: Pointer, on: CInt) name "gtk_scrolled_window_set_propagate_natural_height"
     function gtkScrolledWindowGetVadjustment(s: Pointer): Pointer name "gtk_scrolled_window_get_vadjustment"
+    function gtkAdjustmentGetValue(adjustment: Pointer): CDouble name "gtk_adjustment_get_value"
     procedure gtkAdjustmentClampPage(
         adjustment: Pointer,
         lower,
@@ -231,6 +249,29 @@ external "libgtk-3.so.0"
     procedure gtkComboBoxTextRemoveAll(w: Pointer) name "gtk_combo_box_text_remove_all"
     function gtkComboBoxGetActive(w: Pointer): CInt name "gtk_combo_box_get_active"
     function gtkBinGetChild(w: Pointer): Pointer name "gtk_bin_get_child"
+    function gtkOverlayNew(): Pointer name "gtk_overlay_new"
+    procedure gtkOverlayAddOverlay(
+        overlay: Pointer,
+        widget: Ptr[Byte],
+    ) name "gtk_overlay_add_overlay"
+    procedure gtkContainerRemove(container: Pointer, widget: Ptr[Byte]) name "gtk_container_remove"
+    function gtkWidgetTranslateCoordinates(
+        source: Pointer,
+        target: Pointer,
+        sourceX: CInt,
+        sourceY: CInt,
+        targetX: Ptr[CInt],
+        targetY: Ptr[CInt],
+    ): CInt name "gtk_widget_translate_coordinates"
+    function gtkWidgetGetAncestor(widget: Pointer, gtype: CSize): Pointer name "gtk_widget_get_ancestor"
+    function gtkScrolledWindowGetType(): CSize name "gtk_scrolled_window_get_type"
+    procedure gtkWindowSetModal(window: Pointer, modal: CInt) name "gtk_window_set_modal"
+    procedure gtkWindowSetTransientFor(window: Pointer, parent: Pointer) name "gtk_window_set_transient_for"
+    procedure gtkWindowSetDestroyWithParent(window: Pointer, on: CInt) name "gtk_window_set_destroy_with_parent"
+    function gtkWidgetGetRealized(widget: Pointer): CInt name "gtk_widget_get_realized"
+    function gtkWidgetGetMapped(widget: Pointer): CInt name "gtk_widget_get_mapped"
+    function gtkWidgetGetToplevel(widget: Pointer): Pointer name "gtk_widget_get_toplevel"
+    procedure gtkWidgetSetNoShowAll(widget: Pointer, on: CInt) name "gtk_widget_set_no_show_all"
     function gtkListBoxNew(): Pointer name "gtk_list_box_new"
     procedure gtkListBoxInsert(
         box: Pointer,
@@ -460,6 +501,13 @@ type
     { What a pointer event came from. }
     export PointerType = (Mouse, Touch, Pen)
 
+    { Where a widget is and how big, in pixels (`bounds`). }
+    export Bounds = record
+        export x: Integer
+        export y: Integer
+        export width: Integer
+        export height: Integer
+
     { A row of a list: a title and, if not "", a smaller line under it, and if not "", a
       picture file (PNG, SVG…) before them, 20 pixels high. }
     export Row = record
@@ -486,6 +534,8 @@ type
         touches: Map[Integer, Integer] := [:]
         { the `pointerId` of the next touch }
         nextTouch: Integer := 3
+        { the hole of each `overlay`, by its widget }
+        holes: Map[Integer, Option[Bounds]] := [:]
         { the keys each entry given to `entryKeys` or `blockKeys` keeps from its text, by
           the entry's widget }
         keyRules: Map[Integer, KeyRule] := [:]
@@ -1226,6 +1276,169 @@ procedure prune(ui: Ui)
         if h.connected then
             draws[id] := h
     w.drawHooks := draws
+
+{ A canvas laid over everything in `window` (which must have its content already), to
+  darken it, point at a part of it, or block it while something loads. It starts
+  hidden: `setVisible` shows it. It is drawn with `present` and gives the pointer events
+  of a canvas; while shown it takes all input, except inside its hole (`setHole`),
+  where the input reaches the widgets under it. }
+export unsafe function overlay(ui: Ui, window: Integer): Integer
+    let w := ui.widgets.inner[window]
+    let content := gtkBinGetChild(w)
+    assert not isNull(content), "overlay: the window has no content yet"
+    let layer := gtkOverlayNew()
+    _ := gObjectRef(content)
+    gtkContainerRemove(w, asChild(content))
+    gtkContainerAdd(layer, asChild(content))
+    gObjectUnref(content)
+    gtkContainerAdd(w, asChild(layer))
+    let id := canvas(ui)
+    let a := ui.widgets.inner[id]
+    gtkWidgetSetNoShowAll(a, 1)
+    ui.queue.holes[id] := None
+    gtkOverlayAddOverlay(layer, asChild(a))
+    gtkWidgetShowAll(layer)
+    on2(ui, a, "realize", onOverlayRealized, id)
+    on3(ui, a, "size-allocate", onOverlayAllocated, id)
+    return id
+
+{ Lets input through `overlay` inside `hole`, in the window's coordinates (as `bounds`
+  gives a widget's); `None` closes it. }
+export unsafe procedure setHole(ui: Ui, overlay: Integer, hole: Option[Bounds])
+    requires overlay in ui.queue.holes
+    ui.queue.holes[overlay] := hole
+    shapeOverlay(ui.queue, overlay, ui.widgets.inner[overlay])
+
+unsafe procedure onOverlayRealized(area: Pointer, hook: Pointer)
+    let h := hookOf(hook)
+    shapeOverlay(h.queue, h.widget, area)
+
+unsafe procedure onOverlayAllocated(area: Pointer, allocation: Pointer, hook: Pointer)
+    onOverlayRealized(area, hook)
+
+{ Gives the overlay's own GDK window the input shape of all of it but the hole. }
+unsafe procedure shapeOverlay(q: ref Queue, id: Integer, area: Pointer)
+    let gdkWindow := gtkWidgetGetWindow(area)
+    if isNull(gdkWindow) or gtkWidgetGetRealized(area) = 0 then
+        return
+    var all := CairoRectangleInt(
+        x: 0,
+        y: 0,
+        width: gtkWidgetGetAllocatedWidth(area),
+        height: gtkWidgetGetAllocatedHeight(area),
+    )
+    let region := cairoRegionCreateRectangle(addr(var all))
+    if q.holes[id] is Some(hole) then
+        var r := CairoRectangleInt(
+            x: CInt(hole.x),
+            y: CInt(hole.y),
+            width: CInt(hole.width),
+            height: CInt(hole.height),
+        )
+        _ := cairoRegionSubtractRectangle(region, addr(var r))
+    gdkWindowInputShapeCombineRegion(gdkWindow, region, dx: 0, dy: 0)
+    cairoRegionDestroy(region)
+
+{ Where `widget` is in `window` and its size: for a widget in another window, such as a
+  menu that `popup` showed, its place on the screen less the window's. `None` while it
+  isn't shown. }
+export unsafe function bounds(ui: Ui, widget: Integer, window: Integer): Option[Bounds]
+    let w := ui.widgets.outer[widget]
+    let top := ui.widgets.inner[window]
+    if gtkWidgetGetMapped(w) = 0 then
+        return None
+    var place := GdkRectangle(x: 0, y: 0, width: 0, height: 0)
+    gtkWidgetGetAllocation(w, addr(var place))
+    var x: CInt := 0
+    var y: CInt := 0
+    if gtkWidgetTranslateCoordinates(
+        w,
+        target: top,
+        sourceX: 0,
+        sourceY: 0,
+        targetX: addr(var x),
+        targetY: addr(var y),
+    ) <> 0 then
+        return Some(Bounds(
+            x: Integer(x),
+            y: Integer(y),
+            width: Integer(place.width),
+            height: Integer(place.height),
+        ))
+    let own := gtkWidgetGetWindow(w)
+    let theirs := gtkWidgetGetWindow(top)
+    if isNull(own) or isNull(theirs) then
+        return None
+    var ox: CInt := 0
+    var oy: CInt := 0
+    var tx: CInt := 0
+    var ty: CInt := 0
+    _ := gdkWindowGetOrigin(own, addr(var ox), addr(var oy))
+    _ := gdkWindowGetOrigin(theirs, addr(var tx), addr(var ty))
+    { a widget without a window of its own is placed by its allocation in its parent's }
+    let dx := if gtkWidgetGetHasWindow(w) <> 0 then 0 else Integer(place.x)
+    let dy := if gtkWidgetGetHasWindow(w) <> 0 then 0 else Integer(place.y)
+    return Some(Bounds(
+        x: Integer(ox) - Integer(tx) + dx,
+        y: Integer(oy) - Integer(ty) + dy,
+        width: Integer(place.width),
+        height: Integer(place.height),
+    ))
+
+{ Scrolls the scroller that `widget` is in, if any, so that the widget is in view. }
+export unsafe procedure scrollIntoView(ui: Ui, widget: Integer)
+    let w := ui.widgets.outer[widget]
+    let s := gtkWidgetGetAncestor(w, gtkScrolledWindowGetType())
+    if isNull(s) then
+        return
+    let viewport := gtkBinGetChild(s)
+    let content := if isNull(viewport) then viewport else gtkBinGetChild(viewport)
+    if isNull(content) then
+        return
+    var place := GdkRectangle(x: 0, y: 0, width: 0, height: 0)
+    gtkWidgetGetAllocation(w, addr(var place))
+    var x: CInt := 0
+    var y: CInt := 0
+    if gtkWidgetTranslateCoordinates(
+        w,
+        target: content,
+        sourceX: 0,
+        sourceY: 0,
+        targetX: addr(var x),
+        targetY: addr(var y),
+    ) = 0 then
+        return
+    let top := Real(y)
+    gtkAdjustmentClampPage(gtkScrolledWindowGetVadjustment(s), top, upper: top + Real(place.height))
+
+{ A window in front of `parent` that keeps the input from it while it shows (a modal
+  one), for the program's own dialogs: put widgets in it as in a `window` and `show` it.
+  Escape, like its close button, gives a `Quit` of it, and `setVisible` false hides it;
+  its events come through `poll` with the others. }
+export unsafe function dialogWindow(
+    ui: Ui,
+    parent: Integer,
+    title: String,
+    width,
+    height: Integer,
+): Integer
+    let id := window(ui, title, width: width, height: height)
+    let w := ui.widgets.inner[id]
+    if not ui.offscreen then
+        gtkWindowSetModal(w, 1)
+        gtkWindowSetTransientFor(w, parent: ui.widgets.inner[parent])
+        gtkWindowSetDestroyWithParent(w, 1)
+    _ := onEvent(ui, w, "key-press-event", onDialogKey, id)
+    return id
+
+{ Escape in a dialog window: its `Quit`. }
+unsafe function onDialogKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var keyval: CUInt := 0
+    _ := gdkEventGetKeyval(event, addr(var keyval))
+    if Integer(keyval) <> $FF1B then
+        return 0
+    push(hookOf(hook), EventKind.Quit, 0, 0, 0.0, 0.0, 0.0)
+    return 1
 
 { Shows a widget and everything in it. }
 export procedure show(ui: Ui, widget: Integer)
@@ -2842,6 +3055,47 @@ test "a completing entry completes, highlights and chooses its suggestions"
         assert suggestionsOpen(ui, field)
         setSuggestions(ui, field, [])
         assert not suggestionsOpen(ui, field)
+
+test "an overlay over the window, a widget's bounds, scrolling into view, a dialog window"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let box := column(ui, margin: 10)
+        put(ui, win, child: box)
+        let ok := button(ui, "OK")
+        put(ui, box, child: ok)
+        let list := column(ui)
+        var far := 0
+        for i := 1 to 40 do
+            let line := label(ui, "line {i}")
+            put(ui, list, child: line)
+            if i = 38 then
+                far := line
+        let pane := scroller(ui, width: 200, height: 80)
+        put(ui, pane, child: list)
+        put(ui, box, child: pane, expand: true)
+        show(ui, win)
+        let curtain := overlay(ui, win)
+        _ := settle(ui)
+        assert gtkWidgetGetVisible(ui.widgets.inner[curtain]) = 0
+        setVisible(ui, curtain, on: true)
+        _ := settle(ui)
+        let b := bounds(ui, ok, window: win).get()
+        assert b.x = 10 and b.y = 10 and b.width > 0 and b.height > 0
+        setHole(ui, curtain, hole: Some(b))
+        assert ui.queue.holes[curtain] = Some(b)
+        setHole(ui, curtain, hole: None)
+        assert ui.queue.holes[curtain] = None
+        let s := ui.widgets.outer[pane]
+        assert gtkAdjustmentGetValue(gtkScrolledWindowGetVadjustment(s)) = 0.0
+        scrollIntoView(ui, far)
+        assert gtkAdjustmentGetValue(gtkScrolledWindowGetVadjustment(s)) > 0.0
+        let ask := dialogWindow(ui, win, title: "Sure?", width: 200, height: 100)
+        put(ui, ask, child: label(ui, "Sure?"))
+        show(ui, ask)
+        _ := settle(ui)
+        simulateKey(ui, ask, keyval: $FF1B)
+        assert has(settle(ui), EventKind.Quit, widget: ask)
 
 test "an entry's keys come as events, and blocked ones don't type"
     if ui(offscreen: true) is Ok(u) then

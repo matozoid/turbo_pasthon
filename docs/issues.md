@@ -405,34 +405,6 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
-### #130 `Gtk`: an overlay over the window, modal windows, and widget positions
-
-library · request · high priority · reported 2026-12-14, from did
-
-iD's walkthrough curtain darkens the whole page except a hole around the part it
-explains, with a tooltip box beside it; the loading screen blocks the page; iD's own
-modals (confirm, shortcuts, custom background) hold any content and close on Escape.
-`Gtk` has only `message`, `ask`, `askText` and `confirm`. Asked for:
-- a drawing layer over the whole window (GtkOverlay) that passes input through a hole
-  (an input shape), drawn by the program like a canvas;
-- a widget's position and size in the window (`gtk_widget_translate_coordinates`, its
-  allocation), to put the hole around a sidebar part;
-- a modal window holding the program's widgets, transient for the main window,
-  answering through the normal event loop (no nested loop), closed by Escape;
-- scrolling a widget into view inside a scroller (its vadjustment).
-did issues #131, #136, #144, #168, #201–#208.
-
-### #131 `Gtk`: key events from text entries, blocking keys, menu closing and combo open state
-
-library · request · high priority · reported 2026-12-14, from did
-
-Key events come from canvases and the window (#119), not from entries. iD's raw tag
-editor moves on when `=` is typed in a key; the walkthrough blocks typing in the search
-while it waits. A menu's closing and its place, and a drop-down's being open, are steps
-of the walkthrough too. Asked for: Key events from an entry (with the entry as widget,
-and a way to stop a key from reaching it), a menu's closed event (`deactivate`) and
-rectangle, and a combo's open state (`popup-shown`). did issues #184, #201–#205.
-
 ### #134 `Gtk`: small widget features
 
 library · request · high priority · reported 2026-12-14, from did
@@ -736,6 +708,36 @@ per line as now, by the same sum. Items with a comment, a directive or a group o
 own that breaks stay one per line, as a column of them would mislead.
 
 ## Closed
+
+### #131 `Gtk`: key events from text entries, blocking keys, menu closing and combo open state
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+Key events come from canvases and the window (#119), not from entries. iD's raw tag
+editor moves on when `=` is typed in a key; the walkthrough blocks typing in the search
+while it waits. A menu's closing and its place, and a drop-down's being open, are steps
+of the walkthrough too. Asked for: Key events from an entry (with the entry as widget,
+and a way to stop a key from reaching it), a menu's closed event (`deactivate`) and
+rectangle, and a combo's open state (`popup-shown`). did issues #184, #201–#205.
+`entryKeys(ui, widget)`: an entry's keys as `Key`/`KeyUp` events of the entry, before it types them. `blockKeys(ui, widget, keys)`: keys (as `Event.key` has them, or `AllKeys`) that don't reach the entry or the window, given as events still. A menu gives `Closed` when it goes (`deactivate`), and its place is `bounds(ui, menu, window)` (#130). A `combo` or `choice` gives `Opened` and `Closed` with its list (`notify::popup-shown`), and `isOpen` says which it is.
+
+### #130 `Gtk`: an overlay over the window, modal windows, and widget positions
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+iD's walkthrough curtain darkens the whole page except a hole around the part it
+explains, with a tooltip box beside it; the loading screen blocks the page; iD's own
+modals (confirm, shortcuts, custom background) hold any content and close on Escape.
+`Gtk` has only `message`, `ask`, `askText` and `confirm`. Asked for:
+- a drawing layer over the whole window (GtkOverlay) that passes input through a hole
+  (an input shape), drawn by the program like a canvas;
+- a widget's position and size in the window (`gtk_widget_translate_coordinates`, its
+  allocation), to put the hole around a sidebar part;
+- a modal window holding the program's widgets, transient for the main window,
+  answering through the normal event loop (no nested loop), closed by Escape;
+- scrolling a widget into view inside a scroller (its vadjustment).
+did issues #131, #136, #144, #168, #201–#208.
+`overlay(ui, window)`: a canvas laid over the window's content (a GtkOverlay put between the window and it), hidden until `setVisible`, drawn with `present`; it takes the input but inside its hole, `setHole(ui, overlay, hole: Option[Bounds])`, through its GDK window's input shape. `bounds(ui, widget, window): Option[Bounds]`: where a widget is in a window, by translating coordinates, or for a widget in another window (a menu `popup` showed) by the windows' places on the screen. `scrollIntoView(ui, widget)`: the scroller it is in clamps its page to it. `dialogWindow(ui, parent, title, width, height)`: a modal window transient for `parent`, filled and shown as a `window`, Escape giving its `Quit` as its close button does; its events come through `poll`, with no loop of its own.
 
 ### #132 `Gtk`: key events with the hardware key and Meta/Super
 
