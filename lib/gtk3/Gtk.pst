@@ -91,6 +91,10 @@ external "libgtk-3.so.0"
     ): Pointer name "gtk_dialog_add_button"
     function gtkLinkButtonNewWithLabel(uri, label: CString): Pointer name "gtk_link_button_new_with_label"
     procedure gtkLinkButtonSetUri(b: Pointer, uri: CString) name "gtk_link_button_set_uri"
+    function gtkLinkButtonGetUri(b: Pointer): CString name "gtk_link_button_get_uri"
+    function gtkSpinnerNew(): Pointer name "gtk_spinner_new"
+    procedure gtkSpinnerStart(spinner: Pointer) name "gtk_spinner_start"
+    procedure gtkSpinnerStop(spinner: Pointer) name "gtk_spinner_stop"
     function gtkScaleNewWithRange(orientation: CInt, min, max, step: Real): Pointer name "gtk_scale_new_with_range"
     procedure gtkScaleSetDrawValue(s: Pointer, draw: CInt) name "gtk_scale_set_draw_value"
     procedure gtkRangeSetValue(r: Pointer, value: Real) name "gtk_range_set_value"
@@ -972,7 +976,6 @@ export function button(ui: Ui, text: String): Integer
     on2(ui, b, "clicked", onClicked, id)
     return id
 
-{ A link: `text` that opens `uri` in the desktop's browser when clicked. }
 { A picture from a file (PNG, SVG…), `size` pixels on its longer side; empty if the file
   can't be read. }
 export unsafe function image(ui: Ui, path: String, size: Integer): Integer
@@ -988,6 +991,7 @@ export unsafe function image(ui: Ui, path: String, size: Integer): Integer
     gObjectUnref(pixbuf)
     return plain(ui, w, WidgetKind.Plain)
 
+{ A link: `text` that opens `uri` in the desktop's browser when clicked. }
 export function linkButton(ui: Ui, text, uri: String): Integer
     let b := gtkLinkButtonNewWithLabel(toCString(uri), toCString(text))
     return plain(ui, b, WidgetKind.Button)
@@ -995,6 +999,27 @@ export function linkButton(ui: Ui, text, uri: String): Integer
 { Where a `linkButton` leads. }
 export procedure setUri(ui: Ui, widget: Integer, uri: String)
     gtkLinkButtonSetUri(ui.widgets.inner[widget], toCString(uri))
+
+{ A link shown as one of the desktop's icons, such as `dialog-information-symbolic`, with
+  `tooltip`: it opens `uri` in the desktop's browser when clicked, as `linkButton` does.
+  `setUri` changes where it leads. }
+export function iconLink(ui: Ui, icon: String, uri: String, tooltip: String): Integer
+    let b := gtkLinkButtonNewWithLabel(toCString(uri), toCString(""))
+    gtkButtonSetImage(b, gtkImageNewFromIconName(toCString(icon), CInt(4)))
+    gtkButtonSetAlwaysShowImage(b, 1)
+    gtkWidgetSetTooltipText(b, toCString(tooltip))
+    return plain(ui, b, WidgetKind.Button)
+
+{ A spinner, which turns while something is under way (`setSpinning`); it starts still. }
+export function spinner(ui: Ui): Integer
+    return plain(ui, gtkSpinnerNew(), WidgetKind.Plain)
+
+{ Whether a `spinner` turns. }
+export procedure setSpinning(ui: Ui, widget: Integer, on: Boolean)
+    if on then
+        gtkSpinnerStart(ui.widgets.inner[widget])
+    else
+        gtkSpinnerStop(ui.widgets.inner[widget])
 
 { A button with one of the desktop's icons, such as `edit-undo-symbolic`. }
 export function iconButton(ui: Ui, icon: String, tooltip: String): Integer
@@ -2045,6 +2070,40 @@ test "a window's keys skip text fields, and setHovered shows the pointer's state
         assert (Integer(gtkWidgetGetStateFlags(ui.widgets.inner[ok])) and 2) <> 0
         setHovered(ui, ok, on: false)
         assert (Integer(gtkWidgetGetStateFlags(ui.widgets.inner[ok])) and 2) = 0
+
+test "a spinner turns when asked, and an icon link leads where it is set to"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 100)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let busy := spinner(ui)
+        let help := iconLink(
+            ui,
+            "help-browser-symbolic",
+            uri: "https://example.org/a",
+            tooltip: "Help",
+        )
+        put(ui, box, child: busy)
+        put(ui, box, child: help)
+        show(ui, win)
+        _ := settle(ui)
+        assert not spinning(ui, busy)
+        setSpinning(ui, busy, on: true)
+        assert spinning(ui, busy)
+        setSpinning(ui, busy, on: true)
+        setSpinning(ui, busy, on: false)
+        assert not spinning(ui, busy)
+        setUri(ui, help, uri: "https://example.org/b")
+        assert fromCString(gtkLinkButtonGetUri(ui.widgets.inner[help])) = "https://example.org/b"
+        let tip := gtkWidgetGetTooltipText(ui.widgets.inner[help])
+        assert orEmpty(tip) = "Help"
+        gFree(tip)
+
+unsafe function spinning(ui: Ui, widget: Integer): Boolean
+    var active: CInt := 0
+    gObjectGet(ui.widgets.inner[widget], toCString("active"), addr(var active), cast[Pointer](0))
+    return active <> 0
 
 test "choosing a menu item comes as a click"
     if ui(offscreen: true) is Ok(u) then
