@@ -601,43 +601,17 @@ with #56's services.
 tooling · request · medium priority · reported 2026-12-14, from the user
 
 Lindeboom (`~/dev/lindeboom`, the user's) is a parser generator written in Nim, about
-8,800 lines with its tests. It reads a grammar in ANTLR 4's syntax (a `.ldb` file) and
-generates a lexer (a DFA over UTF-8 bytes, as tables) and a recursive-descent parser:
-an `indentation` block for languages like Python, left-recursive expression rules
-with precedence by the order of the alternatives, ALL(*) prediction where one token
-doesn't settle a choice, syntax errors recovered from and kept as data, and a
-generic parse tree (`Node` with `kind`, `sons`, labels) walked with `case`. A command
-line tool checks grammars, generates code, and runs a grammar on input through an
-interpreter that the tests hold to the generated parsers. Its own issues (30 of
-them, in `issues/`) record how it got there.
+8,200 lines with its tests: a grammar in ANTLR 4's syntax in, a lexer and a
+recursive-descent parser out. Asked for: Lindeboom written anew in Pasthon, generating
+Pasthon. It lives in Lindeboom's repository, and the work is described in the `issues/`
+there: 31 is the overview, with the decisions and the order; 32 to 35 rewrite what
+exists; 36 adds lexer modes, predicates and hooks, which the Nim version doesn't have
+either; 37 is a grammar for Pasthon itself, compared with the compiler's hand-written
+lexer and parser.
 
-Asked for: Lindeboom in Pasthon, generating Pasthon. Written anew in Pasthon, not
-translated line by line, with Lindeboom's README as the specification of what it does
-and its tests (golden output, the ANTLR grammars, recovery, fuzzing, the
-interpreter's agreement) carried over:
-
-- **The generator**, a Pasthon program, and **its runtime**, a Pasthon unit the
-  generated code uses: lexer, indentation filter, parser with prediction, the parse
-  tree and the syntax errors.
-- **The parse tree** in Pasthon's terms: a `Node` record with a kind enum per grammar
-  and its sons, or a union per rule; Lindeboom's README chose one node type, as the Nim
-  compiler has, and that choice is to be made again here.
-- **Hooks** (Lindeboom's issue 30, planned there in a Nim file): semantic predicates
-  and actions as Pasthon routines in a unit next to the grammar.
-- **The examples** (calc, JSON, Lua, MiniML, a small Python) as Pasthon programs.
-
-Where it lives is to be decided: Lindeboom's own repository, rewritten, or a tool and
-a library here (`tools/`, `lib/`).
-
-Last, Pasthon's own grammar as its test: the largest real grammar there is, with
-indentation, expressions, placeholders in strings and text blocks (Lindeboom's lexer
-modes, its issue 21, and hooks). Write it as a `.ldb` grammar, generate a parser from
-it, and compare it with the compiler's hand-written lexer and parser (`Lexer.pst`,
-`Parser.pst`, 3,650 lines) on the test suite: the messages of syntax errors and their
-fixes (the 34 error codes the lexer and parser give), recovery from errors in half-typed files (for the
-language server), comments kept for `pst fmt`, speed, and building from the seed. Then
-decide whether the compiler uses the generated parser, which would make the grammar
-the source of truth that SPEC §16 now only sketches.
+To be decided here, once 37 has its results: whether the compiler uses the generated
+parser. It would make the grammar the source of truth that SPEC §16 now only sketches,
+and would need a copy of Lindeboom's runtime here, to build from the seed.
 
 ## Closed
 
