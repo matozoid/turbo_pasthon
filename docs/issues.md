@@ -598,7 +598,7 @@ and would need a copy of Lindeboom's runtime here, to build from the seed.
 
 ### #133 `Gtk`: whether the focused widget has selected text
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in 84ac538
 
 iD's Ctrl+C copies the selected features only when no text is selected on the page.
 Asked for: `hasSelectedText(ui, window)`: whether the focus widget is a label, an entry
@@ -609,7 +609,7 @@ did issue #99.
 
 ### #129 `Gtk`: a resizable split (GtkPaned)
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in 84ac538
 
 iD's sidebar has a resizer: dragged to set its width, dragged to the edge to collapse
 it, double-clicked to toggle it. Asked for: a paned of two widgets with its position
