@@ -389,7 +389,7 @@ lasts, as the DOM's `pointerId` is. The canvas would also need touch events turn
 
 ### #125 Reading a photo's EXIF data
 
-library · request · reported 2026-12-14, from did · fixed in COMMIT
+library · request · reported 2026-12-14, from did · fixed in 5ec9443
 
 iD's svg/local_photos.ts shows the user's own photos on the map, with exifr reading
 from each JPEG (and PNG, HEIC) its GPS position, the time it was taken, and the
