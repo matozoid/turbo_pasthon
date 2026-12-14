@@ -38,6 +38,28 @@ on WASI and bare metal); a `LibC` platform file per C library (`errnoLocation` i
 `__error` on macOS and `__errno` on Android and newlib; `termios`, `stat` and `addrinfo`
 are laid out differently); and Windows' calls in a `Win32` unit per DLL.
 
+Decided 2026-12-14: Windows x86-64 is the second target, as it keeps the code generator
+(ARM64, and so macOS, needs a second one). `.exe` files are built on Linux as Linux
+programs are, run with Wine while working on them, and tested on a Windows runner in
+CI before a release. The parts, in order:
+
+1. **PE output.** A `Pe` unit beside `Elf`: the headers, the code and data sections,
+   and an import table per DLL, whose address table takes the place of the GOT slots
+   (`call [rip + slot]` stays). `--target windows` writes it.
+2. **The Windows x64 calling convention** for C calls and callbacks, beside System V:
+   arguments in rcx, rdx, r8, r9 (or xmm0 to xmm3, by position), 32 bytes of shadow
+   space, records over 8 bytes passed by address, and a variadic `Real` in both
+   registers. Pasthon's own calls stay as they are.
+3. **The runtime on the C runtime (`ucrtbase.dll`) and `kernel32.dll`**: what
+   `StandardC` gives on Windows, the replacements for `LinuxC` named above, the command
+   line (`GetCommandLineW`, not `argv` on the stack), and a stack overflow caught with a
+   vectored handler.
+4. **std's platform files** (`OS.windows.pst`, `LibC.windows.pst`): files, processes,
+   time, environment, sockets (Winsock). Units that wrap Linux-only libraries say so
+   when built for Windows.
+5. **CI**: building the tests with `--target windows` on Linux, and running them on a
+   `windows-latest` runner. The compiler building itself for Windows comes after.
+
 ### #46 `Sqlite`: an embedded database, on SQLite
 
 library · request · medium priority · reported 2026-12-06
