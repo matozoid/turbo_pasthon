@@ -634,7 +634,7 @@ indentation, expressions, placeholders in strings and text blocks (Lindeboom's l
 modes, its issue 21, and hooks). Write it as a `.ldb` grammar, generate a parser from
 it, and compare it with the compiler's hand-written lexer and parser (`Lexer.pst`,
 `Parser.pst`, 3,650 lines) on the test suite: the messages of syntax errors and their
-fixes (the parser's 74 error codes), recovery from errors in half-typed files (for the
+fixes (the 34 error codes the lexer and parser give), recovery from errors in half-typed files (for the
 language server), comments kept for `pst fmt`, speed, and building from the seed. Then
 decide whether the compiler uses the generated parser, which would make the grammar
 the source of truth that SPEC §16 now only sketches.
