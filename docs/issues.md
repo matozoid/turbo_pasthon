@@ -596,6 +596,40 @@ Then `Mvt` can read its tiles through it. gRPC is a step after this: it needs HT
 (`Curl` has it), streaming, and the generator writing clients and servers, and belongs
 with #56's services.
 
+### #143 Lindeboom in Pasthon: the parser generator, written anew
+
+tooling · request · medium priority · reported 2026-12-14, from the user
+
+Lindeboom (`~/dev/lindeboom`, the user's) is a parser generator written in Nim, about
+8,800 lines with its tests. It reads a grammar in ANTLR 4's syntax (a `.ldb` file) and
+generates a lexer (a DFA over UTF-8 bytes, as tables) and a recursive-descent parser:
+an `indentation` block for languages like Python, left-recursive expression rules
+with precedence by the order of the alternatives, ALL(*) prediction where one token
+doesn't settle a choice, syntax errors recovered from and kept as data, and a
+generic parse tree (`Node` with `kind`, `sons`, labels) walked with `case`. A command
+line tool checks grammars, generates code, and runs a grammar on input through an
+interpreter that the tests hold to the generated parsers. Its own issues (30 of
+them, in `issues/`) record how it got there.
+
+Asked for: Lindeboom in Pasthon, generating Pasthon. Written anew in Pasthon, not
+translated line by line, with Lindeboom's README as the specification of what it does
+and its tests (golden output, the ANTLR grammars, recovery, fuzzing, the
+interpreter's agreement) carried over:
+
+- **The generator**, a Pasthon program, and **its runtime**, a Pasthon unit the
+  generated code uses: lexer, indentation filter, parser with prediction, the parse
+  tree and the syntax errors.
+- **The parse tree** in Pasthon's terms: a `Node` record with a kind enum per grammar
+  and its sons, or a union per rule; Lindeboom's README chose one node type, as the Nim
+  compiler has, and that choice is to be made again here.
+- **Hooks** (Lindeboom's issue 30, planned there in a Nim file): semantic predicates
+  and actions as Pasthon routines in a unit next to the grammar.
+- **The examples** (calc, JSON, Lua, MiniML, a small Python) as Pasthon programs.
+
+Where it lives is to be decided: Lindeboom's own repository, rewritten, or a tool and
+a library here (`tools/`, `lib/`). Pasthon's own compiler keeps its hand-written lexer
+and parser.
+
 ## Closed
 
 ### #127 `Gtk`: an entry with a completing drop-down list
