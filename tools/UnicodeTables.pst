@@ -1,0 +1,333 @@
+program UnicodeTables
+
+{ Writes std/UnicodeData.pst, the tables `Strings`' case mapping and `Unicode`'s
+  normalization read, from the Unicode Character Database: `UnicodeData.txt`,
+  `SpecialCasing.txt`, `PropList.txt` and `WordBreakProperty.txt` in the directory given.
+
+      pst run tools/UnicodeTables.pst -- UCD-DIRECTORY [VERSION] > std/UnicodeData.pst
+
+  The composition exclusions (`CompositionExclusions.txt`) are written out below, as
+  the standard lists them: the scripts whose decomposed forms are the preferred ones, and
+  the characters added after Unicode 3.0 that decompose. Singletons and decompositions
+  that start with a non-starter are excluded by rule, from `UnicodeData.txt`. }
+
+uses IO, Strings, Files, Env
+
+type
+    Ucd = record
+        { General_Category, Canonical_Combining_Class, the decomposition as written and
+          whether it is a compatibility one, and the simple case mappings, by code point }
+        category: Map[Integer, String]
+        combining: Map[Integer, Integer]
+        decomposition: Map[Integer, List[Integer]]
+        compat: Set[Integer]
+        lower: Map[Integer, Integer]
+        upper: Map[Integer, Integer]
+        { SpecialCasing's mappings that hold in every language and context }
+        specialLower: Map[Integer, List[Integer]]
+        specialUpper: Map[Integer, List[Integer]]
+        { the code points with a property of PropList or WordBreakProperty }
+        props: Map[String, Set[Integer]]
+
+const
+    { CompositionExclusions.txt: script-specific and post-composition-version }
+    Excluded = [
+        [$0958, $095F],
+        [$09DC, $09DD],
+        [$09DF, $09DF],
+        [$0A33, $0A33],
+        [$0A36, $0A36],
+        [$0A59, $0A5B],
+        [$0A5E, $0A5E],
+        [$0B5C, $0B5D],
+        [$0F43, $0F43],
+        [$0F4D, $0F4D],
+        [$0F52, $0F52],
+        [$0F57, $0F57],
+        [$0F5C, $0F5C],
+        [$0F69, $0F69],
+        [$0F76, $0F76],
+        [$0F78, $0F78],
+        [$0F93, $0F93],
+        [$0F9D, $0F9D],
+        [$0FA2, $0FA2],
+        [$0FA7, $0FA7],
+        [$0FAC, $0FAC],
+        [$0FB9, $0FB9],
+        [$FB1D, $FB1D],
+        [$FB1F, $FB1F],
+        [$FB2A, $FB36],
+        [$FB38, $FB3C],
+        [$FB3E, $FB3E],
+        [$FB40, $FB41],
+        [$FB43, $FB44],
+        [$FB46, $FB4E],
+        [$2ADC, $2ADC],
+        [$1D15E, $1D164],
+        [$1D1BB, $1D1C0],
+    ]
+
+function hex(s: String): Integer
+    return parseInteger(trim(s), base: 16).get()
+
+function hexList(s: String): List[Integer]
+    var out: List[Integer] := []
+    for part in split(trim(s), separator: " ") do
+        if part <> "" then
+            add(var out, hex(part))
+    return out
+
+{ The fields of a data line, without its comment; [] for a comment or empty line. }
+function fields(line: String): List[String]
+    let text := if find(line, sub: "#") is Some(at) then slice(line, 0, stop: at) else line
+    if trim(text) = "" then
+        return []
+    var out: List[String] := []
+    for f in split(text, separator: ";") do
+        add(var out, trim(f))
+    return out
+
+{ The code points of a range field, `0041` or `0041..005A`. }
+function range(s: String): List[Integer]
+    let ends := split(s, separator: "..")
+    let first := hex(ends[0])
+    let last := if length(ends) > 1 then hex(ends[1]) else first
+    return [first, last]
+
+unsafe function textOf(path: String): String
+    case open(path) of
+        Ok(f):
+            case readAll(f) of
+                Ok(text):
+                    return text
+                Err(e):
+                    writelnErr("{path}: {e}")
+        Err(e):
+            writelnErr("{path}: {e}")
+    halt(1)
+    return ""
+
+unsafe function load(dir: String): Ucd
+    var u := Ucd(
+        category: [:],
+        combining: [:],
+        decomposition: [:],
+        compat: [],
+        lower: [:],
+        upper: [:],
+        specialLower: [:],
+        specialUpper: [:],
+        props: [:],
+    )
+    for line in lines(textOf("{dir}/UnicodeData.txt")) do
+        let f := split(line, separator: ";")
+        if length(f) < 15 then
+            continue
+        let cp := hex(f[0])
+        u.category[cp] := f[2]
+        if f[3] <> "0" then
+            u.combining[cp] := parseInteger(f[3]).get()
+        if f[5] <> "" then
+            var d := f[5]
+            if startsWith(d, prefix: "<") then
+                add(var u.compat, cp)
+                d := slice(d, find(d, sub: ">").get() + 1, stop: byteLength(d))
+            u.decomposition[cp] := hexList(d)
+        if f[12] <> "" then
+            u.upper[cp] := hex(f[12])
+        if f[13] <> "" then
+            u.lower[cp] := hex(f[13])
+    for line in lines(textOf("{dir}/SpecialCasing.txt")) do
+        let f := fields(line)
+        { code; lower; title; upper; and a condition, which only some have }
+        if length(f) < 4 or (length(f) > 4 and f[4] <> "") then
+            continue
+        let cp := hex(f[0])
+        if hexList(f[1]) <> [cp] then
+            u.specialLower[cp] := hexList(f[1])
+        if hexList(f[3]) <> [cp] then
+            u.specialUpper[cp] := hexList(f[3])
+    for file in ["PropList.txt", "WordBreakProperty.txt"] do
+        for line in lines(textOf("{dir}/{file}")) do
+            let f := fields(line)
+            if length(f) < 2 then
+                continue
+            let r := range(f[0])
+            var set := getOr(get(u.props, f[1]), default: [])
+            for cp := r[0] to r[1] do
+                add(var set, cp)
+            u.props[f[1]] := set
+    return u
+
+function has(u: Ucd, prop: String, cp: Integer): Boolean
+    case get(u.props, prop) of
+        Some(set):
+            return cp in set
+        None:
+            return false
+
+{ Whether `cp` is Cased (Unicode §3.13, D135). }
+function isCased(u: Ucd, cp: Integer): Boolean
+    let gc := getOr(get(u.category, cp), default: "Cn")
+    return gc = "Lu" or gc = "Ll" or gc = "Lt" or has(u, "Other_Lowercase", cp) or has(u, "Other_Uppercase", cp)
+
+{ Whether `cp` is Case_Ignorable (Unicode §3.13, D136). }
+function isCaseIgnorable(u: Ucd, cp: Integer): Boolean
+    let gc := getOr(get(u.category, cp), default: "Cn")
+    if gc = "Mn" or gc = "Me" or gc = "Cf" or gc = "Lm" or gc = "Sk" then
+        return true
+    return has(u, "MidLetter", cp) or has(u, "MidNumLet", cp) or has(u, "Single_Quote", cp)
+
+{ The full decomposition of `cp`: the mappings applied until none is left; with
+  `compat`, the compatibility ones as well. }
+function decompose(u: Ucd, cp: Integer, compat: Boolean): List[Integer]
+    case get(u.decomposition, cp) of
+        Some(d):
+            if compat or not (cp in u.compat) then
+                var out: List[Integer] := []
+                for c in d do
+                    out := concat(out, b: decompose(u, c, compat: compat))
+                return out
+            return [cp]
+        None:
+            return [cp]
+
+function isExcluded(cp: Integer): Boolean
+    for r in Excluded do
+        if cp >= r[0] and cp <= r[1] then
+            return true
+    return false
+
+function codes(cps: List[Integer]): String
+    var parts: List[String] := []
+    for c in cps do
+        add(var parts, hexText(c))
+    return join(parts, separator: ".")
+
+{ The entries as the lines of a text block: as many to a line as fit. }
+function block(entries: List[String]): String
+    var out: List[String] := []
+    var line := ""
+    for e in entries do
+        if line <> "" and byteLength(line) + 1 + byteLength(e) > 84 then
+            add(var out, "        {line}")
+            line := ""
+        line := if line = "" then e else "{line} {e}"
+    if line <> "" then
+        add(var out, "        {line}")
+    return join(out, separator: "\n")
+
+{ The ranges of the code points for which `holds` is true, as `first-last` (or `first`). }
+function ranges(u: Ucd, holds: function(Ucd, Integer): Boolean): List[String]
+    var out: List[String] := []
+    var start := -1
+    for cp := 0 to $110000 do
+        let inside := cp < $110000 and holds(u, cp)
+        if inside and start < 0 then
+            start := cp
+        else if not inside and start >= 0 then
+            add(
+                var out,
+                if start = cp - 1 then hexText(start) else "{hexText(start)}-{hexText(cp - 1)}",
+            )
+            start := -1
+    return out
+
+function constant(name, doc: String, entries: List[String]): String
+    return "    \{ {doc} }\n    export {name} = \"\"\"\n{block(entries)}\n        \"\"\"\n"
+
+unsafe procedure main()
+    let a := args()
+    if length(a) < 1 then
+        writelnErr("usage: pst run tools/UnicodeTables.pst -- UCD-DIRECTORY [VERSION] > std/UnicodeData.pst")
+        halt(2)
+    let u := load(a[0])
+    let version := if length(a) > 1 then a[1] else "15.1"
+    var cps: List[Integer] := []
+    for cp, _ in u.category do
+        add(var cps, cp)
+    sort(var cps)
+
+    var lower: List[String] := []
+    var upper: List[String] := []
+    var specialLower: List[String] := []
+    var specialUpper: List[String] := []
+    var combining: List[String] := []
+    var canonical: List[String] := []
+    var compat: List[String] := []
+    var compose: List[String] := []
+    for cp in cps do
+        if get(u.lower, cp) is Some(m) then
+            add(var lower, "{hexText(cp)}={hexText(m)}")
+        if get(u.upper, cp) is Some(m) then
+            add(var upper, "{hexText(cp)}={hexText(m)}")
+        if get(u.specialLower, cp) is Some(m) then
+            add(var specialLower, "{hexText(cp)}={codes(m)}")
+        if get(u.specialUpper, cp) is Some(m) then
+            add(var specialUpper, "{hexText(cp)}={codes(m)}")
+        if get(u.combining, cp) is Some(c) then
+            add(var combining, "{hexText(cp)}={hexText(c)}")
+        let canon := decompose(u, cp, compat: false)
+        if canon <> [cp] then
+            add(var canonical, "{hexText(cp)}={codes(canon)}")
+        let full := decompose(u, cp, compat: true)
+        if full <> canon then
+            add(var compat, "{hexText(cp)}={codes(full)}")
+        if get(u.decomposition, cp) is Some(d) then
+            let starter := getOr(get(u.combining, cp), default: 0) = 0 and getOr(get(u.combining, d[0]), default: 0) = 0
+            if length(d) = 2 and not (cp in u.compat) and starter and not isExcluded(cp) then
+                add(var compose, "{hexText(d[0])}.{hexText(d[1])}={hexText(cp)}")
+
+    var out: List[String] := []
+    add(var out, "unit UnicodeData\n")
+    add(
+        var out,
+        "\{ The tables of the Unicode Character Database {version} that `Strings`' case mapping and",
+    )
+    add(
+        var out,
+        "  `Unicode`'s normalization read, written by tools/UnicodeTables.pst: don't edit them",
+    )
+    add(
+        var out,
+        "  here. Code points are in hexadecimal; an entry is `code=value`, a sequence of code",
+    )
+    add(var out, "  points has `.` between them, and a range is `first-last`. }\n")
+    add(var out, "const")
+    add(var out, constant("SimpleLower", "Simple_Lowercase_Mapping (UnicodeData.txt)", lower))
+    add(var out, constant("SimpleUpper", "Simple_Uppercase_Mapping (UnicodeData.txt)", upper))
+    add(var out, constant(
+        "SpecialLower",
+        "the lowercase mappings of SpecialCasing.txt that hold in every language and context",
+        specialLower,
+    ))
+    add(var out, constant(
+        "SpecialUpper",
+        "the uppercase mappings of SpecialCasing.txt that hold in every language and context",
+        specialUpper,
+    ))
+    add(var out, constant("Cased", "Cased (D135): the ranges", ranges(u, isCased)))
+    add(var out, constant(
+        "CaseIgnorable",
+        "Case_Ignorable (D136): the ranges",
+        ranges(u, isCaseIgnorable),
+    ))
+    add(var out, constant("Combining", "Canonical_Combining_Class, where not 0", combining))
+    add(var out, constant(
+        "Canonical",
+        "the full canonical decompositions, Hangul syllables left out",
+        canonical,
+    ))
+    add(var out, constant(
+        "Compatibility",
+        "the full compatibility decompositions that differ from the canonical ones",
+        compat,
+    ))
+    add(var out, constant(
+        "Compositions",
+        "the primary composites: `first.second=composite`",
+        compose,
+    ))
+    write(join(out, separator: "\n"))
+
+main()

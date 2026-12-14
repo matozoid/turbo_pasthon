@@ -1,0 +1,191 @@
+unit Unicode
+
+{ Unicode normalization (Unicode Standard Annex #15): the four normalization forms, with
+  the tables of the Unicode Character Database version that `UnicodeData` names. Text
+  that looks the same can be written with different characters (`é` as one, or `e` and a
+  combining acute accent); normalizing it to one form makes such texts equal. }
+
+uses Strings, UnicodeData
+
+type
+    { NFD takes characters apart into their canonical decompositions (`é` into `e` and
+      U+0301); NFC puts them together again where a precomposed character exists, the
+      form most text is in. NFKD and NFKC also replace compatibility characters by what
+      they stand for (`ﬁ` by `fi`, `²` by `2`, `①` by `1`), which loses formatting but
+      helps searching. }
+    export NormalForm = (NFC, NFD, NFKC, NFKD)
+
+const
+    CombiningClasses = classTable(Combining)
+    CanonicalParts = codeTable(Canonical)
+    CompatibilityParts = codeTable(Compatibility)
+    Composites = compositeTable(Compositions)
+    { Hangul syllables are composed and decomposed by arithmetic (§3.12) }
+    SBase = $AC00
+    LBase = $1100
+    VBase = $1161
+    TBase = $11A7
+    LCount = 19
+    VCount = 21
+    TCount = 28
+    NCount = 588
+    SCount = 11172
+
+{ `s` in normal form `form`. Text that is ASCII is in every form and comes back as it is. }
+export function normalize(s: String, form: NormalForm): String
+    if charCount(s) = byteLength(s) then
+        return s
+    var cps: List[Integer] := []
+    let compat := form = NormalForm.NFKC or form = NormalForm.NFKD
+    for c in s do
+        decompose(var cps, Integer(c), compat: compat)
+    reorder(var cps)
+    if form = NormalForm.NFC or form = NormalForm.NFKC then
+        cps := compose(cps)
+    var out: List[Byte] := []
+    for cp in cps do
+        addUtf8(var out, cp)
+    return fromBytes(out)
+
+function combiningClass(cp: Integer): Integer
+    return getOr(get(CombiningClasses, cp), default: 0)
+
+{ Adds the full decomposition of `cp` to `out`. }
+procedure decompose(var out: List[Integer], cp: Integer, compat: Boolean)
+    if cp >= SBase and cp < SBase + SCount then
+        let index := cp - SBase
+        add(var out, LBase + index div NCount)
+        add(var out, VBase + (index mod NCount) div TCount)
+        if index mod TCount <> 0 then
+            add(var out, TBase + index mod TCount)
+        return
+    if compat then
+        if get(CompatibilityParts, cp) is Some(parts) then
+            out := concat(out, b: parts)
+            return
+    if get(CanonicalParts, cp) is Some(parts) then
+        out := concat(out, b: parts)
+    else
+        add(var out, cp)
+
+{ Puts each run of combining marks in the canonical order: by combining class, keeping
+  the order of marks of the same class (§3.11). }
+procedure reorder(var cps: List[Integer])
+    for i := 1 to length(cps) - 1 do
+        var j := i
+        let k := combiningClass(cps[j])
+        while k > 0 and j > 0 and combiningClass(cps[j - 1]) > k do
+            let x := cps[j - 1]
+            cps[j - 1] := cps[j]
+            cps[j] := x
+            j := j - 1
+
+{ The canonical composition of `cps`, decomposed and ordered (§3.11, D117): each
+  character joins the last starter before it into their primary composite when there is
+  one and nothing between them blocks it. }
+function compose(cps: List[Integer]): List[Integer]
+    var out: List[Integer] := []
+    var starter := -1
+    for cp in cps do
+        let k := combiningClass(cp)
+        if starter >= 0 then
+            let last := length(out) - 1
+            let blocked := last > starter and (
+                combiningClass(out[last]) = 0
+                or combiningClass(out[last]) >= k
+            )
+            if not blocked then
+                let composite := composite(out[starter], second: cp)
+                if composite >= 0 then
+                    out[starter] := composite
+                    continue
+        if k = 0 then
+            starter := length(out)
+        add(var out, cp)
+    return out
+
+{ The primary composite of `first` and `second`, or -1 for none. }
+function composite(first, second: Integer): Integer
+    if first >= LBase and first < LBase + LCount and second >= VBase and second < VBase + VCount then
+        return SBase + ((first - LBase) * VCount + second - VBase) * TCount
+    let isLv := first >= SBase and first < SBase + SCount and (first - SBase) mod TCount = 0
+    if isLv and second > TBase and second < TBase + TCount then
+        return first + second - TBase
+    return getOr(get(Composites, first * $200000 + second), default: -1)
+
+{ Adds the UTF-8 encoding of code point `cp` to `out`. }
+procedure addUtf8(var out: List[Byte], cp: Integer)
+    if cp < $80 then
+        add(var out, Byte(cp))
+    else if cp < $800 then
+        add(var out, Byte($C0 or (cp shr 6)))
+        add(var out, Byte($80 or (cp and $3F)))
+    else if cp < $10000 then
+        add(var out, Byte($E0 or (cp shr 12)))
+        add(var out, Byte($80 or ((cp shr 6) and $3F)))
+        add(var out, Byte($80 or (cp and $3F)))
+    else
+        add(var out, Byte($F0 or (cp shr 18)))
+        add(var out, Byte($80 or ((cp shr 12) and $3F)))
+        add(var out, Byte($80 or ((cp shr 6) and $3F)))
+        add(var out, Byte($80 or (cp and $3F)))
+
+{ The entries `code=value` of one of `UnicodeData`'s tables, as the code points in each. }
+function entries(text: String): List[List[Integer]]
+    var out: List[List[Integer]] := []
+    for line in lines(text) do
+        for entry in split(line, separator: " ") do
+            if entry <> "" then
+                var codes: List[Integer] := []
+                for part in split(replace(entry, target: "=", replacement: "."), separator: ".") do
+                    add(var codes, parseInteger(part, base: 16).get())
+                add(var out, codes)
+    return out
+
+function classTable(text: String): Map[Integer, Integer]
+    var out: Map[Integer, Integer] := [:]
+    for e in entries(text) do
+        out[e[0]] := e[1]
+    return out
+
+function codeTable(text: String): Map[Integer, List[Integer]]
+    var out: Map[Integer, List[Integer]] := [:]
+    for e in entries(text) do
+        var parts: List[Integer] := []
+        for i := 1 to length(e) - 1 do
+            add(var parts, e[i])
+        out[e[0]] := parts
+    return out
+
+{ `first.second=composite`, keyed by `first * $200000 + second` }
+function compositeTable(text: String): Map[Integer, Integer]
+    var out: Map[Integer, Integer] := [:]
+    for e in entries(text) do
+        out[e[0] * $200000 + e[1]] := e[2]
+    return out
+
+test "the four forms"
+    let composed := "\u{E9}t\u{E9} \u{1E69}"  { été, ṩ }
+    let decomposed := "e\u{301}te\u{301} s\u{323}\u{307}"
+    assert normalize(composed, form: NormalForm.NFD) = decomposed
+    assert normalize(decomposed, form: NormalForm.NFC) = composed
+    assert normalize("s\u{307}\u{323}", form: NormalForm.NFC) = "\u{1E69}"  { marks in either order }
+    assert normalize("\u{FB01}x\u{B2}", form: NormalForm.NFKC) = "fix2"
+    assert normalize("\u{FB01}", form: NormalForm.NFC) = "\u{FB01}"
+    assert normalize("\u{1E9B}\u{323}", form: NormalForm.NFKD) = "s\u{323}\u{307}"
+    assert normalize("\u{1E9B}\u{323}", form: NormalForm.NFKC) = "\u{1E69}"
+    assert normalize("\u{1E9B}\u{323}", form: NormalForm.NFC) = "\u{1E9B}\u{323}"
+    assert normalize("plain", form: NormalForm.NFD) = "plain"
+
+test "Hangul syllables, by arithmetic"
+    assert normalize("\u{D4DB}", form: NormalForm.NFD) = "\u{1111}\u{1171}\u{11B6}"
+    assert normalize("\u{1111}\u{1171}\u{11B6}", form: NormalForm.NFC) = "\u{D4DB}"
+    assert normalize("\u{AC00}\u{11A8}", form: NormalForm.NFC) = "\u{AC01}"
+
+test "excluded and blocked compositions stay apart"
+    { U+0958 is excluded: its decomposition is the preferred form }
+    assert normalize("\u{915}\u{93C}", form: NormalForm.NFC) = "\u{915}\u{93C}"
+    { a mark of the same class between them blocks the second }
+    assert normalize("a\u{301}\u{301}", form: NormalForm.NFC) = "\u{E1}\u{301}"
+    { the singleton Ohm sign becomes Omega }
+    assert normalize("\u{2126}", form: NormalForm.NFC) = "\u{3A9}"

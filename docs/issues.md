@@ -493,17 +493,6 @@ library · request · high priority · reported 2026-12-14, from did
 - pointer events or drag-and-drop on rows of a box, to reorder relation members by
   dragging (did #191).
 
-### #135 Unicode: normalization and full case mapping
-
-library · request · high priority · reported 2026-12-14, from did
-
-iD strips diacritics for its searches (`utilStripDiacritics`: NFD, then the marks
-taken out with `\p{Dia}`), lower-cases with full Unicode rules, and cleans tag values
-to NFC (`utilCleanOsmString`). `Strings.lowerCase` is ASCII only and nothing
-normalizes. glib has both (`g_utf8_normalize`, `g_utf8_strdown`, `g_utf8_strup`).
-Asked for: `normalize(s, form)` (NFC, NFD, NFKC, NFKD) and full lower and upper
-casing. did issues #111, #113.
-
 ### #136 A Markdown parser
 
 library · request · high priority · reported 2026-12-14, from did
@@ -513,6 +502,18 @@ CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, l
 emphasis, code and links. did issue #112.
 
 ## Closed
+
+### #135 Unicode: normalization and full case mapping
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+iD strips diacritics for its searches (`utilStripDiacritics`: NFD, then the marks
+taken out with `\p{Dia}`), lower-cases with full Unicode rules, and cleans tag values
+to NFC (`utilCleanOsmString`). `Strings.lowerCase` is ASCII only and nothing
+normalizes. glib has both (`g_utf8_normalize`, `g_utf8_strdown`, `g_utf8_strup`).
+Asked for: `normalize(s, form)` (NFC, NFD, NFKC, NFKD) and full lower and upper
+casing. did issues #111, #113.
+Decided: in std with tables of its own, not on glib, whose casing follows the process locale; and full casing in `Strings` itself. `Strings.upperCase`/`lowerCase` of a String follow Unicode's full case mapping for every language (SpecialCasing's unconditional mappings and Final_Sigma); of a Char, the simple mapping. ASCII text keeps its fast path. New `Unicode.normalize(s, form)` with `NormalForm` (NFC, NFD, NFKC, NFKD). The tables are in `std/UnicodeData.pst`, written by `tools/UnicodeTables.pst` from the Unicode 15.1 database files; a program that doesn't use them doesn't carry them. Checked against an independent implementation for every code point and Unicode's normalization test cases: all equal. Diacritics as iD strips them: `normalize(s, NFD)`, then PCRE2's `\\p{Dia}`.
 
 ### #123 `Gtk`: which touch a pointer event comes from
 

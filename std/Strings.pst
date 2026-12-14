@@ -2,7 +2,7 @@ unit Strings
 
 { Text operations. Offsets are byte offsets into the UTF-8 encoding (SPEC §4.5.1). }
 
-uses C, LibC
+uses C, LibC, UnicodeData
 
 external "pst"
     { Number of characters (code points). O(1). }
@@ -98,6 +98,12 @@ export unsafe function join(parts: List[String], separator: String := ""): Strin
     return r
 
 const
+    LowerSimple = simpleTable(SimpleLower)
+    UpperSimple = simpleTable(SimpleUpper)
+    LowerSpecials = unicodeTable(SpecialLower)
+    UpperSpecials = unicodeTable(SpecialUpper)
+    CasedRanges = rangeTable(Cased)
+    IgnorableRanges = rangeTable(CaseIgnorable)
     MinInt = -9223372036854775807 - 1
     { `LC_NUMERIC`, and its bit in a `newlocale` mask. }
     LcNumeric = CInt(1)
@@ -229,13 +235,128 @@ unsafe function shiftLetters(s: String, lo: Byte, shift: Integer): String
             add(var out, b)
     return fromBytes(out)
 
-{ `s` with the ASCII letters `a` to `z` made upper case; other characters stay. }
+{ `s` in upper case, by Unicode's rules for every language (§3.13, the Unicode Character
+  Database's mappings for the version `UnicodeData` names): `ß` becomes `SS` and `ŉ`
+  `ʼN`, so the result can be longer. Characters without a case stay. }
 export function upperCase(s: String): String
-    return shiftLetters(s, lo: 97, shift: -32)
+    if charCount(s) = byteLength(s) then
+        return shiftLetters(s, lo: 97, shift: -32)  { ASCII }
+    var out: List[Byte] := []
+    for c in s do
+        let cp := Integer(c)
+        if get(UpperSpecials, cp) is Some(m) then
+            for x in m do
+                addUtf8(var out, x)
+        else
+            addUtf8(var out, getOr(get(UpperSimple, cp), default: cp))
+    return fromBytes(out)
 
-{ `s` with the ASCII letters `A` to `Z` made lower case; other characters stay. }
+{ `s` in lower case, by Unicode's rules for every language (§3.13), as `upperCase`: `İ`
+  becomes `i̇` (with its dot as a combining mark), and a `Σ` that ends a word `ς`. }
 export function lowerCase(s: String): String
-    return shiftLetters(s, lo: 65, shift: 32)
+    if charCount(s) = byteLength(s) then
+        return shiftLetters(s, lo: 65, shift: 32)  { ASCII }
+    var cps: List[Integer] := []
+    for c in s do
+        add(var cps, Integer(c))
+    var out: List[Byte] := []
+    for i := 0 to length(cps) - 1 do
+        let cp := cps[i]
+        if cp = $3A3 and endsWord(cps, at: i) then
+            addUtf8(var out, $3C2)
+        else if get(LowerSpecials, cp) is Some(m) then
+            for x in m do
+                addUtf8(var out, x)
+        else
+            addUtf8(var out, getOr(get(LowerSimple, cp), default: cp))
+    return fromBytes(out)
+
+{ Whether the character at `at` of `cps` comes after a cased letter and before none, with
+  only case-ignorable characters between: the Final_Sigma condition (§3.13, Table 3-17). }
+function endsWord(cps: List[Integer], at: Integer): Boolean
+    var k := at - 1
+    var after := false
+    while k >= 0 and not after do
+        if inRanges(CasedRanges, cps[k]) then
+            after := true
+        else if not inRanges(IgnorableRanges, cps[k]) then
+            return false
+        k := k - 1
+    if not after then
+        return false
+    k := at + 1
+    while k < length(cps) do
+        if inRanges(CasedRanges, cps[k]) then
+            return false
+        if not inRanges(IgnorableRanges, cps[k]) then
+            return true
+        k := k + 1
+    return true
+
+{ Adds the UTF-8 encoding of code point `cp` to `out`. }
+procedure addUtf8(var out: List[Byte], cp: Integer)
+    if cp < $80 then
+        add(var out, Byte(cp))
+    else if cp < $800 then
+        add(var out, Byte($C0 or (cp shr 6)))
+        add(var out, Byte($80 or (cp and $3F)))
+    else if cp < $10000 then
+        add(var out, Byte($E0 or (cp shr 12)))
+        add(var out, Byte($80 or ((cp shr 6) and $3F)))
+        add(var out, Byte($80 or (cp and $3F)))
+    else
+        add(var out, Byte($F0 or (cp shr 18)))
+        add(var out, Byte($80 or ((cp shr 12) and $3F)))
+        add(var out, Byte($80 or ((cp shr 6) and $3F)))
+        add(var out, Byte($80 or (cp and $3F)))
+
+{ The entries `code=value` of one of `UnicodeData`'s tables, the value a list of code
+  points; a range `first-last` has an empty list. }
+function unicodeTable(text: String): Map[Integer, List[Integer]]
+    var out: Map[Integer, List[Integer]] := [:]
+    for line in lines(text) do
+        for entry in split(line, separator: " ") do
+            if entry = "" then
+                continue
+            let parts := split(entry, separator: "=")
+            var value: List[Integer] := []
+            if length(parts) > 1 then
+                for code in split(parts[1], separator: ".") do
+                    add(var value, parseInteger(code, base: 16).get())
+            out[parseInteger(parts[0], base: 16).get()] := value
+    return out
+
+{ A table of `UnicodeData` that maps a code point to one other. }
+function simpleTable(text: String): Map[Integer, Integer]
+    var out: Map[Integer, Integer] := [:]
+    for code, value in unicodeTable(text) do
+        out[code] := value[0]
+    return out
+
+{ The ranges of one of `UnicodeData`'s tables, as first and last, one after the other. }
+function rangeTable(text: String): List[Integer]
+    var out: List[Integer] := []
+    for line in lines(text) do
+        for entry in split(line, separator: " ") do
+            if entry <> "" then
+                let ends := split(entry, separator: "-")
+                add(var out, parseInteger(ends[0], base: 16).get())
+                add(var out, parseInteger(ends[length(ends) - 1], base: 16).get())
+    return out
+
+{ Whether `cp` is in one of the ranges of `ranges` (from `rangeTable`). }
+function inRanges(ranges: List[Integer], cp: Integer): Boolean
+    var lo := 0
+    var hi := length(ranges) div 2 - 1
+    while lo <= hi do
+        let mid := (lo + hi) div 2
+        if cp < ranges[2 * mid] then
+            hi := mid - 1
+        else if cp > ranges[2 * mid + 1] then
+            lo := mid + 1
+        else
+            return true
+    return false
 
 { Whether `c` is one of the digits `0` to `9`. }
 export function isDigit(c: Char): Boolean
@@ -266,17 +387,22 @@ export function isLetterOrDigit(c: Char): Boolean
 export function isWhiteSpace(c: Char): Boolean
     return c = ' ' or (Integer(c) >= 9 and Integer(c) <= 13)
 
-{ `c` made upper case if it is one of the ASCII letters `a` to `z`, else `c`. }
+{ `c` in upper case, by its own Unicode mapping (Simple_Uppercase_Mapping): one character,
+  so `ß` stays `ß`, where `upperCase` of the string gives `SS`. }
 export function upperCase(c: Char): Char
     if isLower(c) then
         return Char(Integer(c) - 32)
-    return c
+    if Integer(c) < $80 then
+        return c
+    return Char(getOr(get(UpperSimple, Integer(c)), default: Integer(c)))
 
-{ `c` made lower case if it is one of the ASCII letters `A` to `Z`, else `c`. }
+{ `c` in lower case, by its own Unicode mapping (Simple_Lowercase_Mapping). }
 export function lowerCase(c: Char): Char
     if isUpper(c) then
         return Char(Integer(c) + 32)
-    return c
+    if Integer(c) < $80 then
+        return c
+    return Char(getOr(get(LowerSimple, Integer(c)), default: Integer(c)))
 
 { The lines of `s`: the parts between line breaks (`\n` or `\r\n`). A break at the very end
   doesn't start another line, so `"a\nb\n"` has two lines and `""` none. }
@@ -419,6 +545,15 @@ function oneMatches(p: List[Char], at: Integer, c: Char): Boolean
             i := i + 1
     return found <> negated
 
+test "upper and lower case, by Unicode's rules"
+    assert upperCase("straße") = "STRASSE" and lowerCase("STRASSE") = "strasse"
+    assert upperCase("ǆemal ŉ") = "ǄEMAL ʼN" and lowerCase("ÀÉÎÕÜ Ж Ω") = "àéîõü ж ω"
+    assert lowerCase("İ") = "i\u{307}" and upperCase("ﬃ") = "FFI"
+    assert lowerCase("ΟΔΟΣ ΟΔΟΣ.") = "οδος οδος." and lowerCase("Σ") = "σ" and lowerCase("ΑΣΑ") = "ασα"
+    assert lowerCase("ΟΔΟΣ'Σ") = "οδοσ'ς"
+    assert upperCase("abc 123") = "ABC 123" and lowerCase("") = ""
+    assert upperCase('ß') = 'ß' and upperCase('é') = 'É' and lowerCase('Ж') = 'ж' and upperCase('q') = 'Q'
+
 test "pos gives byte offsets"
     assert find("héllo", sub: "l") = Some(3)
     assert find("hello", sub: "l", start: 3) = Some(3)
@@ -514,7 +649,7 @@ test "repeating"
     assert repeated("ab", count: 3) = "ababab" and repeated("x", count: 0) = ""
 
 test "case and lines"
-    assert upperCase("Héllo, w0rld") = "HéLLO, W0RLD" and lowerCase("ÀBC-d") = "Àbc-d"
+    assert upperCase("Héllo, w0rld") = "HÉLLO, W0RLD" and lowerCase("ÀBC-d") = "àbc-d"
     assert lines("a\nb\r\nc") = ["a", "b", "c"] and lines("a\n\n") = ["a", ""]
     assert lines("") = [] and lines("\n") = [""]
 
@@ -524,7 +659,7 @@ test "characters"
     assert isUpper('Q') and not isUpper('q') and isLower('q') and not isLower('é')
     assert isLetter('x') and not isLetter('_') and isLetterOrDigit('3')
     assert isWhiteSpace('\t') and isWhiteSpace(' ') and not isWhiteSpace('x')
-    assert upperCase('a') = 'A' and upperCase('é') = 'é' and lowerCase('Z') = 'z'
+    assert upperCase('a') = 'A' and upperCase('é') = 'É' and lowerCase('Z') = 'z'
     assert lowerCase('1') = '1'
 
 test "number formatting"
