@@ -104,6 +104,18 @@ external "libgtk-3.so.0"
     function gtkGestureLongPressNew(w: Pointer): Pointer name "gtk_gesture_long_press_new"
     procedure gtkWidgetSetOpacity(widget: Pointer, opacity: CDouble) name "gtk_widget_set_opacity"
     function gtkWidgetHasFocus(widget: Pointer): CInt name "gtk_widget_has_focus"
+    function gtkWindowGetFocus(window: Pointer): Pointer name "gtk_window_get_focus"
+    procedure gtkWindowSetFocus(window: Pointer, focus: Pointer) name "gtk_window_set_focus"
+    function gtkEditableGetType(): CSize name "gtk_editable_get_type"
+    function gtkTextViewGetType(): CSize name "gtk_text_view_get_type"
+    function gtkWidgetGetStateFlags(widget: Pointer): CInt name "gtk_widget_get_state_flags"
+    procedure gtkWidgetSetStateFlags(
+        widget: Pointer,
+        flags: CInt,
+        clear: CInt,
+    ) name "gtk_widget_set_state_flags"
+    procedure gtkWidgetUnsetStateFlags(widget: Pointer, flags: CInt) name "gtk_widget_unset_state_flags"
+    function gtkWidgetEvent(widget: Pointer, event: Pointer): CInt name "gtk_widget_event"
     procedure gtkDragDestSet(
         widget: Pointer,
         flags: CInt,
@@ -673,6 +685,22 @@ unsafe function onKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
     )
     return 1
 
+{ A key the window's focus widget left alone (`windowKeys`): a Key or KeyUp event of the
+  window, unless a text field has the focus, which keeps all keys. }
+unsafe function onWindowKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    if typingIn(widget) then
+        return 0
+    return onKey(widget, event, hook)
+
+{ Whether the focus of `window` is a text field: an entry (a `GtkEditable`, also a combo
+  box's or a spin button's) or a text area (a `GtkTextView`). }
+unsafe function typingIn(window: Pointer): Boolean
+    let focus := gtkWindowGetFocus(window)
+    if isNull(focus) then
+        return false
+    let editable := gTypeCheckInstanceIsA(focus, gtkEditableGetType()) <> 0
+    return editable or gTypeCheckInstanceIsA(focus, gtkTextViewGetType()) <> 0
+
 { A text area's Ctrl+Enter (or Super+Enter): a Key event of Return, instead of a new
   line; other keys type as usual. }
 unsafe function onTextAreaKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
@@ -822,6 +850,7 @@ function onEvent(
     signal: String,
     cb: function(Pointer, Pointer, Pointer): CInt,
     id: Integer,
+    after: Boolean := false,
 ): ref Hook
     let h := newHook(ui, id)
     connected(h, object, connectEvent(
@@ -830,7 +859,7 @@ function onEvent(
         cb,
         hook: handle(h),
         destroy: released,
-        flags: 0,
+        flags: if after then 1 else 0,  { G_CONNECT_AFTER }
     ))
     return h
 
@@ -1213,6 +1242,35 @@ export function themeIcon(ui: Ui, name: String): Integer
   alone, so as not to replace what is being typed. }
 export unsafe function hasFocus(ui: Ui, widget: Integer): Boolean
     return gtkWidgetHasFocus(ui.widgets.inner[widget]) <> 0
+
+{ `window` gives Key and KeyUp events of its own, with the window as their widget, for
+  the keys its focus widget leaves alone, as a web page's shortcuts work wherever the
+  focus is: Escape or Ctrl+Z after a click on a button or a list. A widget that uses a key
+  keeps it (a button its Space, a list its arrows, Tab moves the focus), and a canvas
+  with the focus gives its own events. While a text field (an entry or a text area) has
+  the focus, the window gives none, so typing stays typing. }
+export unsafe procedure windowKeys(ui: Ui, window: Integer)
+    let w := ui.widgets.inner[window]
+    gtkWidgetAddEvents(w, $C00)  { key press and release }
+    _ := onEvent(ui, w, "key-press-event", onWindowKey, window, after: true)
+    _ := onEvent(ui, w, "key-release-event", onWindowKey, window, after: true)
+
+{ Takes the keyboard focus from whatever widget in `window` has it, so that no widget
+  has it: a text field stops taking keys, and `windowKeys` gets them all. }
+export unsafe procedure dropFocus(ui: Ui, window: Integer)
+    gtkWindowSetFocus(ui.widgets.inner[window], focus: cast[Pointer](0))
+
+{ Shows `widget` as if the pointer were over it, or not (GTK's PRELIGHT state), as a
+  list marks the row of what is hovered elsewhere. GTK takes the state away again when
+  the pointer itself leaves the widget. }
+export unsafe procedure setHovered(ui: Ui, widget: Integer, on: Boolean)
+    let w := ui.widgets.inner[widget]
+    let prelight := 2  { GTK_STATE_FLAG_PRELIGHT }
+    let shown := (Integer(gtkWidgetGetStateFlags(w)) and prelight) <> 0
+    if on and not shown then
+        gtkWidgetSetStateFlags(w, CInt(prelight), clear: 0)
+    else if shown and not on then
+        gtkWidgetUnsetStateFlags(w, CInt(prelight))
 
 { How opaque a widget is drawn, from 0 (not seen) to 1. }
 export unsafe procedure setOpacity(ui: Ui, widget: Integer, opacity: Real)
@@ -1902,6 +1960,23 @@ export procedure simulateRow(ui: Ui, widget: Integer, index: Integer)
     if not isNull(r) then
         gSignalEmitByName(box, toCString("row-activated"), r)
 
+{ Presses and releases key `keyval` (a GDK key value: `$FF1B` Escape, `Integer('z')`)
+  in `window`, as if typed there: it goes to the focus widget first, as a real key does. }
+export unsafe procedure simulateKey(ui: Ui, window: Integer, keyval: Integer)
+    let w := ui.widgets.inner[window]
+    for kind in [8, 9] do  { GDK_KEY_PRESS, GDK_KEY_RELEASE }
+        let event := gdkEventNew(CInt(kind))
+        let fields := cast[Ptr[CUInt]](event)
+        deref(fields + 7) := CUInt(keyval)  { GdkEventKey's keyval, at byte 28 }
+        let gdkWindow := gtkWidgetGetWindow(w)
+        if not isNull(gdkWindow) then  { the event's window, which gdk_event_free lets go }
+            deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(gdkWindow)
+        gdkEventSetDevice(event, device: gdkSeatGetKeyboard(
+            gdkDisplayGetDefaultSeat(gdkDisplayGetDefault()),
+        ))
+        _ := gtkWidgetEvent(w, event)
+        gdkEventFree(event)
+
 { The events that are waiting, after letting the windows do their work a few times. }
 function settle(ui: Ui): List[Event]
     var all: List[Event] := []
@@ -1938,6 +2013,38 @@ test "a button's click and an entry's text come as events"
         assert text(ui, name) = "new"
         setText(ui, name, "set")
         assert text(ui, name) = "set"
+
+test "a window's keys skip text fields, and setHovered shows the pointer's state"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 100)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let ok := button(ui, "OK")
+        let name := entry(ui, "")
+        let notes := textArea(ui, "")
+        put(ui, box, child: ok)
+        put(ui, box, child: name)
+        put(ui, box, child: notes)
+        windowKeys(ui, win)
+        show(ui, win)
+        _ := settle(ui)
+        gtkWidgetGrabFocus(ui.widgets.inner[ok])
+        simulateKey(ui, win, keyval: Integer('z'))
+        let keys := settle(ui)
+        assert has(keys, EventKind.Key, widget: win) and has(keys, EventKind.KeyUp, widget: win)
+        for field in [name, notes] do
+            gtkWidgetGrabFocus(ui.widgets.inner[field])
+            simulateKey(ui, win, keyval: $FF1B)
+            assert not has(settle(ui), EventKind.Key, widget: win)
+        dropFocus(ui, win)
+        assert not hasFocus(ui, notes)
+        simulateKey(ui, win, keyval: $FF1B)
+        assert has(settle(ui), EventKind.Key, widget: win)
+        setHovered(ui, ok, on: true)
+        assert (Integer(gtkWidgetGetStateFlags(ui.widgets.inner[ok])) and 2) <> 0
+        setHovered(ui, ok, on: false)
+        assert (Integer(gtkWidgetGetStateFlags(ui.widgets.inner[ok])) and 2) = 0
 
 test "choosing a menu item comes as a click"
     if ui(offscreen: true) is Ok(u) then

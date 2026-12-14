@@ -372,20 +372,11 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
-### #118 `Gtk.setHovered`: show a widget as if the pointer were over it
-
-library · request · reported 2026-12-14, from did
-
-iD's `sidebar.hoverModeSelect` marks a row of the selection list (a button) as hovered
-while its feature is hovered on the map (the `hover` CSS class). In GTK that is the
-PRELIGHT state: `gtk_widget_set_state_flags(w, GTK_STATE_FLAG_PRELIGHT, FALSE)` and
-`gtk_widget_unset_state_flags`. `Gtk` has `setActive` for toggles but no way to set this
-state. Asked for: `setHovered(ui, widget, on: Boolean)`. GTK may clear the state again
-when the real pointer crosses the widget, which is fine for this use.
+## Closed
 
 ### #119 `Gtk`: key events for the whole window, except in text fields
 
-library · request · reported 2026-12-14, from did
+library · request · reported 2026-12-14, from did · fixed in COMMIT
 
 A key reaches a program only through the canvas that has the focus (`canvas`'s
 `key-press-event`). iD binds its shortcuts on the document and skips only INPUT, SELECT
@@ -397,8 +388,19 @@ returns TRUE. Asked for: `windowKeys(ui, window)`, giving Key and KeyUp events w
 window as the widget, for keys not meant for a text field. A way to drop the focus
 (`gtk_window_set_focus(window, NULL)`, for iD's "browse mode blurs the focused
 element") would go with it.
+`Gtk.windowKeys(ui, window)`: the window's key-press and key-release handlers run after its default handler (G_CONNECT_AFTER), so they get only the keys the focus widget left alone: a button keeps Space, a list its arrows, Tab still moves the focus, and a canvas with the focus gives its own events, so none comes twice. While an entry or text area (`GtkEditable`, `GtkTextView`) has the focus the window gives none. `dropFocus(ui, window)` clears the focus. `simulateKey(ui, window, keyval)` for tests sends a key press and release through GTK, as a typed key goes.
 
-## Closed
+### #118 `Gtk.setHovered`: show a widget as if the pointer were over it
+
+library · request · reported 2026-12-14, from did · fixed in COMMIT
+
+iD's `sidebar.hoverModeSelect` marks a row of the selection list (a button) as hovered
+while its feature is hovered on the map (the `hover` CSS class). In GTK that is the
+PRELIGHT state: `gtk_widget_set_state_flags(w, GTK_STATE_FLAG_PRELIGHT, FALSE)` and
+`gtk_widget_unset_state_flags`. `Gtk` has `setActive` for toggles but no way to set this
+state. Asked for: `setHovered(ui, widget, on: Boolean)`. GTK may clear the state again
+when the real pointer crosses the widget, which is fine for this use.
+`Gtk.setHovered(ui, widget, on)`: sets or unsets GTK_STATE_FLAG_PRELIGHT, and does nothing when the widget already shows it, as the other setters.
 
 ### #117 `EcmaScriptStrings`: JavaScript's string rules for ported code
 
