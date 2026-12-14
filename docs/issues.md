@@ -372,6 +372,18 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+### #120 `Gtk`: a spinner, and a link shown as an icon
+
+library · request · reported 2026-12-14, from did
+
+Two widgets iD's footer and map have that `Gtk` can't make:
+- a spinner while something loads (iD's `.spinner` over the map): `GtkSpinner`, as
+  `spinner(ui)` with `setSpinning(ui, widget, on)` (`gtk_spinner_start`/`stop`);
+- a link that is an icon with a tooltip (iD's "report a bug" and "help translate"
+  links): `linkButton` takes only text. Asked for: `iconLink(ui, iconName, uri,
+  tooltip)` (a `GtkLinkButton` with a `GtkImage` as its child, or
+  `gtk_button_set_image` on it), or an icon file path variant, as `image` takes.
+
 ## Closed
 
 ### #119 `Gtk`: key events for the whole window, except in text fields
