@@ -376,7 +376,7 @@ matter) would be enough. Wait for a need.
 
 ### #120 `Gtk`: a spinner, and a link shown as an icon
 
-library · request · reported 2026-12-14, from did · fixed in COMMIT
+library · request · reported 2026-12-14, from did · fixed in 3f9c6ee
 
 Two widgets iD's footer and map have that `Gtk` can't make:
 - a spinner while something loads (iD's `.spinner` over the map): `GtkSpinner`, as
