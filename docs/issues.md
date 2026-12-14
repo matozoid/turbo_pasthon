@@ -372,14 +372,6 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
-### #122 `Gtk`: changing a window's title
-
-library · request · reported 2026-12-14, from did
-
-`window(ui, title, width, height)` sets the title once. iD's behavior/hash.js keeps the
-document's title up to date: the selected feature's name, "and N more", and the count
-of changes. Asked for: `setTitle(ui, window, title)` (`gtk_window_set_title`).
-
 ### #123 `Gtk`: which touch a pointer event comes from
 
 library · request · reported 2026-12-14, from did
@@ -392,20 +384,6 @@ TOUCH_BEGIN to TOUCH_END or TOUCH_CANCEL. Asked for: a `pointerId: Integer` on p
 events: the same number for the mouse each time, and one per touch sequence while it
 lasts, as the DOM's `pointerId` is. The canvas would also need touch events turned on
 (`GDK_TOUCH_MASK`) and the touches passed on as pointer down, move, up and cancel.
-
-### #124 `Cairo`: whether a point is in the fill or the stroke of the path
-
-library · request · reported 2026-12-14, from did
-
-did draws iD's map with Cairo and has to say what the pointer is over, as SVG does
-from the elements' shapes: the stroke at its CSS width (a line's 6 px target, an area's
-fill band of 20, 15 or 10 px, the pen's 18 and touch's 32 px), or the whole fill,
-topmost first. did now measures distances by hand, with fixed widths. Cairo answers
-this itself for the current path with the current line width, cap, join and fill rule.
-Asked for: `inFill(s, x, y): Boolean` and `inStroke(s, x, y): Boolean`
-(`cairo_in_fill`, `cairo_in_stroke`), and maybe `strokeExtents`/`fillExtents`
-(`cairo_stroke_extents`) to skip shapes far from the point. These work on any surface,
-and a small one (1×1) would do for the tests.
 
 ### #125 Reading a photo's EXIF data
 
@@ -420,6 +398,30 @@ with at least latitude and longitude (as decimal degrees, signed by their refere
 the date taken, the image direction and the orientation; missing tags as None.
 
 ## Closed
+
+### #124 `Cairo`: whether a point is in the fill or the stroke of the path
+
+library · request · reported 2026-12-14, from did · fixed in COMMIT
+
+did draws iD's map with Cairo and has to say what the pointer is over, as SVG does
+from the elements' shapes: the stroke at its CSS width (a line's 6 px target, an area's
+fill band of 20, 15 or 10 px, the pen's 18 and touch's 32 px), or the whole fill,
+topmost first. did now measures distances by hand, with fixed widths. Cairo answers
+this itself for the current path with the current line width, cap, join and fill rule.
+Asked for: `inFill(s, x, y): Boolean` and `inStroke(s, x, y): Boolean`
+(`cairo_in_fill`, `cairo_in_stroke`), and maybe `strokeExtents`/`fillExtents`
+(`cairo_stroke_extents`) to skip shapes far from the point. These work on any surface,
+and a small one (1×1) would do for the tests.
+`Cairo.inFill(s, x, y)` and `inStroke(s, x, y)` (`cairo_in_fill`, `cairo_in_stroke`: the current path with the current fill rule, line width, caps, joins and dashes; a point on the path counts as inside the fill), and `fillExtents`/`strokeExtents` giving an exported `Extents` (`left`, `top`, `right`, `bottom`).
+
+### #122 `Gtk`: changing a window's title
+
+library · request · reported 2026-12-14, from did · fixed in COMMIT
+
+`window(ui, title, width, height)` sets the title once. iD's behavior/hash.js keeps the
+document's title up to date: the selected feature's name, "and N more", and the count
+of changes. Asked for: `setTitle(ui, window, title)` (`gtk_window_set_title`).
+`Gtk.setTitle(ui, window, title)`: nothing when the window already has the title, as the other setters.
 
 ### #121 `Cairo`: text as a path, the font's extents, and text along a path
 

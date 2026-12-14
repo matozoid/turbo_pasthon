@@ -61,6 +61,10 @@ external "libcairo.so.2"
     procedure cairoRectangle(cr: Pointer, x, y, w, h: Real) name "cairo_rectangle"
     procedure cairoArc(cr: Pointer, x, y, r, a1, a2: Real) name "cairo_arc"
     procedure cairoStroke(cr: Pointer) name "cairo_stroke"
+    function cairoInFill(cr: Pointer, x, y: Real): CInt name "cairo_in_fill"
+    function cairoInStroke(cr: Pointer, x, y: Real): CInt name "cairo_in_stroke"
+    procedure cairoFillExtents(cr: Pointer, x1, y1, x2, y2: Ptr[Real]) name "cairo_fill_extents"
+    procedure cairoStrokeExtents(cr: Pointer, x1, y1, x2, y2: Ptr[Real]) name "cairo_stroke_extents"
     procedure cairoStrokePreserve(cr: Pointer) name "cairo_stroke_preserve"
     procedure cairoFill(cr: Pointer) name "cairo_fill"
     procedure cairoFillPreserve(cr: Pointer) name "cairo_fill_preserve"
@@ -112,6 +116,13 @@ type
         export ascent: Real
         export descent: Real
         export height: Real
+
+    { A rectangle by its sides: from `left` to `right` and from `top` to `bottom`. }
+    export Extents = record
+        export left: Real
+        export top: Real
+        export right: Real
+        export bottom: Real
 
     { An image to draw into, `width` by `height` units of `scale` pixels each. A resource
       record: it is held as `ref Surface` and freed when the last reference goes. }
@@ -460,6 +471,38 @@ export procedure fill(s: ref Surface)
 
 export procedure fillPreserve(s: ref Surface)
     cairoFillPreserve(s.cr)
+
+{ Whether (`x`, `y`) is inside the current path, by the fill rule (`setFillRule`), as
+  `fill` would paint it: what SVG's pointer events find over a filled shape. A point on
+  the path itself counts as inside. The path stays; nothing is drawn. }
+export function inFill(s: ref Surface, x, y: Real): Boolean
+    return cairoInFill(s.cr, x, y) <> 0
+
+{ Whether (`x`, `y`) is on the current path's stroke, at the current line width, caps,
+  joins and dashes, as `stroke` would paint it: a line's pointer target at its CSS
+  width. The path stays; nothing is drawn. }
+export function inStroke(s: ref Surface, x, y: Real): Boolean
+    return cairoInStroke(s.cr, x, y) <> 0
+
+{ The box around what `fill` would paint of the current path: a quick test before
+  `inFill`. Empty (all 0) for an empty path. }
+export unsafe function fillExtents(s: ref Surface): Extents
+    var x1 := 0.0
+    var y1 := 0.0
+    var x2 := 0.0
+    var y2 := 0.0
+    cairoFillExtents(s.cr, addr(var x1), addr(var y1), addr(var x2), addr(var y2))
+    return Extents(left: x1, top: y1, right: x2, bottom: y2)
+
+{ The box around what `stroke` would paint of the current path, with the current line
+  width, caps and joins. }
+export unsafe function strokeExtents(s: ref Surface): Extents
+    var x1 := 0.0
+    var y1 := 0.0
+    var x2 := 0.0
+    var y2 := 0.0
+    cairoStrokeExtents(s.cr, addr(var x1), addr(var y1), addr(var x2), addr(var y2))
+    return Extents(left: x1, top: y1, right: x2, bottom: y2)
 
 export procedure clip(s: ref Surface)
     cairoClip(s.cr)
@@ -902,6 +945,26 @@ function inked(s: ref Surface, x, y, w, h: Integer): Boolean
             if pixel(s, i, y: j) <> $FFFFFF then
                 return true
     return false
+
+test "a point in the fill or on the stroke of the path, and their extents"
+    let s := surface(1, 1, scale: 1)
+    rectangle(s, 10.0, y: 10.0, w: 20.0, h: 10.0)
+    assert inFill(s, 15.0, y: 15.0) and not inFill(s, 35.0, y: 15.0)
+    assert inFill(s, 10.0, y: 15.0)  { the edge counts as inside }
+    let f := fillExtents(s)
+    assert f.left = 10.0 and f.top = 10.0 and f.right = 30.0 and f.bottom = 20.0
+    newPath(s)
+    moveTo(s, 0.0, y: 50.0)
+    lineTo(s, 100.0, y: 50.0)
+    setLineWidth(s, 6.0)
+    assert inStroke(s, 50.0, y: 52.5) and not inStroke(s, 50.0, y: 53.5)
+    setLineWidth(s, 32.0)
+    assert inStroke(s, 50.0, y: 65.0)
+    assert not inFill(s, 50.0, y: 55.0)
+    let e := strokeExtents(s)
+    assert e.top = 34.0 and e.bottom = 66.0
+    stroke(s)
+    assert not inStroke(s, 50.0, y: 50.0)
 
 test "setDashes leaves gaps, and a solid line for no lengths or bad ones"
     assert not solidWith([4.0, 4.0]) and not solidWith([4.0])
