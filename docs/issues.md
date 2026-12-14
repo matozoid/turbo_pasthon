@@ -642,7 +642,7 @@ library · request · low priority · reported 2026-12-14, from the user, for Be
 
 `Terminal` has styles, the cursor, raw mode and keys, and `IO.readln` reads a line. A
 command-line program asks more than that, and each program would write it anew.
-Beeldvangst uses questionary and rich for it. A unit `Prompts`, written in Pasthon on
+Beeldvangst uses questionary for it (what it shows with rich is #149). A unit `Prompts`, written in Pasthon on
 `Terminal`:
 
 - `ask(prompt)`: a line with editing (arrows, Home, End, Backspace, Delete, pasted text,
@@ -653,8 +653,6 @@ Beeldvangst uses questionary and rich for it. A unit `Prompts`, written in Pasth
   `chooseSeveral`, with Space to tick, a filter typed in, and a list longer than the
   screen scrolling. Beeldvangst ticks the channels to download among all the user's.
 - `confirm(prompt)`: yes or no.
-- A progress line: a bar with a count, a rate and the time left, redrawn in place, and
-  plain lines instead when the output isn't a terminal.
 - Each gives `None` on Ctrl-C or the end of input, puts the terminal back as it was,
   and reads plain lines when standard input isn't a terminal, so a script can answer.
   The keys come through `wait` (#32), so a program can go on with its network while it
@@ -687,6 +685,55 @@ Specification (`$XDG_CONFIG_HOME` or `~/.config`, `$XDG_DATA_HOME` or `~/.local/
 `$XDG_CACHE_HOME` or `~/.cache`, `$XDG_STATE_HOME` or `~/.local/state`; a variable that
 isn't an absolute path is ignored), each as a `Result` when there is no home. `did`
 would use them too. Windows has `%APPDATA%` and `%LOCALAPPDATA%`; for #34.
+
+### #149 `Display`: tables, progress bars and log lines in a terminal
+
+library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+`Terminal` gives styles and cursor movements as text, and a program builds everything
+else itself. Python programs use rich for it, which is Python and can't be wrapped, so
+what it does is written in Pasthon, on `Terminal`. Beeldvangst uses three things of it,
+which most command-line programs want:
+
+- **A table**: a title, columns with a header, each aligned left or right and as wide as
+  its widest cell, cells cut or wrapped when the terminal is narrower, and borders in
+  box-drawing characters or none. `toText(table, width)` gives the lines, so a table
+  also goes to a file.
+- **Progress bars**: one or more lines redrawn in place at the bottom, each with a
+  description, a bar, a count (as bytes: `12.4/80.0 MB`), a rate and the time left;
+  tasks are added, advanced and removed. Redrawn at most some times a second, whatever
+  the number of updates.
+- **Lines printed above the bars** while they show: a log line clears the bars, is
+  written, and the bars are drawn again under it. This is what makes a unit of it: the
+  bars and the log must go through one writer. With it, a log line's layout: the time,
+  a level in its colour, the message.
+- When the output isn't a terminal (a pipe, a file, systemd's journal): no bars, no
+  colours, no cursor movements, plain lines; `NO_COLOR` as `Terminal.colorEnabled` has it.
+
+It needs something std doesn't have: **the width of text on a terminal**, in columns,
+`displayWidth(s)` in `Unicode` or `Terminal`: wide East Asian characters and most emoji
+take two columns, combining marks and joiners none (UAX #11 and the emoji sequences;
+`UnicodeData` gets the table). Channel names are full of emoji, and a table or a bar
+that counts characters comes out crooked. #146's line editing needs it as well.
+
+Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
+that), syntax highlighting, Markdown, trees, panels and tracebacks.
+
+### #144 `pst fmt`: a long list of short items in columns, not one per line
+
+tooling · request · high priority · reported 2026-12-14, from the user
+
+When a bracketed group doesn't fit on its line, `pst fmt` (SPEC §17's rules) puts each
+item on a line of its own. For a long list of short items that wastes the page: Deflower's
+`pasthon/mpu6502/Specification.pst` has the 6502's mnemonics as an enum of about 80
+names of three letters, one per line. Asked for: when a group must break and has more
+than ten items, put as many on a line as fit, in columns: with the line's room `room`
+(the maximum line length less the indentation) and the longest item `widest`,
+`max(1, room div (widest + 2))` items to a line, each padded to `widest` so the columns
+line up, with a comma after each, the last one too. A list whose items are long (the
+same file's table of `legal(Mnemonic.BRK, AddressingMode.Implied)` calls) comes out one
+per line as now, by the same sum. Items with a comment, a directive or a group of their
+own that breaks stay one per line, as a column of them would mislead.
 
 ## Closed
 
