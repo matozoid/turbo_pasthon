@@ -397,6 +397,21 @@ pixbuf reads only the orientation. Asked for: a library that reads a photo's EXI
 with at least latitude and longitude (as decimal degrees, signed by their references),
 the date taken, the image direction and the orientation; missing tags as None.
 
+### #126 Profiling: `perf` can't follow the call stack of a Pasthon program
+
+tooling · request · reported 2026-12-14, from did
+
+`perf record -g` on did gets each function's own time (the symbols are good, as
+`SvgLabels.drawLabels#1970`), but not who called it: the call chains stop after one
+frame or end in raw addresses (`0x7fff…`), and `perf record --call-graph dwarf` has
+nothing to unwind with, since Link.pst leaves out `.eh_frame`. So the runtime's
+reference counting (`rt_retain` 22 %, `rt_quarantine` 13 %, `rt_release` 11 %, malloc
+16 % of a run in did) can't be put on the code that causes it, and did profiles with
+hand-written timers. Asked for: call stacks perf can walk. Either every function keeps
+a frame pointer (`push rbp; mov rbp, rsp`, the runtime's functions too), always or
+with a build option such as `pst build --profile`; or the linker keeps the unwind
+tables for `--call-graph dwarf`. A note in the docs on how to profile would help.
+
 ## Closed
 
 ### #124 `Cairo`: whether a point is in the fill or the stroke of the path
