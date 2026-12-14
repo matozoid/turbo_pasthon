@@ -20,7 +20,7 @@ the tools, the language and the standard units.
 
 ### #34 Platform units: the rest
 
-tooling · request · from SPEC §18a, moved here 2026-12-06
+tooling · request · high priority · from SPEC §18a, moved here 2026-12-06
 
 Platform units (SPEC §3.5, §15) are done: one file `X.T.pst` per target OS, and
 `--target T` for `pst check` and `pst build`. std and the compiler have no platform
@@ -50,7 +50,7 @@ other programs' databases.
 
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
-library · request · reported 2026-12-06
+library · request · low priority · reported 2026-12-06
 
 Two units in `lib/openssl`, one per library: `Crypto` on `libcrypto.so.3` (SHA-2,
 HMAC, AES-GCM and ChaCha20-Poly1305, Ed25519 and X25519, PBKDF2 and scrypt, random
@@ -61,7 +61,7 @@ TLS. (libsodium is the smaller alternative for `Crypto`; OpenSSL has TLS too.)
 
 ### #49 `Pango` and `PangoCairo`: text layout, on Pango
 
-library · request · reported 2026-12-06
+library · request · medium priority · reported 2026-12-06
 
 Two units in `lib/pango`, one per library: `Pango` (`libpango-1.0.so.0`: fonts,
 layout of paragraphs with wrapping, alignment, markup, bidirectional text, measuring)
@@ -71,7 +71,7 @@ Cairo's own text calls lay out nothing and handle few scripts. Uses: labels on m
 
 ### #50 `Sdl2` and its companions: games and media, on SDL2
 
-library · request · reported 2026-12-06
+library · request · low priority · reported 2026-12-06
 
 SDL2 and the libraries made to go with it, together in `lib/sdl2` as GTK's are in
 `lib/gtk3`, one unit per shared library:
@@ -91,7 +91,7 @@ wanted.
 
 ### #51 `Proj`: coordinate transformations, on PROJ
 
-library · request · reported 2026-12-06
+library · request · low priority · reported 2026-12-06
 
 A library on PROJ (`libproj.so.25`), in `lib/proj`: a transformation between two
 coordinate reference systems (EPSG codes, WKT, PROJ strings) as a resource record,
@@ -101,7 +101,7 @@ tracks.
 
 ### #52 `Postgres`: a PostgreSQL client, on libpq
 
-library · request · reported 2026-12-06
+library · request · low priority · reported 2026-12-06
 
 A library on libpq (`libpq.so.5`), in `lib/postgres`: a connection as a resource
 record, queries with bound parameters, rows read as typed values, transactions,
@@ -110,7 +110,7 @@ non-blocking calls). Uses: web services and tools that work with a shared databa
 
 ### #54 `Sdl3` and its companions: SDL3
 
-library · request · reported 2026-12-06
+library · request · low priority · reported 2026-12-06
 
 SDL3 and its companion libraries, together in `lib/sdl3`, one unit per shared library,
 as #50 has them for SDL2. SDL3 is SDL's current line; SDL2 gets fixes only. They differ
@@ -132,7 +132,7 @@ everywhere today, SDL3 is where new programs go.
 
 ### #55 Qt, through a C layer
 
-library · request · reported 2026-12-06
+library · request · low priority · reported 2026-12-06
 
 Qt is C++ and has no C interface, and Pasthon only calls C (SPEC §10): its classes are
 C++ name-mangled symbols, vtables and object layouts that depend on the compiler,
@@ -157,7 +157,7 @@ desktop programs.
 
 ### #56 Investigate: what building enterprise backend software takes
 
-language · request · reported 2026-12-06
+language · request · medium priority · reported 2026-12-06
 
 Find out what a team needs to write and run backend services in Pasthon (HTTP and
 messaging services over a database, deployed in containers), what of it exists, what
@@ -229,7 +229,7 @@ authentication, logs and metrics) and the issues it finds.
 
 ### #57 Investigate: a multiplatform UI, as Kotlin Multiplatform has
 
-language · request · reported 2026-12-06
+language · request · medium priority · reported 2026-12-06
 
 Find out how one Pasthon program could run, with its user interface, on Linux,
 Windows, macOS, Android, iOS and the web, as Kotlin Multiplatform does (shared code,
@@ -296,7 +296,7 @@ work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop p
 
 ### #86 More local improvements in the emitter, after #82
 
-code generator · reported 2026-12-07, from #82
+code generator · low priority · reported 2026-12-07, from #82
 
 Matching C isn't a goal (SPEC §1: no optimization passes, only simple local
 improvements). Within that, #82's benchmark (`Cairo.blur`, now about 270 ms) still shows
@@ -317,7 +317,7 @@ own build time, and keep an improvement only where it is clearly simpler or fast
 
 ### #89 Reflection, phase 2: what phase 1 showed the language needs
 
-language · request · from #33, 2026-12-08
+language · request · medium priority · from #33, 2026-12-08
 
 Phase 1 (#33) is in: `Reflect`, `tools/Reflect`, `JsonCodec`, `XmlCodec`,
 `examples/reflect`. Using it showed where the language makes it awkward. Each point
