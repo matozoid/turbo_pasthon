@@ -501,6 +501,17 @@ iD shows Osmose's issue texts and the help pages from Markdown (marked). Asked f
 CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, lists,
 emphasis, code and links. did issue #112.
 
+### #137 `Strings`: character classes by Unicode
+
+library · request · high priority · reported 2026-12-14, from the user
+
+Since #135 `upperCase` and `lowerCase` follow Unicode, but `isUpper`, `isLower`,
+`isLetter` and `isLetterOrDigit` are still ASCII only: `isUpper('É')` is false while
+`lowerCase('É')` is `é`. They should follow Unicode too: `isUpper` and `isLower` its
+Uppercase and Lowercase properties, `isLetter` the letter categories (L). `isDigit`
+stays `0` to `9`, as number parsing reads only those. What needs ASCII, as identifiers
+(SPEC §2) and unit names do, gets `isAsciiLetter`.
+
 ## Closed
 
 ### #135 Unicode: normalization and full case mapping
