@@ -575,11 +575,16 @@ Protocol buffers are how many services and file formats encode their data: gRPC,
 Mapbox vector tiles (`Mvt` reads them by hand), OSM's PBF, Google's and others' APIs.
 Pasthon has the pieces (`Binary`'s varints and zigzag, #38) but no messages. Asked for:
 
-- **A generator**, `tools/Protobuf.pst`, as `tools/Reflect` is: it reads `.proto` files
-  (proto2 and proto3: messages, nested ones, enums, `repeated`, `map`, `oneof`,
-  `optional`, `import`, packages) with a parser of its own, as `protoc` isn't on every
-  machine, and writes a unit per file: a record per message, an enum per enum, a union
-  per `oneof`, and `decodeT(bytes)` and `encodeT(x)` for each.
+- **A generator** that writes a unit per `.proto` file: a record per message, an enum
+  per enum, a union per `oneof`, and `decodeT(bytes)` and `encodeT(x)` for each. It
+  covers proto2, proto3 and editions: messages, nested ones, enums, `repeated`, `map`,
+  `oneof`, `optional`, `import`, packages and options. The way protobuf's other
+  languages are made is a `protoc` plugin, `protoc-gen-pasthon`: `protoc` parses the
+  files and hands the plugin their descriptors (a `CodeGeneratorRequest`, itself a
+  protobuf message, which the plugin decodes with code written once by hand or
+  generated from `descriptor.proto`). That leaves the language's rules to `protoc`. A
+  parser of its own, as `tools/Reflect` reads Pasthon, would work without `protoc` but
+  must follow those rules itself; decide between them.
 - **A runtime unit**, `Protobuf`, written in Pasthon on `Binary`: the wire format
   (varint, 64-bit, length-delimited and 32-bit fields, packed and unpacked repeated
   fields), unknown fields kept and written back, defaults as each syntax gives them,
