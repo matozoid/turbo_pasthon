@@ -407,18 +407,6 @@ has `combo`/`choice` drop-downs only. Asked for: an entry with a program-filled 
 list), events for typing, moving through and choosing items and for the hovered item,
 and inline completion. did issues #122, #137, #170, #185, #190.
 
-### #128 `Gtk`: labels with Pango markup and links
-
-library · request · high priority · reported 2026-12-14, from did
-
-`label` and `setText` escape every text through `markup` (Gtk.pst:948-958). iD shows
-much text as HTML: help pages with links and keys, the note comments with author
-links, a changeset's id as a link, the privacy paragraph, Osmose's descriptions,
-field help with emphasis. Asked for: `markupLabel(ui, markup)` and `setMarkup`, taking
-Pango markup as given (the caller escapes), with `<a href>` links that open in the
-browser (`activate-link`, or as an event if the program wants to handle it).
-did issues #126, #134, #135, #147, #150, #151.
-
 ### #129 `Gtk`: a resizable split (GtkPaned)
 
 library · request · high priority · reported 2026-12-14, from did
@@ -526,6 +514,19 @@ a well-tried design with fast implementations, and worth learning from on two co
 Then file what is worth doing as issues.
 
 ## Closed
+
+### #128 `Gtk`: labels with Pango markup and links
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+`label` and `setText` escape every text through `markup` (Gtk.pst:948-958). iD shows
+much text as HTML: help pages with links and keys, the note comments with author
+links, a changeset's id as a link, the privacy paragraph, Osmose's descriptions,
+field help with emphasis. Asked for: `markupLabel(ui, markup)` and `setMarkup`, taking
+Pango markup as given (the caller escapes), with `<a href>` links that open in the
+browser (`activate-link`, or as an event if the program wants to handle it).
+did issues #126, #134, #135, #147, #150, #151.
+`markupLabel(ui, markup, openLinks := true)` and `setMarkup(ui, widget, markup)` show Pango markup as given, with `<a href>` links; `markupEscape(text)` escapes text for it, attribute values included. Markup GTK can't read is shown as plain text, tags and all, rather than an empty label (checked with Pango, links read as spans, as GTK reads them). With `openLinks` false a link comes as the new `Link` event, its address in the new `Event.text`, and GTK doesn't open it. `simulateLink(ui, widget, uri)` for tests.
 
 ### #137 `Strings`: character classes by Unicode
 

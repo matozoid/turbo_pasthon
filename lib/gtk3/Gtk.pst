@@ -28,6 +28,17 @@ unit Gtk
 
 uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files
 
+external "libpango-1.0.so.0"
+    function pangoParseMarkup(
+        markup: CString,
+        length: CInt,
+        accelMarker: CUInt,
+        attributes: Pointer,
+        text: Pointer,
+        accelChar: Pointer,
+        error: Ptr[Pointer],
+    ): CInt name "pango_parse_markup"
+
 external "libgtk-3.so.0"
     function gtkInitCheck(argc, argv: Pointer): CInt name "gtk_init_check"
     function gtkWindowNew(kind: CInt): Pointer name "gtk_window_new"
@@ -155,6 +166,7 @@ external "libgtk-3.so.0"
     function gtkLabelNew(text: CString): Pointer name "gtk_label_new"
     procedure gtkLabelSetMarkup(w: Pointer, markup: CString) name "gtk_label_set_markup"
     function gtkLabelGetLabel(w: Pointer): CString name "gtk_label_get_label"
+    function gtkLabelGetText(w: Pointer): CString name "gtk_label_get_text"
     procedure gtkLabelSetXalign(w: Pointer, x: CFloat) name "gtk_label_set_xalign"
     procedure gtkLabelSetLineWrap(w: Pointer, on: CInt) name "gtk_label_set_line_wrap"
     procedure gtkLabelSetEllipsize(w: Pointer, mode: CInt) name "gtk_label_set_ellipsize"
@@ -351,6 +363,9 @@ type
         { Files were dropped on a widget given to `acceptFileDrops`, at x, y; `files`
           has their paths. }
         FileDrop,
+        { A link of a `markupLabel` that leaves its links to the program was clicked:
+          `text` is its address. }
+        Link,
         { A touch ended without being lifted, as the system took it (a gesture of its
           own, the window going): its `pointerId` gives no `MouseUp`. }
         MouseCancel
@@ -373,6 +388,8 @@ type
         export pointerType: PointerType := PointerType.Mouse
         { the paths of the files of a `FileDrop` }
         export files: List[String] := []
+        { the address of a `Link` }
+        export text: String := ""
         { which pointer, for a pointer event: 1 the mouse, 2 a pen, and from 3 on one
           number for each touch, the same from its `MouseDown` to its `MouseUp` or
           `MouseCancel`, as the DOM's `pointerId` }
@@ -497,6 +514,7 @@ procedure push(
     pointerType: PointerType := PointerType.Mouse,
     files: List[String] := [],
     pointerId: Integer := 0,
+    text: String := "",
 )
     let pointer := kind = EventKind.MouseDown or kind = EventKind.MouseUp or kind = EventKind.MouseMove or kind = EventKind.DoubleClick or kind = EventKind.Scroll or kind = EventKind.MouseCancel
     let keys := pointer or kind = EventKind.Key or kind = EventKind.KeyUp
@@ -516,6 +534,7 @@ procedure push(
         pointerType: pointerType,
         files: files,
         pointerId: pointerId,
+        text: text,
     )
     let q := hook.queue
     let n := length(q.events)
@@ -1113,6 +1132,97 @@ export function toggle(ui: Ui, text: String): Integer
     let id := plain(ui, b, WidgetKind.Toggle)
     on2(ui, b, "clicked", onClicked, id)
     return id
+
+{ A label that shows `markup`, Pango's markup, as it is: `<b>`, `<i>`, `<tt>`, `<span
+  foreground="…">` and the like, and links, `<a href="https://…">`. The text in it must
+  be escaped (`markupEscape`); markup Pango can't read is shown as plain text, tags and
+  all. A link opens in the desktop's browser, or with `openLinks` false comes as a `Link`
+  event with its address, for the program to follow. `setMarkup` changes it, and
+  `setText` gives it plain text. }
+export unsafe function markupLabel(ui: Ui, markup: String, openLinks: Boolean := true): Integer
+    let l := gtkLabelNew(toCString(""))
+    gtkLabelSetMarkup(l, toCString(checkedMarkup(markup)))
+    gtkLabelSetXalign(l, 0.0)
+    gtkLabelSetLineWrap(l, 1)
+    gtkLabelSetMaxWidthChars(l, 30)
+    let id := register(ui, l, inner: l, kind: WidgetKind.Label, style: LabelStyle.Normal)
+    if not openLinks then
+        _ := onEvent(ui, l, "activate-link", onLink, id)
+    return id
+
+{ Shows `markup` in a label, as `markupLabel` does, without an event. }
+export unsafe procedure setMarkup(ui: Ui, widget: Integer, markup: String)
+    requires ui.widgets.kinds[widget] = WidgetKind.Label
+    let wanted := checkedMarkup(markup)
+    if shownText(ui, widget) <> wanted then
+        gtkLabelSetMarkup(ui.widgets.inner[widget], toCString(wanted))
+
+{ `text` with the characters that mean something in markup written as entities, so that
+  it shows as it is in a `markupLabel`, also inside an attribute's quotes. }
+export function markupEscape(text: String): String
+    for pair in [["&", "&amp;"], ["<", "&lt;"], [">", "&gt;"], ["\"", "&quot;"], ["'", "&#39;"]] do
+        if find(text, sub: pair[0]).isSome() then
+            text := replace(text, target: pair[0], replacement: pair[1])
+    return text
+
+{ `markup` if GTK can read it, else its text escaped, to show as it is. GTK reads a
+  label's links itself and gives the rest to Pango: so does this, with each link as a
+  span. }
+unsafe function checkedMarkup(markup: String): String
+    var error := cast[Pointer](0)
+    let none := cast[Pointer](0)
+    let ok := pangoParseMarkup(
+        toCString(linksAsSpans(markup)),
+        length: CInt(-1),
+        accelMarker: CUInt(0),
+        attributes: none,
+        text: none,
+        accelChar: none,
+        error: addr(var error),
+    )
+    if ok <> 0 then
+        return markup
+    if not isNull(error) then
+        gErrorFree(error)
+    return markupEscape(markup)
+
+{ `markup` with each `<a …>` tag `<span>`, and each `</a>` `</span>`. }
+function linksAsSpans(markup: String): String
+    if find(markup, sub: "<a").isNone() then
+        return markup
+    var out: List[String] := []
+    var inTag := false
+    var quote := ' '
+    for c in markup do
+        if inTag then
+            if quote <> ' ' then
+                if c = quote then
+                    quote := ' '
+            else if c = '"' or c = '\'' then
+                quote := c
+            else if c = '>' then
+                inTag := false
+                add(var out, "<span>")
+            continue
+        add(var out, "{c}")
+        let n := length(out)
+        if n >= 3 and out[n - 3] = "<" and out[n - 2] = "a" and (c = ' ' or c = '\n' or c = '\t') then
+            removeLast(var out)
+            removeLast(var out)
+            removeLast(var out)
+            inTag := true
+        else if n >= 3 and out[n - 3] = "<" and out[n - 2] = "a" and c = '>' then
+            removeLast(var out)
+            removeLast(var out)
+            removeLast(var out)
+            add(var out, "<span>")
+    return replace(join(out), target: "</a>", replacement: "</span>")
+
+{ A link of a label that leaves them to the program: its address as an event, and GTK
+  told it was handled. }
+unsafe function onLink(label: Pointer, uri: Pointer, hook: Pointer): CInt
+    push(hookOf(hook), EventKind.Link, 0, 0, 0.0, 0.0, 0.0, text: fromCString(cast[CString](uri)))
+    return 1
 
 export function label(ui: Ui, text: String, style: LabelStyle := LabelStyle.Normal): Integer
     let l := gtkLabelNew(toCString(""))
@@ -2048,6 +2158,17 @@ export procedure simulateClick(ui: Ui, widget: Integer)
         gtkButtonClicked(ui.widgets.inner[widget])
 
 { Types `text` into an entry, combo box or text area and finishes the field. }
+{ A click on the link to `uri` of a `markupLabel`, as if the user did it: the label's
+  "activate-link" signal. }
+export unsafe procedure simulateLink(ui: Ui, widget: Integer, uri: String)
+    var handled: CInt := 0
+    gSignalEmitByName(
+        ui.widgets.inner[widget],
+        toCString("activate-link"),
+        toCString(uri),
+        addr(var handled),
+    )
+
 export unsafe procedure simulateText(ui: Ui, widget: Integer, text: String)
     let w := ui.widgets.inner[widget]
     if ui.widgets.kinds[widget] = WidgetKind.TextArea then
@@ -2123,6 +2244,40 @@ function has(events: List[Event], kind: EventKind, widget: Integer): Boolean
 
 { These tests need a display, as GTK does; without one `newUi` gives None and they
   have nothing to check. }
+test "links are read as spans to check a label's markup"
+    assert linksAsSpans(
+        "<a href=\"x>y\" title='q'>k</a> <abbr>z</abbr> <a>w</a>",
+    ) = "<span>k</span> <abbr>z</abbr> <span>w</span>"
+
+test "a markup label shows its markup, and its links can come as events"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 100)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let help := markupLabel(
+            ui,
+            "See <b>the</b> <a href=\"https://example.org/?a=1&amp;b=2\">wiki</a>",
+            openLinks: false,
+        )
+        let bad := markupLabel(ui, "a <b>bold</i> claim")
+        put(ui, box, child: help)
+        put(ui, box, child: bad)
+        show(ui, win)
+        _ := settle(ui)
+        assert fromCString(gtkLabelGetText(ui.widgets.inner[help])) = "See the wiki"
+        assert fromCString(gtkLabelGetText(ui.widgets.inner[bad])) = "a <b>bold</i> claim"
+        simulateLink(ui, help, "https://example.org/?a=1&b=2")
+        var links: List[String] := []
+        for e in settle(ui) do
+            if e.kind = EventKind.Link and e.widget = help then
+                add(var links, e.text)
+        assert links = ["https://example.org/?a=1&b=2"]
+        setMarkup(ui, help, "<i>{markupEscape("1 < 2 & \"3\"")}</i>")
+        assert fromCString(gtkLabelGetText(ui.widgets.inner[help])) = "1 < 2 & \"3\""
+        setText(ui, help, "<b>plain</b>")
+        assert fromCString(gtkLabelGetText(ui.widgets.inner[help])) = "<b>plain</b>"
+
 test "a button's click and an entry's text come as events"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
