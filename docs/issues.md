@@ -70,6 +70,12 @@ rows read as typed values, transactions, and errors with SQLite's message. Uses:
 application data, caches (did's tiles and presets), queues, test fixtures, reading
 other programs' databases.
 
+Needed by the port of Beeldvangst to Pasthon (2026-12-14, see #144), which keeps its
+channels, the media it has seen (with each file's SHA-256 as text) and the bytes
+downloaded per day in SQLite. Beyond the list above it uses: `Integer`, `String` and null as parameters and
+columns, a script of several statements at once (its schema), and `PRAGMA`s as ordinary
+statements (WAL, a busy timeout, `table_info` read as rows).
+
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
 library · request · low priority · reported 2026-12-06
@@ -376,6 +382,11 @@ download). Free Pascal's answer is `TStream` and its subclasses. Pasthon's would
 small reader and writer trait (as `Reflect`'s `Decoder` is), that files, memory,
 decompression and `Curl` implement. Wait for a program that needs it.
 
+A program that needs it (2026-12-14): the port of Beeldvangst (see #144) takes the
+SHA-256 of videos of several gigabytes, and `Files` reads a piece only into a `Pointer`
+(`readRaw`). The least it needs: `readBytes(f, count): Result[List[Byte], String]`,
+which `Hashes`' `update` then takes piece by piece.
+
 ### #94 Translation and locales
 
 library · request · low priority · reported 2026-12-08
@@ -421,16 +432,6 @@ while it waits. A menu's closing and its place, and a drop-down's being open, ar
 of the walkthrough too. Asked for: Key events from an entry (with the entry as widget,
 and a way to stop a key from reaching it), a menu's closed event (`deactivate`) and
 rectangle, and a combo's open state (`popup-shown`). did issues #184, #201–#205.
-
-### #132 `Gtk`: key events with the hardware key and Meta/Super
-
-library · request · high priority · reported 2026-12-14, from did
-
-iD's util/keybinding.ts matches a shortcut by the character typed and, failing that,
-by the key's code (`event.code`), so ⌘Z works on any layout, and it knows the Meta
-key. A Key event has the keyval and Shift/Ctrl/Alt only. Asked for: the hardware
-keycode, or the keyval of the layout's first group (`hardware_keycode`, `group`), and
-the Meta and Super modifiers. did issue #102.
 
 ### #134 `Gtk`: small widget features
 
@@ -594,7 +595,111 @@ To be decided here, once 37 has its results: whether the compiler uses the gener
 parser. It would make the grammar the source of truth that SPEC §16 now only sketches,
 and would need a copy of Lindeboom's runtime here, to build from the seed.
 
+### #144 `Files`: renaming, permissions, locks, and writing at a place
+
+library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+`Files` opens a file to read or creates it anew, and removes it. A program that keeps
+files safe needs more, all of it one libc call each. Beeldvangst
+(`~/dev/telegram_downloader`, the user's: it downloads the photos and videos of chosen
+Telegram channels) is to be ported from Python to Pasthon, and needs these:
+
+- `rename(path, to)` (`rename`): a download is written as `name.part` and gets its real
+  name when it is whole. Atomic within one file system; says so when it isn't one.
+- Opening a file to append, and to write without truncating, with `seek(f, position)`
+  and `position(f)`: a broken download goes on where it stopped. `truncate(f, size)`.
+- `sync(f)` (`fsync`), for what must be on disk before the database says it is.
+- `setPermissions(path, mode)` (`chmod`) and the mode in `FileInfo`: a session file is
+  as good as a password and gets `$180`, its directory `$1C0`.
+- `makeDirs(path)`: the directory with every parent that is missing (`makeDir` makes
+  one level and fails on an existing one).
+- A lock on a file, `tryLock(f): Result[Boolean, String]` and `unlock` (`flock`, not
+  blocking), released when the file closes: one process per session.
+- `copyFile` and `removeTree` aren't needed here, but belong in the same list if they
+  are missing.
+
+Windows has all of these under other names (`MoveFileEx`, `LockFileEx`,
+`FlushFileBuffers`), permissions excepted; for #34's platform file.
+
+### #145 Signals as a source: ending cleanly on SIGTERM and Ctrl-C
+
+library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+A program that runs as a service is stopped with SIGTERM, and one in a terminal with
+Ctrl-C (SIGINT). Today both end a Pasthon program at once: deferred statements don't
+run, a file being written stays half, a database transaction is lost, a terminal in raw
+mode stays raw. #32 left signals out until a program needs them, and #56 names the same
+gap. Asked for, in `Sources` or a unit `Signals`: `signals([Signal.Terminate,
+Signal.Interrupt])` gives a resource record that blocks those signals and reads them
+from a `signalfd`; `source(s)` joins `wait`, and `poll(s)` gives the signals that came.
+The program then leaves its loop and its `defer`s run. Also `Signal.Hangup` (reload the
+configuration) and `Signal.WindowChanged` (a terminal's new size, for #146). Windows has
+`SetConsoleCtrlHandler` instead, which calls on another thread; for #34.
+
+### #146 `Prompts`: questions in a terminal
+
+library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+`Terminal` has styles, the cursor, raw mode and keys, and `IO.readln` reads a line. A
+command-line program asks more than that, and each program would write it anew.
+Beeldvangst uses questionary and rich for it. A unit `Prompts`, written in Pasthon on
+`Terminal`:
+
+- `ask(prompt)`: a line with editing (arrows, Home, End, Backspace, Delete, pasted text,
+  characters of any width), a default, and a check that says why an answer is refused.
+- `askSecret(prompt)`: the same without echo, for a password. Nothing in std reads
+  without echo today except raw mode's single keys.
+- `choose(prompt, options)`: one of a list, with the arrows and Enter; and
+  `chooseSeveral`, with Space to tick, a filter typed in, and a list longer than the
+  screen scrolling. Beeldvangst ticks the channels to download among all the user's.
+- `confirm(prompt)`: yes or no.
+- A progress line: a bar with a count, a rate and the time left, redrawn in place, and
+  plain lines instead when the output isn't a terminal.
+- Each gives `None` on Ctrl-C or the end of input, puts the terminal back as it was,
+  and reads plain lines when standard input isn't a terminal, so a script can answer.
+  The keys come through `wait` (#32), so a program can go on with its network while it
+  asks; `Terminal.readKey` has a timeout but no source.
+
+### #147 `QrCode`: QR codes
+
+library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+Telegram logs a new device in by a QR code that the phone scans; other programs show
+one for a link, a Wi-Fi network or a payment. A unit in `lib/qrcode`: `encode(text,
+level)` and `encode(bytes, level)` give the code as a square of dark and light modules,
+with the smallest version that fits and the error correction asked for; `toText(code)`
+draws it for a terminal with half-block characters and the quiet zone around it, in
+both colour orders, as terminals are dark or light; `Cairo` can draw the modules as
+squares. To decide: written in Pasthon (Reed-Solomon over GF(256), the eight masks and
+their penalties, the format and version bits: some 600 lines, no dependency) or on
+libqrencode (`libqrencode.so.4`, installed here). Reading a QR code from an image is
+not asked for.
+
+### #148 `Env`: the user's directories
+
+library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+A program keeps its settings, its data and its cache in the user's directories, and
+`Env` gives only `env(name)`, so each program reads `HOME` and the `XDG_*` variables
+itself and gets the rules half right. Asked for: `homeDir()`, and `configDir(app)`,
+`dataDir(app)`, `cacheDir(app)` and `stateDir(app)` by the XDG Base Directory
+Specification (`$XDG_CONFIG_HOME` or `~/.config`, `$XDG_DATA_HOME` or `~/.local/share`,
+`$XDG_CACHE_HOME` or `~/.cache`, `$XDG_STATE_HOME` or `~/.local/state`; a variable that
+isn't an absolute path is ignored), each as a `Result` when there is no home. `did`
+would use them too. Windows has `%APPDATA%` and `%LOCALAPPDATA%`; for #34.
+
 ## Closed
+
+### #132 `Gtk`: key events with the hardware key and Meta/Super
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+iD's util/keybinding.ts matches a shortcut by the character typed and, failing that,
+by the key's code (`event.code`), so ⌘Z works on any layout, and it knows the Meta
+key. A Key event has the keyval and Shift/Ctrl/Alt only. Asked for: the hardware
+keycode, or the keyval of the layout's first group (`hardware_keycode`, `group`), and
+the Meta and Super modifiers. did issue #102.
+A `Key` or `KeyUp` event has `keycode` (the hardware key) and `baseKey` (what the first layout's group gives on that key without modifiers, in `key`'s form), so a shortcut can be found by its place on any layout, and `meta` and `super` (the state with GDK's virtual modifiers added). `simulateKey` takes `state` and sends the hardware code of the key.
 
 ### #133 `Gtk`: whether the focused widget has selected text
 

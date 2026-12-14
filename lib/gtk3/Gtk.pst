@@ -414,6 +414,11 @@ type
           the pointer: `index` is its place in the list, -1 for none. Choosing one is a
           `Commit` with its `index`. }
         Highlight,
+        { A drop-down (`combo`, `choice`) showed its list. }
+        Opened,
+        { A drop-down hid its list, or a menu went away, whether an item was chosen or
+          not. }
+        Closed,
         { A touch ended without being lifted, as the system took it (a gesture of its
           own, the window going): its `pointerId` gives no `MouseUp`. }
         MouseCancel
@@ -438,6 +443,15 @@ type
         export files: List[String] := []
         { the address of a `Link` }
         export text: String := ""
+        { for a `Key` or `KeyUp`: the key's hardware code, the same whatever the keyboard
+          layout, and the key as the first layout gives it without modifiers (as `key`),
+          so that Ctrl+Z is found by its place where the layout types another letter
+          there; 0 when not known }
+        export keycode: Integer := 0
+        export baseKey: Integer := 0
+        { the Meta and Super (Windows, Command) modifiers }
+        export meta: Boolean := false
+        export super: Boolean := false
         { which pointer, for a pointer event: 1 the mouse, 2 a pen, and from 3 on one
           number for each touch, the same from its `MouseDown` to its `MouseUp` or
           `MouseCancel`, as the DOM's `pointerId` }
@@ -472,8 +486,16 @@ type
         touches: Map[Integer, Integer] := [:]
         { the `pointerId` of the next touch }
         nextTouch: Integer := 3
+        { the keys each entry given to `entryKeys` or `blockKeys` keeps from its text, by
+          the entry's widget }
+        keyRules: Map[Integer, KeyRule] := [:]
         { the suggestions of each `completingEntry`, by its widget }
         completions: Map[Integer, Completion] := [:]
+
+    { What an entry does with its keys: give them as events, and keep some from its text. }
+    KeyRule = record
+        report: Boolean
+        blocked: List[Integer]
 
     { The list of suggestions of a `completingEntry`. }
     Completion = record
@@ -548,6 +570,8 @@ const
     export KeyMenu = 1010
     { either Alt key }
     export KeyAlt = 1011
+    { in `blockKeys`: every key }
+    export AllKeys = -1
     { F1 to F12 are `KeyF1 + 0` to `KeyF1 + 11` }
     export KeyF1 = 1101
 
@@ -583,6 +607,8 @@ procedure push(
     files: List[String] := [],
     pointerId: Integer := 0,
     text: String := "",
+    keycode: Integer := 0,
+    baseKey: Integer := 0,
 )
     let pointer := kind = EventKind.MouseDown or kind = EventKind.MouseUp or kind = EventKind.MouseMove or kind = EventKind.DoubleClick or kind = EventKind.Scroll or kind = EventKind.MouseCancel
     let keys := pointer or kind = EventKind.Key or kind = EventKind.KeyUp
@@ -603,6 +629,10 @@ procedure push(
         files: files,
         pointerId: pointerId,
         text: text,
+        keycode: keycode,
+        baseKey: baseKey,
+        meta: keys and (b and $10000000) <> 0,  { GDK_META_MASK }
+        super: keys and (b and $4000000) <> 0,  { GDK_SUPER_MASK }
     )
     let q := hook.queue
     let n := length(q.events)
@@ -834,19 +864,44 @@ unsafe function onScroll(widget: Pointer, event: Pointer, hook: Pointer): CInt
     return 1
 
 unsafe function onKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    pushKey(hookOf(hook), event)
+    return 1
+
+{ Pushes the Key or KeyUp event of GDK key event `event`: its key value, its modifiers
+  with the virtual ones (Super, Meta) added, its hardware code and the key the first
+  layout has there. }
+unsafe procedure pushKey(h: ref Hook, event: Pointer)
     var keyval: CUInt := 0
     _ := gdkEventGetKeyval(event, addr(var keyval))
-    let released := gdkEventGetEventType(event) = 9
+    let keymap := gdkKeymapGetForDisplay(gdkDisplayGetDefault())
+    var state := CUInt(stateOf(event))
+    gdkKeymapAddVirtualModifiers(keymap, addr(var state))
+    var keycode: UInt16 := 0
+    _ := gdkEventGetKeycode(event, addr(var keycode))
+    var base: CUInt := 0
+    let none := cast[Ptr[CInt]](0)
+    if keycode <> 0 then
+        _ := gdkKeymapTranslateKeyboardState(
+            keymap,
+            keycode: CUInt(keycode),
+            state: CUInt(0),
+            group: CInt(0),
+            keyval: addr(var base),
+            effectiveGroup: none,
+            level: none,
+            consumed: cast[Ptr[CUInt]](0),
+        )
     push(
-        hookOf(hook),
-        if released then EventKind.KeyUp else EventKind.Key,
+        h,
+        if gdkEventGetEventType(event) = 9 then EventKind.KeyUp else EventKind.Key,
         Integer(keyval),
-        stateOf(event),
+        Integer(state),
         0.0,
         0.0,
         0.0,
+        keycode: Integer(keycode),
+        baseKey: if base = 0 then 0 else keyOf(Integer(base)),
     )
-    return 1
 
 { A key the window's focus widget left alone (`windowKeys`): a Key or KeyUp event of the
   window, unless a text field has the focus, which keeps all keys. }
@@ -1461,8 +1516,13 @@ export function popoverButton(ui: Ui, icon: String, tooltip: String, content: In
 
 { A menu that pops up where it is asked to (`popup`). Its items are put in it with
   `put`, in order. }
+{ A menu, to fill with `menuItem`s and show with `popup`. When it goes away, chosen
+  from or not, it gives a `Closed` event. }
 export function menu(ui: Ui): Integer
-    return plain(ui, gtkMenuNew(), WidgetKind.Menu)
+    let m := gtkMenuNew()
+    let id := plain(ui, m, WidgetKind.Menu)
+    on2(ui, m, "deactivate", onMenuClosed, id)
+    return id
 
 { An item of a menu: choosing it gives a `Click`. }
 export function menuItem(ui: Ui, text: String): Integer
@@ -1503,6 +1563,7 @@ export function combo(ui: Ui, options: List[String], text: String): Integer
     gtkEntrySetWidthChars(e, 8)
     let id := register(ui, c, inner: e, kind: WidgetKind.Combo, style: LabelStyle.Normal)
     on2(ui, c, "changed", onComboChanged, id)
+    on3(ui, c, "notify::popup-shown", onPopupShown, id)
     on2(ui, e, "activate", onActivate, id)
     _ := onEvent(ui, e, "focus-out-event", onFocusOut, id)
     return id
@@ -1514,6 +1575,7 @@ export function choice(ui: Ui, options: List[String], selected: Integer): Intege
         gtkComboBoxTextAppendText(c, toCString(o))
     gtkComboBoxSetActive(c, CInt(selected))
     let id := plain(ui, c, WidgetKind.Choice)
+    on3(ui, c, "notify::popup-shown", onPopupShown, id)
     ui.widgets.options[id] := options
     on2(ui, c, "changed", onComboChanged, id)
     return id
@@ -1578,6 +1640,69 @@ export unsafe procedure windowKeys(ui: Ui, window: Integer)
     gtkWidgetAddEvents(w, $C00)  { key press and release }
     _ := onEvent(ui, w, "key-press-event", onWindowKey, window, after: true)
     _ := onEvent(ui, w, "key-release-event", onWindowKey, window, after: true)
+
+{ Gives the keys typed in an entry (or a `combo`'s or `completingEntry`'s) as `Key` and
+  `KeyUp` events of the entry, before it types them; they still type, unless
+  `blockKeys` keeps them out. }
+export unsafe procedure entryKeys(ui: Ui, widget: Integer)
+    var rule := keyRuleOf(ui, widget)
+    rule.report := true
+    ui.queue.keyRules[widget] := rule
+
+{ Keeps `keys` (as `Event.key` gives them: `'='`, `KeyTab`, or `AllKeys` for every key)
+  out of an entry: they neither type in it nor reach the window, until `blockKeys` is
+  given others (`[]` for none). With `entryKeys` they still come as events. }
+export unsafe procedure blockKeys(ui: Ui, widget: Integer, keys: List[Integer])
+    var rule := keyRuleOf(ui, widget)
+    rule.blocked := keys
+    ui.queue.keyRules[widget] := rule
+
+{ The key rule of an entry, its key signals connected the first time. }
+unsafe function keyRuleOf(ui: Ui, widget: Integer): KeyRule
+    if get(ui.queue.keyRules, widget) is Some(rule) then
+        return rule
+    let e := ui.widgets.inner[widget]
+    gtkWidgetAddEvents(e, $C00)  { key press and release }
+    _ := onEvent(ui, e, "key-press-event", onEntryKey, widget)
+    _ := onEvent(ui, e, "key-release-event", onEntryKey, widget)
+    return KeyRule(report: false, blocked: [])
+
+unsafe function onEntryKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let h := hookOf(hook)
+    let rule := h.queue.keyRules[h.widget]
+    if rule.report then
+        pushKey(h, event)
+    var keyval: CUInt := 0
+    _ := gdkEventGetKeyval(event, addr(var keyval))
+    let key := keyOf(Integer(keyval))
+    return if AllKeys in rule.blocked or (key <> 0 and key in rule.blocked) then 1 else 0
+
+{ Whether the list of a drop-down (`combo`, `choice`) shows. }
+export unsafe function isOpen(ui: Ui, widget: Integer): Boolean
+    var shown: CInt := 0
+    gObjectGet(
+        ui.widgets.outer[widget],
+        toCString("popup-shown"),
+        addr(var shown),
+        cast[Pointer](0),
+    )
+    return shown <> 0
+
+unsafe procedure onPopupShown(combo: Pointer, spec: Pointer, hook: Pointer)
+    var shown: CInt := 0
+    gObjectGet(combo, toCString("popup-shown"), addr(var shown), cast[Pointer](0))
+    push(
+        hookOf(hook),
+        if shown <> 0 then EventKind.Opened else EventKind.Closed,
+        0,
+        0,
+        0.0,
+        0.0,
+        0.0,
+    )
+
+unsafe procedure onMenuClosed(menu: Pointer, hook: Pointer)
+    push(hookOf(hook), EventKind.Closed, 0, 0, 0.0, 0.0, 0.0)
 
 { Whether the focus of `window` is a widget with text selected in it: an entry (also a
   combo box's), a text area, or a label made selectable (`setSelectable`). A program
@@ -2565,14 +2690,36 @@ export procedure simulateRow(ui: Ui, widget: Integer, index: Integer)
     if not isNull(r) then
         gSignalEmitByName(box, toCString("row-activated"), r)
 
-{ Presses and releases key `keyval` (a GDK key value: `$FF1B` Escape, `Integer('z')`)
+{ Presses and releases key `keyval` (a GDK key value: `$FF1B` Escape, `Integer('z')`),
+  with the modifiers in `state` (GDK's: 1 Shift, 4 Ctrl, 8 Alt, `$4000000` Super)
   in `window`, as if typed there: it goes to the focus widget first, as a real key does. }
-export unsafe procedure simulateKey(ui: Ui, window: Integer, keyval: Integer)
+export unsafe procedure simulateKey(ui: Ui, window: Integer, keyval: Integer, state: Integer := 0)
     let w := ui.widgets.inner[window]
+    { the hardware key that gives `keyval`, as a keyboard sends it }
+    let keymap := gdkKeymapGetForDisplay(gdkDisplayGetDefault())
+    var keys := cast[Pointer](0)
+    var count: CInt := 0
+    var keycode := 0
+    var group := 0
+    if gdkKeymapGetEntriesForKeyval(
+        keymap,
+        keyval: CUInt(keyval),
+        keys: addr(var keys),
+        count: addr(var count),
+    ) <> 0 then
+        let first := cast[Ptr[CInt]](keys)  { GdkKeymapKey: keycode, group, level }
+        keycode := Integer(deref(first))
+        group := Integer(deref(first + 1))
+        gFree(cast[CString](keys))
     for kind in [8, 9] do  { GDK_KEY_PRESS, GDK_KEY_RELEASE }
         let event := gdkEventNew(CInt(kind))
         let fields := cast[Ptr[CUInt]](event)
-        deref(fields + 7) := CUInt(keyval)  { GdkEventKey's keyval, at byte 28 }
+        deref(fields + 6) := CUInt(state)  { GdkEventKey's state, at byte 24 }
+        deref(fields + 7) := CUInt(keyval)  { its keyval, at byte 28 }
+        let bytes := cast[Ptr[Byte]](event)
+        deref(bytes + 48) := Byte(keycode and $FF)  { hardware_keycode, at byte 48 }
+        deref(bytes + 49) := Byte(keycode shr 8)
+        deref(bytes + 50) := Byte(group)  { group, at byte 50 }
         let gdkWindow := gtkWidgetGetWindow(w)
         if not isNull(gdkWindow) then  { the event's window, which gdk_event_free lets go }
             deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(gdkWindow)
@@ -2695,6 +2842,58 @@ test "a completing entry completes, highlights and chooses its suggestions"
         assert suggestionsOpen(ui, field)
         setSuggestions(ui, field, [])
         assert not suggestionsOpen(ui, field)
+
+test "an entry's keys come as events, and blocked ones don't type"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 100)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let key := entry(ui, "")
+        put(ui, box, child: key)
+        show(ui, win)
+        entryKeys(ui, key)
+        blockKeys(ui, key, keys: [Integer('=')])
+        gtkWidgetGrabFocus(ui.widgets.inner[key])
+        _ := settle(ui)
+        simulateKey(ui, win, keyval: Integer('a'))
+        simulateKey(ui, win, keyval: Integer('='))
+        var typed: List[Integer] := []
+        for e in settle(ui) do
+            if e.kind = EventKind.Key and e.widget = key then
+                add(var typed, e.key)
+        assert typed = [Integer('a'), Integer('=')] and text(ui, key) = "a"
+        blockKeys(ui, key, keys: [AllKeys])
+        simulateKey(ui, win, keyval: Integer('b'))
+        assert text(ui, key) = "a"
+        blockKeys(ui, key, keys: [])
+        simulateKey(ui, win, keyval: Integer('b'))
+        assert text(ui, key) = "ab"
+
+test "a key event has its hardware key, the first layout's key, and Super and Meta"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 100)
+        windowKeys(ui, win)
+        show(ui, win)
+        _ := settle(ui)
+        simulateKey(ui, win, keyval: Integer('z'), state: $4000004)  { Super+Ctrl+Z }
+        var found := false
+        for e in settle(ui) do
+            if e.kind = EventKind.Key and e.widget = win then
+                assert e.key = Integer('z') and e.ctrl and e.super and not e.meta and not e.shift
+                assert e.keycode > 0 and e.baseKey <> 0
+                found := true
+        assert found
+
+test "menus and drop-downs say when they close"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let m := menu(ui)
+        gSignalEmitByName(ui.widgets.inner[m], toCString("deactivate"))
+        assert has(settle(ui), EventKind.Closed, widget: m)
+        let kinds := choice(ui, ["a", "b"], selected: 0)
+        assert not isOpen(ui, kinds)
 
 test "selected text in the focus widget"
     if ui(offscreen: true) is Ok(u) then
