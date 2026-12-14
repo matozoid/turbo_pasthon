@@ -372,6 +372,28 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+### #121 `Cairo`: text as a path, the font's extents, and text along a path
+
+library · request · reported 2026-12-14, from did
+
+did is porting iD's svg/labels.js, which draws SVG `<text>` and `<textPath>`. `Cairo`
+can only show text (`drawText`) or show it with a fixed halo (`drawHaloText`: 3 px at
+0.9), and measure its advance (`textWidth`). Missing:
+- **the outline of a text as the current path** (`cairo_text_path`), so it can be
+  stroked and filled with the caller's widths, colours and opacities. iD draws all the
+  halos first (white, 5 px, miter limit 1, the group at 0.7) and the letters over them.
+  Asked for: `textPath(s, x, y, text)`, adding to the path as `moveTo`/`lineTo` do.
+- **the font's extents** (`cairo_font_extents`): ascent, descent, height. SVG's
+  `dominant-baseline: middle` puts the middle of the letters on the y given. Asked for:
+  `fontExtents(s)` returning a record with `ascent`, `descent`, `height`.
+- **text along a path** (SVG `<textPath>`): a name is written along a road, each letter
+  turned with the road. Asked for: `textAlongPath(s, points: List[Vec2]` (or two lists
+  of reals) `, text, startOffset: Real, baselineShift: Real := 0.0)`, adding the
+  outlines of the glyphs to the current path: each glyph placed by its advance
+  (`cairo_scaled_font_text_to_glyphs`), centred on the polyline at its distance from
+  the start, rotated to the segment's direction, and moved `baselineShift` across it.
+  Glyphs past the path's end are left out, as SVG does. The caller strokes or fills.
+
 ## Closed
 
 ### #120 `Gtk`: a spinner, and a link shown as an icon
