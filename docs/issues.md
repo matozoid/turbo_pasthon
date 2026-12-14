@@ -372,6 +372,17 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+### #118 `Gtk.setHovered`: show a widget as if the pointer were over it
+
+library · request · reported 2026-12-14, from did
+
+iD's `sidebar.hoverModeSelect` marks a row of the selection list (a button) as hovered
+while its feature is hovered on the map (the `hover` CSS class). In GTK that is the
+PRELIGHT state: `gtk_widget_set_state_flags(w, GTK_STATE_FLAG_PRELIGHT, FALSE)` and
+`gtk_widget_unset_state_flags`. `Gtk` has `setActive` for toggles but no way to set this
+state. Asked for: `setHovered(ui, widget, on: Boolean)`. GTK may clear the state again
+when the real pointer crosses the widget, which is fine for this use.
+
 ## Closed
 
 ### #117 `EcmaScriptStrings`: JavaScript's string rules for ported code
