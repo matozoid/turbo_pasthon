@@ -501,9 +501,11 @@ iD shows Osmose's issue texts and the help pages from Markdown (marked). Asked f
 CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, lists,
 emphasis, code and links. did issue #112.
 
+## Closed
+
 ### #137 `Strings`: character classes by Unicode
 
-library · request · high priority · reported 2026-12-14, from the user
+library · request · high priority · reported 2026-12-14, from the user · fixed in COMMIT
 
 Since #135 `upperCase` and `lowerCase` follow Unicode, but `isUpper`, `isLower`,
 `isLetter` and `isLetterOrDigit` are still ASCII only: `isUpper('É')` is false while
@@ -511,8 +513,7 @@ Since #135 `upperCase` and `lowerCase` follow Unicode, but `isUpper`, `isLower`,
 Uppercase and Lowercase properties, `isLetter` the letter categories (L). `isDigit`
 stays `0` to `9`, as number parsing reads only those. What needs ASCII, as identifiers
 (SPEC §2) and unit names do, gets `isAsciiLetter`.
-
-## Closed
+`isUpper` and `isLower` follow Unicode's Uppercase and Lowercase properties, `isLetter` the letter categories of every script, `isLetterOrDigit` a letter or `0` to `9`; ASCII characters take a fast path. New `isAsciiLetter`, which the Lexer (identifiers), Resolve (unit names) and Time (zone names) now use. The ranges come from `tools/UnicodeTables.pst`, which now also fills in the ranges UnicodeData.txt gives by their first and last code points (CJK, Hangul, Tangut). `isLetter` was checked against the general categories of every code point: equal but for CJK Extension I, new in 15.1.
 
 ### #135 Unicode: normalization and full case mapping
 
