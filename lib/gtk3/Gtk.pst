@@ -124,6 +124,10 @@ external "libgtk-3.so.0"
     procedure gtkWindowSetFocus(window: Pointer, focus: Pointer) name "gtk_window_set_focus"
     function gtkEditableGetType(): CSize name "gtk_editable_get_type"
     function gtkTextViewGetType(): CSize name "gtk_text_view_get_type"
+    function gtkLabelGetType(): CSize name "gtk_label_get_type"
+    procedure gtkLabelSelectRegion(label: Pointer, start, stop: CInt) name "gtk_label_select_region"
+    function gtkLabelGetSelectionBounds(label: Pointer, start, stop: Ptr[CInt]): CInt name "gtk_label_get_selection_bounds"
+    function gtkTextBufferGetHasSelection(buffer: Pointer): CInt name "gtk_text_buffer_get_has_selection"
     function gtkWidgetGetStateFlags(widget: Pointer): CInt name "gtk_widget_get_state_flags"
     procedure gtkWidgetSetStateFlags(
         widget: Pointer,
@@ -162,6 +166,22 @@ external "libgtk-3.so.0"
     ) name "gtk_menu_popup_at_rect"
     procedure gtkWidgetSetVisible(w: Pointer, on: CInt) name "gtk_widget_set_visible"
     function gtkPopoverNew(relativeTo: Pointer): Pointer name "gtk_popover_new"
+    function gtkPanedNew(orientation: CInt): Pointer name "gtk_paned_new"
+    procedure gtkPanedPack1(
+        paned: Pointer,
+        child: Ptr[Byte],
+        resize,
+        shrink: CInt,
+    ) name "gtk_paned_pack1"
+    procedure gtkPanedPack2(
+        paned: Pointer,
+        child: Ptr[Byte],
+        resize,
+        shrink: CInt,
+    ) name "gtk_paned_pack2"
+    procedure gtkPanedSetPosition(paned: Pointer, position: CInt) name "gtk_paned_set_position"
+    function gtkPanedGetPosition(paned: Pointer): CInt name "gtk_paned_get_position"
+    function gtkPanedGetHandleWindow(paned: Pointer): Pointer name "gtk_paned_get_handle_window"
     procedure gtkPopoverSetModal(popover: Pointer, modal: CInt) name "gtk_popover_set_modal"
     procedure gtkPopoverSetPosition(popover: Pointer, position: CInt) name "gtk_popover_set_position"
     procedure gtkPopoverPopup(popover: Pointer) name "gtk_popover_popup"
@@ -342,7 +362,8 @@ type
         Area,
         Plain,
         Menu,
-        MenuItem
+        MenuItem,
+        Paned
     )
 
     export LabelStyle = (Normal, Heading, Strong, Dim)
@@ -573,7 +594,7 @@ procedure push(
         y: if resize then Real(b) else y,
         button: if pointer then a else 0,
         key: if kind = EventKind.Key or kind = EventKind.KeyUp then keyOf(a) else 0,
-        index: if kind = EventKind.Row or kind = EventKind.Commit or kind = EventKind.Hover or kind = EventKind.Highlight then a else 0,
+        index: if kind = EventKind.Row or kind = EventKind.Commit or kind = EventKind.Hover or kind = EventKind.Highlight or kind = EventKind.Change then a else 0,
         delta: d,
         ctrl: keys and (b and 4) <> 0,
         shift: keys and (b and 1) <> 0,
@@ -1081,6 +1102,49 @@ export procedure put(ui: Ui, parent, child: Integer, expand: Boolean := false)
     else
         gtkContainerAdd(ui.widgets.outer[parent], c)
 
+{ Two widgets side by side (`vertical`: one above the other) with a handle between them
+  that the user drags to share the room: `first` is `position` pixels wide (or high),
+  `second` takes the rest. `first` keeps its size when the window grows; either can be
+  dragged down to nothing, to collapse it. Dragging the handle gives `Change` events
+  with the new position as `index` (so does the window's size changing it), and a
+  double click on the handle a `DoubleClick`. `setPosition` moves it. }
+export unsafe function split(
+    ui: Ui,
+    first,
+    second: Integer,
+    position: Integer,
+    vertical: Boolean := false,
+): Integer
+    let p := gtkPanedNew(if vertical then 1 else 0)
+    gtkPanedPack1(p, asChild(ui.widgets.outer[first]), resize: 0, shrink: 1)
+    gtkPanedPack2(p, asChild(ui.widgets.outer[second]), resize: 1, shrink: 1)
+    gtkPanedSetPosition(p, CInt(position))
+    let id := plain(ui, p, WidgetKind.Paned)
+    on3(ui, p, "notify::position", onSplitMoved, id)
+    _ := onEvent(ui, p, "button-press-event", onSplitPress, id)
+    return id
+
+{ Where the handle of a `split` is: the width (or height) of its first widget. }
+export function position(ui: Ui, widget: Integer): Integer
+    requires ui.widgets.kinds[widget] = WidgetKind.Paned
+    return Integer(gtkPanedGetPosition(ui.widgets.inner[widget]))
+
+{ Moves the handle of a `split`, without an event. }
+export procedure setPosition(ui: Ui, widget: Integer, position: Integer)
+    requires ui.widgets.kinds[widget] = WidgetKind.Paned
+    mute(ui, true)
+    gtkPanedSetPosition(ui.widgets.inner[widget], CInt(position))
+    mute(ui, false)
+
+unsafe procedure onSplitMoved(paned: Pointer, spec: Pointer, hook: Pointer)
+    pushUnmuted(hookOf(hook), EventKind.Change, Integer(gtkPanedGetPosition(paned)))
+
+{ A double click (GDK's second press, type 5) on the handle's own window. }
+unsafe function onSplitPress(paned: Pointer, event: Pointer, hook: Pointer): CInt
+    if gdkEventGetEventType(event) = 5 and gdkEventGetWindow(event) = gtkPanedGetHandleWindow(paned) then
+        push(hookOf(hook), EventKind.DoubleClick, 1, 0, 0.0, 0.0, 0.0)
+    return 0
+
 { Removes everything from a container. The widgets that were in it are gone: their
   numbers can't be used any more. }
 export unsafe procedure clear(ui: Ui, container: Integer)
@@ -1514,6 +1578,23 @@ export unsafe procedure windowKeys(ui: Ui, window: Integer)
     gtkWidgetAddEvents(w, $C00)  { key press and release }
     _ := onEvent(ui, w, "key-press-event", onWindowKey, window, after: true)
     _ := onEvent(ui, w, "key-release-event", onWindowKey, window, after: true)
+
+{ Whether the focus of `window` is a widget with text selected in it: an entry (also a
+  combo box's), a text area, or a label made selectable (`setSelectable`). A program
+  that copies its own things on Ctrl+C leaves the key to such a widget. }
+export unsafe function hasSelectedText(ui: Ui, window: Integer): Boolean
+    let focus := gtkWindowGetFocus(ui.widgets.inner[window])
+    if isNull(focus) then
+        return false
+    var start: CInt := 0
+    var stop: CInt := 0
+    if gTypeCheckInstanceIsA(focus, gtkEditableGetType()) <> 0 then
+        return gtkEditableGetSelectionBounds(focus, addr(var start), stop: addr(var stop)) <> 0
+    if gTypeCheckInstanceIsA(focus, gtkTextViewGetType()) <> 0 then
+        return gtkTextBufferGetHasSelection(gtkTextViewGetBuffer(focus)) <> 0
+    if gTypeCheckInstanceIsA(focus, gtkLabelGetType()) <> 0 then
+        return gtkLabelGetSelectionBounds(focus, addr(var start), stop: addr(var stop)) <> 0
+    return false
 
 { Takes the keyboard focus from whatever widget in `window` has it, so that no widget
   has it: a text field stops taking keys, and `windowKeys` gets them all. }
@@ -2449,6 +2530,18 @@ export unsafe procedure simulateLink(ui: Ui, widget: Integer, uri: String)
         addr(var handled),
     )
 
+{ A double click on the handle of a `split`, as if the user did it. }
+export unsafe procedure simulateHandleDoubleClick(ui: Ui, widget: Integer)
+    let paned := ui.widgets.inner[widget]
+    let handle := gtkPanedGetHandleWindow(paned)
+    if isNull(handle) then
+        return
+    let event := gdkEventNew(5)  { GDK_2BUTTON_PRESS }
+    deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(handle)  { the event's window }
+    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+    _ := gtkWidgetEvent(paned, event)
+    gdkEventFree(event)
+
 { Text typed into an entry, as if the user did it: the entry then holds `text`, with
   the cursor at its end, and gives a `Change`. }
 export unsafe procedure simulateTyping(ui: Ui, widget: Integer, text: String)
@@ -2602,6 +2695,56 @@ test "a completing entry completes, highlights and chooses its suggestions"
         assert suggestionsOpen(ui, field)
         setSuggestions(ui, field, [])
         assert not suggestionsOpen(ui, field)
+
+test "selected text in the focus widget"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let field := entry(ui, "some text")
+        let notes := textArea(ui, "more text")
+        let caption := label(ui, "a caption")
+        setSelectable(ui, caption)
+        put(ui, box, child: field)
+        put(ui, box, child: notes)
+        put(ui, box, child: caption)
+        show(ui, win)
+        _ := settle(ui)
+        gtkWidgetGrabFocus(ui.widgets.inner[field])
+        gtkEditableSelectRegion(ui.widgets.inner[field], 0, stop: 4)
+        assert hasSelectedText(ui, win)
+        gtkEditableSelectRegion(ui.widgets.inner[field], 2, stop: 2)
+        assert not hasSelectedText(ui, win)
+        gtkWidgetGrabFocus(ui.widgets.inner[caption])
+        gtkLabelSelectRegion(ui.widgets.inner[caption], 0, stop: 1)
+        assert hasSelectedText(ui, win)
+        gtkWidgetGrabFocus(ui.widgets.inner[notes])
+        assert not hasSelectedText(ui, win)
+        dropFocus(ui, win)
+        assert not hasSelectedText(ui, win)
+
+test "a split reports its handle being moved and double-clicked"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 400, height: 200)
+        let side := column(ui)
+        let main := column(ui)
+        let both := split(ui, side, main, position: 120)
+        put(ui, win, child: both)
+        show(ui, win)
+        _ := settle(ui)
+        assert position(ui, both) = 120
+        setPosition(ui, both, position: 80)
+        assert position(ui, both) = 80 and not has(settle(ui), EventKind.Change, widget: both)
+        gtkPanedSetPosition(ui.widgets.inner[both], 150)  { as a drag does }
+        var moves: List[Integer] := []
+        for e in settle(ui) do
+            if e.kind = EventKind.Change and e.widget = both then
+                add(var moves, e.index)
+        assert moves = [150]
+        simulateHandleDoubleClick(ui, both)
+        assert has(settle(ui), EventKind.DoubleClick, widget: both)
 
 test "a button's click and an entry's text come as events"
     if ui(offscreen: true) is Ok(u) then

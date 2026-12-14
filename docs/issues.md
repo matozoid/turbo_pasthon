@@ -394,15 +394,6 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
-### #129 `Gtk`: a resizable split (GtkPaned)
-
-library · request · high priority · reported 2026-12-14, from did
-
-iD's sidebar has a resizer: dragged to set its width, dragged to the edge to collapse
-it, double-clicked to toggle it. Asked for: a paned of two widgets with its position
-set by the program and reported when the user drags it (`notify::position`), and a
-double click on its handle. did issue #130.
-
 ### #130 `Gtk`: an overlay over the window, modal windows, and widget positions
 
 library · request · high priority · reported 2026-12-14, from did
@@ -440,16 +431,6 @@ by the key's code (`event.code`), so ⌘Z works on any layout, and it knows the 
 key. A Key event has the keyval and Shift/Ctrl/Alt only. Asked for: the hardware
 keycode, or the keyval of the layout's first group (`hardware_keycode`, `group`), and
 the Meta and Super modifiers. did issue #102.
-
-### #133 `Gtk`: whether the focused widget has selected text
-
-library · request · high priority · reported 2026-12-14, from did
-
-iD's Ctrl+C copies the selected features only when no text is selected on the page.
-Asked for: `hasSelectedText(ui, window)`: whether the focus widget is a label, an entry
-or a text view with a selection (`gtk_label_get_selection_bounds`,
-`gtk_editable_get_selection_bounds`, `gtk_text_buffer_get_has_selection`).
-did issue #99.
 
 ### #134 `Gtk`: small widget features
 
@@ -614,6 +595,27 @@ parser. It would make the grammar the source of truth that SPEC §16 now only sk
 and would need a copy of Lindeboom's runtime here, to build from the seed.
 
 ## Closed
+
+### #133 `Gtk`: whether the focused widget has selected text
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+iD's Ctrl+C copies the selected features only when no text is selected on the page.
+Asked for: `hasSelectedText(ui, window)`: whether the focus widget is a label, an entry
+or a text view with a selection (`gtk_label_get_selection_bounds`,
+`gtk_editable_get_selection_bounds`, `gtk_text_buffer_get_has_selection`).
+did issue #99.
+`hasSelectedText(ui, window)`: whether the window's focus is an entry (any GtkEditable), a text area or a selectable label with text selected.
+
+### #129 `Gtk`: a resizable split (GtkPaned)
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+iD's sidebar has a resizer: dragged to set its width, dragged to the edge to collapse
+it, double-clicked to toggle it. Asked for: a paned of two widgets with its position
+set by the program and reported when the user drags it (`notify::position`), and a
+double click on its handle. did issue #130.
+`split(ui, first, second, position, vertical := false)`: a GtkPaned, `first` keeping its size when the window grows, both able to shrink to nothing (to collapse). The handle's position changing gives `Change` with the position as `index` (`notify::position`; the program's `setPosition` doesn't), and a double click on the handle's window a `DoubleClick`. `position`, `setPosition`, `simulateHandleDoubleClick`.
 
 ### #127 `Gtk`: an entry with a completing drop-down list
 
