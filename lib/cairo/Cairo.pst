@@ -570,18 +570,19 @@ export procedure textPath(s: ref Surface, x, y: Real, text: String)
 
 { Adds the outlines of the letters of `text` to the current path, written along the
   line through the points (`xs[i]`, `ys[i]`), as SVG's `<textPath>` writes a name along
-  a road. The first letter starts `startOffset` along the line; each letter stands on
-  the line with the middle of its advance at its distance along it, turned with the
-  segment there, and raised `baselineShift` off it (to the left of the line's
-  direction, as SVG's `baseline-shift`). A letter whose middle falls before the line's
-  start or past its end is left out, as SVG leaves it out. The caller strokes or fills. }
+  a road. The first letter's left edge is `startOffset` along the line; each letter
+  stands on the line with the middle of its advance at its distance along it, turned
+  with the segment there, and moved `dy` along its own downward direction (towards the
+  bottom of the letters, across the line), as SVG's `dy` moves it. A letter whose middle
+  falls before the line's start or past its end is left out, as SVG leaves it out. The
+  caller strokes or fills. }
 export unsafe procedure textAlongPath(
     s: ref Surface,
     xs,
     ys: List[Real],
     text: String,
     startOffset: Real,
-    baselineShift: Real := 0.0,
+    dy: Real := 0.0,
 )
     requires length(xs) = length(ys)
     { the distance along the line at each point }
@@ -589,7 +590,6 @@ export unsafe procedure textAlongPath(
     for i := 1 to length(xs) - 1 do
         add(var at, at[i - 1] + hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]))
     let total := if length(at) > 1 then at[length(at) - 1] else 0.0
-    var pen := startOffset
     var segment := 1
     for c in chars(text) do
         let letter := "{c}"
@@ -602,20 +602,20 @@ export unsafe procedure textAlongPath(
             yAdvance: 0.0,
         )
         cairoTextExtents(s.cr, toCString(letter), addr(var e))
-        let middle := pen + e.xAdvance / 2.0
-        pen := pen + e.xAdvance
+        let middle := startOffset + e.xAdvance / 2.0
+        startOffset := startOffset + e.xAdvance  { now where the next letter starts }
         if length(at) > 1 and middle >= 0.0 and middle <= total then
             { the segment that holds `middle`: letters go forward along the line }
             while segment < length(at) - 1 and at[segment] < middle do
                 segment := segment + 1
             let dx := xs[segment] - xs[segment - 1]
-            let dy := ys[segment] - ys[segment - 1]
+            let rise := ys[segment] - ys[segment - 1]
             let run := at[segment] - at[segment - 1]
             let t := if run > 0.0 then (middle - at[segment - 1]) / run else 0.0
             cairoSave(s.cr)
-            cairoTranslate(s.cr, xs[segment - 1] + t * dx, ys[segment - 1] + t * dy)
-            cairoRotate(s.cr, atan2(dy, dx))
-            cairoMoveTo(s.cr, -e.xAdvance / 2.0, -baselineShift)
+            cairoTranslate(s.cr, xs[segment - 1] + t * dx, ys[segment - 1] + t * rise)
+            cairoRotate(s.cr, atan2(rise, dx))
+            cairoMoveTo(s.cr, -e.xAdvance / 2.0, dy)
             cairoTextPath(s.cr, toCString(letter))
             cairoRestore(s.cr)
 
@@ -871,6 +871,21 @@ test "text as a path, the font's extents, and text along a line"
     fill(v)
     assert inked(v, 40, y: 10, w: 40, h: 40) and not inked(v, 0, y: 0, w: 35, h: 120)
     assert not inked(v, 85, y: 0, w: 35, h: 120)
+    { dy moves the letters across the line, towards their bottoms: here to the left }
+    let moved := surface(120, 120, scale: 1)
+    paint(moved, $FFFFFF)
+    setColor(moved, $000000)
+    setFont(moved, 16.0)
+    textAlongPath(
+        moved,
+        [60.0, 60.0, 60.0],
+        ys: [0.0, 50.0, 120.0],
+        text: "HHHH",
+        startOffset: 10.0,
+        dy: 30.0,
+    )
+    fill(moved)
+    assert inked(moved, 25, y: 10, w: 20, h: 40) and not inked(moved, 55, y: 0, w: 65, h: 120)
     { a line too short for the text keeps only the letters whose middle is on it }
     let short := surface(120, 40, scale: 1)
     paint(short, $FFFFFF)

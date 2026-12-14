@@ -395,7 +395,7 @@ can only show text (`drawText`) or show it with a fixed halo (`drawHaloText`: 3 
   (`cairo_scaled_font_text_to_glyphs`), centred on the polyline at its distance from
   the start, rotated to the segment's direction, and moved `baselineShift` across it.
   Glyphs past the path's end are left out, as SVG does. The caller strokes or fills.
-`Cairo.textPath(s, x, y, text)`, `fontExtents(s)` (an exported `FontExtents`: `ascent`, `descent`, `height`) and `textAlongPath(s, xs, ys, text, startOffset, baselineShift := 0.0)`: each letter measured by its own advance (cairo's toy text API has no kerning, so this is where `cairo_show_text` would put it), its middle placed at its distance along the line, turned with the segment there, raised `baselineShift` to the left of the line's direction; letters whose middle is off the line are left out. Two lists of reals, as `Cairo` has no point type.
+`Cairo.textPath(s, x, y, text)`, `fontExtents(s)` (an exported `FontExtents`: `ascent`, `descent`, `height`) and `textAlongPath(s, xs, ys, text, startOffset, dy := 0.0)`: each letter measured by its own advance (cairo's toy text API has no kerning, so this is where `cairo_show_text` would put it), its middle placed at its distance along the line, turned with the segment there, moved `dy` along the letter's own +y (towards its bottom, across the line), as SVG's `dy`, which is what did asked for (SVG's `baseline-shift` would go the other way); letters whose middle is off the line are left out. Two lists of reals, as `Cairo` has no point type.
 
 ### #120 `Gtk`: a spinner, and a link shown as an icon
 
