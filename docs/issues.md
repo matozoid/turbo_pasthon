@@ -394,6 +394,124 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+### #127 `Gtk`: an entry with a completing drop-down list
+
+library · request · reported 2026-12-14, from did
+
+iD's combo fields (ui/combobox.js, about 570 lines) are an input whose list opens under
+it as one types, filled and filtered by the program (from taginfo, as answers come),
+with the typed text completed inline (the rest selected), arrow keys moving through the
+list, Enter or Tab accepting, Escape closing, and the hovered item highlighted. `Gtk`
+has `combo`/`choice` drop-downs only. Asked for: an entry with a program-filled list
+(GtkEntryCompletion with a match function that accepts all, or an entry with a popover
+list), events for typing, moving through and choosing items and for the hovered item,
+and inline completion. did issues #122, #137, #170, #185, #190.
+
+### #128 `Gtk`: labels with Pango markup and links
+
+library · request · reported 2026-12-14, from did
+
+`label` and `setText` escape every text through `markup` (Gtk.pst:948-958). iD shows
+much text as HTML: help pages with links and keys, the note comments with author
+links, a changeset's id as a link, the privacy paragraph, Osmose's descriptions,
+field help with emphasis. Asked for: `markupLabel(ui, markup)` and `setMarkup`, taking
+Pango markup as given (the caller escapes), with `<a href>` links that open in the
+browser (`activate-link`, or as an event if the program wants to handle it).
+did issues #126, #134, #135, #147, #150, #151.
+
+### #129 `Gtk`: a resizable split (GtkPaned)
+
+library · request · reported 2026-12-14, from did
+
+iD's sidebar has a resizer: dragged to set its width, dragged to the edge to collapse
+it, double-clicked to toggle it. Asked for: a paned of two widgets with its position
+set by the program and reported when the user drags it (`notify::position`), and a
+double click on its handle. did issue #130.
+
+### #130 `Gtk`: an overlay over the window, modal windows, and widget positions
+
+library · request · reported 2026-12-14, from did
+
+iD's walkthrough curtain darkens the whole page except a hole around the part it
+explains, with a tooltip box beside it; the loading screen blocks the page; iD's own
+modals (confirm, shortcuts, custom background) hold any content and close on Escape.
+`Gtk` has only `message`, `ask`, `askText` and `confirm`. Asked for:
+- a drawing layer over the whole window (GtkOverlay) that passes input through a hole
+  (an input shape), drawn by the program like a canvas;
+- a widget's position and size in the window (`gtk_widget_translate_coordinates`, its
+  allocation), to put the hole around a sidebar part;
+- a modal window holding the program's widgets, transient for the main window,
+  answering through the normal event loop (no nested loop), closed by Escape;
+- scrolling a widget into view inside a scroller (its vadjustment).
+did issues #131, #136, #144, #168, #201–#208.
+
+### #131 `Gtk`: key events from text entries, blocking keys, menu closing and combo open state
+
+library · request · reported 2026-12-14, from did
+
+Key events come from canvases and the window (#119), not from entries. iD's raw tag
+editor moves on when `=` is typed in a key; the walkthrough blocks typing in the search
+while it waits. A menu's closing and its place, and a drop-down's being open, are steps
+of the walkthrough too. Asked for: Key events from an entry (with the entry as widget,
+and a way to stop a key from reaching it), a menu's closed event (`deactivate`) and
+rectangle, and a combo's open state (`popup-shown`). did issues #184, #201–#205.
+
+### #132 `Gtk`: key events with the hardware key and Meta/Super
+
+library · request · reported 2026-12-14, from did
+
+iD's util/keybinding.ts matches a shortcut by the character typed and, failing that,
+by the key's code (`event.code`), so ⌘Z works on any layout, and it knows the Meta
+key. A Key event has the keyval and Shift/Ctrl/Alt only. Asked for: the hardware
+keycode, or the keyval of the layout's first group (`hardware_keycode`, `group`), and
+the Meta and Super modifiers. did issue #102.
+
+### #133 `Gtk`: whether the focused widget has selected text
+
+library · request · reported 2026-12-14, from did
+
+iD's Ctrl+C copies the selected features only when no text is selected on the page.
+Asked for: `hasSelectedText(ui, window)`: whether the focus widget is a label, an entry
+or a text view with a selection (`gtk_label_get_selection_bounds`,
+`gtk_editable_get_selection_bounds`, `gtk_text_buffer_get_has_selection`).
+did issue #99.
+
+### #134 `Gtk`: small widget features
+
+library · request · reported 2026-12-14, from did
+
+- a check box's mixed state (`gtk_toggle_button_set_inconsistent`): iD's map features
+  shows a feature kind hidden by zoom as neither on nor off (did #192);
+- a toggle button with an icon, for the geolocate button that stays on (did #149);
+- radio buttons, for iD's radio fields (did #173);
+- a widget's background colour (a CSS provider per widget): the save button's colour
+  grows with the number of changes (did #140);
+- file filters in `openDialog` (`gtk_file_filter`): GPX, KML, GeoJSON (did #143);
+- a calendar (GtkCalendar, in a popover) for date fields (did #171);
+- an animated image (GdkPixbufAnimation) for the field help's GIFs (did #134);
+- the hovered item of a drop-down (did #185);
+- pointer events or drag-and-drop on rows of a box, to reorder relation members by
+  dragging (did #191).
+
+### #135 Unicode: normalization and full case mapping
+
+library · request · reported 2026-12-14, from did
+
+iD strips diacritics for its searches (`utilStripDiacritics`: NFD, then the marks
+taken out with `\p{Dia}`), lower-cases with full Unicode rules, and cleans tag values
+to NFC (`utilCleanOsmString`). `Strings.lowerCase` is ASCII only and nothing
+normalizes. glib has both (`g_utf8_normalize`, `g_utf8_strdown`, `g_utf8_strup`).
+Asked for: `normalize(s, form)` (NFC, NFD, NFKC, NFKD) and full lower and upper
+casing. did issues #111, #113.
+
+### #136 A Markdown parser
+
+library · request · reported 2026-12-14, from did
+
+iD shows Osmose's issue texts and the help pages from Markdown (marked). Asked for: a
+CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, lists,
+emphasis, code and links. did issue #112.
+
 ## Closed
 
 ### #123 `Gtk`: which touch a pointer event comes from
