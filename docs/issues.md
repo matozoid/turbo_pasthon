@@ -692,7 +692,7 @@ would use them too. Windows has `%APPDATA%` and `%LOCALAPPDATA%`; for #34.
 
 ### #132 `Gtk`: key events with the hardware key and Meta/Super
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in 1186021
 
 iD's util/keybinding.ts matches a shortcut by the character typed and, failing that,
 by the key's code (`event.code`), so ⌘Z works on any layout, and it knows the Meta
