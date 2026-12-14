@@ -350,7 +350,10 @@ type
         Pinch,
         { Files were dropped on a widget given to `acceptFileDrops`, at x, y; `files`
           has their paths. }
-        FileDrop
+        FileDrop,
+        { A touch ended without being lifted, as the system took it (a gesture of its
+          own, the window going): its `pointerId` gives no `MouseUp`. }
+        MouseCancel
     )
 
     export Event = record
@@ -370,6 +373,10 @@ type
         export pointerType: PointerType := PointerType.Mouse
         { the paths of the files of a `FileDrop` }
         export files: List[String] := []
+        { which pointer, for a pointer event: 1 the mouse, 2 a pen, and from 3 on one
+          number for each touch, the same from its `MouseDown` to its `MouseUp` or
+          `MouseCancel`, as the DOM's `pointerId` }
+        export pointerId: Integer := 0
 
     { What a pointer event came from. }
     export PointerType = (Mouse, Touch, Pen)
@@ -396,6 +403,10 @@ type
     Queue = record
         events: List[Event]
         muted: Boolean
+        { the touches on a canvas: GDK's sequence, as a number, to its `pointerId` }
+        touches: Map[Integer, Integer] := [:]
+        { the `pointerId` of the next touch }
+        nextTouch: Integer := 3
 
     { What a signal's callback gets from GTK, through `handle`: the queue and the
       widget's number. `Widgets` keeps it for as long as GTK may call with it. }
@@ -485,8 +496,9 @@ procedure push(
     d: Real,
     pointerType: PointerType := PointerType.Mouse,
     files: List[String] := [],
+    pointerId: Integer := 0,
 )
-    let pointer := kind = EventKind.MouseDown or kind = EventKind.MouseUp or kind = EventKind.MouseMove or kind = EventKind.DoubleClick or kind = EventKind.Scroll
+    let pointer := kind = EventKind.MouseDown or kind = EventKind.MouseUp or kind = EventKind.MouseMove or kind = EventKind.DoubleClick or kind = EventKind.Scroll or kind = EventKind.MouseCancel
     let keys := pointer or kind = EventKind.Key or kind = EventKind.KeyUp
     let resize := kind = EventKind.Resize
     let e := Event(
@@ -503,12 +515,13 @@ procedure push(
         alt: keys and (b and 8) <> 0,
         pointerType: pointerType,
         files: files,
+        pointerId: pointerId,
     )
     let q := hook.queue
     let n := length(q.events)
     if n > 0 and (kind = EventKind.MouseMove or resize or kind = EventKind.Hover) then
         let last := q.events[n - 1]
-        if last.kind = kind and last.widget = hook.widget then
+        if last.kind = kind and last.widget = hook.widget and last.pointerId = pointerId then
             q.events[n - 1] := e
             return
     add(var q.events, e)
@@ -559,7 +572,19 @@ unsafe procedure pushPointer(hook, event: Pointer, kind: EventKind, button: Inte
     var x := 0.0
     var y := 0.0
     _ := gdkEventGetCoords(event, addr(var x), addr(var y))
-    push(hookOf(hook), kind, button, stateOf(event), x, y, d, pointerType: pointerTypeOf(event))
+    let pointerType := pointerTypeOf(event)
+    let id := if pointerType = PointerType.Pen then 2 else 1
+    push(
+        hookOf(hook),
+        kind,
+        button,
+        stateOf(event),
+        x,
+        y,
+        d,
+        pointerType: pointerType,
+        pointerId: id,
+    )
 
 { The kind of device of a GDK event: a touch screen, a pen (or its eraser), else a mouse. }
 unsafe function pointerTypeOf(event: Pointer): PointerType
@@ -574,6 +599,8 @@ unsafe function pointerTypeOf(event: Pointer): PointerType
 
 { Event types: 4 is a press, 5 the second press of a double click, 7 a release. }
 unsafe function onButton(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    if gdkEventGetPointerEmulated(event) <> 0 then
+        return 1  { the touch itself comes as a touch event (`onTouch`) }
     let kind := gdkEventGetEventType(event)
     var code := EventKind.MouseUp
     if kind = 4 then
@@ -611,6 +638,49 @@ unsafe function onLeave(widget: Pointer, event: Pointer, hook: Pointer): CInt
     let detail := deref(cast[Ptr[CInt]](cast[Integer](event) + 76))
     if detail <> CInt(2) then
         pushUnmuted(hookOf(hook), EventKind.Hover, -1)
+    return 0
+
+{ A touch on a canvas, as a pointer event of its own `pointerId`: types 37 begin, 38
+  update, 39 end, 40 cancel. GTK's own handling goes on after it, so the canvas's
+  gestures (`LongPress`, `Pinch`) see the touches too. }
+unsafe function onTouch(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let h := hookOf(hook)
+    let q := h.queue
+    let kind := Integer(gdkEventGetEventType(event))
+    let sequence := cast[Integer](gdkEventGetEventSequence(event))
+    if kind = 37 then
+        gtkWidgetGrabFocus(widget)
+        q.touches[sequence] := q.nextTouch
+        q.nextTouch := q.nextTouch + 1
+    var id := 0
+    case get(q.touches, sequence) of
+        Some(known):
+            id := known
+        None:
+            return 0  { a touch that began before the canvas took touches }
+    var x := 0.0
+    var y := 0.0
+    _ := gdkEventGetCoords(event, addr(var x), addr(var y))
+    var code := EventKind.MouseMove
+    if kind = 37 then
+        code := EventKind.MouseDown
+    else if kind = 39 then
+        code := EventKind.MouseUp
+    else if kind = 40 then
+        code := EventKind.MouseCancel
+    if kind = 39 or kind = 40 then
+        remove(var q.touches, sequence)
+    push(
+        h,
+        code,
+        if code = EventKind.MouseMove then 0 else 1,
+        stateOf(event),
+        x,
+        y,
+        0.0,
+        pointerType: PointerType.Touch,
+        pointerId: id,
+    )
     return 0
 
 unsafe procedure unrefGesture(gesture: Pointer)
@@ -655,6 +725,8 @@ unsafe procedure onPinch(gesture: Pointer, scale: CDouble, hook: Pointer)
     push(hookOf(hook), EventKind.Pinch, 0, 0, Real(x), Real(y), Real(scale))
 
 unsafe function onMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    if gdkEventGetPointerEmulated(event) <> 0 then
+        return 1
     pushPointer(hook, event, EventKind.MouseMove, 0, 0.0)
     return 1
 
@@ -1429,9 +1501,9 @@ export function separator(ui: Ui, vertical: Boolean := false): Integer
 export function canvas(ui: Ui): Integer
     let a := gtkDrawingAreaNew()
     gtkWidgetSetCanFocus(a, 1)
-    { Pointer motion, button press and release, key press and release, scroll and smooth
-      scroll. }
-    gtkWidgetAddEvents(a, $A00F04)
+    { Pointer motion, button press and release, key press and release, scroll, touch and
+      smooth scroll. }
+    gtkWidgetAddEvents(a, $E00F04)
     let id := plain(ui, a, WidgetKind.Area)
     let w := ui.widgets
     w.drawHooks[id] := onEvent(ui, a, "draw", onDraw, id)
@@ -1439,6 +1511,7 @@ export function canvas(ui: Ui): Integer
     _ := onEvent(ui, a, "button-release-event", onButton, id)
     _ := onEvent(ui, a, "motion-notify-event", onMotion, id)
     _ := onEvent(ui, a, "scroll-event", onScroll, id)
+    _ := onEvent(ui, a, "touch-event", onTouch, id)
     _ := onEvent(ui, a, "key-press-event", onKey, id)
     _ := onEvent(ui, a, "key-release-event", onKey, id)
     { touch: a long press, and pinching to zoom (the gestures live as long as the
@@ -2008,6 +2081,32 @@ export unsafe procedure simulateKey(ui: Ui, window: Integer, keyval: Integer)
         _ := gtkWidgetEvent(w, event)
         gdkEventFree(event)
 
+{ A touch on `widget`, a canvas, as if a finger did it: `phase` 0 puts finger `finger`
+  down at (`x`, `y`), 1 moves it there, 2 lifts it, 3 cancels it. Fingers are told
+  apart by `finger` (1 and up). }
+export unsafe procedure simulateTouch(
+    ui: Ui,
+    widget: Integer,
+    finger: Integer,
+    phase: Integer,
+    x,
+    y: Real,
+)
+    requires finger >= 1 and phase >= 0 and phase <= 3
+    let w := ui.widgets.inner[widget]
+    let event := gdkEventNew(CInt(37 + phase))
+    let words := cast[Ptr[Pointer]](event)
+    let gdkWindow := gtkWidgetGetWindow(w)
+    if not isNull(gdkWindow) then
+        deref(words + 1) := gObjectRef(gdkWindow)  { the window, which gdk_event_free lets go }
+    deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventTouch's x at byte 24, y at 32 }
+    deref(cast[Ptr[Real]](event) + 4) := y
+    deref(words + 7) := cast[Pointer](finger)  { its sequence, at byte 56: any pointer that isn't null }
+    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+    _ := gtkWidgetEvent(w, event)
+    deref(words + 7) := cast[Pointer](0)
+    gdkEventFree(event)
+
 { The events that are waiting, after letting the windows do their work a few times. }
 function settle(ui: Ui): List[Event]
     var all: List[Event] := []
@@ -2119,6 +2218,36 @@ test "a window's title can change"
         assert fromCString(gtkWindowGetTitle(ui.widgets.inner[win])) = "second"
         setTitle(ui, win, title: "second")
         assert fromCString(gtkWindowGetTitle(ui.widgets.inner[win])) = "second"
+
+test "each touch on a canvas has its own pointerId, from down to up or cancel"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 100)
+        let area := canvas(ui)
+        put(ui, win, child: area)
+        show(ui, win)
+        _ := settle(ui)
+        simulateTouch(ui, area, finger: 1, phase: 0, x: 10.0, y: 20.0)
+        simulateTouch(ui, area, finger: 2, phase: 0, x: 50.0, y: 20.0)
+        simulateTouch(ui, area, finger: 1, phase: 1, x: 12.0, y: 21.0)
+        simulateTouch(ui, area, finger: 2, phase: 1, x: 52.0, y: 21.0)
+        simulateTouch(ui, area, finger: 2, phase: 3, x: 52.0, y: 21.0)
+        simulateTouch(ui, area, finger: 1, phase: 2, x: 12.0, y: 21.0)
+        simulateTouch(ui, area, finger: 3, phase: 0, x: 5.0, y: 5.0)
+        let es := settle(ui)
+        var seen: List[String] := []
+        for e in es do
+            if e.pointerType = PointerType.Touch then
+                add(var seen, "{e.kind} {e.pointerId} {e.x}")
+        assert seen = [
+            "MouseDown 3 10.0",
+            "MouseDown 4 50.0",
+            "MouseMove 3 12.0",
+            "MouseMove 4 52.0",
+            "MouseCancel 4 52.0",
+            "MouseUp 3 12.0",
+            "MouseDown 5 5.0",
+        ], "{seen}"
 
 test "choosing a menu item comes as a click"
     if ui(offscreen: true) is Ok(u) then

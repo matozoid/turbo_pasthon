@@ -372,9 +372,11 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+## Closed
+
 ### #123 `Gtk`: which touch a pointer event comes from
 
-library · request · reported 2026-12-14, from did
+library · request · reported 2026-12-14, from did · fixed in COMMIT
 
 Pointer events carry `pointerType` (Mouse, Touch, Pen) but no id, so two fingers on
 the canvas can't be told apart. iD's behavior/select.js keeps its events per
@@ -384,8 +386,7 @@ TOUCH_BEGIN to TOUCH_END or TOUCH_CANCEL. Asked for: a `pointerId: Integer` on p
 events: the same number for the mouse each time, and one per touch sequence while it
 lasts, as the DOM's `pointerId` is. The canvas would also need touch events turned on
 (`GDK_TOUCH_MASK`) and the touches passed on as pointer down, move, up and cancel.
-
-## Closed
+Decided: touches and gestures both. A canvas takes touch events (GDK_TOUCH_MASK, "touch-event") and gives each touch as `MouseDown`, `MouseMove`, `MouseUp` or the new `MouseCancel`, with `pointerType` Touch and the new `Event.pointerId` (1 the mouse, 2 a pen, from 3 on one per GdkEventSequence while it lasts). Its handler lets GTK's own handling go on, so `LongPress` and `Pinch` still come; GTK's emulated mouse events of a touch are left out, so the first finger doesn't come twice. Moves merge in the queue only per pointer. `simulateTouch(ui, widget, finger, phase, x, y)` for tests.
 
 ### #125 Reading a photo's EXIF data
 
