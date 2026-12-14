@@ -401,7 +401,7 @@ the date taken, the image direction and the orientation; missing tags as None.
 
 ### #124 `Cairo`: whether a point is in the fill or the stroke of the path
 
-library · request · reported 2026-12-14, from did · fixed in COMMIT
+library · request · reported 2026-12-14, from did · fixed in 193d15f
 
 did draws iD's map with Cairo and has to say what the pointer is over, as SVG does
 from the elements' shapes: the stroke at its CSS width (a line's 6 px target, an area's
@@ -416,7 +416,7 @@ and a small one (1×1) would do for the tests.
 
 ### #122 `Gtk`: changing a window's title
 
-library · request · reported 2026-12-14, from did · fixed in COMMIT
+library · request · reported 2026-12-14, from did · fixed in 193d15f
 
 `window(ui, title, width, height)` sets the title once. iD's behavior/hash.js keeps the
 document's title up to date: the selected feature's name, "and N more", and the count
