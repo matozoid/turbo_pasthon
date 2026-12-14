@@ -711,7 +711,7 @@ own that breaks stay one per line, as a column of them would mislead.
 
 ### #131 `Gtk`: key events from text entries, blocking keys, menu closing and combo open state
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in e361f35
 
 Key events come from canvases and the window (#119), not from entries. iD's raw tag
 editor moves on when `=` is typed in a key; the walkthrough blocks typing in the search
@@ -723,7 +723,7 @@ rectangle, and a combo's open state (`popup-shown`). did issues #184, #201–#20
 
 ### #130 `Gtk`: an overlay over the window, modal windows, and widget positions
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in e361f35
 
 iD's walkthrough curtain darkens the whole page except a hole around the part it
 explains, with a tooltip box beside it; the loading screen blocks the page; iD's own
