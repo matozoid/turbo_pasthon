@@ -298,6 +298,9 @@ type
         env: ref Env
         index: ref SymbolIndex
         checked: Boolean
+        { `pst build --profile`: a symbol table, and a frame for every runtime routine
+          (`emitRuntime`), so that profilers can name the routines and walk the stack. }
+        profile: Boolean
         tests: Boolean
         main: ref Unit
         a: ref Assembler
@@ -1448,7 +1451,12 @@ function hasCall(g: ref Em, id: Integer): Boolean
   checks that `--unchecked` drops (overflow, bounds, contracts). With `tests`, the main
   file may also be a unit, and the executable runs its `test` block number `argv[1]`
   instead of the program's body (SPEC §13). }
-export function build(result: Checked, checked: Boolean := true, tests: Boolean := false): Built
+export function build(
+    result: Checked,
+    checked: Boolean := true,
+    tests: Boolean := false,
+    profile: Boolean := false,
+): Built
     let r := result.resolved
     let env := result.env.get()
     let main := r.main.get()
@@ -1473,6 +1481,7 @@ export function build(result: Checked, checked: Boolean := true, tests: Boolean 
         env: env,
         index: r.checker.index,
         checked: checked,
+        profile: profile,
         tests: tests,
         main: main,
         a: newAssembler(),
@@ -1542,6 +1551,11 @@ function run(g: ref Em): Built
     g.f := newFrame(g.main.path, None, exit: newLabel(a, "exit"))
     label(a, "_start")
     storeGlobal(a, "args", src: Rsp)  { argc, then argv: SPEC §14 `Env.args` }
+    { The outermost frame: a saved rbp and a return address of 0, where debuggers and
+      profilers stop walking the stack. }
+    xor32(a, Rax, Rax)
+    push(a, Rax)
+    push(a, Rax)
     mov(a, Rbp, Rsp)
     callRuntime(g, "rt_guard")
     let sizeAt := subImm32Fixed(a, Rsp)
@@ -1666,7 +1680,7 @@ function run(g: ref Em): Built
         a.imports,
         needed: g.needed,
         globals: length(a.globals),
-        symbols: if g.checked then symbols(a) else [:],
+        symbols: if g.checked or g.profile then symbols(a) else [:],
         resolved: resolved,
     )
     return Built(executable: Some(exe), diagnostics: [])
@@ -6502,6 +6516,16 @@ procedure emitRuntime(g: ref Em)
                     storeGlobal(g.a, "site", src: Rax)
                     pop(g.a, Rax)
                 label(g.a, name)
+                if g.profile and name <> "rt_freed" then
+                    { A frame, which the routine itself doesn't keep, so that a profiler
+                      walking rbp finds who called it. The routine is called with rsp
+                      as its callers' call leaves it, 8 below a multiple of 16. }
+                    push(g.a, Rbp)
+                    mov(g.a, Rbp, Rsp)
+                    call(g.a, ".{name}")
+                    pop(g.a, Rbp)
+                    ret(g.a)
+                    label(g.a, ".{name}")
                 runtimeRoutine(g, name)
     if g.checked and "rt_leak" in g.used then
         sites(g)
@@ -6677,6 +6701,16 @@ procedure callC(
     args: Integer := 0,
 )
     let a := g.a
+    { A profiled build calls the code that aligns the stack, so that its rbp frame sits
+      on a return address, as profilers walking rbp expect. }
+    let over := newLabel(a, "cc")
+    let framed := newLabel(a, "cc")
+    var above := 8  { the bytes between rbp and the arguments pushed last }
+    if g.profile then
+        call(a, framed)
+        jmp(a, over)
+        label(a, framed)
+        above := 16
     push(a, Rbp)
     mov(a, Rbp, Rsp)
     if length(spill) > 0 then
@@ -6684,7 +6718,7 @@ procedure callC(
     andImm(a, Rsp, value: -16)
     for k := 0 to length(spill) - 1 do
         let sw := spill[k]
-        load(a, R11, Rbp, disp: 8 + 8 * (args - 1 - sw.arg))
+        load(a, R11, Rbp, disp: above + 8 * (args - 1 - sw.arg))
         if sw.word >= 0 then
             load(a, R11, R11, disp: Fields + 8 * sw.word)
         store(a, Rsp, disp: 8 * k, src: R11)
@@ -6696,6 +6730,9 @@ procedure callC(
     leave(a)
     if a.tracked then  { `leave` popped rbp }
         removeLast(var a.stack)
+    if g.profile then
+        ret(a)
+        label(a, over)
 
 { Ends the program with status rdi. `exit`, not `_exit`: C code may have output waiting
   in stdio buffers. }
@@ -7653,7 +7690,10 @@ procedure rtSite(g: ref Em)
 procedure rtFreed(g: ref Em)
     let a := g.a
     let known := newLabel(a, "fd")
-    load(a, Rdx, Rsp, disp: 0)
+    if g.profile then  { the retain or release was called in its frame (`emitRuntime`) }
+        load(a, Rdx, Rbp, disp: 8)
+    else
+        load(a, Rdx, Rsp, disp: 0)
     push(a, R11)
     callRuntime(g, "rt_site")
     pop(a, Rdx)

@@ -397,9 +397,11 @@ pixbuf reads only the orientation. Asked for: a library that reads a photo's EXI
 with at least latitude and longitude (as decimal degrees, signed by their references),
 the date taken, the image direction and the orientation; missing tags as None.
 
+## Closed
+
 ### #126 Profiling: `perf` can't follow the call stack of a Pasthon program
 
-tooling · request · reported 2026-12-14, from did
+tooling · request · reported 2026-12-14, from did · fixed in COMMIT
 
 `perf record -g` on did gets each function's own time (the symbols are good, as
 `SvgLabels.drawLabels#1970`), but not who called it: the call chains stop after one
@@ -411,8 +413,7 @@ hand-written timers. Asked for: call stacks perf can walk. Either every function
 a frame pointer (`push rbp; mov rbp, rsp`, the runtime's functions too), always or
 with a build option such as `pst build --profile`; or the linker keeps the unwind
 tables for `--call-graph dwarf`. A note in the docs on how to profile would help.
-
-## Closed
+`pst build --profile` (and `run`): keeps the symbol table in unchecked builds, and gives every runtime routine a frame (an entry that pushes rbp and calls the routine, which then sees the stack as its callers leave it; `rt_freed`, reached by jumps, reads the caller's return address through that frame) and every call into C a proper frame (`callC` calls the code that aligns the stack). Every build now starts with an outermost frame whose saved rbp and return address are 0, so stacks end there instead of in `argv`'s address (the 0x7fff… frames). Frames, not unwind tables: one rule for all the code, which perf -g, gdb and valgrind all walk. About 11 % more instructions in a program that mostly allocates; SPEC §15 says to profile `--unchecked --profile`, since `rt_quarantine` and the checks are a checked build's only. Case `build.profile`.
 
 ### #124 `Cairo`: whether a point is in the fill or the stroke of the path
 

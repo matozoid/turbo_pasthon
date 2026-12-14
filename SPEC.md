@@ -2009,8 +2009,8 @@ library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 
 | Command | Purpose |
 |---|---|
-| `pst build Main.pst [-o out] [--target T] [--unchecked]` | compile to an ELF executable |
-| `pst run Main.pst [-- args]` | build to a temp dir and run |
+| `pst build Main.pst [-o out] [--target T] [--unchecked] [--profile]` | compile to an ELF executable |
+| `pst run Main.pst [--unchecked] [--profile] [-- args]` | build to a temp dir and run |
 | `pst test PATH [-r] [--filter text] [--timeout seconds]` | run `test` blocks (§13) |
 | `pst check [path] [--target T] --json` | type-check only, emit diagnostics |
 | `pst fmt PATH [-r] [--check]` | canonical formatter (§15.3) |
@@ -2028,6 +2028,18 @@ files of the units (§3.5). A unit's users can be in other directories (`uses X 
 those of its subdirectories too, apart from directories whose names start with `.`.
 `tokens` and `ast` print their own text format, one token or node per line, then the
 diagnostics; they exit with status 1 if there are errors.
+
+A checked build has a symbol table naming its routines (not loaded; for debuggers and
+profilers), and every routine of the program keeps an rbp frame, the outermost one ending
+in a return address of 0. `--profile` is for profilers that walk those frames (`perf
+record -g`): it keeps the symbol table in an `--unchecked` build too, and gives each
+routine of the runtime and each call into C a frame of its own, so that their time is
+put on the routines that called them. It costs a little speed (about a tenth more
+instructions in a program that mostly allocates) and changes nothing else. Profile an
+`--unchecked --profile` build: a checked one also spends time on its checks and on
+keeping freed blocks away from reuse (`rt_quarantine`), which the unchecked program
+doesn't. `perf record -g ./prog` then `perf report` show where the time goes and who
+called; valgrind's `callgrind` counts instructions exactly, slower.
 
 `scripts/bootstrap.sh` builds the tool into `build/pst` (with `build/units`). The seed is
 `$PST_SEED` if set, else the latest GitHub release. The seed builds stage 1, stage 1 builds

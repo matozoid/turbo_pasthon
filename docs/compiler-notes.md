@@ -28,9 +28,11 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
 
 ## Tooling
 
-- **Unchecked binaries have no symbols**; only checked builds name their routines (95 KB
-  for the compiler). Local labels (thunks, drops, lookups) have none, so their time
-  counts towards the routine before them.
+- **Unchecked binaries have no symbols** unless built with `--profile` (SPEC §15); checked
+  builds always name their routines (95 KB for the compiler). Local labels (thunks,
+  drops, lookups) have none, so their time counts towards the routine before them, and
+  under `--profile` a runtime routine appears twice in a stack where it calls C (its own
+  frame and that of the C call).
 - **Symbol names need quoting in gdb**: they carry a `#N` suffix and generic instances
   have spaces (`System.slotOf[String, Integer]#553`), so `break make` finds nothing and
   `break 'Main.make#0'` works. perf and objdump show them fine.
