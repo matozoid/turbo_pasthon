@@ -396,7 +396,7 @@ matter) would be enough. Wait for a need.
 
 ### #127 `Gtk`: an entry with a completing drop-down list
 
-library · request · reported 2026-12-14, from did
+library · request · medium priority · reported 2026-12-14, from did
 
 iD's combo fields (ui/combobox.js, about 570 lines) are an input whose list opens under
 it as one types, filled and filtered by the program (from taginfo, as answers come),
@@ -409,7 +409,7 @@ and inline completion. did issues #122, #137, #170, #185, #190.
 
 ### #128 `Gtk`: labels with Pango markup and links
 
-library · request · reported 2026-12-14, from did
+library · request · medium priority · reported 2026-12-14, from did
 
 `label` and `setText` escape every text through `markup` (Gtk.pst:948-958). iD shows
 much text as HTML: help pages with links and keys, the note comments with author
@@ -421,7 +421,7 @@ did issues #126, #134, #135, #147, #150, #151.
 
 ### #129 `Gtk`: a resizable split (GtkPaned)
 
-library · request · reported 2026-12-14, from did
+library · request · low priority · reported 2026-12-14, from did
 
 iD's sidebar has a resizer: dragged to set its width, dragged to the edge to collapse
 it, double-clicked to toggle it. Asked for: a paned of two widgets with its position
@@ -430,7 +430,7 @@ double click on its handle. did issue #130.
 
 ### #130 `Gtk`: an overlay over the window, modal windows, and widget positions
 
-library · request · reported 2026-12-14, from did
+library · request · low priority · reported 2026-12-14, from did
 
 iD's walkthrough curtain darkens the whole page except a hole around the part it
 explains, with a tooltip box beside it; the loading screen blocks the page; iD's own
@@ -447,7 +447,7 @@ did issues #131, #136, #144, #168, #201–#208.
 
 ### #131 `Gtk`: key events from text entries, blocking keys, menu closing and combo open state
 
-library · request · reported 2026-12-14, from did
+library · request · low priority · reported 2026-12-14, from did
 
 Key events come from canvases and the window (#119), not from entries. iD's raw tag
 editor moves on when `=` is typed in a key; the walkthrough blocks typing in the search
@@ -458,7 +458,7 @@ rectangle, and a combo's open state (`popup-shown`). did issues #184, #201–#20
 
 ### #132 `Gtk`: key events with the hardware key and Meta/Super
 
-library · request · reported 2026-12-14, from did
+library · request · low priority · reported 2026-12-14, from did
 
 iD's util/keybinding.ts matches a shortcut by the character typed and, failing that,
 by the key's code (`event.code`), so ⌘Z works on any layout, and it knows the Meta
@@ -468,7 +468,7 @@ the Meta and Super modifiers. did issue #102.
 
 ### #133 `Gtk`: whether the focused widget has selected text
 
-library · request · reported 2026-12-14, from did
+library · request · low priority · reported 2026-12-14, from did
 
 iD's Ctrl+C copies the selected features only when no text is selected on the page.
 Asked for: `hasSelectedText(ui, window)`: whether the focus widget is a label, an entry
@@ -478,7 +478,7 @@ did issue #99.
 
 ### #134 `Gtk`: small widget features
 
-library · request · reported 2026-12-14, from did
+library · request · low priority · reported 2026-12-14, from did
 
 - a check box's mixed state (`gtk_toggle_button_set_inconsistent`): iD's map features
   shows a feature kind hidden by zoom as neither on nor off (did #192);
@@ -495,7 +495,7 @@ library · request · reported 2026-12-14, from did
 
 ### #135 Unicode: normalization and full case mapping
 
-library · request · reported 2026-12-14, from did
+library · request · medium priority · reported 2026-12-14, from did
 
 iD strips diacritics for its searches (`utilStripDiacritics`: NFD, then the marks
 taken out with `\p{Dia}`), lower-cases with full Unicode rules, and cleans tag values
@@ -506,7 +506,7 @@ casing. did issues #111, #113.
 
 ### #136 A Markdown parser
 
-library · request · reported 2026-12-14, from did
+library · request · low priority · reported 2026-12-14, from did
 
 iD shows Osmose's issue texts and the help pages from Markdown (marked). Asked for: a
 CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, lists,
