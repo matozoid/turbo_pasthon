@@ -629,6 +629,16 @@ interpreter's agreement) carried over:
 Where it lives is to be decided: Lindeboom's own repository, rewritten, or a tool and
 a library here (`tools/`, `lib/`).
 
+Last, Pasthon's own grammar as its test: the largest real grammar there is, with
+indentation, expressions, placeholders in strings and text blocks (Lindeboom's lexer
+modes, its issue 21, and hooks). Write it as a `.ldb` grammar, generate a parser from
+it, and compare it with the compiler's hand-written lexer and parser (`Lexer.pst`,
+`Parser.pst`, 3,650 lines) on the test suite: the messages of syntax errors and their
+fixes (the parser's 74 error codes), recovery from errors in half-typed files (for the
+language server), comments kept for `pst fmt`, speed, and building from the seed. Then
+decide whether the compiler uses the generated parser, which would make the grammar
+the source of truth that SPEC §16 now only sketches.
+
 ## Closed
 
 ### #127 `Gtk`: an entry with a completing drop-down list
