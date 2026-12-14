@@ -517,7 +517,7 @@ Then file what is worth doing as issues.
 
 ### #128 `Gtk`: labels with Pango markup and links
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in 939adcd
 
 `label` and `setText` escape every text through `markup` (Gtk.pst:948-958). iD shows
 much text as HTML: help pages with links and keys, the note comments with author
