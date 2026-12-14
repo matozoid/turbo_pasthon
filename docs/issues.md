@@ -723,7 +723,7 @@ that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
 tooling · request · high priority · reported 2026-12-14, from the user
 
-When a bracketed group doesn't fit on its line, `pst fmt` (SPEC §17's rules) puts each
+When a bracketed group doesn't fit on its line, `pst fmt` (SPEC §15.3) puts each
 item on a line of its own. For a long list of short items that wastes the page: Deflower's
 `pasthon/mpu6502/Specification.pst` has the 6502's mnemonics as an enum of about 80
 names of three letters, one per line. Asked for: when a group must break and has more
