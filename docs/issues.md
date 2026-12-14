@@ -552,6 +552,21 @@ several values). Also: values read as text, with typed getters for numbers and b
 order and blank lines kept, so a program can change one setting in a file a person
 edits.
 
+### #141 `Usb`: talking to USB devices, on libusb
+
+library · request · low priority · reported 2026-12-14, from the user
+
+A library on libusb (`libusb-1.0.so.0`, installed here), in `lib/libusb`: finding
+devices (vendor and product id, bus and address, their descriptors: configurations,
+interfaces, endpoints, and the strings for maker, product and serial number), opening
+one as a resource record, claiming an interface (detaching the kernel's driver where
+asked), and transfers: control, bulk and interrupt, with a timeout and libusb's errors
+as text. Synchronous calls first; libusb's asynchronous transfers and hotplug
+notifications later, with its file descriptors as a source for #32's `wait`, as `Gtk`'s
+main context is. Uses: programming and reading microcontrollers and their boards,
+measuring instruments, MIDI and HID devices without a kernel driver, firmware updates.
+Linux allows a device only to users the udev rules let in, which the docs should say.
+
 ## Closed
 
 ### #127 `Gtk`: an entry with a completing drop-down list
