@@ -17,6 +17,12 @@ external "libcairo.so.2"
         Dashes = record
             on: Real
             off: Real
+        CairoFontExtents = record
+            ascent: Real
+            descent: Real
+            height: Real
+            maxXAdvance: Real
+            maxYAdvance: Real
     function cairoImageSurfaceCreate(format, width, height: CInt): Pointer name "cairo_image_surface_create"
     function cairoImageSurfaceCreateFromPng(path: CString): Pointer name "cairo_image_surface_create_from_png"
     function cairoImageSurfaceGetWidth(s: Pointer): CInt name "cairo_image_surface_get_width"
@@ -88,6 +94,10 @@ external "libcairo.so.2"
     procedure cairoSetFontSize(cr: Pointer, size: Real) name "cairo_set_font_size"
     procedure cairoShowText(cr: Pointer, text: CString) name "cairo_show_text"
     procedure cairoTextPath(cr: Pointer, text: CString) name "cairo_text_path"
+    procedure cairoFontExtents(
+        cr: Pointer,
+        extents: Ptr[CairoFontExtents],
+    ) name "cairo_font_extents"
     procedure cairoTextExtents(
         cr: Pointer,
         text: CString,
@@ -95,6 +105,14 @@ external "libcairo.so.2"
     ) name "cairo_text_extents"
 
 type
+    { The current font's sizes, in units: how far its letters reach above the baseline
+      (`ascent`) and below it (`descent`, positive), and the distance from one baseline
+      to the next (`height`), which may be more than the two together. }
+    export FontExtents = record
+        export ascent: Real
+        export descent: Real
+        export height: Real
+
     { An image to draw into, `width` by `height` units of `scale` pixels each. A resource
       record: it is held as `ref Surface` and freed when the last reference goes. }
     export Surface = record
@@ -530,6 +548,77 @@ export unsafe function textWidth(s: ref Surface, text: String): Real
     cairoTextExtents(s.cr, toCString(text), addr(var e))
     return e.xAdvance
 
+{ The sizes of the current font (`setFont`). SVG's `dominant-baseline: middle` puts
+  the middle of the letters on `y` with a baseline at `y + (ascent - descent) / 2`. }
+export unsafe function fontExtents(s: ref Surface): FontExtents
+    var e := CairoFontExtents(
+        ascent: 0.0,
+        descent: 0.0,
+        height: 0.0,
+        maxXAdvance: 0.0,
+        maxYAdvance: 0.0,
+    )
+    cairoFontExtents(s.cr, addr(var e))
+    return FontExtents(ascent: e.ascent, descent: e.descent, height: e.height)
+
+{ Adds the outlines of the letters of `text`, its baseline starting at (`x`, `y`), to the
+  current path, as `moveTo` and `lineTo` add lines: the caller strokes them (a halo,
+  with its own width and colour) or fills them. }
+export procedure textPath(s: ref Surface, x, y: Real, text: String)
+    cairoMoveTo(s.cr, x, y)
+    cairoTextPath(s.cr, toCString(text))
+
+{ Adds the outlines of the letters of `text` to the current path, written along the
+  line through the points (`xs[i]`, `ys[i]`), as SVG's `<textPath>` writes a name along
+  a road. The first letter starts `startOffset` along the line; each letter stands on
+  the line with the middle of its advance at its distance along it, turned with the
+  segment there, and raised `baselineShift` off it (to the left of the line's
+  direction, as SVG's `baseline-shift`). A letter whose middle falls before the line's
+  start or past its end is left out, as SVG leaves it out. The caller strokes or fills. }
+export unsafe procedure textAlongPath(
+    s: ref Surface,
+    xs,
+    ys: List[Real],
+    text: String,
+    startOffset: Real,
+    baselineShift: Real := 0.0,
+)
+    requires length(xs) = length(ys)
+    { the distance along the line at each point }
+    var at: List[Real] := [0.0]
+    for i := 1 to length(xs) - 1 do
+        add(var at, at[i - 1] + hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]))
+    let total := if length(at) > 1 then at[length(at) - 1] else 0.0
+    var pen := startOffset
+    var segment := 1
+    for c in chars(text) do
+        let letter := "{c}"
+        var e := TextExtents(
+            xBearing: 0.0,
+            yBearing: 0.0,
+            width: 0.0,
+            height: 0.0,
+            xAdvance: 0.0,
+            yAdvance: 0.0,
+        )
+        cairoTextExtents(s.cr, toCString(letter), addr(var e))
+        let middle := pen + e.xAdvance / 2.0
+        pen := pen + e.xAdvance
+        if length(at) > 1 and middle >= 0.0 and middle <= total then
+            { the segment that holds `middle`: letters go forward along the line }
+            while segment < length(at) - 1 and at[segment] < middle do
+                segment := segment + 1
+            let dx := xs[segment] - xs[segment - 1]
+            let dy := ys[segment] - ys[segment - 1]
+            let run := at[segment] - at[segment - 1]
+            let t := if run > 0.0 then (middle - at[segment - 1]) / run else 0.0
+            cairoSave(s.cr)
+            cairoTranslate(s.cr, xs[segment - 1] + t * dx, ys[segment - 1] + t * dy)
+            cairoRotate(s.cr, atan2(dy, dx))
+            cairoMoveTo(s.cr, -e.xAdvance / 2.0, -baselineShift)
+            cairoTextPath(s.cr, toCString(letter))
+            cairoRestore(s.cr)
+
 { Draws `text` with its baseline starting at (`x`, `y`). }
 export procedure drawText(s: ref Surface, x, y: Real, text: String)
     cairoMoveTo(s.cr, x, y)
@@ -762,6 +851,42 @@ function solidWith(dashes: List[Real]): Boolean
     stroke(s)
     assert pixel(s, 1, y: 2) = $000000
     return pixel(s, 5, y: 2) = $000000
+
+test "text as a path, the font's extents, and text along a line"
+    let s := surface(120, 40, scale: 1)
+    paint(s, $FFFFFF)
+    setColor(s, $000000)
+    setFont(s, 20.0)
+    let f := fontExtents(s)
+    assert f.ascent > 0.0 and f.descent > 0.0 and f.height >= f.ascent
+    textPath(s, 2.0, y: 30.0, text: "H")
+    fill(s)
+    assert inked(s, 0, y: 10, w: 20, h: 20) and not inked(s, 30, y: 0, w: 90, h: 40)
+    { down a vertical line at x 60: the letters lie along it, turned }
+    let v := surface(120, 120, scale: 1)
+    paint(v, $FFFFFF)
+    setColor(v, $000000)
+    setFont(v, 16.0)
+    textAlongPath(v, [60.0, 60.0, 60.0], ys: [0.0, 50.0, 120.0], text: "HHHH", startOffset: 10.0)
+    fill(v)
+    assert inked(v, 40, y: 10, w: 40, h: 40) and not inked(v, 0, y: 0, w: 35, h: 120)
+    assert not inked(v, 85, y: 0, w: 35, h: 120)
+    { a line too short for the text keeps only the letters whose middle is on it }
+    let short := surface(120, 40, scale: 1)
+    paint(short, $FFFFFF)
+    setColor(short, $000000)
+    setFont(short, 16.0)
+    textAlongPath(short, [0.0, 20.0], ys: [30.0, 30.0], text: "HHHHHH", startOffset: 0.0)
+    fill(short)
+    assert inked(short, 0, y: 10, w: 25, h: 25) and not inked(short, 40, y: 0, w: 80, h: 40)
+
+{ Whether any pixel in the rectangle isn't white. }
+function inked(s: ref Surface, x, y, w, h: Integer): Boolean
+    for i := x to x + w - 1 do
+        for j := y to y + h - 1 do
+            if pixel(s, i, y: j) <> $FFFFFF then
+                return true
+    return false
 
 test "setDashes leaves gaps, and a solid line for no lengths or bad ones"
     assert not solidWith([4.0, 4.0]) and not solidWith([4.0])

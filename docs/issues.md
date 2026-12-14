@@ -372,9 +372,11 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
+## Closed
+
 ### #121 `Cairo`: text as a path, the font's extents, and text along a path
 
-library · request · reported 2026-12-14, from did
+library · request · reported 2026-12-14, from did · fixed in COMMIT
 
 did is porting iD's svg/labels.js, which draws SVG `<text>` and `<textPath>`. `Cairo`
 can only show text (`drawText`) or show it with a fixed halo (`drawHaloText`: 3 px at
@@ -393,8 +395,7 @@ can only show text (`drawText`) or show it with a fixed halo (`drawHaloText`: 3 
   (`cairo_scaled_font_text_to_glyphs`), centred on the polyline at its distance from
   the start, rotated to the segment's direction, and moved `baselineShift` across it.
   Glyphs past the path's end are left out, as SVG does. The caller strokes or fills.
-
-## Closed
+`Cairo.textPath(s, x, y, text)`, `fontExtents(s)` (an exported `FontExtents`: `ascent`, `descent`, `height`) and `textAlongPath(s, xs, ys, text, startOffset, baselineShift := 0.0)`: each letter measured by its own advance (cairo's toy text API has no kerning, so this is where `cairo_show_text` would put it), its middle placed at its distance along the line, turned with the segment there, raised `baselineShift` to the left of the line's direction; letters whose middle is off the line are left out. Two lists of reals, as `Cairo` has no point type.
 
 ### #120 `Gtk`: a spinner, and a link shown as an icon
 
