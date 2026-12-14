@@ -385,9 +385,11 @@ events: the same number for the mouse each time, and one per touch sequence whil
 lasts, as the DOM's `pointerId` is. The canvas would also need touch events turned on
 (`GDK_TOUCH_MASK`) and the touches passed on as pointer down, move, up and cancel.
 
+## Closed
+
 ### #125 Reading a photo's EXIF data
 
-library · request · reported 2026-12-14, from did
+library · request · reported 2026-12-14, from did · fixed in COMMIT
 
 iD's svg/local_photos.ts shows the user's own photos on the map, with exifr reading
 from each JPEG (and PNG, HEIC) its GPS position, the time it was taken, and the
@@ -396,8 +398,7 @@ way up. Pasthon can't read EXIF. The system has libexif and gexiv2 (on Exiv2), a
 pixbuf reads only the orientation. Asked for: a library that reads a photo's EXIF tags,
 with at least latitude and longitude (as decimal degrees, signed by their references),
 the date taken, the image direction and the orientation; missing tags as None.
-
-## Closed
+Decided: on gexiv2 (Exiv2), which reads JPEG, PNG, HEIC and more where libexif reads JPEG only, and gives any tag as well as the asked ones. New library `lib/gexiv2`, unit `Exif`: `openPhoto(path)`, `openPhotoBytes(bytes)`, `tag(p, key)` by Exiv2 key, and `latitude`, `longitude`, `takenAt` (DateTimeOriginal as a `LocalDateTime`), `direction` (GPSImgDirection) and `orientation` (1 to 8), each an `Option`. The tests write their own tagged JPEG with gexiv2. CI and the release workflow install `libgexiv2-2`.
 
 ### #126 Profiling: `perf` can't follow the call stack of a Pasthon program
 
