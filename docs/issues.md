@@ -500,6 +500,38 @@ a well-tried design with fast implementations, and worth learning from on two co
 
 Then file what is worth doing as issues.
 
+### #139 Investigate: plugins, as a text editor written in Pasthon would load them
+
+language · request · medium priority · reported 2026-12-14, from the user
+
+A program that others extend, such as a text editor with plugins for languages,
+formatters and commands, needs a way to load code that wasn't built with it. Pasthon has
+none: `pst build` writes executables only, each with its own runtime (reference
+counting, allocation, panics) laid out for that program, and a program calls only C
+(SPEC §10). Find out which way fits Pasthon, and file the pieces as issues. The ways to
+weigh:
+
+- **Plugins as processes**, speaking a protocol over pipes or a socket (JSON messages,
+  as the Language Server Protocol does): a crash or a hang stays in the plugin, any
+  language can write one, and nothing new is needed in the compiler. Calls cost a
+  message each, and the plugin sees only what the protocol sends.
+- **Plugins as shared libraries**, loaded with `dlopen`: fast calls and access to the
+  editor's values. It needs `pst build` to write a shared library, one runtime shared by
+  the program and its plugins, a stable layout for what crosses between them (records,
+  strings, lists, `ref`s, traits), and a version check. Native code loaded at run time
+  is outside what the compiler can check (SPEC §1, no undefined behaviour outside
+  `unsafe`).
+- **Plugins as WebAssembly**, run in a sandbox (wasmtime's C API): any language, limits
+  on memory and time, no access but what the editor gives. It needs Pasthon to compile
+  to WebAssembly, or plugins in other languages only.
+- **Plugins as Pasthon source**, built into the editor (the editor rebuilt with them)
+  or run by an interpreter of Pasthon in it: one language and full checking, at the
+  cost of a rebuild, or of an interpreter to write.
+
+For each: how a plugin is found and loaded, what API the editor offers it (a trait a
+plugin implements, events it subscribes to), how versions of that API are kept apart,
+what a plugin may touch, and whether it can be reloaded without restarting the editor.
+
 ## Closed
 
 ### #127 `Gtk`: an entry with a completing drop-down list
