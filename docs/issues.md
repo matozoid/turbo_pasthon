@@ -376,7 +376,7 @@ matter) would be enough. Wait for a need.
 
 ### #121 `Cairo`: text as a path, the font's extents, and text along a path
 
-library · request · reported 2026-12-14, from did · fixed in COMMIT
+library · request · reported 2026-12-14, from did · fixed in c6aac5d
 
 did is porting iD's svg/labels.js, which draws SVG `<text>` and `<textPath>`. `Cairo`
 can only show text (`drawText`) or show it with a fixed halo (`drawHaloText`: 3 px at
