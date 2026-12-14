@@ -376,7 +376,7 @@ matter) would be enough. Wait for a need.
 
 ### #123 `Gtk`: which touch a pointer event comes from
 
-library · request · reported 2026-12-14, from did · fixed in COMMIT
+library · request · reported 2026-12-14, from did · fixed in 6b57dca
 
 Pointer events carry `pointerType` (Mouse, Touch, Pen) but no id, so two fingers on
 the canvas can't be told apart. iD's behavior/select.js keeps its events per
