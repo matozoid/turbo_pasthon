@@ -504,7 +504,7 @@ Then file what is worth doing as issues.
 
 ### #127 `Gtk`: an entry with a completing drop-down list
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in bbffd75
 
 iD's combo fields (ui/combobox.js, about 570 lines) are an input whose list opens under
 it as one types, filled and filtered by the program (from taginfo, as answers come),
