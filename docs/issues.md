@@ -401,7 +401,7 @@ the date taken, the image direction and the orientation; missing tags as None.
 
 ### #126 Profiling: `perf` can't follow the call stack of a Pasthon program
 
-tooling · request · reported 2026-12-14, from did · fixed in COMMIT
+tooling · request · reported 2026-12-14, from did · fixed in 9a45a79
 
 `perf record -g` on did gets each function's own time (the symbols are good, as
 `SvgLabels.drawLabels#1970`), but not who called it: the call chains stop after one
