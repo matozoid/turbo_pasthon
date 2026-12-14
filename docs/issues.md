@@ -532,6 +532,26 @@ For each: how a plugin is found and loaded, what API the editor offers it (a tra
 plugin implements, events it subscribes to), how versions of that API are kept apart,
 what a plugin may touch, and whether it can be reloaded without restarting the editor.
 
+### #140 `Ini`: reading and writing INI files
+
+library · request · low priority · reported 2026-12-14, from the user
+
+INI files hold the settings of many programs: Windows' `.ini` files, freedesktop's
+`.desktop` files and `~/.config` files, systemd's units, git's config, PHP's and
+Mercurial's. Pasthon reads TOML (#44) and JSON, but not these. A library in `lib/ini`,
+written in Pasthon as `Toml` is: sections (`[name]`), keys with values (`key=value`),
+comments (`;` and `#` at the start of a line), and keys before the first section.
+
+INI has no one standard, so the dialects that matter are named and chosen, not guessed:
+the Windows profile rules (`GetPrivateProfileString`: no quotes or escapes, case-blind
+names, the first of repeated keys), the Desktop Entry Specification (groups,
+`key[locale]`, escapes `\s \n \t \\`, lists split at `;`, case-sensitive) and git's
+(`[section "sub"]`, quoted values with escapes, `\` continuing a line, repeated keys as
+several values). Also: values read as text, with typed getters for numbers and booleans
+(each dialect's spelling of true and false); and writing a file back with its comments,
+order and blank lines kept, so a program can change one setting in a file a person
+edits.
+
 ## Closed
 
 ### #127 `Gtk`: an entry with a completing drop-down list
