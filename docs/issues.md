@@ -505,7 +505,7 @@ emphasis, code and links. did issue #112.
 
 ### #135 Unicode: normalization and full case mapping
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in aa8624e
 
 iD strips diacritics for its searches (`utilStripDiacritics`: NFD, then the marks
 taken out with `\p{Dia}`), lower-cases with full Unicode rules, and cleans tag values
