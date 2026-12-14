@@ -376,7 +376,7 @@ matter) would be enough. Wait for a need.
 
 ### #119 `Gtk`: key events for the whole window, except in text fields
 
-library · request · reported 2026-12-14, from did · fixed in COMMIT
+library · request · reported 2026-12-14, from did · fixed in 48636d0
 
 A key reaches a program only through the canvas that has the focus (`canvas`'s
 `key-press-event`). iD binds its shortcuts on the document and skips only INPUT, SELECT
@@ -392,7 +392,7 @@ element") would go with it.
 
 ### #118 `Gtk.setHovered`: show a widget as if the pointer were over it
 
-library · request · reported 2026-12-14, from did · fixed in COMMIT
+library · request · reported 2026-12-14, from did · fixed in 48636d0
 
 iD's `sidebar.hoverModeSelect` marks a row of the selection list (a button) as hovered
 while its feature is hovered on the map (the `hover` CSS class). In GTK that is the
