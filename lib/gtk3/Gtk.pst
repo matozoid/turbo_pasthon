@@ -119,6 +119,7 @@ external "libgtk-3.so.0"
     function gtkGestureLongPressNew(w: Pointer): Pointer name "gtk_gesture_long_press_new"
     procedure gtkWidgetSetOpacity(widget: Pointer, opacity: CDouble) name "gtk_widget_set_opacity"
     function gtkWidgetHasFocus(widget: Pointer): CInt name "gtk_widget_has_focus"
+    function gtkWidgetIsFocus(widget: Pointer): CInt name "gtk_widget_is_focus"
     function gtkWindowGetFocus(window: Pointer): Pointer name "gtk_window_get_focus"
     procedure gtkWindowSetFocus(window: Pointer, focus: Pointer) name "gtk_window_set_focus"
     function gtkEditableGetType(): CSize name "gtk_editable_get_type"
@@ -161,6 +162,28 @@ external "libgtk-3.so.0"
     ) name "gtk_menu_popup_at_rect"
     procedure gtkWidgetSetVisible(w: Pointer, on: CInt) name "gtk_widget_set_visible"
     function gtkPopoverNew(relativeTo: Pointer): Pointer name "gtk_popover_new"
+    procedure gtkPopoverSetModal(popover: Pointer, modal: CInt) name "gtk_popover_set_modal"
+    procedure gtkPopoverSetPosition(popover: Pointer, position: CInt) name "gtk_popover_set_position"
+    procedure gtkPopoverPopup(popover: Pointer) name "gtk_popover_popup"
+    procedure gtkPopoverPopdown(popover: Pointer) name "gtk_popover_popdown"
+    procedure gtkListBoxSelectRow(box: Pointer, row: Pointer) name "gtk_list_box_select_row"
+    procedure gtkListBoxUnselectAll(box: Pointer) name "gtk_list_box_unselect_all"
+    procedure gtkEditableSelectRegion(e: Pointer, start, stop: CInt) name "gtk_editable_select_region"
+    procedure gtkEditableSetPosition(e: Pointer, position: CInt) name "gtk_editable_set_position"
+    function gtkEditableGetPosition(e: Pointer): CInt name "gtk_editable_get_position"
+    function gtkEditableGetSelectionBounds(e: Pointer, start, stop: Ptr[CInt]): CInt name "gtk_editable_get_selection_bounds"
+    procedure gtkScrolledWindowSetMaxContentHeight(s: Pointer, height: CInt) name "gtk_scrolled_window_set_max_content_height"
+    procedure gtkScrolledWindowSetPropagateNaturalHeight(s: Pointer, on: CInt) name "gtk_scrolled_window_set_propagate_natural_height"
+    function gtkScrolledWindowGetVadjustment(s: Pointer): Pointer name "gtk_scrolled_window_get_vadjustment"
+    procedure gtkAdjustmentClampPage(
+        adjustment: Pointer,
+        lower,
+        upper: CDouble,
+    ) name "gtk_adjustment_clamp_page"
+    procedure gtkWidgetGetAllocation(
+        w: Pointer,
+        allocation: Ptr[GdkRectangle],
+    ) name "gtk_widget_get_allocation"
     procedure gtkMenuButtonSetPopover(button, popover: Pointer) name "gtk_menu_button_set_popover"
     procedure gtkToggleButtonSetActive(w: Pointer, on: CInt) name "gtk_toggle_button_set_active"
     function gtkLabelNew(text: CString): Pointer name "gtk_label_new"
@@ -366,6 +389,10 @@ type
         { A link of a `markupLabel` that leaves its links to the program was clicked:
           `text` is its address. }
         Link,
+        { The suggestion highlighted in a `completingEntry` changed, by the arrow keys or
+          the pointer: `index` is its place in the list, -1 for none. Choosing one is a
+          `Commit` with its `index`. }
+        Highlight,
         { A touch ended without being lifted, as the system took it (a gesture of its
           own, the window going): its `pointerId` gives no `MouseUp`. }
         MouseCancel
@@ -424,6 +451,26 @@ type
         touches: Map[Integer, Integer] := [:]
         { the `pointerId` of the next touch }
         nextTouch: Integer := 3
+        { the suggestions of each `completingEntry`, by its widget }
+        completions: Map[Integer, Completion] := [:]
+
+    { The list of suggestions of a `completingEntry`. }
+    Completion = record
+        entry: Pointer
+        popover: Pointer
+        scroller: Pointer
+        list: Pointer
+        items: List[String]
+        { the suggestion highlighted, -1 for none }
+        highlighted: Integer
+        { whether the list shows }
+        open: Boolean
+        { the length of the text in characters, and whether the user's last change made
+          it longer: inline completion only follows typing, not deleting }
+        length: Integer
+        grew: Boolean
+        { off screen nothing is shown, as there is nothing to place the list by }
+        offscreen: Boolean
 
     { What a signal's callback gets from GTK, through `handle`: the queue and the
       widget's number. `Widgets` keeps it for as long as GTK may call with it. }
@@ -526,7 +573,7 @@ procedure push(
         y: if resize then Real(b) else y,
         button: if pointer then a else 0,
         key: if kind = EventKind.Key or kind = EventKind.KeyUp then keyOf(a) else 0,
-        index: if kind = EventKind.Row or kind = EventKind.Commit or kind = EventKind.Hover then a else 0,
+        index: if kind = EventKind.Row or kind = EventKind.Commit or kind = EventKind.Hover or kind = EventKind.Highlight then a else 0,
         delta: d,
         ctrl: keys and (b and 4) <> 0,
         shift: keys and (b and 1) <> 0,
@@ -1687,6 +1734,225 @@ function shownText(ui: Ui, widget: Integer): String
         else: return ""
 
 { The text of `p`, or "" for null. }
+{ A line of text to edit with a list of suggestions under it, which the program fills
+  (`setSuggestions`) as the text changes, as a search field or a field of tag values
+  does. The user typing gives `Change` events, as in an `entry`. The list opens when it
+  has suggestions while the entry has the focus, and closes on Escape, on choosing, or
+  when the focus leaves. The arrow keys move through it and the pointer over it
+  highlights a suggestion (a `Highlight` event); Enter, Tab or a click chooses the
+  highlighted one: the entry then holds it, and a `Commit` gives its `index`. Enter
+  without a highlighted suggestion is the entry's own `Commit`, with `index` -1. }
+export unsafe function completingEntry(ui: Ui, text: String, placeholder: String := ""): Integer
+    let id := entry(ui, text, placeholder: placeholder)
+    let e := ui.widgets.inner[id]
+    let list := gtkListBoxNew()
+    gtkListBoxSetSelectionMode(list, 1)  { GTK_SELECTION_SINGLE }
+    gtkWidgetSetCanFocus(list, 0)  { the focus stays in the entry }
+    gtkWidgetAddEvents(list, $4)  { pointer motion }
+    let scroller := gtkScrolledWindowNew(cast[Pointer](0), v: cast[Pointer](0))
+    gtkScrolledWindowSetPolicy(scroller, 2, v: 1)  { never across, down when needed }
+    gtkScrolledWindowSetMaxContentHeight(scroller, 240)
+    gtkScrolledWindowSetPropagateNaturalHeight(scroller, 1)
+    gtkContainerAdd(scroller, asChild(list))
+    let popover := gtkPopoverNew(e)
+    gtkPopoverSetModal(popover, 0)
+    gtkPopoverSetPosition(popover, 3)  { GTK_POS_BOTTOM }
+    gtkContainerAdd(popover, asChild(scroller))
+    gtkWidgetShowAll(scroller)
+    ui.queue.completions[id] := Completion(
+        entry: e,
+        popover: popover,
+        scroller: scroller,
+        list: list,
+        items: [],
+        highlighted: -1,
+        open: false,
+        length: charCount(text),
+        grew: false,
+        offscreen: ui.offscreen,
+    )
+    on2(ui, e, "changed", onCompletionChanged, id)
+    _ := onEvent(ui, e, "key-press-event", onCompletionKey, id)
+    _ := onEvent(ui, e, "focus-out-event", onCompletionFocusOut, id)
+    _ := onEvent(ui, list, "motion-notify-event", onCompletionMotion, id)
+    on3(ui, list, "row-activated", onCompletionRow, id)
+    return id
+
+{ Fills the list of a `completingEntry` (see `setSuggestions`). }
+unsafe procedure fillCompletion(ui: Ui, widget: Integer, items: List[String], complete: Boolean)
+    var c := ui.queue.completions[widget]
+    var row := gtkListBoxGetRowAtIndex(c.list, 0)
+    while not isNull(row) do
+        gtkWidgetDestroy(row)
+        row := gtkListBoxGetRowAtIndex(c.list, 0)
+    for item in items do
+        let l := gtkLabelNew(toCString(item))
+        gtkLabelSetXalign(l, 0.0)
+        gtkContainerAdd(c.list, asChild(l))
+    gtkWidgetShowAll(c.list)
+    c.items := items
+    c.highlighted := -1
+    if complete and c.grew then
+        let typed := fromCString(gtkEntryGetText(c.entry))
+        var start: CInt := 0
+        var stop: CInt := 0
+        let selected := gtkEditableGetSelectionBounds(
+            c.entry,
+            addr(var start),
+            stop: addr(var stop),
+        ) <> 0
+        if not selected and Integer(gtkEditableGetPosition(c.entry)) = charCount(typed) and typed <> "" then
+            for i := 0 to length(items) - 1 do
+                if charCount(items[i]) > charCount(typed) and startsWith(lowerCase(items[i]), prefix: lowerCase(typed)) then
+                    var rest: List[String] := []
+                    var k := 0
+                    for ch in items[i] do
+                        if k >= charCount(typed) then
+                            add(var rest, "{ch}")
+                        k := k + 1
+                    let shown := "{typed}{join(rest)}"
+                    mute(ui, true)
+                    gtkEntrySetText(c.entry, toCString(shown))
+                    mute(ui, false)
+                    c.length := charCount(shown)
+                    c.grew := false
+                    gtkEditableSelectRegion(c.entry, CInt(charCount(typed)), stop: CInt(-1))
+                    c.highlighted := i
+                    break
+    ui.queue.completions[widget] := c
+    showHighlight(var ui.queue.completions[widget])
+    if length(items) = 0 then
+        closeList(var ui.queue.completions[widget])
+    else if gtkWidgetIsFocus(c.entry) <> 0 then
+        openList(var ui.queue.completions[widget])
+
+{ The suggestion highlighted in a `completingEntry`, -1 for none. }
+export function highlighted(ui: Ui, widget: Integer): Integer
+    return ui.queue.completions[widget].highlighted
+
+{ Whether the list of a `completingEntry` is open. }
+export function suggestionsOpen(ui: Ui, widget: Integer): Boolean
+    return ui.queue.completions[widget].open
+
+unsafe procedure openList(var c: Completion)
+    if c.open or length(c.items) = 0 then
+        return
+    c.open := true
+    if not c.offscreen then
+        let width := Integer(gtkWidgetGetAllocatedWidth(c.entry))
+        gtkWidgetSetSizeRequest(c.scroller, CInt(max(width, b: 120)), height: CInt(-1))
+        gtkPopoverPopup(c.popover)
+
+unsafe procedure closeList(var c: Completion)
+    if not c.open then
+        return
+    c.open := false
+    if not c.offscreen then
+        gtkPopoverPopdown(c.popover)
+
+{ Selects the highlighted row in the list and scrolls to it. }
+unsafe procedure showHighlight(var c: Completion)
+    if c.highlighted < 0 then
+        gtkListBoxUnselectAll(c.list)
+        return
+    let row := gtkListBoxGetRowAtIndex(c.list, CInt(c.highlighted))
+    if isNull(row) then
+        return
+    gtkListBoxSelectRow(c.list, row)
+    var place := GdkRectangle(x: 0, y: 0, width: 0, height: 0)
+    gtkWidgetGetAllocation(row, addr(var place))
+    let top := Real(place.y)
+    gtkAdjustmentClampPage(
+        gtkScrolledWindowGetVadjustment(c.scroller),
+        top,
+        upper: top + Real(place.height),
+    )
+
+{ Highlights suggestion `index` (-1 for none), with an event if it changed. }
+unsafe procedure highlight(h: ref Hook, index: Integer)
+    var c := h.queue.completions[h.widget]
+    if c.highlighted = index then
+        return
+    c.highlighted := index
+    showHighlight(var c)
+    h.queue.completions[h.widget] := c
+    push(h, EventKind.Highlight, index, 0, 0.0, 0.0, 0.0)
+
+{ Puts suggestion `index` in the entry, closes the list, and gives the `Commit`. }
+unsafe procedure choose(h: ref Hook, index: Integer)
+    var c := h.queue.completions[h.widget]
+    let text := c.items[index]
+    h.queue.muted := true
+    gtkEntrySetText(c.entry, toCString(text))
+    h.queue.muted := false
+    gtkEditableSetPosition(c.entry, -1)
+    c.length := charCount(text)
+    c.grew := false
+    c.highlighted := index
+    closeList(var c)
+    h.queue.completions[h.widget] := c
+    push(h, EventKind.Commit, index, 0, 0.0, 0.0, 0.0)
+
+unsafe procedure onCompletionChanged(widget: Pointer, hook: Pointer)
+    let h := hookOf(hook)
+    if h.queue.muted then
+        return
+    var c := h.queue.completions[h.widget]
+    let n := charCount(fromCString(gtkEntryGetText(c.entry)))
+    c.grew := n > c.length
+    c.length := n
+    h.queue.completions[h.widget] := c
+
+{ The keys of the list, while it is open: GDK's Up, Down, Enter, Tab and Escape. }
+unsafe function onCompletionKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let h := hookOf(hook)
+    var c := h.queue.completions[h.widget]
+    var keyval: CUInt := 0
+    _ := gdkEventGetKeyval(event, addr(var keyval))
+    let key := Integer(keyval)
+    let n := length(c.items)
+    if key = $FF54 or key = $FF52 then  { Down, Up }
+        if n = 0 then
+            return 0
+        if not c.open then
+            openList(var c)
+            h.queue.completions[h.widget] := c
+            return 1
+        let next := if key = $FF54 then min(c.highlighted + 1, b: n - 1) else max(c.highlighted - 1, b: 0)
+        highlight(h, index: next)
+        return 1
+    if not c.open then
+        return 0
+    if key = $FF0D or key = $FF8D or key = $FF09 then  { Enter, Tab }
+        if c.highlighted >= 0 and c.highlighted < n then
+            choose(h, index: c.highlighted)
+            return if key = $FF09 then 0 else 1
+        closeList(var c)
+        h.queue.completions[h.widget] := c
+        return 0
+    if key = $FF1B then  { Escape }
+        closeList(var c)
+        h.queue.completions[h.widget] := c
+        return 1
+    return 0
+
+unsafe function onCompletionFocusOut(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let h := hookOf(hook)
+    closeList(var h.queue.completions[h.widget])
+    return 0
+
+unsafe function onCompletionMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var x := 0.0
+    var y := 0.0
+    _ := gdkEventGetCoords(event, addr(var x), addr(var y))
+    let row := gtkListBoxGetRowAtY(widget, CInt(trunc(y)))
+    if not isNull(row) then
+        highlight(hookOf(hook), index: Integer(gtkListBoxRowGetIndex(row)))
+    return 0
+
+unsafe procedure onCompletionRow(box: Pointer, row: Pointer, hook: Pointer)
+    choose(hookOf(hook), index: Integer(gtkListBoxRowGetIndex(row)))
+
 function orEmpty(p: CString): String
     return if isNull(p) then "" else fromCString(p)
 
@@ -1745,8 +2011,22 @@ export procedure setOptions(ui: Ui, widget: Integer, options: List[String], inde
         gtkComboBoxSetActive(w, CInt(index))
     mute(ui, false)
 
-{ Gives a `combo` other options to drop down, leaving what is typed in it. }
-export procedure setSuggestions(ui: Ui, widget: Integer, options: List[String])
+{ Gives a `combo` other options to drop down, leaving what is typed in it; or fills the
+  list of a `completingEntry` with `options`, in their order, opening it if there are any
+  and the entry is its window's focus, and closing it if there are none. There, with `complete`,
+  when the user's last change was typing at the end of the text, the first option that
+  starts with what was typed (in either case) completes it: the entry shows that option
+  with the added part selected, so typing on replaces it, and the option is
+  highlighted. }
+export procedure setSuggestions(
+    ui: Ui,
+    widget: Integer,
+    options: List[String],
+    complete: Boolean := true,
+)
+    if widget in ui.queue.completions then
+        fillCompletion(ui, widget, items: options, complete: complete)
+        return
     if getOr(ui.widgets.options, widget, []) = options then
         return
     let w := ui.widgets.outer[widget]
@@ -2169,6 +2449,13 @@ export unsafe procedure simulateLink(ui: Ui, widget: Integer, uri: String)
         addr(var handled),
     )
 
+{ Text typed into an entry, as if the user did it: the entry then holds `text`, with
+  the cursor at its end, and gives a `Change`. }
+export unsafe procedure simulateTyping(ui: Ui, widget: Integer, text: String)
+    let w := ui.widgets.inner[widget]
+    gtkEntrySetText(w, toCString(text))
+    gtkEditableSetPosition(w, -1)
+
 export unsafe procedure simulateText(ui: Ui, widget: Integer, text: String)
     let w := ui.widgets.inner[widget]
     if ui.widgets.kinds[widget] = WidgetKind.TextArea then
@@ -2277,6 +2564,44 @@ test "a markup label shows its markup, and its links can come as events"
         assert fromCString(gtkLabelGetText(ui.widgets.inner[help])) = "1 < 2 & \"3\""
         setText(ui, help, "<b>plain</b>")
         assert fromCString(gtkLabelGetText(ui.widgets.inner[help])) = "<b>plain</b>"
+
+test "a completing entry completes, highlights and chooses its suggestions"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let field := completingEntry(ui, "")
+        put(ui, box, child: field)
+        show(ui, win)
+        gtkWidgetGrabFocus(ui.widgets.inner[field])
+        _ := settle(ui)
+        simulateTyping(ui, field, "ca")
+        assert has(settle(ui), EventKind.Change, widget: field)
+        setSuggestions(ui, field, ["Cafe", "Car park", "Bus stop"])
+        assert text(ui, field) = "cafe" and highlighted(ui, field) = 0 and suggestionsOpen(ui, field)
+        simulateKey(ui, win, keyval: $FF54)  { Down }
+        var marks: List[Integer] := []
+        for e in settle(ui) do
+            if e.kind = EventKind.Highlight then
+                add(var marks, e.index)
+        assert marks = [1]
+        simulateKey(ui, win, keyval: $FF0D)  { Enter }
+        var chosen: List[Integer] := []
+        for e in settle(ui) do
+            if e.kind = EventKind.Commit and e.widget = field then
+                add(var chosen, e.index)
+        assert chosen = [1] and text(ui, field) = "Car park" and not suggestionsOpen(ui, field)
+        { deleting doesn't complete, and Escape closes the list }
+        simulateTyping(ui, field, "Ca")
+        setSuggestions(ui, field, ["Cafe"])
+        assert text(ui, field) = "Ca" and highlighted(ui, field) = -1 and suggestionsOpen(ui, field)
+        simulateKey(ui, win, keyval: $FF1B)
+        assert not suggestionsOpen(ui, field)
+        simulateKey(ui, win, keyval: $FF52)  { Up opens it again }
+        assert suggestionsOpen(ui, field)
+        setSuggestions(ui, field, [])
+        assert not suggestionsOpen(ui, field)
 
 test "a button's click and an entry's text come as events"
     if ui(offscreen: true) is Ok(u) then

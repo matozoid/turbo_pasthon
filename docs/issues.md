@@ -394,19 +394,6 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
-### #127 `Gtk`: an entry with a completing drop-down list
-
-library · request · high priority · reported 2026-12-14, from did
-
-iD's combo fields (ui/combobox.js, about 570 lines) are an input whose list opens under
-it as one types, filled and filtered by the program (from taginfo, as answers come),
-with the typed text completed inline (the rest selected), arrow keys moving through the
-list, Enter or Tab accepting, Escape closing, and the hovered item highlighted. `Gtk`
-has `combo`/`choice` drop-downs only. Asked for: an entry with a program-filled list
-(GtkEntryCompletion with a match function that accepts all, or an entry with a popover
-list), events for typing, moving through and choosing items and for the hovered item,
-and inline completion. did issues #122, #137, #170, #185, #190.
-
 ### #129 `Gtk`: a resizable split (GtkPaned)
 
 library · request · high priority · reported 2026-12-14, from did
@@ -514,6 +501,20 @@ a well-tried design with fast implementations, and worth learning from on two co
 Then file what is worth doing as issues.
 
 ## Closed
+
+### #127 `Gtk`: an entry with a completing drop-down list
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+iD's combo fields (ui/combobox.js, about 570 lines) are an input whose list opens under
+it as one types, filled and filtered by the program (from taginfo, as answers come),
+with the typed text completed inline (the rest selected), arrow keys moving through the
+list, Enter or Tab accepting, Escape closing, and the hovered item highlighted. `Gtk`
+has `combo`/`choice` drop-downs only. Asked for: an entry with a program-filled list
+(GtkEntryCompletion with a match function that accepts all, or an entry with a popover
+list), events for typing, moving through and choosing items and for the hovered item,
+and inline completion. did issues #122, #137, #170, #185, #190.
+`completingEntry(ui, text, placeholder)`: an entry with a list in a popover under it, which doesn't take the focus. The program fills it with the existing `setSuggestions(ui, widget, options, complete := true)`, which now also takes a completing entry, so did's calls for combos stay as they were. With `complete`, after typing at the end the first option starting with the typed text (in either case) completes it inline, the rest selected and the option highlighted; deleting doesn't complete. Up and Down move through the list (opening it), and the pointer over it highlights: the new `Highlight` event with `index`. Enter, Tab or a click chooses the highlighted option: the entry holds it, and a `Commit` gives its `index`. Escape and leaving the field close the list. `highlighted`, `suggestionsOpen`, and `simulateTyping` for tests.
 
 ### #128 `Gtk`: labels with Pango markup and links
 
