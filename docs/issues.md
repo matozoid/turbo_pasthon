@@ -505,7 +505,7 @@ emphasis, code and links. did issue #112.
 
 ### #137 `Strings`: character classes by Unicode
 
-library · request · high priority · reported 2026-12-14, from the user · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from the user · fixed in c725602
 
 Since #135 `upperCase` and `lowerCase` follow Unicode, but `isUpper`, `isLower`,
 `isLetter` and `isLetterOrDigit` are still ASCII only: `isUpper('É')` is false while
