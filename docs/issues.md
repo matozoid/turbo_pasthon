@@ -383,6 +383,21 @@ PRELIGHT state: `gtk_widget_set_state_flags(w, GTK_STATE_FLAG_PRELIGHT, FALSE)` 
 state. Asked for: `setHovered(ui, widget, on: Boolean)`. GTK may clear the state again
 when the real pointer crosses the widget, which is fine for this use.
 
+### #119 `Gtk`: key events for the whole window, except in text fields
+
+library · request · reported 2026-12-14, from did
+
+A key reaches a program only through the canvas that has the focus (`canvas`'s
+`key-press-event`). iD binds its shortcuts on the document and skips only INPUT, SELECT
+and TEXTAREA targets (util/keybinding.ts), so Esc, Ctrl+Z, 1/2/3 and the rest work
+after clicking a sidebar button or list. GTK can do this with a `key-press-event`
+handler on the toplevel window that returns FALSE (lets the key through) when the
+focus widget is a `GtkEditable` or `GtkTextView`, and otherwise pushes a Key event and
+returns TRUE. Asked for: `windowKeys(ui, window)`, giving Key and KeyUp events with the
+window as the widget, for keys not meant for a text field. A way to drop the focus
+(`gtk_window_set_focus(window, NULL)`, for iD's "browse mode blurs the focused
+element") would go with it.
+
 ## Closed
 
 ### #117 `EcmaScriptStrings`: JavaScript's string rules for ported code
