@@ -946,33 +946,6 @@ document had no comment, CDATA section or instruction; those were tried by hand)
 way round, 134 were refused for a name such as `:`, which is right with namespaces
 (expat wasn't asked for them).
 
-### #163 A record that holds a `Map` of itself overflows the compiler's stack
-
-bug · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`)
-
-```
-program T
-
-uses IO
-
-type
-    Tree = record
-        sons: Map[String, Tree]
-
-let t := Tree(sons: [:])
-writeln("{length(t.sons)}")
-```
-
-`pst build` ends with `panic P0013: stack overflow`, with no place in the program; the
-seed compiler does too. `pst check` accepts this one, but overflows as well when a union
-that holds such a map is compared with `=`. With `List[Tree]` or `Map[String, ref Tree]`
-in its place it builds and runs.
-
-Such a type is an ordinary thing to write: the variables a closure keeps, in an
-interpreter (`Closure = record` with `variables: Map[String, Value]`, where `Value` is
-`Number | Closure`), or a JSON object. Lindeboom's MiniML example keeps a
-`List[Binding]` because of it.
-
 ### #164 `pst test` refuses a program with `linkStatic` when its tests don't call the library
 
 bug · tooling · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
@@ -1097,6 +1070,38 @@ Against it:
 - `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
+
+### #163 A record that holds a `Map` of itself overflows the compiler's stack
+
+bug · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`)
+
+```
+program T
+
+uses IO
+
+type
+    Tree = record
+        sons: Map[String, Tree]
+
+let t := Tree(sons: [:])
+writeln("{length(t.sons)}")
+```
+
+`pst build` ends with `panic P0013: stack overflow`, with no place in the program; the
+seed compiler does too. `pst check` accepts this one, but overflows as well when a union
+that holds such a map is compared with `=`. With `List[Tree]` or `Map[String, ref Tree]`
+in its place it builds and runs.
+
+Such a type is an ordinary thing to write: the variables a closure keeps, in an
+interpreter (`Closure = record` with `variables: Map[String, Value]`, where `Value` is
+`Number | Closure`), or a JSON object. Lindeboom's MiniML example keeps a
+`List[Binding]` because of it.
+
+Done 2026-12-15: the guard that ends the built-in trait check of a recursive type was kept
+per checker, and `boundsHold` (through an operator routine's bounds, such as `Map`'s
+`equals`) made a new checker each time, so the check started over without end. The guard
+is now in `Env`, shared by all checkers. Case build.map-of-itself.
 
 ### #150 `pst fmt` adds a comma that breaks a parenthesised comprehension
 
