@@ -652,24 +652,6 @@ Decided 2026-12-15, by the user: built, in `lib/`, not std. Written in Pasthon o
 `Terminal`: libedit and readline edit a line with history but have no choosing from a
 list, and ncurses' menus take the whole screen. Uses #149's `displayWidth`.
 
-### #147 `QrCode`: QR codes
-
-library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
-
-Telegram logs a new device in by a QR code that the phone scans; other programs show
-one for a link, a Wi-Fi network or a payment. A unit in `lib/qrcode`: `encode(text,
-level)` and `encode(bytes, level)` give the code as a square of dark and light modules,
-with the smallest version that fits and the error correction asked for; `toText(code)`
-draws it for a terminal with half-block characters and the quiet zone around it, in
-both colour orders, as terminals are dark or light; `Cairo` can draw the modules as
-squares. To decide: written in Pasthon (Reed-Solomon over GF(256), the eight masks and
-their penalties, the format and version bits: some 600 lines, no dependency) or on
-libqrencode (`libqrencode.so.4`, installed here). Reading a QR code from an image is
-not asked for.
-
-Decided 2026-12-15, by the user: a binding to libqrencode (`libqrencode.so.4`), in
-`lib/qrencode`, with `toText` drawing it in Pasthon. Needs the libqrencode-dev headers.
-
 ### #148 `Env`: the user's directories
 
 library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
@@ -1167,6 +1149,26 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #147 `QrCode`: QR codes
+
+library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+Telegram logs a new device in by a QR code that the phone scans; other programs show
+one for a link, a Wi-Fi network or a payment. A unit in `lib/qrcode`: `encode(text,
+level)` and `encode(bytes, level)` give the code as a square of dark and light modules,
+with the smallest version that fits and the error correction asked for; `toText(code)`
+draws it for a terminal with half-block characters and the quiet zone around it, in
+both colour orders, as terminals are dark or light; `Cairo` can draw the modules as
+squares. To decide: written in Pasthon (Reed-Solomon over GF(256), the eight masks and
+their penalties, the format and version bits: some 600 lines, no dependency) or on
+libqrencode (`libqrencode.so.4`, installed here). Reading a QR code from an image is
+not asked for.
+
+Decided 2026-12-15, by the user: a binding to libqrencode (`libqrencode.so.4`), in
+`lib/qrencode`, with `toText` drawing it in Pasthon. Needs the libqrencode-dev headers.
+
+Done 2026-12-15: `lib/qrencode/QrCode.pst`, on libqrencode. `encode(text, level)` (`QRcode_encodeString`, 8-bit mode for what is not digits or upper-case letters, so UTF-8 stays UTF-8; a text with a NUL goes as its bytes) and `encode(bytes, level)` (`QRcode_encodeData`), `Level` `L`, `M`, `Q`, `H`, give `Result[Code, String]` in the smallest version: a `Code` holds `version`, `width` and `modules[y][x]` (`true` dark), copied out and the `QRcode` freed at once. `ERANGE` is "the data doesn't fit in a QR code at level X", any other failure errno's message (empty data is "Invalid argument"). `toText(code, invert := false)` draws two module rows per line in half blocks with the quiet zone of 4 modules; by default the characters are the light modules, for a dark terminal, and `invert` makes them the dark ones. CI installs `libqrencode4`. The module matrix was not compared with `qrencode -t ASCII`: the tool isn't installed.
 
 ### #177 No type for "nothing", so a routine that can fail but gives nothing has no `Result`
 

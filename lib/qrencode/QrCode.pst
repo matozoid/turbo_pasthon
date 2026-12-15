@@ -1,0 +1,210 @@
+unit QrCode
+
+{ QR codes made by libqrencode (`libqrencode.so.4`): `encode` a text or bytes at an
+  error-correction `Level` into a `Code`, the smallest version (1 to 40) that holds
+  them, as a square of modules (`true` is dark); `toText` draws it for a terminal.
+  libqrencode's own result is copied and freed at once, so a `Code` is an ordinary
+  value. To draw one as an image, fill a square per dark module with `Cairo`, with a
+  quiet zone of 4 light modules around the code. Reading QR codes is not here. }
+
+uses C, LibC, Strings
+
+external "libqrencode.so.4"
+    type
+        { libqrencode's `QRcode`: `data` holds `width` * `width` bytes, row by row,
+          bit 0 of each set for a dark module. }
+        QRcode = record
+            version: CInt
+            width: CInt
+            data: Ptr[Byte]
+    function qrEncodeString(
+        str: CString,
+        version: CInt,
+        level: CInt,
+        hint: CInt,
+        caseSensitive: CInt,
+    ): Ptr[QRcode] name "QRcode_encodeString"
+    function qrEncodeData(
+        size: CInt,
+        const data: Ptr[Byte],
+        version: CInt,
+        level: CInt,
+    ): Ptr[QRcode] name "QRcode_encodeData"
+    procedure qrFree(code: Ptr[QRcode]) name "QRcode_free"
+
+type
+    { How much of a code can be damaged and still be read: about 7% (`L`), 15% (`M`),
+      25% (`Q`) or 30% (`H`). More correction makes a larger code for the same data. }
+    export Level = (L, M, Q, H)
+
+    { A QR code: its version (1 to 40), its width in modules (17 + 4 * version), and
+      its modules, `modules[y][x]` with `y` the row from the top, `true` for dark. The
+      quiet zone around it is not included. }
+    export Code = record
+        export version: Integer
+        export width: Integer
+        export modules: List[List[Boolean]]
+
+const
+    { libqrencode's `QR_MODE_8`: characters that aren't digits or letters as they are,
+      so UTF-8 text stays UTF-8. }
+    Mode8 = CInt(2)
+    { C's `ERANGE`, which libqrencode sets when the data doesn't fit. }
+    ERange = CInt(34)
+    { Light modules drawn around a code, as QR codes require. }
+    QuietZone = 4
+
+{ The code libqrencode made at `p` as a `Code`, or its error when `p` is null; `p` is
+  freed. }
+unsafe function result(p: Ptr[QRcode], level: Level): Result[Code, String]
+    if isNull(p) then
+        let code := deref(errnoLocation())
+        if code = ERange then
+            return Err("the data doesn't fit in a QR code at level {level}")
+        if code = 0 then
+            return Err("libqrencode couldn't encode the data")
+        return Err(fromCString(strerror(code)))
+    let width := Integer(deref(p).width)
+    let data := deref(p).data
+    var modules: List[List[Boolean]] := []
+    for y := 0 to width - 1 do
+        var row: List[Boolean] := []
+        for x := 0 to width - 1 do
+            add(var row, (deref(data + (y * width + x)) and 1) = 1)
+        add(var modules, row)
+    let version := Integer(deref(p).version)
+    qrFree(p)
+    return Ok(Code(version: version, width: width, modules: modules))
+
+{ `text` as a QR code at `level`, in the smallest version that holds it. Runs of digits
+  and of upper-case letters are packed tighter; the rest is kept as UTF-8. An `Err`
+  when the text is empty or too long for any version, or when libqrencode fails (its
+  `errno` message). }
+export unsafe function encode(text: String, level: Level): Result[Code, String]
+    if find(text, sub: "\0").isSome() then
+        return encode(bytes(text), level)
+    deref(errnoLocation()) := 0
+    let p := qrEncodeString(
+        toCString(text),
+        version: 0,
+        level: CInt(Integer(level)),
+        hint: Mode8,
+        caseSensitive: 1,
+    )
+    return result(p, level)
+
+{ `data` as a QR code of 8-bit data at `level`, in the smallest version that holds
+  it. An `Err` when the data is empty or too long for any version, or when
+  libqrencode fails (its `errno` message). }
+export unsafe function encode(data: List[Byte], level: Level): Result[Code, String]
+    let n := length(data)
+    let buffer := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
+    assert not isNull(buffer), "out of memory"
+    for i := 0 to n - 1 do
+        deref(buffer + i) := data[i]
+    deref(errnoLocation()) := 0
+    let p := qrEncodeData(CInt(n), buffer, version: 0, level: CInt(Integer(level)))
+    free(cast[Pointer](buffer))
+    return result(p, level)
+
+{ Whether the module at `x`, `y` is dark; outside the code (in the quiet zone) it is
+  light. }
+function dark(code: Code, x, y: Integer): Boolean
+    return x >= 0 and y >= 0 and x < code.width and y < code.width and code.modules[y][x]
+
+{ `code` drawn for a terminal, with the quiet zone of 4 modules around it: each line
+  of text holds two rows of modules as Unicode half blocks (`▀`, `▄`, `█` and a space),
+  each line ending with a line break. The characters' colour is the light modules' and
+  the background the dark ones', as on a terminal with light text on a dark
+  background; `invert` swaps them, for dark text on a light background. }
+export function toText(code: Code, invert: Boolean := false): String
+    let size := code.width + 2 * QuietZone
+    var lines: List[String] := []
+    var y := 0
+    while y < size do
+        var line: List[String] := []
+        for x := 0 to size - 1 do
+            let top := dark(code, x: x - QuietZone, y: y - QuietZone) = invert
+            let bottom := y + 1 < size and dark(code, x: x - QuietZone, y: y + 1 - QuietZone) = invert
+            add(var line, if top and bottom then "█" else if top then "▀" else if bottom then "▄" else " ")
+        add(var lines, "{join(line)}\n")
+        inc(var y, 2)
+    return join(lines)
+
+test "a short text gives version 1, 21 by 21 modules, at level L"
+    let code := encode("hello", Level.L).get()
+    assert code.version = 1 and code.width = 21
+    assert length(code.modules) = 21
+    for row in code.modules do
+        assert length(row) = 21
+
+test "a longer text needs a larger version, and so does more correction"
+    let text := "https://example.org/a/rather/long/path/to/something?with=a&query=string"
+    let low := encode(text, Level.L).get()
+    assert low.version > 1 and low.width = 17 + 4 * low.version
+    let high := encode(text, Level.H).get()
+    assert high.version > low.version
+
+test "bytes are encoded as they are, NUL included"
+    let code := encode([Byte(0), 1, 2, 255, 0, 128], Level.M).get()
+    assert code.version = 1 and code.width = 21
+    assert encode("a\0b", Level.M).get() = encode([Byte(97), 0, 98], Level.M).get()
+
+test "the finder patterns' corners are dark where QR codes have them"
+    let code := encode("finder", Level.Q).get()
+    let last := code.width - 1
+    for corner in [[0, 0], [6, 0], [0, 6], [6, 6]] do
+        assert code.modules[corner[1]][corner[0]]
+        assert code.modules[corner[1]][last - corner[0]]
+        assert code.modules[last - corner[1]][corner[0]]
+    { inside each finder: a light ring, then the dark centre }
+    assert not code.modules[1][1] and code.modules[3][3]
+    { the separator next to the finders is light }
+    assert not code.modules[7][0] and not code.modules[0][7]
+    { the timing pattern alternates along row 6 }
+    for x := 8 to last - 8 do
+        assert code.modules[6][x] = (x mod 2 = 0)
+
+test "toText draws two module rows per line, with the quiet zone around the code"
+    let code := encode("hello", Level.L).get()
+    let lines := split(toText(code), separator: "\n")
+    { 21 + 8 = 29 rows in 15 lines, and the empty text after the last line break }
+    assert length(lines) = 16 and lines[15] = ""
+    for i := 0 to 14 do
+        assert charCount(lines[i]) = 29
+    { the quiet zone is light: characters on a dark terminal }
+    assert lines[0] = repeated("█", count: 29)
+    { row 29 is outside the code and the zone: the last line's lower halves are empty }
+    assert lines[14] = repeated("▀", count: 29)
+    { line 2 holds the code's rows 0 and 1: past the zone, the top-left finder's edge }
+    assert startsWith(lines[2], prefix: "████ ▄▄▄▄▄ ")
+
+test "toText's two colour orders are each other's opposite"
+    let code := encode("hello", Level.L).get()
+    let normal := toText(code)
+    let inverted := toText(code, invert: true)
+    let lines := split(inverted, separator: "\n")
+    assert lines[0] = repeated(" ", count: 29)
+    assert lines[14] = repeated(" ", count: 29)
+    var swapped: List[String] := []
+    for c in normal do
+        let opposite := case c of
+            '█': " "
+            ' ': "█"
+            '▀': "▄"
+            '▄': "▀"
+            else: "{c}"
+        add(var swapped, opposite)
+    { the last line differs: its lower halves are outside the drawing in both }
+    let a := split(join(swapped), separator: "\n")
+    for i := 0 to 13 do
+        assert a[i] = lines[i]
+
+test "no data, or data too large for any version, is an Err"
+    var big: List[Byte] := []
+    for i := 1 to 3000 do
+        add(var big, Byte(i mod 256))
+    let r := encode(big, Level.L)
+    assert r = Err("the data doesn't fit in a QR code at level L")
+    assert encode(repeated("x", count: 1500), Level.H).isErr()
+    assert encode("", Level.L).isErr() and encode([], Level.L).isErr()
