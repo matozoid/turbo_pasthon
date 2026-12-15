@@ -1023,6 +1023,20 @@ that unit's directory.
 
 ## Closed
 
+### #181 `Intl.formatNumber` to a number of significant digits
+
+library · request · high priority · reported 2026-12-15, from did (#76: iD's `util/units.ts`,
+`toLocaleString(locale, { maximumSignificantDigits })`)
+
+Asked for: `formatNumber` with `maxSignificantDigits`, as JavaScript's
+`maximumSignificantDigits`: `("en", 1234.5678, 4)` is `1,235`, `("en", 0.123456, 4)` is
+`0.1235`, `("en", 12.5, 4)` is `12.5`. And to confirm that a negative number that rounds to
+zero keeps its sign, as in JavaScript: `("en", -0.1)` with no fraction digits is `-0`.
+
+Done 2026-12-15: `formatNumber` takes `maxSignificantDigits` (above 0: ICU's significant
+digits, at least 1, at most that many, as JavaScript's `maximumSignificantDigits`). A
+negative number that rounds to zero is `-0`, as in JavaScript; a test says so.
+
 ### #180 `Intl`: a locale tag's parts, as JavaScript's `Intl.Locale`
 
 library · request · high priority · reported 2026-12-15, from did (#108: iD's
