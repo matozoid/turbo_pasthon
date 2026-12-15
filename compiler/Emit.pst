@@ -2102,6 +2102,17 @@ procedure stmtHere(g: ref Em, s: Stmt)
                 callExpr(g, c)
                 return
             let t := typeOfExpr(g, x.target)
+            if isFunc(t) and isCPlace(g, x.target) then  { a C record's function field }
+                callback(g, unparen(x.value), t)
+                if g.bad then
+                    return
+                save(g, integerT())
+                address(g, x.target, insert: true)
+                if g.bad then
+                    return
+                pop(a, Rcx)
+                storeAt(g, x.target, t)
+                return
             coerce(g, x.value, t)
             if g.bad then
                 return
@@ -3332,7 +3343,7 @@ procedure storeC(g: ref Em, t: Type, span: Span)
         storeW(a, Rax, disp: 0, src: Rcx, bits: intBits(t))
     else if t = booleanT() then
         store8(a, Rax, disp: 0, src: Rcx)
-    else if isPointer(t) or t = realT() then
+    else if isPointer(t) or isFunc(t) or t = realT() then  { a function: its thunk }
         store(a, Rax, disp: 0, src: Rcx)
     else if t = real32T() then
         storeW(a, Rax, disp: 0, src: Rcx, bits: 32)
@@ -5920,10 +5931,17 @@ procedure construct(g: ref Em, c: Call, m: Match)
         return
     for i := 0 to length(m.params) - 1 do
         let p := m.params[i]
+        let pt := subT(g, subst(p.ty, m.s))
+        if isFunc(pt) and isCRecord(g, t) then  { C keeps the thunk C calls it through }
+            callback(g, unparen(slotExpr(m.slots[i])), pt)
+            if g.bad then
+                return
+            save(g, integerT())
+            continue
         argument(g, p, m.slots[i], m, file: m.sig.sym.get().file)
         if g.bad then
             return
-        save(g, subT(g, subst(p.ty, m.s)))
+        save(g, pt)
     if isCRecord(g, t) then
         newCBlock(g, t, c.span)
         if g.bad then

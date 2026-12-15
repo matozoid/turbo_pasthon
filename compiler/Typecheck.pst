@@ -276,6 +276,9 @@ type
         setting: Option[Expr]
         { Whether the target just checked became a call to `set`. }
         setDone: Boolean
+        { While checking the target of `r.f := v`: the span of `f`, a field of a C record
+          that may hold a function (SPEC §10.5) and is only set. }
+        settingField: Option[Span]
         { Ids of the arguments of `new` calls, for resources(). }
         newArgs: Set[Integer]
         { The depth of the trait check in progress, for provider(). }
@@ -651,6 +654,7 @@ function newTC(env: ref Env, u: ref Unit): ref TC
         ensured: [],
         setting: None,
         setDone: false,
+        settingField: None,
         newArgs: [],
         depth: 0,
     ))
@@ -1926,7 +1930,13 @@ procedure checkTypeDecl(tc: ref TC, d: TypeDecl)
         if d.body is RecordType(rt) then
             var i := 0
             while i < length(info.fields) and i < length(rt.fields) do
-                _ := cCompatible(tc, info.fields[i].ty, typeSpan(rt.fields[i].declType), true)
+                _ := cCompatible(
+                    tc,
+                    info.fields[i].ty,
+                    typeSpan(rt.fields[i].declType),
+                    true,
+                    param: true,
+                )
                 i := i + 1
     if info.kind = "record" then
         for f in info.fields do
@@ -1990,7 +2000,7 @@ function cCompatible(
             tc,
             span,
             "E0901",
-            "a function value goes to C only as a parameter of an external routine; C can't give one to Pasthon, here as a result, a field or a callback's parameter",
+            "a function value goes to C only as a parameter of an external routine or a field of a C record; C can't give one to Pasthon, here as a result or a callback's parameter",
         )
         return false
     if isCType(tc, t, inRecord) then
@@ -2497,8 +2507,11 @@ function stmt(tc: ref TC, s: Stmt): Boolean
         Assign(a):
             if a.target is Index(_) then
                 tc.setting := Some(a.value)
+            if unparen(a.target) is FieldAccess(fa) then
+                tc.settingField := Some(fa.name.span)
             let t := value(tc, a.target, noType())
             tc.setting := None
+            tc.settingField := None
             if tc.setDone then
                 tc.setDone := false
             else
@@ -2508,6 +2521,7 @@ function stmt(tc: ref TC, s: Stmt): Boolean
                 else
                     paramChange(tc, a.target)
                 _ := check(tc, a.value, t)
+                capturedForC(tc, a.target, value: a.value)
         Discard(d):
             _ := value(tc, d.value, noType())
         ExprStmt(x):
@@ -3782,8 +3796,37 @@ function fieldAccess(tc: ref TC, x: FieldAccess, expected: Type): Type
                 return symValue(tc, r.targets, x.name.span, expected)
             None:
                 return errorT()
+    let target := tc.settingField
+    tc.settingField := None
     let t := value(tc, x.target, noType())
-    return field(tc, t, x.name)
+    let ft := field(tc, t, x.name)
+    if isFuncT(ft) and isCRecordT(tc, t) and target <> Some(x.name.span) then
+        fail(
+            tc,
+            x.name.span,
+            "E0901",
+            "a C record's function field is only set: what C keeps there is no Pasthon function value",
+        )
+        return errorT()
+    return ft
+
+{ E0808 if `value`, set to `target`, a C record's field, is a lambda that captures
+  variables: C calls it without them. }
+procedure capturedForC(tc: ref TC, target: Expr, value: Expr)
+    if unparen(target) is FieldAccess(fa) and unparen(value) is Lambda(l) then
+        if l.id in tc.capturing and isCRecordT(tc, getOr(tc.types, exprId(fa.target), default: noType())) then
+            fail(
+                tc,
+                l.span,
+                "E0808",
+                "C calls this lambda without its captured variables; set a lambda that captures none, or a named function",
+            )
+
+{ Whether `t` (or what a `ref` of it holds) is a C record. }
+function isCRecordT(tc: ref TC, t: Type): Boolean
+    if unref(t) is NamedT(n) then
+        return decl(tc.env, n.sym).c
+    return false
 
 function unref(t: Type): Type
     case t of
@@ -5395,7 +5438,10 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
         else if known(a.flex) then
             _ := check(tc, a.expr, want)
         if unparen(a.expr) is Lambda(l) then
-            if isExternSig(g) and l.id in tc.capturing then
+            if (
+                isExternSig(g)
+                or (g.kind = "record" and isCRecordT(tc, g.result))
+            ) and l.id in tc.capturing then
                 fail(
                     tc,
                     l.span,

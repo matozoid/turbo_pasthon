@@ -1,0 +1,698 @@
+unit Markdown
+
+{ Markdown as a tree, read by md4c (`libmd4c.so.0`, CommonMark 0.30): `parse` gives a
+  document's blocks, and `toPango` gives them as Pango markup for a label
+  (`Gtk.markupLabel`). `Flavor.GitHub` adds GitHub's tables, strikethrough, task lists and
+  links without `<>` (`www.`, `https://…`, addresses), as GitHub and marked read them.
+  Raw HTML is kept as it was written, as `Html` and `HtmlBlock`. }
+
+uses Strings, C, HtmlEntities
+
+type
+    export Flavor = (CommonMark, GitHub)
+
+    { Inlines }
+    export Text = wrapper
+        export text: String
+
+    { Code in a line: `code`. }
+    export CodeSpan = wrapper
+        export text: String
+
+    export Emphasis = wrapper
+        export children: List[Inline]
+
+    export Strong = wrapper
+        export children: List[Inline]
+
+    { `~~gone~~` (GitHub). }
+    export Strikethrough = wrapper
+        export children: List[Inline]
+
+    export Link = record
+        export destination: String
+        export title: String
+        export children: List[Inline]
+
+    { An image: `description` is the plain text of what its brackets held. }
+    export Image = record
+        export source: String
+        export title: String
+        export description: String
+
+    { HTML in a line, as written: `<kbd>`. }
+    export Html = wrapper
+        export text: String
+
+    { A line break that is kept: two spaces or a backslash at a line's end. }
+    export HardBreak = record
+
+    { A line's end in a paragraph, shown as a space. }
+    export SoftBreak = record
+
+    export Inline = (
+        Text | CodeSpan | Emphasis | Strong | Strikethrough | Link | Image | Html | HardBreak
+        | SoftBreak
+    )
+
+    { Blocks }
+    export Paragraph = wrapper
+        export inlines: List[Inline]
+
+    export Heading = record
+        export level: Integer
+        export inlines: List[Inline]
+
+    { Code in a block: `info` is a fence's info string (its first word names the
+      language), "" for indented code; `text` ends with a line break. }
+    export CodeBlock = record
+        export info: String
+        export text: String
+
+    { A block of HTML, as written. }
+    export HtmlBlock = wrapper
+        export text: String
+
+    export BlockQuote = wrapper
+        export blocks: List[Block]
+
+    { An item of a list: its blocks, and for a task (GitHub's `- [x]`) whether it is done. }
+    export ListItem = record
+        export task: Option[Boolean]
+        export blocks: List[Block]
+
+    { A list. A tight one has no blank lines between its items or in them; its items'
+      paragraphs show without space around them. }
+    export ListBlock = record
+        export ordered: Boolean
+        export start: Integer
+        export tight: Boolean
+        export items: List[ListItem]
+
+    export ThematicBreak = record
+
+    export Alignment = (Default, Left, Center, Right)
+
+    { A table (GitHub): its columns' alignment, its head row and its other rows, each a
+      list of cells. }
+    export Table = record
+        export alignments: List[Alignment]
+        export head: List[List[Inline]]
+        export rows: List[List[List[Inline]]]
+
+    export Block = (
+        Paragraph | Heading | CodeBlock | HtmlBlock | BlockQuote | ListBlock | ThematicBreak | Table
+    )
+
+    { What a block or span holds while md4c reads it. `kind` is md4c's block type, or a
+      span's type plus `Spans`. }
+    Frame = record
+        kind: Integer
+        blocks: List[Block]
+        inlines: List[Inline]
+        { the text of code, HTML, or an image's description }
+        text: List[String]
+        items: List[ListItem]
+        cells: List[List[Inline]]
+        rows: List[List[List[Inline]]]
+        alignments: List[Alignment]
+        { a heading's level, an ordered list's start }
+        number: Integer
+        tight: Boolean
+        task: Option[Boolean]
+        destination: String
+        title: String
+
+    Builder = record
+        frames: List[Frame]
+        head: List[List[Inline]]
+        rows: List[List[List[Inline]]]
+        alignments: List[Alignment]
+
+external "libmd4c.so.0"
+    type
+        MdParser = record
+            abiVersion: CUInt
+            flags: CUInt
+            enterBlock: function(CInt, Pointer, Pointer): CInt
+            leaveBlock: function(CInt, Pointer, Pointer): CInt
+            enterSpan: function(CInt, Pointer, Pointer): CInt
+            leaveSpan: function(CInt, Pointer, Pointer): CInt
+            text: function(CInt, Pointer, CUInt, Pointer): CInt
+            debugLog: Pointer
+            syntax: Pointer
+
+        { Text with entities in it: its pieces' types and where they start, the last
+          offset being the text's size. }
+        MdAttribute = record
+            text: Ptr[UInt8]
+            size: CUInt
+            substrTypes: Ptr[CInt]
+            substrOffsets: Ptr[CUInt]
+
+        MdUlDetail = record
+            isTight: CInt
+            mark: UInt8
+
+        MdOlDetail = record
+            start: CUInt
+            isTight: CInt
+            markDelimiter: UInt8
+
+        MdLiDetail = record
+            isTask: CInt
+            taskMark: UInt8
+            taskMarkOffset: CUInt
+
+        MdHDetail = record
+            level: CUInt
+
+        MdCodeDetail = record
+            info: MdAttribute
+            lang: MdAttribute
+            fenceChar: UInt8
+
+        MdTableDetail = record
+            colCount: CUInt
+            headRowCount: CUInt
+            bodyRowCount: CUInt
+
+        MdTdDetail = record
+            align: CInt
+
+        { A link's and an image's: `href` or `src`, and `title`. }
+        MdLinkDetail = record
+            href: MdAttribute
+            title: MdAttribute
+
+    function mdParse(
+        text: Pointer,
+        size: CUInt,
+        parser: Ptr[MdParser],
+        data: Pointer,
+    ): CInt name "md_parse"
+
+const
+    { md4c's block types }
+    BlockDoc = 0
+    BlockQuoteKind = 1
+    BlockUl = 2
+    BlockOl = 3
+    BlockLi = 4
+    BlockHr = 5
+    BlockH = 6
+    BlockCode = 7
+    BlockHtml = 8
+    BlockP = 9
+    BlockTable = 10
+    BlockThead = 11
+    BlockTbody = 12
+    BlockTr = 13
+    BlockTh = 14
+    BlockTd = 15
+    { md4c's span types, plus `Spans` in a frame }
+    Spans = 100
+    SpanEm = 0
+    SpanStrong = 1
+    SpanA = 2
+    SpanImg = 3
+    SpanCode = 4
+    SpanDel = 5
+    { md4c's text types }
+    TextNormal = 0
+    TextNullChar = 1
+    TextBr = 2
+    TextSoftBr = 3
+    TextEntity = 4
+    { md4c's flags: GitHub's dialect, `MD_DIALECT_GITHUB` }
+    GitHubFlags = $F0C
+    EntityTable = entityMap(Entities)
+
+{ ------------------------------------------------------------------- parsing }
+
+{ The blocks of the Markdown text `text`. }
+export unsafe function parse(text: String, flavor: Flavor := Flavor.CommonMark): List[Block]
+    let b := new(Builder(frames: [frame(BlockDoc)], head: [], rows: [], alignments: []))
+    var p := MdParser(
+        abiVersion: 0,
+        flags: CUInt(if flavor = Flavor.GitHub then GitHubFlags else 0),
+        enterBlock: onEnterBlock,
+        leaveBlock: onLeaveBlock,
+        enterSpan: onEnterSpan,
+        leaveSpan: onLeaveSpan,
+        text: onText,
+        debugLog: cast[Pointer](0),
+        syntax: cast[Pointer](0),
+    )
+    let bytes := toCString(text)
+    _ := mdParse(cast[Pointer](bytes), CUInt(byteLength(text)), addr(var p), data: handle(b))
+    flushParagraph(var b.frames[0])
+    return b.frames[0].blocks
+
+function frame(kind: Integer): Frame
+    return Frame(
+        kind: kind,
+        blocks: [],
+        inlines: [],
+        text: [],
+        items: [],
+        cells: [],
+        rows: [],
+        alignments: [],
+        number: 0,
+        tight: false,
+        task: None,
+        destination: "",
+        title: "",
+    )
+
+{ The inlines a block holds without a paragraph of their own (an item of a tight list
+  does) as a `Paragraph`, before a block that follows them. }
+procedure flushParagraph(var f: Frame)
+    if length(f.inlines) > 0 then
+        add(var f.blocks, Paragraph(inlines: f.inlines))
+        f.inlines := []
+
+unsafe function onEnterBlock(kind: CInt, detail, data: Pointer): CInt
+    let b := fromHandle[Builder](data)
+    let k := Integer(kind)
+    var f := frame(k)
+    if k = BlockUl then
+        f.tight := deref(cast[Ptr[MdUlDetail]](detail)).isTight <> 0
+    else if k = BlockOl then
+        let d := deref(cast[Ptr[MdOlDetail]](detail))
+        f.tight := d.isTight <> 0
+        f.number := Integer(d.start)
+    else if k = BlockLi then
+        let d := deref(cast[Ptr[MdLiDetail]](detail))
+        if d.isTask <> 0 then
+            f.task := Some(d.taskMark <> UInt8(Integer(' ')))
+    else if k = BlockH then
+        f.number := Integer(deref(cast[Ptr[MdHDetail]](detail)).level)
+    else if k = BlockCode then
+        f.destination := attribute(deref(cast[Ptr[MdCodeDetail]](detail)).info)
+    else if k = BlockTable then
+        f.number := Integer(deref(cast[Ptr[MdTableDetail]](detail)).colCount)
+    else if k = BlockTh or k = BlockTd then
+        add(var b.alignments, alignmentOf(Integer(deref(cast[Ptr[MdTdDetail]](detail)).align)))
+    if k <> BlockDoc then
+        flushParagraph(var b.frames[length(b.frames) - 1])
+        add(var b.frames, f)
+    return 0
+
+function alignmentOf(align: Integer): Alignment
+    return case align of
+        1: Alignment.Left
+        2: Alignment.Center
+        3: Alignment.Right
+        else: Alignment.Default
+
+unsafe function onLeaveBlock(kind: CInt, detail, data: Pointer): CInt
+    let b := fromHandle[Builder](data)
+    let k := Integer(kind)
+    if k = BlockDoc then
+        return 0
+    var f := b.frames[length(b.frames) - 1]
+    removeLast(var b.frames)
+    let top := length(b.frames) - 1
+    if k = BlockLi then
+        flushParagraph(var f)
+        add(var b.frames[top].items, ListItem(task: f.task, blocks: f.blocks))
+    else if k = BlockTh or k = BlockTd then
+        add(var b.frames[top].cells, f.inlines)
+    else if k = BlockTr then
+        add(var b.frames[top].rows, f.cells)
+    else if k = BlockThead then
+        b.head := if length(f.rows) > 0 then f.rows[0] else []
+    else if k = BlockTbody then
+        b.rows := f.rows
+    else
+        var block: Block := ThematicBreak()
+        if k = BlockQuoteKind then
+            flushParagraph(var f)
+            block := BlockQuote(blocks: f.blocks)
+        else if k = BlockUl or k = BlockOl then
+            block := ListBlock(
+                ordered: k = BlockOl,
+                start: f.number,
+                tight: f.tight,
+                items: f.items,
+            )
+        else if k = BlockH then
+            block := Heading(level: f.number, inlines: f.inlines)
+        else if k = BlockCode then
+            block := CodeBlock(info: f.destination, text: join(f.text))
+        else if k = BlockHtml then
+            block := HtmlBlock(text: join(f.text))
+        else if k = BlockP then
+            block := Paragraph(inlines: f.inlines)
+        else if k = BlockTable then
+            { the head's cells come first in the alignments, one per column (`col_count`) }
+            var columns: List[Alignment] := []
+            for i := 0 to min(f.number, b: length(b.alignments)) - 1 do
+                add(var columns, b.alignments[i])
+            block := Table(alignments: columns, head: b.head, rows: b.rows)
+            b.head := []
+            b.rows := []
+            b.alignments := []
+        add(var b.frames[top].blocks, block)
+    return 0
+
+unsafe function onEnterSpan(kind: CInt, detail, data: Pointer): CInt
+    let b := fromHandle[Builder](data)
+    let k := Integer(kind)
+    var f := frame(Spans + k)
+    if k = SpanA or k = SpanImg then
+        let d := deref(cast[Ptr[MdLinkDetail]](detail))
+        f.destination := attribute(d.href)
+        f.title := attribute(d.title)
+    add(var b.frames, f)
+    return 0
+
+unsafe function onLeaveSpan(kind: CInt, detail, data: Pointer): CInt
+    let b := fromHandle[Builder](data)
+    let k := Integer(kind)
+    let f := b.frames[length(b.frames) - 1]
+    removeLast(var b.frames)
+    var x: Inline := Text(text: "")
+    if k = SpanEm then
+        x := Emphasis(children: f.inlines)
+    else if k = SpanStrong then
+        x := Strong(children: f.inlines)
+    else if k = SpanDel then
+        x := Strikethrough(children: f.inlines)
+    else if k = SpanA then
+        x := Link(destination: f.destination, title: f.title, children: f.inlines)
+    else if k = SpanImg then
+        x := Image(source: f.destination, title: f.title, description: plainText(f.inlines))
+    else if k = SpanCode then
+        x := CodeSpan(text: join(f.text))
+    else  { a span md4c reads only with flags not given }
+        x := Text(text: plainText(f.inlines))
+    addInline(var b.frames[length(b.frames) - 1], x)
+    return 0
+
+unsafe function onText(kind: CInt, text: Pointer, size: CUInt, data: Pointer): CInt
+    let b := fromHandle[Builder](data)
+    let top := length(b.frames) - 1
+    let k := Integer(kind)
+    let s := fromCBytes(text, Integer(size))
+    let inside := b.frames[top].kind
+    if inside = BlockCode or inside = BlockHtml or inside = Spans + SpanCode then
+        add(var b.frames[top].text, s)
+    else if k = TextBr then
+        addInline(var b.frames[top], HardBreak())
+    else if k = TextSoftBr then
+        addInline(var b.frames[top], SoftBreak())
+    else if k = TextNullChar then
+        addInline(var b.frames[top], Text(text: "\u{FFFD}"))
+    else if k = TextEntity then
+        addInline(var b.frames[top], Text(text: decodeEntity(s)))
+    else if k = TextNormal then
+        addInline(var b.frames[top], Text(text: s))
+    else  { raw HTML in a line }
+        addInline(var b.frames[top], Html(text: s))
+    return 0
+
+{ Adds `x` to the inlines of `f`, joining text to text before it. }
+procedure addInline(var f: Frame, x: Inline)
+    let n := length(f.inlines)
+    if x is Text(t) and n > 0 then
+        if f.inlines[n - 1] is Text(before) then
+            f.inlines[n - 1] := Text(text: "{before}{t}")
+            return
+    add(var f.inlines, x)
+
+{ The text of attribute `a`, its entities decoded. }
+unsafe function attribute(a: MdAttribute): String
+    if Integer(a.size) = 0 then
+        return ""
+    var parts: List[String] := []
+    var i := 0
+    while true do
+        let start := Integer(deref(a.substrOffsets + i))
+        if start >= Integer(a.size) then
+            break
+        let stop := Integer(deref(a.substrOffsets + i + 1))
+        let piece := fromCBytes(cast[Pointer](a.text + start), stop - start)
+        let k := Integer(deref(a.substrTypes + i))
+        add(
+            var parts,
+            if k = TextEntity then decodeEntity(piece) else if k = TextNullChar then "\u{FFFD}" else piece,
+        )
+        i := i + 1
+    return join(parts)
+
+{ ------------------------------------------------------------------- entities }
+
+{ The text an entity (`&amp;`, `&#233;`, `&#xE9;`) stands for, by HTML's list of named
+  ones; a number that is no character gives U+FFFD, as CommonMark has it. An entity
+  that isn't one stays as written. }
+export function decodeEntity(entity: String): String
+    if not startsWith(entity, prefix: "&") or not endsWith(entity, suffix: ";") then
+        return entity
+    let name := slice(entity, 1, stop: byteLength(entity) - 1)
+    var code := -1
+    if startsWith(name, prefix: "#x") or startsWith(name, prefix: "#X") then
+        code := parseInteger(slice(name, 2, stop: byteLength(name)), base: 16).getOr(-1)
+    else if startsWith(name, prefix: "#") then
+        code := parseInteger(slice(name, 1, stop: byteLength(name))).getOr(-1)
+    else if EntityTable.get(name) is Some(text) then
+        return text
+    else
+        return entity
+    if code < 0 then
+        return entity
+    if code = 0 or code > $10FFFF or (code >= $D800 and code <= $DFFF) then
+        code := $FFFD
+    return "{Char(code)}"
+
+{ HtmlEntities' table by name. }
+function entityMap(table: String): Map[String, String]
+    var out: Map[String, String] := [:]
+    for entry in split(replace(table, target: "\n", replacement: " "), separator: " ") do
+        let eq := find(entry, sub: "=")
+        if eq is Some(at) then
+            var text: List[String] := []
+            for code in split(slice(entry, at + 1, stop: byteLength(entry)), separator: ".") do
+                add(var text, "{Char(parseInteger(code, base: 16).get())}")
+            out[slice(entry, 0, stop: at)] := join(text)
+    return out
+
+{ ----------------------------------------------------------------- plain text }
+
+{ The text of `inlines` without their markup, as an image's description is. }
+export function plainText(inlines: List[Inline]): String
+    var parts: List[String] := []
+    for x in inlines do
+        add(var parts, plainOf(x))
+    return join(parts)
+
+function plainOf(x: Inline): String
+    return case x of
+        Text(t): t
+        CodeSpan(t): t
+        Emphasis(cs): plainText(cs)
+        Strong(cs): plainText(cs)
+        Strikethrough(cs): plainText(cs)
+        Link(l): plainText(l.children)
+        Image(i): i.description
+        Html(t): t
+        HardBreak(_): "\n"
+        SoftBreak(_): " "
+
+{ -------------------------------------------------------------------- to Pango }
+
+{ `blocks` as Pango markup for a label: headings larger and bold, emphasis in italics,
+  strong emphasis in bold, strikethrough struck through, code in a fixed-width font,
+  links as `<a href>` (which `Gtk.markupLabel` makes clickable), images by their
+  description, list items after a bullet, their number or a ballot box, indented by
+  their depth, block quotes in italics, a table's rows as lines with its cells between
+  bars, its head in bold, a line for a thematic break, and HTML as it was written. Text is
+  escaped. }
+export function toPango(blocks: List[Block]): String
+    return pangoBlocks(blocks, depth: 0, tight: false)
+
+function pangoBlocks(blocks: List[Block], depth: Integer, tight: Boolean): String
+    var parts: List[String] := []
+    for b in blocks do
+        add(var parts, pangoBlock(b, depth: depth))
+    return join(parts, separator: if tight then "\n" else "\n\n")
+
+function pangoBlock(b: Block, depth: Integer): String
+    return case b of
+        Paragraph(xs): pangoInlines(xs)
+        Heading(h): "<span size=\"{headingSize(h.level)}\" weight=\"bold\">{pangoInlines(h.inlines)}</span>"
+        CodeBlock(c): "<tt>{escape(withoutLastBreak(c.text))}</tt>"
+        HtmlBlock(t): escape(withoutLastBreak(t))
+        BlockQuote(bs): "<i>{pangoBlocks(bs, depth: depth, tight: false)}</i>"
+        ListBlock(l): pangoList(l, depth: depth)
+        ThematicBreak(_): repeated("\u{2500}", count: 20)
+        Table(t): pangoTable(t)
+
+function headingSize(level: Integer): String
+    return if level = 1 then "x-large" else if level = 2 then "large" else "medium"
+
+function pangoList(l: ListBlock, depth: Integer): String
+    var items: List[String] := []
+    let indent := repeated("\u{2003}", count: depth)
+    var number := l.start
+    for item in l.items do
+        var marker := if l.ordered then "{number}." else "\u{2022}"
+        if item.task is Some(done) then
+            marker := if done then "\u{2611}" else "\u{2610}"
+        number := number + 1
+        add(
+            var items,
+            "{indent}{marker} {pangoBlocks(item.blocks, depth: depth + 1, tight: l.tight)}",
+        )
+    return join(items, separator: if l.tight then "\n" else "\n\n")
+
+function pangoTable(t: Table): String
+    var lines: List[String] := ["<b>{pangoRow(t.head)}</b>"]
+    for row in t.rows do
+        add(var lines, pangoRow(row))
+    return join(lines, separator: "\n")
+
+function pangoRow(cells: List[List[Inline]]): String
+    var parts: List[String] := []
+    for cell in cells do
+        add(var parts, pangoInlines(cell))
+    return join(parts, separator: " \u{2502} ")
+
+function withoutLastBreak(s: String): String
+    return if endsWith(s, suffix: "\n") then slice(s, 0, stop: byteLength(s) - 1) else s
+
+function pangoInlines(xs: List[Inline]): String
+    var parts: List[String] := []
+    for x in xs do
+        add(var parts, pangoInline(x))
+    return join(parts)
+
+function pangoInline(x: Inline): String
+    return case x of
+        Text(t): escape(t)
+        CodeSpan(t): "<tt>{escape(t)}</tt>"
+        Emphasis(cs): "<i>{pangoInlines(cs)}</i>"
+        Strong(cs): "<b>{pangoInlines(cs)}</b>"
+        Strikethrough(cs): "<s>{pangoInlines(cs)}</s>"
+        Link(l): "<a href=\"{escape(l.destination)}\">{pangoInlines(l.children)}</a>"
+        Image(i): escape(i.description)
+        Html(t): escape(t)
+        HardBreak(_): "\n"
+        SoftBreak(_): " "
+
+{ `text` with the characters that mean something in markup as entities. }
+function escape(text: String): String
+    for pair in [["&", "&amp;"], ["<", "&lt;"], [">", "&gt;"], ["\"", "&quot;"]] do
+        if find(text, sub: pair[0]).isSome() then
+            text := replace(text, target: pair[0], replacement: pair[1])
+    return text
+
+test "blocks and inlines"
+    let doc := parse("""
+        # Title
+
+        Some *emphasis*, **strong** and `code`, a [link](http://a.b?x=1&amp;y=2 "T").
+
+        1. one
+        2. two
+
+        > quoted
+
+        ```js
+        let x = 1;
+        ```
+
+        ***
+        """)
+    assert length(doc) = 6
+    if doc[0] is Heading(h) then
+        assert h.level = 1 and plainText(h.inlines) = "Title"
+    else
+        assert false
+    if doc[1] is Paragraph(xs) then
+        assert plainText(xs) = "Some emphasis, strong and code, a link."
+        assert xs[1] is Emphasis(_) and xs[3] is Strong(_) and xs[5] is CodeSpan(_)
+        if xs[7] is Link(l) then
+            assert l.destination = "http://a.b?x=1&y=2" and l.title = "T"
+        else
+            assert false
+    else
+        assert false
+    if doc[2] is ListBlock(l) then
+        assert l.ordered and l.start = 1 and l.tight and length(l.items) = 2
+        assert l.items[1].blocks[0] is Paragraph(_) and l.items[0].task = None
+    else
+        assert false
+    assert doc[3] is BlockQuote(_)
+    if doc[4] is CodeBlock(c) then
+        assert c.info = "js" and c.text = "let x = 1;\n"
+    else
+        assert false
+    assert doc[5] is ThematicBreak(_)
+
+test "a loose list, an ordered one's start, breaks and entities"
+    let doc := parse("3) a\n\n4) b\n\nline  \nnext\\\nlast &copy; &#233; &#x1F600; &#0; &bogus;\n")
+    if doc[0] is ListBlock(l) then
+        assert l.start = 3 and not l.tight
+    else
+        assert false
+    if doc[1] is Paragraph(xs) then
+        assert xs[1] is HardBreak(_) and xs[3] is HardBreak(_)
+        assert plainText([xs[4]]) = "last © é 😀 \u{FFFD} &bogus;"
+    else
+        assert false
+    assert decodeEntity("&NotEqualTilde;") = "\u{2242}\u{338}" and decodeEntity("&amp") = "&amp"
+
+test "GitHub's tables, strikethrough, task lists and bare links"
+    let text := """
+        | a | b |
+        |:--|--:|
+        | 1 | ~~2~~ |
+
+        - [x] done
+        - [ ] open
+
+        see www.openstreetmap.org
+        """
+    let doc := parse(text, flavor: Flavor.GitHub)
+    if doc[0] is Table(t) then
+        assert t.alignments = [Alignment.Left, Alignment.Right]
+        assert length(t.head) = 2 and plainText(t.head[1]) = "b"
+        assert length(t.rows) = 1 and t.rows[0][1][0] is Strikethrough(_)
+    else
+        assert false
+    if doc[1] is ListBlock(l) then
+        assert l.items[0].task = Some(true) and l.items[1].task = Some(false)
+    else
+        assert false
+    if doc[2] is Paragraph(xs) then
+        assert xs[1] is Link(_)
+    else
+        assert false
+    assert parse(text)[0] is Paragraph(_)  { CommonMark has no tables }
+
+test "Pango markup"
+    let doc := parse("""
+        ## Fix <this>
+
+        A **way** has no `name`; see [the wiki](https://wiki.osm.org/Key:name).
+
+        - one
+        - two
+          1. sub
+
+        <div>raw</div>
+        """)
+    assert toPango(doc) = """
+        <span size="large" weight="bold">Fix &lt;this&gt;</span>
+
+        A <b>way</b> has no <tt>name</tt>; see <a href="https://wiki.osm.org/Key:name">the wiki</a>.
+
+        • one
+        • two
+        \u{2003}1. sub
+
+        &lt;div&gt;raw&lt;/div&gt;
+        """

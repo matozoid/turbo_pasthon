@@ -422,14 +422,6 @@ library · request · high priority · reported 2026-12-14, from did
 - pointer events or drag-and-drop on rows of a box, to reorder relation members by
   dragging (did #191).
 
-### #136 A Markdown parser
-
-library · request · high priority · reported 2026-12-14, from did
-
-iD shows Osmose's issue texts and the help pages from Markdown (marked). Asked for: a
-CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, lists,
-emphasis, code and links. did issue #112.
-
 ### #138 Investigate: Java's collections, for their types and their speed
 
 library · request · medium priority · reported 2026-12-14, from the user
@@ -692,6 +684,28 @@ Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` do
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
 ## Closed
+
+### #136 A Markdown parser
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+iD shows Osmose's issue texts and the help pages from Markdown (marked). Asked for: a
+CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, lists,
+emphasis, code and links. did issue #112.
+lib/md4c, `Markdown` on md4c (`libmd4c.so.0`, CommonMark 0.30): `parse(text, flavor := Flavor.CommonMark)` gives a tree of `Block`s and `Inline`s, as Json's `JValue` is one; `Flavor.GitHub` adds tables, strikethrough, task lists and links without `<>`, as marked reads by default. `toPango(blocks)` gives markup for `Gtk.markupLabel` (#128): headings larger, emphasis, code in `<tt>`, links clickable, list items after a bullet, number or ballot box, tables as rows between bars, raw HTML shown as written. Entities by WHATWG's list (`HtmlEntities`, from tools/HtmlEntities.pst), `decodeEntity`. CI installs libmd4c0. Needed #166.
+
+### #166 A C record's field of a function type
+
+language · request · high priority · reported 2026-12-15, from the user, for #136 · fixed in COMMIT
+
+C libraries take their callbacks in a struct of function pointers (md4c's `MD_PARSER`,
+GLib's `GSourceFuncs`), and Pasthon had no way to fill one: a function type as a C
+record's field was `E0901`, and `cast` doesn't take a function. Asked for: a C record
+may have a field of a C-compatible function type, set by construction or assignment to a
+top-level function or a lambda that captures nothing (`E0808` otherwise), with the
+callback's signature checked; reading it back is an error, as C's pointer is no Pasthon
+function value.
+SPEC §10.3 and §10.5: a field of a function type in a C record holds the thunk C calls the routine through (`callback` in Emit, as for an external routine's parameter), set by construction or assignment; a capturing lambda set to it is `E0808`, reading it `E0901`. Case CInterop.function_fields; `Markdown` (#136) fills md4c's `MD_PARSER` with it.
 
 ### #160 `pst fmt`: a long list of short items fills its lines, not one per line
 
