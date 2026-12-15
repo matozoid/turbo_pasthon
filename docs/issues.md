@@ -980,20 +980,6 @@ Against it:
   land in steps under the seed rule (new form first, old one removed after a release).
 - `ref R` stays needed for identity and `Weak[R]`.
 
-### #177 No type for "nothing", so a routine that can fail but gives nothing has no `Result`
-
-language · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
-
-A routine that can fail needs a `Result[T, String]`, but when it has nothing to give on
-success there is no `T` for it: no unit type, no `Ok()`. The Deflower port declares its
-own empty record for it (`Results.Done`, in 6 units), and its port of Mpu6502 returns a
-count nobody reads (`Assemblers.add` and `assemble` give `Result[Integer, String]`),
-where Nim has `Result[void, string]`, Rust `Result<(), E>` and Java a `void` method that
-throws. Every program that does this invents its own name.
-
-Asked for: a standard type with one value (`Done`, `Unit`, `()`), with `Ok` taking no
-argument for it, and `try` on such a result as a statement.
-
 ### #178 `pst fmt -r` can't leave a directory alone
 
 tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
@@ -1090,7 +1076,45 @@ Decided 2026-12-15, by the user:
 - **First**: #167 and #151, a pass that drops the retain and release around a read that
   only borrows. SPEC §15's "no IR and no optimization passes" changes when it is built.
 
+### #184 Reconsider: a function giving `Result[Done, E]` as a procedure that can fail
+
+language · design · reported 2026-12-15, from the user, while deciding #177
+
+With #177, a routine that can fail but gives nothing on success is a `function` giving
+`Result[Done, E]`, and its body ends with `return Ok(Done)` (decided: written, not
+implied). But such a routine does what a `procedure` does, and only its failure is a
+value: it feels like it should have been a procedure of some kind, not a function whose
+result carries nothing.
+
+To reconsider: whether Pasthon gets a form for a procedure that can fail, what its
+signature says (its error type), how a call to it reads (with `try`, and where its error
+is handled instead), and how it relates to `Result[Done, E]` values that are stored or
+passed on. Pascal has no precedent: its procedures fail by raising exceptions, which
+Pasthon doesn't have (SPEC §1, item 2).
+
 ## Closed
+
+### #177 No type for "nothing", so a routine that can fail but gives nothing has no `Result`
+
+language · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
+
+A routine that can fail needs a `Result[T, String]`, but when it has nothing to give on
+success there is no `T` for it: no unit type, no `Ok()`. The Deflower port declares its
+own empty record for it (`Results.Done`, in 6 units), and its port of Mpu6502 returns a
+count nobody reads (`Assemblers.add` and `assemble` give `Result[Integer, String]`),
+where Nim has `Result[void, string]`, Rust `Result<(), E>` and Java a `void` method that
+throws. Every program that does this invents its own name.
+
+Asked for: a standard type with one value (`Done`, `Unit`, `()`), with `Ok` taking no
+argument for it, and `try` on such a result as a statement.
+
+Done 2026-12-15, as the user decided: System exports `Done`, a record without fields
+(one static block), for `Result[Done, E]` and `return Ok(Done)`. `try e` alone is
+allowed when its value is a record without fields; any other value it drops is E0502,
+like an ignored call: `_ := try e` (the compiler's parser had 60, now written so). Falling
+off the end stays an error: `return Ok(Done)` is written; #184 reconsiders such a
+function as a procedure that can fail. A unit's own `Done` is now ambiguous with
+System's where both are visible. SPEC §4.8, §9.2; case check.try-statement.
 
 ### #182 A map literal argument isn't checked against each overload's parameter
 

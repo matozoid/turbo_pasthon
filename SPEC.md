@@ -727,7 +727,13 @@ type
     Err[E] = wrapper
         error: E
     Result[T, E] = Ok[T] | Err[E]
+
+    Done = record
 ```
+
+`Done` is what a `Result` holds when its routine has nothing to give but can fail:
+`function save(...): Result[Done, String]` ends with `return Ok(Done)`, and is called as a
+statement with `try save(...)` (§9.2).
 
 `Some`, `Ok` and `Err` are wrappers (§4.4): a `case` arm or an `is` names what they hold,
 `Some(v): use(v)`, `Err(e): writeln(e)`; built as records, `Some(3)`, `Err("no")`.
@@ -1524,6 +1530,9 @@ function largest[T: Ordered](xs: List[T]): Option[T]
 `try e`:
 - If `e: Result[T, E]`: on `Ok(v)` the value is `v`. On `Err(x)` the enclosing function immediately returns `Err(x)`, so the enclosing function must return `Result[_, E]` with the same `E`.
 - If `e: Option[T]`: on `Some(v)` the value is `v`. On `None` the function returns `None`, so it must return an `Option`.
+- `try e` may stand alone as a statement when its value is a record without fields, such
+  as `Done` (§4.8). Any other value it would drop is an error, as a call's is (`E0502`):
+  write `_ := try e`.
 
 Deferred statements run before the early return.
 
@@ -2708,7 +2717,7 @@ already has a lexical error are not reported.
 | `E0422` | decimals in a placeholder (`{x:0:2}`) on a value that isn't a real |
 | `E0423` | zero padding (`{x:02}`) on a value that isn't an integer |
 | `E0501` | function doesn't return on every path |
-| `E0502` | function result ignored (fix: `_ := `) |
+| `E0502` | function result, or the value of a `try` statement, ignored (fix: `_ := `) |
 | `E0503` | `return` without a value in a function, or with one elsewhere |
 | `E0504` | `break` / `continue` outside a loop |
 | `E0505` | `try` on a non-Option/Result, or in a function not returning a matching Option/Result |

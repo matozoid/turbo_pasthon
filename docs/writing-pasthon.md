@@ -93,6 +93,9 @@ reference; `pst query explain CODE` explains an error code.
   `case`, or `.get()` (which panics on `None`/`Err`). An `if` expression without `else`
   gives an `Option`: `let name := if found is Some(e) then e.name` is an
   `Option[String]`, and `if r is Ok(v) then v * 2` one without the error.
+- A routine that can fail but has nothing to give returns `Result[Done, E]` and ends with
+  `return Ok(Done)`; `try save(x)` alone calls it. `try` alone on any other value is
+  `E0502`, as an ignored call is: `_ := try f()`.
 
 ## Collections
 

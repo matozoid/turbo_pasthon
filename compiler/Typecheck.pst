@@ -2827,7 +2827,20 @@ procedure exprStmt(tc: ref TC, s: ExprStmt)
     let e := s.expr
     if e is Unary(u) then
         if u.op = "try" then
-            _ := expr(tc, e, noType())  { `try f()` alone: propagate the error, drop the value }
+            { `try f()` alone propagates the error; the value it drops can only be one that
+              says nothing, a record without fields such as `Done` (#177). }
+            let t := expr(tc, e, noType())
+            if known(t) and not hasError(t) and not fieldless(tc, t) then
+                fail(
+                    tc,
+                    exprSpan(e),
+                    "E0502",
+                    "the value of 'try' is ignored ({show(t)}); use it, or discard it with '_ := ...'",
+                    fixes: [Fix(
+                        description: "discard the value",
+                        edits: [Edit(span: point(s.span), text: "_ := ")],
+                    )],
+                )
             return
     let t := expr(tc, e, noType())
     if e is Call(c) then
@@ -2843,6 +2856,13 @@ procedure exprStmt(tc: ref TC, s: ExprStmt)
                     edits: [Edit(span: point(s.span), text: "_ := ")],
                 )],
             )
+
+{ Whether `t` is a record without fields, which has one value (`Done`, `None`). }
+function fieldless(tc: ref TC, t: Type): Boolean
+    if t is NamedT(n) then
+        let d := decl(tc.env, n.sym)
+        return d.kind = "record" and length(d.fields) = 0
+    return false
 
 procedure returnStmt(tc: ref TC, s: Return)
     if tc.inDefer then
