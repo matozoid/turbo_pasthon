@@ -6012,6 +6012,21 @@ function instruction(g: ref Em, c: Call, sym: ref Symbol, m: Match): Boolean
     var args: List[Expr] := []
     for sl in m.slots do
         add(var args, slotExpr(sl))
+    if u = "System" and n = "add" and length(args) = 2 and isList(typeOfExpr(g, args[0])) then
+        listAdd(g, args[0], value: args[1])
+        return true
+    if u = "System" and n = "append" and length(args) = 2 and isList(typeOfExpr(g, args[0])) then
+        coerce(g, args[1], want: typeOfExpr(g, args[0]))
+        if g.bad then
+            return true
+        save(g, typeOfExpr(g, args[0]))
+        address(g, args[0])
+        if g.bad then
+            return true
+        mov(a, Rdi, Rax)
+        pop(a, Rsi)
+        callRuntime(g, "rt_list_append")
+        return true
     if u = "Math" and length(args) = 1 then
         let t := typeOfExpr(g, c)
         let real := t = realT() and typeOfExpr(g, args[0]) = realT()
@@ -6397,6 +6412,24 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         mov(a, Rsi, Rax)
         pop(a, Rdi)
         callRuntime(g, "rt_from_bytes")
+    else if u = "C" and n = "bytesFromC" then
+        expr(g, args[0])
+        if g.bad then
+            return
+        push(a, Rax)
+        expr(g, args[1])
+        if g.bad then
+            return
+        push(a, Rax)
+        leaData(a, Rdi, label: listDesc(g, typeOfExpr(g, c)))
+        mov(a, Rsi, Rax)
+        callRuntime(g, "rt_list_new")
+        pop(a, Rdx)  { the count }
+        pop(a, Rsi)  { the bytes }
+        push(a, Rax)
+        lea(a, Rdi, Rax, disp: Elems)
+        ccall(g, "memcpy")
+        pop(a, Rax)
     else if u = "Env" and n = "argv" then
         loadGlobal(a, Rax, name: "args")
         addImm(a, Rax, value: 8)  { past argc }
@@ -6644,6 +6677,7 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_new": rtNew(g)
         "rt_list_new": rtListNew(g)
         "rt_list_resize": rtListResize(g)
+        "rt_list_append": rtListAppend(g)
         "rt_unique": rtUnique(g)
         "rt_eq": rtEq(g)
         "rt_hash": rtHash(g)
@@ -7001,6 +7035,106 @@ procedure rtListNew(g: ref Em)
     store(a, Rax, disp: Desc, src: Rcx)
     store(a, Rax, disp: Count, src: Rsi)
     store(a, Rax, disp: Cap, src: Rsi)
+    ret(a)
+
+{ `add(var xs, x)`: when the list is its variable's own and has room, `x` is stored after
+  its elements without a call; else `rt_list_resize` grows it first (#155, #158). `x`,
+  computed before the variable's place as for any `var` argument, is owned, and the list
+  takes it over. }
+procedure listAdd(g: ref Em, list: Expr, value: Expr)
+    let a := g.a
+    let elem := argsOf(typeOfExpr(g, list))[0]
+    coerce(g, value, want: elem)
+    if g.bad then
+        return
+    save(g, elem)
+    address(g, list)
+    if g.bad then
+        return
+    mov(a, Rdi, Rax)
+    pop(a, Rsi)
+    let l := labels(a, "add", 3)
+    let slow := l[0]
+    let put := l[1]
+    let done := l[2]
+    load(a, Rax, Rdi)
+    cmpMemImm(a, Rax, disp: Rc, value: 1)
+    jcc(a, "ne", label: slow)
+    load(a, Rcx, Rax, disp: Count)
+    cmpMem(a, Rcx, Rax, disp: Cap)
+    jcc(a, "ge", label: slow)
+    lea(a, Rdx, Rcx, disp: 1)
+    store(a, Rax, disp: Count, src: Rdx)
+    label(a, put)  { rcx is the new element's index, rax the list }
+    scale(a, Rcx, size: elemSize(g, elem))
+    add(a, Rcx, Rax)
+    storeElem(g, Rcx, disp: Elems, src: Rsi, t: elem)
+    jmp(a, done)
+    label(a, slow)  { shared, or full }
+    push(a, Rsi)
+    push(a, Rdi)
+    load(a, Rsi, Rax, disp: Count)
+    incR(a, Rsi)
+    callRuntime(g, "rt_list_resize")
+    pop(a, Rdi)
+    pop(a, Rsi)
+    load(a, Rax, Rdi)
+    load(a, Rcx, Rax, disp: Count)
+    decR(a, Rcx)
+    jmp(a, put)
+    label(a, done)
+
+{ rdi is the address of a variable holding a list; rsi a list of the same type, owned.
+  Adds the elements of rsi after those of the variable's list, grown once and copied with
+  `memcpy`, retaining them if they are counted, and releases rsi (`append`, #158). As rsi
+  is owned, a list appended to itself is shared while it grows, so it is copied first. }
+procedure rtListAppend(g: ref Em)
+    let a := g.a
+    let l := labels(a, "ap", 3)
+    let loop := l[0]
+    let done := l[1]
+    let counted := l[2]
+    let saved := [Rbx, R12, R13, R14, R15]
+    pushAll(a, saved)
+    mov(a, Rbx, Rdi)  { the variable }
+    mov(a, R12, Rsi)  { the list to append }
+    load(a, Rax, Rbx)
+    load(a, R13, Rax, disp: Count)  { the old count }
+    load(a, Rcx, R12, disp: Count)
+    lea(a, Rsi, R13, disp: 0)
+    add(a, Rsi, Rcx)
+    mov(a, Rdi, Rbx)
+    callRuntime(g, "rt_list_resize")
+    load(a, Rax, Rbx)
+    load(a, R14, Rax, disp: Desc)
+    load(a, R14, R14, disp: DSize)  { the element size }
+    mov(a, Rdi, R13)
+    imul(a, Rdi, R14)
+    add(a, Rdi, Rax)
+    addImm(a, Rdi, value: Elems)
+    lea(a, Rsi, R12, disp: Elems)
+    load(a, Rdx, R12, disp: Count)
+    imul(a, Rdx, R14)
+    ccall(g, "memcpy")
+    load(a, Rax, Rbx)
+    load(a, Rdx, Rax, disp: Desc)
+    cmpMemImm(a, Rdx, disp: DKinds, value: Managed)
+    jcc(a, "ne", label: done)
+    label(a, counted)
+    xor32(a, R15, R15)
+    label(a, loop)  { retain each copied element }
+    cmpMem(a, R15, R12, disp: Count)
+    jcc(a, "ge", label: done)
+    mov(a, Rax, R15)
+    shlImm(a, Rax, n: 3)
+    add(a, Rax, R12)
+    load(a, Rax, Rax, disp: Elems)
+    retain(g)
+    incR(a, R15)
+    jmp(a, loop)
+    label(a, done)
+    release(g, R12)
+    popAll(a, saved)
     ret(a)
 
 { rdi is the address of a variable holding a list; rsi a length (not negative). Makes the

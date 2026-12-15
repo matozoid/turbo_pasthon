@@ -624,9 +624,17 @@ passing produce logically independent copies. They are implemented as refcounted
 with **copy-on-write**, so copies are O(1) until mutated.
 
 A `List` is one block holding its length, its capacity and its elements; the compiler
-provides only that block, indexing, `length` and an internal `resize`. `add`, `insert`,
-`remove`, `removeLast`, `concat`, `sort` and `in` are ordinary Pasthon routines in System,
-built on those. Growing at least doubles the capacity, so `add` is amortized O(1).
+provides only that block, indexing, `length` and an internal `resize`. `add`, `append`,
+`insert`, `remove`, `removeLast`, `concat`, `sort` and `in` are ordinary Pasthon routines in
+System, built on those; the compiler writes `add` and `append` in place where they are
+called, so adding to a list that is its variable's own and has room is a store, not a
+call. Growing at least doubles the capacity, so `add` is amortized O(1). (Growing by
+half instead measured the same, in time and in memory: on Linux, `realloc` grows a large
+block in place.)
+
+- `append(var xs, ys)` adds the elements of `ys` after those of `xs`, in place, copying
+  each once: building a list from parts, where `xs := concat(xs, ys)` copies `xs` each
+  time.
 
 - `insert(var xs, index, x)` puts `x` at `index` (`0 <= index <= length(xs)`, else `P0001`),
   moving the elements from there up.
@@ -1198,6 +1206,9 @@ Every call that may mutate an argument shows `var` at that argument.
   function max[T: Ordered](a, b: T): T
   max(x, y)                           { ok: a and b are grouped, so interchangeable }
   ```
+- A `var` parameter and one that isn't need no names between them, as the `var` at the
+  call tells them apart: `append(var parts, chunk)` for
+  `append[T](var xs: List[T], ys: List[T])`.
 - An argument that is a variable with the parameter's name counts as named: for
   `vec2(x: Real, y: Real)`, `vec2(x, y)` needs no `y: y`, while `vec2(y, x)`
   is still `E0530`. Any other expression in that place needs the name.
@@ -1723,7 +1734,8 @@ external "libm.so.6"
       return Some(fromCString(p))
   ```
 - `fromCBytes(p: Pointer, count: Integer): String` copies `count` bytes, which may include
-  NULs, decoding them the same way.
+  NULs, decoding them the same way. `bytesFromC(p: Pointer, count: Integer): List[Byte]`
+  copies them into a list as they are.
   Planned, not in v0.1: decoding other encodings (Latin-1 and other 8-bit code pages,
   where bytes 0x80–0xFF are characters), as a parameter or a separate function.
 - A program ends through libc's `exit`, so output C buffered with `stdio` is written. It is
@@ -2004,7 +2016,7 @@ test "largest of empty list is None"
 
 | Unit | Contents |
 |---|---|
-| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
+| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `append`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
 | `IO` | the console: `write`, `writeln` (standard output), `writeErr`, `writelnErr` (standard error), `readln(): Option[String]`, `read(count): Option[String]` (exactly `count` bytes, `None` if the input ends first). Written in Pasthon on libc's `read` and the runtime's writes |
 | `Files` | files and directories. Files: `open` (reading), `create(path, mode := $1A4)` (octal 644) (writing; creates or empties), `close`, `readAll`, `readAllBytes`, `writeAll`, `writeBytes`, `writeRaw(f, data, count)` (bytes that C gave); a `File` closes when its last reference goes away. Directories: `currentDir(): String`, `changeDir(path)`, `realPath(path): Result[String, String]` (absolute, with symbolic links, `.` and `..` resolved), `isFile(path): Boolean` (a regular file, following symbolic links), `isDir(path): Boolean`, `fileInfo(path): Result[FileInfo, String]` (`kind`: `RegularFile`, `Directory`, `SymbolicLink` or `Other`, of the link itself and not of what it points to; `size` in bytes; `modified`, an `Instant`), `listDir(path): Result[List[String], String]` (the entry names, without `.` and `..`, in no particular order), `tempDir(): Result[String, String]` (a new private directory under `TMPDIR`, or `/tmp`), `makeDir(path, mode := $1ED)` (octal 755), `removeFile(path)` and `removeDir(path)` (an empty directory). What can fail returns `Result[_, String]` with C's error message. Written in Pasthon on libc (`open`, `read`, `write`, `close`, `getcwd`, `chdir`, `realpath`, `stat`, `mkdtemp`, `mkdir`, `unlink`, `rmdir`, `opendir`, `readdir`) |
 | `Env` | what the program was started with: `args(): List[String]` (without the program name), `env(name): Option[String]`, `programPath(): String` (the running executable, from `/proc/self/exe`). `args` reads `argv`, which the program's entry point keeps in a writable word after the GOT (§15.2). To end the program, `halt` |
@@ -2017,7 +2029,7 @@ test "largest of empty list is None"
 | `Collections` | `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `m[k] := v`, `get` (`Option[V]`), `getOr`, `k in m`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n); a two-level B-tree (chunks of up to 128 entries), so `m[k] := v` and `remove` are O(log n + 128); also `first`/`last` entries, `for k in m`, entries `entriesFrom`/`entriesBelow`/`entriesUpTo`/`entriesBetween` (lo ≤ k < hi), and `=` and `hash` by contents. `SortedSet[T: Ordered]`: `sortedSet()`, `add`, `remove`, `in`, `length`, `first`, `last`, `for x in s`, `elementsFrom`/`elementsBelow`/`elementsUpTo`/`elementsBetween`, `toList`, `toString`, `=` and `hash`. On a sorted `List`: `binarySearch(xs, x)` (`Option[Integer]`), `lowerBound`, `upperBound`. Written in Pasthon |
 | `Random` | pseudo-random numbers from a `Generator` value (xoshiro256**, seeded through SplitMix64; not cryptographic): `generator(seed)` (the same seed gives the same numbers), `generator()` (seeded from `getrandom`), `random(var g, n)` (0 to `n` - 1, unbiased), `random(var g)` (a `Real` from 0 up to 1), `nextBits(var g)` (a `UInt64`), `randomFrom(var g, xs)`, `shuffle(var g, var xs)`; `randomBytes(count)`, straight from `getrandom`, for secrets. Written in Pasthon |
 | `Threads` | reserved for §11.2; not in v0.1 |
-| `C` | C interop types, `toCString`, `fromCString`, `fromCBytes`, `isNull`, `addr`, `cast`, and `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p): ref T`, to give a box to C as a callback's user data and have it back in the callback (the pointer doesn't count as a reference: the program keeps the box as long as C may call with it) |
+| `C` | C interop types, `toCString`, `fromCString`, `fromCBytes`, `bytesFromC`, `isNull`, `addr`, `cast`, and `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p): ref T`, to give a box to C as a callback's user data and have it back in the callback (the pointer doesn't count as a reference: the program keeps the box as long as C may call with it) |
 | `Sources` | one wait for everything a program waits on: a `Source` is descriptors to read or write and a time; `wait(sources): List[Integer]` blocks until at least one is ready and gives the positions of those that are (one `poll`; a signal doesn't end it; `[]` at once if none waits for anything). `after(milliseconds)`, and for libraries `readable(fds)`, `writable(fds)`, `within(s, milliseconds)`, `anyOf(sources)`, `nothing()`, `isNothing(s)`. Libraries give their own (`Gtk.source(ui)`, `Curl.source(net)`), made anew for each wait; their `poll` never blocks. Written in Pasthon on libc |
 | `Encoding` | Base64 (RFC 4648): `toBase64`/`toBase64Url(data or string, padded := true)`, `fromBase64`/`fromBase64Url` (padding optional); hex: `toHex(data, upper := false)`, `fromHex`; percent-encoding: `percentEncode(s, keep := "")` (RFC 3986 unreserved characters stay), `percentDecode`; form data (`application/x-www-form-urlencoded`, space as `+`): `formEncode` of a string or of `List[Entry[String, String]]`, `formDecode`, `formFields`; and as the WHATWG URL Standard reads them, never failing (a `%` without two hex digits stays, bytes that aren't UTF-8 become U+FFFD): `lenientPercentDecode`, `lenientFormDecode`, `lenientFormFields`; strict UTF-8 `fromUtf8(bytes)`; UTF-16: `toUtf16`/`fromUtf16` (`List[UInt16]`), `toUtf16Le`/`toUtf16Be`/`fromUtf16Le`/`fromUtf16Be` (bytes; surrogate pairs; a BOM is kept as U+FEFF). Bytes are `List[Byte]`; decoding returns `Result[_, String]` naming the first bad offset or index. Written in Pasthon |
 | `Hashes` | checksums and non-cryptographic hashes of a `List[Byte]` or a `String` (its UTF-8): `crc32` (IEEE, as zlib and PNG), `adler32` (`UInt32`), `fnv1a64`, `xxHash64(data, seed := 0)` (`UInt64`), `sha1`, `sha256` (`List[Byte]`), `sha1Hex`, `sha256Hex`; each also as a value taking data in parts: `crc32()` ... `sha256()` (without data), `update(var h, data)`, then `value(h)` or `digest(h)` (the SHAs), which leave `h` going. Not for secrets (passwords, keys, signatures). Written in Pasthon |

@@ -787,31 +787,6 @@ relative to the unit, and the file counts as part of the unit when deciding what
 build again. (First decided as `fileText` and `fileBytes` functions; changed the same
 day.)
 
-### #155 `add` to a list costs five times an element write
-
-code generator, runtime · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
-
-Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`, 10 million
-rounds), where the empty loop, which adds to a total, is 11:
-
-| body | instructions |
-|---|---|
-| `ys[i and 1023] := i` | 24 |
-| `add(var ys, i)`, `ys` growing to 10 million | 117 |
-| `add(var ys, j)`, a new list for every 16, with its making and freeing | 152 |
-
-`System.add` is `resize(var xs, n + 1)` and then `xs[n] := x`. Of the 117, 32% is
-`rt_list_resize`, 29% `add` itself, 16% `rt_release` and 13% libc's `memset`, called to
-clear one element that is written right after. In the parser generator it was the
-second or third thing in every profile: building Lua's lexer spent 47% of its time in
-`add[Integer]`, what it calls included, and parsing Lua 14%.
-
-Suggested: a fast path in `add`. When the list is unshared and has room, write the
-element behind the last one and raise the length; no clearing, and nothing to release,
-as there was no element. Only the other cases call the runtime, which then needn't clear
-the element that `add` fills either. `for ... do x` as an expression may gain from the
-same path.
-
 ### #156 `any(iter(xs), ...)` costs nine times the loop it stands for
 
 code generator, library · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
@@ -836,66 +811,6 @@ tells the reader. Suggested, the simplest first:
   `for` is the fast one: `any(xs, e => e.low >= 5)`. It is also shorter to write.
 - A `for` over `iter(xs)` in a generic routine, with `I` a `ListIter`, compiled as the
   `for` over a list that it is. All routines that take iterators would gain.
-
-### #158 `List`: appending a whole list, and what `add` costs per byte
-
-runtime · library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
-
-There is no way to append a list to another one in place. `xs := concat(xs, ys)` copies
-`xs` every time, so building a file from parts that way is quadratic, and a loop with
-`add` pays for every byte: `add` calls `rt_list_resize`, which grows by one element and
-clears it, and then stores `x`. `Files.readAllBytes` is such a loop too.
-
-50 million bytes, `user` time less that of making the source list, checked and
-`--unchecked` (C: `gcc -O1`):
-
-| | checked | `--unchecked` | C |
-|---|---|---|---|
-| `for b in source do add(var out, b)` | 0.9 s | 0.7 s | 0.07 s |
-| `readAllBytes` of a file of that size | 0.9 s | 0.8 s | |
-| `concat(source, source)`, 100 million | 0.3 s | 0.15 s | 0.04 s |
-| the source: `for i := 1 to count do 7` | 0.77 s | 0.65 s | 0.01 s |
-
-In batchpad, writing a preview picture of 6.6 million pixels is 0.9 s, 58% of it in
-`System.add[Byte]` and what it calls (68% for a BMP); the Nim version takes 0.5 s.
-
-Suggested, the simplest first:
-
-- `append(var xs, ys: List[T])` in `System`: one resize that keeps the spare room `add`
-  relies on, and a `memcpy` when `T` holds no references. `concat` can use the same copy.
-- `readAllBytes` resizing once and copying the buffer (and `Zlib`'s `append`, the same
-  loop over C memory).
-- `add` storing straight into spare room, and calling the runtime only to grow.
-- A comprehension over a range has a known length: resize once, then store.
-
-Decided 2026-12-15, by the user: now, with #159, and feeding #138's List measurements:
-a capacity, growth by a factor, and appending a list in place. Before choosing, a wide
-evaluation of the algorithms: growth factors and what other languages' lists use (Java's
-`ArrayList`, Go's slices, Rust's `Vec`, Nim's `seq`, CPython's list), with measurements.
-
-### #159 `Json.toString` copies the text once per level
-
-library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
-
-`toString` of an array or object joins the texts of its items, which were joined from
-their items, so every character is copied (and counted, in `rt_utf8_len`) once for each
-level it is in. `quote` also makes a `String` of every character, for keys too. A file of
-4.3 MB with 160,000 objects `{"code":12,"color":3}`, four levels deep (`--unchecked`,
-less the time of parsing it):
-
-| | time | instructions |
-|---|---|---|
-| `toString(j)` | 0.81 s | 3.65 billion |
-| the same with one list of parts | 0.19 s | 1.13 billion |
-| Nim's `$` | 0.08 s | |
-
-The second line is a trial outside the library, with the same text as a result: a
-procedure `put(var parts: List[String], j: JValue)` that adds the pieces of every level to
-one list, which is joined once at the end, and that adds a string between two quotes as it
-is when no character in it needs an escape. `quote` could have that second part as well,
-and for strings that do need escapes add the stretches between them, not characters.
-
-Decided 2026-12-15, by the user: now, with #158: one list of parts for the whole text.
 
 ### #161 `Xml`: no way to read a text that breaks a rule of XML
 
@@ -1167,6 +1082,94 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #159 `Json.toString` copies the text once per level
+
+library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
+
+`toString` of an array or object joins the texts of its items, which were joined from
+their items, so every character is copied (and counted, in `rt_utf8_len`) once for each
+level it is in. `quote` also makes a `String` of every character, for keys too. A file of
+4.3 MB with 160,000 objects `{"code":12,"color":3}`, four levels deep (`--unchecked`,
+less the time of parsing it):
+
+| | time | instructions |
+|---|---|---|
+| `toString(j)` | 0.81 s | 3.65 billion |
+| the same with one list of parts | 0.19 s | 1.13 billion |
+| Nim's `$` | 0.08 s | |
+
+The second line is a trial outside the library, with the same text as a result: a
+procedure `put(var parts: List[String], j: JValue)` that adds the pieces of every level to
+one list, which is joined once at the end, and that adds a string between two quotes as it
+is when no character in it needs an escape. `quote` could have that second part as well,
+and for strings that do need escapes add the stretches between them, not characters.
+
+Decided 2026-12-15, by the user: now, with #158: one list of parts for the whole text.
+Done 2026-12-15: `toString` adds every piece to one list, joined once, and a string with nothing to escape is added whole. A 3.5 MB file of 160,000 objects four levels deep: 548 ms to 311 ms, 4.1 to 2.5 billion instructions; deeper documents, as batchpad's, gain more. What is left is mostly releasing the parts and `join`.
+
+### #158 `List`: appending a whole list, and what `add` costs per byte
+
+runtime · library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
+
+There is no way to append a list to another one in place. `xs := concat(xs, ys)` copies
+`xs` every time, so building a file from parts that way is quadratic, and a loop with
+`add` pays for every byte: `add` calls `rt_list_resize`, which grows by one element and
+clears it, and then stores `x`. `Files.readAllBytes` is such a loop too.
+
+50 million bytes, `user` time less that of making the source list, checked and
+`--unchecked` (C: `gcc -O1`):
+
+| | checked | `--unchecked` | C |
+|---|---|---|---|
+| `for b in source do add(var out, b)` | 0.9 s | 0.7 s | 0.07 s |
+| `readAllBytes` of a file of that size | 0.9 s | 0.8 s | |
+| `concat(source, source)`, 100 million | 0.3 s | 0.15 s | 0.04 s |
+| the source: `for i := 1 to count do 7` | 0.77 s | 0.65 s | 0.01 s |
+
+In batchpad, writing a preview picture of 6.6 million pixels is 0.9 s, 58% of it in
+`System.add[Byte]` and what it calls (68% for a BMP); the Nim version takes 0.5 s.
+
+Suggested, the simplest first:
+
+- `append(var xs, ys: List[T])` in `System`: one resize that keeps the spare room `add`
+  relies on, and a `memcpy` when `T` holds no references. `concat` can use the same copy.
+- `readAllBytes` resizing once and copying the buffer (and `Zlib`'s `append`, the same
+  loop over C memory).
+- `add` storing straight into spare room, and calling the runtime only to grow.
+- A comprehension over a range has a known length: resize once, then store.
+
+Decided 2026-12-15, by the user: now, with #159, and feeding #138's List measurements:
+a capacity, growth by a factor, and appending a list in place. Before choosing, a wide
+evaluation of the algorithms: growth factors and what other languages' lists use (Java's
+`ArrayList`, Go's slices, Rust's `Vec`, Nim's `seq`, CPython's list), with measurements.
+Done 2026-12-15: `append(var xs, ys)` in System, written in place by the compiler as `rt_list_append`: the list grows once and the elements are copied with `memcpy`, retained only when they are counted. `add` gained #155's fast path. `C.bytesFromC(p, count): List[Byte]` copies C memory into a list with one `memcpy` (Zlib uses it; `Files.readAllBytes` can once the seed has it). Measured: 100,000 parts of 500 bytes appended in 0.04 s (was 0.19 s; CPython's bytearray 0.064 s). Growth, surveyed: Java 1.5x from 10, CPython about 1.125x, Nim 2x to 32 KiB then 1.5x, libstdc++ 2x; in Pasthon 1.5x and 2x measured the same in time and memory, as glibc's `realloc` grows a large block in place, so doubling stays. Also: a `var` parameter and one that isn't need no names between them (E0530, SPEC §6.4).
+
+### #155 `add` to a list costs five times an element write
+
+code generator, runtime · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`, 10 million
+rounds), where the empty loop, which adds to a total, is 11:
+
+| body | instructions |
+|---|---|
+| `ys[i and 1023] := i` | 24 |
+| `add(var ys, i)`, `ys` growing to 10 million | 117 |
+| `add(var ys, j)`, a new list for every 16, with its making and freeing | 152 |
+
+`System.add` is `resize(var xs, n + 1)` and then `xs[n] := x`. Of the 117, 32% is
+`rt_list_resize`, 29% `add` itself, 16% `rt_release` and 13% libc's `memset`, called to
+clear one element that is written right after. In the parser generator it was the
+second or third thing in every profile: building Lua's lexer spent 47% of its time in
+`add[Integer]`, what it calls included, and parsing Lua 14%.
+
+Suggested: a fast path in `add`. When the list is unshared and has room, write the
+element behind the last one and raise the length; no clearing, and nothing to release,
+as there was no element. Only the other cases call the runtime, which then needn't clear
+the element that `add` fills either. `for ... do x` as an expression may gain from the
+same path.
+Done 2026-12-15: the suggested fast path, written in place by the compiler where `add` is called (SPEC §4.6): a list that is its variable's own and has room gets the element stored behind the last one and its count raised; only a shared or full one calls `rt_list_resize`. `add(var ys, i)` growing to 10 million went from 117 instructions an iteration to 24 (0.22 s to 0.10 s; C at -O1 0.08 s, Nim 0.33 s).
 
 ### #177 No type for "nothing", so a routine that can fail but gives nothing has no `Result`
 
