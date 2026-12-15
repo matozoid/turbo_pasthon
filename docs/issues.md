@@ -565,32 +565,6 @@ straight into `Ast` by the generated code (actions as hooks), a cheaper first pa
 broken input, and a way for the compiler to keep one cache (#165 is how it can be done
 today, and shouldn't be).
 
-### #146 `Prompts`: questions in a terminal
-
-library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
-
-`Terminal` has styles, the cursor, raw mode and keys, and `IO.readln` reads a line. A
-command-line program asks more than that, and each program would write it anew.
-Beeldvangst uses questionary for it (what it shows with rich is #149). A unit `Prompts`,
-written in Pasthon on `Terminal`:
-
-- `ask(prompt)`: a line with editing (arrows, Home, End, Backspace, Delete, pasted text,
-  characters of any width), a default, and a check that says why an answer is refused.
-- `askSecret(prompt)`: the same without echo, for a password. Nothing in std reads
-  without echo today except raw mode's single keys.
-- `choose(prompt, options)`: one of a list, with the arrows and Enter; and
-  `chooseSeveral`, with Space to tick, a filter typed in, and a list longer than the
-  screen scrolling. Beeldvangst ticks the channels to download among all the user's.
-- `confirm(prompt)`: yes or no.
-- Each gives `None` on Ctrl-C or the end of input, puts the terminal back as it was,
-  and reads plain lines when standard input isn't a terminal, so a script can answer.
-  The keys come through `wait` (#32), so a program can go on with its network while it
-  asks; `Terminal.readKey` has a timeout but no source.
-
-Decided 2026-12-15, by the user: built, in `lib/`, not std. Written in Pasthon on
-`Terminal`: libedit and readline edit a line with history but have no choosing from a
-list, and ncurses' menus take the whole screen. Uses #149's `displayWidth`.
-
 ### #148 `Env`: the user's directories
 
 library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
@@ -1070,6 +1044,34 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #146 `Prompts`: questions in a terminal
+
+library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+`Terminal` has styles, the cursor, raw mode and keys, and `IO.readln` reads a line. A
+command-line program asks more than that, and each program would write it anew.
+Beeldvangst uses questionary for it (what it shows with rich is #149). A unit `Prompts`,
+written in Pasthon on `Terminal`:
+
+- `ask(prompt)`: a line with editing (arrows, Home, End, Backspace, Delete, pasted text,
+  characters of any width), a default, and a check that says why an answer is refused.
+- `askSecret(prompt)`: the same without echo, for a password. Nothing in std reads
+  without echo today except raw mode's single keys.
+- `choose(prompt, options)`: one of a list, with the arrows and Enter; and
+  `chooseSeveral`, with Space to tick, a filter typed in, and a list longer than the
+  screen scrolling. Beeldvangst ticks the channels to download among all the user's.
+- `confirm(prompt)`: yes or no.
+- Each gives `None` on Ctrl-C or the end of input, puts the terminal back as it was,
+  and reads plain lines when standard input isn't a terminal, so a script can answer.
+  The keys come through `wait` (#32), so a program can go on with its network while it
+  asks; `Terminal.readKey` has a timeout but no source.
+
+Decided 2026-12-15, by the user: built, in `lib/`, not std. Written in Pasthon on
+`Terminal`: libedit and readline edit a line with history but have no choosing from a
+list, and ncurses' menus take the whole screen. Uses #149's `displayWidth`.
+
+Done 2026-12-16: unit `Prompts` in `lib/prompts`, written in Pasthon on `Terminal` and `TextWidth`: `ask`, `askSecret`, `choose`, `chooseSeveral`, `confirm`, each blocking, and `asking`, `askingSecret`, `choosing`, `choosingSeveral`, `confirming` giving a `ref Prompt` to drive with `source`, `step` and `finished` beside other sources, its answer from `answer`, `choice`, `choices` or `confirmed`. Drawn on standard error, so standard output can go to a pipe; lines edited by grapheme cluster with readline's keys, a default shown dimmed, a check's reason shown under the line; lists filtered by what is typed and scrolled. `None` on Ctrl-C, Escape, Ctrl-D on an empty line or the end of the input; raw mode left and the cursor shown on every way out, a `Prompt` dropped early too. Off a terminal each reads a line (an option's text or number, several separated by commas, y/yes/n/no). `Terminal.source(r)` added for `wait`. The editing, the lists and the frames are pure and tested in the unit; case `lib.prompts` answers from a pipe, a release build under valgrind.
 
 ### #145 Signals as a source: ending cleanly on SIGTERM and Ctrl-C
 
