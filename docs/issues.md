@@ -686,6 +686,28 @@ To decide:
   release build with frames and symbols, as Visual Studio's profiling of a release
   build), or goes with release builds keeping their symbols.
 
+Decided (the user, 2026-12-15), after Visual Studio's Debug and Release configurations, and
+so that an agent (or a person) ends up with the right build without having to remember it:
+- *Two commands.* `pst build` makes a debug build, as `run` and `test` do; `pst release`
+  makes the build to hand out, with `build`'s arguments. Making something to ship is a
+  command of its own, which `pst help` and the docs list next to `build`. `--unchecked`
+  goes.
+- *Visible.* `pst build` ends its output with a line saying it made a debug build and that
+  `pst release` makes the one to hand out: agents read command output when they decide.
+  docs/writing-pasthon.md, which agents read first, and SPEC §15 say to ship and to
+  benchmark only release builds; the release workflow and did's and tweedehands-zoeker's
+  builds use `pst release`.
+- *What release drops:* what `--unchecked` drops today (overflow, subrange and contract
+  checks, the leak report, the quarantine of freed blocks); `assert`, bounds, division by
+  zero and null checks stay.
+- *Profiling and testing.* A release build keeps its symbol table, as Visual Studio's
+  Release writes its symbols. `--profile` only adds the frames, and is refused on a debug
+  build, so that a profile is never of the wrong build. CI runs the unit tests and the
+  examples in both builds; the release workflow builds with `pst release`.
+
+Still open: how `pst test` and tests/Run.pst run in a release build for CI (a `--release`
+on `test` only, or `pst release` building the test binary).
+
 ### #175 Resource records as values
 
 language · design · low priority · reported 2026-12-15, split from #174
