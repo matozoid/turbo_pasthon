@@ -387,21 +387,6 @@ SHA-256 of videos of several gigabytes, and `Files` reads a piece only into a `P
 (`readRaw`). The least it needs: `readBytes(f, count): Result[List[Byte], String]`,
 which `Hashes`' `update` then takes piece by piece.
 
-### #94 Translation and locales
-
-library · request · high priority · reported 2026-12-08
-
-Programs show English text, and numbers and dates as `toString` writes them. Free Pascal
-has `gettext` for translated strings and `FormatSettings` for the locale's way of writing
-numbers and dates. Wait for a program with users in another language.
-
-did is now such a program (2026-12-15): its issues #76 and #109 need the locale's way of
-writing numbers, its plural rules, and its date, month, weekday and relative-time patterns
-(iD uses `Intl`). Decided (the user): wrap ICU (`libicui18n`/`libicuuc`): `unum` for
-numbers, `uplrules` for plurals, `udat`/`ureldatefmt` for dates and relative times,
-`uloc` for likely subtags. ICU's C symbols carry its version (`unum_open_74`), so the
-binding names the version the distribution has.
-
 ### #95 Text in other encodings
 
 library · request · low priority · reported 2026-12-08
@@ -688,6 +673,22 @@ paragraphs, lists as bullets, and everything else (scripts, styles, attributes)
 dropped, as `Markdown.toPango` does for Markdown: `Html.toPango(html)`.
 
 ## Closed
+
+### #94 Translation and locales
+
+library · request · high priority · reported 2026-12-08 · fixed in COMMIT
+
+Programs show English text, and numbers and dates as `toString` writes them. Free Pascal
+has `gettext` for translated strings and `FormatSettings` for the locale's way of writing
+numbers and dates. Wait for a program with users in another language.
+
+did is now such a program (2026-12-15): its issues #76 and #109 need the locale's way of
+writing numbers, its plural rules, and its date, month, weekday and relative-time patterns
+(iD uses `Intl`). Decided (the user): wrap ICU (`libicui18n`/`libicuuc`): `unum` for
+numbers, `uplrules` for plurals, `udat`/`ureldatefmt` for dates and relative times,
+`uloc` for likely subtags. ICU's C symbols carry its version (`unum_open_74`), so the
+binding names the version the distribution has.
+lib/icu/Intl.pst over ICU 74: `formatNumber`, `formatInteger`, `parseNumber` (unum), `pluralCategory` (uplrules), `formatDate` from a TR 35 skeleton in a `Zone` or for a `LocalDate` (udatpg + udat), `formatRelative` (ureldatefmt, with `numeric` and `style`), `languageName` (uldn), `maximize` (likely subtags). CI installs libicu74. Translated strings (`gettext`) are not part of it: did brings iD's own translations, and no program asks for a catalog format.
 
 ### #171 `Gtk`: a translucent tint over a widget's theme background
 

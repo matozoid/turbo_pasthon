@@ -1,0 +1,605 @@
+unit Intl
+
+{ How a language and region (a locale, given as a BCP 47 tag: `de`, `pt-BR`, `zh-Hant-TW`)
+  write numbers, dates and times, by ICU 74 (`libicui18n.so.74`, `libicuuc.so.74`) and the
+  CLDR data in it, after JavaScript's `Intl`: `formatNumber` and `parseNumber`
+  (`NumberFormat`), `pluralCategory` (`PluralRules`), `formatDate` (`DateTimeFormat`, from a
+  skeleton such as `yMMMd`), `formatRelative` (`RelativeTimeFormat`), `languageName`
+  (`DisplayNames`) and `maximize` (`Locale.maximize`, CLDR's likely subtags). A locale ICU
+  doesn't know is written as its nearest one, or as the root locale's. ICU's C functions
+  carry its version in their names (`unum_open_74`); this unit names the version
+  the distribution has. }
+
+uses C, LibC, Strings, Time, Clock
+
+type
+    { The unit of a relative time. }
+    export TimeUnit = (Year, Quarter, Month, Week, Day, Hour, Minute, Second)
+
+    { How long a relative time is written: in full (`in 3 Stunden`), shortened (`in 3 Std.`)
+      or as short as the locale has it. }
+    export RelativeStyle = (Long, Short, Narrow)
+
+    { UTF-16 text in C memory, from `malloc`, and its length in code units. }
+    Utf16 = record
+        text: Pointer
+        length: Integer
+
+external "libicuuc.so.74"
+    function uStrFromUtf8(
+        dest: Pointer,
+        capacity: CInt,
+        length: Ptr[CInt],
+        source: Pointer,
+        sourceLength: CInt,
+        status: Ptr[CInt],
+    ): Pointer name "u_strFromUTF8_74"
+    function uStrToUtf8(
+        dest: Pointer,
+        capacity: CInt,
+        length: Ptr[CInt],
+        source: Pointer,
+        sourceLength: CInt,
+        status: Ptr[CInt],
+    ): Pointer name "u_strToUTF8_74"
+    function ulocForLanguageTag(
+        tag: CString,
+        id: Pointer,
+        capacity: CInt,
+        parsed: Ptr[CInt],
+        status: Ptr[CInt],
+    ): CInt name "uloc_forLanguageTag_74"
+    function ulocToLanguageTag(
+        id: CString,
+        tag: Pointer,
+        capacity: CInt,
+        strict: Int8,
+        status: Ptr[CInt],
+    ): CInt name "uloc_toLanguageTag_74"
+    function ulocAddLikelySubtags(
+        id: CString,
+        maximized: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt name "uloc_addLikelySubtags_74"
+
+external "libicui18n.so.74"
+    function unumOpen(
+        style: CInt,
+        pattern: Pointer,
+        patternLength: CInt,
+        locale: CString,
+        parseError: Pointer,
+        status: Ptr[CInt],
+    ): Pointer name "unum_open_74"
+    procedure unumSetAttribute(format: Pointer, attribute, value: CInt) name "unum_setAttribute_74"
+    function unumFormatDouble(
+        format: Pointer,
+        x: Real,
+        result: Pointer,
+        capacity: CInt,
+        position: Pointer,
+        status: Ptr[CInt],
+    ): CInt name "unum_formatDouble_74"
+    function unumFormatInt64(
+        format: Pointer,
+        n: Int64,
+        result: Pointer,
+        capacity: CInt,
+        position: Pointer,
+        status: Ptr[CInt],
+    ): CInt name "unum_formatInt64_74"
+    function unumParseDouble(
+        format: Pointer,
+        text: Pointer,
+        length: CInt,
+        position: Ptr[CInt],
+        status: Ptr[CInt],
+    ): Real name "unum_parseDouble_74"
+    procedure unumClose(format: Pointer) name "unum_close_74"
+    function uplrulesOpen(locale: CString, status: Ptr[CInt]): Pointer name "uplrules_open_74"
+    function uplrulesSelect(
+        rules: Pointer,
+        x: Real,
+        keyword: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt name "uplrules_select_74"
+    procedure uplrulesClose(rules: Pointer) name "uplrules_close_74"
+    function udatpgOpen(locale: CString, status: Ptr[CInt]): Pointer name "udatpg_open_74"
+    function udatpgGetBestPattern(
+        generator: Pointer,
+        skeleton: Pointer,
+        length: CInt,
+        pattern: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt name "udatpg_getBestPattern_74"
+    procedure udatpgClose(generator: Pointer) name "udatpg_close_74"
+    function udatOpen(
+        timeStyle: CInt,
+        dateStyle: CInt,
+        locale: CString,
+        zone: Pointer,
+        zoneLength: CInt,
+        pattern: Pointer,
+        patternLength: CInt,
+        status: Ptr[CInt],
+    ): Pointer name "udat_open_74"
+    function udatFormat(
+        format: Pointer,
+        milliseconds: Real,
+        result: Pointer,
+        capacity: CInt,
+        position: Pointer,
+        status: Ptr[CInt],
+    ): CInt name "udat_format_74"
+    procedure udatClose(format: Pointer) name "udat_close_74"
+    function ureldatefmtOpen(
+        locale: CString,
+        numberFormat: Pointer,
+        width: CInt,
+        capitalization: CInt,
+        status: Ptr[CInt],
+    ): Pointer name "ureldatefmt_open_74"
+    function ureldatefmtFormat(
+        formatter: Pointer,
+        offset: Real,
+        timeUnit: CInt,
+        result: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt name "ureldatefmt_format_74"
+    function ureldatefmtFormatNumeric(
+        formatter: Pointer,
+        offset: Real,
+        timeUnit: CInt,
+        result: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt name "ureldatefmt_formatNumeric_74"
+    procedure ureldatefmtClose(formatter: Pointer) name "ureldatefmt_close_74"
+    function uldnOpen(
+        locale: CString,
+        dialects: CInt,
+        status: Ptr[CInt],
+    ): Pointer name "uldn_open_74"
+    function uldnLocaleDisplayName(
+        names: Pointer,
+        locale: CString,
+        result: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt name "uldn_localeDisplayName_74"
+    procedure uldnClose(names: Pointer) name "uldn_close_74"
+
+const
+    { UErrorCode: U_BUFFER_OVERFLOW_ERROR; above 0 is an error, below it a warning }
+    BufferOverflow = 15
+    { UNumberFormatStyle UNUM_DECIMAL, UNumberFormatAttribute's grouping and fraction digits }
+    Decimal = 1
+    GroupingUsed = 1
+    MaxFractionDigits = 6
+    MinFractionDigits = 7
+    { UDateFormatStyle UDAT_PATTERN }
+    PatternStyle = -2
+    { UDisplayContext UDISPCTX_CAPITALIZATION_NONE }
+    NoCapitalization = $100
+
+{ ------------------------------------------------------------------ numbers }
+
+{ `x` as `locale` writes it, with its digits, decimal sign and grouping (`1,234.5`,
+  `1.234,5`, `١٬٢٣٤٫٥`), from `minFractionDigits` to `maxFractionDigits` digits after the
+  decimal sign, as JavaScript's `toLocaleString`. }
+export unsafe function formatNumber(
+    locale: String,
+    x: Real,
+    minFractionDigits: Integer := 0,
+    maxFractionDigits: Integer := 3,
+    grouping: Boolean := true,
+): String
+    let f := numberFormat(
+        locale,
+        minFractionDigits,
+        maxFractionDigits: maxFractionDigits,
+        grouping: grouping,
+    )
+    if isNull(f) then
+        return "{x}"
+    let text := utf16Result(
+        (buffer, capacity, status) => unumFormatDouble(
+            f,
+            x,
+            result: buffer,
+            capacity: capacity,
+            position: nil(),
+            status: status,
+        ),
+    )
+    unumClose(f)
+    return text
+
+{ `n` as `locale` writes a whole number, with its digits and grouping. }
+export unsafe function formatInteger(locale: String, n: Integer, grouping: Boolean := true): String
+    let f := numberFormat(locale, 0, maxFractionDigits: 0, grouping: grouping)
+    if isNull(f) then
+        return "{n}"
+    let text := utf16Result((buffer, capacity, status) => unumFormatInt64(
+        f,
+        Int64(n),
+        result: buffer,
+        capacity: capacity,
+        position: nil(),
+        status: status,
+    ))
+    unumClose(f)
+    return text
+
+{ The number `text` writes as `locale` writes numbers (`1.234,5` in German is 1234.5); `None`
+  if it isn't one, all of it. }
+export unsafe function parseNumber(locale: String, text: String): Option[Real]
+    let f := numberFormat(locale, 0, maxFractionDigits: 20, grouping: true)
+    if isNull(f) then
+        return None
+    let u := toUtf16(text)
+    var position: CInt := 0
+    var status: CInt := 0
+    let x := unumParseDouble(
+        f,
+        text: u.text,
+        length: CInt(u.length),
+        position: addr(var position),
+        status: addr(var status),
+    )
+    free(u.text)
+    unumClose(f)
+    if Integer(status) > 0 or Integer(position) <> u.length then
+        return None
+    return Some(x)
+
+{ A decimal number format of `locale`, or null. }
+unsafe function numberFormat(
+    locale: String,
+    minFractionDigits: Integer,
+    maxFractionDigits: Integer,
+    grouping: Boolean,
+): Pointer
+    var status: CInt := 0
+    let f := unumOpen(
+        CInt(Decimal),
+        nil(),
+        patternLength: 0,
+        locale: toCString(icuId(locale)),
+        parseError: nil(),
+        status: addr(var status),
+    )
+    if Integer(status) > 0 then
+        return nil()
+    unumSetAttribute(f, CInt(GroupingUsed), value: if grouping then 1 else 0)
+    unumSetAttribute(f, CInt(MinFractionDigits), value: CInt(minFractionDigits))
+    unumSetAttribute(f, CInt(MaxFractionDigits), value: CInt(maxFractionDigits))
+    return f
+
+{ The plural category `locale` puts `x` in, for choosing the form of a word: `zero`, `one`,
+  `two`, `few`, `many` or `other`, as JavaScript's `PluralRules.select` (cardinal). }
+export unsafe function pluralCategory(locale: String, x: Real): String
+    var status: CInt := 0
+    let rules := uplrulesOpen(toCString(icuId(locale)), addr(var status))
+    if Integer(status) > 0 then
+        return "other"
+    let text := utf16Result(
+        (buffer, capacity, st) => uplrulesSelect(
+            rules,
+            x,
+            keyword: buffer,
+            capacity: capacity,
+            status: st,
+        ),
+    )
+    uplrulesClose(rules)
+    return if text = "" then "other" else text
+
+{ ------------------------------------------------------------------- locales }
+
+{ `locale` with the script and region CLDR finds likeliest added: `sr` is `sr-Cyrl-RS`,
+  `zh-TW` is `zh-Hant-TW`, as JavaScript's `Locale.maximize`. }
+export unsafe function maximize(locale: String): String
+    let id := icuId(locale)
+    let full := cBuffer(
+        (buffer, capacity, status) => ulocAddLikelySubtags(toCString(id), buffer, capacity, status),
+    )
+    if full = "" then
+        return locale
+    let tag := cBuffer(
+        (buffer, capacity, status) => ulocToLanguageTag(toCString(full), buffer, capacity, 0, status),
+    )
+    return if tag = "" then locale else tag
+
+{ The name of the language (with its script and region) of tag `code` in `locale`'s
+  language: `de` in `fr` is `allemand`, `pt-BR` in `en` is `Portuguese (Brazil)`, as
+  JavaScript's `DisplayNames` of type `language`. `code` itself if ICU has no name. }
+export unsafe function languageName(locale: String, code: String): String
+    var status: CInt := 0
+    let names := uldnOpen(toCString(icuId(locale)), 0, addr(var status))
+    if Integer(status) > 0 then
+        return code
+    let id := icuId(code)
+    let text := utf16Result(
+        (buffer, capacity, st) => uldnLocaleDisplayName(
+            names,
+            toCString(id),
+            result: buffer,
+            capacity: capacity,
+            status: st,
+        ),
+    )
+    uldnClose(names)
+    return if text = "" then code else text
+
+{ ICU's locale ID for BCP 47 tag `tag` (`pt-BR` is `pt_BR`). }
+unsafe function icuId(tag: String): String
+    let id := cBuffer((buffer, capacity, status) => ulocForLanguageTag(
+        toCString(tag),
+        buffer,
+        capacity,
+        parsed: cast[Ptr[CInt]](0),
+        status: status,
+    ))
+    return if id = "" then tag else id
+
+{ --------------------------------------------------------------------- times }
+
+{ `instant` as `locale` writes it in time zone `zone`, with the fields of `skeleton` in the
+  locale's order and words: a skeleton is a pattern of ICU's (Unicode TR 35) letters without
+  order or punctuation, such as `yMMMd` (`Mar 14, 2019`, `14. März 2019`), `yMd`,
+  `yMdjms` (date and time, the hours as the locale counts them), `EEEE` (the weekday's
+  name) or `MMMM` (the month's), as JavaScript's `DateTimeFormat` with its options. }
+export unsafe function formatDate(
+    locale: String,
+    instant: Instant,
+    zone: Zone,
+    skeleton: String,
+): String
+    return formatMillis(
+        locale,
+        Real(toEpochMilli(instant)),
+        zone: icuZone(zone),
+        skeleton: skeleton,
+    )
+
+{ `date` as `locale` writes it, with the date fields of `skeleton` (`yMMMd`). }
+export unsafe function formatDate(locale: String, date: LocalDate, skeleton: String): String
+    return formatMillis(
+        locale,
+        Real(toEpochDay(date)) * 86400000.0,
+        zone: "UTC",
+        skeleton: skeleton,
+    )
+
+{ ICU's ID of `zone`: its name, or for a fixed offset `GMT` and the offset. }
+function icuZone(zone: Zone): String
+    if name(zone) <> "" then
+        return name(zone)
+    let offset := toString(zone)
+    return if offset = "Z" or startsWith(offset, prefix: "+00:00") then "GMT" else "GMT{offset}"
+
+unsafe function formatMillis(locale: String, millis: Real, zone: String, skeleton: String): String
+    let id := toCString(icuId(locale))
+    var status: CInt := 0
+    let generator := udatpgOpen(id, addr(var status))
+    if Integer(status) > 0 then
+        return ""
+    let s := toUtf16(skeleton)
+    let pattern := utf16Result((buffer, capacity, st) => udatpgGetBestPattern(
+        generator,
+        skeleton: s.text,
+        length: CInt(s.length),
+        pattern: buffer,
+        capacity: capacity,
+        status: st,
+    ))
+    free(s.text)
+    udatpgClose(generator)
+    let p := toUtf16(pattern)
+    let z := toUtf16(zone)
+    let format := udatOpen(
+        CInt(PatternStyle),
+        dateStyle: CInt(PatternStyle),
+        locale: id,
+        zone: z.text,
+        zoneLength: CInt(z.length),
+        pattern: p.text,
+        patternLength: CInt(p.length),
+        status: addr(var status),
+    )
+    free(p.text)
+    free(z.text)
+    if Integer(status) > 0 then
+        return ""
+    let text := utf16Result((buffer, capacity, st) => udatFormat(
+        format,
+        millis,
+        result: buffer,
+        capacity: capacity,
+        position: nil(),
+        status: st,
+    ))
+    udatClose(format)
+    return text
+
+{ A time `value` units from now (negative: before it) as `locale` says it: `in 3 days`,
+  `3 days ago`, and with `numeric` false the locale's words where it has them
+  (`yesterday`, `next week`), as JavaScript's `RelativeTimeFormat` with `numeric: "auto"`. }
+export unsafe function formatRelative(
+    locale: String,
+    value: Real,
+    timeUnit: TimeUnit,
+    numeric: Boolean := false,
+    style: RelativeStyle := RelativeStyle.Long,
+): String
+    var status: CInt := 0
+    let f := ureldatefmtOpen(
+        toCString(icuId(locale)),
+        nil(),
+        CInt(Integer(style)),
+        capitalization: CInt(NoCapitalization),
+        status: addr(var status),
+    )
+    if Integer(status) > 0 then
+        return ""
+    let u := CInt(Integer(timeUnit))
+    var text := ""
+    if numeric then
+        text := utf16Result(
+            (buffer, capacity, st) => ureldatefmtFormatNumeric(
+                f,
+                value,
+                u,
+                result: buffer,
+                capacity: capacity,
+                status: st,
+            ),
+        )
+    else
+        text := utf16Result((buffer, capacity, st) => ureldatefmtFormat(f, value, u, result: buffer, capacity: capacity, status: st))
+    ureldatefmtClose(f)
+    return text
+
+{ ------------------------------------------------------------------ buffers }
+
+unsafe function nil(): Pointer
+    return cast[Pointer](0)
+
+{ The UTF-16 text that `write` puts in a buffer of `capacity` code units, as UTF-8, with a
+  bigger buffer if it doesn't fit; "" if ICU fails. `write` gives the text's length. }
+unsafe function utf16Result(write: function(Pointer, CInt, Ptr[CInt]): CInt): String
+    var capacity := 128
+    while true do
+        let buffer := malloc(CSize(2 * capacity))
+        var status: CInt := 0
+        let n := Integer(write(buffer, CInt(capacity), addr(var status)))
+        if Integer(status) = BufferOverflow then
+            free(buffer)
+            capacity := n + 1
+            continue
+        var text := ""
+        if Integer(status) <= 0 then
+            text := fromUtf16(buffer, n)
+        free(buffer)
+        return text
+    return ""
+
+{ As `utf16Result`, for text in bytes (locale IDs and tags). }
+unsafe function cBuffer(write: function(Pointer, CInt, Ptr[CInt]): CInt): String
+    var capacity := 160
+    while true do
+        let buffer := malloc(CSize(capacity))
+        var status: CInt := 0
+        let n := Integer(write(buffer, CInt(capacity), addr(var status)))
+        if Integer(status) = BufferOverflow then
+            free(buffer)
+            capacity := n + 1
+            continue
+        var text := ""
+        if Integer(status) <= 0 then
+            text := fromCBytes(buffer, n)
+        free(buffer)
+        return text
+    return ""
+
+{ `text` as UTF-16 in a block from `malloc`, which the caller frees. }
+unsafe function toUtf16(text: String): Utf16
+    let source := cast[Pointer](toCString(text))
+    let bytes := CInt(byteLength(text))
+    var length: CInt := 0
+    var status: CInt := 0
+    _ := uStrFromUtf8(
+        nil(),
+        0,
+        addr(var length),
+        source: source,
+        sourceLength: bytes,
+        status: addr(var status),
+    )
+    let capacity := length + 1
+    let buffer := malloc(CSize(2 * Integer(capacity)))
+    status := 0
+    _ := uStrFromUtf8(
+        buffer,
+        capacity,
+        addr(var length),
+        source: source,
+        sourceLength: bytes,
+        status: addr(var status),
+    )
+    return Utf16(text: buffer, length: Integer(length))
+
+{ `count` UTF-16 code units at `units` as a string. }
+unsafe function fromUtf16(units: Pointer, count: Integer): String
+    if count = 0 then
+        return ""
+    var length: CInt := 0
+    var status: CInt := 0
+    _ := uStrToUtf8(
+        nil(),
+        0,
+        addr(var length),
+        source: units,
+        sourceLength: CInt(count),
+        status: addr(var status),
+    )
+    let capacity := length + 1
+    let buffer := malloc(CSize(Integer(capacity)))
+    status := 0
+    _ := uStrToUtf8(
+        buffer,
+        capacity,
+        addr(var length),
+        source: units,
+        sourceLength: CInt(count),
+        status: addr(var status),
+    )
+    let text := fromCBytes(buffer, Integer(length))
+    free(buffer)
+    return text
+
+test "numbers, as locales write them"
+    assert formatNumber("en", 1234.5) = "1,234.5"
+    assert formatNumber("de", 1234.5) = "1.234,5"
+    assert formatNumber("en", 2.0 / 3.0) = "0.667"
+    assert formatNumber("en", 1.5, minFractionDigits: 2) = "1.50"
+    assert formatNumber("ar-EG", 12.5) = "١٢٫٥"
+    assert formatInteger("en-IN", 12345678) = "1,23,45,678"
+    assert formatInteger("fr", 1234, grouping: false) = "1234"
+    { longer than the first buffer }
+    assert byteLength(formatNumber("en", 1.0e200)) = 267
+    assert parseNumber("de", text: "1.234,5") = Some(1234.5)
+    assert parseNumber("en", text: "12 apples") = None
+
+test "plural categories"
+    assert pluralCategory("en", 1.0) = "one" and pluralCategory("en", 2.0) = "other"
+    assert pluralCategory("en", 1.5) = "other"
+    assert pluralCategory("pl", 3.0) = "few" and pluralCategory("pl", 5.0) = "many"
+    assert pluralCategory("ar", 0.0) = "zero" and pluralCategory("ar", 2.0) = "two"
+    assert pluralCategory("fr", 1.5) = "one"
+
+test "likely subtags and language names"
+    assert maximize("sr") = "sr-Cyrl-RS"
+    assert maximize("zh-TW") = "zh-Hant-TW"
+    assert maximize("pt-BR") = "pt-Latn-BR"
+    assert languageName("fr", code: "de") = "allemand"
+    assert languageName("en", code: "pt-BR") = "Portuguese (Brazil)"
+
+test "dates and relative times"
+    let i := parseInstant("2019-03-14T16:38:37Z").get()
+    let utc := zone("UTC").get()
+    assert formatDate("en", i, zone: utc, skeleton: "yMMMd") = "Mar 14, 2019"
+    assert formatDate("de", i, zone: utc, skeleton: "yMMMd") = "14. März 2019"
+    assert formatDate("en", i, zone: utc, skeleton: "EEEE") = "Thursday"
+    assert formatDate("en", i, zone: fixedZone(19800), skeleton: "Hm") = "22:08"
+    assert formatDate("de", i, zone: zone("Europe/Berlin").get(), skeleton: "Hm") = "17:38"
+    assert formatDate("nl", localDate(2019, month: 3, day: 14), skeleton: "MMMM") = "maart"
+    assert formatRelative("en", -3.0, TimeUnit.Day) = "3 days ago"
+    assert formatRelative("en", -1.0, TimeUnit.Day) = "yesterday"
+    assert formatRelative("en", -1.0, TimeUnit.Day, numeric: true) = "1 day ago"
+    assert formatRelative("de", 2.0, TimeUnit.Hour) = "in 2 Stunden"
