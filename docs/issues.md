@@ -658,20 +658,6 @@ that counts characters comes out crooked. #146's line editing needs it as well.
 Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
-### #172 HTML fragments as sanitized Pango markup
-
-library · request · high priority · reported 2026-12-15, from did (its issue #135)
-
-OSM note comments come with an `html` field (`<p>See <a href="https://…"
-rel="nofollow">this</a><br/>and more</p>`), which iD shows through its
-`utilSanitizeHTML` (DOMPurify) with the links clickable. did can't turn HTML into markup
-for `Gtk.markupLabel`. Asked for: a unit that reads an HTML fragment as browsers do,
-forgiving errors (libxml2's HTML parser or another Linux library), and gives Pango markup
-that is safe to show: text escaped, `<a href>` kept for http, https and mailto only,
-`<b>`/`<strong>`, `<i>`/`<em>`, `<code>`/`<tt>`, `<br>` as a line break, `<p>` as
-paragraphs, lists as bullets, and everything else (scripts, styles, attributes)
-dropped, as `Markdown.toPango` does for Markdown: `Html.toPango(html)`.
-
 ### #173 Debug and release builds in place of `--unchecked`
 
 tooling · request · medium priority · reported 2026-12-15, by the user
@@ -701,6 +687,21 @@ To decide:
   build), or goes with release builds keeping their symbols.
 
 ## Closed
+
+### #172 HTML fragments as sanitized Pango markup
+
+library · request · high priority · reported 2026-12-15, from did (its issue #135) · fixed in COMMIT
+
+OSM note comments come with an `html` field (`<p>See <a href="https://…"
+rel="nofollow">this</a><br/>and more</p>`), which iD shows through its
+`utilSanitizeHTML` (DOMPurify) with the links clickable. did can't turn HTML into markup
+for `Gtk.markupLabel`. Asked for: a unit that reads an HTML fragment as browsers do,
+forgiving errors (libxml2's HTML parser or another Linux library), and gives Pango markup
+that is safe to show: text escaped, `<a href>` kept for http, https and mailto only,
+`<b>`/`<strong>`, `<i>`/`<em>`, `<code>`/`<tt>`, `<br>` as a line break, `<p>` as
+paragraphs, lists as bullets, and everything else (scripts, styles, attributes)
+dropped, as `Markdown.toPango` does for Markdown: `Html.toPango(html)`.
+lib/gumbo/Html.pst over gumbo 0.12 (`libgumbo.so.2`, the HTML Standard's parsing): `parse(html)` gives `Node`s (`Element`, `Text`), `toPango(html)` or `toPango(nodes)` sanitized Pango markup: text escaped, `<a href>` for http, https and mailto only (no nested links), `b`/`strong`, `i`/`em`, `code`/`tt`, `s`, `u`, `sub`/`sup`, `br`, paragraphs, headings in bold, lists with bullets or numbers, `pre` kept; scripts, styles, forms and attributes dropped, other elements by their text, whitespace collapsed as HTML does. Gumbo's options are built in Pasthon (its allocator and deallocator as function fields, #166), as C keeps `kGumboDefaultOptions` where Pasthon can't take its address. CI installs libgumbo2.
 
 ### #94 Translation and locales
 

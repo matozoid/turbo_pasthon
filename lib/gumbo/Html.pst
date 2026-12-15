@@ -1,13 +1,15 @@
 unit Html
 
-{ HTML fragments as Pango markup that is safe to show in a `Gtk.markupLabel`, for text
+{ HTML, read by gumbo (`libgumbo.so.2`) as browsers read it (the HTML Standard's parsing,
+  errors included): `parse(html)` gives the elements and text of a document or a
+  fragment. HTML fragments as Pango markup that is safe to show in a `Gtk.markupLabel`, for text
   from elsewhere such as a comment's HTML: `toPango(nodes)` keeps the text, links to
   http, https and mailto, bold, italics, code, struck and underlined text, line breaks,
   paragraphs, headings and lists, and drops everything else: other elements by their
   text, scripts, styles and attributes entirely. Whitespace is collapsed as HTML does
   outside `pre`. }
 
-uses Strings
+uses Strings, C, LibC
 
 type
     { An element: `tag` in lower case, its attributes by name in lower case. }
@@ -32,7 +34,83 @@ type
         pre: Boolean
         inLink: Boolean
 
+external "libgumbo.so.2"
+    type
+        GumboVector = record
+            data: Ptr[Pointer]
+            length: CUInt
+            capacity: CUInt
+
+        GumboStringPiece = record
+            data: Pointer
+            length: CSize
+
+        GumboSourcePosition = record
+            line: CUInt
+            column: CUInt
+            offset: CUInt
+
+        { A node's fields before its union `v`, which starts at byte 32. }
+        GumboNodeHead = record
+            nodeType: CInt
+            parent: Pointer
+            indexWithinParent: CSize
+            parseFlags: CInt
+
+        GumboElement = record
+            children: GumboVector
+            tag: CInt
+            tagNamespace: CInt
+            originalTag: GumboStringPiece
+            originalEndTag: GumboStringPiece
+            startPos: GumboSourcePosition
+            endPos: GumboSourcePosition
+            attributes: GumboVector
+
+        GumboText = record
+            text: CString
+            originalText: GumboStringPiece
+            startPos: GumboSourcePosition
+
+        { Its first fields, those read. }
+        GumboAttribute = record
+            attrNamespace: CInt
+            name: CString
+            originalName: GumboStringPiece
+            value: CString
+
+        { Its first fields, those read. }
+        GumboOutput = record
+            document: Pointer
+            root: Pointer
+
+        GumboOptions = record
+            allocator: function(Pointer, CSize): Pointer
+            deallocator: procedure(Pointer, Pointer)
+            userdata: Pointer
+            tabStop: CInt
+            stopOnFirstError: UInt8
+            maxErrors: CInt
+            fragmentContext: CInt
+            fragmentNamespace: CInt
+
+    function gumboParseWithOptions(
+        options: Ptr[GumboOptions],
+        buffer: CString,
+        length: CSize,
+    ): Ptr[GumboOutput] name "gumbo_parse_with_options"
+    procedure gumboDestroyOutput(options: Ptr[GumboOptions], output: Ptr[GumboOutput]) name "gumbo_destroy_output"
+    function gumboNormalizedTagname(tag: CInt): CString name "gumbo_normalized_tagname"
+
 const
+    { GumboNodeType }
+    NodeElement = 1
+    NodeText = 2
+    NodeCdata = 3
+    NodeWhitespace = 5
+    { GumboTag: GUMBO_TAG_UNKNOWN, GUMBO_TAG_LAST (no fragment context) }
+    TagUnknown = 152
+    TagLast = 153
     { Elements dropped with all they hold. }
     Dropped = [
         "script", "style", "template", "head", "title", "noscript", "iframe", "object", "embed", "svg", "math",
@@ -69,6 +147,53 @@ const
         "small": "small",
         "big": "big",
     ]
+
+{ `html` as the HTML Standard reads it: a document's `html` element, with the `head` and
+  `body` it implies around a fragment. An element gumbo doesn't know has the tag "". }
+export unsafe function parse(html: String): List[Node]
+    { kGumboDefaultOptions, which C keeps where Pasthon can't take its address }
+    var options := GumboOptions(
+        allocator: (data, size) => malloc(size),
+        deallocator: (data, p) => free(p),
+        userdata: cast[Pointer](0),
+        tabStop: 8,
+        stopOnFirstError: 0,
+        maxErrors: -1,
+        fragmentContext: CInt(TagLast),
+        fragmentNamespace: 0,
+    )
+    let output := gumboParseWithOptions(addr(var options), toCString(html), CSize(byteLength(html)))
+    var nodes: List[Node] := []
+    if not isNull(output) then
+        if node(deref(output).root) is Some(root) then
+            add(var nodes, root)
+        gumboDestroyOutput(addr(var options), output)
+    return nodes
+
+{ The node at `p`, or `None` for a comment, a document or a template's contents. }
+unsafe function node(p: Pointer): Option[Node]
+    let head := deref(cast[Ptr[GumboNodeHead]](p))
+    let body := cast[Ptr[UInt8]](p) + 32
+    let kind := Integer(head.nodeType)
+    if kind = NodeElement then
+        let e := deref(cast[Ptr[GumboElement]](body))
+        let tag := if Integer(e.tag) = TagUnknown then "" else fromCString(gumboNormalizedTagname(e.tag))
+        var attributes: Map[String, String] := [:]
+        for i := 0 to Integer(e.attributes.length) - 1 do
+            let a := deref(cast[Ptr[GumboAttribute]](deref(e.attributes.data + i)))
+            attributes[fromCString(a.name)] := fromCString(a.value)
+        var children: List[Node] := []
+        for i := 0 to Integer(e.children.length) - 1 do
+            if node(deref(e.children.data + i)) is Some(child) then
+                add(var children, child)
+        return Some(Element(tag: tag, attributes: attributes, children: children))
+    if kind = NodeText or kind = NodeCdata or kind = NodeWhitespace then
+        return Some(Text(fromCString(deref(cast[Ptr[GumboText]](body)).text)))
+    return None
+
+{ `html` as Pango markup, read by `parse`. }
+export unsafe function toPango(html: String): String
+    return toPango(parse(html))
 
 { `nodes` as Pango markup; see the unit's description. }
 export function toPango(nodes: List[Node]): String
@@ -294,3 +419,19 @@ test "whitespace, paragraphs and lists"
         el("pre", [Text("\n  a\n b")]),
         el("h2", [Text("H")]),
     ]) = "<tt>  a\n b</tt>\n\n<b>H</b>"
+
+test "HTML read as browsers read it"
+    let note := "<p>See <a href=\"https://www.openstreetmap.org/node/1\" rel=\"nofollow\">this</a><br/>and more</p>"
+    assert toPango(note) = "See <a href=\"https://www.openstreetmap.org/node/1\">this</a>\nand more"
+    assert toPango("<p>one<p>two &amp; <b>three</p>four") = "one\n\ntwo &amp; <b>three</b>\n\n<b>four</b>"
+    assert toPango("<script>alert(1)</script><style>p \{}</style><i onclick=x>ok</i>") = "<i>ok</i>"
+    assert toPango("<a href=javascript:alert(1)>no</a> <blink>x</blink> &lt;b&gt; caf&eacute;") = "no x &lt;b&gt; café"
+    assert toPango("<ul><li>a<li>b</ul>") = "\u{2022} a\n\u{2022} b"
+    if parse("<x-y>z</x-y>")[0] is Element(html) and html.children[1] is Element(body) then
+        assert body.tag = "body"
+        if body.children[0] is Element(unknown) then
+            assert unknown.tag = ""
+        else
+            assert false
+    else
+        assert false
