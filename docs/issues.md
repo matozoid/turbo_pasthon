@@ -672,6 +672,28 @@ that is safe to show: text escaped, `<a href>` kept for http, https and mailto o
 paragraphs, lists as bullets, and everything else (scripts, styles, attributes)
 dropped, as `Markdown.toPango` does for Markdown: `Html.toPango(html)`.
 
+### #173 Debug and release builds in place of `--unchecked`
+
+tooling · request · medium priority · reported 2026-12-15, by the user
+
+`--unchecked` (SPEC §15.2, §15.4) is a flag each `build`, `run` and `test` may be given,
+and nobody gives it: not the release workflow, not scripts/, not did or
+tweedehands-zoeker. So every program that is handed out, the compiler's own releases
+included, is the checked build that is meant for developing it, and nothing says which
+build a program should be shipped as. Asked for: as in Visual Studio, two builds, a debug
+build and a release build, so that the build made to hand out is a choice of its own and
+not a flag that is forgotten.
+
+To decide:
+- the names (`--release`, and what the default is), and whether `--unchecked` goes;
+- what a release build drops and keeps: today `--unchecked` drops overflow, subrange and
+  contract checks and `rt_quarantine` and keeps `assert`, division by zero and null
+  pointers (§1 item 4, §11);
+- where a program's release build is made: the release workflow, and did's and
+  tweedehands-zoeker's builds;
+- testing both: `pst test` and tests/Run.pst in each build, so that the release build is
+  the one that is tested before it is handed out.
+
 ## Closed
 
 ### #94 Translation and locales
