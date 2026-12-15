@@ -711,7 +711,7 @@ Against it:
 
 ### #174 Unchangeable resource records as constants
 
-language · design · high priority · reported 2026-12-15, by the user, from #165 · fixed in COMMIT
+language · design · high priority · reported 2026-12-15, by the user, from #165 · fixed in 9387a73
 
 A design to review before any code. Decided so far, by the user, 2026-12-15: one mechanism
 for cleanup, `destroy` (§11.1), kept (widening it to resource records as values is #175);
