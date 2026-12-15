@@ -760,6 +760,65 @@ Decided 2026-12-15, by the user: Beautiful Soup has no C version; what it uses t
 broken markup is lxml, which is libxml2. So: a binding to libxml2 (`lib/libxml2`): XML
 with its recover mode, and its HTML parser, giving a tree. `Xml` itself stays strict.
 Needs the libxml2-dev headers.
+### #158 `List`: appending a whole list, and what `add` costs per byte
+
+runtime · library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
+
+There is no way to append a list to another one in place. `xs := concat(xs, ys)` copies
+`xs` every time, so building a file from parts that way is quadratic, and a loop with
+`add` pays for every byte: `add` calls `rt_list_resize`, which grows by one element and
+clears it, and then stores `x`. `Files.readAllBytes` is such a loop too.
+
+50 million bytes, `user` time less that of making the source list, checked and
+`--unchecked` (C: `gcc -O1`):
+
+| | checked | `--unchecked` | C |
+|---|---|---|---|
+| `for b in source do add(var out, b)` | 0.9 s | 0.7 s | 0.07 s |
+| `readAllBytes` of a file of that size | 0.9 s | 0.8 s | |
+| `concat(source, source)`, 100 million | 0.3 s | 0.15 s | 0.04 s |
+| the source: `for i := 1 to count do 7` | 0.77 s | 0.65 s | 0.01 s |
+
+In batchpad, writing a preview picture of 6.6 million pixels is 0.9 s, 58% of it in
+`System.add[Byte]` and what it calls (68% for a BMP); the Nim version takes 0.5 s.
+
+Suggested, the simplest first:
+
+- `append(var xs, ys: List[T])` in `System`: one resize that keeps the spare room `add`
+  relies on, and a `memcpy` when `T` holds no references. `concat` can use the same copy.
+- `readAllBytes` resizing once and copying the buffer (and `Zlib`'s `append`, the same
+  loop over C memory).
+- `add` storing straight into spare room, and calling the runtime only to grow.
+- A comprehension over a range has a known length: resize once, then store.
+
+Decided 2026-12-15, by the user: now, with #159, and feeding #138's List measurements:
+a capacity, growth by a factor, and appending a list in place. Before choosing, a wide
+evaluation of the algorithms: growth factors and what other languages' lists use (Java's
+`ArrayList`, Go's slices, Rust's `Vec`, Nim's `seq`, CPython's list), with measurements.
+
+### #159 `Json.toString` copies the text once per level
+
+library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
+
+`toString` of an array or object joins the texts of its items, which were joined from
+their items, so every character is copied (and counted, in `rt_utf8_len`) once for each
+level it is in. `quote` also makes a `String` of every character, for keys too. A file of
+4.3 MB with 160,000 objects `{"code":12,"color":3}`, four levels deep (`--unchecked`,
+less the time of parsing it):
+
+| | time | instructions |
+|---|---|---|
+| `toString(j)` | 0.81 s | 3.65 billion |
+| the same with one list of parts | 0.19 s | 1.13 billion |
+| Nim's `$` | 0.08 s | |
+
+The second line is a trial outside the library, with the same text as a result: a
+procedure `put(var parts: List[String], j: JValue)` that adds the pieces of every level to
+one list, which is joined once at the end, and that adds a string between two quotes as it
+is when no character in it needs an escape. `quote` could have that second part as well,
+and for strings that do need escapes add the stretches between them, not characters.
+
+Decided 2026-12-15, by the user: now, with #158: one list of parts for the whole text.
 
 ### #167 Reading a list retains and releases it: `length(xs)`, and each element of a `for`
 
@@ -1193,6 +1252,35 @@ Decided 2026-12-15, by the user: a binding to libqrencode (`libqrencode.so.4`), 
 `lib/qrencode`, with `toText` drawing it in Pasthon. Needs the libqrencode-dev headers.
 
 Done 2026-12-15: `lib/qrencode/QrCode.pst`, on libqrencode. `encode(text, level)` (`QRcode_encodeString`, 8-bit mode for what is not digits or upper-case letters, so UTF-8 stays UTF-8; a text with a NUL goes as its bytes) and `encode(bytes, level)` (`QRcode_encodeData`), `Level` `L`, `M`, `Q`, `H`, give `Result[Code, String]` in the smallest version: a `Code` holds `version`, `width` and `modules[y][x]` (`true` dark), copied out and the `QRcode` freed at once. `ERANGE` is "the data doesn't fit in a QR code at level X", any other failure errno's message (empty data is "Invalid argument"). `toText(code, invert := false)` draws two module rows per line in half blocks with the quiet zone of 4 modules; by default the characters are the light modules, for a dark terminal, and `invert` makes them the dark ones. CI installs `libqrencode4`. The module matrix was not compared with `qrencode -t ASCII`: the tool isn't installed.
+### #161 `Xml`: no way to read a text that breaks a rule of XML
+
+library · request · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
+
+`parse` stops at the first mistake: for a control character in text or in an attribute
+value it gives "a control character, which XML doesn't allow at line 3, column 92". That
+is what XML 1.0 says, and expat and libxml2 refuse the same texts. Nim's `parseXml` reads
+on, so a Tiled map with one damaged byte in a name that Nim's batchpad still converts is
+refused by the port. It came up with files damaged on purpose, for a test; no real file
+with this is known, so it isn't urgent.
+
+Asked for, if it's wanted at all: a choice to read on, off unless given, as libxml2 has in
+`xmllint --recover` (which leaves the character out and goes on), for instance
+`parse(s, recover: true)`. Strict should stay the default.
+
+Decided 2026-12-15, by the user: Beautiful Soup has no C version; what it uses to read
+broken markup is lxml, which is libxml2. So: a binding to libxml2 (`lib/libxml2`): XML
+with its recover mode, and its HTML parser, giving a tree. `Xml` itself stays strict.
+Needs the libxml2-dev headers.
+
+Done 2026-12-15: `lib/libxml2/TagSoup.pst`, on `libxml2.so.2`. `readXml(text)` reads XML
+in libxml2's recover mode and `readHtml(text)` with its HTML parser; both give a `Soup`,
+`Xml`'s `Document` (so code reads both trees alike) with the `Issue`s libxml2 reported
+(line, column, severity, message). The tree is built in Pasthon and libxml2's freed at
+once. libxml2 2.9.14 drops the rest of an element whose attribute holds a control
+character, so those characters are left out before libxml2 reads the text, each
+reported: the Tiled map of the report keeps its layers. Entities a DTD declares are
+expanded within ten times the text's size, external ones not read. `findAll` and
+`findFirst` find elements by name and attribute values.
 
 ### #177 No type for "nothing", so a routine that can fail but gives nothing has no `Result`
 
