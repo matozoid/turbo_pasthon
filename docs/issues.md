@@ -757,10 +757,21 @@ Asked for: a constant whose value is a file's contents, read when compiling, wit
 relative to the unit: as a `String` (an error when it isn't UTF-8) and as a `List[Byte]`.
 A change of the file has to count as a change of the unit.
 
-Decided 2026-12-15, by the user: two compile-time functions, allowed only as a constant's
-value: `const Help = fileText("help.txt")`, a `String` (an error when the file isn't
-UTF-8), and `fileBytes("logo.png")`, a `List[Byte]`. The path is relative to the unit,
-and the file counts as part of the unit when deciding what to build again.
+Decided 2026-12-15, by the user: a directive on the constant (SPEC §5.3), as compile-time
+data is (`linkStatic`, #178's `generated`), not functions, which would look like calls
+made when the program runs. The constant then has a type and no value:
+
+```pascal
+const
+    embed("help.txt") Help: String
+    embed("logo.png") Logo: List[Byte]
+```
+
+The type chooses how the file is read: a `String` (an error when the file isn't UTF-8) or
+a `List[Byte]`. A constant without `= value` is allowed only with `embed`. The path is
+relative to the unit, and the file counts as part of the unit when deciding what to
+build again. (First decided as `fileText` and `fileBytes` functions; changed the same
+day.)
 
 ### #155 `add` to a list costs five times an element write
 
