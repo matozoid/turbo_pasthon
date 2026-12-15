@@ -724,6 +724,14 @@ notcurses) and as designs from other languages (Rust's indicatif and comfy-table
 lipgloss and bubbles). `displayWidth` on utf8proc's `charwidth` (current Unicode; libc's
 `wcwidth` has old tables and no emoji sequences); needs the libutf8proc-dev headers.
 
+2026-12-15: displayWidth is done: `TextWidth` in `lib/utf8proc`, on utf8proc's
+`charwidth` and `grapheme_break_stateful` (Unicode 15.1 here). `displayWidth(s)` counts
+by grapheme cluster, each as wide as its widest character, an emoji sequence (U+FE0F, a
+flag, a ZWJ sequence, a skin tone) 2 and control characters 0; `graphemes(s)` gives the
+clusters for #146's cursor; `fit(s, width)` cuts without splitting a cluster, `pad` and
+`padStart` fill with spaces to a width in columns; `unicodeVersion()`. The tables,
+progress bars and log lines are still to be written.
+
 ### #151 `isSome()` on a field retains and releases its value
 
 code generator · speed · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`), from measurements

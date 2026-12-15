@@ -1,0 +1,192 @@
+unit TextWidth
+
+{ How many columns text takes on a terminal, by utf8proc (`libutf8proc.so.3`) and its
+  Unicode tables, for tables, progress bars and line editing. Text is measured by
+  grapheme cluster (Unicode Standard Annex #29, extended clusters): what a reader sees as
+  one character, such as `e` with a combining accent, a Hangul syllable of jamo, or an
+  emoji sequence. A cluster is as wide as its widest character by East Asian Width (UAX
+  #11, as utf8proc's `charwidth` gives it): wide and fullwidth characters, CJK and most
+  emoji take two columns, combining marks, joiners and other format characters none.
+  Emoji sequences are drawn as one glyph two columns wide: a cluster with the emoji
+  presentation selector U+FE0F (`❤` is 1 column, `❤` U+FE0F 2) or a flag of two regional
+  indicators is 2, and a ZWJ sequence (a family) or a skin-tone modifier is as wide as
+  its emoji, 2. Control characters, tab and line breaks among them, count 0 columns: a
+  terminal moves its cursor on them rather than drawing, so a caller that shows them
+  expands or replaces them first. }
+
+uses C, Strings
+
+external "libutf8proc.so.3"
+    function utf8procCharwidth(codepoint: Int32): CInt name "utf8proc_charwidth"
+    function utf8procGraphemeBreakStateful(
+        codepoint1: Int32,
+        codepoint2: Int32,
+        state: Ptr[Int32],
+    ): UInt8 name "utf8proc_grapheme_break_stateful"
+    function utf8procUnicodeVersion(): CString name "utf8proc_unicode_version"
+
+type
+    { A grapheme cluster: bytes `start` up to `stop` of the text, and its columns. }
+    Cluster = record
+        start: Integer
+        stop: Integer
+        width: Integer
+
+const
+    PresentationSelector = $FE0F
+    FirstRegionalIndicator = $1F1E6
+    LastRegionalIndicator = $1F1FF
+
+{ The number of bytes of `cp` in UTF-8. }
+function utf8Length(cp: Integer): Integer
+    if cp < $80 then
+        return 1
+    else if cp < $800 then
+        return 2
+    else if cp < $10000 then
+        return 3
+    return 4
+
+{ The columns of the character `cp`: a regional indicator is half a flag, drawn two
+  columns wide on its own too. }
+function charWidth(cp: Integer): Integer
+    if cp >= FirstRegionalIndicator and cp <= LastRegionalIndicator then
+        return 2
+    return max(Integer(utf8procCharwidth(Int32(cp))), 0)
+
+{ The grapheme clusters of `s`, in order. }
+unsafe function clusters(s: String): List[Cluster]
+    var out: List[Cluster] := []
+    var state: Int32 := 0
+    var previous := -1
+    var start := 0
+    var at := 0
+    var width := 0
+    for c in s do
+        let cp := Integer(c)
+        if previous >= 0 then
+            let boundary := utf8procGraphemeBreakStateful(
+                Int32(previous),
+                codepoint2: Int32(cp),
+                state: addr(var state),
+            )
+            if boundary <> 0 then
+                add(var out, Cluster(start: start, stop: at, width: width))
+                start := at
+                width := 0
+        if cp = PresentationSelector and at > start then
+            width := 2
+        width := max(width, charWidth(cp))
+        previous := cp
+        at := at + utf8Length(cp)
+    if at > start then
+        add(var out, Cluster(start: start, stop: at, width: width))
+    return out
+
+{ The number of terminal columns `s` takes. }
+export function displayWidth(s: String): Integer
+    var total := 0
+    for c in clusters(s) do
+        total := total + c.width
+    return total
+
+{ The grapheme clusters of `s`, as text: what the cursor moves over and Backspace
+  removes. Joined again they are `s`. }
+export function graphemes(s: String): List[String]
+    return for c in clusters(s) do slice(s, c.start, c.stop)
+
+{ The start of `s` that takes at most `width` columns, cut between grapheme clusters:
+  when a wide cluster doesn't fit in the last column, the result is a column narrower. }
+export function fit(s: String, width: Integer): String
+    requires width >= 0
+    var used := 0
+    var stop := 0
+    for c in clusters(s) do
+        if used + c.width > width then
+            break
+        used := used + c.width
+        stop := c.stop
+    return slice(s, 0, stop)
+
+{ `s` with spaces after it up to `width` columns, as a cell aligned left. Text that
+  takes more stays as it is; `fit` cuts it first. }
+export function pad(s: String, width: Integer): String
+    return "{s}{repeated(" ", count: max(width - displayWidth(s), 0))}"
+
+{ `s` with spaces before it up to `width` columns, as a cell aligned right. Text that
+  takes more stays as it is. }
+export function padStart(s: String, width: Integer): String
+    return "{repeated(" ", count: max(width - displayWidth(s), 0))}{s}"
+
+{ The version of Unicode whose tables utf8proc has, such as "15.1.0". }
+export function unicodeVersion(): String
+    return fromCString(utf8procUnicodeVersion())
+
+test "ASCII is a column a character"
+    assert displayWidth("") = 0
+    assert displayWidth("hello, world") = 12
+    assert graphemes("abc") = ["a", "b", "c"]
+    assert graphemes("") = []
+
+test "CJK and Hangul take two columns each"
+    assert displayWidth("日本語") = 6
+    assert displayWidth("漢a字") = 5
+    assert displayWidth("한국어") = 6
+    { a syllable of conjoining jamo, leading, vowel and trailing, is one cluster }
+    assert displayWidth("\u{1112}\u{1161}\u{11AB}") = 2
+    assert graphemes("\u{1112}\u{1161}\u{11AB}글") = ["\u{1112}\u{1161}\u{11AB}", "글"]
+    assert graphemes("日本") = ["日", "本"]
+
+test "combining marks take no column of their own"
+    assert displayWidth("e\u{301}") = 1
+    assert displayWidth("caf\u{E9} cafe\u{301}") = 9
+    assert graphemes("cafe\u{301}!") = ["c", "a", "f", "e\u{301}", "!"]
+    assert displayWidth("a\u{200B}b") = 2
+
+test "emoji sequences are one glyph of two columns"
+    let family := "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+    assert displayWidth(family) = 2
+    assert graphemes("{family}x") = [family, "x"]
+    let flag := "\u{1F1F3}\u{1F1F1}"
+    assert displayWidth(flag) = 2
+    assert graphemes("{flag}\u{1F1E7}\u{1F1EA}") = [flag, "\u{1F1E7}\u{1F1EA}"]
+    let thumb := "\u{1F44D}\u{1F3FD}"
+    assert displayWidth(thumb) = 2
+    assert graphemes(thumb) = [thumb]
+    assert displayWidth("\u{1F600}") = 2
+    assert displayWidth("\u{2764}") = 1
+    assert displayWidth("\u{2764}\u{FE0F}") = 2
+    assert graphemes("\u{2764}\u{FE0F}\u{2764}") = ["\u{2764}\u{FE0F}", "\u{2764}"]
+    assert displayWidth("Kanaal \u{1F525}\u{1F525} {flag}") = 14
+
+test "control characters count no columns"
+    assert displayWidth("a\tb\n") = 2
+    assert displayWidth("\u{1B}[1m") = 3
+    assert graphemes("a\r\nb") = ["a", "\r\n", "b"]
+
+test "fit cuts between clusters"
+    assert fit("hello", width: 3) = "hel"
+    assert fit("hello", width: 10) = "hello"
+    assert fit("hello", width: 0) = ""
+    assert fit("日本語", width: 5) = "日本"
+    assert fit("日本語", width: 4) = "日本"
+    assert fit("cafe\u{301}s", width: 4) = "cafe\u{301}"
+    let family := "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+    assert fit("a{family}b", width: 2) = "a"
+    assert fit("a{family}b", width: 3) = "a{family}"
+    assert fit("\u{1F1F3}\u{1F1F1}\u{1F1E7}\u{1F1EA}", width: 3) = "\u{1F1F3}\u{1F1F1}"
+
+test "pad fills to a width in columns"
+    assert pad("ab", width: 4) = "ab  "
+    assert padStart("ab", width: 4) = "  ab"
+    assert pad("日本", width: 5) = "日本 "
+    assert pad("e\u{301}", width: 3) = "e\u{301}  "
+    assert pad("\u{2764}\u{FE0F}", width: 3) = "\u{2764}\u{FE0F} "
+    assert pad("toolong", width: 3) = "toolong"
+    assert padStart("\u{1F1F3}\u{1F1F1}", width: 2) = "\u{1F1F3}\u{1F1F1}"
+    assert displayWidth(pad(fit("日本語", width: 5), width: 5)) = 5
+
+test "utf8proc names its Unicode version"
+    let parts := split(unicodeVersion(), separator: ".")
+    assert length(parts) = 3
+    assert parseInteger(parts[0]).get() >= 15
