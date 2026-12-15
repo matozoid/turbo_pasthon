@@ -676,7 +676,7 @@ dropped, as `Markdown.toPango` does for Markdown: `Html.toPango(html)`.
 
 ### #94 Translation and locales
 
-library · request · high priority · reported 2026-12-08 · fixed in COMMIT
+library · request · high priority · reported 2026-12-08 · fixed in 9a7308c
 
 Programs show English text, and numbers and dates as `toString` writes them. Free Pascal
 has `gettext` for translated strings and `FormatSettings` for the locale's way of writing
