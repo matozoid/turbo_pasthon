@@ -693,6 +693,12 @@ To decide:
   tweedehands-zoeker's builds;
 - testing both: `pst test` and tests/Run.pst in each build, so that the release build is
   the one that is tested before it is handed out.
+- `--profile` (SPEC §15.4), the third flag: it keeps the symbol table and gives the
+  runtime's routines and calls into C frames of their own, and SPEC says to profile an
+  `--unchecked --profile` build, as the time a checked one spends on its checks misleads.
+  Whether it stays a flag that only a release build takes, becomes a build of its own (a
+  release build with frames and symbols, as Visual Studio's profiling of a release
+  build), or goes with release builds keeping their symbols.
 
 ## Closed
 
