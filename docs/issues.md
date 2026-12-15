@@ -670,7 +670,7 @@ that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
 ### #134 `Gtk`: small widget features
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in a480b45
 
 - a check box's mixed state (`gtk_toggle_button_set_inconsistent`): iD's map features
   shows a feature kind hidden by zoom as neither on nor off (did #192);
