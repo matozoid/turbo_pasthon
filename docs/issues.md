@@ -72,9 +72,9 @@ other programs' databases.
 
 Needed by the port of Beeldvangst to Pasthon (2026-12-14, see #144), which keeps its
 channels, the media it has seen (with each file's SHA-256 as text) and the bytes
-downloaded per day in SQLite. Beyond the list above it uses: `Integer`, `String` and null as parameters and
-columns, a script of several statements at once (its schema), and `PRAGMA`s as ordinary
-statements (WAL, a busy timeout, `table_info` read as rows).
+downloaded per day in SQLite. Beyond the list above it uses: `Integer`, `String` and
+null as parameters and columns, a script of several statements at once (its schema), and
+`PRAGMA`s as ordinary statements (WAL, a busy timeout, `table_info` read as rows).
 
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
@@ -387,6 +387,20 @@ SHA-256 of videos of several gigabytes, and `Files` reads a piece only into a `P
 (`readRaw`). The least it needs: `readBytes(f, count): Result[List[Byte], String]`,
 which `Hashes`' `update` then takes piece by piece.
 
+Decided 2026-12-15, by the user:
+
+- Two traits, in a new std unit `Streams`: `InStream` to read from and `OutStream` to
+  write to, not one stream for both as Free Pascal's `TStream`: what a kind can't do
+  isn't there to call. A file opened to read is an `InStream`, one opened to write an
+  `OutStream`.
+- Reading fills a list the caller keeps between reads:
+  `read(var s, var into: List[Byte], max): Result[Integer, String]`, the count, 0 at the
+  end, so reading gigabytes makes no list per piece.
+- Implemented where it pays: `File`, a buffer in memory, `Zlib` (compressing and
+  decompressing as a stream), `Curl` (a download's body as it arrives) and the `Hashes`
+  (as `OutStream`s). `Json`, `Xml` and `Archive` keep whole buffers until a program needs
+  more.
+
 ### #95 Text in other encodings
 
 library · request · low priority · reported 2026-12-08
@@ -618,8 +632,8 @@ library · request · low priority · reported 2026-12-14, from the user, for Be
 
 `Terminal` has styles, the cursor, raw mode and keys, and `IO.readln` reads a line. A
 command-line program asks more than that, and each program would write it anew.
-Beeldvangst uses questionary for it (what it shows with rich is #149). A unit `Prompts`, written in Pasthon on
-`Terminal`:
+Beeldvangst uses questionary for it (what it shows with rich is #149). A unit `Prompts`,
+written in Pasthon on `Terminal`:
 
 - `ask(prompt)`: a line with editing (arrows, Home, End, Backspace, Delete, pasted text,
   characters of any width), a default, and a check that says why an answer is refused.
