@@ -389,11 +389,18 @@ which `Hashes`' `update` then takes piece by piece.
 
 ### #94 Translation and locales
 
-library · request · low priority · reported 2026-12-08
+library · request · high priority · reported 2026-12-08
 
 Programs show English text, and numbers and dates as `toString` writes them. Free Pascal
 has `gettext` for translated strings and `FormatSettings` for the locale's way of writing
 numbers and dates. Wait for a program with users in another language.
+
+did is now such a program (2026-12-15): its issues #76 and #109 need the locale's way of
+writing numbers, its plural rules, and its date, month, weekday and relative-time patterns
+(iD uses `Intl`). Decided (the user): wrap ICU (`libicui18n`/`libicuuc`): `unum` for
+numbers, `uplrules` for plurals, `udat`/`ureldatefmt` for dates and relative times,
+`uloc` for likely subtags. ICU's C symbols carry its version (`unum_open_74`), so the
+binding names the version the distribution has.
 
 ### #95 Text in other encodings
 
@@ -665,6 +672,31 @@ that counts characters comes out crooked. #146's line editing needs it as well.
 
 Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
+
+### #171 `Gtk`: a translucent tint over a widget's theme background
+
+library · request · high priority · reported 2026-12-15, from did (its issue #140)
+
+`setBackground` (#134) paints an opaque colour in place of the theme's background. iD's
+save button is instead tinted on top of it: `background-image: linear-gradient(0,
+var(--accent-color), var(--accent-color))`, the accent going from `#fff0` through `#ff08`
+(yellow, alpha $88) at 50 changes to `#f008` (red) at 100. Asked for: `setTint(ui,
+widget, color: Option[Integer])` with a colour as $RRGGBBAA, laid over the theme's
+background (its background-color left alone); `None` takes it away.
+
+### #172 HTML fragments as sanitized Pango markup
+
+library · request · high priority · reported 2026-12-15, from did (its issue #135)
+
+OSM note comments come with an `html` field (`<p>See <a href="https://…"
+rel="nofollow">this</a><br/>and more</p>`), which iD shows through its
+`utilSanitizeHTML` (DOMPurify) with the links clickable. did can't turn HTML into markup
+for `Gtk.markupLabel`. Asked for: a unit that reads an HTML fragment as browsers do,
+forgiving errors (libxml2's HTML parser or another Linux library), and gives Pango markup
+that is safe to show: text escaped, `<a href>` kept for http, https and mailto only,
+`<b>`/`<strong>`, `<i>`/`<em>`, `<code>`/`<tt>`, `<br>` as a line break, `<p>` as
+paragraphs, lists as bullets, and everything else (scripts, styles, attributes)
+dropped, as `Markdown.toPango` does for Markdown: `Html.toPango(html)`.
 
 ## Closed
 
