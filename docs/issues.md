@@ -668,6 +668,28 @@ that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
 ## Closed
 
+### #169 `Gtk`: a scroller's scroll events, and keeping it from scrolling
+
+library · request · high priority · reported 2026-12-15, from did's issues #202–#205 · fixed in COMMIT
+
+iD's walkthrough keeps the inspector from scrolling while a step waits (`wheel.intro`
+cancelled, building.js, point.js). did's judgments of its issues #202–#205 list "scroll
+events on a scroller" among the Pasthon features they need; #130 and #131 gave the
+others (the overlay, widget positions, blocked keys, a drop-down's open state), but not
+this. Asked for: `Scroll` events from a scroller, as a canvas gives them, and a way to
+keep the wheel and touchpad from moving it while the events still come.
+`scrollEvents(ui, scroller, block := false)`: a scroller's `Scroll` events (`delta` as a canvas has it), and with `block` its "scroll-event" handler stops GTK's, so the wheel and touchpad don't move it while the events still come; called again it changes `block`. `simulateWheel` for tests.
+
+### #170 `Gtk`: the most characters an entry or text area takes
+
+library · request · high priority · reported 2026-12-15, from did's issue #135 · fixed in COMMIT
+
+iD's note editor caps a comment at 1000 characters (its textarea's `maxlength`); did's
+judgment of its issue #135 says the text area has no maximum length, and Turbo Pasthon
+had no issue for it. Asked for: a maximum number of characters for a `textArea` (GTK's
+text view has none) and an `entry`, typing and pasting past it cut off where they go.
+`setMaxLength(ui, widget, count)`: an `entry` or `combo` by `gtk_entry_set_max_length`; a `textArea` cuts what its buffer holds past `count` characters just before the cursor, where it was typed or pasted, on each change. 0 for no limit.
+
 ### #134 `Gtk`: small widget features
 
 library · request · high priority · reported 2026-12-14, from did · fixed in a480b45

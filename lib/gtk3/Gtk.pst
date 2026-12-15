@@ -344,6 +344,31 @@ external "libgtk-3.so.0"
         first,
         last: Ptr[TextIter],
     ) name "gtk_text_buffer_get_bounds"
+    function gtkTextBufferGetCharCount(buffer: Pointer): CInt name "gtk_text_buffer_get_char_count"
+    function gtkTextBufferGetInsert(buffer: Pointer): Pointer name "gtk_text_buffer_get_insert"
+    procedure gtkTextBufferGetIterAtMark(
+        buffer: Pointer,
+        iter: Ptr[TextIter],
+        mark: Pointer,
+    ) name "gtk_text_buffer_get_iter_at_mark"
+    procedure gtkTextBufferGetIterAtOffset(
+        buffer: Pointer,
+        iter: Ptr[TextIter],
+        offset: CInt,
+    ) name "gtk_text_buffer_get_iter_at_offset"
+    function gtkTextIterGetOffset(iter: Ptr[TextIter]): CInt name "gtk_text_iter_get_offset"
+    procedure gtkTextBufferDelete(
+        buffer: Pointer,
+        first,
+        last: Ptr[TextIter],
+    ) name "gtk_text_buffer_delete"
+    procedure gtkEntrySetMaxLength(entry: Pointer, count: CInt) name "gtk_entry_set_max_length"
+    procedure gtkTextBufferPlaceCursor(buffer: Pointer, iter: Ptr[TextIter]) name "gtk_text_buffer_place_cursor"
+    procedure gtkTextBufferInsertAtCursor(
+        buffer: Pointer,
+        text: CString,
+        length: CInt,
+    ) name "gtk_text_buffer_insert_at_cursor"
     function gtkTextBufferGetText(
         buffer: Pointer,
         first,
@@ -580,6 +605,10 @@ type
         { the buttons of each `radios`, by its widget: first a hidden one, on when none of
           the others is }
         radios: Map[Integer, List[Pointer]] := [:]
+        { the most characters each text area given to `setMaxLength` takes, by widget }
+        maxLengths: Map[Integer, Integer] := [:]
+        { the scrollers given to `scrollEvents`, by widget: whether they are kept still }
+        scrollBlocks: Map[Integer, Boolean] := [:]
 
     { What an entry does with its keys: give them as events, and keep some from its text. }
     KeyRule = record
@@ -949,6 +978,13 @@ unsafe function onMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
 
 { A wheel gives a direction (0 up, 1 down), a touchpad smooth distances. }
 unsafe function onScroll(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let d := scrollDelta(event)
+    if d <> 0.0 then
+        pushPointer(hook, event, EventKind.Scroll, 0, d)
+    return 1
+
+{ How far a scroll event goes down: a wheel's step up -1 or down 1, a touchpad's distance. }
+unsafe function scrollDelta(event: Pointer): Real
     var direction: CInt := 0
     var d := 0.0
     if gdkEventGetScrollDirection(event, addr(var direction)) <> 0 then
@@ -959,9 +995,15 @@ unsafe function onScroll(widget: Pointer, event: Pointer, hook: Pointer): CInt
     else
         var dx := 0.0
         _ := gdkEventGetScrollDeltas(event, addr(var dx), addr(var d))
+    return d
+
+{ A `scrollEvents` scroller's scroll events: given, and kept from moving it if blocked. }
+unsafe function onScrollerScroll(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let h := hookOf(hook)
+    let d := scrollDelta(event)
     if d <> 0.0 then
         pushPointer(hook, event, EventKind.Scroll, 0, d)
-    return 1
+    return if getOr(h.queue.scrollBlocks, h.widget, default: false) then 1 else 0
 
 unsafe function onKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
     pushKey(hookOf(hook), event)
@@ -1246,6 +1288,18 @@ export function scroller(
     gtkScrolledWindowSetPolicy(s, h, 1)
     gtkWidgetSetSizeRequest(s, CInt(width), CInt(height))
     return plain(ui, s, WidgetKind.Scroller)
+
+{ `Scroll` events of a `scroller` when the wheel or touchpad scrolls it, with the distance
+  down in `delta`, as a canvas gives them; with `block` it doesn't move for them (its
+  scroll bars still move it), as a walkthrough keeps a panel in place until a step is
+  done. Called again, it changes `block`. }
+export unsafe procedure scrollEvents(ui: Ui, scroller: Integer, block: Boolean := false)
+    let q := ui.queue
+    if not (scroller in q.scrollBlocks) then
+        let s := ui.widgets.outer[scroller]
+        gtkWidgetAddEvents(s, $200000)  { GDK_SCROLL_MASK }
+        _ := onEvent(ui, s, "scroll-event", onScrollerScroll, scroller)
+    q.scrollBlocks[scroller] := block
 
 { Puts `child` in `parent`: after the others in a row or column, taking the room that
   is left over if `expand`. }
@@ -2345,6 +2399,42 @@ export function textArea(ui: Ui, text: String): Integer
     _ := onEvent(ui, view, "key-press-event", onTextAreaKey, id)
     return id
 
+{ The most characters an `entry`, `combo` or `textArea` takes, 0 for no limit: typing or
+  pasting past it is cut off where it goes in, and a longer text set by the program is
+  cut at its end. }
+export unsafe procedure setMaxLength(ui: Ui, widget: Integer, count: Integer)
+    requires count >= 0
+    let w := ui.widgets.inner[widget]
+    if ui.widgets.kinds[widget] <> WidgetKind.TextArea then
+        gtkEntrySetMaxLength(w, CInt(count))
+        return
+    let q := ui.queue
+    let buffer := gtkTextViewGetBuffer(w)
+    if not (widget in q.maxLengths) then
+        on2(ui, buffer, "changed", onTextAreaChanged, widget)
+    q.maxLengths[widget] := count
+    keepLength(buffer, count)
+
+unsafe procedure onTextAreaChanged(buffer: Pointer, hook: Pointer)
+    let h := hookOf(hook)
+    keepLength(buffer, getOr(h.queue.maxLengths, h.widget, default: 0))
+
+{ Cuts what `buffer` holds past `count` characters (0: no limit) just before the cursor,
+  where it was typed or pasted, or at the end if the cursor isn't after it. }
+unsafe procedure keepLength(buffer: Pointer, count: Integer)
+    let excess := Integer(gtkTextBufferGetCharCount(buffer)) - count
+    if count = 0 or excess <= 0 then
+        return
+    var first := emptyIter()
+    var last := emptyIter()
+    gtkTextBufferGetIterAtMark(buffer, addr(var last), mark: gtkTextBufferGetInsert(buffer))
+    var stop := Integer(gtkTextIterGetOffset(addr(var last)))
+    if stop < excess then
+        stop := Integer(gtkTextBufferGetCharCount(buffer))
+    gtkTextBufferGetIterAtOffset(buffer, addr(var first), offset: CInt(stop - excess))
+    gtkTextBufferGetIterAtOffset(buffer, addr(var last), offset: CInt(stop))
+    gtkTextBufferDelete(buffer, addr(var first), last: addr(var last))
+
 { A line between widgets: across a column, or down a row if `vertical`. }
 export function separator(ui: Ui, vertical: Boolean := false): Integer
     let o: CInt := if vertical then 1 else 0
@@ -3303,6 +3393,21 @@ export unsafe procedure simulatePointer(ui: Ui, widget: Integer, kind: EventKind
     _ := gtkWidgetEvent(w, event)
     gdkEventFree(event)
 
+{ For tests: a step of the mouse wheel down at (`x`, `y`) in `widget`, as GDK would give it. }
+export unsafe procedure simulateWheel(ui: Ui, widget: Integer, x, y: Real)
+    let w := ui.widgets.outer[widget]
+    let event := gdkEventNew(CInt(31))  { GDK_SCROLL }
+    let words := cast[Ptr[Pointer]](event)
+    let gdkWindow := gtkWidgetGetWindow(w)
+    if not isNull(gdkWindow) then
+        deref(words + 1) := gObjectRef(gdkWindow)
+    deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventScroll's x at byte 24, y at 32 }
+    deref(cast[Ptr[Real]](event) + 4) := y
+    deref(cast[Ptr[CInt]](event) + 11) := 1  { its direction, at byte 44: GDK_SCROLL_DOWN }
+    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+    _ := gtkWidgetEvent(w, event)
+    gdkEventFree(event)
+
 { The events that are waiting, after letting the windows do their work a few times. }
 function settle(ui: Ui): List[Event]
     var all: List[Event] := []
@@ -3996,3 +4101,65 @@ test "a drop-down's highlighted option, and pointer events of a column's rows"
         assert rows = [1, 2, -1]
         let empty := animation(ui, "/nonexistent.gif")
         assert ui.widgets.kinds[empty] = WidgetKind.Plain
+
+test "a scroller's scroll events, kept from scrolling it"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 200)
+        let s := scroller(ui, 200, height: 100)
+        let box := column(ui)
+        for i := 1 to 30 do
+            put(ui, box, child: label(ui, "line {i}"))
+        put(ui, s, child: box)
+        put(ui, win, child: s)
+        show(ui, win)
+        _ := settle(ui)
+        scrollEvents(ui, s, block: true)
+        simulateWheel(ui, s, x: 50.0, y: 50.0)
+        var deltas: List[Real] := []
+        for e in settle(ui) do
+            if e.kind = EventKind.Scroll and e.widget = s then
+                add(var deltas, e.delta)
+        assert deltas = [1.0] and scrolledTo(ui, s) = 0.0
+        scrollEvents(ui, s, block: false)
+        simulateWheel(ui, s, x: 50.0, y: 50.0)
+        for step := 1 to 20 do
+            _ := settle(ui)
+        assert scrolledTo(ui, s) > 0.0
+
+{ For tests: how far down a scroller is scrolled. }
+unsafe function scrolledTo(ui: Ui, scroller: Integer): Real
+    return Real(gtkAdjustmentGetValue(gtkScrolledWindowGetVadjustment(ui.widgets.outer[scroller])))
+
+test "an entry and a text area take at most so many characters"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 200)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let name := entry(ui, "")
+        let note := textArea(ui, "abcdef")
+        put(ui, box, child: name)
+        put(ui, box, child: note)
+        show(ui, win)
+        _ := settle(ui)
+        setMaxLength(ui, name, count: 3)
+        setText(ui, name, "12345")
+        assert text(ui, name) = "123"
+        setMaxLength(ui, note, count: 4)
+        assert text(ui, note) = "abcd"
+        setText(ui, note, "ééé")
+        typeIntoArea(ui, note, at: 1, text: "xyz")
+        assert text(ui, note) = "éxéé"
+        setMaxLength(ui, note, count: 0)
+        typeIntoArea(ui, note, at: 0, text: "--")
+        assert text(ui, note) = "--éxéé"
+
+{ For tests: `text` put into a text area's buffer at character `at`, the cursor after it,
+  as typing or pasting does. }
+unsafe procedure typeIntoArea(ui: Ui, widget: Integer, at: Integer, text: String)
+    let buffer := gtkTextViewGetBuffer(ui.widgets.inner[widget])
+    var iter := emptyIter()
+    gtkTextBufferGetIterAtOffset(buffer, addr(var iter), offset: CInt(at))
+    gtkTextBufferPlaceCursor(buffer, addr(var iter))
+    gtkTextBufferInsertAtCursor(buffer, toCString(text), CInt(-1))
