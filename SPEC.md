@@ -1994,7 +1994,9 @@ test "largest of empty list is None"
   don't run. A program's body doesn't run either. The tests run in a debug build, or with
   `--release` in a release build (§15.2), as CI runs them too.
 - Each test runs in its own process: test block number *i* of the file (counting from 0) is
-  run by the test executable with argument *i*. A test passes if its process exits with
+  run by the test executable with argument *i*, with the file's directory as the current
+  one, so a relative path in a test names a file next to the unit wherever `pst test`
+  starts (as Go runs a package's tests). A test passes if its process exits with
   status 0, so a panic or a `halt` with another status fails it. `--filter` runs only the
   tests whose name contains the text. `--timeout` ends a test still running after that many
   seconds, with the signal SIGALRM, and fails it with the line `timed out after N s`.

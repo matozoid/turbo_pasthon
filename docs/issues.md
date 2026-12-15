@@ -948,25 +948,6 @@ Against it:
   land in steps under the seed rule (new form first, old one removed after a release).
 - `ref R` stays needed for identity and `Weak[R]`.
 
-### #179 A test can't find the files next to its unit
-
-library, tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
-
-`pst test` runs the tests in the current directory, so a path in a test is relative to
-wherever `pst test` was started. `mpu6502/Specification.pst` checks its opcode table
-against `opcodes.txt` next to it, and reads `mpu6502/opcodes.txt`: the test passes from
-the project root and fails from `mpu6502/` (`panic P0005: get on Err`). Go runs each
-package's tests in the package's directory; Rust has `env!("CARGO_MANIFEST_DIR")`.
-
-Asked for: a way for a test to name a file relative to its own unit, such as the unit's
-directory as a constant known when compiling, or `pst test` running each unit's tests in
-that unit's directory.
-
-Decided 2026-12-15, by the user: `pst test` runs each unit's tests with the unit's
-directory as the current one, as Go does, so a relative path in a test is next to its
-unit wherever `pst test` starts. Tests that read paths relative to the start directory
-change with it.
-
 ### #183 The compiler's architecture for optimizations
 
 code generator · design · reported 2026-12-15, from the user
@@ -1053,6 +1034,26 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #179 A test can't find the files next to its unit
+
+library, tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
+
+`pst test` runs the tests in the current directory, so a path in a test is relative to
+wherever `pst test` was started. `mpu6502/Specification.pst` checks its opcode table
+against `opcodes.txt` next to it, and reads `mpu6502/opcodes.txt`: the test passes from
+the project root and fails from `mpu6502/` (`panic P0005: get on Err`). Go runs each
+package's tests in the package's directory; Rust has `env!("CARGO_MANIFEST_DIR")`.
+
+Asked for: a way for a test to name a file relative to its own unit, such as the unit's
+directory as a constant known when compiling, or `pst test` running each unit's tests in
+that unit's directory.
+
+Decided 2026-12-15, by the user: `pst test` runs each unit's tests with the unit's
+directory as the current one, as Go does, so a relative path in a test is next to its
+unit wherever `pst test` starts. Tests that read paths relative to the start directory
+change with it.
+Done 2026-12-16: `pst test` runs each file's tests with the file's directory as the current one (SPEC §13), so `opcodes.txt` in a test of `mpu6502/Specification.pst` is the one next to it, from the project root or from `mpu6502/`. None of the repository's tests read paths from the start directory. Case `test.unit-directory`.
 
 ### #178 `pst fmt -r` can't leave a directory alone
 
