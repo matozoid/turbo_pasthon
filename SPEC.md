@@ -28,11 +28,14 @@ The main users are AI coding models; the language should be readable for humans.
 9. **Good C interop.** Pasthon calls C libraries and C calls back into Pasthon. C records have exact C layout and are declared in external blocks. Strings go to C without copying, but explicitly (`toCString`). Bindings are written by hand; headers aren't imported (§10).
 10. **Turbo.** The compiler is fast and simple, inspired by Turbo Pascal: few passes, no forward declarations, parse, check, emit machine code. It is written in Turbo Pasthon itself.
 11. **Platforms.** Linux x86-64 first, other modern hosted platforms later. Relying on libc is fine.
+12. **Fast code.** A release build's speed is measured against the same program in C
+    compiled with `gcc -O1`. Release builds run optimization passes on a lowered form
+    of the program between checking and emitting; debug builds don't, and compile as
+    before. The passes may make the compiler building itself at most a quarter slower
+    (#183).
 
 Non-goals:
 
-- The fastest generated code. There are no separate optimization passes, but the emitter makes
-  simple local improvements (borrowed arguments, unboxed unions, fewer stack round trips).
 - C calling Pasthon libraries.
 
 ---

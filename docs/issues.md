@@ -1072,6 +1072,24 @@ Questions: which of these; whether §1's non-goal changes and to what; how much 
 time each may cost (measured on the bootstrap); whether release builds alone run the
 passes; which issue goes first to prove the choice (#167 and #151 share the most).
 
+Decided 2026-12-15, by the user:
+
+- **Option 2**: a lowered IR between check and emit, with retain, release, calls and
+  temporaries explicit, and passes on it; the emitter writes code from it and stays
+  stack-based. No register allocator for now. The C calls stay in the emitter, so the
+  Windows calling convention (#34, step 2) is written once.
+- **Speed is a goal** (SPEC §1, item 12, in place of the non-goal): a release build is
+  measured against the same program in C at `gcc -O1`, as #158 measures. No ratio to
+  reach is set yet; it comes once a benchmark set of the issues' programs is measured.
+  Reaching C at `-O1` will probably need registers in the end (option 3), which is a
+  decision of its own.
+- **Compile time**: the passes may make the bootstrap, built as a release, at most 25%
+  slower. A pass that doesn't pay for its time is dropped.
+- **Release builds only** run the passes; debug builds emit as now. The suite already
+  tests both builds.
+- **First**: #167 and #151, a pass that drops the retain and release around a read that
+  only borrows. SPEC §15's "no IR and no optimization passes" changes when it is built.
+
 ## Closed
 
 ### #182 A map literal argument isn't checked against each overload's parameter
