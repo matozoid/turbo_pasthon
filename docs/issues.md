@@ -658,6 +658,29 @@ that counts characters comes out crooked. #146's line editing needs it as well.
 Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
+### #175 Resource records as values
+
+language · design · low priority · reported 2026-12-15, split from #174
+
+A design to review, and maybe to drop. A resource record (§11.1) exists only behind `ref`.
+It could instead be a value, refcounted as a `String` is: a copy shares it, and `destroy`
+runs once, when the last copy goes. As copies share one resource and can't be copied before
+they're changed (§4.6), its fields would be fixed after it is made; "only behind `ref`",
+E1103 and "the constructor only as `new`'s argument" would go.
+
+Against it:
+- #174 doesn't need it: a constant holds a `ref R` of an unchangeable `R`.
+- Most resource records change after they're made (Curl's `Transfers` holds its requests,
+  Gtk's widgets their tints, `Deflater` and `Connection` their state). They would stay
+  `ref R`, so there would be two forms, not one.
+- `destroy(var r: R)` takes the record as `var`, which fixed fields forbid: it would need
+  an exception or another signature.
+- Moving over touches 10 units with 18 `destroy`s, did and tweedehands-zoeker, and must
+  land in steps under the seed rule (new form first, old one removed after a release).
+- `ref R` stays needed for identity and `Weak[R]`.
+
+## Closed
+
 ### #173 Debug and release builds in place of `--unchecked`
 
 tooling · request · medium priority · reported 2026-12-15, by the user
@@ -708,28 +731,13 @@ so that an agent (or a person) ends up with the right build without having to re
 - *Tests in a release build:* `pst test --release`, a flag on `test` only, as tests are run
   and never handed out; tests/Run.pst passes it on for the cases CI runs in both builds.
 
-### #175 Resource records as values
-
-language · design · low priority · reported 2026-12-15, split from #174
-
-A design to review, and maybe to drop. A resource record (§11.1) exists only behind `ref`.
-It could instead be a value, refcounted as a `String` is: a copy shares it, and `destroy`
-runs once, when the last copy goes. As copies share one resource and can't be copied before
-they're changed (§4.6), its fields would be fixed after it is made; "only behind `ref`",
-E1103 and "the constructor only as `new`'s argument" would go.
-
-Against it:
-- #174 doesn't need it: a constant holds a `ref R` of an unchangeable `R`.
-- Most resource records change after they're made (Curl's `Transfers` holds its requests,
-  Gtk's widgets their tints, `Deflater` and `Connection` their state). They would stay
-  `ref R`, so there would be two forms, not one.
-- `destroy(var r: R)` takes the record as `var`, which fixed fields forbid: it would need
-  an exception or another signature.
-- Moving over touches 10 units with 18 `destroy`s, did and tweedehands-zoeker, and must
-  land in steps under the seed rule (new form first, old one removed after a release).
-- `ref R` stays needed for identity and `Weak[R]`.
-
-## Closed
+Done 2026-12-15: `pst release` and `pst test --release`; `pst build` says it made a debug
+build; `--unchecked` and `--profile` on a debug build are usage errors that name `pst
+release`. A release build keeps its symbol table, and, unlike `--unchecked`, its bounds
+checks (list elements and `slice`), so that it has no undefined behaviour outside `unsafe`
+(SPEC §1). Bootstrap makes stages 2 and 3 with `pst release`; CI runs the unit tests and
+the examples in both builds (unit-tests.release, examples.*). SPEC §15.2 and
+docs/writing-pasthon.md describe the two builds.
 
 ### #174 Unchangeable resource records as constants
 

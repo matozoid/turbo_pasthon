@@ -20,7 +20,7 @@ The main users are AI coding models; the language should be readable for humans.
 1. **One obvious way.** Each construct has a single syntax. The formatter is canonical and unconfigurable.
 2. **Nothing hidden.** No implicit conversions (one exception: injection into a union, §4.7), no exceptions, no null, no macros. Operators are a fixed set; on a record, some of them stand for routines of a fixed name that its unit marks `operator`, so `a + b` is `plus(a, b)` (§4.4). Errors are values.
 3. **Contracts visible.** Function signatures are always fully typed. Mutation is marked with `var`.
-4. **No surprises at runtime.** Overflow, bounds and contract failures panic in checked builds (`--unchecked` wraps overflow and drops contracts). No undefined behaviour outside `unsafe`.
+4. **No surprises at runtime.** Overflow, bounds and contract failures panic in debug builds; a release build (`pst release`) wraps overflow and drops contracts, and still checks bounds. No undefined behaviour outside `unsafe`.
 5. **Machine-checkable.** Built-in contracts (`requires`/`ensures`), built-in tests, JSON diagnostics with stable error codes, and `pst query`, LSP and MCP over one front end (§15).
 6. **Good error messages.** A diagnostic says what is wrong and how to fix it, and offers a fix where it can.
 7. **Familiar syntax.** Pascal's vocabulary with Python's significant indentation.
@@ -480,7 +480,7 @@ type
     Digit = '0'..'9'              { subrange of Char }
 ```
 
-Subrange assignments are range-checked at runtime in checked builds (panic `P0003`).
+Subrange assignments are range-checked at runtime in debug builds (panic `P0003`).
 
 ### 4.3 Enums
 
@@ -598,7 +598,7 @@ operator procedure set(var g: Grid, x, y: Integer, value: Integer)
 | `Set[T]` | hash set; `T` must satisfy `Hashable` |
 | `BitSet[T]` | `T` must be an ordinal type with at most 256 values (`E0700`); stored as a bitset |
 
-All indexing is 0-based and bounds-checked in checked builds (panic `P0001`).
+All indexing is 0-based and bounds-checked, in release builds too (panic `P0001`).
 
 #### 4.5.1 Strings are iterated, not indexed
 Indexing syntax promises O(1) access, which UTF-8 text can't provide, so `s[i]` doesn't
@@ -881,7 +881,7 @@ each element in an 8-byte word, so it may go to C this way only if `T` is 8 byte
 record (`E0901`).
 
 Sized integers (`Int8` … `UInt64`) are checked like `Integer`: arithmetic that leaves the
-type's range panics (`P0002`) in checked builds and wraps in `--unchecked` ones. Conversions
+type's range panics (`P0002`) in debug builds and wraps in release ones. Conversions
 between integer types (`Int32(x)`) are checked the same way; `cast[T](x)` truncates without
 checking.
 
@@ -1195,7 +1195,7 @@ Every call that may mutate an argument shows `var` at that argument.
 ### 6.5 Contracts
 - `requires` checks run on entry; `ensures` checks run on every return.
 - In `ensures`, `result` is the return value, and `old(expr)` is `expr` evaluated on entry.
-- A violation panics with `P0010` / `P0011` in checked builds. Contracts are removed with `--unchecked`.
+- A violation panics with `P0010` / `P0011` in debug builds. Contracts are removed in release builds.
 
 ### 6.6 Uniform function call syntax (UFCS)
 `a.f(b, c)` is exactly `f(a, b, c)`. Resolution for `a.f`:
@@ -1228,7 +1228,7 @@ deref(r) := expr
 ```
 There are no compound operators (`+=`). Use `inc(var x)`, `inc(var x, n)`, `dec(var x)`, `dec(var x, n)` for counters.
 They take any `Ordinal` variable: `inc(var c)` moves an enum or a `Char` to the next
-value. Going past the ends of an enum or a subrange panics (`P0003`) in checked builds; a
+value. Going past the ends of an enum or a subrange panics (`P0003`) in debug builds; a
 `Char` that isn't a Unicode scalar value panics (`P0009`) in every build.
 
 ### 7.2 if
@@ -1335,7 +1335,7 @@ A discard can't be read (`E0104`), only assigned. Discards appear in exactly thr
 - as a `for` loop variable: `for _ in items do`
 
 ### 7.10 assert
-`assert cond` or `assert cond, message`. Panics with `P0020`. Always active (also in `--unchecked`).
+`assert cond` or `assert cond, message`. Panics with `P0020`. Always active (also in release builds).
 The message is any `String` expression (`"{x} is too big"`, `describe(x)`), evaluated only
 when the assertion fails.
 
@@ -1454,7 +1454,7 @@ function largest[T: Ordered](xs: List[T]): Option[T]
 - `/` works on Real only. `div` and `mod` work on integers only. `div` truncates toward
   zero and `a mod b` takes the sign of `a`, so `a = (a div b) * b + a mod b`:
   `-7 div 2 = -3`, `-7 mod 2 = -1`. `x mod -1` is `0`; `Integer.min div -1` overflows.
-- Integer division by zero panics (`P0004`), in `--unchecked` builds too.
+- Integer division by zero panics (`P0004`), in release builds too.
 - `Real` arithmetic is IEEE-754 double precision, rounding to nearest: `1.0 / 0.0` is
   infinity and `0.0 / 0.0` a NaN, without a panic. A comparison with a NaN is false,
   except `<>`, which is true; `0.0 = -0.0`. Structural `=` compares reals the same way,
@@ -1466,7 +1466,7 @@ function largest[T: Ordered](xs: List[T]): Option[T]
   exactly and `Real32(x)` rounds a `Real` to the nearest single.
 - From `Real` to `Integer` the rounding is named: `trunc(r)` toward zero, `round(r)` half
   away from zero (`round(2.5) = 3`, `round(-2.5) = -3`), `floor(r)` down and `ceil(r)`
-  up. A result outside `Integer`, or a NaN, panics (`P0002`) in checked builds.
+  up. A result outside `Integer`, or a NaN, panics (`P0002`) in debug builds.
 - `and`, `or`, `xor` and `not` are logical on Booleans (`and` and `or` short-circuit) and
   bitwise on integers, as in Pascal: both operands of one integer type, and the result
   wraps to its width (`not b` of a `Byte` is `255 - b`). A comparison binds tighter, so
@@ -1479,10 +1479,10 @@ function largest[T: Ordered](xs: List[T]): Option[T]
   `Integer(Color.Green)` an enum member's place and `Color(i)` the member at a place,
   `Integer(b)` of a `Boolean` (0 or 1), and `Integer(x)` of any `T: Ordinal`. `Char(i)`
   panics (`P0009`) if `i` is negative, above U+10FFFF or a surrogate, and `Color(i)`
-  (`P0003`) if there is no member at `i`, in `--unchecked` builds too. Where a value
+  (`P0003`) if there is no member at `i`, in release builds too. Where a value
   must be rounded, a function says how (`trunc`, `round`, `floor`, `ceil`, above);
   `Integer(r)` of a `Real` is an error (`E0300`) that names them.
-- Integer overflow panics in checked builds (`P0002`) and wraps in `--unchecked` builds.
+- Integer overflow panics in debug builds (`P0002`) and wraps in release builds.
 - `x is V(v)`, with `x` a union (an `Option`, a `Result`, or a program's own) and `V`
   one of its variants, is true when `x` holds a `V`, and then names its value `v` in the
   `then` branch, as a `case` arm does (§7.6): the variant record, or a wrapper's field
@@ -1690,7 +1690,7 @@ external "libm.so.6"
   which always end with a NUL, and keeps the string alive until the end of the enclosing
   block. A NUL inside the string ends it early for C.
 - `fromCString(p: CString): String` copies the C string. Bytes that aren't valid UTF-8 each
-  become U+FFFD. A null pointer panics (`P0007`), in `--unchecked` builds too: where C may
+  become U+FFFD. A null pointer panics (`P0007`), in release builds too: where C may
   return null, check with `isNull` first.
 - `isNull(p)` takes a `CString`, `Pointer` or `Ptr[T]`. It is safe (no `unsafe` needed),
   since it doesn't read through the pointer:
@@ -1780,7 +1780,7 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 - Increments and decrements are inserted by the compiler. Destruction is deterministic: memory is freed as soon as the last owner goes away.
   Freeing doesn't recurse: what a freed block held is freed in the same step, from a work
   list, so a linked list of any length goes away without using up the stack.
-- **No cycle collector.** Strong cycles leak, so use `Weak[T]`. A checked build keeps track
+- **No cycle collector.** Strong cycles leak, so use `Weak[T]`. A debug build keeps track
   of the heap blocks it allocates and frees, and of the file and line of the code that
   allocated each. If any are still alive when the program (or a test block) reaches its
   end, it prints `leak: N blocks still alive at exit` to stderr, then a line per type and
@@ -1796,7 +1796,7 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 
   A block made outside any code, by the runtime itself, has no place. `halt` and
   panics end the program without this check.
-- A checked build also marks each block it frees, and keeps its memory from being used
+- A debug build also marks each block it frees, and keeps its memory from being used
   again until 64 MB of other blocks were freed after it. A retain or release that meets
   the mark, which only a compiler bug or `unsafe` code can cause, panics (`P0014`) with
   the place of the code that did it.
@@ -1812,7 +1812,7 @@ unsafe procedure fill(s: Ptr[SdlSurface])
   allocates nothing.
 - Blocks of up to 256 bytes come from free lists, one per multiple of 8 bytes, refilled
   from 64 KB chunks of libc `malloc` that are never given back; larger blocks use
-  `malloc`/`free` directly. Checked builds use `malloc`/`free` for every block, so
+  `malloc`/`free` directly. Debug builds use `malloc`/`free` for every block, so
   memory checkers such as valgrind see each one. If `malloc` fails, the program prints
   `panic: out of memory` to stderr and exits with status 70.
 - Refcounts are **not atomic**. Every heap object belongs to exactly one thread (§11.2).
@@ -1887,13 +1887,13 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
   of its own (allocator caches, string tables) without being made per-thread. Today's
   runtime is single-threaded and has such state, which threads must make per-thread or
   lock:
-  - in unchecked builds, the small-block allocator's free lists and chunk (`free`,
+  - in release builds, the small-block allocator's free lists and chunk (`free`,
     `chunkNext`, `chunkEnd`, `chunks`);
   - the drain queue of releases (`pending`, `draining`);
   - the place a panic in a standard unit shows as its caller (`caller`, §12);
   - the constants that are built at their first use (§5.1) and the marks that say they
     are (`const/N`, `const?/N`);
-  - in checked builds, the live-block list and count (`live`, `blocks`), the current
+  - in debug builds, the live-block list and count (`live`, `blocks`), the current
     allocation site (`site`), and the queue of freed blocks (`quarantineHead`,
     `quarantineTail`, `quarantined`);
   - the alternate signal stack that reports stack overflow (`guardStack`, P0013), which
@@ -1936,12 +1936,12 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
 | `P0011` | `ensures` violated |
 | `P0012` | function value passed to C captures variables (§10.3) |
 | `P0013` | stack overflow (too deep recursion); no place is shown |
-| `P0014` | a retain or release of a freed block, in a checked build (§11): a compiler bug, or `unsafe` code |
+| `P0014` | a retain or release of a freed block, in a debug build (§11): a compiler bug, or `unsafe` code |
 | `P0020` | `assert` failed |
 
 `halt(code)` exits immediately (deferred statements do not run).
 
-A checked build also ends with status 70 if heap blocks leaked (§11).
+A debug build also ends with status 70 if heap blocks leaked (§11).
 
 ---
 
@@ -1954,10 +1954,11 @@ test "largest of empty list is None"
 - `test` blocks are top-level, in any file. They are checked with the file, but compiled only
   by `pst test`.
 - Tests can call non-exported functions of their own unit.
-- `pst test PATH [--filter text] [--timeout seconds] [--unchecked] [--json]` runs the tests
+- `pst test PATH [--filter text] [--timeout seconds] [--release] [--json]` runs the tests
   of a file (a program or a unit), or of each `.pst` file directly in a directory, in name
   order. Each file is checked and built on its own, with the units it uses; their tests
-  don't run. A program's body doesn't run either.
+  don't run. A program's body doesn't run either. The tests run in a debug build, or with
+  `--release` in a release build (§15.2), as CI runs them too.
 - Each test runs in its own process: test block number *i* of the file (counting from 0) is
   run by the test executable with argument *i*. A test passes if its process exits with
   status 0, so a panic or a `halt` with another status fails it. `--filter` runs only the
@@ -2053,9 +2054,10 @@ library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 
 | Command | Purpose |
 |---|---|
-| `pst build Main.pst [-o out] [--target T] [--unchecked] [--profile]` | compile to an ELF executable |
-| `pst run Main.pst [--unchecked] [--profile] [-- args]` | build to a temp dir and run |
-| `pst test PATH [-r] [--filter text] [--timeout seconds]` | run `test` blocks (§13) |
+| `pst build Main.pst [-o out] [--target T]` | compile a debug build, an ELF executable, for working on the program (§15.2) |
+| `pst release Main.pst [-o out] [--target T] [--profile]` | compile a release build, the one to hand out and to measure (§15.2) |
+| `pst run Main.pst [-- args]` | make a debug build in a temp dir and run it |
+| `pst test PATH [-r] [--filter text] [--timeout seconds] [--release]` | run `test` blocks (§13) |
 | `pst check [path] [--target T] --json` | type-check only, emit diagnostics |
 | `pst fmt PATH [-r] [--check]` | canonical formatter (§15.3) |
 | `pst lsp [--root DIR]` | language server over stdio, for human editors (§15.4) |
@@ -2064,7 +2066,7 @@ library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 | `pst index [path] [-r] --json` | dump the whole project's symbol index (§15.5) |
 | `pst tokens FILE` / `pst ast FILE` | debugging dumps of the lexer and parser |
 
-`compiler/Pst.pst` is the tool, written in Pasthon. It has `check`, `build`, `run`, `test`,
+`compiler/Pst.pst` is the tool, written in Pasthon. It has `check`, `build`, `release`, `run`, `test`,
 `fmt`, `lsp`, `mcp`, `query`, `index`, `tokens` and `ast` so far, and finds the standard units in `units` next to its executable (without them it stops with a message saying so).
 `--target T` (`linux`, `windows` or `macos`; by default the host's) chooses the platform
 files of the units (§3.5). A unit's users can be in other directories (`uses X from`,
@@ -2073,21 +2075,21 @@ those of its subdirectories too, apart from directories whose names start with `
 `tokens` and `ast` print their own text format, one token or node per line, then the
 diagnostics; they exit with status 1 if there are errors.
 
-A checked build has a symbol table naming its routines (not loaded; for debuggers and
+Every build has a symbol table naming its routines (not loaded; for debuggers and
 profilers), and every routine of the program keeps an rbp frame, the outermost one ending
-in a return address of 0. `--profile` is for profilers that walk those frames (`perf
-record -g`): it keeps the symbol table in an `--unchecked` build too, and gives each
-routine of the runtime and each call into C a frame of its own, so that their time is
-put on the routines that called them. It costs a little speed (about a tenth more
-instructions in a program that mostly allocates) and changes nothing else. Profile an
-`--unchecked --profile` build: a checked one also spends time on its checks and on
-keeping freed blocks away from reuse (`rt_quarantine`), which the unchecked program
-doesn't. `perf record -g ./prog` then `perf report` show where the time goes and who
+in a return address of 0. `pst release --profile` is for profilers that walk those frames
+(`perf record -g`): it gives each routine of the runtime and each call into C a frame of
+its own, so that their time is put on the routines that called them. It costs a little
+speed (about a tenth more instructions in a program that mostly allocates) and changes
+nothing else. Only a release build takes it: a debug build also spends time on its checks
+and on keeping freed blocks away from reuse (`rt_quarantine`), which would mislead a
+profile. `perf record -g ./prog` then `perf report` show where the time goes and who
 called; valgrind's `callgrind` counts instructions exactly, slower.
 
 `scripts/bootstrap.sh` builds the tool into `build/pst` (with `build/units`). The seed is
-`$PST_SEED` if set, else the latest GitHub release. The seed builds stage 1, stage 1 builds
-stage 2 and stage 2 builds stage 3; stages 2 and 3 must be identical (stage 1 differs when
+`$PST_SEED` if set, else the latest GitHub release. The seed builds stage 1 (a debug
+build), stage 1 builds stage 2 and stage 2 builds stage 3, both with `pst release`, so
+the compiler is a release build; stages 2 and 3 must be identical (stage 1 differs when
 the code generation changed since the seed). A tag `v*` makes the release workflow publish
 `pst-linux-x86_64.tar.gz` (`pst` and `units/`). The compiler may only use the features
 that the latest release compiles. `scripts/build-commit.sh COMMIT DIR` builds an older
@@ -2144,8 +2146,22 @@ encoding the client negotiates (§15.4).
    dynamic section, a GOT for external symbols, writable words for the runtime after it, the
    runtime emitted along with the program).
 
-Checked build (default): bounds, overflow, subrange, contracts. `--unchecked` drops all of
-them except `assert`.
+There are two builds, after Visual Studio's Debug and Release configurations:
+
+- A **debug build**, made by `pst build`, `pst run` and `pst test`, is the one to work on a
+  program with. It panics on overflow (`P0002`), on a subrange or enum value out of range
+  (`P0003`) and on a broken contract (`P0010`, `P0011`), reports leaks at the end
+  (§11) and keeps freed blocks from reuse to catch a use after free (`P0014`). `pst build`
+  ends by saying that it made a debug build and that `pst release` makes the one to hand
+  out.
+- A **release build**, made by `pst release` (and `pst test --release` for its tests), is
+  the one to hand out and to measure. It drops those checks, the leak report and the
+  quarantine. Bounds (`P0001`), `assert`, division by zero (`P0004`), null pointers
+  (`P0007`) and the other panics stay, so it has no undefined behaviour outside `unsafe`
+  either (§1).
+
+A program that is handed out, the compiler's own releases included, is a release build,
+and so is one that is benchmarked. CI runs the unit tests and the examples in both.
 
 ### 15.3 Formatter rules
 `pst fmt PATH` formats a file, or the `.pst` files of a directory (with `-r`, of its

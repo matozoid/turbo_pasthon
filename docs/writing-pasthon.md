@@ -104,3 +104,15 @@ reference; `pst query explain CODE` explains an error code.
 - Several bounds on one type parameter are joined with `+`: `[T: Hashable + Ordered]`.
 - `+`, `*` and `-` on two sets are union, intersection and difference. `<=` and `>=` test
   subset and superset.
+
+## Building
+
+- `pst build`, `pst run` and `pst test` make a **debug build**: overflow, subrange and
+  contract checks, a leak report at the end and use-after-free checks. It is for working
+  on the program, not for handing out.
+- `pst release FILE [-o OUT]` makes the **release build**: the one to hand out, package,
+  install or benchmark. A build script, a release workflow or a Makefile target that makes
+  something for others uses `pst release`, never `pst build`.
+- Measure speed only on a release build; to see where the time goes, `pst release
+  --profile` then `perf record -g`. `pst test --release` runs the tests in a release build.
+- There is no `--unchecked`: it became `pst release`.

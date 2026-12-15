@@ -3,9 +3,10 @@
 # build/units and the libraries in build/lib.
 #
 # The seed that builds it is $PST_SEED if set, else the latest release on GitHub. The seed
-# builds stage 1, stage 1 builds stage 2 and stage 2 builds stage 3. Stages 2 and 3 are
-# both this checkout's code generation, so they must be identical byte for byte; stage 1
-# isn't when the code generation changed since the seed.
+# builds stage 1, a debug build, as an older seed has no `pst release`. Stage 1 builds
+# stage 2 and stage 2 builds stage 3, both with `pst release`, so build/pst is a release
+# build. Stages 2 and 3 are both this checkout's code generation, so they must be
+# identical byte for byte; stage 1 isn't when the code generation changed since the seed.
 #
 # The compiler may only use the language features that the latest release supports:
 # a feature the compiler needs goes into one release before the compiler uses it.
@@ -37,9 +38,9 @@ fi
 stage stage1
 build/seed/pst build compiler/Pst.pst -o build/stage1/pst
 stage stage2
-build/stage1/pst build compiler/Pst.pst -o build/stage2/pst
+build/stage1/pst release compiler/Pst.pst -o build/stage2/pst
 stage stage3
-build/stage2/pst build compiler/Pst.pst -o build/stage3/pst
+build/stage2/pst release compiler/Pst.pst -o build/stage3/pst
 if ! cmp -s build/stage2/pst build/stage3/pst; then
     echo "error: stage 2 and stage 3 differ" >&2
     exit 1

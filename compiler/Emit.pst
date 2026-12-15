@@ -295,8 +295,8 @@ type
         env: ref Env
         index: ref SymbolIndex
         checked: Boolean
-        { `pst build --profile`: a symbol table, and a frame for every runtime routine
-          (`emitRuntime`), so that profilers can name the routines and walk the stack. }
+        { `pst release --profile`: a frame for every runtime routine (`emitRuntime`) and
+          C call, so that profilers can walk the stack. }
         profile: Boolean
         tests: Boolean
         main: ref Unit
@@ -1445,7 +1445,8 @@ function hasCall(g: ref Em, id: Integer): Boolean
 { ----------------------------------------------------------------------- driver }
 
 { Compiles a checked program. `result` must have no errors. `checked` keeps the runtime
-  checks that `--unchecked` drops (overflow, bounds, contracts). With `tests`, the main
+  checks that a release build (`pst release`) drops: overflow, subranges, contracts, and the
+  leak report and quarantine (SPEC §15.2). With `tests`, the main
   file may also be a unit, and the executable runs its `test` block number `argv[1]`
   instead of the program's body (SPEC §13). }
 export function build(
@@ -1678,7 +1679,7 @@ function run(g: ref Em): Built
         a.imports,
         needed: g.needed,
         globals: length(a.globals),
-        symbols: if g.checked or g.profile then symbols(a) else [:],
+        symbols: symbols(a),
         resolved: resolved,
     )
     return Built(executable: Some(exe), diagnostics: [])
@@ -1756,8 +1757,8 @@ procedure linkError(g: ref Em, message: String)
     staticError(g, span, message)
 
 { The routines, by where their code starts: every label not local to one (local ones
-  start with a dot). Checked builds name them in a symbol table, for debuggers and
-  profilers; it isn't loaded, but unchecked builds leave it out to stay small. }
+  start with a dot). Every build names them in a symbol table, for debuggers and
+  profilers; it isn't loaded. }
 function symbols(a: ref Assembler): Map[String, Integer]
     var out: Map[String, Integer] := [:]
     for name, offset in a.labels do
@@ -3704,13 +3705,12 @@ procedure mapValue(g: ref Em, x: Index, t: Type)
         retain(g)
     drop(g, 1)
 
-{ rax := the address of element `index` of the list `blk`. A checked build panics
-  (P0001) if there is no such element. }
+{ rax := the address of element `index` of the list `blk`. Panics (P0001) if there is
+  no such element, in release builds too (SPEC §1). }
 procedure element(g: ref Em, blk, index: Integer, t: Type, span: Span)
     let a := g.a
-    if g.checked then
-        cmpMem(a, index, blk, disp: Count)
-        jcc(a, "ae", label: panic(g, "P0001", "index out of bounds", span: span))  { also < 0 }
+    cmpMem(a, index, blk, disp: Count)
+    jcc(a, "ae", label: panic(g, "P0001", "index out of bounds", span: span))  { also < 0 }
     scale(a, index, size: elemSize(g, t))
     add(a, index, blk)
     lea(a, Rax, index, disp: Elems)
@@ -4541,7 +4541,7 @@ procedure divideByConstant(g: ref Em, op: String, d: Integer)
         mov(a, Rax, Rcx)
 
 { rax div/mod rcx, truncating toward zero (the remainder takes the sign of the
-  dividend). Division by zero panics even in unchecked builds. }
+  dividend). Division by zero panics in release builds too. }
 procedure divide(g: ref Em, op: String, t: Type, span: Span)
     let a := g.a
     let normal := newLabel(a, "div")
@@ -6487,19 +6487,18 @@ procedure sliceOf(g: ref Em, c: Call, args: List[Expr])
     pop(a, Rdx)  { stop }
     pop(a, Rsi)  { start }
     load(a, Rdi, Rsp)  { the string stays on the stack until released }
-    if g.checked then
-        let bounds := panic(g, "P0001", "slice offsets out of bounds", span: c.span)
-        cmp(a, Rsi, Rdx)  { unsigned: a negative start is out of range too }
-        jcc(a, "a", label: bounds)
-        load(a, Rcx, Rdi, disp: Len)
-        cmp(a, Rdx, Rcx)
-        jcc(a, "a", label: bounds)
+    let bounds := panic(g, "P0001", "slice offsets out of bounds", span: c.span)
+    cmp(a, Rsi, Rdx)  { unsigned: a negative start is out of range too }
+    jcc(a, "a", label: bounds)
+    load(a, Rcx, Rdi, disp: Len)
+    cmp(a, Rdx, Rcx)
+    jcc(a, "a", label: bounds)
     let inside := panic(g, "P0006", "slice offset is not on a character boundary", span: c.span)
     for reg in [Rsi, Rdx] do
         let ok := newLabel(a, "ok")
         load(a, Rcx, Rdi, disp: Len)
         cmp(a, reg, Rcx)
-        jcc(a, "ae", label: ok)  { the end, or out of range in an unchecked build }
+        jcc(a, "ae", label: ok)  { the end }
         mov(a, Rcx, Rdi)
         add(a, Rcx, reg)
         load8(a, Rcx, Rcx, disp: BytesAt)
@@ -6535,7 +6534,7 @@ procedure emitRuntime(g: ref Em)
                     storeGlobal(g.a, "site", src: Rax)
                     pop(g.a, Rax)
                 label(g.a, name)
-                if g.profile and name <> "rt_freed" then
+                if g.profile then
                     { A frame, which the routine itself doesn't keep, so that a profiler
                       walking rbp finds who called it. The routine is called with rsp
                       as its callers' call leaves it, 8 below a multiple of 16. }
@@ -7696,10 +7695,7 @@ procedure rtSite(g: ref Em)
 procedure rtFreed(g: ref Em)
     let a := g.a
     let known := newLabel(a, "fd")
-    if g.profile then  { the retain or release was called in its frame (`emitRuntime`) }
-        load(a, Rdx, Rbp, disp: 8)
-    else
-        load(a, Rdx, Rsp, disp: 0)
+    load(a, Rdx, Rsp, disp: 0)
     push(a, R11)
     callRuntime(g, "rt_site")
     pop(a, Rdx)
