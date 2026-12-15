@@ -691,23 +691,21 @@ that counts characters comes out crooked. #146's line editing needs it as well.
 Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
-### #144 `pst fmt`: a long list of short items in columns, not one per line
+## Closed
 
-tooling · request · high priority · reported 2026-12-14, from the user
+### #160 `pst fmt`: a long list of short items fills its lines, not one per line
 
-When a bracketed group doesn't fit on its line, `pst fmt` (SPEC §15.3) puts each
-item on a line of its own. For a long list of short items that wastes the page: Deflower's
+tooling · request · high priority · reported 2026-12-14, from the user · fixed in COMMIT
+
+When a bracketed group doesn't fit on its line, `pst fmt` (SPEC §15.3) puts each item on
+a line of its own. For a long list of short items that wastes the page: Deflower's
 `pasthon/mpu6502/Specification.pst` has the 6502's mnemonics as an enum of about 80
 names of three letters, one per line. Asked for: when a group must break and has more
-than ten items, put as many on a line as fit, in columns: with the line's room `room`
-(the maximum line length less the indentation) and the longest item `widest`,
-`max(1, room div (widest + 2))` items to a line, each padded to `widest` so the columns
-line up, with a comma after each, the last one too. A list whose items are long (the
-same file's table of `legal(Mnemonic.BRK, AddressingMode.Implied)` calls) comes out one
-per line as now, by the same sum. Items with a comment, a directive or a group of their
-own that breaks stay one per line, as a column of them would mislead.
-
-## Closed
+than ten items, put as many on a line as fit, each with its comma and a single space
+after it (no padding into columns, which only line up in a fixed-width font). Items with
+a comment, named arguments and map entries (`name: value`, a form), and items holding a
+group that breaks stay one per line.
+When a broken group has more than ten items, its items fill the lines, as many as fit, each with its comma and one space after it (`fills`, `renderFilled` in compiler/Fmt.pst); named arguments, map entries, items with comments and items holding a broken group stay one per line. The repository is formatted by it; the two lists of a document's lines in tests (Args' help text, Toml's example) became text blocks. Case fmt.columns.
 
 ### #131 `Gtk`: key events from text entries, blocking keys, menu closing and combo open state
 

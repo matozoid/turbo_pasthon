@@ -2138,6 +2138,10 @@ except for adding a trailing comma to a broken group and rewriting `else` + `if`
   text before and after it on the line each fit and are no wider than its contents, and a
   group of one item with no groups or `and`/`or` inside only if that item fits on its own
   line; otherwise the line stays long.
+- A broken group of more than ten items fills its lines instead: as many items to a line
+  as fit, each with its comma and one space after it. Not when an item has a comment, is
+  a named argument or a map's entry (`name: value`, a form read one to a line), or holds
+  a group that breaks.
 - A parenthesized expression gets no trailing comma; without commas, it breaks before each
   `and` and `or` at its own level instead, and a `for` expression also before each `for`
   clause after the first and before `do`. A parenthesized union (§4.7) breaks before
