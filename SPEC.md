@@ -2121,7 +2121,7 @@ diagnostics go to standard error and the status is 1. The formatter works on the
 comments, so it formats a file that doesn't parse; it changes only layout, never tokens,
 except for adding a trailing comma to a broken group and rewriting `else` + `if` (below).
 
-- 4-space indent, max line length 100, one statement per line, no semicolons.
+- 4-space indent, max line length 120, one statement per line, no semicolons.
 - Spaces: none before `,` `:` `.` `..` `)` `]` `}`, none after `.` `..` `(` `[` `{`, none
   after a unary `-` or `+`, and none before `(` or `[` after a name, a string literal, `)`,
   `]`, `deref`, `function`, `procedure` or `This`. One space everywhere else, so around
@@ -2136,7 +2136,7 @@ except for adding a trailing comma to a broken group and rewriting `else` + `if`
   its own line is indented like the next line of code, or deeper (up to the previous line's
   depth) if it was written deeper, so a comment closing a block stays in it.
 - Existing end markers are preserved. The formatter never adds or removes them.
-- A line longer than 100 columns breaks inside brackets: the widest group, preferring a
+- A line longer than 120 columns breaks inside brackets: the widest group, preferring a
   `(` group, is printed one item per line, one level deeper, each item followed by a comma,
   and the closer on its own line. If its last item is itself a group taking more than half of
   it, that group breaks instead and hugs the outer brackets (`writeln(join(` ... `))`),
