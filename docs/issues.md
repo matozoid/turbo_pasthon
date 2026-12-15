@@ -534,6 +534,39 @@ To be decided here, once 37 has its results: whether the compiler uses the gener
 parser. It would make the grammar the source of truth that SPEC §16 now only sketches,
 and would need a copy of Lindeboom's runtime here, to build from the seed.
 
+Results (2026-12-15; Lindeboom's issue 37 has the details). The grammar is 222 lines,
+with 900 lines of Pasthon for what a grammar can't say (comments that nest, end
+markers, text blocks, the checks that aren't about the tree's shape, the compiler's
+codes and words), against 3,665 lines of `Lexer.pst` and `Parser.pst`:
+
+- It accepts and rejects the same files: all 799 test files, and 3,000 damaged copies
+  of them. On the damaged ones both reject, the first error has the same code and
+  place in 93%, the same words in 68%. What differs is mostly where the compiler words
+  a particular mistake (E0801, E0803, E0814, "needs a result type", "goes in a 'type'
+  section", "names starting with '_'").
+- Comments: 4,118 of 4,119 are where `Lexer.pst` has them.
+- With a 1,560-line conversion to `Ast` (Lindeboom's
+  `pasthon/examples/pasthon/compiler/`, with a patch for `Parser.parse` and a script
+  that sets it up here), the 636 valid test files give the same syntax tree, spans
+  included; the compiler builds itself with it (stages 2 and 3 the same); and 553 of
+  the 583 test cases pass. The 30 others are broken input: 23 compare the tree of a
+  broken file, whose error nodes differ, 6 the wordings above, 1 a broken text block.
+- It is slower. Parsing alone: 3.6 s for the 636 files against 2.1 s, and 7.1 s with a
+  prediction cache per file, which is what `parse` can do without globals.
+  `pst check compiler/Pst.pst` takes 12.5 s instead of 2.5 s, 10 s with one cache for
+  all files. In this checked build of the compiler, `rt_quarantine`, `rt_retain` and
+  `rt_release` take half of it: the generated parser allocates a node per token and
+  rule, and the conversion a second tree. Damaged files are worse: 39 s against 1.3 s
+  for 3,000, as a syntax error makes the parser go over the file again with full
+  context.
+
+So it can stand for the grammar in SPEC §16 and check it against the compiler, but it
+is not ready to replace the parser: it would make every compile slower, and the
+language server slowest, on files with errors. What would change that: a tree built
+straight into `Ast` by the generated code (actions as hooks), a cheaper first pass on
+broken input, and a way for the compiler to keep one cache (#165 is how it can be done
+today, and shouldn't be).
+
 ### #144 `Files`: renaming, permissions, locks, and writing at a place
 
 library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
@@ -658,6 +691,419 @@ that counts characters comes out crooked. #146's line editing needs it as well.
 Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
+### #150 `pst fmt` adds a comma that breaks a parenthesised comprehension
+
+tooling · bug · high priority · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
+
+A comprehension in parentheses of its own that doesn't fit on its line comes out of
+`pst fmt` joined to one line and with a comma after it, which no longer compiles:
+
+```
+writeln(join(
+    (
+        for name in names
+        do if startsWith(name, prefix: "f") then "{name} starts with the letter f" else "{name} does not at all"
+    ),
+    separator: ", ",
+))
+```
+
+becomes
+
+```
+        for name in names do if startsWith(...) then "..." else "...",
+    ),
+```
+
+and `pst check` says `E0040: expected ')', found ','`. Parentheses around one expression
+aren't a list, so they take no trailing comma. The line break before `do` is also lost,
+which leaves a line of 130 characters; breaking there again would keep it readable.
+`pst fmt` could check that what it wrote still parses, and leave the file alone if not.
+
+### #151 `isSome()` on a field retains and releases its value
+
+code generator · speed · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`), from measurements
+
+`xs[i].area.isSome()` costs far more than the same test as `xs[i].area is Some(_)`: the
+argument is retained, passed to a generic routine and released, though only the tag is
+read. Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`, a list of
+65,536 records with a field `area: Option[Area]`, 100 rounds, with `inc(var count)` in
+the `if`), where an `if` on an Integer instead is 30:
+
+| condition | instructions | over the empty loop |
+|---|---|---|
+| `s.memory[i].area is Some(_)` | 49 | 19 |
+| `s.memory[i].area.isSome()` | 80 | 50 |
+| `s.memory[i].area is Some(a) and a.address = i` | 67 | 37 |
+| `s.peek(i) is Some(a) and a.address = i` | 78 | 48 |
+| `s.peek(i).isSome()` | 91 | 61 |
+
+`peek` is `return s.memory[i].area`. The count also has to be read and written in the
+record's own block, a cache line the test doesn't need. Deflower walks 64K such records
+some twenty times a run; in its profile `peek` is 22% of the time, 78% of that on one
+load through the record's pointer, and `rt_release` is 20%.
+
+Suggested, the simplest first:
+
+- `isSome`, `isNone`, `isOk` and `isErr` on a place emitted as the tag test `is Some(_)`
+  already gets.
+- More generally, an argument that is a place, passed to a routine that only reads that
+  parameter, borrowed as #103 does for a field read. The compiler would need to know per
+  routine which parameters it never keeps, returns or assigns, so this needs measuring
+  against the cost of finding that out.
+
+### #152 `Some(x)` of a union's variant doesn't fit a generic `add`
+
+language · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
+
+With `Term = Number | Name`, `Some(Number(value: 1))` is accepted where an `Option[Term]`
+is expected: as an argument of `procedure show(term: Option[Term])` and in an assignment.
+But not here:
+
+```
+var terms: List[Option[Term]] := []
+add(var terms, Some(Number(value: 2)))
+```
+
+`E0511: no overload of 'add' takes (List[Option[Term]], Some[Number])`. The list already
+fixes `T` as `Option[Term]`, so the second argument could be checked against that. Now it
+takes a variable in between: `let term: Term := Number(value: 2)`, then
+`add(var terms, Some(term))`. If it stays as it is, the message could suggest that.
+
+### #153 An unbalanced `{` in a comment gives an error far from it
+
+diagnostics · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
+
+Comments nest (SPEC §2), so a comment that mentions a single `{` runs on into the code,
+up to a `}` somewhere else, which may be inside a string:
+
+```
+{ A block starts with { on its own line. }
+procedure first()
+    writeln("one")
+
+procedure second()
+    writeln("'}' ends it")
+```
+
+The only messages are `E0008: unterminated char literal` and `char literal must contain
+exactly one character` on the last line. In Deflower the two places were 120 lines apart,
+and finding the cause took cutting the file in half repeatedly. `\{` in a comment doesn't
+help either, though it is how a string writes the brace.
+
+Asked for: when a lexical or syntax error follows a comment that nests and spans lines, a
+note at that comment, as "the comment that starts at line 1 ends here". The guide
+(`docs/writing-pasthon.md`) doesn't mention nesting; one line there would help too.
+
+### #154 Files embedded in the executable
+
+language · request · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
+
+Deflower's executable holds its help text and 12 built-in `.flo` files, which are source
+files of their own, edited and tested as such. Nim has `staticRead("help.txt")`, as Go has
+`//go:embed` and Rust `include_str!`. Pasthon has nothing like it, so the port has a
+program (`tools/Embed.pst`) that writes them into a unit as text blocks, escaping `\`,
+`{` and `"""`, the unit checked in next to its sources (700 lines), and a test that fails
+when the two differ.
+
+Asked for: a constant whose value is a file's contents, read when compiling, with a path
+relative to the unit: as a `String` (an error when it isn't UTF-8) and as a `List[Byte]`.
+A change of the file has to count as a change of the unit.
+
+### #155 `add` to a list costs five times an element write
+
+code generator, runtime · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`, 10 million
+rounds), where the empty loop, which adds to a total, is 11:
+
+| body | instructions |
+|---|---|
+| `ys[i and 1023] := i` | 24 |
+| `add(var ys, i)`, `ys` growing to 10 million | 117 |
+| `add(var ys, j)`, a new list for every 16, with its making and freeing | 152 |
+
+`System.add` is `resize(var xs, n + 1)` and then `xs[n] := x`. Of the 117, 32% is
+`rt_list_resize`, 29% `add` itself, 16% `rt_release` and 13% libc's `memset`, called to
+clear one element that is written right after. In the parser generator it was the
+second or third thing in every profile: building Lua's lexer spent 47% of its time in
+`add[Integer]`, what it calls included, and parsing Lua 14%.
+
+Suggested: a fast path in `add`. When the list is unshared and has room, write the
+element behind the last one and raise the length; no clearing, and nothing to release,
+as there was no element. Only the other cases call the runtime, which then needn't clear
+the element that `add` fills either. `for ... do x` as an expression may gain from the
+same path.
+
+### #156 `any(iter(xs), ...)` costs nine times the loop it stands for
+
+code generator, library · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+With `states: List[State]`, whose `edges: List[Edge]` has one element, `Edge` being a
+record of three Integers (measured as in #155, the empty loop being 11):
+
+| body | instructions | ms for 10 million |
+|---|---|---|
+| `for e in states[i and 1023].edges do total := total + e.low` | 69 | 116 |
+| `if any(iter(states[i and 1023].edges), e => e.low >= 5) then inc(var total)` | 601 | 1041 |
+
+For the `any`, 40% is `rt_release`, 15% `next`, 10% `rt_unique`, and the rest `any` itself
+and the making and freeing of the iterator. A `for` over a list has a loop of its own,
+but `any`, `all` and the other routines that take an iterator go through `ListIter`,
+whose `next` checks for sharing, retains the element and wraps it in an `Option`.
+
+The clearest way to write a test is so the one to avoid in a hot routine, which nothing
+tells the reader. Suggested, the simplest first:
+
+- `any` and `all` (and perhaps `count` and `find`) with an overload for `List[T]`, whose
+  `for` is the fast one: `any(xs, e => e.low >= 5)`. It is also shorter to write.
+- A `for` over `iter(xs)` in a generic routine, with `I` a `ListIter`, compiled as the
+  `for` over a list that it is. All routines that take iterators would gain.
+
+### #157 A comprehension in a constant doesn't know its own variable
+
+bug · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`)
+
+```
+type
+    Color = (Red, Green)
+
+const
+    Colors = for c in Color do c
+    Squares = for i := 1 to 4 do i * i
+```
+
+`E0100: unknown name 'c'` and `unknown name 'i'`, at the uses after `do`. The same
+expressions work in a `let`, and as a constant through a function (`Colors = colors()`,
+with `return for c in Color do c`), which is the way round it. SPEC §5.1 says a constant
+can be a call, a list, a map or a record, built when it is first used, so a
+comprehension should fit. A use of such a constant then gives a second, misleading error:
+`length(Colors)` is `E0510: call to 'length' is ambiguous`.
+
+If it stays an error, it should say that a constant can't hold a comprehension.
+
+### #158 `List`: appending a whole list, and what `add` costs per byte
+
+runtime · library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
+
+There is no way to append a list to another one in place. `xs := concat(xs, ys)` copies
+`xs` every time, so building a file from parts that way is quadratic, and a loop with
+`add` pays for every byte: `add` calls `rt_list_resize`, which grows by one element and
+clears it, and then stores `x`. `Files.readAllBytes` is such a loop too.
+
+50 million bytes, `user` time less that of making the source list, checked and
+`--unchecked` (C: `gcc -O1`):
+
+| | checked | `--unchecked` | C |
+|---|---|---|---|
+| `for b in source do add(var out, b)` | 0.9 s | 0.7 s | 0.07 s |
+| `readAllBytes` of a file of that size | 0.9 s | 0.8 s | |
+| `concat(source, source)`, 100 million | 0.3 s | 0.15 s | 0.04 s |
+| the source: `for i := 1 to count do 7` | 0.77 s | 0.65 s | 0.01 s |
+
+In batchpad, writing a preview picture of 6.6 million pixels is 0.9 s, 58% of it in
+`System.add[Byte]` and what it calls (68% for a BMP); the Nim version takes 0.5 s.
+
+Suggested, the simplest first:
+
+- `append(var xs, ys: List[T])` in `System`: one resize that keeps the spare room `add`
+  relies on, and a `memcpy` when `T` holds no references. `concat` can use the same copy.
+- `readAllBytes` resizing once and copying the buffer (and `Zlib`'s `append`, the same
+  loop over C memory).
+- `add` storing straight into spare room, and calling the runtime only to grow.
+- A comprehension over a range has a known length: resize once, then store.
+
+### #159 `Json.toString` copies the text once per level
+
+library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
+
+`toString` of an array or object joins the texts of its items, which were joined from
+their items, so every character is copied (and counted, in `rt_utf8_len`) once for each
+level it is in. `quote` also makes a `String` of every character, for keys too. A file of
+4.3 MB with 160,000 objects `{"code":12,"color":3}`, four levels deep (`--unchecked`,
+less the time of parsing it):
+
+| | time | instructions |
+|---|---|---|
+| `toString(j)` | 0.81 s | 3.65 billion |
+| the same with one list of parts | 0.19 s | 1.13 billion |
+| Nim's `$` | 0.08 s | |
+
+The second line is a trial outside the library, with the same text as a result: a
+procedure `put(var parts: List[String], j: JValue)` that adds the pieces of every level to
+one list, which is joined once at the end, and that adds a string between two quotes as it
+is when no character in it needs an escape. `quote` could have that second part as well,
+and for strings that do need escapes add the stretches between them, not characters.
+
+### #161 `Xml`: no way to read a text that breaks a rule of XML
+
+library · request · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
+
+`parse` stops at the first mistake: for a control character in text or in an attribute
+value it gives "a control character, which XML doesn't allow at line 3, column 92". That
+is what XML 1.0 says, and expat and libxml2 refuse the same texts. Nim's `parseXml` reads
+on, so a Tiled map with one damaged byte in a name that Nim's batchpad still converts is
+refused by the port. It came up with files damaged on purpose, for a test; no real file
+with this is known, so it isn't urgent.
+
+Asked for, if it's wanted at all: a choice to read on, off unless given, as libxml2 has in
+`xmllint --recover` (which leaves the character out and goes on), for instance
+`parse(s, recover: true)`. Strict should stay the default.
+
+### #162 `Xml` takes control characters in comments, CDATA and instructions, and any XML declaration
+
+bug · library · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
+
+A control character is refused in text and attribute values, but `upTo`, which reads
+comments, CDATA sections and processing instructions, doesn't look for them. And what is in
+`<?xml ...?>` is only searched for another encoding. `parse` gives `Ok` for all of these
+(`^A` stands for the byte 1), which expat and libxml2 refuse:
+
+```
+<a><!--^A--></a>
+<a><![CDATA[^A]]></a>
+<a><?p ^A?></a>
+<?xml?><a/>
+<?xml nonsense?><a/>
+<?xml version=1.0"?><a/>
+<?XML version="1.0"?><a/>
+```
+
+Found by comparing with expat on 60,000 copies of a small document with one or two bytes
+changed: 11,847 that expat refuses were read, all of them damaged in the declaration (the
+document had no comment, CDATA section or instruction; those were tried by hand). The other
+way round, 134 were refused for a name such as `:`, which is right with namespaces
+(expat wasn't asked for them).
+
+### #163 A record that holds a `Map` of itself overflows the compiler's stack
+
+bug · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`)
+
+```
+program T
+
+uses IO
+
+type
+    Tree = record
+        sons: Map[String, Tree]
+
+let t := Tree(sons: [:])
+writeln("{length(t.sons)}")
+```
+
+`pst build` ends with `panic P0013: stack overflow`, with no place in the program; the
+seed compiler does too. `pst check` accepts this one, but overflows as well when a union
+that holds such a map is compared with `=`. With `List[Tree]` or `Map[String, ref Tree]`
+in its place it builds and runs.
+
+Such a type is an ordinary thing to write: the variables a closure keeps, in an
+interpreter (`Closure = record` with `variables: Map[String, Value]`, where `Value` is
+`Number | Closure`), or a JSON object. Lindeboom's MiniML example keeps a
+`List[Binding]` because of it.
+
+### #164 `pst test` refuses a program with `linkStatic` when its tests don't call the library
+
+bug · tooling · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
+
+`pst run` works for this program, but `pst test` on its folder doesn't compile it, and
+exits 2:
+
+```
+linkStatic(["z"])
+
+program Packs
+
+uses IO, Zlib
+
+writeln("{length(compress([1, 2, 3]))}")
+```
+
+```
+Packs.pst:1:13: error E0818: nothing this program calls is in 'libz.so.1'; take 'z' out of 'linkStatic'
+1 passed, 0 failed, 1 file doesn't compile: its tests didn't run
+```
+
+The program's own statements aren't part of a test build, so nothing calls zlib there, and
+the advice is wrong: `z` is needed to build the program. So `pst test DIR -r` can't pass on
+any folder that holds such a program. Asked for: no `E0818` for an unused library in a
+test build.
+
+### #167 Reading a list retains and releases it: `length(xs)`, and each element of a `for`
+
+code generator · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+#103 made a field read of a list element borrow the record. Reading the list itself
+still counts a reference: `length(xs)` retains `xs` and releases it after, and a `for`
+over a list retains and releases every element, also when the element is a record of
+Integers only. Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`,
+10 million rounds), where the empty loop, which adds to a total, is 11:
+
+| body | instructions | `rt_release` |
+|---|---|---|
+| `total := total + length(xs)`, `xs` a global `var` | 31 | 46% |
+| `length(xss[i and 1])` | 39 | 50% |
+| `for e in one do total := total + e.target`, `one` a local list of one `Edge` | 75 | 35% |
+| the same over 8 elements | 320 | 35% |
+| `for e in states[i and 1023] do ...`, one element each | 83 | 29% |
+| `for k := 0 to length(states[j]) - 1 do ... states[j][k].target` | 101 | 41% |
+
+`Edge` is a record of two Integers. System's own routines pay it as well: `Map`'s
+`slotOf` retains and releases `m.slots` on every lookup for its `length` (#168).
+
+In Lindeboom's parsers this is the largest single cost. Parsing Lua spends 95% of its
+time in prediction, whose `closure` is a `for edge in net.states[c.state]` and some
+`length` calls; `rt_release` is 21% of the time on its own and 25% with what it calls.
+The Nim version does the same work in a third of the time, with no such cost in its
+profile.
+
+Suggested: `length` of a place read without retaining it, as a built-in; and a `for`
+over a place that the loop's body can't change borrowing the list for the loop and each
+element as it reads it, by the rule #103 uses for `xs[i].f` (`steadyPath`). #151's
+general suggestion, borrowing a place passed to a routine that only reads it, would cover
+`length` too.
+
+### #168 `Map` is 2.5 to 8 times slower than Nim's `Table`
+
+library · runtime · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+A `Map[Integer, Integer]` of 64 entries (keys `i * 7`), measured as in #167, the empty
+loop being 11 for both (Nim: `-d:release`, `Table[int, int]`):
+
+| body | Pasthon | Nim |
+|---|---|---|
+| `getOr(m, k, 0)`, a key that is there | 204 | 81 (`getOrDefault`) |
+| `if get(m, k) is Some(v) then total := total + v` | 350 | |
+| `m[k] := i`, a key that is there | 202 | |
+| `get` and then `m[k] := v + 1` | 540 | 65 (`withValue`) |
+| `m[i] := i`, with a new map every 64 | 1158 | 201 |
+
+Where it goes:
+
+- In a lookup, `slotOf` is 54% of the time. Its loop keeps every value on the stack and
+  reads `m.slots`, `m.hashes` and `m.keys` through the map for each probe; it also retains
+  and releases `m.slots` for its `length` (#167).
+- `get` allocates its `Option` and frees it (`rt_new`, `rt_free`, `rt_release`): 146
+  instructions more than `getOr`.
+- Updating a value needs `get` and then `m[k] :=`, which hash and probe twice. Lindeboom's
+  `closure` does this for every configuration.
+- Inserting calls `add` twice and `resize` once, each growing its list by one element
+  (#155); a new map starts at 8 slots and rehashes at 6, 12, 24, ... entries, building
+  the new lists with `add`. Building small maps is 13% `add` and 14% `rt_list_resize`.
+
+Suggested, the simplest first:
+
+- `get` returning its `Option` without a heap block, if an `Option` of a value that
+  holds no references can be one; otherwise say in SPEC that `getOr` is the fast way.
+- One probe for a read and a write: `update(var m, key, default, f)` or `inc(var m[k])`
+  changing the value in place.
+- A capacity for a map that will be filled, as `mapOf(capacity: n)`, and `rehash`
+  resizing its lists once and storing into them.
+- `slotOf` with the lists in locals, borrowed for the loop.
+
+#138 investigates `Map` against Java's `HashMap`; this is what a program that uses it in
+its inner loop runs into now.
+
 ### #175 Resource records as values
 
 language · design · low priority · reported 2026-12-15, split from #174
@@ -680,6 +1126,60 @@ Against it:
 - `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
+
+### #165 A constant that holds a `ref` is a mutable global
+
+language · bug · high priority · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`)
+
+```
+program C
+
+uses IO
+
+type
+    Box = record
+        count: Integer
+
+function box(): ref Box
+    return new(Box(count: 0))
+
+const
+    Shared = box()
+
+procedure bump()
+    inc(var Shared.count)
+
+bump()
+bump()
+writeln("{Shared.count}")
+```
+
+prints `2`, with no error or warning. SPEC §3.3 says there are no mutable global
+variables, and §11.2 builds on that: threads share nothing, so refcounts needn't be
+atomic. A constant built by a call at its first use (§5.1) that returns a `ref` is
+shared by every routine, can be changed through, and would be shared by threads.
+
+Found while looking for a way to give the compiler's `parse` one prediction cache for
+all files (#143): it works, and takes `pst check compiler/Pst.pst` with the generated
+parser from 12.5 s to 10 s. Either a constant's type must be `Sendable` (no `ref`,
+`Weak`, `Ptr` or `Pointer`), or what is reached through one must be read-only. If
+caches like this one are wanted, a deliberate form (per thread) would be better than
+this hole.
+
+Decided (the user, 2026-12-15): a constant's type must be `Sendable` (§11.2: no `ref`,
+`Weak`, `Ptr` or `Pointer` in it), a compile error otherwise; constants of records, lists,
+maps and strings are unaffected. No language form for shared caches: a cache like the
+parser's is a value its caller makes and passes, as the compiler passes its other state.
+
+Found 2026-12-15 while implementing it: the check (E0819) rejects 54 constants in did,
+all compiled regexes (`ref Regex`, which holds PCRE2's code and a match buffer that every
+match writes into). Waits on #174 (unchangeable resource records as
+constants), whose rule replaces this one: a constant's type must be unchangeable, not
+`Sendable`. Landed with #174 in 9387a73: E0819 now rejects a constant whose type can be
+changed through a `ref`, `Weak`, `Ptr` or `Pointer` in it; a `ref` to a `const record`
+(Regex) is allowed.
+
+Closed 2026-12-15 by #174 (9387a73): a constant's type must be unchangeable (E0819).
 
 ### #173 Debug and release builds in place of `--unchecked`
 
@@ -867,6 +1367,16 @@ widget, color: Option[Integer])` with a colour as $RRGGBBAA, laid over the theme
 background (its background-color left alone); `None` takes it away.
 `setTint(ui, widget, color: Option[Integer])`: a CSS provider of its own on the widget (above `setBackground`'s) with `background-image: linear-gradient(rgba, rgba)` of the colour, the theme's background-color left as it is; `None` removes it. Checked in snapshots: $FF000088 over the theme's white button gives (255, 127, 127). `setBackground` and `setTint` share `restyle`.
 
+### #170 `Gtk`: the most characters an entry or text area takes
+
+library · request · high priority · reported 2026-12-15, from did's issue #135 · fixed in 3cb966b
+
+iD's note editor caps a comment at 1000 characters (its textarea's `maxlength`); did's
+judgment of its issue #135 says the text area has no maximum length, and Turbo Pasthon
+had no issue for it. Asked for: a maximum number of characters for a `textArea` (GTK's
+text view has none) and an `entry`, typing and pasting past it cut off where they go.
+`setMaxLength(ui, widget, count)`: an `entry` or `combo` by `gtk_entry_set_max_length`; a `textArea` cuts what its buffer holds past `count` characters just before the cursor, where it was typed or pasted, on each change. 0 for no limit.
+
 ### #169 `Gtk`: a scroller's scroll events, and keeping it from scrolling
 
 library · request · high priority · reported 2026-12-15, from did's issues #202–#205 · fixed in 3cb966b
@@ -878,16 +1388,6 @@ others (the overlay, widget positions, blocked keys, a drop-down's open state), 
 this. Asked for: `Scroll` events from a scroller, as a canvas gives them, and a way to
 keep the wheel and touchpad from moving it while the events still come.
 `scrollEvents(ui, scroller, block := false)`: a scroller's `Scroll` events (`delta` as a canvas has it), and with `block` its "scroll-event" handler stops GTK's, so the wheel and touchpad don't move it while the events still come; called again it changes `block`. `simulateWheel` for tests.
-
-### #170 `Gtk`: the most characters an entry or text area takes
-
-library · request · high priority · reported 2026-12-15, from did's issue #135 · fixed in 3cb966b
-
-iD's note editor caps a comment at 1000 characters (its textarea's `maxlength`); did's
-judgment of its issue #135 says the text area has no maximum length, and Turbo Pasthon
-had no issue for it. Asked for: a maximum number of characters for a `textArea` (GTK's
-text view has none) and an `entry`, typing and pasting past it cut off where they go.
-`setMaxLength(ui, widget, count)`: an `entry` or `combo` by `gtk_entry_set_max_length`; a `textArea` cuts what its buffer holds past `count` characters just before the cursor, where it was typed or pasted, on each change. 0 for no limit.
 
 ### #134 `Gtk`: small widget features
 
