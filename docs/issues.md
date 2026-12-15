@@ -705,8 +705,8 @@ so that an agent (or a person) ends up with the right build without having to re
   build, so that a profile is never of the wrong build. CI runs the unit tests and the
   examples in both builds; the release workflow builds with `pst release`.
 
-Still open: how `pst test` and tests/Run.pst run in a release build for CI (a `--release`
-on `test` only, or `pst release` building the test binary).
+- *Tests in a release build:* `pst test --release`, a flag on `test` only, as tests are run
+  and never handed out; tests/Run.pst passes it on for the cases CI runs in both builds.
 
 ### #175 Resource records as values
 
