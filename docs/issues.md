@@ -931,6 +931,34 @@ Suggested, the simplest first:
 #138 investigates `Map` against Java's `HashMap`; this is what a program that uses it in
 its inner loop runs into now.
 
+### #176 `pst fmt` leaves a long `for` expression on one line
+
+formatter · suggestion · low priority · reported 2026-12-15, from the Lindeboom port
+
+A `for` expression with no brackets of its own stays on one line, however long. Its only
+groups are the indexes inside it, and §15's rule doesn't break those, so the line stays at
+127 columns:
+
+```pascal
+function groupsIn(nfaStates: List[State], nfaAccepts: List[Accept], threads: List[Integer]): List[Integer]
+    return for t in threads do if nfaStates[t div 2].accept >= 0 then nfaAccepts[nfaStates[t div 2].accept].group else continue
+```
+
+The same expression put in parentheses by hand is broken at its clauses, as commit c13d199
+says ("a for expression breaks at its clauses however long"):
+
+```pascal
+    return (
+        for t in threads
+        do if nfaStates[t div 2].accept >= 0 then nfaAccepts[nfaStates[t div 2].accept].group else continue
+    )
+```
+
+Suggestion: when a line is still too long, `pst fmt` could add those parentheses itself
+around a `for` expression (and maybe an `if` expression) that is a whole `return`, `let`
+or argument, and then break it at its clauses. The Lindeboom port worked around it with
+a loop.
+
 ### #175 Resource records as values
 
 language · design · low priority · reported 2026-12-15, split from #174
@@ -951,6 +979,47 @@ Against it:
 - Moving over touches 10 units with 18 `destroy`s, did and tweedehands-zoeker, and must
   land in steps under the seed rule (new form first, old one removed after a release).
 - `ref R` stays needed for identity and `Weak[R]`.
+
+### #177 No type for "nothing", so a routine that can fail but gives nothing has no `Result`
+
+language · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
+
+A routine that can fail needs a `Result[T, String]`, but when it has nothing to give on
+success there is no `T` for it: no unit type, no `Ok()`. The Deflower port declares its
+own empty record for it (`Results.Done`, in 6 units), and its port of Mpu6502 returns a
+count nobody reads (`Assemblers.add` and `assemble` give `Result[Integer, String]`),
+where Nim has `Result[void, string]`, Rust `Result<(), E>` and Java a `void` method that
+throws. Every program that does this invents its own name.
+
+Asked for: a standard type with one value (`Done`, `Unit`, `()`), with `Ok` taking no
+argument for it, and `try` on such a result as a statement.
+
+### #178 `pst fmt -r` can't leave a directory alone
+
+tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
+
+Deflower checks in the parser Lindeboom generates (`src/flo/`: `FloLexer.pst`,
+`FloParser.pst`, `FloTree.pst`, `lindeboomRuntime/`), and a test fails when it differs
+from a fresh generation. `pst fmt . -r` reformats those files too, so after every format
+they have to be generated again, and `pst fmt . -r --check` always lists them.
+
+Asked for: a way to keep files out of `pst fmt -r`, such as an `--exclude PATH` option, a
+marker at the top of a generated file (as Go's `// Code generated ... DO NOT EDIT.`), or
+a file listing what to skip; `pst check` and `pst test` needn't change.
+
+### #179 A test can't find the files next to its unit
+
+library, tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
+
+`pst test` runs the tests in the current directory, so a path in a test is relative to
+wherever `pst test` was started. `mpu6502/Specification.pst` checks its opcode table
+against `opcodes.txt` next to it, and reads `mpu6502/opcodes.txt`: the test passes from
+the project root and fails from `mpu6502/` (`panic P0005: get on Err`). Go runs each
+package's tests in the package's directory; Rust has `env!("CARGO_MANIFEST_DIR")`.
+
+Asked for: a way for a test to name a file relative to its own unit, such as the unit's
+directory as a constant known when compiling, or `pst test` running each unit's tests in
+that unit's directory.
 
 ## Closed
 
