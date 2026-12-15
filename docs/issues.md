@@ -686,68 +686,78 @@ To decide:
   release build with frames and symbols, as Visual Studio's profiling of a release
   build), or goes with release builds keeping their symbols.
 
-### #174 C handles: owned and read-only, so C objects can be values and constants
+### #174 Resource records as values, and unchangeable ones as constants
 
 language · design · high priority · reported 2026-12-15, by the user, from #165
 
-Not decided: a design to review before any code.
+A design to review before any code. Decided so far, by the user, 2026-12-15: one mechanism
+for cleanup, `destroy` (§11.1), widened; a C function that leaves what a pointer points to
+alone takes it as a `const` parameter; a resource record is unchangeable only when its
+unit declares it so; a constant needs a type that can't be changed, which is not the same
+as `Sendable`.
 
 **The problem.** Every C object a unit wraps is a resource record (§11.1): a record holding
-a `Pointer`, behind `ref`, with a `destroy` that frees it. Regex (PCRE2's code and match
-data), `Intl` (ICU's formatters, opened again on every call for want of a place to keep
-one), Curl, Gtk, Html (gumbo's output) all have this shape. #165 makes a constant's type
-`Sendable`, so none of these can be a constant: did's 54 compiled regexes
+a `Pointer`, behind `ref`, whose `destroy` frees it. Regex (PCRE2's code and match data),
+Curl, Gtk's objects, Html (gumbo's output) all have this shape, and `Intl` opens ICU's
+formatters again on every call because it has nowhere to keep one. #165 makes a constant's
+type `Sendable`, so none of these can be a constant: did's 54 compiled regexes
 (`const X = compile("...")`) fail with E0819. Yet a compiled pattern is read-only: C's
-`pcre2_match` takes a `const pcre2_code *`. What fails is that nothing tells the compiler
-that C won't change it.
+`pcre2_match` takes a `const pcre2_code *`.
 
 `Sendable` holds two properties: a value may cross threads, and what it reaches can't be
 changed. A constant needs only the second: constants are built per thread (§11.2), so
 they never cross one.
 
-**Proposal.** Two things that `external` blocks (§10.1) could declare.
+**The design.**
 
-1. *Owned handles.* An opaque handle type with the C function that frees it, which the
-   runtime refcounts as it does a `String`: a copy shares it, and the function runs when
-   the last copy goes. A handle is a value, not a `ref`. A record holding one is an
-   ordinary record, so it may be a constant, a field or a list element, and value
-   semantics keep a constant as it is. That takes the `ref` + `destroy` out of the
-   wrappers.
-2. *Read-only handles.* A handle declared read-only may only be passed to parameters the
-   binding declares `const`, as C's `const T *` does; the compiler checks that. That is
-   the same kind of promise as an external declaration's layout and signature, checked
-   against the C header (see the note on missing headers). A read-only handle, and a
-   record of such handles and `Sendable` values, may be a constant. A handle that isn't
-   read-only (a GTK widget, PCRE2's match data) can't be, as now.
+1. *Resource records are values.* A record whose unit declares `procedure destroy(var r: R)`
+   is no longer kept behind `ref`. A value of it is refcounted, as a `String` is: a copy
+   shares it, and `destroy` runs once, when the last copy goes. As copies share one
+   resource, its fields are set when it is made and can't be assigned or passed as `var`
+   afterwards, also in its own unit. "Only behind `ref`", E1103 and "the constructor only
+   as `new`'s argument" go.
+2. *`const` parameters.* A routine of an `external` block may take a `Pointer` (or `Ptr[T]`)
+   parameter as `const`, where the C header has `const T *`: C leaves what it points to
+   alone. This is checked against the header, as layouts and signatures are.
+3. *Unchangeable resource records.* A unit may declare a resource record unchangeable (to
+   decide: `R = const record`, with the keyword `const`, which needs no new reserved
+   word). The compiler then checks, in that unit, which alone can read its private
+   fields, that its `Pointer` fields go only to `const` parameters, and that its other
+   fields are `Sendable` values or unchangeable resource records.
+4. *Constants.* A constant's type must be unchangeable: `Sendable` values, unchangeable
+   resource records, and records, lists and maps of those. This replaces #165's rule.
+   `Sendable` stays "may cross threads" (§11.2) and doesn't take in resource records.
 
-Regex then splits as Java's `Pattern` and `Matcher` do. A `Pattern` holds the pattern and
-a read-only `pcre2_code` handle, so `const X = compile("...")` is allowed. The match data
-is a writable handle, made per match or per `Matcher`.
-
-A sketch only; the syntax is to be decided:
+Regex then splits as Java's `Pattern` and `Matcher` do:
 ```
-external "libpcre2-8.so.0"
-    type
-        Code = handle freed by pcre2CodeFree, readonly
-        MatchData = handle freed by pcre2MatchDataFree
-    function pcre2Match(code: const Code, ..., data: MatchData, ...): CInt name "pcre2_match_8"
+type
+    Code = const record          { syntax to decide }
+        code: Pointer
+    MatchData = record
+        data: Pointer
+
+procedure destroy(var c: Code)
+    pcre2CodeFree(c.code)
 ```
+A `Pattern` holding a `Code` may be a constant (`const X = compile("...")`). Each match
+makes its own `MatchData`, or a `Matcher` holds one.
 
-**To decide.**
-- The syntax: of a handle type, of its free function, of read-only, and of a `const`
-  parameter.
-- How a handle is made from what C returns, and how a null result is handled
-  (`Option[Code]`?).
-- Whether resource records stay beside handles, for what isn't one C object (`File`,
-  holding a descriptor).
-- Threads (§11.2): whether a read-only handle may be sent, which needs an atomic refcount
-  for its type or a copy; or whether that waits for threads.
-- What `Sendable` becomes: a separate notion for constants ("nothing reachable can be
-  changed") beside "may cross threads", or read-only handles counted as `Sendable`.
-- Which units move to it: Regex first, then Intl (formatters kept), Curl, Html, Gtk.
+**Open points.**
+- The syntax for declaring an unchangeable resource record.
+- `ref R` and `Weak[R]`: a `ref` to a resource record is still needed for identity, and
+  `Weak` needs one. Whether `ref R` stays allowed beside the value.
+- A resource record without pointers, such as a `File` holding a descriptor, is changeable
+  unless declared otherwise. Should a `File` ever be declarable unchangeable?
+- Moving over: std (Files, Processes, Net, ...) and lib/ use `ref R` and `new(R(...))`
+  today, as do did and tweedehands-zoeker. The compiler and its std units may use only
+  what the latest release supports (the seed rule), so the change must land in steps: the
+  new form first, the old one removed after a release.
+- Threads (§11.2): a resource record can't be sent, as its refcount isn't atomic; whether
+  an unchangeable one may be sent waits for threads.
+- Which units move first: Regex, then Intl (formatters kept), Curl, Html, Gtk.
 
-#165 waits on this decision: its E0819 is written but not committed, and lands once
-did's regexes can be constants.
+#165 waits on this: its check (E0819) is written but not committed, and it lands with the
+rule of point 4.
 
 ## Closed
 
