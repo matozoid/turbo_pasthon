@@ -691,7 +691,7 @@ dropped, as `Markdown.toPango` does for Markdown: `Html.toPango(html)`.
 
 ### #171 `Gtk`: a translucent tint over a widget's theme background
 
-library · request · high priority · reported 2026-12-15, from did (its issue #140) · fixed in COMMIT
+library · request · high priority · reported 2026-12-15, from did (its issue #140) · fixed in 0e68ea3
 
 `setBackground` (#134) paints an opaque colour in place of the theme's background. iD's
 save button is instead tinted on top of it: `background-image: linear-gradient(0,
