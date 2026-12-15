@@ -673,17 +673,6 @@ that counts characters comes out crooked. #146's line editing needs it as well.
 Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
-### #171 `Gtk`: a translucent tint over a widget's theme background
-
-library · request · high priority · reported 2026-12-15, from did (its issue #140)
-
-`setBackground` (#134) paints an opaque colour in place of the theme's background. iD's
-save button is instead tinted on top of it: `background-image: linear-gradient(0,
-var(--accent-color), var(--accent-color))`, the accent going from `#fff0` through `#ff08`
-(yellow, alpha $88) at 50 changes to `#f008` (red) at 100. Asked for: `setTint(ui,
-widget, color: Option[Integer])` with a colour as $RRGGBBAA, laid over the theme's
-background (its background-color left alone); `None` takes it away.
-
 ### #172 HTML fragments as sanitized Pango markup
 
 library · request · high priority · reported 2026-12-15, from did (its issue #135)
@@ -699,6 +688,18 @@ paragraphs, lists as bullets, and everything else (scripts, styles, attributes)
 dropped, as `Markdown.toPango` does for Markdown: `Html.toPango(html)`.
 
 ## Closed
+
+### #171 `Gtk`: a translucent tint over a widget's theme background
+
+library · request · high priority · reported 2026-12-15, from did (its issue #140) · fixed in COMMIT
+
+`setBackground` (#134) paints an opaque colour in place of the theme's background. iD's
+save button is instead tinted on top of it: `background-image: linear-gradient(0,
+var(--accent-color), var(--accent-color))`, the accent going from `#fff0` through `#ff08`
+(yellow, alpha $88) at 50 changes to `#f008` (red) at 100. Asked for: `setTint(ui,
+widget, color: Option[Integer])` with a colour as $RRGGBBAA, laid over the theme's
+background (its background-color left alone); `None` takes it away.
+`setTint(ui, widget, color: Option[Integer])`: a CSS provider of its own on the widget (above `setBackground`'s) with `background-image: linear-gradient(rgba, rgba)` of the colour, the theme's background-color left as it is; `None` removes it. Checked in snapshots: $FF000088 over the theme's white button gives (255, 127, 127). `setBackground` and `setTint` share `restyle`.
 
 ### #169 `Gtk`: a scroller's scroll events, and keeping it from scrolling
 

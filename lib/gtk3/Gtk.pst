@@ -663,8 +663,10 @@ type
         drawHooks: Map[Integer, ref Hook]
         { The options of each `choice`, by widget, as last given to GTK. }
         options: Map[Integer, List[String]]
-        { The style provider of each widget given a `setBackground`, with a reference. }
+        { The style providers of the widgets given a `setBackground` or a `setTint`, with a
+          reference each, by widget. }
         providers: Map[Integer, Pointer] := [:]
+        tints: Map[Integer, Pointer] := [:]
 
     { The connection to the display. Copies of it are the same connection. }
     export Ui = record
@@ -1840,19 +1842,40 @@ export procedure setSelected(ui: Ui, widget: Integer, index: Integer)
 { Paints the background of `widget` in `color` (0xRRGGBB), or as its theme has it again
   for `None`. }
 export unsafe procedure setBackground(ui: Ui, widget: Integer, color: Option[Integer])
+    var css: Option[String] := None
+    if color is Some(c) then
+        css := Some("* \{ background-color: {pangoColor(c)}; background-image: none; }")
+    restyle(ui, widget, css: css, tint: false)
+
+{ Lays `color` (0xRRGGBBAA, its last byte the opacity) over the background of `widget` as
+  its theme has it, as a tint; `None` takes the tint away. }
+export unsafe procedure setTint(ui: Ui, widget: Integer, color: Option[Integer])
+    var css: Option[String] := None
+    if color is Some(c) then
+        let rgba := "rgba({c div $1000000 mod 256}, {c div $10000 mod 256}, {c div $100 mod 256}, {Real(c mod 256) / 255.0})"
+        css := Some("* \{ background-image: linear-gradient({rgba}, {rgba}); }")
+    restyle(ui, widget, css: css, tint: true)
+
+{ Gives `widget` the style `css` (none: takes it away) in place of the one it had from
+  `setTint` (`tint`) or `setBackground`. }
+unsafe procedure restyle(ui: Ui, widget: Integer, css: Option[String], tint: Boolean)
     let w := ui.widgets
     let context := gtkWidgetGetStyleContext(w.outer[widget])
-    if widget in w.providers then
-        gtkStyleContextRemoveProvider(context, w.providers[widget])
-        gObjectUnref(w.providers[widget])
-        remove(var w.providers, widget)
-    if color is Some(c) then
+    var providers := if tint then w.tints else w.providers
+    if widget in providers then
+        gtkStyleContextRemoveProvider(context, providers[widget])
+        gObjectUnref(providers[widget])
+        remove(var providers, widget)
+    if css is Some(text) then
         let provider := gtkCssProviderNew()
-        let css := "* \{ background-color: {pangoColor(c)}; background-image: none; }"
-        _ := gtkCssProviderLoadFromData(provider, toCString(css), length: -1, error: 0)
-        { GTK_STYLE_PROVIDER_PRIORITY_APPLICATION }
-        gtkStyleContextAddProvider(context, provider: provider, priority: 600)
-        w.providers[widget] := provider
+        _ := gtkCssProviderLoadFromData(provider, toCString(text), length: -1, error: 0)
+        { GTK_STYLE_PROVIDER_PRIORITY_APPLICATION, and a tint over a background }
+        gtkStyleContextAddProvider(context, provider: provider, priority: if tint then 601 else 600)
+        providers[widget] := provider
+    if tint then
+        w.tints := providers
+    else
+        w.providers := providers
 
 { A month's calendar to choose a day in, with `date` chosen. Choosing a day gives a
   `Change`, and a double click on one a `Commit`; `calendarDate` says which day it is. In
@@ -4057,6 +4080,10 @@ test "check boxes in between, icon toggles, radio buttons, backgrounds and calen
         assert save in ui.widgets.providers
         setBackground(ui, save, color: None)
         assert not (save in ui.widgets.providers)
+        setTint(ui, save, color: Some($FFFF0088))
+        assert save in ui.widgets.tints and not (save in ui.widgets.providers)
+        setTint(ui, save, color: None)
+        assert not (save in ui.widgets.tints)
         assert calendarDate(ui, day) = localDate(2026, month: 12, day: 15)
         setCalendarDate(ui, day, date: localDate(2024, month: 2, day: 29))
         assert calendarDate(ui, day) = localDate(2024, month: 2, day: 29)
