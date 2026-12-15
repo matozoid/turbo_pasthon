@@ -831,28 +831,6 @@ tells the reader. Suggested, the simplest first:
 - A `for` over `iter(xs)` in a generic routine, with `I` a `ListIter`, compiled as the
   `for` over a list that it is. All routines that take iterators would gain.
 
-### #157 A comprehension in a constant doesn't know its own variable
-
-bug · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`)
-
-```
-type
-    Color = (Red, Green)
-
-const
-    Colors = for c in Color do c
-    Squares = for i := 1 to 4 do i * i
-```
-
-`E0100: unknown name 'c'` and `unknown name 'i'`, at the uses after `do`. The same
-expressions work in a `let`, and as a constant through a function (`Colors = colors()`,
-with `return for c in Color do c`), which is the way round it. SPEC §5.1 says a constant
-can be a call, a list, a map or a record, built when it is first used, so a
-comprehension should fit. A use of such a constant then gives a second, misleading error:
-`length(Colors)` is `E0510: call to 'length' is ambiguous`.
-
-If it stays an error, it should say that a constant can't hold a comprehension.
-
 ### #158 `List`: appending a whole list, and what `add` costs per byte
 
 runtime · library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
@@ -1070,6 +1048,32 @@ Against it:
 - `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
+
+### #157 A comprehension in a constant doesn't know its own variable
+
+bug · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`)
+
+```
+type
+    Color = (Red, Green)
+
+const
+    Colors = for c in Color do c
+    Squares = for i := 1 to 4 do i * i
+```
+
+`E0100: unknown name 'c'` and `unknown name 'i'`, at the uses after `do`. The same
+expressions work in a `let`, and as a constant through a function (`Colors = colors()`,
+with `return for c in Color do c`), which is the way round it. SPEC §5.1 says a constant
+can be a call, a list, a map or a record, built when it is first used, so a
+comprehension should fit. A use of such a constant then gives a second, misleading error:
+`length(Colors)` is `E0510: call to 'length' is ambiguous`.
+
+If it stays an error, it should say that a constant can't hold a comprehension.
+
+Done 2026-12-15: a constant's value is resolved in a context of its own, as a routine's
+body is, so the variables of a `for` expression are known after `do`; the misleading
+E0510 that followed is gone with it. Case build.comprehension-constants.
 
 ### #163 A record that holds a `Map` of itself overflows the compiler's stack
 
