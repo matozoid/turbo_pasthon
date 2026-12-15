@@ -60,22 +60,6 @@ CI before a release. The parts, in order:
 5. **CI**: building the tests with `--target windows` on Linux, and running them on a
    `windows-latest` runner. The compiler building itself for Windows comes after.
 
-### #46 `Sqlite`: an embedded database, on SQLite
-
-library · request · medium priority · reported 2026-12-06
-
-A library on SQLite (`libsqlite3.so.0`), in `lib/sqlite`: a database as a resource
-record, prepared statements with bound parameters (never text pasted into SQL),
-rows read as typed values, transactions, and errors with SQLite's message. Uses:
-application data, caches (did's tiles and presets), queues, test fixtures, reading
-other programs' databases.
-
-Needed by the port of Beeldvangst to Pasthon (2026-12-14, see #144), which keeps its
-channels, the media it has seen (with each file's SHA-256 as text) and the bytes
-downloaded per day in SQLite. Beyond the list above it uses: `Integer`, `String` and
-null as parameters and columns, a script of several statements at once (its schema), and
-`PRAGMA`s as ordinary statements (WAL, a busy timeout, `table_info` read as rows).
-
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
 library · request · low priority · reported 2026-12-06
@@ -1167,6 +1151,35 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #46 `Sqlite`: an embedded database, on SQLite
+
+library · request · medium priority · reported 2026-12-06
+
+A library on SQLite (`libsqlite3.so.0`), in `lib/sqlite`: a database as a resource
+record, prepared statements with bound parameters (never text pasted into SQL),
+rows read as typed values, transactions, and errors with SQLite's message. Uses:
+application data, caches (did's tiles and presets), queues, test fixtures, reading
+other programs' databases.
+
+Needed by the port of Beeldvangst to Pasthon (2026-12-14, see #144), which keeps its
+channels, the media it has seen (with each file's SHA-256 as text) and the bytes
+downloaded per day in SQLite. Beyond the list above it uses: `Integer`, `String` and
+null as parameters and columns, a script of several statements at once (its schema), and
+`PRAGMA`s as ordinary statements (WAL, a busy timeout, `table_info` read as rows).
+
+Done 2026-12-15: `lib/sqlite/Sqlite.pst` binds SQLite 3 as the issue asks: `openDatabase`
+(a file or `":memory:"`, read-only, read-write or creating) gives a `Database`;
+`exec` runs a script of statements, `execute` one statement with parameters and gives
+the rows it changed, `query` and `queryRow` read rows. Parameters are `SqlValue`s
+(`SqlNull`, `SqlInteger`, `SqlReal`, `SqlText`, `SqlBlob`) bound to the `?`s in order,
+counted against the statement's; a `Row` is read with `row[i]` or `row["name"]` and
+`asInteger`, `asReal`, `asText`, `asBlob`, `isNull`. `prepare` keeps a `Statement` to run
+again, or to `bind` and `step` through its rows. `begin` gives a `Transaction` that
+`commit` or `rollback` ends and that is rolled back when it goes uncommitted;
+`lastInsertRowid`, `changes` and `inTransaction` read the connection. Errors are
+SQLite's message; `Database`, `Statement` and `Transaction` are resource records. SPEC
+§14.1 has its row.
 
 ### #177 No type for "nothing", so a routine that can fail but gives nothing has no `Result`
 
