@@ -686,46 +686,48 @@ To decide:
   release build with frames and symbols, as Visual Studio's profiling of a release
   build), or goes with release builds keeping their symbols.
 
-### #174 Resource records as values, and unchangeable ones as constants
+### #174 Unchangeable resource records as constants
 
 language · design · high priority · reported 2026-12-15, by the user, from #165
 
 A design to review before any code. Decided so far, by the user, 2026-12-15: one mechanism
-for cleanup, `destroy` (§11.1), widened; a C function that leaves what a pointer points to
-alone takes it as a `const` parameter; a resource record is unchangeable only when its
-unit declares it so; a constant needs a type that can't be changed, which is not the same
-as `Sendable`.
+for cleanup, `destroy` (§11.1), kept (widening it to resource records as values is #175);
+a C function that leaves what a pointer points to alone takes it as a `const` parameter; a
+resource record is unchangeable only when its unit declares it so; a constant needs a type
+that can't be changed, which is not the same as `Sendable`.
 
 **The problem.** Every C object a unit wraps is a resource record (§11.1): a record holding
 a `Pointer`, behind `ref`, whose `destroy` frees it. Regex (PCRE2's code and match data),
-Curl, Gtk's objects, Html (gumbo's output) all have this shape, and `Intl` opens ICU's
-formatters again on every call because it has nowhere to keep one. #165 makes a constant's
+Curl, Gtk's objects, Html (gumbo's output) all have this shape. #165 makes a constant's
 type `Sendable`, so none of these can be a constant: did's 54 compiled regexes
 (`const X = compile("...")`) fail with E0819. Yet a compiled pattern is read-only: C's
-`pcre2_match` takes a `const pcre2_code *`.
+`pcre2_match` takes a `const pcre2_code *`. (`Intl` opens ICU's formatters again on every
+call; it could keep them in a `ref` record its caller passes, but chose not to.)
 
 `Sendable` holds two properties: a value may cross threads, and what it reaches can't be
-changed. A constant needs only the second: constants are built per thread (§11.2), so
-they never cross one.
+changed. A constant needs only the second if constants are built per thread. That isn't
+decided: §11.2 says the constants built at first use must be made per-thread or locked
+once there are threads. Per-thread is assumed here; with a lock, an unchangeable resource
+record would also have to be safe to use from several threads at once.
 
 **The design.**
 
-1. *Resource records are values.* A record whose unit declares `procedure destroy(var r: R)`
-   is no longer kept behind `ref`. A value of it is refcounted, as a `String` is: a copy
-   shares it, and `destroy` runs once, when the last copy goes. As copies share one
-   resource, its fields are set when it is made and can't be assigned or passed as `var`
-   afterwards, also in its own unit. "Only behind `ref`", E1103 and "the constructor only
-   as `new`'s argument" go.
-2. *`const` parameters.* A routine of an `external` block may take a `Pointer` (or `Ptr[T]`)
+1. *`const` parameters.* A routine of an `external` block may take a `Pointer` (or `Ptr[T]`)
    parameter as `const`, where the C header has `const T *`: C leaves what it points to
-   alone. This is checked against the header, as layouts and signatures are.
-3. *Unchangeable resource records.* A unit may declare a resource record unchangeable (to
+   alone. The compiler doesn't read C headers (§10), so, as with layouts and signatures,
+   `const` is the binding's claim and nothing checks it: an unchangeable record is only as
+   sound as the bindings it goes to.
+2. *Unchangeable resource records.* A unit may declare a resource record unchangeable (to
    decide: `R = const record`, with the keyword `const`, which needs no new reserved
-   word). The compiler then checks, in that unit, which alone can read its private
-   fields, that its `Pointer` fields go only to `const` parameters, and that its other
-   fields are `Sendable` values or unchangeable resource records.
-4. *Constants.* A constant's type must be unchangeable: `Sendable` values, unchangeable
-   resource records, and records, lists and maps of those. This replaces #165's rule.
+   word). Its fields are set when it is made and can't be assigned or passed as `var`
+   afterwards, also in its own unit (`destroy` aside). The compiler checks, in that unit,
+   which alone can read its private fields, that its other fields are `Sendable` values or
+   unchangeable resource records, and that the value of a `Pointer` field goes only to
+   `const` parameters: wherever it goes, not just where `r.code` is written, so also when
+   it is first put in a local, passed to a routine of the unit, or returned from one.
+3. *Constants.* A constant's type must be unchangeable: `Sendable` values, `ref R` of an
+   unchangeable resource record `R`, and records, lists and maps of those. Through such a
+   `ref` nothing can be changed, so sharing it shares no state. This replaces #165's rule.
    `Sendable` stays "may cross threads" (§11.2) and doesn't take in resource records.
 
 Regex then splits as Java's `Pattern` and `Matcher` do:
@@ -739,25 +741,43 @@ type
 procedure destroy(var c: Code)
     pcre2CodeFree(c.code)
 ```
-A `Pattern` holding a `Code` may be a constant (`const X = compile("...")`). Each match
+A `Pattern` holding a `ref Code` may be a constant (`const X = compile("...")`). Each match
 makes its own `MatchData`, or a `Matcher` holds one.
 
 **Open points.**
 - The syntax for declaring an unchangeable resource record.
-- `ref R` and `Weak[R]`: a `ref` to a resource record is still needed for identity, and
-  `Weak` needs one. Whether `ref R` stays allowed beside the value.
+- When a constant's `destroy` runs. A constant built at first use is kept to the end:
+  either `destroy` runs at exit (freeing pcre2's code), or not at all and the checked
+  build's leak report at exit (§11) leaves constants out.
 - A resource record without pointers, such as a `File` holding a descriptor, is changeable
   unless declared otherwise. Should a `File` ever be declarable unchangeable?
-- Moving over: std (Files, Processes, Net, ...) and lib/ use `ref R` and `new(R(...))`
-  today, as do did and tweedehands-zoeker. The compiler and its std units may use only
-  what the latest release supports (the seed rule), so the change must land in steps: the
-  new form first, the old one removed after a release.
-- Threads (§11.2): a resource record can't be sent, as its refcount isn't atomic; whether
-  an unchangeable one may be sent waits for threads.
-- Which units move first: Regex, then Intl (formatters kept), Curl, Html, Gtk.
+- Threads (§11.2): whether constants are per-thread or locked (see above), and whether an
+  unchangeable resource record may be sent, as its refcount isn't atomic.
+- Which units move first: Regex, then Intl (formatters kept), Curl, Html.
 
 #165 waits on this: its check (E0819) is written but not committed, and it lands with the
-rule of point 4.
+rule of point 3.
+
+### #175 Resource records as values
+
+language · design · low priority · reported 2026-12-15, split from #174
+
+A design to review, and maybe to drop. A resource record (§11.1) exists only behind `ref`.
+It could instead be a value, refcounted as a `String` is: a copy shares it, and `destroy`
+runs once, when the last copy goes. As copies share one resource and can't be copied before
+they're changed (§4.6), its fields would be fixed after it is made; "only behind `ref`",
+E1103 and "the constructor only as `new`'s argument" would go.
+
+Against it:
+- #174 doesn't need it: a constant holds a `ref R` of an unchangeable `R`.
+- Most resource records change after they're made (Curl's `Transfers` holds its requests,
+  Gtk's widgets their tints, `Deflater` and `Connection` their state). They would stay
+  `ref R`, so there would be two forms, not one.
+- `destroy(var r: R)` takes the record as `var`, which fixed fields forbid: it would need
+  an exception or another signature.
+- Moving over touches 10 units with 18 `destroy`s, did and tweedehands-zoeker, and must
+  land in steps under the seed rule (new form first, old one removed after a release).
+- `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
 
