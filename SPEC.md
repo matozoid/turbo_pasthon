@@ -55,7 +55,9 @@ Non-goals:
 
 ### 2.3 Comments
 - `{ ... }`, which may span lines and nest: `{ a { b } c }` is one comment. An unclosed
-  `{` is error `E0011`.
+  `{` is error `E0011`. As a comment that mentions a lone `{` runs on to a later `}`, the
+  first lexical or syntax error after a comment over several lines with a `{` in it says
+  where that comment starts, where its inner `{` is and where it ends.
 - There is no other comment style: `#` is `E0006`, as is any character outside the
   language.
 - Doc comments: a `{ }` comment directly above a declaration; attached to it

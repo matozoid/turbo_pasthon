@@ -124,9 +124,26 @@ export function parse(text: String, file: String := "<input>"): ParseResult
         file: tree,
         tokens: lexed.tokens,
         comments: lexed.comments,
-        diagnostics: sorted(concat(lexed.diagnostics, p.diags)),
+        diagnostics: nestingNoted(sorted(concat(lexed.diagnostics, p.diags)), comments: lexed.comments),
         src: lexed.src,
     )
+
+{ `ds`, with a note on the first error that follows a comment over several lines with a
+  brace inside it: comments nest (`{ ... }` in a comment is a comment too), so an opening
+  brace that a comment mentions makes it run on to a later closing one, which may be far
+  away, in the code or in a string (#153). }
+function nestingNoted(ds: List[Diagnostic], comments: List[Comment]): List[Diagnostic]
+    for i := 0 to length(ds) - 1 do
+        if ds[i].severity = Severity.Error then
+            var found: Option[Comment] := None
+            for c in comments do
+                if c.span.end <= ds[i].span.start and c.span.endLine > c.span.line and c.nested.isSome() then
+                    found := Some(c)
+            if found is Some(c) then
+                let inner := c.nested.get()
+                ds[i].message := "{ds[i].message} (the comment at line {c.span.line} has a '\{' in it at {inner.line}:{inner.col}, and comments nest, so it ends only at line {c.span.endLine}: was it meant to end sooner?)"
+            return ds
+    return ds
 
 { The diagnostics by position, stably. }
 function sorted(ds: List[Diagnostic]): List[Diagnostic]

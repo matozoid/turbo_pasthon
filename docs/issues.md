@@ -723,31 +723,6 @@ Suggested, the simplest first:
   routine which parameters it never keeps, returns or assigns, so this needs measuring
   against the cost of finding that out.
 
-### #153 An unbalanced `{` in a comment gives an error far from it
-
-diagnostics · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
-
-Comments nest (SPEC §2), so a comment that mentions a single `{` runs on into the code,
-up to a `}` somewhere else, which may be inside a string:
-
-```
-{ A block starts with { on its own line. }
-procedure first()
-    writeln("one")
-
-procedure second()
-    writeln("'}' ends it")
-```
-
-The only messages are `E0008: unterminated char literal` and `char literal must contain
-exactly one character` on the last line. In Deflower the two places were 120 lines apart,
-and finding the cause took cutting the file in half repeatedly. `\{` in a comment doesn't
-help either, though it is how a string writes the brace.
-
-Asked for: when a lexical or syntax error follows a comment that nests and spans lines, a
-note at that comment, as "the comment that starts at line 1 ends here". The guide
-(`docs/writing-pasthon.md`) doesn't mention nesting; one line there would help too.
-
 ### #154 Files embedded in the executable
 
 language · request · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
@@ -1030,6 +1005,36 @@ Against it:
 - `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
+
+### #153 An unbalanced `{` in a comment gives an error far from it
+
+diagnostics · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
+
+Comments nest (SPEC §2), so a comment that mentions a single `{` runs on into the code,
+up to a `}` somewhere else, which may be inside a string:
+
+```
+{ A block starts with { on its own line. }
+procedure first()
+    writeln("one")
+
+procedure second()
+    writeln("'}' ends it")
+```
+
+The only messages are `E0008: unterminated char literal` and `char literal must contain
+exactly one character` on the last line. In Deflower the two places were 120 lines apart,
+and finding the cause took cutting the file in half repeatedly. `\{` in a comment doesn't
+help either, though it is how a string writes the brace.
+
+Asked for: when a lexical or syntax error follows a comment that nests and spans lines, a
+note at that comment, as "the comment that starts at line 1 ends here". The guide
+(`docs/writing-pasthon.md`) doesn't mention nesting; one line there would help too.
+
+Done 2026-12-15: a comment records where its first nested `{` is, and the first lexical
+or syntax error after a comment over several lines with one says where the comment
+starts, where that brace is and where it ends. SPEC §2.3 and docs/writing-pasthon.md say
+that comments nest and to write braces in pairs in them. Case check.nested-comment.
 
 ### #152 `Some(x)` of a union's variant doesn't fit a generic `add`
 

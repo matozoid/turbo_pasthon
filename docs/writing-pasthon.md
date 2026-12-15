@@ -43,7 +43,9 @@ reference; `pst query explain CODE` explains an error code.
 - `:=` assigns, `=` compares, `<>` is "not equal". `x = 1` on its own line is `E0047`.
 - No `+=` or `++`: `inc(var x)`, `inc(var x, n)`, `dec(var x)`. They work on any ordinal
   type, so `inc(var color)` moves an enum to its next member.
-- Comments are `{ ... }` only. `#` and `//` are errors.
+- Comments are `{ ... }` only. `#` and `//` are errors. They nest, so a comment that
+  mentions a lone opening brace runs on to some later closing one: write braces in pairs
+  in a comment (`` `{ ... }` ``), or name them in words.
 - `let` can't be assigned again; `var` can. `var x := 0` infers the type.
 - An unused `let`, `var` or loop variable is an error (`E0206`): name it `_`, as in
   `for _ in xs do`. A counting loop is the exception: it always names its variable,
