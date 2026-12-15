@@ -1,0 +1,199 @@
+unit Snippets
+
+{ Snippet tests: each test is a text file holding its input and the output expected from it.
+  A file is an optional description between `>>>` and `<<<` lines, the input (parts
+  separated by `===` lines), a `^^^` line, the expectations (separated by `~~~` lines) and a
+  closing `vvv` line. A file without expectations gets the actual output written into it,
+  and fails once, so that it can be reviewed; with the environment variable
+  REGENERATE_EXPECTATIONS set, every file does. }
+
+uses Env, Files, IO, Paths, Strings
+
+type
+    { The markers of a snippet file, each a line of its own. }
+    export SnippetFormat = record
+        export descriptionStart: String := ">>>"
+        export descriptionEnd: String := "<<<\n"
+        export betweenParts: String := "===\n"
+        export afterInput: String := "^^^\n"
+        export betweenExpectations: String := "~~~\n"
+        export expectationsEnd: String := "vvv\n"
+
+    { A snippet file: its description with the end marker, its input, and its expectations,
+      if it has any. }
+    export Snippet = record
+        export description: String
+        export input: String
+        export expected: Option[String]
+
+    export Outcome = (Passed, Failed, Generated)
+
+    { What a run found. }
+    export Tally = record
+        export passed: Integer := 0
+        export failed: Integer := 0
+
+    { Runs a test: from the file's name, relative to the directory, and its input, the actual
+      output, or what keeps the test from working, which fails it. }
+    export SnippetTest = function(String, String): Result[String, String]
+
+function after(text: String, start: Integer): String
+    return slice(text, start, byteLength(text))
+
+export function parseSnippet(text: String, format: SnippetFormat := SnippetFormat()): Result[Snippet, String]
+    var description := ""
+    if startsWith(text, prefix: format.descriptionStart) then
+        if find(text, sub: format.descriptionEnd) is Some(at) then
+            let finish := at + byteLength(format.descriptionEnd)
+            description := slice(text, 0, finish)
+            text := after(text, finish)
+        else
+            return Err("Starting description has no ending.")
+    if find(text, sub: format.afterInput) is Some(at) then
+        let expectations := after(text, at + byteLength(format.afterInput))
+        if not endsWith(expectations, suffix: format.expectationsEnd) then
+            return Err("The expectations don't end with a line '{trim(format.expectationsEnd)}'.")
+        let finish := byteLength(expectations) - byteLength(format.expectationsEnd)
+        return Ok(Snippet(
+            description: description,
+            input: slice(text, 0, at),
+            expected: Some(slice(expectations, 0, finish)),
+        ))
+    return Ok(Snippet(description: description, input: text, expected: None))
+
+{ The file's text. }
+export function toString(snippet: Snippet, format: SnippetFormat := SnippetFormat()): String
+    let expected := snippet.expected.getOr("")
+    return "{snippet.description}{snippet.input}{format.afterInput}{expected}{format.expectationsEnd}"
+
+{ The parts of an input. }
+export function inputParts(input: String, format: SnippetFormat := SnippetFormat()): List[String]
+    return split(input, separator: format.betweenParts)
+
+{ Expectations as one text, each ended with a newline so that the marker after it starts a
+  line. }
+export function joinExpectations(parts: List[String], format: SnippetFormat := SnippetFormat()): String
+    return join(for part in parts do endLine(part), separator: format.betweenExpectations)
+
+{ Ends the text with a newline, unless it is empty or ends with one. }
+export function endLine(text: String): String
+    return if text = "" or endsWith(text, suffix: "\n") then text else "{text}\n"
+
+{ The paths of the files with this extension in the directory and below, sorted. }
+export function snippetFiles(directory: String, extension: String := ".txt"): Result[List[String], String]
+    var found: List[String] := []
+    for name in try listDir(directory) do
+        let path := joinPath(directory, name)
+        if isDir(path) then
+            found := concat(found, try snippetFiles(path, extension: extension))
+        else if endsWith(name, suffix: extension) then
+            add(var found, path)
+    sort(var found)
+    return Ok(found)
+
+{ The lines around the first difference. }
+export procedure printDifference(expected: String, actual: String)
+    let wanted := split(expected, separator: "\n")
+    let got := split(actual, separator: "\n")
+    var line := 0
+    while line < length(wanted) and line < length(got) and wanted[line] = got[line] do
+        inc(var line)
+    writeln("    the first difference is on line {line + 1}")
+    for i := max(line - 2, 0) to line - 1 do
+        writeln("      {wanted[i]}")
+    for i := line to min(line + 3, length(wanted)) - 1 do
+        writeln("    - {wanted[i]}")
+    for i := line to min(line + 3, length(got)) - 1 do
+        writeln("    + {got[i]}")
+
+{ Runs the snippet file at `path`, called `name` in messages, and prints what failed. }
+export function runSnippetFile(
+    path: String,
+    name: String,
+    run: SnippetTest,
+    format: SnippetFormat := SnippetFormat(),
+    regenerate: Boolean := false,
+): Outcome
+    case outcome(path, name: name, run: run, format: format, regenerate: regenerate) of
+        Ok(o):
+            return o
+        Err(e):
+            writeln("FAIL {name}: {e}")
+            return Outcome.Failed
+
+function outcome(
+    path: String,
+    name: String,
+    run: SnippetTest,
+    format: SnippetFormat,
+    regenerate: Boolean,
+): Result[Outcome, String]
+    var snippet := try parseSnippet(try readAll(try open(path)), format: format)
+    let actual := try run(name, snippet.input)
+    if snippet.expected.isNone() or regenerate then
+        snippet.expected := Some(actual)
+        _ := try writeAll(try create(path), text: toString(snippet, format: format))
+        writeln("FAIL {name}: expectations written, review them")
+        return Ok(Outcome.Generated)
+    let expected := snippet.expected.getOr("")
+    if actual = expected then
+        return Ok(Outcome.Passed)
+    writeln("FAIL {name}")
+    printDifference(expected, actual: actual)
+    return Ok(Outcome.Failed)
+
+{ Runs the snippet files in the directory and below with `run`, those whose names, relative to it, contain
+  `filter`, and prints "N passed, M failed". }
+export function runSnippets(
+    directory: String,
+    run: SnippetTest,
+    filter: String := "",
+    extension: String := ".txt",
+    format: SnippetFormat := SnippetFormat(),
+): Result[Tally, String]
+    let regenerate := env("REGENERATE_EXPECTATIONS").isSome()
+    var tally := Tally()
+    for path in try snippetFiles(directory, extension: extension) do
+        let name := relativeTo(path, base: directory).getOr(path)
+        if filter = "" or find(name, sub: filter).isSome() then
+            let outcome := runSnippetFile(
+                path,
+                name: name,
+                run: run,
+                format: format,
+                regenerate: regenerate,
+            )
+            if outcome = Outcome.Passed then
+                inc(var tally.passed)
+            else
+                inc(var tally.failed)
+    writeln("{tally.passed} passed, {tally.failed} failed")
+    return Ok(tally)
+
+test "a file with a description and expectations"
+    let text := ">>>\nwhat it does\n<<<\nin 1\n===\nin 2\n^^^\nout 1\n~~~\nout 2\nvvv\n"
+    let s := parseSnippet(text).get()
+    assert s.description = ">>>\nwhat it does\n<<<\n"
+    assert inputParts(s.input) = ["in 1\n", "in 2\n"]
+    assert s.expected = Some("out 1\n~~~\nout 2\n")
+    assert toString(s) = text
+
+test "a file without expectations"
+    let s := parseSnippet("in\n").get()
+    assert s.expected.isNone()
+    assert toString(s) = "in\n^^^\nvvv\n"
+
+test "a description without its end"
+    assert parseSnippet(">>>\nno end\n").isErr()
+
+test "expectations without their end line"
+    assert parseSnippet("in\n^^^\nout\nvvv").isErr()
+    assert parseSnippet("in\n^^^\nout\n").isErr()
+
+test "expectations are joined line by line"
+    assert joinExpectations(["a", "", "b\n"]) = "a\n~~~\n~~~\nb\n"
+
+test "another format"
+    let format := SnippetFormat(afterInput: "---\n", expectationsEnd: "===\n")
+    let s := parseSnippet("in\n---\nout\n===\n", format: format).get()
+    assert s.expected = Some("out\n")
