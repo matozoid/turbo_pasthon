@@ -691,35 +691,6 @@ that counts characters comes out crooked. #146's line editing needs it as well.
 Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
-### #150 `pst fmt` adds a comma that breaks a parenthesised comprehension
-
-tooling · bug · high priority · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
-
-A comprehension in parentheses of its own that doesn't fit on its line comes out of
-`pst fmt` joined to one line and with a comma after it, which no longer compiles:
-
-```
-writeln(join(
-    (
-        for name in names
-        do if startsWith(name, prefix: "f") then "{name} starts with the letter f" else "{name} does not at all"
-    ),
-    separator: ", ",
-))
-```
-
-becomes
-
-```
-        for name in names do if startsWith(...) then "..." else "...",
-    ),
-```
-
-and `pst check` says `E0040: expected ')', found ','`. Parentheses around one expression
-aren't a list, so they take no trailing comma. The line break before `do` is also lost,
-which leaves a line of 130 characters; breaking there again would keep it readable.
-`pst fmt` could check that what it wrote still parses, and leave the file alone if not.
-
 ### #151 `isSome()` on a field retains and releases its value
 
 code generator · speed · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`), from measurements
@@ -1126,6 +1097,41 @@ Against it:
 - `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
+
+### #150 `pst fmt` adds a comma that breaks a parenthesised comprehension
+
+tooling · bug · high priority · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
+
+A comprehension in parentheses of its own that doesn't fit on its line comes out of
+`pst fmt` joined to one line and with a comma after it, which no longer compiles:
+
+```
+writeln(join(
+    (
+        for name in names
+        do if startsWith(name, prefix: "f") then "{name} starts with the letter f" else "{name} does not at all"
+    ),
+    separator: ", ",
+))
+```
+
+becomes
+
+```
+        for name in names do if startsWith(...) then "..." else "...",
+    ),
+```
+
+and `pst check` says `E0040: expected ')', found ','`. Parentheses around one expression
+aren't a list, so they take no trailing comma. The line break before `do` is also lost,
+which leaves a line of 130 characters; breaking there again would keep it readable.
+`pst fmt` could check that what it wrote still parses, and leave the file alone if not.
+
+Done 2026-12-15: a `(` right after an opening bracket (`join((`, `[(`) is taken for a
+parenthesized expression, not a call's arguments, so it gets no trailing comma and its `for`
+expression breaks before `for` and `do` (case fmt.paren-expr-in-call). And `pst fmt`
+now parses what it would write: if the file parsed and the result wouldn't, it leaves the
+file alone with E0050, as the issue suggested.
 
 ### #165 A constant that holds a `ref` is a mutable global
 

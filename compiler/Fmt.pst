@@ -4,7 +4,7 @@ unit Fmt
   comments: each logical line is printed again with canonical spacing and indentation,
   and broken inside its brackets when it is too long. The source must lex without errors. }
 
-uses Strings, Tokens, Diagnostics, Lexer
+uses Strings, Source, Tokens, Diagnostics, Lexer, Parser
 
 const
     Width = 120
@@ -57,7 +57,9 @@ type
         { The comment that ends the line. }
         pending: String
 
-{ Formats `text`, the contents of `file`. The diagnostics if it doesn't lex. }
+{ Formats `text`, the contents of `file`. The diagnostics if it doesn't lex, or `E0050`
+  if `text` parses and what it would become doesn't: a bug of the formatter, which then
+  leaves the file alone (SPEC §15.3). }
 export function format(text: String, file: String := "<input>"): Result[String, List[Diagnostic]]
     let r := lex(text, file: file)
     for d in r.diagnostics do
@@ -65,7 +67,25 @@ export function format(text: String, file: String := "<input>"): Result[String, 
             return Err(r.diagnostics)
     var items := itemsOf(r)
     elseIfs(var items)
-    return Ok(render(items))
+    let out := render(items)
+    if out <> text and syntaxError(text, file: file).isNone() then
+        if syntaxError(out, file: file) is Some(d) then
+            return Err([Diagnostic(
+                file: file,
+                span: Span(start: 0, end: 0, line: 1, col: 1, endLine: 1, endCol: 1),
+                severity: Severity.Error,
+                code: "E0050",
+                message: "formatting would break this file, so it is left as it is: line {d.span.line} of the result would have {d.code}, '{d.message}'; this is a bug of pst fmt",
+                fixes: [],
+            )])
+    return Ok(out)
+
+{ The first error of parsing `text`, if any. }
+function syntaxError(text: String, file: String): Option[Diagnostic]
+    for d in parse(text, file: file).diagnostics do
+        if d.severity = Severity.Error then
+            return Some(d)
+    return None
 
 { -------------------------------------------------------------------- items }
 
@@ -500,11 +520,14 @@ procedure renderSeq(
             emit(var w, a)
             from := from + 1
 
-{ Whether the group opened at `o` is a parenthesized expression. }
+{ Whether the group opened at `o` is a parenthesized expression: a `(` that isn't a
+  call's, as it follows an opening bracket (`f((x))`) or is spaced from what is before it. }
 function isParenExpr(atoms: List[Atom], o: Integer): Boolean
     if atoms[o].kind <> TokenKind.Lparen then
         return false
-    return o = 0 or spaced(atoms[o - 1].kind, unary: atoms[o - 1].unary, b: TokenKind.Lparen)
+    if o = 0 or atoms[o - 1].kind = TokenKind.Lparen or atoms[o - 1].kind = TokenKind.Lbracket then
+        return true
+    return spaced(atoms[o - 1].kind, unary: atoms[o - 1].unary, b: TokenKind.Lparen)
 
 function isLogical(k: TokenKind): Boolean
     return k = TokenKind.KwAnd or k = TokenKind.KwOr

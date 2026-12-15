@@ -2170,6 +2170,8 @@ exits with status 1 if a file would change. A file with lexer errors is left alo
 diagnostics go to standard error and the status is 1. The formatter works on the tokens and
 comments, so it formats a file that doesn't parse; it changes only layout, never tokens,
 except for adding a trailing comma to a broken group and rewriting `else` + `if` (below).
+If a file parses and its formatted text wouldn't, which only a bug of the formatter
+causes, the file is left alone and the error is `E0050`.
 
 - 4-space indent, max line length 120, one statement per line, no semicolons.
 - Spaces: none before `,` `:` `.` `..` `)` `]` `}`, none after `.` `..` `(` `[` `{`, none
@@ -2199,7 +2201,9 @@ except for adding a trailing comma to a broken group and rewriting `else` + `if`
   as fit, each with its comma and one space after it. Not when an item has a comment, is
   a named argument or a map's entry (`name: value`, a form read one to a line), or holds
   a group that breaks.
-- A parenthesized expression gets no trailing comma; without commas, it breaks before each
+- A parenthesized expression, a `(` that isn't a call's (it follows an opening bracket or
+  is spaced from what is before it: `f((x))`, `a * (b)`), gets no trailing comma; without
+  commas, it breaks before each
   `and` and `or` at its own level instead, and a `for` expression also before each `for`
   clause after the first and before `do`. A parenthesized union (§4.7) breaks before
   `|`, with as many variants on each line as fit. A parenthesized `uses` clause (§3.2)
@@ -2635,6 +2639,7 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `E0047` | expression is not a statement (fix for `x = 1`: `:=`) |
 | `E0048` | declaration not allowed here (types, routines, externs, tests are top level only) |
 | `E0049` | block doesn't start on a new line (`if a then f()`) |
+| `E0050` | `pst fmt` would turn a file that parses into one that doesn't, so it leaves it alone: a bug of the formatter (§15.3) |
 
 The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0801`, `E0803`, `E0804`,
 `E0805`, and `E0903` where they are purely syntactic.
