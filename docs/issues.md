@@ -356,35 +356,6 @@ below is its own decision, with phase 1's code to judge it by:
   function without `this` (`Json.decode[Order](text)`); generic trait functions for a
   typed field visitor; per-instance generics.
 
-### #93 Reading and writing in pieces
-
-library · request · low priority · reported 2026-12-08
-
-`Files`, `Zlib`, `Archive`, `Json` and `Xml` work on whole buffers (`readAll`,
-`compress(data)`). That holds until data is bigger than memory, or arrives over time (a
-download). Free Pascal's answer is `TStream` and its subclasses. Pasthon's would be a
-small reader and writer trait (as `Reflect`'s `Decoder` is), that files, memory,
-decompression and `Curl` implement. Wait for a program that needs it.
-
-A program that needs it (2026-12-14): the port of Beeldvangst (see #144) takes the
-SHA-256 of videos of several gigabytes, and `Files` reads a piece only into a `Pointer`
-(`readRaw`). The least it needs: `readBytes(f, count): Result[List[Byte], String]`,
-which `Hashes`' `update` then takes piece by piece.
-
-Decided 2026-12-15, by the user:
-
-- Two traits, in a new std unit `Streams`: `InStream` to read from and `OutStream` to
-  write to, not one stream for both as Free Pascal's `TStream`: what a kind can't do
-  isn't there to call. A file opened to read is an `InStream`, one opened to write an
-  `OutStream`.
-- Reading fills a list the caller keeps between reads:
-  `read(var s, var into: List[Byte], max): Result[Integer, String]`, the count, 0 at the
-  end, so reading gigabytes makes no list per piece.
-- Implemented where it pays: `File`, a buffer in memory, `Zlib` (compressing and
-  decompressing as a stream), `Curl` (a download's body as it arrives) and the `Hashes`
-  (as `OutStream`s). `Json`, `Xml` and `Archive` keep whole buffers until a program needs
-  more.
-
 ### #95 Text in other encodings
 
 library · request · low priority · reported 2026-12-08
@@ -1070,6 +1041,37 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #93 Reading and writing in pieces
+
+library · request · low priority · reported 2026-12-08
+
+`Files`, `Zlib`, `Archive`, `Json` and `Xml` work on whole buffers (`readAll`,
+`compress(data)`). That holds until data is bigger than memory, or arrives over time (a
+download). Free Pascal's answer is `TStream` and its subclasses. Pasthon's would be a
+small reader and writer trait (as `Reflect`'s `Decoder` is), that files, memory,
+decompression and `Curl` implement. Wait for a program that needs it.
+
+A program that needs it (2026-12-14): the port of Beeldvangst (see #144) takes the
+SHA-256 of videos of several gigabytes, and `Files` reads a piece only into a `Pointer`
+(`readRaw`). The least it needs: `readBytes(f, count): Result[List[Byte], String]`,
+which `Hashes`' `update` then takes piece by piece.
+
+Decided 2026-12-15, by the user:
+
+- Two traits, in a new std unit `Streams`: `InStream` to read from and `OutStream` to
+  write to, not one stream for both as Free Pascal's `TStream`: what a kind can't do
+  isn't there to call. A file opened to read is an `InStream`, one opened to write an
+  `OutStream`.
+- Reading fills a list the caller keeps between reads:
+  `read(var s, var into: List[Byte], max): Result[Integer, String]`, the count, 0 at the
+  end, so reading gigabytes makes no list per piece.
+- Implemented where it pays: `File`, a buffer in memory, `Zlib` (compressing and
+  decompressing as a stream), `Curl` (a download's body as it arrives) and the `Hashes`
+  (as `OutStream`s). `Json`, `Xml` and `Archive` keep whole buffers until a program needs
+  more.
+
+Done 2026-12-16: a std unit `Streams` with the traits `InStream` (`read(var this, var into: List[Byte], max: Integer): Result[Integer, String]`) and `OutStream` (`write(var this, data: List[Byte]): Result[Done, String]`: all of the data or the error, so a count would say nothing; no `flush` or `finish` in the trait, as ending differs per kind, `finish` for a compressor, `close` for a file, `digest` for a hash, and `copy` mustn't end a target more may follow into), `copy(var source, var target, pieceSize)`, `readToEnd`, a `MemoryStream` (both ways; `contents`, `take`) and `fill` for one's own `read`. `Streams` uses only memory. `Files` gives `ref File` `read` and `write` itself (one type for both, so writing to a file opened to read is C's error, not a compile error), without using `Streams` (traits are structural), and still builds with v0.11. The hashes of `Hashes` are `OutStream`s (`write`). zlib: `deflating(target)` is an `OutStream` that compresses into another (`finish(var d)`), `inflating(source)` an `InStream` that decompresses what it reads from one. `Curl`: a download can't be an `InStream`, as `poll` never blocks and gives every request's responses, so `read` would have to wait and keep the others; `take(net, id, var into)` writes what came to an `OutStream` instead. `System`'s `resize` isn't exported, so a `read` reuses the list's block by setting the elements it has and `add`/`removeLast` for the rest. Hashing a 500 MB file with `copy(var file, var hash)`: 1.7 MB largest RSS; reading it alone takes 1.4 s, the SHA-256 31 s.
 
 ### #145 Signals as a source: ending cleanly on SIGTERM and Ctrl-C
 

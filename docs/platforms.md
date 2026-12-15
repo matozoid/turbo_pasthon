@@ -57,7 +57,7 @@ library has `malloc`, `free`, `realloc`, `memcpy`, `memmove`, `memset`, `memcmp`
 
 | Unit | Needs | Everywhere? | What to do |
 |---|---|---|---|
-| `System`, `Collections`, `Strings`, `Numbers`, `Binary`, `Encoding`, `Hashes`, `Url` | memory | yes | nothing |
+| `System`, `Collections`, `Strings`, `Numbers`, `Binary`, `Encoding`, `Hashes`, `Streams`, `Url` | memory | yes | nothing |
 | `Math` | libm | yes (newlib has libm) | nothing |
 | `Args` | nothing: it parses a list | yes | nothing; only `Env.args()` is per platform |
 | `Random` | entropy for `generator()` | the generator, yes; the seed per platform | platform files for the seed; on bare metal from the board's RNG, else no `generator()` without a seed (see below) |
