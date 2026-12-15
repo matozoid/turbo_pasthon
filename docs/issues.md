@@ -690,7 +690,7 @@ To decide:
 
 ### #172 HTML fragments as sanitized Pango markup
 
-library · request · high priority · reported 2026-12-15, from did (its issue #135) · fixed in COMMIT
+library · request · high priority · reported 2026-12-15, from did (its issue #135) · fixed in 90a6813
 
 OSM note comments come with an `html` field (`<p>See <a href="https://…"
 rel="nofollow">this</a><br/>and more</p>`), which iD shows through its
