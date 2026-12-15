@@ -723,24 +723,6 @@ Suggested, the simplest first:
   routine which parameters it never keeps, returns or assigns, so this needs measuring
   against the cost of finding that out.
 
-### #152 `Some(x)` of a union's variant doesn't fit a generic `add`
-
-language · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
-
-With `Term = Number | Name`, `Some(Number(value: 1))` is accepted where an `Option[Term]`
-is expected: as an argument of `procedure show(term: Option[Term])` and in an assignment.
-But not here:
-
-```
-var terms: List[Option[Term]] := []
-add(var terms, Some(Number(value: 2)))
-```
-
-`E0511: no overload of 'add' takes (List[Option[Term]], Some[Number])`. The list already
-fixes `T` as `Option[Term]`, so the second argument could be checked against that. Now it
-takes a variable in between: `let term: Term := Number(value: 2)`, then
-`add(var terms, Some(term))`. If it stays as it is, the message could suggest that.
-
 ### #153 An unbalanced `{` in a comment gives an error far from it
 
 diagnostics · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
@@ -1048,6 +1030,31 @@ Against it:
 - `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
+
+### #152 `Some(x)` of a union's variant doesn't fit a generic `add`
+
+language · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
+
+With `Term = Number | Name`, `Some(Number(value: 1))` is accepted where an `Option[Term]`
+is expected: as an argument of `procedure show(term: Option[Term])` and in an assignment.
+But not here:
+
+```
+var terms: List[Option[Term]] := []
+add(var terms, Some(Number(value: 2)))
+```
+
+`E0511: no overload of 'add' takes (List[Option[Term]], Some[Number])`. The list already
+fixes `T` as `Option[Term]`, so the second argument could be checked against that. Now it
+takes a variable in between: `let term: Term := Number(value: 2)`, then
+`add(var terms, Some(term))`. If it stays as it is, the message could suggest that.
+
+Done 2026-12-15: when a call argument doesn't fit its parameter as typed on its own, but
+its type is a generic record that the parameter's type, once the other arguments fixed it,
+is too (or has as a variant: `Some[Number]` and `Option[Term]`), the argument is checked
+as that type is expected, as it is when the parameter's type is known from the start. The
+trial check leaves no diagnostics or index entries behind (`Symbols.truncate`). Case
+build.variant-in-generic-call.
 
 ### #157 A comprehension in a constant doesn't know its own variable
 

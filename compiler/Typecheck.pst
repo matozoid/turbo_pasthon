@@ -5342,7 +5342,7 @@ function matchWith(tc: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchResul
             tier := maxInt(tier, 1)
             continue
         let want := subst(p.ty, s)
-        if not mentions(want, vars) and assignable(tc, a.ty, want) then
+        if not mentions(want, vars) and (assignable(tc, a.ty, want) or fitsWhenExpected(tc, a.expr, have: a.ty, want: want)) then
             tier := maxInt(tier, 1)
             continue
         return failure(
@@ -5512,6 +5512,41 @@ function lambdaFit(tc: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars): I
     s := s2
     return 0
 
+{ Whether call `e`, typed as `want` is expected (`Some(x)` as an `Option[T]` of a union
+  `T`), fits it, when typed on its own it doesn't: the type parameters of a generic call's
+  parameters are known only once the other arguments fixed them (#152). Checked here
+  without reporting its errors; `finish` checks it again as `want`. }
+function fitsWhenExpected(tc: ref TC, e: Expr, have: Type, want: Type): Boolean
+    if not (unparen(e) is Call(_)) or hasError(want) or not sameRecord(tc, have, want) then
+        return false
+    let n := length(tc.c.diagnostics)
+    let refs := length(tc.env.index.refs)
+    let t := expr(tc, e, want)
+    let clean := length(tc.c.diagnostics) = n
+    while length(tc.c.diagnostics) > n do
+        removeLast(var tc.c.diagnostics)
+    truncate(tc.env.index, refs)
+    return clean and known(t) and not hasError(t) and assignable(tc, t, want)
+
+{ Whether `have` is a generic record that `want` is too, with other type arguments, or
+  that is a variant of `want` (`Some[Number]` and `Option[Term]`). }
+function sameRecord(tc: ref TC, have: Type, want: Type): Boolean
+    case have of
+        NamedT(h):
+            if length(h.args) = 0 then
+                return false
+            if want is NamedT(w) then
+                if w.sym = h.sym then
+                    return true
+            if kindOf(tc.env, want) = "union" then
+                for v in variants(tc.env, want) do
+                    if v is NamedT(vn) then
+                        if vn.sym = h.sym then
+                            return true
+            return false
+        else:
+            return false
+
 function listFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Integer
     if known(a.ty) then
         var s2 := s
@@ -5591,6 +5626,8 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
                 tc.types[exprId(a.expr)] := want
         else if known(a.flex) then
             _ := check(tc, a.expr, want)
+        else if known(a.ty) and not hasError(a.ty) and not hasError(want) and not assignable(tc, a.ty, want) then
+            _ := check(tc, a.expr, want)  { a call that fits only as `want` (`fitsWhenExpected`) }
         if unparen(a.expr) is Lambda(l) then
             if (isExternSig(g) or (g.kind = "record" and isCRecordT(tc, g.result))) and l.id in tc.capturing then
                 fail(
