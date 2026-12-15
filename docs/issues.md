@@ -416,8 +416,8 @@ a well-tried design with fast implementations, and worth learning from on two co
   goes: `add` as a routine in System, copy-on-write's check of the refcount on each
   change, bounds checks, hashing, the growth factor, `Map`'s three lists for its
   entries and its probing. What can be done is limited to the data structures and their
-  routines and to simple local improvements in the emitter (SPEC §1, #86), not
-  optimization passes.
+  routines and to simple local improvements in the emitter (SPEC §1, #86); since
+  #183, also to the passes it decided.
 
 Then file what is worth doing as issues.
 
@@ -593,6 +593,8 @@ Telegram channels) is to be ported from Python to Pasthon, and needs these:
 Windows has all of these under other names (`MoveFileEx`, `LockFileEx`,
 `FlushFileBuffers`), permissions excepted; for #34's platform file.
 
+Decided 2026-12-15, by the user: built, as asked.
+
 ### #145 Signals as a source: ending cleanly on SIGTERM and Ctrl-C
 
 library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
@@ -607,6 +609,8 @@ from a `signalfd`; `source(s)` joins `wait`, and `poll(s)` gives the signals tha
 The program then leaves its loop and its `defer`s run. Also `Signal.Hangup` (reload the
 configuration) and `Signal.WindowChanged` (a terminal's new size, for #146). Windows has
 `SetConsoleCtrlHandler` instead, which calls on another thread; for #34.
+
+Decided 2026-12-15, by the user: built, as asked.
 
 ### #146 `Prompts`: questions in a terminal
 
@@ -630,6 +634,10 @@ Beeldvangst uses questionary for it (what it shows with rich is #149). A unit `P
   The keys come through `wait` (#32), so a program can go on with its network while it
   asks; `Terminal.readKey` has a timeout but no source.
 
+Decided 2026-12-15, by the user: built, in `lib/`, not std. Written in Pasthon on
+`Terminal`: libedit and readline edit a line with history but have no choosing from a
+list, and ncurses' menus take the whole screen. Uses #149's `displayWidth`.
+
 ### #147 `QrCode`: QR codes
 
 library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
@@ -645,6 +653,9 @@ their penalties, the format and version bits: some 600 lines, no dependency) or 
 libqrencode (`libqrencode.so.4`, installed here). Reading a QR code from an image is
 not asked for.
 
+Decided 2026-12-15, by the user: a binding to libqrencode (`libqrencode.so.4`), in
+`lib/qrencode`, with `toText` drawing it in Pasthon. Needs the libqrencode-dev headers.
+
 ### #148 `Env`: the user's directories
 
 library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
@@ -657,6 +668,8 @@ Specification (`$XDG_CONFIG_HOME` or `~/.config`, `$XDG_DATA_HOME` or `~/.local/
 `$XDG_CACHE_HOME` or `~/.cache`, `$XDG_STATE_HOME` or `~/.local/state`; a variable that
 isn't an absolute path is ignored), each as a `Result` when there is no home. `did`
 would use them too. Windows has `%APPDATA%` and `%LOCALAPPDATA%`; for #34.
+
+Decided 2026-12-15, by the user: built, as asked.
 
 ### #149 `Display`: tables, progress bars and log lines in a terminal
 
@@ -690,6 +703,12 @@ that counts characters comes out crooked. #146's line editing needs it as well.
 
 Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
+
+Decided 2026-12-15, by the user: built, in `lib/`, not std. There is no C library like
+rich; before writing it, alternatives are to be considered, in C (libfort for tables,
+notcurses) and as designs from other languages (Rust's indicatif and comfy-table, Go's
+lipgloss and bubbles). `displayWidth` on utf8proc's `charwidth` (current Unicode; libc's
+`wcwidth` has old tables and no emoji sequences); needs the libutf8proc-dev headers.
 
 ### #151 `isSome()` on a field retains and releases its value
 
@@ -737,6 +756,11 @@ when the two differ.
 Asked for: a constant whose value is a file's contents, read when compiling, with a path
 relative to the unit: as a `String` (an error when it isn't UTF-8) and as a `List[Byte]`.
 A change of the file has to count as a change of the unit.
+
+Decided 2026-12-15, by the user: two compile-time functions, allowed only as a constant's
+value: `const Help = fileText("help.txt")`, a `String` (an error when the file isn't
+UTF-8), and `fileBytes("logo.png")`, a `List[Byte]`. The path is relative to the unit,
+and the file counts as part of the unit when deciding what to build again.
 
 ### #155 `add` to a list costs five times an element write
 
@@ -819,6 +843,11 @@ Suggested, the simplest first:
 - `add` storing straight into spare room, and calling the runtime only to grow.
 - A comprehension over a range has a known length: resize once, then store.
 
+Decided 2026-12-15, by the user: now, with #159, and feeding #138's List measurements:
+a capacity, growth by a factor, and appending a list in place. Before choosing, a wide
+evaluation of the algorithms: growth factors and what other languages' lists use (Java's
+`ArrayList`, Go's slices, Rust's `Vec`, Nim's `seq`, CPython's list), with measurements.
+
 ### #159 `Json.toString` copies the text once per level
 
 library · speed · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`), from measurements
@@ -841,6 +870,8 @@ one list, which is joined once at the end, and that adds a string between two qu
 is when no character in it needs an escape. `quote` could have that second part as well,
 and for strings that do need escapes add the stretches between them, not characters.
 
+Decided 2026-12-15, by the user: now, with #158: one list of parts for the whole text.
+
 ### #161 `Xml`: no way to read a text that breaks a rule of XML
 
 library · request · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
@@ -855,6 +886,11 @@ with this is known, so it isn't urgent.
 Asked for, if it's wanted at all: a choice to read on, off unless given, as libxml2 has in
 `xmllint --recover` (which leaves the character out and goes on), for instance
 `parse(s, recover: true)`. Strict should stay the default.
+
+Decided 2026-12-15, by the user: Beautiful Soup has no C version; what it uses to read
+broken markup is lxml, which is libxml2. So: a binding to libxml2 (`lib/libxml2`): XML
+with its recover mode, and its HTML parser, giving a tree. `Xml` itself stays strict.
+Needs the libxml2-dev headers.
 
 ### #167 Reading a list retains and releases it: `length(xs)`, and each element of a `for`
 
@@ -959,6 +995,10 @@ around a `for` expression (and maybe an `if` expression) that is a whole `return
 or argument, and then break it at its clauses. The Lindeboom port worked around it with
 a loop.
 
+Decided 2026-12-15, by the user: yes. When a `for` or `if` expression that is a whole
+`return` value, `let` or `var` value or argument still doesn't fit, `pst fmt` puts it in
+parentheses and breaks it at its clauses, as it does for ones written in parentheses.
+
 ### #175 Resource records as values
 
 language · design · low priority · reported 2026-12-15, split from #174
@@ -993,6 +1033,10 @@ Asked for: a way to keep files out of `pst fmt -r`, such as an `--exclude PATH` 
 marker at the top of a generated file (as Go's `// Code generated ... DO NOT EDIT.`), or
 a file listing what to skip; `pst check` and `pst test` needn't change.
 
+Decided 2026-12-15, by the user: a `generated` directive at the top of the file, as
+`linkStatic` is written, says it is generated; `pst fmt -r` and `pst fmt --check` skip
+it, and `pst fmt FILE` on it says why. Lindeboom's generator writes it.
+
 ### #179 A test can't find the files next to its unit
 
 library, tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
@@ -1006,6 +1050,11 @@ package's tests in the package's directory; Rust has `env!("CARGO_MANIFEST_DIR")
 Asked for: a way for a test to name a file relative to its own unit, such as the unit's
 directory as a constant known when compiling, or `pst test` running each unit's tests in
 that unit's directory.
+
+Decided 2026-12-15, by the user: `pst test` runs each unit's tests with the unit's
+directory as the current one, as Go does, so a relative path in a test is next to its
+unit wherever `pst test` starts. Tests that read paths relative to the start directory
+change with it.
 
 ### #183 The compiler's architecture for optimizations
 
