@@ -686,6 +686,69 @@ To decide:
   release build with frames and symbols, as Visual Studio's profiling of a release
   build), or goes with release builds keeping their symbols.
 
+### #174 C handles: owned and read-only, so C objects can be values and constants
+
+language · design · high priority · reported 2026-12-15, by the user, from #165
+
+Not decided: a design to review before any code.
+
+**The problem.** Every C object a unit wraps is a resource record (§11.1): a record holding
+a `Pointer`, behind `ref`, with a `destroy` that frees it. Regex (PCRE2's code and match
+data), `Intl` (ICU's formatters, opened again on every call for want of a place to keep
+one), Curl, Gtk, Html (gumbo's output) all have this shape. #165 makes a constant's type
+`Sendable`, so none of these can be a constant: did's 54 compiled regexes
+(`const X = compile("...")`) fail with E0819. Yet a compiled pattern is read-only: C's
+`pcre2_match` takes a `const pcre2_code *`. What fails is that nothing tells the compiler
+that C won't change it.
+
+`Sendable` holds two properties: a value may cross threads, and what it reaches can't be
+changed. A constant needs only the second: constants are built per thread (§11.2), so
+they never cross one.
+
+**Proposal.** Two things that `external` blocks (§10.1) could declare.
+
+1. *Owned handles.* An opaque handle type with the C function that frees it, which the
+   runtime refcounts as it does a `String`: a copy shares it, and the function runs when
+   the last copy goes. A handle is a value, not a `ref`. A record holding one is an
+   ordinary record, so it may be a constant, a field or a list element, and value
+   semantics keep a constant as it is. That takes the `ref` + `destroy` out of the
+   wrappers.
+2. *Read-only handles.* A handle declared read-only may only be passed to parameters the
+   binding declares `const`, as C's `const T *` does; the compiler checks that. That is
+   the same kind of promise as an external declaration's layout and signature, checked
+   against the C header (see the note on missing headers). A read-only handle, and a
+   record of such handles and `Sendable` values, may be a constant. A handle that isn't
+   read-only (a GTK widget, PCRE2's match data) can't be, as now.
+
+Regex then splits as Java's `Pattern` and `Matcher` do. A `Pattern` holds the pattern and
+a read-only `pcre2_code` handle, so `const X = compile("...")` is allowed. The match data
+is a writable handle, made per match or per `Matcher`.
+
+A sketch only; the syntax is to be decided:
+```
+external "libpcre2-8.so.0"
+    type
+        Code = handle freed by pcre2CodeFree, readonly
+        MatchData = handle freed by pcre2MatchDataFree
+    function pcre2Match(code: const Code, ..., data: MatchData, ...): CInt name "pcre2_match_8"
+```
+
+**To decide.**
+- The syntax: of a handle type, of its free function, of read-only, and of a `const`
+  parameter.
+- How a handle is made from what C returns, and how a null result is handled
+  (`Option[Code]`?).
+- Whether resource records stay beside handles, for what isn't one C object (`File`,
+  holding a descriptor).
+- Threads (§11.2): whether a read-only handle may be sent, which needs an atomic refcount
+  for its type or a copy; or whether that waits for threads.
+- What `Sendable` becomes: a separate notion for constants ("nothing reachable can be
+  changed") beside "may cross threads", or read-only handles counted as `Sendable`.
+- Which units move to it: Regex first, then Intl (formatters kept), Curl, Html, Gtk.
+
+#165 waits on this decision: its E0819 is written but not committed, and lands once
+did's regexes can be constants.
+
 ## Closed
 
 ### #172 HTML fragments as sanitized Pango markup
