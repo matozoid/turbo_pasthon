@@ -670,7 +670,7 @@ that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
 ### #169 `Gtk`: a scroller's scroll events, and keeping it from scrolling
 
-library · request · high priority · reported 2026-12-15, from did's issues #202–#205 · fixed in COMMIT
+library · request · high priority · reported 2026-12-15, from did's issues #202–#205 · fixed in 3cb966b
 
 iD's walkthrough keeps the inspector from scrolling while a step waits (`wheel.intro`
 cancelled, building.js, point.js). did's judgments of its issues #202–#205 list "scroll
@@ -682,7 +682,7 @@ keep the wheel and touchpad from moving it while the events still come.
 
 ### #170 `Gtk`: the most characters an entry or text area takes
 
-library · request · high priority · reported 2026-12-15, from did's issue #135 · fixed in COMMIT
+library · request · high priority · reported 2026-12-15, from did's issue #135 · fixed in 3cb966b
 
 iD's note editor caps a comment at 1000 characters (its textarea's `maxlength`); did's
 judgment of its issue #135 says the text area has no maximum length, and Turbo Pasthon
