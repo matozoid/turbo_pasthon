@@ -1,0 +1,296 @@
+unit Html
+
+{ HTML fragments as Pango markup that is safe to show in a `Gtk.markupLabel`, for text
+  from elsewhere such as a comment's HTML: `toPango(nodes)` keeps the text, links to
+  http, https and mailto, bold, italics, code, struck and underlined text, line breaks,
+  paragraphs, headings and lists, and drops everything else: other elements by their
+  text, scripts, styles and attributes entirely. Whitespace is collapsed as HTML does
+  outside `pre`. }
+
+uses Strings
+
+type
+    { An element: `tag` in lower case, its attributes by name in lower case. }
+    export Element = record
+        export tag: String
+        export attributes: Map[String, String]
+        export children: List[Node]
+
+    export Text = wrapper
+        export text: String
+
+    export Node = (Element | Text)
+
+    { Markup being written. `breaks` is the number of line ends owed before the next text
+      (2: a paragraph); `space` whether a space is owed; `lineStart` whether the output is
+      at the start of a line, where spaces are dropped; `pre` whether whitespace is kept. }
+    Writer = record
+        parts: List[String]
+        breaks: Integer
+        space: Boolean
+        lineStart: Boolean
+        pre: Boolean
+        inLink: Boolean
+
+const
+    { Elements dropped with all they hold. }
+    Dropped = [
+        "script", "style", "template", "head", "title", "noscript", "iframe", "object", "embed", "svg", "math",
+        "textarea", "select", "button", "input",
+    ]
+    { Elements that start a paragraph, and those that start a line. }
+    Paragraphs = [
+        "p", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "table", "figure", "dl", "address", "details",
+        "fieldset", "form", "hr",
+    ]
+    Lines = [
+        "div", "section", "article", "aside", "header", "footer", "nav", "main", "tr", "dt", "dd", "figcaption",
+        "summary", "caption", "li",
+    ]
+    { Pango's own tags for the HTML elements kept. }
+    Kept = [
+        "b": "b",
+        "strong": "b",
+        "i": "i",
+        "em": "i",
+        "cite": "i",
+        "var": "i",
+        "code": "tt",
+        "tt": "tt",
+        "kbd": "tt",
+        "samp": "tt",
+        "s": "s",
+        "strike": "s",
+        "del": "s",
+        "u": "u",
+        "ins": "u",
+        "sub": "sub",
+        "sup": "sup",
+        "small": "small",
+        "big": "big",
+    ]
+
+{ `nodes` as Pango markup; see the unit's description. }
+export function toPango(nodes: List[Node]): String
+    var w := Writer(parts: [], breaks: 0, space: false, lineStart: true, pre: false, inLink: false)
+    write(var w, nodes, depth: 0)
+    return join(w.parts)
+
+procedure write(var w: Writer, nodes: List[Node], depth: Integer)
+    for n in nodes do
+        case n of
+            Text(t): text(var w, t)
+            Element(e): element(var w, e, depth: depth)
+
+procedure element(var w: Writer, e: Element, depth: Integer)
+    let tag := e.tag
+    if tag in Dropped then
+        return
+    if tag = "br" then
+        lineEnd(var w)
+    else if tag = "hr" then
+        owe(var w, 2)
+        put(var w, repeated("\u{2500}", count: 20))
+        owe(var w, 2)
+    else if tag = "img" then
+        text(var w, getOr(e.attributes, "alt", default: ""))
+    else if tag = "ul" or tag = "ol" then
+        list(var w, e, depth: depth)
+    else if tag = "a" then
+        link(var w, e, depth: depth)
+    else if tag = "pre" then
+        owe(var w, 2)
+        let outer := w.pre
+        w.pre := true
+        put(var w, "<tt>")
+        var children := e.children
+        { a line end just after `<pre>` isn't part of its text }
+        if length(children) > 0 and children[0] is Text(first) and startsWith(first, prefix: "\n") then
+            children[0] := Text(slice(first, 1, stop: byteLength(first)))
+        write(var w, children, depth: depth)
+        add(var w.parts, "</tt>")
+        w.pre := outer
+        owe(var w, 2)
+    else if tag in ["h1", "h2", "h3", "h4", "h5", "h6"] then
+        owe(var w, 2)
+        put(var w, "<b>")
+        write(var w, e.children, depth: depth)
+        add(var w.parts, "</b>")
+        owe(var w, 2)
+    else if tag = "blockquote" then
+        owe(var w, 2)
+        put(var w, "<i>")
+        write(var w, e.children, depth: depth)
+        add(var w.parts, "</i>")
+        owe(var w, 2)
+    else if tag in Kept then
+        put(var w, "<{Kept[tag]}>")
+        write(var w, e.children, depth: depth)
+        add(var w.parts, "</{Kept[tag]}>")
+    else
+        let breaks := if tag in Paragraphs then 2 else if tag in Lines then 1 else 0
+        owe(var w, breaks)
+        write(var w, e.children, depth: depth)
+        owe(var w, breaks)
+
+{ A list's items, each on a line of its own after a bullet or its number, indented by
+  the depth of the list. }
+procedure list(var w: Writer, e: Element, depth: Integer)
+    owe(var w, if depth = 0 then 2 else 1)
+    var number := 1
+    if e.tag = "ol" and e.attributes.get("start") is Some(s) and parseInteger(s) is Ok(n) then
+        number := n
+    for child in e.children do
+        if child is Element(item) and item.tag = "li" then
+            owe(var w, 1)
+            let marker := if e.tag = "ol" then "{number}." else "\u{2022}"
+            put(var w, "{repeated("\u{2003}", count: depth)}{marker} ")
+            w.lineStart := true
+            write(var w, item.children, depth: depth + 1)
+            number := number + 1
+        else
+            write(var w, [child], depth: depth + 1)
+    owe(var w, if depth = 0 then 2 else 1)
+
+{ A link to http, https or mailto as a link; any other, or one inside a link, as its
+  text. }
+procedure link(var w: Writer, e: Element, depth: Integer)
+    let href := trimmed(getOr(e.attributes, "href", default: ""))
+    if w.inLink or not safeHref(href) then
+        write(var w, e.children, depth: depth)
+        return
+    put(var w, "<a href=\"{escape(href)}\">")
+    w.inLink := true
+    write(var w, e.children, depth: depth)
+    w.inLink := false
+    add(var w.parts, "</a>")
+
+{ Whether `href` is a URL a label may open: http, https or mailto, in any case. }
+function safeHref(href: String): Boolean
+    let lower := lowerCase(href)
+    for scheme in ["http://", "https://", "mailto:"] do
+        if startsWith(lower, prefix: scheme) and byteLength(lower) > byteLength(scheme) then
+            return true
+    return false
+
+{ `s` without the ASCII whitespace and control characters at its ends, as a browser
+  reads an `href`. }
+function trimmed(s: String): String
+    var cs: List[Char] := []
+    for c in chars(s) do
+        add(var cs, c)
+    var start := 0
+    var stop := length(cs)
+    while start < stop and Integer(cs[start]) <= 32 do
+        start := start + 1
+    while stop > start and Integer(cs[stop - 1]) <= 32 do
+        stop := stop - 1
+    var out: List[String] := []
+    for i := start to stop - 1 do
+        add(var out, "{cs[i]}")
+    return join(out)
+
+{ Text, escaped, with its whitespace collapsed outside `pre`. }
+procedure text(var w: Writer, t: String)
+    if w.pre then
+        if t <> "" then
+            put(var w, "")
+            add(var w.parts, escape(t))
+            w.lineStart := endsWith(t, suffix: "\n")
+        return
+    var word: List[String] := []
+    for c in chars(t) do
+        if isWhiteSpace(c) then
+            if length(word) > 0 then
+                put(var w, escape(join(word)))
+                word := []
+            if not w.lineStart then
+                w.space := true
+        else
+            add(var word, "{c}")
+    if length(word) > 0 then
+        put(var w, escape(join(word)))
+
+{ Appends `markup`, after the line ends or the space owed. `markup` "" pays them only. }
+procedure put(var w: Writer, markup: String)
+    if w.breaks > 0 then
+        if length(w.parts) > 0 then
+            add(var w.parts, repeated("\n", count: w.breaks))
+        w.breaks := 0
+        w.space := false
+        w.lineStart := true
+    else if w.space and not w.lineStart then
+        add(var w.parts, " ")
+    w.space := false
+    if markup <> "" then
+        add(var w.parts, markup)
+        w.lineStart := false
+
+{ Owes at least `count` line ends before what comes next; a space owed is dropped. }
+procedure owe(var w: Writer, count: Integer)
+    if count > w.breaks then
+        w.breaks := count
+    if count > 0 then
+        w.space := false
+
+{ A line end (`<br>`), written at once, so that several of them make empty lines. }
+procedure lineEnd(var w: Writer)
+    put(var w, "")
+    add(var w.parts, "\n")
+    w.space := false
+    w.lineStart := true
+
+{ `text` with the characters that mean something in markup as entities. }
+function escape(text: String): String
+    for pair in [["&", "&amp;"], ["<", "&lt;"], [">", "&gt;"], ["\"", "&quot;"], ["'", "&#39;"]] do
+        if find(text, sub: pair[0]).isSome() then
+            text := replace(text, target: pair[0], replacement: pair[1])
+    return text
+
+{ Shorthand for building trees in tests. }
+function el(tag: String, children: List[Node]): Node
+    return Element(tag: tag, attributes: [:], children: children)
+
+function a(href: String, children: List[Node]): Node
+    return Element(tag: "a", attributes: ["href": href, "rel": "nofollow"], children: children)
+
+test "an OSM note comment"
+    let html := [el("p", [
+        Text("See "),
+        a("https://osm.org/n/1?a=1&b=2", [Text("this")]),
+        el("br", []),
+        Text("and more"),
+    ])]
+    assert toPango(html) = "See <a href=\"https://osm.org/n/1?a=1&amp;b=2\">this</a>\nand more"
+
+test "kept and dropped"
+    assert toPango([el("p", [
+        el("strong", [Text("bold")]),
+        Text(" "),
+        el("em", [Text("it")]),
+    ])]) = "<b>bold</b> <i>it</i>"
+    assert toPango([el("code", [Text("a<b")]), el("script", [Text("alert(1)")])]) = "<tt>a&lt;b</tt>"
+    assert toPango([el("span", [Text("x")]), el("font", [Text("y")])]) = "xy"
+    assert toPango([a("javascript:alert(1)", [Text("click")])]) = "click"
+    assert toPango([a(" \tMAILTO:me@x.org", [Text("me")])]) = "<a href=\"MAILTO:me@x.org\">me</a>"
+    assert toPango([a("/relative", [Text("r")]), a("https://a.b", [a("https://c.d", [Text("in")])])]) = "r<a href=\"https://a.b\">in</a>"
+    assert toPango([Element(
+        tag: "img",
+        attributes: ["alt": "a \"map\""],
+        children: [],
+    )]) = "a &quot;map&quot;"
+
+test "whitespace, paragraphs and lists"
+    assert toPango([Text("  a \n\t b  ")]) = "a b"
+    assert toPango([
+        el("p", [Text(" one ")]),
+        el("p", [Text("two")]),
+        el("div", [Text("three")]),
+    ]) = "one\n\ntwo\n\nthree"
+    assert toPango([Text("a"), el("br", []), el("br", []), Text("b")]) = "a\n\nb"
+    let items := el("ul", [el("li", [Text(" x ")]), el("li", [Text("y"), el("ol", [el("li", [Text("z")])])])])
+    assert toPango([Text("Items:"), items, Text("end")]) = "Items:\n\n\u{2022} x\n\u{2022} y\n\u{2003}1. z\n\nend"
+    assert toPango([
+        el("pre", [Text("\n  a\n b")]),
+        el("h2", [Text("H")]),
+    ]) = "<tt>  a\n b</tt>\n\n<b>H</b>"
