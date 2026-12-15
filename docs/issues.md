@@ -694,7 +694,10 @@ A design to review before any code. Decided so far, by the user, 2026-12-15: one
 for cleanup, `destroy` (§11.1), kept (widening it to resource records as values is #175);
 a C function that leaves what a pointer points to alone takes it as a `const` parameter; a
 resource record is unchangeable only when its unit declares it so; a constant needs a type
-that can't be changed, which is not the same as `Sendable`.
+that can't be changed, which is not the same as `Sendable`. Then, 2026-12-15: the syntax is
+`R = const record`; a constant's `destroy` runs when the program ends normally; only a
+resource record with a `Pointer` field can be unchangeable; Regex moves first, the others
+when needed.
 
 **The problem.** Every C object a unit wraps is a resource record (§11.1): a record holding
 a `Pointer`, behind `ref`, whose `destroy` frees it. Regex (PCRE2's code and match data),
@@ -717,9 +720,11 @@ record would also have to be safe to use from several threads at once.
    alone. The compiler doesn't read C headers (§10), so, as with layouts and signatures,
    `const` is the binding's claim and nothing checks it: an unchangeable record is only as
    sound as the bindings it goes to.
-2. *Unchangeable resource records.* A unit may declare a resource record unchangeable (to
-   decide: `R = const record`, with the keyword `const`, which needs no new reserved
-   word). Its fields are set when it is made and can't be assigned or passed as `var`
+2. *Unchangeable resource records.* A unit declares a resource record unchangeable as
+   `R = const record`: the keyword `const`, which needs no new reserved word. It must hold
+   a `Pointer` (or `Ptr[T]`) field; a record of other values, such as a `File` with its
+   descriptor, can't be declared so, as what the OS keeps for it changes with every use
+   and nothing in C marks it read-only. Its fields are set when it is made and can't be assigned or passed as `var`
    afterwards, also in its own unit (`destroy` aside). The compiler checks, in that unit,
    which alone can read its private fields, that its other fields are `Sendable` values or
    unchangeable resource records, and that the value of a `Pointer` field goes only to
@@ -733,7 +738,7 @@ record would also have to be safe to use from several threads at once.
 Regex then splits as Java's `Pattern` and `Matcher` do:
 ```
 type
-    Code = const record          { syntax to decide }
+    Code = const record
         code: Pointer
     MatchData = record
         data: Pointer
@@ -744,16 +749,17 @@ procedure destroy(var c: Code)
 A `Pattern` holding a `ref Code` may be a constant (`const X = compile("...")`). Each match
 makes its own `MatchData`, or a `Matcher` holds one.
 
-**Open points.**
-- The syntax for declaring an unchangeable resource record.
-- When a constant's `destroy` runs. A constant built at first use is kept to the end:
-  either `destroy` runs at exit (freeing pcre2's code), or not at all and the checked
-  build's leak report at exit (§11) leaves constants out.
-- A resource record without pointers, such as a `File` holding a descriptor, is changeable
-  unless declared otherwise. Should a `File` ever be declarable unchangeable?
-- Threads (§11.2): whether constants are per-thread or locked (see above), and whether an
-  unchangeable resource record may be sent, as its refcount isn't atomic.
-- Which units move first: Regex, then Intl (formatters kept), Curl, Html.
+*At exit.* A constant built at first use is kept to the end. When the program ends
+normally, the constants built are released, last built first, so their `destroy` runs (it
+frees pcre2's code) and the checked build's leak report (§11) stays exact. `halt` and
+panics skip this, as they skip every `destroy` (§11.1).
+
+*First unit.* Regex: `Pattern` holds a `ref Code`, matching makes its own `MatchData`.
+Intl, Curl and Html follow when one of them needs it.
+
+**Open point.** Threads (§11.2): whether constants are per-thread or locked (see above),
+and whether an unchangeable resource record may be sent, as its refcount isn't atomic.
+This waits for threads and doesn't hold up the rest.
 
 #165 waits on this: its check (E0819) is written but not committed, and it lands with the
 rule of point 3.
