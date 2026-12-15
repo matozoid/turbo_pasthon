@@ -26,7 +26,7 @@ unit Gtk
   in a variable, and what GTK gives back to a callback is a `ref` record that the
   unit keeps. }
 
-uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files
+uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files, Time
 
 external "libcairo.so.2"
     type
@@ -271,6 +271,50 @@ external "libgtk-3.so.0"
     function gtkWidgetGetRealized(widget: Pointer): CInt name "gtk_widget_get_realized"
     function gtkWidgetGetMapped(widget: Pointer): CInt name "gtk_widget_get_mapped"
     function gtkWidgetGetToplevel(widget: Pointer): Pointer name "gtk_widget_get_toplevel"
+    function gtkWidgetGetParent(widget: Pointer): Pointer name "gtk_widget_get_parent"
+    function gtkToggleButtonNew(): Pointer name "gtk_toggle_button_new"
+    function gtkToggleButtonGetActive(w: Pointer): CInt name "gtk_toggle_button_get_active"
+    procedure gtkToggleButtonSetInconsistent(w: Pointer, on: CInt) name "gtk_toggle_button_set_inconsistent"
+    function gtkToggleButtonGetInconsistent(w: Pointer): CInt name "gtk_toggle_button_get_inconsistent"
+    function gtkRadioButtonNewWithLabelFromWidget(
+        member: Pointer,
+        label: CString,
+    ): Pointer name "gtk_radio_button_new_with_label_from_widget"
+    function gtkCssProviderNew(): Pointer name "gtk_css_provider_new"
+    function gtkCssProviderLoadFromData(
+        provider: Pointer,
+        data: CString,
+        length: CLong,
+        error: CLong,
+    ): CInt name "gtk_css_provider_load_from_data"
+    procedure gtkStyleContextAddProvider(
+        context: Pointer,
+        provider: Pointer,
+        priority: CUInt,
+    ) name "gtk_style_context_add_provider"
+    procedure gtkStyleContextRemoveProvider(context, provider: Pointer) name "gtk_style_context_remove_provider"
+    function gtkFileFilterNew(): Pointer name "gtk_file_filter_new"
+    procedure gtkFileFilterSetName(filter: Pointer, name: CString) name "gtk_file_filter_set_name"
+    procedure gtkFileFilterAddPattern(filter: Pointer, pattern: CString) name "gtk_file_filter_add_pattern"
+    procedure gtkFileChooserAddFilter(chooser, filter: Pointer) name "gtk_file_chooser_add_filter"
+    function gtkCalendarNew(): Pointer name "gtk_calendar_new"
+    procedure gtkCalendarSelectMonth(
+        calendar: Pointer,
+        month,
+        year: CUInt,
+    ) name "gtk_calendar_select_month"
+    procedure gtkCalendarSelectDay(calendar: Pointer, day: CUInt) name "gtk_calendar_select_day"
+    procedure gtkCalendarGetDate(
+        calendar: Pointer,
+        year,
+        month,
+        day: Ptr[CUInt],
+    ) name "gtk_calendar_get_date"
+    function gtkImageNewFromAnimation(animation: Pointer): Pointer name "gtk_image_new_from_animation"
+    function gtkComboBoxGetPopupAccessible(combo: Pointer): Pointer name "gtk_combo_box_get_popup_accessible"
+    function gtkAccessibleGetWidget(accessible: Pointer): Pointer name "gtk_accessible_get_widget"
+    procedure gtkMenuItemSelect(item: Pointer) name "gtk_menu_item_select"
+    function gtkEventBoxNew(): Pointer name "gtk_event_box_new"
     procedure gtkWidgetSetNoShowAll(widget: Pointer, on: CInt) name "gtk_widget_set_no_show_all"
     function gtkListBoxNew(): Pointer name "gtk_list_box_new"
     procedure gtkListBoxInsert(
@@ -390,7 +434,7 @@ external "libgtk-3.so.0"
 type
     export WidgetKind = (
         Window, Box, Scroller, Button, Toggle, Label, Entry, Combo, Choice, ListBox, TextArea, Area,
-        Plain, Menu, MenuItem, Paned
+        Plain, Menu, MenuItem, Paned, Radios
     )
 
     export LabelStyle = (Normal, Heading, Strong, Dim)
@@ -487,6 +531,12 @@ type
     { What a pointer event came from. }
     export PointerType = (Mouse, Touch, Pen)
 
+    { A kind of file a file dialog can show alone: its `name`, such as `GPS tracks (GPX)`,
+      and the patterns of the files' names, such as `*.gpx`, in either case. }
+    export FileFilter = record
+        export name: String
+        export patterns: List[String]
+
     { Where a widget is and how big, in pixels (`bounds`). }
     export Bounds = record
         export x: Integer
@@ -527,6 +577,9 @@ type
         keyRules: Map[Integer, KeyRule] := [:]
         { the suggestions of each `completingEntry`, by its widget }
         completions: Map[Integer, Completion] := [:]
+        { the buttons of each `radios`, by its widget: first a hidden one, on when none of
+          the others is }
+        radios: Map[Integer, List[Pointer]] := [:]
 
     { What an entry does with its keys: give them as events, and keep some from its text. }
     KeyRule = record
@@ -581,6 +634,8 @@ type
         drawHooks: Map[Integer, ref Hook]
         { The options of each `choice`, by widget, as last given to GTK. }
         options: Map[Integer, List[String]]
+        { The style provider of each widget given a `setBackground`, with a reference. }
+        providers: Map[Integer, Pointer] := [:]
 
     { The connection to the display. Copies of it are the same connection. }
     export Ui = record
@@ -645,6 +700,7 @@ procedure push(
     text: String := "",
     keycode: Integer := 0,
     baseKey: Integer := 0,
+    row: Integer := 0,
 )
     let pointer := kind = EventKind.MouseDown or kind = EventKind.MouseUp or kind = EventKind.MouseMove or kind = EventKind.DoubleClick or kind = EventKind.Scroll or kind = EventKind.MouseCancel
     let keys := pointer or kind = EventKind.Key or kind = EventKind.KeyUp
@@ -656,7 +712,7 @@ procedure push(
         y: if resize then Real(b) else y,
         button: if pointer then a else 0,
         key: if kind = EventKind.Key or kind = EventKind.KeyUp then keyOf(a) else 0,
-        index: if kind = EventKind.Row or kind = EventKind.Commit or kind = EventKind.Hover or kind = EventKind.Highlight or kind = EventKind.Change then a else 0,
+        index: if kind = EventKind.Row or kind = EventKind.Commit or kind = EventKind.Hover or kind = EventKind.Highlight or kind = EventKind.Change then a else row,
         delta: d,
         ctrl: keys and (b and 4) <> 0,
         shift: keys and (b and 1) <> 0,
@@ -721,7 +777,14 @@ unsafe function stateOf(event: Pointer): Integer
     return Integer(state)
 
 { Pushes a pointer event with the place and modifier keys of `event`. }
-unsafe procedure pushPointer(hook, event: Pointer, kind: EventKind, button: Integer, d: Real)
+unsafe procedure pushPointer(
+    hook,
+    event: Pointer,
+    kind: EventKind,
+    button: Integer,
+    d: Real,
+    row: Integer := 0,
+)
     var x := 0.0
     var y := 0.0
     _ := gdkEventGetCoords(event, addr(var x), addr(var y))
@@ -737,6 +800,7 @@ unsafe procedure pushPointer(hook, event: Pointer, kind: EventKind, button: Inte
         d,
         pointerType: pointerType,
         pointerId: id,
+        row: row,
     )
 
 { The kind of device of a GDK event: a touch screen, a pen (or its eraser), else a mouse. }
@@ -1189,7 +1253,7 @@ export procedure put(ui: Ui, parent, child: Integer, expand: Boolean := false)
     let c := asChild(ui.widgets.outer[child])
     if ui.widgets.kinds[parent] = WidgetKind.Box then
         let e: CInt := if expand then 1 else 0
-        gtkBoxPackStart(ui.widgets.outer[parent], c, e, e, 0)
+        gtkBoxPackStart(ui.widgets.inner[parent], c, e, e, 0)
     else
         gtkContainerAdd(ui.widgets.outer[parent], c)
 
@@ -1239,7 +1303,10 @@ unsafe function onSplitPress(paned: Pointer, event: Pointer, hook: Pointer): CIn
 { Removes everything from a container. The widgets that were in it are gone: their
   numbers can't be used any more. }
 export unsafe procedure clear(ui: Ui, container: Integer)
-    let list := gtkContainerGetChildren(ui.widgets.outer[container])
+    let w := ui.widgets
+    let list := gtkContainerGetChildren(
+        if w.kinds[container] = WidgetKind.Box then w.inner[container] else w.outer[container],
+    )
     var node := list
     while not isNull(node) do
         let words := cast[Ptr[Pointer]](node)
@@ -1652,6 +1719,181 @@ export function checkBox(ui: Ui, text: String): Integer
     on2(ui, b, "clicked", onClicked, id)
     return id
 
+{ A toggle (`toggle`) that shows one of the desktop's icons, such as
+  `find-location-symbolic`, with `tooltip`. }
+export function iconToggle(ui: Ui, icon: String, tooltip: String): Integer
+    let b := gtkToggleButtonNew()
+    gtkButtonSetImage(b, gtkImageNewFromIconName(toCString(icon), CInt(4)))
+    gtkWidgetSetTooltipText(b, toCString(tooltip))
+    let id := plain(ui, b, WidgetKind.Toggle)
+    on2(ui, b, "clicked", onClicked, id)
+    return id
+
+{ Whether a toggle or check box is on. }
+export function isActive(ui: Ui, widget: Integer): Boolean
+    return gtkToggleButtonGetActive(ui.widgets.inner[widget]) <> 0
+
+{ Shows a toggle or check box as neither on nor off, as for a setting that holds for
+  some of what it covers and not for the rest. It stays so, clicked or not, until the
+  program sets it off. }
+export procedure setMixed(ui: Ui, widget: Integer, on: Boolean)
+    let v: CInt := if on then 1 else 0
+    gtkToggleButtonSetInconsistent(ui.widgets.inner[widget], v)
+
+{ Radio buttons, one for each of `options`, in a column (a row if not `vertical`), with
+  option `selected` on, or none for -1. Choosing one gives a `Commit` with its `index`;
+  `selected` says which is on, and `setSelected` turns one on. }
+export unsafe function radios(
+    ui: Ui,
+    options: List[String],
+    selected: Integer,
+    vertical: Boolean := true,
+): Integer
+    let box := gtkBoxNew(if vertical then 1 else 0, CInt(if vertical then 0 else 12))
+    let id := plain(ui, box, WidgetKind.Radios)
+    { a button of the group that isn't shown: on when none of the others is }
+    let none := gObjectRefSink(gtkRadioButtonNewWithLabelFromWidget(nil(), toCString("")))
+    var buttons: List[Pointer] := [none]
+    for o in options do
+        let b := gtkRadioButtonNewWithLabelFromWidget(none, toCString(o))
+        gtkBoxPackStart(box, asChild(b), 0, 0, 0)
+        add(var buttons, b)
+        on2(ui, b, "toggled", onRadioToggled, id)
+    ui.queue.radios[id] := buttons
+    setSelected(ui, id, index: selected)
+    return id
+
+unsafe procedure onRadioToggled(button: Pointer, hook: Pointer)
+    let h := hookOf(hook)
+    if gtkToggleButtonGetActive(button) = 0 then
+        return
+    let buttons := h.queue.radios[h.widget]
+    for i := 1 to length(buttons) - 1 do
+        if buttons[i] = button then
+            pushUnmuted(h, EventKind.Commit, i - 1)
+
+{ Turns option `index` of a `choice` or `radios` on (-1: none), without an event. }
+export procedure setSelected(ui: Ui, widget: Integer, index: Integer)
+    mute(ui, true)
+    if ui.widgets.kinds[widget] = WidgetKind.Radios then
+        let buttons := ui.queue.radios[widget]
+        if index + 1 >= 0 and index + 1 < length(buttons) then
+            gtkToggleButtonSetActive(buttons[index + 1], 1)
+    else
+        gtkComboBoxSetActive(ui.widgets.inner[widget], CInt(index))
+    mute(ui, false)
+
+{ Paints the background of `widget` in `color` (0xRRGGBB), or as its theme has it again
+  for `None`. }
+export unsafe procedure setBackground(ui: Ui, widget: Integer, color: Option[Integer])
+    let w := ui.widgets
+    let context := gtkWidgetGetStyleContext(w.outer[widget])
+    if widget in w.providers then
+        gtkStyleContextRemoveProvider(context, w.providers[widget])
+        gObjectUnref(w.providers[widget])
+        remove(var w.providers, widget)
+    if color is Some(c) then
+        let provider := gtkCssProviderNew()
+        let css := "* \{ background-color: {pangoColor(c)}; background-image: none; }"
+        _ := gtkCssProviderLoadFromData(provider, toCString(css), length: -1, error: 0)
+        { GTK_STYLE_PROVIDER_PRIORITY_APPLICATION }
+        gtkStyleContextAddProvider(context, provider: provider, priority: 600)
+        w.providers[widget] := provider
+
+{ A month's calendar to choose a day in, with `date` chosen. Choosing a day gives a
+  `Change`, and a double click on one a `Commit`; `calendarDate` says which day it is. In
+  a `popoverButton` it hangs from a button. }
+export function calendar(ui: Ui, date: LocalDate): Integer
+    let c := gtkCalendarNew()
+    let id := plain(ui, c, WidgetKind.Plain)
+    setCalendarDate(ui, id, date: date)
+    on2(ui, c, "day-selected", onChanged, id)
+    on2(ui, c, "day-selected-double-click", onActivate, id)
+    return id
+
+{ The day chosen in a `calendar`. }
+export unsafe function calendarDate(ui: Ui, widget: Integer): LocalDate
+    var y: CUInt := 0
+    var m: CUInt := 0
+    var d: CUInt := 0
+    gtkCalendarGetDate(ui.widgets.inner[widget], addr(var y), month: addr(var m), day: addr(var d))
+    return localDate(Integer(y), month: Integer(m) + 1, day: Integer(d))
+
+{ Chooses `date` in a `calendar`, without an event. }
+export procedure setCalendarDate(ui: Ui, widget: Integer, date: LocalDate)
+    let c := ui.widgets.inner[widget]
+    mute(ui, true)
+    gtkCalendarSelectMonth(c, CUInt(month(date) - 1), year: CUInt(year(date)))
+    gtkCalendarSelectDay(c, CUInt(day(date)))
+    mute(ui, false)
+
+{ A moving picture from a file, such as a GIF, playing as the file says; empty if the
+  file can't be read. }
+export unsafe function animation(ui: Ui, path: String): Integer
+    let a := gdkPixbufAnimationNewFromFile(toCString(path), 0)
+    if isNull(a) then
+        return plain(ui, gtkImageNew(), WidgetKind.Plain)
+    let w := gtkImageNewFromAnimation(a)
+    gObjectUnref(a)
+    return plain(ui, w, WidgetKind.Plain)
+
+{ Pointer events of the rows of a column, for the program to let rows be dragged to
+  another place: `MouseDown`, `MouseMove` and `MouseUp` of `box` at the pointer's place
+  in it, with the row under the pointer in `index`, counted from 0 among all the rows put
+  in it (-1 between and below them). The column must not have been put anywhere yet. }
+export unsafe procedure rowPointer(ui: Ui, box: Integer)
+    requires ui.widgets.kinds[box] = WidgetKind.Box and isNull(gtkWidgetGetParent(ui.widgets.outer[box]))
+    let e := gtkEventBoxNew()
+    gtkContainerAdd(e, asChild(ui.widgets.outer[box]))
+    gtkWidgetAddEvents(e, $304)  { pointer motion, button presses and releases }
+    ui.widgets.outer[box] := e
+    _ := onEvent(ui, e, "button-press-event", onRowButton, box)
+    _ := onEvent(ui, e, "button-release-event", onRowButton, box)
+    _ := onEvent(ui, e, "motion-notify-event", onRowMotion, box)
+
+unsafe function onRowButton(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    let kind := gdkEventGetEventType(event)
+    if kind <> 4 and kind <> 7 then
+        return 0
+    var button: CUInt := 0
+    _ := gdkEventGetButton(event, addr(var button))
+    let code := if kind = 4 then EventKind.MouseDown else EventKind.MouseUp
+    pushPointer(hook, event, code, Integer(button), 0.0, row: rowAt(widget, event))
+    return 0
+
+unsafe function onRowMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    pushPointer(hook, event, EventKind.MouseMove, 0, 0.0, row: rowAt(widget, event))
+    return 0
+
+{ The row of the column in event box `holder` under the pointer of `event`, or -1. }
+unsafe function rowAt(holder: Pointer, event: Pointer): Integer
+    var x := 0.0
+    var y := 0.0
+    _ := gdkEventGetCoords(event, addr(var x), addr(var y))
+    let list := gtkContainerGetChildren(gtkBinGetChild(holder))
+    var found := -1
+    var index := 0
+    var node := list
+    while not isNull(node) do
+        let words := cast[Ptr[Pointer]](node)
+        let child := deref(words)
+        var cx: CInt := 0
+        var cy: CInt := 0
+        if gtkWidgetGetVisible(child) <> 0 and gtkWidgetTranslateCoordinates(
+            holder,
+            target: child,
+            sourceX: CInt(trunc(x)),
+            sourceY: CInt(trunc(y)),
+            targetX: addr(var cx),
+            targetY: addr(var cy),
+        ) <> 0 then
+            if cx >= 0 and cy >= 0 and cx < gtkWidgetGetAllocatedWidth(child) and cy < gtkWidgetGetAllocatedHeight(child) then
+                found := index
+        index := index + 1
+        node := deref(words + 1)
+    gListFree(list)
+    return found
+
 { A button that, when pressed, shows `content` (a row or column made before) in a
   small window hanging from it. }
 export function popoverButton(ui: Ui, text: String, content: Integer): Integer
@@ -1767,7 +2009,9 @@ export function combo(ui: Ui, options: List[String], text: String): Integer
     _ := onEvent(ui, e, "focus-out-event", onFocusOut, id)
     return id
 
-{ A choice of one of `options`. Choosing gives a `Commit` with its `index`. }
+{ A choice of one of `options`. Choosing gives a `Commit` with its `index`; while its
+  list is open, the option under the pointer (or reached with the arrow keys) gives a
+  `Highlight` with its `index`, and -1 when the pointer leaves it. }
 export function choice(ui: Ui, options: List[String], selected: Integer): Integer
     let c := gtkComboBoxTextNew()
     for o in options do
@@ -1777,7 +2021,54 @@ export function choice(ui: Ui, options: List[String], selected: Integer): Intege
     on3(ui, c, "notify::popup-shown", onPopupShown, id)
     ui.widgets.options[id] := options
     on2(ui, c, "changed", onComboChanged, id)
+    watchItems(ui, id)
     return id
+
+{ Connects the items of a `choice`'s list to give `Highlight` events: the option under
+  the pointer, or reached with the arrow keys, as `index`; -1 when it leaves an item. }
+unsafe procedure watchItems(ui: Ui, widget: Integer)
+    let menu := choiceMenu(ui, widget)
+    if isNull(menu) then
+        return
+    let list := gtkContainerGetChildren(menu)
+    var node := list
+    while not isNull(node) do
+        let words := cast[Ptr[Pointer]](node)
+        on2(ui, deref(words), "select", onItemSelect, widget)
+        on2(ui, deref(words), "deselect", onItemDeselect, widget)
+        node := deref(words + 1)
+    gListFree(list)
+
+{ The menu a `choice` drops down, or null. }
+unsafe function choiceMenu(ui: Ui, widget: Integer): Pointer
+    let accessible := gtkComboBoxGetPopupAccessible(ui.widgets.inner[widget])
+    if isNull(accessible) then
+        return accessible
+    return gtkAccessibleGetWidget(accessible)
+
+{ Child `index` of `container`, or null. }
+unsafe function childAt(container: Pointer, index: Integer): Pointer
+    let list := gtkContainerGetChildren(container)
+    var node := list
+    for step := 1 to index do
+        if not isNull(node) then
+            node := deref(cast[Ptr[Pointer]](node) + 1)
+    let child := if isNull(node) then node else deref(cast[Ptr[Pointer]](node))
+    gListFree(list)
+    return child
+
+unsafe procedure onItemSelect(item: Pointer, hook: Pointer)
+    let list := gtkContainerGetChildren(gtkWidgetGetParent(item))
+    var index := 0
+    var node := list
+    while not isNull(node) and deref(cast[Ptr[Pointer]](node)) <> item do
+        index := index + 1
+        node := deref(cast[Ptr[Pointer]](node) + 1)
+    gListFree(list)
+    pushUnmuted(hookOf(hook), EventKind.Highlight, index)
+
+unsafe procedure onItemDeselect(item: Pointer, hook: Pointer)
+    pushUnmuted(hookOf(hook), EventKind.Highlight, -1)
 
 function rgbaOf(color: Integer): GdkRgba
     return GdkRgba(
@@ -2399,8 +2690,14 @@ export procedure setPlaceholder(ui: Ui, widget: Integer, text: String)
         Entry, Combo: gtkEntrySetPlaceholderText(ui.widgets.inner[widget], toCString(text))
         else: pass
 
-{ The index of the option chosen in a `choice`, or -1. }
+{ The index of the option chosen in a `choice` or `radios`, or -1. }
 export function selected(ui: Ui, widget: Integer): Integer
+    if ui.widgets.kinds[widget] = WidgetKind.Radios then
+        let buttons := ui.queue.radios[widget]
+        for i := 1 to length(buttons) - 1 do
+            if gtkToggleButtonGetActive(buttons[i]) <> 0 then
+                return i - 1
+        return -1
     return Integer(gtkComboBoxGetActive(ui.widgets.inner[widget]))
 
 { Gives a `choice` other options, with option `index` chosen, without an event. }
@@ -2412,6 +2709,7 @@ export procedure setOptions(ui: Ui, widget: Integer, options: List[String], inde
         for o in options do
             gtkComboBoxTextAppendText(w, toCString(o))
         ui.widgets.options[widget] := options
+        watchItems(ui, widget)  { the list has new items }
     if Integer(gtkComboBoxGetActive(w)) <> index then
         gtkComboBoxSetActive(w, CInt(index))
     mute(ui, false)
@@ -2740,6 +3038,7 @@ unsafe function chooseFile(
     title: String,
     save: Boolean,
     name: String,
+    filters: List[FileFilter],
 ): Option[String]
     if ui.offscreen then
         return None
@@ -2755,6 +3054,12 @@ unsafe function chooseFile(
         CInt(-3),
         nil(),
     )
+    for f in filters do
+        let filter := gtkFileFilterNew()
+        gtkFileFilterSetName(filter, toCString(f.name))
+        for pattern in f.patterns do
+            gtkFileFilterAddPattern(filter, toCString(anyCase(pattern)))
+        gtkFileChooserAddFilter(d, filter: filter)
     if save then
         gtkFileChooserSetDoOverwriteConfirmation(d, 1)
         gtkFileChooserSetCurrentName(d, toCString(name))
@@ -2767,13 +3072,35 @@ unsafe function chooseFile(
     gtkWidgetDestroy(d)
     return chosen
 
-{ Asks where to save a file, suggesting `name`. `None` if the user cancels. }
-export function saveDialog(ui: Ui, window: Integer, title: String, name: String): Option[String]
-    return chooseFile(ui, window, title, save: true, name: name)
+{ A file name pattern of GTK's (`*.gpx`) with each letter in brackets with its other
+  case (`*.[gG][pP][xX]`), as GTK's patterns heed the case. }
+function anyCase(pattern: String): String
+    var parts: List[String] := []
+    for c in pattern do
+        let other := if isLower(c) then upperCase(c) else lowerCase(c)
+        add(var parts, if other <> c then "[{c}{other}]" else "{c}")
+    return join(parts)
 
-{ Asks for a file to open. `None` if the user cancels. }
-export function openDialog(ui: Ui, window: Integer, title: String): Option[String]
-    return chooseFile(ui, window, title, save: false, name: "")
+{ Asks where to save a file, suggesting `name`; with `filters`, the user can choose the
+  kind of files shown, the first at the start. `None` if the user cancels. }
+export function saveDialog(
+    ui: Ui,
+    window: Integer,
+    title: String,
+    name: String,
+    filters: List[FileFilter] := [],
+): Option[String]
+    return chooseFile(ui, window, title, save: true, name: name, filters: filters)
+
+{ Asks for a file to open; with `filters`, the user can choose the kind of files shown,
+  the first at the start (add one with `*` for all files). `None` if the user cancels. }
+export function openDialog(
+    ui: Ui,
+    window: Integer,
+    title: String,
+    filters: List[FileFilter] := [],
+): Option[String]
+    return chooseFile(ui, window, title, save: false, name: "", filters: filters)
 
 { Pictures }
 
@@ -2952,6 +3279,28 @@ export unsafe procedure simulateTouch(
     gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
     _ := gtkWidgetEvent(w, event)
     deref(words + 7) := cast[Pointer](0)
+    gdkEventFree(event)
+
+{ For tests: a mouse event of `kind` (`MouseDown`, `MouseMove` or `MouseUp`, with the
+  first button) at (`x`, `y`) in `widget`, a canvas or a `rowPointer` column, as GDK
+  would give it. The widget must be shown. }
+export unsafe procedure simulatePointer(ui: Ui, widget: Integer, kind: EventKind, x, y: Real)
+    requires kind = EventKind.MouseDown or kind = EventKind.MouseMove or kind = EventKind.MouseUp
+    let w := ui.widgets.outer[widget]
+    { GDK_BUTTON_PRESS 4, GDK_MOTION_NOTIFY 3, GDK_BUTTON_RELEASE 7 }
+    let event := gdkEventNew(CInt(
+        if kind = EventKind.MouseDown then 4 else if kind = EventKind.MouseMove then 3 else 7,
+    ))
+    let words := cast[Ptr[Pointer]](event)
+    let gdkWindow := gtkWidgetGetWindow(w)
+    if not isNull(gdkWindow) then
+        deref(words + 1) := gObjectRef(gdkWindow)  { the window, which gdk_event_free lets go }
+    deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventButton's and GdkEventMotion's x at byte 24, y at 32 }
+    deref(cast[Ptr[Real]](event) + 4) := y
+    if kind <> EventKind.MouseMove then
+        deref(cast[Ptr[CUInt]](event) + 13) := 1  { GdkEventButton's button, at byte 52 }
+    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+    _ := gtkWidgetEvent(w, event)
     gdkEventFree(event)
 
 { The events that are waiting, after letting the windows do their work a few times. }
@@ -3566,3 +3915,84 @@ test "a colour button keeps its colour"
 test "badges in Pango's markup, their colours as #rrggbb"
     let b := Badge(text: "a & b", background: $336699, foreground: $FFFFFF)
     assert badgeMarkup(b) = "<span background=\"#336699\" foreground=\"#ffffff\"> a &amp; b </span>"
+
+test "check boxes in between, icon toggles, radio buttons, backgrounds and calendars"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 400)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let check := checkBox(ui, "Buildings")
+        let locate := iconToggle(ui, "find-location-symbolic", tooltip: "Follow me")
+        let kind := radios(ui, ["yes", "no", "maybe"], selected: -1)
+        let save := button(ui, "Save")
+        let day := calendar(ui, localDate(2026, month: 12, day: 15))
+        for w in [check, locate, kind, save, day] do
+            put(ui, box, child: w)
+        show(ui, win)
+        _ := settle(ui)
+        setMixed(ui, check, on: true)
+        assert gtkToggleButtonGetInconsistent(ui.widgets.inner[check]) <> 0
+        setMixed(ui, check, on: false)
+        assert gtkToggleButtonGetInconsistent(ui.widgets.inner[check]) = 0
+        simulateClick(ui, locate)
+        assert has(settle(ui), EventKind.Click, widget: locate) and isActive(ui, locate)
+        assert selected(ui, kind) = -1
+        gtkButtonClicked(ui.queue.radios[kind][2])
+        var chosen: List[Integer] := []
+        for e in settle(ui) do
+            if e.kind = EventKind.Commit and e.widget = kind then
+                add(var chosen, e.index)
+        assert chosen = [1] and selected(ui, kind) = 1
+        setSelected(ui, kind, index: 2)
+        assert selected(ui, kind) = 2 and not has(settle(ui), EventKind.Commit, widget: kind)
+        setSelected(ui, kind, index: -1)
+        assert selected(ui, kind) = -1
+        setBackground(ui, save, color: Some($CC3333))
+        assert save in ui.widgets.providers
+        setBackground(ui, save, color: None)
+        assert not (save in ui.widgets.providers)
+        assert calendarDate(ui, day) = localDate(2026, month: 12, day: 15)
+        setCalendarDate(ui, day, date: localDate(2024, month: 2, day: 29))
+        assert calendarDate(ui, day) = localDate(2024, month: 2, day: 29)
+        assert not has(settle(ui), EventKind.Change, widget: day)
+        gtkCalendarSelectDay(ui.widgets.inner[day], CUInt(3))
+        assert has(settle(ui), EventKind.Change, widget: day)
+        assert calendarDate(ui, day) = localDate(2024, month: 2, day: 3)
+        assert anyCase("*.gpx") = "*.[gG][pP][xX]"
+
+test "a drop-down's highlighted option, and pointer events of a column's rows"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 300)
+        let outer := column(ui)
+        put(ui, win, child: outer)
+        let pick := choice(ui, ["one", "two", "three"], selected: 0)
+        put(ui, outer, child: pick)
+        let members := column(ui)
+        rowPointer(ui, members)
+        for name in ["first", "second", "third"] do
+            let l := label(ui, name)
+            setSize(ui, l, width: 200, height: 30)
+            put(ui, members, child: l)
+        put(ui, outer, child: members)
+        show(ui, win)
+        _ := settle(ui)
+        let menu := choiceMenu(ui, pick)
+        assert not isNull(menu)
+        gtkMenuItemSelect(childAt(menu, 1))
+        var highlighted: List[Integer] := []
+        for e in settle(ui) do
+            if e.kind = EventKind.Highlight and e.widget = pick then
+                add(var highlighted, e.index)
+        assert highlighted = [1]
+        simulatePointer(ui, members, kind: EventKind.MouseDown, x: 10.0, y: 40.0)
+        simulatePointer(ui, members, kind: EventKind.MouseMove, x: 10.0, y: 75.0)
+        simulatePointer(ui, members, kind: EventKind.MouseUp, x: 10.0, y: 200.0)
+        var rows: List[Integer] := []
+        for e in settle(ui) do
+            if e.widget = members then
+                add(var rows, e.index)
+        assert rows = [1, 2, -1]
+        let empty := animation(ui, "/nonexistent.gif")
+        assert ui.widgets.kinds[empty] = WidgetKind.Plain

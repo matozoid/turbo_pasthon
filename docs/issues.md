@@ -405,23 +405,6 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
-### #134 `Gtk`: small widget features
-
-library · request · high priority · reported 2026-12-14, from did
-
-- a check box's mixed state (`gtk_toggle_button_set_inconsistent`): iD's map features
-  shows a feature kind hidden by zoom as neither on nor off (did #192);
-- a toggle button with an icon, for the geolocate button that stays on (did #149);
-- radio buttons, for iD's radio fields (did #173);
-- a widget's background colour (a CSS provider per widget): the save button's colour
-  grows with the number of changes (did #140);
-- file filters in `openDialog` (`gtk_file_filter`): GPX, KML, GeoJSON (did #143);
-- a calendar (GtkCalendar, in a popover) for date fields (did #171);
-- an animated image (GdkPixbufAnimation) for the field help's GIFs (did #134);
-- the hovered item of a drop-down (did #185);
-- pointer events or drag-and-drop on rows of a box, to reorder relation members by
-  dragging (did #191).
-
 ### #138 Investigate: Java's collections, for their types and their speed
 
 library · request · medium priority · reported 2026-12-14, from the user
@@ -684,6 +667,24 @@ Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` do
 that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
 ## Closed
+
+### #134 `Gtk`: small widget features
+
+library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+
+- a check box's mixed state (`gtk_toggle_button_set_inconsistent`): iD's map features
+  shows a feature kind hidden by zoom as neither on nor off (did #192);
+- a toggle button with an icon, for the geolocate button that stays on (did #149);
+- radio buttons, for iD's radio fields (did #173);
+- a widget's background colour (a CSS provider per widget): the save button's colour
+  grows with the number of changes (did #140);
+- file filters in `openDialog` (`gtk_file_filter`): GPX, KML, GeoJSON (did #143);
+- a calendar (GtkCalendar, in a popover) for date fields (did #171);
+- an animated image (GdkPixbufAnimation) for the field help's GIFs (did #134);
+- the hovered item of a drop-down (did #185);
+- pointer events or drag-and-drop on rows of a box, to reorder relation members by
+  dragging (did #191).
+In `Gtk`: `setMixed(ui, widget, on)` (GTK's inconsistent state) and `isActive`; `iconToggle(ui, icon, tooltip)`; `radios(ui, options, selected, vertical := true)`, a group with a hidden button so that none can be on (-1), giving `Commit` with the `index` chosen, `selected` and `setSelected` (for a `choice` too); `setBackground(ui, widget, color: Option[Integer])`, a CSS provider on the widget; `FileFilter(name, patterns)` for `openDialog` and `saveDialog`, the patterns in either case; `calendar(ui, date: LocalDate)` (`Change` on a day, `Commit` on a double click, `calendarDate`, `setCalendarDate`), for a `popoverButton`; `animation(ui, path)` (GdkPixbufAnimation); a `choice`'s open list gives `Highlight` with the option under the pointer (-1 off it); `rowPointer(ui, column)`: `MouseDown`, `MouseMove` and `MouseUp` of a column with the row under the pointer as `index`, for did to drag relation members (pointer events chosen over GTK's drag-and-drop), and `simulatePointer` for tests.
 
 ### #136 A Markdown parser
 
