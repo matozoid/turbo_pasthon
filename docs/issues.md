@@ -687,7 +687,7 @@ that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
 ### #136 A Markdown parser
 
-library · request · high priority · reported 2026-12-14, from did · fixed in COMMIT
+library · request · high priority · reported 2026-12-14, from did · fixed in fd78fae
 
 iD shows Osmose's issue texts and the help pages from Markdown (marked). Asked for: a
 CommonMark parser giving a tree, or Pango markup (with #128), with paragraphs, lists,
@@ -696,7 +696,7 @@ lib/md4c, `Markdown` on md4c (`libmd4c.so.0`, CommonMark 0.30): `parse(text, fla
 
 ### #166 A C record's field of a function type
 
-language · request · high priority · reported 2026-12-15, from the user, for #136 · fixed in COMMIT
+language · request · high priority · reported 2026-12-15, from the user, for #136 · fixed in fd78fae
 
 C libraries take their callbacks in a struct of function pointers (md4c's `MD_PARSER`,
 GLib's `GSourceFuncs`), and Pasthon had no way to fill one: a function type as a C
