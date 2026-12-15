@@ -1021,6 +1021,57 @@ Asked for: a way for a test to name a file relative to its own unit, such as the
 directory as a constant known when compiling, or `pst test` running each unit's tests in
 that unit's directory.
 
+### #183 The compiler's architecture for optimizations
+
+code generator · design · reported 2026-12-15, from the user
+
+Collects the open speed issues and is where the architecture for them, and for the ones
+after them, is decided. Today (SPEC §1, §15) the compiler has no IR and no optimization
+passes: the emitter walks the typed AST and writes x86-64 with a stack-based expression
+scheme, making only local improvements as it goes. "The fastest generated code" is a
+non-goal. Whatever is decided here may change that line of §1, which then changes first.
+
+**The issues, by what they need**
+
+| | issue | what costs | needs |
+|---|---|---|---|
+| reference counts | #151 | `x.isSome()` on a field retains and releases the field, where `is Some(_)` reads only the tag | knowing a value is only read during a call: borrowing across calls, or inlining |
+| | #167 | `length(xs)`, and each element of a `for`, retain and release | the same, for reads of a list and its elements |
+| | #156 | `any(iter(xs), lambda)` is 9 times the loop: an iterator and a closure made, `rt_release` 40% | inlining a small generic routine and its lambda, then the reads it borrows |
+| calls | #155 | `add` is 5 times an element write: a call to `rt_list_resize` that grows by one | a capacity in the list (runtime) and an inlined fast path |
+| | #168 | `Map` is 2.5 to 8 times Nim's `Table` | partly the hashing and probing (library), partly `Option` results and calls per operation |
+| instructions | #86 | constants loaded into registers, push and pop around a simple right side, 4 instructions for an element's address | local improvements in the emitter, as now |
+| library only | #158, #159 | appending a list in place; `Json.toString` copying per level | no compiler change |
+
+Closed ones of the same kinds: #102, #103, #104, #105, #106, #82, #20, #28: each was
+fixed in the emitter, at the spot. What was tried and didn't pay is in
+docs/compiler-notes.md: locals in callee-saved registers (more instructions, as long as
+expressions go through the stack) and last-use moves (cost more in the compiler than they
+gained).
+
+**What is to be decided**
+
+Most of the open cost is reference counting and calls, not instruction choice: the
+emitter sees one expression at a time, so it can't tell that a value is only read, or
+that a call is small enough to write in place. The ways open:
+
+1. **Keep the AST-walking emitter**, and add analyses on the typed AST that it asks:
+   "is this value only read here", "is this routine small and not recursive". Cheapest;
+   each optimization is its own analysis, and they don't combine.
+2. **A lowered IR between check and emit**: a tree or linear form with explicit
+   retain, release, calls and temporaries, on which passes run (inlining, removing a
+   retain followed by its release, constants), and from which the emitter writes code.
+   New optimizations become passes on one form. Costs a layer the compiler builds for
+   every routine, and the "Turbo" goal (§1, item 10) bounds how much it may slow
+   compiling the compiler.
+3. **2, and registers**: an IR in which values live in registers, with an allocator.
+   The notes say registers only pay with register operands throughout; this is where they
+   would come from. The largest change, and the farthest from §1.
+
+Questions: which of these; whether §1's non-goal changes and to what; how much compile
+time each may cost (measured on the bootstrap); whether release builds alone run the
+passes; which issue goes first to prove the choice (#167 and #151 share the most).
+
 ## Closed
 
 ### #182 A map literal argument isn't checked against each overload's parameter
