@@ -1,0 +1,134 @@
+unit Signals
+
+{ Signals as something to wait on, so that a program stopped with SIGTERM (a service) or
+  Ctrl-C (SIGINT, in a terminal) leaves its loop and ends as it chooses: its `defer`s
+  run, a file being written is finished, a terminal in raw mode is put back. Without
+  this, those signals end a program at once.
+
+  ```pascal
+  let stop := signals([Signal.Terminate, Signal.Interrupt]).get()
+  while running do
+      let ready := wait([source(stop), source(net)])
+      if 0 in ready then
+          if Signal.Terminate in poll(stop) or ... then
+              running := false
+  ```
+
+  `signals` blocks the signals it is given, so they no longer act, and reads them from
+  a descriptor instead (Linux's `signalfd`). Make it before starting threads (as `Gtk`
+  and `Curl` may): a thread started earlier doesn't block them, and one of these
+  signals sent to it still ends the program. When the `Signals` goes, they act again,
+  one that came meanwhile included. }
+
+uses C, LibC, Sources
+
+type
+    { The signals a program can wait on. }
+    export Signal = (
+        { SIGHUP: the terminal closed, or, for a service, "read your settings again". }
+        Hangup,
+        { SIGINT: Ctrl-C in a terminal. }
+        Interrupt,
+        { SIGTERM: stop, as a service manager or `kill` asks. }
+        Terminate,
+        { SIGWINCH: the terminal changed its size. }
+        WindowChanged,
+    )
+
+    { Signals blocked and read from a descriptor; see the unit's description. }
+    export Signals = record
+        fd: Integer
+        { A `sigset_t` from `calloc`, of the signals blocked here. }
+        mask: Pointer
+
+const
+    { From <signal.h> and <bits/sigaction.h>. }
+    SigBlock = 0
+    SigUnblock = 1
+    { From <sys/signalfd.h>: SFD_NONBLOCK and SFD_CLOEXEC. }
+    SfdNonBlock = $800
+    SfdCloseOnExec = $80000
+    { `sigset_t` is 1024 bits; `struct signalfd_siginfo` is 128 bytes, `ssi_signo` first. }
+    SigSetBytes = 128
+    InfoBytes = 128
+
+external "libc.so.6"
+    function sigemptyset(set: Pointer): CInt
+    function sigaddset(set: Pointer, signo: CInt): CInt
+    function sigprocmask(how: CInt, set: Pointer, old: Pointer): CInt
+    function signalfd(fd: CInt, mask: Pointer, flags: CInt): CInt
+    function cRaise(sig: CInt): CInt name "raise"
+
+{ The signal's number on Linux (<bits/signum-generic.h>, <bits/signum-arch.h>). }
+function number(s: Signal): Integer
+    return case s of
+        Signal.Hangup: 1
+        Signal.Interrupt: 2
+        Signal.Terminate: 15
+        Signal.WindowChanged: 28
+
+unsafe procedure destroy(var s: Signals)
+    if s.fd >= 0 then
+        _ := cClose(CInt(s.fd))
+    if not isNull(s.mask) then
+        _ := sigprocmask(CInt(SigUnblock), s.mask, old: cast[Pointer](0))
+        free(s.mask)
+
+{ The message for C's `errno`. }
+unsafe function lastError(): String
+    return fromCString(strerror(deref(errnoLocation())))
+
+{ Blocks `which` and makes them readable with `poll`, ready in `source`. }
+export unsafe function signals(which: List[Signal]): Result[ref Signals, String]
+    let mask := calloc(1, CSize(SigSetBytes))
+    if isNull(mask) then
+        return Err("out of memory")
+    _ := sigemptyset(mask)
+    for s in which do
+        _ := sigaddset(mask, CInt(number(s)))
+    if sigprocmask(CInt(SigBlock), mask, old: cast[Pointer](0)) <> 0 then
+        let e := lastError()
+        free(mask)
+        return Err(e)
+    let fd := signalfd(-1, mask, flags: CInt(SfdNonBlock + SfdCloseOnExec))
+    if fd < 0 then
+        let e := lastError()
+        _ := sigprocmask(CInt(SigUnblock), mask, old: cast[Pointer](0))
+        free(mask)
+        return Err(e)
+    return Ok(new(Signals(fd: Integer(fd), mask: mask)))
+
+{ Ready when a signal of `s` has come. }
+export function source(s: ref Signals): Source
+    return readable([s.fd])
+
+{ The signals that came since the last `poll`, in the order they came; each once, as a
+  signal that comes again before it is read is counted once. Doesn't block. }
+export unsafe function poll(s: ref Signals): List[Signal]
+    var out: List[Signal] := []
+    let info := calloc(1, CSize(InfoBytes))
+    if isNull(info) then
+        return out
+    while cRead(CInt(s.fd), info, count: CSize(InfoBytes)) = InfoBytes do
+        let signo := Integer(deref(cast[Ptr[UInt32]](info)))
+        for k in [Signal.Hangup, Signal.Interrupt, Signal.Terminate, Signal.WindowChanged] do
+            if number(k) = signo then
+                add(var out, k)
+    free(info)
+    return out
+
+{ Sends `s` to this process, as `kill` from outside would: for tests. }
+export unsafe procedure raise(s: Signal)
+    _ := cRaise(CInt(number(s)))
+
+test "a blocked signal is read, not acted on"
+    let s := signals([Signal.Terminate, Signal.Hangup]).get()
+    assert length(poll(s)) = 0
+    raise(Signal.Terminate)
+    assert wait([source(s), after(1000)]) = [0]
+    assert poll(s) = [Signal.Terminate]
+    assert length(poll(s)) = 0
+    raise(Signal.Hangup)
+    raise(Signal.Terminate)
+    let both := poll(s)
+    assert length(both) = 2 and Signal.Hangup in both and Signal.Terminate in both

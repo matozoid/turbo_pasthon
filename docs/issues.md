@@ -581,51 +581,6 @@ straight into `Ast` by the generated code (actions as hooks), a cheaper first pa
 broken input, and a way for the compiler to keep one cache (#165 is how it can be done
 today, and shouldn't be).
 
-### #144 `Files`: renaming, permissions, locks, and writing at a place
-
-library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
-
-`Files` opens a file to read or creates it anew, and removes it. A program that keeps
-files safe needs more, all of it one libc call each. Beeldvangst
-(`~/dev/telegram_downloader`, the user's: it downloads the photos and videos of chosen
-Telegram channels) is to be ported from Python to Pasthon, and needs these:
-
-- `rename(path, to)` (`rename`): a download is written as `name.part` and gets its real
-  name when it is whole. Atomic within one file system; says so when it isn't one.
-- Opening a file to append, and to write without truncating, with `seek(f, position)`
-  and `position(f)`: a broken download goes on where it stopped. `truncate(f, size)`.
-- `sync(f)` (`fsync`), for what must be on disk before the database says it is.
-- `setPermissions(path, mode)` (`chmod`) and the mode in `FileInfo`: a session file is
-  as good as a password and gets `$180`, its directory `$1C0`.
-- `makeDirs(path)`: the directory with every parent that is missing (`makeDir` makes
-  one level and fails on an existing one).
-- A lock on a file, `tryLock(f): Result[Boolean, String]` and `unlock` (`flock`, not
-  blocking), released when the file closes: one process per session.
-- `copyFile` and `removeTree` aren't needed here, but belong in the same list if they
-  are missing.
-
-Windows has all of these under other names (`MoveFileEx`, `LockFileEx`,
-`FlushFileBuffers`), permissions excepted; for #34's platform file.
-
-Decided 2026-12-15, by the user: built, as asked.
-
-### #145 Signals as a source: ending cleanly on SIGTERM and Ctrl-C
-
-library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
-
-A program that runs as a service is stopped with SIGTERM, and one in a terminal with
-Ctrl-C (SIGINT). Today both end a Pasthon program at once: deferred statements don't
-run, a file being written stays half, a database transaction is lost, a terminal in raw
-mode stays raw. #32 left signals out until a program needs them, and #56 names the same
-gap. Asked for, in `Sources` or a unit `Signals`: `signals([Signal.Terminate,
-Signal.Interrupt])` gives a resource record that blocks those signals and reads them
-from a `signalfd`; `source(s)` joins `wait`, and `poll(s)` gives the signals that came.
-The program then leaves its loop and its `defer`s run. Also `Signal.Hangup` (reload the
-configuration) and `Signal.WindowChanged` (a terminal's new size, for #146). Windows has
-`SetConsoleCtrlHandler` instead, which calls on another thread; for #34.
-
-Decided 2026-12-15, by the user: built, as asked.
-
 ### #146 `Prompts`: questions in a terminal
 
 library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
@@ -1082,6 +1037,53 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #145 Signals as a source: ending cleanly on SIGTERM and Ctrl-C
+
+library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+A program that runs as a service is stopped with SIGTERM, and one in a terminal with
+Ctrl-C (SIGINT). Today both end a Pasthon program at once: deferred statements don't
+run, a file being written stays half, a database transaction is lost, a terminal in raw
+mode stays raw. #32 left signals out until a program needs them, and #56 names the same
+gap. Asked for, in `Sources` or a unit `Signals`: `signals([Signal.Terminate,
+Signal.Interrupt])` gives a resource record that blocks those signals and reads them
+from a `signalfd`; `source(s)` joins `wait`, and `poll(s)` gives the signals that came.
+The program then leaves its loop and its `defer`s run. Also `Signal.Hangup` (reload the
+configuration) and `Signal.WindowChanged` (a terminal's new size, for #146). Windows has
+`SetConsoleCtrlHandler` instead, which calls on another thread; for #34.
+
+Decided 2026-12-15, by the user: built, as asked.
+Done 2026-12-16: unit `Signals` in std, as asked: `signals(which)` blocks them and reads them from a `signalfd`, `source` and `poll`, `raise` for tests; when the `Signals` goes the signals act again. Case `build.signals` stops a waiting program with SIGTERM from outside and its `defer` runs.
+
+### #144 `Files`: renaming, permissions, locks, and writing at a place
+
+library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+`Files` opens a file to read or creates it anew, and removes it. A program that keeps
+files safe needs more, all of it one libc call each. Beeldvangst
+(`~/dev/telegram_downloader`, the user's: it downloads the photos and videos of chosen
+Telegram channels) is to be ported from Python to Pasthon, and needs these:
+
+- `rename(path, to)` (`rename`): a download is written as `name.part` and gets its real
+  name when it is whole. Atomic within one file system; says so when it isn't one.
+- Opening a file to append, and to write without truncating, with `seek(f, position)`
+  and `position(f)`: a broken download goes on where it stopped. `truncate(f, size)`.
+- `sync(f)` (`fsync`), for what must be on disk before the database says it is.
+- `setPermissions(path, mode)` (`chmod`) and the mode in `FileInfo`: a session file is
+  as good as a password and gets `$180`, its directory `$1C0`.
+- `makeDirs(path)`: the directory with every parent that is missing (`makeDir` makes
+  one level and fails on an existing one).
+- A lock on a file, `tryLock(f): Result[Boolean, String]` and `unlock` (`flock`, not
+  blocking), released when the file closes: one process per session.
+- `copyFile` and `removeTree` aren't needed here, but belong in the same list if they
+  are missing.
+
+Windows has all of these under other names (`MoveFileEx`, `LockFileEx`,
+`FlushFileBuffers`), permissions excepted; for #34's platform file.
+
+Decided 2026-12-15, by the user: built, as asked.
+Done 2026-12-16: in `Files`: `rename(path, newPath)` (says when the two are on different file systems), `openToWrite` and `openToAppend`, `seek`, `position`, `truncate`, `sync`, `tryLock` and `unlock` (`flock`), `setPermissions` and `FileInfo.permissions`, `makeDirs`, and also `copyFile` (with the permissions) and `removeTree` (not following links). The new ones give `Result[Done, String]`.
 
 ### #159 `Json.toString` copies the text once per level
 

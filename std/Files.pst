@@ -21,12 +21,25 @@ type
         export size: Integer
         { When the contents last changed. }
         export modified: Instant
+        { The permission bits, as `setPermissions` takes them: `$1A4` (octal 644) for a
+          file anyone may read and only its owner write. }
+        export permissions: Integer
 
 const
     ReadOnly = 0
     WriteOnly = 1
     Create = $40
     Truncate = $200
+    Append = $400
+    { From <stdio.h>, <sys/file.h> and <asm-generic/errno-base.h>. }
+    SeekSet = 0
+    SeekCur = 1
+    LockEx = 2
+    LockNb = 4
+    LockUn = 8
+    EAgain = 11
+    EExist = 17
+    EXDev = 18
     CloseOnExec = $80000
 
 procedure destroy(var f: File)
@@ -51,6 +64,58 @@ export function open(path: String): Result[ref File, String]
   permissions `mode` (less the process's umask): `$1ED` (octal 755) for an executable. }
 export function create(path: String, mode: Integer := $1A4): Result[ref File, String]
     return openWith(path, WriteOnly + Create + Truncate, mode: mode)
+
+{ Opens the file at `path` to write at its end, creating it if it doesn't exist: every
+  write goes to the end, wherever `seek` put the position. }
+export function openToAppend(path: String, mode: Integer := $1A4): Result[ref File, String]
+    return openWith(path, WriteOnly + Create + Append, mode: mode)
+
+{ Opens the file at `path` to write, creating it if it doesn't exist but keeping what it
+  holds, at position 0: `seek` to where writing goes on. }
+export function openToWrite(path: String, mode: Integer := $1A4): Result[ref File, String]
+    return openWith(path, WriteOnly + Create, mode: mode)
+
+{ Moves the position in `f`, where the next read or write starts, to `position` bytes
+  from the start. Past the end is allowed: writing there leaves a gap of zero bytes. }
+export unsafe function seek(f: ref File, position: Integer): Result[Done, String]
+    if lseek(CInt(f.fd), CLong(position), whence: CInt(SeekSet)) < 0 then
+        return Err(lastError())
+    return Ok(Done)
+
+{ The position in `f`, in bytes from the start. }
+export unsafe function position(f: ref File): Result[Integer, String]
+    let p := lseek(CInt(f.fd), 0, whence: CInt(SeekCur))
+    if p < 0 then
+        return Err(lastError())
+    return Ok(Integer(p))
+
+{ Makes `f` `size` bytes long, cutting it or adding zero bytes. The position stays. }
+export unsafe function truncate(f: ref File, size: Integer): Result[Done, String]
+    if ftruncate(CInt(f.fd), CLong(size)) <> 0 then
+        return Err(lastError())
+    return Ok(Done)
+
+{ Waits until what was written to `f` is on the disk (`fsync`). }
+export unsafe function sync(f: ref File): Result[Done, String]
+    if fsync(CInt(f.fd)) <> 0 then
+        return Err(lastError())
+    return Ok(Done)
+
+{ Locks `f` for this process, if no other process has it locked: true if it got the
+  lock, false if another has it. Doesn't wait. The lock goes when the file is closed or
+  with `unlock`; it is advisory, keeping out only processes that lock too (`flock`). }
+export unsafe function tryLock(f: ref File): Result[Boolean, String]
+    if flock(CInt(f.fd), operation: CInt(LockEx + LockNb)) = 0 then
+        return Ok(true)
+    if Integer(deref(errnoLocation())) = EAgain then
+        return Ok(false)
+    return Err(lastError())
+
+{ Gives up the lock `tryLock` took. }
+export unsafe function unlock(f: ref File): Result[Done, String]
+    if flock(CInt(f.fd), operation: CInt(LockUn)) <> 0 then
+        return Err(lastError())
+    return Ok(Done)
 
 { Closes the file now, instead of when the last reference goes away. }
 export unsafe function close(f: ref File): Result[Integer, String]
@@ -207,6 +272,7 @@ export unsafe function fileInfo(path: String): Result[FileInfo, String]
         kind: kind,
         size: Integer(st.w6),
         modified: ofEpochSecond(Integer(st.w11), nanos: Integer(st.w12)),
+        permissions: Integer(st.w3 and $FFF),
     ))
 
 { Whether `path` names a regular file (following symbolic links). }
@@ -268,6 +334,69 @@ export unsafe function makeDir(path: String, mode: Integer := $1ED): Result[Inte
         return Err("{path}: {lastError()}")
     return Ok(0)
 
+{ Creates the directory `path` and every missing directory above it, each with
+  permissions `mode` less the umask. One that exists already is fine. }
+export unsafe function makeDirs(path: String, mode: Integer := $1ED): Result[Done, String]
+    let parts := split(path, separator: "/")
+    var at := if length(parts) > 0 and parts[0] = "" then "/" else ""
+    for part in parts do
+        if part = "" then
+            continue
+        at := if at = "" or at = "/" then "{at}{part}" else "{at}/{part}"
+        if mkdir(toCString(at), CInt(mode)) <> 0 then
+            if Integer(deref(errnoLocation())) <> EExist or not isDir(at) then
+                return Err("{at}: {lastError()}")
+    return Ok(Done)
+
+{ Gives the file or directory at `path` the name `newPath`, replacing a file there. The
+  change is atomic: another process sees either name, never neither. Both must be on one
+  file system. }
+export unsafe function rename(path: String, newPath: String): Result[Done, String]
+    if cRename(toCString(path), new: toCString(newPath)) <> 0 then
+        if Integer(deref(errnoLocation())) = EXDev then
+            return Err("{path}: not on the same file system as {newPath}")
+        return Err("{path}: {lastError()}")
+    return Ok(Done)
+
+{ Sets the permission bits of `path` (`chmod`): `$180` (octal 600) for a file only its
+  owner may read and write, `$1C0` (octal 700) for such a directory. }
+export unsafe function setPermissions(path: String, mode: Integer): Result[Done, String]
+    if chmod(toCString(path), CUInt(mode)) <> 0 then
+        return Err("{path}: {lastError()}")
+    return Ok(Done)
+
+{ Copies the file at `path` to `newPath`, replacing a file there, with the same
+  permissions. }
+export unsafe function copyFile(path: String, newPath: String): Result[Done, String]
+    let source := try open(path)
+    let info := try fileInfo(path)
+    let target := try create(newPath, mode: info.permissions)
+    let size := 65536
+    let buf := malloc(CSize(size))
+    defer free(buf)
+    while true do
+        let n := cRead(CInt(source.fd), buf, count: CSize(size))
+        if n < 0 then
+            return Err("{path}: {lastError()}")
+        if n = 0 then
+            break
+        if writeFd(target.fd, p: cast[Ptr[Byte]](buf), n: Integer(n)) is Err(e) then
+            return Err("{newPath}: {e}")
+    _ := try setPermissions(newPath, mode: info.permissions)
+    return Ok(Done)
+
+{ Deletes `path` and, if it is a directory, all it holds. A symbolic link is deleted, not
+  what it points to. }
+export unsafe function removeTree(path: String): Result[Done, String]
+    let info := try fileInfo(path)
+    if info.kind = FileKind.Directory then
+        for name in try listDir(path) do
+            _ := try removeTree("{path}/{name}")
+        _ := try removeDir(path)
+    else
+        _ := try removeFile(path)
+    return Ok(Done)
+
 { Deletes the empty directory at `path`. }
 export unsafe function removeDir(path: String): Result[Integer, String]
     if rmdir(toCString(path)) <> 0 then
@@ -322,3 +451,45 @@ test "file info"
 
 test "the current directory"
     assert currentDir() <> ""
+
+test "renaming, permissions and trees"
+    let dir := tempDir().get()
+    assert makeDirs("{dir}/a/b/c", mode: $1C0).isOk() and isDir("{dir}/a/b/c")
+    assert makeDirs("{dir}/a/b").isOk()
+    assert fileInfo("{dir}/a").get().permissions = $1C0
+    let part := "{dir}/a/b/c/x.part"
+    let f := create(part).get()
+    assert writeAll(f, text: "hello").isOk() and close(f).isOk()
+    assert makeDirs("{part}/d").isErr()
+    assert setPermissions(part, mode: $180).isOk()
+    assert fileInfo(part).get().permissions = $180
+    assert copyFile(part, newPath: "{dir}/copy").isOk()
+    assert fileInfo("{dir}/copy").get().permissions = $180
+    assert readAll(open("{dir}/copy").get()).get() = "hello"
+    assert rename(part, newPath: "{dir}/x").isOk() and not isFile(part)
+    assert readAll(open("{dir}/x").get()).get() = "hello"
+    assert rename(part, newPath: "{dir}/y").isErr()
+    assert removeTree("{dir}/a").isOk() and not isDir("{dir}/a")
+    assert removeTree(dir).isOk() and not isDir(dir)
+
+test "writing at a place, and locks"
+    let dir := tempDir().get()
+    let path := "{dir}/f"
+    let w := openToWrite(path).get()
+    assert writeAll(w, text: "hello world").isOk()
+    assert position(w).get() = 11
+    assert seek(w, position: 6).isOk() and writeAll(w, text: "there").isOk()
+    assert truncate(w, size: 8).isOk() and sync(w).isOk() and close(w).isOk()
+    assert readAll(open(path).get()).get() = "hello th"
+    let a := openToAppend(path).get()
+    assert seek(a, position: 0).isOk() and writeAll(a, text: "!").isOk() and close(a).isOk()
+    assert readAll(open(path).get()).get() = "hello th!"
+    let w2 := openToWrite(path).get()
+    assert readAll(open(path).get()).get() = "hello th!"
+    let one := open(path).get()
+    let two := open(path).get()
+    assert tryLock(one).get() and not tryLock(two).get()
+    assert unlock(one).isOk() and tryLock(two).get()
+    assert close(two).isOk() and tryLock(one).get()
+    assert close(w2).isOk() and close(one).isOk()
+    assert removeTree(dir).isOk()
