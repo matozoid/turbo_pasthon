@@ -948,23 +948,6 @@ Against it:
   land in steps under the seed rule (new form first, old one removed after a release).
 - `ref R` stays needed for identity and `Weak[R]`.
 
-### #178 `pst fmt -r` can't leave a directory alone
-
-tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
-
-Deflower checks in the parser Lindeboom generates (`src/flo/`: `FloLexer.pst`,
-`FloParser.pst`, `FloTree.pst`, `lindeboomRuntime/`), and a test fails when it differs
-from a fresh generation. `pst fmt . -r` reformats those files too, so after every format
-they have to be generated again, and `pst fmt . -r --check` always lists them.
-
-Asked for: a way to keep files out of `pst fmt -r`, such as an `--exclude PATH` option, a
-marker at the top of a generated file (as Go's `// Code generated ... DO NOT EDIT.`), or
-a file listing what to skip; `pst check` and `pst test` needn't change.
-
-Decided 2026-12-15, by the user: a `generated` directive at the top of the file, as
-`linkStatic` is written, says it is generated; `pst fmt -r` and `pst fmt --check` skip
-it, and `pst fmt FILE` on it says why. Lindeboom's generator writes it.
-
 ### #179 A test can't find the files next to its unit
 
 library, tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
@@ -1070,6 +1053,24 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #178 `pst fmt -r` can't leave a directory alone
+
+tooling · request · reported 2026-12-15, from porting Deflower (`~/dev/deflower`)
+
+Deflower checks in the parser Lindeboom generates (`src/flo/`: `FloLexer.pst`,
+`FloParser.pst`, `FloTree.pst`, `lindeboomRuntime/`), and a test fails when it differs
+from a fresh generation. `pst fmt . -r` reformats those files too, so after every format
+they have to be generated again, and `pst fmt . -r --check` always lists them.
+
+Asked for: a way to keep files out of `pst fmt -r`, such as an `--exclude PATH` option, a
+marker at the top of a generated file (as Go's `// Code generated ... DO NOT EDIT.`), or
+a file listing what to skip; `pst check` and `pst test` needn't change.
+
+Decided 2026-12-15, by the user: a `generated` directive at the top of the file, as
+`linkStatic` is written, says it is generated; `pst fmt -r` and `pst fmt --check` skip
+it, and `pst fmt FILE` on it says why. Lindeboom's generator writes it.
+Done 2026-12-16: the directive `generated`, on the first line before `program` or `unit`, without arguments: `pst fmt` on a directory and `--check` skip the file silently, `pst fmt FILE` says why, and `pst lsp` and the MCP server's `pst_fmt` leave it alone too (SPEC §5.3, §15.3). Elsewhere it is E0816. Case `fmt.generated`. Lindeboom's generator is to write it.
 
 ### #185 An `if` of two variants in a list literal argument isn't fitted to the union
 

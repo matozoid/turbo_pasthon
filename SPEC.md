@@ -1092,7 +1092,9 @@ export function order(range(1, 10) limit: Integer): Result[Order, String]
 - **Meaning:** none by itself; nothing runs in the compiler (§17). The compiler reads
   `deprecated(message := "")`: a use of what it is on, from another file, is warning
   `W0804` with the message; and `linkStatic(libraries: List[String])` before `program`,
-  which links those C libraries into the executable (§10.1). Tools read the rest: `pst ast` and `pst index` show each
+  which links those C libraries into the executable (§10.1); `generated` before `program`
+  or `unit` says a program wrote the file, so the formatter leaves it alone (§15.3):
+  a generator writes it at the top of what it writes. Tools read the rest: `pst ast` and `pst index` show each
   declaration's directives, with their unit and each argument's parameter, type and
   text, `pst query directive NAME [PATH] [-r]` lists the declarations that have one, and
   the MCP server's `pst_symbols` takes `directive` for the same. In the editor, hover
@@ -2209,6 +2211,10 @@ comments, so it formats a file that doesn't parse; it changes only layout, never
 except for adding a trailing comma to a broken group and rewriting `else` + `if` (below).
 If a file parses and its formatted text wouldn't, which only a bug of the formatter
 causes, the file is left alone and the error is `E0050`.
+A file that starts with the directive `generated` (§5.3) was written by a program, which
+a test may compare it with: `pst fmt` leaves it alone, without a word when it formats a
+directory or checks, and saying why when the file is named. Editors' formatting through
+`pst lsp` and the MCP server's `pst_fmt` leave it alone too.
 
 - 4-space indent, max line length 120, one statement per line, no semicolons.
 - Spaces: none before `,` `:` `.` `..` `)` `]` `}`, none after `.` `..` `(` `[` `{`, none
