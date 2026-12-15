@@ -881,33 +881,6 @@ document had no comment, CDATA section or instruction; those were tried by hand)
 way round, 134 were refused for a name such as `:`, which is right with namespaces
 (expat wasn't asked for them).
 
-### #164 `pst test` refuses a program with `linkStatic` when its tests don't call the library
-
-bug · tooling · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
-
-`pst run` works for this program, but `pst test` on its folder doesn't compile it, and
-exits 2:
-
-```
-linkStatic(["z"])
-
-program Packs
-
-uses IO, Zlib
-
-writeln("{length(compress([1, 2, 3]))}")
-```
-
-```
-Packs.pst:1:13: error E0818: nothing this program calls is in 'libz.so.1'; take 'z' out of 'linkStatic'
-1 passed, 0 failed, 1 file doesn't compile: its tests didn't run
-```
-
-The program's own statements aren't part of a test build, so nothing calls zlib there, and
-the advice is wrong: `z` is needed to build the program. So `pst test DIR -r` can't pass on
-any folder that holds such a program. Asked for: no `E0818` for an unused library in a
-test build.
-
 ### #167 Reading a list retains and releases it: `length(xs)`, and each element of a `for`
 
 code generator · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
@@ -1005,6 +978,36 @@ Against it:
 - `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
+
+### #164 `pst test` refuses a program with `linkStatic` when its tests don't call the library
+
+bug · tooling · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
+
+`pst run` works for this program, but `pst test` on its folder doesn't compile it, and
+exits 2:
+
+```
+linkStatic(["z"])
+
+program Packs
+
+uses IO, Zlib
+
+writeln("{length(compress([1, 2, 3]))}")
+```
+
+```
+Packs.pst:1:13: error E0818: nothing this program calls is in 'libz.so.1'; take 'z' out of 'linkStatic'
+1 passed, 0 failed, 1 file doesn't compile: its tests didn't run
+```
+
+The program's own statements aren't part of a test build, so nothing calls zlib there, and
+the advice is wrong: `z` is needed to build the program. So `pst test DIR -r` can't pass on
+any folder that holds such a program. Asked for: no `E0818` for an unused library in a
+test build.
+
+Done 2026-12-15: a test build no longer reports E0818 for a library in `linkStatic` that
+nothing it builds calls; the library is only not linked into it. Case build.link-static.
 
 ### #153 An unbalanced `{` in a comment gives an error far from it
 
