@@ -5034,6 +5034,14 @@ function prepare(tc: ref TC, args: List[Arg], hints: List[Type] := []): List[CAr
                     if same(items) then
                         t := builtin("List", [items[0]])
                         tc.types[exprId(a.value)] := t
+            MapLit(m):
+                { With one candidate its parameter's type is the hint; else it is fitted to
+                  each (#182). }
+                if length(m.entries) > 0 and (i >= length(hints) or not known(hints[i])) then
+                    f := mapLitT()
+                    t := quietly(tc, a.value, noType())
+                else if length(m.entries) > 0 then
+                    t := value(tc, a.value, hints[i])
             else:
                 if not known(f) then
                     t := value(tc, a.value, if i < length(hints) then hints[i] else noType())
@@ -5083,6 +5091,8 @@ function argDesc(a: CArg): String
                 return "a lambda taking {length(l.params)} parameter{plural(length(l.params))}"
             else:
                 return "a lambda"
+    if a.flex = mapLitT() then
+        return if known(a.ty) then show(a.ty) else "a map literal"
     if a.flex = listLitT() then
         if known(a.ty) then
             return show(a.ty)
@@ -5132,6 +5142,10 @@ function call(tc: ref TC, req: CallReq): Type
             Fail(f):
                 add(var fails, f)
     if length(matches) = 0 then
+        { A map literal that has errors of its own shows them (`quietly` dropped them). }
+        for a in args do
+            if a.flex = mapLitT() and not known(a.ty) then
+                _ := value(tc, a.expr, noType())
         var bound: List[Fail] := []
         for f in fails do
             if f.bound then
@@ -5431,6 +5445,8 @@ function flexFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Int
         return 0
     if k = listLitT() then
         return listFit(tc, a, want, var s, vars)
+    if k = mapLitT() then
+        return mapFit(tc, a, want, var s, vars)
     if k = lambdaT() then  { its body is checked once the call is chosen (`finish`) }
         if want is FuncT(f) then
             if a.expr is Lambda(l) then
@@ -5447,6 +5463,12 @@ function flexFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Int
                 return 0
             return -1
     let b := base(tc.env, want)
+    { A number literal where a union with `Integer` or `Real` as a variant is expected. }
+    if k = intLitT() or k = realLitT() then
+        let numeric := if k = intLitT() then integerT() else realT()
+        for v in variants(tc.env, want) do
+            if v = numeric then
+                return 1
     if k = intLitT() then
         if not isInteger(b) or not fits(literalValue(a.expr), integerName(b)) then
             return -1
@@ -5522,6 +5544,13 @@ function lambdaFit(tc: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars): I
 function fitsWhenExpected(tc: ref TC, e: Expr, have: Type, want: Type): Boolean
     if not (unparen(e) is Call(_)) or hasError(want) or not sameRecord(tc, have, want) then
         return false
+    let t := quietly(tc, e, want)
+    return known(t) and assignable(tc, t, want)
+
+{ The type of `e` checked as `want` is expected, or `<none>` if that gives errors, which
+  are dropped, as are the references it recorded: a trial before an overload is chosen,
+  which `finish` checks again. }
+function quietly(tc: ref TC, e: Expr, want: Type): Type
     let n := length(tc.c.diagnostics)
     let refs := length(tc.env.index.refs)
     let t := expr(tc, e, want)
@@ -5529,7 +5558,25 @@ function fitsWhenExpected(tc: ref TC, e: Expr, have: Type, want: Type): Boolean
     while length(tc.c.diagnostics) > n do
         removeLast(var tc.c.diagnostics)
     truncate(tc.env.index, refs)
-    return clean and known(t) and not hasError(t) and assignable(tc, t, want)
+    if not clean or not known(t) or hasError(t) then
+        return noType()
+    return t
+
+{ Whether a map literal fits `want`: 0 as typed, 1 with its keys or values converted (a
+  variant to its union), -1 not. }
+function mapFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Integer
+    if known(a.ty) then
+        var s2 := s
+        if unify(want, a.ty, var s2, vars) then
+            s := s2
+            return 0
+    let w := subst(want, s)
+    if mentions(w, vars) or not isMap(tc.env, w) then
+        return -1
+    if known(a.ty) and assignable(tc, a.ty, w) then
+        return 1
+    let t := quietly(tc, a.expr, w)
+    return if known(t) and assignable(tc, t, w) then 1 else -1
 
 { Whether `have` is a generic record that `want` is too, with other type arguments, or
   that is a variant of `want` (`Some[Number]` and `Option[Term]`). }

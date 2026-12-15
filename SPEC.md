@@ -702,8 +702,10 @@ type
   ```
 - A value of variant type converts implicitly to the union (`var s: Shape := Circle(r: 1.0)`).
   This is the only implicit conversion in the language.
-- The conversion reaches into list literals wherever a `List[Shape]` is expected, including
-  arguments: `total([Circle(r: 1.0), Rect(w: 1.0, h: 2.0)])`.
+- The conversion reaches into list and map literals wherever a `List[Shape]` or a
+  `Map[K, Shape]` is expected, including arguments, also of an overloaded routine (§6.7):
+  `total([Circle(r: 1.0), Rect(w: 1.0, h: 2.0)])`. A number literal converts to a union
+  that has `Integer` or `Real` as a variant.
 - A variant comes out with `case ... of` (§7.6), which must be exhaustive, or with
   `if x is V(v) then` (§9.1) for one variant.
 
@@ -1213,9 +1215,13 @@ is allowed, since the reference itself isn't changed. The type `ref` in the sign
 that the pointee is shared.
 
 ### 6.7 Overloading
-Functions may share a name if their parameter types differ. Calls resolve by
-**exact** type match only (there are no implicit conversions, so ranking is never needed).
-Two candidates that match exactly is an error (`E0510`).
+Functions may share a name if their parameter types differ. A call takes the candidate
+its arguments fit: exactly, or with the one implicit conversion (§4.7), a variant where
+its union is expected, also inside a list or map literal argument, which is checked
+against each candidate's parameter type. A candidate that fits exactly goes first, then
+one that needs the conversion, then one where a number literal takes a type other than
+`Integer` or `Real` (§4.1); at each step a routine without type parameters goes before a
+generic one. Two that fit equally well are an error (`E0510`).
 
 ---
 

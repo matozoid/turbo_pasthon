@@ -1023,6 +1023,29 @@ that unit's directory.
 
 ## Closed
 
+### #182 A map literal argument isn't checked against each overload's parameter
+
+language · high priority · reported 2026-12-15, from did (#76: iD's localizer port)
+
+With `Replacement = String | Integer` and `t(id: String, r: Map[String, Replacement] :=
+[:])` alone, `t("a", ["k": "v"])` compiles: the literal's values become `Replacement`s.
+When another unit's `t(x: Integer, s: String)` is visible too, the same call is `E0511: no
+overload of 't' takes (String, Map[String, String])`: the map literal is typed on its own
+before an overload is chosen. A list literal whose items have one type is checked against
+each candidate (`u("a", ["v"])` works there), but one with items of several variants
+isn't (`u("a", ["v", 1])`: `E0511`), nor is a map literal with values of several
+(`["k": 1, "j": "w"]`). did has about 130 such calls.
+
+Asked for: list and map literal arguments, empty ones included, checked against each
+candidate's parameter type, so a variant becomes its union under overloading too.
+
+Done 2026-12-15: a map literal argument is fitted to each candidate's parameter, as a list
+literal is (typed quietly first, then checked as the chosen parameter's type), and a
+number literal item fits a union with `Integer` or `Real` as a variant, so a list mixing
+them does too. With one candidate the parameter's type is still the literal's hint. SPEC
+§6.7 says how a call picks its candidate (it said exact only), and §4.7 that the
+conversion reaches into map literals. Case build.overloaded-literal-arguments.
+
 ### #181 `Intl.formatNumber` to a number of significant digits
 
 library · request · high priority · reported 2026-12-15, from did (#76: iD's `util/units.ts`,
