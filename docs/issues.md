@@ -1023,6 +1023,29 @@ that unit's directory.
 
 ## Closed
 
+### #180 `Intl`: a locale tag's parts, as JavaScript's `Intl.Locale`
+
+library · request · high priority · reported 2026-12-15, from did (#108: iD's
+`utilExpandLocaleCode`, `util/localizer.ts`)
+
+Asked for: `locale(tag: String): Option[Locale]`, with `Locale(language, script, region,
+variants, baseName)`. `script`, `region` and `variants` are "" when absent, and `baseName`
+is the canonical tag without extensions, aliases replaced: `cnr` is `sr-ME`, `tl` is `fil`,
+`cmn-SG` is `zh-SG`, `mi-u-sd-nzwko` is `mi`, `en-gb` is `en-GB`. `None` for what isn't a
+tag (`""`, `"123invalid"`). And `maximize` of a `Locale`, giving one, so the script and
+region of the maximized form can be read.
+
+iD's spec, which did will port: `en` → `[en-Latn-US, en-US, en-Latn, en]`; `cnr` →
+`[cnr, sr-Latn-ME, sr-ME, sr-Latn, sr]`; `cmn-SG` → `[cmn-SG, cmn, zh-Hans-SG, zh-SG,
+zh-Hans, zh]`; `en-GB-oxendict` → `[en-GB-oxendict, en-Latn-GB, en-GB, en-Latn, en]`; `tl`
+→ `[tl, fil-Latn-PH, fil-PH, fil-Latn, fil]`.
+
+Done 2026-12-15: `Intl.locale(tag)` gives a `Locale` (`language`, `script`, `region`,
+`variants`, `baseName`), canonical by Unicode TR 35 Annex C over CLDR's alias data in
+ICU (`metadata`, `alias`): ICU's C API doesn't replace aliases, only its C++ does, so the
+rules are in Pasthon. `maximize(l: Locale)` gives a `Locale`; `maximize(tag)`
+canonicalizes first, so `cnr` is `sr-Latn-ME`.
+
 ### #162 `Xml` takes control characters in comments, CDATA and instructions, and any XML declaration
 
 bug · library · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
