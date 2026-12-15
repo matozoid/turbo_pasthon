@@ -1071,6 +1071,25 @@ Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
 
+### #185 An `if` of two variants in a list literal argument isn't fitted to the union
+
+typecheck · bug · reported 2026-12-16, by the agent that wrote `Sqlite` (#46)
+
+A list literal given for a `List[U]` parameter passes `U` on to plain items but not to
+an `if` among them whose branches are different variants of `U`, so the `if` has no
+type of its own and fails:
+
+```pascal
+procedure show(xs: List[U])  { U = A | B }
+    ...
+show([if flag then B() else A(2)])        { E0802: this branch is A, but the first is B }
+show([A(1), if flag then B() else A(2)])  { E0300: expected A, found B }
+```
+
+The same `if` works as a `U` argument and in `let xs: List[U] := [A(1), if ...]`. Close
+to #182, which fitted map literal arguments to each overload.
+Done 2026-12-16: a list literal argument with an `if` among its items, for a routine with one candidate, is typed with the parameter's type, as a declared variable's is; others are fitted as before. Case `check.conditional-list-items`.
+
 ### #145 Signals as a source: ending cleanly on SIGTERM and Ctrl-C
 
 library · request · medium priority · reported 2026-12-14, from the user, for Beeldvangst's port
