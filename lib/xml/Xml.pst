@@ -500,9 +500,15 @@ function endTag(var r: XmlReader): Result[XmlEvent, String]
         return Err(failure(r, "'</{qualified(tag)}>' where '<{qualified(r.open[n - 1])}>' ends"))
     return Ok(closeElement(var r))
 
-{ The text from the position up to `close`, which the position moves past. }
+{ The text from the position up to `close`, which the position moves past. It holds no
+  control character other than tab and the line ends (XML 1.0 §2.2). }
 function upTo(var r: XmlReader, close: String, what: String): Result[String, String]
     if find(r.text, sub: close, start: r.pos) is Some(end) then
+        for k := r.pos to end - 1 do
+            let b := byteAt(r.text, k)
+            if b < $20 and b <> 9 and b <> 10 and b <> 13 then
+                r.pos := k
+                return Err(failure(r, "a control character, which XML doesn't allow"))
         let s := slice(r.text, r.pos, end)
         r.pos := end + byteLength(close)
         return Ok(s)
@@ -525,20 +531,98 @@ function instruction(var r: XmlReader): Result[XmlEvent, String]
     if not space and not looking(r, "?>") then
         return Err(failure(r, "expected white space after the instruction's target"))
     let data := try upTo(var r, close: "?>", what: "a processing instruction")
-    if lowerCase(qualified(target)) = "xml" then
+    let name := qualified(target)
+    if lowerCase(name) = "xml" and name <> "xml" then
+        r.pos := at
+        return Err(failure(r, "'{name}' is reserved; the XML declaration is written '<?xml'"))
+    if name = "xml" then
         if at <> 0 and not (at = 3 and startsWith(r.text, prefix: "\u{FEFF}")) then
             r.pos := at
             return Err(failure(r, "the XML declaration '<?xml ...?>' only stands at the start"))
-        if find(data, sub: "encoding") is Some(e) then
-            let rest := lowerCase(slice(data, e, byteLength(data)))
-            if find(rest, sub: "utf-8").isNone() and find(rest, sub: "utf8").isNone() and find(rest, sub: "ascii").isNone() then
-                r.pos := at
-                return Err(failure(
-                    r,
-                    "the text is read as UTF-8, and this declaration names another encoding",
-                ))
+        let wrong := declarationError(data)
+        if wrong <> "" then
+            r.pos := at
+            return Err(failure(r, wrong))
         return Ok(EndOfDocument())  { the caller skips it }
     return Ok(Instruction(target: qualified(target), data: lineEnds(data)))
+
+{ What is wrong with an XML declaration whose text after `<?xml` and its white space is
+  `data`, or "" if nothing (XML 1.0 §2.8, §4.3.3, §2.9): `version`, then `encoding` and
+  `standalone` if there, in that order, each `name = 'value'`. The text is read as UTF-8,
+  so the encoding is UTF-8 or ASCII, which it includes. }
+function declarationError(data: String): String
+    let n := byteLength(data)
+    var names: List[String] := []
+    var values: List[String] := []
+    var i := 0
+    while i < n do
+        let start := i
+        while i < n and isAsciiLetter(byteAt(data, i)) do
+            i := i + 1
+        if i = start then
+            return "expected 'version', 'encoding' or 'standalone' in the XML declaration"
+        let name := slice(data, start, i)
+        i := spaceAfter(data, i)
+        if i >= n or byteAt(data, i) <> Integer('=') then
+            return "expected '=' after '{name}' in the XML declaration"
+        i := spaceAfter(data, i + 1)
+        let q := if i < n then byteAt(data, i) else 0
+        if q <> Integer('"') and q <> Integer('\'') then
+            return "expected the value of '{name}' in quotes in the XML declaration"
+        var close := i + 1
+        while close < n and byteAt(data, close) <> q do
+            close := close + 1
+        if close >= n then
+            return "the value of '{name}' isn't closed in the XML declaration"
+        add(var names, name)
+        add(var values, slice(data, i + 1, close))
+        i := close + 1
+        let after := spaceAfter(data, i)
+        if after = i and i < n then
+            return "expected white space after '{name}' in the XML declaration"
+        i := after
+    let order := ["version", "encoding", "standalone"]
+    var k := 0
+    for j := 0 to length(names) - 1 do
+        while k < length(order) and order[k] <> names[j] do
+            if k = 0 then
+                return "the XML declaration starts with 'version'"
+            k := k + 1
+        if k = length(order) then
+            return "'{names[j]}' where the XML declaration takes 'version', then 'encoding' and 'standalone'"
+        k := k + 1
+        let v := values[j]
+        if names[j] = "version" and not isVersion(v) then
+            return "'{v}' isn't an XML version, such as '1.0'"
+        if names[j] = "encoding" and not (lowerCase(v) in ["utf-8", "utf8", "us-ascii", "ascii"]) then
+            return "the text is read as UTF-8, and this declaration names another encoding"
+        if names[j] = "standalone" and v <> "yes" and v <> "no" then
+            return "'standalone' is 'yes' or 'no', not '{v}'"
+    if length(names) = 0 then
+        return "the XML declaration starts with 'version'"
+    return ""
+
+{ Whether `v` is `1.` and digits. }
+function isVersion(v: String): Boolean
+    if byteLength(v) < 3 or not startsWith(v, prefix: "1.") then
+        return false
+    for k := 2 to byteLength(v) - 1 do
+        let b := byteAt(v, k)
+        if b < Integer('0') or b > Integer('9') then
+            return false
+    return true
+
+function isAsciiLetter(b: Integer): Boolean
+    return (b >= Integer('a') and b <= Integer('z')) or (b >= Integer('A') and b <= Integer('Z'))
+
+{ The position after the white space at `i` in `s`. }
+function spaceAfter(s: String, i: Integer): Integer
+    while i < byteLength(s) do
+        let b := byteAt(s, i)
+        if b <> Integer(' ') and b <> 9 and b <> 10 and b <> 13 then
+            break
+        i := i + 1
+    return i
 
 function doctype(var r: XmlReader): Result[XmlEvent, String]
     let at := r.pos
@@ -994,6 +1078,23 @@ test "errors"
     assert events("<a>&#0;</a>") = "<a\{}> error: a character reference to a character XML doesn't allow at line 1, column 4"
     assert events("<a/><?xml version='1.0'?>") = "<a\{}> </a> error: the XML declaration '<?xml ...?>' only stands at the start at line 1, column 5"
     assert events("<?xml version='1.0' encoding='ISO-8859-1'?><a/>") = "error: the text is read as UTF-8, and this declaration names another encoding at line 1, column 1"
+    assert events("<a><!--\u{1}--></a>") = "<a\{}> error: a control character, which XML doesn't allow at line 1, column 8"
+    assert events("<a><![CDATA[\u{1}]]></a>") = "<a\{}> error: a control character, which XML doesn't allow at line 1, column 13"
+    assert events("<a><?p \u{1}?></a>") = "<a\{}> error: a control character, which XML doesn't allow at line 1, column 8"
+
+test "XML declarations"
+    assert events("<?xml version=\"1.0\" encoding='UTF-8' standalone='yes' ?><a/>") = "<a\{}> </a> end"
+    assert events("<?xml version='1.1'?><a/>") = "<a\{}> </a> end"
+    assert events("<?xml?><a/>") = "error: the XML declaration starts with 'version' at line 1, column 1"
+    assert events("<?xml nonsense?><a/>") = "error: expected '=' after 'nonsense' in the XML declaration at line 1, column 1"
+    assert events("<?xml version=1.0\"?><a/>") = "error: expected the value of 'version' in quotes in the XML declaration at line 1, column 1"
+    assert events("<?XML version='1.0'?><a/>") = "error: 'XML' is reserved; the XML declaration is written '<?xml' at line 1, column 1"
+    assert events("<?xml encoding='UTF-8'?><a/>") = "error: the XML declaration starts with 'version' at line 1, column 1"
+    assert events("<?xml version='1.0' standalone='yes' encoding='UTF-8'?><a/>") = "error: 'encoding' where the XML declaration takes 'version', then 'encoding' and 'standalone' at line 1, column 1"
+    assert events("<?xml version='2.0'?><a/>") = "error: '2.0' isn't an XML version, such as '1.0' at line 1, column 1"
+    assert events("<?xml version='1.0'standalone='no'?><a/>") = "error: expected white space after 'version' in the XML declaration at line 1, column 1"
+    assert events("<?xml version='1.0' standalone='maybe'?><a/>") = "error: 'standalone' is 'yes' or 'no', not 'maybe' at line 1, column 1"
+    assert events("<?xml-stylesheet href='s.css'?><a/>") = "pi(xml-stylesheet|href='s.css') <a\{}> </a> end"
     assert events("<é>\n<b x='1'y='2'/></é>") = "<é\{}> text(\n) error: expected white space before an attribute at line 2, column 9"
 
 test "tree"

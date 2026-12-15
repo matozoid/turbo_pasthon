@@ -856,31 +856,6 @@ Asked for, if it's wanted at all: a choice to read on, off unless given, as libx
 `xmllint --recover` (which leaves the character out and goes on), for instance
 `parse(s, recover: true)`. Strict should stay the default.
 
-### #162 `Xml` takes control characters in comments, CDATA and instructions, and any XML declaration
-
-bug · library · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
-
-A control character is refused in text and attribute values, but `upTo`, which reads
-comments, CDATA sections and processing instructions, doesn't look for them. And what is in
-`<?xml ...?>` is only searched for another encoding. `parse` gives `Ok` for all of these
-(`^A` stands for the byte 1), which expat and libxml2 refuse:
-
-```
-<a><!--^A--></a>
-<a><![CDATA[^A]]></a>
-<a><?p ^A?></a>
-<?xml?><a/>
-<?xml nonsense?><a/>
-<?xml version=1.0"?><a/>
-<?XML version="1.0"?><a/>
-```
-
-Found by comparing with expat on 60,000 copies of a small document with one or two bytes
-changed: 11,847 that expat refuses were read, all of them damaged in the declaration (the
-document had no comment, CDATA section or instruction; those were tried by hand). The other
-way round, 134 were refused for a name such as `:`, which is right with namespaces
-(expat wasn't asked for them).
-
 ### #167 Reading a list retains and releases it: `length(xs)`, and each element of a `for`
 
 code generator · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
@@ -978,6 +953,37 @@ Against it:
 - `ref R` stays needed for identity and `Weak[R]`.
 
 ## Closed
+
+### #162 `Xml` takes control characters in comments, CDATA and instructions, and any XML declaration
+
+bug · library · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
+
+A control character is refused in text and attribute values, but `upTo`, which reads
+comments, CDATA sections and processing instructions, doesn't look for them. And what is in
+`<?xml ...?>` is only searched for another encoding. `parse` gives `Ok` for all of these
+(`^A` stands for the byte 1), which expat and libxml2 refuse:
+
+```
+<a><!--^A--></a>
+<a><![CDATA[^A]]></a>
+<a><?p ^A?></a>
+<?xml?><a/>
+<?xml nonsense?><a/>
+<?xml version=1.0"?><a/>
+<?XML version="1.0"?><a/>
+```
+
+Found by comparing with expat on 60,000 copies of a small document with one or two bytes
+changed: 11,847 that expat refuses were read, all of them damaged in the declaration (the
+document had no comment, CDATA section or instruction; those were tried by hand). The other
+way round, 134 were refused for a name such as `:`, which is right with namespaces
+(expat wasn't asked for them).
+
+Done 2026-12-15: comments, CDATA sections and processing instructions refuse a control
+character as text does, and the XML declaration is read by its grammar (XML 1.0 §2.8):
+`version` with a `1.` number, then `encoding` (UTF-8 or ASCII) and `standalone` (`yes`
+or `no`) if there, in that order, quoted, with white space between. `<?XML` and the
+other cases of `xml` are reserved names. Tests in lib/xml/Xml.pst.
 
 ### #164 `pst test` refuses a program with `linkStatic` when its tests don't call the library
 
