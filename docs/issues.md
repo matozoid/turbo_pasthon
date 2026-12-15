@@ -897,26 +897,6 @@ and for strings that do need escapes add the stretches between them, not charact
 
 Decided 2026-12-15, by the user: now, with #158: one list of parts for the whole text.
 
-### #161 `Xml`: no way to read a text that breaks a rule of XML
-
-library · request · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
-
-`parse` stops at the first mistake: for a control character in text or in an attribute
-value it gives "a control character, which XML doesn't allow at line 3, column 92". That
-is what XML 1.0 says, and expat and libxml2 refuse the same texts. Nim's `parseXml` reads
-on, so a Tiled map with one damaged byte in a name that Nim's batchpad still converts is
-refused by the port. It came up with files damaged on purpose, for a test; no real file
-with this is known, so it isn't urgent.
-
-Asked for, if it's wanted at all: a choice to read on, off unless given, as libxml2 has in
-`xmllint --recover` (which leaves the character out and goes on), for instance
-`parse(s, recover: true)`. Strict should stay the default.
-
-Decided 2026-12-15, by the user: Beautiful Soup has no C version; what it uses to read
-broken markup is lxml, which is libxml2. So: a binding to libxml2 (`lib/libxml2`): XML
-with its recover mode, and its HTML parser, giving a tree. `Xml` itself stays strict.
-Needs the libxml2-dev headers.
-
 ### #167 Reading a list retains and releases it: `length(xs)`, and each element of a `for`
 
 code generator · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
@@ -1167,6 +1147,36 @@ passed on. Pascal has no precedent: its procedures fail by raising exceptions, w
 Pasthon doesn't have (SPEC §1, item 2).
 
 ## Closed
+
+### #161 `Xml`: no way to read a text that breaks a rule of XML
+
+library · request · reported 2026-12-15, from porting batchpad (`~/dev/batchpad/pasthon`)
+
+`parse` stops at the first mistake: for a control character in text or in an attribute
+value it gives "a control character, which XML doesn't allow at line 3, column 92". That
+is what XML 1.0 says, and expat and libxml2 refuse the same texts. Nim's `parseXml` reads
+on, so a Tiled map with one damaged byte in a name that Nim's batchpad still converts is
+refused by the port. It came up with files damaged on purpose, for a test; no real file
+with this is known, so it isn't urgent.
+
+Asked for, if it's wanted at all: a choice to read on, off unless given, as libxml2 has in
+`xmllint --recover` (which leaves the character out and goes on), for instance
+`parse(s, recover: true)`. Strict should stay the default.
+
+Decided 2026-12-15, by the user: Beautiful Soup has no C version; what it uses to read
+broken markup is lxml, which is libxml2. So: a binding to libxml2 (`lib/libxml2`): XML
+with its recover mode, and its HTML parser, giving a tree. `Xml` itself stays strict.
+Needs the libxml2-dev headers.
+
+Done 2026-12-15: `lib/libxml2/TagSoup.pst`, on `libxml2.so.2`. `readXml(text)` reads XML
+in libxml2's recover mode and `readHtml(text)` with its HTML parser; both give a `Soup`,
+`Xml`'s `Document` (so code reads both trees alike) with the `Issue`s libxml2 reported
+(line, column, severity, message). The tree is built in Pasthon and libxml2's freed at
+once. libxml2 2.9.14 drops the rest of an element whose attribute holds a control
+character, so those characters are left out before libxml2 reads the text, each
+reported: the Tiled map of the report keeps its layers. Entities a DTD declares are
+expanded within ten times the text's size, external ones not read. `findAll` and
+`findFirst` find elements by name and attribute values.
 
 ### #177 No type for "nothing", so a routine that can fail but gives nothing has no `Result`
 
