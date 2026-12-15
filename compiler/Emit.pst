@@ -1569,6 +1569,7 @@ function run(g: ref Em): Built
             keepAliveStmt(g, s)
         block(g, Block(span: file.span, stmts: body))
     label(a, g.f.exit)
+    callRuntime(g, "rt_consts")
     if g.checked then
         loadGlobal(a, Rcx, name: "blocks")
         testR(a, Rcx, Rcx)
@@ -3776,8 +3777,9 @@ function atomValue(e: Expr): Boolean
   is computed where it is used. Any other, a call, a list or map, a record, text with
   placeholders, is built at its first use and kept in the global `const/ID`, with the
   global `const?/ID` saying that it is there: a table that many routines share is built
-  once, not at every use. The kept reference is released before the leak report
-  (`rtLeak`). }
+  once, not at every use. A counted one also gets its place in the order of building,
+  `const#/ID`, from `constCount`: at the end of the program `rtConsts` releases them,
+  last built first. }
 procedure constValue(g: ref Em, sym: ref Symbol, cd: ConstDecl, t: Type)
     let a := g.a
     let outer := g.f.file
@@ -3802,6 +3804,11 @@ procedure constValue(g: ref Em, sym: ref Symbol, cd: ConstDecl, t: Type)
     storeGlobal(a, value, src: Rax)
     movImm(a, Rcx, value: 1)
     storeGlobal(a, flag, src: Rcx)
+    if counted then
+        loadGlobal(a, Rcx, name: "constCount")
+        addImm(a, Rcx, value: 1)
+        storeGlobal(a, "constCount", src: Rcx)
+        storeGlobal(a, "const#/{sym.id}", src: Rcx)
     jmp(a, done)
     label(a, have)
     loadGlobal(a, Rax, name: value)
@@ -6647,6 +6654,7 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_oom": rtOom(g)
         "rt_guard": rtGuard(g)
         "rt_leak": rtLeak(g)
+        "rt_consts": rtConsts(g)
         "rt_str_new": rtStrNew(g)
         "rt_str_from": rtStrFrom(g)
         "rt_utf8_len": rtUtf8Len(g)
@@ -7772,6 +7780,35 @@ procedure rtQuarantine(g: ref Em)
     label(a, l[3])
     ret(a)
 
+{ Releases the constants built (SPEC §5.1) at the end of the program, the last built
+  first, so that the destroy hooks of what they hold run (§11.1) and the leak report
+  sees only leaks. A constant is marked as not built before its release, in case a
+  `destroy` hook uses it. }
+procedure rtConsts(g: ref Em)
+    let a := g.a
+    let top := newLabel(a, "cs")
+    let done := newLabel(a, "cs")
+    push(a, Rbx)
+    loadGlobal(a, Rbx, name: "constCount")
+    label(a, top)
+    testR(a, Rbx, Rbx)
+    jcc(a, "e", label: done)
+    for id in g.consts do
+        let next := newLabel(a, "cs")
+        loadGlobal(a, Rcx, name: "const#/{id}")
+        cmp(a, Rcx, Rbx)
+        jcc(a, "ne", label: next)
+        loadGlobal(a, Rdi, name: "const/{id}")
+        xor32(a, Rcx, Rcx)
+        storeGlobal(a, "const?/{id}", src: Rcx)
+        release(g, Rdi)
+        label(a, next)
+    subImm(a, Rbx, value: 1)
+    jmp(a, top)
+    label(a, done)
+    pop(a, Rbx)
+    ret(a)
+
 { Reports the blocks still alive at the end of the program, and exits with status 70
   (SPEC §11): how many, then how many of each type allocated at each place, most first.
   It doesn't return, so it keeps no register. }
@@ -7780,22 +7817,6 @@ procedure rtLeak(g: ref Em)
     let l := labels(a, "lk", 13)
     let byKey := l[0]
     let byCount := l[1]
-    if length(g.consts) > 0 then
-        { The constants kept in globals hold blocks that aren't leaks: they are released
-          first, and the program ends as usual when nothing else is alive. A constant is
-          marked as not built before its release, in case a `destroy` hook uses it. }
-        let leaks := newLabel(a, "lk")
-        for id in g.consts do
-            loadGlobal(a, Rdi, name: "const/{id}")
-            xor32(a, Rcx, Rcx)
-            storeGlobal(a, "const?/{id}", src: Rcx)
-            release(g, Rdi)
-        loadGlobal(a, Rcx, name: "blocks")
-        testR(a, Rcx, Rcx)
-        jcc(a, "ne", label: leaks)
-        xor32(a, Rdi, Rdi)
-        exitProgram(g)
-        label(a, leaks)
     movImm(a, Rdi, value: 2)
     leaData(a, Rsi, label: cText(g, "leak: %ld blocks still alive at exit\n"))
     loadGlobal(a, Rdx, name: "blocks")

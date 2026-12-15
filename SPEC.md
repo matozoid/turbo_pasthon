@@ -984,7 +984,13 @@ A constant has one value: one that isn't a literal, a name or arithmetic on thos
 call, a list, map or record, text with placeholders) is built when it is first used and
 kept, so a table that many routines share costs its construction once, and a function
 in its value runs at most once. A copy of it that is changed leaves the constant as it
-is, as for any value (§4.6).
+is, as for any value (§4.6). A constant's type is unchangeable: nothing in it is a `ref`,
+`Weak`, `Ptr` or `Pointer` through which it could be changed (`E0819`), as what one
+reaches would be a global that every routine shares and changes. A `ref` to a `const
+record` (§11.1) is unchangeable, as its fields stay as they were made. A cache is a value
+its caller makes and passes. When the program ends normally (not by `halt` or a panic),
+the constants built are released, the last built first, so that the destroy hooks of the
+resource records they hold run.
 `const` sections are only allowed at top level, never inside functions (`E0202`). Use `let` there.
 
 ### 5.2 Local variables
@@ -1638,6 +1644,11 @@ external "libm.so.6"
   `Ptr[T]`, `Pointer`, C records (§10.5), `Array[T, N]` (inside C records), and non-generic
   function types (as callbacks).
 - Bindings are written by hand (or by an AI). The compiler doesn't read C headers.
+- A `Pointer` or `Ptr[T]` parameter may be `const` (`function pcre2Match(const code:
+  Pointer, ...)`) where the C header has `const T *`: C leaves what it points to alone.
+  As the rest of a binding, that is the binding's claim, which nothing checks against
+  C. Only an external routine takes a `const` parameter, and only of those types
+  (`E0906`). `const record`s (§11.1) rely on it.
 - In std and `lib/`, each shared library has one unit that declares what is used of it,
   and every other unit uses that one instead of declaring its own: `LibC` for
   `libc.so.6`, `Math` for `libm.so.6`, `Cairo` for `libcairo.so.2`, `Curl`, `Zlib`,
@@ -1838,6 +1849,27 @@ export function open(path: String): Result[ref File, String]
 - There are **no moves** and no move tracking. Ownership is always the refcount.
 - Destroy does not run on panic or `halt`. The process exits and the OS reclaims resources.
 
+A unit may declare a resource record **unchangeable**, as a `const record`:
+```pascal
+type
+    export Regex = const record
+        export pattern: String
+        code: Pointer
+
+unsafe procedure destroy(var r: Regex)
+    pcre2CodeFree(r.code)
+```
+
+- Its fields are set when it is made, and never assigned or passed as `var` after that,
+  in its own unit too, except in its destroy hook (`E1105`).
+- It holds a `Pointer` or `Ptr` field, which goes only directly to `const` parameters of
+  external routines (§10.1): not into a variable, another routine or a result. Its destroy
+  hook may use it as it likes (`E1106`).
+- Its other fields are unchangeable (§5.1). A record without a destroy hook or a pointer
+  field, or with a field that can be changed, can't be a `const record` (`E1104`).
+- As nothing can change what a `ref` to it reaches, a constant may hold one (§5.1).
+  `Sendable` (§11.2) still leaves resource records out.
+
 ### 11.2 Concurrency (reserved design, not implemented in v0.1)
 v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out:
 
@@ -1995,7 +2027,7 @@ in its directory, and those of the other libraries.
 | `xml` | `Xml`: XML 1.0 with namespaces, UTF-8, written in Pasthon. A pull reader, `xmlReader(text)` and `next(var r): Result[XmlEvent, String]`, with `XmlEvent = StartTag \| EndTag \| Text \| Comment \| Instruction \| Doctype \| EndOfDocument` (`<a/>` gives a start and an end; every `QName` has its `prefix`, `local` and resolved `uri`; text has its references replaced and line ends made `\n`; a CDATA section is a `Text` with `cdata`). A tree on it: `parse(s): Result[Document, String]` (a `Document`'s `root: Element` holds `children: List[Node]`, `Node = Element \| Text \| Comment \| Instruction`; elements nested at most 512 deep), read with `elements`, `children(e, local, uri := "*")`, `child`, `attribute(e, local, uri := "")` (an `XmlAttribute`) and `textContent`. A writer: `toString(e or doc, indent := "")` (indenting only elements that hold no text) and a stream, `xmlWriter()`, `writeStart`, `writeAttribute`, `writeText`, `writeCData`, `writeComment`, `writeEnd`, `written`. Only the five predefined entities and character references are read: a DTD is kept as text, and an entity it declares is an error where it is used. Errors give line and column. `XmlCodec`: XML for the codecs of `Reflect`: `decode(text, with: decodeT[ref XmlDecoder], skipUnknown := false)` and `encode(x, with: encodeT[ref XmlEncoder])`; a record is an element named after its type or field, its fields child elements, or attributes by `xmlAttribute[R, F](field)`, a list field its element repeated, a missing `Option` field `None`; `xmlName[R, F](field, name)` renames |
 | `curl` | `Curl`: HTTP and HTTPS on libcurl (`libcurl.so.4`, 7.87 or later). `transfers(agent, maxBytes, maxHostConnections, maxTotalConnections, multiplex, cookies)` gives a `ref Transfers`, whose requests run alongside the program on libcurl's multi interface. A `Request` holds libcurl's options for one request, as fields named after them and with libcurl's defaults (`method`, `url`, `httpHeader`, `followLocation`, `timeoutMs`, `userName`, `caInfo`, `proxy`, `resolve`, ...; `AuthBasic`, `TlsV12` and the like for the numeric ones); `send(net, r)` starts it and gives its id, and `get(net, url)` downloads, following redirects with timeouts. The body to send comes from `postFields`, a file (`uploadFile`), a form (`mimePost: List[MimePart]`) or the program (`uploadPieces`, then `feed(net, id, bytes, last)`); the one that comes back is kept in memory, written to `outputFile`, or taken as it arrives (`outputPieces`, then `take(net, id)`). `poll(net)` moves the requests along without waiting and gives the `Response`s that finished: `id`, curl's `code` and `error` (0 and "" when it worked), `status`, `headers: List[Header]` (`header(r, name)` finds one, ignoring case), `body` (`text(r)`, `saveTo(r, path)`), and what curl knows of the transfer, named after its `CURLINFO_*` items (`effectiveUrl`, `redirectCount`, `primaryIp`, `totalTime` in microseconds, `sizeDownload`, `httpVersion`, `certInfo`, ...). `source(net)` for `Sources.wait`, `cancel`, `pause`, `progress`, `activeCount`; with `cookies`, one cookie engine for the requests of a net (`cookieList`, `setCookieList`). A `ws://` or `wss://` URL opens a WebSocket: `wsSend(net, id, data, flags)` (or `text`) queues a message, `wsRecv(net, id)` gives the `WsMessage`s that came (`data`, `flags`: `WsText`, `WsBinary`, `WsClose`, `WsPing`, `WsPong`), and `poll` gives its `Response` when it ends. `fetch(r)` sends one request and waits for it. An option the installed libcurl lacks ends its request with curl's code; `features()` says what it has. `Transfers` is a resource record (§11.1); the C declarations are the unit's own |
 | `zlib` | `Zlib`: compression on zlib (`libz.so.1`): `compress(data, level, format)` and `decompress(data, format, maxSize)` (`ZlibFormat` `Zlib`, `Gzip`, `Raw`, or `Detect` for reading either of the first two; `maxSize` turns a "zip bomb" into an `Err`), in parts with a `Deflater` or `Inflater` (`update`, `finish`), gzip files (`readGzip`, `writeGzip`, or `openGzip`/`read` and `createGzip`/`write`/`close`); the checksums are in `Hashes`. `Deflater`, `Inflater`, `GzReader` and `GzWriter` are resource records (§11.1) |
-| `pcre2` | `Regex`: regular expressions on PCRE2 (`libpcre2-8.so.0`), always UTF-8, JIT where available: `compile(pattern, flags)` gives `Result[ref Regex, String]` (the message and byte offset), `matches` (the whole text), `find(re, text, start)`, `findAll`, a `Match` with groups by number or name (`group`, `groupText`) as byte ranges and text, `replace`/`replaceAll` with a `replacement` of `$1`, `${name}` and `$$`, `split`, `escape`. `Regex` is a resource record (§11.1) |
+| `pcre2` | `Regex`: regular expressions on PCRE2 (`libpcre2-8.so.0`), always UTF-8, JIT where available: `compile(pattern, flags)` gives `Result[ref Regex, String]` (the message and byte offset), `matches` (the whole text), `find(re, text, start)`, `findAll`, a `Match` with groups by number or name (`group`, `groupText`) as byte ranges and text, `replace`/`replaceAll` with a `replacement` of `$1`, `${name}` and `$$`, `split`, `escape`. `Regex` is an unchangeable resource record (§11.1), so a constant may hold one |
 | `archive` | `Archive`: archives on libarchive (`libarchive.so.13`). Reading zip, tar (plain, gzip, bzip2, xz), 7z and more from a file or memory (`openArchive`, `openArchiveBytes`, then `entries(r)` or `nextEntry`, or `readArchive`), each `ArchiveEntry` with `path`, `kind`, `size`, `mtime`, `mode`, `link` and `data`, with an optional largest entry size. Writing zip, tar, tar.gz/bz2/xz and 7z to a file or memory (`createArchive`, `createArchiveBytes`, `addFile`, `addDir`, `addSymlink`, `close`, `written`, or `writeArchive`/`archiveBytes` from a `Map[String, List[Byte]]`). `ArchiveReader` and `ArchiveWriter` are resource records (§11.1) |
 | `csv` | `Csv`: RFC 4180 with a chosen separator and quote: a pull reader, `csvReader(text, separator, quote)` and `next(var r): Result[Option[List[String]], String]`, and `parse` for all records (CRLF, LF or CR line ends; empty lines skipped; errors give line and column); a writer that quotes only where needed: `formatField`, `formatRecord`, `toString(records, separator, quote, lineEnd := "\r\n")`. Written in Pasthon |
 | `toml` | `Toml`: TOML 1.0 into `TValue = TString \| TInteger \| TFloat \| TBoolean \| TDateTime \| TLocalDateTime \| TLocalDate \| TLocalTime \| TArray \| TTable` (a table keeps its `TEntry`s in order; dates and times are `Time`'s values), `parse(s): Result[TValue, String]` (duplicate keys and redefined tables are errors; nesting at most 512 deep; errors give line and column), readers that never fail: `field`, `lookup(t, "a.b")`, `asString`, `asInteger`, `asReal`, `asBoolean`, `asDateTime`, `asLocalDateTime`, `asLocalDate`, `asLocalTime`, `items`, `entries`, `keys`; a writer, `toString(t)`, `valueText`, `quote`. Written in Pasthon on `Time` |
@@ -2510,7 +2542,7 @@ typeBody    = typeExpr NEWLINE
             | constExpr ".." constExpr NEWLINE                         (* subrange *)
             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE           (* union *)
             | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE   (* union *)
-            | ("record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
+            | (["const"] "record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
             | "trait" NEWLINE INDENT { field | signature NEWLINE } DEDENT ;
 field       = { directive } ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
 typeExpr    = IDENT { "." IDENT } [typeArgs] | "This" | "ref" typeExpr
@@ -2525,7 +2557,7 @@ constSect   = "const" NEWLINE INDENT { { directive } ["export"] IDENT "=" expr N
 routine     = ["export"] ["unsafe" | "operator"] signature routineBody ;  (* operator: a word *)
 signature   = ("function" | "procedure") IDENT [typeParams]
               "(" [param { "," param }] ")" [":" typeExpr] ;
-param       = { directive } ["var"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
+param       = { directive } ["var" | "const"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
 routineBody = NEWLINE INDENT { "requires" expr NEWLINE } { "ensures" expr NEWLINE }
               stmt { stmt } DEDENT ;
 
@@ -2681,6 +2713,7 @@ already has a lexical error are not reported.
 | `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
 | `E0817` | directive argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
 | `E0818` | a library in `linkStatic` that no used unit declares, that nothing the program calls is in, that has no archive, or whose archive can't be linked (§10.1) |
+| `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
@@ -2689,9 +2722,13 @@ already has a lexical error are not reported.
 | `E0903` | invalid declaration in an external block's `type` section (§10.5) |
 | `E0904` | `cast` between types other than pointers and integers (§10.4) |
 | `E0905` | `addr` of something other than a variable or a C record field in one (§4.13) |
+| `E0906` | `const` parameter outside an external block, or of a type other than `Pointer` or `Ptr[T]` (§10.1) |
 | `E1101` | calling a destroy hook, or using it as a value (§11.1) |
 | `E1102` | destroy hook declared outside its record's unit |
 | `E1103` | a value of a resource record outside `ref`: its type written elsewhere than in `ref R` or `Weak[R]`, `R(...)` not directly inside `new`, `deref` of a `ref R`, or a copy of one |
+| `E1104` | `const record` that isn't a resource record, has no `Pointer` or `Ptr` field, or has a field that can be changed (§11.1) |
+| `E1105` | field of a `const record` assigned or passed as `var` outside its destroy hook (§11.1) |
+| `E1106` | `Pointer` or `Ptr` field of a `const record` used other than directly as the argument of a `const` parameter, outside its destroy hook (§11.1) |
 
 ### 16.4 Build errors
 

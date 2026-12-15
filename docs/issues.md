@@ -686,9 +686,32 @@ To decide:
   release build with frames and symbols, as Visual Studio's profiling of a release
   build), or goes with release builds keeping their symbols.
 
+### #175 Resource records as values
+
+language · design · low priority · reported 2026-12-15, split from #174
+
+A design to review, and maybe to drop. A resource record (§11.1) exists only behind `ref`.
+It could instead be a value, refcounted as a `String` is: a copy shares it, and `destroy`
+runs once, when the last copy goes. As copies share one resource and can't be copied before
+they're changed (§4.6), its fields would be fixed after it is made; "only behind `ref`",
+E1103 and "the constructor only as `new`'s argument" would go.
+
+Against it:
+- #174 doesn't need it: a constant holds a `ref R` of an unchangeable `R`.
+- Most resource records change after they're made (Curl's `Transfers` holds its requests,
+  Gtk's widgets their tints, `Deflater` and `Connection` their state). They would stay
+  `ref R`, so there would be two forms, not one.
+- `destroy(var r: R)` takes the record as `var`, which fixed fields forbid: it would need
+  an exception or another signature.
+- Moving over touches 10 units with 18 `destroy`s, did and tweedehands-zoeker, and must
+  land in steps under the seed rule (new form first, old one removed after a release).
+- `ref R` stays needed for identity and `Weak[R]`.
+
+## Closed
+
 ### #174 Unchangeable resource records as constants
 
-language · design · high priority · reported 2026-12-15, by the user, from #165
+language · design · high priority · reported 2026-12-15, by the user, from #165 · fixed in COMMIT
 
 A design to review before any code. Decided so far, by the user, 2026-12-15: one mechanism
 for cleanup, `destroy` (§11.1), kept (widening it to resource records as values is #175);
@@ -764,28 +787,12 @@ This waits for threads and doesn't hold up the rest.
 #165 waits on this: its check (E0819) is written but not committed, and it lands with the
 rule of point 3.
 
-### #175 Resource records as values
-
-language · design · low priority · reported 2026-12-15, split from #174
-
-A design to review, and maybe to drop. A resource record (§11.1) exists only behind `ref`.
-It could instead be a value, refcounted as a `String` is: a copy shares it, and `destroy`
-runs once, when the last copy goes. As copies share one resource and can't be copied before
-they're changed (§4.6), its fields would be fixed after it is made; "only behind `ref`",
-E1103 and "the constructor only as `new`'s argument" would go.
-
-Against it:
-- #174 doesn't need it: a constant holds a `ref R` of an unchangeable `R`.
-- Most resource records change after they're made (Curl's `Transfers` holds its requests,
-  Gtk's widgets their tints, `Deflater` and `Connection` their state). They would stay
-  `ref R`, so there would be two forms, not one.
-- `destroy(var r: R)` takes the record as `var`, which fixed fields forbid: it would need
-  an exception or another signature.
-- Moving over touches 10 units with 18 `destroy`s, did and tweedehands-zoeker, and must
-  land in steps under the seed rule (new form first, old one removed after a release).
-- `ref R` stays needed for identity and `Weak[R]`.
-
-## Closed
+Done 2026-12-15: `const` parameters (E0906), `const record` (E1104 to E1106), the constant
+rule (E0819, which lands #165 with it) and the release of constants at the end of the
+program, in both builds. Regex is a `const record`: each match makes its own match data,
+so its API stays as it was. The rule that a `const record`'s pointer goes only to `const`
+parameters is kept by allowing it only directly as such an argument (or in its destroy
+hook), not by following it through variables.
 
 ### #172 HTML fragments as sanitized Pango markup
 

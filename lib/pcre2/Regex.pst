@@ -4,10 +4,10 @@ unit Regex
   mode: `compile` a pattern into a `Regex`, then `matches` (the whole text), `find`
   (the first match from an offset), `findAll`, `replace`, `replaceAll` and `split`. A
   `Match` gives the whole match and its groups, by number and by name, as byte ranges
-  of the text (as `Strings.slice` takes them) and as text. A `Regex` is a resource
-  record (SPEC §11.1): PCRE2's compiled code and match data are freed when the last
-  reference goes. Patterns are compiled to machine code by PCRE2's JIT where it has
-  one. }
+  of the text (as `Strings.slice` takes them) and as text. A `Regex` is an unchangeable
+  resource record (SPEC §11.1), so it can be a constant: PCRE2's compiled code, which
+  matching only reads, is freed when the last reference goes. Each match has its own
+  match data. Patterns are compiled to machine code by PCRE2's JIT where it has one. }
 
 uses C, LibC, Strings
 
@@ -27,10 +27,13 @@ external "libpcre2-8.so.0"
     ): CInt name "pcre2_get_error_message_8"
     procedure pcre2CodeFree(code: Pointer) name "pcre2_code_free_8"
     function pcre2JitCompile(code: Pointer, options: CUInt): CInt name "pcre2_jit_compile_8"
-    function pcre2MatchDataCreateFromPattern(code, context: Pointer): Pointer name "pcre2_match_data_create_from_pattern_8"
+    function pcre2MatchDataCreateFromPattern(
+        const code: Pointer,
+        context: Pointer,
+    ): Pointer name "pcre2_match_data_create_from_pattern_8"
     procedure pcre2MatchDataFree(data: Pointer) name "pcre2_match_data_free_8"
     function pcre2Match(
-        code: Pointer,
+        const code: Pointer,
         subject: CString,
         length: CSize,
         start: CSize,
@@ -40,7 +43,7 @@ external "libpcre2-8.so.0"
     ): CInt name "pcre2_match_8"
     function pcre2GetOvectorPointer(data: Pointer): Ptr[Integer] name "pcre2_get_ovector_pointer_8"
     function pcre2PatternInfo(
-        code: Pointer,
+        const code: Pointer,
         what: CUInt,
         into: Pointer,
     ): CInt name "pcre2_pattern_info_8"
@@ -55,10 +58,9 @@ type
     export Flag = (IgnoreCase, Multiline, DotAll, Extended, Ungreedy, Anchored, Unicode)
 
     { A compiled regular expression. }
-    export Regex = record
+    export Regex = const record
         export pattern: String
         code: Pointer
-        data: Pointer
         { The number of capturing groups. }
         export groupCount: Integer
         names: Map[String, Integer]
@@ -100,7 +102,6 @@ const
     InfoNameTable = CUInt(19)
 
 unsafe procedure destroy(var r: Regex)
-    pcre2MatchDataFree(r.data)
     pcre2CodeFree(r.code)
 
 function optionBits(flags: BitSet[Flag]): Integer
@@ -163,14 +164,11 @@ export unsafe function compile(
         return Err("{errorMessage(code)} at offset {offset}")
     { Without a JIT on this machine, PCRE2 interprets the pattern instead. }
     _ := pcre2JitCompile(compiled, 1)
-    let data := pcre2MatchDataCreateFromPattern(compiled, context: cast[Pointer](0))
-    assert not isNull(data), "out of memory"
     var groups: CUInt := 0
     _ := pcre2PatternInfo(compiled, InfoCaptureCount, into: cast[Pointer](addr(var groups)))
     return Ok(new(Regex(
         pattern: pattern,
         code: compiled,
-        data: data,
         groupCount: Integer(groups),
         names: groupNames(compiled),
     )))
@@ -182,19 +180,22 @@ unsafe function run(re: ref Regex, text: String, start: Integer, options: Intege
     let subject := toCString(text)
     let bytes := cast[Ptr[Byte]](subject)
     assert start = byteLength(text) or (deref(bytes + start) and $C0) <> $80, "start isn't at the start of a character"
+    let data := pcre2MatchDataCreateFromPattern(re.code, context: cast[Pointer](0))
+    assert not isNull(data), "out of memory"
+    defer pcre2MatchDataFree(data)
     let rc := pcre2Match(
         re.code,
         subject,
         length: CSize(byteLength(text)),
         start: CSize(start),
         options: CUInt(options or NoUtfCheck),
-        data: re.data,
+        data: data,
         context: cast[Pointer](0),
     )
     if rc = NoMatch then
         return None
     assert rc > 0, "PCRE2 couldn't finish the match (a limit on backtracking was reached)"
-    let ovector := pcre2GetOvectorPointer(re.data)
+    let ovector := pcre2GetOvectorPointer(data)
     var groups: List[Option[Group]] := []
     for i := 0 to re.groupCount do
         let a := deref(ovector + 2 * i)

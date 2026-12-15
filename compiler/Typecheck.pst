@@ -35,6 +35,8 @@ type
         { The parameter or field, for named-argument references. }
         export sym: Option[ref Symbol]
         export default: Option[Expr]
+        { A `const` parameter of an external routine (SPEC §10.1). }
+        export isConst: Boolean := false
 
     export Sig = record
         export sym: Option[ref Symbol]
@@ -74,6 +76,8 @@ type
         export c: Boolean
         { A wrapper record (§4.8). }
         export isWrapper: Boolean
+        { A `const record`: an unchangeable resource record (§11.1). }
+        export isConst: Boolean := false
 
     { An overload candidate. `pre` binds `This` and the trait's parameters for a bound
       member, or a generic record's parameters for an alias. }
@@ -281,6 +285,11 @@ type
         settingField: Option[Span]
         { Ids of the arguments of `new` calls, for resources(). }
         newArgs: Set[Integer]
+        { Ids of the arguments the resources walk has passed: to a `const` parameter,
+          or already reported. }
+        pointerOk: Set[Integer] := []
+        { While the resources walk is in a destroy hook: its record's symbol id. }
+        hookRecord: Integer := -1
         { The depth of the trait check in progress, for provider(). }
         depth: Integer
 
@@ -961,6 +970,30 @@ export function isResource(env: ref Env, t: Type): Boolean
         else:
             return false
 
+{ The record of `t`, or of the `ref` `t` is, if it is a `const record`: an unchangeable
+  resource record (SPEC §11.1). }
+function constRecord(env: ref Env, t: Type): Option[ref Symbol]
+    var target := t
+    if t is RefT(r) then
+        target := r
+    case target of
+        NamedT(n):
+            if kindOf(env, target) = "record" and decl(env, n.sym).isConst then
+                return Some(n.sym)
+            return None
+        else:
+            return None
+
+{ Whether `t` is `Pointer` or a `Ptr[T]`. }
+function isPointerType(t: Type): Boolean
+    case t of
+        PrimT(p):
+            return p = "Pointer"
+        BuiltinT(b):
+            return b.name = "Ptr"
+        else:
+            return false
+
 { `Map[Real, V]`: each type argument of a written generic type must satisfy its
   parameter's bounds (E0700), and a `BitSet`'s elements must fit one. }
 procedure checkBounds(env: ref Env)
@@ -1259,11 +1292,13 @@ function typeDecl(env: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
     var kind := "alias"
     var c := false
     var isWrapper := false
+    var isConst := false
     case node.body of
         RecordType(rt):
             kind := "record"
             c := rt.c
             isWrapper := rt.isWrapper
+            isConst := rt.isConst
         TraitType(_):
             kind := "trait"
         EnumType(_):
@@ -1276,6 +1311,7 @@ function typeDecl(env: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
             pass
     let d := emptyInfo(kind, params, c)
     d.isWrapper := isWrapper
+    d.isConst := isConst
     env.declCache[sym.id] := d  { before the parts, which may refer back to the type }
     case node.body of
         RecordType(rt):
@@ -1468,6 +1504,7 @@ export function sig(env: ref Env, sym: ref Symbol): Sig
                 varargs: false,
                 sym: None,
                 default: None,
+                isConst: p.isConst,
             ))
             continue
         let t := optTypeOf(env, p.declType, file, inTrait)
@@ -1484,6 +1521,7 @@ export function sig(env: ref Env, sym: ref Symbol): Sig
                 varargs: false,
                 sym: psym,
                 default: p.default,
+                isConst: p.isConst,
             ))
     var result := voidT()
     if g.result.isSome() then
@@ -1632,7 +1670,14 @@ procedure runDecl(tc: ref TC, d: Decl)
         ConstSection(cs):
             for cd in cs.decls do
                 if symAt(tc, cd.name.span) is Some(s) then
-                    _ := constType(tc.env, s)
+                    let t := constType(tc.env, s)
+                    if not hasError(t) and not builtinTrait(tc, t, "Unchangeable") then
+                        fail(
+                            tc,
+                            cd.name.span,
+                            "E0819",
+                            "constant '{cd.name.name}' has type {show(t)}, which holds a ref, Weak, Ptr or Pointer through which it can be changed: every routine would share it; make the value where it is used, or pass it",
+                        )
         Routine(r):
             routine(tc, r)
         ExternBlock(b):
@@ -1646,6 +1691,7 @@ procedure runDecl(tc: ref TC, d: Decl)
                             _ := signature(tc, s)
                             if b.library <> "pst" then
                                 cSignature(tc, s, x.sig)
+                            constPointers(tc, s, x.sig)
         TestBlock(t):
             body(tc, t.body.stmts)
         DirectiveDecl(a):
@@ -1942,9 +1988,15 @@ procedure checkTypeDecl(tc: ref TC, d: TypeDecl)
         for f in info.fields do
             if f.default is Some(x) then
                 _ := check(tc, x, f.ty)
+        if info.isConst then
+            if d.body is RecordType(rt) then
+                unchangeableRecord(tc, d, sym, info, rt)
     else if info.kind = "trait" then
         for r in info.routines do
             _ := sig(tc.env, r)
+        if d.body is TraitType(tt) then
+            for g in tt.routines do
+                noConst(tc, g)
     else if info.kind = "subrange" then
         if d.body is SubrangeType(sr) then
             let b := info.base
@@ -1971,6 +2023,39 @@ procedure checkTypeDecl(tc: ref TC, d: TypeDecl)
                     )
                 add(var seen, v)
                 i := i + 1
+
+{ A `const record` (SPEC §11.1) is a resource record whose pointers go only to `const`
+  parameters, and whose other fields are unchangeable (E1104). }
+procedure unchangeableRecord(tc: ref TC, d: TypeDecl, sym: ref Symbol, info: ref TypeInfo, rt: RecordType)
+    if not (sym.id in hooks(tc.env)) then
+        fail(
+            tc,
+            d.name.span,
+            "E1104",
+            "'{sym.name}' is a 'const record' without a destroy hook: only a resource record is declared unchangeable; a plain record is a value, which nothing shares",
+        )
+        return
+    var pointers := false
+    var i := 0
+    while i < length(info.fields) and i < length(rt.fields) do
+        let f := info.fields[i]
+        if isPointerType(f.ty) then
+            pointers := true
+        else if not hasError(f.ty) and not builtinTrait(tc, f.ty, "Unchangeable") then
+            fail(
+                tc,
+                typeSpan(rt.fields[i].declType),
+                "E1104",
+                "field '{f.name}' of 'const record' '{sym.name}' has type {show(f.ty)}, which can be changed through a ref, Weak, Ptr or Pointer in it; its fields are pointers or unchangeable values",
+            )
+        i := i + 1
+    if not pointers then
+        fail(
+            tc,
+            d.name.span,
+            "E1104",
+            "'const record' '{sym.name}' has no Pointer or Ptr field: only a record that keeps what C made, which 'const' parameters leave alone, is declared unchangeable",
+        )
 
 { An extern routine's parameters and result must be C-compatible (SPEC §10.1). }
 procedure cSignature(tc: ref TC, sym: ref Symbol, node: Signature)
@@ -2059,7 +2144,33 @@ function signature(tc: ref TC, sym: ref Symbol): Sig
                 _ := check(tc, x, p.ty)
     return g
 
+{ A `const` parameter says what C does with a pointer (SPEC §10.1): only an external
+  routine takes one (E0906). }
+procedure noConst(tc: ref TC, g: Signature)
+    for p in g.params do
+        if p.isConst then
+            fail(
+                tc,
+                p.span,
+                "E0906",
+                "only a routine of an external block takes a 'const' parameter: it says that C leaves what a pointer points to alone",
+            )
+
+{ The `const` parameters of external routine `s` are pointers (E0906). }
+procedure constPointers(tc: ref TC, s: ref Symbol, g: Signature)
+    var last := -1
+    for p in sig(tc.env, s).params do
+        if p.isConst and p.group <> last and not hasError(p.ty) and not isPointerType(p.ty) then
+            last := p.group
+            fail(
+                tc,
+                g.params[p.group].span,
+                "E0906",
+                "a 'const' parameter is a Pointer or a Ptr[T], whose target C leaves alone; '{p.name}' has type {show(p.ty)}",
+            )
+
 procedure routine(tc: ref TC, r: Routine)
+    noConst(tc, r.sig)
     let found := symAt(tc, r.sig.name.span)
     if found.isNone() then
         return
@@ -2130,12 +2241,18 @@ procedure walkDecl(tc: ref TC, d: Decl)
             for cd in cs.decls do
                 walkExpr(tc, cd.value, noParent())
         Routine(r):
+            let outer := tc.hookRecord
+            if symAt(tc, r.sig.name.span) is Some(s) then
+                if isHook(tc.env, s) then
+                    if namedSym(sig(tc.env, s).params[0].ty) is Some(rs) then
+                        tc.hookRecord := rs.id
             walkSignature(tc, r.sig)
             for e in r.pre do
                 walkExpr(tc, e, noParent())
             for e in r.post do
                 walkExpr(tc, e, noParent())
             walkStmts(tc, r.body.stmts)
+            tc.hookRecord := outer
         ExternBlock(b):
             for item in b.decls do
                 case item of
@@ -2223,7 +2340,8 @@ procedure walkStmt(tc: ref TC, s: Stmt)
                 walkType(tc, t, noParent())
             walkExpr(tc, v.value, noParent())
         Assign(a):
-            walkExpr(tc, a.target, noParent())
+            if not fixedField(tc, a.target, how: "assigned") then
+                walkExpr(tc, a.target, noParent())
             walkExpr(tc, a.value, noParent())
         Discard(d):
             walkExpr(tc, d.value, noParent())
@@ -2349,6 +2467,14 @@ procedure walkExpr(tc: ref TC, e: Expr, parent: Parent)
                         return
                     if isSys(tc.env, s, "new") and length(c.args) > 0 then
                         add(var tc.newArgs, c.args[0].id)
+                for i := 0 to length(m.slots) - 1 do
+                    if i < length(m.params) and m.params[i].isConst then
+                        if m.slots[i] is Some(arg) then
+                            add(var tc.pointerOk, exprId(arg.expr))
+            for a in c.args do
+                if a.isVar then
+                    if fixedField(tc, a.value, how: "passed as 'var'") then
+                        add(var tc.pointerOk, exprId(a.value))
         Name(n):
             if refAt(tc, n.span) is Some(r) then
                 var all := length(r.targets) > 0
@@ -2365,6 +2491,17 @@ procedure walkExpr(tc: ref TC, e: Expr, parent: Parent)
         else:
             pass
     let t := getOr(tc.types, exprId(e), default: noType())
+    if e is FieldAccess(fa) then
+        if isPointerType(t) and not (fa.id in tc.pointerOk) then
+            let owner := getOr(tc.types, exprId(fa.target), default: noType())
+            if constRecord(tc.env, owner) is Some(rs) then
+                if rs.id <> tc.hookRecord then
+                    fail(
+                        tc,
+                        exprSpan(e),
+                        "E1106",
+                        "'{fa.name.name}' of 'const record' '{rs.name}' goes only to a 'const' parameter of an external routine, which leaves what it points to alone; pass it directly as one",
+                    )
     if isResource(tc.env, t) and not resourceOk(tc, e, parent) then
         let name := namedSym(t).get().name
         var msg := "a value of resource record '{name}' would be copied here; only 'ref {name}' can be"
@@ -2440,6 +2577,29 @@ procedure walkChildren(tc: ref TC, e: Expr)
             walkExpr(tc, x.body, none)
         else:
             pass
+
+{ Whether `e`, which is assigned or passed as `var`, is a field of a `const record`
+  (SPEC §11.1), or part of one; E1105 if it is, unless in the record's destroy hook. }
+function fixedField(tc: ref TC, e: Expr, how: String): Boolean
+    case e of
+        FieldAccess(x):
+            let owner := getOr(tc.types, exprId(x.target), default: noType())
+            if constRecord(tc.env, owner) is Some(rs) then
+                if rs.id <> tc.hookRecord then
+                    fail(
+                        tc,
+                        exprSpan(e),
+                        "E1105",
+                        "'{rs.name}' is a 'const record', an unchangeable resource record: its fields are set when it is made, and '{x.name.name}' can't be {how}",
+                    )
+                    return true
+            return fixedField(tc, x.target, how)
+        Index(x):
+            return fixedField(tc, x.target, how)
+        Paren(x):
+            return fixedField(tc, x.inner, how)
+        else:
+            return false
 
 { Whether a value of a resource record may appear as `e`: as `r.field`, or `R(...)`
   directly inside `new`. }
@@ -6014,6 +6174,8 @@ function printable(tc: ref TC, t: Type): Boolean
             return k = "enum" or k = "subrange"
 
 function implies(want, have: String): Boolean
+    if want = "Unchangeable" then  { not a trait one can name: what a constant needs }
+        return have = "Sendable"
     if want = "Equatable" then
         return have = "Equatable" or have = "Ordered" or have = "Hashable" or have = "Ordinal"
     if want = "Hashable" then
@@ -6097,6 +6259,21 @@ function builtinTraitOf(tc: ref TC, t: Type, name: String): Boolean
             return false
         { A record, a union or a list, by its parts, as its `=` is. }
         return (kind = "record" or kind = "union" or t is BuiltinT(_)) and allTrait(tc, parts, name)
+    if name = "Unchangeable" then
+        if constRecord(tc.env, t).isSome() then
+            return true
+        case t of
+            RefT(_):
+                return false
+            BuiltinT(b):
+                if b.name = "Weak" or b.name = "Ptr" then
+                    return false
+            PrimT(p):
+                if p = "Pointer" then
+                    return false
+            else:
+                pass
+        return allTrait(tc, parts, name)
     if name = "Sendable" then
         case t of
             RefT(_):
