@@ -695,7 +695,7 @@ that), syntax highlighting, Markdown, trees, panels and tracebacks.
 
 ### #160 `pst fmt`: a long list of short items fills its lines, not one per line
 
-tooling · request · high priority · reported 2026-12-14, from the user · fixed in COMMIT
+tooling · request · high priority · reported 2026-12-14, from the user · fixed in 0523e72
 
 When a bracketed group doesn't fit on its line, `pst fmt` (SPEC §15.3) puts each item on
 a line of its own. For a long list of short items that wastes the page: Deflower's
