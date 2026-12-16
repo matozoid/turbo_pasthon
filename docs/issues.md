@@ -1022,6 +1022,18 @@ the original role back then. `completingEntry` closes its list on Escape without
 the program, and `combo` gives nothing. Asked for: an event for the widget on Escape,
 such as `EventKind.Cancel`, with the list closing as now. did #185 and #191 wait on it.
 
+### #188 Gtk: `calendar` gives Change when the user only browses to another month
+
+library · bug · high priority · reported 2026-12-16, from did
+
+`calendar` gives a Change on GTK's `day-selected`, and GTK sends that also when the user
+only moves to another month or year with the arrows (`gtk_calendar_select_day` runs
+after `month-changed`). A program can't tell "picked a day" from "browsed to another
+month", so did's date field (iD's date picker in `input.js`, did #171) would write the
+tag while the user browses; it takes a day on Commit (a double click) for now. Asked
+for: Change only when a day is clicked, or an event of its own for moving to another
+month or year.
+
 ## Closed
 
 ### #176 `pst fmt` leaves a long `for` expression on one line
