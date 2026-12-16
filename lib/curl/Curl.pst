@@ -28,7 +28,7 @@ unit Curl
   the last reference to it goes. curl writes a body into a list or a file through a
   callback, and tells which sockets and time it waits on through two more. }
 
-uses C, LibC, IO, Strings, Sources, Net, Files, Hashes, Encoding
+uses C, LibC, IO, Strings, Sources, Net, Files, Hashes, Encoding, Streams
 
 external "libcurl.so.4"
     type
@@ -279,7 +279,7 @@ type
       program gives with `feed`) and `mimePost`. A request of another method than GET
       or HEAD sends one, empty if none is given. The body that comes back is kept in
       the `Response`, unless it goes to `outputFile` or, with `outputPieces`, to the
-      program as it arrives (`take`). }
+      program as it arrives (`take`, as a list or into an `OutStream` of `Streams`). }
     export Request = record
         { "GET", "HEAD" (`CURLOPT_NOBODY`), "POST", or another (`CURLOPT_CUSTOMREQUEST`) }
         export method: String := "GET"
@@ -1141,6 +1141,16 @@ export function take(net: ref Transfers, id: Integer): List[Byte]
         return bytes
     return []
 
+{ Writes the bytes of the body of the request `id`, sent with `outputPieces`, that came
+  since the last `take`, to `into`, an `OutStream` of `Streams`: a download hashed,
+  decompressed or saved as it comes. The result is their number. What comes after the
+  last `take` is in its response's `body`, for one more `write`. }
+export function take[O: OutStream](net: ref Transfers, id: Integer, var into: O): Result[Integer, String]
+    let bytes := take(net, id)
+    if length(bytes) > 0 then
+        try write(var into, bytes)
+    return Ok(length(bytes))
+
 { Gives the request `id`, sent with `uploadPieces`, the next bytes of its body; `last`
   says they end it. curl sends what it has and waits for more, so a program gives the
   body in pieces as it has them, the last with `last`. Whether there is such a request
@@ -1990,19 +2000,19 @@ test "a body taken in pieces as it comes"
         c,
         text: "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc",
     ).get()
-    var taken: List[Byte] := []
+    var taken := memoryStream()
     let limit := after(10000)
-    while length(taken) < 3 do
+    while length(contents(taken)) < 3 do
         assert wait([source(net), limit]) = [0]
         assert length(poll(net)) = 0
-        for b in take(net, id) do
-            add(var taken, b)
-    assert taken = bytes("abc") and progress(net, id).get().contentLengthDownload = 6
+        _ := take(net, id, into: var taken).get()
+    assert contents(taken) = bytes("abc") and progress(net, id).get().contentLengthDownload = 6
     assert pause(net, id, paused: true) and pause(net, id, paused: false)
     _ := write(c, text: "def").get()
     _ := close(c)
     let done := finish(net)
     assert length(done) = 1 and text(done[0]) = "def" and take(net, id) = []
+    assert write(var taken, done[0].body).isOk() and contents(taken) = bytes("abcdef")
     assert not pause(net, id, paused: true) and progress(net, id).isNone()
 
 test "a multipart form"

@@ -5,7 +5,8 @@ unit Hashes
   of all the data at once, `crc32(data)`, and as a value that takes the data in parts:
   `var h := crc32()`, `update(var h, part)` for each part, then `value(h)` (or
   `digest(h)` for the SHAs), which leaves `h` as it was, so more parts can follow. A
-  string is hashed as its UTF-8 bytes.
+  string is hashed as its UTF-8 bytes. Each value is also an `OutStream` of `Streams`
+  (`write`), so `copy(var file, var h)` hashes a file of any size in pieces.
 
   For file integrity, caches keyed by content, ETags and deduplication. Not for secrets:
   these hashes are fast, so they are fast to guess, and SHA-1 has known collisions.
@@ -547,6 +548,35 @@ export function sha256Hex(data: List[Byte]): String
 export function sha256Hex(s: String): String
     return toHex(sha256(bytes(s)))
 
+{ ------------------------------------------------------------------ as streams }
+
+{ Each hash is an `OutStream` of `Streams`: `write` is `update` with a result, which is
+  always `Ok`, so `copy(var file, var hash)` hashes a file in pieces. }
+
+export function write(var h: Crc32, data: List[Byte]): Result[Done, String]
+    update(var h, data)
+    return Ok(Done)
+
+export function write(var h: Adler32, data: List[Byte]): Result[Done, String]
+    update(var h, data)
+    return Ok(Done)
+
+export function write(var h: Fnv1a64, data: List[Byte]): Result[Done, String]
+    update(var h, data)
+    return Ok(Done)
+
+export function write(var h: XxHash64, data: List[Byte]): Result[Done, String]
+    update(var h, data)
+    return Ok(Done)
+
+export function write(var h: Sha1, data: List[Byte]): Result[Done, String]
+    update(var h, data)
+    return Ok(Done)
+
+export function write(var h: Sha256, data: List[Byte]): Result[Done, String]
+    update(var h, data)
+    return Ok(Done)
+
 { ------------------------------------------------------------------------ tests }
 
 { 1000 bytes that aren't all alike: `(7 i + 3) mod 256`. }
@@ -825,3 +855,18 @@ test "every byte value counts"
     let b: List[Byte] := [2, 1]
     assert crc32(a) <> crc32(b) and adler32(a) <> adler32(b) and fnv1a64(a) <> fnv1a64(b)
     assert xxHash64(a) <> xxHash64(b) and sha1(a) <> sha1(b) and sha256(a) <> sha256(b)
+
+test "written as a stream in parts, each hash is that of the whole"
+    let data := sample()
+    var c := crc32()
+    var a := adler32()
+    var f := fnv1a64()
+    var x := xxHash64(seed: 3)
+    var s1 := sha1()
+    var s2 := sha256()
+    for p in parts(data) do
+        assert write(var c, p).isOk() and write(var a, p).isOk() and write(var f, p).isOk()
+        assert write(var x, p).isOk() and write(var s1, p).isOk() and write(var s2, p).isOk()
+    assert value(c) = crc32(data) and value(a) = adler32(data) and value(f) = fnv1a64(data)
+    assert value(x) = xxHash64(data, seed: 3)
+    assert digest(s1) = sha1(data) and digest(s2) = sha256(data)

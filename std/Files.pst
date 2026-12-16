@@ -205,6 +205,38 @@ export unsafe function writeBytes(f: ref File, data: List[Byte]): Result[Integer
     free(cast[Pointer](buf))
     return r
 
+{ Makes `into` the `count` bytes at `p`, in the block `into` has. }
+unsafe procedure fillFrom(var into: List[Byte], p: Ptr[Byte], count: Integer)
+    let had := length(into)
+    for i := 0 to count - 1 do
+        if i < had then
+            into[i] := deref(p + i)
+        else
+            add(var into, deref(p + i))
+    while length(into) > count do
+        removeLast(var into)
+
+{ Reads the next bytes of the file, at most `max`, into `into`, reusing its block: the
+  result is their number, 0 at the end of the file. With `write`, this makes a file a
+  stream of `Streams` (its `InStream` and `OutStream`). }
+export unsafe function read(var f: ref File, var into: List[Byte], max: Integer): Result[Integer, String]
+    requires max > 0
+    let buf := malloc(CSize(max))
+    assert not isNull(buf), "out of memory"
+    let got := cRead(CInt(f.fd), buf, CSize(max))
+    if got < 0 then
+        let message := lastError()
+        free(buf)
+        return Err(message)
+    fillFrom(var into, cast[Ptr[Byte]](buf), Integer(got))
+    free(buf)
+    return Ok(Integer(got))
+
+{ Writes all of `data` to the file: `writeBytes` as `Streams` wants it. }
+export function write(var f: ref File, data: List[Byte]): Result[Done, String]
+    _ := try writeBytes(f, data)
+    return Ok(Done)
+
 { The current working directory. }
 export unsafe function currentDir(): String
     let p := getcwd(cast[Pointer](0), CSize(0))
@@ -492,4 +524,20 @@ test "writing at a place, and locks"
     assert unlock(one).isOk() and tryLock(two).get()
     assert close(two).isOk() and tryLock(one).get()
     assert close(w2).isOk() and close(one).isOk()
+    assert removeTree(dir).isOk()
+
+test "a file read and written in pieces"
+    let dir := tempDir().get()
+    let path := "{dir}/f"
+    var out := create(path).get()
+    assert write(var out, bytes("hello ")).isOk() and write(var out, bytes("world")).isOk()
+    assert write(var out, []).isOk() and close(out).isOk()
+    var f := open(path).get()
+    var piece: List[Byte] := [9, 9, 9, 9, 9, 9, 9, 9]
+    assert read(var f, var piece, max: 4) = Ok(4) and piece = bytes("hell")
+    assert read(var f, var piece, max: 100) = Ok(7) and piece = bytes("o world")
+    assert read(var f, var piece, max: 100) = Ok(0) and piece = []
+    assert write(var f, [1]).isErr()
+    var w := openToAppend(path).get()
+    assert read(var w, var piece, max: 1).isErr()
     assert removeTree(dir).isOk()

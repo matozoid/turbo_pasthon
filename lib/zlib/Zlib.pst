@@ -4,13 +4,15 @@ unit Zlib
   formats, in one call (`compress`, `decompress`) or in parts for large data (a
   `Deflater` or an `Inflater`, fed with `update` and ended with `finish`), gzip files
   (`readGzip`, `writeGzip`, or `openGzip` and `createGzip` to read and write them in
-  parts); the CRC-32 and Adler-32 checks are in `Hashes`. Decompression can be given a
+  parts), and as streams of `Streams`: a `Deflating` compresses what is written to it
+  into another `OutStream`, an `Inflating` gives what it reads from an `InStream`
+  decompressed. The CRC-32 and Adler-32 checks are in `Hashes`. Decompression can be given a
   largest size, so that a small input that unpacks to gigabytes (a "zip bomb") gives an
   `Err` instead of using up the memory. `Deflater`, `Inflater`, `GzReader` and `GzWriter` are
   resource records (SPEC §11.1): what zlib holds for them is freed when the last
   reference goes. }
 
-uses C, LibC, Files
+uses C, LibC, Files, Streams
 
 external "libz.so.1"
     type
@@ -81,6 +83,25 @@ type
         ended: Boolean
         { The first error, which every later call gives too; "" while there is none. }
         failure: String
+
+    { A compressor in front of an `OutStream`: what is written to it goes to `target`
+      compressed, and `finish` ends the compressed data there. An `OutStream` itself. }
+    export Deflating[O: OutStream] = record
+        deflater: ref Deflater
+        export target: O
+
+    { A decompressor behind an `InStream`: reading from it reads `source` and gives its
+      data decompressed. An `InStream` itself. }
+    export Inflating[I: InStream] = record
+        inflater: ref Inflater
+        export source: I
+        { The last piece read from `source`. }
+        piece: List[Byte]
+        { What that piece decompressed to, given up to `at`. }
+        pending: List[Byte]
+        at: Integer
+        { Whether `source` has come to its end. }
+        drained: Boolean
 
     { A gzip file being read. }
     export GzReader = record
@@ -359,6 +380,69 @@ export function decompress(
 ): Result[List[Byte], String]
     return finish(inflater(format, maxSize), data)
 
+{ A compressor that writes the compressed data to `target`, an `OutStream`: `write` the
+  data to it, then `finish`. `level` and `format` are those of `deflater`. }
+export function deflating[O: OutStream](
+    target: O,
+    level: Integer := -1,
+    format: ZlibFormat := ZlibFormat.Zlib,
+): Deflating[O]
+    requires level >= -1 and level <= 9
+    requires format <> ZlibFormat.Detect
+    return Deflating(deflater: deflater(level, format), target: target)
+
+{ Compresses `data` into `d`'s target: what zlib has ready of it, often nothing, as zlib
+  keeps some until `finish`. }
+export function write[O: OutStream](var d: Deflating[O], data: List[Byte]): Result[Done, String]
+    let out := update(d.deflater, data)
+    if length(out) > 0 then
+        try write(var d.target, out)
+    return Ok(Done)
+
+{ Ends the compressed data, writing the rest of it to `d`'s target. `d` takes no more
+  data after it; the target isn't ended (a file is closed by its own `close`). }
+export function finish[O: OutStream](var d: Deflating[O]): Result[Done, String]
+    try write(var d.target, finish(d.deflater))
+    return Ok(Done)
+
+{ A decompressor that reads compressed data from `source`, an `InStream`. `format` and
+  `maxSize` are those of `inflater`. }
+export function inflating[I: InStream](
+    source: I,
+    format: ZlibFormat := ZlibFormat.Detect,
+    maxSize: Integer := 0,
+): Inflating[I]
+    return Inflating(
+        inflater: inflater(format, maxSize),
+        source: source,
+        piece: [],
+        pending: [],
+        at: 0,
+        drained: false,
+    )
+
+{ The next decompressed bytes, at most `max`: 0 at the end of `z`'s source, where the
+  compressed data has to have ended (else that is the error). A piece of the source is
+  decompressed whole: up to what 64 KB of compressed data decompress to waits in `z`. }
+export function read[I: InStream](
+    var z: Inflating[I],
+    var into: List[Byte],
+    max: Integer,
+): Result[Integer, String]
+    requires max > 0
+    while z.at = length(z.pending) and not z.drained do
+        let n := try read(var z.source, into: var z.piece, max: ChunkSize)
+        if n = 0 then
+            z.pending := try finish(z.inflater)
+            z.drained := true
+        else
+            z.pending := try update(z.inflater, z.piece)
+        z.at := 0
+    let n := min(max, length(z.pending) - z.at)
+    fill(var into, z.pending, start: z.at, count: n)
+    inc(var z.at, n)
+    return Ok(n)
+
 { C's message for the last error of a gzip file. }
 unsafe function gzFailure(file: Pointer): String
     var code: CInt := 0
@@ -570,3 +654,47 @@ test "a gzip writer that isn't closed is closed when dropped"
     _ := write(w, textBytes("kept")).get()
     _ := removeFile(path)
     _ := removeDir(dir)
+
+{ A stream that gives at most `most` bytes per read, for the tests. }
+type
+    Trickle = record
+        m: MemoryStream
+        most: Integer
+
+function read(var t: Trickle, var into: List[Byte], max: Integer): Result[Integer, String]
+    return read(var t.m, var into, max: min(max, t.most))
+
+test "streams compress and decompress in small pieces"
+    let data := sample(300000)
+    for format in [ZlibFormat.Zlib, ZlibFormat.Gzip, ZlibFormat.Raw] do
+        var source := Trickle(m: memoryStream(data), most: 777)
+        var d := deflating(memoryStream(), 9, format)
+        assert copy(var source, var d, pieceSize: 500) = Ok(300000)
+        assert finish(var d).isOk()
+        let packed := take(var d.target)
+        assert decompress(packed, format) = Ok(data)
+        var z := inflating(Trickle(m: memoryStream(packed), most: 100), format)
+        var back := memoryStream()
+        assert copy(var z, var back, pieceSize: 333) = Ok(300000)
+        assert contents(back) = data
+
+test "a file goes through a compressing stream and back"
+    let dir := tempDir().get()
+    let data := sample(200000)
+    var plain := create("{dir}/plain").get()
+    assert write(var plain, data).isOk() and close(plain).isOk()
+    var source := open("{dir}/plain").get()
+    var d := deflating(create("{dir}/packed.gz").get(), format: ZlibFormat.Gzip)
+    assert copy(var source, var d) = Ok(200000)
+    assert finish(var d).isOk() and close(d.target).isOk()
+    assert readGzip("{dir}/packed.gz") = Ok(data)
+    var z := inflating(open("{dir}/packed.gz").get())
+    assert readToEnd(var z) = Ok(data)
+    assert removeTree(dir).isOk()
+
+test "a decompressing stream fails on data that ends early, or is too large"
+    let packed := compress(sample(100000))
+    var short := inflating(memoryStream(cut(packed, 0, length(packed) - 5)))
+    assert readToEnd(var short) = Err("the compressed data ends early")
+    var bomb := inflating(memoryStream(packed), maxSize: 1000)
+    assert readToEnd(var bomb) = Err("the data decompresses to more than 1000 bytes")
