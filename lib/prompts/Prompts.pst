@@ -17,13 +17,16 @@ unit Prompts
   with the arrows (Ctrl-P, Ctrl-N), Page Up and Down, Home and End; text typed filters
   it (case ignored), Backspace and Ctrl-U take the filter back. In `chooseSeveral`
   Space ticks the current option, Tab ticks it and moves down, Ctrl-A ticks all those
-  shown (or unticks them when all are). A list longer than the screen scrolls.
+  shown (or unticks them when all are). A list longer than the screen scrolls. A
+  disabled option shows dimmed with the reason after it: `choose` doesn't take it, and
+  in `chooseSeveral` it keeps the tick it started with.
 
   When standard input isn't a terminal, a question reads a line, so a script can
   answer: an empty line takes the default; `choose` takes an option's text or its
-  number from 1; `chooseSeveral` takes them separated by commas (an empty line: none);
-  `confirm` takes `y`, `yes`, `n` or `no`. An answer refused is said on standard error
-  and the question asked again.
+  number from 1; `chooseSeveral` takes them separated by commas (an empty line keeps
+  those ticked at the start, `none` unticks them); `confirm` takes `y`, `yes`, `n` or
+  `no`. An answer refused (a disabled option named, with its reason) is said on
+  standard error and the question asked again.
 
   `ask`, `askSecret`, `choose`, `chooseSeveral` and `confirm` wait for the answer. A
   program that has other things to wait on makes the question with `asking`,
@@ -64,9 +67,12 @@ type
         column: Integer
 
     { A list to choose from: the options that the filter lets through, the current one
-      among them, the first one on the screen, and which options are ticked. }
+      among them, the first one on the screen, which options are ticked, and which can't
+      be picked or have their tick changed. }
     Choices = record
         options: List[String]
+        { The indexes of the options that can't be picked, with why. }
+        disabled: Map[Integer, String]
         filter: String
         { Indexes in `options` of those that contain the filter. }
         shown: List[Integer]
@@ -202,11 +208,20 @@ function lineView(e: LineEdit, width: Integer): LineView
 
 { --------------------------------------------------------------------- the lists }
 
-function choiceList(options: List[String]): Choices
-    var c := Choices(options: options, filter: "", shown: [], current: 0, top: 0, ticked: [])
-    for _ in options do
-        add(var c.ticked, false)
+{ A list of `options`, those at `ticked` ticked, those in `disabled` not to be picked. }
+function choiceList(
+    options: List[String],
+    ticked: List[Integer] := [],
+    disabled: Map[Integer, String] := [:],
+): Choices
+    var c := Choices(options: options, disabled: disabled, filter: "", shown: [], current: 0, top: 0, ticked: [])
+    for i := 0 to length(options) - 1 do
+        add(var c.ticked, i in ticked)
     return filtered(c, "")
+
+{ Whether the option at `i` can be picked, its tick changed. }
+function enabled(c: Choices, i: Integer): Boolean
+    return not (i in c.disabled)
 
 { `c` with the filter `filter`: the options that contain it, case ignored, with the
   first of them current. }
@@ -244,20 +259,25 @@ function scrolled(c: Choices, height: Integer): Choices
     c.top := max(min(c.top, length(c.shown) - h), 0)
     return c
 
-{ `c` with the current option ticked if it wasn't, unticked if it was. }
+{ `c` with the current option ticked if it wasn't, unticked if it was; a disabled one
+  stays as it is. }
 function toggled(c: Choices): Choices
     if c.current < length(c.shown) then
         let i := c.shown[c.current]
-        c.ticked[i] := not c.ticked[i]
+        if enabled(c, i) then
+            c.ticked[i] := not c.ticked[i]
     return c
 
-{ `c` with all options shown ticked, or all unticked if they all were. }
+{ `c` with all options shown that aren't disabled ticked, or all unticked if they all
+  were. }
 function toggledAll(c: Choices): Choices
     var all := true
     for i in c.shown do
-        all := all and c.ticked[i]
+        if enabled(c, i) then
+            all := all and c.ticked[i]
     for i in c.shown do
-        c.ticked[i] := not all
+        if enabled(c, i) then
+            c.ticked[i] := not all
     return c
 
 { The indexes of the ticked options, in order. }
@@ -282,9 +302,9 @@ function pickOne(options: List[String], line: String): Result[Integer, String]
 
 { The options `line` names, separated by commas. An option with commas in its text
   is named by that text: the most parts that together are an option's text count as
-  one. }
+  one. `none` names none, unless an option is called that. }
 function pickSeveral(options: List[String], line: String): Result[List[Integer], String]
-    if trim(line) = "" then
+    if trim(line) = "" or (lowerCase(trim(line)) = "none" and pickOne(options, line).isErr()) then
         return Ok([])
     let parts := split(line, separator: ",")
     var out: List[Integer] := []
@@ -303,6 +323,33 @@ function pickSeveral(options: List[String], line: String): Result[List[Integer],
         if not (picked in out) then
             add(var out, picked)
         i := stop
+    sort(var out)
+    return Ok(out)
+
+{ Why the option at `i` can't be picked. }
+function refusal(c: Choices, i: Integer, why: String): String
+    return "\"{trim(c.options[i])}\" can't be picked: {why}"
+
+{ The option of `c` that `line` names, refused if it is disabled. }
+function pickEnabled(c: Choices, line: String): Result[Integer, String]
+    let i := try pickOne(c.options, line)
+    if c.disabled.get(i) is Some(why) then
+        return Err(refusal(c, i, why))
+    return Ok(i)
+
+{ The options of `c` ticked after the answer `line`: an empty line keeps those ticked
+  now, else the options it names are. A disabled option keeps its tick: naming one that
+  isn't ticked is refused, and one that is stays ticked, named or not. }
+function pickTicked(c: Choices, line: String): Result[List[Integer], String]
+    if trim(line) = "" then
+        return Ok(tickedIndexes(c))
+    var out := try pickSeveral(c.options, line)
+    for i in out do
+        if c.disabled.get(i) is Some(why) and not c.ticked[i] then
+            return Err(refusal(c, i, why))
+    for i in tickedIndexes(c) do
+        if not enabled(c, i) and not (i in out) then
+            add(var out, i)
     sort(var out)
     return Ok(out)
 
@@ -406,11 +453,16 @@ function frame(p: ref Prompt, screen: Size): Frame
             for k := c.top to min(c.top + height, shown) - 1 do
                 let i := c.shown[k]
                 let current := k = c.current
-                let look := if current then style().foreground(BasicColor.Cyan) else style()
+                let why := c.disabled.get(i)
+                var look := if current then style().foreground(BasicColor.Cyan) else style()
+                if why.isSome() then
+                    look := look.dim()
                 var line := [span(if current then "> " else "  ", look)]
                 if p.kind = Kind.Several then
                     add(var line, span(if c.ticked[i] then "[x] " else "[ ] ", look))
                 add(var line, span(c.options[i], look))
+                if why is Some(w) then
+                    add(var line, span(" ({w})", dim))
                 add(var f.lines, line)
             if shown = 0 then
                 add(var f.lines, [span("  nothing matches", dim)])
@@ -544,7 +596,7 @@ procedure listKey(p: ref Prompt, k: Key)
             if several then
                 p.picked := Some(tickedIndexes(p.list))
                 finish(p)
-            else if length(p.list.shown) > 0 then
+            else if length(p.list.shown) > 0 and enabled(p.list, p.list.shown[p.list.current]) then
                 p.picked := Some([p.list.shown[p.list.current]])
                 finish(p)
         Escape:
@@ -627,10 +679,16 @@ procedure askLine(p: ref Prompt)
         Secret:
             writeErr("? {p.question} ")
         One, Several:
+            let c := p.list
             if p.problem = "" then
-                for i := 0 to length(p.list.options) - 1 do
-                    writeErr("  {i + 1}) {p.list.options[i]}\n")
-            writeErr("? {p.question} ")
+                for i := 0 to length(c.options) - 1 do
+                    let why := if c.disabled.get(i) is Some(w) then " ({w})" else ""
+                    writeErr("  {i + 1}) {c.options[i]}{why}\n")
+            let start := tickedIndexes(c)
+            if p.kind = Kind.Several and length(start) > 0 then
+                writeErr("? {p.question} [{join(for i in start do c.options[i], separator: ", ")}] ")
+            else
+                writeErr("? {p.question} ")
         YesNo:
             writeErr("? {p.question} {yesNoHint(p.yesNoDefault)} ")
 
@@ -647,7 +705,7 @@ procedure answerLine(p: ref Prompt, line: String)
                 return
             writeErr("\n")
         One:
-            case pickOne(p.list.options, line) of
+            case pickEnabled(p.list, line) of
                 Ok(i):
                     p.picked := Some([i])
                     p.problem := ""
@@ -657,7 +715,7 @@ procedure answerLine(p: ref Prompt, line: String)
                     p.problem := e
                     writeErr("\n")
         Several:
-            case pickSeveral(p.list.options, line) of
+            case pickTicked(p.list, line) of
                 Ok(xs):
                     p.picked := Some(xs)
                     p.problem := ""
@@ -693,6 +751,8 @@ function started(
     yesNoDefault: Option[Boolean],
     check: Check,
     options: List[String],
+    ticked: List[Integer] := [],
+    disabled: Map[Integer, String] := [:],
 ): ref Prompt
     let p := new(Prompt(
         kind: kind,
@@ -701,7 +761,7 @@ function started(
         yesNoDefault: yesNoDefault,
         check: check,
         line: lineEdit(""),
-        list: choiceList(options),
+        list: choiceList(options, ticked: ticked, disabled: disabled),
         problem: "",
         raw: None,
         drawnRow: 0,
@@ -726,13 +786,48 @@ export function asking(question: String, default: String := "", check: Check := 
 export function askingSecret(question: String, check: Check := anything): ref Prompt
     return started(Kind.Secret, question, default: "", yesNoDefault: None, check: check, options: [])
 
-{ Asks for one of `options`. See `choose`. }
-export function choosing(question: String, options: List[String]): ref Prompt
-    return started(Kind.One, question, default: "", yesNoDefault: None, check: anything, options: options)
+{ Whether every index in `indexes` and every key of `disabled` is an index in `options`. }
+function indexesIn(options: List[String], indexes: List[Integer], disabled: Map[Integer, String]): Boolean
+    for i in indexes do
+        if i < 0 or i >= length(options) then
+            return false
+    for i, _ in disabled do
+        if i < 0 or i >= length(options) then
+            return false
+    return true
 
-{ Asks for any number of `options`. See `chooseSeveral`. }
-export function choosingSeveral(question: String, options: List[String]): ref Prompt
-    return started(Kind.Several, question, default: "", yesNoDefault: None, check: anything, options: options)
+{ Asks for one of `options`, not one of those in `disabled`. See `choose`. }
+export function choosing(question: String, options: List[String], disabled: Map[Integer, String] := [:]): ref Prompt
+    requires indexesIn(options, indexes: [], disabled: disabled)
+    return started(
+        Kind.One,
+        question,
+        default: "",
+        yesNoDefault: None,
+        check: anything,
+        options: options,
+        disabled: disabled,
+    )
+
+{ Asks for any number of `options`, those at `ticked` ticked at the start, those in
+  `disabled` keeping their tick. See `chooseSeveral`. }
+export function choosingSeveral(
+    question: String,
+    options: List[String],
+    ticked: List[Integer] := [],
+    disabled: Map[Integer, String] := [:],
+): ref Prompt
+    requires indexesIn(options, indexes: ticked, disabled: disabled)
+    return started(
+        Kind.Several,
+        question,
+        default: "",
+        yesNoDefault: None,
+        check: anything,
+        options: options,
+        ticked: ticked,
+        disabled: disabled,
+    )
 
 { Asks yes or no; Enter alone is `default` if there is one. See `confirm`. }
 export function confirming(question: String, default: Option[Boolean] := None): ref Prompt
@@ -821,15 +916,24 @@ export function askSecret(question: String, check: Check := anything): Option[St
     await(p)
     return answer(p)
 
-{ The index of the one of `options` chosen. }
-export function choose(question: String, options: List[String]): Option[Integer]
-    let p := choosing(question, options: options)
+{ The index of the one of `options` chosen. An option whose index is a key of
+  `disabled` shows dimmed with the reason it maps to, and can't be chosen. }
+export function choose(question: String, options: List[String], disabled: Map[Integer, String] := [:]): Option[Integer]
+    let p := choosing(question, options: options, disabled: disabled)
     await(p)
     return choice(p)
 
-{ The indexes of those of `options` ticked, in order; possibly none. }
-export function chooseSeveral(question: String, options: List[String]): Option[List[Integer]]
-    let p := choosingSeveral(question, options: options)
+{ The indexes of those of `options` ticked, in order; possibly none. Those at `ticked`
+  are ticked at the start: off a terminal an empty line keeps them, and `none` unticks
+  all. An option whose index is a key of `disabled` shows dimmed with the reason it maps
+  to, and keeps the tick it starts with. }
+export function chooseSeveral(
+    question: String,
+    options: List[String],
+    ticked: List[Integer] := [],
+    disabled: Map[Integer, String] := [:],
+): Option[List[Integer]]
+    let p := choosingSeveral(question, options: options, ticked: ticked, disabled: disabled)
     await(p)
     return choices(p)
 
@@ -855,7 +959,12 @@ function keysOf(s: String): List[Key]
     return keys
 
 { A question not yet asked, for the tests. }
-function unasked(kind: Kind, options: List[String] := []): ref Prompt
+function unasked(
+    kind: Kind,
+    options: List[String] := [],
+    ticked: List[Integer] := [],
+    disabled: Map[Integer, String] := [:],
+): ref Prompt
     return new(Prompt(
         kind: kind,
         question: "Q",
@@ -863,7 +972,7 @@ function unasked(kind: Kind, options: List[String] := []): ref Prompt
         yesNoDefault: None,
         check: anything,
         line: lineEdit(""),
-        list: choiceList(options),
+        list: choiceList(options, ticked: ticked, disabled: disabled),
         problem: "",
         raw: None,
         drawnRow: 0,
@@ -1111,3 +1220,63 @@ test "yes or no"
     let r := unasked(Kind.YesNo)
     yesNoKey(r, Control('c'))
     assert finished(r) and confirmed(r).isNone()
+
+test "options ticked at the start, and disabled ones keep their tick"
+    var c := choiceList(["a", "b", "c", "d"], ticked: [0, 2], disabled: [2: "locked", 3: "read only"])
+    assert tickedIndexes(c) = [0, 2]
+    c := toggled(moved(c, by: 2, round: false))
+    assert tickedIndexes(c) = [0, 2]
+    c := toggled(moved(c, by: 1, round: false))
+    assert tickedIndexes(c) = [0, 2]
+    { Ctrl-A ticks the enabled ones, then unticks them; the disabled keep theirs. }
+    c := toggledAll(c)
+    assert tickedIndexes(c) = [0, 1, 2]
+    c := toggledAll(c)
+    assert tickedIndexes(c) = [2]
+    { Only disabled options shown: nothing to tick. }
+    assert tickedIndexes(toggledAll(filtered(c, "d"))) = [2]
+
+test "a disabled option's frame, and Enter on it"
+    let screen := Size(columns: 40, rows: 10)
+    let p := unasked(
+        Kind.Several,
+        options: ["red", "green", "blue"],
+        ticked: [1],
+        disabled: [1: "always on", 2: "no ink"],
+    )
+    assert plain(frame(p, screen), width: 39) = [
+        "? Q (Space ticks, Enter ends; type to f",
+        "> [ ] red",
+        "  [x] green (always on)",
+        "  [ ] blue (no ink)",
+    ]
+    listKey(p, End)
+    listKey(p, Character(' '))
+    listKey(p, Control('a'))
+    listKey(p, Enter)
+    assert choices(p) = Some([0, 1])
+    let q := unasked(Kind.One, options: ["red", "green"], disabled: [0: "sold out"])
+    assert plain(frame(q, screen), width: 39)[1] = "> red (sold out)"
+    listKey(q, Enter)
+    assert not finished(q)
+    listKey(q, ArrowDown)
+    listKey(q, Enter)
+    assert choice(q) = Some(1)
+
+test "answers on a line with ticked and disabled options"
+    let c := choiceList(
+        ["red", "green", "blue", "none, really"],
+        ticked: [0, 1],
+        disabled: [1: "always on", 2: "no ink"],
+    )
+    assert pickTicked(c, "") = Ok([0, 1])
+    assert pickTicked(c, "none") = Ok([1])
+    assert pickTicked(c, "none, really") = Ok([1, 3])
+    assert pickTicked(c, "4") = Ok([1, 3])
+    assert pickTicked(c, "green, red") = Ok([0, 1])
+    assert pickTicked(c, "red, blue") = Err("\"blue\" can't be picked: no ink")
+    assert pickTicked(c, "plum").isErr()
+    assert pickEnabled(c, "green") = Err("\"green\" can't be picked: always on")
+    assert pickEnabled(c, "1") = Ok(0)
+    { `none` names an option called that. }
+    assert pickSeveral(["none", "some"], "none") = Ok([0]) and pickSeveral(["some"], " None ") = Ok([])

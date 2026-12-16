@@ -774,7 +774,63 @@ is handled instead), and how it relates to `Result[Done, E]` values that are sto
 passed on. Pascal has no precedent: its procedures fail by raising exceptions, which
 Pasthon doesn't have (SPEC §1, item 2).
 
+### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
+
+code generator · speed · reported 2026-12-16, from #93's measurement for Beeldvangst's port
+
+Beeldvangst hashes videos of several gigabytes (#93). `Hashes.sha256Hex` of 50 MB takes
+4.28 s in a release build; `sha256sum` takes 0.17 s (it uses the CPU's SHA instructions;
+OpenSSL without them is about 0.3 s). The profile: 46% in `rotr32`, a one-line function
+called six times per round, 41% in `sha256Block`. What costs is the call: a function of
+one expression is called, with its frame, where C inlines it. The same holds for every
+small helper in the standard units. For #183's IR: inlining small non-recursive
+functions in release builds; `sha256Block` should then be within a few times of C.
+
+### #192 A program can't say where its shared libraries are
+
+tooling · request · 2026-12-16, from the Beeldvangst port
+
+A library named in `external "libtdjson.so"` is found only on the loader's own path.
+A library that no distribution packages (TDLib must be built by its user) then needs
+`LD_LIBRARY_PATH` at every start, a file in `/etc/ld.so.conf.d`, or a copy in
+`/usr/local/lib`. Asked for: a way to give the built program a run path, such as
+`$ORIGIN/../lib`, on the `external` block or as an option of `pst build`.
+
 ## Closed
+
+### #191 `chooseSeveral` can't start with options ticked, or show one that can't be picked
+
+library · request · 2026-12-16, from the Beeldvangst port
+
+Beeldvangst's channel picker shows every channel with the ones that are switched on
+already ticked, and the ones that forbid saving greyed out with the reason (Python's
+`questionary.checkbox` with `checked` and `disabled`). `Prompts.chooseSeveral` and
+`choosingSeveral` take only the options' texts, so every list starts with nothing ticked.
+The port works around it: it writes `[on]` in the option's text and reads the picked
+ones as "switch these over", which is harder to follow than ticks that show the state.
+
+Asked for: `chooseSeveral(question, options:, ticked: List[Integer] := [], disabled:
+Map[Integer, String] := [:])` or the like: the indexes ticked at the start, and options
+shown dimmed with a reason that Space doesn't tick. Off a terminal an empty line would
+then keep what was ticked.
+
+Done 2026-12-16: `chooseSeveral(question, options:, ticked: List[Integer] := [],
+disabled: Map[Integer, String] := [:])`, and `choosingSeveral` the same; `choose` and
+`choosing` take `disabled` too. `ticked` holds the indexes ticked at the start; a key of
+`disabled` is an option's index, its value the reason. A disabled option shows dimmed
+with its reason after it, `  [ ] blue (no ink)`, wherever the cursor is, so the list
+says why at a glance; the cursor can rest on it. In `chooseSeveral` it keeps the tick it
+starts with: Space, Tab and Ctrl-A (which ticks or unticks only the enabled options
+shown) leave it, so a ticked disabled option is one that is on and stays on. In
+`choose`, Enter on it does nothing. Off a terminal the list shows `4) dark, deep purple
+(out of stock)` and the question shows the start ticks as a line's default, `?
+Channels? [red, green]`; an empty line keeps them, `none` unticks all (unless an option
+is called that), and naming a disabled option that isn't ticked is refused with its
+reason, `"blue" can't be picked: no ink`, and asked again; a ticked one stays ticked,
+named or not. Beeldvangst's picker: `chooseSeveral("Channels", options: names, ticked:
+on, disabled: [3: "forbids saving"])`. Parameters rather than a record per option:
+existing calls keep their `List[String]`, `choose` shares `disabled`, and `ticked` means
+nothing to `choose`.
 
 ### #186 Gtk: a placeholder on `textArea`
 
@@ -825,45 +881,6 @@ tag while the user browses; it takes a day on Commit (a double click) for now. A
 for: Change only when a day is clicked, or an event of its own for moving to another
 month or year.
 
-### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
-
-code generator · speed · reported 2026-12-16, from #93's measurement for Beeldvangst's port
-
-Beeldvangst hashes videos of several gigabytes (#93). `Hashes.sha256Hex` of 50 MB takes
-4.28 s in a release build; `sha256sum` takes 0.17 s (it uses the CPU's SHA instructions;
-OpenSSL without them is about 0.3 s). The profile: 46% in `rotr32`, a one-line function
-called six times per round, 41% in `sha256Block`. What costs is the call: a function of
-one expression is called, with its frame, where C inlines it. The same holds for every
-small helper in the standard units. For #183's IR: inlining small non-recursive
-functions in release builds; `sha256Block` should then be within a few times of C.
-
-### #191 `chooseSeveral` can't start with options ticked, or show one that can't be picked
-
-library · request · 2026-12-16, from the Beeldvangst port
-
-Beeldvangst's channel picker shows every channel with the ones that are switched on
-already ticked, and the ones that forbid saving greyed out with the reason (Python's
-`questionary.checkbox` with `checked` and `disabled`). `Prompts.chooseSeveral` and
-`choosingSeveral` take only the options' texts, so every list starts with nothing ticked.
-The port works around it: it writes `[on]` in the option's text and reads the picked
-ones as "switch these over", which is harder to follow than ticks that show the state.
-
-Asked for: `chooseSeveral(question, options:, ticked: List[Integer] := [], disabled:
-Map[Integer, String] := [:])` or the like: the indexes ticked at the start, and options
-shown dimmed with a reason that Space doesn't tick. Off a terminal an empty line would
-then keep what was ticked.
-
-### #192 A program can't say where its shared libraries are
-
-tooling · request · 2026-12-16, from the Beeldvangst port
-
-A library named in `external "libtdjson.so"` is found only on the loader's own path.
-A library that no distribution packages (TDLib must be built by its user) then needs
-`LD_LIBRARY_PATH` at every start, a file in `/etc/ld.so.conf.d`, or a copy in
-`/usr/local/lib`. Asked for: a way to give the built program a run path, such as
-`$ORIGIN/../lib`, on the `external` block or as an option of `pst build`.
-
-## Closed
 Done 2026-12-16: a `calendar` gives `Change` only when the user picks a day: a click in
 its grid of days or Space, also on a day of the month before or after, which it then
 shows. Moving to another month or year (the arrows, an arrow held down, Ctrl with the
