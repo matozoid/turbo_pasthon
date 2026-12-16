@@ -1,64 +1,29 @@
 unit Zlib
 
-{ Compression on zlib (`libz.so.1`): deflate and inflate in the zlib, gzip and raw
-  formats, in one call (`compress`, `decompress`) or in parts for large data (a
-  `Deflater` or an `Inflater`, fed with `update` and ended with `finish`), gzip files
-  (`readGzip`, `writeGzip`, or `openGzip` and `createGzip` to read and write them in
-  parts), and as streams of `Streams`: a `Deflating` compresses what is written to it
-  into another `OutStream`, an `Inflating` gives what it reads from an `InStream`
-  decompressed. The CRC-32 and Adler-32 checks are in `Hashes`. Decompression can be given a
-  largest size, so that a small input that unpacks to gigabytes (a "zip bomb") gives an
-  `Err` instead of using up the memory. `Deflater`, `Inflater`, `GzReader` and `GzWriter` are
-  resource records (SPEC §11.1): what zlib holds for them is freed when the last
-  reference goes. }
+{ Compression in the deflate format (RFC 1951), written in Pasthon: deflate and inflate in
+  the zlib (RFC 1950), gzip (RFC 1952) and raw formats, in one call (`compress`,
+  `decompress`) or in parts for large data (a `Deflater` or an `Inflater`, fed with
+  `update` and ended with `finish`), gzip files (`readGzip`, `writeGzip`, or `openGzip`
+  and `createGzip` to read and write them in parts), and as streams of `Streams`: a
+  `Deflating` compresses what is written to it into another `OutStream`, an `Inflating`
+  gives what it reads from an `InStream` decompressed. The CRC-32 and Adler-32 checks of
+  whole data are in `Hashes`. Decompression can be given a largest size, so that a small
+  input that unpacks to gigabytes (a "zip bomb") gives an `Err` instead of using up the
+  memory. A `GzWriter` is a resource record (SPEC §11.1): one that isn't closed is ended
+  and closed when the last reference goes.
 
-uses C, LibC, Files, Paths, Streams
+  Deflate data is a series of blocks (RFC 1951 §3.2.3), each stored, or Huffman coded
+  with the fixed codes or with codes of its own. A Huffman coded block holds literal
+  bytes and back references: a length and a distance, which times bytes of the last
+  32 KiB. Inflating decodes the codes with tables indexed by the next bits of the input.
+  Deflating finds back references with hash chains (RFC 1951 §4): each position is
+  filed under a hash of its next three bytes, so the earlier positions starting with
+  the same three bytes are a chain to search; the higher the level, the longer the
+  chains searched, and from level 4 a match is only taken when the next position
+  doesn't start a longer one ("lazy matching"). Each block is written in whichever form
+  is smallest. }
 
-external "libz.so.1"
-    type
-        { zlib's `z_stream` on x86-64: 112 bytes. }
-        ZStream = record
-            nextIn: Ptr[Byte]
-            availIn: CUInt
-            totalIn: UInt64
-            nextOut: Ptr[Byte]
-            availOut: CUInt
-            totalOut: UInt64
-            msg: CString
-            state: Pointer
-            zalloc: Pointer
-            zfree: Pointer
-            opaque: Pointer
-            dataType: CInt
-            adler: UInt64
-            reserved: UInt64
-    function zlibVersion(): CString
-    function deflateInit2(
-        strm: Ptr[ZStream],
-        level,
-        method,
-        windowBits,
-        memLevel,
-        strategy: CInt,
-        version: CString,
-        size: CInt,
-    ): CInt name "deflateInit2_"
-    function zDeflate(strm: Ptr[ZStream], flush: CInt): CInt name "deflate"
-    function deflateEnd(strm: Ptr[ZStream]): CInt
-    function inflateInit2(
-        strm: Ptr[ZStream],
-        windowBits: CInt,
-        version: CString,
-        size: CInt,
-    ): CInt name "inflateInit2_"
-    function zInflate(strm: Ptr[ZStream], flush: CInt): CInt name "inflate"
-    function inflateEnd(strm: Ptr[ZStream]): CInt
-    function inflateReset(strm: Ptr[ZStream]): CInt
-    function gzopen(path: CString, mode: CString): Pointer
-    function gzread(file: Pointer, buf: Pointer, len: CUInt): CInt
-    function gzwrite(file: Pointer, buf: Pointer, len: CUInt): CInt
-    function gzclose(file: Pointer): CInt
-    function gzerror(file: Pointer, errnum: Ptr[CInt]): CString
+uses Files, Paths, Streams
 
 type
     { How compressed data is wrapped. `Zlib` (RFC 1950) has a small header and an
@@ -67,14 +32,73 @@ type
       decompresses: it reads `Zlib` or `Gzip`, whichever the data is. }
     export ZlibFormat = (Zlib, Gzip, Raw, Detect)
 
+    { Where an inflater is in its data: in a header, before a block, in a stored block,
+      in a Huffman coded block, in the trailer, or past the end. }
+    Mode = (Header, Blocks, Stored, Codes, Trailer, Done)
+
+    { Bits read from the start of a list of bytes, as deflate packs them: the first bit
+      is the lowest of the first byte. `bits` holds `count` bits read ahead. }
+    BitReader = record
+        input: List[Byte]
+        at: Integer
+        bits: Integer
+        count: Integer
+
+    { Bits written to a list of bytes, the first in the lowest bit. `bits` holds the
+      `count` bits not in `out` yet. }
+    BitWriter = record
+        out: List[Byte]
+        bits: Integer
+        count: Integer
+
     { Compresses data given in parts. }
     export Deflater = record
-        strm: Ptr[ZStream]
         finished: Boolean
+        level: Integer
+        format: ZlibFormat
+        { How hard to look for matches: the chain is searched at most `chain` deep, a
+          quarter of that once a match of `good` bytes is in hand, and a match of
+          `nice` bytes ends the search. With `lazy`, the next position is searched too
+          while the match is shorter than `lazyBelow`; without, the positions inside
+          a match are filed only if it is at most `lazyBelow` long. }
+        chain: Integer
+        good: Integer
+        nice: Integer
+        lazyBelow: Integer
+        lazy: Boolean
+        started: Boolean
+        { The data from position `base` on: the last 32 KiB looked at, the bytes of the
+          block being gathered, and those not looked at yet. Positions count from the
+          start of the data. }
+        data: List[Byte]
+        base: Integer
+        { The next position to look at. }
+        pos: Integer
+        { The end of the bytes the gathered symbols stand for. }
+        done: Integer
+        { Where the block being gathered starts. }
+        blockStart: Integer
+        { The last position filed under each hash, and for each position (modulo 32 KiB)
+          the one before it under its hash; -1 for none. }
+        head: List[Integer]
+        prev: List[Integer]
+        { The symbols of the block, `count` of them: a literal byte, or a match as
+          `distance shl 9 or length`. }
+        symbols: List[Integer]
+        count: Integer
+        { Lazy matching: whether the byte before `pos` waits to be written, and the
+          match found there. }
+        waiting: Boolean
+        prevLength: Integer
+        prevStart: Integer
+        writer: BitWriter
+        { The check of the data so far: Adler-32 as `b shl 16 or a`, or the CRC-32
+          register; and its size. }
+        sum: Integer
+        size: Integer
 
     { Decompresses data given in parts. }
     export Inflater = record
-        strm: Ptr[ZStream]
         format: ZlibFormat
         maxSize: Integer
         { The bytes given so far. }
@@ -83,6 +107,32 @@ type
         ended: Boolean
         { The first error, which every later call gives too; "" while there is none. }
         failure: String
+        { For a gzip file: data after a member that doesn't start another is left out,
+          as `gunzip` leaves it. }
+        garbageEnds: Boolean
+        { Whether such data came, and all that follows is left out. }
+        ignoring: Boolean
+        { The format of the member being read: `Zlib`, `Gzip` or `Raw`; `Detect` until
+          its header is read. }
+        member: ZlibFormat
+        mode: Mode
+        { Whether the block being read is the last of the member. }
+        last: Boolean
+        { The bytes of the stored block still to copy. }
+        left: Integer
+        { The input not read yet, from `reader.at`, and the bits read ahead. }
+        reader: BitReader
+        { The last 32 KiB of the member's data, which back references reach into. }
+        history: List[Byte]
+        { Where the member's data starts in the output of this call. }
+        floor: Integer
+        { The decoding tables of the block: its own, or the fixed ones. }
+        fixed: Boolean
+        lit: List[Integer]
+        dist: List[Integer]
+        { The check of the member's data so far, as in `Deflater`, and its size. }
+        sum: Integer
+        size: Integer
 
     { A compressor in front of an `OutStream`: what is written to it goes to `target`
       compressed, and `finish` ends the compressed data there. An `OutStream` itself. }
@@ -105,250 +155,1378 @@ type
 
     { A gzip file being read. }
     export GzReader = record
-        file: Pointer
+        file: ref File
+        path: Path
+        inflater: ref Inflater
+        { Whether the file is gzip, which its first two bytes say; a file that isn't is
+          read as it is. }
+        plain: Boolean
+        started: Boolean
+        piece: List[Byte]
+        { Decompressed bytes, given up to `at`. }
+        pending: List[Byte]
+        at: Integer
+        drained: Boolean
 
     { A gzip file being written; `close` ends it. }
     export GzWriter = record
-        file: Pointer
+        file: ref File
+        path: Path
+        deflater: ref Deflater
+        closed: Boolean
 
 const
-    NoFlush = CInt(0)
-    Finish = CInt(4)
-    StreamEnd = CInt(1)
-    BufError = CInt(-5)
     ChunkSize = 65536
-    { What `update` gives for the data past the end of a stream that isn't gzip. }
-    Trailing = CInt(-100)
-    { What `update` gives when the output grows past the largest size. }
-    TooLarge = CInt(-101)
+    { What back references reach: 32 KiB, and lengths of 3 to 258 bytes. }
+    WindowSize = 32768
+    WindowMask = $7FFF
+    MinMatch = 3
+    MaxMatch = 258
+    { A 3-byte match farther back than this costs more than its three literals. }
+    TooFar = 4096
+    { The largest stored block. }
+    MaxStored = 65535
+    { The symbols gathered into one block. }
+    MaxSymbols = 16384
+    HashMask = $7FFF
+    HashTimes = 2654435761
+    Mask32 = $FFFFFFFF
+    AdlerMod = 65521
 
-unsafe procedure destroy(var d: Deflater)
-    _ := deflateEnd(d.strm)
-    free(cast[Pointer](d.strm))
+    { The kinds of entries in a decoding table. An entry is `value shl 16 or extra shl
+      12 or kind shl 8 or bits`: `bits` is the length of the code, `extra` the number of
+      extra bits after it. A `Link` entry's value is where its subtable starts, `extra`
+      the subtable's index bits and `bits` the root's. An `Invalid` entry's `bits` is
+      the number of bits that make it invalid. }
+    Literal = 0
+    EndOfBlock = 1
+    Base = 2
+    Link = 3
+    Invalid = 4
+    { The bits that index the root tables of literals and lengths, and of distances. }
+    LitRoot = 10
+    DistRoot = 8
 
-unsafe procedure destroy(var i: Inflater)
-    _ := inflateEnd(i.strm)
-    free(cast[Pointer](i.strm))
+    { What a step of inflating ends in: go on, more input is needed, the member ended,
+      the data is invalid (the message is the inflater's `failure`), or the output
+      passed the largest size. }
+    Going = 0
+    NeedInput = 1
+    MemberEnd = 2
+    Failed = 3
+    TooLarge = 4
 
-procedure destroy(var r: GzReader)
-    if not isNull(r.file) then
-        _ := gzclose(r.file)
+    { RFC 1951 §3.2.5: the lengths of symbols 257 to 285 and the distances of codes 0 to
+      29, each a base and a number of extra bits. }
+    LengthBase = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227,
+        258,
+    ]
+    LengthExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    DistBase = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097,
+        6145, 8193, 12289, 16385, 24577,
+    ]
+    DistExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+    { RFC 1951 §3.2.7: the order in which a block gives the code lengths of its code
+      length alphabet. }
+    CodeLengthOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
-procedure destroy(var w: GzWriter)
-    if not isNull(w.file) then
-        _ := gzclose(w.file)
+    { The entries (without their bits) of each alphabet's symbols. }
+    LitInfo = litInfo()
+    DistInfo = distInfo()
+    CodeLengthInfo = codeLengthInfo()
+    { RFC 1951 §3.2.6: the fixed codes' lengths, and their decoding tables. }
+    FixedLitLengths = fixedLitLengths()
+    FixedDistLengths = fixedDistLengths()
+    FixedLit = fixedTable(FixedLitLengths, LitInfo, LitRoot)
+    FixedDist = fixedTable(FixedDistLengths, DistInfo, DistRoot)
+    { For deflating: the index in `LengthBase` of each length 0 to 258, and the
+      distance code of distances 1 to 256 (at `d - 1`) and of the larger ones (at
+      `256 + (d - 1) shr 7`). }
+    LengthCode = lengthCodes()
+    DistCode = distCodes()
+    CrcTable = crcTable()
 
-function windowBits(format: ZlibFormat): CInt
-    return case format of
-        Zlib: CInt(15)
-        Gzip: CInt(31)
-        Raw: CInt(-15)
-        Detect: CInt(47)
+    { The settings of levels 0 to 9: `good`, `lazyBelow`, `nice` and `chain` of
+      `Deflater`; levels 1 to 3 don't match lazily. }
+    LevelGood = [0, 4, 4, 4, 4, 8, 8, 8, 32, 32]
+    LevelLazy = [0, 4, 5, 6, 4, 16, 16, 32, 128, 258]
+    LevelNice = [0, 8, 16, 32, 16, 32, 128, 128, 258, 258]
+    LevelChain = [0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096]
 
-{ `data` in memory from `malloc`, for C to read; at least one byte, so never null. }
-unsafe function buffer(data: List[Byte]): Ptr[Byte]
-    let n := length(data)
-    let p := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
-    assert not isNull(p), "out of memory"
-    for i := 0 to n - 1 do
-        deref(p + i) := data[i]
-    return p
+    { What `update` says about data past the end of a stream that isn't gzip. }
+    TrailingMessage = "there is data after the end of the compressed data"
+    ShortMessage = "the compressed data ends early"
 
-{ Adds the `count` bytes at `p` to `out`. }
-unsafe procedure append(var out: List[Byte], p: Ptr[Byte], count: Integer)
-    append(var out, ys: bytesFromC(cast[Pointer](p), count))
+{ ------------------------------------------------------------------ tables }
 
-{ A cleared `z_stream` in memory that doesn't move, as zlib requires. }
-unsafe function newStream(): Ptr[ZStream]
-    let s := cast[Ptr[ZStream]](calloc(1, 112))
-    assert not isNull(s), "out of memory"
-    return s
+function entry(value, extra, kind: Integer): Integer
+    return value shl 16 or extra shl 12 or kind shl 8
 
-{ Runs `deflate` or `inflate` over `data` with `flush`, adding the output to `out`
-  and counting it in `produced`. The result is zlib's last code, `Trailing` if data is
-  left after the end of the stream, or `TooLarge` when `produced` passes `limit` (if
-  it is above 0). For a gzip stream, data after the end is the next member. }
-unsafe function pump(
-    strm: Ptr[ZStream],
-    data: List[Byte],
-    flush: CInt,
-    inflating: Boolean,
-    multiMember: Boolean,
-    var out: List[Byte],
-    var produced: Integer,
-    limit: Integer,
-): CInt
-    let input := buffer(data)
-    let chunk := cast[Ptr[Byte]](malloc(CSize(ChunkSize)))
-    assert not isNull(chunk), "out of memory"
-    deref(strm).nextIn := input
-    deref(strm).availIn := CUInt(length(data))
-    var rc: CInt := 0
-    while true do
-        deref(strm).nextOut := chunk
-        deref(strm).availOut := CUInt(ChunkSize)
-        if inflating then
-            rc := zInflate(strm, flush)
+function litInfo(): List[Integer]
+    var info: List[Integer] := []
+    for s := 0 to 255 do
+        add(var info, entry(s, 0, Literal))
+    add(var info, entry(0, 0, EndOfBlock))
+    for k := 0 to 28 do
+        add(var info, entry(LengthBase[k], LengthExtra[k], Base))
+    add(var info, entry(0, 0, Invalid))
+    add(var info, entry(0, 0, Invalid))
+    return info
+
+function distInfo(): List[Integer]
+    var info: List[Integer] := []
+    for k := 0 to 29 do
+        add(var info, entry(DistBase[k], DistExtra[k], Base))
+    add(var info, entry(0, 0, Invalid))
+    add(var info, entry(0, 0, Invalid))
+    return info
+
+function codeLengthInfo(): List[Integer]
+    var info: List[Integer] := []
+    for s := 0 to 18 do
+        add(var info, entry(s, 0, Literal))
+    return info
+
+function fixedLitLengths(): List[Integer]
+    var lengths: List[Integer] := []
+    for s := 0 to 287 do
+        add(var lengths, if s < 144 then 8 else if s < 256 then 9 else if s < 280 then 7 else 8)
+    return lengths
+
+function fixedDistLengths(): List[Integer]
+    var lengths: List[Integer] := []
+    for k := 0 to 31 do
+        add(var lengths, 5)
+    return lengths
+
+function fixedTable(lengths, info: List[Integer], root: Integer): List[Integer]
+    var table: List[Integer] := []
+    _ := buildTable(var table, lengths, 0, length(lengths), info: info, root: root)
+    return table
+
+function lengthCodes(): List[Integer]
+    var codes: List[Integer] := [0, 0, 0]
+    var k := 0
+    for len := 3 to 258 do
+        while k < 28 and LengthBase[k + 1] <= len do
+            inc(var k)
+        add(var codes, k)
+    return codes
+
+function distCodes(): List[Integer]
+    var codes: List[Integer] := []
+    var k := 0
+    for d := 1 to 256 do
+        while k < 29 and DistBase[k + 1] <= d do
+            inc(var k)
+        add(var codes, k)
+    for j := 0 to 255 do
+        { Entries 0 and 1 are never used: their distances are in the first half. }
+        let d := j shl 7 + 1
+        while k < 29 and DistBase[k + 1] <= d do
+            inc(var k)
+        add(var codes, k)
+    return codes
+
+{ The CRC-32 of each byte (RFC 1952 §8), then of each byte followed by 1 to 7 zero
+  bytes: eight tables of 256, to take eight bytes in a step. }
+function crcTable(): List[Integer]
+    var table: List[Integer] := []
+    for n := 0 to 255 do
+        var c := n
+        for k := 0 to 7 do
+            c := if (c and 1) = 1 then $EDB88320 xor c shr 1 else c shr 1
+        add(var table, c)
+    for k := 256 to 8 * 256 - 1 do
+        let c := table[k - 256]
+        add(var table, c shr 8 xor table[c and $FF])
+    return table
+
+{ The distance code of distance `d`. }
+function distCode(d: Integer): Integer
+    return if d <= 256 then DistCode[d - 1] else DistCode[256 + (d - 1) shr 7]
+
+{ `code`, `bits` long, with its bits in the opposite order: Huffman codes are packed
+  from their first bit, which is the highest (RFC 1951 §3.1.1). }
+function reversed(code, bits: Integer): Integer
+    var r := 0
+    for k := 1 to bits do
+        r := r shl 1 or (code and 1)
+        code := code shr 1
+    return r
+
+{ The canonical Huffman codes (RFC 1951 §3.2.2) of the symbols `start` to `start + n -
+  1` of `lengths`, each reversed, as they are written; 0 for a symbol without one. }
+function canonicalCodes(lengths: List[Integer], start, n: Integer): List[Integer]
+    var counts: List[Integer] := []
+    for k := 0 to 15 do
+        add(var counts, 0)
+    for s := start to start + n - 1 do
+        inc(var counts[lengths[s]])
+    counts[0] := 0
+    var next: List[Integer] := [0]
+    var code := 0
+    for bits := 1 to 15 do
+        code := (code + counts[bits - 1]) shl 1
+        add(var next, code)
+    var codes: List[Integer] := []
+    for s := start to start + n - 1 do
+        let len := lengths[s]
+        if len > 0 then
+            add(var codes, reversed(next[len], len))
+            inc(var next[len])
         else
-            rc := zDeflate(strm, flush)
-        let made := ChunkSize - Integer(deref(strm).availOut)
-        append(var out, chunk, made)
-        inc(var produced, made)
-        if limit > 0 and produced > limit then
-            rc := TooLarge
-            break
-        if rc = StreamEnd and inflating and deref(strm).availIn > 0 then
-            if multiMember then
-                _ := inflateReset(strm)
+            add(var codes, 0)
+    return codes
+
+{ Makes `table` the decoding table of the code whose lengths are `lengths[start]` to
+  `lengths[start + n - 1]`, symbol `s` decoding to `info[s]`. The root has `root` index
+  bits; codes longer than that go on in subtables. False if the lengths make no code:
+  more codes of some length than there is room for. A code that leaves room (one
+  incomplete) is taken, and the room decodes to `Invalid`. }
+function buildTable(
+    var table: List[Integer],
+    lengths: List[Integer],
+    start,
+    n: Integer,
+    info: List[Integer],
+    root: Integer,
+): Boolean
+    var counts: List[Integer] := []
+    for k := 0 to 15 do
+        add(var counts, 0)
+    var longest := 0
+    for s := start to start + n - 1 do
+        let len := lengths[s]
+        inc(var counts[len])
+        longest := max(longest, len)
+    var room := 1
+    for len := 1 to 15 do
+        room := room * 2 - counts[len]
+        if room < 0 then
+            return false
+    let rootSize := 1 shl root
+    let subBits := max(longest - root, 0)
+    while length(table) < rootSize do
+        add(var table, 0)
+    for k := 0 to rootSize - 1 do
+        table[k] := entry(0, 0, Invalid) or root
+    var next: List[Integer] := [0]
+    var code := 0
+    counts[0] := 0
+    for bits := 1 to 15 do
+        code := (code + counts[bits - 1]) shl 1
+        add(var next, code)
+    var used := rootSize
+    for s := start to start + n - 1 do
+        let len := lengths[s]
+        if len = 0 then
+            continue
+        let rev := reversed(next[len], len)
+        inc(var next[len])
+        let e := info[s - start] or len
+        if len <= root then
+            var k := rev
+            while k < rootSize do
+                table[k] := e
+                inc(var k, 1 shl len)
+        else
+            let low := rev and (rootSize - 1)
+            var link := table[low]
+            if (link shr 8 and $F) <> Link then
+                link := entry(used, subBits, Link) or root
+                table[low] := link
+                let size := 1 shl subBits
+                while length(table) < used + size do
+                    add(var table, 0)
+                for k := used to used + size - 1 do
+                    table[k] := entry(0, 0, Invalid) or longest
+                inc(var used, size)
+            let sub := link shr 16
+            var k := rev shr root
+            while k < 1 shl subBits do
+                table[sub + k] := e
+                inc(var k, 1 shl (len - root))
+    return true
+
+{ ----------------------------------------------------------------- checks }
+
+{ The Adler-32 `sum` (`b shl 16 or a`, RFC 1950 §8.2) after the bytes `from` to `past -
+  1` of `xs`. }
+function adlerOf(sum: Integer, xs: List[Byte], from, past: Integer): Integer
+    var a := sum and $FFFF
+    var b := sum shr 16
+    while from < past do
+        { 64-bit sums don't overflow in a run this long. }
+        let runEnd := min(past, from + 1000000)
+        while from < runEnd do
+            a := a + Integer(xs[from])
+            b := b + a
+            inc(var from)
+        a := a mod AdlerMod
+        b := b mod AdlerMod
+    return b shl 16 or a
+
+{ The CRC-32 register `crc` (RFC 1952 §8) after the bytes `from` to `past - 1` of `xs`. }
+function crcOf(crc: Integer, xs: List[Byte], from, past: Integer): Integer
+    let t := CrcTable
+    while from + 8 <= past do
+        let low := crc xor (
+            Integer(xs[from])
+            or Integer(xs[from + 1]) shl 8
+            or Integer(xs[from + 2]) shl 16
+            or Integer(xs[from + 3]) shl 24
+        )
+        crc := t[7 * 256 + (low and $FF)] xor t[6 * 256 + (low shr 8 and $FF)] xor t[5 * 256 + (low shr 16 and $FF)] xor t[4 * 256 + (low shr 24)] xor t[3 * 256 + Integer(xs[from + 4])] xor t[2 * 256 + Integer(xs[from + 5])] xor t[256 + Integer(xs[from + 6])] xor t[Integer(xs[from + 7])]
+        inc(var from, 8)
+    for k := from to past - 1 do
+        crc := t[(crc xor Integer(xs[k])) and $FF] xor crc shr 8
+    return crc
+
+{ The bytes `from` to `past - 1` of `xs`. }
+function part(xs: List[Byte], from, past: Integer): List[Byte]
+    var out: List[Byte] := []
+    for k := from to past - 1 do
+        add(var out, xs[k])
+    return out
+
+{ ------------------------------------------------------------- bit reading }
+
+{ Whether `n` bits can be read: reads ahead as far as it can. }
+function have(var r: BitReader, n: Integer): Boolean
+    while r.count < n and r.at < length(r.input) do
+        r.bits := r.bits or Integer(r.input[r.at]) shl r.count
+        inc(var r.at)
+        inc(var r.count, 8)
+    return r.count >= n
+
+{ The next `n` bits, which `have` said are there. }
+function take(var r: BitReader, n: Integer): Integer
+    let v := r.bits and ((1 shl n) - 1)
+    r.bits := r.bits shr n
+    dec(var r.count, n)
+    return v
+
+{ Drops the bits up to the next byte, and gives the whole bytes read ahead back to the
+  input. They are its last bytes before `at`: bits are only read ahead from it. }
+procedure alignBytes(var r: BitReader)
+    _ := take(var r, r.count mod 8)
+    dec(var r.at, r.count div 8)
+    r.bits := 0
+    r.count := 0
+
+{ Gives the whole bytes read ahead back to the input, keeping the bits of a partial one. }
+procedure giveBack(var r: BitReader)
+    dec(var r.at, r.count div 8)
+    r.count := r.count mod 8
+    r.bits := r.bits and ((1 shl r.count) - 1)
+
+{ The next symbol of the table (without subtables) at `root` bits: -1 if more input is
+  needed, -2 for a code the table doesn't have. }
+function symbol(var r: BitReader, table: List[Integer], root: Integer): Integer
+    _ := have(var r, root)
+    let e := table[r.bits and ((1 shl root) - 1)]
+    let bits := e and $FF
+    if bits > r.count then
+        return -1
+    if (e shr 8 and $F) = Invalid then
+        return -2
+    _ := take(var r, bits)
+    return e shr 16
+
+{ ---------------------------------------------------------------- inflating }
+
+{ Sets up `i` to read a member from its start. }
+procedure startMember(i: ref Inflater)
+    i.member := i.format
+    i.mode := if i.format = ZlibFormat.Raw then Mode.Blocks else Mode.Header
+    i.last := false
+    i.left := 0
+    i.history := []
+    i.fixed := false
+    i.sum := 0
+    i.size := 0
+
+function fail(i: ref Inflater, message: String): Integer
+    i.failure := message
+    return Failed
+
+{ Reads the header of a member (RFC 1950 §2.2, RFC 1952 §2.3), which starts at a byte. }
+function readHeader(i: ref Inflater): Integer
+    let input := i.reader.input
+    let p := i.reader.at
+    let n := length(input) - p
+    if i.member = ZlibFormat.Detect then
+        if n < 2 then
+            return NeedInput
+        i.member := if input[p] = $1F and input[p + 1] = $8B then ZlibFormat.Gzip else ZlibFormat.Zlib
+    if i.member = ZlibFormat.Zlib then
+        if n < 2 then
+            return NeedInput
+        let cmf := Integer(input[p])
+        let flg := Integer(input[p + 1])
+        if (cmf shl 8 or flg) mod 31 <> 0 then
+            return fail(i, "incorrect header check")
+        if (cmf and $F) <> 8 then
+            return fail(i, "unknown compression method")
+        if cmf shr 4 > 7 then
+            return fail(i, "invalid window size")
+        if (flg and $20) <> 0 then
+            return fail(i, "the data needs a preset dictionary")
+        i.reader.at := p + 2
+        i.sum := 1
+        i.mode := Mode.Blocks
+        return Going
+    { gzip }
+    if (n >= 1 and input[p] <> $1F) or (n >= 2 and input[p + 1] <> $8B) then
+        return fail(i, "incorrect header check")
+    if n < 10 then
+        return NeedInput
+    if input[p + 2] <> 8 then
+        return fail(i, "unknown compression method")
+    let flags := Integer(input[p + 3])
+    if (flags and $E0) <> 0 then
+        return fail(i, "unknown header flags set")
+    var q := p + 10
+    let end := length(input)
+    if (flags and 4) <> 0 then
+        if q + 2 > end then
+            return NeedInput
+        q := q + 2 + (Integer(input[q]) or Integer(input[q + 1]) shl 8)
+        if q > end then
+            return NeedInput
+    for flag in [8, 16] do
+        if (flags and flag) <> 0 then
+            while q < end and input[q] <> 0 do
+                inc(var q)
+            if q = end then
+                return NeedInput
+            inc(var q)
+    if (flags and 2) <> 0 then
+        if q + 2 > end then
+            return NeedInput
+        let crc := crcOf(Mask32, input, from: p, past: q) xor Mask32
+        if (crc and $FFFF) <> (Integer(input[q]) or Integer(input[q + 1]) shl 8) then
+            return fail(i, "header crc mismatch")
+        inc(var q, 2)
+    i.reader.at := q
+    i.sum := Mask32
+    i.mode := Mode.Blocks
+    return Going
+
+{ Reads the header of a block (RFC 1951 §3.2.3), and for a dynamic one its codes
+  (§3.2.7). Nothing is taken from the input unless the whole header is there. }
+function readBlock(i: ref Inflater): Integer
+    var r := i.reader
+    if not have(var r, 3) then
+        return NeedInput
+    let last := take(var r, 1) = 1
+    let kind := take(var r, 2)
+    if kind = 0 then
+        alignBytes(var r)
+        let p := r.at
+        if length(r.input) - p < 4 then
+            return NeedInput
+        let len := Integer(r.input[p]) or Integer(r.input[p + 1]) shl 8
+        let nlen := Integer(r.input[p + 2]) or Integer(r.input[p + 3]) shl 8
+        if len <> (nlen xor $FFFF) then
+            return fail(i, "invalid stored block lengths")
+        r.at := p + 4
+        i.left := len
+        i.mode := Mode.Stored
+    else if kind = 1 then
+        i.fixed := true
+        i.mode := Mode.Codes
+    else if kind = 2 then
+        if not have(var r, 14) then
+            return NeedInput
+        let nlit := take(var r, 5) + 257
+        let ndist := take(var r, 5) + 1
+        let ncode := take(var r, 4) + 4
+        if nlit > 286 or ndist > 30 then
+            return fail(i, "too many length or distance symbols")
+        var lengths: List[Integer] := []
+        for k := 0 to 18 do
+            add(var lengths, 0)
+        for k := 0 to ncode - 1 do
+            if not have(var r, 3) then
+                return NeedInput
+            lengths[CodeLengthOrder[k]] := take(var r, 3)
+        var table: List[Integer] := []
+        if not buildTable(var table, lengths, 0, 19, info: CodeLengthInfo, root: 7) then
+            return fail(i, "invalid code lengths set")
+        lengths := []
+        let total := nlit + ndist
+        while length(lengths) < total do
+            let s := symbol(var r, table, root: 7)
+            if s = -1 then
+                return NeedInput
+            if s = -2 then
+                return fail(i, "invalid code lengths set")
+            if s < 16 then
+                add(var lengths, s)
                 continue
-            rc := Trailing
-            break
-        if rc <> 0 then
-            break
-        if deref(strm).availOut > 0 and flush <> Finish then
-            break
-    deref(strm).nextIn := cast[Ptr[Byte]](0)
-    deref(strm).availIn := 0
-    free(cast[Pointer](input))
-    free(cast[Pointer](chunk))
-    return rc
+            var value := 0
+            var times := 0
+            if s = 16 then
+                if length(lengths) = 0 then
+                    return fail(i, "invalid bit length times")
+                if not have(var r, 2) then
+                    return NeedInput
+                value := lengths[length(lengths) - 1]
+                times := 3 + take(var r, 2)
+            else if s = 17 then
+                if not have(var r, 3) then
+                    return NeedInput
+                times := 3 + take(var r, 3)
+            else
+                if not have(var r, 7) then
+                    return NeedInput
+                times := 11 + take(var r, 7)
+            if length(lengths) + times > total then
+                return fail(i, "invalid bit length times")
+            for k := 1 to times do
+                add(var lengths, value)
+        if lengths[256] = 0 then
+            return fail(i, "invalid code -- missing end-of-block")
+        if not buildTable(var i.lit, lengths, 0, nlit, info: LitInfo, root: LitRoot) then
+            return fail(i, "invalid literal/lengths set")
+        if not buildTable(var i.dist, lengths, nlit, ndist, info: DistInfo, root: DistRoot) then
+            return fail(i, "invalid distances set")
+        i.fixed := false
+        i.mode := Mode.Codes
+    else
+        return fail(i, "invalid block type")
+    i.last := last
+    i.reader := r
+    return Going
 
-{ What went wrong, from zlib's code `rc` and its message. }
-unsafe function failure(strm: Ptr[ZStream], rc: CInt, limit: Integer): String
-    if rc = TooLarge then
-        return "the data decompresses to more than {limit} bytes"
-    if rc = Trailing then
-        return "there is data after the end of the compressed data"
-    let msg := deref(strm).msg
-    if not isNull(msg) then
-        return fromCString(msg)
-    return case Integer(rc) of
-        -2: "invalid compression settings"
-        -3: "invalid compressed data"
-        -4: "out of memory"
-        -5: "the compressed data ends early"
-        else: "zlib error {rc}"
+{ Copies what the input has of a stored block. }
+function copyStored(i: ref Inflater, var out: List[Byte]): Integer
+    let input := i.reader.input
+    let at := i.reader.at
+    let n := min(i.left, length(input) - at)
+    for k := at to at + n - 1 do
+        add(var out, input[k])
+    i.reader.at := at + n
+    dec(var i.left, n)
+    if i.left > 0 then
+        return NeedInput
+    i.mode := Mode.Blocks
+    return Going
 
-{ A compressor. `level` is 0 (none) to 9 (smallest), or -1 for zlib's default (6). }
-export unsafe function deflater(
+{ Decodes the symbols of a Huffman coded block into `out` until its end, the end of
+  the input, or `out` growing past `stop` bytes. A symbol whose bits aren't all there
+  yet is left for the next input. }
+function decodeCodes(i: ref Inflater, var out: List[Byte], stop: Integer): Integer
+    let input := i.reader.input
+    let inEnd := length(input)
+    let lit := if i.fixed then FixedLit else i.lit
+    let dist := if i.fixed then FixedDist else i.dist
+    let floor := i.floor
+    var at := i.reader.at
+    var bits := i.reader.bits
+    var count := i.reader.count
+    var status := NeedInput
+    while length(out) <= stop do
+        { 48 bits hold any symbol: a length code and its extra bits, and a distance
+          code and its extra bits. }
+        while count <= 48 and at < inEnd do
+            bits := bits or Integer(input[at]) shl count
+            inc(var at)
+            inc(var count, 8)
+        var e := lit[bits and $3FF]
+        if (e shr 8 and $F) = Link then
+            e := lit[(e shr 16) + (bits shr LitRoot and ((1 shl (e shr 12 and $F)) - 1))]
+        let n := e and $FF
+        if n > count then
+            break
+        let kind := e shr 8 and $F
+        if kind = Literal then
+            add(var out, Byte(e shr 16))
+            bits := bits shr n
+            dec(var count, n)
+            continue
+        if kind = EndOfBlock then
+            bits := bits shr n
+            dec(var count, n)
+            i.mode := Mode.Blocks
+            status := Going
+            break
+        if kind = Invalid then
+            status := fail(i, "invalid literal/length code")
+            break
+        let extra := e shr 12 and $F
+        let rest := count - n - extra
+        if rest < 0 then
+            break
+        let len := (e shr 16) + (bits shr n and ((1 shl extra) - 1))
+        let t := bits shr (n + extra)
+        var d := dist[t and $FF]
+        if (d shr 8 and $F) = Link then
+            d := dist[(d shr 16) + (t shr DistRoot and ((1 shl (d shr 12 and $F)) - 1))]
+        let dn := d and $FF
+        if dn > rest then
+            break
+        if (d shr 8 and $F) <> Base then
+            status := fail(i, "invalid distance code")
+            break
+        let dextra := d shr 12 and $F
+        if dn + dextra > rest then
+            break
+        let distance := (d shr 16) + (t shr dn and ((1 shl dextra) - 1))
+        let from := length(out) - distance
+        if from < floor then
+            status := fail(i, "invalid distance too far back")
+            break
+        bits := t shr (dn + dextra)
+        count := rest - dn - dextra
+        for k := from to from + len - 1 do
+            add(var out, out[k])
+    if length(out) > stop and status = NeedInput then
+        status := TooLarge
+    i.reader.at := at
+    i.reader.bits := bits
+    i.reader.count := count
+    return status
+
+{ Adds the bytes `from` to `to - 1` of `out` to the member's check. }
+procedure check(i: ref Inflater, out: List[Byte], from, past: Integer)
+    if i.member = ZlibFormat.Zlib then
+        i.sum := adlerOf(i.sum, out, from, past)
+    else if i.member = ZlibFormat.Gzip then
+        i.sum := crcOf(i.sum, out, from, past)
+    inc(var i.size, past - from)
+
+{ Reads the trailer of a member (RFC 1950 §2.2, RFC 1952 §2.3) and checks it. }
+function readTrailer(i: ref Inflater): Integer
+    let input := i.reader.input
+    let p := i.reader.at
+    if i.member = ZlibFormat.Zlib then
+        if length(input) - p < 4 then
+            return NeedInput
+        var v := 0
+        for k := 0 to 3 do
+            v := v shl 8 or Integer(input[p + k])
+        if v <> i.sum then
+            return fail(i, "incorrect data check")
+        i.reader.at := p + 4
+    else if i.member = ZlibFormat.Gzip then
+        if length(input) - p < 8 then
+            return NeedInput
+        var crc := 0
+        var size := 0
+        for k := 3 downto 0 do
+            crc := crc shl 8 or Integer(input[p + k])
+            size := size shl 8 or Integer(input[p + 4 + k])
+        if crc <> (i.sum xor Mask32) then
+            return fail(i, "incorrect data check")
+        if size <> (i.size and Mask32) then
+            return fail(i, "incorrect length check")
+        i.reader.at := p + 8
+    i.mode := Mode.Done
+    return Going
+
+{ Inflates what the input has into `out`, up to the end of the member. `from` is where
+  the bytes of `out` not in the check yet start. }
+function inflateSome(i: ref Inflater, var out: List[Byte], var from: Integer, stop: Integer): Integer
+    while true do
+        var status := Going
+        case i.mode of
+            Header:
+                status := readHeader(i)
+            Blocks:
+                if i.last then
+                    check(i, out, from, past: length(out))
+                    from := length(out)
+                    alignBytes(var i.reader)
+                    i.mode := Mode.Trailer
+                else
+                    status := readBlock(i)
+            Stored:
+                status := copyStored(i, var out)
+                if length(out) > stop then
+                    status := TooLarge
+            Codes:
+                status := decodeCodes(i, var out, stop)
+            Trailer:
+                status := readTrailer(i)
+            Done:
+                return MemberEnd
+        if status <> Going then
+            return status
+    return Going
+
+{ A compressor. `level` is 0 (none) to 9 (smallest), or -1 for the default, 6. }
+export function deflater(
     level: Integer := -1,
     format: ZlibFormat := ZlibFormat.Zlib,
 ): ref Deflater
     requires level >= -1 and level <= 9
     requires format <> ZlibFormat.Detect
-    let strm := newStream()
-    let rc := deflateInit2(
-        strm,
-        level: CInt(level),
-        method: 8,
-        windowBits: windowBits(format),
-        memLevel: 8,
-        strategy: 0,
-        version: zlibVersion(),
-        size: 112,
-    )
-    assert rc = 0, "deflateInit2 failed"
-    return new(Deflater(strm: strm, finished: false))
+    let l := if level = -1 then 6 else level
+    var head: List[Integer] := []
+    var prev: List[Integer] := []
+    var symbols: List[Integer] := []
+    if l > 0 then
+        for k := 0 to WindowSize - 1 do
+            add(var head, -1)
+            add(var prev, -1)
+        for k := 1 to MaxSymbols do
+            add(var symbols, 0)
+    return new(Deflater(
+        finished: false,
+        level: l,
+        format: format,
+        chain: LevelChain[l],
+        good: LevelGood[l],
+        nice: LevelNice[l],
+        lazyBelow: LevelLazy[l],
+        lazy: l >= 4,
+        started: false,
+        data: [],
+        base: 0,
+        pos: 0,
+        done: 0,
+        blockStart: 0,
+        head: head,
+        prev: prev,
+        symbols: symbols,
+        count: 0,
+        waiting: false,
+        prevLength: MinMatch - 1,
+        prevStart: 0,
+        writer: BitWriter(out: [], bits: 0, count: 0),
+        sum: if format = ZlibFormat.Zlib then 1 else Mask32,
+        size: 0,
+    ))
+
+{ ---------------------------------------------------------------- deflating }
+
+{ Writes the `n` low bits of `value`. }
+procedure put(var w: BitWriter, value, n: Integer)
+    w.bits := w.bits or value shl w.count
+    inc(var w.count, n)
+    if w.count >= 32 then
+        for k := 1 to 4 do
+            add(var w.out, Byte(w.bits and $FF))
+            w.bits := w.bits shr 8
+        dec(var w.count, 32)
+
+{ Writes the bits held, the last byte filled up with zeros. }
+procedure flushBits(var w: BitWriter)
+    while w.count > 0 do
+        add(var w.out, Byte(w.bits and $FF))
+        w.bits := w.bits shr 8
+        dec(var w.count, min(w.count, 8))
+    w.bits := 0
+
+{ Huffman code lengths (RFC 1951 §3.2.2) for symbols of frequencies `freqs`, none
+  longer than `limit` bits, frequent symbols getting short codes. At least two symbols
+  get a code, so that the code is complete. }
+function codeLengths(freqs: List[Integer], limit: Integer): List[Integer]
+    let n := length(freqs)
+    var lengths: List[Integer] := []
+    var items: List[Integer] := []
+    for s := 0 to n - 1 do
+        add(var lengths, 0)
+        if freqs[s] > 0 then
+            add(var items, freqs[s] shl 9 or s)
+    if length(items) < 2 then
+        lengths[0] := 1
+        lengths[1] := 1
+        if length(items) = 1 and (items[0] and $1FF) > 1 then
+            lengths[1] := 0
+            lengths[items[0] and $1FF] := 1
+        return lengths
+    sort(var items)
+    { The depths of a Huffman tree over the sorted frequencies, computed in place
+      (Moffat and Katajainen, "In-place calculation of minimum-redundancy codes"). }
+    let m := length(items)
+    var a: List[Integer] := []
+    for x in items do
+        add(var a, x shr 9)
+    a[0] := a[0] + a[1]
+    var root := 0
+    var leaf := 2
+    for next := 1 to m - 2 do
+        if leaf >= m or a[root] < a[leaf] then
+            a[next] := a[root]
+            a[root] := next
+            inc(var root)
+        else
+            a[next] := a[leaf]
+            inc(var leaf)
+        if leaf >= m or (root < next and a[root] < a[leaf]) then
+            a[next] := a[next] + a[root]
+            a[root] := next
+            inc(var root)
+        else
+            a[next] := a[next] + a[leaf]
+            inc(var leaf)
+    a[m - 2] := 0
+    for next := m - 3 downto 0 do
+        a[next] := a[a[next]] + 1
+    var available := 1
+    var used := 0
+    var depth := 0
+    root := m - 2
+    var next := m - 1
+    while available > 0 do
+        while root >= 0 and a[root] = depth do
+            inc(var used)
+            dec(var root)
+        while available > used do
+            a[next] := depth
+            dec(var next)
+            dec(var available)
+        available := 2 * used
+        inc(var depth)
+        used := 0
+    { How many codes of each length; those past the limit are made shorter, keeping
+      the code complete (the sum of 2^-length stays 1). }
+    var counts: List[Integer] := []
+    for k := 0 to max(limit, depth) do
+        add(var counts, 0)
+    for x in a do
+        inc(var counts[x])
+    if depth - 1 > limit then
+        for len := limit + 1 to depth do
+            inc(var counts[limit], counts[len])
+            counts[len] := 0
+        var total := 0
+        for len := 1 to limit do
+            inc(var total, counts[len] shl (limit - len))
+        while total > 1 shl limit do
+            dec(var counts[limit])
+            for len := limit - 1 downto 1 do
+                if counts[len] > 0 then
+                    dec(var counts[len])
+                    inc(var counts[len + 1], 2)
+                    break
+            dec(var total)
+    { The least frequent symbols get the longest codes. }
+    var k := 0
+    for len := limit downto 1 do
+        for j := 1 to counts[len] do
+            lengths[items[k] and $1FF] := len
+            inc(var k)
+    return lengths
+
+{ Writes the stored blocks (RFC 1951 §3.2.4) of the bytes `from` to `past - 1` (positions),
+  the last one marked last if `last` is. }
+procedure storedBlocks(d: ref Deflater, from, past: Integer, last: Boolean)
+    while true do
+        let n := min(past - from, MaxStored)
+        let final := last and from + n = past
+        put(var d.writer, if final then 1 else 0, n: 3)
+        flushBits(var d.writer)
+        add(var d.writer.out, Byte(n and $FF))
+        add(var d.writer.out, Byte(n shr 8))
+        add(var d.writer.out, Byte(not n and $FF))
+        add(var d.writer.out, Byte((not n) shr 8 and $FF))
+        let q := from - d.base
+        for k := q to q + n - 1 do
+            add(var d.writer.out, d.data[k])
+        inc(var from, n)
+        if from >= past then
+            break
+
+{ The bits the gathered symbols take with the codes of lengths `lit` and `dist`. }
+function dataBits(litFreqs, distFreqs, lit, dist: List[Integer]): Integer
+    var bits := 0
+    for s := 0 to 285 do
+        inc(var bits, litFreqs[s] * lit[s])
+    for k := 0 to 28 do
+        inc(var bits, litFreqs[257 + k] * LengthExtra[k])
+    for k := 0 to 29 do
+        inc(var bits, distFreqs[k] * (dist[k] + DistExtra[k]))
+    return bits
+
+{ Writes the gathered symbols as a block, in whichever form is smallest, and starts the
+  next block. }
+procedure writeBlock(d: ref Deflater, last: Boolean)
+    var litFreqs: List[Integer] := []
+    for k := 0 to 285 do
+        add(var litFreqs, 0)
+    var distFreqs: List[Integer] := []
+    for k := 0 to 29 do
+        add(var distFreqs, 0)
+    for k := 0 to d.count - 1 do
+        let v := d.symbols[k]
+        if v < 256 then
+            inc(var litFreqs[v])
+        else
+            inc(var litFreqs[257 + LengthCode[v and $1FF]])
+            inc(var distFreqs[distCode(v shr 9)])
+    litFreqs[256] := 1
+    let litLengths := codeLengths(litFreqs, limit: 15)
+    let distLengths := codeLengths(distFreqs, limit: 15)
+    var nlit := 286
+    while nlit > 257 and litLengths[nlit - 1] = 0 do
+        dec(var nlit)
+    var ndist := 30
+    while ndist > 1 and distLengths[ndist - 1] = 0 do
+        dec(var ndist)
+    { The code lengths, run-length coded (RFC 1951 §3.2.7): each item is a symbol of
+      the code length alphabet and its extra bits' value, `value shl 8 or symbol`. }
+    var all: List[Integer] := []
+    for s := 0 to nlit - 1 do
+        add(var all, litLengths[s])
+    for s := 0 to ndist - 1 do
+        add(var all, distLengths[s])
+    var items: List[Integer] := []
+    var k := 0
+    while k < length(all) do
+        let v := all[k]
+        var run := 1
+        while k + run < length(all) and all[k + run] = v do
+            inc(var run)
+        inc(var k, run)
+        if v = 0 then
+            while run >= 11 do
+                let r := min(run, 138)
+                add(var items, (r - 11) shl 8 or 18)
+                dec(var run, r)
+            if run >= 3 then
+                add(var items, (run - 3) shl 8 or 17)
+                run := 0
+        else
+            add(var items, v)
+            dec(var run)
+            while run >= 3 do
+                let r := min(run, 6)
+                add(var items, (r - 3) shl 8 or 16)
+                dec(var run, r)
+        for j := 1 to run do
+            add(var items, v)
+    var clFreqs: List[Integer] := []
+    for j := 0 to 18 do
+        add(var clFreqs, 0)
+    for item in items do
+        inc(var clFreqs[item and $FF])
+    let clLengths := codeLengths(clFreqs, limit: 7)
+    var ncode := 19
+    while ncode > 4 and clLengths[CodeLengthOrder[ncode - 1]] = 0 do
+        dec(var ncode)
+    var dynamicBits := 3 + 14 + 3 * ncode + dataBits(litFreqs, distFreqs, lit: litLengths, dist: distLengths)
+    for item in items do
+        let s := item and $FF
+        inc(var dynamicBits, clLengths[s] + (if s = 16 then 2 else if s = 17 then 3 else if s = 18 then 7 else 0))
+    let fixedBits := 3 + dataBits(litFreqs, distFreqs, lit: FixedLitLengths, dist: FixedDistLengths)
+    let n := d.done - d.blockStart
+    let storedBits := (n div MaxStored + 1) * 40 + 8 * n + 7
+    if storedBits <= fixedBits and storedBits <= dynamicBits then
+        storedBlocks(d, d.blockStart, past: d.done, last: last)
+    else
+        let first := if last then 1 else 0
+        if fixedBits <= dynamicBits then
+            put(var d.writer, first or 2, n: 3)
+            writeSymbols(d, lit: FixedLitLengths, dist: FixedDistLengths)
+        else
+            put(var d.writer, first or 4, n: 3)
+            put(var d.writer, nlit - 257, n: 5)
+            put(var d.writer, ndist - 1, n: 5)
+            put(var d.writer, ncode - 4, n: 4)
+            for j := 0 to ncode - 1 do
+                put(var d.writer, clLengths[CodeLengthOrder[j]], n: 3)
+            let clCodes := canonicalCodes(clLengths, 0, 19)
+            for item in items do
+                let s := item and $FF
+                put(var d.writer, clCodes[s], n: clLengths[s])
+                if s = 16 then
+                    put(var d.writer, item shr 8, n: 2)
+                else if s = 17 then
+                    put(var d.writer, item shr 8, n: 3)
+                else if s = 18 then
+                    put(var d.writer, item shr 8, n: 7)
+            writeSymbols(d, lit: litLengths, dist: distLengths)
+    d.blockStart := d.done
+    d.count := 0
+
+{ Writes the gathered symbols and the end of the block with the codes of lengths `lit`
+  and `dist`. }
+procedure writeSymbols(d: ref Deflater, lit, dist: List[Integer])
+    let litCodes := canonicalCodes(lit, 0, 286)
+    let distCodes := canonicalCodes(dist, 0, 30)
+    let symbols := d.symbols
+    var w := d.writer
+    d.writer := BitWriter(out: [], bits: 0, count: 0)
+    for k := 0 to d.count - 1 do
+        let v := symbols[k]
+        if v < 256 then
+            put(var w, litCodes[v], n: lit[v])
+        else
+            let len := v and $1FF
+            let lc := LengthCode[len]
+            put(var w, litCodes[257 + lc], n: lit[257 + lc])
+            if LengthExtra[lc] > 0 then
+                put(var w, len - LengthBase[lc], n: LengthExtra[lc])
+            let distance := v shr 9
+            let dc := distCode(distance)
+            put(var w, distCodes[dc], n: dist[dc])
+            if DistExtra[dc] > 0 then
+                put(var w, distance - DistBase[dc], n: DistExtra[dc])
+    put(var w, litCodes[256], n: lit[256])
+    d.writer := w
+
+{ Adds a literal to the block, writing the block when it is full. }
+procedure literal(d: ref Deflater, b: Byte)
+    d.symbols[d.count] := Integer(b)
+    inc(var d.count)
+    inc(var d.done)
+    if d.count = MaxSymbols then
+        writeBlock(d, last: false)
+
+{ Adds a match to the block, writing the block when it is full. }
+procedure match(d: ref Deflater, distance, len: Integer)
+    d.symbols[d.count] := distance shl 9 or len
+    inc(var d.count)
+    inc(var d.done, len)
+    if d.count = MaxSymbols then
+        writeBlock(d, last: false)
+
+{ Files position `at` (index `p` of `data`) under the hash of its next three bytes, in
+  the `head` and `prev` of a deflater. The result is the last position filed there
+  before, or -1. }
+function filePosition(var head: List[Integer], var prev: List[Integer], data: List[Byte], p, at: Integer): Integer
+    let h := (
+        Integer(data[p])
+        or Integer(data[p + 1]) shl 8
+        or Integer(data[p + 2]) shl 16
+    ) * HashTimes shr 17 and HashMask
+    let c := head[h]
+    prev[at and WindowMask] := c
+    head[h] := at
+    return c
+
+{ The longest match, longer than `best` and at most `most` bytes, for the bytes at
+  index `p` of `data` (position `at`) among those on the chain from position `c`. Sets
+  `start` to where it is; the result is `best` if there is none. }
+function longest(
+    d: ref Deflater,
+    prev: List[Integer],
+    data: List[Byte],
+    p,
+    at,
+    c,
+    best,
+    most: Integer,
+    var start: Integer,
+): Integer
+    if most <= best then
+        return best
+    var length := best
+    var chain := if best >= d.good then d.chain shr 2 else d.chain
+    let lowest := max(at - WindowSize, 0)
+    let nice := min(d.nice, most)
+    let base := d.base
+    let first := data[p]
+    let second := data[p + 1]
+    var last := data[p + length]
+    while c >= lowest and chain > 0 do
+        let q := c - base
+        if data[q + length] = last and data[q] = first and data[q + 1] = second then
+            var n := 2
+            while n < most and data[q + n] = data[p + n] do
+                inc(var n)
+            if n > length then
+                length := n
+                start := c
+                if n >= nice then
+                    break
+                last := data[p + length]
+        let older := prev[c and WindowMask]
+        if older >= c then
+            break
+        c := older
+        dec(var chain)
+    return length
+
+{ Looks for matches in the data from `d.pos` on, gathering symbols, up to where too few
+  bytes follow to know the longest match, or to the end if `final`. }
+procedure gather(d: ref Deflater, final: Boolean)
+    let data := d.data
+    let base := d.base
+    let end := base + length(data)
+    if d.level = 0 then
+        d.pos := end
+        d.done := end
+        while end - d.blockStart >= MaxStored and not final do
+            storedBlocks(d, d.blockStart, past: d.blockStart + MaxStored, last: false)
+            inc(var d.blockStart, MaxStored)
+        return
+    let limit := if final then end else end - MaxMatch
+    var pos := d.pos
+    { Taken out of `d` while they change, so that they aren't shared. }
+    var head := d.head
+    var prev := d.prev
+    d.head := []
+    d.prev := []
+    if not d.lazy then
+        while pos < limit do
+            let most := min(MaxMatch, end - pos)
+            var len := 0
+            var start := 0
+            if most >= MinMatch then
+                let c := filePosition(var head, prev: var prev, data: data, p: pos - base, at: pos)
+                if c >= 0 and pos - c <= WindowSize then
+                    len := longest(d, prev, data, pos - base, pos, c, MinMatch - 1, most, start: var start)
+                    if len = MinMatch and pos - start > TooFar then
+                        len := 0
+            if len >= MinMatch then
+                match(d, pos - start, len: len)
+                if len <= d.lazyBelow then
+                    let stop := pos + len
+                    inc(var pos)
+                    while pos < stop do
+                        if end - pos >= MinMatch then
+                            _ := filePosition(var head, prev: var prev, data: data, p: pos - base, at: pos)
+                        inc(var pos)
+                else
+                    inc(var pos, len)
+            else
+                literal(d, data[pos - base])
+                inc(var pos)
+        d.pos := pos
+        d.head := head
+        d.prev := prev
+        return
+    var waiting := d.waiting
+    var prevLength := d.prevLength
+    var prevStart := d.prevStart
+    while pos < limit do
+        let most := min(MaxMatch, end - pos)
+        var len := MinMatch - 1
+        var start := 0
+        if most >= MinMatch then
+            let c := filePosition(var head, prev: var prev, data: data, p: pos - base, at: pos)
+            if c >= 0 and pos - c <= WindowSize and prevLength < d.lazyBelow then
+                len := longest(d, prev, data, pos - base, pos, c, max(prevLength, MinMatch - 1), most, start: var start)
+                if len = MinMatch and pos - start > TooFar then
+                    len := MinMatch - 1
+        if prevLength >= MinMatch and len <= prevLength then
+            { The match at the position before is at least as long: take it. }
+            match(d, pos - 1 - prevStart, len: prevLength)
+            let stop := pos - 1 + prevLength
+            inc(var pos)
+            while pos < stop do
+                if end - pos >= MinMatch then
+                    _ := filePosition(var head, prev: var prev, data: data, p: pos - base, at: pos)
+                inc(var pos)
+            waiting := false
+            prevLength := MinMatch - 1
+        else
+            if waiting then
+                literal(d, data[pos - 1 - base])
+            waiting := true
+            prevLength := len
+            prevStart := start
+            inc(var pos)
+    if final and waiting then
+        literal(d, data[pos - 1 - base])
+        waiting := false
+    d.waiting := waiting
+    d.prevLength := prevLength
+    d.prevStart := prevStart
+    d.pos := pos
+    d.head := head
+    d.prev := prev
+
+{ Takes `data` in: adds it to the check, and to the data to look at, first dropping
+  what no match can reach and no block needs any more. }
+procedure accept(d: ref Deflater, data: List[Byte])
+    if not d.started then
+        d.started := true
+        if d.format = ZlibFormat.Zlib then
+            { RFC 1950 §2.2: deflate with a 32 KiB window, the level in FLEVEL. }
+            let flevel := if d.level < 2 then 0 else if d.level < 6 then 1 else if d.level = 6 then 2 else 3
+            var flg := flevel shl 6
+            let r := ($78 shl 8 or flg) mod 31
+            if r <> 0 then
+                inc(var flg, 31 - r)
+            add(var d.writer.out, $78)
+            add(var d.writer.out, Byte(flg))
+        else if d.format = ZlibFormat.Gzip then
+            { RFC 1952 §2.3: no name, no time, the operating system unknown. }
+            let xfl := if d.level = 9 then 2 else if d.level = 1 then 4 else 0
+            for b in [$1F, $8B, 8, 0, 0, 0, 0, 0, xfl, 255] do
+                add(var d.writer.out, Byte(b))
+    if length(data) = 0 then
+        return
+    if d.format = ZlibFormat.Zlib then
+        d.sum := adlerOf(d.sum, data, from: 0, past: length(data))
+    else if d.format = ZlibFormat.Gzip then
+        d.sum := crcOf(d.sum, data, from: 0, past: length(data))
+    inc(var d.size, length(data))
+    let keep := min(d.pos - WindowSize, d.blockStart) - d.base
+    if keep >= length(d.data) then
+        inc(var d.base, length(d.data))
+        d.data := data
+        return
+    if keep > 0 and keep >= length(d.data) div 2 then
+        d.data := part(d.data, keep, length(d.data))
+        inc(var d.base, keep)
+    append(var d.data, data)
+
+{ The output written so far, taken out of the deflater. }
+function output(d: ref Deflater): List[Byte]
+    let out := d.writer.out
+    d.writer.out := []
+    return out
 
 { Compresses the next part of the data. The result is the compressed bytes ready so
-  far, often none: zlib keeps some until `finish`. }
-export unsafe function update(d: ref Deflater, data: List[Byte]): List[Byte]
+  far, often none: some are kept until `finish`. }
+export function update(d: ref Deflater, data: List[Byte]): List[Byte]
     requires not d.finished
-    var out: List[Byte] := []
-    var produced := 0
-    let rc := pump(
-        d.strm,
-        data,
-        flush: NoFlush,
-        inflating: false,
-        multiMember: false,
-        out: var out,
-        produced: var produced,
-        limit: 0,
-    )
-    assert rc = 0 or rc = BufError, "deflate failed"
-    return out
+    accept(d, data)
+    gather(d, final: false)
+    return output(d)
 
 { Compresses the last part of the data and ends the compressed data. The result is
   the rest of the compressed bytes. The deflater can't be used after it. }
-export unsafe function finish(d: ref Deflater, data: List[Byte] := []): List[Byte]
+export function finish(d: ref Deflater, data: List[Byte] := []): List[Byte]
     requires not d.finished
-    var out: List[Byte] := []
-    var produced := 0
-    let rc := pump(
-        d.strm,
-        data,
-        flush: Finish,
-        inflating: false,
-        multiMember: false,
-        out: var out,
-        produced: var produced,
-        limit: 0,
-    )
-    assert rc = StreamEnd, "deflate failed"
+    accept(d, data)
+    gather(d, final: true)
+    if d.level = 0 then
+        storedBlocks(d, d.blockStart, past: d.done, last: true)
+    else
+        writeBlock(d, last: true)
+    flushBits(var d.writer)
+    if d.format = ZlibFormat.Zlib then
+        for shift in [24, 16, 8, 0] do
+            add(var d.writer.out, Byte(d.sum shr shift and $FF))
+    else if d.format = ZlibFormat.Gzip then
+        let crc := d.sum xor Mask32
+        for shift in [0, 8, 16, 24] do
+            add(var d.writer.out, Byte(crc shr shift and $FF))
+        for shift in [0, 8, 16, 24] do
+            add(var d.writer.out, Byte(d.size shr shift and $FF))
     d.finished := true
-    return out
+    d.data := []
+    d.head := []
+    d.prev := []
+    d.symbols := []
+    return output(d)
 
 { A decompressor. With `maxSize` above 0, decompressing more than that many bytes in
   all is an error. Data after the end of the compressed data is an error too, except
   with `Gzip` and `Detect`: there it is read as the next member of a gzip file, as
   `gunzip` reads it. }
-export unsafe function inflater(
+export function inflater(
     format: ZlibFormat := ZlibFormat.Detect,
     maxSize: Integer := 0,
 ): ref Inflater
-    let strm := newStream()
-    let rc := inflateInit2(strm, windowBits(format), version: zlibVersion(), size: 112)
-    assert rc = 0, "inflateInit2 failed"
-    return new(Inflater(
-        strm: strm,
+    let i := new(Inflater(
         format: format,
         maxSize: maxSize,
         produced: 0,
         ended: false,
         failure: "",
+        garbageEnds: false,
+        ignoring: false,
+        member: format,
+        mode: Mode.Header,
+        last: false,
+        left: 0,
+        reader: BitReader(input: [], at: 0, bits: 0, count: 0),
+        history: [],
+        floor: 0,
+        fixed: false,
+        lit: [],
+        dist: [],
+        sum: 0,
+        size: 0,
     ))
+    startMember(i)
+    return i
+
+{ Whether the bytes of `input` from `at` (at least one) don't start a gzip member, as far
+  as they go. }
+function notMember(input: List[Byte], at: Integer): Boolean
+    return input[at] <> $1F or (at + 1 < length(input) and input[at + 1] <> $8B)
 
 { Decompresses the next part of the data. The result is the bytes it gives, or the
   error: invalid data, data after the end, or more than the largest size. After an
   error every call gives it again. }
-export unsafe function update(i: ref Inflater, data: List[Byte]): Result[List[Byte], String]
+export function update(i: ref Inflater, data: List[Byte]): Result[List[Byte], String]
     if i.failure <> "" then
         return Err(i.failure)
     var out: List[Byte] := []
-    if length(data) = 0 then
+    if length(data) = 0 or i.ignoring then
         return Ok(out)
-    if i.ended and i.format <> ZlibFormat.Gzip and i.format <> ZlibFormat.Detect then
-        i.failure := failure(i.strm, Trailing, i.maxSize)
-        return Err(i.failure)
+    let multiMember := i.format = ZlibFormat.Gzip or i.format = ZlibFormat.Detect
     if i.ended then
-        _ := inflateReset(i.strm)
+        if not multiMember then
+            i.failure := TrailingMessage
+            return Err(i.failure)
+        if i.garbageEnds and notMember(data, 0) then
+            i.ignoring := true
+            return Ok(out)
+        startMember(i)
         i.ended := false
-    var produced := i.produced
-    let rc := pump(
-        i.strm,
-        data,
-        flush: NoFlush,
-        inflating: true,
-        multiMember: i.format = ZlibFormat.Gzip or i.format = ZlibFormat.Detect,
-        out: var out,
-        produced: var produced,
-        limit: i.maxSize,
-    )
-    i.produced := produced
-    if rc = StreamEnd then
-        i.ended := true
-    else if rc <> 0 and rc <> BufError then
-        i.failure := failure(i.strm, rc, i.maxSize)
+    if i.reader.at >= length(i.reader.input) then
+        i.reader.input := data
+    else
+        var input := part(i.reader.input, i.reader.at, length(i.reader.input))
+        append(var input, data)
+        i.reader.input := input
+    i.reader.at := 0
+    out := i.history
+    i.history := []
+    let kept := length(out)
+    i.floor := 0
+    var from := kept
+    let stop := if i.maxSize > 0 then kept + i.maxSize - i.produced else $7FFFFFFFFFFFFFFF
+    while true do
+        let status := inflateSome(i, var out, from: var from, stop: stop)
+        if status = NeedInput then
+            giveBack(var i.reader)
+            check(i, out, from, past: length(out))
+            break
+        if status = Failed then
+            return Err(i.failure)
+        if status = TooLarge then
+            i.failure := "the data decompresses to more than {i.maxSize} bytes"
+            return Err(i.failure)
+        { The end of a member: what follows is the next one, or the end. }
+        let input := i.reader.input
+        let at := i.reader.at
+        if at = length(input) then
+            i.ended := true
+            break
+        if not multiMember then
+            i.failure := TrailingMessage
+            return Err(i.failure)
+        if i.garbageEnds and notMember(input, at) then
+            i.reader.at := length(input)
+            i.ended := true
+            i.ignoring := true
+            break
+        startMember(i)
+        i.floor := length(out)
+    inc(var i.produced, length(out) - kept)
+    if i.maxSize > 0 and i.produced > i.maxSize then
+        i.failure := "the data decompresses to more than {i.maxSize} bytes"
         return Err(i.failure)
-    return Ok(out)
+    if i.reader.at >= length(i.reader.input) then
+        i.reader.input := []
+        i.reader.at := 0
+    if not i.ended then
+        i.history := part(out, max(i.floor, length(out) - WindowSize), length(out))
+    if kept = 0 then
+        return Ok(out)
+    return Ok(part(out, kept, length(out)))
 
 { Decompresses the last part of the data, and checks that the compressed data ended
   there. }
-export unsafe function finish(i: ref Inflater, data: List[Byte] := []): Result[List[Byte], String]
+export function finish(i: ref Inflater, data: List[Byte] := []): Result[List[Byte], String]
     let out := try update(i, data)
     if not i.ended then
-        i.failure := "the compressed data ends early"
+        i.failure := ShortMessage
         return Err(i.failure)
     return Ok(out)
 
@@ -360,8 +1538,7 @@ export function ended(i: ref Inflater): Boolean
 export function produced(i: ref Inflater): Integer
     return i.produced
 
-{ `data` compressed. `level` is 0 (none) to 9 (smallest), or -1 for zlib's default
-  (6). }
+{ `data` compressed. `level` is 0 (none) to 9 (smallest), or -1 for the default, 6. }
 export function compress(
     data: List[Byte],
     level: Integer := -1,
@@ -391,8 +1568,8 @@ export function deflating[O: OutStream](
     requires format <> ZlibFormat.Detect
     return Deflating(deflater: deflater(level, format), target: target)
 
-{ Compresses `data` into `d`'s target: what zlib has ready of it, often nothing, as zlib
-  keeps some until `finish`. }
+{ Compresses `data` into `d`'s target: what is ready of it, often nothing, as some is
+  kept until `finish`. }
 export function write[O: OutStream](var d: Deflating[O], data: List[Byte]): Result[Done, String]
     let out := update(d.deflater, data)
     if length(out) > 0 then
@@ -443,84 +1620,102 @@ export function read[I: InStream](
     inc(var z.at, n)
     return Ok(n)
 
-{ C's message for the last error of a gzip file. }
-unsafe function gzFailure(file: Pointer): String
-    var code: CInt := 0
-    let msg := gzerror(file, addr(var code))
-    if code = -1 then
-        return fromCString(strerror(deref(errnoLocation())))
-    if isNull(msg) then
-        return "zlib error {code}"
-    return fromCString(msg)
+{ ---------------------------------------------------------------- gzip files }
+
+procedure destroy(var w: GzWriter)
+    if not w.closed then
+        _ := writeBytes(w.file, finish(w.deflater))
+
+function openReader(path: Path, maxSize: Integer): Result[ref GzReader, String]
+    let file := try open(path)
+    let i := inflater(ZlibFormat.Gzip, maxSize)
+    i.garbageEnds := true
+    return Ok(new(GzReader(
+        file: file,
+        path: path,
+        inflater: i,
+        plain: false,
+        started: false,
+        piece: [],
+        pending: [],
+        at: 0,
+        drained: false,
+    )))
 
 { Opens the gzip file `path` for reading. A file that isn't gzip reads as it is. }
-export unsafe function openGzip(path: Path): Result[ref GzReader, String]
-    let file := gzopen(toCString(toString(path)), mode: toCString("rb"))
-    if isNull(file) then
-        return Err("{path}: {fromCString(strerror(deref(errnoLocation())))}")
-    return Ok(new(GzReader(file: file)))
+export function openGzip(path: Path): Result[ref GzReader, String]
+    return openReader(path, maxSize: 0)
 
 { Up to `count` decompressed bytes from the file; none at its end. }
-export unsafe function read(
+export function read(
     r: ref GzReader,
     count: Integer := ChunkSize,
 ): Result[List[Byte], String]
     requires count > 0 and count <= $7FFFFFFF
-    let buf := cast[Ptr[Byte]](malloc(CSize(count)))
-    assert not isNull(buf), "out of memory"
-    let n := gzread(r.file, buf: cast[Pointer](buf), len: CUInt(count))
-    var out: List[Byte] := []
-    if n < 0 then
-        free(cast[Pointer](buf))
-        return Err(gzFailure(r.file))
-    append(var out, buf, Integer(n))
-    free(cast[Pointer](buf))
+    while r.at = length(r.pending) and not r.drained do
+        let n := read(var r.file, into: var r.piece, max: ChunkSize)
+        if n is Err(e) then
+            return Err("{r.path}: {e}")
+        if not r.started then
+            r.started := true
+            r.plain := length(r.piece) < 2 or r.piece[0] <> $1F or r.piece[1] <> $8B
+        var got: Result[List[Byte], String] := Ok(r.piece)
+        if not r.plain then
+            got := if n = Ok(0) then finish(r.inflater) else update(r.inflater, r.piece)
+        if got is Err(e) then
+            return Err("{r.path}: {e}")
+        r.pending := got.get()
+        r.at := 0
+        r.drained := n = Ok(0)
+    let n := min(count, length(r.pending) - r.at)
+    let out := part(r.pending, r.at, r.at + n)
+    inc(var r.at, n)
     return Ok(out)
 
 { The decompressed contents of the gzip file `path` (a file that isn't gzip as it
   is). With `maxSize` above 0, more than that many bytes is an error. }
 export function readGzip(path: Path, maxSize: Integer := 0): Result[List[Byte], String]
-    let r := try openGzip(path)
+    let r := try openReader(path, maxSize)
     var all: List[Byte] := []
     while true do
-        let part := try read(r)
-        if length(part) = 0 then
+        let piece := try read(r, count: $7FFFFFFF)
+        if length(piece) = 0 then
             break
-        all := concat(all, part)
+        append(var all, piece)
         if maxSize > 0 and length(all) > maxSize then
             return Err("{path}: the data decompresses to more than {maxSize} bytes")
     return Ok(all)
 
 { Creates (or empties) the gzip file `path` for writing, compressing at `level` (1 to
   9). }
-export unsafe function createGzip(path: Path, level: Integer := 6): Result[ref GzWriter, String]
+export function createGzip(path: Path, level: Integer := 6): Result[ref GzWriter, String]
     requires level >= 1 and level <= 9
-    let file := gzopen(toCString(toString(path)), mode: toCString("wb{level}"))
-    if isNull(file) then
-        return Err("{path}: {fromCString(strerror(deref(errnoLocation())))}")
-    return Ok(new(GzWriter(file: file)))
+    let file := try create(path)
+    return Ok(new(GzWriter(
+        file: file,
+        path: path,
+        deflater: deflater(level, ZlibFormat.Gzip),
+        closed: false,
+    )))
 
 { Compresses `data` into the file. The result is the number of bytes taken. }
-export unsafe function write(w: ref GzWriter, data: List[Byte]): Result[Integer, String]
-    requires not isNull(w.file)
+export function write(w: ref GzWriter, data: List[Byte]): Result[Integer, String]
+    requires not w.closed
     if length(data) = 0 then
         return Ok(0)
-    let buf := buffer(data)
-    let n := gzwrite(w.file, buf: cast[Pointer](buf), len: CUInt(length(data)))
-    free(cast[Pointer](buf))
-    if n <= 0 then
-        return Err(gzFailure(w.file))
-    return Ok(Integer(n))
+    let out := update(w.deflater, data)
+    if length(out) > 0 then
+        if writeBytes(w.file, out) is Err(e) then
+            return Err("{w.path}: {e}")
+    return Ok(length(data))
 
 { Ends the compressed data and closes the file. Only then is all of it written. }
-export unsafe function close(w: ref GzWriter): Result[Integer, String]
-    requires not isNull(w.file)
-    let rc := gzclose(w.file)
-    w.file := cast[Pointer](0)
-    if rc <> 0 then
-        if rc = -1 then
-            return Err(fromCString(strerror(deref(errnoLocation()))))
-        return Err("zlib error {rc} closing the file")
+export function close(w: ref GzWriter): Result[Integer, String]
+    requires not w.closed
+    w.closed := true
+    if writeBytes(w.file, finish(w.deflater)) is Err(e) then
+        return Err("{w.path}: {e}")
+    _ := try close(w.file)
     return Ok(0)
 
 { Writes `data` compressed to the gzip file `path`. }
@@ -565,6 +1760,45 @@ test "compress and decompress give the data back, in each format"
     assert decompress(compress(data)) = Ok(data)
     assert decompress(compress([])) = Ok([])
     assert length(compress(data, 0)) > length(data)
+
+test "every level gives the data back, given whole or in pieces"
+    var data := sample(70000)
+    { Bytes that don't repeat, which stored blocks hold best. }
+    var x := 12345
+    for i := 1 to 30000 do
+        x := (x * 1103515245 + 12345) mod 2147483648
+        add(var data, Byte(x shr 16 and $FF))
+    for level := 0 to 9 do
+        assert decompress(compress(data, level)) = Ok(data)
+        let d := deflater(level, ZlibFormat.Raw)
+        var packed: List[Byte] := []
+        var at := 0
+        while at < length(data) do
+            append(var packed, update(d, cut(data, at, min(at + 3333, length(data)))))
+            inc(var at, 3333)
+        append(var packed, finish(d))
+        assert decompress(packed, ZlibFormat.Raw) = Ok(data)
+    assert decompress(compress([Byte(7)], 9)) = Ok([Byte(7)])
+
+test "code lengths stay within their limit, and the code complete"
+    { Fibonacci frequencies make a Huffman tree as deep as there are symbols. }
+    var freqs: List[Integer] := [1, 1]
+    for i := 2 to 29 do
+        add(var freqs, freqs[i - 1] + freqs[i - 2])
+    let lengths := codeLengths(freqs, limit: 15)
+    var room := 0
+    for len in lengths do
+        assert len >= 1 and len <= 15
+        inc(var room, 1 shl (15 - len))
+    assert room = 1 shl 15
+    assert lengths[29] < lengths[0]
+
+test "fixed and stored blocks, and a code of one symbol, decompress"
+    { "abc" in a fixed block, then "de" in a stored one, by RFC 1951 §3.2.4 and §3.2.6. }
+    let raw: List[Byte] := [$4A, $4C, $4A, $06, $04, $02, $00, $FD, $FF, $64, $65]
+    assert decompress(raw, ZlibFormat.Raw) = Ok(textBytes("abcde"))
+    let one := compress(textBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), format: ZlibFormat.Raw)
+    assert decompress(one, ZlibFormat.Raw) = Ok(textBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
 
 test "gzip data starts with its magic number"
     let packed := compress(textBytes("hello"), format: ZlibFormat.Gzip)

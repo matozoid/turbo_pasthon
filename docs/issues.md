@@ -927,15 +927,6 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #206 `Zlib` written in Pasthon
-
-library · request · high priority · reported 2026-12-16, from the batchpad port; decided by the user
-
-`Zlib` is the only thing between batchpad and a Windows build (#202). Decided: deflate
-and inflate (RFC 1951), the zlib and gzip formats (RFC 1950, 1952) and the gzip files
-of `Zlib`, all in Pasthon on every target, with the same API; no `libz.so.1`. Speed
-against libz to be measured and recorded (a goal, #183).
-
 ### #207 A unit's platform files must export the same
 
 compiler · request · reported 2026-12-16, by the user
@@ -958,6 +949,26 @@ the units themselves, as .NET's `SupportedOSPlatform` and Rust's `cfg` make
 availability visible where an API is used.
 
 ## Closed
+
+### #206 `Zlib` written in Pasthon
+
+library · request · high priority · reported 2026-12-16, from the batchpad port; decided by the user
+
+`Zlib` is the only thing between batchpad and a Windows build (#202). Decided: deflate
+and inflate (RFC 1951), the zlib and gzip formats (RFC 1950, 1952) and the gzip files
+of `Zlib`, all in Pasthon on every target, with the same API; no `libz.so.1`. Speed
+against libz to be measured and recorded (a goal, #183).
+
+Measured 2026-12-16 on an i5-6500, release builds, 50 MB (30 MB of `/usr/include` and
+20 MB of `/usr/lib/x86_64-linux-gnu` without its `.so` files, as tar), gzip format,
+level 6: `Zlib` deflates in 5.1 s to 11 523 098 bytes and inflates in 0.62 s; libz 1.3
+(Python's `zlib`) takes 1.49 s (11 541 171 bytes) and 0.21 s, GNU gzip 1.12 1.62 s and
+gunzip 0.28 s. So 3.4 times libz to deflate and 3 times to inflate. Deflating spends
+about two thirds of its time searching the hash chains (`longest`) and filing positions,
+mostly in loads of the window that miss the cache, the rest in code the compiler doesn't
+keep in registers yet (#183); inflating in decoding the symbols and copying matches a
+byte at a time, and the CRC-32 (8 bytes a step).
+Done 2026-12-16: `lib/zlib/Zlib.pst` is Pasthon with no `external` block, the same exports, and zlib's words for invalid data: inflate with root and subtables per code, deflate with hash chains, lazy matching from level 4, each block stored, fixed or dynamic, whichever is smallest (length-limited Huffman codes), zlib and gzip formats with Adler-32 and CRC-32 (8 bytes a step), multiple gzip members, gzip files on `Files` (`gzip`'s trailing garbage left out, as `gunzip` does). It builds for Windows and ran under Wine. The case lib.zlib checks both directions against the system's zlib (Python's `zlib`, `gzip -9`, `gunzip`) on empty, 1-byte, text, random, repeated, 64 KiB and 1 MiB data, and the errors. build.link-static and build.windows use PCRE2 instead; `Deflater`, `Inflater` and `GzReader` hold nothing to free, so only `GzWriter` is a resource record now.
 
 ### #203 A `Path` type, apart from the OS's way of writing paths
 

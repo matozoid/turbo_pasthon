@@ -1,0 +1,129 @@
+program Pack
+
+{ Compresses and decompresses files with `Zlib`, for `check.py` to compare with the
+  system's zlib:
+
+  - `c LEVEL FORMAT IN OUT [PIECE]` compresses `IN` into `OUT`, given to a `Deflater`
+    in pieces of `PIECE` bytes if `PIECE` is there;
+  - `d FORMAT IN OUT [PIECE] [MAX]` decompresses, likewise, at most `MAX` bytes;
+  - `gz LEVEL IN OUT` writes a gzip file with `writeGzip`, `gunz IN OUT` reads one with
+    `readGzip`, and `gunzParts IN OUT` with `openGzip` and `read` in small parts.
+
+  FORMAT is `zlib`, `gzip`, `raw` or `detect`. An error is written as `error: ...`, and
+  the exit status is then 1. }
+
+uses IO, Strings, Files, Paths, Env, Zlib
+
+procedure fail(message: String)
+    writeln("error: {message}")
+    halt(1)
+
+function load(name: String): List[Byte]
+    case open(path(name)) of
+        Ok(f):
+            if readAllBytes(f) is Ok(data) then
+                return data
+        Err(e):
+            fail(e)
+    fail("{name}: can't read")
+    return []
+
+procedure save(name: String, data: List[Byte])
+    case create(path(name)) of
+        Ok(f):
+            if writeBytes(f, data) is Err(e) then
+                fail(e)
+            _ := close(f)
+        Err(e):
+            fail(e)
+
+function format(name: String): ZlibFormat
+    return case name of
+        "zlib": ZlibFormat.Zlib
+        "gzip": ZlibFormat.Gzip
+        "raw": ZlibFormat.Raw
+        else: ZlibFormat.Detect
+
+function number(text: String): Integer
+    if parseInteger(text) is Ok(n) then
+        return n
+    fail("not a number: {text}")
+    return 0
+
+{ The bytes of `xs` from `start`, at most `count`. }
+function piece(xs: List[Byte], start, count: Integer): List[Byte]
+    var out: List[Byte] := []
+    for k := start to min(start + count, length(xs)) - 1 do
+        add(var out, xs[k])
+    return out
+
+let a := args()
+let command := a[0]
+if command = "c" then
+    let data := load(a[3])
+    let level := number(a[1])
+    if length(a) > 5 then
+        let size := number(a[5])
+        let d := deflater(level, format(a[2]))
+        var out: List[Byte] := []
+        var at := 0
+        while at < length(data) do
+            append(var out, update(d, piece(data, at, size)))
+            inc(var at, size)
+        append(var out, finish(d))
+        save(a[4], out)
+    else
+        save(a[4], compress(data, level, format(a[2])))
+else if command = "d" then
+    let data := load(a[2])
+    let max := if length(a) > 5 then number(a[5]) else 0
+    if length(a) > 4 then
+        let size := number(a[4])
+        let i := inflater(format(a[1]), max)
+        var out: List[Byte] := []
+        var at := 0
+        while at < length(data) do
+            case update(i, piece(data, at, size)) of
+                Ok(part):
+                    append(var out, part)
+                Err(e):
+                    fail(e)
+            inc(var at, size)
+        case finish(i) of
+            Ok(part):
+                append(var out, part)
+            Err(e):
+                fail(e)
+        save(a[3], out)
+    else
+        case decompress(data, format(a[1]), max) of
+            Ok(out):
+                save(a[3], out)
+            Err(e):
+                fail(e)
+else if command = "gz" then
+    if writeGzip(path(a[3]), load(a[2]), number(a[1])) is Err(e) then
+        fail(e)
+else if command = "gunz" then
+    case readGzip(path(a[1])) of
+        Ok(out):
+            save(a[2], out)
+        Err(e):
+            fail(e)
+else if command = "gunzParts" then
+    case openGzip(path(a[1])) of
+        Ok(r):
+            var out: List[Byte] := []
+            while true do
+                case read(r, 1000) of
+                    Ok(part):
+                        if length(part) = 0 then
+                            break
+                        append(var out, part)
+                    Err(e):
+                        fail(e)
+            save(a[2], out)
+        Err(e):
+            fail(e)
+else
+    fail("unknown command {command}")
