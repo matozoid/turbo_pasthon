@@ -60,6 +60,8 @@ CI before a release. The parts, in order:
 5. **CI**: building the tests with `--target windows` on Linux, and running them on a
    `windows-latest` runner. The compiler building itself for Windows comes after.
 
+2026-12-16, by the user: Windows goes before #183's speed work. Started with step 1.
+
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
 library · request · low priority · reported 2026-12-06
