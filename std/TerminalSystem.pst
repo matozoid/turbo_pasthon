@@ -1,0 +1,109 @@
+unit TerminalSystem
+
+{ What `Terminal` asks of the system, on POSIX: whether a stream is a terminal, its size,
+  raw mode and the bytes typed, on libc (`isatty`, `ioctl`, `tcgetattr`, `tcsetattr`,
+  `poll`, `read`). Programs use `Terminal`; `TerminalSystem.windows.pst` is the same on the
+  console's own calls. A stream is its file descriptor: 0 standard input, 1 output, 2
+  error. }
+
+uses C, LibC, Sources
+
+type
+    { The size of a terminal in character cells. }
+    export TerminalSize = record
+        export columns: Integer
+        export rows: Integer
+
+    { The settings of standard input before raw mode. }
+    export SavedMode = record
+        termios: Termios
+
+const
+    TiocGWinSz = UInt64($5413)
+    { `c_lflag` bits. }
+    Isig = $1
+    Icanon = $2
+    Echo = $8
+    Iexten = $8000
+    { Places in `c_cc`. }
+    VTime = 5
+    VMin = 6
+    { `c_iflag` bits. }
+    Brkint = $2
+    Inpck = $10
+    Istrip = $20
+    Icrnl = $100
+    Ixon = $400
+    TcsaFlush = CInt(2)
+    PollIn = UInt64(1)
+
+{ Whether `stream` is a terminal. }
+export function isTerminal(stream: Integer): Boolean
+    return isatty(CInt(stream)) = 1
+
+{ The size of the terminal `stream` is; `None` if it isn't one or doesn't say. }
+export unsafe function terminalSize(stream: Integer): Option[TerminalSize]
+    var w := Winsize(rows: 0, columns: 0, xPixels: 0, yPixels: 0)
+    if ioctl(CInt(stream), TiocGWinSz, addr(var w)) = 0 and w.columns > 0 and w.rows > 0 then
+        return Some(TerminalSize(columns: Integer(w.columns), rows: Integer(w.rows)))
+    return None
+
+{ Whether terminal `stream` shows escape sequences, turned on where they are off: a
+  POSIX terminal always shows them. }
+export unsafe function enableSequences(stream: Integer): Boolean
+    return true
+
+{ The message for C's `errno`. }
+unsafe function lastError(): String
+    return fromCString(strerror(deref(errnoLocation())))
+
+{ Puts standard input, a terminal, in raw mode: bytes come one at a time without echo,
+  and Ctrl-C and Ctrl-Z as bytes instead of signals. Output is unchanged. }
+export unsafe function enterRaw(): Result[SavedMode, String]
+    var t := Termios(
+        iflag: 0,
+        oflag: 0,
+        cflag: 0,
+        lflag: 0,
+        line: 0,
+        cc: filled(0),
+        ispeed: 0,
+        ospeed: 0,
+    )
+    if tcgetattr(0, addr(var t)) <> 0 then
+        return Err(lastError())
+    let saved := SavedMode(termios: t)
+    t.iflag := t.iflag and not CUInt(Brkint + Inpck + Istrip + Icrnl + Ixon)
+    t.lflag := t.lflag and not CUInt(Isig + Icanon + Echo + Iexten)
+    t.cc[VMin] := 1  { `read` waits for one byte, }
+    t.cc[VTime] := 0  { however long that takes }
+    if tcsetattr(0, action: TcsaFlush, t: addr(var t)) <> 0 then
+        return Err(lastError())
+    return Ok(saved)
+
+{ Gives standard input back the settings `saved` holds. }
+export unsafe function leaveRaw(saved: SavedMode): Result[Integer, String]
+    var t := saved.termios
+    if tcsetattr(0, action: TcsaFlush, t: addr(var t)) <> 0 then
+        return Err(lastError())
+    return Ok(0)
+
+{ Ready when standard input has bytes (or ends). }
+export function inputSource(): Source
+    return readable([0])
+
+{ Waits up to `timeout` milliseconds (-1: as long as it takes) for standard input to
+  have bytes, and appends those it has to `pending`. False if none came. }
+export unsafe function readInput(var pending: List[Byte], timeout: Integer): Boolean
+    var pfd: UInt64 := PollIn shl 32
+    let ready := poll(addr(var pfd), 1, CInt(timeout))
+    if ready <= 0 then
+        return false
+    let buf := cast[Ptr[Byte]](malloc(64))
+    let n := cRead(0, cast[Pointer](buf), 64)
+    for i := 0 to Integer(n) - 1 do
+        add(var pending, deref(buf + i))
+    free(cast[Pointer](buf))
+    if n <= 0 then
+        return false
+    return true
