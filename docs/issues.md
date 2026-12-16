@@ -1006,6 +1006,24 @@ In `Crypto` on OpenSSL (#48), or in Pasthon on `BigInt` (#196): the public-key s
 
 Where it comes from: the same question as #196. Nothing is waiting for it.
 
+### #199 Building a shared library: a DLL or `.so` that exports C functions
+
+tooling · request · low priority · reported 2026-12-16, by the user, from a question
+about .NET
+
+`pst build` only makes programs. Asked for: building a unit as a shared library (`.so`
+on Linux, `.dll` on Windows, #34) whose marked routines are exported under C's calling
+convention, so that other languages can call Pasthon: .NET through P/Invoke, C, Rust,
+Python's ctypes. It needs a way to mark a routine as exported to C (a design question:
+discuss before writing), only C types at that boundary, the runtime started on the first
+call (or by the library's initializer) instead of by `_start`, panics that don't end the
+host process unasked, and position-independent code or relocations (ELF `ET_DYN`, a PE
+`.reloc` and export table).
+
+The other direction, Pasthon calling .NET, would be a `lib/` unit on .NET's hosting API
+(`hostfxr`/`nethost`) and methods marked `[UnmanagedCallersOnly]`; compiling Pasthon to
+CIL was set aside as out of proportion. Nothing is waiting for either.
+
 ## Closed
 
 ### #194 An alias of a record without fields isn't a value
