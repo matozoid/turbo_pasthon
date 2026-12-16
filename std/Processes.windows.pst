@@ -1,0 +1,357 @@
+unit Processes
+
+{ Running other programs, on Windows (#34): `run` starts one with `CreateProcessW` and waits
+  for it; `openUrl` hands an address to the program Windows opens it with, through
+  `ShellExecuteW`. }
+
+uses C, Strings, Win32
+
+const
+    { From `winbase.h`, `winnt.h`, `fileapi.h`, `winerror.h` and `objbase.h`. }
+    StartfUseStdHandles = CUInt($100)
+    Infinite = CUInt($FFFFFFFF)
+    WaitTimeout = CUInt(258)
+    WaitFailed = CUInt($FFFFFFFF)
+    GenericRead = CUInt($80000000)
+    GenericWrite = CUInt($40000000)
+    FileShareRead = CUInt(1)
+    FileShareWrite = CUInt(2)
+    CreateAlways = CUInt(2)
+    OpenExisting = CUInt(3)
+    FileAttributeNormal = CUInt($80)
+    StdInputHandle = CUInt($FFFFFFF6)  { (DWORD)-10 }
+    StdOutputHandle = CUInt($FFFFFFF5)  { (DWORD)-11 }
+    StdErrorHandle = CUInt($FFFFFFF4)  { (DWORD)-12 }
+    DuplicateSameAccess = CUInt(2)
+    CoinitApartmentThreaded = CUInt(2)
+    CoinitDisableOle1Dde = CUInt(4)
+    SwShowNormal = CInt(1)
+    { What `run` gives for a program it ended at its timeout: minus SIGALRM, as on Linux. }
+    TimedOut = -14
+
+external "kernel32.dll"
+    type
+        { `SECURITY_ATTRIBUTES` (`minwinbase.h`). }
+        SecurityAttributes = record
+            length: CUInt
+            descriptor: Pointer
+            inheritHandle: CInt
+        { `STARTUPINFOW` (`processthreadsapi.h`). }
+        StartupInfo = record
+            cb: CUInt
+            reserved: Pointer
+            desktop: Pointer
+            title: Pointer
+            x: CUInt
+            y: CUInt
+            xSize: CUInt
+            ySize: CUInt
+            xCountChars: CUInt
+            yCountChars: CUInt
+            fillAttribute: CUInt
+            flags: CUInt
+            showWindow: UInt16
+            reserved2Size: UInt16
+            reserved2: Pointer
+            stdInput: Pointer
+            stdOutput: Pointer
+            stdError: Pointer
+        { `PROCESS_INFORMATION` (`processthreadsapi.h`). }
+        ProcessInformation = record
+            process: Pointer
+            thread: Pointer
+            processId: CUInt
+            threadId: CUInt
+    function createProcessW(
+        application: Ptr[UInt16],
+        commandLine: Ptr[UInt16],
+        processAttributes: Pointer,
+        threadAttributes: Pointer,
+        inheritHandles: CInt,
+        creationFlags: CUInt,
+        environment: Pointer,
+        currentDirectory: Ptr[UInt16],
+        startupInfo: Ptr[StartupInfo],
+        processInformation: Ptr[ProcessInformation],
+    ): CInt name "CreateProcessW"
+    function createFileW(
+        name: Ptr[UInt16],
+        access: CUInt,
+        shareMode: CUInt,
+        security: Ptr[SecurityAttributes],
+        disposition: CUInt,
+        flags: CUInt,
+        template: Pointer,
+    ): Pointer name "CreateFileW"
+    function waitForSingleObject(handle: Pointer, milliseconds: CUInt): CUInt name "WaitForSingleObject"
+    function getExitCodeProcess(process: Pointer, code: Ptr[CUInt]): CInt name "GetExitCodeProcess"
+    function terminateProcess(process: Pointer, code: CUInt): CInt name "TerminateProcess"
+    function closeHandle(handle: Pointer): CInt name "CloseHandle"
+    function getStdHandle(which: CUInt): Pointer name "GetStdHandle"
+    function getCurrentProcess(): Pointer name "GetCurrentProcess"
+    function duplicateHandle(
+        sourceProcess: Pointer,
+        source: Pointer,
+        targetProcess: Pointer,
+        target: Ptr[Pointer],
+        access: CUInt,
+        inherit: CInt,
+        options: CUInt,
+    ): CInt name "DuplicateHandle"
+
+external "shell32.dll"
+    function shellExecuteW(
+        window: Pointer,
+        operation: Ptr[UInt16],
+        file: Ptr[UInt16],
+        parameters: Ptr[UInt16],
+        directory: Ptr[UInt16],
+        show: CInt,
+    ): Pointer name "ShellExecuteW"
+
+external "ole32.dll"
+    function coInitializeEx(reserved: Pointer, flags: CUInt): Int32 name "CoInitializeEx"
+    procedure coUninitialize() name "CoUninitialize"
+
+{ Runs the executable at `path` with arguments `args` and waits for it to finish. The
+  result is its exit code, from 0 to 4294967295 (an exception that ended it shows as its
+  NTSTATUS code, such as 3221225477 for 0xC0000005). `path` gets `.exe` when it has no
+  extension, and one without `\` or `/` is looked for as `CreateProcessW` looks: in the
+  directory of the running program, the current directory, the system directories, then
+  `%PATH%`; so `run("cmd", ["/c", "dir"])` works. A batch file runs through `cmd /c`. If
+  the program can't be started, the result is 127, as on Linux. The arguments reach the
+  program as given when it splits its command line by Microsoft's rules, as
+  `CommandLineToArgvW` and the C runtime do. With `output`, the program's standard output
+  goes to that file, created or emptied, and so does its standard error unless `errors`
+  names another file for it. With `input`, the program reads that file as its standard
+  input. `NUL` is the null device, and so is `/dev/null`. With `dir`, it runs in that
+  directory; the paths of the files are relative to the current directory, not to `dir`.
+  With `timeout`, in milliseconds, the program is ended with `TerminateProcess` if it is
+  still running then, and the result is -14, as for a program ended by SIGALRM on Linux. }
+export function run(
+    path: String,
+    args: List[String],
+    output: String := "",
+    errors: String := "",
+    input: String := "",
+    dir: String := "",
+    timeout: Integer := 0,
+): Result[Integer, String]
+    requires timeout >= 0
+    return launch(path, args, files: [output, errors, input, dir], timeout: timeout)
+
+{ `arg` as Microsoft's rules for C command lines read it back ("Parsing C command-line
+  arguments"): as it is, if it is not empty and holds no space, tab, newline, vertical tab
+  or double quote; else in double quotes, with a backslash before each double quote, and
+  the backslashes just before a double quote or the closing one doubled. Other
+  backslashes are taken literally by those rules, so they stay single. }
+function quoted(arg: String): String
+    var plain := arg <> ""
+    for c in arg do
+        if c in [' ', '\t', '\n', Char(11), '"'] then
+            plain := false
+    if plain then
+        return arg
+    var parts: List[String] := ["\""]
+    var backslashes := 0
+    for c in arg do
+        if c = '\\' then
+            inc(var backslashes)
+        else if c = '"' then
+            add(var parts, repeated("\\", count: 2 * backslashes + 1))
+            add(var parts, "\"")
+            backslashes := 0
+        else
+            add(var parts, repeated("\\", count: backslashes))
+            add(var parts, "{c}")
+            backslashes := 0
+    add(var parts, repeated("\\", count: 2 * backslashes))
+    add(var parts, "\"")
+    return join(parts)
+
+{ The command line for `path` with `args`. The program's name is read by other rules: up
+  to the next double quote when it starts with one, with no escapes; a file name holds no
+  double quote, so it is always put in double quotes. }
+function commandLine(path: String, args: List[String]): String
+    var parts := ["\"{path}\""]
+    for a in args do
+        add(var parts, quoted(a))
+    return join(parts, separator: " ")
+
+{ `name` opened as a handle the child inherits, for reading or for writing (created or
+  emptied), or null if it can't be. }
+unsafe function openInherited(name: String, writing: Boolean): Pointer
+    let file := if name = "/dev/null" then "NUL" else name
+    var security := SecurityAttributes(length: 24, descriptor: cast[Pointer](0), inheritHandle: 1)
+    let w := toWide(file)
+    let access := if writing then GenericWrite else GenericRead
+    let disposition := if writing then CreateAlways else OpenExisting
+    let h := createFileW(
+        w,
+        access: access,
+        shareMode: FileShareRead + FileShareWrite,
+        security: addr(var security),
+        disposition: disposition,
+        flags: FileAttributeNormal,
+        template: cast[Pointer](0),
+    )
+    freeWide(w)
+    if cast[Int64](h) = -1 then
+        return cast[Pointer](0)
+    return h
+
+{ An inheritable copy of this program's standard handle `which`, added to `owned`, or the
+  handle as it is (null, or invalid) when it can't be copied. }
+unsafe function inheritedStd(var owned: List[Pointer], which: CUInt): Pointer
+    let h := getStdHandle(which)
+    var copy := cast[Pointer](0)
+    if isNull(h) or cast[Int64](h) = -1 then
+        return h
+    let me := getCurrentProcess()
+    if duplicateHandle(
+        me,
+        source: h,
+        targetProcess: me,
+        target: addr(var copy),
+        access: 0,
+        inherit: 1,
+        options: DuplicateSameAccess,
+    ) = 0 then
+        return h
+    add(var owned, copy)
+    return copy
+
+{ The file `name` opened by `openInherited`, added to `owned`, or null if it can't be. }
+unsafe function openOwned(var owned: List[Pointer], name: String, writing: Boolean): Pointer
+    let h := openInherited(name, writing: writing)
+    if not isNull(h) then
+        add(var owned, h)
+    return h
+
+{ Waits for `process` to end, at most `timeout` milliseconds unless it is 0, and gives its
+  exit code, or `TimedOut` after ending it. }
+unsafe function waitFor(process: Pointer, timeout: Integer): Result[Integer, String]
+    var left := timeout
+    while true do
+        let ms := if timeout = 0 then Infinite else CUInt(min(left, $7FFFFFFF))
+        let r := waitForSingleObject(process, ms)
+        if r = WaitFailed then
+            return Err("can't wait for the program (Windows error {getLastError()})")
+        if r <> WaitTimeout then
+            break
+        left := left - Integer(ms)
+        if left = 0 then
+            _ := terminateProcess(process, code: 1)
+            _ := waitForSingleObject(process, Infinite)
+            return Ok(TimedOut)
+    var code := CUInt(0)
+    if getExitCodeProcess(process, addr(var code)) = 0 then
+        return Err("can't read the program's exit code (Windows error {getLastError()})")
+    return Ok(Integer(code))
+
+{ `run`, with its `output`, `errors`, `input` and `dir` in `files`, ended after `timeout`
+  milliseconds unless it is 0. }
+unsafe function launch(
+    path: String,
+    args: List[String],
+    files: List[String],
+    timeout: Integer,
+): Result[Integer, String]
+    let output := files[0]
+    let errors := files[1]
+    let input := files[2]
+    let dir := files[3]
+    let none := cast[Pointer](0)
+    let redirected := output <> "" or errors <> "" or input <> ""
+    var info := StartupInfo(
+        cb: 104,
+        reserved: none,
+        desktop: none,
+        title: none,
+        x: 0,
+        y: 0,
+        xSize: 0,
+        ySize: 0,
+        xCountChars: 0,
+        yCountChars: 0,
+        fillAttribute: 0,
+        flags: 0,
+        showWindow: 0,
+        reserved2Size: 0,
+        reserved2: none,
+        stdInput: none,
+        stdOutput: none,
+        stdError: none,
+    )
+    { The handles opened here, closed once the child has its own. }
+    var owned: List[Pointer] := []
+    if redirected then
+        info.flags := StartfUseStdHandles
+        info.stdInput := if input <> "" then openOwned(var owned, input, writing: false) else inheritedStd(var owned, StdInputHandle)
+        info.stdOutput := if output <> "" then openOwned(var owned, output, writing: true) else inheritedStd(var owned, StdOutputHandle)
+        if errors <> "" then
+            info.stdError := openOwned(var owned, errors, writing: true)
+        else if output <> "" then
+            info.stdError := info.stdOutput
+        else
+            info.stdError := inheritedStd(var owned, StdErrorHandle)
+    var failed := input <> "" and isNull(info.stdInput)
+    if output <> "" and isNull(info.stdOutput) or errors <> "" and isNull(info.stdError) then
+        failed := true
+    var pi := ProcessInformation(process: none, thread: none, processId: 0, threadId: 0)
+    var started := false
+    if not failed then
+        let line := toWide(commandLine(path, args))
+        let cwd := if dir <> "" then toWide(dir) else cast[Ptr[UInt16]](0)
+        started := createProcessW(
+            cast[Ptr[UInt16]](0),
+            commandLine: line,
+            processAttributes: none,
+            threadAttributes: none,
+            inheritHandles: if redirected then 1 else 0,
+            creationFlags: 0,
+            environment: none,
+            currentDirectory: cwd,
+            startupInfo: addr(var info),
+            processInformation: addr(var pi),
+        ) <> 0
+        freeWide(line)
+        if dir <> "" then
+            freeWide(cwd)
+    for h in owned do
+        _ := closeHandle(h)
+    if not started then
+        return Ok(127)
+    _ := closeHandle(pi.thread)
+    let result := waitFor(pi.process, timeout: timeout)
+    _ := closeHandle(pi.process)
+    return result
+
+{ Opens `url` with the program Windows has for it (the default web browser for an
+  `http` or `https` address), through `ShellExecuteW` with "open", without waiting for
+  it. An error only if that couldn't be started. }
+export function openUrl(url: String): Result[Integer, String]
+    return shellOpen(url)
+
+{ `ShellExecuteW` with "open" on `url`, COM set up around it as Microsoft asks for
+  `ShellExecute`. }
+unsafe function shellOpen(url: String): Result[Integer, String]
+    let hr := coInitializeEx(cast[Pointer](0), flags: CoinitApartmentThreaded + CoinitDisableOle1Dde)
+    let verb := toWide("open")
+    let file := toWide(url)
+    let none := cast[Ptr[UInt16]](0)
+    let r := cast[Int64](shellExecuteW(
+        cast[Pointer](0),
+        operation: verb,
+        file: file,
+        parameters: none,
+        directory: none,
+        show: SwShowNormal,
+    ))
+    freeWide(verb)
+    freeWide(file)
+    if hr >= 0 then
+        coUninitialize()
+    if r <= 32 then
+        return Err("can't open a browser for {url} (error {r})")
+    return Ok(0)
