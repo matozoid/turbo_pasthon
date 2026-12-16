@@ -15,7 +15,7 @@ program Reflect
   a field that isn't exported. With `--check` nothing is written: a unit whose generated
   file differs is named, and the exit status is 1. }
 
-uses IO, Strings, Files, Env, Processes, Json, Paths
+uses IO, Strings, Paths, Files, Env, Processes, Json
 
 type
     { A type as written, parsed: `Map[String, List[Integer]]`. }
@@ -58,7 +58,7 @@ type
     { What one unit declares and marks. }
     Source = record
         unitName: String
-        path: String
+        path: Path
         types: List[TypeDecl]
         routines: List[RoutineDecl]
         { the names of the marked types, the variants of marked unions included }
@@ -72,17 +72,18 @@ type
 
 { ---------------------------------------------------------------- reading the unit }
 
-{ Runs `pst index` on `path` and gives its JSON. }
-unsafe function index(pst, path: String): Result[JValue, String]
-    let out := "{getOr(tempDir(), default: "/tmp")}/pst-reflect-{byteLength(path)}.json"
-    let status := try run(pst, ["index", path], output: out)
+{ Runs `pst index` on `file` and gives its JSON. }
+unsafe function index(pst, file: Path): Result[JValue, String]
+    let dir := getOr(tempDir(), default: path("/tmp"))
+    let out := resolved(dir, rest: "pst-reflect-{byteLength(toString(file))}.json")
+    let status := try run(pst, ["index", toString(file)], output: Some(out))
     let f := try open(out)
     let text := try readAll(f)
     _ := removeFile(out)
     if status = 127 then
         return Err("can't run '{pst}': give the compiler's path with --pst")
     if status <> 0 then
-        return Err("'{pst} index {path}' ended with status {status}: {trim(text)}")
+        return Err("'{pst} index {file}' ended with status {status}: {trim(text)}")
     return Json.parse(text)
 
 function text(j: JValue, key: String): String
@@ -311,12 +312,12 @@ procedure mark(var src: Source, s: String)
     add(var list, tag)
     src.tags[key] := list
 
-unsafe function read(pst, path: String): Result[Source, String]
-    let j := try index(pst, path)
-    let source := lines(try readAll(try open(path)))
+unsafe function read(pst, file: Path): Result[Source, String]
+    let j := try index(pst, file)
+    let source := lines(try readAll(try open(file)))
     var src := Source(
-        unitName: stem(path),
-        path: path,
+        unitName: stem(file),
+        path: file,
         types: [],
         routines: [],
         marked: [],
@@ -328,7 +329,7 @@ unsafe function read(pst, path: String): Result[Source, String]
     var reflection := -1
     for s in items(field(j, "symbols")) do
         let location := field(s, "location")
-        if text(location, "file") <> path then
+        if path(text(location, "file")) <> file then
             continue
         let kind := text(s, "kind")
         let name := text(s, "name")
@@ -371,7 +372,7 @@ unsafe function read(pst, path: String): Result[Source, String]
                     line: at,
                 ))
     if reflection < 0 then
-        return Err("{path}: no procedure reflection()")
+        return Err("{file}: no procedure reflection()")
     for s in body(source, line: reflection) do
         mark(var src, s)
     { the variants of a marked union are marked too }
@@ -848,7 +849,7 @@ function generate(var src: Source): String
     add(var out, "")
     add(
         var out,
-        "\{ Written by tools/Reflect from {baseName(src.path)}, and written again by it: don't edit. }",
+        "\{ Written by tools/Reflect from {name(src.path)}, and written again by it: don't edit. }",
     )
     add(var out, "")
     add(var out, "uses Reflect, {src.unitName}")
@@ -879,9 +880,9 @@ function generate(var src: Source): String
 
 { ----------------------------------------------------------------------- the program }
 
-{ Writes `text` to the file at `path`. }
-unsafe function write(path, text: String): Boolean
-    case create(path) of
+{ Writes `text` to `file`. }
+unsafe function write(file: Path, text: String): Boolean
+    case create(file) of
         Ok(f):
             let ok := writeAll(f, text).isOk()
             _ := close(f)
@@ -889,25 +890,25 @@ unsafe function write(path, text: String): Boolean
         Err(_):
             return false
 
-{ The text of the file at `path`, or "" if it can't be read. }
-unsafe function textOf(path: String): String
-    case open(path) of
+{ The text of `file`, or "" if it can't be read. }
+unsafe function textOf(file: Path): String
+    case open(file) of
         Ok(f):
             return getOr(readAll(f), default: "")
         Err(_):
             return ""
 
 { `pst` on the `PATH`. }
-unsafe function findPst(): String
+unsafe function findPst(): Path
     for dir in split(getOr(env("PATH"), default: ""), separator: ":") do
-        if dir <> "" and isFile("{dir}/pst") then
-            return "{dir}/pst"
-    return "pst"
+        if dir <> "" and isFile(resolved(path(dir), rest: "pst")) then
+            return resolved(path(dir), rest: "pst")
+    return path("pst")
 
 unsafe procedure main()
     var check := false
-    var pst := ""
-    var paths: List[String] := []
+    var pst: Option[Path] := None
+    var files: List[Path] := []
     let a := args()
     var k := 0
     while k < length(a) do
@@ -915,20 +916,19 @@ unsafe procedure main()
             check := true
         else if a[k] = "--pst" and k + 1 < length(a) then
             k := k + 1
-            pst := a[k]
+            pst := Some(path(a[k]))
         else
-            add(var paths, a[k])
+            add(var files, path(a[k]))
         k := k + 1
-    if pst = "" then
-        pst := findPst()
-    if length(paths) = 0 then
+    if length(files) = 0 then
         writelnErr("usage: pst run tools/Reflect.pst -- [--check] [--pst PATH] UNIT.pst ...")
         halt(2)
+    let compiler := if pst is Some(p) then p else findPst()
     var failed := false
-    for path in paths do
-        case read(pst, path) of
+    for file in files do
+        case read(compiler, file) of
             Err(e):
-                writelnErr("{path}: {e}")
+                writelnErr("{file}: {e}")
                 failed := true
             Ok(src):
                 var s := src
@@ -939,19 +939,22 @@ unsafe procedure main()
                         if e in said then
                             continue
                         add(var said, e)
-                        writelnErr("{path}: {e}")
+                        writelnErr("{file}: {e}")
                     failed := true
                     continue
-                let target := joinPath(dirName(path), rest: "{s.unitName}Reflect.pst")
-                let written := if check then "{getOr(tempDir(), default: "/tmp")}/{s.unitName}Reflect.pst" else target
+                let target := resolved(parent(file), rest: "{s.unitName}Reflect.pst")
+                let written := if check then resolved(
+                    getOr(tempDir(), default: path("/tmp")),
+                    rest: "{s.unitName}Reflect.pst",
+                ) else target
                 if not write(written, text: code) then
                     writelnErr("{written}: can't write it")
                     failed := true
                     continue
-                _ := run(pst, ["fmt", written], output: "/dev/null")
+                _ := run(compiler, ["fmt", toString(written)], output: Some(path("/dev/null")))
                 if check then
                     if textOf(written) <> textOf(target) then
-                        writeln("{target} is out of date: run tools/Reflect on {path}")
+                        writeln("{target} is out of date: run tools/Reflect on {file}")
                         failed := true
                     _ := removeFile(written)
     if failed then

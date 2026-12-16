@@ -14,6 +14,14 @@ reference; `pst query explain CODE` explains an error code.
   are in `System`); files and directories from `Files`, `args()` and `env` from
   `Env`, running programs from `Processes`. Only `System` is used implicitly.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
+- A file or directory is a `Path` (`uses Paths`), not a `String`:
+  `open(path("data.txt"))`, `resolved(dir, rest: "a.txt")` to join, `name(p)` and
+  `parent(p)` for its parts, and `"{p}"` or `toString(p)` to write one. Text from outside
+  (an argument, an environment variable, a config file) becomes a `Path` where it comes
+  in: `path(args()[0])`. `listDir` gives names, not paths. The optional files of
+  `Processes.run` are `Option[Path]`: `output: Some(path("out"))`. A parameter or
+  variable named `path` hides the function `path`: name it otherwise, or write
+  `Paths.path(...)`.
 - Declarations go in indented `type` and `const` blocks, one record field per line:
 
   ```pascal
