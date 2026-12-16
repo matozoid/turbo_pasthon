@@ -87,6 +87,25 @@ settings and data in `%APPDATA%\app`, the cache in `%LOCALAPPDATA%\app\cache`, s
 Files, Clock (time zones), Processes, Terminal (the console), Net (Winsock), Signals and
 Sources.
 
+`Clock.windows.pst`: `now` from `GetSystemTimePreciseAsFileTime`, the monotonic clock
+from `QueryPerformanceCounter`, and the time zones from ICU's C API in `icu.dll`
+(Windows 10 1903 and later; ICU's data is the tz database, kept current by Windows
+Update). Windows has no tzdata files, and its own API (`GetDynamicTimeZoneInformation`,
+`EnumDynamicTimeZoneInformation`, `GetTimeZoneInformationForYear`) knows only Windows'
+zones, one for many IANA zones, with no IANA names (mapping them takes CLDR's table, or
+ICU's `ucal_getTimeZoneIDForWindowsID`) and rules a few years back at most, so ICU is
+the only source of IANA names with their history. `zone(name)` walks ICU's transitions
+(`ucal_getTimeZoneTransitionDate`) up to 2038, reads the zone's yearly rule from those
+of 2038 and keeps it if it gives the same as ICU for 28 years (else the transitions go
+up to 2200), and writes it all as TZif data for `Time.tzif`. Checked on Linux against
+ICU 74 there: every zone's offsets match tzdata 2026f from 1900 to 2600 but where the
+tz versions (2023c in ICU 74) or tzdata's backzone differ. Not tzdata's abbreviations:
+ICU's English short names (`EST`, `GMT`) for a zone's present times, else `+01`.
+`systemZone` is `TZ` or `ucal_getDefaultTimeZone`. A program that reads a zone imports
+`icu.dll`; the others don't (unused external routines import nothing), so Net and
+Sources don't need it. Wine 9 has no `icu.dll`, so case `build.windows` runs the clock
+and only builds a program with zones: to test on Windows itself.
+
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
 library · request · low priority · reported 2026-12-06
