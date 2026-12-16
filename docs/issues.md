@@ -925,7 +925,7 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 - Only on one system (`Geoclue`): declared so (#208), not faked.
 
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
-the cache (as `uses ... from` git sources, #?), and what `pst build` does offline.
+the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
 ### #206 `Zlib` written in Pasthon
 
