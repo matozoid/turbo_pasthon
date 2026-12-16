@@ -1,6 +1,9 @@
 #!/bin/bash
 # Runs the programs build.sh made, in the directory they are in: on Windows by CI's
 # Git Bash, or elsewhere with RUN=wine. Prints what they write, for expected.out.
+# Under Wine, start `wineserver -p` first: without a lasting wineserver every program
+# takes seconds to start, and the wineserver the first one starts keeps the output
+# pipe open, so a caller waiting for its end (Python's subprocess.run) hangs.
 cd "$(dirname "$0")"
 run() { $RUN "$@"; }
 export LC_ALL=C.UTF-8
