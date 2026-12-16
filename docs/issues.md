@@ -1033,6 +1033,27 @@ is handled instead), and how it relates to `Result[Done, E]` values that are sto
 passed on. Pascal has no precedent: its procedures fail by raising exceptions, which
 Pasthon doesn't have (SPEC §1, item 2).
 
+### #186 Gtk: a placeholder on `textArea`
+
+library · request · high priority · reported 2026-12-16, from did
+
+`entry` takes a placeholder, `textArea` doesn't: GTK3's GtkTextView has none of its own.
+did's custom background and custom data dialogs (iD's `custom_background.js` and
+`custom_data.js`, did #143) use text areas with one ("Enter a URL template", "Enter a
+URL"), and show none for now. Asked for: `textArea(ui, text, placeholder: String := "")`,
+grey text shown while the area is empty and unfocused, as a browser's textarea shows its
+placeholder.
+
+### #187 Gtk: Escape in a `combo` or `completingEntry` as an event
+
+library · request · high priority · reported 2026-12-16, from did
+
+iD's combobox dispatches `cancel` on Escape, and the role boxes of its membership and
+member editors (`raw_membership_editor.js` line 727, `raw_member_editor.js` line 425) put
+the original role back then. `completingEntry` closes its list on Escape without telling
+the program, and `combo` gives nothing. Asked for: an event for the widget on Escape,
+such as `EventKind.Cancel`, with the list closing as now. did #185 and #191 wait on it.
+
 ## Closed
 
 ### #179 A test can't find the files next to its unit
