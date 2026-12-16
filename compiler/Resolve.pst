@@ -435,8 +435,15 @@ procedure checkPlatformFiles(c: ref Checker, u: ref Unit)
     let dir := parent(path(u.path))
     let base := if toString(dir) = "." then path("") else dir
     var names := ["{u.name}.pst"]
+    { The targets `X.pst` is for: those without a file of their own. }
+    var generic: List[String] := []
     for t in Targets do
-        add(var names, "{u.name}.{t}.pst")
+        let n := "{u.name}.{t}.pst"
+        add(var names, n)
+        let file := resolved(base, rest: n)
+        if t <> own and not (absolute(file) in c.overlay) and not isFile(file) then
+            add(var generic, t)
+    let mine := PlatformFile(parsed: u.parsed, own: own, targets: if own = "" then generic else [own])
     for n in names do
         if n = Paths.name(path(u.path)) then
             continue
@@ -456,7 +463,9 @@ procedure checkPlatformFiles(c: ref Checker, u: ref Unit)
         let other := parse(text, file: toString(file))
         if broken(other) or other.file.kind <> "unit" or other.file.name.name <> u.name then
             continue
-        for d in compareExports(u.path, parsed: u.parsed, otherName: n, other: other) do
+        let theirs := ownTarget(n)
+        let side := PlatformFile(parsed: other, own: theirs, targets: if theirs = "" then generic else [theirs])
+        for d in compareExports(u.path, mine: mine, otherName: n, other: side, all: Targets) do
             add(var c.diagnostics, d)
 
 { Whether `a` goes before `b`: by file, then by position. }
@@ -616,6 +625,7 @@ function load(
             Some(used):
                 add(var un.used, weak(used))
                 add(c.index, path, ident.span, targets: [used.symbol])
+                unusableUnit(c, user: un, ident: ident, used: used)
             None:
                 continue
     if name <> "System" or not std then
@@ -1084,6 +1094,87 @@ const
     CTypes = ["CString", "Ptr", "Pointer"]
     SystemTraits = ["Equatable", "Ordered", "Hashable", "Ordinal", "Sendable"]
 
+{ E0106 for the map of the external block `b` (SPEC §10.1): a key that isn't a target,
+  one written twice, no key at all, or the runtime `"pst"`. }
+procedure libraryTargets(c: ref Checker, u: ref Unit, b: ExternBlock)
+    if length(b.libraries) = 0 then
+        error(
+            c,
+            u.path,
+            "E0106",
+            b.span,
+            message: "an external block names a library for at least one target: 'external [\"linux\": \"libz.so.1\"]'",
+        )
+    var seen: Set[String] := []
+    for l in b.libraries do
+        if not (l.target in Targets) then
+            error(
+                c,
+                u.path,
+                "E0106",
+                l.span,
+                message: "'{l.target}' is not a target ({Strings.join(Targets, separator: ", ")})",
+            )
+        else if l.target in seen then
+            error(c, u.path, "E0106", l.span, message: "the library for {l.target} is named already")
+        else if l.library = "pst" then
+            error(
+                c,
+                u.path,
+                "E0106",
+                l.span,
+                message: "the runtime 'pst' is every target's: 'external \"pst\"', in the standard units",
+            )
+        add(var seen, l.target)
+
+{ The platform part of the file at `path` as external blocks read it (`libraryFor`): a
+  known target's, else "". }
+export function ownTarget(path: String): String
+    let t := platformOf(path)
+    return if t in Targets then t else ""
+
+{ What the external blocks of unit `u` name, when it wraps C libraries that `target`
+  has none of: it has external blocks, other than the runtime's, and none names a
+  library for the target. Empty when one does, or when it has none. }
+function missingLibraries(u: ref Unit, target: String): List[String]
+    let own := ownTarget(u.path)
+    var missing: List[String] := []
+    for item in u.parsed.file.items do
+        if item is Decl(d) then
+            if d is ExternBlock(b) then
+                if not b.mapped and b.library = "pst" then
+                    continue
+                if libraryFor(b, target: target, own: own) <> "" then
+                    return []
+                let named := librariesNamed(b, own: own)
+                if not (named in missing) then
+                    add(var missing, named)
+    return missing
+
+{ Warning W0805 at `ident`, the name of `used` in a `uses` of `user`, when `used` wraps
+  only C libraries that the target has none of (`missingLibraries`). It is given where
+  that enters: not in a unit that is such a wrapper itself, whose own users are warned.
+  A unit with some blocks for the target is partly usable, and a call into one of the
+  others is E0818 when the program is built. The standard units are left out, as users
+  and as used: their port to a target is the compiler's concern, not the program's. }
+procedure unusableUnit(c: ref Checker, user: ref Unit, ident: Ident, used: ref Unit)
+    if user.std or used.std then
+        return
+    let missing := missingLibraries(used, target: c.target)
+    if length(missing) = 0 or length(missingLibraries(user, target: c.target)) > 0 then
+        return
+    let blocks := if length(missing) = 1 then "block names" else "blocks name"
+    error(
+        c,
+        user.path,
+        "W0805",
+        ident.span,
+        message: "'{used.name}' has no C library for {c.target}, so a call into it can't be built (E0818): its external {blocks} only {Strings.join(missing, separator: "; ")}",
+    )
+    let n := length(c.diagnostics)
+    if c.diagnostics[n - 1].code = "W0805" and c.diagnostics[n - 1].span = ident.span then
+        c.diagnostics[n - 1].severity := Severity.Warning
+
 { Collects the top-level names of one unit (SPEC §15.2 step 2). }
 procedure collect(c: ref Checker, u: ref Unit)
     if u.std then
@@ -1146,6 +1237,8 @@ procedure declaration(c: ref Checker, u: ref Unit, d: Decl)
                     b.span,
                     message: "'external \"pst\"' is reserved for the standard units",
                 )
+            if b.mapped then
+                libraryTargets(c, u, b)
             for item in b.decls do
                 case item of
                     TypeSection(ts):

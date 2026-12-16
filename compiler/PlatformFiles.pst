@@ -9,7 +9,8 @@ unit PlatformFiles
   target's file is never resolved or checked for it. An alias may stand for another type
   on each target, as C's `CLong`; it only has to be an alias in each. An exported
   external routine or C record is the platform's C library itself, which differs per
-  target: a file may have one the others don't, and an external routine counts as
+  target: one file may have one that another doesn't when its external block names no
+  library for that file's targets (SPEC §10.1), and an external routine counts as
   `unsafe` or not. A constant's type is the one written, or the one its value's form
   shows (a literal, a conversion `T(x)`); when the form doesn't show it, only the name
   is compared. }
@@ -17,6 +18,14 @@ unit PlatformFiles
 uses Strings, Source, Diagnostics, Ast, Parser
 
 type
+    { A platform file of a unit, as `compareExports` takes it. }
+    export PlatformFile = record
+        export parsed: ParseResult
+        { The `T` of `X.T.pst`; "" for `X.pst`. }
+        export own: String
+        { The targets it is for: its own, or for `X.pst` those without a file of their own. }
+        export targets: List[String]
+
     { An exported declaration, as the files compare it. }
     Export = record
         { Its name; a directive's starts with `directive `, as directives have a namespace
@@ -30,8 +39,11 @@ type
         bare: String
         { An external routine: compared by `bare` with any routine. }
         isExtern: Boolean
-        { An external routine or a C record: another file need not have it. }
-        optional: Boolean
+        { An external routine or a C record: another file need not have it when `named`
+          has none of that file's targets. }
+        fromC: Boolean
+        { The targets its external block names a library for. }
+        named: List[String]
         { A constant whose type its form doesn't show: only its kind is compared. }
         loose: Boolean
         { What it is: `routine`, `type`, `constant` or `directive`. }
@@ -203,21 +215,34 @@ function exportOf(key: String, shape: String, kind: String, span: Span): Export
         shape: shape,
         bare: shape,
         isExtern: false,
-        optional: false,
+        fromC: false,
+        named: [],
         loose: false,
         kind: kind,
         span: span,
     )
 
-{ A type declaration's export; a C record's is optional. }
-function typeExport(src: Text, td: TypeDecl): Export
+{ A type declaration's export; a C record's comes from C, from a block that names
+  libraries for the targets `named`. }
+function typeExport(src: Text, td: TypeDecl, named: List[String]): Export
     var x := exportOf(td.name.name, shape: typeShape(src, td), kind: "type", span: td.name.span)
     if td.body is RecordType(r) then
-        x.optional := r.c
+        x.fromC := r.c
+        x.named := named
     return x
 
-{ The exported declarations of a parsed file, in order. }
-function exportsOf(p: ParseResult): List[Export]
+{ The targets of `all` that the external block `b`, in a file whose platform part is
+  `own`, names a library for. }
+function namedTargets(b: ExternBlock, own: String, all: List[String]): List[String]
+    var out: List[String] := []
+    for t in all do
+        if libraryFor(b, target: t, own: own) <> "" then
+            add(var out, t)
+    return out
+
+{ The exported declarations of a parsed file, in order. Its platform part is `own`, and
+  `all` are the targets. }
+function exportsOf(p: ParseResult, own: String, all: List[String]): List[Export]
     let src := p.src
     var out: List[Export] := []
     for item in p.file.items do
@@ -226,7 +251,7 @@ function exportsOf(p: ParseResult): List[Export]
                 TypeSection(ts):
                     for td in ts.decls do
                         if td.exported then
-                            add(var out, typeExport(src, td))
+                            add(var out, typeExport(src, td, named: []))
                 ConstSection(cs):
                     for cd in cs.decls do
                         if cd.exported then
@@ -253,6 +278,7 @@ function exportsOf(p: ParseResult): List[Export]
                             x.shape := "unsafe {bare}"
                         add(var out, x)
                 ExternBlock(b):
+                    let named := namedTargets(b, own: own, all: all)
                     for x in b.decls do
                         case x of
                             ExternDecl(e):
@@ -265,12 +291,13 @@ function exportsOf(p: ParseResult): List[Export]
                                         span: e.sig.name.span,
                                     )
                                     r.isExtern := true
-                                    r.optional := true
+                                    r.fromC := true
+                                    r.named := named
                                     add(var out, r)
                             TypeSection(ts):
                                 for td in ts.decls do
                                     if td.exported then
-                                        add(var out, typeExport(src, td))
+                                        add(var out, typeExport(src, td, named: named))
                 DirectiveDecl(a):
                     if a.exported then
                         var x := exportOf(
@@ -294,10 +321,20 @@ function agree(a, b: Export): Boolean
         return a.bare = b.bare
     return a.shape = b.shape
 
-{ Whether every one of `xs` is optional: external routines or C records. }
-function optional(xs: List[Export]): Boolean
+{ Whether a file for `targets` need not have `x`: an external routine or C record
+  whose block names no library for any of them. }
+function optional(x: Export, targets: List[String]): Boolean
+    if not x.fromC then
+        return false
+    for t in x.named do
+        if t in targets then
+            return false
+    return true
+
+{ Whether a file for `targets` need not have any of `xs`. }
+function optional(xs: List[Export], targets: List[String]): Boolean
     for x in xs do
-        if not x.optional then
+        if not optional(x, targets: targets) then
             return false
     return true
 
@@ -317,27 +354,29 @@ function shapes(xs: List[Export]): String
         add(var out, "`{x.shape}`")
     return join(out, separator: ", ")
 
-{ The errors (E0821) for what the platform file `parsed` of `file` exports otherwise than
+{ The errors (E0821) for what the platform file `mine` of `file` exports otherwise than
   `other`, another platform file of its unit, named `otherName`: each at the declaration
-  here, or at the unit's name for what only `other` exports. }
+  here, or at the unit's name for what only `other` exports. `all` are the targets. }
 export function compareExports(
     file: String,
-    parsed: ParseResult,
+    mine: PlatformFile,
     otherName: String,
-    other: ParseResult,
+    other: PlatformFile,
+    all: List[String],
 ): List[Diagnostic]
+    let parsed := mine.parsed
     var ds: List[Diagnostic] := []
     var keys: List[String] := []
     var otherKeys: List[String] := []
-    let mine := grouped(exportsOf(parsed), keys: var keys)
-    let theirs := grouped(exportsOf(other), keys: var otherKeys)
+    let ours := grouped(exportsOf(parsed, own: mine.own, all: all), keys: var keys)
+    let theirs := grouped(exportsOf(other.parsed, own: other.own, all: all), keys: var otherKeys)
     let unitName := parsed.file.name.name
     for key in keys do
-        let here := mine[key]
+        let here := ours[key]
         let name := here[0].name
         case get(theirs, key) of
             None:
-                if optional(here) then
+                if optional(here, targets: other.targets) then
                     continue
                 add(var ds, diagnostic(
                     file,
@@ -358,7 +397,7 @@ export function compareExports(
                     else
                         add(var left, x)
                 for x in left do
-                    if length(right) = 0 and x.optional then
+                    if length(right) = 0 and optional(x, targets: other.targets) then
                         continue
                     if length(right) = 0 then
                         add(var ds, diagnostic(
@@ -372,14 +411,14 @@ export function compareExports(
                             x.span,
                             message: "'{name}' is `{x.shape}` here, but {shapes(right)} in {otherName}: the platform files of unit '{unitName}' must export the same",
                         ))
-                if length(left) = 0 and length(right) > 0 and not optional(right) then
+                if length(left) = 0 and length(right) > 0 and not optional(right, targets: mine.targets) then
                     add(var ds, diagnostic(
                         file,
                         here[0].span,
                         message: "{otherName} also exports {shapes(right)}, which this file doesn't: the platform files of unit '{unitName}' must export the same",
                     ))
     for key in otherKeys do
-        if not (key in mine) and not optional(theirs[key]) then
+        if not (key in ours) and not optional(theirs[key], targets: mine.targets) then
             let x := theirs[key][0]
             add(var ds, diagnostic(
                 file,

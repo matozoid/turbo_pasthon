@@ -908,6 +908,8 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
+## Closed
+
 ### #208 An `external` block names its library per target
 
 language · design · reported 2026-12-16, by the user
@@ -934,8 +936,7 @@ external ["linux": "libsqlite3.so.0", "windows": "winsqlite3.dll"]
   missing from the platform file of another target; every other export must match.
   Until this exists, E0821 lets any exported `external` routine or C record be missing.
 - SPEC's library table (§14.1) and the downloads of #205 come from the same names.
-
-## Closed
+Done 2026-12-17: `external ["linux": ..., "windows": ...]` (keys from `Resolve.Targets`; an unknown or repeated key, an empty map or "pst" is E0106); the short form names a platform file's own target, else Linux. Codegen, `linkStatic` and the Windows imports take the library for the target being built; a call into a block without one is E0818 (once per block, naming the libraries it has), and `pst check` warns W0805 at a `uses` of a unit whose non-runtime blocks all lack the target (not inside such a wrapper itself, not for std units). E0821 lets an exported external routine or C record be missing only from a file for targets its block names no library for. Converted: `Math` (libm / ucrtbase.dll, so it works on Windows) and `Sqlite` (winsqlite3.dll); case check.external-targets.
 
 ### #204 `"{p}"` needs the unit of `p`'s type in `uses`
 
