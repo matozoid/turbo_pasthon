@@ -46,7 +46,7 @@ unit Emit
   `bad`, which makes the emitting routines return at once until the statement being
   compiled ends. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, HostPaths, X86, Elf, Link, Decimal
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, HostPaths, X86, Elf, Pe, Link, Decimal
 
 const
     PanicStatus = 70
@@ -328,8 +328,11 @@ type
         lookups: List[Lookup]
         drops: List[BoxDrop]
         stubs: List[OpStub]
-        { Shared libraries, in DT_NEEDED order. }
+        { Shared libraries, in DT_NEEDED order (DLLs on Windows). }
         needed: List[String]
+        { Whether the program is built for Windows (#34): the C runtime is UCRT's, and C
+          is called with Windows' calling convention. }
+        windows: Boolean
         { C symbol -> the library of the external block that declares it. }
         symbolLibs: Map[String, String]
         { File and id of an extern declaration -> its library. }
@@ -1502,7 +1505,8 @@ export function build(
         lookups: [],
         drops: [],
         stubs: [],
-        needed: [Libc],
+        needed: [if r.checker.target = "windows" then CrtDll else Libc],
+        windows: r.checker.target = "windows",
         symbolLibs: [:],
         library: library,
         units: units,
@@ -1548,13 +1552,19 @@ function run(g: ref Em): Built
         return Built(executable: None, diagnostics: g.diagnostics)
     g.f := newFrame(g.main.path, None, exit: newLabel(a, "exit"))
     label(a, "_start")
-    storeGlobal(a, "args", src: Rsp)  { argc, then argv: SPEC §14 `Env.args` }
+    if g.windows then  { called, so the stack is 8 bytes off 16 }
+        subImm(a, Rsp, value: 8)
+    else
+        storeGlobal(a, "args", src: Rsp)  { argc, then argv: SPEC §14 `Env.args` }
     { The outermost frame: a saved rbp and a return address of 0, where debuggers and
       profilers stop walking the stack. }
     xor32(a, Rax, Rax)
     push(a, Rax)
     push(a, Rax)
     mov(a, Rbp, Rsp)
+    if g.windows then  { the same words, made from Windows' command line }
+        callRuntime(g, "rt_win_args")
+        storeGlobal(a, "args", src: Rax)
     callRuntime(g, "rt_guard")
     let sizeAt := subImm32Fixed(a, Rsp)
     a.tracked := true
@@ -1611,6 +1621,8 @@ function run(g: ref Em): Built
     emitRuntime(g)
     if length(g.diagnostics) > 0 then
         return Built(executable: None, diagnostics: g.diagnostics)
+    if g.windows then
+        return winLink(g)
     { Static libraries (`linkStatic`, SPEC §10.1): the C functions the program calls in
       them, the members that define those, and what those take from shared libraries. }
     let statics := staticLibraries(g)
@@ -1681,6 +1693,44 @@ function run(g: ref Em): Built
         globals: length(a.globals),
         symbols: symbols(a),
         resolved: resolved,
+    )
+    return Built(executable: Some(exe), diagnostics: [])
+
+{ The Windows executable (`Pe`): the imports in one run per DLL, each ended by "".
+  A function is in the DLL its external block names, or the runtime's table says, or
+  else in the C runtime. }
+function winLink(g: ref Em): Built
+    let a := g.a
+    var dlls: List[String] := []
+    var runs: Map[String, List[String]] := [:]
+    for name in a.imports do
+        var dll := CrtDll
+        if get(g.symbolLibs, name) is Some(lib) then
+            dll := lib
+        for d, names in WindowsDlls do
+            if name in names then
+                dll := d
+        if not (dll in runs) then
+            add(var dlls, dll)
+            runs[dll] := []
+        add(var runs[dll], name)
+    var imports: List[String] := []
+    for dll in dlls do
+        for name in runs[dll] do
+            add(var imports, name)
+        add(var imports, "")
+    a.imports := imports
+    let codeLen := length(a.code)
+    let got := Pe.gotOffset(codeLen, imports, dlls: dlls)
+    let ro := Pe.rodataOffset(codeLen, imports, dlls: dlls, globals: length(a.globals))
+    finish(a, ro, gotOffset: got, codeAddr: ImageBase + CodeRva)
+    let exe := Pe.executable(
+        a.code,
+        a.rodata,
+        a.labels["_start"],
+        imports,
+        dlls: dlls,
+        globals: length(a.globals),
     )
     return Built(executable: Some(exe), diagnostics: [])
 
@@ -5539,6 +5589,8 @@ procedure cCall(g: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
     var big := false  { a C record result of more than 16 bytes, which C writes to memory }
     if isCRecord(g, result) then
         big := cLayout(g, result, c.span).size > 16
+        if g.windows then  { all but 1, 2, 4 and 8 bytes }
+            big := not (cLayout(g, result, c.span).size in [1, 2, 4, 8])
         if g.bad then
             return
     if big then  { the block for it, and a hidden first argument: where to write it }
@@ -5568,8 +5620,10 @@ procedure cCall(g: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
             argument(g, p, slot, m, file: sym.file)
         if g.bad then
             return
-        push(a, Rax)
         let byValue := isCRecord(g, t) and not p.isVar
+        if byValue and g.windows and not (cLayout(g, t, c.span).size in [1, 2, 4, 8]) then
+            winRecordCopy(g, t, c.span)
+        push(a, Rax)
         if byValue then  { released after the call }
             a.stack[length(a.stack) - 1] := true
         add(var args, CArgT(ty: t, byValue: byValue))
@@ -5584,48 +5638,13 @@ procedure cCall(g: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
             t := realT()
         push(a, Rax)
         add(var args, CArgT(ty: t, byValue: false))
-    var regs := 0
-    var reals := 0
+    if g.windows then
+        winExtern(g, getOr(xd.symbol, sym.name), args, variadicFrom: length(args) - length(m.extra), span: c.span)
+    else
+        sysVExtern(g, getOr(xd.symbol, sym.name), args, span: c.span)
+    if g.bad then
+        return
     let n := length(args)
-    var spill: List[CWord] := []  { what goes on the stack, in order }
-    for i := 0 to n - 1 do
-        if isRealT(args[i].ty) then  { in the next xmm register }
-            if reals = 8 then
-                add(var spill, CWord(arg: i, word: -1))
-                continue
-            load(a, Rax, Rsp, disp: 8 * (n - 1 - i))
-            movqToXmm(a, reals, r: Rax)  { a single's upper half is 0 }
-            reals := reals + 1
-            continue
-        if not args[i].byValue then
-            if regs = 6 then
-                add(var spill, CWord(arg: i, word: -1))
-                continue
-            load(a, argReg(regs), Rsp, disp: 8 * (n - 1 - i))
-            regs := regs + 1
-            continue
-        let sse := sseWords(g, args[i].ty, c.span)
-        if g.bad then
-            return
-        var ints := 0
-        for x in sse do
-            if not x then
-                ints := ints + 1
-        { Over 16 bytes, or without registers for all of it, a record goes on the stack. }
-        if length(sse) > 2 or regs + ints > 6 or reals + length(sse) - ints > 8 then
-            for w := 0 to length(sse) - 1 do
-                add(var spill, CWord(arg: i, word: w))
-            continue
-        load(a, R11, Rsp, disp: 8 * (n - 1 - i))
-        for w := 0 to length(sse) - 1 do
-            if sse[w] then
-                load(a, Rax, R11, disp: Fields + 8 * w)
-                movqToXmm(a, reals, r: Rax)
-                reals := reals + 1
-            else
-                load(a, argReg(regs), R11, disp: Fields + 8 * w)
-                regs := regs + 1
-    callC(g, getOr(xd.symbol, sym.name), vectors: reals, spill: spill, args: n)
     for i := 0 to n - 1 do
         if args[i].byValue then
             load(a, Rdi, Rsp, disp: 8 * (n - 1 - i))
@@ -5634,6 +5653,11 @@ procedure cCall(g: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
         addImm(a, Rsp, value: 8 * n)
     if big then
         pop(a, Rax)
+    else if isCRecord(g, result) and g.windows then  { in rax }
+        push(a, Rax)
+        newCBlock(g, result, c.span)
+        pop(a, Rcx)
+        store(a, Rax, disp: Fields, src: Rcx)
     else if isCRecord(g, result) then
         let size := cLayout(g, result, c.span).size
         { Each word comes back in the next of rax, rdx, or of xmm0, xmm1 if it's all reals. }
@@ -5666,6 +5690,107 @@ procedure cCall(g: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
         movdFromXmm(a, Rax, x: Xmm0)
     else if m.sig.isFunction then
         widen(g, result)  { C leaves the upper bits of small results undefined }
+
+{ Calls the C function `name` as System V does, with the `args` pushed on the stack in
+  order: reals in xmm registers and the rest in the integer ones, counted apart, and a
+  C record of up to 16 bytes word by word in either; what doesn't fit, or a bigger
+  record, on the stack. }
+procedure sysVExtern(g: ref Em, name: String, args: List[CArgT], span: Span)
+    let a := g.a
+    var regs := 0
+    var reals := 0
+    let n := length(args)
+    var spill: List[CWord] := []  { what goes on the stack, in order }
+    for i := 0 to n - 1 do
+        if isRealT(args[i].ty) then  { in the next xmm register }
+            if reals = 8 then
+                add(var spill, CWord(arg: i, word: -1))
+                continue
+            load(a, Rax, Rsp, disp: 8 * (n - 1 - i))
+            movqToXmm(a, reals, r: Rax)  { a single's upper half is 0 }
+            reals := reals + 1
+            continue
+        if not args[i].byValue then
+            if regs = 6 then
+                add(var spill, CWord(arg: i, word: -1))
+                continue
+            load(a, argReg(regs), Rsp, disp: 8 * (n - 1 - i))
+            regs := regs + 1
+            continue
+        let sse := sseWords(g, args[i].ty, span)
+        if g.bad then
+            return
+        var ints := 0
+        for x in sse do
+            if not x then
+                ints := ints + 1
+        { Over 16 bytes, or without registers for all of it, a record goes on the stack. }
+        if length(sse) > 2 or regs + ints > 6 or reals + length(sse) - ints > 8 then
+            for w := 0 to length(sse) - 1 do
+                add(var spill, CWord(arg: i, word: w))
+            continue
+        load(a, R11, Rsp, disp: 8 * (n - 1 - i))
+        for w := 0 to length(sse) - 1 do
+            if sse[w] then
+                load(a, Rax, R11, disp: Fields + 8 * w)
+                movqToXmm(a, reals, r: Rax)
+                reals := reals + 1
+            else
+                load(a, argReg(regs), R11, disp: Fields + 8 * w)
+                regs := regs + 1
+    callC(g, name, vectors: reals, spill: spill, args: n)
+
+{ Calls the C function `name` as Windows does (#34), with the `args` pushed on the stack
+  in order: each by its position, the first four in rcx, rdx, r8 and r9, or xmm0 to
+  xmm3 for a real (and in both from `variadicFrom` on), the rest on the stack above 32
+  bytes kept for the callee. A C record of 1, 2, 4 or 8 bytes goes as an integer; any
+  other as the address of a copy (`winRecordCopy`). }
+procedure winExtern(g: ref Em, name: String, args: List[CArgT], variadicFrom: Integer, span: Span)
+    let a := g.a
+    let n := length(args)
+    push(a, Rbp)
+    mov(a, Rbp, Rsp)
+    subImm(a, Rsp, value: 8 * max(n, 4))
+    andImm(a, Rsp, value: -16)
+    for p := 0 to n - 1 do
+        load(a, R11, Rbp, disp: 8 + 8 * (n - 1 - p))
+        let t := args[p].ty
+        if args[p].byValue then
+            if cLayout(g, t, span).size in [1, 2, 4, 8] then
+                load(a, R11, R11, disp: Fields)
+            else
+                lea(a, R11, R11, disp: Fields)
+        if p >= 4 then
+            store(a, Rsp, disp: 8 * p, src: R11)
+        else if isRealT(t) and not args[p].byValue then
+            movqToXmm(a, p, r: R11)
+            if p >= variadicFrom then
+                mov(a, [Rcx, Rdx, R8, R9][p], R11)
+        else
+            mov(a, [Rcx, Rdx, R8, R9][p], R11)
+    callImport(a, name)
+    leave(a)
+    if a.tracked then
+        removeLast(var a.stack)
+
+{ rax := a copy of the C record rax of type `t`, which it releases: on Windows a record
+  passed by its address may be changed by the callee. }
+procedure winRecordCopy(g: ref Em, t: Type, span: Span)
+    let a := g.a
+    push(a, Rax)
+    newCBlock(g, t, span)
+    if g.bad then
+        return
+    push(a, Rax)
+    lea(a, Rdi, Rax, disp: Fields)
+    load(a, Rsi, Rsp, disp: 8)
+    lea(a, Rsi, Rsi, disp: Fields)
+    movImm(a, Rdx, value: cLayout(g, t, span).size)
+    ccall(g, "memcpy")
+    load(a, Rdi, Rsp, disp: 8)
+    release(g, Rdi)
+    pop(a, Rax)
+    addImm(a, Rsp, value: 8)
 
 { rax := the address of a thunk through which C calls the routine `e` names or holds
   (SPEC §10.3). }
@@ -5742,6 +5867,9 @@ procedure thunk(g: ref Em, th: Thunk)
     let a := g.a
     g.siteLine := -1
     label(a, th.label)
+    if g.windows then
+        winThunk(g, th)
+        return
     push(a, Rbp)
     mov(a, Rbp, Rsp)
     let n := length(th.params)
@@ -5845,6 +5973,98 @@ procedure thunk(g: ref Em, th: Thunk)
         movqToXmm(a, Xmm0, r: Rax)
     else if th.result = real32T() then
         movdToXmm(a, Xmm0, r: Rax)
+    leave(a)
+    ret(a)
+
+{ `thunk` for Windows' calling convention (#34): argument `p` (counting a hidden first
+  one for a C record result that isn't 1, 2, 4 or 8 bytes) is in rcx, rdx, r8, r9 or
+  xmm0 to xmm3 for the first four, else on the stack, where the four have their home
+  slots too. A C record of 1, 2, 4 or 8 bytes comes as an integer, another as the
+  address of a copy; one of 1, 2, 4 or 8 bytes is returned in rax. rdi and rsi are the
+  caller's, so they are kept. The frame: the integer registers at rbp-8 down, the xmm
+  ones at rbp-56 down, rdi and rsi at rbp-96 and rbp-104, and the slots at rbp-136 down. }
+procedure winThunk(g: ref Em, th: Thunk)
+    let a := g.a
+    push(a, Rbp)
+    mov(a, Rbp, Rsp)
+    let n := length(th.params)
+    subImm(a, Rsp, value: align(128 + 8 * n, 16))
+    for k := 0 to 3 do
+        store(a, Rbp, disp: -8 - 8 * k, src: [Rcx, Rdx, R8, R9][k])
+        movqFromXmm(a, Rax, x: k)
+        store(a, Rbp, disp: -56 - 8 * k, src: Rax)
+    store(a, Rbp, disp: -96, src: Rdi)
+    store(a, Rbp, disp: -104, src: Rsi)
+    let big := isCRecord(g, th.result) and not (cLayout(g, th.result, th.span).size in [1, 2, 4, 8])
+    var first := 0
+    if big then
+        first := 1
+    for i := 0 to n - 1 do
+        let t := th.params[i]
+        let pos := i + first
+        var from := 16 + 8 * pos  { its home slot, or its place on the stack }
+        if pos < 4 then
+            if isRealT(t) then
+                from := -56 - 8 * pos
+            else
+                from := -8 - 8 * pos
+        if isCRecord(g, t) then
+            let size := cLayout(g, t, th.span).size
+            newCBlock(g, t, th.span)
+            if g.bad then
+                return
+            store(a, Rbp, disp: -136 - 8 * i, src: Rax)
+            lea(a, Rdi, Rax, disp: Fields)
+            if size in [1, 2, 4, 8] then
+                lea(a, Rsi, Rbp, disp: from)
+            else
+                load(a, Rsi, Rbp, disp: from)
+            movImm(a, Rdx, value: size)
+            ccall(g, "memcpy")
+        else
+            if t = real32T() then
+                loadW(a, Rax, Rbp, disp: from, bits: 32, signed: false)
+            else
+                load(a, Rax, Rbp, disp: from)
+                widen(g, t)
+            store(a, Rbp, disp: -136 - 8 * i, src: Rax)
+    if n > 6 and (n - 6) mod 2 = 1 then
+        subImm(a, Rsp, value: 8)
+    for i := n - 1 downto 0 do
+        if i >= 6 then
+            load(a, Rax, Rbp, disp: -136 - 8 * i)
+            push(a, Rax)
+        else
+            load(a, argReg(i), Rbp, disp: -136 - 8 * i)
+    call(a, th.target)
+    for i := 0 to n - 1 do
+        if isCRecord(g, th.params[i]) then  { the routine borrowed it }
+            push(a, Rax)
+            push(a, Rax)
+            load(a, Rdi, Rbp, disp: -136 - 8 * i)
+            release(g, reg: Rdi)
+            pop(a, Rax)
+            pop(a, Rax)
+    if big then
+        store(a, Rbp, disp: -128, src: Rax)
+        lea(a, Rsi, Rax, disp: Fields)
+        load(a, Rdi, Rbp, disp: -8)
+        movImm(a, Rdx, value: cLayout(g, th.result, th.span).size)
+        ccall(g, "memcpy")
+        load(a, Rdi, Rbp, disp: -128)
+        release(g, reg: Rdi)
+        load(a, Rax, Rbp, disp: -8)
+    else if isCRecord(g, th.result) then
+        load(a, R11, Rax, disp: Fields)
+        store(a, Rbp, disp: -128, src: R11)
+        release(g)
+        load(a, Rax, Rbp, disp: -128)
+    else if th.result = realT() then
+        movqToXmm(a, Xmm0, r: Rax)
+    else if th.result = real32T() then
+        movdToXmm(a, Xmm0, r: Rax)
+    load(a, Rdi, Rbp, disp: -96)
+    load(a, Rsi, Rbp, disp: -104)
     leave(a)
     ret(a)
 
@@ -6718,6 +6938,7 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_grow": rtGrow(g)
         "rt_oom": rtOom(g)
         "rt_guard": rtGuard(g)
+        "rt_win_args": rtWinArgs(g)
         "rt_leak": rtLeak(g)
         "rt_consts": rtConsts(g)
         "rt_str_new": rtStrNew(g)
@@ -6738,10 +6959,21 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_slice": rtSlice(g)
         else: pass  { every name is one of the above }
 
-{ Calls C function `name` for the runtime: one of the table below. }
-procedure ccall(g: ref Em, name: String, vectors: Integer := 0)
+{ Calls C function `name` for the runtime: one of the table below. Its arguments are in
+  the registers System V gives them, as on Linux; on Windows `winCall` moves them where
+  Windows wants them. A variadic `snprintf` or `dprintf` there takes `ints` arguments in
+  integer registers, then `vectors` reals: that is how the runtime calls them. }
+procedure ccall(g: ref Em, name: String, vectors: Integer := 0, ints: Integer := 4)
     assert name in StandardC or name in LinuxC, "C's '{name}' isn't in the table of C functions"
-    callC(g, name, vectors: vectors)
+    if not g.windows then
+        callC(g, name, vectors: vectors)
+    else if name = "snprintf" or name = "dprintf" then
+        winPrintf(g, toFile: name = "dprintf", ints: ints, vectors: vectors)
+    else if name = "write" then
+        winCall(g, "_write")
+        extend(g.a, Rax, bits: 32, signed: true)  { an int, not a ssize_t }
+    else
+        winCall(g, name)
 
 { The C functions the generated code calls on Linux, the only target it writes code for
   yet: every name `ccall` is given (#76). Another target fills in its own list, with its
@@ -6757,6 +6989,21 @@ const
       C locale (`newlocale`, `uselocale`); a stack overflow is caught with `sigaction` on
       an alternate stack (`sigaltstack`). }
     LinuxC = ["dprintf", "newlocale", "sigaction", "sigaltstack", "uselocale", "write"]
+    { Windows' C runtime, UCRT, in which the runtime finds `StandardC` and its own
+      replacements for `LinuxC` (`_write`, `__stdio_common_vsprintf`, `_setmode`). }
+    CrtDll = "ucrtbase.dll"
+    { The Windows functions the runtime calls, by DLL: for the command line, the stack
+      overflow handler and freeing what `CommandLineToArgvW` gave. }
+    WindowsDlls = [
+        "kernel32.dll": [
+            "AddVectoredExceptionHandler",
+            "GetCommandLineW",
+            "LocalFree",
+            "SetThreadStackGuarantee",
+            "WideCharToMultiByte",
+        ],
+        "shell32.dll": ["CommandLineToArgvW"],
+    ]
 
 { Calls a libc function, with the stack aligned as the C ABI requires (and al = 0 for
   variadic ones).
@@ -6804,6 +7051,180 @@ procedure callC(
     if g.profile then
         ret(a)
         label(a, over)
+
+{ Calls the Windows C function `name` (#34) with the arguments the runtime put in the
+  registers System V gives them: at most four, none a real. Windows takes them in rcx,
+  rdx, r8 and r9, with 32 bytes of stack above the return address for the callee to keep
+  them in. rdi and rsi are the callee's to keep on Windows. }
+procedure winCall(g: ref Em, name: String)
+    let a := g.a
+    push(a, Rbp)
+    mov(a, Rbp, Rsp)
+    mov(a, R9, Rcx)
+    mov(a, R8, Rdx)
+    mov(a, Rdx, Rsi)
+    mov(a, Rcx, Rdi)
+    subImm(a, Rsp, value: 32)
+    andImm(a, Rsp, value: -16)
+    callImport(a, name)
+    leave(a)
+    if a.tracked then
+        removeLast(var a.stack)
+
+{ `snprintf(rdi, rsi, rdx, ...)`, or with `toFile` `dprintf(rdi, rsi, ...)`, on
+  Windows, whose C runtime has neither: both format with `__stdio_common_vsprintf`, to
+  which the variadic arguments go as a `va_list`, a pointer to them in 8-byte slots. They
+  are `ints` integers, in the registers after the fixed ones, then `vectors` reals in
+  xmm0 on. `dprintf` formats into 1 KiB on the stack, cut short there, and writes that
+  with `_write`. }
+procedure winPrintf(g: ref Em, toFile: Boolean, ints: Integer, vectors: Integer)
+    let a := g.a
+    var regs := [Rcx, R8, R9]
+    if toFile then
+        regs := [Rdx, Rcx, R8, R9]
+    let count := min(ints, length(regs))
+    let buf := 48 + 8 * 8  { the slots, after the shadow space and two stack arguments }
+    push(a, Rbp)
+    mov(a, Rbp, Rsp)
+    subImm(a, Rsp, value: buf + 1024)
+    andImm(a, Rsp, value: -16)
+    for k := 0 to count - 1 do
+        store(a, Rsp, disp: 48 + 8 * k, src: regs[k])
+    for k := 0 to vectors - 1 do
+        movqFromXmm(a, R11, x: k)
+        store(a, Rsp, disp: 48 + 8 * (count + k), src: R11)
+    storeImm(a, Rsp, disp: 32, value: 0)  { the locale: the thread's }
+    lea(a, R11, Rsp, disp: 48)
+    store(a, Rsp, disp: 40, src: R11)
+    if toFile then
+        mov(a, R9, Rsi)  { the format }
+        movImm(a, R8, value: 1024)
+        lea(a, Rdx, Rsp, disp: buf)
+    else
+        mov(a, R9, Rdx)
+        mov(a, R8, Rsi)
+        mov(a, Rdx, Rdi)
+    movImm(a, Rcx, value: 2)  { _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR }
+    callImport(a, "__stdio_common_vsprintf")
+    extend(a, Rax, bits: 32, signed: true)
+    if toFile then  { rdi, the file, is kept }
+        let fits := newLabel(a, "pf")
+        cmpImm(a, Rax, value: 1023)
+        jcc(a, "le", label: fits)
+        movImm(a, Rax, value: 1023)
+        label(a, fits)
+        mov(a, R8, Rax)
+        lea(a, Rdx, Rsp, disp: buf)
+        mov(a, Rcx, Rdi)
+        callImport(a, "_write")
+    leave(a)
+    if a.tracked then
+        removeLast(var a.stack)
+
+{ The label of code through which Windows' C calls the runtime routine `target`, which
+  takes its two arguments as System V passes them (a comparison for `qsort`): it moves
+  them from rcx and rdx and keeps rdi and rsi, which are the caller's on Windows. }
+function fromWinC(g: ref Em, target: String): String
+    let k := "fromWinC|{target}"
+    if k in g.labels then
+        return g.labels[k]
+    let a := g.a
+    let lbl := newLabel(a, "wc")
+    let over := newLabel(a, "wc")
+    g.labels[k] := lbl
+    jmp(a, over)
+    label(a, lbl)
+    push(a, Rsi)
+    push(a, Rdi)
+    subImm(a, Rsp, value: 8)
+    mov(a, Rdi, Rcx)
+    mov(a, Rsi, Rdx)
+    call(a, target)
+    addImm(a, Rsp, value: 8)
+    pop(a, Rdi)
+    pop(a, Rsi)
+    ret(a)
+    label(a, over)
+    return lbl
+
+{ rax := the command line as the words Linux gives a program on its stack: argc, then
+  argv, a pointer to each argument (in UTF-8 and NUL-ended), then 0 (SPEC §14
+  `Env.args`). Windows gives the command line as one UTF-16 string, which
+  `CommandLineToArgvW` splits by Windows' rules; `WideCharToMultiByte` turns each argument
+  into UTF-8. The memory is kept for the whole run, as on Linux. Also puts the standard
+  files in binary mode, so `\n` is written as it is. }
+procedure rtWinArgs(g: ref Em)
+    let a := g.a
+    let loop := newLabel(a, "wa")
+    let done := newLabel(a, "wa")
+    push(a, Rbp)
+    mov(a, Rbp, Rsp)
+    let saved := [Rbx, R12, R13, R14]
+    pushAll(a, saved)
+    subImm(a, Rsp, value: 80)  { two locals, four stack arguments, the shadow space }
+    callImport(a, "GetCommandLineW")
+    mov(a, Rcx, Rax)
+    lea(a, Rdx, Rbp, disp: -40)  { an int: the count }
+    callImport(a, "CommandLineToArgvW")
+    mov(a, Rbx, Rax)
+    loadW(a, R12, Rbp, disp: -40, bits: 32, signed: true)
+    lea(a, Rcx, R12, disp: 2)
+    shlImm(a, Rcx, n: 3)
+    callImport(a, "malloc")
+    mov(a, R13, Rax)
+    store(a, R13, disp: 0, src: R12)
+    xor32(a, R14, R14)
+    label(a, loop)
+    cmp(a, R14, R12)
+    jcc(a, "ge", label: done)
+    { WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, buffer, size, NULL, NULL): first
+      with no buffer, for the size. }
+    for k := 0 to 1 do
+        if k = 1 then
+            mov(a, Rcx, Rax)
+            callImport(a, "malloc")
+            store(a, Rsp, disp: 32, src: Rax)
+            load(a, Rcx, Rbp, disp: -48)
+            store(a, Rsp, disp: 40, src: Rcx)
+        else
+            storeImm(a, Rsp, disp: 32, value: 0)
+            storeImm(a, Rsp, disp: 40, value: 0)
+        storeImm(a, Rsp, disp: 48, value: 0)
+        storeImm(a, Rsp, disp: 56, value: 0)
+        movImm(a, Rcx, value: 65001)
+        xor32(a, Rdx, Rdx)
+        mov(a, R8, R14)
+        shlImm(a, R8, n: 3)
+        add(a, R8, Rbx)
+        load(a, R8, R8)
+        movImm(a, R9, value: -1)
+        callImport(a, "WideCharToMultiByte")
+        if k = 0 then
+            extend(a, Rax, bits: 32, signed: true)
+            store(a, Rbp, disp: -48, src: Rax)
+    load(a, Rax, Rsp, disp: 32)
+    mov(a, Rcx, R14)
+    shlImm(a, Rcx, n: 3)
+    add(a, Rcx, R13)
+    store(a, Rcx, disp: 8, src: Rax)
+    incR(a, R14)
+    jmp(a, loop)
+    label(a, done)
+    mov(a, Rcx, R12)
+    shlImm(a, Rcx, n: 3)
+    add(a, Rcx, R13)
+    storeImm(a, Rcx, disp: 8, value: 0)
+    mov(a, Rcx, Rbx)
+    callImport(a, "LocalFree")
+    for fd := 0 to 2 do
+        movImm(a, Rcx, value: fd)
+        movImm(a, Rdx, value: $8000)  { _O_BINARY }
+        callImport(a, "_setmode")
+    mov(a, Rax, R13)
+    lea(a, Rsp, Rbp, disp: -32)
+    popAll(a, saved)
+    pop(a, Rbp)
+    ret(a)
 
 { Ends the program with status rdi. `exit`, not `_exit`: C code may have output waiting
   in stdio buffers. }
@@ -8016,7 +8437,7 @@ procedure rtLeak(g: ref Em)
     mov(a, Rdi, Rbx)
     mov(a, Rsi, R14)
     movImm(a, Rdx, value: 16)
-    leaCode(a, Rcx, label: byKey)
+    leaCode(a, Rcx, label: if g.windows then fromWinC(g, byKey) else byKey)
     ccall(g, "qsort")
     { r15 := the groups (count, place, type name), r13 of them }
     movImm(a, Rdi, value: 24)
@@ -8060,7 +8481,7 @@ procedure rtLeak(g: ref Em)
     mov(a, Rdi, R15)
     mov(a, Rsi, R13)
     movImm(a, Rdx, value: 24)
-    leaCode(a, Rcx, label: byCount)
+    leaCode(a, Rcx, label: if g.windows then fromWinC(g, byCount) else byCount)
     ccall(g, "qsort")
     mov(a, Rbx, R15)
     label(a, l[10])
@@ -8147,6 +8568,9 @@ procedure rtGuard(g: ref Em)
     let a := g.a
     let handler := newLabel(a, "guard")
     let other := newLabel(a, "guard")
+    if g.windows then
+        winGuard(g)
+        return
     movImm(a, Rdi, value: GuardSize)
     ccall(g, "malloc")
     storeGlobal(a, "guardStack", src: Rax)  { kept, so it isn't a leak }
@@ -8185,6 +8609,39 @@ procedure rtGuard(g: ref Em)
     movImm(a, Rdx, value: length(message))
     jmp(a, runtime(g, "rt_panic"))
     label(a, other)
+    ret(a)
+
+{ On Windows: a vectored exception handler makes `STATUS_STACK_OVERFLOW` a panic
+  (P0013), and `SetThreadStackGuarantee` keeps `GuardSize` bytes of the stack for it to
+  run on once the stack has run out. Other exceptions go on to the next handler. }
+procedure winGuard(g: ref Em)
+    let a := g.a
+    let handler := newLabel(a, "guard")
+    let other := newLabel(a, "guard")
+    subImm(a, Rsp, value: 40)
+    movImm(a, Rcx, value: 1)  { called first }
+    leaCode(a, Rdx, label: handler)
+    callImport(a, "AddVectoredExceptionHandler")
+    movImm(a, Rax, value: GuardSize)
+    store(a, Rsp, disp: 32, src: Rax)
+    lea(a, Rcx, Rsp, disp: 32)
+    callImport(a, "SetThreadStackGuarantee")
+    addImm(a, Rsp, value: 40)
+    ret(a)
+    { rcx is the EXCEPTION_POINTERS, whose first word is the EXCEPTION_RECORD, whose
+      first DWORD is the code. }
+    label(a, handler)
+    load(a, Rax, Rcx)
+    loadW(a, Rax, Rax, disp: 0, bits: 32, signed: false)
+    movImm(a, Rcx, value: $C00000FD)
+    cmp(a, Rax, Rcx)
+    jcc(a, "ne", label: other)
+    let message := utf8("panic P0013: stack overflow\n")
+    leaData(a, Rsi, label: data(a, message))
+    movImm(a, Rdx, value: length(message))
+    jmp(a, runtime(g, "rt_panic"))
+    label(a, other)
+    xor32(a, Rax, Rax)  { EXCEPTION_CONTINUE_SEARCH }
     ret(a)
 
 { rax := a new string block of rdi bytes, refcount 1, NUL-terminated. The bytes and the
@@ -8510,6 +8967,9 @@ procedure rtIntToStr(g: ref Em, fmt: String)
   rsi. }
 procedure numbersInC(g: ref Em)
     let a := g.a
+    if g.windows then  { a program's locale is "C" until it calls setlocale }
+        push(a, Rax)
+        return
     push(a, Rax)
     push(a, Rsi)
     movImm(a, Rdi, value: 2)
@@ -8528,6 +8988,9 @@ procedure numbersInC(g: ref Em)
 { Pops the locale `numbersInC` pushed and switches back to it. Keeps rax. }
 procedure numbersRestore(g: ref Em)
     let a := g.a
+    if g.windows then
+        addImm(a, Rsp, value: 8)
+        return
     pop(a, Rdi)
     push(a, Rax)
     ccall(g, "uselocale")
@@ -8582,7 +9045,7 @@ procedure rtRealToStr(g: ref Em, single: Boolean)
     leaData(a, Rdx, label: data(a, fmt))
     mov(a, Rcx, R12)
     movqToXmm(a, Xmm0, r: Rbx)
-    ccall(g, "snprintf", vectors: 1)
+    ccall(g, "snprintf", vectors: 1, ints: 1)
     mov(a, R13, Rax)  { the length }
     mov(a, Rdi, Rsp)
     xor32(a, Rsi, Rsi)
@@ -8654,7 +9117,7 @@ procedure rtRealToStr(g: ref Em, single: Boolean)
     movImm(a, Rsi, value: 40)
     leaData(a, Rdx, label: data(a, full))
     movqToXmm(a, Xmm0, r: Rbx)
-    ccall(g, "snprintf", vectors: 1)
+    ccall(g, "snprintf", vectors: 1, ints: 0)
     mov(a, R13, Rax)
     label(a, make)
     mov(a, Rdi, Rsp)
