@@ -1,0 +1,409 @@
+unit Clock
+
+{ The system's clock and time zones on Windows (#34), for `Time`'s values: `now` from
+  `GetSystemTimePreciseAsFileTime`, the monotonic clock from `QueryPerformanceCounter`, and
+  the IANA time zones by name (`zone`) from the ICU that Windows has had since Windows 10
+  1903 (`icu.dll`). Windows keeps no tzdata files, and its own time zone API knows only
+  Windows' zones ("W. Europe Standard Time"), each standing for many IANA zones, with rules
+  for a few years back at most. ICU holds the tz database, history included, and Windows
+  Update keeps it current. A program that reads a zone needs `icu.dll` to start; one that
+  only takes the time doesn't. ICU gives the offsets, not tzdata's abbreviations: a zone
+  has the short name ICU's English gives it now (`EST`, `GMT`), for its present standard
+  and daylight saving time, and else the offset (`+01`), as tzdata writes one. }
+
+uses C, LibC, Strings, Env, Binary, Time, Win32
+
+const
+    { A FILETIME counts 100-nanosecond intervals from 1601-01-01 UTC, this many seconds
+      before 1970-01-01. }
+    FileTimeEpoch = 11_644_473_600
+    { From ICU's `ucal.h`: `UCAL_GREGORIAN` of `UCalendarType`, `UCAL_ZONE_OFFSET` and
+      `UCAL_DST_OFFSET` of `UCalendarDateFields`, `UCAL_TZ_TRANSITION_NEXT` of
+      `UTimeZoneTransitionType`, and `UCAL_SHORT_STANDARD` and `UCAL_SHORT_DST` of
+      `UCalendarDisplayNameType`. }
+    Gregorian = 1
+    ZoneOffsetField = 15
+    DstOffsetField = 16
+    NextTransition = 0
+    ShortStandard = 1
+    ShortDst = 3
+    { UTF-16 units in the buffers for zone ids and names. }
+    NameSize = 128
+    { Where the transitions start, in milliseconds since 1970: before any zone's first. }
+    Origin = -1.0e15
+    { Years of transitions a zone's rule must give to replace them: a full cycle of
+      weekdays and leap years, two transitions a year. }
+    RuleYears = 28
+
+external "icu.dll"
+    { ICU's C API (`ucal.h`), which Windows' `icu.dll` exports without the version suffix
+      that ICU's own builds put on its names. A `UChar` is 16 bits, a `UBool` 8, a `UDate`
+      a double (milliseconds since 1970) and a `UErrorCode` 32, above 0 for an error. }
+    function ucalOpen(
+        zoneId: Ptr[UInt16],
+        len: CInt,
+        locale: CString,
+        kind: CInt,
+        status: Ptr[CInt],
+    ): Pointer name "ucal_open"
+    procedure ucalClose(cal: Pointer) name "ucal_close"
+    procedure ucalSetMillis(cal: Pointer, millis: CDouble, status: Ptr[CInt]) name "ucal_setMillis"
+    function ucalGet(cal: Pointer, field: CInt, status: Ptr[CInt]): CInt name "ucal_get"
+    function ucalGetTimeZoneTransitionDate(
+        cal: Pointer,
+        kind: CInt,
+        transition: Ptr[CDouble],
+        status: Ptr[CInt],
+    ): UInt8 name "ucal_getTimeZoneTransitionDate"
+    function ucalGetCanonicalTimeZoneId(
+        id: Ptr[UInt16],
+        len: CInt,
+        result: Ptr[UInt16],
+        capacity: CInt,
+        isSystemId: Ptr[UInt8],
+        status: Ptr[CInt],
+    ): CInt name "ucal_getCanonicalTimeZoneID"
+    function ucalGetDefaultTimeZone(
+        result: Ptr[UInt16],
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt name "ucal_getDefaultTimeZone"
+    function ucalGetTimeZoneDisplayName(
+        cal: Pointer,
+        kind: CInt,
+        locale: CString,
+        result: Ptr[UInt16],
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt name "ucal_getTimeZoneDisplayName"
+    function ucalGetDstSavings(zoneId: Ptr[UInt16], status: Ptr[CInt]): CInt name "ucal_getDSTSavings"
+
+type
+    { A zone's time from `at` (seconds since 1970) on: its offset in seconds east of UTC,
+      and whether it is daylight saving time. }
+    Shift = record
+        at: Integer
+        offset: Integer
+        dst: Boolean
+
+    { The short names ICU gives a zone now, and the offsets they go with. }
+    Names = record
+        std: String
+        dst: String
+        stdOffset: Integer
+        dstOffset: Integer
+
+{ The current time from the system's clock, `GetSystemTimePreciseAsFileTime`. }
+export unsafe function now(): Instant
+    var t := Int64(0)
+    getSystemTimePreciseAsFileTime(addr(var t))
+    let ticks := Integer(t)
+    return ofEpochSecond(ticks div 10_000_000 - FileTimeEpoch, nanos: ticks mod 10_000_000 * 100)
+
+{ Milliseconds on the monotonic clock: counted from a fixed point (on Windows, the
+  performance counter's, `QueryPerformanceCounter`), and never set back or forward as the
+  time of day can be. For timing, time-outs and animations; `now` is for dates. }
+export unsafe function monotonicMillis(): Integer
+    return monotonicNanos() div 1_000_000
+
+{ Nanoseconds on the monotonic clock (`monotonicMillis`). }
+export unsafe function monotonicNanos(): Integer
+    var count := Int64(0)
+    var frequency := Int64(0)
+    _ := queryPerformanceCounter(addr(var count))
+    _ := queryPerformanceFrequency(addr(var frequency))
+    let c := Integer(count)
+    let f := Integer(frequency)
+    return c div f * 1_000_000_000 + c mod f * 1_000_000_000 div f
+
+{ The IANA time zone `name`, such as `Europe/Amsterdam`, from ICU's copy of the tz
+  database: its offsets over time, and after its last transition before 2038 its rule
+  for every year, where ICU's transitions follow one (else its transitions up to 2200). }
+export unsafe function zone(name: String): Result[Zone, String]
+    if byteLength(name) = 0 or byteLength(name) >= NameSize then
+        return Err("invalid time zone name '{name}'")
+    let id := toWide(name)
+    defer freeWide(id)
+    var status := CInt(0)
+    var system := UInt8(0)
+    let buf := cast[Ptr[UInt16]](malloc(CSize(2 * NameSize)))
+    defer free(cast[Pointer](buf))
+    _ := ucalGetCanonicalTimeZoneId(
+        id,
+        len: -1,
+        result: buf,
+        capacity: CInt(NameSize),
+        isSystemId: addr(var system),
+        status: addr(var status),
+    )
+    if status > 0 or system = 0 then
+        return Err("unknown time zone '{name}'")
+    let cal := ucalOpen(id, len: -1, locale: toCString("en"), kind: CInt(Gregorian), status: addr(var status))
+    if status > 0 then
+        return Err("ICU can't open time zone '{name}' (error {status})")
+    defer ucalClose(cal)
+    let horizon := startOfYear(2200)
+    let shifts := transitions(cal, limit: horizon)
+    ucalSetMillis(cal, millis: Real(epochSecond(now())) * 1000.0, status: addr(var status))
+    let stdOffset := Integer(ucalGet(cal, field: CInt(ZoneOffsetField), status: addr(var status))) div 1000
+    let savings := Integer(ucalGetDstSavings(id, status: addr(var status))) div 1000
+    let names := Names(
+        std: displayName(cal, kind: ShortStandard, buf: buf),
+        dst: displayName(cal, kind: ShortDst, buf: buf),
+        stdOffset: stdOffset,
+        dstOffset: stdOffset + savings,
+    )
+    if status > 0 then
+        return Err("ICU can't read time zone '{name}' (error {status})")
+    return tzif(name, data: tzifData(shifts, names: names))
+
+{ The first day of `year`, 00:00 UTC, in seconds since 1970. }
+function startOfYear(year: Integer): Integer
+    return epochSecond(toInstant(localDateTime(localDate(year, 1, 1), time: midnight())))
+
+{ The zone's time before its first transition, then at each transition up to `limit`. }
+unsafe function transitions(cal: Pointer, limit: Integer): List[Shift]
+    var status := CInt(0)
+    ucalSetMillis(cal, millis: Origin, status: addr(var status))
+    var shifts := [shiftAt(cal, at: floor(Origin / 1000.0))]
+    var date := CDouble(0)
+    while ucalGetTimeZoneTransitionDate(
+        cal,
+        kind: CInt(NextTransition),
+        transition: addr(var date),
+        status: addr(var status),
+    ) <> 0 do
+        let at := floor(date / 1000.0)
+        if status > 0 or at >= limit or at <= shifts[length(shifts) - 1].at then
+            break
+        ucalSetMillis(cal, millis: date, status: addr(var status))
+        add(var shifts, shiftAt(cal, at: at))
+    return shifts
+
+{ The zone's time at the calendar's instant, which is `at`. }
+unsafe function shiftAt(cal: Pointer, at: Integer): Shift
+    var status := CInt(0)
+    let raw := Integer(ucalGet(cal, field: CInt(ZoneOffsetField), status: addr(var status)))
+    let dst := Integer(ucalGet(cal, field: CInt(DstOffsetField), status: addr(var status)))
+    return Shift(at: at, offset: (raw + dst) div 1000, dst: dst <> 0)
+
+{ ICU's English short name of the calendar's zone, standard or daylight saving time. }
+unsafe function displayName(cal: Pointer, kind: Integer, buf: Ptr[UInt16]): String
+    var status := CInt(0)
+    let n := ucalGetTimeZoneDisplayName(
+        cal,
+        kind: CInt(kind),
+        locale: toCString("en"),
+        result: buf,
+        capacity: CInt(NameSize),
+        status: addr(var status),
+    )
+    return if status > 0 then "" else fromWide(buf, count: Integer(n))
+
+{ The abbreviation of a zone's time: its ICU name when that is a word (not `GMT+1`), and
+  the offset is the one the name stands for now; else the offset, as tzdata writes one
+  (`+01`, `-0330`). }
+function abbreviation(offset: Integer, dst: Boolean, names: Names): String
+    let name := if dst then names.dst else names.std
+    let current := if dst then names.dstOffset else names.stdOffset
+    if offset = current and byteLength(name) >= 3 and all(chars(name), (c) => c >= 'A' and c <= 'Z') then
+        return name
+    let sign := if offset < 0 then "-" else "+"
+    let a := if offset < 0 then -offset else offset
+    var text := "{sign}{a div 3600:02}"
+    if a mod 3600 <> 0 then
+        text := "{text}{a div 60 mod 60:02}"
+        if a mod 60 <> 0 then
+            text := "{text}{a mod 60:02}"
+    return text
+
+{ TZif data (RFC 8536, version 2) of a zone with these transitions: up to 2038 and a POSIX
+  TZ rule for the years after, where one gives the transitions of 2038 and the 27 years
+  after it; else all of them. }
+function tzifData(shifts: List[Shift], names: Names): List[Byte]
+    let rule := posixRule(shifts, names: names)
+    let stop := if rule.isSome() then startOfYear(2038) else startOfYear(2200)
+    var types: List[Shift] := []
+    var abbrevs: List[String] := []
+    var kinds: List[Integer] := []
+    var times: List[Integer] := []
+    for k := 0 to length(shifts) - 1 do
+        let s := shifts[k]
+        if k > 0 and s.at >= stop then
+            break
+        let abbr := abbreviation(s.offset, dst: s.dst, names: names)
+        var kind := -1
+        for t := 0 to length(types) - 1 do
+            if types[t].offset = s.offset and types[t].dst = s.dst and abbrevs[t] = abbr then
+                kind := t
+        if kind < 0 then
+            kind := length(types)
+            add(var types, s)
+            add(var abbrevs, abbr)
+        if k > 0 then
+            add(var times, s.at)
+            add(var kinds, kind)
+    var chars: List[Byte] := []
+    var at: List[Integer] := []
+    for a in abbrevs do
+        add(var at, length(chars))
+        append(var chars, bytes(a))
+        add(var chars, 0)
+    var w := byteWriter()
+    { Version 1's data: one time type, as RFC 8536 has a reader that wants only version 2
+      skip it. }
+    header(var w, times: 0, types: 1, chars: 1)
+    writeInt32Be(var w, 0)
+    writeByte(var w, 0)
+    writeByte(var w, 0)
+    writeByte(var w, 0)
+    header(var w, times: length(times), types: length(types), chars: length(chars))
+    for t in times do
+        writeInt64Be(var w, t)
+    for k in kinds do
+        writeByte(var w, Byte(k))
+    for t := 0 to length(types) - 1 do
+        writeInt32Be(var w, Int32(types[t].offset))
+        writeByte(var w, if types[t].dst then 1 else 0)
+        writeByte(var w, Byte(at[t]))
+    for c in chars do
+        writeByte(var w, c)
+    writeByte(var w, 10)
+    if rule is Some(r) then
+        for b in bytes(r) do
+            writeByte(var w, b)
+    writeByte(var w, 10)
+    return toBytes(w)
+
+{ A TZif header (RFC 8536 section 3.1), version 2, without leap seconds or indicators. }
+procedure header(var w: ByteWriter, times, types, chars: Integer)
+    for b in bytes("TZif2") do
+        writeByte(var w, b)
+    for i := 1 to 15 do
+        writeByte(var w, 0)
+    for n in [0, 0, 0, times, types, chars] do
+        writeInt32Be(var w, Int32(n))
+
+{ The POSIX TZ rule that gives the zone's transitions from 2038 on, as one daylight
+  saving time a year: read from those of 2038, and only if it gives the same as ICU for
+  `RuleYears` years. }
+function posixRule(shifts: List[Shift], names: Names): Option[String]
+    var from := 0
+    while from < length(shifts) and shifts[from].at < startOfYear(2038) do
+        inc(var from)
+    if from = 0 or from + 1 >= length(shifts) or shifts[from].dst = shifts[from + 1].dst then
+        return None
+    let begins := if shifts[from].dst then from else from + 1
+    let ends := if shifts[from].dst then from + 1 else from
+    let std := shifts[ends]
+    let dst := shifts[begins]
+    let stdAbbr := abbreviation(std.offset, dst: false, names: names)
+    let dstAbbr := abbreviation(dst.offset, dst: true, names: names)
+    let times := "<{stdAbbr}>{posixTime(-std.offset)}<{dstAbbr}>{posixTime(-dst.offset)}"
+    for b in dayRules(dst.at, before: shifts[begins - 1].offset) do
+        for e in dayRules(std.at, before: shifts[ends - 1].offset) do
+            let rule := "{times},{b},{e}"
+            if posixZone(rule) is Ok(z) and follows(z, shifts: shifts, from: from) then
+                return Some(rule)
+    return None
+
+{ Whether `z` gives the last of `shifts` before `from`, then each one from `from` on for
+  `RuleYears` years, and nothing between them. }
+function follows(z: Zone, shifts: List[Shift], from: Integer): Boolean
+    let last := startOfYear(2038 + RuleYears)
+    var k := from - 1
+    var count := 0
+    while k < length(shifts) and shifts[k].at < last do
+        let s := shifts[k]
+        let i := ofEpochSecond(s.at)
+        if offsetAt(z, i: i) <> s.offset or isDstAt(z, i: i) <> s.dst then
+            return false
+        if k >= from then
+            if offsetAt(z, i: ofEpochSecond(s.at - 1)) <> shifts[k - 1].offset then
+                return false
+            inc(var count)
+        inc(var k)
+    return count = 2 * RuleYears
+
+{ The ways a POSIX TZ rule can write the day and time of the transition at `at`, in the
+  local time before it, `before` seconds east of UTC: `Mm.w.d/time`, the day as a weekday
+  of a week of its month (week 5 being the month's last), or the day before at 24:00 and
+  later, or the day after before 0:00, as some of tzdata's rules have it (`M10.5.4/24`). }
+function dayRules(at: Integer, before: Integer): List[String]
+    let t := toLocalDateTime(ofEpochSecond(at), offsetSeconds: before)
+    let seconds := hour(t) * 3600 + minute(t) * 60 + second(t)
+    var rules: List[String] := []
+    for days in [0, -1, 1] do
+        let d := plusDays(date(t), days: days)
+        let wd := (Integer(weekday(d)) + 1) mod 7
+        let time := posixTime(seconds - days * 86_400)
+        if day(d) <= 28 then
+            add(var rules, "M{month(d)}.{(day(d) - 1) div 7 + 1}.{wd}/{time}")
+        if day(d) + 7 > monthLength(year(d), month: month(d)) then
+            add(var rules, "M{month(d)}.5.{wd}/{time}")
+    return rules
+
+{ A time or offset as a POSIX TZ rule writes it: `[-]h[:mm[:ss]]`. }
+function posixTime(seconds: Integer): String
+    let sign := if seconds < 0 then "-" else ""
+    let a := if seconds < 0 then -seconds else seconds
+    var text := "{sign}{a div 3600}"
+    if a mod 3600 <> 0 then
+        text := "{text}:{a div 60 mod 60:02}"
+        if a mod 60 <> 0 then
+            text := "{text}:{a mod 60:02}"
+    return text
+
+{ The system's time zone: the one `TZ` names (an IANA name, or a rule in the form the C
+  runtime's `_tzset` reads, such as `PST8PDT`), or else Windows' own time zone, under the
+  IANA name ICU gives it. }
+export unsafe function systemZone(): Result[Zone, String]
+    var tz := getOr(env("TZ"), default: "")
+    if startsWith(tz, prefix: ":") then
+        tz := slice(tz, 1, stop: byteLength(tz))
+    if byteLength(tz) > 0 then
+        if zone(tz) is Ok(z) then
+            return Ok(z)
+        return posixZone(tz)
+    var status := CInt(0)
+    let buf := cast[Ptr[UInt16]](malloc(CSize(2 * NameSize)))
+    let n := ucalGetDefaultTimeZone(buf, capacity: CInt(NameSize), status: addr(var status))
+    let name := if status > 0 then "" else fromWide(buf, count: Integer(n))
+    free(cast[Pointer](buf))
+    if byteLength(name) = 0 or name = "Etc/Unknown" then
+        return Err("Windows' time zone has no IANA name")
+    return zone(name)
+
+{ The current time in zone `z`. }
+export unsafe function now(z: Zone): DateTime
+    return inZone(now(), z: z)
+
+{ Reads ISO-8601 text with an offset and an optional zone name in brackets, such as
+  `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`, the name's zone read with `zone`
+  (`Time.parseDateTime`). }
+export unsafe function parseDateTime(s: String): Result[DateTime, String]
+    return Time.parseDateTime(s, find: (name) => zone(name))
+
+{ `zone`, under a name that a parameter called `zone` doesn't hide. }
+unsafe function icuZone(name: String): Result[Zone, String]
+    return zone(name)
+
+{ Reads `s` with `pattern`, as `Time.parseDateTime` with a pattern does, a zone name
+  (`ZZZ`) read with `zone`: `parseDateTime("10-12-2026 23:42 Europe/Amsterdam",
+  pattern: "dd-MM-yyyy HH:mm ZZZ", zone: utc())`. Without a name or an offset in the
+  text, the time is in `zone`. }
+export unsafe function parseDateTime(
+    s: String,
+    pattern: String,
+    zone: Zone,
+    names: DateNames := English,
+    defaultYear: Integer := 2000,
+): Result[DateTime, String]
+    return Time.parseDateTime(
+        s,
+        pattern: pattern,
+        zone: zone,
+        find: (name) => icuZone(name),
+        names: names,
+        defaultYear: defaultYear,
+    )
