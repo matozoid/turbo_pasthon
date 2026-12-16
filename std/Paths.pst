@@ -1,37 +1,356 @@
 unit Paths
 
-{ The paths of the target's file system: POSIX paths, from `PosixPaths`, whose
-  routines these are (their docs say what each does). `Paths.windows.pst` is
-  the same on Windows, from `WindowsPaths`. }
+{ File paths as values, apart from how a system writes them. A `Path` is a root and the
+  names after it, in one of two styles: POSIX's, where `/` separates names and a path
+  starting with it is absolute, and Windows' ("File path formats on Windows systems"),
+  where `\` and `/` both separate names and a path may start with a drive (`C:`), a UNC
+  share (`\\server\share`) or a device path (`\\?\C:`, `\\.\pipe`,
+  `\\?\UNC\server\share`), and then a root (`\`). Text becomes a `Path` where it comes in
+  (`path(text)`, in the host's style; `path(text, style)` for another system's, as in an
+  archive) and text again where it goes out (`toString`, which writes the style's own
+  separator). Everything here is lexical: the file system is never looked at, so
+  symbolic links are not followed (`Files.realPath` does that). }
 
-uses PosixPaths
+uses C, Strings, PathSystem
 
-export function isAbsolute(path: String): Boolean
-    return PosixPaths.isAbsolute(path)
+type
+    { How a system writes paths. }
+    export PathStyle = (Posix, Windows)
 
-export function joinPath(base, rest: String): String
-    return PosixPaths.joinPath(base, rest: rest)
+    { A path: its style, its root (`/`; `C:\`, `\\server\share\`, `\` or `C:` on Windows;
+      empty for a relative path) as the style writes it, and its names, without empty
+      ones and `.` (`..` stays until `normalized`). }
+    export Path = record
+        style: PathStyle
+        root: String
+        names: List[String]
 
-export function baseName(path: String): String
-    return PosixPaths.baseName(path)
+{ The style of the system the program runs on. }
+export function hostStyle(): PathStyle
+    return if HostIsWindows then PathStyle.Windows else PathStyle.Posix
 
-export function dirName(path: String): String
-    return PosixPaths.dirName(path)
+{ ---------------------------------------------------------------------- reading text }
 
-export function extension(path: String): String
-    return PosixPaths.extension(path)
+{ The byte at offset `at` of `s`, 0 past its end: the separators, `:`, `?` and `.` are
+  one byte each in UTF-8, and no other character has one of theirs, so they are looked
+  for byte by byte, where a slice could cut a character. }
+unsafe function byteAt(s: String, at: Integer): Integer
+    if at < 0 or at >= byteLength(s) then
+        return 0
+    return Integer(deref(cast[Ptr[Byte]](toCString(s)) + at))
 
-export function stem(path: String): String
-    return PosixPaths.stem(path)
+function isSeparator(s: String, at: Integer, style: PathStyle): Boolean
+    let c := byteAt(s, at)
+    return c = 47 or (c = 92 and style = PathStyle.Windows)
 
-export function withExtension(path, ext: String): String
-    return PosixPaths.withExtension(path, ext: ext)
+{ Whether `s` has the letters `UNC`, in any case, at `at`. }
+function isUnc(s: String, at: Integer): Boolean
+    return (byteAt(s, at) or 32) = 117 and (byteAt(s, at + 1) or 32) = 110 and (byteAt(s, at + 2) or 32) = 99
 
-export function components(path: String): List[String]
-    return PosixPaths.components(path)
+{ The offset of the first separator in `s` at or after `start`, or the length of `s`. }
+function nextSeparator(s: String, start: Integer): Integer
+    while start < byteLength(s) and not isSeparator(s, start, style: PathStyle.Windows) do
+        start := start + 1
+    return start
 
-export function normalized(path: String): String
-    return PosixPaths.normalized(path)
+{ The byte offset where the names of Windows path `text` start, and its root as Windows
+  writes it: a drive or share with `\` for every `/`, and `\` after it when one follows.
+  A share always has its root: `\\server\share` is `\\server\share\`. }
+function windowsRoot(text: String): Pair[Integer, String]
+    let n := byteLength(text)
+    var drive := ""
+    var at := 0
+    if isSeparator(text, 0, style: PathStyle.Windows) and isSeparator(text, 1, style: PathStyle.Windows) then
+        { a UNC share, or a device path: `\\?\` and `\\.\` name a device, `\\?\UNC\` a share }
+        var start := 2
+        let third := byteAt(text, 2)
+        if (third = 63 or third = 46) and isSeparator(text, 3, style: PathStyle.Windows) then
+            start := 4
+            if isUnc(text, 4) and isSeparator(text, 7, style: PathStyle.Windows) then
+                start := 8
+            else
+                at := nextSeparator(text, start)
+                drive := slice(text, 0, at)
+        if drive = "" then
+            let server := nextSeparator(text, start)
+            at := if server < n then nextSeparator(text, server + 1) else n
+            drive := slice(text, 0, at)
+    else if byteAt(text, 1) = 58 then
+        drive := slice(text, 0, 2)
+        at := 2
+    var root := replace(drive, target: "/", replacement: "\\")
+    if isSeparator(text, at, style: PathStyle.Windows) then
+        root := "{root}\\"
+        at := at + 1
+    else if startsWith(root, prefix: "\\\\") then
+        root := "{root}\\"
+    return Pair(first: at, second: root)
 
-export function relativeTo(path, base: String): Option[String]
-    return PosixPaths.relativeTo(path, base: base)
+{ `text` as a path of the host's style. }
+export function path(text: String): Path
+    return path(text, style: hostStyle())
+
+{ `text` as a path of `style`. }
+export function path(text: String, style: PathStyle): Path
+    var start := 0
+    var root := ""
+    if style = PathStyle.Windows then
+        let r := windowsRoot(text)
+        start := r.first
+        root := r.second
+    else if startsWith(text, prefix: "/") then
+        root := "/"
+    var names: List[String] := []
+    var from := start
+    for at := start to byteLength(text) do
+        if at = byteLength(text) or isSeparator(text, at, style: style) then
+            let name := slice(text, from, at)
+            if name <> "" and name <> "." then
+                add(var names, name)
+            from := at + 1
+    return Path(style: style, root: root, names: names)
+
+{ `p` as its style writes it: `C:\a\b` and `/a/b`, `.` for an empty relative path. }
+export function toString(p: Path): String
+    let separator := if p.style = PathStyle.Windows then "\\" else "/"
+    let text := "{p.root}{join(p.names, separator: separator)}"
+    return if text = "" then "." else text
+
+{ -------------------------------------------------------------------------- the parts }
+
+export function style(p: Path): PathStyle
+    return p.style
+
+{ The root, as the style writes it: empty for a relative path. }
+export function root(p: Path): String
+    return p.root
+
+{ The names after the root. }
+export function names(p: Path): List[String]
+    return p.names
+
+{ Whether `p` starts at the root of a file system: `/` on POSIX; on Windows a drive with
+  its root (`C:\x`) or a share, not `\x` (rooted on the current drive) or `C:x` (relative
+  to drive C's current directory). }
+export function isAbsolute(p: Path): Boolean
+    if p.style = PathStyle.Posix then
+        return p.root = "/"
+    return endsWith(p.root, suffix: "\\") and p.root <> "\\"
+
+{ The last name; empty for a root or an empty path. }
+export function name(p: Path): String
+    let n := length(p.names)
+    return if n = 0 then "" else p.names[n - 1]
+
+{ `p` without its last name; a root or an empty path is its own parent. }
+export function parent(p: Path): Path
+    var names := p.names
+    if length(names) > 0 then
+        removeLast(var names)
+    return Path(style: p.style, root: p.root, names: names)
+
+{ Byte offset of the `.` that starts the extension of `name`. Leading dots don't count,
+  so `.profile` and `..` have no extension. }
+function extensionDot(name: String): Option[Integer]
+    var start := 0
+    while byteAt(name, start) = 46 do
+        start := start + 1
+    var dot: Option[Integer] := None
+    for at := start to byteLength(name) - 1 do
+        if byteAt(name, at) = 46 then
+            dot := Some(at)
+    return dot
+
+{ The extension of the last name, with its dot: `.gz` for `a/b.tar.gz`, empty for `a/b`
+  and `.profile`. }
+export function extension(p: Path): String
+    let n := name(p)
+    case extensionDot(n) of
+        Some(at):
+            return slice(n, at, byteLength(n))
+        None:
+            return ""
+
+{ The last name without its extension: `b.tar` for `a/b.tar.gz`. }
+export function stem(p: Path): String
+    let n := name(p)
+    case extensionDot(n) of
+        Some(at):
+            return slice(n, 0, at)
+        None:
+            return n
+
+{ `p` with its last name's extension replaced by `ext` (written with its dot, or empty to
+  drop it). }
+export function withExtension(p: Path, ext: String): Path
+    requires name(p) <> "" and (ext = "" or startsWith(ext, prefix: "."))
+    return resolved(parent(p), rest: "{stem(p)}{ext}")
+
+{ `p` with its last name replaced by `name`. }
+export function withName(p: Path, newName: String): Path
+    requires name(p) <> ""
+    return resolved(parent(p), rest: newName)
+
+{ ------------------------------------------------------------------ paths from paths }
+
+{ The drive or share of a Windows root, without the `\` after it. }
+function drive(root: String): String
+    return if endsWith(root, suffix: "\\") then slice(root, 0, byteLength(root) - 1) else root
+
+{ `rest` from `base`: `rest` itself if it is absolute; on Windows also if it names another
+  drive (`D:b`), and on `base`'s drive if it has only a root (`\x`). }
+export function resolved(base: Path, rest: Path): Path
+    requires base.style = rest.style
+    if rest.root = "" then
+        return Path(style: base.style, root: base.root, names: concat(base.names, rest.names))
+    if base.style = PathStyle.Posix or isAbsolute(rest) then
+        return rest
+    if rest.root = "\\" then  { the root of `base`'s drive }
+        let d := drive(base.root)
+        return Path(style: base.style, root: "{d}\\", names: rest.names)
+    if lowerCase(drive(rest.root)) <> lowerCase(drive(base.root)) then
+        return rest
+    return Path(style: base.style, root: base.root, names: concat(base.names, rest.names))
+
+{ `rest`, read in `base`'s style, from `base`. }
+export function resolved(base: Path, rest: String): Path
+    return resolved(base, rest: path(rest, style: base.style))
+
+{ `p` in its shortest form: each `..` removed together with the name before it; at the
+  root a `..` stays at the root. }
+export function normalized(p: Path): Path
+    let rooted := endsWith(p.root, suffix: "/") or endsWith(p.root, suffix: "\\")
+    var names: List[String] := []
+    for n in p.names do
+        if n = ".." then
+            if length(names) > 0 and names[length(names) - 1] <> ".." then
+                removeLast(var names)
+            else if not rooted then
+                add(var names, n)
+        else
+            add(var names, n)
+    return Path(style: p.style, root: p.root, names: names)
+
+{ Whether names `a` and `b` are the same in `style`: on Windows without case, as Windows
+  compares them. }
+function sameName(a, b: String, style: PathStyle): Boolean
+    if style = PathStyle.Windows then
+        return lowerCase(a) = lowerCase(b)
+    return a = b
+
+{ The path that leads from directory `base` to `p`, so that `resolved(base, result)`
+  normalizes to `normalized(p)`. Both must be of one style, and absolute or both
+  relative. `None` when their roots differ (another drive), or when the way back out of
+  `base` passes a `..`, whose name isn't known: `a` relative to `../b`. }
+export function relativeTo(p, base: Path): Option[Path]
+    requires p.style = base.style and isAbsolute(p) = isAbsolute(base)
+    if not sameName(p.root, base.root, style: p.style) then
+        return None
+    let dest := normalized(p).names
+    let from := normalized(base).names
+    var common := 0
+    while common < length(dest) and common < length(from) and sameName(dest[common], from[common], style: p.style) do
+        common := common + 1
+    var names: List[String] := []
+    for i := common to length(from) - 1 do
+        if from[i] = ".." then
+            return None
+        add(var names, "..")
+    for i := common to length(dest) - 1 do
+        add(var names, dest[i])
+    return Some(Path(style: p.style, root: "", names: names))
+
+{ Whether `p` is `prefix` or lies under it, by their names as written (`normalized` first
+  for paths with `..`). }
+export function startsWith(p: Path, prefix: Path): Boolean
+    if p.style <> prefix.style or not sameName(p.root, prefix.root, style: p.style) then
+        return false
+    if length(prefix.names) > length(p.names) then
+        return false
+    for i := 0 to length(prefix.names) - 1 do
+        if not sameName(p.names[i], prefix.names[i], style: p.style) then
+            return false
+    return true
+
+{ Two paths are equal when they are of one style and have the same root and names: on
+  Windows without case, as Windows compares names. }
+export operator function equals(a, b: Path): Boolean
+    if a.style <> b.style or length(a.names) <> length(b.names) then
+        return false
+    return startsWith(a, prefix: b)
+
+export operator procedure hash(var h: Hasher, p: Path)
+    combine(var h, p.style)
+    let windows := p.style = PathStyle.Windows
+    combine(var h, if windows then lowerCase(p.root) else p.root)
+    for n in p.names do
+        combine(var h, if windows then lowerCase(n) else n)
+
+test "POSIX paths"
+    let s := PathStyle.Posix
+    assert toString(path("a//b/./c/", style: s)) = "a/b/c" and toString(path("", style: s)) = "."
+    assert isAbsolute(path("/a", style: s)) and not isAbsolute(path("a/b", style: s))
+    assert names(path("/a//b/./c", style: s)) = ["a", "b", "c"] and root(path("/a", style: s)) = "/"
+    assert name(path("a/b/c/", style: s)) = "c" and name(path("/", style: s)) = ""
+    assert toString(parent(path("a/b/c", style: s))) = "a/b" and toString(parent(path("c", style: s))) = "."
+    assert toString(parent(path("/c", style: s))) = "/" and toString(parent(path("/", style: s))) = "/"
+    assert extension(path("a/b.tar.gz", style: s)) = ".gz" and extension(path("a.d/b", style: s)) = ""
+    assert extension(path(".profile", style: s)) = "" and extension(path("a.", style: s)) = "."
+    assert stem(path("a/b.tar.gz", style: s)) = "b.tar" and stem(path(".profile", style: s)) = ".profile"
+    assert toString(withExtension(path("a/b.pst", style: s), ".c")) = "a/b.c"
+    assert toString(withExtension(path("b.pst", style: s), "")) = "b"
+    assert toString(withName(path("/a/b", style: s), "c")) = "/a/c"
+
+test "POSIX: resolving and normalizing"
+    let s := PathStyle.Posix
+    let a := path("a", style: s)
+    assert toString(resolved(a, rest: "b")) = "a/b" and toString(resolved(a, rest: "/b")) = "/b"
+    assert toString(resolved(path("", style: s), rest: "b")) = "b"
+    assert toString(normalized(path("a/../..", style: s))) = ".."
+    assert toString(normalized(path("/../a/..", style: s))) = "/"
+    assert toString(normalized(path("../a/../../b", style: s))) = "../../b"
+    assert toString(relativeTo(path("/a/b/c", style: s), base: path("/a/d", style: s)).get()) = "../b/c"
+    assert toString(relativeTo(path("/a", style: s), base: path("/a/", style: s)).get()) = "."
+    assert toString(relativeTo(path("/", style: s), base: path("/a/b", style: s)).get()) = "../.."
+    assert toString(relativeTo(path("../x", style: s), base: path("..", style: s)).get()) = "x"
+    assert relativeTo(path("a", style: s), base: path("../b", style: s)).isNone()
+    let base := path("src/lib", style: s)
+    let p := path("src/tests/x.pst", style: s)
+    assert normalized(resolved(base, rest: relativeTo(p, base: base).get())) = normalized(p)
+    assert startsWith(p, prefix: path("src", style: s)) and not startsWith(p, prefix: path("sr", style: s))
+    assert path("a/b", style: s) <> path("A/b", style: s)
+
+test "Windows paths"
+    let w := PathStyle.Windows
+    assert toString(path("C:/a//b\\.\\c\\", style: w)) = "C:\\a\\b\\c"
+    assert root(path("//server/share/x", style: w)) = "\\\\server\\share\\"
+    assert root(path("\\\\server\\share", style: w)) = "\\\\server\\share\\"
+    assert root(path("\\\\?\\UNC\\srv\\sh\\x", style: w)) = "\\\\?\\UNC\\srv\\sh\\"
+    assert root(path("\\\\?\\C:\\x", style: w)) = "\\\\?\\C:\\" and root(path("C:a", style: w)) = "C:"
+    assert root(path("\\a", style: w)) = "\\" and names(path("ü:é", style: w)) = ["ü:é"]
+    assert isAbsolute(path("C:\\a", style: w)) and isAbsolute(path("c:/a", style: w))
+    assert isAbsolute(path("\\\\server\\share", style: w)) and isAbsolute(path("\\\\?\\C:\\a", style: w))
+    assert not isAbsolute(path("\\a", style: w)) and not isAbsolute(path("C:a", style: w))
+    assert toString(parent(path("C:\\c", style: w))) = "C:\\" and toString(parent(path("C:c", style: w))) = "C:"
+    assert name(path("C:\\", style: w)) = "" and name(path("a/b/c\\", style: w)) = "c"
+    assert toString(withExtension(path("C:\\b", style: w), ".txt")) = "C:\\b.txt"
+    assert toString(resolved(path("ünï", style: w), rest: "日本.txt")) = "ünï\\日本.txt"
+    assert path("C:\\Users\\Zoë", style: w) = path("c:/users/zoë", style: w)
+    var m: Map[Path, Integer] := [path("C:\\A", style: w): 1]
+    assert path("c:\\a", style: w) in m
+
+test "Windows: resolving and normalizing"
+    let w := PathStyle.Windows
+    let a := path("C:\\a", style: w)
+    assert toString(resolved(a, rest: "D:\\b")) = "D:\\b" and toString(resolved(a, rest: "\\b")) = "C:\\b"
+    assert toString(resolved(a, rest: "D:b")) = "D:b" and toString(resolved(a, rest: "c:b")) = "C:\\a\\b"
+    assert toString(resolved(path("C:", style: w), rest: "b")) = "C:b"
+    assert toString(resolved(path("\\\\srv\\sh", style: w), rest: "x")) = "\\\\srv\\sh\\x"
+    assert toString(normalized(path("a\\..\\..", style: w))) = ".."
+    assert toString(normalized(path("C:\\..\\a\\..", style: w))) = "C:\\"
+    assert toString(normalized(path("C:a\\..", style: w))) = "C:"
+    assert toString(normalized(path("\\\\srv\\sh\\a\\..\\..", style: w))) = "\\\\srv\\sh\\"
+    let rel := relativeTo(path("C:\\a\\b\\c", style: w), base: path("c:\\A\\d", style: w))
+    assert toString(rel.get()) = "..\\b\\c"
+    assert relativeTo(path("C:\\a", style: w), base: path("D:\\a", style: w)).isNone()
+    assert startsWith(path("C:\\Src\\x", style: w), prefix: path("c:\\src", style: w))
