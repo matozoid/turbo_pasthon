@@ -805,6 +805,8 @@ is handled instead), and how it relates to `Result[Done, E]` values that are sto
 passed on. Pascal has no precedent: its procedures fail by raising exceptions, which
 Pasthon doesn't have (SPEC §1, item 2).
 
+## Closed
+
 ### #186 Gtk: a placeholder on `textArea`
 
 library · request · high priority · reported 2026-12-16, from did
@@ -816,7 +818,14 @@ URL"), and show none for now. Asked for: `textArea(ui, text, placeholder: String
 grey text shown while the area is empty and unfocused, as a browser's textarea shows its
 placeholder.
 
-## Closed
+Done 2026-12-16: `textArea(ui, text, placeholder := "")` shows `placeholder` in the
+theme's dim colour (GTK's `dim-label` class) and the area's fixed-width font, where its
+text starts, while the area is empty and doesn't have the focus; `setPlaceholder` sets
+it on a text area too. GtkTextView has none of its own, so the area's view sits in a
+GtkOverlay with a label over it that lets the pointer through; the label shows and hides
+on the buffer's `changed` and the view's focus events, which are connected only once a
+text area has a placeholder. did's custom background and custom data dialogs pass theirs
+as `textArea(ui, "", placeholder: "Enter a URL template")`.
 
 ### #187 Gtk: Escape in a `combo` or `completingEntry` as an event
 
