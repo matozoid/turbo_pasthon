@@ -157,9 +157,10 @@ gives no escape sequences for the arrows and other special keys in VT input mode
 Ctrl-C typed on its terminal stays a signal in raw mode: both only checked against
 Microsoft's documentation. The runtime writes to a console as UTF-16 with
 `WriteConsoleW` (`rt_win_console`), so text shows whole whatever the console's code page;
-to a file or pipe it writes the UTF-8 bytes. Not done: a pipe's wait polls;
-`Terminal.windows.pst` repeats `Terminal.pst`'s styles, cursor and key decoding (a shared
-unit needs the types re-exported, and an alias of an empty record isn't a value).
+to a file or pipe it writes the UTF-8 bytes. `Terminal.pst` is one file for every
+target; what differs per OS (terminal or not, size, escape sequences, raw mode, reading the
+bytes typed) is in `TerminalSystem.pst` and `TerminalSystem.windows.pst`, so styles,
+cursor and key decoding are written once. Not done: a pipe's wait polls.
 `Net.windows.pst` (2026-12-16): Winsock 2. Winsock is started (`WSAStartup` 2.2) by the
 first call that gets `WSANOTINITIALISED` (no globals to remember it in), and never
 stopped. Sockets come from `WSASocketW` with `WSA_FLAG_NO_HANDLE_INHERIT` (accepted ones

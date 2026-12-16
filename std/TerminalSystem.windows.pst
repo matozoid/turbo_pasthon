@@ -1,0 +1,163 @@
+unit TerminalSystem
+
+{ What `Terminal` asks of the system, on Windows (#34): the console, through its own
+  calls. Programs use `Terminal`; `TerminalSystem.pst` is the same on POSIX. A stream is 0
+  standard input, 1 output, 2 error.
+
+  A stream is a terminal when it is a console's input or screen buffer (`GetConsoleMode`),
+  its size is that of the console's window (`GetConsoleScreenBufferInfo`), and escape
+  sequences work once the console processes them (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`,
+  Windows 10 1511 and later), which `enableSequences` turns on. In raw mode the console
+  gives keys as the bytes a terminal sends (`ENABLE_VIRTUAL_TERMINAL_INPUT`), read as
+  UTF-16 and given as UTF-8, and Ctrl-C as a key; console output is in UTF-8 (code page
+  65001) until `leaveRaw`. A terminal that runs a program through pipes (mintty without a
+  console, an editor's) is no terminal for it. }
+
+uses C, Strings, Win32, Sources
+
+type
+    { The size of a terminal in character cells. }
+    export TerminalSize = record
+        export columns: Integer
+        export rows: Integer
+
+    { The modes of the console's input and output, and their code pages, before raw
+      mode. }
+    export SavedMode = record
+        inputMode: CUInt
+        outputMode: CUInt
+        inputCodePage: CUInt
+        outputCodePage: CUInt
+        { Whether standard output is the console, whose mode `outputMode` is. }
+        hasOutput: Boolean
+
+const
+    { Console modes (`wincon.h`): of the input, }
+    EnableProcessedInput = CUInt($1)
+    EnableLineInput = CUInt($2)
+    EnableEchoInput = CUInt($4)
+    EnableVirtualTerminalInput = CUInt($200)
+    { and of the output. }
+    EnableVirtualTerminalProcessing = CUInt($4)
+    { UTF-16 units read at a time. }
+    ReadUnits = 64
+
+external "kernel32.dll"
+    function getConsoleCP(): CUInt name "GetConsoleCP"
+    function setConsoleCP(codePage: CUInt): CInt name "SetConsoleCP"
+    function getConsoleOutputCP(): CUInt name "GetConsoleOutputCP"
+    function setConsoleOutputCP(codePage: CUInt): CInt name "SetConsoleOutputCP"
+    function flushConsoleInputBuffer(handle: Pointer): CInt name "FlushConsoleInputBuffer"
+    function readConsoleW(
+        handle: Pointer,
+        buf: Ptr[UInt16],
+        count: CUInt,
+        read: Ptr[CUInt],
+        control: Pointer,
+    ): CInt name "ReadConsoleW"
+
+external "ucrtbase.dll"
+    function malloc(size: CSize): Pointer
+    procedure free(p: Pointer)
+
+{ The handle of stream `stream`. }
+unsafe function handleOf(stream: Integer): Pointer
+    case stream of
+        0: return getStdHandle(StdInputHandle)
+        1: return getStdHandle(StdOutputHandle)
+        else: return getStdHandle(StdErrorHandle)
+
+{ Whether `stream` is a terminal: the console's input or a screen buffer of it. }
+export function isTerminal(stream: Integer): Boolean
+    return isConsole(handleOf(stream))
+
+{ The size of the window of the console `stream` is; `None` if it isn't one. }
+export unsafe function terminalSize(stream: Integer): Option[TerminalSize]
+    if isTerminal(stream) and consoleWindowSize() is Some(w) then
+        return Some(TerminalSize(columns: w.columns, rows: w.rows))
+    return None
+
+{ Whether terminal `stream` shows escape sequences, turned on where they are off: the
+  console's input always; a screen buffer when it processes them, which this turns on if
+  it can. }
+export unsafe function enableSequences(stream: Integer): Boolean
+    if stream = 0 then
+        return true
+    let h := handleOf(stream)
+    var mode := CUInt(0)
+    if getConsoleMode(h, addr(var mode)) = 0 then
+        return false
+    if (mode and EnableVirtualTerminalProcessing) <> 0 then
+        return true
+    return setConsoleMode(h, mode: mode or EnableVirtualTerminalProcessing) <> 0
+
+{ Puts standard input, the console, in raw mode: keys come one at a time without echo,
+  as the bytes a terminal sends, and Ctrl-C and Ctrl-Z as keys. Output is unchanged but
+  for escape sequences, which the console then processes, and UTF-8, so `\n` still starts
+  a new line. }
+export unsafe function enterRaw(): Result[SavedMode, String]
+    let input := handleOf(0)
+    var inputMode := CUInt(0)
+    if getConsoleMode(input, addr(var inputMode)) = 0 then
+        return Err(lastErrorMessage())
+    var outputMode := CUInt(0)
+    let hasOutput := getConsoleMode(handleOf(1), addr(var outputMode)) <> 0
+    let saved := SavedMode(
+        inputMode: inputMode,
+        outputMode: outputMode,
+        inputCodePage: getConsoleCP(),
+        outputCodePage: getConsoleOutputCP(),
+        hasOutput: hasOutput,
+    )
+    let off := EnableProcessedInput + EnableLineInput + EnableEchoInput
+    if setConsoleMode(input, mode: (inputMode and not off) or EnableVirtualTerminalInput) = 0 then
+        return Err(lastErrorMessage())
+    if hasOutput then
+        _ := setConsoleMode(handleOf(1), mode: outputMode or EnableVirtualTerminalProcessing)
+    _ := setConsoleCP(CpUtf8)
+    _ := setConsoleOutputCP(CpUtf8)
+    _ := flushConsoleInputBuffer(input)
+    return Ok(saved)
+
+{ Puts the console back as `saved` says it was. }
+export unsafe function leaveRaw(saved: SavedMode): Result[Integer, String]
+    let input := handleOf(0)
+    _ := flushConsoleInputBuffer(input)
+    let ok := setConsoleMode(input, mode: saved.inputMode) <> 0
+    let message := if ok then "" else lastErrorMessage()
+    if saved.hasOutput then
+        _ := setConsoleMode(handleOf(1), mode: saved.outputMode)
+    _ := setConsoleCP(saved.inputCodePage)
+    _ := setConsoleOutputCP(saved.outputCodePage)
+    if not ok then
+        return Err(message)
+    return Ok(0)
+
+{ Ready when the console has a key (or standard input ends). }
+export function inputSource(): Source
+    return readable([0])
+
+{ Waits up to `timeout` milliseconds (-1: as long as it takes) for the console to have a
+  key, and appends the bytes it gives to `pending`, UTF-8 from the console's UTF-16.
+  False if none came. }
+export unsafe function readInput(var pending: List[Byte], timeout: Integer): Boolean
+    var sources := [readable([0])]
+    if timeout >= 0 then
+        add(var sources, after(timeout))
+    if not (0 in wait(sources)) then
+        return false
+    let input := handleOf(0)
+    let buf := cast[Ptr[UInt16]](malloc(CSize(2 * (ReadUnits + 1))))
+    var n := CUInt(0)
+    let ok := readConsoleW(input, buf, count: CUInt(ReadUnits), read: addr(var n), control: cast[Pointer](0)) <> 0
+    var count := Integer(n)
+    if ok and count > 0 and deref(buf + (count - 1)) >= $D800 and deref(buf + (count - 1)) <= $DBFF then
+        { The first half of a surrogate pair: the second follows. }
+        var more := CUInt(0)
+        if readConsoleW(input, buf + count, count: 1, read: addr(var more), control: cast[Pointer](0)) <> 0 then
+            count := count + Integer(more)
+    let text := fromWide(buf, count: count)
+    free(cast[Pointer](buf))
+    for b in bytes(text) do
+        add(var pending, b)
+    return ok and count > 0

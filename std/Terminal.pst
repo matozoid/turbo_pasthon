@@ -1,11 +1,13 @@
 unit Terminal
 
 { The terminal: whether a stream is one, its size, styled text, cursor movement, and raw
-  input, key by key, on libc (`isatty`, `ioctl`, `tcgetattr`, `tcsetattr`). Styled text
-  and escape sequences are strings for the program to write; `styled` gives plain text
-  when the stream isn't a terminal or `NO_COLOR` is set. }
+  input, key by key. Styled text and escape sequences are strings for the program to
+  write; `styled` gives plain text when the stream isn't a terminal or `NO_COLOR` is set.
+  What the system does (the terminal's size, raw mode, reading bytes) is in
+  `TerminalSystem`, which has a file per platform: on POSIX libc's terminal calls, on
+  Windows the console's (#34). }
 
-uses C, LibC, Strings, Files, Env, Processes, Sources
+uses Strings, Files, Env, Processes, Sources, TerminalSystem
 
 type
     { Standard input, output and error: file descriptors 0, 1 and 2. }
@@ -80,52 +82,27 @@ type
       Ctrl-Z come as keys instead of signals. The settings it had before are restored by
       `leaveRawMode`, or when the last reference goes away. }
     export RawMode = record
-        saved: Termios
+        saved: SavedMode
         active: Boolean
         { Bytes read that are not yet given as keys. }
         pending: List[Byte]
 
 const
     Esc = "\u{1B}"
-    TiocGWinSz = UInt64($5413)
-    { `c_lflag` bits. }
-    Isig = $1
-    Icanon = $2
-    Echo = $8
-    Iexten = $8000
-    { Places in `c_cc`. }
-    VTime = 5
-    VMin = 6
-    { `c_iflag` bits. }
-    Brkint = $2
-    Inpck = $10
-    Istrip = $20
-    Icrnl = $100
-    Ixon = $400
-    TcsaFlush = CInt(2)
-    PollIn = UInt64(1)
-    EIntr = 4
     { How long to wait for the rest of an escape sequence, in milliseconds. }
     SequenceWait = 30
 
 { ----------------------------------------------------------------- the terminal }
 
-function fdOf(s: Stream): CInt
-    case s of
-        Input: return 0
-        Output: return 1
-        Error: return 2
-
 { Whether `s` is a terminal. }
 export function isTerminal(s: Stream): Boolean
-    return isatty(fdOf(s)) = 1
+    return TerminalSystem.isTerminal(Integer(s))
 
 { The size of the terminal `s` is, else from the environment variables `COLUMNS` and
   `LINES`. `None` if neither says. }
 export unsafe function size(s: Stream := Stream.Output): Option[Size]
-    var w := Winsize(rows: 0, columns: 0, xPixels: 0, yPixels: 0)
-    if ioctl(fdOf(s), TiocGWinSz, addr(var w)) = 0 and w.columns > 0 and w.rows > 0 then
-        return Some(Size(columns: Integer(w.columns), rows: Integer(w.rows)))
+    if terminalSize(Integer(s)) is Some(t) then
+        return Some(Size(columns: t.columns, rows: t.rows))
     return sizeFrom(env("COLUMNS"), rows: env("LINES"))
 
 { The size that the values of `COLUMNS` and `LINES` give: both positive whole numbers. }
@@ -143,9 +120,12 @@ function positive(text: Option[String]): Integer
     return 0
 
 { Whether `styled` gives escape sequences for `s`: it is a terminal, `NO_COLOR` is unset
-  or empty (no-color.org), and `TERM` isn't `dumb`. }
+  or empty (no-color.org), `TERM` isn't `dumb`, and the terminal shows them (a Windows
+  console once they are turned on, which this does). }
 export function colorEnabled(s: Stream := Stream.Output): Boolean
-    return colorWanted(isTerminal(s), noColor: env("NO_COLOR"), term: env("TERM"))
+    if not colorWanted(isTerminal(s), noColor: env("NO_COLOR"), term: env("TERM")) then
+        return false
+    return enableSequences(Integer(s))
 
 function colorWanted(terminal: Boolean, noColor: Option[String], term: Option[String]): Boolean
     return terminal and noColor.getOr("") = "" and term.getOr("") <> "dumb"
@@ -285,41 +265,17 @@ export function clearToEndOfLine(): String
 
 procedure destroy(var r: RawMode)
     if r.active then
-        _ := restore(r.saved)
-
-unsafe function restore(saved: Termios): CInt
-    return tcsetattr(0, action: TcsaFlush, t: addr(var saved))
-
-{ The message for C's `errno`. }
-unsafe function lastError(): String
-    return fromCString(strerror(deref(errnoLocation())))
+        _ := leaveRaw(r.saved)
 
 { Puts standard input, a terminal, in raw mode: keys come one at a time without echo,
   Ctrl-C and Ctrl-Z come as keys, and Enter as `Enter`. Output is unchanged, so `\n` still
-  starts a new line. Leave it with `leaveRawMode`; it is also left when the last reference
-  goes away, but not on a panic or `halt`. }
+  starts a new line (on Windows the console then processes escape sequences and takes
+  UTF-8). Leave it with `leaveRawMode`; it is also left when the last reference goes away,
+  but not on a panic or `halt`. }
 export unsafe function enterRawMode(): Result[ref RawMode, String]
     if not isTerminal(Stream.Input) then
         return Err("standard input is not a terminal")
-    var t := Termios(
-        iflag: 0,
-        oflag: 0,
-        cflag: 0,
-        lflag: 0,
-        line: 0,
-        cc: filled(0),
-        ispeed: 0,
-        ospeed: 0,
-    )
-    if tcgetattr(0, addr(var t)) <> 0 then
-        return Err(lastError())
-    let saved := t
-    t.iflag := t.iflag and not CUInt(Brkint + Inpck + Istrip + Icrnl + Ixon)
-    t.lflag := t.lflag and not CUInt(Isig + Icanon + Echo + Iexten)
-    t.cc[VMin] := 1  { `read` waits for one byte, }
-    t.cc[VTime] := 0  { however long that takes }
-    if tcsetattr(0, action: TcsaFlush, t: addr(var t)) <> 0 then
-        return Err(lastError())
+    let saved := try enterRaw()
     return Ok(new(RawMode(saved: saved, active: true, pending: [])))
 
 { Restores the settings standard input had before `enterRawMode`. Again does nothing. }
@@ -327,25 +283,7 @@ export unsafe function leaveRawMode(r: ref RawMode): Result[Integer, String]
     if not r.active then
         return Ok(0)
     r.active := false
-    if restore(r.saved) <> 0 then
-        return Err(lastError())
-    return Ok(0)
-
-{ Waits up to `timeout` milliseconds (-1: as long as it takes) for standard input to
-  have bytes, and appends those it has to `pending`. False if none came. }
-unsafe function readMore(var pending: List[Byte], timeout: Integer): Boolean
-    var pfd: UInt64 := PollIn shl 32
-    let ready := poll(addr(var pfd), 1, CInt(timeout))
-    if ready <= 0 then
-        return false
-    let buf := cast[Ptr[Byte]](malloc(64))
-    let n := cRead(0, cast[Pointer](buf), 64)
-    for i := 0 to Integer(n) - 1 do
-        add(var pending, deref(buf + i))
-    free(cast[Pointer](buf))
-    if n <= 0 then
-        return false
-    return true
+    return leaveRaw(r.saved)
 
 { Ready when `readKey` has a key to give without waiting: at once when bytes already read
   wait in `pending`, else when standard input has bytes (or ends). For `wait`, so a
@@ -353,7 +291,7 @@ unsafe function readMore(var pending: List[Byte], timeout: Integer): Boolean
 export function source(r: ref RawMode): Source
     if r.active and length(r.pending) > 0 then
         return after(0)
-    return readable([0])
+    return inputSource()
 
 { The next key from standard input in raw mode, waiting up to `timeout` milliseconds (-1:
   as long as it takes). `None` if no key came in that time, if the input ended, or after
@@ -370,12 +308,12 @@ export unsafe function readKey(r: ref RawMode, timeout: Integer := -1): Option[K
                 pending := dropFirst(pending, d.used)
                 result := Some(d.key)
                 break
-            if not readMore(var pending, SequenceWait) then
+            if not readInput(var pending, SequenceWait) then
                 let d := decode(pending, final: true).get()
                 pending := dropFirst(pending, d.used)
                 result := Some(d.key)
                 break
-        else if not readMore(var pending, timeout) then
+        else if not readInput(var pending, timeout) then
             break
     r.pending := pending
     return result

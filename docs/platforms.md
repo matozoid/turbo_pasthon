@@ -67,7 +67,7 @@ library has `malloc`, `free`, `realloc`, `memcpy`, `memmove`, `memset`, `memcmp`
 | `OS` | arguments, environment, directories, processes | no part is everywhere | split by what platforms have: `Env` (`args`, `env`, `programPath`), the directory routines into `Files`, `Processes` (`run`): desktop targets only (done, #74; `exit` went, as `halt` does it, and `runFor` is `run`'s `timeout`) |
 | `Net` | sockets | not bare metal (without lwIP) or WASI preview 1 | keep; Winsock in `Net.windows.pst` |
 | `Sources` | waiting on descriptors and time | not on bare metal | keep; `WaitForMultipleObjects` on Windows; the `Source` of a socket and of a window differ there |
-| `Terminal` | a terminal | Linux, macOS, the BSDs, Windows | keep, desktop only; `Terminal.windows.pst` on the console API |
+| `Terminal` | a terminal | Linux, macOS, the BSDs, Windows | keep, desktop only; `TerminalSystem.windows.pst` on the console API |
 | `C`, `LibC` | the C library | per target | `LibC` gets a platform file per C library (layouts of `termios`, `stat`, `addrinfo` differ); on Windows the Win32 calls go in a `Win32` unit, one per DLL (§10.1) |
 
 What this gives, by target:
