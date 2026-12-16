@@ -903,6 +903,17 @@ for certain, not by a longer wait.
 
 ## Closed
 
+### #194 An alias of a record without fields isn't a value
+
+language · bug · reported 2026-12-16, from porting Terminal to Windows (#34)
+
+With `unit Core` exporting `Enter = record` and `Key = Character | Enter`, and `unit
+Front` exporting `Enter = Core.Enter` and `Key = Core.Key`, a program using `Front`
+that writes `let e: Key := Enter` gets E0306 "'Enter' is a type, not a value". SPEC §4
+says an alias is fully interchangeable with its type, and the record's own name is a
+value. It kept `Terminal.windows.pst` from sharing `Terminal.pst`'s types through a unit.
+Done 2026-12-16: the type checker gives a name of an alias of a record without fields the record's type as a value, as the record's own name has. Case `build.alias-empty-record`, built and released.
+
 ### #192 A program can't say where its shared libraries are
 
 tooling · request · 2026-12-16, from the Beeldvangst port
