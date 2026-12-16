@@ -898,6 +898,65 @@ are chosen among the routines of the operands' units (§4.4), visible or not. Pr
 type too, as an operator routine is. To discuss with the user before writing (a rule of
 the language). Both the Beeldvangst and the #203 compiler agent ran into it.
 
+The user agreed (2026-12-16) and asked for it as a general rule. Proposed: *a type brings
+its own unit*: where Pasthon looks for a routine because of a value's type (an
+operator; a routine a trait requires, as `Printable`'s `toString` and `Iterator`'s
+`next`; what the language calls for it, as interpolation and `for`), it looks among the
+visible routines and the exported ones of the unit that declares the type. A call by
+name still needs the unit in `uses`. Waiting for the user's yes on the rule.
+
+### #205 C libraries Windows doesn't have: downloaded, with pinned hashes
+
+tooling · design · reported 2026-12-16, by the user
+
+How a unit stays one API when the C libraries differ per system, decided with the user
+after looking at Go (rewritten in the language), Java, .NET, Free Pascal's LCL, Kotlin's
+`expect`/`actual` and Flutter (one API, each OS's own facility behind it), Rust's
+vendored `-sys` crates, Zig and .NET's per-platform native assets (the library bundled
+per target), and .NET's `SupportedOSPlatform` (availability declared):
+
+- Small libraries, or tables: written in Pasthon (`Zlib`, #206; `TextWidth`).
+- A service each OS has its own way: platform files on the OS's own API (`Secret` on
+  Credential Manager, `Intl` on Windows' `icu.dll`, `Sqlite` on `winsqlite3.dll`).
+- Large C libraries Windows doesn't have (curl, PCRE2, libxml2, libarchive, Cairo):
+  the DLL, downloaded by pst on first use from a fixed address and checked against a
+  hash pinned in the library's unit (as Go's modules are), and put beside the `.exe`
+  by `pst build`; later linked in from an archive the same way (#200).
+- Only on one system (`Geoclue`): declared so (#208), not faked.
+
+To design: where a unit names its DLLs and hashes (a directive next to `external`?),
+the cache (as `uses ... from` git sources, #?), and what `pst build` does offline.
+
+### #206 `Zlib` written in Pasthon
+
+library · request · high priority · reported 2026-12-16, from the batchpad port; decided by the user
+
+`Zlib` is the only thing between batchpad and a Windows build (#202). Decided: deflate
+and inflate (RFC 1951), the zlib and gzip formats (RFC 1950, 1952) and the gzip files
+of `Zlib`, all in Pasthon on every target, with the same API; no `libz.so.1`. Speed
+against libz to be measured and recorded (a goal, #183).
+
+### #207 A unit's platform files must export the same
+
+compiler · request · reported 2026-12-16, by the user
+
+SPEC §3.5 lists as not done that the platform files of a unit (`X.pst`, `X.windows.pst`)
+export the same signatures; nothing checks it, so one can drift from the other until a
+program for the other target fails to build. Decided: an error when they differ (the
+compiler compares the exported names, routine signatures, types and constants of the
+files of one unit), as Kotlin checks `expect` against `actual`.
+
+### #208 Proposal: a unit declares the targets it works on
+
+language · design · reported 2026-12-16, by the user
+
+A wrapper of a library that only one system has (`Geoclue`, D-Bus on Linux) fails on
+Windows only at a call (E0818), deep in the unit. To propose to the user before
+writing: a directive such as `platforms(["linux"])` on a unit, so that `pst check
+--target windows` reports at the `uses` that names it, and SPEC's table follows from
+the units themselves, as .NET's `SupportedOSPlatform` and Rust's `cfg` make
+availability visible where an API is used.
+
 ## Closed
 
 ### #203 A `Path` type, apart from the OS's way of writing paths
