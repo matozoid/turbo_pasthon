@@ -249,6 +249,7 @@ external "libgtk-3.so.0"
     procedure gtkComboBoxSetActive(w: Pointer, index: CInt) name "gtk_combo_box_set_active"
     procedure gtkComboBoxTextRemoveAll(w: Pointer) name "gtk_combo_box_text_remove_all"
     function gtkComboBoxGetActive(w: Pointer): CInt name "gtk_combo_box_get_active"
+    procedure gtkComboBoxPopdown(w: Pointer) name "gtk_combo_box_popdown"
     function gtkBinGetChild(w: Pointer): Pointer name "gtk_bin_get_child"
     function gtkOverlayNew(): Pointer name "gtk_overlay_new"
     procedure gtkOverlayAddOverlay(
@@ -520,7 +521,11 @@ type
           own, the window going): its `pointerId` gives no `MouseUp`. }
         MouseCancel,
         { The user moved a `calendar` to another month or year without picking a day. }
-        Browse
+        Browse,
+        { Escape in a `combo` or a `completingEntry`, or in a drop-down's open list (which
+          closes, after its `Closed`): the user gives up on what they were typing or
+          choosing, as a program may put the value from before back. }
+        Cancel
     )
 
     export Event = record
@@ -2128,6 +2133,10 @@ export unsafe procedure popup(ui: Ui, menu: Integer, at: Integer, x, y: Real)
         event: nil(),
     )
 
+{ A line of text to edit, holding `text`, with a list of `options` to choose from. Typing
+  gives `Change` events, choosing an option a `Commit` with its `index`, Enter or leaving
+  the entry a `Commit` with -1, and Escape a `Cancel` (in the entry, or in the open list,
+  which closes). }
 export function combo(ui: Ui, options: List[String], text: String): Integer
     let c := gtkComboBoxTextNewWithEntry()
     for o in options do
@@ -2140,7 +2149,17 @@ export function combo(ui: Ui, options: List[String], text: String): Integer
     on3(ui, c, "notify::popup-shown", onPopupShown, id)
     on2(ui, e, "activate", onActivate, id)
     _ := onEvent(ui, e, "focus-out-event", onFocusOut, id)
+    _ := onEvent(ui, e, "key-press-event", onComboKey, id)
     return id
+
+{ Escape in a `combo`'s entry: a `Cancel`; the key goes on (to a dialog window, which
+  closes). }
+unsafe function onComboKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var keyval: CUInt := 0
+    _ := gdkEventGetKeyval(event, addr(var keyval))
+    if keyval = $FF1B then
+        push(hookOf(hook), EventKind.Cancel, 0, 0, 0.0, 0.0, 0.0)
+    return 0
 
 { A choice of one of `options`. Choosing gives a `Commit` with its `index`; while its
   list is open, the option under the pointer (or reached with the arrow keys) gives a
@@ -2311,18 +2330,24 @@ export unsafe function isOpen(ui: Ui, widget: Integer): Boolean
     )
     return shown <> 0
 
+{ A drop-down's list opened or closed; closed by Escape, it gives a `Cancel` too. }
 unsafe procedure onPopupShown(combo: Pointer, spec: Pointer, hook: Pointer)
     var shown: CInt := 0
     gObjectGet(combo, toCString("popup-shown"), addr(var shown), cast[Pointer](0))
-    push(
-        hookOf(hook),
-        if shown <> 0 then EventKind.Opened else EventKind.Closed,
-        0,
-        0,
-        0.0,
-        0.0,
-        0.0,
-    )
+    let h := hookOf(hook)
+    push(h, if shown <> 0 then EventKind.Opened else EventKind.Closed, 0, 0, 0.0, 0.0, 0.0)
+    if shown = 0 and escaping() then
+        push(h, EventKind.Cancel, 0, 0, 0.0, 0.0, 0.0)
+
+{ Whether the event GTK handles is a press of Escape. }
+unsafe function escaping(): Boolean
+    let event := gtkGetCurrentEvent()
+    if isNull(event) then
+        return false
+    var keyval: CUInt := 0
+    let escape := gdkEventGetEventType(event) = 8 and gdkEventGetKeyval(event, addr(var keyval)) <> 0 and keyval = $FF1B
+    gdkEventFree(event)
+    return escape
 
 unsafe procedure onMenuClosed(menu: Pointer, hook: Pointer)
     push(hookOf(hook), EventKind.Closed, 0, 0, 0.0, 0.0, 0.0)
@@ -2608,7 +2633,8 @@ function shownText(ui: Ui, widget: Integer): String
   when the focus leaves. The arrow keys move through it and the pointer over it
   highlights a suggestion (a `Highlight` event); Enter, Tab or a click chooses the
   highlighted one: the entry then holds it, and a `Commit` gives its `index`. Enter
-  without a highlighted suggestion is the entry's own `Commit`, with `index` -1. }
+  without a highlighted suggestion is the entry's own `Commit`, with `index` -1. Escape
+  gives a `Cancel`, whether the list was open or not. }
 export unsafe function completingEntry(ui: Ui, text: String, placeholder: String := ""): Integer
     let id := entry(ui, text, placeholder: placeholder)
     let e := ui.widgets.inner[id]
@@ -2770,7 +2796,8 @@ unsafe procedure onCompletionChanged(widget: Pointer, hook: Pointer)
     c.length := n
     h.queue.completions[h.widget] := c
 
-{ The keys of the list, while it is open: GDK's Up, Down, Enter, Tab and Escape. }
+{ The keys of the list, while it is open: GDK's Up, Down, Enter, Tab and Escape; Escape
+  gives a `Cancel` also while it is closed. }
 unsafe function onCompletionKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
     let h := hookOf(hook)
     var c := h.queue.completions[h.widget]
@@ -2788,6 +2815,13 @@ unsafe function onCompletionKey(widget: Pointer, event: Pointer, hook: Pointer):
         let next := if key = $FF54 then min(c.highlighted + 1, b: n - 1) else max(c.highlighted - 1, b: 0)
         highlight(h, index: next)
         return 1
+    if key = $FF1B then  { Escape: a `Cancel`, and the list closes }
+        push(h, EventKind.Cancel, 0, 0, 0.0, 0.0, 0.0)
+        if not c.open then
+            return 0
+        closeList(var c)
+        h.queue.completions[h.widget] := c
+        return 1
     if not c.open then
         return 0
     if key = $FF0D or key = $FF8D or key = $FF09 then  { Enter, Tab }
@@ -2797,10 +2831,6 @@ unsafe function onCompletionKey(widget: Pointer, event: Pointer, hook: Pointer):
         closeList(var c)
         h.queue.completions[h.widget] := c
         return 0
-    if key = $FF1B then  { Escape }
-        closeList(var c)
-        h.queue.completions[h.widget] := c
-        return 1
     return 0
 
 unsafe function onCompletionFocusOut(widget: Pointer, event: Pointer, hook: Pointer): CInt
@@ -3391,7 +3421,10 @@ export procedure simulateRow(ui: Ui, widget: Integer, index: Integer)
   with the modifiers in `state` (GDK's: 1 Shift, 4 Ctrl, 8 Alt, `$4000000` Super)
   in `window`, as if typed there: it goes to the focus widget first, as a real key does. }
 export unsafe procedure simulateKey(ui: Ui, window: Integer, keyval: Integer, state: Integer := 0)
-    let w := ui.widgets.inner[window]
+    keyIn(ui.widgets.inner[window], keyval: keyval, state: state)
+
+{ A key pressed and released in GTK window `w` (see `simulateKey`). }
+unsafe procedure keyIn(w: Pointer, keyval: Integer, state: Integer)
     { the hardware key that gives `keyval`, as a keyboard sends it }
     let keymap := gdkKeymapGetForDisplay(gdkDisplayGetDefault())
     var keys := cast[Pointer](0)
@@ -3600,7 +3633,9 @@ test "a completing entry completes, highlights and chooses its suggestions"
         setSuggestions(ui, field, ["Cafe"])
         assert text(ui, field) = "Ca" and highlighted(ui, field) = -1 and suggestionsOpen(ui, field)
         simulateKey(ui, win, keyval: $FF1B)
-        assert not suggestionsOpen(ui, field)
+        assert not suggestionsOpen(ui, field) and has(settle(ui), EventKind.Cancel, widget: field)
+        simulateKey(ui, win, keyval: $FF1B)  { also with the list closed }
+        assert has(settle(ui), EventKind.Cancel, widget: field)
         simulateKey(ui, win, keyval: $FF52)  { Up opens it again }
         assert suggestionsOpen(ui, field)
         setSuggestions(ui, field, [])
@@ -3698,6 +3733,47 @@ test "menus and drop-downs say when they close"
         assert has(settle(ui), EventKind.Closed, widget: m)
         let kinds := choice(ui, ["a", "b"], selected: 0)
         assert not isOpen(ui, kinds)
+
+test "Escape in a combo, or in its open list, gives a Cancel"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let role := combo(ui, ["inner", "outer"], text: "outer")
+        put(ui, box, child: role)
+        show(ui, win)
+        gtkWidgetGrabFocus(ui.widgets.inner[role])
+        _ := settle(ui)
+        simulateTyping(ui, role, "inn")
+        simulateKey(ui, win, keyval: $FF1B)
+        var kinds: List[EventKind] := []
+        for e in settle(ui) do
+            if e.widget = role then
+                add(var kinds, e.kind)
+        assert kinds = [EventKind.Change, EventKind.Cancel]
+        simulateKey(ui, win, keyval: Integer('x'))
+        assert not has(settle(ui), EventKind.Cancel, widget: role)
+        let c := ui.widgets.outer[role]
+        let list := gtkWidgetGetToplevel(gtkAccessibleGetWidget(gtkComboBoxGetPopupAccessible(c)))
+        simulateKey(ui, win, keyval: $FF54, state: 8)  { Alt+Down opens the list }
+        assert isOpen(ui, role)
+        _ := settle(ui)
+        keyIn(list, keyval: $FF1B, state: 0)
+        kinds := []
+        for e in settle(ui) do
+            if e.widget = role then
+                add(var kinds, e.kind)
+        assert kinds = [EventKind.Closed, EventKind.Cancel] and not isOpen(ui, role)
+        { closed otherwise, it gives none }
+        simulateKey(ui, win, keyval: $FF54, state: 8)
+        assert isOpen(ui, role)
+        gtkComboBoxPopdown(c)
+        kinds := []
+        for e in settle(ui) do
+            if e.widget = role then
+                add(var kinds, e.kind)
+        assert kinds = [EventKind.Opened, EventKind.Closed]
 
 test "selected text in the focus widget"
     if ui(offscreen: true) is Ok(u) then

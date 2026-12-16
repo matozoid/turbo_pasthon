@@ -816,6 +816,8 @@ URL"), and show none for now. Asked for: `textArea(ui, text, placeholder: String
 grey text shown while the area is empty and unfocused, as a browser's textarea shows its
 placeholder.
 
+## Closed
+
 ### #187 Gtk: Escape in a `combo` or `completingEntry` as an event
 
 library · request · high priority · reported 2026-12-16, from did
@@ -826,7 +828,12 @@ the original role back then. `completingEntry` closes its list on Escape without
 the program, and `combo` gives nothing. Asked for: an event for the widget on Escape,
 such as `EventKind.Cancel`, with the list closing as now. did #185 and #191 wait on it.
 
-## Closed
+Done 2026-12-16: Escape gives the new `EventKind.Cancel` of the widget: in a
+`completingEntry` (its list closing as before, also when it was closed already), in a
+`combo`'s entry, and in a drop-down's open list (a `combo`'s or a `choice`'s), after the
+list's `Closed`. A program puts the value from before back on `Cancel`, as iD's role
+boxes do. Escape with no list open still goes on to the window, so a `dialogWindow`
+still gives its `Quit` too.
 
 ### #188 Gtk: `calendar` gives Change when the user only browses to another month
 
