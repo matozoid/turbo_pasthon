@@ -159,6 +159,25 @@ Microsoft's documentation. Not done: a pipe's wait polls; the runtime doesn't se
 console's output code page, so UTF-8 output outside raw mode depends on the console's;
 `Terminal.windows.pst` repeats `Terminal.pst`'s styles, cursor and key decoding (a shared
 unit needs the types re-exported, and an alias of an empty record isn't a value).
+`Net.windows.pst` (2026-12-16): Winsock 2. Winsock is started (`WSAStartup` 2.2) by the
+first call that gets `WSANOTINITIALISED` (no globals to remember it in), and never
+stopped. Sockets come from `WSASocketW` with `WSA_FLAG_NO_HANDLE_INHERIT` (accepted ones
+get `SetHandleInformation`), made non-blocking with `FIONBIO`; every wait is
+`Sources.wait` on `socketWait(s)`, which also sees a failed connection where `WSAPoll`
+doesn't, and `fd` gives `socketWait(s)`. Names are looked up with `GetAddrInfoW` (UTF-16,
+so names beyond ASCII work); an empty name is an error, as on Linux, where
+`GetAddrInfoW` would give this machine's addresses. Constants and layouts from mingw's
+headers: `AF_INET6` 23, `IPV6_V6ONLY` 27 (on by default on Windows, turned off as on
+Linux), `ADDRINFOW` with `ai_canonname` before `ai_addr`. No `SO_REUSEADDR` on a
+listener: on Windows it lets another socket take the port. A UDP receive passes over
+`WSAECONNRESET` (an earlier datagram nobody took, which Linux doesn't report) and gives
+a datagram cut to `max` on `WSAEMSGSIZE`. Messages are `errorMessage`'s. Case
+`build.windows` tests it on Wine's loopback (TCP, UDP, refused, timeouts, closed
+sockets, waits). Not checked on Windows itself: a refused connection takes about two
+seconds there (Windows tries again), and `WSAPoll`'s missing report of a failed
+connection on older Windows 10 is covered only by `Sources`' network events. Wine binds a
+UDP socket to an address that isn't this machine's, and has no message for some Winsock
+codes ("error 10048").
 
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 

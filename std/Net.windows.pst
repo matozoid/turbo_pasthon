@@ -1,0 +1,889 @@
+unit Net
+
+{ TCP and UDP over IPv4 and IPv6 on Windows (#34), on Winsock 2 (`ws2_32.dll`): the
+  routines of `Net.pst`, which say what each does; where Windows differs, the comments
+  here say how. Winsock is started (`WSAStartup`, version 2.2) by the first call that
+  finds it isn't, and stays started until the program ends.
+
+  Sockets are non-blocking (`FIONBIO`) and not inherited by the programs a program starts
+  (`WSA_FLAG_NO_HANDLE_INHERIT`). `fd` gives `Win32.socketWait` of the socket, which
+  `Sources.readable` and `writable` take; the waits for a timeout are `Sources.wait`
+  too, which also sees a failed connection where `WSAPoll` doesn't report one. Errors are
+  Windows' messages for the Winsock error codes (`FormatMessageW`). }
+
+uses C, Strings, Win32, Sources, Clock
+
+type
+    { An IPv4 or IPv6 address. Made by `lookup`, `ipv4` or `parseAddress`; written by
+      `toString` as `127.0.0.1` or `::1`. }
+    export Address = record
+        { 4 or 16 bytes, in network order. }
+        bytes: List[Byte]
+        { The interface of an IPv6 link-local address, or 0. }
+        scope: Integer
+
+    { An address and a port. }
+    export Endpoint = record
+        export address: Address
+        export port: Integer
+
+    { A TCP connection. }
+    export Connection = record
+        { The `SOCKET`, or -1 once it is closed. }
+        fd: Integer
+
+    { A TCP socket that takes connections. }
+    export Listener = record
+        fd: Integer
+        { `AF_INET` or `AF_INET6`. }
+        family: Integer
+
+    { A UDP socket. }
+    export UdpSocket = record
+        fd: Integer
+        family: Integer
+
+    { A datagram that `receive` got, and who sent it. }
+    export Datagram = record
+        export data: List[Byte]
+        export sender: Endpoint
+
+const
+    { `winsock2.h`, `ws2def.h`, `ws2ipdef.h`. }
+    AfInet = 2
+    AfInet6 = 23
+    SockStream = CInt(1)
+    SockDgram = CInt(2)
+    SolSocket = CInt($FFFF)
+    SoError = CInt($1007)
+    IpprotoIpv6 = CInt(41)
+    Ipv6V6Only = CInt(27)
+    SdSend = CInt(1)
+    { `FIONBIO`: `_IOW('f', 126, u_long)`. }
+    FioNbio = CUInt($8004667E)
+    WsaFlagOverlapped = CUInt($01)
+    WsaFlagNoHandleInherit = CUInt($80)
+    { `HANDLE_FLAG_INHERIT` (`winbase.h`). }
+    HandleFlagInherit = CUInt(1)
+    { Winsock's error codes (`psdk_inc/_wsa_errnos.h`). }
+    WsaEIntr = 10004
+    WsaEWouldBlock = 10035
+    WsaEMsgSize = 10040
+    WsaEConnReset = 10054
+    WsaNotInitialised = 10093
+    { `WSADATA` (`winsock2.h`) is 408 bytes. }
+    WsaDataBytes = 408
+    { Room for any socket address (`struct sockaddr_storage`, `ws2def.h`). }
+    AddressRoom = 128
+    { How many bytes `read` and `receive` take at most by default. }
+    DefaultMax = 65536
+    { The most one `send` or `recv` takes: their lengths are `int`s. }
+    MostAtOnce = $7FFFFFFF
+    TimedOut = "timed out"
+    Closed = "the socket is closed"
+
+external "ws2_32.dll"
+    type
+        { `ADDRINFOW` (`ws2def.h`, 48 bytes): unlike glibc's, `ai_addrlen` is a `size_t`
+          and `ai_canonname` comes before `ai_addr`. `next` is a `Ptr[AddrInfoW]`. }
+        AddrInfoW = record
+            flags: CInt
+            family: CInt
+            socktype: CInt
+            protocol: CInt
+            addrlen: CSize
+            canonname: Pointer
+            addr: Pointer
+            next: Pointer
+    function wsaStartup(version: UInt16, data: Pointer): CInt name "WSAStartup"
+    function wsaGetLastError(): CInt name "WSAGetLastError"
+    function wsaSocketW(
+        family: CInt,
+        kind: CInt,
+        protocol: CInt,
+        info: Pointer,
+        group: CUInt,
+        flags: CUInt,
+    ): UInt64 name "WSASocketW"
+    function ioctlsocket(s: UInt64, command: CUInt, argument: Ptr[CUInt]): CInt
+    function closesocket(s: UInt64): CInt
+    function wsBind(s: UInt64, address: Pointer, length: CInt): CInt name "bind"
+    function wsListen(s: UInt64, backlog: CInt): CInt name "listen"
+    function wsAccept(s: UInt64, address: Pointer, length: Ptr[CInt]): UInt64 name "accept"
+    function wsConnect(s: UInt64, address: Pointer, length: CInt): CInt name "connect"
+    function wsSend(s: UInt64, buf: Pointer, length: CInt, flags: CInt): CInt name "send"
+    function wsSendto(
+        s: UInt64,
+        buf: Pointer,
+        length: CInt,
+        flags: CInt,
+        address: Pointer,
+        size: CInt,
+    ): CInt name "sendto"
+    function wsRecvfrom(
+        s: UInt64,
+        buf: Pointer,
+        length: CInt,
+        flags: CInt,
+        address: Pointer,
+        size: Ptr[CInt],
+    ): CInt name "recvfrom"
+    function getsockname(s: UInt64, address: Pointer, length: Ptr[CInt]): CInt
+    function getpeername(s: UInt64, address: Pointer, length: Ptr[CInt]): CInt
+    function setsockopt(s: UInt64, level: CInt, option: CInt, value: Pointer, length: CInt): CInt
+    function getsockopt(s: UInt64, level: CInt, option: CInt, value: Pointer, length: Ptr[CInt]): CInt
+    function wsShutdown(s: UInt64, how: CInt): CInt name "shutdown"
+    function getAddrInfoW(
+        node: Ptr[UInt16],
+        service: Ptr[UInt16],
+        hints: Ptr[AddrInfoW],
+        results: Ptr[Ptr[AddrInfoW]],
+    ): CInt name "GetAddrInfoW"
+    procedure freeAddrInfoW(results: Ptr[AddrInfoW]) name "FreeAddrInfoW"
+    function inetPton(family: CInt, src: CString, dst: Pointer): CInt name "inet_pton"
+    function inetNtop(family: CInt, src: Pointer, dst: Pointer, size: CSize): CString name "inet_ntop"
+
+external "kernel32.dll"
+    function setHandleInformation(handle: Pointer, mask: CUInt, flags: CUInt): CInt name "SetHandleInformation"
+
+external "ucrtbase.dll"
+    function malloc(size: CSize): Pointer
+    function calloc(count, size: CSize): Pointer
+    function realloc(p: Pointer, size: CSize): Pointer
+    procedure free(p: Pointer)
+    function memcpy(dst: Pointer, src: Pointer, n: CSize): Pointer
+
+procedure destroy(var c: Connection)
+    if c.fd >= 0 then
+        _ := closesocket(UInt64(c.fd))
+
+procedure destroy(var l: Listener)
+    if l.fd >= 0 then
+        _ := closesocket(UInt64(l.fd))
+
+procedure destroy(var u: UdpSocket)
+    if u.fd >= 0 then
+        _ := closesocket(UInt64(u.fd))
+
+{ ------------------------------------------------------------------- addresses }
+
+{ The IPv4 address `a.b.c.d`; each part 0 to 255. }
+export function ipv4(a, b, c, d: Integer): Address
+    requires a >= 0 and a <= 255 and b >= 0 and b <= 255
+    requires c >= 0 and c <= 255 and d >= 0 and d <= 255
+    return Address(bytes: [Byte(a), Byte(b), Byte(c), Byte(d)], scope: 0)
+
+{ The address written as `text`: IPv4 dotted (`127.0.0.1`) or IPv6 (`::1`). An error for
+  anything else, host names included (`lookup` finds those). }
+export unsafe function parseAddress(text: String): Result[Address, String]
+    let buf := cast[Ptr[Byte]](calloc(16, 1))
+    var result: Result[Address, String] := Err("'{text}' is no IPv4 or IPv6 address")
+    if inetPton(CInt(AfInet), toCString(text), cast[Pointer](buf)) = 1 then
+        result := Ok(Address(bytes: copyBytes(buf, 4), scope: 0))
+    else if inetPton(CInt(AfInet6), toCString(text), cast[Pointer](buf)) = 1 then
+        result := Ok(Address(bytes: copyBytes(buf, 16), scope: 0))
+    free(cast[Pointer](buf))
+    return result
+
+{ Whether `a` is an IPv6 address. }
+export function isIpv6(a: Address): Boolean
+    return length(a.bytes) = 16
+
+{ The address's bytes in network order: 4 for IPv4, 16 for IPv6. }
+export function bytes(a: Address): List[Byte]
+    return a.bytes
+
+{ `a` written the usual way: `127.0.0.1`, `::1`, `fe80::1%2` (with its interface). }
+export unsafe function toString(a: Address): String
+    let src := cast[Ptr[Byte]](malloc(16))
+    for i := 0 to length(a.bytes) - 1 do
+        deref(src + i) := a.bytes[i]
+    let dst := malloc(64)
+    var family := AfInet
+    if isIpv6(a) then
+        family := AfInet6
+    _ := inetNtop(CInt(family), cast[Pointer](src), dst, size: 64)
+    var text := fromCString(cast[CString](dst))
+    free(cast[Pointer](src))
+    free(dst)
+    if a.scope <> 0 then
+        text := "{text}%{a.scope}"
+    return text
+
+{ `address:port`, with the address in brackets if it is IPv6: `[::1]:80`. }
+export function toString(e: Endpoint): String
+    if isIpv6(e.address) then
+        return "[{toString(e.address)}]:{e.port}"
+    return "{toString(e.address)}:{e.port}"
+
+{ The addresses of `host`, a name or an address, as the system finds them (the `hosts`
+  file, DNS), IPv6 and IPv4, in the order to try them: `GetAddrInfoW`, so names beyond
+  ASCII are looked up as given. An empty name is an error, as on Linux: for
+  `GetAddrInfoW` it would be every address of this machine. }
+export unsafe function lookup(host: String): Result[List[Address], String]
+    if host = "" then
+        return Err("no host name")
+    var hints := AddrInfoW(
+        flags: 0,
+        family: 0,
+        socktype: SockStream,
+        protocol: 0,
+        addrlen: 0,
+        canonname: cast[Pointer](0),
+        addr: cast[Pointer](0),
+        next: cast[Pointer](0),
+    )
+    var results := cast[Ptr[AddrInfoW]](0)
+    let name := toWide(host)
+    let none := cast[Ptr[UInt16]](0)
+    var code := getAddrInfoW(name, service: none, hints: addr(var hints), results: addr(var results))
+    if code = CInt(WsaNotInitialised) then
+        start()
+        code := getAddrInfoW(name, service: none, hints: addr(var hints), results: addr(var results))
+    freeWide(name)
+    if code <> 0 then
+        return Err("{host}: {errorMessage(CUInt(code))}")
+    var found: List[Address] := []
+    var p := results
+    while not isNull(p) do
+        let info := deref(p)
+        if info.family = CInt(AfInet) or info.family = CInt(AfInet6) then
+            let a := endpointAt(cast[Ptr[Byte]](info.addr)).address
+            if not (a in found) then
+                add(var found, a)
+        p := cast[Ptr[AddrInfoW]](info.next)
+    freeAddrInfoW(results)
+    if length(found) = 0 then
+        return Err("{host}: no address")
+    return Ok(found)
+
+{ ------------------------------------------------------------ socket addresses }
+
+{ The `n` bytes at `p`. }
+unsafe function copyBytes(p: Ptr[Byte], n: Integer): List[Byte]
+    var r: List[Byte] := []
+    for i := 0 to n - 1 do
+        add(var r, deref(p + i))
+    return r
+
+{ Writes the socket address of `a` and `port` for a socket of `family` to `buf`, which
+  has `AddressRoom` cleared bytes, and gives its length: a `sockaddr_in` (16 bytes) or
+  `sockaddr_in6` (28 bytes, the address at 8 and the scope at 24; `ws2ipdef.h`). An IPv4
+  address for an IPv6 socket is written as `::ffff:a.b.c.d`. 0 if `a` is IPv6 and the
+  socket IPv4. }
+unsafe function writeEndpoint(buf: Ptr[Byte], family: Integer, a: Address, port: Integer): Integer
+    deref(buf) := Byte(family)
+    deref(buf + 2) := Byte((port shr 8) and $FF)
+    deref(buf + 3) := Byte(port and $FF)
+    if family = AfInet then
+        if isIpv6(a) then
+            return 0
+        for i := 0 to 3 do
+            deref(buf + (4 + i)) := a.bytes[i]
+        return 16
+    if isIpv6(a) then
+        for i := 0 to 15 do
+            deref(buf + (8 + i)) := a.bytes[i]
+    else
+        deref(buf + 18) := $FF
+        deref(buf + 19) := $FF
+        for i := 0 to 3 do
+            deref(buf + (20 + i)) := a.bytes[i]
+    let scope := cast[Ptr[UInt32]](buf + 24)
+    deref(scope) := UInt32(a.scope)
+    return 28
+
+{ The address and port of the socket address at `buf`. An IPv4 address that an IPv6
+  socket gives as `::ffff:a.b.c.d` comes out as IPv4. }
+unsafe function endpointAt(buf: Ptr[Byte]): Endpoint
+    let port := Integer(deref(buf + 2)) * 256 + Integer(deref(buf + 3))
+    if Integer(deref(buf)) = AfInet then
+        return Endpoint(address: Address(bytes: copyBytes(buf + 4, 4), scope: 0), port: port)
+    let bytes := copyBytes(buf + 8, 16)
+    var mapped := bytes[10] = $FF and bytes[11] = $FF
+    for i := 0 to 9 do
+        if bytes[i] <> 0 then
+            mapped := false
+    if mapped then
+        return Endpoint(address: Address(bytes: copyBytes(buf + 20, 4), scope: 0), port: port)
+    let scope := Integer(deref(cast[Ptr[UInt32]](buf + 24)))
+    return Endpoint(address: Address(bytes: bytes, scope: scope), port: port)
+
+{ The local or (with `peer`) remote end of socket `s`. }
+unsafe function endOf(s: Integer, peer: Boolean): Result[Endpoint, String]
+    if s < 0 then
+        return Err(Closed)
+    let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
+    var size := CInt(AddressRoom)
+    var r := CInt(0)
+    if peer then
+        r := getpeername(UInt64(s), cast[Pointer](buf), addr(var size))
+    else
+        r := getsockname(UInt64(s), cast[Pointer](buf), addr(var size))
+    if r <> 0 then
+        let message := lastError()
+        free(cast[Pointer](buf))
+        return Err(message)
+    let e := endpointAt(buf)
+    free(cast[Pointer](buf))
+    return Ok(e)
+
+{ ----------------------------------------------------------------- the basics }
+
+{ An error unless `port` is one: 0 to 65535. }
+function checkPort(port: Integer): Result[Integer, String]
+    if port < 0 or port > 65535 then
+        return Err("port {port} is out of range")
+    return Ok(port)
+
+{ Starts Winsock 2.2 for the program. Called when a call finds it isn't started
+  (`WSANOTINITIALISED`); it is never stopped, as the program's end does that. }
+unsafe procedure start()
+    let data := calloc(1, size: CSize(WsaDataBytes))
+    _ := wsaStartup($0202, data)
+    free(data)
+
+{ Winsock's last error code (`WSAGetLastError`). }
+unsafe function errno(): Integer
+    return Integer(wsaGetLastError())
+
+{ Windows' message for Winsock's last error. }
+unsafe function lastError(): String
+    return errorMessage(CUInt(wsaGetLastError()))
+
+{ The time `timeout` milliseconds from now on the monotonic clock, or -1 for none. }
+function deadline(timeout: Integer): Integer
+    if timeout < 0 then
+        return -1
+    return monotonicMillis() + timeout
+
+{ Waits until socket `s` is readable (`forWriting` false) or writable, or `limit` (a
+  `deadline`) has passed. "" when it is ready (or has an error for the next call to
+  report), else the error. }
+unsafe function waitFor(s: Integer, forWriting: Boolean, limit: Integer): String
+    let w := socketWait(UInt64(s))
+    var sources := [if forWriting then writable([w]) else readable([w])]
+    if limit >= 0 then
+        add(var sources, after(max(limit - monotonicMillis(), 0)))
+    if 0 in wait(sources) then
+        return ""
+    return TimedOut
+
+{ A non-blocking socket of `family` and `kind` that programs started later don't
+  inherit; -1 if there is none. }
+unsafe function newSocket(family: Integer, kind: CInt): Integer
+    let flags := WsaFlagOverlapped or WsaFlagNoHandleInherit
+    let none := cast[Pointer](0)
+    var s := wsaSocketW(CInt(family), kind: kind, protocol: 0, info: none, group: 0, flags: flags)
+    if cast[Integer](s) = -1 and errno() = WsaNotInitialised then
+        start()
+        s := wsaSocketW(CInt(family), kind: kind, protocol: 0, info: none, group: 0, flags: flags)
+    if cast[Integer](s) = -1 then
+        return -1
+    if not nonBlocking(s) then
+        _ := closesocket(s)
+        return -1
+    return Integer(s)
+
+{ Makes socket `s` non-blocking. }
+unsafe function nonBlocking(s: UInt64): Boolean
+    var on := CUInt(1)
+    return ioctlsocket(s, command: FioNbio, argument: addr(var on)) = 0
+
+{ Sets socket option `option` at `level` to `value`. }
+unsafe function setOption(s: Integer, level: CInt, option: CInt, value: Integer): Boolean
+    var v := CInt(value)
+    return setsockopt(
+        UInt64(s),
+        level: level,
+        option: option,
+        value: cast[Pointer](addr(var v)),
+        length: 4,
+    ) = 0
+
+{ A socket of `kind` bound to `a` and `port`; an IPv6 one also takes IPv4 unless `a` is
+  an IPv6 address other than `::` (`IPV6_V6ONLY`, which is on by default on Windows, is
+  turned off). Unlike on Linux, a listener has no `SO_REUSEADDR`: on Windows that lets
+  another socket bind the same port while this one has it ("Using SO_REUSEADDR and
+  SO_EXCLUSIVEADDRUSE"), and without it a port that only closed connections hold can be
+  bound again. }
+unsafe function boundSocket(a: Address, port: Integer, kind: CInt): Result[Integer, String]
+    _ := try checkPort(port)
+    var family := AfInet
+    if isIpv6(a) then
+        family := AfInet6
+    let s := newSocket(family, kind)
+    if s < 0 then
+        return Err(lastError())
+    if family = AfInet6 then
+        _ := setOption(s, level: IpprotoIpv6, option: Ipv6V6Only, value: 0)
+    let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
+    let size := writeEndpoint(buf, family, a: a, port: port)
+    let r := wsBind(UInt64(s), cast[Pointer](buf), length: CInt(size))
+    free(cast[Pointer](buf))
+    if r <> 0 then
+        let message := lastError()
+        _ := closesocket(UInt64(s))
+        return Err("{toString(Endpoint(address: a, port: port))}: {message}")
+    return Ok(s)
+
+{ The family of the address that socket `s` is bound to. }
+unsafe function familyOf(s: Integer): Integer
+    if endOf(s, peer: false) is Ok(e) and isIpv6(e.address) then
+        return AfInet6
+    return AfInet
+
+{ The address every interface has: `::` if this system has IPv6, else `0.0.0.0`. }
+unsafe function anyAddress(): Address
+    let probe := newSocket(AfInet6, SockDgram)
+    if probe < 0 then
+        return ipv4(0, 0, 0, 0)
+    _ := closesocket(UInt64(probe))
+    return parseAddress("::").get()
+
+{ -------------------------------------------------------------------------- TCP }
+
+{ Opens a TCP connection to `a` at `port`, waiting up to `timeout` milliseconds. Windows
+  tries a refused connection again before it gives up, so a port nobody listens on is
+  refused after a delay (about two seconds), not at once as on Linux. }
+export function connect(
+    a: Address,
+    port: Integer,
+    timeout: Integer := -1,
+): Result[ref Connection, String]
+    return connectBy(a, port, limit: deadline(timeout))
+
+{ Opens a TCP connection to `host`, a name or an address, at `port`: to the first of its
+  addresses that answers, all within `timeout` milliseconds. }
+export function connect(
+    host: String,
+    port: Integer,
+    timeout: Integer := -1,
+): Result[ref Connection, String]
+    let limit := deadline(timeout)
+    let addresses := try lookup(host)
+    var message := ""
+    for a in addresses do
+        case connectBy(a, port, limit: limit) of
+            Ok(c): return Ok(c)
+            Err(e): message := e
+        if message = "{toString(Endpoint(address: a, port: port))}: {TimedOut}" then
+            break
+    return Err(message)
+
+unsafe function connectBy(a: Address, port: Integer, limit: Integer): Result[ref Connection, String]
+    _ := try checkPort(port)
+    let where := toString(Endpoint(address: a, port: port))
+    var family := AfInet
+    if isIpv6(a) then
+        family := AfInet6
+    let s := newSocket(family, SockStream)
+    if s < 0 then
+        return Err("{where}: {lastError()}")
+    { The connection owns `s` from here: an error closes it. }
+    let c := new(Connection(fd: s))
+    let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
+    let size := writeEndpoint(buf, family, a: a, port: port)
+    var r := wsConnect(UInt64(s), cast[Pointer](buf), length: CInt(size))
+    while r <> 0 and errno() = WsaEIntr do
+        r := wsConnect(UInt64(s), cast[Pointer](buf), length: CInt(size))
+    free(cast[Pointer](buf))
+    if r = 0 then
+        return Ok(c)
+    if errno() <> WsaEWouldBlock then
+        return Err("{where}: {lastError()}")
+    let waited := waitFor(s, forWriting: true, limit: limit)
+    if waited <> "" then
+        return Err("{where}: {waited}")
+    var code := CInt(0)
+    var codeSize := CInt(4)
+    if getsockopt(
+        UInt64(s),
+        level: SolSocket,
+        option: SoError,
+        value: cast[Pointer](addr(var code)),
+        length: addr(var codeSize),
+    ) <> 0 then
+        return Err("{where}: {lastError()}")
+    if code <> 0 then
+        return Err("{where}: {errorMessage(CUInt(code))}")
+    return Ok(c)
+
+{ A TCP socket that takes connections on `port` of every interface, IPv4 and IPv6 where
+  the system has it. Port 0 lets the system choose a free one: `localPort` tells which.
+  `backlog` connections may wait to be accepted. }
+export function listen(port: Integer, backlog: Integer := 128): Result[ref Listener, String]
+    return listen(anyAddress(), port, backlog: backlog)
+
+{ A TCP socket that takes connections on `port` of address `a` only: `ipv4(127, 0, 0, 1)`
+  for this machine alone. }
+export unsafe function listen(
+    a: Address,
+    port: Integer,
+    backlog: Integer := 128,
+): Result[ref Listener, String]
+    let s := try boundSocket(a, port, kind: SockStream)
+    let l := new(Listener(fd: s, family: familyOf(s)))
+    if wsListen(UInt64(s), backlog: CInt(backlog)) <> 0 then
+        return Err(lastError())
+    return Ok(l)
+
+{ The next connection to `l`, waiting up to `timeout` milliseconds for one. A connection
+  that its other end gave up before it was taken (`WSAECONNRESET`) is passed over. }
+export unsafe function accept(
+    l: ref Listener,
+    timeout: Integer := -1,
+): Result[ref Connection, String]
+    if l.fd < 0 then
+        return Err(Closed)
+    let limit := deadline(timeout)
+    while true do
+        let s := wsAccept(UInt64(l.fd), cast[Pointer](0), cast[Ptr[CInt]](0))
+        if cast[Integer](s) <> -1 then
+            let c := new(Connection(fd: Integer(s)))
+            _ := setHandleInformation(cast[Pointer](s), mask: HandleFlagInherit, flags: 0)
+            if not nonBlocking(s) then
+                return Err(lastError())
+            return Ok(c)
+        let e := errno()
+        if e = WsaEWouldBlock then
+            let waited := waitFor(l.fd, forWriting: false, limit: limit)
+            if waited <> "" then
+                return Err(waited)
+        else if e <> WsaEIntr and e <> WsaEConnReset then
+            return Err(lastError())
+
+{ Receives up to `max` bytes from `s`, as many as have come, waiting until `limit` for
+  some, into a buffer from `malloc` for the caller to free. `n` is set to their number,
+  0 when the other end has closed the connection. With `peer`, the sender's socket
+  address is written to it: a UDP socket, where Windows reports a datagram longer than
+  `max` as `WSAEMSGSIZE` (it is cut to `max` bytes, as on Linux), and an earlier datagram
+  that no one took as `WSAECONNRESET` (passed over, as Linux doesn't report it). }
+unsafe function receiveFrom(
+    s: Integer,
+    max: Integer,
+    limit: Integer,
+    var n: Integer,
+    peer: Ptr[Byte],
+): Result[Ptr[Byte], String]
+    requires max > 0
+    if s < 0 then
+        return Err(Closed)
+    let count := min(max, MostAtOnce)
+    let buf := cast[Ptr[Byte]](malloc(CSize(count)))
+    let udp := not isNull(peer)
+    while true do
+        var size := CInt(AddressRoom)
+        let got := wsRecvfrom(
+            UInt64(s),
+            cast[Pointer](buf),
+            length: CInt(count),
+            flags: 0,
+            address: cast[Pointer](peer),
+            size: if udp then addr(var size) else cast[Ptr[CInt]](0),
+        )
+        if got >= 0 then
+            n := Integer(got)
+            return Ok(buf)
+        let e := errno()
+        if udp and e = WsaEMsgSize then
+            n := count
+            return Ok(buf)
+        var message := ""
+        if e = WsaEWouldBlock then
+            message := waitFor(s, forWriting: false, limit: limit)
+        else if e <> WsaEIntr and not (udp and e = WsaEConnReset) then
+            message := lastError()
+        if message <> "" then
+            free(cast[Pointer](buf))
+            return Err(message)
+
+{ Up to `max` bytes from `c`, as many as have come, waiting up to `timeout` milliseconds
+  for some. Empty when the other end has closed the connection. }
+export unsafe function read(
+    c: ref Connection,
+    max: Integer := DefaultMax,
+    timeout: Integer := -1,
+): Result[List[Byte], String]
+    var n := 0
+    let buf := try receiveFrom(
+        c.fd,
+        max: max,
+        limit: deadline(timeout),
+        n: var n,
+        peer: cast[Ptr[Byte]](0),
+    )
+    let data := copyBytes(buf, n)
+    free(cast[Pointer](buf))
+    return Ok(data)
+
+{ `read` as text: invalid UTF-8 becomes U+FFFD, and so does a character that the
+  bytes cut in two, so text with characters beyond ASCII is best read whole (`readAll`). }
+export unsafe function readText(
+    c: ref Connection,
+    max: Integer := DefaultMax,
+    timeout: Integer := -1,
+): Result[String, String]
+    var n := 0
+    let buf := try receiveFrom(
+        c.fd,
+        max: max,
+        limit: deadline(timeout),
+        n: var n,
+        peer: cast[Ptr[Byte]](0),
+    )
+    let text := fromCBytes(cast[Pointer](buf), n)
+    free(cast[Pointer](buf))
+    return Ok(text)
+
+{ Everything `c` sends until the other end closes the connection, as text (invalid
+  UTF-8 becomes U+FFFD), all within `timeout` milliseconds. }
+export unsafe function readAll(c: ref Connection, timeout: Integer := -1): Result[String, String]
+    let limit := deadline(timeout)
+    var size := 4096
+    var buf := cast[Ptr[Byte]](malloc(CSize(size)))
+    var n := 0
+    while true do
+        var got := 0
+        let part := receiveFrom(
+            c.fd,
+            max: DefaultMax,
+            limit: limit,
+            n: var got,
+            peer: cast[Ptr[Byte]](0),
+        )
+        if part is Err(e) then
+            free(cast[Pointer](buf))
+            return Err(e)
+        let chunk := part.get()
+        if got = 0 then
+            free(cast[Pointer](chunk))
+            break
+        if n + got > size then
+            size := max(size * 2, n + got)
+            buf := cast[Ptr[Byte]](realloc(cast[Pointer](buf), CSize(size)))
+        _ := memcpy(cast[Pointer](buf + n), src: cast[Pointer](chunk), n: CSize(got))
+        free(cast[Pointer](chunk))
+        n := n + got
+    let text := fromCBytes(cast[Pointer](buf), n)
+    free(cast[Pointer](buf))
+    return Ok(text)
+
+{ Sends the `n` bytes at `p` over connection `s`, all of them, by `limit`. Windows
+  raises no signal for a connection the other end has closed: `send` reports it. }
+unsafe function sendAll(
+    s: Integer,
+    p: Ptr[Byte],
+    n: Integer,
+    limit: Integer,
+): Result[Integer, String]
+    if s < 0 then
+        return Err(Closed)
+    var done := 0
+    while done < n do
+        let part := min(n - done, MostAtOnce)
+        let w := wsSend(UInt64(s), cast[Pointer](p + done), length: CInt(part), flags: 0)
+        if w >= 0 then
+            done := done + Integer(w)
+        else
+            let e := errno()
+            var message := ""
+            if e = WsaEWouldBlock then
+                message := waitFor(s, forWriting: true, limit: limit)
+            else if e <> WsaEIntr then
+                message := lastError()
+            if message <> "" then
+                return Err(message)
+    return Ok(n)
+
+{ A buffer from `malloc` holding `data`, for the caller to free. }
+unsafe function bufferOf(data: List[Byte]): Ptr[Byte]
+    let buf := cast[Ptr[Byte]](malloc(CSize(length(data) + 1)))
+    for i := 0 to length(data) - 1 do
+        deref(buf + i) := data[i]
+    return buf
+
+{ Sends all of `data` over `c`, within `timeout` milliseconds. The result is the number
+  of bytes sent. }
+export unsafe function write(
+    c: ref Connection,
+    data: List[Byte],
+    timeout: Integer := -1,
+): Result[Integer, String]
+    let buf := bufferOf(data)
+    let r := sendAll(c.fd, buf, n: length(data), limit: deadline(timeout))
+    free(cast[Pointer](buf))
+    return r
+
+{ Sends `text`, UTF-8, over `c`, within `timeout` milliseconds. The result is the number
+  of bytes sent. }
+export unsafe function write(
+    c: ref Connection,
+    text: String,
+    timeout: Integer := -1,
+): Result[Integer, String]
+    return sendAll(
+        c.fd,
+        cast[Ptr[Byte]](toCString(text)),
+        n: byteLength(text),
+        limit: deadline(timeout),
+    )
+
+{ Tells the other end that nothing more will be sent: its reads come to the end, while
+  this end can still read. }
+export function closeWrite(c: ref Connection): Result[Integer, String]
+    if c.fd < 0 then
+        return Err(Closed)
+    if wsShutdown(UInt64(c.fd), how: SdSend) <> 0 then
+        return Err(lastError())
+    return Ok(0)
+
+{ -------------------------------------------------------------------------- UDP }
+
+{ A UDP socket on `port` of every interface, IPv4 and IPv6 where the system has it. Port
+  0 lets the system choose: `localPort` tells which. }
+export function udp(port: Integer := 0): Result[ref UdpSocket, String]
+    return udp(anyAddress(), port)
+
+{ A UDP socket on `port` of address `a` only. }
+export function udp(a: Address, port: Integer := 0): Result[ref UdpSocket, String]
+    let s := try boundSocket(a, port, kind: SockDgram)
+    return Ok(new(UdpSocket(fd: s, family: familyOf(s))))
+
+unsafe function sendTo(
+    u: ref UdpSocket,
+    p: Ptr[Byte],
+    n: Integer,
+    target: Endpoint,
+): Result[Integer, String]
+    if u.fd < 0 then
+        return Err(Closed)
+    _ := try checkPort(target.port)
+    let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
+    let size := writeEndpoint(buf, u.family, a: target.address, port: target.port)
+    if size = 0 then
+        free(cast[Pointer](buf))
+        return Err("{toString(target)}: an IPv6 address for an IPv4 socket")
+    var message := ""
+    while true do
+        let w := wsSendto(
+            UInt64(u.fd),
+            cast[Pointer](p),
+            length: CInt(min(n, MostAtOnce)),
+            flags: 0,
+            address: cast[Pointer](buf),
+            size: CInt(size),
+        )
+        if w >= 0 then
+            break
+        let e := errno()
+        if e = WsaEWouldBlock then
+            message := waitFor(u.fd, forWriting: true, limit: -1)
+        else if e <> WsaEIntr then
+            message := lastError()
+        if message <> "" then
+            break
+    free(cast[Pointer](buf))
+    if message <> "" then
+        return Err("{toString(target)}: {message}")
+    return Ok(n)
+
+{ Sends `data` as one datagram to `a` at `port`. }
+export unsafe function send(
+    u: ref UdpSocket,
+    data: List[Byte],
+    a: Address,
+    port: Integer,
+): Result[Integer, String]
+    let buf := bufferOf(data)
+    let r := sendTo(u, buf, n: length(data), target: Endpoint(address: a, port: port))
+    free(cast[Pointer](buf))
+    return r
+
+{ Sends `text`, UTF-8, as one datagram to `a` at `port`. }
+export unsafe function send(
+    u: ref UdpSocket,
+    text: String,
+    a: Address,
+    port: Integer,
+): Result[Integer, String]
+    let p := cast[Ptr[Byte]](toCString(text))
+    return sendTo(u, p, n: byteLength(text), target: Endpoint(address: a, port: port))
+
+{ The next datagram that comes to `u`, waiting up to `timeout` milliseconds for one. A
+  datagram longer than `max` bytes is cut to that length. }
+export unsafe function receive(
+    u: ref UdpSocket,
+    max: Integer := DefaultMax,
+    timeout: Integer := -1,
+): Result[Datagram, String]
+    let peer := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
+    var n := 0
+    let r := receiveFrom(u.fd, max: max, limit: deadline(timeout), n: var n, peer: peer)
+    if r is Err(e) then
+        free(cast[Pointer](peer))
+        return Err(e)
+    let buf := r.get()
+    let d := Datagram(data: copyBytes(buf, n), sender: endpointAt(peer))
+    free(cast[Pointer](buf))
+    free(cast[Pointer](peer))
+    return Ok(d)
+
+{ ------------------------------------------------------------ common to sockets }
+
+{ Closes the socket in `s` now and sets it to -1. }
+unsafe function closeFd(var s: Integer): Result[Integer, String]
+    if s < 0 then
+        return Err(Closed)
+    let r := closesocket(UInt64(s))
+    s := -1
+    if r <> 0 then
+        return Err(lastError())
+    return Ok(0)
+
+{ Closes the connection now, instead of when the last reference goes away. }
+export function close(c: ref Connection): Result[Integer, String]
+    return closeFd(var c.fd)
+
+export function close(l: ref Listener): Result[Integer, String]
+    return closeFd(var l.fd)
+
+export function close(u: ref UdpSocket): Result[Integer, String]
+    return closeFd(var u.fd)
+
+{ The socket as an integer to wait on with others: `Win32.socketWait` of the socket,
+  which `Sources.readable` and `writable` take; -1 once it is closed. Reading, writing
+  or closing the socket other than through this unit breaks it. }
+export function fd(c: ref Connection): Integer
+    return waitOf(c.fd)
+
+export function fd(l: ref Listener): Integer
+    return waitOf(l.fd)
+
+export function fd(u: ref UdpSocket): Integer
+    return waitOf(u.fd)
+
+function waitOf(s: Integer): Integer
+    if s < 0 then
+        return -1
+    return socketWait(UInt64(s))
+
+{ This end of the connection. }
+export function local(c: ref Connection): Result[Endpoint, String]
+    return endOf(c.fd, peer: false)
+
+{ The other end of the connection. }
+export function peer(c: ref Connection): Result[Endpoint, String]
+    return endOf(c.fd, peer: true)
+
+{ The port that `l` takes connections on. }
+export function localPort(l: ref Listener): Integer
+    if endOf(l.fd, peer: false) is Ok(e) then
+        return e.port
+    return 0
+
+{ The port that `u` is bound to. }
+export function localPort(u: ref UdpSocket): Integer
+    if endOf(u.fd, peer: false) is Ok(e) then
+        return e.port
+    return 0
