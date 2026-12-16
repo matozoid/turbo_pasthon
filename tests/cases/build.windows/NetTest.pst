@@ -1,0 +1,176 @@
+program NetTest
+
+{ `Net` on Windows, on the loopback: addresses parsed and written, "localhost" looked up,
+  TCP with non-blocking connect and accept, reading and writing, the other end closing,
+  a refused connection, UDP, timeouts, closed sockets, and `fd` waited on with
+  `Sources`. No port is printed: they are the system's choice. }
+
+uses IO, Strings, Net, Sources
+
+{ What `r` is, without its value where that can't be shown. }
+function shown[T](r: Result[T, String]): String
+    if r is Err(e) then
+        return "Err({e})"
+    return "Ok"
+
+function localhost(): Address
+    return ipv4(127, 0, 0, 1)
+
+procedure addresses()
+    writeln("{localhost()} {parseAddress("10.1.2.3").get()} {bytes(parseAddress("10.1.2.3").get())}")
+    let six := parseAddress("::1").get()
+    writeln("{six} ipv6 {isIpv6(six)} {isIpv6(localhost())}")
+    writeln(
+        "{parseAddress("2001:DB8::0:1").get()} {parseAddress("::ffff:1.2.3.4").get()} {parseAddress("fe80::1").get()}",
+    )
+    writeln("{ipv4(255, 255, 255, 255)} {bytes(parseAddress("::").get())}")
+    writeln("{Endpoint(address: six, port: 80)} {Endpoint(address: localhost(), port: 8080)}")
+    for bad in ["localhost", "1.2.3.256", "", "1.2.3", " 1.2.3.4", "::1::2", "[::1]"] do
+        writeln("'{bad}': {parseAddress(bad).isErr()}")
+    writeln(parseAddress("localhost"))
+
+procedure lookups()
+    let found := lookup("localhost").get()
+    writeln("localhost: {localhost() in found or parseAddress("::1").get() in found}")
+    writeln("127.0.0.1: {lookup("127.0.0.1").get()}")
+    writeln("::1: {lookup("::1").get()}")
+    writeln("no such host: {lookup("no-such-host.invalid").isErr()}")
+    if lookup("no-such-host.invalid") is Err(e) then
+        writeln("  {e}")
+    writeln("empty: {lookup("")}")
+
+procedure tcp()
+    let l := listen(localhost(), 0).get()
+    let port := localPort(l)
+    writeln("port chosen: {port > 0}")
+    writeln("nobody yet: {shown(accept(l, timeout: 0))}")
+    let c := connect(localhost(), port, timeout: 2000).get()
+    let s := accept(l, timeout: 2000).get()
+    writeln("ends match: {peer(s).get() = local(c).get()} {local(c).get().address}")
+    writeln("write {write(c, "hello")}, read {readText(s, timeout: 2000)}")
+    writeln("nothing more: {read(s, timeout: 0)}")
+    writeln("write {write(s, [1, 2, 255])}, read {read(c, max: 2, timeout: 2000)} {read(c, timeout: 2000)}")
+    writeln("{write(c, "one ")} {write(c, "two")} {write(c, " é€😀")} {write(c, "")} {write(c, [])} {closeWrite(c)}")
+    writeln("readAll {readAll(s, timeout: 2000)}")
+    writeln("written after closeWrite: {write(c, "x").isErr()}")
+    writeln("the other way after closeWrite: {write(s, "back")} {readText(c, timeout: 2000)}")
+    var big := ""
+    for i := 1 to 20_000 do
+        big := "{big}{i mod 10}"
+    writeln("big {write(s, big, timeout: 5000)}")
+    writeln("close {close(s)} {close(s)}")
+    writeln("all of it: {readAll(c, timeout: 5000).get() = big}, then the end: {read(c, timeout: 2000)}")
+    writeln("fds: {fd(s)} {fd(c) >= 0} {fd(l) >= 0}")
+
+procedure byName()
+    let l := listen(localhost(), 0).get()
+    let c := connect("127.0.0.1", localPort(l), timeout: 2000).get()
+    let s := accept(l, timeout: 2000).get()
+    writeln("by name: {write(s, "hi")} {readText(c, timeout: 2000)}")
+    let port := localPort(l)
+    writeln("listener closed: {close(l)}")
+    let refused := connect(localhost(), port, timeout: 5000)
+    writeln("refused: {refused.isErr()}")
+    if refused is Err(e) then
+        writeln("  starts with the endpoint: {startsWith(e, prefix: "127.0.0.1:{port}: ")}")
+        writeln("  {replace(e, target: "127.0.0.1:{port}", replacement: "127.0.0.1:PORT")}")
+    writeln("refused by name: {connect("localhost", port).isErr()}")
+    writeln("no such host: {connect("no-such-host.invalid", 80).isErr()}")
+    writeln("port 0: {connect(localhost(), 0, timeout: 2000).isErr()}")
+    writeln("{shown(connect(localhost(), 65536))}")
+
+procedure everyInterface()
+    let l := listen(0).get()
+    let c := connect(localhost(), localPort(l), timeout: 2000).get()
+    let s := accept(l, timeout: 2000).get()
+    writeln("every interface: {peer(s).get().address} {write(c, "x")} {readText(s, timeout: 2000)}")
+    let six := parseAddress("::1").get()
+    if listen(six, 0) is Ok(l6) then
+        let c6 := connect(six, localPort(l6), timeout: 2000).get()
+        let s6 := accept(l6, timeout: 2000).get()
+        writeln("IPv6: {peer(s6).get().address} {write(c6, "six")} {readText(s6, timeout: 2000)}")
+    else
+        writeln("IPv6: no ::1")
+
+procedure udpSockets()
+    let a := udp(localhost()).get()
+    let b := udp(localhost()).get()
+    writeln("ports: {localPort(a) > 0 and localPort(a) <> localPort(b)}")
+    writeln("nothing: {shown(receive(a, timeout: 0))}")
+    writeln("send {send(b, "ping", localhost(), localPort(a))}")
+    let d := receive(a, timeout: 2000).get()
+    writeln("got {d.data} from b: {d.sender = Endpoint(address: localhost(), port: localPort(b))}")
+    writeln("send {send(a, [9, 8, 7], d.sender.address, d.sender.port)}, cut: {receive(b, max: 2, timeout: 2000).get().data}")
+    writeln("the rest is gone: {shown(receive(b, timeout: 50))}")
+    writeln("IPv6 to IPv4: {send(a, "x", parseAddress("::1").get(), localPort(b)).isErr()}")
+    writeln("{send(a, "x", localhost(), 65536)}")
+    writeln("empty: {send(b, "", localhost(), localPort(a))} {length(receive(a, timeout: 2000).get().data)}")
+    let any := udp().get()
+    writeln("every interface: {send(b, "all", localhost(), localPort(any))} {receive(any, timeout: 2000).get().sender.address}")
+    { A datagram to a port nobody has: Windows reports it to the next receive. }
+    let gone := localPort(any)
+    _ := close(any)
+    writeln("to a closed port: {send(a, "lost", localhost(), gone)}")
+    writeln("then: {shown(receive(a, timeout: 100))}")
+    writeln("fds: {fd(a) >= 0 and fd(a) <> fd(b)}")
+
+procedure timeouts()
+    let l := listen(localhost(), 0).get()
+    writeln("accept {shown(accept(l, timeout: 50))}")
+    let c := connect(localhost(), localPort(l), timeout: 2000).get()
+    let s := accept(l, timeout: 2000).get()
+    writeln("read {read(c, timeout: 50)} {readText(c, timeout: 0)}")
+    _ := write(s, "partial")
+    writeln("readAll {readAll(c, timeout: 100)}")
+    let u := udp(localhost()).get()
+    writeln("receive {shown(receive(u, timeout: 50))}")
+
+procedure closedSockets()
+    let l := listen(localhost(), 0).get()
+    let c := connect(localhost(), localPort(l), timeout: 2000).get()
+    let s := accept(l, timeout: 2000).get()
+    writeln("close {close(c)} {close(c)} {fd(c)}")
+    writeln("{read(c)} {readText(c)} {readAll(c)} {write(c, "x")} {write(c, [1])} {closeWrite(c)}")
+    writeln("{local(c).isErr()} {peer(c).isErr()}")
+    writeln("the other end: {read(s, timeout: 2000)} {readAll(s, timeout: 2000)}")
+    writeln("listener {close(l)} {close(l)} {shown(accept(l))} {localPort(l)}")
+    let u := udp(localhost()).get()
+    let port := localPort(u)
+    writeln("udp {close(u)} {close(u)} {fd(u)} {localPort(u)} {shown(receive(u))} {send(u, "x", localhost(), port)}")
+
+procedure listeningErrors()
+    let l := listen(localhost(), 0).get()
+    let taken := listen(localhost(), localPort(l))
+    writeln("port taken: {taken.isErr()}")
+    if taken is Err(e) then
+        writeln("  {replace(e, target: "{localPort(l)}", replacement: "PORT")}")
+    writeln("not this machine's: {listen(ipv4(192, 0, 2, 1), 0).isErr()}")
+    writeln("{shown(listen(localhost(), 70000))} {listen(localhost(), -1).isErr()}")
+    let u := udp(localhost()).get()
+    { Not `udp(ipv4(192, 0, 2, 1))`: Wine binds a UDP socket to any address where Linux
+      refuses one. }
+    writeln("udp port taken: {udp(localhost(), localPort(u)).isErr()}")
+
+procedure waiting()
+    let l := listen(localhost(), 0).get()
+    writeln("wait, nobody: {wait([readable([fd(l)]), after(50)])}")
+    let c := connect(localhost(), localPort(l), timeout: 2000).get()
+    writeln("wait, someone: {wait([after(2000), readable([fd(l)])])}")
+    let s := accept(l, timeout: 0).get()
+    writeln("wait, writable: {wait([writable([fd(c)]), after(1000)])}")
+    writeln("wait, nothing to read: {wait([readable([fd(s)]), after(50)])}")
+    _ := write(c, "ping")
+    writeln("wait, something: {wait([after(2000), readable([fd(s)])])} {readText(s, timeout: 0)}")
+    _ := close(c)
+    writeln("wait, closed: {wait([readable([fd(s)]), after(2000)])} {read(s, timeout: 0)}")
+
+addresses()
+lookups()
+tcp()
+byName()
+everyInterface()
+udpSockets()
+timeouts()
+closedSockets()
+listeningErrors()
+waiting()
