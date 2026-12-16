@@ -101,6 +101,20 @@ whole 32 bits, and a program that can't be started gives 127. `openUrl` is
 program (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` would limit it to its three, once threads
 can open handles meanwhile); `openUrl` with a real address isn't tested, as Wine would
 open a browser on the host.
+`Files.windows.pst`: kernel32's file functions with UTF-16 paths; a `File` holds a
+`HANDLE`, opened sharing reading, writing and deleting as a POSIX file is, not inherited.
+Messages are `FormatMessageW`'s, in English when Windows has it (`Win32.errorMessage`,
+for every unit). Permissions are the read-only attribute (`$80` decides; `fileInfo` gives
+`$124`, `$1A4`, or `$1ED` for a directory, where Windows doesn't honor it); `removeFile`
+clears it first, as unlink ignores a file's mode. `tryLock` locks one byte far past the
+data (`LockFileEx` locks are mandatory), so it stays advisory. Appending is
+`FILE_APPEND_DATA` alone, so `truncate` on such a file fails. `realPath` is
+`GetFinalPathNameByHandleW` without `\\?\`; `rename` is `MoveFileExW` without
+`MOVEFILE_COPY_ALLOWED`, so it stays atomic and fails across volumes as on Linux. A
+symbolic link is a name-surrogate reparse point, of size 0. Case `build.windows` tests it
+in Wine, which doesn't copy the read-only attribute in `CopyFileW`; links aren't tested.
+Not yet: paths over `MAX_PATH` (`\\?\`). `WindowsPaths` cut UTF-8 characters when
+looking for `:`, `.` and separators: it compares bytes now.
 
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 

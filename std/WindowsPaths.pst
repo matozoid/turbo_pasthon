@@ -9,7 +9,7 @@ unit WindowsPaths
   Windows does. Everything is lexical: the file system is never looked at. The same
   routines as `PosixPaths`, which `Paths` is on every target but Windows. }
 
-uses Strings
+uses C, Strings
 
 type
     { A path cut in three: the drive or share, whether a root follows it, and the rest. }
@@ -18,11 +18,21 @@ type
         rooted: Boolean
         rest: String
 
+{ The byte at offset `at` of `s`, 0 past its end: the separators, `:`, `?` and `.` are
+  one byte each in UTF-8, and no other character has one of theirs, so they are looked
+  for byte by byte, where a slice could cut a character. }
+unsafe function byteAt(s: String, at: Integer): Integer
+    if at < 0 or at >= byteLength(s) then
+        return 0
+    return Integer(deref(cast[Ptr[Byte]](toCString(s)) + at))
+
 function isSep(s: String, at: Integer): Boolean
-    if at >= byteLength(s) then
-        return false
-    let c := slice(s, at, at + 1)
-    return c = "\\" or c = "/"
+    let c := byteAt(s, at)
+    return c = 92 or c = 47
+
+{ Whether `s` has the letters `UNC`, in any case, at `at`. }
+function isUnc(s: String, at: Integer): Boolean
+    return (byteAt(s, at) or 32) = 117 and (byteAt(s, at + 1) or 32) = 110 and (byteAt(s, at + 2) or 32) = 99
 
 { The offset of the first separator in `s` at or after `start`, or the length of `s`. }
 function nextSep(s: String, start: Integer): Integer
@@ -42,10 +52,10 @@ function cut(path: String): Cut
     if isSep(path, 0) and isSep(path, 1) then
         { a UNC share, or a device path: `\\?\` and `\\.\` name a device, `\\?\UNC\` a share }
         var start := 2
-        let third := if n > 2 then slice(path, 2, 3) else ""
-        if (third = "?" or third = ".") and isSep(path, 3) then
+        let third := byteAt(path, 2)
+        if (third = 63 or third = 46) and isSep(path, 3) then
             start := 4
-            if upperCase(slice(path, 4, min(n, 7))) = "UNC" and isSep(path, 7) then
+            if isUnc(path, 4) and isSep(path, 7) then
                 start := 8
             else
                 at := nextSep(path, start)
@@ -54,7 +64,7 @@ function cut(path: String): Cut
             let server := nextSep(path, start)
             at := if server < n then nextSep(path, server + 1) else n
             drive := slice(path, 0, at)
-    else if n >= 2 and slice(path, 1, 2) = ":" then
+    else if byteAt(path, 1) = 58 then
         drive := slice(path, 0, 2)
         at := 2
     let rooted := isSep(path, at)
@@ -156,11 +166,11 @@ export function dirName(path: String): String
   dots don't count, so `.profile` and `..` have no extension. }
 function extensionDot(name: String): Option[Integer]
     var start := 0
-    while start < byteLength(name) and slice(name, start, start + 1) = "." do
+    while byteAt(name, start) = 46 do
         start := start + 1
     var dot: Option[Integer] := None
     for at := start to byteLength(name) - 1 do
-        if slice(name, at, at + 1) = "." then
+        if byteAt(name, at) = 46 then
             dot := Some(at)
     return dot
 
@@ -270,6 +280,8 @@ test "names"
     assert extension(".profile") = ""
     assert stem("C:\\b.tar.gz") = "b.tar" and withExtension("a\\b.pst", ".c") = "a\\b.c"
     assert withExtension("b.pst", "") = "b" and withExtension("C:\\b", ".txt") = "C:\\b.txt"
+    assert joinPath("ünï", "日本.txt") = "ünï\\日本.txt" and extension("é\\ü.ä") = ".ä"
+    assert stem("\\\\é\\ü\\x.txt") = "x" and dirName("é\\ü") = "é" and components("ü:é") = ["ü:é"]
 
 test "joining and normalizing"
     assert joinPath("a", "b") = "a\\b" and joinPath("a\\", "b") = "a\\b" and joinPath("", "b") = "b"

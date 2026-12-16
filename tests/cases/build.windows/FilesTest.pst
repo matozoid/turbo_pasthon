@@ -1,0 +1,141 @@
+program FilesTest
+
+uses IO, Strings, Files, Paths, Time
+
+{ `r`'s error, with `dir` written as `DIR`. }
+function failure[T](r: Result[T, String], dir: String): String
+    if r is Err(e) then
+        return replace(e, target: dir, replacement: "DIR")
+    return "no error"
+
+let dir := tempDir().get()
+writeln("temp dir: {isDir(dir)} {startsWith(baseName(dir), prefix: "pst-")} {isAbsolute(dir)}")
+
+{ Writing, reading, appending. }
+let path := joinPath(dir, rest: "a.txt")
+let f := create(path).get()
+writeln(writeAll(f, text: "hello world"))
+writeln(position(f))
+writeln(close(f))
+writeln(close(f))
+writeln(readAll(open(path).get()))
+let a := openToAppend(path).get()
+writeln(seek(a, position: 0).isOk())
+writeln(writeAll(a, text: "!"))
+writeln(position(a))
+writeln(truncate(a, size: 1).isErr())
+writeln(close(a))
+writeln(readAll(open(path).get()))
+writeln(create(path).isOk() and readAll(open(path).get()) = Ok(""))
+
+{ Seeking, the position and truncating. }
+let w := openToWrite(path).get()
+_ := writeAll(w, text: "hello world").get()
+writeln(seek(w, position: 6).isOk())
+_ := writeAll(w, text: "there").get()
+writeln(truncate(w, size: 8).isOk())
+writeln(position(w))
+writeln(seek(w, position: 10).isOk())
+_ := writeAll(w, text: "x").get()
+writeln(sync(w).isOk())
+writeln(close(w))
+writeln(readAllBytes(open(path).get()))
+var r := open(path).get()
+var piece: List[Byte] := []
+writeln(read(var r, var piece, max: 4))
+writeln(piece)
+writeln(write(var r, [1]).isErr())
+var ap := openToAppend(path).get()
+writeln(read(var ap, var piece, max: 1).isErr())
+writeln(close(ap))
+writeln(close(r))
+
+{ Locks. }
+let one := open(path).get()
+let two := open(path).get()
+writeln(tryLock(one))
+writeln(tryLock(two))
+writeln(readAll(open(path).get()).isOk())
+writeln(unlock(one).isOk())
+writeln(tryLock(two))
+writeln(close(two))
+writeln(tryLock(one))
+writeln(close(one))
+
+{ Information. }
+let info := fileInfo(path).get()
+writeln("{info.kind} {info.size} {info.permissions = $1A4}")
+writeln(epochSecond(info.modified) > 1_700_000_000)
+let dinfo := fileInfo(dir).get()
+writeln("{dinfo.kind} {dinfo.permissions = $1ED}")
+writeln(fileInfo("NUL").get().kind)
+writeln([isFile(path), isDir(path), isFile(dir), isDir(dir), isFile("NUL"), isDir("NUL")])
+writeln(failure(fileInfo(joinPath(dir, rest: "none")), dir: dir))
+writeln(failure(open(joinPath(dir, rest: "none")), dir: dir))
+writeln(failure(open(joinPath(dir, rest: "no\\none")), dir: dir))
+
+{ Permissions. }
+writeln(setPermissions(path, mode: $124).isOk())
+writeln(fileInfo(path).get().permissions = $124)
+writeln(failure(openToWrite(path), dir: dir))
+writeln(copyFile(path, newPath: joinPath(dir, rest: "ro")).isOk())
+{ Windows copies the read-only attribute, Wine 9 doesn't: made writable to go on alike. }
+writeln(setPermissions(joinPath(dir, rest: "ro"), mode: $1A4).isOk())
+writeln(setPermissions(path, mode: $1A4).isOk())
+writeln(fileInfo(path).get().permissions = $1A4)
+writeln(setPermissions(dir, mode: $124).isOk())
+let made := create(joinPath(dir, rest: "new-ro"), mode: $124).get()
+writeln(writeAll(made, text: "x"))
+writeln(close(made))
+writeln(fileInfo(joinPath(dir, rest: "new-ro")).get().permissions = $124)
+writeln(removeFile(joinPath(dir, rest: "new-ro")))
+writeln(removeFile(joinPath(dir, rest: "new-ro")).isErr())
+
+{ Copying and renaming. }
+writeln(copyFile(path, newPath: joinPath(dir, rest: "copy")).isOk())
+writeln(readAllBytes(open(joinPath(dir, rest: "copy")).get()))
+writeln(failure(copyFile(joinPath(dir, rest: "none"), newPath: joinPath(dir, rest: "c2")), dir: dir))
+writeln(rename(joinPath(dir, rest: "copy"), newPath: joinPath(dir, rest: "moved")).isOk())
+writeln(rename(joinPath(dir, rest: "moved"), newPath: joinPath(dir, rest: "ro")).isOk())
+writeln(readAllBytes(open(joinPath(dir, rest: "ro")).get()))
+writeln(failure(rename(joinPath(dir, rest: "moved"), newPath: joinPath(dir, rest: "x")), dir: dir))
+
+{ Directories. }
+writeln(makeDirs(joinPath(dir, rest: "d1/d2\\d3")).isOk())
+writeln(makeDirs(joinPath(dir, rest: "d1/d2")).isOk())
+writeln(isDir(joinPath(dir, rest: "d1\\d2\\d3")))
+writeln(failure(makeDirs(joinPath(dir, rest: "a.txt/d")), dir: dir))
+writeln(makeDir(joinPath(dir, rest: "d1")).isErr())
+var names := listDir(dir).get()
+sort(var names)
+writeln(names)
+writeln(listDir(joinPath(dir, rest: "d1/d2/d3")))
+writeln(failure(listDir(joinPath(dir, rest: "none")), dir: dir))
+writeln(removeDir(joinPath(dir, rest: "d1")).isErr())
+
+{ Names beyond ASCII. }
+let named := joinPath(dir, rest: "Zoë – 日本")
+writeln(makeDir(named))
+let g := create(joinPath(named, rest: "ünï.txt")).get()
+writeln(writeAll(g, text: "ünï"))
+writeln(close(g))
+writeln(listDir(named))
+writeln(readAll(open(joinPath(named, rest: "ünï.txt")).get()))
+
+{ The current directory and real paths. }
+let before := currentDir()
+writeln(changeDir(named))
+writeln(baseName(currentDir()))
+writeln(readAll(open("ünï.txt").get()))
+writeln(realPath("ünï.txt").get() = joinPath(realPath(named).get(), rest: "ünï.txt"))
+writeln(realPath(".").get() = realPath(named).get())
+writeln(isAbsolute(realPath("..").get()))
+writeln(changeDir(before))
+writeln(currentDir() = before)
+writeln(failure(changeDir(joinPath(dir, rest: "none")), dir: dir))
+writeln(failure(realPath(joinPath(dir, rest: "none")), dir: dir))
+
+{ Removing a tree. }
+writeln(removeTree(dir).isOk())
+writeln(isDir(dir))
+writeln(removeDir(dir).isErr())
