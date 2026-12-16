@@ -2210,7 +2210,8 @@ subdirectories too), in place, and prints the path of each file it changed. With
 exits with status 1 if a file would change. A file with lexer errors is left alone: its
 diagnostics go to standard error and the status is 1. The formatter works on the tokens and
 comments, so it formats a file that doesn't parse; it changes only layout, never tokens,
-except for adding a trailing comma to a broken group and rewriting `else` + `if` (below).
+except for adding a trailing comma to a broken group, rewriting `else` + `if` (below), and
+adding parentheses around a long `for` or `if` expression (below).
 If a file parses and its formatted text wouldn't, which only a bug of the formatter
 causes, the file is left alone and the error is `E0050`.
 A file that starts with the directive `generated` (§5.3) was written by a program, which
@@ -2250,7 +2251,12 @@ directory or checks, and saying why when the file is named. Editors' formatting 
   is spaced from what is before it: `f((x))`, `a * (b)`), gets no trailing comma; without
   commas, it breaks before each
   `and` and `or` at its own level instead, and a `for` expression also before each `for`
-  clause after the first and before `do`. A parenthesized union (§4.7) breaks before
+  clause after the first and before `do`. An `if` expression takes a line for each `if`
+  or `else if` with its value and one for the last `else`; one of those that doesn't fit
+  breaks before its `then`, and a condition that still doesn't before its `and`s and
+  `or`s. A `for` or `if` expression that is a whole `return` value, `let` or `var` value
+  or call argument and still doesn't fit its line gets the parentheses, so it breaks so
+  too. A parenthesized union (§4.7) breaks before
   `|`, with as many variants on each line as fit. A parenthesized `uses` clause (§3.2)
   has its units after `(`, as many on each line as fit, and `)` on a line of its own,
   without a trailing comma; one that fits on its line without comments loses the

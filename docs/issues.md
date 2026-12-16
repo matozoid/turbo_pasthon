@@ -895,38 +895,6 @@ Suggested, the simplest first:
 #138 investigates `Map` against Java's `HashMap`; this is what a program that uses it in
 its inner loop runs into now.
 
-### #176 `pst fmt` leaves a long `for` expression on one line
-
-formatter · suggestion · low priority · reported 2026-12-15, from the Lindeboom port
-
-A `for` expression with no brackets of its own stays on one line, however long. Its only
-groups are the indexes inside it, and §15's rule doesn't break those, so the line stays at
-127 columns:
-
-```pascal
-function groupsIn(nfaStates: List[State], nfaAccepts: List[Accept], threads: List[Integer]): List[Integer]
-    return for t in threads do if nfaStates[t div 2].accept >= 0 then nfaAccepts[nfaStates[t div 2].accept].group else continue
-```
-
-The same expression put in parentheses by hand is broken at its clauses, as commit c13d199
-says ("a for expression breaks at its clauses however long"):
-
-```pascal
-    return (
-        for t in threads
-        do if nfaStates[t div 2].accept >= 0 then nfaAccepts[nfaStates[t div 2].accept].group else continue
-    )
-```
-
-Suggestion: when a line is still too long, `pst fmt` could add those parentheses itself
-around a `for` expression (and maybe an `if` expression) that is a whole `return`, `let`
-or argument, and then break it at its clauses. The Lindeboom port worked around it with
-a loop.
-
-Decided 2026-12-15, by the user: yes. When a `for` or `if` expression that is a whole
-`return` value, `let` or `var` value or argument still doesn't fit, `pst fmt` puts it in
-parentheses and breaks it at its clauses, as it does for ones written in parentheses.
-
 ### #175 Resource records as values
 
 language · design · low priority · reported 2026-12-15, split from #174
@@ -1055,6 +1023,39 @@ the program, and `combo` gives nothing. Asked for: an event for the widget on Es
 such as `EventKind.Cancel`, with the list closing as now. did #185 and #191 wait on it.
 
 ## Closed
+
+### #176 `pst fmt` leaves a long `for` expression on one line
+
+formatter · suggestion · low priority · reported 2026-12-15, from the Lindeboom port
+
+A `for` expression with no brackets of its own stays on one line, however long. Its only
+groups are the indexes inside it, and §15's rule doesn't break those, so the line stays at
+127 columns:
+
+```pascal
+function groupsIn(nfaStates: List[State], nfaAccepts: List[Accept], threads: List[Integer]): List[Integer]
+    return for t in threads do if nfaStates[t div 2].accept >= 0 then nfaAccepts[nfaStates[t div 2].accept].group else continue
+```
+
+The same expression put in parentheses by hand is broken at its clauses, as commit c13d199
+says ("a for expression breaks at its clauses however long"):
+
+```pascal
+    return (
+        for t in threads
+        do if nfaStates[t div 2].accept >= 0 then nfaAccepts[nfaStates[t div 2].accept].group else continue
+    )
+```
+
+Suggestion: when a line is still too long, `pst fmt` could add those parentheses itself
+around a `for` expression (and maybe an `if` expression) that is a whole `return`, `let`
+or argument, and then break it at its clauses. The Lindeboom port worked around it with
+a loop.
+
+Decided 2026-12-15, by the user: yes. When a `for` or `if` expression that is a whole
+`return` value, `let` or `var` value or argument still doesn't fit, `pst fmt` puts it in
+parentheses and breaks it at its clauses, as it does for ones written in parentheses.
+Done 2026-12-16: when a line still doesn't fit, `pst fmt` puts a `for` or `if` expression that is a whole `return`, `let` or `var` value or call argument in parentheses and breaks it at its clauses. A parenthesized `if` now breaks too: a line for each `if` or `else if` with its value and one for the last `else`, before `then` only for a clause that still doesn't fit, and at `and`/`or` only for a condition that still doesn't (SPEC §15.3). Five places in the repository changed. Case `fmt.long-conditionals`.
 
 ### #179 A test can't find the files next to its unit
 

@@ -420,8 +420,12 @@ function worth(
     if before > budget or after > budget or inside < before or inside < after then
         return false
     let clauses := atoms[g + 1].kind = TokenKind.KwFor
+    let ifs := isParenExpr(atoms, g) and atoms[g + 1].kind = TokenKind.KwIf
     for i := g + 1 to c - 1 do
-        if atoms[i].close >= 0 or splits(atoms[i].kind, clauses: clauses) or atoms[i].kind = TokenKind.Pipe then
+        let k := atoms[i].kind
+        if ifs and (k = TokenKind.KwElse or k = TokenKind.KwThen) then
+            return true
+        if atoms[i].close >= 0 or splits(k, clauses: clauses) or k = TokenKind.Pipe then
             return true
     return itemCount(atoms, g) > 1 or inside <= budget - 5
 
@@ -541,7 +545,8 @@ function isLogical(k: TokenKind): Boolean
     return k = TokenKind.KwAnd or k = TokenKind.KwOr
 
 { Whether a broken parenthesized expression is broken before a `k` token: `and` and
-  `or`, and in the `for` clauses of a `for` expression, `for` and `do`. }
+  `or`, and in the `for` clauses of a `for` expression, `for` and `do`. An `if`
+  expression is broken by `renderIf`. }
 function splits(k: TokenKind, clauses: Boolean): Boolean
     return isLogical(k) or (clauses and (k = TokenKind.KwFor or k = TokenKind.KwDo))
 
@@ -662,6 +667,8 @@ procedure explodeGroup(var w: Writer, var atoms: List[Atom], c: Integer, depth: 
                 break
             bar := k
             k := k + 1
+    else if paren and itemCount(atoms, o) <= 1 and atoms[o + 1].kind = TokenKind.KwIf then
+        renderIf(var w, var atoms, o + 1, stop: c, depth: depth + 1)
     else if paren and itemCount(atoms, o) <= 1 then
         var clauses := atoms[o + 1].kind = TokenKind.KwFor  { until the `do` }
         while start < c do
@@ -716,6 +723,48 @@ procedure explodeGroup(var w: Writer, var atoms: List[Atom], c: Integer, depth: 
     var closer := atoms[c]
     closer.before := []
     emit(var w, closer)
+
+{ Writes the `if` expression of atoms `from` up to `stop`, in parentheses, at `depth`: a
+  line for each `if` or `else if` with its value and one for the last `else`; one that
+  doesn't fit is broken before its `then`, and a condition that still doesn't before
+  its `and`s and `or`s (SPEC §15.3). }
+procedure renderIf(var w: Writer, var atoms: List[Atom], from: Integer, stop: Integer, depth: Integer)
+    let budget := Width - 4 * depth
+    var start := from
+    var k := from + 1
+    while start < stop do
+        if k < stop and atoms[k].close >= 0 then
+            k := atoms[k].close + 1
+        else if k < stop and atoms[k].kind <> TokenKind.KwElse then
+            k := k + 1
+        else
+            { a clause, `start` up to `k`: `if c then v`, `else if c then v` or `else v` }
+            var parts := [start, k]
+            if flatWidth(atoms, from: start, stop: k) > budget then
+                var t := start
+                while t < k and atoms[t].kind <> TokenKind.KwThen do
+                    t := if atoms[t].close >= 0 then atoms[t].close + 1 else t + 1
+                if t < k then
+                    parts := [start, t, t, k]
+            for i := 0 to length(parts) div 2 - 1 do
+                let a := parts[2 * i]
+                let b := parts[2 * i + 1]
+                let whole := flatWidth(atoms, from: a, stop: b) <= budget
+                var m := a
+                var p := a + 1
+                while m < b do
+                    if p < b and atoms[p].close >= 0 then
+                        p := atoms[p].close + 1
+                    else if p < b and (whole or not isLogical(atoms[p].kind)) then
+                        p := p + 1
+                    else
+                        newline(var w, depth)
+                        decide(var atoms, m, stop: p, budget: budget)
+                        renderSeq(var w, var atoms, m, stop: p, depth: depth)
+                        m := p
+                        p := p + 1
+            start := k
+            k := k + 1
 
 { Where the directives that begin a logical line start (SPEC §5.3), followed by where
   the declaration they are on starts; empty if the line doesn't begin with any. }
@@ -780,8 +829,15 @@ procedure renderLine(var w: Writer, var atoms: List[Atom], depth: Integer, above
         return
     let starts := directiveStarts(atoms)
     if length(starts) = 0 or flatWidth(atoms, from: 0, stop: n) <= budget then
-        decide(var atoms, 0, stop: n, budget: budget)
-        renderSeq(var w, var atoms, 0, stop: n, depth: depth)
+        var trial := atoms
+        decide(var trial, 0, stop: n, budget: budget)
+        if flatWidth(atoms, from: 0, stop: n) > budget and not fitsWhenRendered(var trial, depth) then
+            let wrapped := withParentheses(atoms, depth: depth)
+            if length(wrapped) > n then  { a `for` or `if` expression that still doesn't fit (#176) }
+                trial := wrapped
+                markForced(var trial)
+                decide(var trial, 0, stop: length(trial), budget: budget)
+        renderSeq(var w, var trial, 0, stop: length(trial), depth: depth)
         return
     let p := starts[length(starts) - 1]
     var trial := atoms
@@ -794,6 +850,93 @@ procedure renderLine(var w: Writer, var atoms: List[Atom], depth: Integer, above
         newline(var w, depth)
     decide(var atoms, p, stop: n, budget: budget)
     renderSeq(var w, var atoms, p, stop: n, depth: depth)
+
+{ Whether atoms, as `decide` broke them, render in lines that fit `Width` at `depth`. }
+function fitsWhenRendered(var atoms: List[Atom], depth: Integer): Boolean
+    var w := Writer(
+        lines: [],
+        cur: "",
+        depth: 0,
+        empty: true,
+        prevKind: TokenKind.Newline,
+        prevUnary: false,
+        pending: "",
+    )
+    newline(var w, depth)
+    renderSeq(var w, var atoms, 0, stop: length(atoms), depth: depth)
+    newline(var w, 0)
+    for line in w.lines do
+        if charCount(line) > Width then
+            return false
+    return true
+
+{ Whether atom `k` starts a `for` or `if` expression. }
+function startsConditional(atoms: List[Atom], k: Integer): Boolean
+    return k < length(atoms) and (atoms[k].kind = TokenKind.KwFor or atoms[k].kind = TokenKind.KwIf)
+
+{ `atoms` with parentheses around each `for` or `if` expression that is a whole `return`
+  value, `let` or `var` value, or call argument (named or not), so it can be broken at
+  its clauses (SPEC §15.3). }
+function withParentheses(atoms: List[Atom], depth: Integer): List[Atom]
+    let n := length(atoms)
+    { Where each wrapped expression starts and ends (exclusive). }
+    var spans: List[Integer] := []
+    if n > 1 and atoms[0].kind = TokenKind.KwReturn and startsConditional(atoms, 1) then
+        spans := [1, n]
+    else if n > 2 and (atoms[0].kind = TokenKind.KwLet or atoms[0].kind = TokenKind.KwVar) then
+        var k := 1
+        while k < n and atoms[k].kind <> TokenKind.Assign do
+            k := if atoms[k].close >= 0 then atoms[k].close + 1 else k + 1
+        if startsConditional(atoms, k + 1) then
+            spans := [k + 1, n]
+    for o := 0 to n - 1 do
+        if atoms[o].close >= 0 and atoms[o].kind = TokenKind.Lparen and not isParenExpr(atoms, o) then
+            let bounds := itemBounds(atoms, o)
+            for i := 0 to length(bounds) div 2 - 1 do
+                var s := bounds[2 * i]
+                if s + 1 < bounds[2 * i + 1] and atoms[s].kind = TokenKind.Ident and atoms[s + 1].kind = TokenKind.Colon then
+                    s := s + 2
+                { only one too wide for a line of its own in the broken call }
+                let wide := flatWidth(atoms, from: bounds[2 * i], stop: bounds[2 * i + 1]) + 1 > Width - 4 * (depth + 1)
+                if wide and startsConditional(atoms, s) and s < bounds[2 * i + 1] then
+                    add(var spans, s)
+                    add(var spans, bounds[2 * i + 1])
+    if length(spans) = 0 then
+        return atoms
+    var out: List[Atom] := []
+    for k := 0 to n do
+        for i := 0 to length(spans) div 2 - 1 do
+            if spans[2 * i + 1] = k then
+                add(var out, bracket(atoms[k - 1], kind: TokenKind.Rparen, text: ")"))
+        for i := 0 to length(spans) div 2 - 1 do
+            if spans[2 * i] = k then
+                add(var out, bracket(atoms[k], kind: TokenKind.Lparen, text: "("))
+        if k < n then
+            add(var out, atoms[k])
+    { The brackets matched again. }
+    var opened: List[Integer] := []
+    for k := 0 to length(out) - 1 do
+        out[k].open := -1
+        out[k].close := -1
+        if isOpener(out[k].kind) then
+            add(var opened, k)
+        else if isCloser(out[k].kind) and length(opened) > 0 then
+            let o := opened[length(opened) - 1]
+            removeLast(var opened)
+            out[o].close := k
+            out[k].open := o
+    return out
+
+{ A bracket that the formatter adds, at the place of atom `a`. }
+function bracket(a: Atom, kind: TokenKind, text: String): Atom
+    var b := a
+    b.kind := kind
+    b.text := text
+    b.unary := false
+    b.explode := false
+    b.before := []
+    b.after := ""
+    return b
 
 { A `uses` clause written without parentheses, with them: `(` after `uses` and `)` at
   the end, which takes the last unit's comment. }
