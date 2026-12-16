@@ -161,6 +161,14 @@ to a file or pipe it writes the UTF-8 bytes. Not done: a pipe's wait polls;
 `Terminal.windows.pst` repeats `Terminal.pst`'s styles, cursor and key decoding (a shared
 unit needs the types re-exported, and an alias of an empty record isn't a value).
 
+Step 5 started 2026-12-16: CI's Linux job builds the programs of `build.windows` for
+Windows (`tests/windows/build.sh`), and a `windows-latest` job runs them
+(`tests/windows/run.sh`, with Git Bash) and compares with `tests/windows/expected.out`.
+That holds Wine's output so far, so the job may fail without failing the run
+(`continue-on-error`) until its first output is checked and recorded: Windows words
+its error messages its own way, and `zones.exe` reads ICU's time zones, which Wine lacks.
+Then `continue-on-error` goes. Not yet: the compiler building itself for Windows.
+
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
 library · request · low priority · reported 2026-12-06
