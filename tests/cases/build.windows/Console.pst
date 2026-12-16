@@ -1,0 +1,59 @@
+program Console
+
+{ `Terminal` and `Signals` on Wine's console, which `script` gives it: keys in raw mode,
+  Ctrl-C through Windows' handler thread, and the window changing its size. }
+
+uses C, IO, Terminal, Sources, Signals
+
+external "kernel32.dll"
+    type
+        { `SMALL_RECT` (`wincon.h`). }
+        SmallRect = record
+            left: Int16
+            top: Int16
+            right: Int16
+            bottom: Int16
+    function generateConsoleCtrlEvent(event: CUInt, group: CUInt): CInt name "GenerateConsoleCtrlEvent"
+    function getStdHandle(which: CUInt): Pointer name "GetStdHandle"
+    function setConsoleWindowInfo(
+        handle: Pointer,
+        absolute: CInt,
+        window: Ptr[SmallRect],
+    ): CInt name "SetConsoleWindowInfo"
+
+function show(k: Key): String
+    return case k of
+        Character(c): "'{c}'"
+        Control(c): "Ctrl-{c}"
+        Enter: "Enter"
+        else: "other"
+
+unsafe procedure keys()
+    writeln("terminal: {isTerminal(Stream.Input)} {isTerminal(Stream.Output)} {isTerminal(Stream.Error)}")
+    writeln("color: {colorEnabled()} {styled("x", style().bold()) = "\u{1B}[1mx\u{1B}[0m"}")
+    writeln("size: {size().isSome()}")
+    let r := enterRawMode().get()
+    writeln("type")
+    var keys: List[String] := []
+    while length(keys) < 3 do
+        if readKey(r, timeout: 5000) is Some(k) then
+            add(var keys, show(k))
+        else
+            add(var keys, "none")
+    writeln("keys: {keys}")
+    writeln("no more: {wait([source(r), after(50)])} {readKey(r, timeout: 0).isNone()}")
+    writeln("left: {leaveRawMode(r)} {leaveRawMode(r)}")
+
+unsafe procedure control()
+    let s := signals([Signal.Interrupt, Signal.WindowChanged]).get()
+    writeln("none came: {poll(s)}")
+    writeln("Ctrl-C sent: {generateConsoleCtrlEvent(0, group: 0)}")
+    writeln("came: {wait([source(s), after(5000)])} {poll(s)}")
+    var w := SmallRect(left: 0, top: 0, right: 39, bottom: 9)
+    writeln("resized: {setConsoleWindowInfo(getStdHandle(CUInt($FFFFFFF5)), absolute: 1, window: addr(var w))}")
+    writeln("came: {wait([source(s), after(5000)])} {poll(s)}")
+    if size() is Some(z) then
+        writeln("size: {z.columns} by {z.rows}")
+
+keys()
+control()

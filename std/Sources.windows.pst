@@ -1,0 +1,489 @@
+unit Sources
+
+{ One wait for everything a program waits on: the window, the network, a timer, a
+  file. A `Source` says what to wait for, file descriptors and a time; `wait` blocks
+  until at least one of a list of them is ready and says which:
+
+  ```pascal
+  while running do
+      let ready := wait([source(ui), source(net), after(500)])
+      if 0 in ready then
+          for e in poll(ui) do
+              handle(var app, e)
+      ...
+  ```
+
+  A library that waits gives its own source, made anew for each wait, as what it waits
+  on changes from one call to the next; its `poll` then never blocks.
+
+  On Windows (#34) the integers of `readable` and `writable` are those `Win32` describes
+  (`socketWait`): a file descriptor of the C runtime, a socket, a handle, or a console
+  window size. `wait` is `WaitForMultipleObjects` on what has a handle to wait on: the
+  console's input, handles, and an event per socket (`WSAEventSelect`, which leaves the
+  socket non-blocking). Whether each is ready is then asked without waiting:
+
+  - The console's input is readable when it holds a key press that gives text, or one
+    that the console's virtual terminal input turns into an escape sequence (the arrows,
+    Home, End, Page Up and Down, Insert, Delete, F1 to F12). The other records a read
+    passes over (key releases, Shift and the like alone, focus, mouse and window size
+    records) are taken out, so that the wait goes on. A console reading whole lines
+    is readable at the first key, not at the line's end as a Linux terminal is.
+  - A pipe has nothing to wait on: it is asked (`PeekNamedPipe`) every 10 milliseconds,
+    and is readable when it holds bytes or its writing end is closed. A pipe is always
+    writable, as are files, the console's output and devices.
+  - A socket is asked with `WSAPoll`, and by the network events since the last look
+    (`WSAEnumNetworkEvents`), as a failed connection.
+  - A window size is asked every 250 milliseconds, and whenever the wait wakes: in a
+    wait on the console's input too, at once where the console gives window size records
+    (`Signals` asks for them).
+
+  A descriptor that isn't open is ready, for the next read or write to report it, as on
+  Linux. At most 64 handles, events and console inputs together. }
+
+uses C, Win32
+
+type
+    { What to wait for: descriptors, each for reading, writing or both, and a time on
+      the monotonic clock. Ready when one of the descriptors is, or at the time. }
+    export Source = record
+        fds: List[Integer]
+        { `PollIn`, `PollOut` or both, for each of `fds`. }
+        events: List[Integer]
+        { Milliseconds on the monotonic clock; -1 for no time. }
+        deadline: Integer
+
+    { How an integer of `fds` is asked whether it is ready. }
+    Kind = (Always, ConsoleInput, Pipe, Socket, Handle, WindowSize)
+
+    { One of the integers of the sources of a `wait`, and what it is. }
+    Entry = record
+        kind: Kind
+        { The handle or socket; for `WindowSize`, the size not to be. }
+        value: Integer
+        events: Integer
+
+    InvalidParameter = procedure(Pointer, Pointer, Pointer, CUInt, UInt64)
+
+const
+    PollIn = 1
+    PollOut = 4
+    { `GetFileType`'s pipes (`winbase.h`). }
+    FileTypePipe = CUInt(3)
+    { `WaitForMultipleObjects`' results and `INFINITE` (`winbase.h`, `winerror.h`). }
+    WaitTimeout = CUInt(258)
+    WaitFailed = CUInt($FFFFFFFF)
+    Infinite = CUInt($FFFFFFFF)
+    MaximumWaitObjects = 64
+    { `INPUT_RECORD` (`wincon.h`) is 20 bytes: `EventType` at 0, and for a `KEY_EVENT`
+      (1) `bKeyDown` at 4, `wVirtualKeyCode` at 10 and `uChar` at 14. }
+    RecordBytes = 20
+    KeyEvent = 1
+    Records = 64
+    { `WSAPOLLFD` (`winsock2.h`) is 16 bytes: `fd`, then `events` and `revents` at 8 and
+      10. `POLLRDNORM`, `POLLWRNORM`, and `POLLERR + POLLHUP + POLLNVAL`. }
+    PollFdBytes = 16
+    PollReadNormal = $100
+    PollWriteNormal = $10
+    PollTrouble = 1 + 2 + 4
+    { `WSAEventSelect`'s network events (`winsock2.h`): `FD_READ`, `FD_WRITE`, `FD_OOB`,
+      `FD_ACCEPT`, `FD_CONNECT` and `FD_CLOSE`; `WSANETWORKEVENTS` is 44 bytes. }
+    FdRead = 1
+    FdWrite = 2
+    FdOob = 4
+    FdAccept = 8
+    FdConnect = 16
+    FdClose = 32
+    NetworkEventsBytes = 44
+    { How often a pipe and a window size are asked, in milliseconds. }
+    PipeSlice = 10
+    WindowSlice = 250
+
+external "kernel32.dll"
+    function waitForMultipleObjects(
+        count: CUInt,
+        handles: Ptr[Pointer],
+        all: CInt,
+        milliseconds: CUInt,
+    ): CUInt name "WaitForMultipleObjects"
+    function waitForSingleObject(handle: Pointer, milliseconds: CUInt): CUInt name "WaitForSingleObject"
+    function getFileType(handle: Pointer): CUInt name "GetFileType"
+    function getNumberOfConsoleInputEvents(handle: Pointer, count: Ptr[CUInt]): CInt name "GetNumberOfConsoleInputEvents"
+    function peekConsoleInputW(
+        handle: Pointer,
+        records: Pointer,
+        size: CUInt,
+        count: Ptr[CUInt],
+    ): CInt name "PeekConsoleInputW"
+    function readConsoleInputW(
+        handle: Pointer,
+        records: Pointer,
+        size: CUInt,
+        count: Ptr[CUInt],
+    ): CInt name "ReadConsoleInputW"
+    function peekNamedPipe(
+        pipe: Pointer,
+        buf: Pointer,
+        size: CUInt,
+        read: Ptr[CUInt],
+        available: Ptr[CUInt],
+        left: Ptr[CUInt],
+    ): CInt name "PeekNamedPipe"
+    function createEventW(
+        security: Pointer,
+        manualReset: CInt,
+        initial: CInt,
+        name: Pointer,
+    ): Pointer name "CreateEventW"
+    procedure sleep(milliseconds: CUInt) name "Sleep"
+
+external "ucrtbase.dll"
+    function getOsfHandle(fd: CInt): Int64 name "_get_osfhandle"
+    function setInvalidParameterHandler(
+        handler: InvalidParameter,
+    ): Pointer name "_set_thread_local_invalid_parameter_handler"
+    function restoreInvalidParameterHandler(
+        handler: Pointer,
+    ): Pointer name "_set_thread_local_invalid_parameter_handler"
+    function malloc(size: CSize): Pointer
+    function calloc(count, size: CSize): Pointer
+    procedure free(p: Pointer)
+
+external "ws2_32.dll"
+    function wsaPoll(fds: Pointer, count: CUInt, timeout: CInt): CInt name "WSAPoll"
+    function wsaEventSelect(s: UInt64, event: Pointer, events: CLong): CInt name "WSAEventSelect"
+    function wsaEnumNetworkEvents(s: UInt64, event: Pointer, events: Pointer): CInt name "WSAEnumNetworkEvents"
+
+{ ------------------------------------------------------------------- sources }
+
+{ Milliseconds on the performance counter, which only goes forward. }
+unsafe function monotonicMillis(): Integer
+    var count: Int64 := 0
+    var frequency: Int64 := 0
+    _ := queryPerformanceCounter(addr(var count))
+    _ := queryPerformanceFrequency(addr(var frequency))
+    let c := Integer(count)
+    let f := Integer(frequency)
+    return c div f * 1000 + c mod f * 1000 div f
+
+{ Ready `milliseconds` after it is made (at once for 0 or less). }
+export function after(milliseconds: Integer): Source
+    return Source(fds: [], events: [], deadline: monotonicMillis() + max(milliseconds, 0))
+
+{ Ready when one of `fds` can be read without blocking, or is at its end. }
+export function readable(fds: List[Integer]): Source
+    return watching(fds, events: PollIn)
+
+{ Ready when one of `fds` can be written without blocking. }
+export function writable(fds: List[Integer]): Source
+    return watching(fds, events: PollOut)
+
+function watching(fds: List[Integer], events: Integer): Source
+    var all: List[Integer] := []
+    for _ in fds do
+        add(var all, events)
+    return Source(fds: fds, events: all, deadline: -1)
+
+{ Never ready: for a library with nothing to wait on. }
+export function nothing(): Source
+    return Source(fds: [], events: [], deadline: -1)
+
+{ `s`, ready `milliseconds` from now at the latest; a negative time leaves it as it is. }
+export function within(s: Source, milliseconds: Integer): Source
+    if milliseconds < 0 then
+        return s
+    let due := monotonicMillis() + milliseconds
+    if s.deadline < 0 or due < s.deadline then
+        s.deadline := due
+    return s
+
+{ Ready when one of `sources` is: for a library that waits on several things. }
+export function anyOf(sources: List[Source]): Source
+    var out := nothing()
+    for s in sources do
+        for i := 0 to length(s.fds) - 1 do
+            add(var out.fds, s.fds[i])
+            add(var out.events, s.events[i])
+        if s.deadline >= 0 and (out.deadline < 0 or s.deadline < out.deadline) then
+            out.deadline := s.deadline
+    return out
+
+{ Whether `s` waits for anything: a source that doesn't is never ready. }
+export function isNothing(s: Source): Boolean
+    return length(s.fds) = 0 and s.deadline < 0
+
+{ ---------------------------------------------------------------------- what is ready }
+
+{ Does nothing: the C runtime calls it for a file descriptor that isn't open, in place
+  of ending the program. }
+procedure ignoreParameter(expression: Pointer, routine: Pointer, file: Pointer, line: CUInt, reserved: UInt64)
+    pass
+
+{ The handle of C runtime file descriptor `fd`, or `InvalidHandle`. }
+unsafe function handleOf(fd: Integer): Integer
+    let old := setInvalidParameterHandler(ignoreParameter)
+    let h := Integer(getOsfHandle(CInt(fd)))
+    _ := restoreInvalidParameterHandler(old)
+    return h
+
+{ What the integer `n` of a source, waited on for `events`, is. }
+unsafe function entryOf(n: Integer, events: Integer): Entry
+    let always := Entry(kind: Kind.Always, value: 0, events: events)
+    if n < 0 or n > $3FFFFFFFF then
+        return always
+    let value := waitValue(n)
+    if n >= WaitWindowSize then
+        return Entry(kind: Kind.WindowSize, value: n, events: events)
+    if n >= WaitHandle then
+        return Entry(kind: Kind.Handle, value: value, events: events)
+    if n >= WaitSocket then
+        return Entry(kind: Kind.Socket, value: value, events: events)
+    let h := handleOf(n)
+    if h = InvalidHandle or (events and PollIn) = 0 then
+        return always
+    let p := cast[Pointer](h)
+    var count := CUInt(0)
+    if getNumberOfConsoleInputEvents(p, addr(var count)) <> 0 then
+        return Entry(kind: Kind.ConsoleInput, value: h, events: events)
+    if getFileType(p) = FileTypePipe then
+        return Entry(kind: Kind.Pipe, value: h, events: events)
+    return always
+
+{ Whether the key record at `r` is a key press that a read of the console gives bytes for. }
+unsafe function givesText(r: Ptr[Byte]): Boolean
+    if Integer(deref(cast[Ptr[UInt16]](r))) <> KeyEvent or deref(cast[Ptr[Int32]](r + 4)) = 0 then
+        return false
+    if deref(cast[Ptr[UInt16]](r + 14)) <> 0 then
+        return true
+    { `VK_PRIOR` to `VK_DOWN`, `VK_INSERT`, `VK_DELETE`, `VK_F1` to `VK_F12` (`winuser.h`). }
+    let key := Integer(deref(cast[Ptr[UInt16]](r + 10)))
+    return (key >= $21 and key <= $28) or key = $2D or key = $2E or (key >= $70 and key <= $7B)
+
+{ Whether console input `h` holds a key press to read. The records before it that a read
+  would pass over are taken out, so that the wait goes on until one comes. }
+unsafe function consoleHasText(h: Pointer): Boolean
+    let buf := cast[Ptr[Byte]](malloc(CSize(Records * RecordBytes)))
+    var result := false
+    while true do
+        var count := CUInt(0)
+        if peekConsoleInputW(h, records: cast[Pointer](buf), size: CUInt(Records), count: addr(var count)) = 0 then
+            result := true  { for the read to report }
+            break
+        if count = 0 then
+            break
+        for i := 0 to Integer(count) - 1 do
+            if givesText(buf + i * RecordBytes) then
+                result := true
+        if result then
+            break
+        var taken := CUInt(0)
+        _ := readConsoleInputW(h, records: cast[Pointer](buf), size: count, count: addr(var taken))
+    free(cast[Pointer](buf))
+    return result
+
+{ Whether pipe `h` holds bytes, or has ended. }
+unsafe function pipeReady(h: Pointer): Boolean
+    var available := CUInt(0)
+    let none := cast[Ptr[CUInt]](0)
+    if peekNamedPipe(h, buf: cast[Pointer](0), size: 0, read: none, available: addr(var available), left: none) = 0 then
+        return true  { its end, or an error for the read to report }
+    return available > 0
+
+{ Whether handle `h` is signaled, or no handle to wait on. }
+unsafe function signaled(h: Integer): Boolean
+    let r := waitForSingleObject(cast[Pointer](h), milliseconds: 0)
+    return r <> WaitTimeout
+
+{ Whether the console's window isn't the size that `windowSizeWait` put in `n`. }
+unsafe function windowChanged(n: Integer): Boolean
+    if consoleWindowSize() is Some(size) then
+        return windowSizeWait(size.columns, rows: size.rows) <> n
+    return false
+
+{ The network events that `events` (`PollIn`, `PollOut`) wait for. }
+function networkEvents(events: Integer): Integer
+    var e := 0
+    if (events and PollIn) <> 0 then
+        e := e or FdRead or FdOob or FdAccept or FdClose
+    if (events and PollOut) <> 0 then
+        e := e or FdWrite or FdConnect or FdClose
+    return e
+
+{ The sockets of a wait, each once, and the events that wake it. }
+type
+    Sockets = record
+        sockets: List[Integer]
+        { What each waits for: `PollIn`, `PollOut` or both. }
+        wanted: List[Integer]
+        { An event per socket, from `CreateEventW`. }
+        events: List[Integer]
+        { What `WSAPoll` and `WSAEnumNetworkEvents` found ready: `PollIn`, `PollOut`. }
+        ready: List[Integer]
+
+{ The sockets of `entries`, each with an event that `WSAEventSelect` sets. }
+unsafe function selectSockets(entries: List[Entry]): Sockets
+    var s := Sockets(sockets: [], wanted: [], events: [], ready: [])
+    for e in entries do
+        if e.kind = Kind.Socket then
+            var found := false
+            for i := 0 to length(s.sockets) - 1 do
+                if s.sockets[i] = e.value then
+                    s.wanted[i] := s.wanted[i] or e.events
+                    found := true
+            if not found then
+                add(var s.sockets, e.value)
+                add(var s.wanted, e.events)
+                add(var s.ready, 0)
+    for i := 0 to length(s.sockets) - 1 do
+        let event := createEventW(cast[Pointer](0), manualReset: 0, initial: 0, name: cast[Pointer](0))
+        add(var s.events, cast[Integer](event))
+        _ := wsaEventSelect(UInt64(s.sockets[i]), event: event, events: CLong(networkEvents(s.wanted[i])))
+    return s
+
+{ Ends what `selectSockets` began: the sockets stay non-blocking. }
+unsafe procedure unselectSockets(s: Sockets)
+    for i := 0 to length(s.sockets) - 1 do
+        _ := wsaEventSelect(UInt64(s.sockets[i]), event: cast[Pointer](0), events: 0)
+        _ := closeHandle(cast[Pointer](s.events[i]))
+
+{ Asks which of the sockets are ready, into `s.ready`. }
+unsafe procedure pollSockets(var s: Sockets)
+    let n := length(s.sockets)
+    if n = 0 then
+        return
+    let fds := cast[Ptr[Byte]](calloc(CSize(n), size: CSize(PollFdBytes)))
+    let happenings := calloc(1, size: CSize(NetworkEventsBytes))
+    for i := 0 to n - 1 do
+        let p := fds + i * PollFdBytes
+        deref(cast[Ptr[UInt64]](p)) := UInt64(s.sockets[i])
+        var e := 0
+        if (s.wanted[i] and PollIn) <> 0 then
+            e := e or PollReadNormal
+        if (s.wanted[i] and PollOut) <> 0 then
+            e := e or PollWriteNormal
+        deref(cast[Ptr[Int16]](p + 8)) := Int16(e)
+    let r := wsaPoll(cast[Pointer](fds), count: CUInt(n), timeout: 0)
+    for i := 0 to n - 1 do
+        var ready := 0
+        let revents := Integer(deref(cast[Ptr[Int16]](fds + i * PollFdBytes + 10)))
+        if r > 0 and (revents and (PollReadNormal or PollTrouble)) <> 0 then
+            ready := ready or PollIn
+        if r > 0 and (revents and (PollWriteNormal or PollTrouble)) <> 0 then
+            ready := ready or PollOut
+        { What happened since the last call, as a failed connection, which `WSAPoll`
+          doesn't report on every Windows. Resets the event. }
+        if wsaEnumNetworkEvents(UInt64(s.sockets[i]), event: cast[Pointer](s.events[i]), events: happenings) = 0 then
+            let happened := Integer(deref(cast[Ptr[Int32]](happenings)))
+            if (happened and networkEvents(PollIn)) <> 0 then
+                ready := ready or PollIn
+            if (happened and networkEvents(PollOut)) <> 0 then
+                ready := ready or PollOut
+        s.ready[i] := ready and s.wanted[i]
+    free(happenings)
+    free(cast[Pointer](fds))
+
+{ Whether `e` is ready; `sockets` says for sockets. }
+unsafe function isReady(e: Entry, sockets: Sockets): Boolean
+    case e.kind of
+        Kind.Always: return true
+        Kind.ConsoleInput: return consoleHasText(cast[Pointer](e.value))
+        Kind.Pipe: return pipeReady(cast[Pointer](e.value))
+        Kind.Handle: return signaled(e.value)
+        Kind.WindowSize: return windowChanged(e.value)
+        Kind.Socket:
+            for i := 0 to length(sockets.sockets) - 1 do
+                if sockets.sockets[i] = e.value then
+                    return (sockets.ready[i] and e.events) <> 0
+            return false
+
+{ Waits until at least one of `sources` is ready, and gives the positions of those that
+  are, in order. Gives [] at once if none of them waits for anything, as nothing could
+  end the wait. }
+export unsafe function wait(sources: List[Source]): List[Integer]
+    var waits := false
+    for s in sources do
+        waits := waits or not isNothing(s)
+    if not waits then
+        return []
+    var entries: List[Entry] := []
+    for s in sources do
+        for i := 0 to length(s.fds) - 1 do
+            add(var entries, entryOf(s.fds[i], events: s.events[i]))
+    var sockets := selectSockets(entries)
+    { The handles to wait on, and how long at most between two looks. }
+    var handles: List[Integer] := []
+    var slice := -1
+    for e in entries do
+        case e.kind of
+            Kind.ConsoleInput, Kind.Handle:
+                if not (e.value in handles) then
+                    add(var handles, e.value)
+            Kind.Pipe:
+                slice := PipeSlice
+            Kind.WindowSize:
+                if slice < 0 then
+                    slice := WindowSlice
+            else: pass
+    for event in sockets.events do
+        add(var handles, event)
+    assert length(handles) <= MaximumWaitObjects, "more than 64 handles to wait on"
+    let block := cast[Ptr[Pointer]](malloc(CSize(max(length(handles), 1) * 8)))
+    for i := 0 to length(handles) - 1 do
+        deref(block + i) := cast[Pointer](handles[i])
+    var ready: List[Integer] := []
+    while true do
+        pollSockets(var sockets)
+        let now := monotonicMillis()
+        var k := 0
+        for j := 0 to length(sources) - 1 do
+            let s := sources[j]
+            var on := s.deadline >= 0 and s.deadline <= now
+            for _ in s.fds do
+                if isReady(entries[k], sockets) then
+                    on := true
+                inc(var k)
+            if on then
+                add(var ready, j)
+        if length(ready) > 0 then
+            break
+        var timeout := slice
+        for s in sources do
+            if s.deadline >= 0 then
+                let left := max(s.deadline - now, 0)
+                if timeout < 0 or left < timeout then
+                    timeout := left
+        let limit := if timeout < 0 then Infinite else CUInt(timeout)
+        if length(handles) = 0 then
+            assert timeout >= 0, "nothing to wait on"
+            sleep(limit)
+        else
+            let r := waitForMultipleObjects(CUInt(length(handles)), handles: block, all: 0, milliseconds: limit)
+            assert r <> WaitFailed, "WaitForMultipleObjects failed: {lastErrorMessage()}"
+    free(cast[Pointer](block))
+    unselectSockets(sockets)
+    return ready
+
+test "a time is ready when it has come"
+    let start := monotonicMillis()
+    assert wait([after(30)]) = [0]
+    assert monotonicMillis() - start >= 30
+    assert wait([after(0)]) = [0] and wait([after(-5)]) = [0]
+
+test "the earliest time wins, and later ones aren't ready"
+    let ready := wait([after(1000), after(10), nothing()])
+    assert ready = [1]
+
+test "nothing to wait for gives nothing"
+    assert wait([]) = [] and wait([nothing(), readable([])]) = []
+    assert isNothing(nothing()) and not isNothing(after(5)) and not isNothing(readable([0]))
+
+test "within puts a time on a source"
+    let s := within(nothing(), milliseconds: 5)
+    assert wait([s]) = [0]
+    let t := within(after(10000), milliseconds: 5)
+    assert wait([t]) = [0]
+    assert isNothing(within(nothing(), milliseconds: -1))
+
+test "anyOf takes the earliest time and every descriptor"
+    let s := anyOf([after(5000), after(20), readable([3, 4])])
+    assert s.fds = [3, 4] and s.events = [PollIn, PollIn]
+    assert s.deadline <= monotonicMillis() + 20

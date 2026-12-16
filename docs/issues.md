@@ -133,6 +133,32 @@ ICU's English short names (`EST`, `GMT`) for a zone's present times, else `+01`.
 `icu.dll`; the others don't (unused external routines import nothing), so Net and
 Sources don't need it. Wine 9 has no `icu.dll`, so case `build.windows` runs the clock
 and only builds a program with zones: to test on Windows itself.
+`Sources`, `Signals` and `Terminal` on Windows (2026-12-16). The integers of
+`readable`/`writable` are, below 2^32, C runtime descriptors (`_get_osfhandle`, with the
+invalid-parameter handler silenced, so `readable([0])` is standard input as in
+`Prompts`); above, a kind in bits 32 and up over a 32-bit value, made by `Win32`'s
+`socketWait(SOCKET)`, `handleWait(HANDLE)` and `windowSizeWait(columns, rows)`. Net's
+Windows file gives `socketWait(s)` where Linux gives the descriptor. `wait` is
+`WaitForMultipleObjects` on the console input, handles and one `WSAEventSelect` event per
+socket (selected before the first look, so nothing is missed; sockets stay non-blocking,
+as Net's are anyway), then asks each without waiting: console input by its records (key
+presses that give bytes; the rest taken out), pipes by `PeekNamedPipe` every 10 ms,
+sockets by `WSAPoll` plus `WSAEnumNetworkEvents`, a window size every 250 ms. At most 64
+handles. Its monotonic clock is `QueryPerformanceCounter`, not `Clock`'s, until Clock has
+a Windows file. `Signals`: a `SetConsoleCtrlHandler` handler sets a named event per signal
+(`Local\pst-signal-PID-N`: the handler, on Windows' thread, finds it without globals and
+without Pasthon's heap); Ctrl-C/Ctrl-Break are `Interrupt`, close/shutdown `Terminate` (the
+handler sleeps, so the program has Windows' time limit to end), `WindowChanged` a change of
+the console window's size, `Hangup` only from `raise`; `raise` without a `Signals` ends the
+program with `STATUS_CONTROL_C_EXIT`. `Terminal`: the console's modes, VT processing turned
+on by `colorEnabled` and raw mode, VT input and code page 65001 in raw mode, keys read with
+`ReadConsoleW`. Tested with Wine (case `build.windows`, the console under `script`). Wine 9
+gives no escape sequences for the arrows and other special keys in VT input mode, and a
+Ctrl-C typed on its terminal stays a signal in raw mode: both only checked against
+Microsoft's documentation. Not done: a pipe's wait polls; the runtime doesn't set the
+console's output code page, so UTF-8 output outside raw mode depends on the console's;
+`Terminal.windows.pst` repeats `Terminal.pst`'s styles, cursor and key decoding (a shared
+unit needs the types re-exported, and an alias of an empty record isn't a value).
 
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
