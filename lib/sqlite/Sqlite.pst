@@ -1,7 +1,7 @@
 unit Sqlite
 
-{ Embedded SQL databases on SQLite (`libsqlite3.so.0`). `openDatabase` opens a file, or
-  `path(":memory:")`, as a `Database`. `exec` runs a script of statements (a schema,
+{ Embedded SQL databases on SQLite (`libsqlite3.so.0`). `openDatabase` opens a file as a
+  `Database`, `memoryDatabase` makes one in memory. `exec` runs a script of statements (a schema,
   `PRAGMA`s); `execute` runs one statement and `query` reads its rows, each with
   parameters bound to the statement's `?`s in order, as `SqlValue`s: values never become
   SQL text. A `Row` holds a value per column, read by number or name (`row[0]`,
@@ -105,8 +105,8 @@ type
 
     { An open database. }
     export Database = record
-        { The file it was opened from, or `path(":memory:")`. }
-        export path: Path
+        { The file it was opened from; `None` for one in memory. }
+        export path: Option[Path]
         handle: Pointer
 
     { A prepared statement of a database, to run any number of times. }
@@ -166,21 +166,30 @@ unsafe function errorMessage(db: ref Database): String
 
 { ----------------------------------------------------------------- the database }
 
-{ The database in the file at `path` (`path(":memory:")` for a new one in memory, gone when
-  it is closed), or SQLite's message after the path. }
-export unsafe function openDatabase(path: Path, mode: OpenMode := OpenMode.Create): Result[ref Database, String]
+{ The database in the file at `path`, or SQLite's message after the path. A file named
+  `:memory:` is written `./:memory:` (`path("./:memory:")`), as that name alone is
+  SQLite's for a database in memory. }
+export function openDatabase(path: Path, mode: OpenMode := OpenMode.Create): Result[ref Database, String]
+    return opened(Some(path), name: toString(path), mode: mode)
+
+{ A new database in memory, gone when it is closed. }
+export function memoryDatabase(): Result[ref Database, String]
+    return opened(None, name: ":memory:", mode: OpenMode.Create)
+
+{ The database SQLite opens by `name`, from the file `path` if there is one. }
+unsafe function opened(path: Option[Path], name: String, mode: OpenMode): Result[ref Database, String]
     let flags := case mode of
         ReadOnly: OpenReadOnly
         ReadWrite: OpenReadWrite
         Create: OpenReadWrite or OpenCreate
     var handle := cast[Pointer](0)
-    let rc := sqliteOpen(toCString(toString(path)), addr(var handle), CInt(flags), vfs: cast[Pointer](0))
+    let rc := sqliteOpen(toCString(name), addr(var handle), CInt(flags), vfs: cast[Pointer](0))
     if rc <> SqliteOk then
         var message := fromCString(sqliteErrstr(rc))
         if not isNull(handle) then
             message := fromCString(sqliteErrmsg(handle))
             _ := sqliteClose(handle)
-        return Err("{path}: {message}")
+        return Err("{name}: {message}")
     return Ok(new(Database(path: path, handle: handle)))
 
 { Runs `script`, any number of SQL statements separated by `;` (a schema, `PRAGMA`s),
@@ -480,7 +489,7 @@ export function rollback(t: ref Transaction): Result[Done, String]
 
 { A database in memory with the schema of the tests. }
 function testDatabase(): ref Database
-    let db := openDatabase(path(":memory:")).get()
+    let db := memoryDatabase().get()
     let schema := """
         CREATE TABLE media (
             id INTEGER PRIMARY KEY,
@@ -631,7 +640,7 @@ test "PRAGMA table_info is read as rows"
 function walDatabase(dir: Path): Boolean
     let path := resolved(dir, "cache.db")
     let db := openDatabase(path).get()
-    assert db.path = path
+    assert db.path = Some(path)
     let mode := queryRow(db, "PRAGMA journal_mode = WAL").get().get()
     assert asText(mode[0]) = Some("wal")
     assert exec(db, "PRAGMA busy_timeout = 2500; CREATE TABLE tiles (z INTEGER, data BLOB)") = Ok(Done)
