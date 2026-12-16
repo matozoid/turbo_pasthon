@@ -163,6 +163,7 @@ external "libgtk-3.so.0"
     procedure gtkDragDestAddUriTargets(widget: Pointer) name "gtk_drag_dest_add_uri_targets"
     function gtkSelectionDataGetUris(data: Pointer): Pointer name "gtk_selection_data_get_uris"
     function gtkGetCurrentEvent(): Pointer name "gtk_get_current_event"
+    procedure gtkMainDoEvent(event: Pointer) name "gtk_main_do_event"
     function gtkGestureZoomNew(w: Pointer): Pointer name "gtk_gesture_zoom_new"
     procedure gtkGestureSingleSetTouchOnly(g: Pointer, on: CInt) name "gtk_gesture_single_set_touch_only"
     function gtkGestureGetBoundingBoxCenter(g: Pointer, x: Ptr[CDouble], y: Ptr[CDouble]): CInt name "gtk_gesture_get_bounding_box_center"
@@ -517,7 +518,9 @@ type
         Closed,
         { A touch ended without being lifted, as the system took it (a gesture of its
           own, the window going): its `pointerId` gives no `MouseUp`. }
-        MouseCancel
+        MouseCancel,
+        { The user moved a `calendar` to another month or year without picking a day. }
+        Browse
     )
 
     export Event = record
@@ -609,6 +612,10 @@ type
         maxLengths: Map[Integer, Integer] := [:]
         { the scrollers given to `scrollEvents`, by widget: whether they are kept still }
         scrollBlocks: Map[Integer, Boolean] := [:]
+        { the month each `calendar` shows, as year * 12 + month, by widget: GTK selects a
+          day also when the user only moves to another month, and that day is in another
+          month than the one shown before }
+        calendarMonths: Map[Integer, Integer] := [:]
 
     { What an entry does with its keys: give them as events, and keep some from its text. }
     KeyRule = record
@@ -1889,16 +1896,54 @@ unsafe procedure restyle(ui: Ui, widget: Integer, css: Option[String], tint: Boo
     else
         w.providers := providers
 
-{ A month's calendar to choose a day in, with `date` chosen. Choosing a day gives a
-  `Change`, and a double click on one a `Commit`; `calendarDate` says which day it is. In
-  a `popoverButton` it hangs from a button. }
+{ A month's calendar to choose a day in, with `date` chosen. Clicking a day (or Space on
+  one) gives a `Change`, and a double click on one a `Commit`; `calendarDate` says which
+  day it is, also one of the month before or after, which it then shows. Moving to
+  another month or year (the arrows, Ctrl with the arrow keys, the wheel) gives a
+  `Browse` instead: GTK then selects the same day of that month, which `calendarDate`
+  gives, but the user picked none. In a `popoverButton` it hangs from a button. }
 export function calendar(ui: Ui, date: LocalDate): Integer
     let c := gtkCalendarNew()
     let id := plain(ui, c, WidgetKind.Plain)
+    on2(ui, c, "day-selected", onCalendarDay, id)
     setCalendarDate(ui, id, date: date)
-    on2(ui, c, "day-selected", onChanged, id)
     on2(ui, c, "day-selected-double-click", onActivate, id)
     return id
+
+{ A day selected in a `calendar`. In the month it showed, the user picked it. In another
+  month, GTK selected it after moving there, and the user picked it only if the event it
+  handles is a click in the grid of days or Space on a day (of the month before or
+  after); the arrows, Ctrl with the arrow keys, the wheel and an arrow held down (no
+  event) only move. }
+unsafe procedure onCalendarDay(calendar: Pointer, hook: Pointer)
+    let h := hookOf(hook)
+    var y: CUInt := 0
+    var m: CUInt := 0
+    var d: CUInt := 0
+    gtkCalendarGetDate(calendar, addr(var y), month: addr(var m), day: addr(var d))
+    let shown := Integer(y) * 12 + Integer(m)
+    let moved := getOr(h.queue.calendarMonths, h.widget, default: shown) <> shown
+    h.queue.calendarMonths[h.widget] := shown
+    pushUnmuted(h, if moved and not pickingDay(calendar) then EventKind.Browse else EventKind.Change)
+
+{ Whether the event GTK handles picks a day of `calendar`: a press in its grid of days,
+  which is a window about as wide as the calendar (each arrow has a small one of its
+  own), or Space. }
+unsafe function pickingDay(calendar: Pointer): Boolean
+    let event := gtkGetCurrentEvent()
+    if isNull(event) then
+        return false
+    var picking := false
+    let kind := gdkEventGetEventType(event)
+    if kind = 4 then  { GDK_BUTTON_PRESS }
+        let w := gdkEventGetWindow(event)
+        picking := not isNull(w) and Integer(gdkWindowGetWidth(w)) * 2 > Integer(gtkWidgetGetAllocatedWidth(calendar))
+    else if kind = 8 then  { GDK_KEY_PRESS }
+        var keyval: CUInt := 0
+        _ := gdkEventGetKeyval(event, addr(var keyval))
+        picking := keyval = $20 or keyval = $FF80  { GDK_KEY_space, GDK_KEY_KP_Space }
+    gdkEventFree(event)
+    return picking
 
 { The day chosen in a `calendar`. }
 export unsafe function calendarDate(ui: Ui, widget: Integer): LocalDate
@@ -1915,6 +1960,7 @@ export procedure setCalendarDate(ui: Ui, widget: Integer, date: LocalDate)
     gtkCalendarSelectMonth(c, CUInt(month(date) - 1), year: CUInt(year(date)))
     gtkCalendarSelectDay(c, CUInt(day(date)))
     mute(ui, false)
+    ui.queue.calendarMonths[widget] := year(date) * 12 + month(date) - 1
 
 { A moving picture from a file, such as a GIF, playing as the file says; empty if the
   file can't be read. }
@@ -3377,7 +3423,12 @@ export unsafe procedure simulateKey(ui: Ui, window: Integer, keyval: Integer, st
         gdkEventSetDevice(event, device: gdkSeatGetKeyboard(
             gdkDisplayGetDefaultSeat(gdkDisplayGetDefault()),
         ))
-        _ := gtkWidgetEvent(w, event)
+        { through GTK's main handler, as a real key goes: the window's focus widget gets
+          it, and it is GTK's current event meanwhile }
+        if isNull(gdkWindow) then
+            _ := gtkWidgetEvent(w, event)
+        else
+            gtkMainDoEvent(event)
         gdkEventFree(event)
 
 { A touch on `widget`, a canvas, as if a finger did it: `phase` 0 puts finger `finger`
@@ -3442,6 +3493,30 @@ export unsafe procedure simulateWheel(ui: Ui, widget: Integer, x, y: Real)
     gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
     _ := gtkWidgetEvent(w, event)
     gdkEventFree(event)
+
+{ A click in a `calendar`, as GTK gets it from the display: on its first arrow, or else
+  on the first day of its grid. }
+unsafe procedure clickCalendar(ui: Ui, widget: Integer, arrow: Boolean)
+    let c := ui.widgets.inner[widget]
+    let list := gdkWindowGetChildrenWithUserData(gtkWidgetGetWindow(c), data: c)
+    var target := nil()
+    var node := list
+    while not isNull(node) do
+        let w := deref(cast[Ptr[Pointer]](node))
+        if isNull(target) or (gdkWindowGetWidth(w) < gdkWindowGetWidth(target)) = arrow then
+            target := w
+        node := deref(cast[Ptr[Pointer]](node) + 1)
+    gListFree(list)
+    let x := Real(gdkWindowGetWidth(target)) / (if arrow then 2.0 else 14.0)
+    for kind in [4, 7] do  { GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE }
+        let event := gdkEventNew(CInt(kind))
+        deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(target)
+        deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventButton's x at byte 24, y at 32 }
+        deref(cast[Ptr[Real]](event) + 4) := 8.0
+        deref(cast[Ptr[CUInt]](event) + 13) := 1  { its button, at byte 52 }
+        gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+        gtkMainDoEvent(event)
+        gdkEventFree(event)
 
 { The events that are waiting, after letting the windows do their work a few times. }
 function settle(ui: Ui): List[Event]
@@ -4103,6 +4178,32 @@ test "check boxes in between, icon toggles, radio buttons, backgrounds and calen
         gtkCalendarSelectDay(ui.widgets.inner[day], CUInt(3))
         assert has(settle(ui), EventKind.Change, widget: day)
         assert calendarDate(ui, day) = localDate(2024, month: 2, day: 3)
+        { moving to another month or year selects a day there, but picks none }
+        gtkWidgetGrabFocus(ui.widgets.inner[day])
+        simulateKey(ui, win, keyval: $FF53, state: 4)  { Ctrl+Right: the next month }
+        var seen := settle(ui)
+        assert has(seen, EventKind.Browse, widget: day) and not has(seen, EventKind.Change, widget: day)
+        assert calendarDate(ui, day) = localDate(2024, month: 3, day: 3)
+        simulateKey(ui, win, keyval: $FF52, state: 4)  { Ctrl+Up: the year before }
+        seen := settle(ui)
+        assert has(seen, EventKind.Browse, widget: day) and not has(seen, EventKind.Change, widget: day)
+        assert calendarDate(ui, day) = localDate(2023, month: 3, day: 3)
+        clickCalendar(ui, day, arrow: true)
+        seen := settle(ui)
+        assert has(seen, EventKind.Browse, widget: day) and not has(seen, EventKind.Change, widget: day)
+        assert calendarDate(ui, day) <> localDate(2023, month: 3, day: 3)
+        setCalendarDate(ui, day, date: localDate(2023, month: 3, day: 3))
+        { a click on a day of the month before picks it, as Space does }
+        clickCalendar(ui, day, arrow: false)
+        seen := settle(ui)
+        assert has(seen, EventKind.Change, widget: day) and not has(seen, EventKind.Browse, widget: day)
+        let picked := calendarDate(ui, day)
+        assert year(picked) = 2023 and month(picked) = 2 and Time.day(picked) > 20
+        simulateKey(ui, win, keyval: $FF54)  { Down: the keyboard's focus to the first row }
+        simulateKey(ui, win, keyval: $20)  { Space picks its day, of January }
+        seen := settle(ui)
+        assert has(seen, EventKind.Change, widget: day) and not has(seen, EventKind.Browse, widget: day)
+        assert month(calendarDate(ui, day)) = 1
         assert anyCase("*.gpx") = "*.[gG][pP][xX]"
 
 test "a drop-down's highlighted option, and pointer events of a column's rows"

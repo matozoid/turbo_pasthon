@@ -826,6 +826,8 @@ the original role back then. `completingEntry` closes its list on Escape without
 the program, and `combo` gives nothing. Asked for: an event for the widget on Escape,
 such as `EventKind.Cancel`, with the list closing as now. did #185 and #191 wait on it.
 
+## Closed
+
 ### #188 Gtk: `calendar` gives Change when the user only browses to another month
 
 library · bug · high priority · reported 2026-12-16, from did
@@ -838,7 +840,16 @@ tag while the user browses; it takes a day on Commit (a double click) for now. A
 for: Change only when a day is clicked, or an event of its own for moving to another
 month or year.
 
-## Closed
+Done 2026-12-16: a `calendar` gives `Change` only when the user picks a day: a click in
+its grid of days or Space, also on a day of the month before or after, which it then
+shows. Moving to another month or year (the arrows, an arrow held down, Ctrl with the
+arrow keys, the wheel) gives the new `EventKind.Browse` instead, though GTK selects the
+same day of the new month there (`calendarDate` gives it). GTK's documentation doesn't
+give the order of its signals; the library tells the two apart by the day's month (a
+day selected in the month shown is a pick) and, after a move, by the event GTK is
+handling (a press in the grid's window or Space). did's date field writes on `Change`
+and can ignore `Browse`. `simulateKey` now goes through `gtk_main_do_event`, as a real
+key does.
 
 ### #148 `Env`: the user's directories
 
