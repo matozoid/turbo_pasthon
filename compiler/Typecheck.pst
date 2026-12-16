@@ -18,7 +18,7 @@ unit Typecheck
   works on it (SPEC §8). A type error produces the error type, which is compatible with
   everything, so one mistake gives one diagnostic. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding
 
 type
     { ----------------------------------------------------------- signatures }
@@ -211,6 +211,8 @@ type
         sigCache: Map[Integer, Sig]
         declCache: Map[Integer, ref TypeInfo]
         constCache: Map[Integer, Type]
+        { The contents of the files that `embed` constants hold, by the constant's id. }
+        export embedded: Map[Integer, List[Byte]]
         boundCache: Map[Integer, List[Type]]
         export checkers: Map[String, ref TC]
         export constCheckers: Map[String, ref TC]
@@ -612,6 +614,7 @@ function newEnv(c: ref Checker, units: List[ref Unit]): ref Env
         sigCache: [:],
         declCache: [:],
         constCache: [:],
+        embedded: [:],
         boundCache: [:],
         checkers: [:],
         constCheckers: [:],
@@ -1428,10 +1431,69 @@ export function constType(env: ref Env, sym: ref Symbol): Type
     add(var env.busy, sym.id)
     var t := errorT()
     if sym.node is ConstDecl(cd) then
-        t := value(constChecker(env, sym.file), cd.value, noType())
+        if cd.declType is Some(dt) then
+            t := embedded(env, sym, cd, typeOf(env, dt, sym.file))
+        else
+            t := value(constChecker(env, sym.file), cd.value, noType())
     remove(var env.busy, sym.id)
     env.constCache[sym.id] := t
     return t
+
+{ The type of a constant written with a type and no value, `t`: one with `embed`, whose
+  file is read here, relative to the unit, into `env.embedded` (SPEC §5.3, #154). }
+function embedded(env: ref Env, sym: ref Symbol, cd: ConstDecl, t: Type): Type
+    var path := ""
+    var at := cd.name.span
+    for d in cd.directives do
+        if d.unitName.isNone() and d.name.name = "embed" and length(d.args) = 1 then
+            if d.args[0].value is StringLit(s) then
+                path := s.value
+                at := s.span
+    if path = "" then
+        envError(
+            env,
+            cd.name.span,
+            sym.file,
+            "E0820",
+            "a constant without a value takes one from a file: 'embed(\"file\") {cd.name.name}: ...'; else give it '= value'",
+        )
+        return errorT()
+    let isText := t = stringT()
+    if not isText and not (t = builtin("List", [prim("UInt8")])) and not hasError(t) then
+        envError(env, cd.name.span, sym.file, "E0820", "an 'embed' constant is a String or a List[Byte], not {show(t)}")
+        return errorT()
+    let full := if startsWith(path, prefix: "/") then path else "{dirOf(sym.file)}/{path}"
+    case open(full) of
+        Ok(f):
+            case readAllBytes(f) of
+                Ok(bytes):
+                    _ := close(f)
+                    if isText and fromUtf8(bytes).isErr() then
+                        envError(
+                            env,
+                            at,
+                            sym.file,
+                            "E0820",
+                            "'{path}' isn't UTF-8 text; make the constant a List[Byte] to have its bytes",
+                        )
+                        return errorT()
+                    env.embedded[sym.id] := bytes
+                    return t
+                Err(e):
+                    envError(env, at, sym.file, "E0820", "can't read {e}")
+        Err(e):
+            envError(env, at, sym.file, "E0820", "can't read {e}")
+    return errorT()
+
+{ The directory of the file `path`: `.` if it has none. }
+function dirOf(path: String): String
+    var parts := split(path, separator: "/")
+    removeLast(var parts)
+    if length(parts) = 0 then
+        return "."
+    if length(parts) = 1 and parts[0] = "" then
+        return "/"
+    return join(parts, separator: "/")
 
 function symConstInt(sym: ref Symbol): Option[Integer]
     case sym.node of
@@ -1707,6 +1769,14 @@ procedure declDirectives(tc: ref TC, d: Decl)
         ConstSection(cs):
             for cd in cs.decls do
                 checkDirectives(tc, cd.directives, target: "constant")
+                for dir in cd.directives do
+                    if cd.declType.isNone() and dir.unitName.isNone() and dir.name.name = "embed" then
+                        fail(
+                            tc,
+                            dir.name.span,
+                            "E0820",
+                            "'embed' gives '{cd.name.name}' its value, the file's contents; write its type instead of '= value': '{cd.name.name}: String'",
+                        )
         Routine(r):
             sigDirectives(tc, r.sig)
         ExternBlock(b):
@@ -1878,6 +1948,11 @@ procedure checkDirectives(tc: ref TC, list: List[Directive], target: String)
                         )
                 else if s.name = "generated" then  { on a file: `pst fmt` leaves it alone }
                     add(var allowed, "unit")
+                else if s.name = "embed" then  { on a constant: its value is a file's contents }
+                    add(var names, "path")
+                    add(var types, stringT())
+                    add(var optional, false)
+                    add(var allowed, "constant")
                 else
                     add(var names, "message")  { `deprecated` }
                     add(var types, stringT())

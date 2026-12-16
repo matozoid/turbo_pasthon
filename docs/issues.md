@@ -568,37 +568,6 @@ Suggested, the simplest first:
   routine which parameters it never keeps, returns or assigns, so this needs measuring
   against the cost of finding that out.
 
-### #154 Files embedded in the executable
-
-language · request · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
-
-Deflower's executable holds its help text and 12 built-in `.flo` files, which are source
-files of their own, edited and tested as such. Nim has `staticRead("help.txt")`, as Go has
-`//go:embed` and Rust `include_str!`. Pasthon has nothing like it, so the port has a
-program (`tools/Embed.pst`) that writes them into a unit as text blocks, escaping `\`,
-`{` and `"""`, the unit checked in next to its sources (700 lines), and a test that fails
-when the two differ.
-
-Asked for: a constant whose value is a file's contents, read when compiling, with a path
-relative to the unit: as a `String` (an error when it isn't UTF-8) and as a `List[Byte]`.
-A change of the file has to count as a change of the unit.
-
-Decided 2026-12-15, by the user: a directive on the constant (SPEC §5.3), as compile-time
-data is (`linkStatic`, #178's `generated`), not functions, which would look like calls
-made when the program runs. The constant then has a type and no value:
-
-```pascal
-const
-    embed("help.txt") Help: String
-    embed("logo.png") Logo: List[Byte]
-```
-
-The type chooses how the file is read: a `String` (an error when the file isn't UTF-8) or
-a `List[Byte]`. A constant without `= value` is allowed only with `embed`. The path is
-relative to the unit, and the file counts as part of the unit when deciding what to
-build again. (First decided as `fileText` and `fileBytes` functions; changed the same
-day.)
-
 ### #156 `any(iter(xs), ...)` costs nine times the loop it stands for
 
 code generator, library · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
@@ -838,7 +807,60 @@ tag while the user browses; it takes a day on Commit (a double click) for now. A
 for: Change only when a day is clicked, or an event of its own for moving to another
 month or year.
 
+### #189 `linkStatic` can't link libxml2: its `globals.o` holds `malloc`'s address
+
+tooling · request · reported 2026-12-16, from porting batchpad (`~/dev/batchpad/pasthon`)
+
+A program that uses `TagSoup` and says `linkStatic(["z", "xml2"])` doesn't build:
+
+```
+error E0818: /usr/lib/x86_64-linux-gnu/libxml2.a(globals.o) needs the address of 'realloc'
+from a shared library in its data, which static linking doesn't support
+```
+
+`globals.o` sets libxml2's allocator hooks in its data (`xmlMalloc = malloc`,
+`xmlRealloc = realloc`, `xmlFree = free`, and the same for `xmlMallocAtomic` and
+`xmlMemStrdup`), and `xmlReadMemory` needs that member. Nothing else in libxml2.a
+(Ubuntu's 2.9.14) is in the way: no member has thread-local data or constructors. Its
+`xmlIO.o` and `xzlib.o` call zlib and liblzma, so those archives come along. Asked for:
+a pointer to a shared library's function in an archive member's data, as `ld` does
+with a GOT entry or a copy relocation, so batchpad can link the XML reader in and stay
+a binary that needs only libc. Until then batchpad links `TagSoup` against
+`libxml2.so.2`, or keeps `Xml`.
+
 ## Closed
+
+### #154 Files embedded in the executable
+
+language · request · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`)
+
+Deflower's executable holds its help text and 12 built-in `.flo` files, which are source
+files of their own, edited and tested as such. Nim has `staticRead("help.txt")`, as Go has
+`//go:embed` and Rust `include_str!`. Pasthon has nothing like it, so the port has a
+program (`tools/Embed.pst`) that writes them into a unit as text blocks, escaping `\`,
+`{` and `"""`, the unit checked in next to its sources (700 lines), and a test that fails
+when the two differ.
+
+Asked for: a constant whose value is a file's contents, read when compiling, with a path
+relative to the unit: as a `String` (an error when it isn't UTF-8) and as a `List[Byte]`.
+A change of the file has to count as a change of the unit.
+
+Decided 2026-12-15, by the user: a directive on the constant (SPEC §5.3), as compile-time
+data is (`linkStatic`, #178's `generated`), not functions, which would look like calls
+made when the program runs. The constant then has a type and no value:
+
+```pascal
+const
+    embed("help.txt") Help: String
+    embed("logo.png") Logo: List[Byte]
+```
+
+The type chooses how the file is read: a `String` (an error when the file isn't UTF-8) or
+a `List[Byte]`. A constant without `= value` is allowed only with `embed`. The path is
+relative to the unit, and the file counts as part of the unit when deciding what to
+build again. (First decided as `fileText` and `fileBytes` functions; changed the same
+day.)
+Done 2026-12-16: as decided: `embed(path)` on a constant written with its type and no value. A `String` holds the file's text (E0820 when it isn't UTF-8), a `List[Byte]` its bytes; the path is relative to the unit. The compiler reads the file when it checks the unit, and the executable holds it as an immortal block in its data, as a string literal is, so using the constant costs nothing and a changed copy is copied first. A type without a value elsewhere, `embed` with a value, another type and a file that can't be read are E0820 (SPEC §5.1, §5.3). pst has no build cache, so a changed file is read again by the next build. Case `build.embed`.
 
 ### #148 `Env`: the user's directories
 

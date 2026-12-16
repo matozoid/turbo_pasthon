@@ -1014,6 +1014,20 @@ the constants built are released, the last built first, so that the destroy hook
 resource records they hold run.
 `const` sections are only allowed at top level, never inside functions (`E0202`). Use `let` there.
 
+A constant can hold a file's contents, read when the program is compiled: the
+directive `embed(path)` (§5.3) on a constant written with its type and no value. A
+`String` holds the text (`E0820` when it isn't UTF-8), a `List[Byte]` the bytes; the
+path is relative to the unit's file. In the executable it is data, so using it costs
+nothing, and a copy that is changed is copied first. Nothing else takes a type without
+a value (`E0820`); a help text or a built-in sample stays a file of its own, edited and
+tested as such:
+
+```pascal
+const
+    embed("help.txt") Help: String
+    embed("logo.png") Logo: List[Byte]
+```
+
 ### 5.2 Local variables
 ```pascal
 var count := 0               { mutable, type inferred }
@@ -1094,7 +1108,8 @@ export function order(range(1, 10) limit: Integer): Result[Order, String]
   `W0804` with the message; and `linkStatic(libraries: List[String])` before `program`,
   which links those C libraries into the executable (§10.1); `generated` before `program`
   or `unit` says a program wrote the file, so the formatter leaves it alone (§15.3):
-  a generator writes it at the top of what it writes. Tools read the rest: `pst ast` and `pst index` show each
+  a generator writes it at the top of what it writes; and `embed(path: String)` on a
+  constant gives it a file's contents (§5.1). Tools read the rest: `pst ast` and `pst index` show each
   declaration's directives, with their unit and each argument's parameter, type and
   text, `pst query directive NAME [PATH] [-r]` lists the declarations that have one, and
   the MCP server's `pst_symbols` takes `directive` for the same. In the editor, hover
@@ -2789,6 +2804,7 @@ already has a lexical error are not reported.
 | `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
 | `E0817` | directive argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
 | `E0818` | a library in `linkStatic` that no used unit declares, that nothing the program calls is in, that has no archive, or whose archive can't be linked (§10.1) |
+| `E0820` | an `embed` constant that can't be made: its file can't be read or isn't UTF-8 for a `String`, its type isn't `String` or `List[Byte]`, or a constant without a value that has no `embed`, or `embed` on one with a value (§5.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |

@@ -3821,10 +3821,39 @@ procedure constValue(g: ref Em, sym: ref Symbol, cd: ConstDecl, t: Type)
             add(var g.consts, sym.id)
         retain(g)
 
+{ An immortal block in the data holding `bytes`, the contents of an `embed` constant's
+  file: a `String`, as a literal is, or a `List[Byte]`, with the list descriptor's address
+  put in by the linker. Written into, the list is copied first, as for any shared one. }
+function embeddedData(g: ref Em, bytes: List[Byte], t: Type): String
+    var block: List[Byte] := []
+    word(var block, Immortal)
+    if isList(t) then
+        let desc := listDesc(g, t)
+        word(var block, g.a.dataLabels[desc])  { unique, so `data` doesn't share it; replaced }
+        word(var block, length(bytes))
+        word(var block, length(bytes))
+        append(var block, ys: bytes)
+        let lbl := data(g.a, block, align: 8)
+        dataAddr(g.a, lbl, offset: Desc, target: desc)
+        return lbl
+    word(var block, 0)
+    word(var block, length(bytes))
+    var chars := 0
+    for b in bytes do
+        if (Integer(b) and $C0) <> $80 then  { not a continuation byte: a character starts }
+            inc(var chars)
+    word(var block, chars)
+    append(var block, ys: bytes)
+    add(var block, Byte(0))
+    return data(g.a, block, align: 8)
+
 procedure loadSym(g: ref Em, sym: ref Symbol, e: Expr)
     let a := g.a
     let span := exprSpan(e)
     if sym.kind = Kind.ConstSym then
+        if get(g.env.embedded, sym.id) is Some(bytes) then  { a file's contents (#154) }
+            leaData(a, Rax, label: embeddedData(g, bytes, t: typeOfExpr(g, e)))
+            return
         case sym.node of
             ConstDecl(cd):
                 constValue(g, sym, cd, t: typeOfExpr(g, e))
