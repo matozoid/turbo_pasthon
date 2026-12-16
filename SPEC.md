@@ -1754,6 +1754,9 @@ external "libm.so.6"
   It is the ELF file's `DT_RUNPATH` (the dynamic loader's rules: `LD_LIBRARY_PATH`
   still comes first). Windows has no run path: it looks for a DLL in the executable's
   own directory first, and a Windows build leaves `runPath` out.
+- **On Windows** an `external` block names a DLL (`"zlib1.dll"`). A Windows build that
+  calls into a library named the Linux way (`"libz.so.1"`) is `E0818` at the call: the
+  unit that wraps it has no Windows platform file yet (§3.5).
 
 ### 10.2 Strings
 - A `String` is never converted to a `CString` implicitly: write `strlen(toCString(s))`.
@@ -2826,7 +2829,7 @@ already has a lexical error are not reported.
 | `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
 | `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
 | `E0817` | directive argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
-| `E0818` | a library in `linkStatic` that no used unit declares, that nothing the program calls is in, that has no archive, or whose archive can't be linked (§10.1) |
+| `E0818` | a library in `linkStatic` that no used unit declares, that nothing the program calls is in, that has no archive, or whose archive can't be linked; or, built for Windows, a library that isn't a DLL (§10.1) |
 | `E0820` | an `embed` constant that can't be made: its file can't be read or isn't UTF-8 for a `String`, its type isn't `String` or `List[Byte]`, or a constant without a value that has no `embed`, or `embed` on one with a value (§5.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
