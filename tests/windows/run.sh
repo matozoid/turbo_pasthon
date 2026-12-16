@@ -14,3 +14,9 @@ run ./filestest.exe; echo "exit $?"
 run ./clocks.exe; echo "exit $?"
 run ./zones.exe; echo "exit $?"
 run ./wait.exe; echo "exit $?"
+# The compiler on Windows: a program built and run, and the compiler built by itself,
+# which must be the compiler that Linux built for Windows, byte for byte.
+run ./pst.exe build Hello.pst 2>/dev/null; echo "build exit $?"
+run ./Hello.exe x; echo "exit $?"
+run ./pst.exe release compiler/Pst.pst -o pst2.exe; echo "self build exit $?"
+cmp pst.exe pst2.exe && echo "pst.exe builds itself"

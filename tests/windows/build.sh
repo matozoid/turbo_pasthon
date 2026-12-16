@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds the programs of tests/cases/build.windows for Windows into directory $1, for
-# the CI job that runs them on Windows itself (#34, step 5): run.sh runs them there.
+# Builds the programs of tests/cases/build.windows and the compiler for Windows into
+# directory $1, for the CI job that runs them on Windows itself (#34, step 5): run.sh
+# runs them there.
 set -e
 out=$1
 mkdir -p "$out"
@@ -9,4 +10,11 @@ cases=$here/../cases/build.windows
 for p in Hello Ext Deep Std Child Proc FilesTest Clocks Zones Wait; do
     build/pst build "$cases/$p.pst" --target windows -o "$out/$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
 done
+# The compiler for Windows, with what it needs beside it, and its own source to build.
+build/pst release compiler/Pst.pst --target windows -o "$out/pst.exe"
+rm -rf "$out/units" "$out/lib" "$out/compiler"
+cp -RL build/units "$out/units"
+cp -RL lib "$out/lib"
+cp -R compiler "$out/compiler"
+cp "$cases/Hello.pst" "$out/"
 cp "$here/run.sh" "$here/expected.out" "$out/"

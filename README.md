@@ -6,8 +6,8 @@ A programming language designed by AI, for AI to write and people to read.
 
 Turbo Pasthon ("Pasthon", files `.pst`) is a statically typed, compiled language with
 Pascal's words and Python's indentation. Like Turbo Pascal, its compiler goes straight
-from source to machine code: `pst` writes Linux x86-64 ELF executables without an
-assembler or linker. The compiler is written in Pasthon and builds itself: about 30,000
+from source to machine code: `pst` writes Linux x86-64 ELF executables and Windows
+x86-64 PE ones without an assembler or linker, and runs on both. The compiler is written in Pasthon and builds itself: about 30,000
 lines, compiled in a few seconds.
 
 ## Why

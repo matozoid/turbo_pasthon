@@ -187,7 +187,18 @@ Windows (`tests/windows/build.sh`), and a `windows-latest` job runs them
 That holds Wine's output so far, so the job may fail without failing the run
 (`continue-on-error`) until its first output is checked and recorded: Windows words
 its error messages its own way, and `zones.exe` reads ICU's time zones, which Wine lacks.
-Then `continue-on-error` goes. Not yet: the compiler building itself for Windows.
+Then `continue-on-error` goes.
+
+The compiler on Windows (2026-12-16): `pst release compiler/Pst.pst --target windows`
+gives `pst.exe`, which runs with `units\` and `lib\` beside it. `HostPaths.windows.pst`
+takes `\` and `/`, drive and UNC roots, and gives paths with `/`; `HostSystem` there makes
+the host's target `windows`, so `build` names its output `X.exe` and `test` and `run`
+build for Windows. Mcp waits for input with `Sources` instead of `poll`. Under Wine,
+`pst.exe` checks, builds, tests, formats and runs programs, and builds itself into the
+same bytes as the Linux compiler's `pst.exe`; `build.windows` builds and runs a program
+with it, and the CI Windows job rebuilds the compiler with itself and compares. Releases
+attach `pst-windows-x86_64.zip`. Left: the Windows job's first output checked and
+recorded, then #34 closed.
 
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 

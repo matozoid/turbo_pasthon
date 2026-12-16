@@ -379,9 +379,12 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   The compiler builds for `linux` and, being ported (#34), `windows`: a PE32+ executable
   (`.exe`) that calls C with Windows' calling convention and runs on the C runtime UCRT
   (`ucrtbase.dll`), with the command line in UTF-8 and the standard files in binary mode,
-  so `\n` is written as it is. The standard units' Windows platform files are still to
-  come, so only programs whose units call no C yet build for it. `pst build --target
-  macos` checks the program and then fails. Not yet: architecture variants
+  so `\n` is written as it is, and to a console as UTF-16. The standard units have
+  Windows platform files where they call C; a library that wraps a Linux C library
+  doesn't build for Windows (E0818). The compiler runs on Windows too, where the host's
+  target is `windows`: `pst.exe` with `units\` and `lib\` beside it, as on Linux; it
+  takes paths with `\` or `/` and a drive or UNC root. `pst build --target macos` checks
+  the program and then fails. Not yet: architecture variants
   (`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
   signatures, and renaming a name in all of them at once.
 - Using a name that `X` declares but doesn't export is `E0109`.
@@ -2140,7 +2143,7 @@ library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 
 | Command | Purpose |
 |---|---|
-| `pst build Main.pst [-o out] [--target T]` | compile a debug build, an ELF executable (a PE one for Windows), for working on the program (§15.2) |
+| `pst build Main.pst [-o out] [--target T]` | compile a debug build, an ELF executable (a PE one for Windows), for working on the program (§15.2); without `-o` it is named after the file, `Main` (`Main.exe` for Windows) |
 | `pst release Main.pst [-o out] [--target T] [--profile]` | compile a release build, the one to hand out and to measure (§15.2) |
 | `pst run Main.pst [-- args]` | make a debug build in a temp dir and run it |
 | `pst test PATH [-r] [--filter text] [--timeout seconds] [--release]` | run `test` blocks (§13) |

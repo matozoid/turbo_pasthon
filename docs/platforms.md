@@ -1,8 +1,8 @@
 # Platforms and the standard units
 
 Which std units every platform Pasthon may target can have, which only some can, and
-the rule that decides (#71). Today only Linux x86-64 with glibc is built (#34); this
-is the map for the next targets, so that std doesn't grow more Linux into its API.
+the rule that decides (#71). Linux x86-64 with glibc and Windows x86-64 are built
+(#34); this is the map for the next targets, so that std doesn't grow more Linux into its API.
 
 Facts marked *(check)* are from memory and not yet tried on the platform; check them
 when that target is started.
