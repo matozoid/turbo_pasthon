@@ -4,7 +4,7 @@ unit Processes
   for it; `openUrl` hands an address to the program Windows opens it with, through
   `ShellExecuteW`. }
 
-uses C, Strings, Win32
+uses C, Strings, Win32, Paths
 
 const
     { From `winbase.h`, `winnt.h`, `fileapi.h`, `winerror.h` and `objbase.h`. }
@@ -114,12 +114,12 @@ external "ole32.dll"
 { Runs the executable at `path` with arguments `args` and waits for it to finish. The
   result is its exit code, from 0 to 4294967295 (an exception that ended it shows as its
   NTSTATUS code, such as 3221225477 for 0xC0000005). `path` gets `.exe` when it has no
-  extension, and one without `\` or `/` is looked for as `CreateProcessW` looks: in the
+  extension, and one name without a root is looked for as `CreateProcessW` looks: in the
   directory of the running program, the current directory, the system directories, then
-  `%PATH%`; so `run("cmd", ["/c", "dir"])` works. A batch file runs through `cmd /c`. If
-  the program can't be started, the result is 127, as on Linux. The arguments reach the
-  program as given when it splits its command line by Microsoft's rules, as
-  `CommandLineToArgvW` and the C runtime do. With `output`, the program's standard output
+  `%PATH%`; so `run(path("cmd"), ["/c", "dir"])` works. A batch file runs through
+  `cmd /c`. If the program can't be started, the result is 127, as on Linux. The
+  arguments reach the program as given when it splits its command line by Microsoft's
+  rules, as `CommandLineToArgvW` and the C runtime do. With `output`, the program's standard output
   goes to that file, created or emptied, and so does its standard error unless `errors`
   names another file for it. With `input`, the program reads that file as its standard
   input. `NUL` is the null device, and so is `/dev/null`. With `dir`, it runs in that
@@ -127,16 +127,24 @@ external "ole32.dll"
   With `timeout`, in milliseconds, the program is ended with `TerminateProcess` if it is
   still running then, and the result is -14, as for a program ended by SIGALRM on Linux. }
 export function run(
-    path: String,
+    path: Path,
     args: List[String],
-    output: String := "",
-    errors: String := "",
-    input: String := "",
-    dir: String := "",
+    output: Option[Path] := None,
+    errors: Option[Path] := None,
+    input: Option[Path] := None,
+    dir: Option[Path] := None,
     timeout: Integer := 0,
 ): Result[Integer, String]
     requires timeout >= 0
-    return launch(path, args, files: [output, errors, input, dir], timeout: timeout)
+    let files := for f in [output, errors, input, dir] do fileName(f)
+    return launch(toString(path), args, files: files, timeout: timeout)
+
+{ The text of `file` for `launch`: `NUL` for `/dev/null` (`\dev\null` on Windows), and
+  empty without a file. }
+function fileName(file: Option[Path]): String
+    if file is Some(p) then
+        return if p = path("/dev/null") then "NUL" else toString(p)
+    return ""
 
 { `arg` as Microsoft's rules for C command lines read it back ("Parsing C command-line
   arguments"): as it is, if it is not empty and holds no space, tab, newline, vertical tab
@@ -179,9 +187,8 @@ function commandLine(path: String, args: List[String]): String
 { `name` opened as a handle the child inherits, for reading or for writing (created or
   emptied), or null if it can't be. }
 unsafe function openInherited(name: String, writing: Boolean): Pointer
-    let file := if name = "/dev/null" then "NUL" else name
     var security := SecurityAttributes(length: 24, descriptor: cast[Pointer](0), inheritHandle: 1)
-    let w := toWide(file)
+    let w := toWide(name)
     let access := if writing then GenericWrite else GenericRead
     let disposition := if writing then CreateAlways else OpenExisting
     let h := createFileW(

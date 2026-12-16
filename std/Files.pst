@@ -3,7 +3,7 @@ unit Files
 { Files and directories, on libc: reading and writing files, and listing, making and
   removing directories. }
 
-uses C, Strings, LibC, Time
+uses C, Strings, LibC, Time, Paths
 
 type
     { An open file. Closed automatically when the last reference goes away. }
@@ -50,29 +50,29 @@ procedure destroy(var f: File)
 unsafe function lastError(): String
     return fromCString(strerror(deref(errnoLocation())))
 
-unsafe function openWith(path: String, flags: Integer, mode: Integer): Result[ref File, String]
-    let fd := cOpen(toCString(path), CInt(flags + CloseOnExec), CInt(mode))
+unsafe function openWith(path: Path, flags: Integer, mode: Integer): Result[ref File, String]
+    let fd := cOpen(toCString(toString(path)), CInt(flags + CloseOnExec), CInt(mode))
     if fd < 0 then
         return Err("{path}: {lastError()}")
     return Ok(new(File(fd: Integer(fd))))
 
 { Opens the file at `path` for reading. }
-export function open(path: String): Result[ref File, String]
+export function open(path: Path): Result[ref File, String]
     return openWith(path, ReadOnly, mode: 0)
 
 { Creates the file at `path` for writing, or empties it if it exists. A new file gets the
   permissions `mode` (less the process's umask): `$1ED` (octal 755) for an executable. }
-export function create(path: String, mode: Integer := $1A4): Result[ref File, String]
+export function create(path: Path, mode: Integer := $1A4): Result[ref File, String]
     return openWith(path, WriteOnly + Create + Truncate, mode: mode)
 
 { Opens the file at `path` to write at its end, creating it if it doesn't exist: every
   write goes to the end, wherever `seek` put the position. }
-export function openToAppend(path: String, mode: Integer := $1A4): Result[ref File, String]
+export function openToAppend(path: Path, mode: Integer := $1A4): Result[ref File, String]
     return openWith(path, WriteOnly + Create + Append, mode: mode)
 
 { Opens the file at `path` to write, creating it if it doesn't exist but keeping what it
   holds, at position 0: `seek` to where writing goes on. }
-export function openToWrite(path: String, mode: Integer := $1A4): Result[ref File, String]
+export function openToWrite(path: Path, mode: Integer := $1A4): Result[ref File, String]
     return openWith(path, WriteOnly + Create, mode: mode)
 
 { Moves the position in `f`, where the next read or write starts, to `position` bytes
@@ -238,26 +238,26 @@ export function write(var f: ref File, data: List[Byte]): Result[Done, String]
     return Ok(Done)
 
 { The current working directory. }
-export unsafe function currentDir(): String
+export unsafe function currentDir(): Path
     let p := getcwd(cast[Pointer](0), CSize(0))
     if isNull(p) then
-        return "."
+        return path(".")
     let dir := fromCString(p)
     free(cast[Pointer](p))
-    return dir
+    return path(dir)
 
 { The absolute path of `path`, with symbolic links, `.` and `..` resolved. }
-export unsafe function realPath(path: String): Result[String, String]
+export unsafe function realPath(path: Path): Result[Path, String]
     { A buffer of PATH_MAX bytes: the unversioned symbol is glibc's first `realpath`,
       which doesn't allocate one. }
     let buf := malloc(CSize(4096))
-    if isNull(realpath(toCString(path), buf)) then
+    if isNull(realpath(toCString(toString(path)), buf)) then
         let message := "{path}: {lastError()}"
         free(buf)
         return Err(message)
     let real := fromCString(cast[CString](buf))
     free(buf)
-    return Ok(real)
+    return Ok(Paths.path(real))
 
 { A `Stat` to be filled in. }
 function emptyStat(): Stat
@@ -283,17 +283,17 @@ function emptyStat(): Stat
     )
 
 { The file type bits of `path` (following symbolic links), or -1 if it doesn't exist. }
-unsafe function fileType(path: String): Integer
+unsafe function fileType(path: Path): Integer
     var st := emptyStat()
-    if cStat(toCString(path), addr(var st)) <> 0 then
+    if cStat(toCString(toString(path)), addr(var st)) <> 0 then
         return -1
     return Integer(st.w3 and $F000)
 
 { What `fileInfo` gives: what the entry is, its size in bytes, and when its contents last
   changed. }
-export unsafe function fileInfo(path: String): Result[FileInfo, String]
+export unsafe function fileInfo(path: Path): Result[FileInfo, String]
     var st := emptyStat()
-    if cLstat(toCString(path), addr(var st)) <> 0 then
+    if cLstat(toCString(toString(path)), addr(var st)) <> 0 then
         return Err("{path}: {lastError()}")
     let kind := case Integer(st.w3 and $F000) of
         $8000: FileKind.RegularFile
@@ -308,17 +308,17 @@ export unsafe function fileInfo(path: String): Result[FileInfo, String]
     ))
 
 { Whether `path` names a regular file (following symbolic links). }
-export function isFile(path: String): Boolean
+export function isFile(path: Path): Boolean
     return fileType(path) = $8000
 
 { Whether `path` names a directory (following symbolic links). }
-export function isDir(path: String): Boolean
+export function isDir(path: Path): Boolean
     return fileType(path) = $4000
 
 { The names of the entries of directory `path`, without `.` and `..`, in no particular
   order. }
-export unsafe function listDir(path: String): Result[List[String], String]
-    let dir := opendir(toCString(path))
+export unsafe function listDir(path: Path): Result[List[String], String]
+    let dir := opendir(toCString(toString(path)))
     if isNull(dir) then
         return Err("{path}: {lastError()}")
     var names: List[String] := []
@@ -334,48 +334,45 @@ export unsafe function listDir(path: String): Result[List[String], String]
 
 { Creates a new directory, readable only by the user, under `TMPDIR` (or `/tmp`) and
   returns its path. }
-export unsafe function tempDir(): Result[String, String]
-    var base := "/tmp"
+export unsafe function tempDir(): Result[Path, String]
+    var base := path("/tmp")
     let p := getenv(toCString("TMPDIR"))
     if not isNull(p) and fromCString(p) <> "" then
-        base := fromCString(p)
-    let template := strdup(toCString("{base}/pst-XXXXXX"))
+        base := path(fromCString(p))
+    let template := strdup(toCString(toString(resolved(base, rest: "pst-XXXXXX"))))
     if isNull(mkdtemp(template)) then
         let message := "{base}: {lastError()}"
         free(cast[Pointer](template))
         return Err(message)
     let dir := fromCString(template)
     free(cast[Pointer](template))
-    return Ok(dir)
+    return Ok(path(dir))
 
 { Makes `path` the current directory. }
-export unsafe function changeDir(path: String): Result[Integer, String]
-    if chdir(toCString(path)) <> 0 then
+export unsafe function changeDir(path: Path): Result[Integer, String]
+    if chdir(toCString(toString(path))) <> 0 then
         return Err("{path}: {lastError()}")
     return Ok(0)
 
 { Deletes the file at `path`. }
-export unsafe function removeFile(path: String): Result[Integer, String]
-    if unlink(toCString(path)) <> 0 then
+export unsafe function removeFile(path: Path): Result[Integer, String]
+    if unlink(toCString(toString(path))) <> 0 then
         return Err("{path}: {lastError()}")
     return Ok(0)
 
 { Creates the directory `path`, with permissions `mode` less the umask. }
-export unsafe function makeDir(path: String, mode: Integer := $1ED): Result[Integer, String]
-    if mkdir(toCString(path), CInt(mode)) <> 0 then
+export unsafe function makeDir(path: Path, mode: Integer := $1ED): Result[Integer, String]
+    if mkdir(toCString(toString(path)), CInt(mode)) <> 0 then
         return Err("{path}: {lastError()}")
     return Ok(0)
 
 { Creates the directory `path` and every missing directory above it, each with
   permissions `mode` less the umask. One that exists already is fine. }
-export unsafe function makeDirs(path: String, mode: Integer := $1ED): Result[Done, String]
-    let parts := split(path, separator: "/")
-    var at := if length(parts) > 0 and parts[0] = "" then "/" else ""
-    for part in parts do
-        if part = "" then
-            continue
-        at := if at = "" or at = "/" then "{at}{part}" else "{at}/{part}"
-        if mkdir(toCString(at), CInt(mode)) <> 0 then
+export unsafe function makeDirs(path: Path, mode: Integer := $1ED): Result[Done, String]
+    var at := Paths.path(root(path))
+    for name in names(path) do
+        at := resolved(at, rest: name)
+        if mkdir(toCString(toString(at)), CInt(mode)) <> 0 then
             if Integer(deref(errnoLocation())) <> EExist or not isDir(at) then
                 return Err("{at}: {lastError()}")
     return Ok(Done)
@@ -383,8 +380,8 @@ export unsafe function makeDirs(path: String, mode: Integer := $1ED): Result[Don
 { Gives the file or directory at `path` the name `newPath`, replacing a file there. The
   change is atomic: another process sees either name, never neither. Both must be on one
   file system. }
-export unsafe function rename(path: String, newPath: String): Result[Done, String]
-    if cRename(toCString(path), new: toCString(newPath)) <> 0 then
+export unsafe function rename(path: Path, newPath: Path): Result[Done, String]
+    if cRename(toCString(toString(path)), new: toCString(toString(newPath))) <> 0 then
         if Integer(deref(errnoLocation())) = EXDev then
             return Err("{path}: not on the same file system as {newPath}")
         return Err("{path}: {lastError()}")
@@ -392,14 +389,14 @@ export unsafe function rename(path: String, newPath: String): Result[Done, Strin
 
 { Sets the permission bits of `path` (`chmod`): `$180` (octal 600) for a file only its
   owner may read and write, `$1C0` (octal 700) for such a directory. }
-export unsafe function setPermissions(path: String, mode: Integer): Result[Done, String]
-    if chmod(toCString(path), CUInt(mode)) <> 0 then
+export unsafe function setPermissions(path: Path, mode: Integer): Result[Done, String]
+    if chmod(toCString(toString(path)), CUInt(mode)) <> 0 then
         return Err("{path}: {lastError()}")
     return Ok(Done)
 
 { Copies the file at `path` to `newPath`, replacing a file there, with the same
   permissions. }
-export unsafe function copyFile(path: String, newPath: String): Result[Done, String]
+export unsafe function copyFile(path: Path, newPath: Path): Result[Done, String]
     let source := try open(path)
     let info := try fileInfo(path)
     let target := try create(newPath, mode: info.permissions)
@@ -419,30 +416,31 @@ export unsafe function copyFile(path: String, newPath: String): Result[Done, Str
 
 { Deletes `path` and, if it is a directory, all it holds. A symbolic link is deleted, not
   what it points to. }
-export unsafe function removeTree(path: String): Result[Done, String]
+export unsafe function removeTree(path: Path): Result[Done, String]
     let info := try fileInfo(path)
     if info.kind = FileKind.Directory then
         for name in try listDir(path) do
-            _ := try removeTree("{path}/{name}")
+            _ := try removeTree(resolved(path, rest: name))
         _ := try removeDir(path)
     else
         _ := try removeFile(path)
     return Ok(Done)
 
 { Deletes the empty directory at `path`. }
-export unsafe function removeDir(path: String): Result[Integer, String]
-    if rmdir(toCString(path)) <> 0 then
+export unsafe function removeDir(path: Path): Result[Integer, String]
+    if rmdir(toCString(toString(path))) <> 0 then
         return Err("{path}: {lastError()}")
     return Ok(0)
 
 test "directories"
     let dir := tempDir().get()
     assert isDir(dir) and not isFile(dir)
-    assert realPath("{dir}/.").get() = realPath(dir).get()
-    assert makeDir("{dir}/sub").isOk()
-    assert makeDir("{dir}/sub").isErr()
+    let sub := resolved(dir, rest: "sub")
+    assert makeDir(sub).isOk()
+    assert realPath(resolved(sub, rest: "..")).get() = realPath(dir).get()
+    assert makeDir(sub).isErr()
     assert listDir(dir).get() = ["sub"]
-    assert removeDir("{dir}/sub").isOk()
+    assert removeDir(sub).isOk()
     assert length(listDir(dir).get()) = 0
     assert removeDir(dir).isOk()
     assert not isDir(dir)
@@ -466,60 +464,64 @@ unsafe function inFours(f: ref File): Pair[List[Integer], List[Byte]]
 
 test "file info"
     let dir := tempDir().get()
-    let path := "{dir}/five"
-    let f := create(path).get()
+    let five := resolved(dir, rest: "five")
+    let f := create(five).get()
     assert writeAll(f, text: "hello").isOk() and close(f).isOk()
-    let info := fileInfo(path).get()
+    let info := fileInfo(five).get()
     assert info.kind = FileKind.RegularFile and info.size = 5
     assert epochSecond(info.modified) > 1_700_000_000
     assert fileInfo(dir).get().kind = FileKind.Directory
-    assert fileInfo("/proc/self").get().kind = FileKind.SymbolicLink
-    assert fileInfo("/dev/null").get().kind = FileKind.Other
-    assert inFours(open(path).get()) = Pair(first: [4, 1, 0], second: bytes("hello"))
-    assert removeFile(path).isOk() and removeDir(dir).isOk()
-    case fileInfo(path) of
+    assert fileInfo(path("/proc/self")).get().kind = FileKind.SymbolicLink
+    assert fileInfo(path("/dev/null")).get().kind = FileKind.Other
+    assert inFours(open(five).get()) = Pair(first: [4, 1, 0], second: bytes("hello"))
+    assert removeFile(five).isOk() and removeDir(dir).isOk()
+    case fileInfo(five) of
         Ok(_): assert false
-        Err(e): assert e = "{path}: No such file or directory"
+        Err(e): assert e = "{five}: No such file or directory"
 
 test "the current directory"
-    assert currentDir() <> ""
+    assert isAbsolute(currentDir())
 
 test "renaming, permissions and trees"
     let dir := tempDir().get()
-    assert makeDirs("{dir}/a/b/c", mode: $1C0).isOk() and isDir("{dir}/a/b/c")
-    assert makeDirs("{dir}/a/b").isOk()
-    assert fileInfo("{dir}/a").get().permissions = $1C0
-    let part := "{dir}/a/b/c/x.part"
+    let a := resolved(dir, rest: "a")
+    let c := resolved(dir, rest: "a/b/c")
+    assert makeDirs(c, mode: $1C0).isOk() and isDir(c)
+    assert makeDirs(resolved(dir, rest: "a/b")).isOk()
+    assert fileInfo(a).get().permissions = $1C0
+    let part := resolved(c, rest: "x.part")
     let f := create(part).get()
     assert writeAll(f, text: "hello").isOk() and close(f).isOk()
-    assert makeDirs("{part}/d").isErr()
+    assert makeDirs(resolved(part, rest: "d")).isErr()
     assert setPermissions(part, mode: $180).isOk()
     assert fileInfo(part).get().permissions = $180
-    assert copyFile(part, newPath: "{dir}/copy").isOk()
-    assert fileInfo("{dir}/copy").get().permissions = $180
-    assert readAll(open("{dir}/copy").get()).get() = "hello"
-    assert rename(part, newPath: "{dir}/x").isOk() and not isFile(part)
-    assert readAll(open("{dir}/x").get()).get() = "hello"
-    assert rename(part, newPath: "{dir}/y").isErr()
-    assert removeTree("{dir}/a").isOk() and not isDir("{dir}/a")
+    let copy := resolved(dir, rest: "copy")
+    assert copyFile(part, newPath: copy).isOk()
+    assert fileInfo(copy).get().permissions = $180
+    assert readAll(open(copy).get()).get() = "hello"
+    let x := resolved(dir, rest: "x")
+    assert rename(part, newPath: x).isOk() and not isFile(part)
+    assert readAll(open(x).get()).get() = "hello"
+    assert rename(part, newPath: resolved(dir, rest: "y")).isErr()
+    assert removeTree(a).isOk() and not isDir(a)
     assert removeTree(dir).isOk() and not isDir(dir)
 
 test "writing at a place, and locks"
     let dir := tempDir().get()
-    let path := "{dir}/f"
-    let w := openToWrite(path).get()
+    let file := resolved(dir, rest: "f")
+    let w := openToWrite(file).get()
     assert writeAll(w, text: "hello world").isOk()
     assert position(w).get() = 11
     assert seek(w, position: 6).isOk() and writeAll(w, text: "there").isOk()
     assert truncate(w, size: 8).isOk() and sync(w).isOk() and close(w).isOk()
-    assert readAll(open(path).get()).get() = "hello th"
-    let a := openToAppend(path).get()
+    assert readAll(open(file).get()).get() = "hello th"
+    let a := openToAppend(file).get()
     assert seek(a, position: 0).isOk() and writeAll(a, text: "!").isOk() and close(a).isOk()
-    assert readAll(open(path).get()).get() = "hello th!"
-    let w2 := openToWrite(path).get()
-    assert readAll(open(path).get()).get() = "hello th!"
-    let one := open(path).get()
-    let two := open(path).get()
+    assert readAll(open(file).get()).get() = "hello th!"
+    let w2 := openToWrite(file).get()
+    assert readAll(open(file).get()).get() = "hello th!"
+    let one := open(file).get()
+    let two := open(file).get()
     assert tryLock(one).get() and not tryLock(two).get()
     assert unlock(one).isOk() and tryLock(two).get()
     assert close(two).isOk() and tryLock(one).get()
@@ -528,16 +530,16 @@ test "writing at a place, and locks"
 
 test "a file read and written in pieces"
     let dir := tempDir().get()
-    let path := "{dir}/f"
-    var out := create(path).get()
+    let file := resolved(dir, rest: "f")
+    var out := create(file).get()
     assert write(var out, bytes("hello ")).isOk() and write(var out, bytes("world")).isOk()
     assert write(var out, []).isOk() and close(out).isOk()
-    var f := open(path).get()
+    var f := open(file).get()
     var piece: List[Byte] := [9, 9, 9, 9, 9, 9, 9, 9]
     assert read(var f, var piece, max: 4) = Ok(4) and piece = bytes("hell")
     assert read(var f, var piece, max: 100) = Ok(7) and piece = bytes("o world")
     assert read(var f, var piece, max: 100) = Ok(0) and piece = []
     assert write(var f, [1]).isErr()
-    var w := openToAppend(path).get()
+    var w := openToAppend(file).get()
     assert read(var w, var piece, max: 1).isErr()
     assert removeTree(dir).isOk()

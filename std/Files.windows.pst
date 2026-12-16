@@ -2,12 +2,11 @@ unit Files
 
 { Files and directories on Windows (#34), on `kernel32.dll`'s file functions with UTF-16
   paths: the routines of `Files.pst`, which say what each does; where Windows differs,
-  their comments here say how. Paths are Windows paths (`Paths`), with `\` or `/`.
-  Every file is opened sharing reading, writing and deleting with other handles, as a
-  POSIX file is: another process can read, write, rename or delete a file this one has
-  open. Handles aren't inherited by the programs a program starts. Errors read as
-  `Files.pst`'s do, "path: message", with Windows' message for the error
-  (`FormatMessageW`). }
+  their comments here say how. A `Path` reaches Windows as its text, with `\`. Every
+  file is opened sharing reading, writing and deleting with other handles, as a POSIX
+  file is: another process can read, write, rename or delete a file this one has open.
+  Handles aren't inherited by the programs a program starts. Errors read as `Files.pst`'s
+  do, "path: message", with Windows' message for the error (`FormatMessageW`). }
 
 uses C, Strings, LibC, Time, Win32, Paths
 
@@ -227,8 +226,8 @@ unsafe function lastError(): String
     return lastErrorMessage()
 
 { `CreateFileW` on `path`, sharing everything: the handle, or `InvalidHandle`. }
-unsafe function openHandle(path: String, access: Integer, disposition: Integer, flags: Integer): Integer
-    let w := toWide(path)
+unsafe function openHandle(path: Path, access: Integer, disposition: Integer, flags: Integer): Integer
+    let w := toWide(toString(path))
     let h := createFileW(
         w,
         CUInt(access),
@@ -245,20 +244,20 @@ unsafe function openHandle(path: String, access: Integer, disposition: Integer, 
 function attributesFor(mode: Integer): Integer
     return if (mode and $80) = 0 then AttributeReadOnly else AttributeNormal
 
-unsafe function openWith(path: String, access: Integer, disposition: Integer, mode: Integer): Result[ref File, String]
+unsafe function openWith(path: Path, access: Integer, disposition: Integer, mode: Integer): Result[ref File, String]
     let h := openHandle(path, access, disposition: disposition, flags: attributesFor(mode))
     if h = InvalidHandle then
         return Err("{path}: {lastError()}")
     return Ok(new(File(handle: h)))
 
 { Opens the file at `path` for reading. }
-export function open(path: String): Result[ref File, String]
+export function open(path: Path): Result[ref File, String]
     return openWith(path, GenericRead, disposition: OpenExisting, mode: 0)
 
 { Creates the file at `path` for writing, or empties it if it exists. Windows has no
   permission bits: a new file is read-only if `mode` lacks the owner's write bit (`$80`),
   and the handle can still write it. }
-export function create(path: String, mode: Integer := $1A4): Result[ref File, String]
+export function create(path: Path, mode: Integer := $1A4): Result[ref File, String]
     let f := try openWith(path, GenericWrite, disposition: OpenAlways, mode: mode)
     if truncate(f, size: 0) is Err(e) then
         return Err("{path}: {e}")
@@ -268,13 +267,13 @@ export function create(path: String, mode: Integer := $1A4): Result[ref File, St
   write goes to the end, wherever `seek` put the position. The handle has Windows'
   append access only (`FILE_APPEND_DATA` without `FILE_WRITE_DATA`), which is what keeps
   every write at the end; `truncate` makes the file shorter through another handle. }
-export function openToAppend(path: String, mode: Integer := $1A4): Result[ref File, String]
+export function openToAppend(path: Path, mode: Integer := $1A4): Result[ref File, String]
     let access := FileAppendData + FileReadAttributes + FileWriteAttributes + Synchronize
     return openWith(path, access, disposition: OpenAlways, mode: mode)
 
 { Opens the file at `path` to write, creating it if it doesn't exist but keeping what it
   holds, at position 0: `seek` to where writing goes on. }
-export function openToWrite(path: String, mode: Integer := $1A4): Result[ref File, String]
+export function openToWrite(path: Path, mode: Integer := $1A4): Result[ref File, String]
     return openWith(path, GenericWrite, disposition: OpenAlways, mode: mode)
 
 { Moves the position in `f`, where the next read or write starts, to `position` bytes
@@ -497,29 +496,29 @@ export function write(var f: ref File, data: List[Byte]): Result[Done, String]
     return Ok(Done)
 
 { The current working directory (`GetCurrentDirectoryW`). }
-export unsafe function currentDir(): String
+export unsafe function currentDir(): Path
     let size := getCurrentDirectoryW(0, buf: cast[Ptr[UInt16]](0))
     if size = 0 then
-        return "."
+        return path(".")
     let buf := cast[Ptr[UInt16]](malloc(CSize(2 * size)))
     let n := getCurrentDirectoryW(size, buf: buf)
     let dir := fromWide(buf, count: Integer(n))
     free(cast[Pointer](buf))
-    return dir
+    return path(dir)
 
-{ `path` without the `\\?\` that `GetFinalPathNameByHandleW` puts before it: `C:\x` for
+{ `text` without the `\\?\` that `GetFinalPathNameByHandleW` puts before it: `C:\x` for
   `\\?\C:\x`, `\\server\share` for `\\?\UNC\server\share`. }
-function withoutDevicePrefix(path: String): String
-    if startsWith(path, prefix: "\\\\?\\UNC\\") then
-        return "\\\\{slice(path, 8, byteLength(path))}"
-    if startsWith(path, prefix: "\\\\?\\") and byteLength(path) >= 6 and slice(path, 5, 6) = ":" then
-        return slice(path, 4, byteLength(path))
-    return path
+function withoutDevicePrefix(text: String): String
+    if startsWith(text, prefix: "\\\\?\\UNC\\") then
+        return "\\\\{slice(text, 8, byteLength(text))}"
+    if startsWith(text, prefix: "\\\\?\\") and byteLength(text) >= 6 and slice(text, 5, 6) = ":" then
+        return slice(text, 4, byteLength(text))
+    return text
 
 { The absolute path of `path`, with symbolic links, `.` and `..` resolved: Windows' own
   path of the file (`GetFinalPathNameByHandleW`), with each name as the file system
   writes it. The file must exist. }
-export unsafe function realPath(path: String): Result[String, String]
+export unsafe function realPath(path: Path): Result[Path, String]
     let h := openHandle(path, FileReadAttributes, disposition: OpenExisting, flags: BackupSemantics)
     if h = InvalidHandle then
         return Err("{path}: {lastError()}")
@@ -536,11 +535,11 @@ export unsafe function realPath(path: String): Result[String, String]
     _ := closeHandle(cast[Pointer](h))
     if n = 0 then
         return Err("{path}: {message}")
-    return Ok(withoutDevicePrefix(real))
+    return Ok(Paths.path(withoutDevicePrefix(real)))
 
 { What a handle on `path` says of it, following a link if `follow`, else the link
   itself. }
-unsafe function entryOf(path: String, follow: Boolean): Result[Entry, String]
+unsafe function entryOf(path: Path, follow: Boolean): Result[Entry, String]
     let flags := if follow then BackupSemantics else BackupSemantics + OpenReparsePoint
     let h := openHandle(path, FileReadAttributes, disposition: OpenExisting, flags: flags)
     if h = InvalidHandle then
@@ -590,7 +589,7 @@ unsafe function entryOf(path: String, follow: Boolean): Result[Entry, String]
   (octal 444) for a read-only file and `$1A4` (octal 644, `create`'s) for another. A
   directory's are `$1ED` (octal 755, `makeDir`'s): Windows doesn't honor the attribute on
   directories. }
-export unsafe function fileInfo(path: String): Result[FileInfo, String]
+export unsafe function fileInfo(path: Path): Result[FileInfo, String]
     let e := try entryOf(path, follow: false)
     if e.attributes < 0 then
         return Ok(FileInfo(kind: FileKind.Other, size: 0, modified: ofEpochSecond(0), permissions: $1A4))
@@ -608,23 +607,23 @@ export unsafe function fileInfo(path: String): Result[FileInfo, String]
     ))
 
 { Whether `path` names a regular file (following symbolic links). }
-export function isFile(path: String): Boolean
+export function isFile(path: Path): Boolean
     if entryOf(path, follow: true) is Ok(e) then
         return e.attributes >= 0 and (e.attributes and AttributeDirectory) = 0
     return false
 
 { Whether `path` names a directory (following symbolic links). }
-export function isDir(path: String): Boolean
+export function isDir(path: Path): Boolean
     if entryOf(path, follow: true) is Ok(e) then
         return e.attributes >= 0 and (e.attributes and AttributeDirectory) <> 0
     return false
 
 { The names of the entries of directory `path`, without `.` and `..`, in no particular
   order (`FindFirstFileW`). }
-export unsafe function listDir(path: String): Result[List[String], String]
+export unsafe function listDir(path: Path): Result[List[String], String]
     let data := malloc(CSize(FindDataSize))
     defer free(data)
-    let w := toWide(joinPath(path, rest: "*"))
+    let w := toWide(toString(resolved(path, rest: "*")))
     let find := findFirstFileW(w, data: data)
     release(w)
     var names: List[String] := []
@@ -644,11 +643,11 @@ export unsafe function listDir(path: String): Result[List[String], String]
 { Creates a new directory under the user's directory for temporary files
   (`GetTempPathW`: `TMP`, `TEMP` or the profile's) and returns its path. Windows makes
   that directory readable only by the user, and a new directory gets its access. }
-export unsafe function tempDir(): Result[String, String]
+export unsafe function tempDir(): Result[Path, String]
     let size := getTempPathW(0, buf: cast[Ptr[UInt16]](0))
     let wbuf := cast[Ptr[UInt16]](malloc(CSize(2 * (size + 1))))
     let n := getTempPathW(size + 1, buf: wbuf)
-    let base := fromWide(wbuf, count: Integer(n))
+    let base := path(fromWide(wbuf, count: Integer(n)))
     free(cast[Pointer](wbuf))
     if n = 0 then
         return Err("no directory for temporary files: {lastError()}")
@@ -662,8 +661,8 @@ export unsafe function tempDir(): Result[String, String]
         for i := 0 to 5 do
             let at := Integer(deref(random + i)) mod 62
             name := "{name}{slice(letters, at, at + 1)}"
-        let dir := joinPath(base, rest: name)
-        let w := toWide(dir)
+        let dir := resolved(base, rest: name)
+        let w := toWide(toString(dir))
         let made := createDirectoryW(w, security: null())
         release(w)
         if made <> 0 then
@@ -673,8 +672,8 @@ export unsafe function tempDir(): Result[String, String]
     return Err("{base}: no free name for a directory")
 
 { Makes `path` the current directory. }
-export unsafe function changeDir(path: String): Result[Integer, String]
-    let w := toWide(path)
+export unsafe function changeDir(path: Path): Result[Integer, String]
+    let w := toWide(toString(path))
     let r := setCurrentDirectoryW(w)
     release(w)
     if r = 0 then
@@ -682,15 +681,15 @@ export unsafe function changeDir(path: String): Result[Integer, String]
     return Ok(0)
 
 { `SetFileAttributesW`, keeping the last error. }
-unsafe function setAttributes(path: String, attributes: Integer): Boolean
-    let w := toWide(path)
+unsafe function setAttributes(path: Path, attributes: Integer): Boolean
+    let w := toWide(toString(path))
     let r := setFileAttributesW(w, CUInt(attributes))
     release(w)
     return r <> 0
 
 { The attributes of `path` itself (`GetFileAttributesW`), or `InvalidAttributes`. }
-unsafe function attributesOf(path: String): Integer
-    let w := toWide(path)
+unsafe function attributesOf(path: Path): Integer
+    let w := toWide(toString(path))
     let r := getFileAttributesW(w)
     release(w)
     return Integer(r)
@@ -698,8 +697,8 @@ unsafe function attributesOf(path: String): Integer
 { Deletes the file at `path`, or the symbolic link, of a file or a directory. A
   read-only file is deleted too, as on Linux, where only the directory's permissions
   matter: its read-only attribute is cleared first. }
-export unsafe function removeFile(path: String): Result[Integer, String]
-    let w := toWide(path)
+export unsafe function removeFile(path: Path): Result[Integer, String]
+    let w := toWide(toString(path))
     defer freeWide(w)
     if deleteFileW(w) <> 0 then
         return Ok(0)
@@ -719,8 +718,8 @@ export unsafe function removeFile(path: String): Result[Integer, String]
     return Err("{path}: {errorMessage(code)}")
 
 { Creates the directory `path`. Windows has no permission bits: `mode` is unused. }
-export unsafe function makeDir(path: String, mode: Integer := $1ED): Result[Integer, String]
-    let w := toWide(path)
+export unsafe function makeDir(path: Path, mode: Integer := $1ED): Result[Integer, String]
+    let w := toWide(toString(path))
     let r := createDirectoryW(w, security: null())
     release(w)
     if r = 0 then
@@ -729,13 +728,13 @@ export unsafe function makeDir(path: String, mode: Integer := $1ED): Result[Inte
 
 { Creates the directory `path` and every missing directory above it. One that exists
   already is fine. `mode` is unused, as in `makeDir`. }
-export unsafe function makeDirs(path: String, mode: Integer := $1ED): Result[Done, String]
+export unsafe function makeDirs(path: Path, mode: Integer := $1ED): Result[Done, String]
     if isDir(path) then
         return Ok(Done)
-    let parent := dirName(path)
-    if parent <> path and parent <> "." then
-        try makeDirs(parent, mode: mode)
-    let w := toWide(path)
+    let up := parent(path)
+    if up <> path and toString(up) <> "." then
+        try makeDirs(up, mode: mode)
+    let w := toWide(toString(path))
     let r := createDirectoryW(w, security: null())
     release(w)
     if r = 0 then
@@ -748,9 +747,9 @@ export unsafe function makeDirs(path: String, mode: Integer := $1ED): Result[Don
   (`MoveFileExW`). The change is atomic: another process sees either name, never neither.
   Both must be on one volume: Windows would copy the file and delete it, which isn't
   atomic. }
-export unsafe function rename(path: String, newPath: String): Result[Done, String]
-    let w := toWide(path)
-    let wNew := toWide(newPath)
+export unsafe function rename(path: Path, newPath: Path): Result[Done, String]
+    let w := toWide(toString(path))
+    let wNew := toWide(toString(newPath))
     let r := moveFileExW(w, newName: wNew, flags: ReplaceExisting)
     release(w)
     release(wNew)
@@ -763,7 +762,7 @@ export unsafe function rename(path: String, newPath: String): Result[Done, Strin
 { Windows has no permission bits: this makes the file `path` read-only if `mode` lacks
   the owner's write bit (`$80`), and writable if it has it. A directory is left as it
   is, as Windows doesn't honor the read-only attribute on directories. }
-export unsafe function setPermissions(path: String, mode: Integer): Result[Done, String]
+export unsafe function setPermissions(path: Path, mode: Integer): Result[Done, String]
     let attributes := attributesOf(path)
     if attributes = InvalidAttributes then
         return Err("{path}: {lastError()}")
@@ -777,9 +776,9 @@ export unsafe function setPermissions(path: String, mode: Integer): Result[Done,
 
 { Copies the file at `path` to `newPath`, replacing a file there (`CopyFileW`): with the
   same attributes, so read-only if it is, and the same time of the last change. }
-export unsafe function copyFile(path: String, newPath: String): Result[Done, String]
-    let w := toWide(path)
-    let wNew := toWide(newPath)
+export unsafe function copyFile(path: Path, newPath: Path): Result[Done, String]
+    let w := toWide(toString(path))
+    let wNew := toWide(toString(newPath))
     let r := copyFileW(w, newName: wNew, failIfExists: 0)
     release(w)
     release(wNew)
@@ -792,19 +791,19 @@ export unsafe function copyFile(path: String, newPath: String): Result[Done, Str
 
 { Deletes `path` and, if it is a directory, all it holds. A symbolic link is deleted, not
   what it points to. }
-export unsafe function removeTree(path: String): Result[Done, String]
+export unsafe function removeTree(path: Path): Result[Done, String]
     let info := try fileInfo(path)
     if info.kind = FileKind.Directory then
         for name in try listDir(path) do
-            _ := try removeTree(joinPath(path, rest: name))
+            _ := try removeTree(resolved(path, rest: name))
         _ := try removeDir(path)
     else
         _ := try removeFile(path)
     return Ok(Done)
 
 { Deletes the empty directory at `path`. }
-export unsafe function removeDir(path: String): Result[Integer, String]
-    let w := toWide(path)
+export unsafe function removeDir(path: Path): Result[Integer, String]
+    let w := toWide(toString(path))
     let r := removeDirectoryW(w)
     release(w)
     if r = 0 then

@@ -4,7 +4,7 @@ unit Clock
   name (`zone`), the system's zone, and zoned text with a zone name. On Linux, from libc's
   `clock_gettime` and the TZif files under `TZDIR` or `/usr/share/zoneinfo`. }
 
-uses C, Strings, LibC, Files, Env, Time
+uses C, Strings, LibC, Files, Env, Time, Paths
 
 const
     { `clock_gettime`'s clocks: the time of day, and one that only goes forward. }
@@ -30,17 +30,17 @@ export unsafe function monotonicNanos(): Integer
     return Integer(ts.sec) * 1_000_000_000 + Integer(ts.nsec)
 
 { The directory with the tzdata files: `TZDIR`, or `/usr/share/zoneinfo`. }
-function zoneDir(): String
+function zoneDir(): Path
     if env("TZDIR") is Some(d) then
         if byteLength(d) > 0 then
-            return d
-    return "/usr/share/zoneinfo"
+            return path(d)
+    return path("/usr/share/zoneinfo")
 
 { The IANA time zone `name`, such as `Europe/Amsterdam`, read from the tzdata files. }
 export unsafe function zone(name: String): Result[Zone, String]
     if byteLength(name) = 0 or startsWith(name, prefix: "/") or find(name, sub: "..").isSome() then
         return Err("invalid time zone name '{name}'")
-    return readZone("{zoneDir()}/{name}", name: name)
+    return readZone(resolved(zoneDir(), rest: name), name: name)
 
 { The system's time zone: the one `TZ` names (a tzdata name, a file, or a POSIX TZ rule),
   or else the one `/etc/localtime` links to. }
@@ -50,22 +50,24 @@ export unsafe function systemZone(): Result[Zone, String]
         tz := slice(tz, 1, stop: byteLength(tz))
     if byteLength(tz) > 0 then
         if startsWith(tz, prefix: "/") then
-            return readZone(tz, name: nameFromPath(tz))
+            return readZone(path(tz), name: nameFromPath(path(tz)))
         if zone(tz) is Ok(z) then
             return Ok(z)
         return posixZone(tz)
-    let path := getOr(realPath("/etc/localtime"), default: "/etc/localtime")
-    return readZone(path, name: nameFromPath(path))
+    let localtime := path("/etc/localtime")
+    let file := getOr(realPath(localtime), default: localtime)
+    return readZone(file, name: nameFromPath(file))
 
 { The zone name in a path under a `zoneinfo` directory, or the path itself. }
-function nameFromPath(path: String): String
-    case find(path, sub: "/zoneinfo/") of
+function nameFromPath(file: Path): String
+    let text := toString(file)
+    case find(text, sub: "/zoneinfo/") of
         Some(at):
-            return slice(path, at + 10, stop: byteLength(path))
+            return slice(text, at + 10, stop: byteLength(text))
         None:
-            return path
+            return text
 
-unsafe function readZone(path: String, name: String): Result[Zone, String]
+unsafe function readZone(path: Path, name: String): Result[Zone, String]
     let f := try open(path)
     let data := try readAllBytes(f)
     case tzif(name, data: data) of

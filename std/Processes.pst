@@ -3,7 +3,7 @@ unit Processes
 { Running other programs, on libc: `run` starts one and waits for it; `openUrl` hands an
   address to the desktop's browser. }
 
-uses C, LibC
+uses C, LibC, Paths
 
 { The message for C's `errno`. }
 unsafe function lastError(): String
@@ -18,16 +18,17 @@ unsafe function lastError(): String
   relative to the current directory, not to `dir`. With `timeout`, in milliseconds, the
   program is ended with the signal SIGALRM (14) if it is still running then. }
 export function run(
-    path: String,
+    path: Path,
     args: List[String],
-    output: String := "",
-    errors: String := "",
-    input: String := "",
-    dir: String := "",
+    output: Option[Path] := None,
+    errors: Option[Path] := None,
+    input: Option[Path] := None,
+    dir: Option[Path] := None,
     timeout: Integer := 0,
 ): Result[Integer, String]
     requires timeout >= 0
-    return launch(path, args, files: [output, errors, input, dir], timeout: timeout)
+    let files := for f in [output, errors, input, dir] do if f is Some(p) then toString(p) else ""
+    return launch(toString(path), args, files: files, timeout: timeout)
 
 { `run`, with its `output`, `errors`, `input` and `dir` in `files`, and the alarm after
   `timeout` milliseconds unless it is 0. }
@@ -98,15 +99,16 @@ unsafe function launch(
 { Opens `url` in the desktop's web browser (on Linux with `xdg-open`, which is left to run
   in the background), without waiting for it. An error only if that couldn't be started. }
 export function openUrl(url: String): Result[Integer, String]
-    let status := try run("/bin/sh", ["-c", "xdg-open \"$1\" >/dev/null 2>&1 &", "sh", url])
+    let status := try run(path("/bin/sh"), ["-c", "xdg-open \"$1\" >/dev/null 2>&1 &", "sh", url])
     if status <> 0 then
         return Err("can't open a browser for {url} (status {status})")
     return Ok(0)
 
 test "running a program"
-    assert run("/bin/sh", ["-c", "pwd; echo err >&2; exit 3"], output: "/dev/null") = Ok(3)
-    assert run("/bin/sh", ["-c", "test \"$(pwd)\" = /"], dir: "/") = Ok(0)
-    assert run("/bin/sh", ["-c", "read x; test \"$x\" = root"], input: "/etc/passwd") = Ok(1)
-    assert run("/nonexistent", []) = Ok(127)
-    assert run("/bin/sh", ["-c", "while true; do :; done"], timeout: 200) = Ok(-14)
-    assert run("/bin/sh", ["-c", "exit 4"], timeout: 1000) = Ok(4)
+    let sh := path("/bin/sh")
+    assert run(sh, ["-c", "pwd; echo err >&2; exit 3"], output: Some(path("/dev/null"))) = Ok(3)
+    assert run(sh, ["-c", "test \"$(pwd)\" = /"], dir: Some(path("/"))) = Ok(0)
+    assert run(sh, ["-c", "read x; test \"$x\" = root"], input: Some(path("/etc/passwd"))) = Ok(1)
+    assert run(path("/nonexistent"), []) = Ok(127)
+    assert run(sh, ["-c", "while true; do :; done"], timeout: 200) = Ok(-14)
+    assert run(sh, ["-c", "exit 4"], timeout: 1000) = Ok(4)
