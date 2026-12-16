@@ -7002,6 +7002,7 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_oom": rtOom(g)
         "rt_guard": rtGuard(g)
         "rt_win_args": rtWinArgs(g)
+        "rt_win_console": rtWinConsole(g)
         "rt_leak": rtLeak(g)
         "rt_consts": rtConsts(g)
         "rt_str_new": rtStrNew(g)
@@ -7061,9 +7062,13 @@ const
         "kernel32.dll": [
             "AddVectoredExceptionHandler",
             "GetCommandLineW",
+            "GetConsoleMode",
+            "GetStdHandle",
             "LocalFree",
+            "MultiByteToWideChar",
             "SetThreadStackGuarantee",
             "WideCharToMultiByte",
+            "WriteConsoleW",
         ],
         "shell32.dll": ["CommandLineToArgvW"],
     ]
@@ -7210,6 +7215,86 @@ function fromWinC(g: ref Em, target: String): String
     label(a, over)
     return lbl
 
+{ On Windows, writes the rdx UTF-8 bytes at rsi to file descriptor rdi as UTF-16 with
+  `WriteConsoleW` when it is standard output or error and that is a console, which
+  would show bytes in its own code page; rax := 1 then, else 0 and nothing is written.
+  Keeps rdi, rsi and rdx. A console write takes the bytes whole, so a character is never
+  split. }
+procedure rtWinConsole(g: ref Em)
+    let a := g.a
+    let no := newLabel(a, "wc")
+    let done := newLabel(a, "wc")
+    let out := newLabel(a, "wc")
+    let console := newLabel(a, "wc")
+    push(a, Rbp)
+    mov(a, Rbp, Rsp)
+    let saved := [Rbx, R12, R13, R14, Rdi, Rsi]
+    pushAll(a, saved)
+    subImm(a, Rsp, value: 64)  { the shadow space, two stack arguments, two locals }
+    mov(a, Rbx, Rdi)
+    mov(a, R12, Rsi)
+    mov(a, R13, Rdx)
+    cmpImm(a, Rbx, value: 1)
+    jcc(a, "e", label: console)
+    cmpImm(a, Rbx, value: 2)
+    jcc(a, "ne", label: no)
+    label(a, console)
+    movImm(a, Rcx, value: -10)  { STD_OUTPUT_HANDLE is -11, STD_ERROR_HANDLE -12 }
+    sub(a, Rcx, Rbx)
+    callImport(a, "GetStdHandle")
+    mov(a, R14, Rax)
+    mov(a, Rcx, R14)
+    lea(a, Rdx, Rsp, disp: 48)
+    callImport(a, "GetConsoleMode")
+    testR(a, Rax, Rax)
+    jcc(a, "e", label: no)
+    testR(a, R13, R13)
+    jcc(a, "e", label: done)
+    { MultiByteToWideChar(CP_UTF8, 0, bytes, count, buffer, size): first for the size }
+    for k := 0 to 1 do
+        movImm(a, Rcx, value: 65001)
+        xor32(a, Rdx, Rdx)
+        mov(a, R8, R12)
+        mov(a, R9, R13)
+        if k = 0 then
+            storeImm(a, Rsp, disp: 32, value: 0)
+            storeImm(a, Rsp, disp: 40, value: 0)
+        else
+            load(a, Rax, Rsp, disp: 56)
+            store(a, Rsp, disp: 32, src: Rax)
+            load(a, Rax, Rsp, disp: 48)
+            store(a, Rsp, disp: 40, src: Rax)
+        callImport(a, "MultiByteToWideChar")
+        if k = 0 then
+            extend(a, Rax, bits: 32, signed: true)
+            testR(a, Rax, Rax)
+            jcc(a, "e", label: no)
+            store(a, Rsp, disp: 48, src: Rax)
+            mov(a, Rcx, Rax)
+            add(a, Rcx, Rax)
+            callImport(a, "malloc")
+            store(a, Rsp, disp: 56, src: Rax)
+    { WriteConsoleW(console, buffer, count, NULL, NULL) }
+    mov(a, Rcx, R14)
+    load(a, Rdx, Rsp, disp: 56)
+    load(a, R8, Rsp, disp: 48)
+    xor32(a, R9, R9)
+    storeImm(a, Rsp, disp: 32, value: 0)
+    callImport(a, "WriteConsoleW")
+    load(a, Rcx, Rsp, disp: 56)
+    callImport(a, "free")
+    label(a, done)
+    movImm(a, Rax, value: 1)
+    jmp(a, out)
+    label(a, no)
+    xor32(a, Rax, Rax)
+    label(a, out)
+    mov(a, Rdx, R13)
+    lea(a, Rsp, Rbp, disp: -48)
+    popAll(a, saved)
+    pop(a, Rbp)
+    ret(a)
+
 { rax := the command line as the words Linux gives a program on its stack: argc, then
   argv, a pointer to each argument (in UTF-8 and NUL-ended), then 0 (SPEC §14
   `Env.args`). Windows gives the command line as one UTF-16 string, which
@@ -7316,6 +7401,13 @@ procedure rtWrite(g: ref Em)
     let a := g.a
     let l := labels(a, "w", 3)
     let saved := [Rbx, R12, R13]
+    if g.windows then  { to a console as UTF-16 }
+        let file := newLabel(a, "w")
+        callRuntime(g, "rt_win_console")
+        testR(a, Rax, Rax)
+        jcc(a, "e", label: file)
+        ret(a)
+        label(a, file)
     pushAll(a, saved)
     mov(a, Rbx, Rdi)
     mov(a, R12, Rsi)

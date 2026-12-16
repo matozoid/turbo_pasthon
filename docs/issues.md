@@ -155,8 +155,9 @@ on by `colorEnabled` and raw mode, VT input and code page 65001 in raw mode, key
 `ReadConsoleW`. Tested with Wine (case `build.windows`, the console under `script`). Wine 9
 gives no escape sequences for the arrows and other special keys in VT input mode, and a
 Ctrl-C typed on its terminal stays a signal in raw mode: both only checked against
-Microsoft's documentation. Not done: a pipe's wait polls; the runtime doesn't set the
-console's output code page, so UTF-8 output outside raw mode depends on the console's;
+Microsoft's documentation. The runtime writes to a console as UTF-16 with
+`WriteConsoleW` (`rt_win_console`), so text shows whole whatever the console's code page;
+to a file or pipe it writes the UTF-8 bytes. Not done: a pipe's wait polls;
 `Terminal.windows.pst` repeats `Terminal.pst`'s styles, cursor and key decoding (a shared
 unit needs the types re-exported, and an alias of an empty record isn't a value).
 
