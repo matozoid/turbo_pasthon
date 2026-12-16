@@ -153,3 +153,183 @@ export unsafe function knownFolder(which: KnownFolder): Result[String, String]
     let path := fromWide(p)
     coTaskMemFree(cast[Pointer](p))
     return Ok(path)
+
+{ ---------------------------------------------------- waiting, and the console }
+
+{ What the integers of `Sources.readable` and `Sources.writable` are on Windows, for the
+  units that give sources. One from 0 to 2^32 - 1 is a file descriptor of the C runtime,
+  as on Linux, so `readable([0])` is standard input; its handle comes from
+  `_get_osfhandle`. Any other carries a kind in its bits 32 and up and a value in the 32
+  bits below: a socket (`socketWait`), a handle to wait on (`handleWait`), or a console
+  window size to wait for a change of (`windowSizeWait`). Windows keeps handles and sockets
+  to 32 significant bits, so that 32-bit and 64-bit programs can share them ("Interprocess
+  Communication Between 32-bit and 64-bit Applications"): `waitValue` sign-extends them
+  back. }
+const
+    export WaitSocket = $100000000
+    export WaitHandle = $200000000
+    export WaitWindowSize = $300000000
+
+{ Socket `s` (Winsock's `SOCKET`) as an integer for `Sources.readable` and `writable`. }
+export function socketWait(s: UInt64): Integer
+    return WaitSocket or Integer(s and $FFFFFFFF)
+
+{ Handle `h` as an integer for `Sources.readable`: ready when its object is signaled
+  (`WaitForSingleObject`): an event set, a process or thread ended. }
+export unsafe function handleWait(h: Pointer): Integer
+    return WaitHandle or (cast[Integer](h) and $FFFFFFFF)
+
+{ An integer for `Sources.readable`, ready when the console's window is no longer
+  `columns` by `rows` (`consoleWindowSize`). }
+export function windowSizeWait(columns, rows: Integer): Integer
+    requires columns >= 0 and columns < $10000 and rows >= 0 and rows < $10000
+    return WaitWindowSize or (columns shl 16) or rows
+
+{ The socket or handle that `socketWait` or `handleWait` put in `n`: its low 32 bits,
+  sign-extended. }
+export function waitValue(n: Integer): Integer
+    let v := n and $FFFFFFFF
+    if v >= $80000000 then
+        return v - $100000000
+    return v
+
+type
+    { The size of a console's window in character cells. }
+    export WindowSize = record
+        export columns: Integer
+        export rows: Integer
+
+const
+    { `GetStdHandle`'s standard input, output and error (`winbase.h`). }
+    export StdInputHandle = CUInt($FFFFFFF6)
+    export StdOutputHandle = CUInt($FFFFFFF5)
+    export StdErrorHandle = CUInt($FFFFFFF4)
+    { `INVALID_HANDLE_VALUE` (`handleapi.h`) as an integer. }
+    export InvalidHandle = -1
+    { `CreateFileW`'s access, sharing and disposition (`winnt.h`, `fileapi.h`). }
+    GenericRead = CUInt($80000000)
+    GenericWrite = CUInt($40000000)
+    FileShareRead = CUInt(1)
+    FileShareWrite = CUInt(2)
+    OpenExisting = CUInt(3)
+    { `FormatMessageW`'s flags (`winbase.h`). }
+    FormatMessageIgnoreInserts = CUInt($200)
+    FormatMessageFromSystem = CUInt($1000)
+
+external "kernel32.dll"
+    type
+        { `CONSOLE_SCREEN_BUFFER_INFO` (`wincon.h`, 22 bytes): `dwSize`, `dwCursorPosition`,
+          `wAttributes`, `srWindow` (the window's place in the buffer, its edges included)
+          and `dwMaximumWindowSize`. }
+        export ConsoleScreenBufferInfo = record
+            sizeX: Int16
+            sizeY: Int16
+            cursorX: Int16
+            cursorY: Int16
+            attributes: UInt16
+            left: Int16
+            top: Int16
+            right: Int16
+            bottom: Int16
+            maxX: Int16
+            maxY: Int16
+    export function getStdHandle(which: CUInt): Pointer name "GetStdHandle"
+    export function getConsoleMode(handle: Pointer, mode: Ptr[CUInt]): CInt name "GetConsoleMode"
+    export function setConsoleMode(handle: Pointer, mode: CUInt): CInt name "SetConsoleMode"
+    export function getConsoleScreenBufferInfo(
+        handle: Pointer,
+        info: Ptr[ConsoleScreenBufferInfo],
+    ): CInt name "GetConsoleScreenBufferInfo"
+    export function closeHandle(handle: Pointer): CInt name "CloseHandle"
+    function createFileW(
+        name: Ptr[UInt16],
+        access: CUInt,
+        share: CUInt,
+        security: Pointer,
+        disposition: CUInt,
+        flags: CUInt,
+        template: Pointer,
+    ): Pointer name "CreateFileW"
+    function formatMessageW(
+        flags: CUInt,
+        source: Pointer,
+        id: CUInt,
+        language: CUInt,
+        buf: Ptr[UInt16],
+        size: CUInt,
+        args: Pointer,
+    ): CUInt name "FormatMessageW"
+
+{ Whether `h` is a console's input or screen buffer: `GetConsoleMode` takes only those. }
+export unsafe function isConsole(h: Pointer): Boolean
+    var mode := CUInt(0)
+    return getConsoleMode(h, addr(var mode)) <> 0
+
+{ The size of the window of console screen buffer `h`; `None` if `h` isn't one. }
+export unsafe function windowSizeOf(h: Pointer): Option[WindowSize]
+    var info := ConsoleScreenBufferInfo(
+        sizeX: 0,
+        sizeY: 0,
+        cursorX: 0,
+        cursorY: 0,
+        attributes: 0,
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+        maxX: 0,
+        maxY: 0,
+    )
+    if getConsoleScreenBufferInfo(h, addr(var info)) = 0 then
+        return None
+    let columns := Integer(info.right) - Integer(info.left) + 1
+    let rows := Integer(info.bottom) - Integer(info.top) + 1
+    if columns <= 0 or rows <= 0 then
+        return None
+    return Some(WindowSize(columns: columns, rows: rows))
+
+{ The size of the window of the console the program is attached to: that of standard
+  output or error when one is the console, else of the console's active screen buffer
+  (`CONOUT$`). `None` without a console. }
+export unsafe function consoleWindowSize(): Option[WindowSize]
+    for which in [StdOutputHandle, StdErrorHandle] do
+        if windowSizeOf(getStdHandle(which)) is Some(size) then
+            return Some(size)
+    let name := toWide("CONOUT$")
+    let h := createFileW(
+        name,
+        access: GenericRead + GenericWrite,
+        share: FileShareRead + FileShareWrite,
+        security: cast[Pointer](0),
+        disposition: OpenExisting,
+        flags: 0,
+        template: cast[Pointer](0),
+    )
+    freeWide(name)
+    if cast[Integer](h) = InvalidHandle then
+        return None
+    let size := windowSizeOf(h)
+    _ := closeHandle(h)
+    return size
+
+{ Windows' message for error `code` (from `GetLastError`), without its line break. }
+export unsafe function systemMessage(code: CUInt): String
+    let buf := cast[Ptr[UInt16]](malloc(2 * 512))
+    var n := Integer(
+        formatMessageW(
+            FormatMessageFromSystem + FormatMessageIgnoreInserts,
+            source: cast[Pointer](0),
+            id: code,
+            language: 0,
+            buf: buf,
+            size: 512,
+            args: cast[Pointer](0),
+        ),
+    )
+    while n > 0 and deref(buf + (n - 1)) in [UInt16(10), UInt16(13), UInt16(32)] do
+        dec(var n)
+    let text := fromWide(buf, count: n)
+    free(cast[Pointer](buf))
+    if n = 0 then
+        return "Windows error {code}"
+    return text

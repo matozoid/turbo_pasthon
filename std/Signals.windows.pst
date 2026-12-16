@@ -1,0 +1,282 @@
+unit Signals
+
+{ Signals as something to wait on, so that a program stopped with Ctrl-C, or by its
+  console closing, leaves its loop and ends as it chooses: its `defer`s run, a file being
+  written is finished, a console in raw mode is put back. Without this, those end a
+  program at once.
+
+  ```pascal
+  let stop := signals([Signal.Terminate, Signal.Interrupt]).get()
+  while running do
+      let ready := wait([source(stop), source(net)])
+      if 0 in ready then
+          if Signal.Terminate in poll(stop) or ... then
+              running := false
+  ```
+
+  On Windows (#34) a console program gets control events, not signals: `signals` adds a
+  handler (`SetConsoleCtrlHandler`) that Windows calls on a thread of its own, which sets
+  an event that `source` waits on.
+
+  - `Interrupt` is Ctrl-C or Ctrl-Break (`CTRL_C_EVENT`, `CTRL_BREAK_EVENT`). A program
+    started with Ctrl-C ignored (a new process group) gets only Ctrl-Break.
+  - `Terminate` is the console closing, or the system shutting down (`CTRL_CLOSE_EVENT`,
+    `CTRL_SHUTDOWN_EVENT`). Windows ends the program when the handler returns, so the
+    handler doesn't return: the program has until Windows' own time limit (5 seconds for
+    a console closing, by default) to end itself.
+  - `Hangup` has no counterpart on Windows: only `raise` gives it.
+  - `WindowChanged` is the console's window having another size than at the last
+    `poll`. `signals` asks the console for its window size records
+    (`ENABLE_WINDOW_INPUT`), which wake a wait on the console's input at once where the
+    console gives them; `Sources` also looks every 250 milliseconds.
+
+  A control event that comes while a `Signals` for it exists doesn't end the program.
+  When the `Signals` goes, they act again, and one that came meanwhile and wasn't polled
+  ends the program then, as Windows' own handler would have. }
+
+uses C, Win32, Sources
+
+type
+    { The signals a program can wait on. }
+    export Signal = (
+        { SIGHUP: the terminal closed, or, for a service, "read your settings again". }
+        Hangup,
+        { SIGINT: Ctrl-C in a terminal. }
+        Interrupt,
+        { SIGTERM: stop, as a service manager or `kill` asks. }
+        Terminate,
+        { SIGWINCH: the terminal changed its size. }
+        WindowChanged,
+    )
+
+    { Control events waited on through events; see the unit's description. }
+    export Signals = record
+        { The event of each `Signal`, by its place; 0 for one not waited on. }
+        events: List[Integer]
+        { The window size at the last `poll`, from `windowSizeWait`; -1 if not waited on or
+          without a console. }
+        size: Integer
+        { The console input's mode before `signals` asked for window size records; -1 if
+          it didn't. }
+        inputMode: Integer
+
+const
+    { `HandlerRoutine`'s events (`wincon.h`). }
+    CtrlC = 0
+    CtrlBreak = 1
+    CtrlClose = 2
+    CtrlShutdown = 6
+    { `ENABLE_WINDOW_INPUT` (`wincon.h`), `EVENT_MODIFY_STATE` (`winnt.h`), `INFINITE`
+      (`winbase.h`), and the exit code of a program that Ctrl-C ends,
+      `STATUS_CONTROL_C_EXIT` (`winnt.h`). }
+    EnableWindowInput = CUInt(8)
+    EventModifyState = CUInt(2)
+    Infinite = CUInt($FFFFFFFF)
+    StatusControlCExit = CUInt($C000013A)
+    { The longest event name, in UTF-16 units with its NUL. }
+    NameUnits = 48
+
+type
+    Handler = function(CUInt): CInt
+
+external "kernel32.dll"
+    function setConsoleCtrlHandler(handler: Handler, add: CInt): CInt name "SetConsoleCtrlHandler"
+    function createEventW(
+        security: Pointer,
+        manualReset: CInt,
+        initial: CInt,
+        name: Ptr[UInt16],
+    ): Pointer name "CreateEventW"
+    function openEventW(access: CUInt, inherit: CInt, name: Ptr[UInt16]): Pointer name "OpenEventW"
+    function setEvent(event: Pointer): CInt name "SetEvent"
+    function resetEvent(event: Pointer): CInt name "ResetEvent"
+    function waitForSingleObject(handle: Pointer, milliseconds: CUInt): CUInt name "WaitForSingleObject"
+    function getCurrentProcessId(): CUInt name "GetCurrentProcessId"
+    procedure sleep(milliseconds: CUInt) name "Sleep"
+    procedure exitProcess(code: CUInt) name "ExitProcess"
+
+external "ucrtbase.dll"
+    function malloc(size: CSize): Pointer
+    procedure free(p: Pointer)
+
+{ The number that names a signal's event: the signal's own on Linux. }
+function number(s: Signal): Integer
+    return case s of
+        Signal.Hangup: 1
+        Signal.Interrupt: 2
+        Signal.Terminate: 15
+        Signal.WindowChanged: 28
+
+{ The `i`th UTF-16 unit of `Local\pst-signal-`. }
+function prefixUnit(i: Integer): Integer
+    return case i of
+        0: Integer('L')
+        1: Integer('o')
+        2: Integer('c')
+        3: Integer('a')
+        4: Integer('l')
+        5: Integer('\\')
+        6: Integer('p')
+        7: Integer('s')
+        8: Integer('t')
+        9: Integer('-')
+        10: Integer('s')
+        11: Integer('i')
+        12: Integer('g')
+        13: Integer('n')
+        14: Integer('a')
+        15: Integer('l')
+        else: Integer('-')
+
+{ Writes the digits of `n`, which isn't negative, at `p + at`, and gives the place after
+  them. }
+unsafe function putNumber(p: Ptr[UInt16], at: Integer, n: Integer): Integer
+    var digits := 1
+    var rest := n div 10
+    while rest > 0 do
+        inc(var digits)
+        rest := rest div 10
+    rest := n
+    for i := digits - 1 downto 0 do
+        deref(p + (at + i)) := UInt16(Integer('0') + rest mod 10)
+        rest := rest div 10
+    return at + digits
+
+{ The name of this process's event for signal number `n`, `Local\pst-signal-PID-N`, in
+  memory from `malloc`. Takes nothing from Pasthon's heap, as the handler calls it on a
+  thread of Windows'. }
+unsafe function eventName(n: Integer): Ptr[UInt16]
+    let p := cast[Ptr[UInt16]](malloc(CSize(2 * NameUnits)))
+    for i := 0 to 16 do
+        deref(p + i) := UInt16(prefixUnit(i))
+    var at := putNumber(p, at: 17, n: Integer(getCurrentProcessId()))
+    deref(p + at) := UInt16(Integer('-'))
+    at := putNumber(p, at: at + 1, n: n)
+    deref(p + at) := 0
+    return p
+
+{ Sets this process's event for signal number `n`. False if there is none: no `Signals`
+  waits on it. }
+unsafe function deliver(n: Integer): Boolean
+    let name := eventName(n)
+    let event := openEventW(EventModifyState, inherit: 0, name: name)
+    free(cast[Pointer](name))
+    if isNull(event) then
+        return false
+    _ := setEvent(event)
+    _ := closeHandle(event)
+    return true
+
+{ The handler that Windows calls, on a thread of its own, for a control event `kind`. Only
+  calls Windows, as the program's heap belongs to its main thread. }
+unsafe function onControl(kind: CUInt): CInt
+    let k := Integer(kind)
+    var n := 0
+    if k = CtrlC or k = CtrlBreak then
+        n := number(Signal.Interrupt)
+    else if k = CtrlClose or k = CtrlShutdown then
+        n := number(Signal.Terminate)
+    if n = 0 or not deliver(n) then
+        return 0  { the next handler, at last Windows' own, which ends the program }
+    if n = number(Signal.Terminate) then
+        { Windows ends the program when this returns: the program ends itself first. }
+        sleep(Infinite)
+    return 1
+
+{ Event `e` as an integer for `readable`. }
+unsafe function waitOn(e: Integer): Integer
+    return handleWait(cast[Pointer](e))
+
+{ Whether event `e` is set. }
+unsafe function isSet(e: Integer): Boolean
+    return waitForSingleObject(cast[Pointer](e), milliseconds: 0) = 0
+
+unsafe procedure destroy(var s: Signals)
+    _ := setConsoleCtrlHandler(onControl, add: 0)
+    if s.inputMode >= 0 then
+        _ := setConsoleMode(getStdHandle(StdInputHandle), mode: CUInt(s.inputMode))
+    var came: List[Signal] := []
+    for k in [Signal.Hangup, Signal.Interrupt, Signal.Terminate, Signal.WindowChanged] do
+        let e := s.events[Integer(k)]
+        if e <> 0 then
+            if isSet(e) then
+                add(var came, k)
+            _ := closeHandle(cast[Pointer](e))
+    for k in came do
+        raise(k)
+
+{ Waits on `which` and makes them readable with `poll`, ready in `source`. }
+export unsafe function signals(which: List[Signal]): Result[ref Signals, String]
+    var events := [0, 0, 0, 0]
+    for k in which do
+        if events[Integer(k)] = 0 then
+            let name := eventName(number(k))
+            let e := createEventW(cast[Pointer](0), manualReset: 1, initial: 0, name: name)
+            free(cast[Pointer](name))
+            if isNull(e) then
+                let message := systemMessage(getLastError())
+                for other in events do
+                    if other <> 0 then
+                        _ := closeHandle(cast[Pointer](other))
+                return Err(message)
+            events[Integer(k)] := cast[Integer](e)
+    var size := -1
+    var inputMode := -1
+    if Signal.WindowChanged in which then
+        if consoleWindowSize() is Some(w) then
+            size := windowSizeWait(w.columns, rows: w.rows)
+        let input := getStdHandle(StdInputHandle)
+        var mode := CUInt(0)
+        if getConsoleMode(input, addr(var mode)) <> 0 and (mode and EnableWindowInput) = 0 then
+            if setConsoleMode(input, mode: mode or EnableWindowInput) <> 0 then
+                inputMode := Integer(mode)
+    let s := new(Signals(events: events, size: size, inputMode: inputMode))
+    if setConsoleCtrlHandler(onControl, add: 1) = 0 then
+        return Err(systemMessage(getLastError()))
+    return Ok(s)
+
+{ Ready when a signal of `s` has come. }
+export function source(s: ref Signals): Source
+    var fds: List[Integer] := []
+    for e in s.events do
+        if e <> 0 then
+            add(var fds, waitOn(e))
+    if s.size >= 0 then
+        add(var fds, s.size)
+    return readable(fds)
+
+{ The signals that came since the last `poll`; each once, as a signal that comes again
+  before it is read is counted once. Doesn't block. }
+export unsafe function poll(s: ref Signals): List[Signal]
+    var out: List[Signal] := []
+    for k in [Signal.Hangup, Signal.Interrupt, Signal.Terminate, Signal.WindowChanged] do
+        let e := s.events[Integer(k)]
+        if e <> 0 and isSet(e) then
+            _ := resetEvent(cast[Pointer](e))
+            add(var out, k)
+    if s.size >= 0 and consoleWindowSize() is Some(w) then
+        let now := windowSizeWait(w.columns, rows: w.rows)
+        if now <> s.size then
+            s.size := now
+            if not (Signal.WindowChanged in out) then
+                add(var out, Signal.WindowChanged)
+    return out
+
+{ Sends `s` to this process, as Windows would: for tests. With a `Signals` that waits on
+  it, `s` comes there; else `WindowChanged` does nothing and the others end the program
+  as Ctrl-C does, with exit code `STATUS_CONTROL_C_EXIT`. }
+export unsafe procedure raise(s: Signal)
+    if not deliver(number(s)) and s <> Signal.WindowChanged then
+        exitProcess(StatusControlCExit)
+
+test "a signal waited on is read, not acted on"
+    let s := signals([Signal.Terminate, Signal.Hangup]).get()
+    assert length(poll(s)) = 0
+    raise(Signal.Terminate)
+    assert wait([source(s), after(1000)]) = [0]
+    assert poll(s) = [Signal.Terminate]
+    assert length(poll(s)) = 0
+    raise(Signal.Hangup)
+    raise(Signal.Terminate)
+    let both := poll(s)
+    assert length(both) = 2 and Signal.Hangup in both and Signal.Terminate in both

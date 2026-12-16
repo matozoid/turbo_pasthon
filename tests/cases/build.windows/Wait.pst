@@ -1,0 +1,134 @@
+program Wait
+
+{ `Sources` and `Signals` on Windows, without a console: times, an event, a pipe as a C
+  runtime descriptor, sockets on the loopback, and signals given by `raise`. }
+
+uses C, IO, Win32, Sources, Signals
+
+external "kernel32.dll"
+    function createEventW(
+        security: Pointer,
+        manualReset: CInt,
+        initial: CInt,
+        name: Pointer,
+    ): Pointer name "CreateEventW"
+    function setEvent(event: Pointer): CInt name "SetEvent"
+    function createPipe(read: Ptr[Pointer], write: Ptr[Pointer], security: Pointer, size: CUInt): CInt name "CreatePipe"
+    function writeFile(
+        file: Pointer,
+        buf: CString,
+        count: CUInt,
+        written: Ptr[CUInt],
+        overlapped: Pointer,
+    ): CInt name "WriteFile"
+
+external "ucrtbase.dll"
+    function openOsfHandle(handle: Pointer, flags: CInt): CInt name "_open_osfhandle"
+    function cRead(fd: CInt, buf: Pointer, count: CUInt): CInt name "_read"
+    function cClose(fd: CInt): CInt name "_close"
+    function malloc(size: CSize): Pointer
+    procedure free(p: Pointer)
+
+external "ws2_32.dll"
+    { `sockaddr_in` (`psdk_inc/_ip_types.h`, 16 bytes): the port and address in network
+      byte order. }
+    type
+        SockaddrIn = record
+            family: UInt16
+            port: UInt16
+            address: UInt32
+            zero: UInt64
+    function wsaStartup(version: UInt16, data: Pointer): CInt name "WSAStartup"
+    function socket(family: CInt, kind: CInt, protocol: CInt): UInt64
+    function bind(s: UInt64, address: Ptr[SockaddrIn], length: CInt): CInt
+    function listen(s: UInt64, backlog: CInt): CInt
+    function getsockname(s: UInt64, address: Ptr[SockaddrIn], length: Ptr[CInt]): CInt
+    function connect(s: UInt64, address: Ptr[SockaddrIn], length: CInt): CInt
+    function accept(s: UInt64, address: Pointer, length: Pointer): UInt64
+    function send(s: UInt64, buf: CString, length: CInt, flags: CInt): CInt
+    function recv(s: UInt64, buf: Pointer, length: CInt, flags: CInt): CInt
+    function closesocket(s: UInt64): CInt
+
+unsafe procedure times()
+    writeln("earliest: {wait([after(1000), after(10), nothing()])}")
+    writeln("nothing: {wait([nothing(), readable([])])}")
+    writeln("not open: {wait([readable([77]), after(1000)])}")
+    writeln("output: {wait([writable([1]), after(1000)])}")
+
+unsafe procedure event()
+    let e := createEventW(cast[Pointer](0), manualReset: 1, initial: 0, name: cast[Pointer](0))
+    writeln("event unset: {wait([readable([handleWait(e)]), after(50)])}")
+    _ := setEvent(e)
+    writeln("event set: {wait([after(1000), readable([handleWait(e)])])}")
+    _ := closeHandle(e)
+
+unsafe procedure pipe()
+    var r := cast[Pointer](0)
+    var w := cast[Pointer](0)
+    _ := createPipe(addr(var r), write: addr(var w), security: cast[Pointer](0), size: 0)
+    let fd := Integer(openOsfHandle(r, flags: 0))
+    writeln("pipe empty: {wait([readable([fd]), after(50)])}")
+    var written := CUInt(0)
+    _ := writeFile(w, toCString("hi"), count: 2, written: addr(var written), overlapped: cast[Pointer](0))
+    writeln("pipe has bytes: {wait([readable([fd]), after(1000)])}")
+    let buf := malloc(16)
+    writeln("read {cRead(CInt(fd), buf, count: 16)}")
+    writeln("pipe empty again: {wait([readable([fd]), after(50)])}")
+    _ := closeHandle(w)
+    writeln("pipe ended: {wait([readable([fd]), after(1000)])}")
+    writeln("read {cRead(CInt(fd), buf, count: 16)}")
+    free(buf)
+    _ := cClose(CInt(fd))
+
+unsafe procedure sockets()
+    let data := malloc(408)
+    writeln("WSAStartup {wsaStartup($0202, data)}")
+    let listener := socket(2, kind: 1, protocol: 0)
+    var a := SockaddrIn(family: 2, port: 0, address: $0100007F, zero: 0)
+    _ := bind(listener, addr(var a), length: 16)
+    _ := listen(listener, backlog: 1)
+    var length: CInt := 16
+    _ := getsockname(listener, addr(var a), length: addr(var length))
+    let l := socketWait(listener)
+    writeln("no one connects: {wait([readable([l]), after(50)])}")
+    let client := socket(2, kind: 1, protocol: 0)
+    writeln("connect {connect(client, addr(var a), length: 16)}")
+    writeln("someone connects: {wait([after(1000), readable([l])])}")
+    let server := accept(listener, address: cast[Pointer](0), length: cast[Pointer](0))
+    let c := socketWait(client)
+    let s := socketWait(server)
+    writeln("writable: {wait([writable([c]), after(1000)])}")
+    writeln("nothing to read: {wait([readable([s, c]), after(50)])}")
+    _ := send(client, toCString("ping"), length: 4, flags: 0)
+    writeln("something to read: {wait([after(1000), readable([c]), readable([s])])}")
+    let buf := malloc(16)
+    writeln("recv {recv(server, buf, length: 16, flags: 0)}")
+    writeln("all read: {wait([readable([s]), after(50)])}")
+    _ := closesocket(client)
+    writeln("closed by the other end: {wait([readable([s]), after(1000)])}")
+    writeln("recv {recv(server, buf, length: 16, flags: 0)}")
+    free(buf)
+    _ := closesocket(server)
+    _ := closesocket(listener)
+    free(data)
+
+unsafe procedure signalled()
+    let s := signals([Signal.Terminate, Signal.Interrupt, Signal.Hangup]).get()
+    writeln("none came: {poll(s)} {wait([source(s), after(50)])}")
+    raise(Signal.Terminate)
+    writeln("raised: {wait([source(s), after(1000)])} {poll(s)} {poll(s)}")
+    raise(Signal.Hangup)
+    raise(Signal.Interrupt)
+    raise(Signal.Interrupt)
+    writeln("raised: {poll(s)}")
+    raise(Signal.WindowChanged)
+    writeln("not waited on: {poll(s)}")
+
+times()
+event()
+pipe()
+sockets()
+signalled()
+writeln("Ctrl-C without a Signals ends the program")
+raise(Signal.Interrupt)
+writeln("not reached")
