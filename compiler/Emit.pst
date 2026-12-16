@@ -335,8 +335,14 @@ type
         windows: Boolean
         { C symbol -> the library of the external block that declares it. }
         symbolLibs: Map[String, String]
-        { File and id of an extern declaration -> its library. }
+        { File and id of an extern declaration -> its block's library for the target, ""
+          if it names none (SPEC §10.1). }
         library: Map[String, String]
+        { File and id of an extern declaration whose block names no library for the
+          target -> what it names, for E0818; until it is reported. }
+        named: Map[String, String]
+        { The same -> its block: its file and where it starts. }
+        blockOf: Map[String, String]
         units: Map[String, ref Unit]
         { Per file: expression id -> type, call id -> the overload chosen. }
         types: Map[String, Map[Integer, Type]]
@@ -1473,13 +1479,20 @@ export function build(
     for path, tc in env.constCheckers do
         mergeChecker(var types, var calls, path, tc)
     var library: Map[String, String] := [:]
+    var named: Map[String, String] := [:]
+    var blockOf: Map[String, String] := [:]
     for u in r.units do
+        let own := ownTarget(u.path)
         for item in u.parsed.file.items do
             if item is Decl(d) then
                 if d is ExternBlock(b) then
+                    let lib := libraryFor(b, target: r.checker.target, own: own)
                     for x in b.decls do
                         if x is ExternDecl(xd) then
-                            library["{u.path}:{xd.id}"] := b.library
+                            library["{u.path}:{xd.id}"] := lib
+                            if lib = "" then
+                                named["{u.path}:{xd.id}"] := librariesNamed(b, own: own)
+                                blockOf["{u.path}:{xd.id}"] := "{u.path}:{b.span.start}"
     let g := new(Em(
         env: env,
         index: r.checker.index,
@@ -1511,6 +1524,8 @@ export function build(
         windows: r.checker.target = "windows",
         symbolLibs: [:],
         library: library,
+        named: named,
+        blockOf: blockOf,
         units: units,
         types: types,
         calls: calls,
@@ -5635,17 +5650,27 @@ procedure uint64ToReal(g: ref Em)
   up to 16 bytes are passed and returned in registers. }
 procedure cCall(g: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
     let a := g.a
-    let lib := g.library["{sym.file}:{xd.id}"]
-    if g.windows and not endsWith(lowerCase(lib), suffix: ".dll") and not (lib in g.needed) then
-        { A Linux library (`libpcre2-8.so.0`): its unit has no Windows platform file yet. }
+    let key := "{sym.file}:{xd.id}"
+    let lib := g.library[key]
+    if lib = "" and key in g.named then
+        { Its block names no library for the target: `external "libpcre2-8.so.0"` is
+          Linux's alone. Reported at the first call into such a block. }
+        let target := if g.windows then "windows" else "linux"
         add(var g.diagnostics, Diagnostic(
             file: g.f.file,
             span: c.span,
             severity: Severity.Error,
             code: "E0818",
-            message: "'{lib}' is a Linux library, which a Windows build can't load: the unit that declares it has no Windows platform file naming a DLL",
+            message: "'{sym.name}' is in an external block that names no library for {target}, only {g.named[key]}",
             fixes: [],
         ))
+        let block := g.blockOf[key]
+        var same: List[String] := []
+        for k, v in g.blockOf do
+            if v = block then
+                add(var same, k)
+        for k in same do
+            remove(var g.named, k)
     if not (lib in g.needed) then
         add(var g.needed, lib)
     g.symbolLibs[getOr(xd.symbol, sym.name)] := lib
