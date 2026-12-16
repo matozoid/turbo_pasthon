@@ -1,0 +1,1049 @@
+unit Display
+
+{ Tables, progress bars and log lines on a terminal, written on `Terminal`, with widths
+  in columns from `TextWidth`, so that CJK text and emoji line up.
+
+  A `Table` has a title, columns with a header and an alignment, and rows of text;
+  `toText(t, width)` gives its lines, in box-drawing borders or none, its columns as
+  wide as their widest cell and narrowed to `width`, cells then wrapped or cut. The
+  lines are plain text, for a terminal or a file.
+
+  A `Progress` owns the bottom lines of the terminal: a bar for each task added, with its
+  description, the bar, the count (in bytes: `12.4/80.0 MB`), the rate and the time
+  left, redrawn in place at most some times a second, however often tasks advance.
+  Log lines and other output go through it (`log`, `printLine`): it clears the bars,
+  writes the line, and draws the bars again under it. When its stream isn't a terminal
+  there are no bars and no cursor movement, only the lines, and no colour unless
+  `Terminal.colorEnabled` says so. When the last reference goes, the bars are cleared
+  and the cursor shown again. }
+
+uses Strings, Math, IO, Env, Time, Clock, Sources, Terminal, TextWidth from "../utf8proc"
+
+type
+    export Align = (Left, Right)
+
+    { What a cell too wide for its column becomes: wrapped onto more lines, between words
+      where it can, or cut, with `…` at the end. }
+    export Overflow = (Wrap, Cut)
+
+    { `Box` and `Rounded` draw borders in box-drawing characters (`Rounded` with round
+      corners), `Ascii` in `+`, `-` and `|`, and `Spaces` draws none: columns are two
+      spaces apart. }
+    export Borders = (Box, Rounded, Ascii, Spaces)
+
+    export Column = record
+        export header: String
+        export align: Align
+        export overflow: Overflow
+
+    { Made with `table`, `addColumn` and `addRow`; shown with `toText`. }
+    export Table = record
+        export title: String
+        export borders: Borders
+        export columns: List[Column]
+        { A list of cells for each row, one for each column; a cell may hold line
+          breaks. }
+        export rows: List[List[String]]
+
+    { The characters of a border style: the horizontal and vertical line, the corners,
+      the joins of a rule with the vertical lines (left, middle, right) for the top,
+      the rule under the header and the bottom. }
+    Edges = record
+        horizontal: String
+        vertical: String
+        top: List[String]
+        middle: List[String]
+        bottom: List[String]
+
+    export Level = (Debug, Info, Warning, Error)
+
+    { A task's state; `total` is -1 when unknown. The rate is an exponentially weighted
+      average of the amounts per millisecond, weighted by time (see `sample`). }
+    Task = record
+        id: Integer
+        description: String
+        done: Integer
+        total: Integer
+        bytes: Boolean
+        started: Integer
+        { When the rate last took an amount, and `done` then. }
+        sampled: Integer
+        sampledDone: Integer
+        smoothed: Real
+
+    { The bottom lines of a terminal, or the lines of a stream that isn't one. Made by
+      `progress`. }
+    export Progress = record
+        stream: Stream
+        { Whether bars are drawn: the stream is a terminal, and `TERM` isn't `dumb`. }
+        live: Boolean
+        color: Boolean
+        { Milliseconds between two redraws at least. }
+        interval: Integer
+        tasks: List[Task]
+        nextId: Integer
+        { The bar lines on the screen now, with the cursor at the end of the last one. }
+        drawn: Integer
+        cursorHidden: Boolean
+        lastDraw: Integer
+        { Whether a task changed since the last redraw. }
+        dirty: Boolean
+        zone: Option[Zone]
+        { For the tests: a fixed width (0: the terminal's), a fixed monotonic time and
+          wall-clock time, and the output kept instead of written. }
+        fixedWidth: Integer
+        fixedNow: Integer
+        fixedTime: Option[LocalTime]
+        capturing: Boolean
+        captured: String
+
+const
+    Ellipsis = "…"
+    { The weight of the rate a task had `RateSeconds` ago in the rate now, as indicatif
+      weighs its estimate: 0.1 after 15 seconds. }
+    RateSeconds = 15.0
+    BarMax = 60
+    BarMin = 5
+    UnknownTime = "-:--"
+    { The width of a line in a stream that isn't a terminal. }
+    Unlimited = 1_000_000
+
+{ ----------------------------------------------------------------------- tables }
+
+{ An empty table, without columns. }
+export function table(title: String := "", borders: Borders := Borders.Box): Table
+    return Table(title: title, borders: borders, columns: [], rows: [])
+
+export procedure addColumn(
+    var t: Table,
+    header: String,
+    align: Align := Align.Left,
+    overflow: Overflow := Overflow.Wrap,
+)
+    requires length(t.rows) = 0
+    add(var t.columns, Column(header: header, align: align, overflow: overflow))
+
+{ Adds a row; missing cells at its end are empty. }
+export procedure addRow(var t: Table, cells: List[String])
+    requires length(cells) <= length(t.columns)
+    while length(cells) < length(t.columns) do
+        add(var cells, "")
+    add(var t.rows, cells)
+
+function edges(b: Borders): Edges
+    case b of
+        Box:
+            return Edges(
+                horizontal: "─",
+                vertical: "│",
+                top: ["┌", "┬", "┐"],
+                middle: ["├", "┼", "┤"],
+                bottom: ["└", "┴", "┘"],
+            )
+        Rounded:
+            return Edges(
+                horizontal: "─",
+                vertical: "│",
+                top: ["╭", "┬", "╮"],
+                middle: ["├", "┼", "┤"],
+                bottom: ["╰", "┴", "╯"],
+            )
+        Ascii:
+            return Edges(
+                horizontal: "-",
+                vertical: "|",
+                top: ["+", "+", "+"],
+                middle: ["+", "+", "+"],
+                bottom: ["+", "+", "+"],
+            )
+        Spaces: return Edges(horizontal: "", vertical: "", top: [], middle: [], bottom: [])
+
+{ The columns a table takes besides its cells: borders and the space around cells. }
+function overhead(b: Borders, columns: Integer): Integer
+    if columns = 0 then
+        return 0
+    if b = Borders.Spaces then
+        return 2 * (columns - 1)
+    return 3 * columns + 1
+
+{ The widest line of `cell`. }
+function cellWidth(cell: String): Integer
+    var widest := 0
+    for line in split(cell, separator: "\n") do
+        widest := max(widest, displayWidth(line))
+    return widest
+
+{ The widths of the columns when the cells take `available` columns together and need
+  `natural`: a column that needs no more than an equal share keeps its width, and the
+  others share what is left equally (the first ones a column more where it doesn't
+  divide). Each is at least 1. }
+function shareWidths(natural: List[Integer], available: Integer): List[Integer]
+    var widths := natural
+    var open: List[Integer] := for i := 0 to length(natural) - 1 do i
+    var settled := true
+    while settled and length(open) > 0 do
+        settled := false
+        let share := available div length(open)
+        var still: List[Integer] := []
+        for i in open do
+            if natural[i] <= share then
+                available := available - natural[i]
+                settled := true
+            else
+                add(var still, i)
+        open := still
+    if length(open) > 0 then
+        let share := available div length(open)
+        var extra := available - share * length(open)
+        for i in open do
+            widths[i] := max(share, 1)
+            if extra > 0 then
+                widths[i] := widths[i] + 1
+                dec(var extra)
+    return widths
+
+{ The widths of `t`'s columns in `width` columns; 0 or less is no limit. }
+function columnWidths(t: Table, width: Integer): List[Integer]
+    var natural: List[Integer] := []
+    for i := 0 to length(t.columns) - 1 do
+        var widest := cellWidth(t.columns[i].header)
+        for row in t.rows do
+            widest := max(widest, cellWidth(row[i]))
+        add(var natural, max(widest, 1))
+    let extra := overhead(t.borders, columns: length(t.columns))
+    var needed := extra
+    for w in natural do
+        needed := needed + w
+    if width <= 0 or needed <= width then
+        return natural
+    return shareWidths(natural, available: width - extra)
+
+{ `s` cut to `width` columns, with `…` at the end when something was cut. }
+export function cut(s: String, width: Integer): String
+    requires width >= 0
+    if displayWidth(s) <= width then
+        return s
+    if width = 0 then
+        return ""
+    return "{fit(s, width: width - 1)}{Ellipsis}"
+
+{ The start of `word` that fits in `width` columns; its first cluster when none does. }
+function headOf(word: String, width: Integer): String
+    let head := fit(word, width: width)
+    if byteLength(head) > 0 then
+        return head
+    return graphemes(word)[0]
+
+{ The lines of `s` in at most `width` columns: broken between words, a word wider than
+  that between its clusters. Line breaks in `s` stay. }
+export function wrap(s: String, width: Integer): List[String]
+    requires width >= 1
+    var out: List[String] := []
+    for paragraph in split(s, separator: "\n") do
+        if displayWidth(paragraph) <= width then
+            add(var out, paragraph)
+            continue
+        var line := ""
+        var used := 0
+        for piece in split(paragraph, separator: " ") do
+            if byteLength(piece) = 0 then
+                continue
+            var word := piece
+            var w := displayWidth(word)
+            if used > 0 and used + 1 + w <= width then
+                line := "{line} {word}"
+                used := used + 1 + w
+                continue
+            if used > 0 then
+                add(var out, line)
+            while w > width do
+                let head := headOf(word, width: width)
+                add(var out, head)
+                word := slice(word, byteLength(head), byteLength(word))
+                w := displayWidth(word)
+            line := word
+            used := w
+        if used > 0 or byteLength(line) > 0 then
+            add(var out, line)
+    return out
+
+{ The lines of a cell in a column `width` wide, not yet padded. }
+function cellLines(cell: String, width: Integer, overflow: Overflow): List[String]
+    if overflow = Overflow.Wrap then
+        let lines := wrap(cell, width: width)
+        if length(lines) = 0 then
+            return [""]
+        return lines
+    return for line in split(cell, separator: "\n") do cut(line, width: width)
+
+{ `s` padded to `width` columns on the side `align` says. }
+function aligned(s: String, width: Integer, align: Align): String
+    if align = Align.Right then
+        return padStart(s, width: width)
+    return pad(s, width: width)
+
+{ `s` without the spaces at its end. }
+function trimEnd(s: String): String
+    var stop := byteLength(s)
+    while stop > 0 and slice(s, stop - 1, stop) = " " do
+        dec(var stop)
+    return slice(s, 0, stop)
+
+{ A rule across the columns: `joins` are the left, middle and right characters. }
+function rule(e: Edges, widths: List[Integer], joins: List[String]): String
+    let parts := for w in widths do repeated(e.horizontal, count: w + 2)
+    return "{joins[0]}{join(parts, separator: joins[1])}{joins[2]}"
+
+{ The lines of one row of cells. }
+function rowLines(t: Table, e: Edges, cells: List[String], widths: List[Integer]): List[String]
+    var columns: List[List[String]] := []
+    var height := 1
+    for i := 0 to length(widths) - 1 do
+        let lines := cellLines(cells[i], width: widths[i], overflow: t.columns[i].overflow)
+        height := max(height, length(lines))
+        add(var columns, lines)
+    var out: List[String] := []
+    for row := 0 to height - 1 do
+        var parts: List[String] := []
+        for i := 0 to length(widths) - 1 do
+            let text := if row < length(columns[i]) then columns[i][row] else ""
+            add(var parts, aligned(text, width: widths[i], align: t.columns[i].align))
+        if t.borders = Borders.Spaces then
+            add(var out, trimEnd(join(parts, separator: "  ")))
+        else
+            let v := e.vertical
+            add(var out, "{v} {join(parts, separator: " {v} ")} {v}")
+    return out
+
+{ The lines of `t` in at most `width` columns (0 or less: as wide as it needs): the
+  title centred over the table, the header and the rows. Columns are as wide as their
+  widest cell; when that is too wide for `width`, the narrow ones keep their width and
+  the wide ones share the rest, their cells wrapped or cut. A table of columns of one
+  column each that is still too wide stays so. }
+export function toText(t: Table, width: Integer := 0): List[String]
+    var out: List[String] := []
+    let widths := columnWidths(t, width: width)
+    var total := overhead(t.borders, columns: length(widths))
+    for w in widths do
+        total := total + w
+    if byteLength(t.title) > 0 then
+        var room := max(total, displayWidth(t.title))
+        if width > 0 then
+            room := min(room, width)
+        for line in wrap(t.title, width: max(room, 1)) do
+            let indent := max(total - displayWidth(line), 0) div 2
+            add(var out, "{repeated(" ", count: indent)}{line}")
+    if length(widths) = 0 then
+        return out
+    let e := edges(t.borders)
+    let boxed := t.borders <> Borders.Spaces
+    if boxed then
+        add(var out, rule(e, widths: widths, joins: e.top))
+    let headers := for c in t.columns do c.header
+    for line in rowLines(t, e: e, cells: headers, widths: widths) do
+        add(var out, line)
+    if boxed then
+        add(var out, rule(e, widths: widths, joins: e.middle))
+    for row in t.rows do
+        for line in rowLines(t, e: e, cells: row, widths: widths) do
+            add(var out, line)
+    if boxed then
+        add(var out, rule(e, widths: widths, joins: e.bottom))
+    return out
+
+{ ------------------------------------------------------------------ formatting }
+
+const
+    Units = ["B", "kB", "MB", "GB", "TB", "PB", "EB"]
+
+{ The unit for `n` bytes, as the power of 1000 it divides by: `n` in it is less than
+  999.95, so that it shows as at most `999.9`. }
+function unitOf(n: Integer): Integer
+    var u := 0
+    var limit := 999.95
+    while u < length(Units) - 1 and Real(n) >= limit do
+        inc(var u)
+        limit := limit * 1000.0
+    return u
+
+function scaled(n: Integer, power1000: Integer): String
+    if power1000 = 0 then
+        return "{n}"
+    return "{Real(n) / power(1000.0, Real(power1000)):0:1}"
+
+{ `n` bytes in decimal units with one decimal: `512 B`, `1.5 kB`, `12.4 MB`. A kB is
+  1000 bytes and an MB a million, as SI and IEC 80000-13 have them, and as rich's
+  download columns, GNOME's and macOS's file sizes and disk makers count; sizes in
+  powers of 1024 would be KiB and MiB. }
+export function formatBytes(n: Integer): String
+    let u := unitOf(abs(n))
+    return "{scaled(n, power1000: u)} {Units[u]}"
+
+{ Bytes done of a total, both in the unit of the total: `12.4/80.0 MB`; without a total
+  (-1), the bytes done alone. }
+export function formatCount(done: Integer, total: Integer): String
+    if total < 0 then
+        return formatBytes(done)
+    let u := unitOf(max(total, done))
+    return "{scaled(done, power1000: u)}/{scaled(total, power1000: u)} {Units[u]}"
+
+{ A rate in bytes a second: `1.2 MB/s`; `?` for an unknown one (negative). }
+export function formatRate(bytesPerSecond: Real): String
+    if bytesPerSecond < 0.0 or isNaN(bytesPerSecond) then
+        return "? B/s"
+    return "{formatBytes(round(bytesPerSecond))}/s"
+
+{ A time in seconds as `m:ss`, or `h:mm:ss` from an hour on; `-:--` for an unknown one
+  (negative). }
+export function formatDuration(seconds: Integer): String
+    if seconds < 0 then
+        return UnknownTime
+    let h := seconds div 3600
+    let m := (seconds div 60) mod 60
+    let s := seconds mod 60
+    if h > 0 then
+        return "{h}:{m:02}:{s:02}"
+    return "{m}:{s:02}"
+
+{ ------------------------------------------------------------------ rates and ETA }
+
+{ The weight a rate keeps after `millis` milliseconds. }
+function decay(millis: Integer): Real
+    return power(0.1, Real(millis) / (RateSeconds * 1000.0))
+
+{ Takes the amount done since the last sample into the rate. The rate is an average of
+  the rates between samples, each weighted by how long it lasted and decaying with its
+  age, so that it doesn't depend on how often a task advances. Samples less than a
+  millisecond apart are taken together. }
+procedure sample(var t: Task, now: Integer)
+    let elapsed := now - t.sampled
+    if elapsed <= 0 then
+        return
+    let rate := Real(t.done - t.sampledDone) / Real(elapsed)
+    let keep := decay(elapsed)
+    t.smoothed := t.smoothed * keep + rate * (1.0 - keep)
+    t.sampled := now
+    t.sampledDone := t.done
+
+{ The rate of `t` in amounts a second at `now`; -1 before any time has passed. The time
+  since the last sample counts as one in which nothing was done, so a stalled task
+  slows down; the average is divided by the weight it has so far, as it starts at 0. }
+function rateOf(t: Task, now: Integer): Real
+    let age := now - t.started
+    if age <= 0 then
+        return -1.0
+    let since := max(now - t.sampled, 0)
+    let smoothed := t.smoothed * decay(since)
+    return smoothed / (1.0 - decay(age)) * 1000.0
+
+{ The seconds left of `t` at its rate at `now`; -1 when unknown. }
+function secondsLeft(t: Task, now: Integer): Integer
+    if t.total < 0 then
+        return -1
+    if t.done >= t.total then
+        return 0
+    let rate := rateOf(t, now: now)
+    if rate <= 0.0 then
+        return -1
+    return ceil(Real(t.total - t.done) / rate)
+
+{ ---------------------------------------------------------------------- bar lines }
+
+function painted(text: String, s: Style, color: Boolean): String
+    if color and byteLength(text) > 0 then
+        return applyStyle(text, s)
+    return text
+
+{ A bar `width` columns wide for `t` at `now`. Done, it is in half columns (`━`, and
+  `╸` for a half); unknown, a part of a quarter of it goes to and fro. Without colour
+  the rest is `─`, with colour a dim `━`. }
+function bar(t: Task, width: Integer, now: Integer, color: Boolean): String
+    let rest := if color then "━" else "─"
+    let restStyle := style().foreground(BasicColor.BrightBlack)
+    if t.total < 0 then
+        let part := max(width div 4, 1)
+        let span := max(width - part, 1)
+        let step := (now div 80) mod (2 * span)
+        let at := if step < span then step else 2 * span - step
+        let before := painted(repeated(rest, count: at), s: restStyle, color: color)
+        let moving := painted(repeated("━", count: part), s: style().foreground(BasicColor.Magenta), color: color)
+        let after := painted(repeated(rest, count: max(width - at - part, 0)), s: restStyle, color: color)
+        return "{before}{moving}{after}"
+    let halves := if t.total = 0 then 2 * width else min(t.done, t.total) * 2 * width div t.total
+    let full := halves div 2
+    let half := if halves mod 2 = 1 then "╸" else ""
+    let finished := t.total = 0 or t.done >= t.total
+    let doneStyle := style().foreground(if finished then BasicColor.Green else BasicColor.Magenta)
+    let doneText := painted("{repeated("━", count: full)}{half}", s: doneStyle, color: color)
+    let restCount := width - full - (if byteLength(half) > 0 then 1 else 0)
+    return "{doneText}{painted(repeated(rest, count: restCount), s: restStyle, color: color)}"
+
+{ The count of `t`: bytes, or items `3/10`. }
+function countOf(t: Task): String
+    if t.bytes then
+        return formatCount(t.done, total: t.total)
+    if t.total < 0 then
+        return "{t.done}"
+    return "{t.done}/{t.total}"
+
+function rateText(t: Task, now: Integer): String
+    let rate := rateOf(t, now: now)
+    if t.bytes then
+        return formatRate(rate)
+    if rate < 0.0 then
+        return "?/s"
+    return "{realText(rate, maxDecimals: 1)}/s"
+
+{ The lines of the bars of `tasks` in `width` columns at `now`: the description, the
+  bar, the count, the rate and the time left, each part as wide as its widest in the
+  tasks, so that they line up. The bar takes what is left, up to 60 columns; with less
+  than 5, or without `bars`, there is none, and a line still too wide is cut, without
+  colour. }
+function barLines(
+    tasks: List[Task],
+    width: Integer,
+    now: Integer,
+    color: Boolean,
+    bars: Boolean := true,
+): List[String]
+    var descWidth := 0
+    var countWidth := 0
+    var rateWidth := 0
+    var etaWidth := 0
+    var counts: List[String] := []
+    var rates: List[String] := []
+    var etas: List[String] := []
+    for t in tasks do
+        descWidth := max(descWidth, displayWidth(t.description))
+        let c := countOf(t)
+        let r := rateText(t, now: now)
+        let e := formatDuration(secondsLeft(t, now: now))
+        countWidth := max(countWidth, displayWidth(c))
+        rateWidth := max(rateWidth, displayWidth(r))
+        etaWidth := max(etaWidth, displayWidth(e))
+        add(var counts, c)
+        add(var rates, r)
+        add(var etas, e)
+    descWidth := min(descWidth, max(width * 2 div 5, 1))
+    let fixed := descWidth + countWidth + rateWidth + etaWidth + 4
+    let barWidth := min(width - fixed, BarMax)
+    var out: List[String] := []
+    for i := 0 to length(tasks) - 1 do
+        let t := tasks[i]
+        let desc := pad(cut(t.description, width: descWidth), width: descWidth)
+        let count := padStart(counts[i], width: countWidth)
+        let rate := padStart(rates[i], width: rateWidth)
+        let eta := padStart(etas[i], width: etaWidth)
+        let withBar := bars and barWidth >= BarMin
+        let plain := "{desc} {count} {rate} {eta}"
+        if not withBar and displayWidth(plain) > width then
+            add(var out, cut(plain, width: width))
+            continue
+        let green := painted(count, s: style().foreground(BasicColor.Green), color: color)
+        let red := painted(rate, s: style().foreground(BasicColor.Red), color: color)
+        let cyan := painted(eta, s: style().foreground(BasicColor.Cyan), color: color)
+        let figures := "{green} {red} {cyan}"
+        if withBar then
+            add(var out, "{desc} {bar(t, width: barWidth, now: now, color: color)} {figures}")
+        else
+            add(var out, "{desc} {figures}")
+    return out
+
+{ ---------------------------------------------------------------------- log lines }
+
+function levelName(level: Level): String
+    case level of
+        Debug: return "DEBUG"
+        Info: return "INFO"
+        Warning: return "WARNING"
+        Error: return "ERROR"
+
+function levelStyle(level: Level): Style
+    case level of
+        Debug: return style().foreground(BasicColor.BrightBlack)
+        Info: return style().foreground(BasicColor.Blue)
+        Warning: return style().foreground(BasicColor.Yellow)
+        Error: return style().bold().foreground(BasicColor.Red)
+
+{ A log line: the time as `hh:mm:ss`, the level in its colour, padded to 7 columns, and
+  the message. The lines of a message after its first are indented under it. }
+export function logLine(time: LocalTime, level: Level, message: String, color: Boolean := false): String
+    let stamp := "{hour(time):02}:{minute(time):02}:{second(time):02}"
+    let name := pad(levelName(level), width: 7)
+    let head := "{painted(stamp, s: style().dim(), color: color)} {painted(name, s: levelStyle(level), color: color)} "
+    let indent := repeated(" ", count: 17)
+    return "{head}{join(split(message, separator: "\n"), separator: "\n{indent}")}"
+
+{ ------------------------------------------------------------------- the display }
+
+{ A display on `stream` (standard output or error), redrawing its bars at most
+  `perSecond` times a second. Bars are drawn when the stream is a terminal and `TERM`
+  isn't `dumb`; colours when `colorEnabled(stream)`. }
+export function progress(stream: Stream := Stream.Error, perSecond: Integer := 10): ref Progress
+    requires stream <> Stream.Input and perSecond >= 1
+    var zone: Option[Zone] := None
+    if systemZone() is Ok(z) then
+        zone := Some(z)
+    return new(Progress(
+        stream: stream,
+        live: isTerminal(stream) and env("TERM") <> Some("dumb"),
+        color: colorEnabled(stream),
+        interval: 1000 div perSecond,
+        tasks: [],
+        nextId: 1,
+        drawn: 0,
+        cursorHidden: false,
+        lastDraw: 0,
+        dirty: false,
+        zone: zone,
+        fixedWidth: 0,
+        fixedNow: -1,
+        fixedTime: None,
+        capturing: false,
+        captured: "",
+    ))
+
+procedure destroy(var p: Progress)
+    if p.live and not p.capturing then
+        var text := clearText(p.drawn)
+        if p.cursorHidden then
+            text := "{text}{showCursor()}"
+        writeTo(p.stream, text: text)
+
+function nowOf(p: ref Progress): Integer
+    if p.fixedNow >= 0 then
+        return p.fixedNow
+    return monotonicMillis()
+
+function timeOf(p: ref Progress): LocalTime
+    if p.fixedTime is Some(t) then
+        return t
+    if p.zone is Some(z) then
+        return time(Clock.now(z))
+    return time(toLocalDateTime(Clock.now()))
+
+{ The width of the display: the terminal's, else 80. }
+export function columns(p: ref Progress): Integer
+    if p.fixedWidth > 0 then
+        return p.fixedWidth
+    if size(p.stream) is Some(s) then
+        return s.columns
+    return 80
+
+procedure writeTo(stream: Stream, text: String)
+    if stream = Stream.Error then
+        writeErr(text)
+    else
+        write(text)
+
+procedure emit(p: ref Progress, text: String)
+    if byteLength(text) = 0 then
+        return
+    if p.capturing then
+        p.captured := "{p.captured}{text}"
+    else
+        writeTo(p.stream, text: text)
+
+{ What clears the bars from the screen, leaving the cursor at the start of the first. }
+function clearText(drawn: Integer): String
+    if drawn = 0 then
+        return ""
+    return "\r{clearLine()}{repeated("{cursorUp()}{clearLine()}", count: drawn - 1)}"
+
+{ The bar lines at `now`, as they are drawn: in the display's width, less one column so
+  that no terminal wraps them. }
+export function render(p: ref Progress, now: Integer): List[String]
+    return barLines(p.tasks, width: max(columns(p) - 1, 1), now: now, color: p.color)
+
+{ Clears the bars, writes `lines` (each ending with a line break), and draws the bars
+  again, as one write. }
+procedure redraw(p: ref Progress, lines: String, now: Integer)
+    if not p.live then
+        emit(p, lines)
+        return
+    var text := "{clearText(p.drawn)}{lines}"
+    let bars := render(p, now: now)
+    if length(bars) > 0 and not p.cursorHidden then
+        text := "{hideCursor()}{text}"
+        p.cursorHidden := true
+    text := "{text}{join(bars, separator: "\n")}"
+    p.drawn := length(bars)
+    p.lastDraw := now
+    p.dirty := false
+    emit(p, text)
+
+{ Redraws the bars if a task changed and the last redraw is long enough ago. }
+procedure maybeRedraw(p: ref Progress, now: Integer)
+    if p.live and p.dirty and now - p.lastDraw >= p.interval then
+        redraw(p, lines: "", now: now)
+
+{ Draws the bars now if a task changed since they were last drawn, however short ago:
+  for a program that stops advancing its tasks for a while. }
+export procedure refresh(p: ref Progress)
+    if p.live and p.dirty then
+        redraw(p, lines: "", now: nowOf(p))
+
+{ When the bars are due to be redrawn, for `Sources.wait`: a task changed after the last
+  redraw. `refresh` then draws them. Never ready when nothing changed. }
+export function source(p: ref Progress): Source
+    if p.live and p.dirty then
+        return after(p.lastDraw + p.interval - nowOf(p))
+    return nothing()
+
+{ Adds a task with a description and a total amount (-1: unknown), counted in bytes or
+  items, and gives its id. Its bar is drawn at once. }
+export function addTask(
+    p: ref Progress,
+    description: String,
+    total: Integer := -1,
+    bytes: Boolean := true,
+): Integer
+    let now := nowOf(p)
+    let id := p.nextId
+    inc(var p.nextId)
+    add(var p.tasks, Task(
+        id: id,
+        description: description,
+        done: 0,
+        total: total,
+        bytes: bytes,
+        started: now,
+        sampled: now,
+        sampledDone: 0,
+        smoothed: 0.0,
+    ))
+    redraw(p, lines: "", now: now)
+    return id
+
+function indexOf(p: ref Progress, id: Integer): Integer
+    for i := 0 to length(p.tasks) - 1 do
+        if p.tasks[i].id = id then
+            return i
+    return -1
+
+{ Adds `amount` to what task `id` has done. An id that is gone is ignored. }
+export procedure advance(p: ref Progress, id: Integer, amount: Integer)
+    let i := indexOf(p, id: id)
+    if i < 0 then
+        return
+    let now := nowOf(p)
+    p.tasks[i].done := p.tasks[i].done + amount
+    sample(var p.tasks[i], now: now)
+    p.dirty := true
+    maybeRedraw(p, now: now)
+
+{ Sets the total of task `id` (-1: unknown). }
+export procedure setTotal(p: ref Progress, id: Integer, total: Integer)
+    let i := indexOf(p, id: id)
+    if i < 0 then
+        return
+    p.tasks[i].total := total
+    p.dirty := true
+    maybeRedraw(p, now: nowOf(p))
+
+export procedure setDescription(p: ref Progress, id: Integer, description: String)
+    let i := indexOf(p, id: id)
+    if i < 0 then
+        return
+    p.tasks[i].description := description
+    p.dirty := true
+    maybeRedraw(p, now: nowOf(p))
+
+{ Removes task `id` and its bar. With `keep`, its last line stays above the bars, as
+  a log line does; when the stream isn't a terminal, it is written without the bar. }
+export procedure removeTask(p: ref Progress, id: Integer, keep: Boolean := false)
+    let i := indexOf(p, id: id)
+    if i < 0 then
+        return
+    let now := nowOf(p)
+    var kept := ""
+    if keep then
+        let width := if p.live then max(columns(p) - 1, 1) else Unlimited
+        let line := barLines([p.tasks[i]], width: width, now: now, color: p.color, bars: p.live)
+        kept := "{line[0]}\n"
+    remove(var p.tasks, index: i)
+    redraw(p, lines: kept, now: now)
+
+{ Writes `text` above the bars, and a line break. }
+export procedure printLine(p: ref Progress, text: String)
+    redraw(p, lines: "{text}\n", now: nowOf(p))
+
+{ Writes the lines of table `t`, as wide as the display, above the bars. }
+export procedure printTable(p: ref Progress, t: Table)
+    let lines := toText(t, width: if p.live then columns(p) else 0)
+    redraw(p, lines: "{join(lines, separator: "\n")}\n", now: nowOf(p))
+
+{ Writes a log line (`logLine`) with the local time above the bars. }
+export procedure log(p: ref Progress, level: Level, message: String)
+    redraw(p, lines: "{logLine(timeOf(p), level: level, message: message, color: p.color)}\n", now: nowOf(p))
+
+{ ------------------------------------------------------------------------- tests }
+
+{ A display for the tests that keeps what it writes: on a terminal (`live`) or not. }
+function testDisplay(live: Boolean, width: Integer, now: Integer): ref Progress
+    return new(Progress(
+        stream: Stream.Output,
+        live: live,
+        color: false,
+        interval: 100,
+        tasks: [],
+        nextId: 1,
+        drawn: 0,
+        cursorHidden: false,
+        lastDraw: 0,
+        dirty: false,
+        zone: None,
+        fixedWidth: width,
+        fixedNow: now,
+        fixedTime: Some(localTime(13, minute: 5, second: 9)),
+        capturing: true,
+        captured: "",
+    ))
+
+{ What `p` wrote since the last call. }
+function taken(p: ref Progress): String
+    let text := p.captured
+    p.captured := ""
+    return text
+
+function task(done: Integer, total: Integer): Task
+    return Task(
+        id: 1,
+        description: "a.jpg",
+        done: done,
+        total: total,
+        bytes: true,
+        started: 0,
+        sampled: 0,
+        sampledDone: 0,
+        smoothed: 0.0,
+    )
+
+test "a table in box-drawing borders, aligned left and right"
+    var t := table(title: "Files")
+    addColumn(var t, "Name")
+    addColumn(var t, "Size", align: Align.Right)
+    addRow(var t, ["a.jpg", "12"])
+    addRow(var t, ["photo.png", "1024"])
+    assert toText(t) = [
+        "       Files",
+        "┌───────────┬──────┐",
+        "│ Name      │ Size │",
+        "├───────────┼──────┤",
+        "│ a.jpg     │   12 │",
+        "│ photo.png │ 1024 │",
+        "└───────────┴──────┘",
+    ]
+    t.borders := Borders.Rounded
+    assert toText(t)[1] = "╭───────────┬──────╮"
+    assert toText(t)[6] = "╰───────────┴──────╯"
+    t.borders := Borders.Ascii
+    assert toText(t)[1] = "+-----------+------+"
+    assert toText(t)[4] = "| a.jpg     |   12 |"
+
+test "a table without borders"
+    var t := table(borders: Borders.Spaces)
+    addColumn(var t, "Name")
+    addColumn(var t, "Size", align: Align.Right)
+    addColumn(var t, "Kind")
+    addRow(var t, ["a.jpg", "12", "photo"])
+    addRow(var t, ["b", "1024"])
+    assert toText(t) = ["Name   Size  Kind", "a.jpg    12  photo", "b      1024"]
+
+test "columns are as wide as CJK and emoji take"
+    var t := table(borders: Borders.Spaces)
+    addColumn(var t, "Kanaal")
+    addColumn(var t, "N", align: Align.Right)
+    addRow(var t, ["日本語", "1"])
+    addRow(var t, ["\u{1F525}\u{1F525} hot", "22"])
+    addRow(var t, ["\u{1F1F3}\u{1F1F1}", "3"])
+    let lines := toText(t)
+    assert lines = ["Kanaal     N", "日本語     1", "\u{1F525}\u{1F525} hot  22", "\u{1F1F3}\u{1F1F1}         3"]
+    for line in lines do
+        assert displayWidth(line) = 12
+    var boxed := table()
+    addColumn(var boxed, "名前")
+    addRow(var boxed, ["e\u{301}t\u{E9}"])
+    assert toText(boxed) = ["┌──────┐", "│ 名前 │", "├──────┤", "│ e\u{301}té  │", "└──────┘"]
+
+test "cells are wrapped or cut when the width is too small"
+    var t := table()
+    addColumn(var t, "Id", align: Align.Right)
+    addColumn(var t, "Text")
+    addColumn(var t, "Note", overflow: Overflow.Cut)
+    addRow(var t, ["7", "the quick brown fox jumps", "a long remark here"])
+    { natural: 2 + 25 + 18 + 10 = 55; in 30 the cells have 20: Id keeps 2, the others 9 }
+    let lines := toText(t, width: 30)
+    assert lines = [
+        "┌────┬───────────┬───────────┐",
+        "│ Id │ Text      │ Note      │",
+        "├────┼───────────┼───────────┤",
+        "│  7 │ the quick │ a long r… │",
+        "│    │ brown fox │           │",
+        "│    │ jumps     │           │",
+        "└────┴───────────┴───────────┘",
+    ]
+    for line in lines do
+        assert displayWidth(line) = 30
+    assert toText(t, width: 100) = toText(t)
+
+test "wrapping and cutting go by columns, not characters"
+    assert wrap("日本語のテキスト", width: 5) = ["日本", "語の", "テキ", "スト"]
+    assert wrap("a verylongword b", width: 4) = ["a", "very", "long", "word", "b"]
+    assert wrap("one\ntwo three", width: 5) = ["one", "two", "three"]
+    assert wrap("日", width: 1) = ["日"]
+    assert cut("日本語", width: 5) = "日本…"
+    assert cut("日本語", width: 4) = "日…"
+    assert cut("abc", width: 3) = "abc"
+    assert cut("abcd", width: 1) = "…"
+    assert cut("\u{1F525}\u{1F525}\u{1F525}", width: 4) = "\u{1F525}…"
+
+test "a title is centred, and wrapped when it is wider than the width"
+    var t := table(title: "Files")
+    addColumn(var t, "Name")
+    addRow(var t, ["abcdefgh"])
+    assert toText(t)[0] = "   Files"
+    t.title := "Kanalen 日本"
+    let lines := toText(t, width: 10)
+    assert lines[0] = " Kanalen"
+    assert lines[1] = "   日本"
+    assert lines[2] = "┌────────┐"
+    assert lines[5] = "│ abcdef │"
+    assert lines[6] = "│ gh     │"
+    var none := table(title: "Empty")
+    assert toText(none) = ["Empty"]
+
+test "bytes in decimal units"
+    assert formatBytes(0) = "0 B"
+    assert formatBytes(999) = "999 B"
+    assert formatBytes(1000) = "1.0 kB"
+    assert formatBytes(1536) = "1.5 kB"
+    assert formatBytes(12_400_000) = "12.4 MB"
+    assert formatBytes(999_949) = "999.9 kB"
+    assert formatBytes(999_950) = "1.0 MB"
+    assert formatBytes(3_000_000_000) = "3.0 GB"
+    assert formatCount(12_400_000, total: 80_000_000) = "12.4/80.0 MB"
+    assert formatCount(0, total: 80_000_000) = "0.0/80.0 MB"
+    assert formatCount(512, total: 900) = "512/900 B"
+    assert formatCount(1_500_000, total: -1) = "1.5 MB"
+    assert formatRate(1_234_567.0) = "1.2 MB/s"
+    assert formatRate(12.4) = "12 B/s"
+    assert formatRate(-1.0) = "? B/s"
+
+test "times as m:ss and h:mm:ss"
+    assert formatDuration(0) = "0:00"
+    assert formatDuration(83) = "1:23"
+    assert formatDuration(3600 + 2 * 60 + 3) = "1:02:03"
+    assert formatDuration(-1) = "-:--"
+
+test "the rate and the time left"
+    var t := task(done: 0, total: 10_000_000)
+    assert rateOf(t, now: 0) < 0.0
+    assert secondsLeft(t, now: 0) = -1
+    { a steady 1 MB a second, in steps of 100 ms }
+    for i := 1 to 50 do
+        t.done := t.done + 100_000
+        sample(var t, now: i * 100)
+    assert abs(rateOf(t, now: 5000) - 1_000_000.0) < 1.0
+    assert secondsLeft(t, now: 5000) = 5
+    { the same in uneven steps gives about the same rate }
+    var u := task(done: 0, total: 10_000_000)
+    for i := 1 to 10 do
+        u.done := u.done + (if i mod 2 = 0 then 700_000 else 300_000)
+        sample(var u, now: i * 500)
+    assert abs(rateOf(u, now: 5000) - 1_000_000.0) < 20_000.0
+    { a stall slows it down }
+    assert rateOf(t, now: 20_000) < 200_000.0
+    { a jump weighs as much as the time it took }
+    t.done := t.done + 1_000_000
+    sample(var t, now: 5100)
+    assert rateOf(t, now: 5100) < 1_500_000.0
+    t.done := t.total
+    assert secondsLeft(t, now: 5100) = 0
+    var unknown := task(done: 5, total: -1)
+    assert secondsLeft(unknown, now: 100) = -1
+
+test "a bar at given states"
+    assert bar(task(done: 0, total: 100), width: 10, now: 0, color: false) = "──────────"
+    assert bar(task(done: 50, total: 100), width: 10, now: 0, color: false) = "━━━━━─────"
+    assert bar(task(done: 55, total: 100), width: 10, now: 0, color: false) = "━━━━━╸────"
+    assert bar(task(done: 100, total: 100), width: 10, now: 0, color: false) = "━━━━━━━━━━"
+    assert bar(task(done: 200, total: 100), width: 10, now: 0, color: false) = "━━━━━━━━━━"
+    assert bar(task(done: 0, total: 0), width: 4, now: 0, color: false) = "━━━━"
+    assert bar(task(done: 3, total: -1), width: 8, now: 0, color: false) = "━━──────"
+    assert bar(task(done: 3, total: -1), width: 8, now: 160, color: false) = "──━━────"
+    assert bar(task(done: 3, total: -1), width: 8, now: 80 * 8, color: false) = "────━━──"
+    var t := task(done: 0, total: 80_000_000)
+    for i := 1 to 10 do
+        t.done := t.done + 1_240_000
+        sample(var t, now: i * 1000)
+    let lines := barLines([t], width: 60, now: 10_000, color: false)
+    assert lines = ["a.jpg ━━━━─────────────────────── 12.4/80.0 MB 1.2 MB/s 0:55"]
+    assert displayWidth(lines[0]) = 60
+    var other := task(done: 0, total: -1)
+    other.description := "日本語.jpg"
+    let both := barLines([t, other], width: 60, now: 10_000, color: false)
+    assert both = [
+        "a.jpg      ━━━─────────────────── 12.4/80.0 MB 1.2 MB/s 0:55",
+        "日本語.jpg ───────────━━━━━──────          0 B    0 B/s -:--",
+    ]
+    assert displayWidth(both[0]) = 60 and displayWidth(both[1]) = 60
+    let painted := barLines([t], width: 60, now: 10_000, color: true)[0]
+    assert find(painted, sub: "\u{1B}[35m━━━━\u{1B}[0m").isSome()
+    assert find(painted, sub: "\u{1B}[32m12.4/80.0 MB\u{1B}[0m").isSome()
+    { too narrow for a bar }
+    assert barLines([t], width: 34, now: 10_000, color: false) = ["a.jpg 12.4/80.0 MB 1.2 MB/s 0:55"]
+    assert barLines([t], width: 20, now: 10_000, color: false) = ["a.jpg 12.4/80.0 MB …"]
+
+test "a log line: the time, the level and the message"
+    let at := localTime(9, minute: 5, second: 3)
+    assert logLine(at, level: Level.Info, message: "started") = "09:05:03 INFO    started"
+    assert logLine(at, level: Level.Warning, message: "slow") = "09:05:03 WARNING slow"
+    assert logLine(at, level: Level.Error, message: "two\nlines") = "09:05:03 ERROR   two\n                 lines"
+    assert logLine(at, level: Level.Debug, message: "x", color: true) = "\u{1B}[2m09:05:03\u{1B}[0m \u{1B}[90mDEBUG  \u{1B}[0m x"
+
+test "on a terminal, log lines go above the bars"
+    let p := testDisplay(live: true, width: 41, now: 0)
+    let id := addTask(p, "a.jpg", total: 1000)
+    let esc := "\u{1B}"
+    assert taken(p) = "{esc}[?25la.jpg ──────────── 0.0/1.0 kB ? B/s -:--"
+    p.fixedNow := 50
+    advance(p, id, amount: 100)
+    assert taken(p) = ""
+    assert not isNothing(source(p))
+    p.fixedNow := 100
+    advance(p, id, amount: 100)
+    assert taken(p) = "\r{esc}[2Ka.jpg ━╸─────── 0.2/1.0 kB 2.0 kB/s 0:01"
+    assert isNothing(source(p))
+    log(p, Level.Info, "hello")
+    assert taken(p) = "\r{esc}[2K13:05:09 INFO    hello\na.jpg ━╸─────── 0.2/1.0 kB 2.0 kB/s 0:01"
+    assert render(p, now: 100) = ["a.jpg ━╸─────── 0.2/1.0 kB 2.0 kB/s 0:01"]
+    let second := addTask(p, "b", total: -1)
+    assert p.drawn = 2
+    let bars := "a.jpg ━╸─────── 0.2/1.0 kB 2.0 kB/s 0:01\nb     ─━━──────        0 B    ? B/s -:--"
+    assert endsWith(taken(p), suffix: bars)
+    printLine(p, "plain")
+    assert taken(p) = "\r{esc}[2K{esc}[1A{esc}[2Kplain\n{bars}"
+    removeTask(p, second)
+    _ := taken(p)
+    removeTask(p, id, keep: true)
+    assert p.drawn = 0
+    assert taken(p) = "\r{esc}[2Ka.jpg ━╸─────── 0.2/1.0 kB 2.0 kB/s 0:01\n"
+
+test "when the stream isn't a terminal, only plain lines"
+    let p := testDisplay(live: false, width: 80, now: 0)
+    let id := addTask(p, "a.jpg", total: 1000)
+    advance(p, id, amount: 500)
+    p.fixedNow := 1000
+    advance(p, id, amount: 500)
+    refresh(p)
+    assert taken(p) = ""
+    log(p, Level.Warning, "careful")
+    assert taken(p) = "13:05:09 WARNING careful\n"
+    removeTask(p, id, keep: true)
+    assert taken(p) = "a.jpg 1.0/1.0 kB 1.0 kB/s 0:00\n"
+    var t := table(borders: Borders.Spaces)
+    addColumn(var t, "A")
+    addRow(var t, ["x"])
+    printTable(p, t)
+    assert taken(p) = "A\nx\n"

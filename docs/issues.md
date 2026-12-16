@@ -577,53 +577,6 @@ would use them too. Windows has `%APPDATA%` and `%LOCALAPPDATA%`; for #34.
 
 Decided 2026-12-15, by the user: built, as asked.
 
-### #149 `Display`: tables, progress bars and log lines in a terminal
-
-library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
-
-`Terminal` gives styles and cursor movements as text, and a program builds everything
-else itself. Python programs use rich for it, which is Python and can't be wrapped, so
-what it does is written in Pasthon, on `Terminal`. Beeldvangst uses three things of it,
-which most command-line programs want:
-
-- **A table**: a title, columns with a header, each aligned left or right and as wide as
-  its widest cell, cells cut or wrapped when the terminal is narrower, and borders in
-  box-drawing characters or none. `toText(table, width)` gives the lines, so a table
-  also goes to a file.
-- **Progress bars**: one or more lines redrawn in place at the bottom, each with a
-  description, a bar, a count (as bytes: `12.4/80.0 MB`), a rate and the time left;
-  tasks are added, advanced and removed. Redrawn at most some times a second, whatever
-  the number of updates.
-- **Lines printed above the bars** while they show: a log line clears the bars, is
-  written, and the bars are drawn again under it. This is what makes a unit of it: the
-  bars and the log must go through one writer. With it, a log line's layout: the time,
-  a level in its colour, the message.
-- When the output isn't a terminal (a pipe, a file, systemd's journal): no bars, no
-  colours, no cursor movements, plain lines; `NO_COLOR` as `Terminal.colorEnabled` has it.
-
-It needs something std doesn't have: **the width of text on a terminal**, in columns,
-`displayWidth(s)` in `Unicode` or `Terminal`: wide East Asian characters and most emoji
-take two columns, combining marks and joiners none (UAX #11 and the emoji sequences;
-`UnicodeData` gets the table). Channel names are full of emoji, and a table or a bar
-that counts characters comes out crooked. #146's line editing needs it as well.
-
-Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
-that), syntax highlighting, Markdown, trees, panels and tracebacks.
-
-Decided 2026-12-15, by the user: built, in `lib/`, not std. There is no C library like
-rich; before writing it, alternatives are to be considered, in C (libfort for tables,
-notcurses) and as designs from other languages (Rust's indicatif and comfy-table, Go's
-lipgloss and bubbles). `displayWidth` on utf8proc's `charwidth` (current Unicode; libc's
-`wcwidth` has old tables and no emoji sequences); needs the libutf8proc-dev headers.
-
-2026-12-15: displayWidth is done: `TextWidth` in `lib/utf8proc`, on utf8proc's
-`charwidth` and `grapheme_break_stateful` (Unicode 15.1 here). `displayWidth(s)` counts
-by grapheme cluster, each as wide as its widest character, an emoji sequence (U+FE0F, a
-flag, a ZWJ sequence, a skin tone) 2 and control characters 0; `graphemes(s)` gives the
-clusters for #146's cursor; `fit(s, width)` cuts without splitting a cluster, `pad` and
-`padStart` fill with spaces to a width in columns; `unicodeVersion()`. The tables,
-progress bars and log lines are still to be written.
-
 ### #151 `isSome()` on a field retains and releases its value
 
 code generator · speed · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`), from measurements
@@ -1126,6 +1079,96 @@ Decided 2026-12-15, by the user:
   more.
 
 Done 2026-12-16: a std unit `Streams` with the traits `InStream` (`read(var this, var into: List[Byte], max: Integer): Result[Integer, String]`) and `OutStream` (`write(var this, data: List[Byte]): Result[Done, String]`: all of the data or the error, so a count would say nothing; no `flush` or `finish` in the trait, as ending differs per kind, `finish` for a compressor, `close` for a file, `digest` for a hash, and `copy` mustn't end a target more may follow into), `copy(var source, var target, pieceSize)`, `readToEnd`, a `MemoryStream` (both ways; `contents`, `take`) and `fill` for one's own `read`. `Streams` uses only memory. `Files` gives `ref File` `read` and `write` itself (one type for both, so writing to a file opened to read is C's error, not a compile error), without using `Streams` (traits are structural), and still builds with v0.11. The hashes of `Hashes` are `OutStream`s (`write`). zlib: `deflating(target)` is an `OutStream` that compresses into another (`finish(var d)`), `inflating(source)` an `InStream` that decompresses what it reads from one. `Curl`: a download can't be an `InStream`, as `poll` never blocks and gives every request's responses, so `read` would have to wait and keep the others; `take(net, id, var into)` writes what came to an `OutStream` instead. `System`'s `resize` isn't exported, so a `read` reuses the list's block by setting the elements it has and `add`/`removeLast` for the rest. Hashing a 500 MB file with `copy(var file, var hash)`: 1.7 MB largest RSS; reading it alone takes 1.4 s, the SHA-256 31 s.
+### #149 `Display`: tables, progress bars and log lines in a terminal
+
+library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+`Terminal` gives styles and cursor movements as text, and a program builds everything
+else itself. Python programs use rich for it, which is Python and can't be wrapped, so
+what it does is written in Pasthon, on `Terminal`. Beeldvangst uses three things of it,
+which most command-line programs want:
+
+- **A table**: a title, columns with a header, each aligned left or right and as wide as
+  its widest cell, cells cut or wrapped when the terminal is narrower, and borders in
+  box-drawing characters or none. `toText(table, width)` gives the lines, so a table
+  also goes to a file.
+- **Progress bars**: one or more lines redrawn in place at the bottom, each with a
+  description, a bar, a count (as bytes: `12.4/80.0 MB`), a rate and the time left;
+  tasks are added, advanced and removed. Redrawn at most some times a second, whatever
+  the number of updates.
+- **Lines printed above the bars** while they show: a log line clears the bars, is
+  written, and the bars are drawn again under it. This is what makes a unit of it: the
+  bars and the log must go through one writer. With it, a log line's layout: the time,
+  a level in its colour, the message.
+- When the output isn't a terminal (a pipe, a file, systemd's journal): no bars, no
+  colours, no cursor movements, plain lines; `NO_COLOR` as `Terminal.colorEnabled` has it.
+
+It needs something std doesn't have: **the width of text on a terminal**, in columns,
+`displayWidth(s)` in `Unicode` or `Terminal`: wide East Asian characters and most emoji
+take two columns, combining marks and joiners none (UAX #11 and the emoji sequences;
+`UnicodeData` gets the table). Channel names are full of emoji, and a table or a bar
+that counts characters comes out crooked. #146's line editing needs it as well.
+
+Not asked for: rich's markup language (`[bold]text[/bold]`; `Terminal.styled` does
+that), syntax highlighting, Markdown, trees, panels and tracebacks.
+
+Decided 2026-12-15, by the user: built, in `lib/`, not std. There is no C library like
+rich; before writing it, alternatives are to be considered, in C (libfort for tables,
+notcurses) and as designs from other languages (Rust's indicatif and comfy-table, Go's
+lipgloss and bubbles). `displayWidth` on utf8proc's `charwidth` (current Unicode; libc's
+`wcwidth` has old tables and no emoji sequences); needs the libutf8proc-dev headers.
+
+2026-12-15: displayWidth is done: `TextWidth` in `lib/utf8proc`, on utf8proc's
+`charwidth` and `grapheme_break_stateful` (Unicode 15.1 here). `displayWidth(s)` counts
+by grapheme cluster, each as wide as its widest character, an emoji sequence (U+FE0F, a
+flag, a ZWJ sequence, a skin tone) 2 and control characters 0; `graphemes(s)` gives the
+clusters for #146's cursor; `fit(s, width)` cuts without splitting a cluster, `pad` and
+`padStart` fill with spaces to a width in columns; `unicodeVersion()`. The tables,
+progress bars and log lines are still to be written.
+
+Done 2026-12-16: `Display` in `lib/display`, in Pasthon on `Terminal` and `TextWidth`.
+Tables: `table(title, borders)`, `addColumn(t, header, align, overflow)`, `addRow`, and
+`toText(t, width)` giving the lines: the title centred, each column as wide as its
+widest cell; when that is too wide, the narrow columns keep their width and the wide
+ones share the rest equally, their cells wrapped between words (`Overflow.Wrap`) or cut
+with `…` (`Cut`); borders `Box`, `Rounded`, `Ascii` or `Spaces` (none, two spaces
+between columns). Progress: `progress(stream, perSecond)` gives a `ref Progress`
+(standard error by default, 10 redraws a second at most) with `addTask(p, description,
+total, bytes)` (total -1 is unknown: a part of the bar goes to and fro), `advance`,
+`setTotal`, `setDescription`, `removeTask(p, id, keep)`; a bar line is description, bar
+(in half columns, `━` and `╸`), count, rate and time left, each part as wide as its
+widest over the tasks so they line up, and the bar what is left. An advance redraws only
+when the last redraw is `1000 div perSecond` ms old; `refresh(p)` draws a held-back
+change and `source(p)` says when for `Sources.wait`. `log(p, level, message)`,
+`printLine` and `printTable` clear the bars, write and draw them again in one write;
+`logLine(time, level, message, color)` is the layout (`hh:mm:ss`, the level in its
+colour padded to 7, the message). Not a terminal: only the lines, and a task kept at
+removal as a line without the bar. Sizes are decimal (`12.4/80.0 MB`, kB = 1000 B):
+what SI and IEC 80000-13 mean by kB and MB, and what rich's download column, GNOME and
+macOS show; powers of 1024 would have to be written KiB and MiB. `Terminal.applyStyle`
+is now exported, for a caller that checks `colorEnabled` once. The evaluation, from
+their documentation: libfort makes tables well, but counts widths with its own simple
+UAX #11 logic (no emoji sequences, unless a width function is passed in), has no
+wrapping to a width, and would be a C dependency for some 300 lines of Pasthon; notcurses
+is a whole terminal library (planes, explicit rendering, terminfo and libunistring at
+least) whose CLI mode might keep bars at the bottom, far more than three things need.
+Neither is clearly better, so it is Pasthon. From indicatif: one owner of the bottom
+lines through which everything is written (`MultiProgress::println`: clear the bars,
+write, draw them again), bars hidden when the stream isn't a terminal or `TERM` is
+`dumb`, a redraw limit instead of a redraw per update (indicatif's 20 a second, here 10),
+and its rate estimate: an average of the rates between updates weighted by how long each
+lasted, decaying with age to 0.1 after 15 seconds, divided by the weight it has so far
+(it starts at 0), and the time since the last update counted as a stall; so the time
+left doesn't jump with how often a task advances. Not taken: its template language for
+the line (a fixed layout is what was asked) and its second smoothing. From comfy-table:
+a table of columns with an alignment each, a width to fit in, presets for the borders,
+and wrapping by word and then by character; its constraint per column is left out. From
+lipgloss: styles as values built by chained calls, which `Terminal` already has, and
+colour decided once from the stream and dropped when it isn't a terminal; its table's
+style function per cell is left out (`toText` gives plain lines, for a file too). From
+bubbles: `ViewAs(percent)`, a bar rendered as text from a given state without the
+terminal, here `render(p, now)` with the time passed in, which is what the tests use; its
+spring animation of the bar is left out.
 
 ### #145 Signals as a source: ending cleanly on SIGTERM and Ctrl-C
 
