@@ -1654,13 +1654,17 @@ function run(g: ref Em): Built
     var codeLen := length(a.code)
     if sel is Some(sl) then
         codeLen := progLen + sl.textLen
-    let got := gotOffset(codeLen, a.imports, needed: g.needed, statics: wanted)
+    let runPath := runPathOf(g)
+    if length(g.diagnostics) > 0 then
+        return Built(executable: None, diagnostics: g.diagnostics)
+    let got := gotOffset(codeLen, a.imports, needed: g.needed, statics: wanted, runPath: runPath)
     let ro := rodataOffset(
         codeLen,
         a.imports,
         needed: g.needed,
         globals: length(a.globals),
         statics: wanted,
+        runPath: runPath,
     )
     finish(a, ro, gotOffset: got, codeAddr: Base + CodeOffset)
     var resolved: Map[String, Integer] := [:]
@@ -1693,6 +1697,7 @@ function run(g: ref Em): Built
         globals: length(a.globals),
         symbols: symbols(a),
         resolved: resolved,
+        runPath: runPath,
     )
     return Built(executable: Some(exe), diagnostics: [])
 
@@ -1791,15 +1796,63 @@ function staticLibraries(g: ref Em): Map[String, String]
                             )
     return out
 
-procedure staticError(g: ref Em, span: Span, message: String)
+procedure staticError(g: ref Em, span: Span, message: String, code: String := "E0818")
     add(var g.diagnostics, Diagnostic(
         file: g.main.path,
         span: span,
         severity: Severity.Error,
-        code: "E0818",
+        code: code,
         message: message,
         fixes: [],
     ))
+
+{ The text of a directive's argument `e` in `file`: a string literal, or a constant
+  whose value is one (SPEC §5.3). }
+function fixedText(g: ref Em, e: Expr, file: String): Option[String]
+    var span := exprSpan(e)
+    case e of
+        StringLit(s):
+            return Some(s.value)
+        Paren(x):
+            return fixedText(g, x.inner, file: file)
+        Name(_):
+            pass
+        FieldAccess(x):
+            span := x.name.span
+        else:
+            return None
+    if lookup(g.index, file, span) is Some(found) and length(found.targets) = 1 then
+        let s := found.targets[0]
+        if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
+            return fixedText(g, cd.value, file: s.file)
+    return None
+
+{ The program's `runPath` (SPEC §10.1): its directories joined by `:`, or "". Windows
+  has no run path: it looks for a DLL in the executable's directory first. }
+function runPathOf(g: ref Em): String
+    var dirs: List[String] := []
+    for d in g.main.parsed.file.directives do
+        if d.unitName.isNone() and d.name.name = "runPath" and length(d.args) = 1 then
+            case d.args[0].value of
+                ListLit(l):
+                    for it in l.items do
+                        if fixedText(g, itemExpr(it), file: g.main.path) is Some(dir) then
+                            add(var dirs, dir)
+                        else
+                            staticError(
+                                g,
+                                exprSpan(itemExpr(it)),
+                                "write each directory as a string or a constant holding one: 'runPath([\"$ORIGIN/lib\"])'",
+                                code: "E0816",
+                            )
+                else:
+                    staticError(
+                        g,
+                        exprSpan(d.args[0].value),
+                        "write the directories as a list of strings: 'runPath([\"$ORIGIN/lib\"])'",
+                        code: "E0816",
+                    )
+    return join(dirs, separator: ":")
 
 { A static library that can't be linked: at the program's `linkStatic`. }
 procedure linkError(g: ref Em, message: String)

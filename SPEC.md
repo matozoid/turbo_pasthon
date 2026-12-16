@@ -1109,8 +1109,9 @@ export function order(range(1, 10) limit: Integer): Result[Order, String]
   `[Get("/x")]` (C#, Delphi) are `E0814`, with a fix to `get("/x")`.
 - **Meaning:** none by itself; nothing runs in the compiler (§17). The compiler reads
   `deprecated(message := "")`: a use of what it is on, from another file, is warning
-  `W0804` with the message; and `linkStatic(libraries: List[String])` before `program`,
-  which links those C libraries into the executable (§10.1); `generated` before `program`
+  `W0804` with the message; `linkStatic(libraries: List[String])` before `program`,
+  which links those C libraries into the executable, and `runPath(paths: List[String])`,
+  where the executable looks for them first (§10.1); `generated` before `program`
   or `unit` says a program wrote the file, so the formatter leaves it alone (§15.3):
   a generator writes it at the top of what it writes; and `embed(path: String)` on a
   constant gives it a file's contents (§5.1). Tools read the rest: `pst ast` and `pst index` show each
@@ -1735,6 +1736,24 @@ external "libm.so.6"
   declares, for a library nothing it calls is in, for one without an archive, and for
   an archive member pst can't link: one with thread-local data, with constructors
   (`.init_array`), or that needs the address of a shared library's symbol in its data.
+- **Run path:** the libraries an executable loads come from the system's places, unless
+  the program names its own with the compiler's directive `runPath` before `program`,
+  for a library no distribution packages that ships with the program. Those directories
+  are searched first, in order; `$ORIGIN` is the directory the executable is in, so
+  the program finds its libraries wherever it is installed or started from. Each
+  directory is a string, or a constant holding one. On a unit it is `E0816`, as
+  `linkStatic` is.
+
+  ```pascal
+  runPath(["$ORIGIN/../lib"])
+  program Telegram
+
+  uses TdJson
+  ```
+
+  It is the ELF file's `DT_RUNPATH` (the dynamic loader's rules: `LD_LIBRARY_PATH`
+  still comes first). Windows has no run path: it looks for a DLL in the executable's
+  own directory first, and a Windows build leaves `runPath` out.
 
 ### 10.2 Strings
 - A `String` is never converted to a `CString` implicitly: write `strlen(toCString(s))`.

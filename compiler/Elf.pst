@@ -54,7 +54,8 @@ const
     DtStrsz = 10
     DtSyment = 11
     DtDebug = 21
-    { Plus one NEEDED per library. }
+    DtRunpath = 29
+    { Plus one NEEDED per library, and one RUNPATH if there is a run path. }
     DynamicEntries = 10
     RX8664GlobDat = 6
     ShProgbits = 1
@@ -102,17 +103,18 @@ function layout(
     needed: List[String],
     globals: Integer,
     statics: List[String],
+    runPath: String,
 ): Layout
     let dyn := dynamicImports(imports, statics: statics)
     let n := length(dyn)
     let interp := CodeOffset + align(codeLen, 16)
     let dynstr := interp + interpLen()
-    let dynsym := align(dynstr + length(dynamicStrings(dyn, needed: needed)), 8)
+    let dynsym := align(dynstr + length(dynamicStrings(dyn, needed: needed, runPath: runPath)), 8)
     let hash := dynsym + 24 * (n + 1)
     let rela := align(hash + 4 * (3 + n + 1), 8)
     let roEnd := rela + 24 * n
     let dynamic := align(roEnd, 8)
-    let got := dynamic + 16 * (DynamicEntries + length(needed))
+    let got := dynamic + 16 * dynamicEntries(needed, runPath: runPath)
     let rodata := align(got + 8 * (length(imports) + globals), 16)
     return Layout(
         codeLen: codeLen,
@@ -127,6 +129,11 @@ function layout(
         rodata: rodata,
         end: rodata + rodataLen,
     )
+
+function dynamicEntries(needed: List[String], runPath: String): Integer
+    if runPath = "" then
+        return DynamicEntries + length(needed)
+    return DynamicEntries + length(needed) + 1
 
 { The address a file offset is loaded at. }
 function addr(lay: Layout, offset: Integer): Integer
@@ -145,8 +152,9 @@ export function rodataOffset(
     needed: List[String],
     globals: Integer,
     statics: List[String] := [],
+    runPath: String := "",
 ): Integer
-    let lay := layout(codeLen, 0, imports, needed: needed, globals: globals, statics: statics)
+    let lay := layout(codeLen, 0, imports, needed: needed, globals: globals, statics: statics, runPath: runPath)
     return fromCode(lay, lay.rodata)
 
 { Where the GOT is, counted from the start of the code (in memory). }
@@ -155,8 +163,9 @@ export function gotOffset(
     imports,
     needed: List[String],
     statics: List[String] := [],
+    runPath: String := "",
 ): Integer
-    let lay := layout(codeLen, 0, imports, needed: needed, globals: 0, statics: statics)
+    let lay := layout(codeLen, 0, imports, needed: needed, globals: 0, statics: statics, runPath: runPath)
     return fromCode(lay, lay.got)
 
 procedure putString(var bs: List[Byte], s: String)
@@ -164,12 +173,15 @@ procedure putString(var bs: List[Byte], s: String)
         add(var bs, b)
     add(var bs, Byte(0))
 
-function dynamicStrings(imports, needed: List[String]): List[Byte]
+{ The dynamic string table: the libraries, the imports, then the run path if any. }
+function dynamicStrings(imports, needed: List[String], runPath: String): List[Byte]
     var out: List[Byte] := [Byte(0)]
     for s in needed do
         putString(var out, s)
     for s in imports do
         putString(var out, s)
+    if runPath <> "" then
+        putString(var out, runPath)
     return out
 
 procedure put(var out: List[Byte], offset: Integer, data: List[Byte])
@@ -196,7 +208,9 @@ procedure programHeader(var out: List[Byte], i: Integer, h: List[Integer])
   `imports` are the C functions the code calls through the GOT, found in the `needed`
   libraries, but for those `resolved` gives the address of: linked statically, their
   slot holds that address from the start. `globals` zeroed words follow the GOT.
-  `symbols` are names for places in the code, by offset (see `symbolTable`). }
+  `symbols` are names for places in the code, by offset (see `symbolTable`). `runPath`,
+  directories joined by `:`, is where the dynamic loader looks for the libraries
+  first (`DT_RUNPATH`; `$ORIGIN` is the executable's directory). }
 export function executable(
     code,
     rodata: List[Byte],
@@ -206,6 +220,7 @@ export function executable(
     globals: Integer,
     symbols: Map[String, Integer] := [:],
     resolved: Map[String, Integer] := [:],
+    runPath: String := "",
 ): List[Byte]
     var statics: List[String] := []
     for name, _ in resolved do
@@ -217,6 +232,7 @@ export function executable(
         needed: needed,
         globals: globals,
         statics: statics,
+        runPath: runPath,
     )
     let dynImports := dynamicImports(imports, statics: statics)
     let n := length(dynImports)
@@ -252,7 +268,7 @@ export function executable(
         PfR + PfW,
         lay.dynamic,
         addr(lay, lay.dynamic),
-        16 * (DynamicEntries + length(needed)),
+        16 * dynamicEntries(needed, runPath: runPath),
         8,
     ])
     programHeader(var out, 5, h: [PtGnuStack, PfR + PfW, 0, 0, 0, 16])
@@ -264,7 +280,7 @@ export function executable(
     var interp: List[Byte] := []
     putString(var interp, Interp)
     put(var out, lay.interp, data: interp)
-    let strings := dynamicStrings(dynImports, needed: needed)
+    let strings := dynamicStrings(dynImports, needed: needed, runPath: runPath)
     put(var out, lay.dynstr, data: strings)
     var libs: List[Integer] := []
     var name := 1
@@ -298,8 +314,10 @@ export function executable(
     add(var dyn, Pair(first: DtRelasz, second: 24 * n))
     add(var dyn, Pair(first: DtRelaent, second: 24))
     add(var dyn, Pair(first: DtDebug, second: 0))
+    if runPath <> "" then  { after the libraries' and imports' names }
+        add(var dyn, Pair(first: DtRunpath, second: length(strings) - length(bytes(runPath)) - 1))
     add(var dyn, Pair(first: DtNull, second: 0))
-    assert length(dyn) = DynamicEntries + length(needed)
+    assert length(dyn) = dynamicEntries(needed, runPath: runPath)
     for i := 0 to length(dyn) - 1 do
         putInt(var out, lay.dynamic + 16 * i, dyn[i].first, n: 8)
         putInt(var out, lay.dynamic + 16 * i + 8, dyn[i].second, n: 8)

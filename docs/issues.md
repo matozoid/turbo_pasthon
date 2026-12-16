@@ -860,16 +860,6 @@ one expression is called, with its frame, where C inlines it. The same holds for
 small helper in the standard units. For #183's IR: inlining small non-recursive
 functions in release builds; `sha256Block` should then be within a few times of C.
 
-### #192 A program can't say where its shared libraries are
-
-tooling · request · 2026-12-16, from the Beeldvangst port
-
-A library named in `external "libtdjson.so"` is found only on the loader's own path.
-A library that no distribution packages (TDLib must be built by its user) then needs
-`LD_LIBRARY_PATH` at every start, a file in `/etc/ld.so.conf.d`, or a copy in
-`/usr/local/lib`. Asked for: a way to give the built program a run path, such as
-`$ORIGIN/../lib`, on the `external` block or as an option of `pst build`.
-
 ### #193 Gtk's "leaves the source quiet" test fails under load again
 
 library · bug · reported 2026-12-16, from three runs of `unit-tests` beside agents' builds
@@ -885,6 +875,17 @@ cursor blink, the frame clock), and make the test tell that apart from a setter'
 for certain, not by a longer wait.
 
 ## Closed
+
+### #192 A program can't say where its shared libraries are
+
+tooling · request · 2026-12-16, from the Beeldvangst port
+
+A library named in `external "libtdjson.so"` is found only on the loader's own path.
+A library that no distribution packages (TDLib must be built by its user) then needs
+`LD_LIBRARY_PATH` at every start, a file in `/etc/ld.so.conf.d`, or a copy in
+`/usr/local/lib`. Asked for: a way to give the built program a run path, such as
+`$ORIGIN/../lib`, on the `external` block or as an option of `pst build`.
+Done 2026-12-16: as the user decided, a compiler directive beside `linkStatic`: `runPath(["$ORIGIN/../lib"])` before `program` writes the directories, joined by `:`, as the executable's `DT_RUNPATH`; `$ORIGIN` is the executable's directory, by the dynamic loader's rules. Each directory is a string or a constant holding one (SPEC §5.3). On a unit it is E0816; a Windows build leaves it out, as Windows looks for a DLL beside the executable first (SPEC §10.1). Case `build.run-path`.
 
 ### #191 `chooseSeveral` can't start with options ticked, or show one that can't be picked
 
