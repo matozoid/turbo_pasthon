@@ -908,6 +908,25 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
+### #209 `TextWidth` written in Pasthon
+
+library · request · reported 2026-12-17, from the Beeldvangst port
+
+`pst check --target windows` of Beeldvangst warns W0805 at `TextWidth`
+(`libutf8proc.so.3`), which `Display` and `Prompts` use. Per #205, a library that is
+mostly tables is written in Pasthon: display width by UAX #11 (East Asian Width) and
+emoji presentation, grapheme clusters by UAX #29, from the Unicode Character Database
+with a generator in tools/, as std's `UnicodeData.pst` is made. Same API.
+
+### #210 `QrCode` written in Pasthon
+
+library · request · reported 2026-12-17, from the Beeldvangst port
+
+`QrCode` (`libqrencode.so.4`) is Beeldvangst's other W0805 on Windows. QR codes are
+specified by ISO/IEC 18004 (versions 1 to 40, numeric, alphanumeric and byte modes,
+Reed-Solomon error correction, masks chosen by the penalty rules); written in Pasthon
+per #205, with the same API.
+
 ## Closed
 
 ### #208 An `external` block names its library per target
