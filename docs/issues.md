@@ -828,6 +828,18 @@ with a GOT entry or a copy relocation, so batchpad can link the XML reader in an
 a binary that needs only libc. Until then batchpad links `TagSoup` against
 `libxml2.so.2`, or keeps `Xml`.
 
+### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
+
+code generator · speed · reported 2026-12-16, from #93's measurement for Beeldvangst's port
+
+Beeldvangst hashes videos of several gigabytes (#93). `Hashes.sha256Hex` of 50 MB takes
+4.28 s in a release build; `sha256sum` takes 0.17 s (it uses the CPU's SHA instructions;
+OpenSSL without them is about 0.3 s). The profile: 46% in `rotr32`, a one-line function
+called six times per round, 41% in `sha256Block`. What costs is the call: a function of
+one expression is called, with its frame, where C inlines it. The same holds for every
+small helper in the standard units. For #183's IR: inlining small non-recursive
+functions in release builds; `sha256Block` should then be within a few times of C.
+
 ## Closed
 
 ### #154 Files embedded in the executable
