@@ -536,21 +536,6 @@ straight into `Ast` by the generated code (actions as hooks), a cheaper first pa
 broken input, and a way for the compiler to keep one cache (#165 is how it can be done
 today, and shouldn't be).
 
-### #148 `Env`: the user's directories
-
-library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
-
-A program keeps its settings, its data and its cache in the user's directories, and
-`Env` gives only `env(name)`, so each program reads `HOME` and the `XDG_*` variables
-itself and gets the rules half right. Asked for: `homeDir()`, and `configDir(app)`,
-`dataDir(app)`, `cacheDir(app)` and `stateDir(app)` by the XDG Base Directory
-Specification (`$XDG_CONFIG_HOME` or `~/.config`, `$XDG_DATA_HOME` or `~/.local/share`,
-`$XDG_CACHE_HOME` or `~/.cache`, `$XDG_STATE_HOME` or `~/.local/state`; a variable that
-isn't an absolute path is ignored), each as a `Result` when there is no home. `did`
-would use them too. Windows has `%APPDATA%` and `%LOCALAPPDATA%`; for #34.
-
-Decided 2026-12-15, by the user: built, as asked.
-
 ### #151 `isSome()` on a field retains and releases its value
 
 code generator · speed · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`), from measurements
@@ -854,6 +839,22 @@ for: Change only when a day is clicked, or an event of its own for moving to ano
 month or year.
 
 ## Closed
+
+### #148 `Env`: the user's directories
+
+library · request · low priority · reported 2026-12-14, from the user, for Beeldvangst's port
+
+A program keeps its settings, its data and its cache in the user's directories, and
+`Env` gives only `env(name)`, so each program reads `HOME` and the `XDG_*` variables
+itself and gets the rules half right. Asked for: `homeDir()`, and `configDir(app)`,
+`dataDir(app)`, `cacheDir(app)` and `stateDir(app)` by the XDG Base Directory
+Specification (`$XDG_CONFIG_HOME` or `~/.config`, `$XDG_DATA_HOME` or `~/.local/share`,
+`$XDG_CACHE_HOME` or `~/.cache`, `$XDG_STATE_HOME` or `~/.local/state`; a variable that
+isn't an absolute path is ignored), each as a `Result` when there is no home. `did`
+would use them too. Windows has `%APPDATA%` and `%LOCALAPPDATA%`; for #34.
+
+Decided 2026-12-15, by the user: built, as asked.
+Done 2026-12-16: in `Env`: `homeDir()` (`HOME` if absolute, else the user database's `pw_dir`), and `configDir`, `dataDir`, `cacheDir` and `stateDir` of an application by the XDG Base Directory Specification, ignoring a variable that isn't an absolute path; each a `Result`, an error only without a home. They don't make the directory: `Files.makeDirs` does.
 
 ### #176 `pst fmt` leaves a long `for` expression on one line
 
