@@ -87,6 +87,21 @@ settings and data in `%APPDATA%\app`, the cache in `%LOCALAPPDATA%\app\cache`, s
 Files, Clock (time zones), Processes, Terminal (the console), Net (Winsock), Signals and
 Sources.
 
+`Processes.windows.pst`: `run` starts the program with `CreateProcessW`, which finds a
+name without a path as Windows does (the program's own directory, the current one, the
+system directories, `%PATH%`, `.exe` added), and builds the command line by Microsoft's
+rules for C programs ("Parsing C command-line arguments"), so arguments with spaces,
+quotes and backslashes arrive as given. `dir` is `lpCurrentDirectory`; `input`, `output`
+and `errors` are inheritable handles from `CreateFileW` given with `STARTF_USESTDHANDLES`
+(the others inheritable copies of the program's own), `/dev/null` is `NUL`. The wait and
+the timeout are `WaitForSingleObject`, a timed-out program is ended with
+`TerminateProcess` and gives -14 as on Linux, the exit code is `GetExitCodeProcess`'s
+whole 32 bits, and a program that can't be started gives 127. `openUrl` is
+`ShellExecuteW` with "open". Not yet: the child inherits every inheritable handle of the
+program (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` would limit it to its three, once threads
+can open handles meanwhile); `openUrl` with a real address isn't tested, as Wine would
+open a browser on the host.
+
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
 library · request · low priority · reported 2026-12-06
