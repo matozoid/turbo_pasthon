@@ -879,6 +879,31 @@ less: the DLL's name for the `windows` target, if the declarations hold on LLP64
 which DLL a program then ships beside its `.exe` goes in that library's row of SPEC §14.
 `Json`, `Xml` and the others written in Pasthon already build for Windows.
 
+### #203 A `Path` type, apart from the OS's way of writing paths
+
+library · design · high priority · reported 2026-12-16, by the user
+
+`Paths` is two forwarding files (`Paths.pst` to `PosixPaths`, `Paths.windows.pst` to
+`WindowsPaths`, as there are no re-exports), every unit takes a path as native text,
+and the compiler has a third implementation of its own (`HostPaths`, and since #34 a
+Windows one that writes `/`). Decided with the user, after Java's `java.nio.file.Path`:
+
+- `Paths` is one unit with a value type `Path`: a style (`PathStyle = (Posix,
+  Windows)`), a root (`""`, `/`, `C:`, `C:\`, `\\server\share\`) and the names after it.
+  Text becomes a `Path` where it comes in (`path(text)` in the host's style, `path(text,
+  style)` for another system's, as in an archive) and native text where it goes out
+  (`toString(p)`: `\` on Windows). In between nothing deals with separators.
+- Joining is `resolved(base, rest)`, not an operator: SPEC §2's operators are for
+  arithmetic, order and membership. `=` follows the file system: Windows paths compare
+  without case, as Windows does and Java's `WindowsPath.equals`.
+- The host's style comes from a small platform unit, as `TerminalSystem` holds
+  `Terminal`'s OS part; no language change, no re-exports.
+- `PosixPaths` and `WindowsPaths` go: a `Path` of either style replaces them on every
+  target.
+- `Files`, `Processes`, `Env` and the libraries take and give `Path`, not `String`, at
+  once: the ports adapt (the user's decision).
+- The compiler uses `Paths`; `HostPaths` goes.
+
 ## Closed
 
 ### #34 Platform units: the rest
