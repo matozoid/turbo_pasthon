@@ -5,7 +5,7 @@ unit Mcp
   the files from disk on every call, so edits made by other tools are always seen. }
 
 uses (
-    C, IO, Strings, Source, Diagnostics, Symbols, Typecheck, Fmt, Json, HostPaths, Lsp, Query, LibC, Files, Env,
+    C, IO, Strings, Source, Diagnostics, Symbols, Typecheck, Fmt, Json, Paths, Resolve, Lsp, Query, LibC, Files, Env,
     Processes, Sources
 )
 
@@ -369,7 +369,8 @@ function filesOf(
 ): Result[List[String], String]
     var files: List[String] := []
     for path in paths do
-        if not (isFile(path) or isDir(path)) then
+        let p := Paths.path(path)
+        if not (isFile(p) or isDir(p)) then
             return Err("can't read '{path}'")
         case if units then unitFiles(path, recursive: recursive) else pstFiles(path) of
             Ok(found):
@@ -391,7 +392,7 @@ function positionOf(arguments: JValue, key: String): Result[String, String]
     return Ok("{file.get()}:{line.get()}:{col.get()}")
 
 { The diagnostics of `files`, each reported once. }
-function check(files: List[String], stdDir: String): String
+function check(files: List[String], stdDir: Path): String
     var items: List[String] := []
     var seen: Set[String] := []
     var errors := 0
@@ -407,16 +408,18 @@ function check(files: List[String], stdDir: String): String
 
 { Whether `path` is inside the project root, the only place tools may write. }
 function inside(path: String): Boolean
-    return startsWith(absolute(path), prefix: "{absolute(".")}/")
+    let p := absolutePath(Paths.path(path))
+    let root := absolutePath(Paths.path("."))
+    return length(names(p)) > length(names(root)) and startsWith(p, prefix: root)
 
 { Replaces the file at `path` with `text`, if it is inside the project root. }
 function save(path, text: String): Result[Integer, String]
     if not inside(path) then
         return Err("'{shown(absolute(path))}' is outside the project root")
-    return writeText(path, text: text)
+    return writeText(Paths.path(path), text: text)
 
 { Replaces the file at `path` with `text`. }
-function writeText(path, text: String): Result[Integer, String]
+function writeText(path: Path, text: String): Result[Integer, String]
     case create(path) of
         Ok(out):
             let written := writeAll(out, text: text)
@@ -464,7 +467,7 @@ function holds(s: Span, line, col: Integer): Boolean
     return not (line = s.endLine and col > s.endCol)
 
 { Applies fix `which` of the diagnostic with `code` at the position in `file`. }
-function applyFix(arguments: JValue, stdDir: String): Result[String, String]
+function applyFix(arguments: JValue, stdDir: Path): Result[String, String]
     let file := asString(field(arguments, key: "file"))
     let line := asInteger(field(arguments, key: "line"))
     let col := asInteger(field(arguments, key: "col"))
@@ -508,7 +511,7 @@ function later(a, b: Edit): Boolean
 
 { Renames the symbol the arguments name to `newName`, and writes the files unless
   `dryRun`. }
-function renameSymbol(arguments: JValue, stdDir: String): Result[String, String]
+function renameSymbol(arguments: JValue, stdDir: Path): Result[String, String]
     let newName := asString(field(arguments, key: "newName")).getOr("")
     let dryRun := asBoolean(field(arguments, key: "dryRun")).getOr(false)
     var file := ""
@@ -565,8 +568,8 @@ function strings(j: JValue): List[String]
     return out
 
 { The text of the file at `path`, or "" if it can't be read. }
-function contents(path: String): String
-    return readFile(path).getOr("")
+function contents(path: Path): String
+    return readFile(toString(path)).getOr("")
 
 { The JSON lines of a `pst` command's output, and its other lines. }
 function jsonLines(text: String): Pair[List[String], List[String]]
@@ -609,20 +612,20 @@ function runProgram(arguments: JValue): Result[String, String]
     if file.isNone() then
         return Err("expected 'file'")
     let timeoutMs := asInteger(field(arguments, key: "timeoutMs")).getOr(10000)
-    var tmp := ""
+    var tmp := Paths.path("")
     case tempDir() of
         Ok(d):
             tmp := d
         Err(e):
             return Err(e)
-    let exe := "{tmp}/program"
-    let log := "{tmp}/build"
+    let exe := resolved(tmp, rest: "program")
+    let log := resolved(tmp, rest: "build")
     var result: Result[String, String] := Err("")
     case run(
         programPath(),
-        ["build", file.get(), "-o", exe, "--json"],
-        output: log,
-        input: "/dev/null",
+        ["build", file.get(), "-o", toString(exe), "--json"],
+        output: Some(log),
+        input: Some(Paths.path("/dev/null")),
     ) of
         Ok(code):
             let built := jsonLines(contents(log))
@@ -642,32 +645,32 @@ function runProgram(arguments: JValue): Result[String, String]
         Err(e):
             result := Err(e)
     for name in ["program", "build", "stdin", "stdout", "stderr"] do
-        _ := removeFile("{tmp}/{name}")
+        _ := removeFile(resolved(tmp, rest: name))
     _ := removeDir(tmp)
     return result
 
 { Runs the built program `exe`: its exit code or signal, output and panic. }
 function runBuilt(
-    exe: String,
+    exe: Path,
     arguments: JValue,
-    tmp: String,
+    tmp: Path,
     timeoutMs: Integer,
     built: String,
 ): Result[String, String]
-    var input := "/dev/null"
+    var input := Paths.path("/dev/null")
     if asString(field(arguments, key: "stdin")) is Some(text) then
-        input := "{tmp}/stdin"
+        input := resolved(tmp, rest: "stdin")
         if writeText(input, text: text) is Err(e) then
             return Err(e)
-    let out := "{tmp}/stdout"
-    let err := "{tmp}/stderr"
+    let out := resolved(tmp, rest: "stdout")
+    let err := resolved(tmp, rest: "stderr")
     case run(
         exe,
         strings(field(arguments, key: "args")),
         timeout: timeoutMs,
-        output: out,
-        errors: err,
-        input: input,
+        output: Some(out),
+        errors: Some(err),
+        input: Some(input),
     ) of
         Ok(code):
             var status := "\"exitCode\":{code}"
@@ -686,13 +689,13 @@ function runBuilt(
 
 { Runs the tests of `paths` whose names contain `filter`. }
 function runTests(arguments: JValue): Result[String, String]
-    var tmp := ""
+    var tmp := Paths.path("")
     case tempDir() of
         Ok(d):
             tmp := d
         Err(e):
             return Err(e)
-    let log := "{tmp}/test"
+    let log := resolved(tmp, rest: "test")
     var tests: List[String] := []
     var diagnostics: List[String] := []
     var passed := 0
@@ -706,7 +709,7 @@ function runTests(arguments: JValue): Result[String, String]
                 var args := ["test", file, "--json", "--timeout", "{seconds}"]
                 if asString(field(arguments, key: "filter")) is Some(f) then
                     args := concat(args, ["--filter", f])
-                case run(programPath(), args, output: log, input: "/dev/null") of
+                case run(programPath(), args, output: Some(log), input: Some(Paths.path("/dev/null"))) of
                     Ok(_):
                         let lines := jsonLines(contents(log))
                         for line in lines.first do
@@ -735,7 +738,7 @@ function runTests(arguments: JValue): Result[String, String]
     )
 
 { The answer of tool `name`, or an error for the agent. }
-function call(name: String, arguments: JValue, stdDir: String): Result[String, String]
+function call(name: String, arguments: JValue, stdDir: Path): Result[String, String]
     if name = "pst_check" or name = "pst_index" then
         case filesOf(pathsOf(arguments), units: name = "pst_index") of
             Ok(files):
@@ -769,7 +772,7 @@ function call(name: String, arguments: JValue, stdDir: String): Result[String, S
     if name = "pst_explain" then
         return queryExplain(asString(field(arguments, key: "code")).getOr(""))
     if name = "pst_guide" then
-        return readFile("{dirname(stdDir)}/docs/writing-pasthon.md")
+        return readFile(toString(resolved(parent(stdDir), rest: "docs/writing-pasthon.md")))
     if name = "pst_run" then
         return runProgram(arguments)
     if name = "pst_test" then
@@ -805,7 +808,7 @@ function call(name: String, arguments: JValue, stdDir: String): Result[String, S
             return Err(e)
 
 { The result of `tools/call`: the tool's JSON answer as text, or its error. }
-function callResult(params: JValue, stdDir: String): String
+function callResult(params: JValue, stdDir: Path): String
     let name := asString(field(params, key: "name")).getOr("")
     let arguments := field(params, key: "arguments")
     var result := call(name, arguments: arguments, stdDir: stdDir)
@@ -834,7 +837,7 @@ procedure takeRoots(result: JValue)
     for root in items(field(result, key: "roots")) do
         if asString(field(root, key: "uri")) is Some(uri) then
             if startsWith(uri, prefix: "file://") then
-                if changeDir(pathOf(uri)) is Ok(_) then
+                if changeDir(Paths.path(pathOf(uri))) is Ok(_) then
                     return
 
 { Whether `m` is the client's answer to `roots/list`. }
@@ -861,7 +864,7 @@ procedure awaitRoots(var session: Session)
                 break
     session.asked := false
 
-procedure handle(var session: Session, m: JValue, stdDir: String)
+procedure handle(var session: Session, m: JValue, stdDir: Path)
     let method := asString(field(m, key: "method")).getOr("")
     let id := field(m, key: "id")
     let params := field(m, key: "params")
@@ -905,7 +908,7 @@ procedure handle(var session: Session, m: JValue, stdDir: String)
 
 { Answers messages until the input ends. `rooted` says that `--root` gave the root, the
   current directory; else it is the first root the client gives, if it has roots. }
-export procedure serveMcp(stdDir: String, rooted: Boolean := true)
+export procedure serveMcp(stdDir: Path, rooted: Boolean := true)
     var session := Session(rooted: rooted, hasRoots: false, asked: false, queue: [])
     while true do
         var next: Option[String] := None

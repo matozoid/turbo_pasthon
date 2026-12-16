@@ -46,7 +46,7 @@ unit Emit
   `bad`, which makes the emitting routines return at once until the statement being
   compiled ends. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, HostPaths, X86, Elf, Pe, Link, Decimal
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Paths, X86, Elf, Pe, Link, Decimal
 
 const
     PanicStatus = 70
@@ -1269,11 +1269,13 @@ function placeAt(g: ref Em, file: String, line: Integer): String
     if not (file in g.placePaths) then
         let u := get(g.units, file)
         if isStd(g, file) then
-            g.placePaths[file] := basename(file)
+            g.placePaths[file] := name(path(file))
         else if u.isSome() and u.get().libPath <> "" then
             g.placePaths[file] := u.get().libPath
         else
-            g.placePaths[file] := relative(file, dirname(g.main.path))
+            let full := absolutePath(path(file))
+            let rel := relativeTo(full, base: parent(absolutePath(path(g.main.path))))
+            g.placePaths[file] := toString(getOr(rel, full))
     return "{g.placePaths[file]}:{line}"
 
 { The data label of `t` as a NUL-terminated C string. }
@@ -1627,9 +1629,9 @@ function run(g: ref Em): Built
       them, the members that define those, and what those take from shared libraries. }
     let statics := staticLibraries(g)
     var wanted: List[String] := []
-    var paths: List[String] := []
-    for _, path in statics do
-        add(var paths, path)
+    var paths: List[Path] := []
+    for _, p in statics do
+        add(var paths, p)
     var kept: List[String] := []
     for lib in g.needed do
         if not (lib in statics) then
@@ -1742,8 +1744,8 @@ function winLink(g: ref Em): Built
 { The libraries the program's `linkStatic` names, each with its archive: library (as its
   external blocks name it) -> path. E0818 for a name no external block of the units it
   uses declares, one that nothing the program calls is in, or one without an archive. }
-function staticLibraries(g: ref Em): Map[String, String]
-    var out: Map[String, String] := [:]
+function staticLibraries(g: ref Em): Map[String, Path]
+    var out: Map[String, Path] := [:]
     for d in g.main.parsed.file.directives do
         if d.unitName.isNone() and d.name.name = "linkStatic" and length(d.args) = 1 then
             var names: List[StringLit] := []
@@ -1786,8 +1788,8 @@ function staticLibraries(g: ref Em): Map[String, String]
                         )
                 else
                     case archiveFor(n.value) of
-                        Some(path):
-                            out[lib] := path
+                        Some(archive):
+                            out[lib] := archive
                         None:
                             staticError(
                                 g,

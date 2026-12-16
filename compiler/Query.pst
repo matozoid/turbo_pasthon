@@ -5,7 +5,7 @@ unit Query
   server, with positions as SPEC §15.1 gives them and paths relative to the current
   directory. }
 
-uses IO, Strings, Source, Ast, Symbols, Resolve, Types, Typecheck, HostPaths, Json, Lsp, Explain, Files
+uses IO, Strings, Source, Ast, Symbols, Resolve, Types, Typecheck, Paths, Json, Lsp, Explain, Files
 
 const
     Schema = "pst-query/1"
@@ -34,11 +34,12 @@ export function parsePosition(text: String): Result[Pair[String, List[Integer]],
   of its subdirectories follow, in the order of their names; directories whose names start
   with `.` are left out, and so is one that was already listed (a link back up the tree). }
 export function pstFiles(path: String, recursive: Boolean := false): Result[List[String], String]
-    if not isDir(path) then
+    let dir := Paths.path(path)
+    if not isDir(dir) then
         return Ok([path])
     var files: List[String] := []
-    var seen: Set[String] := []
-    case walk(path, recursive: recursive, files: var files, seen: var seen) of
+    var seen: Set[Path] := []
+    case walk(dir, recursive: recursive, files: var files, seen: var seen) of
         Ok(_):
             return Ok(files)
         Err(e):
@@ -47,10 +48,10 @@ export function pstFiles(path: String, recursive: Boolean := false): Result[List
 { Adds the `.pst` files of the directory `dir` to `files`, then with `recursive` those of
   its subdirectories. }
 function walk(
-    dir: String,
+    dir: Path,
     recursive: Boolean,
     var files: List[String],
-    var seen: Set[String],
+    var seen: Set[Path],
 ): Result[Integer, String]
     var names: List[String] := []
     case listDir(dir) of
@@ -61,15 +62,15 @@ function walk(
     sort(var names)
     for name in names do
         if endsWith(name, suffix: ".pst") then
-            add(var files, HostPaths.normalize(join(dir, b: name)))
+            add(var files, toString(normalized(resolved(dir, rest: name))))
     if not recursive then
         return Ok(0)
-    add(var seen, realPath(dir).getOr(absolute(dir)))
+    add(var seen, realPath(dir).getOr(absolutePath(dir)))
     for name in names do
-        let sub := join(dir, b: name)
+        let sub := resolved(dir, rest: name)
         if startsWith(name, prefix: ".") or not isDir(sub) then
             continue
-        if realPath(sub).getOr(absolute(sub)) in seen then
+        if realPath(sub).getOr(absolutePath(sub)) in seen then
             continue
         { A subdirectory that can't be read is left out. }
         _ := walk(sub, recursive: recursive, files: var files, seen: var seen)
@@ -81,7 +82,7 @@ function walk(
 export function unitFiles(path: String, recursive: Boolean := false): Result[List[String], String]
     case pstFiles(path, recursive: recursive) of
         Ok(found):
-            if not isDir(path) then
+            if not isDir(Paths.path(path)) then
                 return Ok(found)
             var files: List[String] := []
             for f in found do
@@ -92,7 +93,7 @@ export function unitFiles(path: String, recursive: Boolean := false): Result[Lis
             return Err(e)
 
 { A server with the files as its open documents, read from disk. }
-export function serverFor(stdDir: String, files: List[String]): Result[Server, String]
+export function serverFor(stdDir: Path, files: List[String]): Result[Server, String]
     var s := newServer(stdDir)
     for file in files do
         case readFile(file) of
@@ -103,9 +104,10 @@ export function serverFor(stdDir: String, files: List[String]): Result[Server, S
     return Ok(s)
 
 export function readFile(path: String): Result[String, String]
-    if not isFile(path) then
+    let p := Paths.path(path)
+    if not isFile(p) then
         return Err("can't read '{shown(path)}'")
-    case open(path) of
+    case open(p) of
         Ok(f):
             let text := readAll(f)
             _ := close(f)
@@ -115,9 +117,11 @@ export function readFile(path: String): Result[String, String]
 
 { `path` relative to the current directory if it is inside it, else as it is. }
 export function shown(path: String): String
-    let dir := "{HostPaths.absolute(".")}/"
-    if startsWith(path, prefix: dir) then
-        return slice(path, byteLength(dir), byteLength(path))
+    let p := Paths.path(path)
+    let here := absolutePath(Paths.path("."))
+    if isAbsolute(p) and length(names(p)) > length(names(here)) and startsWith(p, prefix: here) then
+        if relativeTo(p, base: here) is Some(r) then
+            return toString(r)
     return path
 
 export function location(file: String, span: Span): String
@@ -236,7 +240,7 @@ function named(k: Kind): Boolean
   subdirectories too) and the units they use. }
 export function findName(
     name: String,
-    stdDir: String,
+    stdDir: Path,
     recursive: Boolean := false,
 ): Result[String, String]
     case findNames(name, stdDir: stdDir, overloads: false, recursive: recursive) of
@@ -248,7 +252,7 @@ export function findName(
 { The definitions `findName` finds, or with `overloads` the overloads of one routine. }
 function findNames(
     name: String,
-    stdDir: String,
+    stdDir: Path,
     overloads: Boolean,
     recursive: Boolean := false,
 ): Result[List[String], String]
@@ -314,7 +318,7 @@ function findNames(
 { The file, line and column of `position`: `file:line:col`, or a symbol's name. }
 export function locate(
     position: String,
-    stdDir: String,
+    stdDir: Path,
     recursive: Boolean := false,
 ): Result[Pair[String, List[Integer]], String]
     if length(split(position, separator: ":")) = 1 then
@@ -332,7 +336,7 @@ export function locate(
 export function neighbours(file: String, recursive: Boolean := false): Result[List[String], String]
     if isForeign(file) then
         return Ok([file])
-    case unitFiles(if recursive then "." else dirname(file), recursive: recursive) of
+    case unitFiles(if recursive then "." else toString(parent(path(file))), recursive: recursive) of
         Ok(f):
             var files: List[String] := []
             for x in f do
@@ -348,7 +352,7 @@ export function neighbours(file: String, recursive: Boolean := false): Result[Li
 export function queryAt(
     request: String,
     position: String,
-    stdDir: String,
+    stdDir: Path,
     recursive: Boolean := false,
 ): Result[String, String]
     var positions := [position]
@@ -377,7 +381,7 @@ export function queryAt(
 function queryItems(
     request: String,
     position: String,
-    stdDir: String,
+    stdDir: Path,
     recursive: Boolean,
 ): Result[Pair[String, List[String]], String]
     var file := ""
@@ -519,7 +523,7 @@ export function queryExplain(code: String): Result[String, String]
   names match `query` (SPEC §15.4's workspace symbols) if it isn't empty. }
 export function querySymbols(
     files: List[String],
-    stdDir: String,
+    stdDir: Path,
     query: String := "",
     withDirective: String := "",
 ): Result[String, String]
@@ -570,7 +574,7 @@ function symbolKey(sym: ref Symbol): String
 
 { The symbol index of `files` (SPEC §15.5): every symbol defined or used in them, with an
   `"id"`, and every name in them, with the `"symbol"` it means. }
-export function queryIndex(files: List[String], stdDir: String): Result[String, String]
+export function queryIndex(files: List[String], stdDir: Path): Result[String, String]
     var paths: List[String] := []
     var wantFile: Set[String] := []
     for f in files do
