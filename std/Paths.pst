@@ -19,7 +19,9 @@ type
 
     { A path: its style, its root (`/`; `C:\`, `\\server\share\`, `\` or `C:` on Windows;
       empty for a relative path) as the style writes it, and its names, without empty
-      ones and `.` (`..` stays until `normalized`). }
+      ones and `.` (`..` stays until `normalized`). A relative path that starts with `.`
+      keeps it, until `normalized`: `./prog` is the program in the current directory,
+      where `prog` is one a shell or Windows looks for along `PATH`. }
     export Path = record
         style: PathStyle
         root: String
@@ -105,7 +107,8 @@ export function path(text: String, style: PathStyle): Path
     for at := start to byteLength(text) do
         if at = byteLength(text) or isSeparator(text, at, style: style) then
             let name := slice(text, from, at)
-            if name <> "" and name <> "." then
+            let leading := root = "" and length(names) = 0 and from = start
+            if name <> "" and (name <> "." or leading) then
                 add(var names, name)
             from := at + 1
     return Path(style: style, root: root, names: names)
@@ -216,12 +219,14 @@ export function resolved(base: Path, rest: Path): Path
 export function resolved(base: Path, rest: String): Path
     return resolved(base, rest: path(rest, style: base.style))
 
-{ `p` in its shortest form: each `..` removed together with the name before it; at the
-  root a `..` stays at the root. }
+{ `p` in its shortest form: a leading `.` removed, and each `..` together with the name
+  before it; at the root a `..` stays at the root. }
 export function normalized(p: Path): Path
     let rooted := endsWith(p.root, suffix: "/") or endsWith(p.root, suffix: "\\")
     var names: List[String] := []
     for n in p.names do
+        if n = "." then
+            continue
         if n = ".." then
             if length(names) > 0 and names[length(names) - 1] <> ".." then
                 removeLast(var names)
@@ -306,6 +311,9 @@ test "POSIX: resolving and normalizing"
     let a := path("a", style: s)
     assert toString(resolved(a, rest: "b")) = "a/b" and toString(resolved(a, rest: "/b")) = "/b"
     assert toString(resolved(path("", style: s), rest: "b")) = "b"
+    assert toString(path("./prog", style: s)) = "./prog" and toString(path("a/./b", style: s)) = "a/b"
+    assert toString(normalized(path("./prog", style: s))) = "prog" and toString(path(".", style: s)) = "."
+    assert toString(resolved(path("a", style: s), rest: "./b")) = "a/./b"
     assert toString(normalized(path("a/../..", style: s))) = ".."
     assert toString(normalized(path("/../a/..", style: s))) = "/"
     assert toString(normalized(path("../a/../../b", style: s))) = "../../b"
