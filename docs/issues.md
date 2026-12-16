@@ -903,7 +903,7 @@ its own unit*: where Pasthon looks for a routine because of a value's type (an
 operator; a routine a trait requires, as `Printable`'s `toString` and `Iterator`'s
 `next`; what the language calls for it, as interpolation and `for`), it looks among the
 visible routines and the exported ones of the unit that declares the type. A call by
-name still needs the unit in `uses`. Waiting for the user's yes on the rule.
+name still needs the unit in `uses`. The user agreed to the rule (2026-12-16): to write.
 
 ### #205 C libraries Windows doesn't have: downloaded, with pinned hashes
 
@@ -927,26 +927,32 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #207 A unit's platform files must export the same
-
-compiler · request · reported 2026-12-16, by the user
-
-SPEC §3.5 lists as not done that the platform files of a unit (`X.pst`, `X.windows.pst`)
-export the same signatures; nothing checks it, so one can drift from the other until a
-program for the other target fails to build. Decided: an error when they differ (the
-compiler compares the exported names, routine signatures, types and constants of the
-files of one unit), as Kotlin checks `expect` against `actual`.
-
-### #208 Proposal: a unit declares the targets it works on
+### #208 An `external` block names its library per target
 
 language · design · reported 2026-12-16, by the user
 
 A wrapper of a library that only one system has (`Geoclue`, D-Bus on Linux) fails on
-Windows only at a call (E0818), deep in the unit. To propose to the user before
-writing: a directive such as `platforms(["linux"])` on a unit, so that `pst check
---target windows` reports at the `uses` that names it, and SPEC's table follows from
-the units themselves, as .NET's `SupportedOSPlatform` and Rust's `cfg` make
-availability visible where an API is used.
+Windows only at a call (E0818), deep in the unit, and E0818 decides by the file name's
+form (`.so`, `.dll`), which says how a library is loaded, not whether a system has it
+(FreeBSD loads `.so` files and has no GeoClue). Decided with the user, after a
+directive on the unit (`platforms([...])`, as .NET's `SupportedOSPlatform`) and
+availability derived from file names were weighed:
+
+```pascal
+external ["linux": "libsqlite3.so.0", "windows": "winsqlite3.dll"]
+    ...
+```
+
+- An `external` block names its library per target (the names of `Resolve.Targets`);
+  `external "libz.so.1"` stays and means Linux only.
+- A target the block doesn't name can't use it: `uses` of the unit, checked for that
+  target, warns, naming the library; a call into the block is E0818, as now.
+- One file serves every target where only the library's name differs (SQLite, ICU);
+  platform files stay for declarations that differ (LLP64's `long`, another OS API).
+- E0821 (#207): an exported declaration of a block limited to some targets may be
+  missing from the platform file of another target; every other export must match.
+  Until this exists, E0821 lets any exported `external` routine or C record be missing.
+- SPEC's library table (§14.1) and the downloads of #205 come from the same names.
 
 ## Closed
 
@@ -969,6 +975,16 @@ mostly in loads of the window that miss the cache, the rest in code the compiler
 keep in registers yet (#183); inflating in decoding the symbols and copying matches a
 byte at a time, and the CRC-32 (8 bytes a step).
 Done 2026-12-16: `lib/zlib/Zlib.pst` is Pasthon with no `external` block, the same exports, and zlib's words for invalid data: inflate with root and subtables per code, deflate with hash chains, lazy matching from level 4, each block stored, fixed or dynamic, whichever is smallest (length-limited Huffman codes), zlib and gzip formats with Adler-32 and CRC-32 (8 bytes a step), multiple gzip members, gzip files on `Files` (`gzip`'s trailing garbage left out, as `gunzip` does). It builds for Windows and ran under Wine. The case lib.zlib checks both directions against the system's zlib (Python's `zlib`, `gzip -9`, `gunzip`) on empty, 1-byte, text, random, repeated, 64 KiB and 1 MiB data, and the errors. build.link-static and build.windows use PCRE2 instead; `Deflater`, `Inflater` and `GzReader` hold nothing to free, so only `GzWriter` is a resource record now.
+### #207 A unit's platform files must export the same
+
+compiler · request · reported 2026-12-16, by the user
+
+SPEC §3.5 lists as not done that the platform files of a unit (`X.pst`, `X.windows.pst`)
+export the same signatures; nothing checks it, so one can drift from the other until a
+program for the other target fails to build. Decided: an error when they differ (the
+compiler compares the exported names, routine signatures, types and constants of the
+files of one unit), as Kotlin checks `expect` against `actual`.
+Done 2026-12-16: checking a unit file (`pst check`, `pst test`, the language server) parses the other platform files of its unit next to it and compares the exports by their declarations' text (`PlatformFiles`), without checking them for their targets: names, routine signatures (parameters, `var`, defaults, result, `unsafe`, overloads), the exported part of types and the types of constants; a difference is E0821. What mirrors the platform may differ: an alias's target (`CLong`), and exported external routines and C records, which one file may have alone and which match a routine `unsafe` or not, so `LibC.windows.pst` stays the subset of `LibC.pst` it was made as. The one real difference in std: `LibC.cRead` and `cWrite` gave `CLong` on Linux and `Int64` on Windows; both give `Int64` now. SPEC §3.5 and §16; case `check.platform-files`.
 
 ### #203 A `Path` type, apart from the OS's way of writing paths
 

@@ -1,0 +1,399 @@
+unit PlatformFiles
+
+{ The exports of a unit's platform files compared (SPEC §3.5): `X.pst` and each `X.T.pst`
+  export the same names, routines with the same signatures, types with the same exported
+  part and constants of the same type, as Kotlin checks an `expect` declaration against
+  its `actual` ones. Private declarations and the bodies may differ.
+
+  It works on the parsed files alone, by the text of the declarations, so another
+  target's file is never resolved or checked for it. An alias may stand for another type
+  on each target, as C's `CLong`; it only has to be an alias in each. An exported
+  external routine or C record is the platform's C library itself, which differs per
+  target: a file may have one the others don't, and an external routine counts as
+  `unsafe` or not. A constant's type is the one written, or the one its value's form
+  shows (a literal, a conversion `T(x)`); when the form doesn't show it, only the name
+  is compared. }
+
+uses Strings, Source, Diagnostics, Ast, Parser
+
+type
+    { An exported declaration, as the files compare it. }
+    Export = record
+        { Its name; a directive's starts with `directive `, as directives have a namespace
+          of their own. }
+        key: String
+        { How messages name it. }
+        name: String
+        { The declaration as text, with what the files must agree on. }
+        shape: String
+        { The same without `unsafe`. }
+        bare: String
+        { An external routine: compared by `bare` with any routine. }
+        isExtern: Boolean
+        { An external routine or a C record: another file need not have it. }
+        optional: Boolean
+        { A constant whose type its form doesn't show: only its kind is compared. }
+        loose: Boolean
+        { What it is: `routine`, `type`, `constant` or `directive`. }
+        kind: String
+        { Its name in the file. }
+        span: Span
+
+{ `text` on one line: comments out, white space one space, none inside brackets or
+  before a comma, and no comma before a closing bracket. }
+function squash(text: String): String
+    var out: List[String] := []
+    var depth := 0
+    var quote := ' '
+    var quoted := false
+    var escaped := false
+    var space := false
+    for ch in text do
+        if quoted then
+            add(var out, "{ch}")
+            if escaped then
+                escaped := false
+            else if ch = '\\' then
+                escaped := true
+            else if ch = quote then
+                quoted := false
+            continue
+        if depth > 0 then
+            if ch = '{' then
+                depth := depth + 1
+            else if ch = '}' then
+                depth := depth - 1
+            continue
+        if ch = '{' then
+            depth := 1
+            space := true
+            continue
+        if ch = ' ' or ch = '\n' or ch = '\t' or ch = '\r' then
+            space := true
+            continue
+        let n := length(out)
+        if (ch = ')' or ch = ']') and n > 0 and out[n - 1] = "," then
+            remove(var out, n - 1)
+        else if space and n > 0 and not (out[n - 1] in ["(", "["]) and not (ch in [')', ']', ',']) then
+            add(var out, " ")
+        space := false
+        add(var out, "{ch}")
+        if ch = '"' or ch = '\'' then
+            quoted := true
+            quote := ch
+    return join(out, separator: "")
+
+{ The text of `s` in `src`, squashed. }
+function textAt(src: Text, s: Span): String
+    return squash(sub(src, s.start, end: s.end))
+
+function routineShape(src: Text, sig: Signature, isOperator: Boolean): String
+    if isOperator then
+        return "operator {textAt(src, sig.span)}"
+    return textAt(src, sig.span)
+
+{ `name: T`, or `name: T := d`, for each field, as written. }
+function fieldsOf(src: Text, fields: List[FieldDecl], all: Boolean): List[String]
+    var out: List[String] := []
+    for f in fields do
+        if all or f.exported then
+            var t := "{f.name.name}: {textAt(src, typeSpan(f.declType))}"
+            if f.default is Some(d) then
+                t := "{t} := {textAt(src, exprSpan(d))}"
+            add(var out, t)
+    return out
+
+function typeShape(src: Text, d: TypeDecl): String
+    var head := "type {d.name.name}"
+    if length(d.params) > 0 then
+        var ps: List[String] := []
+        for p in d.params do
+            add(var ps, textAt(src, p.span))
+        head := "{head}[{join(ps, separator: ", ")}]"
+    case d.body of
+        TypeExpr(_):
+            return "{head} = (an alias)"
+        EnumType(e):
+            var ms: List[String] := []
+            for m in e.members do
+                add(var ms, m.name)
+            return "{head} = ({join(ms, separator: ", ")})"
+        SubrangeType(s):
+            return "{head} = {textAt(src, exprSpan(s.low))}..{textAt(src, exprSpan(s.high))}"
+        UnionType(u):
+            var vs: List[String] := []
+            for v in u.variants do
+                add(var vs, textAt(src, typeSpan(v)))
+            return "{head} = {join(vs, separator: " | ")}"
+        RecordType(r):
+            var kind := "record"
+            if r.isWrapper then
+                kind := "wrapper"
+            else if r.isConst then
+                kind := "const record"
+            if r.c then
+                kind := "C {kind}"
+            var fs := fieldsOf(src, r.fields, all: false)
+            if length(fs) < length(r.fields) then
+                add(var fs, "private fields")
+            return "{head} = {kind}({join(fs, separator: ", ")})"
+        TraitType(t):
+            var ms := fieldsOf(src, t.fields, all: true)
+            for g in t.routines do
+                add(var ms, textAt(src, g.span))
+            return "{head} = trait({join(ms, separator: ", ")})"
+
+{ The type a constant's value shows by its form, or "" when it doesn't. }
+function typeOfForm(src: Text, e: Expr): String
+    case e of
+        IntLit(_):
+            return "Integer"
+        RealLit(_):
+            return "Real"
+        CharLit(_):
+            return "Char"
+        BoolLit(_):
+            return "Boolean"
+        StringLit(_):
+            return "String"
+        InterpString(_):
+            return "String"
+        Paren(p):
+            return typeOfForm(src, p.inner)
+        Unary(u):
+            if u.op = "not" then
+                return "Boolean"
+            if u.op = "-" then
+                return typeOfForm(src, u.operand)
+            return ""
+        Binary(b):
+            if b.op in ["=", "<>", "<", "<=", ">", ">=", "and", "or", "xor", "in"] then
+                return "Boolean"
+            if b.op = "/" then
+                return "Real"
+            return typeOfForm(src, b.left)
+        Call(c):
+            { A conversion or a record: `CUInt(1)`, `C.CUInt(1)`, `Point(x: 1, y: 2)`. }
+            let name := textAt(src, exprSpan(c.callee))
+            let parts := split(name, separator: ".")
+            let last := parts[length(parts) - 1]
+            if byteLength(last) > 0 and isAsciiUpper(charAt(last)) then
+                return name
+            return ""
+        IfExpr(x):
+            if length(x.branches) > 0 then
+                return typeOfForm(src, x.branches[0].value)
+            return ""
+        else:
+            return ""
+
+{ The first character of `s`, which isn't empty. }
+function charAt(s: String): Char
+    for ch in s do
+        return ch
+    return ' '
+
+function isAsciiUpper(ch: Char): Boolean
+    return ch >= 'A' and ch <= 'Z'
+
+function exportOf(key: String, shape: String, kind: String, span: Span): Export
+    return Export(
+        key: key,
+        name: key,
+        shape: shape,
+        bare: shape,
+        isExtern: false,
+        optional: false,
+        loose: false,
+        kind: kind,
+        span: span,
+    )
+
+{ A type declaration's export; a C record's is optional. }
+function typeExport(src: Text, td: TypeDecl): Export
+    var x := exportOf(td.name.name, shape: typeShape(src, td), kind: "type", span: td.name.span)
+    if td.body is RecordType(r) then
+        x.optional := r.c
+    return x
+
+{ The exported declarations of a parsed file, in order. }
+function exportsOf(p: ParseResult): List[Export]
+    let src := p.src
+    var out: List[Export] := []
+    for item in p.file.items do
+        if item is Decl(d) then
+            case d of
+                TypeSection(ts):
+                    for td in ts.decls do
+                        if td.exported then
+                            add(var out, typeExport(src, td))
+                ConstSection(cs):
+                    for cd in cs.decls do
+                        if cd.exported then
+                            var t := ""
+                            if cd.declType is Some(dt) then
+                                t := textAt(src, typeSpan(dt))
+                            else
+                                t := typeOfForm(src, cd.value)
+                            var x := exportOf(
+                                cd.name.name,
+                                shape: "const {cd.name.name}: {t}",
+                                kind: "constant",
+                                span: cd.name.span,
+                            )
+                            if t = "" then
+                                x.shape := "const {cd.name.name}"
+                                x.loose := true
+                            add(var out, x)
+                Routine(r):
+                    if r.exported then
+                        let bare := routineShape(src, r.sig, isOperator: r.isOperator)
+                        var x := exportOf(r.sig.name.name, shape: bare, kind: "routine", span: r.sig.name.span)
+                        if r.isUnsafe then
+                            x.shape := "unsafe {bare}"
+                        add(var out, x)
+                ExternBlock(b):
+                    for x in b.decls do
+                        case x of
+                            ExternDecl(e):
+                                if e.exported then
+                                    let shape := routineShape(src, e.sig, isOperator: false)
+                                    var r := exportOf(
+                                        e.sig.name.name,
+                                        shape: shape,
+                                        kind: "routine",
+                                        span: e.sig.name.span,
+                                    )
+                                    r.isExtern := true
+                                    r.optional := true
+                                    add(var out, r)
+                            TypeSection(ts):
+                                for td in ts.decls do
+                                    if td.exported then
+                                        add(var out, typeExport(src, td))
+                DirectiveDecl(a):
+                    if a.exported then
+                        var x := exportOf(
+                            "directive {a.name.name}",
+                            shape: textAt(src, a.span),
+                            kind: "directive",
+                            span: a.name.span,
+                        )
+                        x.name := a.name.name
+                        add(var out, x)
+                else:
+                    pass
+    return out
+
+{ Whether `a` and `b` agree: the same shape, but for `unsafe` when one is an external
+  routine, or for a constant whose type its form doesn't show, the same kind. }
+function agree(a, b: Export): Boolean
+    if a.loose or b.loose then
+        return a.kind = b.kind
+    if a.isExtern or b.isExtern then
+        return a.bare = b.bare
+    return a.shape = b.shape
+
+{ Whether every one of `xs` is optional: external routines or C records. }
+function optional(xs: List[Export]): Boolean
+    for x in xs do
+        if not x.optional then
+            return false
+    return true
+
+{ The exports by key, and the keys in order. }
+function grouped(xs: List[Export], var keys: List[String]): Map[String, List[Export]]
+    var m: Map[String, List[Export]] := [:]
+    for x in xs do
+        if not (x.key in m) then
+            add(var keys, x.key)
+            m[x.key] := []
+        add(var m[x.key], x)
+    return m
+
+function shapes(xs: List[Export]): String
+    var out: List[String] := []
+    for x in xs do
+        add(var out, "`{x.shape}`")
+    return join(out, separator: ", ")
+
+{ The errors (E0821) for what the platform file `parsed` of `file` exports otherwise than
+  `other`, another platform file of its unit, named `otherName`: each at the declaration
+  here, or at the unit's name for what only `other` exports. }
+export function compareExports(
+    file: String,
+    parsed: ParseResult,
+    otherName: String,
+    other: ParseResult,
+): List[Diagnostic]
+    var ds: List[Diagnostic] := []
+    var keys: List[String] := []
+    var otherKeys: List[String] := []
+    let mine := grouped(exportsOf(parsed), keys: var keys)
+    let theirs := grouped(exportsOf(other), keys: var otherKeys)
+    let unitName := parsed.file.name.name
+    for key in keys do
+        let here := mine[key]
+        let name := here[0].name
+        case get(theirs, key) of
+            None:
+                if optional(here) then
+                    continue
+                add(var ds, diagnostic(
+                    file,
+                    here[0].span,
+                    message: "'{name}' isn't exported by {otherName}: the platform files of unit '{unitName}' must export the same",
+                ))
+            Some(there):
+                { The declarations of each side that none of the other agrees with. }
+                var left: List[Export] := []
+                var right := there
+                for x in here do
+                    var found := -1
+                    for i := 0 to length(right) - 1 do
+                        if found < 0 and agree(x, right[i]) then
+                            found := i
+                    if found >= 0 then
+                        remove(var right, found)
+                    else
+                        add(var left, x)
+                for x in left do
+                    if length(right) = 0 and x.optional then
+                        continue
+                    if length(right) = 0 then
+                        add(var ds, diagnostic(
+                            file,
+                            x.span,
+                            message: "{otherName} has no '{name}' like this one, `{x.shape}`: the platform files of unit '{unitName}' must export the same",
+                        ))
+                    else
+                        add(var ds, diagnostic(
+                            file,
+                            x.span,
+                            message: "'{name}' is `{x.shape}` here, but {shapes(right)} in {otherName}: the platform files of unit '{unitName}' must export the same",
+                        ))
+                if length(left) = 0 and length(right) > 0 and not optional(right) then
+                    add(var ds, diagnostic(
+                        file,
+                        here[0].span,
+                        message: "{otherName} also exports {shapes(right)}, which this file doesn't: the platform files of unit '{unitName}' must export the same",
+                    ))
+    for key in otherKeys do
+        if not (key in mine) and not optional(theirs[key]) then
+            let x := theirs[key][0]
+            add(var ds, diagnostic(
+                file,
+                parsed.file.name.span,
+                message: "{otherName} exports '{x.name}', which this file doesn't: the platform files of unit '{unitName}' must export the same",
+            ))
+    return ds
+
+function diagnostic(file: String, span: Span, message: String): Diagnostic
+    return Diagnostic(
+        file: file,
+        span: span,
+        severity: Severity.Error,
+        code: "E0821",
+        message: message,
+        fixes: [],
+    )
