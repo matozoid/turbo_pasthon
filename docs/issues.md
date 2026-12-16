@@ -926,20 +926,6 @@ one expression is called, with its frame, where C inlines it. The same holds for
 small helper in the standard units. For #183's IR: inlining small non-recursive
 functions in release builds; `sha256Block` should then be within a few times of C.
 
-### #193 Gtk's "leaves the source quiet" test fails under load again
-
-library · bug · reported 2026-12-16, from three runs of `unit-tests` beside agents' builds
-
-#97 made `quiets` wait for three quiet waits of 30 ms in a row. On 2026-12-16 the test
-(`Gtk.pst:4161`, "setting a widget to what it shows leaves the source quiet") failed
-three times in full or parallel runs, now as `quiets(ui): GTK kept the source ready`,
-while other worktrees were building and testing; run alone it passes. The Gtk agent of
-#186 to #188 measured 1 failure in 12 release runs, the same on master before its
-changes. A flaky test can fail CI, which a tag needs to pass. Find what GTK does that
-keeps the main context ready for 90 ms under load (redraws held back, an entry's
-cursor blink, the frame clock), and make the test tell that apart from a setter's wake
-for certain, not by a longer wait.
-
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
@@ -1036,6 +1022,21 @@ The other direction, Pasthon calling .NET, would be a `lib/` unit on .NET's host
 CIL was set aside as out of proportion. Nothing is waiting for either.
 
 ## Closed
+
+### #193 Gtk's "leaves the source quiet" test fails under load again
+
+library · bug · reported 2026-12-16, from three runs of `unit-tests` beside agents' builds
+
+#97 made `quiets` wait for three quiet waits of 30 ms in a row. On 2026-12-16 the test
+(`Gtk.pst:4161`, "setting a widget to what it shows leaves the source quiet") failed
+three times in full or parallel runs, now as `quiets(ui): GTK kept the source ready`,
+while other worktrees were building and testing; run alone it passes. The Gtk agent of
+#186 to #188 measured 1 failure in 12 release runs, the same on master before its
+changes. A flaky test can fail CI, which a tag needs to pass. Find what GTK does that
+keeps the main context ready for 90 ms under load (redraws held back, an entry's
+cursor blink, the frame clock), and make the test tell that apart from a setter's wake
+for certain, not by a longer wait.
+Done 2026-12-16: `ui(offscreen: true)`, which is for tests, turns off what moves by itself: the cursor's blinking and GTK's animations (`gtk-cursor-blink`, `gtk-enable-animations`), and the accessibility bridge (`NO_AT_BRIDGE`), whose retries on a machine without its bus (CI) woke the source. The combo's Escape test (#188), which failed once on CI, has the same cause. Sixteen runs of both, eight at a time under load, passed.
 
 ### #194 An alias of a record without fields isn't a value
 
