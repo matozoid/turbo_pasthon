@@ -153,3 +153,49 @@ export unsafe function knownFolder(which: KnownFolder): Result[String, String]
     let path := fromWide(p)
     coTaskMemFree(cast[Pointer](p))
     return Ok(path)
+
+{ Error messages. }
+
+external "kernel32.dll"
+    function formatMessageW(
+        flags: CUInt,
+        source: Pointer,
+        id: CUInt,
+        language: CUInt,
+        buf: Ptr[UInt16],
+        size: CUInt,
+        arguments: Pointer,
+    ): CUInt name "FormatMessageW"
+
+const
+    { `FORMAT_MESSAGE_FROM_SYSTEM` and `FORMAT_MESSAGE_IGNORE_INSERTS` (`winbase.h`). }
+    FromSystem = CUInt($1000)
+    IgnoreInserts = CUInt($200)
+    { `MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US)` (`winnt.h`). }
+    UsEnglish = CUInt($409)
+
+{ Windows' message for the error `code` of `GetLastError`, from `FormatMessageW`: in
+  English if Windows has it, as Pasthon's own messages are, else in the user's language;
+  without the period and line end Windows ends it with, as C's `strerror` gives its
+  messages ("The system cannot find the file specified"). `error N` for a code Windows
+  has no message for. }
+export unsafe function errorMessage(code: CUInt): String
+    let size := 512
+    let none := cast[Pointer](0)
+    let buf := cast[Ptr[UInt16]](malloc(CSize(2 * size)))
+    let flags := FromSystem or IgnoreInserts
+    var n := formatMessageW(flags, none, id: code, language: UsEnglish, buf: buf, size: CUInt(size), arguments: none)
+    if n = 0 then
+        n := formatMessageW(flags, none, id: code, language: 0, buf: buf, size: CUInt(size), arguments: none)
+    var count := Integer(n)
+    while count > 0 and Integer(deref(buf + (count - 1))) in [10, 13, 32, 46] do
+        dec(var count)
+    let text := fromWide(buf, count: count)
+    free(cast[Pointer](buf))
+    if text = "" then
+        return "error {code}"
+    return text
+
+{ The message for the calling thread's last error (`GetLastError`). }
+export unsafe function lastErrorMessage(): String
+    return errorMessage(getLastError())
