@@ -839,6 +839,46 @@ The other direction, Pasthon calling .NET, would be a `lib/` unit on .NET's host
 (`hostfxr`/`nethost`) and methods marked `[UnmanagedCallersOnly]`; compiling Pasthon to
 CIL was set aside as out of proportion. Nothing is waiting for either.
 
+### #200 `linkStatic` on Windows
+
+tooling · request · low priority · reported 2026-12-16, left over from #34
+
+`linkStatic` (SPEC §10.1) reads ELF archives (`libNAME.a`) from the Linux library
+directories and links their members into an ELF executable. A Windows build has no such
+step: every library an `external` block names is a DLL, loaded when the program starts,
+so a program for Windows that uses zlib or SQLite needs `zlib1.dll` or `sqlite3.dll`
+beside it. Asked for: linking COFF archives (`.lib`/`.a` from mingw or MSVC) into the
+`.exe`: their sections, relocations (`IMAGE_REL_AMD64_*`) and the DLLs they call in turn,
+with the same refusals as on Linux (constructors, thread-local data: E0818). Where the
+archives are found on Windows, which has no system library directory, is a design
+question. Nothing is waiting for it.
+
+### #201 Debug symbols in a Windows `.exe`
+
+tooling · request · low priority · reported 2026-12-16, left over from #34
+
+On Linux every build has a symbol table naming its routines (SPEC §15.2), for gdb, perf
+and valgrind; a `.exe` has none, so a debugger or profiler on Windows shows addresses
+only, and a panic's stack trace (`at File.pst:12:5`) comes from Pasthon's own tables,
+not from the debugger. Asked for: names for the routines in a form Windows' tools read.
+A COFF symbol table in the image is the small step (gdb and mingw's tools read it,
+WinDbg and Visual Studio don't); a PDB file, what Microsoft's tools read, is the large
+one. `--profile` frames work already: every routine keeps an rbp frame. Nothing is
+waiting for it.
+
+### #202 The libraries in lib/ on Windows
+
+library · request · low priority · reported 2026-12-16, left over from #34
+
+The units in `lib/` that wrap a C library name Linux's (`libz.so.1`, `libsqlite3.so.0`,
+`libcurl.so.4`, `libgtk-3.so.0`, ...); a Windows build that calls one is E0818 at the
+call (SPEC §10.1). Those whose library exists for Windows as a DLL with the same C API
+(zlib, SQLite, PCRE2, libxml2, libcurl, Cairo, ...) can each get a platform file, or
+less: the DLL's name for the `windows` target, if the declarations hold on LLP64 (C's
+`long` is 32 bits there). Asked for: per library, when a user needs it on Windows;
+which DLL a program then ships beside its `.exe` goes in that library's row of SPEC §14.
+`Json`, `Xml` and the others written in Pasthon already build for Windows.
+
 ## Closed
 
 ### #34 Platform units: the rest
