@@ -879,6 +879,8 @@ less: the DLL's name for the `windows` target, if the declarations hold on LLP64
 which DLL a program then ships beside its `.exe` goes in that library's row of SPEC §14.
 `Json`, `Xml` and the others written in Pasthon already build for Windows.
 
+## Closed
+
 ### #203 A `Path` type, apart from the OS's way of writing paths
 
 library · design · high priority · reported 2026-12-16, by the user
@@ -903,8 +905,7 @@ Windows one that writes `/`). Decided with the user, after Java's `java.nio.file
 - `Files`, `Processes`, `Env` and the libraries take and give `Path`, not `String`, at
   once: the ports adapt (the user's decision).
 - The compiler uses `Paths`; `HostPaths` goes.
-
-## Closed
+Done 2026-12-16: `Paths` is one unit with the value type `Path` (POSIX and Windows styles, the host's from `PathSystem`), and `Files`, `Env`, `Processes` and the libraries in lib/ take and give `Path`; `PosixPaths`, `WindowsPaths`, `Paths.windows.pst` and the compiler's `HostPaths` are gone, the compiler uses `Paths` too and writes `\\` paths on Windows. A relative path keeps a leading `.` (`./prog` isn't `prog`); `Sqlite` got `memoryDatabase()`. The ports adapt themselves.
 
 ### #34 Platform units: the rest
 
