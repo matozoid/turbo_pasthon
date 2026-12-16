@@ -1,0 +1,68 @@
+unit LibC
+
+{ The C library on Windows (#34): the declarations of `LibC.pst` that units outside the
+  platform files call, on the C runtime UCRT (`ucrtbase.dll`) or on Windows' own
+  functions where UCRT has none. Names and types are those of `LibC.pst`, so a unit that
+  uses only these is the same on both. Unsafe to use: raw C, with C's rules. }
+
+uses C, Win32
+
+external "ucrtbase.dll"
+    function cRead32(fd: CInt, buf: Pointer, count: CUInt): CInt name "_read"
+    function cWrite32(fd: CInt, buf: Pointer, count: CUInt): CInt name "_write"
+    export function cClose(fd: CInt): CInt name "_close"
+    export function errnoLocation(): Ptr[CInt] name "_errno"
+    export function strerror(code: CInt): CString
+    export function malloc(size: CSize): Pointer
+    { `count` elements of `size` bytes, zeroed. }
+    export function calloc(count, size: CSize): Pointer
+    { Resizes the block at `p`, which may move. }
+    export function realloc(p: Pointer, size: CSize): Pointer
+    export procedure free(p: Pointer)
+    export function memcpy(dst: Pointer, src: Pointer, n: CSize): Pointer
+    export function memcmp(a: Pointer, b: Pointer, n: CSize): CInt
+    export function strtod(s: CString, end: Pointer): Real
+    { The locale of `category`, or with a non-null `locale` sets it. }
+    export function setlocale(category: CInt, locale: CString): CString
+
+{ Reads up to `count` bytes from `fd` (POSIX `read`). }
+export function cRead(fd: CInt, buf: Pointer, count: CSize): Int64
+    return Int64(cRead32(fd, buf, CUInt(min(Integer(count), $7FFFFFFF))))
+
+{ Writes up to `count` bytes to `fd` (POSIX `write`). }
+export function cWrite(fd: CInt, buf: Pointer, count: CSize): Int64
+    return Int64(cWrite32(fd, buf, CUInt(min(Integer(count), $7FFFFFFF))))
+
+{ The first place in the `hayLen` bytes at `hay` of the `needleLen` bytes at `needle`,
+  or null: glibc's `memmem`, which UCRT doesn't have. }
+export unsafe function memmem(hay: Pointer, hayLen: CSize, needle: Pointer, needleLen: CSize): Pointer
+    if needleLen = 0 then
+        return hay
+    let h := cast[Ptr[Byte]](hay)
+    let first := deref(cast[Ptr[Byte]](needle))
+    var i := 0
+    while i + Integer(needleLen) <= Integer(hayLen) do
+        if deref(h + i) = first and memcmp(cast[Pointer](h + i), b: needle, n: needleLen) = 0 then
+            return cast[Pointer](h + i)
+        inc(var i)
+    return cast[Pointer](0)
+
+{ POSIX's thread locales, which Windows doesn't have: there a program's locale stays "C"
+  until it calls `setlocale`, and nothing in Pasthon's own units does, so reading and
+  writing numbers needs no switch. `newlocale` gives null, and `uselocale` changes
+  nothing. }
+export function newlocale(mask: CInt, locale: CString, base: Pointer): Pointer
+    return base
+
+export function uselocale(locale: Pointer): Pointer
+    return locale
+
+export procedure freelocale(locale: Pointer)
+    pass
+
+{ `count` bytes from the system's random source: `BCryptGenRandom` with the system's
+  preferred generator, as `getrandom` on Linux. `flags` is unused. -1 on a failure. }
+export unsafe function getrandom(buf: Pointer, count: CSize, flags: CUInt): Int64
+    if bcryptGenRandom(cast[Pointer](0), buf: buf, count: CUInt(count), flags: 2) <> 0 then
+        return -1
+    return Int64(count)

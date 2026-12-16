@@ -77,6 +77,16 @@ overflow is caught by a vectored handler with `SetThreadStackGuarantee`, unteste
 `linkStatic` on Windows, debug symbols in the `.exe`, `pst run`/`test` for Windows.
 Case `build.windows` runs with Wine. Next: step 4, std's platform files.
 
+Step 4 started 2026-12-16: `C.windows.pst` (`CLong` is 32 bits: LLP64), `Win32.windows.pst`
+(kernel32, shell32, bcrypt; UTF-8 to UTF-16 and back; environment variables read as
+UTF-16; known folders), `LibC.windows.pst` (what the generic units call, on UCRT:
+`_read`, `_write`, `memmem` written out, no thread locales, `getrandom` on
+`BCryptGenRandom`), and `Env.windows.pst` (the home directory is the profile folder;
+settings and data in `%APPDATA%\app`, the cache in `%LOCALAPPDATA%\app\cache`, state in
+`%LOCALAPPDATA%\app`). IO, Strings and Random need no file of their own. Still to come:
+Files, Clock (time zones), Processes, Terminal (the console), Net (Winsock), Signals and
+Sources.
+
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
 library · request · low priority · reported 2026-12-06
