@@ -6,6 +6,7 @@ run() { $RUN "$@"; }
 export LC_ALL=C.UTF-8
 run ./hello.exe "two words" é; echo "exit $?"
 run ./ext.exe; echo "exit $?"
+run ./divide.exe; echo "exit $?"
 run ./deep.exe 2>&1; echo "exit $?"
 echo "Zoë" | PST_TEST_VAR="ünï" run ./std.exe; echo "exit $?"
 printf 'first line\nsecond\n' > in.txt; run ./proc.exe; echo "exit $?"
@@ -14,9 +15,8 @@ run ./filestest.exe; echo "exit $?"
 run ./clocks.exe; echo "exit $?"
 run ./zones.exe; echo "exit $?"
 run ./wait.exe; echo "exit $?"
-# What Wine gets wrong: a stack overflow is the panic P0013, and lldiv's quotient.
+# What Wine gets wrong: a stack overflow is the panic P0013.
 run ./overflow.exe 2>&1; echo "exit $?"
-run ./divide.exe; echo "exit $?"
 # The compiler on Windows: a program built and run, and the compiler built by itself,
 # which must be the compiler that Linux built for Windows, byte for byte.
 run ./pst.exe build Hello.pst 2>/dev/null; echo "build exit $?"

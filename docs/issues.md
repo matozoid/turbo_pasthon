@@ -71,10 +71,11 @@ program's locale stays "C" until it calls `setlocale`. External calls (`winExter
 callbacks (`winThunk`) take Windows' convention: positions, home slots, records of 1, 2,
 4 or 8 bytes as an integer, others by the address of a copy, a hidden result pointer.
 `_start` builds Linux's argc/argv words from `CommandLineToArgvW`, in UTF-8. A stack
-overflow is caught by a vectored handler with `SetThreadStackGuarantee`, untested: Wine
-9 ends the program before the handler runs. In Wine 9 `lldiv` returns a quotient cut to
-32 bits, with the call made as gcc makes it: to check on Windows itself. Not yet:
-`linkStatic` on Windows, debug symbols in the `.exe`, `pst run`/`test` for Windows.
+overflow is caught by a vectored handler with `SetThreadStackGuarantee`: Wine 9 ends the
+program before the handler runs, so CI's Windows job checks it (P0013 there). A quotient
+of `lldiv` that looked cut to 32 bits was the runtime printing integers with `%ld`, 32
+bits on Windows: it uses `%lld` and `%llu` now. Not yet: `linkStatic` on Windows, debug
+symbols in the `.exe`.
 Case `build.windows` runs with Wine. Next: step 4, std's platform files.
 
 Step 4 started 2026-12-16: `C.windows.pst` (`CLong` is 32 bits: LLP64), `Win32.windows.pst`
