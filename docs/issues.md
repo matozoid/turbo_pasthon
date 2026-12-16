@@ -851,7 +851,8 @@ beside it. Asked for: linking COFF archives (`.lib`/`.a` from mingw or MSVC) int
 `.exe`: their sections, relocations (`IMAGE_REL_AMD64_*`) and the DLLs they call in turn,
 with the same refusals as on Linux (constructors, thread-local data: E0818). Where the
 archives are found on Windows, which has no system library directory, is a design
-question. Nothing is waiting for it.
+question. Nothing was waiting for it; batchpad is now (2026-12-16, see #202): its Linux build
+links zlib in, and its Windows release is one `.exe` today.
 
 ### #201 Debug symbols in a Windows `.exe`
 
@@ -878,6 +879,24 @@ less: the DLL's name for the `windows` target, if the declarations hold on LLP64
 `long` is 32 bits there). Asked for: per library, when a user needs it on Windows;
 which DLL a program then ships beside its `.exe` goes in that library's row of SPEC §14.
 `Json`, `Xml` and the others written in Pasthon already build for Windows.
+
+Needed now, 2026-12-16, by batchpad (`~/dev/batchpad/pasthon`): `Zlib` is the only thing
+between it and a Windows build (`pst release Batchpad.pst --target windows` stops with
+E0818 at `Zlib.pst:325`, `libz.so.1`); it uses `decompress` with `maxSize`, for zlib and
+gzip data. It replaces a Nim program released for Windows as one `.exe`, so it waits on
+#200 as well, or ships `zlib1.dll` beside the `.exe` until then.
+
+### #204 `"{p}"` needs the unit of `p`'s type in `uses`
+
+language · design · reported 2026-12-16, from the Beeldvangst port (after #203)
+
+A record is `Printable` by a visible `toString` (SPEC §4.10), so interpolating a `Path`
+in a unit that gets it from `Files` or `Env` without `uses Paths` is E0421, though the
+value's own unit declares `toString`. Operators don't work that way: `a + b` and `=`
+are chosen among the routines of the operands' units (§4.4), visible or not. Proposed:
+`toString` for `Printable` and interpolation is looked for in the unit of the value's
+type too, as an operator routine is. To discuss with the user before writing (a rule of
+the language). Both the Beeldvangst and the #203 compiler agent ran into it.
 
 ## Closed
 
