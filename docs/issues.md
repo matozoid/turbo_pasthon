@@ -807,9 +807,49 @@ tag while the user browses; it takes a day on Commit (a double click) for now. A
 for: Change only when a day is clicked, or an event of its own for moving to another
 month or year.
 
-### #189 `linkStatic` can't link libxml2: its `globals.o` holds `malloc`'s address
+### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
 
-tooling · request · reported 2026-12-16, from porting batchpad (`~/dev/batchpad/pasthon`)
+code generator · speed · reported 2026-12-16, from #93's measurement for Beeldvangst's port
+
+Beeldvangst hashes videos of several gigabytes (#93). `Hashes.sha256Hex` of 50 MB takes
+4.28 s in a release build; `sha256sum` takes 0.17 s (it uses the CPU's SHA instructions;
+OpenSSL without them is about 0.3 s). The profile: 46% in `rotr32`, a one-line function
+called six times per round, 41% in `sha256Block`. What costs is the call: a function of
+one expression is called, with its frame, where C inlines it. The same holds for every
+small helper in the standard units. For #183's IR: inlining small non-recursive
+functions in release builds; `sha256Block` should then be within a few times of C.
+
+### #191 `chooseSeveral` can't start with options ticked, or show one that can't be picked
+
+library · request · 2026-12-16, from the Beeldvangst port
+
+Beeldvangst's channel picker shows every channel with the ones that are switched on
+already ticked, and the ones that forbid saving greyed out with the reason (Python's
+`questionary.checkbox` with `checked` and `disabled`). `Prompts.chooseSeveral` and
+`choosingSeveral` take only the options' texts, so every list starts with nothing ticked.
+The port works around it: it writes `[on]` in the option's text and reads the picked
+ones as "switch these over", which is harder to follow than ticks that show the state.
+
+Asked for: `chooseSeveral(question, options:, ticked: List[Integer] := [], disabled:
+Map[Integer, String] := [:])` or the like: the indexes ticked at the start, and options
+shown dimmed with a reason that Space doesn't tick. Off a terminal an empty line would
+then keep what was ticked.
+
+### #192 A program can't say where its shared libraries are
+
+tooling · request · 2026-12-16, from the Beeldvangst port
+
+A library named in `external "libtdjson.so"` is found only on the loader's own path.
+A library that no distribution packages (TDLib must be built by its user) then needs
+`LD_LIBRARY_PATH` at every start, a file in `/etc/ld.so.conf.d`, or a copy in
+`/usr/local/lib`. Asked for: a way to give the built program a run path, such as
+`$ORIGIN/../lib`, on the `external` block or as an option of `pst build`.
+
+## Closed
+
+### #190 `linkStatic` can't link libxml2: its `globals.o` holds `malloc`'s address
+
+tooling · request · reported 2026-12-16, from porting batchpad (`~/dev/batchpad/pasthon`) · won't do: batchpad keeps `Xml`, so it doesn't need libxml2
 
 A program that uses `TagSoup` and says `linkStatic(["z", "xml2"])` doesn't build:
 
@@ -828,19 +868,10 @@ with a GOT entry or a copy relocation, so batchpad can link the XML reader in an
 a binary that needs only libc. Until then batchpad links `TagSoup` against
 `libxml2.so.2`, or keeps `Xml`.
 
-### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
-
-code generator · speed · reported 2026-12-16, from #93's measurement for Beeldvangst's port
-
-Beeldvangst hashes videos of several gigabytes (#93). `Hashes.sha256Hex` of 50 MB takes
-4.28 s in a release build; `sha256sum` takes 0.17 s (it uses the CPU's SHA instructions;
-OpenSSL without them is about 0.3 s). The profile: 46% in `rotr32`, a one-line function
-called six times per round, 41% in `sha256Block`. What costs is the call: a function of
-one expression is called, with its frame, where C inlines it. The same holds for every
-small helper in the standard units. For #183's IR: inlining small non-recursive
-functions in release builds; `sha256Block` should then be within a few times of C.
-
-## Closed
+Closed 2026-12-16, by the user. libxml2's recover mode didn't bring batchpad closer to
+its Nim version: the XML it would read is `compare.py`'s own damaged copies (control
+characters, a broken declaration), which `Xml` is right to refuse. First filed as #189,
+a number the SHA-256 issue also took.
 
 ### #154 Files embedded in the executable
 
