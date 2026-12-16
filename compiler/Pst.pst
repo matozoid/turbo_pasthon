@@ -5,7 +5,7 @@ program Pst
   `units` next to the executable. }
 
 uses (
-    IO, Strings, Source, Ast, Diagnostics, Resolve, Typecheck, Emit, Fmt, Lsp, Mcp, Query, HostPaths, LexDump, AstDump,
+    IO, Strings, Source, Ast, Diagnostics, Resolve, Typecheck, Emit, Fmt, Lsp, Mcp, Query, Paths, LexDump, AstDump,
     Files, Env, Processes
 )
 
@@ -199,26 +199,6 @@ function rootArgs(a: List[String], o: Options): Options
             usage("unrecognized argument '{a[i]}'")
     return o
 
-{ The directory part of `path`: `.` if it has none. }
-function dirName(path: String): String
-    var parts := split(path, separator: "/")
-    removeLast(var parts)
-    if length(parts) = 0 then
-        return "."
-    if length(parts) = 1 and parts[0] = "" then
-        return "/"
-    return join(parts, separator: "/")
-
-{ The file name of `path` without its directory and extension. }
-function stem(path: String): String
-    let parts := split(path, separator: "/")
-    let name := parts[length(parts) - 1]
-    var pieces := split(name, separator: ".")
-    if length(pieces) > 1 and pieces[0] <> "" then
-        removeLast(var pieces)
-        return join(pieces, separator: ".")
-    return name
-
 procedure report(ds: List[Diagnostic], asJson: Boolean)
     for d in ds do
         if asJson then
@@ -250,8 +230,8 @@ procedure forget(result: Checked)
   Whether it succeeded. }
 function buildTo(
     path: String,
-    stdDir: String,
-    out: String,
+    stdDir: Path,
+    out: Path,
     asJson: Boolean,
     checked: Boolean,
     target: String := "",
@@ -289,7 +269,7 @@ function executableSuffix(target: String): String
         return ".exe"
     return ""
 
-procedure writeExe(out: String, exe: List[Byte])
+procedure writeExe(out: Path, exe: List[Byte])
     case create(out, mode: $1ED) of
         Ok(f):
             case writeBytes(f, exe) of
@@ -333,9 +313,9 @@ function fresh(ds: List[Diagnostic], var shown: Set[String]): List[Diagnostic]
   `shown` were reported for an earlier file already. }
 function testFile(
     path: String,
-    stdDir: String,
+    stdDir: Path,
     o: Options,
-    tmp: String,
+    tmp: Path,
     var shown: Set[String],
 ): Tally
     var tally := Tally(passed: 0, failed: 0, built: false, warnings: 0)
@@ -360,8 +340,8 @@ function testFile(
     if built.executable.isNone() then
         return tally
     tally.built := true
-    let exe := "{tmp}/tests{executableSuffix(HostTarget)}"
-    let output := "{tmp}/output"
+    let exe := resolved(tmp, rest: "tests{executableSuffix(HostTarget)}")
+    let output := resolved(tmp, rest: "output")
     writeExe(exe, built.executable.get())
     let tests := testsOf(result.resolved.main.get().parsed.file)
     for i := 0 to length(tests) - 1 do
@@ -370,7 +350,7 @@ function testFile(
             continue
         var code := 1
         { In the unit's directory, so a relative path in a test is next to it (#179). }
-        case run(exe, ["{i}"], timeout: o.timeout * 1000, output: output, dir: dirName(path)) of
+        case run(exe, ["{i}"], timeout: o.timeout * 1000, output: Some(output), dir: Some(parent(Paths.path(path)))) of
             Ok(c):
                 code := c
             Err(e):
@@ -421,7 +401,7 @@ function sourceFiles(
 { The text of the file at `path`. }
 function readSource(path: String): String
     var text := ""
-    case open(path) of
+    case open(Paths.path(path)) of
         Ok(f):
             case readAll(f) of
                 Ok(t):
@@ -452,7 +432,7 @@ procedure fmtCommand(o: Options)
                     writeln(path)
                     changed := true
                     if not o.check then
-                        case create(path) of
+                        case create(Paths.path(path)) of
                             Ok(out):
                                 case writeAll(out, text: f) of
                                     Ok(_):
@@ -467,9 +447,9 @@ procedure fmtCommand(o: Options)
     if failed or (o.check and changed) then
         halt(1)
 
-procedure testCommand(o: Options, stdDir: String)
+procedure testCommand(o: Options, stdDir: Path)
     let files := sourceFiles(o.file, recursive: o.recursive)
-    var dir := ""
+    var dir := path("")
     case tempDir() of
         Ok(d):
             dir := d
@@ -501,11 +481,15 @@ procedure testCommand(o: Options, stdDir: String)
     if broken > 0 or failed > 0 then
         halt(1)
 
-let o := parseArgs(args())
-let stdDir := "{HostPaths.dirname(programPath())}/units"
-if not isFile("{stdDir}/System.pst") and o.command <> "fmt" and o.command <> "tokens" and o.command <> "ast" then
+var o := parseArgs(args())
+{ A file or directory named on the command line, written as the host writes paths; a
+  query's position, name or code is not one. }
+if o.file <> "" and (o.command <> "query" or o.filter in ["symbols", "directive"]) then
+    o.file := toString(path(o.file))
+let stdDir := resolved(parent(programPath()), rest: "units")
+if not isFile(resolved(stdDir, rest: "System.pst")) and o.command <> "fmt" and o.command <> "tokens" and o.command <> "ast" then
     fatal(
-        "the standard units aren't next to this compiler: no '{stdDir}/System.pst'; keep 'pst' beside its 'units' directory, or link one there",
+        "the standard units aren't next to this compiler: no '{resolved(stdDir, rest: "System.pst")}'; keep 'pst' beside its 'units' directory, or link one there",
     )
 if o.target <> "" and isForeign(o.file, target: o.target) then
     fatal("'{o.file}' is a platform file for {platformOf(o.file)}, not for {o.target}")
@@ -517,11 +501,11 @@ if o.command = "check" then
 else if o.command = "build" or o.command = "release" then
     var out := o.output
     if out = "" then
-        out := "{stem(o.file)}{executableSuffix(if o.target = "" then HostTarget else o.target)}"
+        out := "{stem(path(o.file))}{executableSuffix(if o.target = "" then HostTarget else o.target)}"
     if not buildTo(
         o.file,
         stdDir: stdDir,
-        out: out,
+        out: path(out),
         asJson: o.json,
         checked: not o.release,
         target: o.target,
@@ -533,15 +517,15 @@ else if o.command = "build" or o.command = "release" then
 else if o.command = "test" then
     testCommand(o, stdDir: stdDir)
 else if o.command = "lsp" then
-    if o.root <> "" and not isDir(o.root) then
+    if o.root <> "" and not isDir(path(o.root)) then
         fatal("--root: '{o.root}' is not a directory")
     serve(stdDir, root: o.root)
 else if o.command = "mcp" then
-    let units := absolute(stdDir)
+    let units := absolutePath(stdDir)
     if o.root = "" then
         serveMcp(units, rooted: false)
     else
-        case changeDir(o.root) of
+        case changeDir(path(o.root)) of
             Ok(_):
                 serveMcp(units)
             Err(e):
@@ -553,7 +537,7 @@ else if o.command = "query" then
     if o.filter = "explain" then
         result := queryExplain(o.file)
     else if o.filter = "symbols" or o.filter = "directive" then
-        if not (isFile(o.file) or isDir(o.file)) then
+        if not (isFile(path(o.file)) or isDir(path(o.file))) then
             fatal("can't read '{o.file}'")
         result := querySymbols(
             sourceFiles(o.file, recursive: o.recursive, units: true),
@@ -568,7 +552,7 @@ else if o.command = "query" then
         Err(e):
             fatal(e)
 else if o.command = "index" then
-    if not (isFile(o.file) or isDir(o.file)) then
+    if not (isFile(path(o.file)) or isDir(path(o.file))) then
         fatal("can't read '{o.file}'")
     case queryIndex(sourceFiles(o.file, recursive: o.recursive, units: true), stdDir: stdDir) of
         Ok(text):
@@ -585,13 +569,13 @@ else if o.command = "tokens" or o.command = "ast" then
     if failed then
         halt(1)
 else
-    var dir := ""
+    var dir := path("")
     case tempDir() of
         Ok(d):
             dir := d
         Err(e):
             fatal(e)
-    let exe := "{dir}/{stem(o.file)}{executableSuffix(HostTarget)}"
+    let exe := resolved(dir, rest: "{stem(path(o.file))}{executableSuffix(HostTarget)}")
     var code := 1
     if buildTo(
         o.file,

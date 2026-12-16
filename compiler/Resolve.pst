@@ -11,7 +11,7 @@ unit Resolve
   types are left for the type checker without an error: field access and dot calls
   (`p.x`, `xs.length()`), named arguments, and bare names in `case` labels. }
 
-uses IO, Strings, Source, Diagnostics, Ast, Parser, Symbols, HostPaths, Difflib, Files, Env, Processes
+uses IO, Strings, Source, Diagnostics, Ast, Parser, Symbols, Paths, PathSystem, Difflib, Files, Env, Processes
 
 type
     export Unit = record
@@ -36,7 +36,7 @@ type
         export src: Text
 
     export Checker = record
-        export stdDir: String
+        export stdDir: Path
         { The target OS the units are for: `X.T.pst` is taken before `X.pst` (SPEC §3.5). }
         export target: String
         { Texts by absolute path, read instead of the files (an editor's unsaved buffers). }
@@ -248,8 +248,9 @@ function invalidUtf8(b: List[Byte]): Option[Integer]
     return None
 
 { The text of the file at `path`, or why it can't be read. }
-function readSource(path: String): Result[String, String]
-    case open(path) of
+function readSource(file: String): Result[String, String]
+    let p := path(file)
+    case open(p) of
         Ok(f):
             case readAllBytes(f) of
                 Ok(b):
@@ -261,7 +262,7 @@ function readSource(path: String): Result[String, String]
                 Err(e):
                     return Err(e)
         Err(e):
-            let prefix := "{path}: "
+            let prefix := "{p}: "
             if startsWith(e, prefix: prefix) then
                 return Err(slice(e, byteLength(prefix), byteLength(e)))
             return Err(e)
@@ -271,7 +272,7 @@ function readSource(path: String): Result[String, String]
 const
     { The target OS of the machine the compiler runs on: what it builds for when no
       target is asked for. }
-    export HostTarget = HostSystem
+    export HostTarget = if HostIsWindows then "windows" else "linux"
     { The target OSes the compiler builds for; it checks code for every one in `Targets`. }
     export BuildTargets = ["linux", "windows"]
     { The target OSes a platform file `X.T.pst` can be for (SPEC §3.5). }
@@ -279,8 +280,8 @@ const
 
 { The part of a file's name that names its unit or program: `X` of `X.pst` and of the
   platform file `X.T.pst`. }
-export function unitNameOf(path: String): String
-    let stem := stripExt(basename(path))
+export function unitNameOf(file: String): String
+    let stem := Paths.stem(path(file))
     case lastDot(stem) of
         Some(i):
             return slice(stem, 0, i)
@@ -288,8 +289,8 @@ export function unitNameOf(path: String): String
             return stem
 
 { The `T` of a platform file `X.T.pst`, known target or not; "" for `X.pst`. }
-export function platformOf(path: String): String
-    let stem := stripExt(basename(path))
+export function platformOf(file: String): String
+    let stem := Paths.stem(path(file))
     case lastDot(stem) of
         Some(i):
             return slice(stem, i + 1, byteLength(stem))
@@ -323,32 +324,41 @@ function lastDot(stem: String): Option[Integer]
 { The file of unit `name` in the directory `dir` for the checker's target: `X.T.pst`,
   else `X.pst`. `Err` names the platform files that are there when the unit has files
   for other targets only; `Ok("")` when the directory has no file of the unit at all. }
-function unitFile(c: ref Checker, dir: String, name: String): Result[String, String]
+function unitFile(c: ref Checker, dir: Path, name: String): Result[String, String]
+    let base := if toString(dir) = "." then path("") else dir
     for candidate in ["{name}.{c.target}.pst", "{name}.pst"] do
-        let path := join(if dir = "." then "" else dir, b: candidate)
-        if absolute(path) in c.overlay or isFile(path) then
-            return Ok(path)
+        let file := resolved(base, rest: candidate)
+        if absolute(file) in c.overlay or isFile(file) then
+            return Ok(toString(file))
     var others: List[String] := []
     for t in Targets do
         let other := "{name}.{t}.pst"
-        if t <> c.target and (absolute(join(dir, b: other)) in c.overlay or isFile(join(dir, b: other))) then
+        let file := resolved(base, rest: other)
+        if t <> c.target and (absolute(file) in c.overlay or isFile(file)) then
             add(var others, other)
     if length(others) > 0 then
         return Err(Strings.join(others, separator: ", "))
     return Ok("")
 
-{ `dir` as messages show it: `.` for the current directory. }
-function shownDir(dir: String): String
-    if dir = "" then
-        return "."
-    return dir
+{ The absolute, normalized form of `p`. }
+export function absolutePath(p: Path): Path
+    return normalized(resolved(currentDir(), rest: p))
+
+{ The absolute, normalized form of `p`, as the host writes it: the key the compiler knows
+  a file by. }
+export function absolute(p: Path): String
+    return toString(absolutePath(p))
+
+{ The absolute, normalized form of the file `file`. }
+export function absolute(file: String): String
+    return absolute(path(file))
 
 { ----------------------------------------------------------------------- loading }
 
 { Parses the file at `path` and every unit it uses, and resolves every name. }
 export function resolve(
     path: String,
-    stdDir: String,
+    stdDir: Path,
     overlay: Map[String, String] := [:],
     target: String := "",
 ): Resolved
@@ -368,14 +378,14 @@ export function mainFile(r: Resolved): String
   checker to add to. The units are those for `target`; without one, for the target of
   the platform file at `path`, else the host's. }
 export function resolveUnits(
-    path: String,
-    stdDir: String,
+    file: String,
+    stdDir: Path,
     overlay: Map[String, String] := [:],
     target: String := "",
 ): Resolved
     let c := new(Checker(
         stdDir: stdDir,
-        target: if target = "" then targetFor(path) else target,
+        target: if target = "" then targetFor(file) else target,
         overlay: overlay,
         units: [:],
         pins: [:],
@@ -387,9 +397,9 @@ export function resolveUnits(
         nextSymbol: 0,
         nextUnit: 0,
     ))
-    let dir := dirname(absolute(path))
-    let std := realPath(dir).getOr(dir) = realPath(stdDir).getOr(absolute(stdDir))
-    let main := load(c, path, std: std)
+    let dir := parent(absolutePath(path(file)))
+    let std := realPath(dir).getOr(dir) = realPath(stdDir).getOr(absolutePath(stdDir))
+    let main := load(c, file, std: std)
     var order: List[ref Unit] := []
     if main.isSome() then
         let m := main.get()
@@ -497,7 +507,7 @@ function load(
                 path,
                 "E0105",
                 tree.name.span,
-                message: "'{basename(path)}' is not a platform file of '{stem}': '{platform}' is not a target ({Strings.join(Targets, separator: ", ")})",
+                message: "'{Paths.name(Paths.path(path))}' is not a platform file of '{stem}': '{platform}' is not a target ({Strings.join(Targets, separator: ", ")})",
             )
         else if tree.kind <> "unit" then
             error(
@@ -505,7 +515,7 @@ function load(
                 path,
                 "E0105",
                 tree.name.span,
-                message: "program '{stem}' can't be in the platform file '{basename(path)}': only units have platform files",
+                message: "program '{stem}' can't be in the platform file '{Paths.name(Paths.path(path))}': only units have platform files",
             )
     if tree.name.name <> "" and tree.name.name <> stem then
         var fixes: List[Fix] := []
@@ -519,7 +529,7 @@ function load(
             path,
             "E0105",
             tree.name.span,
-            message: "{tree.kind} '{tree.name.name}' must be in a file named '{tree.name.name}.pst', not '{basename(path)}'",
+            message: "{tree.kind} '{tree.name.name}' must be in a file named '{tree.name.name}.pst', not '{Paths.name(Paths.path(path))}'",
             fixes: fixes,
         )
     if tree.name.name <> "" then
@@ -600,15 +610,15 @@ function findUnit(
         report(c, user, span, code: "E0102", message: "unit '{name}' not found")
         return None
     { The places, in order: the standard units, the user's own directory, the libraries. }
-    var places: List[String] := [c.stdDir]
+    var places: List[Path] := [c.stdDir]
     if not user.std then
-        add(var places, dirname(user.path))
+        add(var places, parent(path(user.path)))
     let local := length(places)
-    let libs := join(dirname(c.stdDir), b: "lib")
+    let libs := resolved(parent(c.stdDir), rest: "lib")
     var dirs := listDir(libs).getOr([])
     sort(var dirs)
     for d in dirs do
-        add(var places, join(libs, b: d))
+        add(var places, resolved(libs, rest: d))
     for i := 0 to length(places) - 1 do
         var path := ""
         case unitFile(c, places[i], name: name) of
@@ -621,14 +631,14 @@ function findUnit(
                     user,
                     span,
                     code: "E0102",
-                    message: "unit '{name}' has no file for {c.target} in {shownDir(places[i])}: no '{name}.{c.target}.pst' or '{name}.pst' next to {others}",
+                    message: "unit '{name}' has no file for {c.target} in {places[i]}: no '{name}.{c.target}.pst' or '{name}.pst' next to {others}",
                 )
                 return None
         if path = "" then
             continue
         var libPath := ""
         if i >= local then
-            libPath := "{dirs[i - local]}/{basename(path)}"
+            libPath := "{dirs[i - local]}/{Paths.name(Paths.path(path))}"
         case load(c, path, std: i = 0, expected: name, libPath: libPath) of
             Some(u):
                 if u.parsed.file.kind <> "unit" then
@@ -650,7 +660,7 @@ function findUnit(
         user,
         span,
         code: "E0102",
-        message: "unit '{name}' not found: no '{name}.pst' in {shownDir(dirname(user.path))}, the standard units or the libraries",
+        message: "unit '{name}' not found: no '{name}.pst' in {parent(path(user.path))}, the standard units or the libraries",
     )
     return None
 
@@ -665,7 +675,7 @@ function isUrl(source: String): Boolean
 function placed(text: String, file: String): String
     if isUrl(text) then
         return text
-    return HostPaths.normalize(join(dirname(file), b: text))
+    return toString(normalized(resolved(parent(path(file)), rest: text)))
 
 { The source that `source` names, a repository's URL or a directory, or None after
   reporting why there is none. A constant `U.C` must be an exported string literal of a
@@ -750,26 +760,26 @@ function remoteOf(url: String): Result[Remote, String]
 
 { Where fetched repositories are kept: `$PASTHON_CACHE`, else `pasthon` in
   `$XDG_CACHE_HOME` or `~/.cache`. }
-function cacheDir(): String
+function cacheDir(): Path
     if env("PASTHON_CACHE") is Some(d) then
-        return d
+        return path(d)
     if env("XDG_CACHE_HOME") is Some(d) then
-        return "{d}/pasthon"
-    return "{getOr(env("HOME"), "")}/.cache/pasthon"
+        return resolved(path(d), rest: "pasthon")
+    return path("{getOr(env("HOME"), "")}/.cache/pasthon")
 
 { Runs `git` with `args`; its error output, if it fails. }
-function git(args: List[String], log: String): Result[Integer, String]
+function git(args: List[String], log: Path): Result[Integer, String]
     case run(
-        "/usr/bin/env",
+        path("/usr/bin/env"),
         concat(["git"], b: args),
-        output: log,
-        errors: log,
-        input: "/dev/null",
+        output: Some(log),
+        errors: Some(log),
+        input: Some(path("/dev/null")),
     ) of
         Ok(code):
             if code = 0 then
                 return Ok(0)
-            let lines := split(trim(readSource(log).getOr("")), separator: "\n")
+            let lines := split(trim(readSource(toString(log)).getOr("")), separator: "\n")
             if lines[0] = "" then
                 return Err("git failed")
             return Err(lines[0])
@@ -778,33 +788,33 @@ function git(args: List[String], log: String): Result[Integer, String]
 
 { The directory holding repository `r` at its tag or commit, fetched with git into the
   cache the first time. Once there, it is never fetched again. }
-function fetch(r: Remote): Result[String, String]
-    let dir := "{cacheDir()}/{r.key}"
+function fetch(r: Remote): Result[Path, String]
+    let dir := resolved(cacheDir(), rest: r.key)
     if isDir(dir) then
         return Ok(dir)
     let part := "{dir}.part"
-    let log := "{dir}.log"
-    case run("/bin/mkdir", ["-p", dirname(dir)]) of
+    let log := path("{dir}.log")
+    case run(path("/bin/mkdir"), ["-p", toString(parent(dir))]) of
         Ok(code):
             if code <> 0 then
-                return Err("can't create {dirname(dir)}")
+                return Err("can't create {parent(dir)}")
         Err(e):
             return Err(e)
-    if run("/bin/rm", ["-rf", part]) is Err(e) then
+    if run(path("/bin/rm"), ["-rf", part]) is Err(e) then
         return Err(e)
     let done := download(r, into: part, log: log)
     _ := removeFile(log)
     if done is Err(e) then
-        _ := run("/bin/rm", ["-rf", part])
+        _ := run(path("/bin/rm"), ["-rf", part])
         return Err(e)
-    case run("/bin/mv", [part, dir]) of
+    case run(path("/bin/mv"), [part, toString(dir)]) of
         Ok(_):
             return Ok(dir)
         Err(e):
             return Err(e)
 
 { Fetches repository `r` into the new directory `into`. }
-function download(r: Remote, into: String, log: String): Result[Integer, String]
+function download(r: Remote, into: String, log: Path): Result[Integer, String]
     _ := try git(["init", "-q", into], log: log)
     _ := try git(["-C", into, "fetch", "-q", "--depth", "1", r.source, r.tag], log: log)
     return git(
@@ -855,17 +865,17 @@ function remoteUnit(
             message: "unit '{name.name}' is already loaded from {had}, not {url}; the program can choose one with 'uses {name.name} from ...'",
         )
         return None
-    var dir := ""
+    var dir := path("")
     case fetch(r) of
         Ok(d):
             dir := d
         Err(e):
             error(c, user.path, "E0112", source.span, message: "can't fetch {url}: {e}")
             return None
-    var path := ""
+    var file := ""
     case unitFile(c, dir, name: name.name) of
         Ok(p):
-            path := p
+            file := p
         Err(others):
             error(
                 c,
@@ -875,7 +885,7 @@ function remoteUnit(
                 message: "unit '{name.name}' has no file for {c.target} in {url}: no '{name.name}.{c.target}.pst' or '{name.name}.pst' next to {others}",
             )
             return None
-    if path = "" then
+    if file = "" then
         error(
             c,
             user.path,
@@ -885,7 +895,7 @@ function remoteUnit(
         )
         return None
     c.remote[name.name] := url
-    return loadFrom(c, name, path: path, std: false, user: user)
+    return loadFrom(c, name, path: file, std: false, user: user)
 
 { Loads the unit `name` that `user` uses from the file at `path`. }
 function loadFrom(
@@ -911,8 +921,8 @@ function loadFrom(
             return None
 
 { Whether the paths `a` and `b` name one file, after resolving symlinks. }
-function sameFile(a, b: String): Boolean
-    return realPath(a).getOr(absolute(a)) = realPath(b).getOr(absolute(b))
+function sameFile(a, b: Path): Boolean
+    return realPath(a).getOr(absolutePath(a)) = realPath(b).getOr(absolutePath(b))
 
 { The unit `name` that `user` uses from the directory `dir`: `X.pst` there, or its
   platform file. }
@@ -923,7 +933,8 @@ function dirUnit(
     source: UnitSource,
     user: ref Unit,
 ): Option[ref Unit]
-    if not isDir(shownDir(dir)) then
+    let place := path(dir)
+    if not isDir(place) then
         var hint := ""
         if find(dir, sub: "@").isSome() then
             hint := "; a repository needs its scheme, as in 'https://github.com/someone/repo@v1.0'"
@@ -935,10 +946,10 @@ function dirUnit(
             message: "the directory '{dir}' doesn't exist{hint}",
         )
         return None
-    var path := ""
-    case unitFile(c, dir, name: name.name) of
+    var file := ""
+    case unitFile(c, place, name: name.name) of
         Ok(p):
-            path := p
+            file := p
         Err(others):
             error(
                 c,
@@ -948,7 +959,7 @@ function dirUnit(
                 message: "unit '{name.name}' has no file for {c.target} in {dir}: no '{name.name}.{c.target}.pst' or '{name.name}.pst' next to {others}",
             )
             return None
-    if path = "" then
+    if file = "" then
         error(
             c,
             user.path,
@@ -957,11 +968,11 @@ function dirUnit(
             message: "unit '{name.name}' not found: no '{name.name}.pst' in {dir}",
         )
         return None
-    if name.name = user.name and sameFile(path, b: user.path) then
+    if name.name = user.name and sameFile(path(file), b: path(user.path)) then
         error(c, user.path, "E0107", name.span, message: "'{name.name}' can't use itself")
         return None
     if get(c.units, name.name) is Some(u) then
-        if sameFile(u.path, b: path) then
+        if sameFile(path(u.path), b: path(file)) then
             return Some(u)
         let had := getOr(c.remote, name.name, u.path)
         error(
@@ -969,11 +980,11 @@ function dirUnit(
             user.path,
             "E0112",
             source.span,
-            message: "unit '{name.name}' is already loaded from {had}, not {path}; the program can choose one with 'uses {name.name} from ...'",
+            message: "unit '{name.name}' is already loaded from {had}, not {file}; the program can choose one with 'uses {name.name} from ...'",
         )
         return None
-    let std := sameFile(shownDir(dir), b: c.stdDir)
-    return loadFrom(c, name, path: path, std: std, user: user)
+    let std := sameFile(place, b: c.stdDir)
+    return loadFrom(c, name, path: file, std: std, user: user)
 
 procedure checkCycles(c: ref Checker, main: ref Unit)
     { Unit id -> 1 while visiting, 2 when done. }

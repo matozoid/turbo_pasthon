@@ -18,7 +18,7 @@ unit Typecheck
   works on it (SPEC §8). A type error produces the error type, which is compatible with
   everything, so one mistake gives one diagnostic. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding, Paths
 
 type
     { ----------------------------------------------------------- signatures }
@@ -1462,7 +1462,8 @@ function embedded(env: ref Env, sym: ref Symbol, cd: ConstDecl, t: Type): Type
     if not isText and not (t = builtin("List", [prim("UInt8")])) and not hasError(t) then
         envError(env, cd.name.span, sym.file, "E0820", "an 'embed' constant is a String or a List[Byte], not {show(t)}")
         return errorT()
-    let full := if startsWith(path, prefix: "/") then path else "{dirOf(sym.file)}/{path}"
+    let dir := parent(Paths.path(sym.file))
+    let full := resolved(if toString(dir) = "." then Paths.path(".") else dir, rest: path)
     case open(full) of
         Ok(f):
             case readAllBytes(f) of
@@ -1484,16 +1485,6 @@ function embedded(env: ref Env, sym: ref Symbol, cd: ConstDecl, t: Type): Type
         Err(e):
             envError(env, at, sym.file, "E0820", "can't read {e}")
     return errorT()
-
-{ The directory of the file `path`: `.` if it has none. }
-function dirOf(path: String): String
-    var parts := split(path, separator: "/")
-    removeLast(var parts)
-    if length(parts) = 0 then
-        return "."
-    if length(parts) = 1 and parts[0] = "" then
-        return "/"
-    return join(parts, separator: "/")
 
 function symConstInt(sym: ref Symbol): Option[Integer]
     case sym.node of
@@ -6498,8 +6489,8 @@ function builtinTraitOf(tc: ref TC, t: Type, name: String): Boolean
   `target` is the target OS whose platform files are used; by default that of the
   platform file at `path`, else the host's. }
 export function typecheck(
-    path,
-    stdDir: String,
+    path: String,
+    stdDir: Path,
     keep: Boolean := false,
     overlay: Map[String, String] := [:],
     target: String := "",

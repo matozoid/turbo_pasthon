@@ -5,14 +5,11 @@ unit Lsp
   with the open documents' texts in place of their files, and its diagnostics pushed.
   Requests about a position check the document again, and answer from its symbol index. }
 
-uses (
-    IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, HostPaths,
-    Files
-)
+uses IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, Paths, Files
 
 type
     export Server = record
-        export stdDir: String
+        export stdDir: Path
         { The open documents' texts and URIs, by path. }
         export texts: Map[String, String]
         export uris: Map[String, String]
@@ -138,10 +135,13 @@ function hexValue(c: Char): Integer
         return Integer(c) - Integer('A') + 10
     return -1
 
-{ The path of a `file:` URI, with `%XX` escapes decoded. }
+{ The path of a `file:` URI, with `%XX` escapes decoded. On Windows, `file:///C:/a` is
+  `C:\a` and `file://server/share/a` the share's `\\server\share\a` (RFC 8089, appendix E). }
 export function pathOf(uri: String): String
+    var local := true
     if startsWith(uri, prefix: "file://") then
         uri := slice(uri, byteLength("file://"), byteLength(uri))
+        local := startsWith(uri, prefix: "/")
     let b := bytes(uri)
     var out: List[Byte] := []
     var i := 0
@@ -155,7 +155,14 @@ export function pathOf(uri: String): String
                 continue
         add(var out, b[i])
         i := i + 1
-    return fromBytes(out)
+    let text := fromBytes(out)
+    if hostStyle() <> PathStyle.Windows then
+        return text
+    if not local then
+        return toString(path("//{text}"))
+    if length(out) >= 3 and out[0] = 47 and out[2] = 58 then  { `/C:` }
+        return toString(path(slice(text, 1, byteLength(text))))
+    return toString(path(text))
 
 { The 0-based UTF-16 offset of the 1-based column `col` (in code points) on the 1-based
   line `line`. }
@@ -206,10 +213,21 @@ function unescaped(c: Char): Boolean
         or c in ['/', '.', '_', '~', '-']
     )
 
-{ The `file:` URI of `path`, with the other bytes escaped. }
+{ The `file:` URI of `path`, with the other bytes escaped. A Windows path is written
+  with `/`, after a `/` for a drive (`file:///C:/a`) and without one for a share
+  (`file://server/share/a`). }
 function uriOf(path: String): String
     let hex := "0123456789ABCDEF"
     var out := "file://"
+    if hostStyle() = PathStyle.Windows then
+        path := replace(path, target: "\\", replacement: "/")
+        if startsWith(path, prefix: "//") then
+            path := slice(path, 2, byteLength(path))
+        else if find(path, sub: ":") = Some(1) then  { a drive, whose `:` stays as it is }
+            out := "{out}/{slice(path, 0, 2)}"
+            path := slice(path, 2, byteLength(path))
+        else if not startsWith(path, prefix: "/") then
+            path := "/{path}"
     for b in bytes(path) do
         let c := Char(Integer(b))
         if unescaped(c) then
@@ -257,7 +275,7 @@ procedure checkAll(s: Server)
 { ----------------------------------------------------------------------- roots }
 
 { A server without open documents, which searches only the documents opened in it. }
-export function newServer(stdDir: String): Server
+export function newServer(stdDir: Path): Server
     return Server(
         stdDir: stdDir,
         texts: [:],
@@ -273,9 +291,10 @@ export function newServer(stdDir: String): Server
 function rootOf(s: Server, path: String): String
     if s.root <> "" then
         return s.root
+    let file := Paths.path(path)
     var best := ""
     for f in s.folders do
-        let inside := path = f or f = "/" or startsWith(path, prefix: "{f}/")
+        let inside := startsWith(file, prefix: Paths.path(f))
         if inside and byteLength(f) > byteLength(best) then
             best := f
     return best
@@ -283,19 +302,19 @@ function rootOf(s: Server, path: String): String
 { The `.pst` files of the directory `dir`, with `recursive` those below it too (not in
   directories whose names start with `.`), without the platform files of other targets
   than the host's. Each directory's files come first, in the order of their names. }
-function filesIn(dir: String, recursive: Boolean, var seen: Set[String]): List[String]
+function filesIn(dir: Path, recursive: Boolean, var seen: Set[Path]): List[String]
     var out: List[String] := []
     var names := listDir(dir).getOr([])
     sort(var names)
     for name in names do
-        let path := HostPaths.normalize(join(dir, b: name))
-        if endsWith(name, suffix: ".pst") and not isForeign(path) and isFile(path) then
-            add(var out, path)
+        let file := normalized(resolved(dir, rest: name))
+        if endsWith(name, suffix: ".pst") and not isForeign(toString(file)) and isFile(file) then
+            add(var out, toString(file))
     if not recursive then
         return out
     add(var seen, realPath(dir).getOr(dir))
     for name in names do
-        let sub := HostPaths.normalize(join(dir, b: name))
+        let sub := normalized(resolved(dir, rest: name))
         if startsWith(name, prefix: ".") or not isDir(sub) then
             continue
         if realPath(sub).getOr(sub) in seen then
@@ -321,22 +340,22 @@ function searched(s: Server, path: String): List[String]
         if not isForeign(open) then
             add(var files, open)
             add(var have, open)
-    var dirs: List[String] := []
+    var dirs: List[Path] := []
     var recursive := true
     if path = "" then
         { The whole workspace. }
         if s.root <> "" then
-            add(var dirs, s.root)
+            add(var dirs, Paths.path(s.root))
         else
-            dirs := s.folders
+            dirs := for f in s.folders do Paths.path(f)
     else
         let root := rootOf(s, path)
         if root <> "" then
-            add(var dirs, root)
+            add(var dirs, Paths.path(root))
         else
-            add(var dirs, dirname(path))
+            add(var dirs, parent(Paths.path(path)))
             recursive := false
-    var seen: Set[String] := []
+    var seen: Set[Path] := []
     for dir in dirs do
         for f in filesIn(dir, recursive: recursive, seen: var seen) do
             if not (f in have) then
@@ -1785,7 +1804,7 @@ function foldersOf(j: JValue): List[String]
     for f in items(j) do
         if asString(field(f, key: "uri")) is Some(uri) then
             if startsWith(uri, prefix: "file://") then
-                add(var out, HostPaths.normalize(pathOf(uri)))
+                add(var out, toString(normalized(path(pathOf(uri)))))
     return out
 
 { Handles one message. }
@@ -1800,7 +1819,7 @@ procedure handle(var s: Server, m: JValue)
             s.folders := foldersOf(field(params, key: "workspaceFolders"))
             if length(s.folders) = 0 then
                 if asString(field(params, key: "rootUri")) is Some(root) then
-                    s.folders := [HostPaths.normalize(pathOf(root))]
+                    s.folders := [toString(normalized(path(pathOf(root))))]
         respond(id, result: capabilities())
     else if method = "workspace/didChangeWorkspaceFolders" then
         if s.root = "" then
@@ -1888,7 +1907,7 @@ procedure handle(var s: Server, m: JValue)
 
 { Serves one client on standard input and output, until `exit` or the end of the input.
   `root` is the directory of `--root`, or "" to take the client's workspace folders. }
-export procedure serve(stdDir: String, root: String := "")
+export procedure serve(stdDir: Path, root: String := "")
     var s := newServer(stdDir)
     s.disk := true
     if root <> "" then
