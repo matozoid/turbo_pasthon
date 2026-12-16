@@ -936,16 +936,6 @@ and inflate (RFC 1951), the zlib and gzip formats (RFC 1950, 1952) and the gzip 
 of `Zlib`, all in Pasthon on every target, with the same API; no `libz.so.1`. Speed
 against libz to be measured and recorded (a goal, #183).
 
-### #207 A unit's platform files must export the same
-
-compiler · request · reported 2026-12-16, by the user
-
-SPEC §3.5 lists as not done that the platform files of a unit (`X.pst`, `X.windows.pst`)
-export the same signatures; nothing checks it, so one can drift from the other until a
-program for the other target fails to build. Decided: an error when they differ (the
-compiler compares the exported names, routine signatures, types and constants of the
-files of one unit), as Kotlin checks `expect` against `actual`.
-
 ### #208 Proposal: a unit declares the targets it works on
 
 language · design · reported 2026-12-16, by the user
@@ -958,6 +948,17 @@ the units themselves, as .NET's `SupportedOSPlatform` and Rust's `cfg` make
 availability visible where an API is used.
 
 ## Closed
+
+### #207 A unit's platform files must export the same
+
+compiler · request · reported 2026-12-16, by the user
+
+SPEC §3.5 lists as not done that the platform files of a unit (`X.pst`, `X.windows.pst`)
+export the same signatures; nothing checks it, so one can drift from the other until a
+program for the other target fails to build. Decided: an error when they differ (the
+compiler compares the exported names, routine signatures, types and constants of the
+files of one unit), as Kotlin checks `expect` against `actual`.
+Done 2026-12-16: checking a unit file (`pst check`, `pst test`, the language server) parses the other platform files of its unit next to it and compares the exports by their declarations' text (`PlatformFiles`), without checking them for their targets: names, routine signatures (parameters, `var`, defaults, result, `unsafe`, overloads), the exported part of types and the types of constants; a difference is E0821. What mirrors the platform may differ: an alias's target (`CLong`), and exported external routines and C records, which one file may have alone and which match a routine `unsafe` or not, so `LibC.windows.pst` stays the subset of `LibC.pst` it was made as. The one real difference in std: `LibC.cRead` and `cWrite` gave `CLong` on Linux and `Int64` on Windows; both give `Int64` now. SPEC §3.5 and §16; case `check.platform-files`.
 
 ### #203 A `Path` type, apart from the OS's way of writing paths
 

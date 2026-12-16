@@ -11,7 +11,10 @@ unit Resolve
   types are left for the type checker without an error: field access and dot calls
   (`p.x`, `xs.length()`), named arguments, and bare names in `case` labels. }
 
-uses IO, Strings, Source, Diagnostics, Ast, Parser, Symbols, Paths, PathSystem, Difflib, Files, Env, Processes
+uses (
+    IO, Strings, Source, Diagnostics, Ast, Parser, Symbols, Paths, PathSystem, Difflib, Files, Env, Processes,
+    PlatformFiles
+)
 
 type
     export Unit = record
@@ -404,6 +407,7 @@ export function resolveUnits(
     if main.isSome() then
         let m := main.get()
         checkCycles(c, m)
+        checkPlatformFiles(c, m)
         add(var order, m)
         for _, u in c.units do
             if not (u = m) then
@@ -411,6 +415,49 @@ export function resolveUnits(
         for u in order do
             runResolver(c, u)
     return Resolved(main: main, units: order, checker: c)
+
+{ Whether a parse found syntax errors. }
+function broken(p: ParseResult): Boolean
+    for d in p.diagnostics do
+        if d.severity = Severity.Error then
+            return true
+    return false
+
+{ Compares what the unit `u` exports with what the other platform files of its unit,
+  next to it, export (SPEC §3.5; E0821). Those files are only parsed. A file with syntax
+  errors is left out: they are reported where it is checked. }
+procedure checkPlatformFiles(c: ref Checker, u: ref Unit)
+    if u.parsed.file.kind <> "unit" or u.parsed.file.name.name <> unitNameOf(u.path) or broken(u.parsed) then
+        return
+    let own := platformOf(u.path)
+    if own <> "" and not (own in Targets) then
+        return
+    let dir := parent(path(u.path))
+    let base := if toString(dir) = "." then path("") else dir
+    var names := ["{u.name}.pst"]
+    for t in Targets do
+        add(var names, "{u.name}.{t}.pst")
+    for n in names do
+        if n = Paths.name(path(u.path)) then
+            continue
+        let file := resolved(base, rest: n)
+        var text := ""
+        case get(c.overlay, absolute(file)) of
+            Some(t):
+                text := t
+            None:
+                if not isFile(file) then
+                    continue
+                case readSource(toString(file)) of
+                    Ok(t):
+                        text := t
+                    Err(_):
+                        continue
+        let other := parse(text, file: toString(file))
+        if broken(other) or other.file.kind <> "unit" or other.file.name.name <> u.name then
+            continue
+        for d in compareExports(u.path, parsed: u.parsed, otherName: n, other: other) do
+            add(var c.diagnostics, d)
 
 { Whether `a` goes before `b`: by file, then by position. }
 function before(a, b: Diagnostic): Boolean

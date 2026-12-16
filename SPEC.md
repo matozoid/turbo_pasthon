@@ -364,6 +364,23 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   is the one it is in, so code the platform files share goes in a unit of its own next to
   them, which each of them uses.
 
+  The platform files of a unit export the same, as Kotlin's `actual` declarations match
+  their `expect`, so that code that checks for one target checks for every one: the same
+  names; routines with the same signatures (parameter names and groups, types, `var`,
+  defaults, the result, `unsafe` or not, and as many overloads); types with the same
+  exported part (a record's exported fields and whether it has private ones, an enum's
+  members, a union's variants, a trait's members); and constants of the same type, the
+  one written or the one the value's form shows (a literal, a conversion `T(x)`; a value
+  that doesn't show it is compared by name only). Bodies and private declarations may
+  differ, and so may what mirrors the platform: an alias may stand for another type
+  (`CLong` is `Int64` on Linux, `Int32` on Windows), and an exported external routine or
+  C record is the C library's own, which one platform file may have and the others not;
+  an external routine matches a routine with its signature, `unsafe` or not. Checking
+  any of the files (`pst check`, `pst test`, the language server) compares it with the
+  others next to it, by the text of their declarations, without checking them for their
+  targets; a difference is `E0821` at the declaration, or at the unit's name for what
+  only another file exports. A file with syntax errors is left out of the comparison.
+
   The target is the host's, or `--target T` of `pst check` and `pst build` (§15); `run`
   and `test` only build for the host. A platform file is always checked against its own
   target, wherever it is named (`pst check OS.windows.pst`, `pst test`, the language
@@ -385,8 +402,7 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   target is `windows`: `pst.exe` with `units\` and `lib\` beside it, as on Linux; it
   takes paths with `\` or `/` and a drive or UNC root. `pst build --target macos` checks
   the program and then fails. Not yet: architecture variants
-  (`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
-  signatures, and renaming a name in all of them at once.
+  (`X.linux-x86_64.pst`) and renaming a name in all of them at once.
 - Using a name that `X` declares but doesn't export is `E0109`.
 - **Units from elsewhere.** `uses X from "source"` names where `X.pst` (or its platform
   file `X.T.pst`) is, as Delphi's `uses Sprites in 'gfx\Sprites.pas'`: there is no search
@@ -2838,6 +2854,7 @@ already has a lexical error are not reported.
 | `E0818` | a library in `linkStatic` that no used unit declares, that nothing the program calls is in, that has no archive, or whose archive can't be linked; or, built for Windows, a library that isn't a DLL (§10.1) |
 | `E0820` | an `embed` constant that can't be made: its file can't be read or isn't UTF-8 for a `String`, its type isn't `String` or `List[Byte]`, or a constant without a value that has no `embed`, or `embed` on one with a value (§5.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
+| `E0821` | the platform files of a unit export something otherwise: a name only one has, a routine with another signature, a type with another exported part, a constant of another type (§3.5) |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
