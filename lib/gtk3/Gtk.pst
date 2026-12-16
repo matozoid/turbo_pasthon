@@ -153,6 +153,7 @@ external "libgtk-3.so.0"
     ) name "gtk_widget_set_state_flags"
     procedure gtkWidgetUnsetStateFlags(widget: Pointer, flags: CInt) name "gtk_widget_unset_state_flags"
     function gtkWidgetEvent(widget: Pointer, event: Pointer): CInt name "gtk_widget_event"
+    function gtkWidgetSendFocusChange(widget: Pointer, event: Pointer): CInt name "gtk_widget_send_focus_change"
     procedure gtkDragDestSet(
         widget: Pointer,
         flags: CInt,
@@ -163,6 +164,7 @@ external "libgtk-3.so.0"
     procedure gtkDragDestAddUriTargets(widget: Pointer) name "gtk_drag_dest_add_uri_targets"
     function gtkSelectionDataGetUris(data: Pointer): Pointer name "gtk_selection_data_get_uris"
     function gtkGetCurrentEvent(): Pointer name "gtk_get_current_event"
+    procedure gtkMainDoEvent(event: Pointer) name "gtk_main_do_event"
     function gtkGestureZoomNew(w: Pointer): Pointer name "gtk_gesture_zoom_new"
     procedure gtkGestureSingleSetTouchOnly(g: Pointer, on: CInt) name "gtk_gesture_single_set_touch_only"
     function gtkGestureGetBoundingBoxCenter(g: Pointer, x: Ptr[CDouble], y: Ptr[CDouble]): CInt name "gtk_gesture_get_bounding_box_center"
@@ -229,6 +231,8 @@ external "libgtk-3.so.0"
     function gtkLabelGetLabel(w: Pointer): CString name "gtk_label_get_label"
     function gtkLabelGetText(w: Pointer): CString name "gtk_label_get_text"
     procedure gtkLabelSetXalign(w: Pointer, x: CFloat) name "gtk_label_set_xalign"
+    procedure gtkLabelSetYalign(w: Pointer, y: CFloat) name "gtk_label_set_yalign"
+    procedure gtkLabelSetText(w: Pointer, text: CString) name "gtk_label_set_text"
     procedure gtkLabelSetLineWrap(w: Pointer, on: CInt) name "gtk_label_set_line_wrap"
     procedure gtkLabelSetEllipsize(w: Pointer, mode: CInt) name "gtk_label_set_ellipsize"
     procedure gtkLabelSetMaxWidthChars(w: Pointer, count: CInt) name "gtk_label_set_max_width_chars"
@@ -248,12 +252,18 @@ external "libgtk-3.so.0"
     procedure gtkComboBoxSetActive(w: Pointer, index: CInt) name "gtk_combo_box_set_active"
     procedure gtkComboBoxTextRemoveAll(w: Pointer) name "gtk_combo_box_text_remove_all"
     function gtkComboBoxGetActive(w: Pointer): CInt name "gtk_combo_box_get_active"
+    procedure gtkComboBoxPopdown(w: Pointer) name "gtk_combo_box_popdown"
     function gtkBinGetChild(w: Pointer): Pointer name "gtk_bin_get_child"
     function gtkOverlayNew(): Pointer name "gtk_overlay_new"
     procedure gtkOverlayAddOverlay(
         overlay: Pointer,
         widget: Ptr[Byte],
     ) name "gtk_overlay_add_overlay"
+    procedure gtkOverlaySetOverlayPassThrough(
+        overlay: Pointer,
+        widget: Pointer,
+        passThrough: CInt,
+    ) name "gtk_overlay_set_overlay_pass_through"
     procedure gtkContainerRemove(container: Pointer, widget: Ptr[Byte]) name "gtk_container_remove"
     function gtkWidgetTranslateCoordinates(
         source: Pointer,
@@ -517,7 +527,13 @@ type
         Closed,
         { A touch ended without being lifted, as the system took it (a gesture of its
           own, the window going): its `pointerId` gives no `MouseUp`. }
-        MouseCancel
+        MouseCancel,
+        { The user moved a `calendar` to another month or year without picking a day. }
+        Browse,
+        { Escape in a `combo` or a `completingEntry`, or in a drop-down's open list (which
+          closes, after its `Closed`): the user gives up on what they were typing or
+          choosing, as a program may put the value from before back. }
+        Cancel
     )
 
     export Event = record
@@ -609,11 +625,26 @@ type
         maxLengths: Map[Integer, Integer] := [:]
         { the scrollers given to `scrollEvents`, by widget: whether they are kept still }
         scrollBlocks: Map[Integer, Boolean] := [:]
+        { the month each `calendar` shows, as year * 12 + month, by widget: GTK selects a
+          day also when the user only moves to another month, and that day is in another
+          month than the one shown before }
+        calendarMonths: Map[Integer, Integer] := [:]
+        { the placeholder of each text area, by widget }
+        placeholders: Map[Integer, Placeholder] := [:]
 
     { What an entry does with its keys: give them as events, and keep some from its text. }
     KeyRule = record
         report: Boolean
         blocked: List[Integer]
+
+    { The placeholder of a text area: a dim label over its text view, shown while the
+      view is empty and doesn't have the focus. }
+    Placeholder = record
+        label: Pointer
+        view: Pointer
+        { whether the signals that show and hide it are connected: from the first
+          placeholder that isn't "" on }
+        watched: Boolean
 
     { The list of suggestions of a `completingEntry`. }
     Completion = record
@@ -1889,16 +1920,54 @@ unsafe procedure restyle(ui: Ui, widget: Integer, css: Option[String], tint: Boo
     else
         w.providers := providers
 
-{ A month's calendar to choose a day in, with `date` chosen. Choosing a day gives a
-  `Change`, and a double click on one a `Commit`; `calendarDate` says which day it is. In
-  a `popoverButton` it hangs from a button. }
+{ A month's calendar to choose a day in, with `date` chosen. Clicking a day (or Space on
+  one) gives a `Change`, and a double click on one a `Commit`; `calendarDate` says which
+  day it is, also one of the month before or after, which it then shows. Moving to
+  another month or year (the arrows, Ctrl with the arrow keys, the wheel) gives a
+  `Browse` instead: GTK then selects the same day of that month, which `calendarDate`
+  gives, but the user picked none. In a `popoverButton` it hangs from a button. }
 export function calendar(ui: Ui, date: LocalDate): Integer
     let c := gtkCalendarNew()
     let id := plain(ui, c, WidgetKind.Plain)
+    on2(ui, c, "day-selected", onCalendarDay, id)
     setCalendarDate(ui, id, date: date)
-    on2(ui, c, "day-selected", onChanged, id)
     on2(ui, c, "day-selected-double-click", onActivate, id)
     return id
+
+{ A day selected in a `calendar`. In the month it showed, the user picked it. In another
+  month, GTK selected it after moving there, and the user picked it only if the event it
+  handles is a click in the grid of days or Space on a day (of the month before or
+  after); the arrows, Ctrl with the arrow keys, the wheel and an arrow held down (no
+  event) only move. }
+unsafe procedure onCalendarDay(calendar: Pointer, hook: Pointer)
+    let h := hookOf(hook)
+    var y: CUInt := 0
+    var m: CUInt := 0
+    var d: CUInt := 0
+    gtkCalendarGetDate(calendar, addr(var y), month: addr(var m), day: addr(var d))
+    let shown := Integer(y) * 12 + Integer(m)
+    let moved := getOr(h.queue.calendarMonths, h.widget, default: shown) <> shown
+    h.queue.calendarMonths[h.widget] := shown
+    pushUnmuted(h, if moved and not pickingDay(calendar) then EventKind.Browse else EventKind.Change)
+
+{ Whether the event GTK handles picks a day of `calendar`: a press in its grid of days,
+  which is a window about as wide as the calendar (each arrow has a small one of its
+  own), or Space. }
+unsafe function pickingDay(calendar: Pointer): Boolean
+    let event := gtkGetCurrentEvent()
+    if isNull(event) then
+        return false
+    var picking := false
+    let kind := gdkEventGetEventType(event)
+    if kind = 4 then  { GDK_BUTTON_PRESS }
+        let w := gdkEventGetWindow(event)
+        picking := not isNull(w) and Integer(gdkWindowGetWidth(w)) * 2 > Integer(gtkWidgetGetAllocatedWidth(calendar))
+    else if kind = 8 then  { GDK_KEY_PRESS }
+        var keyval: CUInt := 0
+        _ := gdkEventGetKeyval(event, addr(var keyval))
+        picking := keyval = $20 or keyval = $FF80  { GDK_KEY_space, GDK_KEY_KP_Space }
+    gdkEventFree(event)
+    return picking
 
 { The day chosen in a `calendar`. }
 export unsafe function calendarDate(ui: Ui, widget: Integer): LocalDate
@@ -1915,6 +1984,7 @@ export procedure setCalendarDate(ui: Ui, widget: Integer, date: LocalDate)
     gtkCalendarSelectMonth(c, CUInt(month(date) - 1), year: CUInt(year(date)))
     gtkCalendarSelectDay(c, CUInt(day(date)))
     mute(ui, false)
+    ui.queue.calendarMonths[widget] := year(date) * 12 + month(date) - 1
 
 { A moving picture from a file, such as a GIF, playing as the file says; empty if the
   file can't be read. }
@@ -2082,6 +2152,10 @@ export unsafe procedure popup(ui: Ui, menu: Integer, at: Integer, x, y: Real)
         event: nil(),
     )
 
+{ A line of text to edit, holding `text`, with a list of `options` to choose from. Typing
+  gives `Change` events, choosing an option a `Commit` with its `index`, Enter or leaving
+  the entry a `Commit` with -1, and Escape a `Cancel` (in the entry, or in the open list,
+  which closes). }
 export function combo(ui: Ui, options: List[String], text: String): Integer
     let c := gtkComboBoxTextNewWithEntry()
     for o in options do
@@ -2094,7 +2168,17 @@ export function combo(ui: Ui, options: List[String], text: String): Integer
     on3(ui, c, "notify::popup-shown", onPopupShown, id)
     on2(ui, e, "activate", onActivate, id)
     _ := onEvent(ui, e, "focus-out-event", onFocusOut, id)
+    _ := onEvent(ui, e, "key-press-event", onComboKey, id)
     return id
+
+{ Escape in a `combo`'s entry: a `Cancel`; the key goes on (to a dialog window, which
+  closes). }
+unsafe function onComboKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var keyval: CUInt := 0
+    _ := gdkEventGetKeyval(event, addr(var keyval))
+    if keyval = $FF1B then
+        push(hookOf(hook), EventKind.Cancel, 0, 0, 0.0, 0.0, 0.0)
+    return 0
 
 { A choice of one of `options`. Choosing gives a `Commit` with its `index`; while its
   list is open, the option under the pointer (or reached with the arrow keys) gives a
@@ -2265,18 +2349,24 @@ export unsafe function isOpen(ui: Ui, widget: Integer): Boolean
     )
     return shown <> 0
 
+{ A drop-down's list opened or closed; closed by Escape, it gives a `Cancel` too. }
 unsafe procedure onPopupShown(combo: Pointer, spec: Pointer, hook: Pointer)
     var shown: CInt := 0
     gObjectGet(combo, toCString("popup-shown"), addr(var shown), cast[Pointer](0))
-    push(
-        hookOf(hook),
-        if shown <> 0 then EventKind.Opened else EventKind.Closed,
-        0,
-        0,
-        0.0,
-        0.0,
-        0.0,
-    )
+    let h := hookOf(hook)
+    push(h, if shown <> 0 then EventKind.Opened else EventKind.Closed, 0, 0, 0.0, 0.0, 0.0)
+    if shown = 0 and escaping() then
+        push(h, EventKind.Cancel, 0, 0, 0.0, 0.0, 0.0)
+
+{ Whether the event GTK handles is a press of Escape. }
+unsafe function escaping(): Boolean
+    let event := gtkGetCurrentEvent()
+    if isNull(event) then
+        return false
+    var keyval: CUInt := 0
+    let escape := gdkEventGetEventType(event) = 8 and gdkEventGetKeyval(event, addr(var keyval)) <> 0 and keyval = $FF1B
+    gdkEventFree(event)
+    return escape
 
 unsafe procedure onMenuClosed(menu: Pointer, hook: Pointer)
     push(hookOf(hook), EventKind.Closed, 0, 0, 0.0, 0.0, 0.0)
@@ -2415,8 +2505,9 @@ unsafe function cast0(): CString
     return cast[CString](0)
 
 { Several lines of text to edit, in a fixed-width font; Ctrl+Enter in it gives a Key
-  event of Return. }
-export function textArea(ui: Ui, text: String): Integer
+  event of Return. `placeholder` shows, dim, while it is empty and doesn't have the
+  focus. }
+export function textArea(ui: Ui, text: String, placeholder: String := ""): Integer
     let view := gtkTextViewNew()
     gtkTextViewSetMonospace(view, 1)
     { lines wrap at the area's width (GTK_WRAP_WORD_CHAR), as in a browser's textarea,
@@ -2427,12 +2518,64 @@ export function textArea(ui: Ui, text: String): Integer
     gtkTextViewSetTopMargin(view, 6)
     gtkTextViewSetBottomMargin(view, 6)
     gtkTextBufferSetText(gtkTextViewGetBuffer(view), toCString(text), -1)
+    { GtkTextView has no placeholder: a label over it, in the view's font and the
+      theme's dim colour, where the text starts, that lets the pointer through }
+    let hint := gtkLabelNew(toCString(placeholder))
+    let context := gtkWidgetGetStyleContext(hint)
+    gtkStyleContextAddClass(context, toCString("monospace"))
+    gtkStyleContextAddClass(context, toCString("dim-label"))
+    gtkLabelSetXalign(hint, 0.0)
+    gtkLabelSetYalign(hint, 0.0)
+    gtkLabelSetLineWrap(hint, 1)
+    gtkWidgetSetMarginStart(hint, 6)
+    gtkWidgetSetMarginEnd(hint, 6)
+    gtkWidgetSetMarginTop(hint, 6)
+    gtkWidgetSetNoShowAll(hint, 1)
+    let layer := gtkOverlayNew()
+    gtkContainerAdd(layer, asChild(view))
+    gtkOverlayAddOverlay(layer, asChild(hint))
+    gtkOverlaySetOverlayPassThrough(layer, widget: hint, passThrough: 1)
     let frame := gtkFrameNew(cast0())
-    gtkContainerAdd(frame, asChild(view))
+    gtkContainerAdd(frame, asChild(layer))
     let id := register(ui, frame, inner: view, kind: WidgetKind.TextArea, style: LabelStyle.Normal)
     _ := onEvent(ui, view, "focus-out-event", onFocusOut, id)
     _ := onEvent(ui, view, "key-press-event", onTextAreaKey, id)
+    ui.queue.placeholders[id] := Placeholder(label: hint, view: view, watched: false)
+    if placeholder <> "" then
+        watchPlaceholder(ui, id)
     return id
+
+{ Connects the signals that show and hide the placeholder of text area `widget`, once,
+  and shows it as they would. }
+procedure watchPlaceholder(ui: Ui, widget: Integer)
+    var p := ui.queue.placeholders[widget]
+    if not p.watched then
+        p.watched := true
+        ui.queue.placeholders[widget] := p
+        on2(ui, gtkTextViewGetBuffer(p.view), "changed", onPlaceholderText, widget)
+        _ := onEvent(ui, p.view, "focus-in-event", onPlaceholderFocus, widget)
+        _ := onEvent(ui, p.view, "focus-out-event", onPlaceholderFocus, widget)
+    showPlaceholder(p, focused: gtkWidgetHasFocus(p.view) <> 0)
+
+{ Shows the placeholder of a text area while it has one, its view is empty and the
+  view doesn't have the focus (`focused`). }
+procedure showPlaceholder(p: Placeholder, focused: Boolean)
+    let empty := gtkTextBufferGetCharCount(gtkTextViewGetBuffer(p.view)) = 0
+    let shown := empty and not focused and orEmpty(gtkLabelGetText(p.label)) <> ""
+    if (gtkWidgetGetVisible(p.label) <> 0) <> shown then
+        gtkWidgetSetVisible(p.label, if shown then 1 else 0)
+
+procedure onPlaceholderText(buffer: Pointer, hook: Pointer)
+    let h := hookOf(hook)
+    let p := h.queue.placeholders[h.widget]
+    showPlaceholder(p, focused: gtkWidgetHasFocus(p.view) <> 0)
+
+{ The view's focus came or went: GdkEventFocus's `in`, a gint16 at byte 18. }
+unsafe function onPlaceholderFocus(view: Pointer, event: Pointer, hook: Pointer): CInt
+    let h := hookOf(hook)
+    let focusIn := deref(cast[Ptr[Int16]](event) + 9) <> 0
+    showPlaceholder(h.queue.placeholders[h.widget], focused: focusIn)
+    return 0
 
 { The most characters an `entry`, `combo` or `textArea` takes, 0 for no limit: typing or
   pasting past it is cut off where it goes in, and a longer text set by the program is
@@ -2562,7 +2705,8 @@ function shownText(ui: Ui, widget: Integer): String
   when the focus leaves. The arrow keys move through it and the pointer over it
   highlights a suggestion (a `Highlight` event); Enter, Tab or a click chooses the
   highlighted one: the entry then holds it, and a `Commit` gives its `index`. Enter
-  without a highlighted suggestion is the entry's own `Commit`, with `index` -1. }
+  without a highlighted suggestion is the entry's own `Commit`, with `index` -1. Escape
+  gives a `Cancel`, whether the list was open or not. }
 export unsafe function completingEntry(ui: Ui, text: String, placeholder: String := ""): Integer
     let id := entry(ui, text, placeholder: placeholder)
     let e := ui.widgets.inner[id]
@@ -2724,7 +2868,8 @@ unsafe procedure onCompletionChanged(widget: Pointer, hook: Pointer)
     c.length := n
     h.queue.completions[h.widget] := c
 
-{ The keys of the list, while it is open: GDK's Up, Down, Enter, Tab and Escape. }
+{ The keys of the list, while it is open: GDK's Up, Down, Enter, Tab and Escape; Escape
+  gives a `Cancel` also while it is closed. }
 unsafe function onCompletionKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
     let h := hookOf(hook)
     var c := h.queue.completions[h.widget]
@@ -2742,6 +2887,13 @@ unsafe function onCompletionKey(widget: Pointer, event: Pointer, hook: Pointer):
         let next := if key = $FF54 then min(c.highlighted + 1, b: n - 1) else max(c.highlighted - 1, b: 0)
         highlight(h, index: next)
         return 1
+    if key = $FF1B then  { Escape: a `Cancel`, and the list closes }
+        push(h, EventKind.Cancel, 0, 0, 0.0, 0.0, 0.0)
+        if not c.open then
+            return 0
+        closeList(var c)
+        h.queue.completions[h.widget] := c
+        return 1
     if not c.open then
         return 0
     if key = $FF0D or key = $FF8D or key = $FF09 then  { Enter, Tab }
@@ -2751,10 +2903,6 @@ unsafe function onCompletionKey(widget: Pointer, event: Pointer, hook: Pointer):
         closeList(var c)
         h.queue.completions[h.widget] := c
         return 0
-    if key = $FF1B then  { Escape }
-        closeList(var c)
-        h.queue.completions[h.widget] := c
-        return 1
     return 0
 
 unsafe function onCompletionFocusOut(widget: Pointer, event: Pointer, hook: Pointer): CInt
@@ -2809,10 +2957,16 @@ export unsafe procedure singleLine(ui: Ui, widget: Integer)
 export procedure setSize(ui: Ui, widget: Integer, width, height: Integer)
     gtkWidgetSetSizeRequest(ui.widgets.outer[widget], CInt(width), CInt(height))
 
-{ The text an entry, or a combo box with an entry, shows while it is empty. }
+{ The text an entry, a combo box with an entry or a text area shows while it is empty
+  (a text area only while it doesn't have the focus). }
 export procedure setPlaceholder(ui: Ui, widget: Integer, text: String)
     case ui.widgets.kinds[widget] of
         Entry, Combo: gtkEntrySetPlaceholderText(ui.widgets.inner[widget], toCString(text))
+        TextArea:
+            let p := ui.queue.placeholders[widget]
+            if orEmpty(gtkLabelGetText(p.label)) <> text then
+                gtkLabelSetText(p.label, toCString(text))
+                watchPlaceholder(ui, widget)
         else: pass
 
 { The index of the option chosen in a `choice` or `radios`, or -1. }
@@ -3345,7 +3499,10 @@ export procedure simulateRow(ui: Ui, widget: Integer, index: Integer)
   with the modifiers in `state` (GDK's: 1 Shift, 4 Ctrl, 8 Alt, `$4000000` Super)
   in `window`, as if typed there: it goes to the focus widget first, as a real key does. }
 export unsafe procedure simulateKey(ui: Ui, window: Integer, keyval: Integer, state: Integer := 0)
-    let w := ui.widgets.inner[window]
+    keyIn(ui.widgets.inner[window], keyval: keyval, state: state)
+
+{ A key pressed and released in GTK window `w` (see `simulateKey`). }
+unsafe procedure keyIn(w: Pointer, keyval: Integer, state: Integer)
     { the hardware key that gives `keyval`, as a keyboard sends it }
     let keymap := gdkKeymapGetForDisplay(gdkDisplayGetDefault())
     var keys := cast[Pointer](0)
@@ -3377,7 +3534,12 @@ export unsafe procedure simulateKey(ui: Ui, window: Integer, keyval: Integer, st
         gdkEventSetDevice(event, device: gdkSeatGetKeyboard(
             gdkDisplayGetDefaultSeat(gdkDisplayGetDefault()),
         ))
-        _ := gtkWidgetEvent(w, event)
+        { through GTK's main handler, as a real key goes: the window's focus widget gets
+          it, and it is GTK's current event meanwhile }
+        if isNull(gdkWindow) then
+            _ := gtkWidgetEvent(w, event)
+        else
+            gtkMainDoEvent(event)
         gdkEventFree(event)
 
 { A touch on `widget`, a canvas, as if a finger did it: `phase` 0 puts finger `finger`
@@ -3441,6 +3603,40 @@ export unsafe procedure simulateWheel(ui: Ui, widget: Integer, x, y: Real)
     deref(cast[Ptr[CInt]](event) + 11) := 1  { its direction, at byte 44: GDK_SCROLL_DOWN }
     gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
     _ := gtkWidgetEvent(w, event)
+    gdkEventFree(event)
+
+{ A click in a `calendar`, as GTK gets it from the display: on its first arrow, or else
+  on the first day of its grid. }
+unsafe procedure clickCalendar(ui: Ui, widget: Integer, arrow: Boolean)
+    let c := ui.widgets.inner[widget]
+    let list := gdkWindowGetChildrenWithUserData(gtkWidgetGetWindow(c), data: c)
+    var target := nil()
+    var node := list
+    while not isNull(node) do
+        let w := deref(cast[Ptr[Pointer]](node))
+        if isNull(target) or (gdkWindowGetWidth(w) < gdkWindowGetWidth(target)) = arrow then
+            target := w
+        node := deref(cast[Ptr[Pointer]](node) + 1)
+    gListFree(list)
+    let x := Real(gdkWindowGetWidth(target)) / (if arrow then 2.0 else 14.0)
+    for kind in [4, 7] do  { GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE }
+        let event := gdkEventNew(CInt(kind))
+        deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(target)
+        deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventButton's x at byte 24, y at 32 }
+        deref(cast[Ptr[Real]](event) + 4) := 8.0
+        deref(cast[Ptr[CUInt]](event) + 13) := 1  { its button, at byte 52 }
+        gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+        gtkMainDoEvent(event)
+        gdkEventFree(event)
+
+{ The keyboard focus coming to `widget` or leaving it, as GTK tells a widget. }
+unsafe procedure focusChange(widget: Pointer, focusIn: Boolean)
+    let event := gdkEventNew(12)  { GDK_FOCUS_CHANGE }
+    let window := gtkWidgetGetWindow(widget)
+    if not isNull(window) then
+        deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(window)
+    deref(cast[Ptr[Int16]](event) + 9) := if focusIn then 1 else 0  { its `in`, at byte 18 }
+    _ := gtkWidgetSendFocusChange(widget, event)
     gdkEventFree(event)
 
 { The events that are waiting, after letting the windows do their work a few times. }
@@ -3525,7 +3721,9 @@ test "a completing entry completes, highlights and chooses its suggestions"
         setSuggestions(ui, field, ["Cafe"])
         assert text(ui, field) = "Ca" and highlighted(ui, field) = -1 and suggestionsOpen(ui, field)
         simulateKey(ui, win, keyval: $FF1B)
-        assert not suggestionsOpen(ui, field)
+        assert not suggestionsOpen(ui, field) and has(settle(ui), EventKind.Cancel, widget: field)
+        simulateKey(ui, win, keyval: $FF1B)  { also with the list closed }
+        assert has(settle(ui), EventKind.Cancel, widget: field)
         simulateKey(ui, win, keyval: $FF52)  { Up opens it again }
         assert suggestionsOpen(ui, field)
         setSuggestions(ui, field, [])
@@ -3623,6 +3821,82 @@ test "menus and drop-downs say when they close"
         assert has(settle(ui), EventKind.Closed, widget: m)
         let kinds := choice(ui, ["a", "b"], selected: 0)
         assert not isOpen(ui, kinds)
+
+test "Escape in a combo, or in its open list, gives a Cancel"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let role := combo(ui, ["inner", "outer"], text: "outer")
+        put(ui, box, child: role)
+        show(ui, win)
+        gtkWidgetGrabFocus(ui.widgets.inner[role])
+        _ := settle(ui)
+        simulateTyping(ui, role, "inn")
+        simulateKey(ui, win, keyval: $FF1B)
+        var kinds: List[EventKind] := []
+        for e in settle(ui) do
+            if e.widget = role then
+                add(var kinds, e.kind)
+        assert kinds = [EventKind.Change, EventKind.Cancel]
+        simulateKey(ui, win, keyval: Integer('x'))
+        assert not has(settle(ui), EventKind.Cancel, widget: role)
+        let c := ui.widgets.outer[role]
+        let list := gtkWidgetGetToplevel(gtkAccessibleGetWidget(gtkComboBoxGetPopupAccessible(c)))
+        simulateKey(ui, win, keyval: $FF54, state: 8)  { Alt+Down opens the list }
+        assert isOpen(ui, role)
+        _ := settle(ui)
+        keyIn(list, keyval: $FF1B, state: 0)
+        kinds := []
+        for e in settle(ui) do
+            if e.widget = role then
+                add(var kinds, e.kind)
+        assert kinds = [EventKind.Closed, EventKind.Cancel] and not isOpen(ui, role)
+        { closed otherwise, it gives none }
+        simulateKey(ui, win, keyval: $FF54, state: 8)
+        assert isOpen(ui, role)
+        gtkComboBoxPopdown(c)
+        kinds := []
+        for e in settle(ui) do
+            if e.widget = role then
+                add(var kinds, e.kind)
+        assert kinds = [EventKind.Opened, EventKind.Closed]
+
+test "a text area's placeholder shows while it is empty and doesn't have the focus"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let name := entry(ui, "")
+        let notes := textArea(ui, "", placeholder: "Enter a URL")
+        let plain := textArea(ui, "")
+        for w in [name, notes, plain] do
+            put(ui, box, child: w)
+        show(ui, win)
+        _ := settle(ui)
+        let hint := ui.queue.placeholders[notes].label
+        assert gtkWidgetGetVisible(hint) <> 0
+        assert gtkWidgetGetVisible(ui.queue.placeholders[plain].label) = 0
+        setText(ui, notes, "https://")
+        assert gtkWidgetGetVisible(hint) = 0
+        setText(ui, notes, "")
+        assert gtkWidgetGetVisible(hint) <> 0
+        { an offscreen window never has the focus: GTK's focus events, as an active one
+          gives them }
+        focusChange(ui.widgets.inner[notes], focusIn: true)
+        assert gtkWidgetGetVisible(hint) = 0
+        setText(ui, notes, "x")
+        setText(ui, notes, "")
+        assert gtkWidgetGetVisible(hint) = 0
+        focusChange(ui.widgets.inner[notes], focusIn: false)
+        assert gtkWidgetGetVisible(hint) <> 0
+        setPlaceholder(ui, notes, "")
+        assert gtkWidgetGetVisible(hint) = 0
+        setPlaceholder(ui, plain, "Enter a URL template")
+        assert gtkWidgetGetVisible(ui.queue.placeholders[plain].label) <> 0
+        assert fromCString(gtkLabelGetText(ui.queue.placeholders[plain].label)) = "Enter a URL template"
 
 test "selected text in the focus widget"
     if ui(offscreen: true) is Ok(u) then
@@ -4103,6 +4377,32 @@ test "check boxes in between, icon toggles, radio buttons, backgrounds and calen
         gtkCalendarSelectDay(ui.widgets.inner[day], CUInt(3))
         assert has(settle(ui), EventKind.Change, widget: day)
         assert calendarDate(ui, day) = localDate(2024, month: 2, day: 3)
+        { moving to another month or year selects a day there, but picks none }
+        gtkWidgetGrabFocus(ui.widgets.inner[day])
+        simulateKey(ui, win, keyval: $FF53, state: 4)  { Ctrl+Right: the next month }
+        var seen := settle(ui)
+        assert has(seen, EventKind.Browse, widget: day) and not has(seen, EventKind.Change, widget: day)
+        assert calendarDate(ui, day) = localDate(2024, month: 3, day: 3)
+        simulateKey(ui, win, keyval: $FF52, state: 4)  { Ctrl+Up: the year before }
+        seen := settle(ui)
+        assert has(seen, EventKind.Browse, widget: day) and not has(seen, EventKind.Change, widget: day)
+        assert calendarDate(ui, day) = localDate(2023, month: 3, day: 3)
+        clickCalendar(ui, day, arrow: true)
+        seen := settle(ui)
+        assert has(seen, EventKind.Browse, widget: day) and not has(seen, EventKind.Change, widget: day)
+        assert calendarDate(ui, day) <> localDate(2023, month: 3, day: 3)
+        setCalendarDate(ui, day, date: localDate(2023, month: 3, day: 3))
+        { a click on a day of the month before picks it, as Space does }
+        clickCalendar(ui, day, arrow: false)
+        seen := settle(ui)
+        assert has(seen, EventKind.Change, widget: day) and not has(seen, EventKind.Browse, widget: day)
+        let picked := calendarDate(ui, day)
+        assert year(picked) = 2023 and month(picked) = 2 and Time.day(picked) > 20
+        simulateKey(ui, win, keyval: $FF54)  { Down: the keyboard's focus to the first row }
+        simulateKey(ui, win, keyval: $20)  { Space picks its day, of January }
+        seen := settle(ui)
+        assert has(seen, EventKind.Change, widget: day) and not has(seen, EventKind.Browse, widget: day)
+        assert month(calendarDate(ui, day)) = 1
         assert anyCase("*.gpx") = "*.[gG][pP][xX]"
 
 test "a drop-down's highlighted option, and pointer events of a column's rows"

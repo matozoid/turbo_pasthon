@@ -774,6 +774,8 @@ is handled instead), and how it relates to `Result[Done, E]` values that are sto
 passed on. Pascal has no precedent: its procedures fail by raising exceptions, which
 Pasthon doesn't have (SPEC §1, item 2).
 
+## Closed
+
 ### #186 Gtk: a placeholder on `textArea`
 
 library · request · high priority · reported 2026-12-16, from did
@@ -785,6 +787,15 @@ URL"), and show none for now. Asked for: `textArea(ui, text, placeholder: String
 grey text shown while the area is empty and unfocused, as a browser's textarea shows its
 placeholder.
 
+Done 2026-12-16: `textArea(ui, text, placeholder := "")` shows `placeholder` in the
+theme's dim colour (GTK's `dim-label` class) and the area's fixed-width font, where its
+text starts, while the area is empty and doesn't have the focus; `setPlaceholder` sets
+it on a text area too. GtkTextView has none of its own, so the area's view sits in a
+GtkOverlay with a label over it that lets the pointer through; the label shows and hides
+on the buffer's `changed` and the view's focus events, which are connected only once a
+text area has a placeholder. did's custom background and custom data dialogs pass theirs
+as `textArea(ui, "", placeholder: "Enter a URL template")`.
+
 ### #187 Gtk: Escape in a `combo` or `completingEntry` as an event
 
 library · request · high priority · reported 2026-12-16, from did
@@ -794,6 +805,13 @@ member editors (`raw_membership_editor.js` line 727, `raw_member_editor.js` line
 the original role back then. `completingEntry` closes its list on Escape without telling
 the program, and `combo` gives nothing. Asked for: an event for the widget on Escape,
 such as `EventKind.Cancel`, with the list closing as now. did #185 and #191 wait on it.
+
+Done 2026-12-16: Escape gives the new `EventKind.Cancel` of the widget: in a
+`completingEntry` (its list closing as before, also when it was closed already), in a
+`combo`'s entry, and in a drop-down's open list (a `combo`'s or a `choice`'s), after the
+list's `Closed`. A program puts the value from before back on `Cancel`, as iD's role
+boxes do. Escape with no list open still goes on to the window, so a `dialogWindow`
+still gives its `Quit` too.
 
 ### #188 Gtk: `calendar` gives Change when the user only browses to another month
 
@@ -846,6 +864,16 @@ A library that no distribution packages (TDLib must be built by its user) then n
 `$ORIGIN/../lib`, on the `external` block or as an option of `pst build`.
 
 ## Closed
+Done 2026-12-16: a `calendar` gives `Change` only when the user picks a day: a click in
+its grid of days or Space, also on a day of the month before or after, which it then
+shows. Moving to another month or year (the arrows, an arrow held down, Ctrl with the
+arrow keys, the wheel) gives the new `EventKind.Browse` instead, though GTK selects the
+same day of the new month there (`calendarDate` gives it). GTK's documentation doesn't
+give the order of its signals; the library tells the two apart by the day's month (a
+day selected in the month shown is a pick) and, after a move, by the event GTK is
+handling (a press in the grid's window or Space). did's date field writes on `Change`
+and can ignore `Browse`. `simulateKey` now goes through `gtk_main_do_event`, as a real
+key does.
 
 ### #190 `linkStatic` can't link libxml2: its `globals.o` holds `malloc`'s address
 
