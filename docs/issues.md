@@ -909,6 +909,83 @@ keeps the main context ready for 90 ms under load (redraws held back, an entry's
 cursor blink, the frame clock), and make the test tell that apart from a setter's wake
 for certain, not by a longer wait.
 
+### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
+
+tooling · request · reported 2026-12-16, from the Beeldvangst port
+
+Beeldvangst (`~/dev/telegram_downloader/pasthon`) calls TDLib, a C++ library with a C
+interface of four functions (`td_json_client.h`). No distribution packages it, so a
+download for other people must bring it along: today as `lib/libtdjson.so` beside the
+program, found by `runPath` (#192). One executable would be simpler to hand out, but
+`linkStatic(["tdjson"])` can't work: TDLib's archives (`libtdjson_static.a` and the
+dozen it needs: `libtdclient.a`, `libtdcore.a`, `libtdnet.a`, `libtdutils.a`, ...) have
+constructors (`.init_array`) and thread-local data, both E0818 (SPEC §10.1), and need
+the C++ runtime (`libstdc++`, `libgcc_eh`: exceptions and unwinding tables, `.eh_frame`)
+and OpenSSL and zlib in turn.
+
+Asked for: linking such an archive in. What it takes, as far as the port can tell:
+running `.init_array` before the program's own start, a TLS segment (`PT_TLS`) for the
+main thread and the threads the library starts itself, `.eh_frame` kept and registered
+so C++ exceptions unwind, COMDAT groups and weak symbols, and a way to name the archives
+one library consists of. `libstdc++.a` linked in too, or left to load at the start, is
+a choice to make. If that is out of proportion, the answer could be that pst hands the
+final link to the system's linker when a program asks for a library like this.
+
+Not urgent: the tarball with `lib/` works. It decides whether a Beeldvangst download is
+one file or a folder; on Windows (#34) the same question comes back for `tdjson.dll`.
+
+### #196 `BigInt`: integers of any size
+
+library · request · low priority · reported 2026-12-16, from the Beeldvangst port
+
+There is no integer beyond 64 bits. Asked for: a unit `BigInt` in std, written in
+Pasthon: a value type of any size with sign, from and to `Integer`, decimal and hex
+text and big-endian bytes (`List[Byte]`, of a given length too); `+ - * div mod`,
+comparison, shifts, `gcd`; and for cryptography `modPow(base, exponent, modulus)` and
+`modInverse`, with a `modPow` whose time doesn't depend on a secret exponent.
+
+Uses: RSA (#198) and Diffie-Hellman with 2048-bit numbers; exact arithmetic on large
+counts and money; parsing numbers in JSON and databases that don't fit 64 bits.
+Where it comes from: whether Telegram's protocol could be written in Pasthon instead of
+calling TDLib (key exchange is Diffie-Hellman modulo a 2048-bit prime, the password
+check is SRP with 2048-bit numbers, the server's first answer is a 64-bit product to
+factor). Nothing is waiting for it: the port stays on TDLib.
+
+### #197 AES as a block cipher, with the modes of older protocols
+
+library · request · low priority · reported 2026-12-16, from the Beeldvangst port
+
+#48 asks for `Crypto` on OpenSSL with AES-GCM. A protocol that defines its own modes
+needs less and more: AES itself, one 16-byte block at a time, for 128-, 192- and 256-bit
+keys, encrypting and decrypting, and on it the modes CBC, CTR and IGE (Telegram's
+MTProto uses AES-256-IGE for messages and AES-256-CTR for its obfuscated transport and
+for files from CDNs).
+
+Asked for: either in #48's `Crypto` (OpenSSL's `EVP_aes_256_ecb` without padding gives
+the block operation; CTR and CBC are there, IGE is not and is twenty lines on the block
+operation), or a unit in Pasthon without a library. In Pasthon it must not be the table
+version, whose time depends on the key; without CPU instructions for AES (AES-NI) from
+Pasthon that means a bitsliced one, slower. Say which in the unit's comment.
+
+Where it comes from: the same question as #196. Nothing is waiting for it.
+
+### #198 RSA: encrypting and checking signatures with a public key
+
+library · request · low priority · reported 2026-12-16, from the Beeldvangst port
+
+#48's `Crypto` lists Ed25519 and X25519, not RSA. Asked for: reading a public key (PEM,
+PKCS#1 and SubjectPublicKeyInfo), the raw operation `m^e mod n` on a block the size of
+the key, and on it the paddings: OAEP and PKCS#1 v1.5 to encrypt, PSS and PKCS#1 v1.5 to
+check a signature. The raw operation must be reachable: Telegram's MTProto encrypts its
+first message with RSA and a padding of its own. Private-key operations (signing,
+decrypting) can wait, or come from OpenSSL only, as they are the ones that must be
+constant-time.
+
+In `Crypto` on OpenSSL (#48), or in Pasthon on `BigInt` (#196): the public-key side is
+`modPow` and byte handling.
+
+Where it comes from: the same question as #196. Nothing is waiting for it.
+
 ## Closed
 
 ### #194 An alias of a record without fields isn't a value
