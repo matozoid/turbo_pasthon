@@ -5,7 +5,7 @@ unit Terminal
   and escape sequences are strings for the program to write; `styled` gives plain text
   when the stream isn't a terminal or `NO_COLOR` is set. }
 
-uses C, LibC, Strings, Files, Env, Processes
+uses C, LibC, Strings, Files, Env, Processes, Sources
 
 type
     { Standard input, output and error: file descriptors 0, 1 and 2. }
@@ -347,6 +347,14 @@ unsafe function readMore(var pending: List[Byte], timeout: Integer): Boolean
         return false
     return true
 
+{ Ready when `readKey` has a key to give without waiting: at once when bytes already read
+  wait in `pending`, else when standard input has bytes (or ends). For `wait`, so a
+  program reads keys while it waits on other things too. }
+export function source(r: ref RawMode): Source
+    if r.active and length(r.pending) > 0 then
+        return after(0)
+    return readable([0])
+
 { The next key from standard input in raw mode, waiting up to `timeout` milliseconds (-1:
   as long as it takes). `None` if no key came in that time, if the input ended, or after
   `leaveRawMode`. }
@@ -667,9 +675,14 @@ unsafe procedure onTerminal()
     assert size().isSome()
     let r := enterRawMode().get()
     var keys: List[Key] := []
+    _ := wait([source(r), after(5000)])
+    add(var keys, readKey(r, timeout: 5000).get())
+    { The rest came with the first key, and waits in `pending`: ready at once. }
+    assert wait([source(r), after(5000)]) = [0]
     while length(keys) < 4 do
         add(var keys, readKey(r, timeout: 5000).get())
     assert keys = ks([Character('a'), ArrowUp, Control('c'), Enter])
+    assert wait([source(r), after(50)]) = [1]
     assert readKey(r, timeout: 0).isNone()
     assert leaveRawMode(r) = Ok(0)
     assert leaveRawMode(r) = Ok(0)
