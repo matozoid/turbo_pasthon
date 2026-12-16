@@ -10,6 +10,10 @@ cases=$here/../cases/build.windows
 for p in Hello Ext Deep Std Child Proc FilesTest Clocks Zones Wait; do
     build/pst build "$cases/$p.pst" --target windows -o "$out/$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
 done
+# What only Windows itself runs as it should (Wine doesn't): its own programs here.
+for p in Overflow Divide; do
+    build/pst build "$here/$p.pst" --target windows -o "$out/$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
+done
 # The compiler for Windows, with what it needs beside it, and its own source to build.
 build/pst release compiler/Pst.pst --target windows -o "$out/pst.exe"
 rm -rf "$out/units" "$out/lib" "$out/compiler"
