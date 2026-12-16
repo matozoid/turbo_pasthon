@@ -870,6 +870,20 @@ A library that no distribution packages (TDLib must be built by its user) then n
 `/usr/local/lib`. Asked for: a way to give the built program a run path, such as
 `$ORIGIN/../lib`, on the `external` block or as an option of `pst build`.
 
+### #193 Gtk's "leaves the source quiet" test fails under load again
+
+library · bug · reported 2026-12-16, from three runs of `unit-tests` beside agents' builds
+
+#97 made `quiets` wait for three quiet waits of 30 ms in a row. On 2026-12-16 the test
+(`Gtk.pst:4161`, "setting a widget to what it shows leaves the source quiet") failed
+three times in full or parallel runs, now as `quiets(ui): GTK kept the source ready`,
+while other worktrees were building and testing; run alone it passes. The Gtk agent of
+#186 to #188 measured 1 failure in 12 release runs, the same on master before its
+changes. A flaky test can fail CI, which a tag needs to pass. Find what GTK does that
+keeps the main context ready for 90 ms under load (redraws held back, an entry's
+cursor blink, the frame clock), and make the test tell that apart from a setter's wake
+for certain, not by a longer wait.
+
 ## Closed
 
 ### #191 `chooseSeveral` can't start with options ticked, or show one that can't be picked
