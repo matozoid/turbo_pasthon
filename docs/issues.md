@@ -18,189 +18,6 @@ the tools, the language and the standard units.
 
 ## Open
 
-### #34 Platform units: the rest
-
-tooling · request · high priority · from SPEC §18a, moved here 2026-12-06
-
-Platform units (SPEC §3.5, §15) are done: one file `X.T.pst` per target OS, and
-`--target T` for `pst check` and `pst build`. std and the compiler have no platform
-files yet, and get them (`OS.linux.pst`) once a second target exists. Still to do:
-building for another target than `linux`, architecture variants
-(`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
-signatures, and renaming a name in all of them at once.
-
-With the second target, from #76: its list in `Emit`'s table of C functions
-(`StandardC`, and its own beside `LinuxC`), with its replacements for `dprintf` and
-`write` in panics (`_write` on Windows, a board stub on newlib), for the C locale
-(`newlocale`/`uselocale`: other calls on Windows, none on newlib) and for catching a
-stack overflow (`sigaction`/`sigaltstack`: a vectored handler on Windows, a stack limit
-on WASI and bare metal); a `LibC` platform file per C library (`errnoLocation` is
-`__error` on macOS and `__errno` on Android and newlib; `termios`, `stat` and `addrinfo`
-are laid out differently); and Windows' calls in a `Win32` unit per DLL.
-
-Decided 2026-12-14: Windows x86-64 is the second target, as it keeps the code generator
-(ARM64, and so macOS, needs a second one). `.exe` files are built on Linux as Linux
-programs are, run with Wine while working on them, and tested on a Windows runner in
-CI before a release. The parts, in order:
-
-1. **PE output.** A `Pe` unit beside `Elf`: the headers, the code and data sections,
-   and an import table per DLL, whose address table takes the place of the GOT slots
-   (`call [rip + slot]` stays). `--target windows` writes it.
-2. **The Windows x64 calling convention** for C calls and callbacks, beside System V:
-   arguments in rcx, rdx, r8, r9 (or xmm0 to xmm3, by position), 32 bytes of shadow
-   space, records over 8 bytes passed by address, and a variadic `Real` in both
-   registers. Pasthon's own calls stay as they are.
-3. **The runtime on the C runtime (`ucrtbase.dll`) and `kernel32.dll`**: what
-   `StandardC` gives on Windows, the replacements for `LinuxC` named above, the command
-   line (`GetCommandLineW`, not `argv` on the stack), and a stack overflow caught with a
-   vectored handler.
-4. **std's platform files** (`OS.windows.pst`, `LibC.windows.pst`): files, processes,
-   time, environment, sockets (Winsock). Units that wrap Linux-only libraries say so
-   when built for Windows.
-5. **CI**: building the tests with `--target windows` on Linux, and running them on a
-   `windows-latest` runner. The compiler building itself for Windows comes after.
-
-2026-12-16, by the user: Windows goes before #183's speed work. Started with step 1.
-
-Progress 2026-12-16: steps 1 to 3 are in for what a program without std's C calls needs.
-`Pe` writes the executable (no base relocations: it is loaded at 0x400000). The
-runtime's C calls keep System V's registers and `winCall` moves them (at most four, no
-reals); `snprintf` and `dprintf`, which UCRT has only as header inlines, format with
-`__stdio_common_vsprintf`; `write` is `_write`; there is no locale switching, as a
-program's locale stays "C" until it calls `setlocale`. External calls (`winExtern`) and
-callbacks (`winThunk`) take Windows' convention: positions, home slots, records of 1, 2,
-4 or 8 bytes as an integer, others by the address of a copy, a hidden result pointer.
-`_start` builds Linux's argc/argv words from `CommandLineToArgvW`, in UTF-8. A stack
-overflow is caught by a vectored handler with `SetThreadStackGuarantee`: Wine 9 ends the
-program before the handler runs, so CI's Windows job checks it (P0013 there). A quotient
-of `lldiv` that looked cut to 32 bits was the runtime printing integers with `%ld`, 32
-bits on Windows: it uses `%lld` and `%llu` now. Not yet: `linkStatic` on Windows, debug
-symbols in the `.exe`.
-Case `build.windows` runs with Wine. Next: step 4, std's platform files.
-
-Step 4 started 2026-12-16: `C.windows.pst` (`CLong` is 32 bits: LLP64), `Win32.windows.pst`
-(kernel32, shell32, bcrypt; UTF-8 to UTF-16 and back; environment variables read as
-UTF-16; known folders), `LibC.windows.pst` (what the generic units call, on UCRT:
-`_read`, `_write`, `memmem` written out, no thread locales, `getrandom` on
-`BCryptGenRandom`), and `Env.windows.pst` (the home directory is the profile folder;
-settings and data in `%APPDATA%\app`, the cache in `%LOCALAPPDATA%\app\cache`, state in
-`%LOCALAPPDATA%\app`). IO, Strings and Random need no file of their own. Still to come:
-Files, Clock (time zones), Processes, Terminal (the console), Net (Winsock), Signals and
-Sources.
-
-`Processes.windows.pst`: `run` starts the program with `CreateProcessW`, which finds a
-name without a path as Windows does (the program's own directory, the current one, the
-system directories, `%PATH%`, `.exe` added), and builds the command line by Microsoft's
-rules for C programs ("Parsing C command-line arguments"), so arguments with spaces,
-quotes and backslashes arrive as given. `dir` is `lpCurrentDirectory`; `input`, `output`
-and `errors` are inheritable handles from `CreateFileW` given with `STARTF_USESTDHANDLES`
-(the others inheritable copies of the program's own), `/dev/null` is `NUL`. The wait and
-the timeout are `WaitForSingleObject`, a timed-out program is ended with
-`TerminateProcess` and gives -14 as on Linux, the exit code is `GetExitCodeProcess`'s
-whole 32 bits, and a program that can't be started gives 127. `openUrl` is
-`ShellExecuteW` with "open". Not yet: the child inherits every inheritable handle of the
-program (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` would limit it to its three, once threads
-can open handles meanwhile); `openUrl` with a real address isn't tested, as Wine would
-open a browser on the host.
-`Files.windows.pst`: kernel32's file functions with UTF-16 paths; a `File` holds a
-`HANDLE`, opened sharing reading, writing and deleting as a POSIX file is, not inherited.
-Messages are `FormatMessageW`'s, in English when Windows has it (`Win32.errorMessage`,
-for every unit). Permissions are the read-only attribute (`$80` decides; `fileInfo` gives
-`$124`, `$1A4`, or `$1ED` for a directory, where Windows doesn't honor it); `removeFile`
-clears it first, as unlink ignores a file's mode. `tryLock` locks one byte far past the
-data (`LockFileEx` locks are mandatory), so it stays advisory. Appending is
-`FILE_APPEND_DATA` alone, so `truncate` on such a file fails. `realPath` is
-`GetFinalPathNameByHandleW` without `\\?\`; `rename` is `MoveFileExW` without
-`MOVEFILE_COPY_ALLOWED`, so it stays atomic and fails across volumes as on Linux. A
-symbolic link is a name-surrogate reparse point, of size 0. Case `build.windows` tests it
-in Wine, which doesn't copy the read-only attribute in `CopyFileW`; links aren't tested.
-Not yet: paths over `MAX_PATH` (`\\?\`). `WindowsPaths` cut UTF-8 characters when
-looking for `:`, `.` and separators: it compares bytes now.
-`Clock.windows.pst`: `now` from `GetSystemTimePreciseAsFileTime`, the monotonic clock
-from `QueryPerformanceCounter`, and the time zones from ICU's C API in `icu.dll`
-(Windows 10 1903 and later; ICU's data is the tz database, kept current by Windows
-Update). Windows has no tzdata files, and its own API (`GetDynamicTimeZoneInformation`,
-`EnumDynamicTimeZoneInformation`, `GetTimeZoneInformationForYear`) knows only Windows'
-zones, one for many IANA zones, with no IANA names (mapping them takes CLDR's table, or
-ICU's `ucal_getTimeZoneIDForWindowsID`) and rules a few years back at most, so ICU is
-the only source of IANA names with their history. `zone(name)` walks ICU's transitions
-(`ucal_getTimeZoneTransitionDate`) up to 2038, reads the zone's yearly rule from those
-of 2038 and keeps it if it gives the same as ICU for 28 years (else the transitions go
-up to 2200), and writes it all as TZif data for `Time.tzif`. Checked on Linux against
-ICU 74 there: every zone's offsets match tzdata 2026f from 1900 to 2600 but where the
-tz versions (2023c in ICU 74) or tzdata's backzone differ. Not tzdata's abbreviations:
-ICU's English short names (`EST`, `GMT`) for a zone's present times, else `+01`.
-`systemZone` is `TZ` or `ucal_getDefaultTimeZone`. A program that reads a zone imports
-`icu.dll`; the others don't (unused external routines import nothing), so Net and
-Sources don't need it. Wine 9 has no `icu.dll`, so case `build.windows` runs the clock
-and only builds a program with zones: to test on Windows itself.
-`Sources`, `Signals` and `Terminal` on Windows (2026-12-16). The integers of
-`readable`/`writable` are, below 2^32, C runtime descriptors (`_get_osfhandle`, with the
-invalid-parameter handler silenced, so `readable([0])` is standard input as in
-`Prompts`); above, a kind in bits 32 and up over a 32-bit value, made by `Win32`'s
-`socketWait(SOCKET)`, `handleWait(HANDLE)` and `windowSizeWait(columns, rows)`. Net's
-Windows file gives `socketWait(s)` where Linux gives the descriptor. `wait` is
-`WaitForMultipleObjects` on the console input, handles and one `WSAEventSelect` event per
-socket (selected before the first look, so nothing is missed; sockets stay non-blocking,
-as Net's are anyway), then asks each without waiting: console input by its records (key
-presses that give bytes; the rest taken out), pipes by `PeekNamedPipe` every 10 ms,
-sockets by `WSAPoll` plus `WSAEnumNetworkEvents`, a window size every 250 ms. At most 64
-handles. Its monotonic clock is `QueryPerformanceCounter`, not `Clock`'s, until Clock has
-a Windows file. `Signals`: a `SetConsoleCtrlHandler` handler sets a named event per signal
-(`Local\pst-signal-PID-N`: the handler, on Windows' thread, finds it without globals and
-without Pasthon's heap); Ctrl-C/Ctrl-Break are `Interrupt`, close/shutdown `Terminate` (the
-handler sleeps, so the program has Windows' time limit to end), `WindowChanged` a change of
-the console window's size, `Hangup` only from `raise`; `raise` without a `Signals` ends the
-program with `STATUS_CONTROL_C_EXIT`. `Terminal`: the console's modes, VT processing turned
-on by `colorEnabled` and raw mode, VT input and code page 65001 in raw mode, keys read with
-`ReadConsoleW`. Tested with Wine (case `build.windows`, the console under `script`). Wine 9
-gives no escape sequences for the arrows and other special keys in VT input mode, and a
-Ctrl-C typed on its terminal stays a signal in raw mode: both only checked against
-Microsoft's documentation. The runtime writes to a console as UTF-16 with
-`WriteConsoleW` (`rt_win_console`), so text shows whole whatever the console's code page;
-to a file or pipe it writes the UTF-8 bytes. `Terminal.pst` is one file for every
-target; what differs per OS (terminal or not, size, escape sequences, raw mode, reading the
-bytes typed) is in `TerminalSystem.pst` and `TerminalSystem.windows.pst`, so styles,
-cursor and key decoding are written once. Not done: a pipe's wait polls.
-`Net.windows.pst` (2026-12-16): Winsock 2. Winsock is started (`WSAStartup` 2.2) by the
-first call that gets `WSANOTINITIALISED` (no globals to remember it in), and never
-stopped. Sockets come from `WSASocketW` with `WSA_FLAG_NO_HANDLE_INHERIT` (accepted ones
-get `SetHandleInformation`), made non-blocking with `FIONBIO`; every wait is
-`Sources.wait` on `socketWait(s)`, which also sees a failed connection where `WSAPoll`
-doesn't, and `fd` gives `socketWait(s)`. Names are looked up with `GetAddrInfoW` (UTF-16,
-so names beyond ASCII work); an empty name is an error, as on Linux, where
-`GetAddrInfoW` would give this machine's addresses. Constants and layouts from mingw's
-headers: `AF_INET6` 23, `IPV6_V6ONLY` 27 (on by default on Windows, turned off as on
-Linux), `ADDRINFOW` with `ai_canonname` before `ai_addr`. No `SO_REUSEADDR` on a
-listener: on Windows it lets another socket take the port. A UDP receive passes over
-`WSAECONNRESET` (an earlier datagram nobody took, which Linux doesn't report) and gives
-a datagram cut to `max` on `WSAEMSGSIZE`. Messages are `errorMessage`'s. Case
-`build.windows` tests it on Wine's loopback (TCP, UDP, refused, timeouts, closed
-sockets, waits). Not checked on Windows itself: a refused connection takes about two
-seconds there (Windows tries again), and `WSAPoll`'s missing report of a failed
-connection on older Windows 10 is covered only by `Sources`' network events. Wine binds a
-UDP socket to an address that isn't this machine's, and has no message for some Winsock
-codes ("error 10048").
-
-Step 5 started 2026-12-16: CI's Linux job builds the programs of `build.windows` for
-Windows (`tests/windows/build.sh`), and a `windows-latest` job runs them
-(`tests/windows/run.sh`, with Git Bash) and compares with `tests/windows/expected.out`.
-That holds Wine's output so far, so the job may fail without failing the run
-(`continue-on-error`) until its first output is checked and recorded: Windows words
-its error messages its own way, and `zones.exe` reads ICU's time zones, which Wine lacks.
-Then `continue-on-error` goes.
-
-The compiler on Windows (2026-12-16): `pst release compiler/Pst.pst --target windows`
-gives `pst.exe`, which runs with `units\` and `lib\` beside it. `HostPaths.windows.pst`
-takes `\` and `/`, drive and UNC roots, and gives paths with `/`; `HostSystem` there makes
-the host's target `windows`, so `build` names its output `X.exe` and `test` and `run`
-build for Windows. Mcp waits for input with `Sources` instead of `poll`. Under Wine,
-`pst.exe` checks, builds, tests, formats and runs programs, and builds itself into the
-same bytes as the Linux compiler's `pst.exe`; `build.windows` builds and runs a program
-with it, and the CI Windows job rebuilds the compiler with itself and compares. Releases
-attach `pst-windows-x86_64.zip`. Left: the Windows job's first output checked and
-recorded, then #34 closed.
-
 ### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
 
 library · request · low priority · reported 2026-12-06
@@ -1023,6 +840,190 @@ The other direction, Pasthon calling .NET, would be a `lib/` unit on .NET's host
 CIL was set aside as out of proportion. Nothing is waiting for either.
 
 ## Closed
+
+### #34 Platform units: the rest
+
+tooling · request · high priority · from SPEC §18a, moved here 2026-12-06
+
+Platform units (SPEC §3.5, §15) are done: one file `X.T.pst` per target OS, and
+`--target T` for `pst check` and `pst build`. std and the compiler have no platform
+files yet, and get them (`OS.linux.pst`) once a second target exists. Still to do:
+building for another target than `linux`, architecture variants
+(`X.linux-x86_64.pst`), checking that the platform files of a unit export the same
+signatures, and renaming a name in all of them at once.
+
+With the second target, from #76: its list in `Emit`'s table of C functions
+(`StandardC`, and its own beside `LinuxC`), with its replacements for `dprintf` and
+`write` in panics (`_write` on Windows, a board stub on newlib), for the C locale
+(`newlocale`/`uselocale`: other calls on Windows, none on newlib) and for catching a
+stack overflow (`sigaction`/`sigaltstack`: a vectored handler on Windows, a stack limit
+on WASI and bare metal); a `LibC` platform file per C library (`errnoLocation` is
+`__error` on macOS and `__errno` on Android and newlib; `termios`, `stat` and `addrinfo`
+are laid out differently); and Windows' calls in a `Win32` unit per DLL.
+
+Decided 2026-12-14: Windows x86-64 is the second target, as it keeps the code generator
+(ARM64, and so macOS, needs a second one). `.exe` files are built on Linux as Linux
+programs are, run with Wine while working on them, and tested on a Windows runner in
+CI before a release. The parts, in order:
+
+1. **PE output.** A `Pe` unit beside `Elf`: the headers, the code and data sections,
+   and an import table per DLL, whose address table takes the place of the GOT slots
+   (`call [rip + slot]` stays). `--target windows` writes it.
+2. **The Windows x64 calling convention** for C calls and callbacks, beside System V:
+   arguments in rcx, rdx, r8, r9 (or xmm0 to xmm3, by position), 32 bytes of shadow
+   space, records over 8 bytes passed by address, and a variadic `Real` in both
+   registers. Pasthon's own calls stay as they are.
+3. **The runtime on the C runtime (`ucrtbase.dll`) and `kernel32.dll`**: what
+   `StandardC` gives on Windows, the replacements for `LinuxC` named above, the command
+   line (`GetCommandLineW`, not `argv` on the stack), and a stack overflow caught with a
+   vectored handler.
+4. **std's platform files** (`OS.windows.pst`, `LibC.windows.pst`): files, processes,
+   time, environment, sockets (Winsock). Units that wrap Linux-only libraries say so
+   when built for Windows.
+5. **CI**: building the tests with `--target windows` on Linux, and running them on a
+   `windows-latest` runner. The compiler building itself for Windows comes after.
+
+2026-12-16, by the user: Windows goes before #183's speed work. Started with step 1.
+
+Progress 2026-12-16: steps 1 to 3 are in for what a program without std's C calls needs.
+`Pe` writes the executable (no base relocations: it is loaded at 0x400000). The
+runtime's C calls keep System V's registers and `winCall` moves them (at most four, no
+reals); `snprintf` and `dprintf`, which UCRT has only as header inlines, format with
+`__stdio_common_vsprintf`; `write` is `_write`; there is no locale switching, as a
+program's locale stays "C" until it calls `setlocale`. External calls (`winExtern`) and
+callbacks (`winThunk`) take Windows' convention: positions, home slots, records of 1, 2,
+4 or 8 bytes as an integer, others by the address of a copy, a hidden result pointer.
+`_start` builds Linux's argc/argv words from `CommandLineToArgvW`, in UTF-8. A stack
+overflow is caught by a vectored handler with `SetThreadStackGuarantee`: Wine 9 ends the
+program before the handler runs, so CI's Windows job checks it (P0013 there). A quotient
+of `lldiv` that looked cut to 32 bits was the runtime printing integers with `%ld`, 32
+bits on Windows: it uses `%lld` and `%llu` now. Not yet: `linkStatic` on Windows, debug
+symbols in the `.exe`.
+Case `build.windows` runs with Wine. Next: step 4, std's platform files.
+
+Step 4 started 2026-12-16: `C.windows.pst` (`CLong` is 32 bits: LLP64), `Win32.windows.pst`
+(kernel32, shell32, bcrypt; UTF-8 to UTF-16 and back; environment variables read as
+UTF-16; known folders), `LibC.windows.pst` (what the generic units call, on UCRT:
+`_read`, `_write`, `memmem` written out, no thread locales, `getrandom` on
+`BCryptGenRandom`), and `Env.windows.pst` (the home directory is the profile folder;
+settings and data in `%APPDATA%\app`, the cache in `%LOCALAPPDATA%\app\cache`, state in
+`%LOCALAPPDATA%\app`). IO, Strings and Random need no file of their own. Still to come:
+Files, Clock (time zones), Processes, Terminal (the console), Net (Winsock), Signals and
+Sources.
+
+`Processes.windows.pst`: `run` starts the program with `CreateProcessW`, which finds a
+name without a path as Windows does (the program's own directory, the current one, the
+system directories, `%PATH%`, `.exe` added), and builds the command line by Microsoft's
+rules for C programs ("Parsing C command-line arguments"), so arguments with spaces,
+quotes and backslashes arrive as given. `dir` is `lpCurrentDirectory`; `input`, `output`
+and `errors` are inheritable handles from `CreateFileW` given with `STARTF_USESTDHANDLES`
+(the others inheritable copies of the program's own), `/dev/null` is `NUL`. The wait and
+the timeout are `WaitForSingleObject`, a timed-out program is ended with
+`TerminateProcess` and gives -14 as on Linux, the exit code is `GetExitCodeProcess`'s
+whole 32 bits, and a program that can't be started gives 127. `openUrl` is
+`ShellExecuteW` with "open". Not yet: the child inherits every inheritable handle of the
+program (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` would limit it to its three, once threads
+can open handles meanwhile); `openUrl` with a real address isn't tested, as Wine would
+open a browser on the host.
+`Files.windows.pst`: kernel32's file functions with UTF-16 paths; a `File` holds a
+`HANDLE`, opened sharing reading, writing and deleting as a POSIX file is, not inherited.
+Messages are `FormatMessageW`'s, in English when Windows has it (`Win32.errorMessage`,
+for every unit). Permissions are the read-only attribute (`$80` decides; `fileInfo` gives
+`$124`, `$1A4`, or `$1ED` for a directory, where Windows doesn't honor it); `removeFile`
+clears it first, as unlink ignores a file's mode. `tryLock` locks one byte far past the
+data (`LockFileEx` locks are mandatory), so it stays advisory. Appending is
+`FILE_APPEND_DATA` alone, so `truncate` on such a file fails. `realPath` is
+`GetFinalPathNameByHandleW` without `\\?\`; `rename` is `MoveFileExW` without
+`MOVEFILE_COPY_ALLOWED`, so it stays atomic and fails across volumes as on Linux. A
+symbolic link is a name-surrogate reparse point, of size 0. Case `build.windows` tests it
+in Wine, which doesn't copy the read-only attribute in `CopyFileW`; links aren't tested.
+Not yet: paths over `MAX_PATH` (`\\?\`). `WindowsPaths` cut UTF-8 characters when
+looking for `:`, `.` and separators: it compares bytes now.
+`Clock.windows.pst`: `now` from `GetSystemTimePreciseAsFileTime`, the monotonic clock
+from `QueryPerformanceCounter`, and the time zones from ICU's C API in `icu.dll`
+(Windows 10 1903 and later; ICU's data is the tz database, kept current by Windows
+Update). Windows has no tzdata files, and its own API (`GetDynamicTimeZoneInformation`,
+`EnumDynamicTimeZoneInformation`, `GetTimeZoneInformationForYear`) knows only Windows'
+zones, one for many IANA zones, with no IANA names (mapping them takes CLDR's table, or
+ICU's `ucal_getTimeZoneIDForWindowsID`) and rules a few years back at most, so ICU is
+the only source of IANA names with their history. `zone(name)` walks ICU's transitions
+(`ucal_getTimeZoneTransitionDate`) up to 2038, reads the zone's yearly rule from those
+of 2038 and keeps it if it gives the same as ICU for 28 years (else the transitions go
+up to 2200), and writes it all as TZif data for `Time.tzif`. Checked on Linux against
+ICU 74 there: every zone's offsets match tzdata 2026f from 1900 to 2600 but where the
+tz versions (2023c in ICU 74) or tzdata's backzone differ. Not tzdata's abbreviations:
+ICU's English short names (`EST`, `GMT`) for a zone's present times, else `+01`.
+`systemZone` is `TZ` or `ucal_getDefaultTimeZone`. A program that reads a zone imports
+`icu.dll`; the others don't (unused external routines import nothing), so Net and
+Sources don't need it. Wine 9 has no `icu.dll`, so case `build.windows` runs the clock
+and only builds a program with zones: to test on Windows itself.
+`Sources`, `Signals` and `Terminal` on Windows (2026-12-16). The integers of
+`readable`/`writable` are, below 2^32, C runtime descriptors (`_get_osfhandle`, with the
+invalid-parameter handler silenced, so `readable([0])` is standard input as in
+`Prompts`); above, a kind in bits 32 and up over a 32-bit value, made by `Win32`'s
+`socketWait(SOCKET)`, `handleWait(HANDLE)` and `windowSizeWait(columns, rows)`. Net's
+Windows file gives `socketWait(s)` where Linux gives the descriptor. `wait` is
+`WaitForMultipleObjects` on the console input, handles and one `WSAEventSelect` event per
+socket (selected before the first look, so nothing is missed; sockets stay non-blocking,
+as Net's are anyway), then asks each without waiting: console input by its records (key
+presses that give bytes; the rest taken out), pipes by `PeekNamedPipe` every 10 ms,
+sockets by `WSAPoll` plus `WSAEnumNetworkEvents`, a window size every 250 ms. At most 64
+handles. Its monotonic clock is `QueryPerformanceCounter`, not `Clock`'s, until Clock has
+a Windows file. `Signals`: a `SetConsoleCtrlHandler` handler sets a named event per signal
+(`Local\pst-signal-PID-N`: the handler, on Windows' thread, finds it without globals and
+without Pasthon's heap); Ctrl-C/Ctrl-Break are `Interrupt`, close/shutdown `Terminate` (the
+handler sleeps, so the program has Windows' time limit to end), `WindowChanged` a change of
+the console window's size, `Hangup` only from `raise`; `raise` without a `Signals` ends the
+program with `STATUS_CONTROL_C_EXIT`. `Terminal`: the console's modes, VT processing turned
+on by `colorEnabled` and raw mode, VT input and code page 65001 in raw mode, keys read with
+`ReadConsoleW`. Tested with Wine (case `build.windows`, the console under `script`). Wine 9
+gives no escape sequences for the arrows and other special keys in VT input mode, and a
+Ctrl-C typed on its terminal stays a signal in raw mode: both only checked against
+Microsoft's documentation. The runtime writes to a console as UTF-16 with
+`WriteConsoleW` (`rt_win_console`), so text shows whole whatever the console's code page;
+to a file or pipe it writes the UTF-8 bytes. `Terminal.pst` is one file for every
+target; what differs per OS (terminal or not, size, escape sequences, raw mode, reading the
+bytes typed) is in `TerminalSystem.pst` and `TerminalSystem.windows.pst`, so styles,
+cursor and key decoding are written once. Not done: a pipe's wait polls.
+`Net.windows.pst` (2026-12-16): Winsock 2. Winsock is started (`WSAStartup` 2.2) by the
+first call that gets `WSANOTINITIALISED` (no globals to remember it in), and never
+stopped. Sockets come from `WSASocketW` with `WSA_FLAG_NO_HANDLE_INHERIT` (accepted ones
+get `SetHandleInformation`), made non-blocking with `FIONBIO`; every wait is
+`Sources.wait` on `socketWait(s)`, which also sees a failed connection where `WSAPoll`
+doesn't, and `fd` gives `socketWait(s)`. Names are looked up with `GetAddrInfoW` (UTF-16,
+so names beyond ASCII work); an empty name is an error, as on Linux, where
+`GetAddrInfoW` would give this machine's addresses. Constants and layouts from mingw's
+headers: `AF_INET6` 23, `IPV6_V6ONLY` 27 (on by default on Windows, turned off as on
+Linux), `ADDRINFOW` with `ai_canonname` before `ai_addr`. No `SO_REUSEADDR` on a
+listener: on Windows it lets another socket take the port. A UDP receive passes over
+`WSAECONNRESET` (an earlier datagram nobody took, which Linux doesn't report) and gives
+a datagram cut to `max` on `WSAEMSGSIZE`. Messages are `errorMessage`'s. Case
+`build.windows` tests it on Wine's loopback (TCP, UDP, refused, timeouts, closed
+sockets, waits). Not checked on Windows itself: a refused connection takes about two
+seconds there (Windows tries again), and `WSAPoll`'s missing report of a failed
+connection on older Windows 10 is covered only by `Sources`' network events. Wine binds a
+UDP socket to an address that isn't this machine's, and has no message for some Winsock
+codes ("error 10048").
+
+Step 5 started 2026-12-16: CI's Linux job builds the programs of `build.windows` for
+Windows (`tests/windows/build.sh`), and a `windows-latest` job runs them
+(`tests/windows/run.sh`, with Git Bash) and compares with `tests/windows/expected.out`.
+That holds Wine's output so far, so the job may fail without failing the run
+(`continue-on-error`) until its first output is checked and recorded: Windows words
+its error messages its own way, and `zones.exe` reads ICU's time zones, which Wine lacks.
+Then `continue-on-error` goes.
+
+The compiler on Windows (2026-12-16): `pst release compiler/Pst.pst --target windows`
+gives `pst.exe`, which runs with `units\` and `lib\` beside it. `HostPaths.windows.pst`
+takes `\` and `/`, drive and UNC roots, and gives paths with `/`; `HostSystem` there makes
+the host's target `windows`, so `build` names its output `X.exe` and `test` and `run`
+build for Windows. Mcp waits for input with `Sources` instead of `poll`. Under Wine,
+`pst.exe` checks, builds, tests, formats and runs programs, and builds itself into the
+same bytes as the Linux compiler's `pst.exe`; `build.windows` builds and runs a program
+with it, and the CI Windows job rebuilds the compiler with itself and compares. Releases
+attach `pst-windows-x86_64.zip`. Left: the Windows job's first output checked and
+recorded, then #34 closed.
+Done 2026-12-16: programs build for Windows x86-64 (`--target windows`, PE32+ on UCRT), std has its Windows platform files, and the compiler runs on Windows and builds itself there into the same bytes as on Linux. CI runs `build.windows` under Wine and the programs and the compiler on `windows-latest` (tests/windows); releases attach `pst-windows-x86_64.zip`. Not done, for when a user needs it: `linkStatic` on Windows, debug symbols in the `.exe`, the libraries in lib/ that wrap Linux libraries (E0818 at the call).
 
 ### #193 Gtk's "leaves the source quiet" test fails under load again
 
