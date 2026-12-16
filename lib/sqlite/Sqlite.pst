@@ -1,17 +1,17 @@
 unit Sqlite
 
 { Embedded SQL databases on SQLite (`libsqlite3.so.0`). `openDatabase` opens a file, or
-  `":memory:"`, as a `Database`. `exec` runs a script of statements (a schema, `PRAGMA`s);
-  `execute` runs one statement and `query` reads its rows, each with parameters bound to
-  the statement's `?`s in order, as `SqlValue`s: values never become SQL text. A `Row`
-  holds a value per column, read by number or name (`row[0]`, `row["name"]`) with
-  `asInteger`, `asReal`, `asText` and `asBlob`, `None` for null. `prepare` keeps a
-  statement to run again. `begin` starts a transaction that `commit` ends; one that isn't
-  committed is rolled back. What fails gives SQLite's message. `Database`, `Statement` and
-  `Transaction` are resource records (SPEC §11.1): the database is closed and statements
-  are finalized when the last reference goes. }
+  `path(":memory:")`, as a `Database`. `exec` runs a script of statements (a schema,
+  `PRAGMA`s); `execute` runs one statement and `query` reads its rows, each with
+  parameters bound to the statement's `?`s in order, as `SqlValue`s: values never become
+  SQL text. A `Row` holds a value per column, read by number or name (`row[0]`,
+  `row["name"]`) with `asInteger`, `asReal`, `asText` and `asBlob`, `None` for null.
+  `prepare` keeps a statement to run again. `begin` starts a transaction that `commit`
+  ends; one that isn't committed is rolled back. What fails gives SQLite's message.
+  `Database`, `Statement` and `Transaction` are resource records (SPEC §11.1): the
+  database is closed and statements are finalized when the last reference goes. }
 
-uses C, LibC, Strings, Files
+uses C, LibC, Strings, Files, Paths
 
 external "libsqlite3.so.0"
     function sqliteOpen(
@@ -105,8 +105,8 @@ type
 
     { An open database. }
     export Database = record
-        { The file it was opened from, or `":memory:"`. }
-        export path: String
+        { The file it was opened from, or `path(":memory:")`. }
+        export path: Path
         handle: Pointer
 
     { A prepared statement of a database, to run any number of times. }
@@ -166,15 +166,15 @@ unsafe function errorMessage(db: ref Database): String
 
 { ----------------------------------------------------------------- the database }
 
-{ The database in the file at `path` (`":memory:"` for a new one in memory, gone when
+{ The database in the file at `path` (`path(":memory:")` for a new one in memory, gone when
   it is closed), or SQLite's message after the path. }
-export unsafe function openDatabase(path: String, mode: OpenMode := OpenMode.Create): Result[ref Database, String]
+export unsafe function openDatabase(path: Path, mode: OpenMode := OpenMode.Create): Result[ref Database, String]
     let flags := case mode of
         ReadOnly: OpenReadOnly
         ReadWrite: OpenReadWrite
         Create: OpenReadWrite or OpenCreate
     var handle := cast[Pointer](0)
-    let rc := sqliteOpen(toCString(path), addr(var handle), CInt(flags), vfs: cast[Pointer](0))
+    let rc := sqliteOpen(toCString(toString(path)), addr(var handle), CInt(flags), vfs: cast[Pointer](0))
     if rc <> SqliteOk then
         var message := fromCString(sqliteErrstr(rc))
         if not isNull(handle) then
@@ -480,7 +480,7 @@ export function rollback(t: ref Transaction): Result[Done, String]
 
 { A database in memory with the schema of the tests. }
 function testDatabase(): ref Database
-    let db := openDatabase(":memory:").get()
+    let db := openDatabase(path(":memory:")).get()
     let schema := """
         CREATE TABLE media (
             id INTEGER PRIMARY KEY,
@@ -584,7 +584,7 @@ test "errors give SQLite's message"
     assert query(db, "SELEC 1") = Err("near \"SELEC\": syntax error")
     assert query(db, "SELECT nope FROM media") = Err("no such column: nope")
     assert exec(db, "CREATE TABLE t (a); CREATE TABLE t (b)") = Err("table t already exists")
-    let missing := openDatabase("/nonexistent/dir/x.db", mode: OpenMode.ReadOnly)
+    let missing := openDatabase(path("/nonexistent/dir/x.db"), mode: OpenMode.ReadOnly)
     assert missing = Err("/nonexistent/dir/x.db: unable to open database file")
 
 { Inserts a row in a transaction, then fails before committing it. }
@@ -628,8 +628,8 @@ test "PRAGMA table_info is read as rows"
 
 { Writes to and reads from a database file in `dir` in WAL mode with a busy timeout,
   through two connections. }
-function walDatabase(dir: String): Boolean
-    let path := "{dir}/cache.db"
+function walDatabase(dir: Path): Boolean
+    let path := resolved(dir, "cache.db")
     let db := openDatabase(path).get()
     assert db.path = path
     let mode := queryRow(db, "PRAGMA journal_mode = WAL").get().get()
@@ -643,14 +643,14 @@ function walDatabase(dir: String): Boolean
     let row := queryRow(reader, "SELECT z, data FROM tiles").get().get()
     assert asInteger(row["z"]) = Some(7) and asBlob(row["data"]) = Some(tile)
     assert execute(reader, "DELETE FROM tiles") = Err("attempt to write a readonly database")
-    assert isFile("{path}-wal")
+    assert isFile(withName(path, "cache.db-wal"))
     return true
 
 test "a file database in WAL mode with a busy timeout"
     let dir := tempDir().get()
     assert walDatabase(dir)
     { The last connection to close removes the WAL files. }
-    assert not isFile("{dir}/cache.db-wal")
-    _ := removeFile("{dir}/cache.db")
+    assert not isFile(resolved(dir, "cache.db-wal"))
+    _ := removeFile(resolved(dir, "cache.db"))
     _ := removeDir(dir)
-    assert openDatabase("{dir}/cache.db", mode: OpenMode.ReadWrite).isErr()
+    assert openDatabase(resolved(dir, "cache.db"), mode: OpenMode.ReadWrite).isErr()

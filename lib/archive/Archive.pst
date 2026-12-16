@@ -10,7 +10,7 @@ unit Archive
   call. A `ArchiveReader` and a `ArchiveWriter` are resource records (SPEC §11.1): what libarchive
   holds for them is freed when the last reference goes. }
 
-uses C, IO, LibC, Strings, Time, Files, Clock
+uses C, IO, LibC, Strings, Time, Files, Paths, Clock
 
 external "libarchive.so.13"
     type
@@ -174,9 +174,9 @@ unsafe function newReader(maxSize: Integer): ref ArchiveReader
 { Opens the archive file `path` for reading. With `maxSize` above 0, an entry whose
   contents are larger than that is an error, so that an archive that unpacks to
   gigabytes (a "zip bomb") can't use up the memory. }
-export function openArchive(path: String, maxSize: Integer := 0): Result[ref ArchiveReader, String]
+export function openArchive(path: Path, maxSize: Integer := 0): Result[ref ArchiveReader, String]
     let r := newReader(maxSize)
-    if archiveReadOpenFilename(r.handle, toCString(path), blockSize: 65536) <> Ok0 then
+    if archiveReadOpenFilename(r.handle, toCString(toString(path)), blockSize: 65536) <> Ok0 then
         return Err("{path}: {failure(r.handle)}")
     return Ok(r)
 
@@ -301,7 +301,7 @@ export function next(var it: ArchiveEntries): Option[Result[ArchiveEntry, String
             return Some(Err(e))
 
 { All entries of the archive file `path`, as `openArchive` reads them. }
-export function readArchive(path: String, maxSize: Integer := 0): Result[List[ArchiveEntry], String]
+export function readArchive(path: Path, maxSize: Integer := 0): Result[List[ArchiveEntry], String]
     let r := try openArchive(path, maxSize)
     var all: List[ArchiveEntry] := []
     for e in entries(r) do
@@ -361,9 +361,9 @@ procedure startEntry(w: ref ArchiveWriter, path: String, target: String := "")
         archiveEntrySetSymlinkUtf8(w.entry, toCString(target))
 
 { Creates (or empties) the archive file `path` for writing, in `format`. }
-export function createArchive(path: String, format: ArchiveFormat): Result[ref ArchiveWriter, String]
+export function createArchive(path: Path, format: ArchiveFormat): Result[ref ArchiveWriter, String]
     let w := newWriter(format)
-    if archiveWriteOpenFilename(w.handle, toCString(path)) <> Ok0 then
+    if archiveWriteOpenFilename(w.handle, toCString(toString(path))) <> Ok0 then
         w.closed := true
         return Err("{path}: {failure(w.handle)}")
     return Ok(w)
@@ -508,7 +508,7 @@ export unsafe function written(w: ref ArchiveWriter): List[Byte]
 
 { Writes the files `files`, by path, into the archive file `path`, in `format`. }
 export function writeArchive(
-    path: String,
+    path: Path,
     format: ArchiveFormat,
     files: Map[String, List[Byte]],
 ): Result[Integer, String]
@@ -536,8 +536,8 @@ function textBytes(s: String): List[Byte]
     return out
 
 { Writes an archive with a directory, two files and a link, and reads it back. }
-function roundTrip(format: ArchiveFormat, dir, name: String): Boolean
-    let path := "{dir}/{name}"
+function roundTrip(format: ArchiveFormat, dir: Path, name: String): Boolean
+    let path := resolved(dir, name)
     var big: List[Byte] := []
     for i := 0 to 199999 do
         add(var big, Byte(i mod 251))
@@ -572,13 +572,13 @@ function roundTrip(format: ArchiveFormat, dir, name: String): Boolean
 test "a zip file is written and read back"
     let dir := tempDir().get()
     assert roundTrip(ArchiveFormat.Zip, dir, "a.zip")
-    _ := removeFile("{dir}/a.zip")
+    _ := removeFile(resolved(dir, "a.zip"))
     _ := removeDir(dir)
 
 test "a tar.gz file is written and read back"
     let dir := tempDir().get()
     assert roundTrip(ArchiveFormat.TarGz, dir, "a.tar.gz")
-    _ := removeFile("{dir}/a.tar.gz")
+    _ := removeFile(resolved(dir, "a.tar.gz"))
     _ := removeDir(dir)
 
 test "tar, tar.bz2, tar.xz and 7z files are written and read back"
@@ -588,7 +588,7 @@ test "tar, tar.bz2, tar.xz and 7z files are written and read back"
     assert roundTrip(ArchiveFormat.TarXz, dir, "a.tar.xz")
     assert roundTrip(ArchiveFormat.SevenZip, dir, "a.7z")
     for name in ["a.tar", "a.tar.bz2", "a.tar.xz", "a.7z"] do
-        _ := removeFile("{dir}/{name}")
+        _ := removeFile(resolved(dir, name))
     _ := removeDir(dir)
 
 test "archives are written into memory and read from it"
@@ -604,7 +604,7 @@ test "archives are written into memory and read from it"
 
 test "writeArchive writes the files of a map"
     let dir := tempDir().get()
-    let path := "{dir}/m.zip"
+    let path := resolved(dir, "m.zip")
     assert writeArchive(path, ArchiveFormat.Zip, ["a": textBytes("1"), "b": textBytes("2")]) = Ok(0)
     let r := openArchive(path).get()
     var names: List[String] := []
@@ -616,16 +616,16 @@ test "writeArchive writes the files of a map"
     _ := removeDir(dir)
 
 test "what isn't an archive is an error"
-    assert openArchive("/nonexistent/x.zip").isErr()
+    assert openArchive(path("/nonexistent/x.zip")).isErr()
     assert readArchiveBytes(textBytes("this is not an archive at all")).isErr()
     let dir := tempDir().get()
-    assert createArchive("{dir}/none/x.zip", ArchiveFormat.Zip).isErr()
+    assert createArchive(resolved(dir, "none/x.zip"), ArchiveFormat.Zip).isErr()
     let bytes := archiveBytes(ArchiveFormat.TarGz, ["f": textBytes("data")]).get()
     var cut: List[Byte] := []
     for i := 0 to length(bytes) div 2 do
         add(var cut, bytes[i])
     assert readArchiveBytes(cut).isErr()
-    let junk := "{dir}/junk.zip"
+    let junk := resolved(dir, "junk.zip")
     let f := create(junk).get()
     _ := writeAll(f, text: "PK\u{3}\u{4} this is not really a zip file").get()
     _ := close(f)

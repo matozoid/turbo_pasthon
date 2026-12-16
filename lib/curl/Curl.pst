@@ -28,7 +28,7 @@ unit Curl
   the last reference to it goes. curl writes a body into a list or a file through a
   callback, and tells which sockets and time it waits on through two more. }
 
-uses C, LibC, IO, Strings, Sources, Net, Files, Hashes, Encoding, Streams
+uses C, LibC, IO, Strings, Sources, Net, Files, Paths, Hashes, Encoding, Streams
 
 external "libcurl.so.4"
     type
@@ -267,7 +267,7 @@ type
     export MimePart = record
         export name: String
         export data: List[Byte] := []
-        export fileData: String := ""
+        export fileData: Option[Path] := None
         export fileName: String := ""
         export mimeType: String := ""
 
@@ -288,11 +288,11 @@ type
         export httpHeader: List[String] := []
         export postFields: List[Byte] := []
         { the path of a file to send, as `curl --upload-file` does }
-        export uploadFile: String := ""
+        export uploadFile: Option[Path] := None
         export uploadPieces: Boolean := false
         export mimePost: List[MimePart] := []
         { the path of a file to write the body to, as `curl --output` does }
-        export outputFile: String := ""
+        export outputFile: Option[Path] := None
         export outputPieces: Boolean := false
         { "" for the `Transfers`' agent, and none for `fetch` }
         export userAgent: String := ""
@@ -300,8 +300,8 @@ type
         export autoReferer: Boolean := false
         { "name=value; name2=value2", sent as it is }
         export cookie: String := ""
-        export cookieFile: String := ""
-        export cookieJar: String := ""
+        export cookieFile: Option[Path] := None
+        export cookieJar: Option[Path] := None
         export followLocation: Boolean := false
         export maxRedirs: Option[Integer] := None
         { `RedirPost301` and the others, or'ed }
@@ -336,14 +336,14 @@ type
         export xoauth2Bearer: String := ""
         { `NetrcIgnored`, `NetrcOptional` or `NetrcRequired` }
         export netrc: Integer := 0
-        export netrcFile: String := ""
-        export caInfo: String := ""
-        export caPath: String := ""
+        export netrcFile: Option[Path] := None
+        export caInfo: Option[Path] := None
+        export caPath: Option[Path] := None
         export sslVerifyPeer: Boolean := true
         export sslVerifyHost: Boolean := true
-        export sslCert: String := ""
+        export sslCert: Option[Path] := None
         export sslCertType: String := ""
-        export sslKey: String := ""
+        export sslKey: Option[Path] := None
         export sslKeyType: String := ""
         export keyPasswd: String := ""
         export pinnedPublicKey: String := ""
@@ -362,7 +362,7 @@ type
         export proxyUserName: String := ""
         export proxyPassword: String := ""
         export proxyAuth: Integer := 0
-        export proxyCaInfo: String := ""
+        export proxyCaInfo: Option[Path] := None
         export proxySslVerifyPeer: Boolean := true
         export proxySslVerifyHost: Boolean := true
         { "host:port:address" lines }
@@ -375,7 +375,7 @@ type
         export dohUrl: String := ""
         export interface: String := ""
         export localPort: Integer := 0
-        export unixSocketPath: String := ""
+        export unixSocketPath: Option[Path] := None
         export tcpKeepAlive: Boolean := false
         export forbidReuse: Boolean := false
         export freshConnect: Boolean := false
@@ -835,12 +835,12 @@ export unsafe function send(net: ref Transfers, r: Request): Integer
     if isNull(h) then
         code := OutOfMemory
     else
-        let limit: Option[Integer] := if r.outputFile = "" and not r.outputPieces then Some(net.maxBytes) else None
+        let limit: Option[Integer] := if r.outputFile.isNone() and not r.outputPieces then Some(net.maxBytes) else None
         code := configure(h, r, net.agent, limit, received, outgoing, var held, var why)
         if code = 0 then
             code := Integer(curlEasySetopt(h, OptShare, net.share))
         { "" turns the cookie engine on without reading a file. }
-        if code = 0 and net.cookies and r.cookieFile = "" then
+        if code = 0 and net.cookies and r.cookieFile.isNone() then
             code := Integer(curlEasySetopt(h, OptCookieFile, toCString("")))
         { A multi handle's own errors (`CURLMcode`) have no message of their own here. }
         if code = 0 and curlMultiAddHandle(net.multi, h) <> 0 then
@@ -890,6 +890,11 @@ type
 unsafe procedure setText(var s: Setter, opt: CInt, value: String)
     if s.code = 0 and value <> "" then
         s.code := Integer(curlEasySetopt(s.h, opt, toCString(value)))
+
+{ Sets text option `opt` to the path `value` unless it is `None`. }
+unsafe procedure setPath(var s: Setter, opt: CInt, value: Option[Path])
+    if value is Some(p) then
+        setText(var s, opt, toString(p))
 
 { Sets `long` option `opt` unless `value` is `otherwise`, libcurl's default. }
 unsafe procedure setLong(var s: Setter, opt: CInt, value: Integer, otherwise: Integer)
@@ -961,8 +966,8 @@ unsafe function configure(
     setText(var s, OptReferer, r.referer)
     setFlag(var s, OptAutoReferer, r.autoReferer, otherwise: false)
     setText(var s, OptCookie, r.cookie)
-    setText(var s, OptCookieFile, r.cookieFile)
-    setText(var s, OptCookieJar, r.cookieJar)
+    setPath(var s, OptCookieFile, r.cookieFile)
+    setPath(var s, OptCookieJar, r.cookieJar)
     setFlag(var s, OptFollowLocation, r.followLocation, otherwise: false)
     if s.code = 0 and r.maxRedirs is Some(n) then
         s.code := Integer(curlEasySetopt(h, OptMaxRedirs, CLong(n)))
@@ -993,15 +998,15 @@ unsafe function configure(
     setLong(var s, OptHttpAuth, r.httpAuth, otherwise: 0)
     setText(var s, OptXoauth2Bearer, r.xoauth2Bearer)
     setLong(var s, OptNetrc, r.netrc, otherwise: 0)
-    setText(var s, OptNetrcFile, r.netrcFile)
-    setText(var s, OptCaInfo, r.caInfo)
-    setText(var s, OptCaPath, r.caPath)
+    setPath(var s, OptNetrcFile, r.netrcFile)
+    setPath(var s, OptCaInfo, r.caInfo)
+    setPath(var s, OptCaPath, r.caPath)
     setFlag(var s, OptSslVerifyPeer, r.sslVerifyPeer, otherwise: true)
     { 2 is on: the name in the certificate must match the host's. }
     setLong(var s, OptSslVerifyHost, if r.sslVerifyHost then 2 else 0, otherwise: 2)
-    setText(var s, OptSslCert, r.sslCert)
+    setPath(var s, OptSslCert, r.sslCert)
     setText(var s, OptSslCertType, r.sslCertType)
-    setText(var s, OptSslKey, r.sslKey)
+    setPath(var s, OptSslKey, r.sslKey)
     setText(var s, OptSslKeyType, r.sslKeyType)
     setText(var s, OptKeyPasswd, r.keyPasswd)
     setText(var s, OptPinnedPublicKey, r.pinnedPublicKey)
@@ -1015,7 +1020,7 @@ unsafe function configure(
     setText(var s, OptProxyUserName, r.proxyUserName)
     setText(var s, OptProxyPassword, r.proxyPassword)
     setLong(var s, OptProxyAuth, r.proxyAuth, otherwise: 0)
-    setText(var s, OptProxyCaInfo, r.proxyCaInfo)
+    setPath(var s, OptProxyCaInfo, r.proxyCaInfo)
     setFlag(var s, OptProxySslVerifyPeer, r.proxySslVerifyPeer, otherwise: true)
     setLong(var s, OptProxySslVerifyHost, if r.proxySslVerifyHost then 2 else 0, otherwise: 2)
     setList(var s, OptResolve, r.resolve, var held)
@@ -1025,14 +1030,14 @@ unsafe function configure(
     setText(var s, OptDohUrl, r.dohUrl)
     setText(var s, OptInterface, r.interface)
     setLong(var s, OptLocalPort, r.localPort, otherwise: 0)
-    setText(var s, OptUnixSocketPath, r.unixSocketPath)
+    setPath(var s, OptUnixSocketPath, r.unixSocketPath)
     setFlag(var s, OptTcpKeepAlive, r.tcpKeepAlive, otherwise: false)
     setFlag(var s, OptForbidReuse, r.forbidReuse, otherwise: false)
     setFlag(var s, OptFreshConnect, r.freshConnect, otherwise: false)
     { 2: the WebSocket's handshake, then the connection is the program's. }
     setLong(var s, OptConnectOnly, if isWebSocket(r.url) then 2 else 0, otherwise: 0)
-    if s.code = 0 and r.outputFile <> "" then
-        case create(r.outputFile) of
+    if s.code = 0 and r.outputFile is Some(output) then
+        case create(output) of
             Ok(f): received.file := Some(f)
             Err(e):
                 why := e
@@ -1050,7 +1055,7 @@ unsafe function configureBody(
     var why: String,
 ): Integer
     var s := Setter(h: h, code: 0)
-    let uploads := r.uploadFile <> "" or r.uploadPieces
+    let uploads := r.uploadFile.isSome() or r.uploadPieces
     let sends := uploads or length(r.postFields) > 0 or length(r.mimePost) > 0
     { The method curl uses for the body, which another replaces. }
     var verb := r.method
@@ -1071,8 +1076,8 @@ unsafe function configureBody(
             let part := curlMimeAddpart(held.mime)
             if code = 0 then
                 code := Integer(curlMimeName(part, toCString(p.name)))
-            if code = 0 and p.fileData <> "" then
-                code := Integer(curlMimeFiledata(part, toCString(p.fileData)))
+            if code = 0 and p.fileData is Some(file) then
+                code := Integer(curlMimeFiledata(part, toCString(toString(file))))
             else if code = 0 then
                 let n := length(p.data)
                 let buf := cast[Ptr[Byte]](malloc(CSize(n + 1)))
@@ -1089,13 +1094,13 @@ unsafe function configureBody(
         return code
     var size := length(r.postFields)
     outgoing.bytes := r.postFields
-    if r.uploadFile <> "" then
-        case fileInfo(r.uploadFile) of
+    if r.uploadFile is Some(upload) then
+        case fileInfo(upload) of
             Ok(info): size := info.size
             Err(e):
                 why := e
                 return ReadError
-        case open(r.uploadFile) of
+        case open(upload) of
             Ok(f): outgoing.file := Some(f)
             Err(e):
                 why := e
@@ -1557,7 +1562,7 @@ export unsafe function text(r: Response): String
     return fromBytes(r.body)
 
 { Writes the body to a file: the number of bytes written, or why it couldn't. }
-export unsafe function saveTo(r: Response, path: String): Result[Integer, String]
+export unsafe function saveTo(r: Response, path: Path): Result[Integer, String]
     let f := try create(path)
     let written := writeBytes(f, r.body)
     let closed := close(f)
@@ -1766,7 +1771,7 @@ test "what the installed libcurl has"
 
 test "a file:// URL gives the file's bytes"
     let dir := tempDir().get()
-    let path := "{dir}/body.txt"
+    let path := resolved(dir, "body.txt")
     let f := create(path).get()
     _ := writeAll(f, text: "héllo\n").get()
     _ := close(f)
@@ -1778,8 +1783,8 @@ test "a file:// URL gives the file's bytes"
     let r := done[0]
     assert r.id = id and r.code = 0 and r.error = "" and r.status = 0
     assert text(r) = "héllo\n" and length(r.body) = 7 and r.scheme = "file"
-    assert saveTo(r, "{dir}/copy.txt") = Ok(7) and saveTo(r, "{dir}/none/copy.txt").isErr()
-    _ := removeFile("{dir}/copy.txt")
+    assert saveTo(r, resolved(dir, "copy.txt")) = Ok(7) and saveTo(r, resolved(dir, "none/copy.txt")).isErr()
+    _ := removeFile(resolved(dir, "copy.txt"))
     _ := removeFile(path)
     _ := removeDir(dir)
 
@@ -1923,7 +1928,7 @@ test "a redirect, followed or not"
 
 test "a body from a file and to a file"
     let dir := tempDir().get()
-    let f := create("{dir}/up").get()
+    let f := create(resolved(dir, "up")).get()
     _ := writeAll(f, text: "uploaded").get()
     _ := close(f)
     let l := listen(ipv4(127, 0, 0, 1), 0).get()
@@ -1931,8 +1936,8 @@ test "a body from a file and to a file"
     let id := send(net, Request(
         method: "PUT",
         url: urlOf(l, "/f"),
-        uploadFile: "{dir}/up",
-        outputFile: "{dir}/down",
+        uploadFile: Some(resolved(dir, "up")),
+        outputFile: Some(resolved(dir, "down")),
     ))
     let got := serveOne(net, l, size: 1000)
     let lines := split(got.second, separator: "\r\n")
@@ -1940,15 +1945,15 @@ test "a body from a file and to a file"
     assert find(got.second, sub: "Content-Type").isNone()
     let r := got.first[0]
     assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 0 and r.sizeDownload = 1000
-    assert fileInfo("{dir}/down").get().size = 1000
-    let missing := send(net, Request(method: "PUT", url: urlOf(l, "/f"), uploadFile: "{dir}/none"))
-    let unwritable := send(net, Request(url: urlOf(l, "/f"), outputFile: "{dir}/none/down"))
+    assert fileInfo(resolved(dir, "down")).get().size = 1000
+    let missing := send(net, Request(method: "PUT", url: urlOf(l, "/f"), uploadFile: Some(resolved(dir, "none"))))
+    let unwritable := send(net, Request(url: urlOf(l, "/f"), outputFile: Some(resolved(dir, "none/down"))))
     let failed := poll(net)
     assert length(failed) = 2 and failed[0].id = missing and failed[0].code = 26
     assert failed[0].error = "{dir}/none: No such file or directory"
     assert failed[1].id = unwritable and failed[1].code = 23 and failed[1].error = "{dir}/none/down: No such file or directory"
-    _ := removeFile("{dir}/up")
-    _ := removeFile("{dir}/down")
+    _ := removeFile(resolved(dir, "up"))
+    _ := removeFile(resolved(dir, "down"))
     _ := removeDir(dir)
 
 test "a body sent in pieces as the program has them"
@@ -2053,14 +2058,14 @@ test "cookies kept and sent back, shared by the requests of a net"
 
 test "fetch waits for one request"
     let dir := tempDir().get()
-    let f := create("{dir}/b").get()
+    let f := create(resolved(dir, "b")).get()
     _ := writeAll(f, text: "fetched").get()
     _ := close(f)
     let r := fetch(Request(url: "file://{dir}/b"))
     assert r.code = 0 and text(r) = "fetched" and r.sizeDownload = 7
     assert fetch(Request(url: "file://{dir}/none")).code = 37
     assert fetch(Request(method: "POST", url: "file://{dir}/b", uploadPieces: true)).code = 43
-    _ := removeFile("{dir}/b")
+    _ := removeFile(resolved(dir, "b"))
     _ := removeDir(dir)
 
 test "what the installed libcurl lacks ends the request with curl's code"

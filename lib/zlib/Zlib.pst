@@ -12,7 +12,7 @@ unit Zlib
   resource records (SPEC §11.1): what zlib holds for them is freed when the last
   reference goes. }
 
-uses C, LibC, Files, Streams
+uses C, LibC, Files, Paths, Streams
 
 external "libz.so.1"
     type
@@ -454,8 +454,8 @@ unsafe function gzFailure(file: Pointer): String
     return fromCString(msg)
 
 { Opens the gzip file `path` for reading. A file that isn't gzip reads as it is. }
-export unsafe function openGzip(path: String): Result[ref GzReader, String]
-    let file := gzopen(toCString(path), mode: toCString("rb"))
+export unsafe function openGzip(path: Path): Result[ref GzReader, String]
+    let file := gzopen(toCString(toString(path)), mode: toCString("rb"))
     if isNull(file) then
         return Err("{path}: {fromCString(strerror(deref(errnoLocation())))}")
     return Ok(new(GzReader(file: file)))
@@ -479,7 +479,7 @@ export unsafe function read(
 
 { The decompressed contents of the gzip file `path` (a file that isn't gzip as it
   is). With `maxSize` above 0, more than that many bytes is an error. }
-export function readGzip(path: String, maxSize: Integer := 0): Result[List[Byte], String]
+export function readGzip(path: Path, maxSize: Integer := 0): Result[List[Byte], String]
     let r := try openGzip(path)
     var all: List[Byte] := []
     while true do
@@ -493,9 +493,9 @@ export function readGzip(path: String, maxSize: Integer := 0): Result[List[Byte]
 
 { Creates (or empties) the gzip file `path` for writing, compressing at `level` (1 to
   9). }
-export unsafe function createGzip(path: String, level: Integer := 6): Result[ref GzWriter, String]
+export unsafe function createGzip(path: Path, level: Integer := 6): Result[ref GzWriter, String]
     requires level >= 1 and level <= 9
-    let file := gzopen(toCString(path), mode: toCString("wb{level}"))
+    let file := gzopen(toCString(toString(path)), mode: toCString("wb{level}"))
     if isNull(file) then
         return Err("{path}: {fromCString(strerror(deref(errnoLocation())))}")
     return Ok(new(GzWriter(file: file)))
@@ -525,7 +525,7 @@ export unsafe function close(w: ref GzWriter): Result[Integer, String]
 
 { Writes `data` compressed to the gzip file `path`. }
 export function writeGzip(
-    path: String,
+    path: Path,
     data: List[Byte],
     level: Integer := 6,
 ): Result[Integer, String]
@@ -628,28 +628,28 @@ test "a stream stops at the largest size"
 
 test "gzip files are written and read"
     let dir := tempDir().get()
-    let path := "{dir}/data.gz"
+    let path := resolved(dir, "data.gz")
     let data := sample(200000)
     assert writeGzip(path, data, 9) = Ok(0)
     assert readGzip(path) = Ok(data)
     assert readGzip(path, maxSize: 1000).isErr()
-    let w := createGzip("{dir}/parts.gz").get()
+    let w := createGzip(resolved(dir, "parts.gz")).get()
     _ := write(w, textBytes("part one, ")).get()
     _ := write(w, textBytes("part two")).get()
     assert close(w) = Ok(0)
-    let r := openGzip("{dir}/parts.gz").get()
+    let r := openGzip(resolved(dir, "parts.gz")).get()
     assert read(r, 4) = Ok(textBytes("part"))
     assert read(r) = Ok(textBytes(" one, part two"))
     assert read(r) = Ok([])
-    assert readGzip("{dir}/none.gz").isErr()
-    assert createGzip("{dir}/no/such.gz").isErr()
+    assert readGzip(resolved(dir, "none.gz")).isErr()
+    assert createGzip(resolved(dir, "no/such.gz")).isErr()
     _ := removeFile(path)
-    _ := removeFile("{dir}/parts.gz")
+    _ := removeFile(resolved(dir, "parts.gz"))
     _ := removeDir(dir)
 
 test "a gzip writer that isn't closed is closed when dropped"
     let dir := tempDir().get()
-    let path := "{dir}/dropped.gz"
+    let path := resolved(dir, "dropped.gz")
     let w := createGzip(path).get()
     _ := write(w, textBytes("kept")).get()
     _ := removeFile(path)
@@ -681,14 +681,14 @@ test "streams compress and decompress in small pieces"
 test "a file goes through a compressing stream and back"
     let dir := tempDir().get()
     let data := sample(200000)
-    var plain := create("{dir}/plain").get()
+    var plain := create(resolved(dir, "plain")).get()
     assert write(var plain, data).isOk() and close(plain).isOk()
-    var source := open("{dir}/plain").get()
-    var d := deflating(create("{dir}/packed.gz").get(), format: ZlibFormat.Gzip)
+    var source := open(resolved(dir, "plain")).get()
+    var d := deflating(create(resolved(dir, "packed.gz")).get(), format: ZlibFormat.Gzip)
     assert copy(var source, var d) = Ok(200000)
     assert finish(var d).isOk() and close(d.target).isOk()
-    assert readGzip("{dir}/packed.gz") = Ok(data)
-    var z := inflating(open("{dir}/packed.gz").get())
+    assert readGzip(resolved(dir, "packed.gz")) = Ok(data)
+    var z := inflating(open(resolved(dir, "packed.gz")).get())
     assert readToEnd(var z) = Ok(data)
     assert removeTree(dir).isOk()
 

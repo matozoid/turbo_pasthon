@@ -26,7 +26,7 @@ unit Gtk
   in a variable, and what GTK gives back to a callback is a `ref` record that the
   unit keeps. }
 
-uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files, Time
+uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files, Paths, Time
 
 external "libcairo.so.2"
     type
@@ -553,7 +553,7 @@ type
         { what pointed, for a pointer event or a click }
         export pointerType: PointerType := PointerType.Mouse
         { the paths of the files of a `FileDrop` }
-        export files: List[String] := []
+        export files: List[Path] := []
         { the address of a `Link` }
         export text: String := ""
         { for a `Key` or `KeyUp`: the key's hardware code, the same whatever the keyboard
@@ -586,12 +586,12 @@ type
         export width: Integer
         export height: Integer
 
-    { A row of a list: a title and, if not "", a smaller line under it, and if not "", a
+    { A row of a list: a title and, if not "", a smaller line under it, and if given, a
       picture file (PNG, SVG…) before them, 20 pixels high. }
     export Row = record
         export title: String
         export subtitle: String
-        export icon: String := ""
+        export icon: Option[Path] := None
         { little labels after the title, in their colours }
         export badges: List[Badge] := []
         { shown while the pointer rests on the row }
@@ -758,7 +758,7 @@ procedure push(
     y,
     d: Real,
     pointerType: PointerType := PointerType.Mouse,
-    files: List[String] := [],
+    files: List[Path] := [],
     pointerId: Integer := 0,
     text: String := "",
     keycode: Integer := 0,
@@ -993,7 +993,7 @@ unsafe procedure onDragData(
     hook: Pointer,
 )
     let h := hookOf(hook)
-    var paths: List[String] := []
+    var paths: List[Path] := []
     let uris := gtkSelectionDataGetUris(data)
     if not isNull(uris) then
         var i := 0
@@ -1001,10 +1001,10 @@ unsafe procedure onDragData(
             let uri := deref(cast[Ptr[Pointer]](uris) + i)
             if isNull(uri) then
                 break
-            let path := gFilenameFromUri(uri, hostname: cast[Pointer](0), error: cast[Pointer](0))
-            if not isNull(path) then
-                add(var paths, fromCString(cast[CString](path)))
-                gFree(cast[CString](path))
+            let file := gFilenameFromUri(uri, hostname: cast[Pointer](0), error: cast[Pointer](0))
+            if not isNull(file) then
+                add(var paths, path(fromCString(cast[CString](file))))
+                gFree(cast[CString](file))
             inc(var i)
         gStrfreev(uris)
     if length(paths) > 0 then
@@ -1616,9 +1616,9 @@ export function button(ui: Ui, text: String): Integer
 
 { A picture from a file (PNG, SVG…), `size` pixels on its longer side; empty if the file
   can't be read. }
-export unsafe function image(ui: Ui, path: String, size: Integer): Integer
+export unsafe function image(ui: Ui, path: Path, size: Integer): Integer
     let pixbuf := gdkPixbufNewFromFileAtSize(
-        toCString(path),
+        toCString(toString(path)),
         CInt(size),
         height: CInt(size),
         error: 0,
@@ -1998,8 +1998,8 @@ export procedure setCalendarDate(ui: Ui, widget: Integer, date: LocalDate)
 
 { A moving picture from a file, such as a GIF, playing as the file says; empty if the
   file can't be read. }
-export unsafe function animation(ui: Ui, path: String): Integer
-    let a := gdkPixbufAnimationNewFromFile(toCString(path), 0)
+export unsafe function animation(ui: Ui, path: Path): Integer
+    let a := gdkPixbufAnimationNewFromFile(toCString(toString(path)), 0)
     if isNull(a) then
         return plain(ui, gtkImageNew(), WidgetKind.Plain)
     let w := gtkImageNewFromAnimation(a)
@@ -2475,12 +2475,10 @@ export function listBox(ui: Ui, rows: List[Row]): Integer
         gtkWidgetSetMarginBottom(l, 6)
         if r.tooltip <> "" then
             gtkWidgetSetTooltipText(l, toCString(r.tooltip))
-        if r.icon = "" then
-            gtkListBoxInsert(box, asChild(l), -1)
-        else
+        if r.icon is Some(icon) then
             let line := gtkBoxNew(CInt(0), CInt(0))
             let pixbuf := gdkPixbufNewFromFileAtSize(
-                toCString(r.icon),
+                toCString(toString(icon)),
                 CInt(20),
                 height: CInt(20),
                 error: 0,
@@ -2492,6 +2490,8 @@ export function listBox(ui: Ui, rows: List[Row]): Integer
                 gtkBoxPackStart(line, asChild(image), expand: 0, fill: 0, padding: CUInt(0))
             gtkBoxPackStart(line, asChild(l), expand: 1, fill: 1, padding: CUInt(0))
             gtkListBoxInsert(box, asChild(line), -1)
+        else
+            gtkListBoxInsert(box, asChild(l), -1)
     let frame := gtkFrameNew(cast0())
     gtkContainerAdd(frame, asChild(box))
     let id := register(ui, frame, inner: box, kind: WidgetKind.ListBox, style: LabelStyle.Normal)
@@ -3328,7 +3328,7 @@ unsafe function chooseFile(
     save: Boolean,
     name: String,
     filters: List[FileFilter],
-): Option[String]
+): Option[Path]
     if ui.offscreen then
         return None
     let action: CInt := if save then 1 else 0
@@ -3352,11 +3352,11 @@ unsafe function chooseFile(
     if save then
         gtkFileChooserSetDoOverwriteConfirmation(d, 1)
         gtkFileChooserSetCurrentName(d, toCString(name))
-    var chosen: Option[String] := None
+    var chosen: Option[Path] := None
     if gtkDialogRun(d) = -3 then
         let p := gtkFileChooserGetFilename(d)
         if not isNull(p) then
-            chosen := Some(fromCString(p))
+            chosen := Some(path(fromCString(p)))
             gFree(p)
     gtkWidgetDestroy(d)
     return chosen
@@ -3378,7 +3378,7 @@ export function saveDialog(
     title: String,
     name: String,
     filters: List[FileFilter] := [],
-): Option[String]
+): Option[Path]
     return chooseFile(ui, window, title, save: true, name: name, filters: filters)
 
 { Asks for a file to open; with `filters`, the user can choose the kind of files shown,
@@ -3388,7 +3388,7 @@ export function openDialog(
     window: Integer,
     title: String,
     filters: List[FileFilter] := [],
-): Option[String]
+): Option[Path]
     return chooseFile(ui, window, title, save: false, name: "", filters: filters)
 
 { Pictures }
@@ -3428,8 +3428,8 @@ export function decodeImage(data: List[Byte]): Option[ref Image]
     return image
 
 { The picture in a file. }
-export function loadImage(path: String): Result[ref Image, String]
-    let pixbuf := gdkPixbufNewFromFile(toCString(path), 0)
+export function loadImage(path: Path): Result[ref Image, String]
+    let pixbuf := gdkPixbufNewFromFile(toCString(toString(path)), 0)
     if isNull(pixbuf) then
         return Err("can't read the picture in {path}")
     let image := fromPixbuf(pixbuf)
@@ -3437,13 +3437,13 @@ export function loadImage(path: String): Result[ref Image, String]
     return Ok(image)
 
 { Saves a picture of an offscreen window as a PNG file. }
-export unsafe function snapshot(ui: Ui, window: Integer, path: String): Result[Integer, String]
+export unsafe function snapshot(ui: Ui, window: Integer, path: Path): Result[Integer, String]
     if not ui.offscreen then
         return Err("only an offscreen window can be saved")
     let pixbuf := gtkOffscreenWindowGetPixbuf(ui.widgets.outer[window])
     if isNull(pixbuf) then
         return Err("the window has no picture yet")
-    let ok := gdkPixbufSave(pixbuf, toCString(path), toCString("png"), 0, nil())
+    let ok := gdkPixbufSave(pixbuf, toCString(toString(path)), toCString("png"), 0, nil())
     gObjectUnref(pixbuf)
     if ok = 0 then
         return Err("can't write the picture to {path}")
@@ -4115,13 +4115,13 @@ test "a presented surface is kept, and a decoded picture has its size"
         present(ui, area, surface(100, 100, scale: 1))
         _ := settle(ui)
         let s := surface(3, 2, scale: 1)
-        assert writePng(s, "/tmp/pst-gtk-test.png").isOk()
-        case loadImage("/tmp/pst-gtk-test.png") of
+        assert writePng(s, path("/tmp/pst-gtk-test.png")).isOk()
+        case loadImage(path("/tmp/pst-gtk-test.png")) of
             Ok(image):
                 assert image.width = 3 and image.height = 2
             Err(e):
                 assert false, e
-        assert loadImage("/nonexistent-directory/x.png").isErr()
+        assert loadImage(path("/nonexistent-directory/x.png")).isErr()
 
 test "poll never waits, and source is ready at once while events wait"
     if ui(offscreen: true) is Ok(u) then
@@ -4298,9 +4298,9 @@ unsafe function pngBytes(width, height: Integer): List[Byte]
             setColor(s, v * v * 2654435761 mod $1000000)
             rectangle(s, Real(x), y: Real(y), w: 1.0, h: 1.0)
             fill(s)
-    let path := "/tmp/pst-gtk-decode.png"
-    assert writePng(s, path).isOk()
-    let f := open(path).get()
+    let file := path("/tmp/pst-gtk-decode.png")
+    assert writePng(s, file).isOk()
+    let f := open(file).get()
     let bytes := readAllBytes(f).get()
     _ := close(f)
     return bytes
@@ -4448,7 +4448,7 @@ test "a drop-down's highlighted option, and pointer events of a column's rows"
             if e.widget = members then
                 add(var rows, e.index)
         assert rows = [1, 2, -1]
-        let empty := animation(ui, "/nonexistent.gif")
+        let empty := animation(ui, path("/nonexistent.gif"))
         assert ui.widgets.kinds[empty] = WidgetKind.Plain
 
 test "a scroller's scroll events, kept from scrolling it"
