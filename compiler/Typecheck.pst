@@ -225,6 +225,8 @@ type
           each its own reference (SPEC §6.2). }
         export changedParams: Set[Integer]
         satCache: Map[String, Boolean]
+        { Why a check in `satCache` failed. }
+        satWhy: Map[String, String]
         { Enum members, fields, trait routines, by id: the type that declares them. }
         export owner: Map[Integer, ref Symbol]
         { Generic types written in type expressions, by file and span: their bounds are
@@ -620,6 +622,7 @@ function newEnv(c: ref Checker, units: List[ref Unit]): ref Env
         constCheckers: [:],
         busy: [],
         satCache: [:],
+        satWhy: [:],
         owner: [:],
         written: [:],
         hooksDone: false,
@@ -934,17 +937,16 @@ export function userOp(env: ref Env, t: Type, name: String): Option[ref Symbol]
     return get(userOps(env), "{namedSym(t).get().id}|{name}")
 
 { The operator routines called `name` that can apply to operands of types `ts`: those of
-  the units of the records among them. }
+  the units of the records among them, which the records bring (SPEC §4.10). }
 function opRoutines(tc: ref TC, ts: List[Type], name: String): List[ref Symbol]
     _ := userOps(tc.env)
     var units: List[String] := []
     var out: List[ref Symbol] := []
     for t in ts do
-        if kindOf(tc.env, t) = "record" then
-            let un := namedSym(t).get().unitName
-            if not (un in units) then
-                add(var units, un)
-                for s in getOr(tc.env.opRoutines, "{un}|{name}", default: []) do
+        if kindOf(tc.env, t) = "record" and typeUnit(tc.env, t) is Some(u) then
+            if not (u.name in units) then
+                add(var units, u.name)
+                for s in getOr(tc.env.opRoutines, "{u.name}|{name}", default: []) do
                     add(var out, s)
     return out
 
@@ -1675,6 +1677,54 @@ export function visibleRoutines(tc: ref TC, name: String): List[ref Symbol]
         if isRoutine(s.kind) then
             add(var out, s)
     return out
+
+{ The unit that declares `t` (behind a `ref`, its target's), which a value of type `t`
+  brings along (SPEC §4.10). None for primitives, System's generic types and type
+  parameters. }
+function typeUnit(env: ref Env, t: Type): Option[ref Unit]
+    case t of
+        NamedT(n):
+            return get(env.units, n.sym.unitName)
+        RefT(r):
+            return typeUnit(env, r)
+        else:
+            return None
+
+{ The routines called `name` that Pasthon may call by itself for a value of type `t`
+  (SPEC §4.10, a type brings its own unit): the visible ones, and those exported by the
+  unit that declares `t`. }
+export function typeRoutines(tc: ref TC, t: Type, name: String): List[ref Symbol]
+    var out := visibleRoutines(tc, name)
+    if typeUnit(tc.env, t) is Some(u) then
+        if u <> tc.home then
+            for s in exports(u, name) do
+                if isRoutine(s.kind) and not containsSym(out, s) then
+                    add(var out, s)
+    return out
+
+{ Of the routines in `found`, the one Pasthon takes, as a call would (SPEC §6.7): one
+  without type parameters before a generic one. Two left equal are ambiguous: None, with
+  the reason in `tc.why`. }
+function chosen(tc: ref TC, found: List[Found], name: String, t: Type): Option[Found]
+    var best: List[Found] := []
+    for generic in [false, true] do
+        if length(best) = 0 then
+            for fd in found do
+                if (length(sig(tc.env, fd.f).tparams) > 0) = generic then
+                    add(var best, fd)
+    if length(best) = 0 then
+        return None
+    if length(best) > 1 then
+        var places: List[String] := []
+        for fd in best do
+            add(var places, location(fd.f))
+        tc.why := "'{name}' for {show(t)} is ambiguous: {join(places, separator: " and ")}"
+        return None
+    return Some(best[0])
+
+{ Whether the last trait check failed because two routines fit equally (`chosen`). }
+function ambiguity(tc: ref TC): Boolean
+    return find(tc.why, sub: " is ambiguous: ").isSome()
 
 procedure setType(tc: ref TC, sym: Option[ref Symbol], t: Type)
     if sym is Some(s) then
@@ -3003,12 +3053,10 @@ function elements(tc: ref TC, t0: Type, n: Integer, e: Expr): List[Type]
         if madeItem(tc, t, routine: "entries") is Some(x) then
             item := Some(x)
     if item.isNone() then
-        fail(
-            tc,
-            exprSpan(e),
-            "E0350",
-            "can't iterate over {show(t)}: it isn't a List, Array, Set, Map, String, enum, or iterator, and no 'iter' function takes it",
-        )
+        var why := "it isn't a List, Array, Set, Map, String, enum, or iterator, and no 'iter' function takes it"
+        if ambiguity(tc) then
+            why := tc.why
+        fail(tc, exprSpan(e), "E0350", "can't iterate over {show(t)}: {why}")
         return bad
     if n = 2 then
         if entryParts(tc.env, item.get()) is Some(kv) then
@@ -3040,18 +3088,27 @@ function oneElement(tc: ref TC, t: Type): Option[Type]
         return Some(x)
     return madeItem(tc, t, routine: "iter")
 
-{ What the iterator that a visible one-parameter `routine` (`iter`, `entries`) makes of
-  `t` gives. }
+{ What the iterator that a one-parameter `routine` (`iter`, `entries`) makes of `t`
+  gives. }
 function madeItem(tc: ref TC, t: Type, routine: String): Option[Type]
-    for f in visibleRoutines(tc, routine) do
+    if maker(tc, t, routine) is Some(fd) then
+        return iteratorItem(tc, subst(sig(tc.env, fd.f).result, fd.sf))
+    return None
+
+{ The one-parameter `routine` (`iter`, `entries`), visible or brought by `t` (SPEC
+  §4.10), that makes an iterator of `t`, with the bindings of its type parameters. }
+export function maker(tc: ref TC, t: Type, routine: String): Option[Found]
+    var found: List[Found] := []
+    tc.why := ""
+    for f in typeRoutines(tc, t, routine) do
         let fs := sig(tc.env, f)
         if length(fs.params) <> 1 or isSignatureNode(f) then
             continue
         var sf: Subst := [:]
         if unify(fs.params[0].ty, t, var sf, setOf(fs.tparams)) then
-            if iteratorItem(tc, subst(fs.result, sf)) is Some(x) then
-                return Some(x)
-    return None
+            if iteratorItem(tc, subst(fs.result, sf)).isSome() then
+                add(var found, Found(f: f, sf: sf))
+    return chosen(tc, found, routine, t)
 
 export function iteratorItem(tc: ref TC, t: Type): Option[Type]
     let it := sys(tc.env, "Iterator")
@@ -3781,12 +3838,10 @@ function printable(tc: ref TC, e: Expr): Type
     if printable.isSome() then
         var s: Subst := [:]
         if not satisfies(tc, t, TraitT(sym: printable.get(), args: []), var s, [], 0) then
-            fail(
-                tc,
-                exprSpan(e),
-                "E0421",
-                "{show(t)} can't be shown in a string: it isn't Printable (declare 'function toString(x: {show(t)}): String')",
-            )
+            var why := "declare 'function toString(x: {show(t)}): String'"
+            if ambiguity(tc) then
+                why := tc.why
+            fail(tc, exprSpan(e), "E0421", "{show(t)} can't be shown in a string: it isn't Printable ({why})")
     return t
 
 function listLit(tc: ref TC, x: ListLit, expected: Type): Type
@@ -6185,11 +6240,15 @@ function satisfies(
     if not mentions(wanted, vars) then
         ck := "{tc.home.name}|{key(t)}|{key(wanted)}"
         if get(tc.env.satCache, ck) is Some(v) then
+            if not v then
+                tc.why := getOr(tc.env.satWhy, ck, default: "")
             return v
         tc.env.satCache[ck] := true  { assume while checking (recursive types) }
     let ok := structural(tc, t, wanted, var s, vars, depth)
     if ck <> "" then
         tc.env.satCache[ck] := ok
+        if not ok then
+            tc.env.satWhy[ck] := tc.why
     return ok
 
 { How the type declared by `typeSym` (with its own parameters as arguments) satisfies the
@@ -6282,7 +6341,8 @@ function structural(
     for m in d.routines do
         tc.depth := depth
         if not provides(tc, t, m, wanted, var s, vars) then
-            tc.why := "no visible function '{m.name}' takes {show(t)} as required"
+            if tc.why = "" then
+                tc.why := "no visible function '{m.name}' takes {show(t)} as required"
             return false
     return true
 
@@ -6298,8 +6358,9 @@ function provides(
 ): Boolean
     return provider(tc, t, m, sub: traitSubst(tc, t, wanted), s: var s, vars: vars).isSome()
 
-{ The visible routine that provides trait routine `m` for type `t`, with the bindings of
-  its own type parameters; `sub` binds `This` and the trait's parameters. }
+{ The routine that provides trait routine `m` for type `t`, visible or brought by `t`
+  (SPEC §4.10), with the bindings of its own type parameters; `sub` binds `This` and the
+  trait's parameters. }
 export function provider(
     tc: ref TC,
     t: Type,
@@ -6315,7 +6376,9 @@ export function provider(
         add(var need, subst(p.ty, sub))
     let needResult := subst(msig.result, sub)
     let varThis := length(msig.params) > 0 and msig.params[0].isVar
-    for f in visibleRoutines(tc, m.name) do
+    var found: List[Found] := []
+    var substs: List[Subst] := []
+    for f in typeRoutines(tc, t, m.name) do
         if isSignatureNode(f) then
             continue
         let fs := sig(tc.env, f)
@@ -6339,9 +6402,16 @@ export function provider(
             ok := ok and unify2(need[i], fs.params[i].ty, var s2, var sf, vars, fv)
         ok := ok and unify2(needResult, fs.result, var s2, var sf, vars, fv)
         if ok then
-            s := s2
-            return Some(Found(f: f, sf: sf))
-    return None
+            add(var found, Found(f: f, sf: sf))
+            add(var substs, s2)
+    if not ambiguity(tc) then  { else a candidate's bound was ambiguous: the reason }
+        tc.why := ""
+    let one := chosen(tc, found, m.name, t)
+    if one is Some(fd) then
+        for i := 0 to length(found) - 1 do
+            if found[i].f = fd.f then
+                s := substs[i]
+    return one
 
 { Unifies a trait's requirement with a candidate's declared type, when both sides may
   have unbound parameters. }

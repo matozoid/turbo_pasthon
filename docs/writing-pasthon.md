@@ -22,6 +22,9 @@ reference; `pst query explain CODE` explains an error code.
   `Processes.run` are `Option[Path]`: `output: Some(path("out"))`. A parameter or
   variable named `path` hides the function `path`: name it otherwise, or write
   `Paths.path(...)`.
+- A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and
+  map keys work on a `Path` from `currentDir()` without `uses Paths`. A call by name,
+  `toString(p)` or `name(p)`, needs the unit in `uses`.
 - Declarations go in indented `type` and `const` blocks, one record field per line:
 
   ```pascal

@@ -886,25 +886,6 @@ E0818 at `Zlib.pst:325`, `libz.so.1`); it uses `decompress` with `maxSize`, for 
 gzip data. It replaces a Nim program released for Windows as one `.exe`, so it waits on
 #200 as well, or ships `zlib1.dll` beside the `.exe` until then.
 
-### #204 `"{p}"` needs the unit of `p`'s type in `uses`
-
-language · design · reported 2026-12-16, from the Beeldvangst port (after #203)
-
-A record is `Printable` by a visible `toString` (SPEC §4.10), so interpolating a `Path`
-in a unit that gets it from `Files` or `Env` without `uses Paths` is E0421, though the
-value's own unit declares `toString`. Operators don't work that way: `a + b` and `=`
-are chosen among the routines of the operands' units (§4.4), visible or not. Proposed:
-`toString` for `Printable` and interpolation is looked for in the unit of the value's
-type too, as an operator routine is. To discuss with the user before writing (a rule of
-the language). Both the Beeldvangst and the #203 compiler agent ran into it.
-
-The user agreed (2026-12-16) and asked for it as a general rule. Proposed: *a type brings
-its own unit*: where Pasthon looks for a routine because of a value's type (an
-operator; a routine a trait requires, as `Printable`'s `toString` and `Iterator`'s
-`next`; what the language calls for it, as interpolation and `for`), it looks among the
-visible routines and the exported ones of the unit that declares the type. A call by
-name still needs the unit in `uses`. The user agreed to the rule (2026-12-16): to write.
-
 ### #205 C libraries Windows doesn't have: downloaded, with pinned hashes
 
 tooling · design · reported 2026-12-16, by the user
@@ -955,6 +936,26 @@ external ["linux": "libsqlite3.so.0", "windows": "winsqlite3.dll"]
 - SPEC's library table (§14.1) and the downloads of #205 come from the same names.
 
 ## Closed
+
+### #204 `"{p}"` needs the unit of `p`'s type in `uses`
+
+language · design · reported 2026-12-16, from the Beeldvangst port (after #203)
+
+A record is `Printable` by a visible `toString` (SPEC §4.10), so interpolating a `Path`
+in a unit that gets it from `Files` or `Env` without `uses Paths` is E0421, though the
+value's own unit declares `toString`. Operators don't work that way: `a + b` and `=`
+are chosen among the routines of the operands' units (§4.4), visible or not. Proposed:
+`toString` for `Printable` and interpolation is looked for in the unit of the value's
+type too, as an operator routine is. To discuss with the user before writing (a rule of
+the language). Both the Beeldvangst and the #203 compiler agent ran into it.
+
+The user agreed (2026-12-16) and asked for it as a general rule. Proposed: *a type brings
+its own unit*: where Pasthon looks for a routine because of a value's type (an
+operator; a routine a trait requires, as `Printable`'s `toString` and `Iterator`'s
+`next`; what the language calls for it, as interpolation and `for`), it looks among the
+visible routines and the exported ones of the unit that declares the type. A call by
+name still needs the unit in `uses`. The user agreed to the rule (2026-12-16): to write.
+Done 2026-12-17: a type brings its own unit (SPEC §4.10, referred to from §3.5, §4.4, §4.14 and §8.2). A routine Pasthon looks for because of a value's type (a trait's routine when the type is checked against it: Printable's toString, Iterator's next, a bound's members; iter and entries for for) is found among the visible routines and those the declaring unit exports; operators share the unit lookup. A call by name still needs the unit in uses. Both found and fitting equally (no generic to rank below) is an error, E0421/E0700/E0350 naming both, as two visible overloads are for a call. Case check.type-brings-unit.
 
 ### #206 `Zlib` written in Pasthon
 

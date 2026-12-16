@@ -338,7 +338,9 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   type parameters and the members their bounds require (§8.2), the file's own top-level
   declarations, then the names exported by the used units. Own declarations hide imported
   ones, except routines: overloads with the same name from the own unit and every used
-  unit form one overload set (§6.7).
+  unit form one overload set (§6.7). A routine that Pasthon calls by itself for a value
+  (`toString` for `"{x}"`, `iter` for `for`) is also found in the unit of the value's
+  type, used or not (§4.10).
 - Two top-level declarations with the same name in one unit are an error (`E0108`), except
   routines (overloads).
 - `uses X` finds `X.pst` among the standard units first, then in the directory of the file
@@ -606,8 +608,8 @@ operator procedure set(var g: Grid, x, y: Integer, value: Integer)
   in order, with any bounds they need: `operator function equals[T: Equatable](a, b:
   Ring[T]): Boolean`. `Ring[F]` is `Equatable` only if `F` satisfies them.
 - The others are ordinary routines that an operator calls, chosen among the overloads of
-  that name in the operands' units, as for a call: `2 * m` and `m * 2` need a `times`
-  each. `plus`, `minus`, `times` and `divide` take two values, at least one a record of
+  that name in the operands' units, which the operands bring, visible or not (§4.10), as
+  for a call: `2 * m` and `m * 2` need a `times` each. `plus`, `minus`, `times` and `divide` take two values, at least one a record of
   their unit; `negate`, `contains` and `get` take one of its records first, and `set` a
   `var` one. An arithmetic operator on a record means only its routine: `-` is `minus`
   and nothing else.
@@ -818,9 +820,26 @@ type
 - `This` is the type being checked.
 - A trait can require **fields** and **functions**.
 - **Structural satisfaction:** type `X` satisfies trait `Tr` if `X` has every required field
-  (same name and type) and, for every required function, a visible function with that name
-  exists whose first parameter is `X` (or `var X`) and whose remaining signature matches
-  after substituting `This := X`. No `implements` declaration exists.
+  (same name and type) and, for every required function, a function with that name
+  exists, visible or brought by `X` (below), whose first parameter is `X` (or `var X`)
+  and whose remaining signature matches after substituting `This := X`. No `implements`
+  declaration exists.
+- **A type brings its own unit.** Where Pasthon looks for a routine because of a value's
+  type, and not because the code names it, it looks among the routines visible there and
+  also among those that the unit declaring the type exports. That is a function a trait
+  requires when a type is checked against the trait (`Printable`'s `toString`,
+  `Iterator`'s `next`, the members of a bound, §8.2); what the language calls for a value
+  (interpolation and so `write`, §2.8; `iter` and `entries` for `for`, §4.14); and the
+  operator routines (§4.4), which are those of the operands' units only. So a unit that
+  gets a `Path` from `Files.currentDir()` writes `"{p}"` without `uses Paths`. The unit is
+  the one of the type's declaration, behind a `ref` its target's: `List[Path]` brings
+  System, whose `toString` for lists then checks `Path` against `Printable`, which brings
+  Paths. A call by name doesn't change: `toString(p)` needs `toString` visible. The
+  routines found both ways are one set, ranked as a call ranks overloads (§6.7): one
+  without type parameters before a generic one. Two left that fit equally (a visible one
+  and the type's own, as two visible ones) are an error where the trait is checked
+  (`E0421` in a string, `E0700` for a bound, `E0350` for a loop), so a routine in sight
+  never silently differs from the one the type brings.
 - Combined bounds: `[T: Measurable + Named]`.
 - **Generic traits** take type parameters: `Iterator[T]`. In a bound they are applied like
   types: `[T, I: Iterator[T]]`. A type argument used only in a bound (here `T`) is inferred
@@ -836,7 +855,7 @@ and a `List` are `Hashable` if their fields, variants or elements are, so `Optio
 `Pair[Integer, String]` and `List[List[Char]]` can be map keys), or by a record's own
 operator routines `equals`, `compare` and `hash` (§4.4). `Printable` is
 satisfied built-in by primitives (except C types), enums, and subranges, and structurally
-(a visible `toString`) by everything else.
+(a `toString`, visible or brought by the type) by everything else.
 System declares `toString` for `List`, `Map`, `Set` and `BitSet` with Printable items, so
 they print as `[1, 2]`, `[a: 1, b: 2]` (insertion order; `[:]` when empty), `[b, a]`
 (unspecified order) and `[Red, Blue]` (in order of place); items show by their own `toString`, so strings appear without quotes. It
@@ -938,8 +957,8 @@ type
 
 - An iterator is an ordinary record holding its state, plus a `next` function. Satisfaction
   is structural, as for every trait.
-- A type is **iterable** if a visible function `iter(c: C): I` exists where `I` satisfies
-  `Iterator[T]`. Every iterator is iterable as itself.
+- A type is **iterable** if a function `iter(c: C): I`, visible or brought by `C`
+  (§4.10), exists where `I` satisfies `Iterator[T]`. Every iterator is iterable as itself.
 - `for x in e do <body>` means:
   ```pascal
   var it := iter(e)          { or a copy of e, if e is already an Iterator }
@@ -956,9 +975,9 @@ type
   order) are iterated directly by the compiler, without `iter`. `Map`, `Set` and
   `BitSet` have an `iter` in System: a map's yields its keys, a set's its elements.
 - `for k, v in x do` binds the two fields of `Entry[K, V]` items (`key`, `value`): those
-  of `entries(x)` if a visible `entries` takes `x` (`Map`, `SortedMap`), else those
-  `x` gives itself (a `List[Entry[K, V]]`, an iterator of entries). Other items are
-  `E0350`.
+  of `entries(x)` if an `entries`, visible or brought by `x`, takes it (`Map`,
+  `SortedMap`), else those `x` gives itself (a `List[Entry[K, V]]`, an iterator of
+  entries). Other items are `E0350`.
 - **Snapshot semantics.** An iterator holds its own copy of the collection. With
   copy-on-write (§4.6) this is O(1). Mutating the collection inside the loop copies the
   buffer, and the loop keeps iterating the original contents. Iterators never dangle and
@@ -1445,9 +1464,9 @@ A name used in a generic body is resolved in one of two ways:
 
 1. **Bound members are resolved at the instantiation site.** Fields and functions required
    by the bounds of `T` (e.g. `area` from `T: Measurable`) are looked up where the trait is
-   checked, that is where `T` is substituted, with the visibility of that place. This lets a
-   generic in unit `Geometry` call `area` for a `Circle` whose `area` lives in the program
-   that uses `Geometry`.
+   checked, that is where `T` is substituted, with the visibility of that place and the
+   unit the type brings (§4.10). This lets a generic in unit `Geometry` call `area` for a
+   `Circle` whose `area` lives in the program that uses `Geometry`.
 2. **Everything else is resolved at the definition site**, once, when the generic body is
    checked against its bounds. That covers other functions, types, constants, and units
    visible in the generic's own unit. Instantiation never changes their meaning.
