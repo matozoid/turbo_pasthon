@@ -1571,6 +1571,8 @@ Decided one by one:
 3. E0822's seven meanings each get their own code (#237: one meaning a code), reusing an
    existing code where the mistake is the same elsewhere (a value not known when
    compiling is what a `const` gives).
+4. Platform files agree on an enum's members and exported fields (name and type); its
+   private fields may differ, as a record's do.
 
 
 ## Closed
