@@ -444,6 +444,15 @@ Then `Mvt` can read its tiles through it. gRPC is a step after this: it needs HT
 (`Curl` has it), streaming, and the generator writing clients and servers, and belongs
 with #56's services.
 
+Needed now, 2026-12-17, by widgetlink (`~/dev/widgetlink`), whose second implementation,
+in Pasthon, speaks its protocol (`widgetlink-protocol/src/main/proto/protocol.proto`):
+proto3 messages, one enum, `oneof`, `repeated`, `string` and `int32`, no maps or
+imports, each message sent with a varint length in front, as Java's `writeDelimitedTo`
+does. That subset is enough for a first version, and widgetlink's Java side gives bytes
+to test against. The runtime wants `readDelimited`/`writeDelimited` for such streams.
+`protoc` 3.21.12 is installed here. Its package doesn't ship `plugin.proto`, only
+`descriptor.proto`.
+
 ### #143 Lindeboom in Pasthon: the parser generator, written anew
 
 tooling · request · medium priority · reported 2026-12-14, from the user
@@ -907,6 +916,70 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
+
+### #213 Bytes from standard input and to standard output
+
+library · request · reported 2026-12-17, by the user, while porting widgetlink
+
+`IO` reads standard input only as text (`readln`, `read(count)`), and writes only text.
+A program that is given or gives binary data through a pipe has no portable way to
+do it: a `protoc` plugin (#142) reads a protobuf `CodeGeneratorRequest` on stdin and
+writes the response on stdout, and the same goes for a filter of images or archives.
+
+On Linux it works through the device files, which isn't portable (Windows has none):
+
+```pascal
+if open(path("/dev/stdin")) is Ok(f) and readAllBytes(f) is Ok(bytes) then
+    ...
+if create(path("/dev/stdout")) is Ok(out) then
+    _ := writeBytes(out, bytes)
+```
+
+Asked for: standard input, output and error as `ref File` values (`stdin()`, `stdout()`,
+`stderr()` in `Files`?), so that `readAllBytes`, `read` and `writeBytes` work on them
+too. Text written through `IO` and bytes written through `Files` must stay in order.
+
+### #214 `Gtk`: widgets at fixed places
+
+library · request · reported 2026-12-17, by the user, while porting widgetlink
+
+`Gtk` lays widgets out only in rows, columns, scrollers and splits. There is no way to
+put a widget at a given x and y with a given size, as GTK's `GtkFixed` does (with
+`gtk_widget_set_size_request`). Widgetlink's display server places its widgets at
+coordinates that the application sends (its issue 002, a static coordinates layout).
+Without such a container it has to draw every widget itself on a `canvas`, giving up
+GTK's own buttons, entries and their accessibility.
+
+Asked for: `fixed(ui)`, a container, `place(ui, fixed, child, x, y, width, height)`
+and `move` to change both, as GTK has them. When the window is wider or higher, the
+widgets stay where they are.
+
+### #215 `Gtk`: a window or widget can't be destroyed
+
+library · request · reported 2026-12-17, by the user, while porting widgetlink
+
+The only way to get rid of a window is to hide it (`setVisible`). Widgets go only all
+together, with `clear` on their container. A long-running program that opens and closes
+windows keeps every window it ever made: widgetlink's display server opens a window
+whenever an application asks, and closes it when that application asks or leaves.
+
+Asked for: `destroy(ui, widget)` for a window or any widget, with its children: the
+numbers can't be used any more after that, as after `clear`. Closing a window by its
+close button stays a `Quit` event and nothing more, so that the program decides.
+
+### #213 A library for programs that write Pasthon
+
+library · request · reported 2026-12-17, by the user
+
+The generators in tools/ each write code their own way: `Reflect` has its own string
+literals, reads `pst index` with its own types and formats its output with `pst fmt`;
+`UnicodeTables` and `HtmlEntities` each wrap entries into a text block with their own
+loop, write their own header, and leave out the `generated` directive (§5.3), so
+`pst fmt` takes their output for hand-written and nothing tells that it is stale; only
+`Reflect` has `--check`. Decided (the user): a lib unit for writing Pasthon source:
+literals, text blocks, doc comments, the `generated` header naming the tool and its
+sources, writing a file through `pst fmt` or only checking that it is up to date, and
+`pst index`'s JSON read into typed records; the three tools rewritten on it.
 
 ## Closed
 
