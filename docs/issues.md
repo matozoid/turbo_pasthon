@@ -1120,18 +1120,6 @@ enum's field can be a `List[String]` or a `Rgb` record, and a directive can take
 code, against 279 compiler lines, the most of any feature measured; don't grow them ahead
 of a user.
 
-### #227 After the next release: `System`'s file directives declared `directive[unit]`
-
-compiler · request · reported 2026-12-17, while declaring the compiler's directives in `System` (#224)
-
-`linkStatic`, `runPath` and `generated` go on a unit or program only, but `System`
-declares them without kinds: the parser took `type` and `test` as kinds and not the
-keyword `unit`, and the v0.11 seed, which reads this checkout's `System`, still doesn't
-(E0040). So `checkDirectives` in `Typecheck.pst` adds `unit` to their kinds by hand.
-The parser takes `unit` since #224; once a release with that is the seed, `System`
-declares the three `directive[unit]`, that line in `Typecheck.pst` goes, and so does
-the sentence about it in `System`'s comment.
-
 ### #228 `get` means five things
 
 library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
@@ -1433,8 +1421,6 @@ a list's layout, a built-in trait that the compiler decides for a type, §4.10),
 `external "pst"` blocks already are for routines; which of these the v0.11 seed can read
 in `System` now, and which wait for the next release.
 
-## Closed
-
 Also `C`'s `CString`, `Ptr[T]` and `Pointer`, which §3.6 lists as provided too.
 2026-12-17, decided with the user: such a type or trait is declared without a definition
 in an `external "pst"` block, as the compiler's routines are (`export Int64`, `export
@@ -1451,6 +1437,21 @@ Settled with the user, 2026-12-17:
   read as the ordinary structural rule and be wrong for `Integer`.
 - `Integer`, `Real` and `Byte` stay aliases. A program's own `String` or `Done` already
   shadows System's, and still does. SPEC §3.6 points to the declarations.
+
+## Closed
+
+### #227 After the next release: `System`'s file directives declared `directive[unit]`
+
+compiler · request · reported 2026-12-17, while declaring the compiler's directives in `System` (#224)
+
+`linkStatic`, `runPath` and `generated` go on a unit or program only, but `System`
+declares them without kinds: the parser took `type` and `test` as kinds and not the
+keyword `unit`, and the v0.11 seed, which reads this checkout's `System`, still doesn't
+(E0040). So `checkDirectives` in `Typecheck.pst` adds `unit` to their kinds by hand.
+The parser takes `unit` since #224; once a release with that is the seed, `System`
+declares the three `directive[unit]`, that line in `Typecheck.pst` goes, and so does
+the sentence about it in `System`'s comment.
+Done 2026-12-17: `System` declares `linkStatic`, `runPath` and `generated` as `directive[unit]`, and the line in `Typecheck.pst`'s `checkDirectives` that added `unit` to their kinds, and the sentence about it in `System`'s comment, are gone.
 
 ### #229 `SortedMap` can be assigned by index but not read by it
 
