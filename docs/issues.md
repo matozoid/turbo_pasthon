@@ -1555,6 +1555,16 @@ should leave the item out (the filter it reads as), whether `else continue` then
 how `break` there fits (#244 found it unused), and how other languages filter in their
 comprehensions (Haskell's guards, Scala's `for … if …`, Kotlin's `filter`).
 
+### #257 Enums with fields: the implementation's own choices, reviewed
+
+language · request · reported 2026-12-17, by the user, reviewing what #217's
+implementation decided without them
+
+Decided one by one:
+1. A field's value is anything a `const` may be, through the same evaluator, real
+   arithmetic included (the implementation took only a literal for a `Real`); anything
+   else is the error a `const` gives.
+
 ## Closed
 
 ### #247 A character literal where a byte is expected
