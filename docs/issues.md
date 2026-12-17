@@ -1169,6 +1169,8 @@ Decided with the user, 2026-12-17, point by point:
 - A record without fields (`None`, `Done`, an empty variant, a user's `Empty`) is written
   only by its name: `Name()` is an error with a fix removing `()`. A routine without
   parameters still needs `()`.
+- An enum member as a `case` label and in a `BitSet` literal, where its enum is known, is
+  written bare (`Red:`, `[Red, Blue]`); `Color.Red` there is an error with a fix.
 
 ### #235 End markers: unused, and a misspelt one passes silently
 
