@@ -1173,6 +1173,14 @@ subranges and `inc`, but `Color(i)` panics with it in every build; `removeLast` 
 list reports P0001. Direction the study gives: `assert` (kept in release) for the
 preconditions of exported std routines.
 
+The user, 2026-12-17: the choice is per check, by whether its failure tends to show up
+only in release builds. The debug build is there to see that a program is well made; the
+release build should run fast. So a check against a mistake in how the program is written
+stays `requires` (debug only: testing finds it); a check against what the data in use
+brings (a divisor, a size read from input) is `assert`, active in every build. Std's 58
+`requires` are gone through one by one with that test; a `requires` that stays may fail
+otherwise in release, which is still a panic (bounds stay checked), never undefined.
+
 ### #232 A `ref` doesn't satisfy a trait's `var this`
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
