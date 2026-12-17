@@ -1131,6 +1131,11 @@ name and the operator disagree. To decide: a name for the panicking unwrap other
 (it is written 807 times as `.get(`, so the change is mechanical but wide), and whether
 `get(m, k)` and `m[k]` on a map should mean the same.
 
+Decided with the user, 2026-12-17: since #226 `get` is no longer the indexing operator;
+the panicking `get` of `Option` and `Result` becomes `value` (`o.value()`), so `get`
+always means a lookup that may find nothing (`Map`, `SortedMap`, `Weak`). About 1,100
+calls move; System's routine is plain Pasthon, so the seed reads the new name at once.
+
 ### #230 The collections offer uneven routines
 
 library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
