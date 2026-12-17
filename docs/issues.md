@@ -1165,6 +1165,11 @@ language · design · reported 2026-12-17, from the consistency study (an agent'
 - One-line bodies are allowed after a `case` label and `defer`, not after `then` and `do`
   (E0049), with no reason in §7.2.
 
+Decided with the user, 2026-12-17, point by point:
+- A record without fields (`None`, `Done`, an empty variant, a user's `Empty`) is written
+  only by its name: `Name()` is an error with a fix removing `()`. A routine without
+  parameters still needs `()`.
+
 ### #235 End markers: unused, and a misspelt one passes silently
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
