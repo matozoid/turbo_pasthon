@@ -1135,6 +1135,22 @@ declaration's text and cuts parameters out of it by counting brackets. Decided (
 user): the index reports them as fields, `PasthonSource` reads them, and from now on
 every change to what a declaration can say updates the index with it.
 
+### #226 No `operator` marker: an operator routine is known by its name and shape
+
+language · request · reported 2026-12-17, by the user, from the consistency and minimalism studies
+
+§4.4 makes `equals`, `compare`, `hash`, `plus` and the other operator routines count only
+when declared `operator`, and calls one without it ordinary. So forgetting the word gives
+no error and a wrong program: `=` then compares field by field (the consistency study
+ran it). The marker was meant to prevent mistakes; it makes one. And `toString`, `iter`,
+`entries`, `next` and `destroy` are called by the language by name alone. The user:
+`operator` means a symbol (`<`, `=`, `+`), and `destroy` isn't one; drop the marker.
+Decided: a routine with an operator's name in the record's unit, with the shape §4.4
+gives that operator, is that operator, as the other names are. To settle while writing:
+what a routine with an operator's name but another shape is (an ordinary routine, or an
+error), and the steps for the seed (std keeps `operator` until a release that doesn't
+need it, so the compiler accepts the word and ignores it meanwhile, then reports it).
+
 ## Closed
 
 ### #216 A library for programs that write Pasthon
