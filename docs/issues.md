@@ -1177,6 +1177,8 @@ Decided with the user, 2026-12-17, point by point:
 - `wrapper` stays (whether a pattern unwraps is said in the declaration, §4.4). Only a
   wrapper is made positionally; a record with one field names it (`Circle(radius: 1.5)`),
   as it is matched by its whole value.
+- An enum member names its value too (`None(number: 0)`), as #217's one positional field
+  followed the record rule; #254 rethinks the whole of it.
 
 ### #235 End markers: unused, and a misspelt one passes silently
 
@@ -1403,6 +1405,19 @@ compiler provides them undeclared; `Resolve.pst`'s `SystemTypes`, `CTypes` and
 `SystemTraits` go, with `collect`'s fallback, and SPEC §3.6's sentence about it. What
 then tells that a declared name is not one the compiler provides (E0106, now checked
 against those lists) is to settle then.
+
+### #254 Rethink: wrappers and records with one field
+
+language · design · reported 2026-12-17, by the user, while deciding #234
+
+#234 keeps `wrapper` and makes positional construction a wrapper's alone: a record with
+one field, and an enum member with one field (#217), name their value. The user wants the
+whole of it thought through again: what a wrapper is for (`Some`, `Ok`, `Err`, a name for
+one value), whether a record with one field should differ from it at all, whether the
+binding rule of §4.4 (a pattern unwraps a wrapper, never a record, so adding a field
+changes no binding) is the right way to keep that safe, and what other languages do
+(Haskell's `newtype`, Rust's tuple structs, Kotlin's value classes, Scala's case classes).
+71 wrappers exist (the minimalism study's count).
 
 ## Closed
 
