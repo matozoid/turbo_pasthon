@@ -1404,6 +1404,7 @@ language · design · reported 2026-12-17, from the minimalism study (an agent's
 `This` (0), `Real64` (only `Real = Real64`), `UInt8` beside `Byte` (14 against 1,790).
 
 Decided with the user, 2026-12-17, one by one: `defer`'s block form stays.
+`_name` discards go; `_` alone is the discard.
 
 ### #246 Unwrap or leave: an early exit that binds
 
