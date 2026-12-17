@@ -124,7 +124,7 @@ others. The test suite runs with `build/pst run tests/Run.pst`.
 |---|---|
 | `compiler/` | the compiler, in Pasthon: lexer, parser, type checker, x86-64 code generator, ELF writer, formatter, LSP and MCP servers |
 | `std/` | the standard units: `IO`, `Files`, `Paths`, `Env`, `Strings`, `Time`, `Net`, `Terminal`, `Collections` and more |
-| `lib/` | libraries on C: `Cairo`, `Gtk`, `Curl`, `Archive`, `Regex` (PCRE2), and in Pasthon: compression (`Zlib`) and parsers for JSON, TOML, XML and CSV |
+| `lib/` | libraries on C: `Cairo`, `Gtk`, `Curl`, `LibArchive`, `Pcre2` (PCRE2), and in Pasthon: compression (`Zlib`) and parsers for JSON, TOML, XML and CSV |
 | `examples/` | small example programs |
 | `tests/` | the test runner and its cases |
 | `editors/` | the VS Code extension |
