@@ -908,6 +908,19 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
+### #212 `for c in s` allocates for every character
+
+compiler · speed · reported 2026-12-17, from writing `Unicode.displayWidth` (#209)
+
+Going through a `String` with `for c in s` makes an `Option[Char]` for each character,
+on the heap, through the string's iterator: about 160 ns a character for a width
+measurement where 8 to 28 are possible. `Unicode.displayWidth` and its cluster walk
+read the bytes from `toCString(s)` instead, which makes them `unsafe`. Asked for: a
+`for` over a `String` decoded in place, without an iterator or an `Option`, so that
+`displayWidth` can go back to an ordinary loop.
+
+## Closed
+
 ### #211 A unit that wraps a C library is named after it
 
 library · request · reported 2026-12-17, by the user
@@ -923,19 +936,7 @@ whose units are written in Pasthon is named after its unit: `lib/qrencode` becom
 std's `Unicode` rather than to `lib/textwidth`, and lib/utf8proc is gone; its tables
 are std's `UnicodeWidths`, written with `UnicodeData` by tools/UnicodeTables.pst.
 Breaking; the ports adapt.
-
-### #212 `for c in s` allocates for every character
-
-compiler · speed · reported 2026-12-17, from writing `Unicode.displayWidth` (#209)
-
-Going through a `String` with `for c in s` makes an `Option[Char]` for each character,
-on the heap, through the string's iterator: about 160 ns a character for a width
-measurement where 8 to 28 are possible. `Unicode.displayWidth` and its cluster walk
-read the bytes from `toCString(s)` instead, which makes them `unsafe`. Asked for: a
-`for` over a `String` decoded in place, without an iterator or an `Option`, so that
-`displayWidth` can go back to an ordinary loop.
-
-## Closed
+Done 2026-12-17: the units in lib/ that wrap a C library are named after it (`Pcre2`, `Icu`, `Gumbo`, `Md4c`, `LibXml2`, `Gexiv2`, `LibArchive` in lib/libarchive, `LibSecret` in lib/libsecret), and SPEC §14.1 says so; `QrCode` is in lib/qrcode. TextWidth, no longer a wrapper, went into std's `Unicode` (the user's choice), its tables into std/UnicodeWidths.pst, written with std/UnicodeData.pst by one generator, tools/UnicodeTables.pst; lib/utf8proc is gone.
 
 ### #209 `TextWidth` written in Pasthon
 
