@@ -1282,6 +1282,8 @@ Decided with the user, 2026-12-17, point by point:
   §2.5 states the rule.
 - `abs` moves into System beside `min` and `max`. `zone(name)` stays in `Clock`: `Time` is
   pure computation, `Clock` reads the system (its zone database).
+- §2.5 adds: a routine that acquires a resource (a file, a connection, a compiled pattern)
+  is named by the act, as a verb: `open(path)`, `connect(address)`, `compile(pattern)`.
 
 ### #237 The `pst` command's surface
 
