@@ -1275,6 +1275,11 @@ Decided with the user, 2026-12-17, point by point:
   `text(w)` for text and `bytes(w)` for bytes (Xml's `written`, Binary's `toBytes`,
   Streams' `contents`); `Json.field` gives an `Option` as Toml's does; `Json.Member` and
   `Toml.TEntry` → `JsonMember`, `TomlMember`.
+- Conversions: `toX(v)` turns `v` into an `X` (`toString`, `toHex`, `toBytes`); `ofX(…)`
+  makes the unit's type from an `X` (`ofSeconds(90)`, `ofUtf8(bytes)`); `parseX(s)` reads
+  text and can fail. `from…` becomes `of…`, `…Text` and `…Hex` become `to…`, and `as…`
+  goes (`is` reads a variant): `C.fromCBytes`/`bytesFromC` → `ofCBytes`/`toCBytes`.
+  §2.5 states the rule.
 
 ### #237 The `pst` command's surface
 
