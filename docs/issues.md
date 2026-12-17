@@ -1120,44 +1120,6 @@ enum's field can be a `List[String]` or a `Rgb` record, and a directive can take
 code, against 279 compiler lines, the most of any feature measured; don't grow them ahead
 of a user.
 
-### #226 No `operator` marker: an operator routine is known by its name and shape
-
-language · request · reported 2026-12-17, by the user, from the consistency and minimalism studies
-
-§4.4 makes `equals`, `compare`, `hash`, `plus` and the other operator routines count only
-when declared `operator`, and calls one without it ordinary. So forgetting the word gives
-no error and a wrong program: `=` then compares field by field (the consistency study
-ran it). The marker was meant to prevent mistakes; it makes one. And `toString`, `iter`,
-`entries`, `next` and `destroy` are called by the language by name alone. The user:
-`operator` means a symbol (`<`, `=`, `+`), and `destroy` isn't one; drop the marker.
-Decided: a routine with an operator's name in the record's unit, with the shape §4.4
-gives that operator, is that operator, as the other names are. A routine with an
-operator's name in the record's unit but another shape is an error at its declaration,
-saying the shape the operator needs (the user); outside the record's unit the names are
-free. To settle while writing: the steps for the seed (std keeps `operator` until a release that doesn't
-need it, so the compiler accepts the word and ignores it meanwhile, then reports it).
-
-2026-12-17, the consistency study: `unsafe` and `operator` can't be combined in either
-order, and `export unsafe operator function` gives "expected procedure name, found
-'function'"; that goes with the marker. `hash` is an operator routine though no operator
-stands for it.
-
-2026-12-17, decided with the user: `get` and `set` are too general for names that make an
-operator by themselves (`SortedMap`'s `get(m, key): Option[V]` would become `m[k]`, and
-`Curl.get(net, url)` would make `net[url]` download). The indexing routines are named
-`elementAt(c, k)` and `setElementAt(var c, k, v)` (no routine of those names in std, lib,
-the compiler or the ports); and when a record has both, `elementAt`'s result type is
-`setElementAt`'s value type. `get`, `getOr` and Curl's `get` are then ordinary routines.
-`SortedMap` gets `elementAt` giving the value (panicking on a missing key, as `Map`'s
-`m[k]` does), which fixes the read of #229.
-
-The other names stay (the user): `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
-`divide`, `negate`, `contains`. Every unmarked routine of these names in the ports taking a
-record of its unit first means the operator (`contains(extent, point)`; did's
-`GeoExtent.equals`, which `=` ignores today), except three `compare`s of another shape,
-which become errors to rename: did's `BehaviorLasso.compare(graph, node1, node2)`,
-deflower's `Emulator.compare(var mpu, ...)`, lindeboom's `Cases.compare(var r, ...)`.
-
 ### #227 After the next release: `System`'s file directives declared `directive[unit]`
 
 compiler · request · reported 2026-12-17, while declaring the compiler's directives in `System` (#224)
@@ -1180,18 +1142,6 @@ library · design · reported 2026-12-17, from the consistency study (an agent's
 name and the operator disagree. To decide: a name for the panicking unwrap other than `get`
 (it is written 807 times as `.get(`, so the change is mechanical but wide), and whether
 `get(m, k)` and `m[k]` on a map should mean the same.
-
-### #229 `SortedMap` can be assigned by index but not read by it
-
-library · bug · reported 2026-12-17, from the consistency study (an agent's review of the language)
-
-`m["a"] := 1` works on a `SortedMap` (`set`, `std/Collections.pst:320`), `writeln(m["a"])`
-doesn't: its `get` (:358) is a plain function giving `Option`, and the error names the wrong
-type: "parameter 'd' of 'get': expected Deque[T], found SortedMap".
-
-2026-12-17: the message is fixed: an operator stands only for the operator routines of its
-operand's own record, so `m["a"]` is "E0311: SortedMap[String, Integer] can't be indexed: no
-operator function 'get' takes it". Reading by index waits for #226 (`elementAt`).
 
 ### #230 The collections offer uneven routines
 
@@ -1439,7 +1389,86 @@ a declaration (§10.1). As a directive, `symbol("_exit") procedure exitNow(code:
 would be uniform; but it has 721 uses and the seed needs two releases. Only if external
 syntax is reopened.
 
+### #252 After the next release: the word `operator` goes
+
+language · request · reported 2026-12-17, while doing #226
+
+Since #226 an operator routine is known by its name and the record it takes (SPEC §4.4),
+but the v0.11 seed knows one only by the word `operator`, and only `get` and `set` for
+indexing. So the compiler still takes the old form for one release: `opOf` in
+`Typecheck.pst` treats a routine marked `operator` as an operator whatever it takes, maps
+an `operator` `get` and `set` to `elementAt` and `setElementAt`, and keeps the E0730
+messages for an `operator` routine of another name or for another unit's record. The
+seed-built units keep the word: `System`'s `equals` and `hash` for `Map`, `Paths`' for
+`Path`, and `Time`'s operator routines (`Files` uses `Time`), each unit with a comment
+pointing here.
+
+Once a release with #226 is the seed:
+
+- `System`, `Time` and `Paths` drop the word, and their comments about it go.
+- The old form leaves the compiler: the `r.isOperator` branch of `opOf`, the `found =
+  None` cases of `ownOp` and `callOp` and their messages, the E0730 meaning's "until the
+  next release" part (SPEC §16.3 and `Explain.pst`), §4.4's paragraph on it and §16's
+  grammar note; the test case `Records.operators-old-form` and the old-form part of
+  `check.typecheck.Errors.test_own_equality`.
+- Then `operator` before `function` or `procedure` becomes an error with a fix that
+  removes it (a new code), and `Ast`'s `isOperator`, the parser's `atOperator`, `Fmt`'s
+  case for the word, `AstDump`'s flag and `PlatformFiles.routineShape`'s go with it.
+  `pst index`'s `"isOperator"` stays: it says what the rule says.
+
 ## Closed
+
+### #229 `SortedMap` can be assigned by index but not read by it
+
+library · bug · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+`m["a"] := 1` works on a `SortedMap` (`set`, `std/Collections.pst:320`), `writeln(m["a"])`
+doesn't: its `get` (:358) is a plain function giving `Option`, and the error names the wrong
+type: "parameter 'd' of 'get': expected Deque[T], found SortedMap".
+
+2026-12-17: the message is fixed: an operator stands only for the operator routines of its
+operand's own record, so `m["a"]` is "E0311: SortedMap[String, Integer] can't be indexed: no
+operator function 'get' takes it". Reading by index waits for #226 (`elementAt`).
+Done 2026-12-17: `SortedMap` has `elementAt`, so `m[k]` reads the value and panics `P0008` on a missing key, as on a `Map` (#226).
+
+### #226 No `operator` marker: an operator routine is known by its name and shape
+
+language · request · reported 2026-12-17, by the user, from the consistency and minimalism studies
+
+§4.4 makes `equals`, `compare`, `hash`, `plus` and the other operator routines count only
+when declared `operator`, and calls one without it ordinary. So forgetting the word gives
+no error and a wrong program: `=` then compares field by field (the consistency study
+ran it). The marker was meant to prevent mistakes; it makes one. And `toString`, `iter`,
+`entries`, `next` and `destroy` are called by the language by name alone. The user:
+`operator` means a symbol (`<`, `=`, `+`), and `destroy` isn't one; drop the marker.
+Decided: a routine with an operator's name in the record's unit, with the shape §4.4
+gives that operator, is that operator, as the other names are. A routine with an
+operator's name in the record's unit but another shape is an error at its declaration,
+saying the shape the operator needs (the user); outside the record's unit the names are
+free. To settle while writing: the steps for the seed (std keeps `operator` until a release that doesn't
+need it, so the compiler accepts the word and ignores it meanwhile, then reports it).
+
+2026-12-17, the consistency study: `unsafe` and `operator` can't be combined in either
+order, and `export unsafe operator function` gives "expected procedure name, found
+'function'"; that goes with the marker. `hash` is an operator routine though no operator
+stands for it.
+
+2026-12-17, decided with the user: `get` and `set` are too general for names that make an
+operator by themselves (`SortedMap`'s `get(m, key): Option[V]` would become `m[k]`, and
+`Curl.get(net, url)` would make `net[url]` download). The indexing routines are named
+`elementAt(c, k)` and `setElementAt(var c, k, v)` (no routine of those names in std, lib,
+the compiler or the ports); and when a record has both, `elementAt`'s result type is
+`setElementAt`'s value type. `get`, `getOr` and Curl's `get` are then ordinary routines.
+`SortedMap` gets `elementAt` giving the value (panicking on a missing key, as `Map`'s
+`m[k]` does), which fixes the read of #229.
+
+The other names stay (the user): `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
+`divide`, `negate`, `contains`. Every unmarked routine of these names in the ports taking a
+record of its unit first means the operator (`contains(extent, point)`; did's
+`GeoExtent.equals`, which `=` ignores today), except three `compare`s of another shape,
+which become errors to rename: did's `BehaviorLasso.compare(graph, node1, node2)`,
+deflower's `Emulator.compare(var mpu, ...)`, lindeboom's `Cases.compare(var r, ...)`.
+Done 2026-12-17: no marker; a routine named like an operator in a record's unit, taking one of its records where the operator takes it (or a `ref` to one), is that operator and must have its shape (E0730 otherwise, naming the shape). Indexing is `elementAt` and `setElementAt`, of one element type; `get`, `getOr` and `Curl.get` are ordinary. `pst index` gives `isOperator` by the rule and `operator`; hover says which operator. The old form stays for one release for the seed (System, Paths, Time keep `operator`): #252.
 
 ### #251 `pst index`: a C record's fields have no `container`
 

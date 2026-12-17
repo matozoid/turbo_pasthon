@@ -87,11 +87,15 @@ reference; `pst query explain CODE` explains an error code.
 - Enum members are qualified, `Color.Red`, except as `case` labels.
 - Records are built with named fields: `Point(x: 1, y: 2)`.
 - `=` on records compares every field. When that's wrong (a cache field, a circular buffer),
-  give the record `operator function equals(a, b: R): Boolean` in its unit, or `operator
-  function compare(a, b: R): Order` for `<` too, plus `operator procedure hash(var h:
-  Hasher, r: R)`. `+ - * /`, unary `-`, `in` and `c[k]` stand for `operator` routines
-  `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `get` and `set`; no other
-  operator can be given a meaning.
+  give the record `function equals(a, b: R): Boolean` in its unit, or `function compare(a,
+  b: R): Order` for `<` too, plus `procedure hash(var h: Hasher, r: R)`. `+ - * /`, unary
+  `-`, `in`, `c[k]` and `c[k] := v` stand for routines `plus`, `minus`, `times`,
+  `divide`, `negate`, `contains`, `elementAt` and `setElementAt`; no other operator can
+  be given a meaning. There is no keyword: a routine of one of these names in the
+  record's unit that takes the record where the operator does is that operator, and
+  another shape is an error (`E0730`), so name a routine that isn't one otherwise
+  (`compareNodes(g: Graph, a, b: Node)`). Don't write `operator`: it is only still
+  accepted for the compiler's seed.
 - Conversions that keep the value use the type's name, both ways: `Int32(x)` between
   integer types, `Real(i)`, `Integer(c)` and `Char(i)` for code points,
   `Integer(Color.Green)` and `Color(i)` for an enum member's place. From `Real` to

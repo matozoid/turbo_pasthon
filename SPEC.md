@@ -18,7 +18,7 @@ easy for AI tools (and humans) to read, write, and verify.
 The main users are AI coding models; the language should be readable for humans.
 
 1. **One obvious way.** Each construct has a single syntax. The formatter is canonical and unconfigurable.
-2. **Nothing hidden.** No implicit conversions (one exception: injection into a union, §4.7), no exceptions, no null, no macros. Operators are a fixed set; on a record, some of them stand for routines of a fixed name that its unit marks `operator`, so `a + b` is `plus(a, b)` (§4.4). Errors are values.
+2. **Nothing hidden.** No implicit conversions (one exception: injection into a union, §4.7), no exceptions, no null, no macros. Operators are a fixed set; on a record, some of them stand for routines of a fixed name in its unit, so `a + b` is `plus(a, b)` (§4.4). Errors are values.
 3. **Contracts visible.** Function signatures are always fully typed. Mutation is marked with `var`.
 4. **No surprises at runtime.** Overflow, bounds and contract failures panic in debug builds; a release build (`pst release`) wraps overflow and drops contracts, and still checks bounds. No undefined behaviour outside `unsafe`.
 5. **Machine-checkable.** Built-in contracts (`requires`/`ensures`), built-in tests, JSON diagnostics with stable error codes, and `pst query`, LSP and MCP over one front end (§15).
@@ -130,8 +130,8 @@ by the compiler):
   one say what they start from: `ofSeconds(90)`, `ofEpochDay(n)`, `parseInstant(s)`. Not
   `newT`: `new` is the built-in that puts a value behind a `ref` (§11.1).
 - **Reading a part** is named after the part, without `get`: `year(d)`, `text(w)`.
-  A question starts with `is` or `has` (`isSome`, `isLeapYear`). `get` is the operator
-  `c[k]` (§4.4).
+  A question starts with `is` or `has` (`isSome`, `isLeapYear`). `c[k]` is
+  `elementAt(c, k)` (§4.4).
 - **Changed copies and changes in place.** A function that returns a changed copy is named
   by the result, as an adjective or participle (`normalized(path)`, `sorted(xs)`,
   `withExtension(path, ".c")`); a procedure that changes its `var` argument is named by
@@ -579,9 +579,8 @@ type
 **Resource records.** A record whose unit declares `procedure destroy(var r: R)` for it is a
 *resource record*. It exists only behind `ref` (§11.1).
 
-**Operator routines.** A record's unit can give it operators with routines marked
-`operator`. Each operator stands for a routine of a fixed name, and nothing else can be
-given a meaning:
+**Operator routines.** Some operators work on a record through a routine of a fixed name
+in the record's unit. Nothing else can give an operator a meaning:
 
 | Operator | Stands for |
 |---|---|
@@ -590,42 +589,85 @@ given a meaning:
 | `a + b`, `a - b`, `a * b`, `a / b` | `plus(a, b)`, `minus(a, b)`, `times(a, b)`, `divide(a, b)` |
 | `-a` | `negate(a)` |
 | `x in c` | `contains(c, x)` |
-| `c[k]`, `c[i, j]` | `get(c, k)`, `get(c, i, j)` |
-| `c[k] := v` | `set(var c, k, v)` |
+| `c[k]`, `c[i, j]` | `elementAt(c, k)`, `elementAt(c, i, j)` |
+| `c[k] := v` | `setElementAt(var c, k, v)` |
+| a `Map` key's or `Set` element's hash | `hash(var h, x)` |
+
+No keyword marks them, as none marks `destroy`, `toString` or `iter`. A routine is an
+operator routine when it has one of these names, is declared in the unit (or program)
+that declares a record, and takes one of that unit's records, or a `ref` to one, where
+the operator takes its record:
+
+- `equals`, `compare`, `plus`, `minus`, `times` and `divide` as their first or second
+  parameter;
+- `hash` as its second parameter, or as its first when that isn't a `Hasher`;
+- `negate`, `contains`, `elementAt` and `setElementAt` as their first parameter.
+
+An operator routine has its operator's shape, `R` being a record of its unit itself,
+not a `ref`:
+
+| Routine | Shape |
+|---|---|
+| `equals` | `function equals(a, b: R): Boolean` |
+| `compare` | `function compare(a, b: R): Order` |
+| `hash` | `procedure hash(var h: Hasher, x: R)` |
+| `plus`, `minus`, `times`, `divide` | `function plus(a: A, b: B): C`, with `A` or `B` an `R` |
+| `negate` | `function negate(a: R): T` |
+| `contains` | `function contains(c: R, x: T): Boolean` |
+| `elementAt` | `function elementAt(c: R, k: K): T`, with one key or more |
+| `setElementAt` | `procedure setElementAt(var c: R, k: K, value: T)`, with one key or more |
+
+No other parameter is `var` and none has a default. A routine of another shape is an
+error at its declaration that gives the shape (`E0730`): in a unit declaring `Graph`,
+`compare(g: Graph, a, b: Node): Order` takes a `Graph` first, where `compare` takes
+its record, so it is `Graph`'s `<` with three parameters; it needs another name, such
+as `compareNodes`. So is `divide(g: ref Em, ...)` in the unit of `Em`. A routine that
+takes the unit's records only elsewhere is ordinary: `contains(xs: List[Node], n:
+Node)`, or `hash(var h: Hasher, n: Integer)` in System, whose record `Hasher` comes
+first. Outside a record's unit the names are free: another unit's `equals(a, b: Path)`
+is an ordinary function, and `=` on a `Path` doesn't call it.
 
 ```pascal
-operator function equals(a, b: Version): Boolean
-operator function compare(a, b: Version): Order       { Order = (Less, Equal, Greater) }
-operator procedure hash(var h: Hasher, v: Version)     { combine(var h, v.major) ... }
-operator function plus(a, b: Money): Money
-operator function times(a: Money, n: Integer): Money
-operator function get(g: Grid, x, y: Integer): Integer
-operator procedure set(var g: Grid, x, y: Integer, value: Integer)
+function equals(a, b: Version): Boolean
+function compare(a, b: Version): Order       { Order = (Less, Equal, Greater) }
+procedure hash(var h: Hasher, v: Version)     { combine(var h, v.major) ... }
+function plus(a, b: Money): Money
+function times(a: Money, n: Integer): Money
+function elementAt(g: Grid, x, y: Integer): Integer
+procedure setElementAt(var g: Grid, x, y: Integer, value: Integer)
 ```
 
 - `equals`, `compare` and `hash` give a record its own equality, order and hash: for a
-  queue in a circular buffer, or a version with a note that doesn't count. They take the
-  record itself, of their own unit. `=` and `<>` use `equals` also where the record is a
-  field, a list element, a variant or a map key: `=` on a record holding a `Version` uses
-  it for that field.
+  queue in a circular buffer, or a version with a note that doesn't count. `=` and `<>`
+  use `equals` also where the record is a field, a list element, a variant or a map key:
+  `=` on a record holding a `Version` uses it for that field. A record has one of each
+  (`E0730` for a second).
 - `compare` makes the record `Ordered`, so `sort` and `SortedMap` use it. Without an
   `equals`, `compare` is its `=` too; with one, they must agree.
 - A record with its own `=` is `Hashable` only with its own `hash` too, which feeds what
   makes values equal to System's `combine(var h, x)`, for any `Hashable` `x`. Equal
   values must hash alike.
 - A generic record's `equals`, `compare` and `hash` take the record's type parameters,
-  in order, with any bounds they need: `operator function equals[T: Equatable](a, b:
-  Ring[T]): Boolean`. `Ring[F]` is `Equatable` only if `F` satisfies them.
-- The others are ordinary routines that an operator calls, chosen among the overloads of
-  that name in the operands' units, which the operands bring, visible or not (§4.10), as
-  for a call: `2 * m` and `m * 2` need a `times` each. `plus`, `minus`, `times` and `divide` take two values, at least one a record of
-  their unit; `negate`, `contains` and `get` take one of its records first, and `set` a
-  `var` one. An arithmetic operator on a record means only its routine: `-` is `minus`
-  and nothing else.
-- `c[k]` without a `set` can't be assigned or passed as `var`.
-- `operator` on a routine of another name, of the wrong shape, for a record of another
-  unit, or a second `equals`, `compare` or `hash` is an error (`E0730`). A routine named
-  `equals` or `plus` without `operator` is ordinary.
+  in order, with any bounds they need: `function equals[T: Equatable](a, b: Ring[T]):
+  Boolean`. `Ring[F]` is `Equatable` only if `F` satisfies them.
+- The others are routines that an operator calls, and that can be called by name too.
+  An operator chooses among the overloads of the name in the operands' units, which the
+  operands bring, visible or not (§4.10), as for a call: `2 * m` and `m * 2` need a
+  `times` each. An arithmetic operator on a record means only its routine: `-` is
+  `minus` and nothing else.
+- `c[k]` is one element, read or written: when a record has an `elementAt` and a
+  `setElementAt` for the same keys, the one gives the type the other takes (`E0730`
+  otherwise). Without a `setElementAt`, `c[k]` can't be assigned. Unlike a `Map`'s
+  `m[k]`, it isn't a `var` argument.
+
+**Until the next release**, a routine can still be marked `operator` (`operator function
+equals(...)`), as it had to be before: the release the compiler is built with (the seed)
+knows operator routines only by that word, so the standard units the compiler uses keep
+it (System's `Map`, Paths' `Path`, Time's values). A marked routine is an operator
+routine whatever it takes; `operator` on a routine of another name, of the wrong shape
+or for a record of another unit is `E0730`; and a marked `get` and `set` are `elementAt`
+and `setElementAt`.
+After that release the word is an error (#252).
 
 ### 4.5 Arrays, lists, maps, sets
 
@@ -1100,7 +1142,7 @@ let name := "bob"            { immutable binding }
 ### 5.3 Directives
 Directives are typed data on a declaration, checked by the compiler and read by tools,
 generators and the compiler itself. They are written as modifiers: lower case, first on
-the declaration's line, before `export`, `unsafe` and `operator`. The name is
+the declaration's line, before `export` and `unsafe`. The name is
 Pascal's: `forward`, `external` and Free Pascal's hint directives (`deprecated`,
 `platform`) are directives. Java and Kotlin call them annotations; C#, Rust and Delphi
 call them attributes.
@@ -2149,7 +2191,7 @@ test "largest of empty list is None"
 | `Math` | `Pi`, `E`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `exp`, `ln`, `log10`, `log2`, `power(x, y)`, `hypot(x, y)` (libm's, UCRT's on Windows, angles in radians), `abs` (`abs(-0.0)` is `0.0`, as IEEE 754's is), `isNaN`, `isInfinite`, `round(x, decimals)` (a `Real`, rounded as `{x:0:decimals}` writes it: `round(2.675, decimals: 2)` is `2.68`). `sqrt`, `abs`, `isNaN` and `isInfinite`, and `System`'s `min` and `max` of two `Integer`s or `Real`s, are an instruction or two where they are called. The one unit that declares libm: a library or program uses these rather than its own `external "libm.so.6"` |
 | `Paths` | file paths as values: a `Path` is a style (`PathStyle` `Posix` or `Windows`), a root and the names after it. Text becomes a `Path` where it comes in, `path(text)` in the host's style (`hostStyle()`) or `path(text, style)` in another system's (as in an archive), and text again where it goes out, `toString(p)` with the style's own separator (`.` for an empty path; `"{p}"` writes the same). By POSIX's rules `/` separates names and starts an absolute path. By Windows' ("File path formats on Windows systems") `\` and `/` both separate names and `\` is written; a path may start with a drive (`C:`), a UNC share (`\\server\share`) or a device path (`\\?\C:`, `\\.\pipe`, `\\?\UNC\server\share`), then a root `\`; it is absolute with a drive and a root, or on a share (`\x` and `C:x` aren't); and names compare without case, as Windows compares them, in `=`, hashing, `startsWith` and `relativeTo`. Empty names and `.` are left out, except the `.` that starts a relative path (`./prog` is the program in the current directory, `prog` one that a shell or Windows looks for along `PATH`) until `normalized`; `..` stays until `normalized`. The parts: `style`, `root` (as written, empty for a relative path), `names`, `name` (the last, empty for a root), `parent` (a root is its own), `extension` (with its dot; leading dots don't start one, so `.profile` has none), `stem`, `withExtension(p, ext)`, `withName(p, newName)`, `isAbsolute`. Paths from paths: `resolved(base, rest)` (`rest` a `Path`, or a `String` read in `base`'s style; `rest` itself if it is absolute, on Windows also if it names another drive, and on `base`'s drive if it has only a root; a `.` that starts `rest` is dropped), `normalized` (the leading `.` and each `..` with the name before it removed; at the root a `..` stays there), `relativeTo(p, base): Option[Path]` (of one style, both absolute or both relative; `None` across roots, or when the way out of `base` passes a `..`), `startsWith(p, prefix)` (by the names as written). Lexical only: the file system is never looked at, so symbolic links aren't followed (`Files.realPath` does that). Written in Pasthon on `Strings` |
 | `PathSystem` | what `Paths` takes from the target, one file per platform; programs use `Paths`: `HostIsWindows`, true in `PathSystem.windows.pst` |
-| `Collections` | `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `m[k] := v`, `get` (`Option[V]`), `getOr`, `k in m`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n); a two-level B-tree (chunks of up to 128 entries), so `m[k] := v` and `remove` are O(log n + 128); also `first`/`last` entries, `for k in m`, entries `entriesFrom`/`entriesBelow`/`entriesUpTo`/`entriesBetween` (lo ≤ k < hi), and `=` and `hash` by contents. `SortedSet[T: Ordered]`: `sortedSet()`, `add`, `remove`, `in`, `length`, `first`, `last`, `for x in s`, `elementsFrom`/`elementsBelow`/`elementsUpTo`/`elementsBetween`, `toList`, `toString`, `=` and `hash`. On a sorted `List`: `binarySearch(xs, x)` (`Option[Integer]`), `lowerBound`, `upperBound`. Written in Pasthon |
+| `Collections` | `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `m[k]` (`P0008` for a missing key, as on a `Map`), `m[k] := v`, `get` (`Option[V]`), `getOr`, `k in m`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n); a two-level B-tree (chunks of up to 128 entries), so `m[k] := v` and `remove` are O(log n + 128); also `first`/`last` entries, `for k in m`, entries `entriesFrom`/`entriesBelow`/`entriesUpTo`/`entriesBetween` (lo ≤ k < hi), and `=` and `hash` by contents. `SortedSet[T: Ordered]`: `sortedSet()`, `add`, `remove`, `in`, `length`, `first`, `last`, `for x in s`, `elementsFrom`/`elementsBelow`/`elementsUpTo`/`elementsBetween`, `toList`, `toString`, `=` and `hash`. On a sorted `List`: `binarySearch(xs, x)` (`Option[Integer]`), `lowerBound`, `upperBound`. Written in Pasthon |
 | `Random` | pseudo-random numbers from a `Generator` value (xoshiro256**, seeded through SplitMix64; not cryptographic): `generator(seed)` (the same seed gives the same numbers), `generator()` (seeded from `getrandom`), `random(var g, n)` (0 to `n` - 1, unbiased), `random(var g)` (a `Real` from 0 up to 1), `nextBits(var g)` (a `UInt64`), `randomFrom(var g, xs)`, `shuffle(var g, var xs)`; `randomBytes(count)`, straight from `getrandom`, for secrets. Written in Pasthon |
 | `Threads` | reserved for §11.2; not in v0.1 |
 | `C` | C interop types, `toCString`, `fromCString`, `fromCBytes`, `bytesFromC`, `isNull`, `addr`, `cast`, and `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p): ref T`, to give a box to C as a callback's user data and have it back in the callback (the pointer doesn't count as a reference: the program keeps the box as long as C may call with it) |
@@ -2429,7 +2471,8 @@ its document again and looks up the name at the position, or the name just befor
   parameter takes it (UFCS, §6.6). Elsewhere it offers the locals declared earlier in the
   same routine (or main body), the document's top-level names, the units it uses and their
   exports, and keywords. Only names starting with the word before the position are
-  offered, each with its hover's first line as detail. When the text doesn't parse, the
+  offered, each with its hover's first line as detail. Hover on an operator routine
+  (§4.4) says which operator it is. When the text doesn't parse, the
   receiver is looked up in the text without the `.` and the word, and then in the text
   with the receiver alone on its line.
 - Hover shows a routine's signature, the first line of a type, constant or field
@@ -2543,8 +2586,11 @@ default, a value) is given as written:
   `"isConst"` (a `const record`, §11.1) and `"isExternal"` (a C record, declared in an
   `external` block, §10.5); and `"typeParams"`, each with its `"name"` and the
   `"bounds"` written after it;
-- a routine (`"kind"` is `"function"` or `"procedure"`): `"isUnsafe"`, `"isOperator"`,
-  `"isExternal"`, `"typeParams"`, `"params"` and, of a function, `"result"`. One that is
+- a routine (`"kind"` is `"function"` or `"procedure"`): `"isUnsafe"`, `"isOperator"`
+  (whether it is an operator routine, by §4.4's rule, with or without the word
+  `operator`) and then, for one, `"operator"`, its operator as §4.4's table writes it
+  (`"a = b"`, `"a < b"`, `"hash"`, `"a + b"`, `"-a"`, `"x in c"`, `"c[k]"`, `"c[k] :=
+  v"`), `"isExternal"`, `"typeParams"`, `"params"` and, of a function, `"result"`. One that is
   not external also has `"requires"` and `"ensures"`, its contracts' expressions (§6.5);
   an external one has `"cName"`, the C symbol of `name "symbol"` when it is given, and
   `"libraries"`, its block's library for each target that has one (`{"linux":
@@ -2789,7 +2835,7 @@ typeArgs    = "[" (typeExpr | constExpr) { "," (typeExpr | constExpr) } "]" ;
 
 constSect   = "const" NEWLINE INDENT { { directive } ["export"] IDENT "=" expr NEWLINE } DEDENT ;
 
-routine     = ["export"] ["unsafe" | "operator"] signature routineBody ;  (* operator: a word *)
+routine     = ["export"] ["unsafe" | "operator"] signature routineBody ;  (* operator: a word, until the next release (§4.4) *)
 signature   = ("function" | "procedure") IDENT [typeParams]
               "(" [param { "," param }] ")" [":" typeExpr] ;
 param       = { directive } ["var" | "const"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
@@ -2935,7 +2981,7 @@ already has a lexical error are not reported.
 | `E0700` | type argument doesn't satisfy a bound, or isn't a valid `BitSet` element |
 | `E0710` | operation on a type parameter that its bounds don't provide |
 | `E0720` | generic instances nest more than 64 deep (§8) |
-| `E0730` | an `operator` routine with another name or the wrong shape, for a record of another unit, or a record's second `equals`, `compare` or `hash` (§4.4) |
+| `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape, a record's second `equals`, `compare` or `hash`, an `elementAt` and a `setElementAt` of different element types, or, until the next release, an `operator` routine of another name, of the wrong shape or for a record of another unit (§4.4) |
 | `E0801` | `if` without `else` in a `for` expression (§9.4) |
 | `E0802` | `if` / `case` expression branches of different types |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |
