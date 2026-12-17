@@ -1256,6 +1256,8 @@ Decided with the user, 2026-12-17, point by point:
   → `Milliseconds`/`Nanoseconds`, `wsRecv` → `wsReceive`, `queryParams` →
   `queryParameters`, `writeErr` → `writeError`, argument names `sub`, `pred`, `ext` →
   `part`, `predicate`, `extension`. Kept: `stdin`/`stdout`/`stderr`, `FileInfo`, `Ptr[T]`.
+- Acronyms stay written as words (§2.5 unchanged; all caps was considered and turned
+  down): `Math.isNaN` → `isNan`, `NormalForm` → `(Nfc, Nfd, Nfkc, Nfkd)`.
 
 ### #237 The `pst` command's surface
 
