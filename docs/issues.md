@@ -1187,6 +1187,10 @@ Decided with the user, 2026-12-17, point by point:
   `this` routines. did may break (the user: no problem; 2,331 dot calls).
 - `inc`/`dec` and `x := x + 1` both stay, without a warning (`inc` also moves enums and
   `Char`).
+- One-line bodies: after `if … then`, `else`, `else if … then`, `while … do` and `for … do`
+  too, as after a `case` label and `defer`: one simple statement (a call, an assignment,
+  `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
+  `test` and routine bodies keep theirs below. E0049 shrinks to those.
 
 ### #235 End markers: unused, and a misspelt one passes silently
 
