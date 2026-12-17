@@ -1,36 +1,17 @@
 unit QrCode
 
-{ QR codes made by libqrencode (`libqrencode.so.4`): `encode` a text or bytes at an
-  error-correction `Level` into a `Code`, the smallest version (1 to 40) that holds
-  them, as a square of modules (`true` is dark); `toText` draws it for a terminal.
-  libqrencode's own result is copied and freed at once, so a `Code` is an ordinary
-  value. To draw one as an image, fill a square per dark module with `Cairo`, with a
-  quiet zone of 4 light modules around the code. Reading QR codes is not here. }
+{ QR codes as ISO/IEC 18004 specifies them, written in Pasthon: `encode` a text or bytes
+  at an error-correction `Level` into a `Code`, the smallest version (1 to 40) that holds
+  them, as a square of modules (`true` is dark); `toText` draws it for a terminal. A
+  text is split into numeric, alphanumeric and byte segments, whichever give the
+  shortest bit stream; bytes are one byte segment. Kanji mode, ECI, structured append
+  and Micro QR are not here, nor is reading QR codes. To draw a code as an image, fill a
+  square per dark module with `Cairo`, with a quiet zone of 4 light modules around the
+  code.
 
-uses C, LibC, Strings
+  The sections and tables named below are those of ISO/IEC 18004:2015. }
 
-external "libqrencode.so.4"
-    type
-        { libqrencode's `QRcode`: `data` holds `width` * `width` bytes, row by row,
-          bit 0 of each set for a dark module. }
-        QRcode = record
-            version: CInt
-            width: CInt
-            data: Ptr[Byte]
-    function qrEncodeString(
-        str: CString,
-        version: CInt,
-        level: CInt,
-        hint: CInt,
-        caseSensitive: CInt,
-    ): Ptr[QRcode] name "QRcode_encodeString"
-    function qrEncodeData(
-        size: CInt,
-        const data: Ptr[Byte],
-        version: CInt,
-        level: CInt,
-    ): Ptr[QRcode] name "QRcode_encodeData"
-    procedure qrFree(code: Ptr[QRcode]) name "QRcode_free"
+uses Strings
 
 type
     { How much of a code can be damaged and still be read: about 7% (`L`), 15% (`M`),
@@ -45,67 +26,748 @@ type
         export width: Integer
         export modules: List[List[Boolean]]
 
+    { The modes of §7.4 used here: digits, the 45 characters of Table 5, and any byte. }
+    Mode = (Numeric, Alphanumeric, EightBit)
+
+    { A run of the data in one mode: `count` bytes from `start`. }
+    Segment = record
+        mode: Mode
+        start: Integer
+        count: Integer
+
+    { Bits being written: `length` of them, in `bytes` from the most significant bit,
+      the last byte filled with zeros. }
+    Stream = record
+        bytes: List[Integer]
+        length: Integer
+
+    { The segments a text is split into, and the bits they take. }
+    Split = record
+        segments: List[Segment]
+        bits: Integer
+
+    { A symbol's modules as bits: see `packed`. }
+    Bits = record
+        width: Integer
+        words: Integer
+        rows: List[UInt64]
+        columns: List[UInt64]
+
+    { A symbol being built: `dark` and `reserved` (a function pattern or format or
+      version information, which holds no data and isn't masked) for each module, row
+      by row. }
+    Matrix = record
+        width: Integer
+        dark: List[Boolean]
+        reserved: List[Boolean]
+
 const
-    { libqrencode's `QR_MODE_8`: characters that aren't digits or letters as they are,
-      so UTF-8 text stays UTF-8. }
-    Mode8 = CInt(2)
-    { C's `ERANGE`, which libqrencode sets when the data doesn't fit. }
-    ERange = CInt(34)
-    { Light modules drawn around a code, as QR codes require. }
+    { Light modules drawn around a code, as QR codes require (§6.3.8). }
     QuietZone = 4
 
-{ The code libqrencode made at `p` as a `Code`, or its error when `p` is null; `p` is
-  freed. }
-unsafe function result(p: Ptr[QRcode], level: Level): Result[Code, String]
-    if isNull(p) then
-        let code := deref(errnoLocation())
-        if code = ERange then
-            return Err("the data doesn't fit in a QR code at level {level}")
-        if code = 0 then
-            return Err("libqrencode couldn't encode the data")
-        return Err(fromCString(strerror(code)))
-    let width := Integer(deref(p).width)
-    let data := deref(p).data
-    var modules: List[List[Boolean]] := []
-    for y := 0 to width - 1 do
-        var row: List[Boolean] := []
-        for x := 0 to width - 1 do
-            add(var row, (deref(data + (y * width + x)) and 1) = 1)
-        add(var modules, row)
-    let version := Integer(deref(p).version)
-    qrFree(p)
-    return Ok(Code(version: version, width: width, modules: modules))
+    { Table 9: the error correction codewords of each block, by level (`L`, `M`, `Q`,
+      `H`) and version (1 to 40; place 0 is unused). }
+    EccPerBlock = [
+        [
+            0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28,
+            30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+        ],
+        [
+            0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28,
+            28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+        ],
+        [
+            0, 13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28,
+            30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+        ],
+        [
+            0, 17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30,
+            30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+        ],
+    ]
 
-{ `text` as a QR code at `level`, in the smallest version that holds it. Runs of digits
-  and of upper-case letters are packed tighter; the rest is kept as UTF-8. An `Err`
-  when the text is empty or too long for any version, or when libqrencode fails (its
-  `errno` message). }
-export unsafe function encode(text: String, level: Level): Result[Code, String]
-    if find(text, sub: "\0").isSome() then
-        return encode(bytes(text), level)
-    deref(errnoLocation()) := 0
-    let p := qrEncodeString(
-        toCString(text),
-        version: 0,
-        level: CInt(Integer(level)),
-        hint: Mode8,
-        caseSensitive: 1,
-    )
-    return result(p, level)
+    { Table 9: the number of error correction blocks, by level and version. }
+    Blocks = [
+        [
+            0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17,
+            18, 19, 19, 20, 21, 22, 24, 25,
+        ],
+        [
+            0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29,
+            31, 33, 35, 37, 38, 40, 43, 45, 47, 49,
+        ],
+        [
+            0, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38,
+            40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68,
+        ],
+        [
+            0, 1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45,
+            48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81,
+        ],
+    ]
 
-{ `data` as a QR code of 8-bit data at `level`, in the smallest version that holds
-  it. An `Err` when the data is empty or too long for any version, or when
-  libqrencode fails (its `errno` message). }
-export unsafe function encode(data: List[Byte], level: Level): Result[Code, String]
+    { The bits of the character count indicator (Table 3), by mode and by the versions
+      1 to 9, 10 to 26 and 27 to 40. }
+    CountBits = [[10, 12, 14], [9, 11, 13], [8, 16, 16]]
+
+    { The first and last version of each of those groups. }
+    GroupFirst = [1, 10, 27]
+    GroupLast = [9, 26, 40]
+
+    { The 2-bit error correction level of the format information (Table 12), by level. }
+    LevelBits = [1, 0, 3, 2]
+
+    { Points of the penalty rules (§7.8.3, Table 11): N1 for a run of 5 modules of one
+      colour, N2 for a block of 2 by 2, N3 for a finder-like pattern, N4 for each 5%
+      the dark modules are off from half. }
+    N1 = 3
+    N2 = 3
+    N3 = 40
+    N4 = 10
+
+    { The states of `split`: numeric with 1, 2 or 0 digits over, alphanumeric with 1 or
+      0, and byte. }
+    States = 6
+
+    { Larger than any bit count. }
+    Unreachable = 1000000000
+
+    { GF(256) with the prime polynomial x^8 + x^4 + x^3 + x^2 + 1 (§7.5.2): `Exp[i]` is
+      2^i, for i from 0 to 509, so a sum of two logarithms needs no `mod 255`; `Log[x]`
+      is the logarithm of x from 1 to 255. }
+    Exp = powers()
+    Log = logarithms(Exp)
+
+{ The powers of 2 in GF(256), twice over. }
+function powers(): List[Integer]
+    var result: List[Integer] := []
+    var x := 1
+    for i := 0 to 509 do
+        add(var result, x)
+        x := x shl 1
+        if x >= 256 then
+            x := x xor $11D
+    return result
+
+{ Each byte's logarithm in GF(256), by `exp`; place 0 is unused. }
+function logarithms(exp: List[Integer]): List[Integer]
+    var result := for i := 0 to 255 do 0
+    for i := 0 to 254 do
+        result[exp[i]] := i
+    return result
+
+{ The product of `a` and `b` in GF(256). }
+function multiply(a, b: Integer): Integer
+    if a = 0 or b = 0 then
+        return 0
+    return Exp[Log[a] + Log[b]]
+
+{ The number of codewords of version `v`: its modules less the function patterns and
+  the format and version information, in whole bytes (Table 1). }
+function totalCodewords(v: Integer): Integer
+    var modules := (16 * v + 128) * v + 64
+    if v >= 2 then
+        let a := v div 7 + 2
+        dec(var modules, (25 * a - 10) * a - 55)
+        if v >= 7 then
+            dec(var modules, 36)
+    return modules div 8
+
+{ The data codewords of version `v` at `level` (Table 7). }
+function dataCodewords(v: Integer, level: Level): Integer
+    let l := Integer(level)
+    return totalCodewords(v) - EccPerBlock[l][v] * Blocks[l][v]
+
+{ The value of byte `b` in alphanumeric mode (Table 5), or -1 when it has none. }
+function alphanumeric(b: Integer): Integer
+    if b >= 48 and b <= 57 then
+        return b - 48
+    if b >= 65 and b <= 90 then
+        return b - 55
+    return case b of
+        32: 36
+        36: 37
+        37: 38
+        42: 39
+        43: 40
+        45: 41
+        46: 42
+        47: 43
+        58: 44
+        else: -1
+
+{ The segments of `data` with the fewest bits for the versions of `group` (0 for 1 to
+  9, 1 for 10 to 26, 2 for 27 to 40), and that number of bits (§7.4, Annex J). Any byte
+  can be in a byte segment, the 45 characters of Table 5 in an alphanumeric one and
+  digits in a numeric one; each segment costs a mode indicator of 4 bits and a
+  character count of `CountBits[mode][group]` bits, and its data grows per character:
+  a numeric one by 4, 3, 3 bits for each group of 3 digits (10 bits), an alphanumeric
+  one by 6, 5 for each pair (11 bits), a byte one by 8. Every split is tried, one byte
+  at a time: after each byte, the fewest bits to end in each state, a mode with the
+  segment's length so far modulo 3 for numeric and 2 for alphanumeric (which fixes the
+  next byte's bits). The states are numbered: 0, 1 and 2 numeric with 1, 2 and 0 digits
+  over, 3 and 4 alphanumeric with 1 and 0, and 5 byte. Of two splits with as many bits,
+  the one that keeps a segment going is taken. }
+function split(data: List[Byte], group: Integer): Split
     let n := length(data)
-    let buffer := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
-    assert not isNull(buffer), "out of memory"
+    let newNumeric := 4 + CountBits[0][group] + 4
+    let newAlphanumeric := 4 + CountBits[1][group] + 6
+    let newByte := 4 + CountBits[2][group] + 8
+    { `cost[i * States + s]`: the fewest bits for the first `i` bytes, ending in state
+      `s`; `fresh` whether the last byte started its segment then; `best[i]` the
+      cheapest state after `i` bytes }
+    var cost := for i := 0 to (n + 1) * States - 1 do Unreachable
+    var fresh := for i := 0 to (n + 1) * States - 1 do false
+    var best := for i := 0 to n do 0
+    var least := 0
     for i := 0 to n - 1 do
-        deref(buffer + i) := data[i]
-    deref(errnoLocation()) := 0
-    let p := qrEncodeData(CInt(n), buffer, version: 0, level: CInt(Integer(level)))
-    free(cast[Pointer](buffer))
-    return result(p, level)
+        let b := Integer(data[i])
+        let here := i * States
+        let next := here + States
+        if b >= 48 and b <= 57 then
+            let started := least + newNumeric
+            let continued := cost[here + 2] + 4
+            if continued <= started then
+                cost[next] := continued
+            else
+                cost[next] := started
+                fresh[next] := true
+            cost[next + 1] := cost[here] + 3
+            cost[next + 2] := cost[here + 1] + 3
+        if alphanumeric(b) >= 0 then
+            let started := least + newAlphanumeric
+            let continued := cost[here + 4] + 6
+            if continued <= started then
+                cost[next + 3] := continued
+            else
+                cost[next + 3] := started
+                fresh[next + 3] := true
+            cost[next + 4] := cost[here + 3] + 5
+        let started := least + newByte
+        let continued := cost[here + 5] + 8
+        if continued <= started then
+            cost[next + 5] := continued
+        else
+            cost[next + 5] := started
+            fresh[next + 5] := true
+        var cheapest := 0
+        for s := 1 to States - 1 do
+            if cost[next + s] < cost[next + cheapest] then
+                cheapest := s
+        best[i + 1] := cheapest
+        least := cost[next + cheapest]
+    { back from the cheapest end to the start }
+    var reversed: List[Segment] := []
+    var state := best[n]
+    var i := n
+    var count := 0
+    while i > 0 do
+        inc(var count)
+        let mode := if state < 3 then Mode.Numeric else if state < 5 then Mode.Alphanumeric else Mode.EightBit
+        if fresh[i * States + state] then
+            add(var reversed, Segment(mode: mode, start: i - 1, count: count))
+            count := 0
+            state := best[i - 1]
+        else
+            { the state before, in the same mode }
+            state := case state of
+                0: 2
+                1: 0
+                2: 1
+                3: 4
+                4: 3
+                else: 5
+        dec(var i)
+    let segments := for k := length(reversed) - 1 downto 0 do reversed[k]
+    return Split(segments: segments, bits: least)
+
+{ Appends the `count` low bits of `value` to `s`, the highest first. }
+procedure put(var s: Stream, value, count: Integer)
+    for i := count - 1 downto 0 do
+        if s.length mod 8 = 0 then
+            add(var s.bytes, 0)
+        if ((value shr i) and 1) = 1 then
+            let at := s.length div 8
+            s.bytes[at] := s.bytes[at] or (128 shr (s.length mod 8))
+        inc(var s.length)
+
+{ The data codewords of version `v` at `level` for `segments` of `data` (§7.4): each
+  segment's mode indicator, character count and data, then the terminator, zeros to a
+  whole byte, and the pad codewords 11101100 and 00010001 in turn. }
+function dataStream(
+    data: List[Byte],
+    segments: List[Segment],
+    v: Integer,
+    level: Level,
+): List[Integer]
+    let group := if v <= 9 then 0 else if v <= 26 then 1 else 2
+    var bits := Stream(bytes: [], length: 0)
+    for g in segments do
+        put(var bits, [1, 2, 4][Integer(g.mode)], count: 4)
+        put(var bits, g.count, count: CountBits[Integer(g.mode)][group])
+        let last := g.start + g.count
+        var i := g.start
+        case g.mode of
+            Numeric:
+                while i < last do
+                    let k := min(3, last - i)
+                    var value := 0
+                    for j := i to i + k - 1 do
+                        value := value * 10 + Integer(data[j]) - 48
+                    put(var bits, value, count: 3 * k + 1)
+                    inc(var i, k)
+            Alphanumeric:
+                while i + 1 < last do
+                    put(var bits, alphanumeric(Integer(data[i])) * 45 + alphanumeric(Integer(data[i + 1])), count: 11)
+                    inc(var i, 2)
+                if i < last then
+                    put(var bits, alphanumeric(Integer(data[i])), count: 6)
+            EightBit:
+                for j := i to last - 1 do
+                    put(var bits, Integer(data[j]), count: 8)
+    let capacity := 8 * dataCodewords(v, level)
+    put(var bits, 0, count: min(4, capacity - bits.length))
+    var codewords := bits.bytes
+    var pad := $EC
+    while length(codewords) < capacity div 8 do
+        add(var codewords, pad)
+        pad := pad xor $EC xor $11
+    return codewords
+
+{ The generator polynomial of `degree` error correction codewords (Annex A): the
+  product of (x - 2^i) for i from 0 to `degree` - 1, its coefficients from the
+  highest power down. }
+function generator(degree: Integer): List[Integer]
+    var g: List[Integer] := [1]
+    for i := 0 to degree - 1 do
+        var next := for j := 0 to i + 1 do 0
+        for j := 0 to i do
+            next[j] := next[j] xor g[j]
+            next[j + 1] := next[j + 1] xor multiply(g[j], Exp[i])
+        g := next
+    return g
+
+{ The error correction codewords of `block`: the remainder of its polynomial times
+  x^degree divided by the generator `g` (§7.5.2), worked out by the logarithms of `g`'s
+  coefficients. }
+function remainder(block: List[Integer], g: List[Integer]): List[Integer]
+    let exp := Exp
+    let log := Log
+    let degree := length(g) - 1
+    let logG := for c in g do log[c]
+    var r := for i := 0 to degree - 1 do 0
+    for b in block do
+        let factor := b xor r[0]
+        if factor = 0 then
+            for k := 0 to degree - 2 do
+                r[k] := r[k + 1]
+            r[degree - 1] := 0
+        else
+            let l := log[factor]
+            for k := 0 to degree - 2 do
+                r[k] := r[k + 1] xor exp[logG[k + 1] + l]
+            r[degree - 1] := exp[logG[degree] + l]
+    return r
+
+{ The final sequence of codewords (§7.6): `data` cut into the blocks of Table 9, those
+  with fewer data codewords first, each with its error correction codewords; then the
+  data codewords taken a column at a time across the blocks, and then the error
+  correction codewords so. }
+function interleaved(data: List[Integer], v: Integer, level: Level): List[Integer]
+    let l := Integer(level)
+    let count := Blocks[l][v]
+    let ecc := EccPerBlock[l][v]
+    let total := totalCodewords(v)
+    let short := count - total mod count
+    let shortData := total div count - ecc
+    let g := generator(ecc)
+    var blocks: List[List[Integer]] := []
+    var corrections: List[List[Integer]] := []
+    var at := 0
+    for b := 0 to count - 1 do
+        let size := if b < short then shortData else shortData + 1
+        let block := for i := at to at + size - 1 do data[i]
+        inc(var at, size)
+        add(var corrections, remainder(block, g: g))
+        add(var blocks, block)
+    var result: List[Integer] := []
+    for i := 0 to shortData do
+        for b := 0 to count - 1 do
+            if i < length(blocks[b]) then
+                add(var result, blocks[b][i])
+    for i := 0 to ecc - 1 do
+        for b := 0 to count - 1 do
+            add(var result, corrections[b][i])
+    return result
+
+{ Sets the module at column `x`, row `y` of `m` and reserves it for a function pattern. }
+procedure fix(var m: Matrix, x, y: Integer, dark: Boolean)
+    m.dark[y * m.width + x] := dark
+    m.reserved[y * m.width + x] := true
+
+{ The centres of the alignment patterns of version `v` on either axis (Annex E): none in
+  version 1; else 6, the last at width - 7, and as many evenly spaced (by an even step)
+  between as the version needs. }
+function alignmentCentres(v: Integer): List[Integer]
+    if v = 1 then
+        return []
+    let n := v div 7 + 2
+    let step := if v = 32 then 26 else (v * 4 + n * 2 + 1) div (n * 2 - 2) * 2
+    var result := [6]
+    for i := n - 2 downto 0 do
+        add(var result, 17 + 4 * v - 7 - i * step)
+    return result
+
+{ The 15 bits of the format information (§7.9): the level's 2 bits and the mask's 3,
+  the BCH (15, 5) code of them by the generator x^10 + x^8 + x^5 + x^4 + x^2 + x + 1,
+  and the mask 101010000010010 over all. }
+function formatBits(level: Level, mask: Integer): Integer
+    let data := LevelBits[Integer(level)] shl 3 or mask
+    var r := data
+    for i := 1 to 10 do
+        r := r shl 1 xor (r shr 9) * $537
+    return (data shl 10 or r) xor $5412
+
+{ Where the format information goes in a symbol `width` modules wide (Figure 25), twice:
+  for bit `i` (0 the least significant) the column and row of its module around the
+  top-left finder pattern, then of the one split between the other two. }
+function formatPlaces(width: Integer): List[Array[Integer, 4]]
+    var result: List[Array[Integer, 4]] := []
+    for i := 0 to 14 do
+        var place: Array[Integer, 4] := filled(8)
+        if i < 6 then
+            place[1] := i
+        else if i < 8 then
+            place[1] := i + 1
+        else if i = 8 then
+            place[0] := 7
+        else
+            place[0] := 14 - i
+        if i < 8 then
+            place[2] := width - 1 - i
+        else
+            place[3] := width - 15 + i
+        add(var result, place)
+    return result
+
+{ Places the format information `bits` in `m`, and the dark module beside the
+  bottom-left finder pattern. }
+procedure placeFormat(var m: Matrix, bits: Integer)
+    let places := formatPlaces(m.width)
+    for i := 0 to 14 do
+        let dark := ((bits shr i) and 1) = 1
+        fix(var m, x: places[i][0], y: places[i][1], dark: dark)
+        fix(var m, x: places[i][2], y: places[i][3], dark: dark)
+    fix(var m, x: 8, y: m.width - 8, dark: true)
+
+{ Places the version information of version `v` (7 and up) in `m` (§7.10): the 6 bits
+  of the version and their BCH (18, 6) code by the generator x^12 + x^11 + x^10 + x^9 +
+  x^8 + x^5 + x^2 + 1, in a block of 6 by 3 above the bottom-left finder pattern and its
+  transpose left of the top-right one. }
+procedure placeVersion(var m: Matrix, v: Integer)
+    var r := v
+    for i := 1 to 12 do
+        r := r shl 1 xor (r shr 11) * $1F25
+    let bits := v shl 12 or r
+    for i := 0 to 17 do
+        let dark := ((bits shr i) and 1) = 1
+        let a := m.width - 11 + i mod 3
+        let b := i div 3
+        fix(var m, x: a, y: b, dark: dark)
+        fix(var m, x: b, y: a, dark: dark)
+
+{ The function patterns of version `v` (§6.3): the finder patterns in three corners
+  with their light separators, the timing patterns along row and column 6, the
+  alignment patterns, and the places of the format and version information. }
+function functionPatterns(v: Integer): Matrix
+    let w := 17 + 4 * v
+    var m := Matrix(
+        width: w,
+        dark: for i := 0 to w * w - 1 do false,
+        reserved: for i := 0 to w * w - 1 do false,
+    )
+    for i := 0 to w - 1 do
+        fix(var m, x: 6, y: i, dark: i mod 2 = 0)
+        fix(var m, x: i, y: 6, dark: i mod 2 = 0)
+    for centre in [[3, 3], [w - 4, 3], [3, w - 4]] do
+        for dy := -4 to 4 do
+            for dx := -4 to 4 do
+                let x := centre[0] + dx
+                let y := centre[1] + dy
+                if x >= 0 and x < w and y >= 0 and y < w then
+                    let ring := max(abs(dx), abs(dy))
+                    fix(var m, x: x, y: y, dark: ring <> 2 and ring <> 4)
+    let centres := alignmentCentres(v)
+    let last := length(centres) - 1
+    for i := 0 to last do
+        for j := 0 to last do
+            { not where a finder pattern is }
+            if (i = 0 and j = 0) or (i = 0 and j = last) or (i = last and j = 0) then
+                continue
+            for dy := -2 to 2 do
+                for dx := -2 to 2 do
+                    fix(var m, x: centres[i] + dx, y: centres[j] + dy, dark: max(abs(dx), abs(dy)) <> 1)
+    placeFormat(var m, bits: 0)
+    if v >= 7 then
+        placeVersion(var m, v)
+    return m
+
+{ The absolute value of `x`. }
+function abs(x: Integer): Integer
+    return if x < 0 then -x else x
+
+{ Places `codewords` in the modules `m` leaves free (§7.7.3): two columns at a time from
+  the right, up and down in turn, skipping the vertical timing pattern; in each row the
+  right module first, each codeword from its most significant bit. Modules left over
+  (the remainder bits) are light. }
+procedure placeData(var m: Matrix, codewords: List[Integer])
+    let w := m.width
+    let total := 8 * length(codewords)
+    var bit := 0
+    var right := w - 1
+    while right >= 1 do
+        if right = 6 then
+            right := 5
+        let upward := ((right + 1) and 2) = 0
+        for k := 0 to w - 1 do
+            let y := if upward then w - 1 - k else k
+            for j := 0 to 1 do
+                let at := y * w + right - j
+                if not m.reserved[at] and bit < total then
+                    m.dark[at] := ((codewords[bit div 8] shr (7 - bit mod 8)) and 1) = 1
+                    inc(var bit)
+        dec(var right, 2)
+
+{ Whether mask `mask` darkens or lightens the module in row `i`, column `j` (Table 10). }
+function masked(mask, i, j: Integer): Boolean
+    return case mask of
+        0: (i + j) mod 2 = 0
+        1: i mod 2 = 0
+        2: j mod 3 = 0
+        3: (i + j) mod 3 = 0
+        4: (i div 2 + j div 3) mod 2 = 0
+        5: i * j mod 2 + i * j mod 3 = 0
+        6: (i * j mod 2 + i * j mod 3) mod 2 = 0
+        else: ((i + j) mod 2 + i * j mod 3) mod 2 = 0
+
+{ `values`, one per module of a symbol `width` modules wide, row by row, as bits: by
+  row, the modules 64 k to 64 k + 63 of row y in word y * `words` + k, module x in bit
+  x mod 64; and by column, the same of the transposed symbol. Bits past the width are
+  0. The masks are scored on these, 64 modules at a time. }
+function packed(width: Integer, values: List[Boolean]): Bits
+    let words := (width + 63) div 64
+    var rows := for i := 0 to width * words - 1 do UInt64(0)
+    var columns := rows
+    for y := 0 to width - 1 do
+        for x := 0 to width - 1 do
+            if values[y * width + x] then
+                let r := y * words + x div 64
+                rows[r] := rows[r] or UInt64(1) shl (x mod 64)
+                let c := x * words + y div 64
+                columns[c] := columns[c] or UInt64(1) shl (y mod 64)
+    return Bits(width: width, words: words, rows: rows, columns: columns)
+
+{ Sets the module at column `x`, row `y` of `b`. }
+procedure setModule(var b: Bits, x, y: Integer, dark: Boolean)
+    let r := y * b.words + x div 64
+    let c := x * b.words + y div 64
+    if dark then
+        b.rows[r] := b.rows[r] or UInt64(1) shl (x mod 64)
+        b.columns[c] := b.columns[c] or UInt64(1) shl (y mod 64)
+    else
+        b.rows[r] := b.rows[r] and not (UInt64(1) shl (x mod 64))
+        b.columns[c] := b.columns[c] and not (UInt64(1) shl (y mod 64))
+
+{ The symbol `data` with mask `mask` applied to the modules `reserved` leaves free, and
+  the format information `format` placed. Each mask's pattern repeats every 12 rows and
+  6 columns. }
+function maskedBits(data, reserved: Bits, mask: Integer, format: Integer): Bits
+    let w := data.width
+    let words := data.words
+    { the pattern's rows 0 to 11 and columns 0 to 5, as `packed` has them }
+    var patternRows := for i := 0 to 12 * words - 1 do UInt64(0)
+    var patternColumns := for i := 0 to 6 * words - 1 do UInt64(0)
+    for i := 0 to 11 do
+        for j := 0 to w - 1 do
+            if masked(mask, i: i, j: j) then
+                let r := i * words + j div 64
+                patternRows[r] := patternRows[r] or UInt64(1) shl (j mod 64)
+    for j := 0 to 5 do
+        for i := 0 to w - 1 do
+            if masked(mask, i: i, j: j) then
+                let c := j * words + i div 64
+                patternColumns[c] := patternColumns[c] or UInt64(1) shl (i mod 64)
+    var b := data
+    { row `line` and column `line` }
+    for line := 0 to w - 1 do
+        for k := 0 to words - 1 do
+            let at := line * words + k
+            b.rows[at] := data.rows[at] xor (patternRows[line mod 12 * words + k] and not reserved.rows[at])
+            b.columns[at] := data.columns[at] xor (patternColumns[line mod 6 * words + k] and not reserved.columns[at])
+    let places := formatPlaces(w)
+    for i := 0 to 14 do
+        let dark := ((format shr i) and 1) = 1
+        setModule(var b, x: places[i][0], y: places[i][1], dark: dark)
+        setModule(var b, x: places[i][2], y: places[i][3], dark: dark)
+    return b
+
+{ The points of the runs in one row or column of a symbol, the words from `start` in
+  `bits` (§7.8.3): N1 + (length - 5) for each run of 5 or more modules of one colour,
+  and N3 for each dark-light-dark-light-dark pattern in the ratio 1:1:3:1:1 with a light
+  run of 4 times its unit before or after it; outside the symbol is the light quiet
+  zone. `runs` is room for the run lengths. }
+function linePenalty(
+    bits: List[UInt64],
+    var runs: List[Integer],
+    start: Integer,
+    words: Integer,
+    width: Integer,
+): Integer
+    { the run lengths, from the places where a module differs from the one before
+      (before the first, the quiet zone is light): light and dark in turn, light first,
+      perhaps of length 0 }
+    var count := 0
+    var previous := 0
+    var carry := UInt64(0)
+    for k := 0 to words - 1 do
+        let a := bits[start + k]
+        var changes := a xor (a shl 1 or carry)
+        carry := a shr 63
+        if k = words - 1 then
+            changes := changes and (UInt64(1) shl (width - 64 * k) - 1)
+        while changes <> 0 do
+            let lowest := changes and not (changes - 1)
+            let x := 64 * k + popCount(lowest - 1)
+            runs[count] := x - previous
+            inc(var count)
+            previous := x
+            changes := changes xor lowest
+    runs[count] := width - previous
+    inc(var count)
+    var points := 0
+    for i := 0 to count - 1 do
+        if runs[i] >= 5 then
+            inc(var points, N1 + runs[i] - 5)
+        { a dark run of 3 units, with dark and light runs of 1 unit on either side }
+        if i mod 2 = 1 and i >= 3 and i + 2 < count and runs[i] mod 3 = 0 then
+            let n := runs[i] div 3
+            if runs[i - 2] = n and runs[i - 1] = n and runs[i + 1] = n and runs[i + 2] = n then
+                let before := i = 3 or runs[i - 3] >= 4 * n
+                let after := i + 3 >= count - 1 or runs[i + 3] >= 4 * n
+                if before or after then
+                    inc(var points, N3)
+    return points
+
+{ The penalty points of `b` by the four rules of §7.8.3 (Table 11): runs and
+  finder-like patterns in every row and column, N2 for each 2 by 2 block of one
+  colour, and N4 for each full 5% the share of dark modules is away from 50%, taken
+  as it is, not rounded to a whole percent. }
+function penalty(b: Bits): Integer
+    let w := b.width
+    let words := b.words
+    var runs := for i := 0 to w + 1 do 0
+    var points := 0
+    for k := 0 to w - 1 do
+        inc(var points, linePenalty(b.rows, var runs, start: k * words, words: words, width: w))
+        inc(var points, linePenalty(b.columns, var runs, start: k * words, words: words, width: w))
+    { a block's top-left module x: those with x + 1 in the symbol }
+    let lastPairs := UInt64(1) shl (w - 1 - 64 * (words - 1)) - 1
+    var darkCount := 0
+    for y := 0 to w - 1 do
+        for k := 0 to words - 1 do
+            let at := y * words + k
+            let below := b.rows[at]
+            inc(var darkCount, popCount(below))
+            if y > 0 then
+                let above := b.rows[at - words]
+                { the modules one to the right, at the same bit }
+                var aboveNext := above shr 1
+                var belowNext := below shr 1
+                if k + 1 < words then
+                    aboveNext := aboveNext or b.rows[at - words + 1] shl 63
+                    belowNext := belowNext or b.rows[at + 1] shl 63
+                var same := not (above xor below) and not (aboveNext xor belowNext) and not (above xor aboveNext)
+                if k = words - 1 then
+                    same := same and lastPairs
+                inc(var points, N2 * popCount(same))
+    let total := w * w
+    return points + N4 * (abs(20 * darkCount - 10 * total) div total)
+
+{ The code of version `v` at `level` for `codewords` (§7.7, §7.8): the data placed,
+  each of the 8 masks applied with its format information, and the one with the
+  fewest penalty points kept, the first of those that tie. }
+function symbol(codewords: List[Integer], v: Integer, level: Level): Code
+    var m := functionPatterns(v)
+    placeData(var m, codewords)
+    let w := m.width
+    let data := packed(w, values: m.dark)
+    let reserved := packed(w, values: m.reserved)
+    var best := data
+    var bestPoints := -1
+    for mask := 0 to 7 do
+        let b := maskedBits(data, reserved: reserved, mask: mask, format: formatBits(level, mask))
+        let points := penalty(b)
+        if bestPoints < 0 or points < bestPoints then
+            best := b
+            bestPoints := points
+    let modules := (for y := 0 to w - 1 do (
+        for x := 0 to w - 1
+        do ((best.rows[y * best.words + x div 64] shr (x mod 64)) and 1) = 1
+    ))
+    return Code(version: v, width: w, modules: modules)
+
+{ `data` in `segments`, which take `bits` for the versions of `group`, as a code at
+  `level` in the smallest version of the group that holds them, if one does. }
+function fitted(
+    data: List[Byte],
+    segments: List[Segment],
+    bits: Integer,
+    group: Integer,
+    level: Level,
+): Option[Code]
+    for v := GroupFirst[group] to GroupLast[group] do
+        if bits <= 8 * dataCodewords(v, level) then
+            return Some(symbol(interleaved(dataStream(data, segments, v, level), v, level), v, level))
+    return None
+
+{ `text` as a QR code at `level`, in the smallest version that holds it. Its UTF-8
+  bytes are split into numeric, alphanumeric and byte segments, whichever give the
+  fewest bits: runs of digits and of upper-case letters are packed tighter, the rest is
+  kept as UTF-8. An `Err` when the text is empty or too long for any version. }
+export function encode(text: String, level: Level): Result[Code, String]
+    let data := bytes(text)
+    if length(data) = 0 then
+        return Err("there is no data to encode")
+    { at least 10 / 3 bits per digit, 11 / 2 per character of Table 5 and 8 per other
+      byte, in sixths of a bit: a group whose largest version holds fewer is skipped }
+    var sixths := 0
+    for b in data do
+        inc(var sixths, if b >= 48 and b <= 57 then 20 else if alphanumeric(Integer(b)) >= 0 then 33 else 48)
+    for group := 0 to 2 do
+        if sixths > 48 * dataCodewords(GroupLast[group], level) then
+            continue
+        let s := split(data, group)
+        if fitted(data, segments: s.segments, bits: s.bits, group: group, level: level) is Some(code) then
+            return Ok(code)
+    return Err("the data doesn't fit in a QR code at level {level}")
+
+{ `data` as a QR code of one byte segment at `level`, in the smallest version that
+  holds it. An `Err` when the data is empty or too long for any version. }
+export function encode(data: List[Byte], level: Level): Result[Code, String]
+    let n := length(data)
+    if n = 0 then
+        return Err("there is no data to encode")
+    let segments := [Segment(mode: Mode.EightBit, start: 0, count: n)]
+    for group := 0 to 2 do
+        if fitted(
+            data,
+            segments: segments,
+            bits: 4 + CountBits[2][group] + 8 * n,
+            group: group,
+            level: level,
+        ) is Some(code) then
+            return Ok(code)
+    return Err("the data doesn't fit in a QR code at level {level}")
 
 { Whether the module at `x`, `y` is dark; outside the code (in the quiet zone) it is
   light. }
@@ -208,3 +870,78 @@ test "no data, or data too large for any version, is an Err"
     assert r = Err("the data doesn't fit in a QR code at level L")
     assert encode(repeated("x", count: 1500), Level.H).isErr()
     assert encode("", Level.L).isErr() and encode([], Level.L).isErr()
+
+{ The modules of `code` as text, a line per row, `#` for dark. }
+function picture(code: Code): List[String]
+    return for row in code.modules do join(for d in row do if d then "#" else ".")
+
+test "codes as libqrencode made them: alphanumeric, numeric, bytes"
+    assert picture(encode("HELLO WORLD", Level.Q).get()) = ([
+        "#######.##....#######", "#.....#.#..#..#.....#", "#.###.#.#..##.#.###.#", "#.###.#.#.....#.###.#",
+        "#.###.#.#.#...#.###.#", "#.....#...#...#.....#", "#######.#.#.#.#######", "........#............",
+        ".##.#.##....#.#.#####", ".#......####....#...#", "..##.###.##...#.##...", ".##.##.#..##.#.#.###.",
+        "#...#.#.#.###.###.#.#", "........##.#..#...#.#", "#######.#.#....#.##..", "#.....#..#.##.##.#...",
+        "#.###.#.#.#...#######", "#.###.#..#.#.#.#...#.", "#.###.#.#..#.###.#..#", "#.....#.#.####...#.##",
+        "#######....#.###....#",
+    ])
+    assert picture(encode("01234567", Level.M).get()) = ([
+        "#######..#.##.#######", "#.....#..####.#.....#", "#.###.#.#.....#.###.#", "#.###.#.##....#.###.#",
+        "#.###.#.#.###.#.###.#", "#.....#.#...#.#.....#", "#######.#.#.#.#######", "........#..##........",
+        "#.#####..#..#.#####..", "...#.#.##.#.#..#.##..", "..#...##.#.#.#..#####", "....#....#.....####..",
+        "...######..#.#..#....", "........#.#####..##..", "#######..##.#.##.....", "#.....#.#.#####...#.#",
+        "#.###.#.#...#..#.##..", "#.###.#.##..#..#.....", "#.###.#.#.##.#..#.#..", "#.....#........##.##.",
+        "#######.####.#..#.#..",
+    ])
+    assert picture(encode([Byte(0), 1, 2, 255, 0, 128], Level.L).get()) = ([
+        "#######...#.#.#######", "#.....#.....#.#.....#", "#.###.#.#.#...#.###.#", "#.###.#.....#.#.###.#",
+        "#.###.#..#.##.#.###.#", "#.....#..###..#.....#", "#######.#.#.#.#######", "........#.#..........",
+        "###.#####.#.###...#..", "##.###.##..#.#.#.#.#.", "..#..###.###.###.##.#", "####...#######.###.#.",
+        "#.###.#.#..#.###..#.#", "........#.....##.#.#.", "#######.###.#...#...#", "#.....#.##....##..###",
+        "#.###.#.#.#.#.#.##.##", "#.###.#....#.#.#..##.", "#.###.#.#..#.##..#..#", "#.....#.#.####.#.#.#.",
+        "#######.#..#.##.#.###",
+    ])
+
+test "a byte segment and a numeric one, fewer bits than three segments"
+    { "Zoë" in a byte segment, ": " in an alphanumeric one and the digits in a numeric
+      one would take 116 bits }
+    let s := split(bytes("Zoë: 1234567890"), group: 0)
+    assert length(s.segments) = 2 and s.segments[0].mode = Mode.EightBit and s.segments[0].count = 6
+    assert s.segments[1].mode = Mode.Numeric and s.bits = 108
+    assert encode("Zoë: 1234567890", Level.H).get().version = 2
+
+test "format information: level M with mask 5 as the standard's example (Annex C)"
+    assert formatBits(Level.M, mask: 5) = $40CE
+
+test "version information: version 7 as the standard's example (Annex D), in both blocks"
+    let code := encode(repeated("1", count: 350), Level.L).get()
+    assert code.version = 7
+    let w := code.width
+    var bits := 0
+    var transposed := 0
+    for i := 17 downto 0 do
+        bits := bits * 2 + Integer(code.modules[i div 3][w - 11 + i mod 3])
+        transposed := transposed * 2 + Integer(code.modules[w - 11 + i mod 3][i div 3])
+    assert bits = $07C94 and transposed = $07C94
+
+test "the alignment patterns' centres (Annex E)"
+    assert alignmentCentres(1) = []
+    assert alignmentCentres(2) = [6, 18]
+    assert alignmentCentres(7) = [6, 22, 38]
+    assert alignmentCentres(32) = [6, 34, 60, 86, 112, 138]
+    assert alignmentCentres(40) = [6, 30, 58, 86, 114, 142, 170]
+
+test "a text is split where that saves bits, not where it doesn't"
+    let digits := split(bytes("abc1234567890123def"), group: 0)
+    assert length(digits.segments) = 3 and digits.segments[1].mode = Mode.Numeric
+    let few := split(bytes("abc123def"), group: 0)
+    assert length(few.segments) = 1 and few.segments[0].mode = Mode.EightBit
+    assert few.bits = 4 + 8 + 9 * 8
+    let all := split(bytes("HELLO WORLD"), group: 0)
+    assert length(all.segments) = 1 and all.bits = 4 + 9 + 5 * 11 + 6
+
+test "the largest codes: version 40 holds 7089 digits at L, 1273 bytes at H, and no more"
+    assert encode(repeated("7", count: 7089), Level.L).get().version = 40
+    assert encode(repeated("7", count: 7090), Level.L).isErr()
+    let bytesH := for i := 1 to 1273 do Byte(i mod 256)
+    assert encode(bytesH, Level.H).get().version = 40
+    assert encode(concat(bytesH, b: [Byte(0)]), Level.H) = Err("the data doesn't fit in a QR code at level H")
