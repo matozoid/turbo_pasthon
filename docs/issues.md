@@ -1573,6 +1573,11 @@ Decided one by one:
    compiling is what a `const` gives).
 4. Platform files agree on an enum's members and exported fields (name and type); its
    private fields may differ, as a record's do.
+5. `pst index` gives a member's `values` as it writes them; a field's `default` stays with
+   the field, and a reader combines the two (the index reports what a declaration says).
+
+Settled by other decisions: a value without its field name goes (#234), and
+`{ end enum T }` with all end markers (#235).
 
 
 ## Closed
