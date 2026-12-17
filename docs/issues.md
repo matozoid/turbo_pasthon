@@ -1179,6 +1179,12 @@ Decided with the user, 2026-12-17, point by point:
   as it is matched by its whole value.
 - An enum member names its value too (`None(number: 0)`), as #217's one positional field
   followed the record rule; #254 rethinks the whole of it.
+- The declaration decides how a routine is called: one whose first parameter is named
+  `this` (`function name(this: Path): String`) is called with the dot (`p.name()`), every
+  other one plainly (`add(var xs, 1)`); the other spelling is an error with a fix, after
+  a release of warnings (the compiler's own calls and the v0.12 seed). As in a trait,
+  `this` names the value the routine is about; completion after `x.` offers fields and
+  `this` routines. did may break (the user: no problem; 2,331 dot calls).
 
 ### #235 End markers: unused, and a misspelt one passes silently
 
