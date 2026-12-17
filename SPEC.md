@@ -346,7 +346,10 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
 - `uses X` finds `X.pst` among the standard units first, then in the directory of the file
   that names it, then in the libraries (§14.1). A missing unit, or one that is a `program`,
   is `E0102`. Cyclic `uses` is an
-  error (`E0107`).
+  error (`E0107`). A standard unit can't be replaced: when the standard units have `X`
+  and the directory of a file that says `uses X` has `X.pst` or a platform file of `X`,
+  that `uses X` is `E0114`, as the file there would never be read; rename it. The
+  standard units' own `uses` look nowhere else.
 - **Platform units.** There is no conditional compilation. A unit that differs per
   platform has one file per platform, named `X.T.pst` after the target OS `T` (`linux`,
   `windows`, `macos`), next to each other and with the same unit name `X` in each:
@@ -363,7 +366,8 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   isn't a known target, is `E0105`. At each place `uses X` looks (the standard units, the
   file's own directory, the libraries, a directory or a repository's root), it takes
   `X.T.pst` for the target, else `X.pst`, else goes on to the next place, so the order of
-  places still decides: a program's own `X.pst` hides a library's `X.T.pst`. A place that
+  places still decides: a program's own `X.pst` hides a library's `X.T.pst`, and a
+  standard unit hides a program's own, which is `E0114`. A place that
   has platform files of `X` but neither `X.T.pst` nor `X.pst` is `E0102` there, so a
   target never silently gets a unit from another place. A platform file's own directory
   is the one it is in, so code the platform files share goes in a unit of its own next to
@@ -2173,7 +2177,9 @@ test "largest of empty list is None"
 Units that ship with the compiler but aren't standard units: ordinary Pasthon, without
 `external "pst"`, kept in `lib/NAME/` in the repository and installed as `lib/` next to
 `units/`. `uses X` finds `lib/*/X.pst` (or its platform file, §3.5) after the standard
-units and the user's own directory, so a program's own `X.pst` hides a library's. A library can use the other units
+units and the user's own directory, so a program's own `X.pst` hides a library's; a
+library's `X.pst` with the name of a standard unit is never found, and one of its units
+that uses `X` from its own directory is `E0114` (§3.5). A library can use the other units
 in its directory, and those of the other libraries. As in the standard units, a file or
 directory that a library's routine or record names is a `Path` (`Paths`), and an optional
 one an `Option[Path] := None`; a name inside a file, such as an archive entry's, stays a
@@ -2876,6 +2882,7 @@ already has a lexical error are not reported.
 | `E0111` | `This` outside a trait |
 | `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, the directory doesn't exist, or `X` is already loaded from elsewhere |
 | `E0113` | a directive declared with the name of one of System's, the compiler's directives (`deprecated`, `linkStatic`, `runPath`, `generated`, `embed`; §5.3) |
+| `E0114` | `uses X` where the directory of the file has `X.pst` or a platform file of `X` and the standard units have `X` too: the standard unit hides that file (fix: rename the unit and its file; §3.5) |
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |

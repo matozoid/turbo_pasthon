@@ -639,11 +639,19 @@ function newEnv(c: ref Checker, units: List[ref Unit]): ref Env
         for item in u.parsed.file.items do
             if item is Decl(dd) then
                 if dd is TypeSection(ts) then
-                    for d in ts.decls do
-                        if defSym(env, u.path, d.name.span) is Some(sym) then
-                            for _, m in sym.members do
-                                env.owner[m.id] := sym
+                    ownMembers(env, u, ts)
+                else if dd is ExternBlock(b) then  { a C record's fields }
+                    for x in b.decls do
+                        if x is TypeSection(ts) then
+                            ownMembers(env, u, ts)
     return env
+
+{ Records each member of the types of `ts` as belonging to its type. }
+procedure ownMembers(env: ref Env, u: ref Unit, ts: TypeSection)
+    for d in ts.decls do
+        if defSym(env, u.path, d.name.span) is Some(sym) then
+            for _, m in sym.members do
+                env.owner[m.id] := sym
 
 function newTC(env: ref Env, u: ref Unit): ref TC
     return new(TC(
@@ -937,7 +945,9 @@ export function userOp(env: ref Env, t: Type, name: String): Option[ref Symbol]
     return get(userOps(env), "{namedSym(t).get().id}|{name}")
 
 { The operator routines called `name` that can apply to operands of types `ts`: those of
-  the units of the records among them, which the records bring (SPEC §4.10). }
+  the units of the records among them, which the records bring (SPEC §4.10), whose
+  parameter for one of those records is of that record. Another record's routine in the
+  same unit isn't one: `m[k]` on a record without `get` is no call to its neighbour's. }
 function opRoutines(tc: ref TC, ts: List[Type], name: String): List[ref Symbol]
     _ := userOps(tc.env)
     var units: List[String] := []
@@ -947,8 +957,19 @@ function opRoutines(tc: ref TC, ts: List[Type], name: String): List[ref Symbol]
             if not (u.name in units) then
                 add(var units, u.name)
                 for s in getOr(tc.env.opRoutines, "{u.name}|{name}", default: []) do
-                    add(var out, s)
+                    if takesOperand(tc, s, ts) then
+                        add(var out, s)
     return out
+
+{ Whether operator routine `s` has, at some operand's place, a parameter of that
+  operand's record. }
+function takesOperand(tc: ref TC, s: ref Symbol, ts: List[Type]): Boolean
+    let ps := sig(tc.env, s).params
+    for i := 0 to min(length(ps), length(ts)) - 1 do
+        if namedSym(ps[i].ty) is Some(p) and namedSym(ts[i]) is Some(o) then
+            if p = o then
+                return true
+    return false
 
 { Whether record `t`'s own `name` routine, if any, takes `t`: its type arguments
   satisfy the routine's bounds. }
@@ -4622,7 +4643,9 @@ function index(tc: ref TC, ix: Index, expected: Type): Type
     let b := unref(t)
     var name := "get"
     var ops: List[ref Symbol] := []
+    var wanted := "function 'get'"
     if setting.isSome() then
+        wanted := "procedure 'set'"
         name := "set"
         ops := opRoutines(tc, [b], name)
         if length(ops) = 0 then  { reading through `get` instead, which can't be assigned }
@@ -4669,6 +4692,8 @@ function index(tc: ref TC, ix: Index, expected: Type): Type
             "E0310",
             "strings can't be indexed; iterate with 'for c in s', index the bytes with 'bytes(s)[i]', or cut with 'slice(s, start, stop)'",
         )
+    else if kindOf(tc.env, b) = "record" then
+        fail(tc, ix.span, "E0311", "{show(t)} can't be indexed: no operator {wanted} takes it")
     else if not hasError(b) then
         fail(tc, ix.span, "E0311", "{show(t)} can't be indexed")
     return errorT()

@@ -1189,6 +1189,10 @@ library · bug · reported 2026-12-17, from the consistency study (an agent's re
 doesn't: its `get` (:358) is a plain function giving `Option`, and the error names the wrong
 type: "parameter 'd' of 'get': expected Deque[T], found SortedMap".
 
+2026-12-17: the message is fixed: an operator stands only for the operator routines of its
+operand's own record, so `m["a"]` is "E0311: SortedMap[String, Integer] can't be indexed: no
+operator function 'get' takes it". Reading by index waits for #226 (`elementAt`).
+
 ### #230 The collections offer uneven routines
 
 library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
@@ -1391,22 +1395,6 @@ language · design · reported 2026-12-17, from the minimalism study (an agent's
 `break` in a `for` expression (0), `defer`'s block form (0 of 45), `_name` discards (1),
 `This` (0), `Real64` (only `Real = Real64`), `UInt8` beside `Byte` (14 against 1,790).
 
-### #245 A program's own unit named as a std unit is silently ignored
-
-language · bug · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
-
-Std is searched before a program's directory, so 32 names are taken: a program's own
-`Url.pst` is ignored in favour of std's, and the error is "E0100: unknown name 'mine'". At
-least a diagnostic. And §14.1's rule (std is what needs `external "pst"`) isn't what std
-holds: Net, Numbers, Collections, Binary, Reflect, Args, Url, Hashes, Random, Terminal and
-Unicode could move to lib (`uses X` reads the same; the compiler uses none of them, so no
-seed cost). Rarely used: Net (0 ports), Numbers (0), Collections (1), Binary (0), Reflect (0).
-
-2026-12-17, decided with the user: when the directory of the file that says `uses X` has
-`X.pst` (or a platform file of it) and the standard units have `X` too, `uses X` is an error
-saying that the file is hidden by the standard unit and should be renamed. Std stays first
-and can't be replaced. Moving units from std to lib is a later question.
-
 ### #246 Unwrap or leave: an early exit that binds
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1451,14 +1439,32 @@ a declaration (§10.1). As a directive, `symbol("_exit") procedure exitNow(code:
 would be uniform; but it has 721 uses and the seed needs two releases. Only if external
 syntax is reopened.
 
+## Closed
+
 ### #251 `pst index`: a C record's fields have no `container`
 
 tooling · bug · reported 2026-12-17, while doing #225
 
 Fields of a record declared in an `external` block appear in the index without the
 `container` an ordinary record's fields have.
+Done 2026-12-17: the fields of a record in an `external` block are recorded as belonging to it, as an ordinary record's are, so the index gives them their `container` and, with it, their `type`. Case index.declarations.
 
-## Closed
+### #245 A program's own unit named as a std unit is silently ignored
+
+language · bug · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+Std is searched before a program's directory, so 32 names are taken: a program's own
+`Url.pst` is ignored in favour of std's, and the error is "E0100: unknown name 'mine'". At
+least a diagnostic. And §14.1's rule (std is what needs `external "pst"`) isn't what std
+holds: Net, Numbers, Collections, Binary, Reflect, Args, Url, Hashes, Random, Terminal and
+Unicode could move to lib (`uses X` reads the same; the compiler uses none of them, so no
+seed cost). Rarely used: Net (0 ports), Numbers (0), Collections (1), Binary (0), Reflect (0).
+
+2026-12-17, decided with the user: when the directory of the file that says `uses X` has
+`X.pst` (or a platform file of it) and the standard units have `X` too, `uses X` is an error
+saying that the file is hidden by the standard unit and should be renamed. Std stays first
+and can't be replaced. Moving units from std to lib is a later question.
+Done 2026-12-17: `uses X` is `E0114` when the standard units have `X` and the directory of the file that says it has `X.pst` or a platform file of `X`: "'Url.pst' next to this file is hidden by the standard unit 'Url': rename the unit and its file" (`hiddenByStd` in `Resolve.pst`; a standard unit's own `uses`, and a file in the standard units' directory, are left alone). SPEC §3.5 (the search order and the platform-file paragraph), §14.1 and §16.2 say so, as does `pst query explain E0114`. The repository, lib and the ports have no such file. Case check.resolve.Units.test_unit_not_found_and_program.
 
 ### #225 `pst index` reports keyword modifiers
 
