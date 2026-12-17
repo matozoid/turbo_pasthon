@@ -1334,6 +1334,13 @@ library · design · reported 2026-12-17, from the consistency study (an agent's
 - Nesting: `Result[Option[T], String]` (Csv `next`, Sqlite `step`, `nextEntry`; forced by
   `Iterator`) against `Option[Result[T, String]]` (`LibArchive.next`, `OAuth2.redirected`).
 
+Decided with the user, 2026-12-17: `IO.readln` and `read` give `Result[Option[String],
+String]` (`Ok(None)` at the end, `Err` on an error); `Icu.parseNumber` and
+`Terminal.readKey` a `Result` with the reason; Curl's `cancel`, `pause`, `wsSend`,
+`setCookieList` `Result[Done, String]`; `-1` and `0` meaning "none" become `Option`
+parameters defaulting to `None`; `Option[Result[…]]` becomes `Result[Option[…]]`, as
+iterators have it.
+
 ### #240 `ensures`, `old` and `result`: unused
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
