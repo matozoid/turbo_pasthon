@@ -2704,8 +2704,9 @@ default, a value) is given as written:
 - a constant: `"value"`, unless its value is embedded (`Help: String`, §5.1);
 - a field: `"default"` when it has one; an enum's field (§4.3) is a field, its
   `"container"` the enum;
-- an enum member of an enum with fields: `"values"`, from each field's name to the value
-  the member gives it, or the field's default where it gives none;
+- an enum member of an enum with fields: `"values"`, from the name of each field the
+  member gives a value to that value, as written; a field it gives none has its
+  `"default"`, which a reader takes in its place;
 - a directive: `"params"` as a routine's, and `"targets"`, the kinds in its brackets
   (empty for any, §5.3).
 
