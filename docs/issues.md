@@ -1150,6 +1150,14 @@ library · design · reported 2026-12-17, from the consistency study (an agent's
 - Plural nouns give a `List` (`lines`, `bytes`, `keys`, `names`, `graphemes`) or an iterator
   (`chars`, `entries`), with no rule saying which.
 
+Decided with the user, 2026-12-17: the gaps are filled (`Map` gets `keys` and `values`,
+`Set` `toList`, `List` `first` and `last`, `x in arr` works on an `Array`, `count(xs)`
+hints at `iter(xs)`), and the shared shapes become traits in std (such as `Sequence[T]`:
+`length`, `first`, `last`, `elementAt`; a keyed one: `keys`, `values`, `get`), with a std
+test that uses every collection with them, so a missing or misnamed routine stops it
+compiling. Which routines each trait holds is settled while writing. Whether a plural
+name gives a list or an iterator is asked separately.
+
 ### #231 Misuse of std panics differently per build
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
