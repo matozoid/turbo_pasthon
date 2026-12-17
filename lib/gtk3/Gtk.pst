@@ -98,6 +98,22 @@ external "libgtk-3.so.0"
         padding: CUInt,
     ) name "gtk_box_pack_start"
     procedure gtkContainerAdd(container: Pointer, child: Ptr[Byte]) name "gtk_container_add"
+    procedure gtkContainerChildGet(
+        container: Pointer,
+        child: Ptr[Byte],
+        first: CString,
+        ...,
+    ) name "gtk_container_child_get"
+    function gtkFixedNew(): Pointer name "gtk_fixed_new"
+    function gtkFixedGetType(): CSize name "gtk_fixed_get_type"
+    procedure gtkFixedPut(fixed: Pointer, child: Ptr[Byte], x, y: CInt) name "gtk_fixed_put"
+    procedure gtkFixedMove(fixed: Pointer, child: Ptr[Byte], x, y: CInt) name "gtk_fixed_move"
+    procedure gtkWidgetGetSizeRequest(w: Pointer, width, height: Ptr[CInt]) name "gtk_widget_get_size_request"
+    function gtkPopoverGetType(): CSize name "gtk_popover_get_type"
+    function gtkWindowGetType(): CSize name "gtk_window_get_type"
+    function gtkWindowGetTransientFor(window: Pointer): Pointer name "gtk_window_get_transient_for"
+    function gtkWindowGetDestroyWithParent(window: Pointer): CInt name "gtk_window_get_destroy_with_parent"
+    function gtkPopoverGetRelativeTo(popover: Pointer): Pointer name "gtk_popover_get_relative_to"
     function gtkImageNew(): Pointer name "gtk_image_new"
     function gtkImageNewFromPixbuf(pixbuf: Pointer): Pointer name "gtk_image_new_from_pixbuf"
     function gtkContainerGetChildren(container: Pointer): Pointer name "gtk_container_get_children"
@@ -470,7 +486,7 @@ external "libgtk-3.so.0"
 type
     export WidgetKind = (
         Window, Box, Scroller, Button, Toggle, Label, Entry, Combo, Choice, ListBox, TextArea, Area, Plain, Menu,
-        MenuItem, Paned, Radios
+        MenuItem, Paned, Radios, Board
     )
 
     export LabelStyle = (Normal, Heading, Strong, Dim)
@@ -679,13 +695,18 @@ type
         handler: CLong
         connected: Boolean
 
+    { The GTK widget of each number, null for a number whose widget is gone (`destroy`,
+      `clear`): reading one of those (`get`) panics. }
+    Handles = record
+        pointers: List[Pointer]
+
     { The widgets made so far. A resource record: when the last `Ui` goes, it
       disconnects the signals that are still connected, as their hooks go with it. }
     Widgets = record
         { The widget to put in a container, and the one that holds the value: they
           differ for a text area, which sits in a frame. }
-        outer: List[Pointer]
-        inner: List[Pointer]
+        outer: Handles
+        inner: Handles
         kinds: List[WidgetKind]
         styles: List[LabelStyle]
         { The hooks of the signals, connected or not since `clear` last dropped those
@@ -1177,8 +1198,8 @@ export unsafe function ui(offscreen: Boolean): Result[Ui, String]
     return Ok(Ui(
         queue: new(Queue(events: [], muted: false)),
         widgets: new(Widgets(
-            outer: [],
-            inner: [],
+            outer: Handles(pointers: []),
+            inner: Handles(pointers: []),
             kinds: [],
             styles: [],
             hooks: [],
@@ -1196,11 +1217,20 @@ function register(
     style: LabelStyle,
 ): Integer
     let w := ui.widgets
-    add(var w.outer, outer)
-    add(var w.inner, inner)
+    add(var w.outer.pointers, outer)
+    add(var w.inner.pointers, inner)
     add(var w.kinds, kind)
     add(var w.styles, style)
-    return length(w.outer) - 1
+    return length(w.kinds) - 1
+
+{ The GTK widget of number `widget`; a panic if it is gone. }
+operator function get(h: Handles, widget: Integer): Pointer
+    let p := h.pointers[widget]
+    assert not isNull(p), "widget {widget} is gone: `destroy` or `clear` took it"
+    return p
+
+operator procedure set(var h: Handles, widget: Integer, p: Pointer)
+    h.pointers[widget] := p
 
 function plain(ui: Ui, handle: Pointer, kind: WidgetKind): Integer
     return register(ui, handle, inner: handle, kind: kind, style: LabelStyle.Normal)
@@ -1409,19 +1439,137 @@ unsafe function onSplitPress(paned: Pointer, event: Pointer, hook: Pointer): CIn
         push(hookOf(hook), EventKind.DoubleClick, 1, 0, 0.0, 0.0, 0.0)
     return 0
 
-{ Removes everything from a container. The widgets that were in it are gone: their
-  numbers can't be used any more. }
+{ A board: a container that holds each widget at a place and size of its own (`place`),
+  as a program that lays its widgets out itself needs. They stay where they are when the
+  window grows or shrinks. }
+export function board(ui: Ui): Integer
+    return plain(ui, gtkFixedNew(), WidgetKind.Board)
+
+{ Puts `child` on `board` with its top left corner at `bounds.x`, `bounds.y` pixels from
+  the board's, `bounds.width` wide and `bounds.height` high (-1: as it needs). A widget
+  whose content needs more room than that gets it. `setBounds` moves it. }
+export procedure place(ui: Ui, board, child: Integer, bounds: Bounds)
+    requires ui.widgets.kinds[board] = WidgetKind.Board
+    let c := ui.widgets.outer[child]
+    gtkWidgetSetSizeRequest(c, CInt(bounds.width), CInt(bounds.height))
+    gtkFixedPut(ui.widgets.inner[board], asChild(c), CInt(bounds.x), CInt(bounds.y))
+
+{ Gives a widget on a `board` another place and size, as `place` does; nothing when it
+  already has them. }
+export unsafe procedure setBounds(ui: Ui, widget: Integer, bounds: Bounds)
+    requires not isNull(boardOf(ui, widget))
+    let c := ui.widgets.outer[widget]
+    let board := boardOf(ui, widget)
+    var width: CInt := 0
+    var height: CInt := 0
+    gtkWidgetGetSizeRequest(c, addr(var width), addr(var height))
+    if Integer(width) <> bounds.width or Integer(height) <> bounds.height then
+        gtkWidgetSetSizeRequest(c, CInt(bounds.width), CInt(bounds.height))
+    var x: CInt := 0
+    var y: CInt := 0
+    gtkContainerChildGet(board, asChild(c), toCString("x"), addr(var x), toCString("y"), addr(var y), nil())
+    if Integer(x) <> bounds.x or Integer(y) <> bounds.y then
+        gtkFixedMove(board, asChild(c), CInt(bounds.x), CInt(bounds.y))
+
+{ The board that `widget` is on, null if it isn't on one. }
+unsafe function boardOf(ui: Ui, widget: Integer): Pointer
+    let board := gtkWidgetGetParent(ui.widgets.outer[widget])
+    if not isNull(board) and gTypeCheckInstanceIsA(board, gtkFixedGetType()) <> 0 then
+        return board
+    return nil()
+
+{ Removes everything from a container. The widgets that were in it are gone, as after
+  `destroy`: their numbers can't be used any more. }
 export unsafe procedure clear(ui: Ui, container: Integer)
     let w := ui.widgets
     let list := gtkContainerGetChildren(
         if w.kinds[container] = WidgetKind.Box then w.inner[container] else w.outer[container],
     )
+    var children: List[Pointer] := []
+    var gone: Set[Integer] := []
     var node := list
     while not isNull(node) do
         let words := cast[Ptr[Pointer]](node)
-        gtkWidgetDestroy(deref(words))
+        add(var children, deref(words))
+        gone := gone + within(ui, deref(words))
         node := deref(words + 1)
     gListFree(list)
+    for child in children do
+        gtkWidgetDestroy(child)
+    forget(ui, gone)
+
+{ Destroys `widget`, a window or any other, with the widgets in it and in the popovers
+  that hang from them. They are gone: their numbers can't be used any more (a call with
+  one panics), and their events that `poll` hasn't given yet are dropped. Closing a
+  window with its close button doesn't destroy it: that gives a `Quit`, and the program
+  decides. }
+export unsafe procedure destroy(ui: Ui, widget: Integer)
+    let p := ui.widgets.outer[widget]
+    let gone := within(ui, p)
+    { a reference of its own, so that a widget that was never put anywhere goes too }
+    _ := gObjectRefSink(p)
+    gtkWidgetDestroy(p)
+    gObjectUnref(p)
+    forget(ui, gone)
+
+{ The widgets that GTK destroys with `top`: `top` and those in it, and in what goes with
+  them (`holder`). }
+unsafe function within(ui: Ui, top: Pointer): Set[Integer]
+    var found: Set[Integer] := []
+    let pointers := ui.widgets.outer.pointers
+    for id := 0 to length(pointers) - 1 do
+        var p := pointers[id]
+        while not isNull(p) and p <> top do
+            p := holder(p)
+        if not isNull(p) then
+            add(var found, id)
+    return found
+
+{ The widget that GTK destroys `p` with: a popover's goes with the widget it hangs from,
+  a dialog window with its parent window (`dialogWindow`), and other widgets with their
+  container; null for none. }
+unsafe function holder(p: Pointer): Pointer
+    if gTypeCheckInstanceIsA(p, gtkPopoverGetType()) <> 0 then
+        return gtkPopoverGetRelativeTo(p)
+    let parent := gtkWidgetGetParent(p)
+    if isNull(parent) and gTypeCheckInstanceIsA(p, gtkWindowGetType()) <> 0 and gtkWindowGetDestroyWithParent(p) <> 0 then
+        return gtkWindowGetTransientFor(p)
+    return parent
+
+{ Lets go of what the unit keeps for the widgets `gone`, which GTK destroyed: their
+  numbers can't be used any more, the hooks of their signals went with them, and their
+  events that `poll` hasn't given are dropped. }
+unsafe procedure forget(ui: Ui, gone: Set[Integer])
+    let w := ui.widgets
+    let q := ui.queue
+    for id in gone do
+        w.outer[id] := nil()
+        w.inner[id] := nil()
+        remove(var w.options, id)
+        if id in w.providers then
+            gObjectUnref(w.providers[id])
+            remove(var w.providers, id)
+        if id in w.tints then
+            gObjectUnref(w.tints[id])
+            remove(var w.tints, id)
+        if id in q.radios then
+            { the hidden button of the group, which isn't in the widget }
+            let none := q.radios[id][0]
+            gtkWidgetDestroy(none)
+            gObjectUnref(none)
+            remove(var q.radios, id)
+        remove(var q.holes, id)
+        remove(var q.keyRules, id)
+        remove(var q.completions, id)
+        remove(var q.maxLengths, id)
+        remove(var q.scrollBlocks, id)
+        remove(var q.calendarMonths, id)
+        remove(var q.placeholders, id)
+    var events: List[Event] := []
+    for e in q.events do
+        if not (e.widget in gone) then
+            add(var events, e)
+    q.events := events
     prune(ui)
 
 { Drops the hooks of signals that are gone, with their widgets. }
@@ -3105,16 +3253,17 @@ export unsafe procedure setCursor(ui: Ui, widget: Integer, cursor: Cursor)
   the surface's pixels as long as it needs them: the program may drop the surface, and
   may draw on it again and present it again. }
 export unsafe procedure present(ui: Ui, widget: Integer, surface: ref Surface)
+    let area := ui.widgets.outer[widget]  { a panic if the canvas is gone }
     let found := get(ui.widgets.drawHooks, widget)
     assert found.isSome(), "present: the widget isn't a canvas"
     let h := found.get()
-    if not h.connected then  { the canvas is gone (`clear`) }
+    if not h.connected then  { GTK destroyed the canvas some other way }
         return
     let old := h.surface
     h.surface := retainHandle(surface)
     if not isNull(old) then
         releaseHandle(old)
-    gtkWidgetQueueDraw(ui.widgets.outer[widget])
+    gtkWidgetQueueDraw(area)
 
 { Events }
 
@@ -4292,6 +4441,121 @@ test "a Ui that goes disconnects its signals"
         assert not h.connected
         if ui(offscreen: true) is Ok(ui) then
             _ := settle(ui)
+
+{ Whether widget `id` is gone, so that using its number panics. }
+function isGone(ui: Ui, id: Integer): Boolean
+    return isNull(ui.widgets.outer.pointers[id]) and isNull(ui.widgets.inner.pointers[id])
+
+test "a board holds its widgets at their places and sizes, also when the window grows"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let b := board(ui)
+        put(ui, win, child: b)
+        let ok := button(ui, "OK")
+        let name := label(ui, "Name")
+        place(ui, b, child: ok, bounds: Bounds(x: 10, y: 20, width: 80, height: 40))
+        place(ui, b, child: name, bounds: Bounds(x: 100, y: 120, width: 150, height: 30))
+        show(ui, win)
+        _ := settle(ui)
+        assert bounds(ui, ok, window: win) = Some(Bounds(x: 10, y: 20, width: 80, height: 40))
+        assert bounds(ui, name, window: win) = Some(Bounds(x: 100, y: 120, width: 150, height: 30))
+        setSize(ui, win, width: 600, height: 400)
+        _ := quiets(ui)
+        assert width(ui, win) = 600 and height(ui, win) = 400
+        assert bounds(ui, ok, window: win) = Some(Bounds(x: 10, y: 20, width: 80, height: 40))
+        assert bounds(ui, name, window: win) = Some(Bounds(x: 100, y: 120, width: 150, height: 30))
+
+test "setBounds moves and sizes a widget on a board"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let b := board(ui)
+        put(ui, win, child: b)
+        let ok := button(ui, "OK")
+        let other := button(ui, "Other")
+        place(ui, b, child: ok, bounds: Bounds(x: 10, y: 20, width: 80, height: 40))
+        place(ui, b, child: other, bounds: Bounds(x: 10, y: 100, width: 80, height: 40))
+        show(ui, win)
+        _ := settle(ui)
+        setBounds(ui, ok, Bounds(x: 150, y: 60, width: 120, height: 50))
+        _ := quiets(ui)
+        assert bounds(ui, ok, window: win) = Some(Bounds(x: 150, y: 60, width: 120, height: 50))
+        assert bounds(ui, other, window: win) = Some(Bounds(x: 10, y: 100, width: 80, height: 40))
+        { the same bounds again change nothing, so the source stays quiet (as in "setting
+          a widget to what it shows leaves the source quiet") }
+        assert quiets(ui), "GTK kept the source ready"
+        var woke := 0
+        for _ in [1, 2, 3] do
+            setBounds(ui, ok, Bounds(x: 150, y: 60, width: 120, height: 50))
+            let ready := wait([source(ui), after(30)])
+            _ := poll(ui)
+            if ready <> [1] then
+                inc(var woke)
+        assert woke < 3, "setBounds to the bounds it has woke the source"
+
+test "destroy takes a widget, a container with what is in it, and a window"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 100)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let ok := button(ui, "OK")
+        let inner := row(ui)
+        let field := entry(ui, "x")
+        let area := canvas(ui)
+        let pick := radios(ui, ["a", "b"], selected: 0)
+        let typed := completingEntry(ui, "")
+        put(ui, box, child: ok)
+        put(ui, box, child: inner)
+        for w in [field, area, pick, typed] do
+            put(ui, inner, child: w)
+        setBackground(ui, field, Some($FF0000))
+        show(ui, win)
+        present(ui, area, surface(10, 10, scale: 1))
+        _ := settle(ui)
+        let hooks := length(ui.widgets.hooks)
+        destroy(ui, ok)
+        assert isGone(ui, ok) and not isGone(ui, box) and not isGone(ui, field)
+        assert length(ui.widgets.hooks) = hooks - 1, "the button's click"
+        destroy(ui, inner)
+        for w in [inner, field, area, pick, typed] do
+            assert isGone(ui, w)
+        assert not isGone(ui, box)
+        assert length(ui.widgets.drawHooks) = 0 and length(ui.widgets.providers) = 0
+        assert length(ui.queue.radios) = 0 and length(ui.queue.completions) = 0
+        destroy(ui, win)
+        assert isGone(ui, win) and isGone(ui, box)
+        assert length(ui.widgets.hooks) = 0
+        destroy(ui, button(ui, "never put anywhere"))
+        _ := settle(ui)
+
+test "a destroyed widget's events are dropped, and its number is gone after clear too"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 100)
+        let box := column(ui)
+        put(ui, win, child: box)
+        let keep := button(ui, "keep")
+        let drop := button(ui, "drop")
+        let inner := row(ui)
+        let deeper := button(ui, "deeper")
+        put(ui, box, child: keep)
+        put(ui, box, child: drop)
+        put(ui, box, child: inner)
+        put(ui, inner, child: deeper)
+        show(ui, win)
+        _ := settle(ui)
+        simulateClick(ui, keep)
+        simulateClick(ui, drop)
+        destroy(ui, drop)
+        let events := settle(ui)
+        assert has(events, EventKind.Click, widget: keep) and not has(events, EventKind.Click, widget: drop)
+        clear(ui, box)
+        assert isGone(ui, keep) and isGone(ui, inner) and isGone(ui, deeper) and not isGone(ui, box)
+        assert length(ui.widgets.hooks) = 0
+        put(ui, box, child: button(ui, "new"))
+        _ := settle(ui)
 
 { The bytes of a PNG picture of `width` by `height` pixels, each of another color. }
 unsafe function pngBytes(width, height: Integer): List[Byte]

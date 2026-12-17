@@ -917,34 +917,6 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #214 `Gtk`: widgets at fixed places
-
-library · request · reported 2026-12-17, by the user, while porting widgetlink
-
-`Gtk` lays widgets out only in rows, columns, scrollers and splits. There is no way to
-put a widget at a given x and y with a given size, as GTK's `GtkFixed` does (with
-`gtk_widget_set_size_request`). Widgetlink's display server places its widgets at
-coordinates that the application sends (its issue 002, a static coordinates layout).
-Without such a container it has to draw every widget itself on a `canvas`, giving up
-GTK's own buttons, entries and their accessibility.
-
-Asked for: `fixed(ui)`, a container, `place(ui, fixed, child, x, y, width, height)`
-and `move` to change both, as GTK has them. When the window is wider or higher, the
-widgets stay where they are.
-
-### #215 `Gtk`: a window or widget can't be destroyed
-
-library · request · reported 2026-12-17, by the user, while porting widgetlink
-
-The only way to get rid of a window is to hide it (`setVisible`). Widgets go only all
-together, with `clear` on their container. A long-running program that opens and closes
-windows keeps every window it ever made: widgetlink's display server opens a window
-whenever an application asks, and closes it when that application asks or leaves.
-
-Asked for: `destroy(ui, widget)` for a window or any widget, with its children: the
-numbers can't be used any more after that, as after `clear`. Closing a window by its
-close button stays a `Quit` event and nothing more, so that the program decides.
-
 ### #216 A library for programs that write Pasthon
 
 library · request · reported 2026-12-17, by the user
@@ -990,6 +962,35 @@ descriptors 0, 1 and 2 (on Windows `GetStdHandle`'s handles), so `read`, `readAl
 a pipe or file pass as they are; to a console they are taken for UTF-8 and written as
 UTF-16, as `IO`'s text is. Case io.bytes, and the same program in build.windows and
 tests/windows.
+### #215 `Gtk`: a window or widget can't be destroyed
+
+library · request · reported 2026-12-17, by the user, while porting widgetlink
+
+The only way to get rid of a window is to hide it (`setVisible`). Widgets go only all
+together, with `clear` on their container. A long-running program that opens and closes
+windows keeps every window it ever made: widgetlink's display server opens a window
+whenever an application asks, and closes it when that application asks or leaves.
+
+Asked for: `destroy(ui, widget)` for a window or any widget, with its children: the
+numbers can't be used any more after that, as after `clear`. Closing a window by its
+close button stays a `Quit` event and nothing more, so that the program decides.
+Done 2026-12-17: `destroy(ui, widget)` destroys a window or any other widget, with the widgets in it, in the popovers that hang from them and the dialog windows of a window. Their numbers are gone, after `clear` too: a call with one panics ("widget N is gone"), their hooks, styles, radio groups, suggestions and other kept state are let go, and their events that `poll` hasn't given yet are dropped. A window's close button still gives only a `Quit`.
+
+### #214 `Gtk`: widgets at fixed places
+
+library · request · reported 2026-12-17, by the user, while porting widgetlink
+
+`Gtk` lays widgets out only in rows, columns, scrollers and splits. There is no way to
+put a widget at a given x and y with a given size, as GTK's `GtkFixed` does (with
+`gtk_widget_set_size_request`). Widgetlink's display server places its widgets at
+coordinates that the application sends (its issue 002, a static coordinates layout).
+Without such a container it has to draw every widget itself on a `canvas`, giving up
+GTK's own buttons, entries and their accessibility.
+
+Asked for: `fixed(ui)`, a container, `place(ui, fixed, child, x, y, width, height)`
+and `move` to change both, as GTK has them. When the window is wider or higher, the
+widgets stay where they are.
+Done 2026-12-17: `board(ui)`, on `GtkFixed`, holds each widget at a place and size of its own: `place(ui, board, child, bounds)` puts it there with a `Bounds` (the record `bounds` gives, x and y from the board's top left corner, -1 for a size as the widget needs) and `setBounds(ui, widget, bounds)` moves and sizes it, doing nothing when it is there already. The widgets stay where they are when the window grows. Named `board` rather than `fixed`, a noun as the other containers are (`column`, `row`, `scroller`); `setBounds` rather than `move`, as a setter of both place and size. `gtk_widget_set_size_request` is a least size: a widget whose content needs more gets more.
 
 ### #212 `for c in s` allocates for every character
 
