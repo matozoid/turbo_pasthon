@@ -1456,6 +1456,12 @@ a declaration (§10.1). As a directive, `symbol("_exit") procedure exitNow(code:
 would be uniform; but it has 721 uses and the seed needs two releases. Only if external
 syntax is reopened.
 
+Decided with the user, 2026-12-17 ("releases are cheap"): it becomes a directive declared
+in System, `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`, and the trailing
+`name "…"` and its contextual keyword go. In two steps under the seed rule: the directive
+first, beside the old form, in a release; then the 721 uses move and the old form is an
+error.
+
 ### #253 The types and traits the compiler provides, declared in `System`
 
 language · request · reported 2026-12-17, by the user
