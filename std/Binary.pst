@@ -3,8 +3,8 @@ unit Binary
 { Reading and writing binary data: a `ByteReader` reads values from a `List[Byte]` in
   order, and a `ByteWriter` builds one. Integers of 8, 16, 32 and 64 bits, signed and
   unsigned, in big endian (`Be`, network order) or little endian (`Le`); `Real` and
-  `Real32` as their IEEE-754 bits; LEB128 varints as protobuf writes them, unsigned and
-  zigzag signed; strings (UTF-8) and byte runs, raw or with a varint length in front.
+  `Real32` as their IEEE-754 bits; LEB128 varints as protobuf writes them, unsigned,
+  signed in two's complement and zigzag signed; strings (UTF-8) and byte runs, raw or with a varint length in front.
 
   A read past the end gives `Err`, never a panic, and a read that fails leaves the reader
   where it was. Read a length prefix of another width with its integer read, then
@@ -201,9 +201,14 @@ export function readVarUInt(var r: ByteReader): Result[UInt64, String]
     r.pos := at
     return Ok(u)
 
+{ A signed varint in two's complement, as protobuf's `int64`, `int32` and enums: a
+  negative number takes 10 bytes. }
+export function readVarInt(var r: ByteReader): Result[Integer, String]
+    return Ok(signed(try readVarUInt(var r), bits: 64))
+
 { A zigzag-encoded signed varint, as protobuf's `sint64`: 0, -1, 1, -2 ... are written as
   0, 1, 2, 3 ... }
-export function readVarInt(var r: ByteReader): Result[Integer, String]
+export function readVarZigzag(var r: ByteReader): Result[Integer, String]
     let u := try readVarUInt(var r)
     if (u and 1) = 0 then
         return Ok(Integer(u shr 1))
@@ -345,8 +350,13 @@ export procedure writeVarUInt(var w: ByteWriter, x: UInt64)
         x := x shr 7
     add(var w.data, Byte(x))
 
-{ Appends a zigzag-encoded signed varint (protobuf's `sint64`). }
+{ Appends a signed varint in two's complement (protobuf's `int64`, `int32` and enums): a
+  negative number takes 10 bytes. }
 export procedure writeVarInt(var w: ByteWriter, x: Integer)
+    writeVarUInt(var w, unsigned(x, bits: 64))
+
+{ Appends a zigzag-encoded signed varint (protobuf's `sint64`). }
+export procedure writeVarZigzag(var w: ByteWriter, x: Integer)
     if x >= 0 then
         writeVarUInt(var w, UInt64(x) shl 1)
     else
@@ -443,12 +453,12 @@ test "varints as protobuf writes them"
     writeVarUInt(var w, 1)
     writeVarUInt(var w, 300)
     writeVarUInt(var w, $FFFFFFFFFFFFFFFF)
-    writeVarInt(var w, 0)
-    writeVarInt(var w, -1)
-    writeVarInt(var w, 1)
-    writeVarInt(var w, -2)
-    writeVarInt(var w, -9223372036854775807 - 1)
-    writeVarInt(var w, 9223372036854775807)
+    writeVarZigzag(var w, 0)
+    writeVarZigzag(var w, -1)
+    writeVarZigzag(var w, 1)
+    writeVarZigzag(var w, -2)
+    writeVarZigzag(var w, -9223372036854775807 - 1)
+    writeVarZigzag(var w, 9223372036854775807)
     assert toBytes(w) = [
         0, 1, $AC, 2, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, 1, 0, 1, 2, 3, $FF, $FF, $FF, $FF, $FF, $FF, $FF,
         $FF, $FF, 1, $FE, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, 1,
@@ -458,12 +468,12 @@ test "varints as protobuf writes them"
     assert readVarUInt(var r) = Ok(1)
     assert readVarUInt(var r) = Ok(300)
     assert readVarUInt(var r) = Ok($FFFFFFFFFFFFFFFF)
-    assert readVarInt(var r) = Ok(0)
-    assert readVarInt(var r) = Ok(-1)
-    assert readVarInt(var r) = Ok(1)
-    assert readVarInt(var r) = Ok(-2)
-    assert readVarInt(var r) = Ok(-9223372036854775807 - 1)
-    assert readVarInt(var r) = Ok(9223372036854775807)
+    assert readVarZigzag(var r) = Ok(0)
+    assert readVarZigzag(var r) = Ok(-1)
+    assert readVarZigzag(var r) = Ok(1)
+    assert readVarZigzag(var r) = Ok(-2)
+    assert readVarZigzag(var r) = Ok(-9223372036854775807 - 1)
+    assert readVarZigzag(var r) = Ok(9223372036854775807)
     assert atEnd(r)
 
 test "bad varints"
@@ -524,7 +534,7 @@ test "a read past the end is an error, and moves nothing"
     assert readSizedString(var r) = Err("in the string at offset 1: bad UTF-8 byte at index 1")
     assert position(r) = 0
     r := byteReader([])
-    assert readVarInt(var r).isErr()
+    assert readVarZigzag(var r).isErr()
 
 test "an empty reader and writer"
     var r := byteReader([])
@@ -634,13 +644,13 @@ test "varint sizes at the 7-bit edges"
     let zigzag := [1, 1, 1, 1, 1, 2, 2, 3, 3]
     for i := 0 to length(signed) - 1 do
         var w := byteWriter()
-        writeVarInt(var w, signed[i])
+        writeVarZigzag(var w, signed[i])
         assert length(w) = zigzag[i]
         var r := byteReader(toBytes(w))
-        assert readVarInt(var r) = Ok(signed[i])
+        assert readVarZigzag(var r) = Ok(signed[i])
     var r := byteReader([1, $80])
     assert readVarUInt(var r) = Ok(1)
-    assert readVarInt(var r) = Err("read past the end: varint at offset 1 is cut short")
+    assert readVarZigzag(var r) = Err("read past the end: varint at offset 1 is cut short")
     assert position(r) = 1
 
 test "bad strings and runs leave the position"
@@ -701,3 +711,27 @@ test "readers and writers are values"
     let before := r
     _ := readByte(var r)
     assert position(before) = 0 and position(r) = 1
+
+test "signed varints in two's complement, as protobuf's int64 and int32"
+    var w := byteWriter()
+    writeVarInt(var w, 0)
+    writeVarInt(var w, 1)
+    writeVarInt(var w, -1)
+    writeVarInt(var w, 300)
+    writeVarInt(var w, -9223372036854775807 - 1)
+    assert toBytes(w) = [
+        0, 1, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, 1, $AC, 2, $80, $80, $80, $80, $80, $80, $80, $80, $80, 1,
+    ]
+    var r := byteReader(toBytes(w))
+    assert readVarInt(var r) = Ok(0)
+    assert readVarInt(var r) = Ok(1)
+    assert readVarInt(var r) = Ok(-1)
+    assert readVarInt(var r) = Ok(300)
+    assert readVarInt(var r) = Ok(-9223372036854775807 - 1)
+    assert atEnd(r)
+    { an int32 is written the same way: -2 is 10 bytes, and reads back as -2 }
+    var w32 := byteWriter()
+    writeVarInt(var w32, Integer(Int32(-2)))
+    assert length(w32) = 10
+    var r32 := byteReader(toBytes(w32))
+    assert readVarInt(var r32) = Ok(-2)
