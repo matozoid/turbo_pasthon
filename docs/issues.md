@@ -1109,6 +1109,21 @@ record constants made at compile time, in read-only data as strings are, so that
 enum's field can be a `List[String]` or a `Rgb` record, and a directive can take a list
 (`linkStatic(["z"])` does, as its one special case) or a record.
 
+### #224 The compiler's directives declared in `System`
+
+language · request · reported 2026-12-17, by the user, from a study of what could be directives
+
+`deprecated`, `linkStatic`, `runPath`, `generated` and `embed` are a name list in
+`compiler/Resolve.pst` (`builtinDirective`), their parameters written out by hand in
+`Typecheck.pst`, and their effects found by matching the bare name in Emit, Fmt and
+Typecheck. Only `deprecated` has hover and completion (a string in `Lsp.pst`); `pst index`
+doesn't list them; and a unit's own directive of one of these names is found first while
+the compiler still does the built-in thing. Decided (the user): they are declared in
+`std/System.pst` like any directive, each with a doc comment, the compiler knows them by
+that declaration, their names can't be declared again, and no directive is ever again
+kept in the compiler alone. Maybe #219 can then close at once: the v0.11 seed would see
+`generated` as an ordinary directive of `System`.
+
 ## Closed
 
 ### #216 A library for programs that write Pasthon
