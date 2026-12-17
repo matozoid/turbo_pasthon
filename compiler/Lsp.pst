@@ -453,6 +453,9 @@ export function headOf(a: Analysis, sym: ref Symbol): String
                     head := "{kind} {sym.name}: {show(t)}"
                 if get(env.owner, sym.id) is Some(o) then
                     head := "{kind} {o.name}.{sym.name}"
+            if memberEnum(a, sym) is Some(e) and e.isLong then
+                let values := for v in memberValues(a, sym) do "{v[0]}: {v[1]}"
+                head := "{head}({join(values, separator: ", ")})"
     return head
 
 { How hover shows a symbol: its declaration, which operator it is if it is an operator
@@ -461,7 +464,7 @@ function hoverText(a: Analysis, sym: ref Symbol): String
     var text := "```pst\n{headOf(a, sym)}\n```"
     if a.checked.env is Some(env) and operatorOf(env, sym) <> "" then
         text := "{text}\n\nThe operator `{operatorOf(env, sym)}` (SPEC §4.4)."
-    if docOf(sym) is Some(d) then
+    if docOf(a, sym) is Some(d) then
         text := "{text}\n\n{d}"
     return text
 
@@ -737,7 +740,12 @@ function callees(a: Analysis, path: String, callee: Token): List[ref Symbol]
     return out
 
 { The documentation of a declaration, if it has any. }
-export function docOf(sym: ref Symbol): Option[String]
+export function docOf(a: Analysis, sym: ref Symbol): Option[String]
+    if memberEnum(a, sym) is Some(e) then
+        let i := memberPlace(e, sym)
+        if i < length(e.memberDocs) then
+            return e.memberDocs[i]
+        return None
     case sym.node of
         Routine(r):
             return r.doc
@@ -755,6 +763,40 @@ export function docOf(sym: ref Symbol): Option[String]
             return d.doc
         else:
             return None
+
+{ The declaration of the enum that `sym` is a member of, if it is one. }
+export function memberEnum(a: Analysis, sym: ref Symbol): Option[EnumType]
+    if sym.kind = Kind.EnumMember and a.checked.env is Some(env) then
+        if get(env.owner, sym.id) is Some(o) and o.node is TypeDecl(d) then
+            if d.body is EnumType(e) then
+                return Some(e)
+    return None
+
+{ The place of member `sym` in enum `e`, or -1. }
+export function memberPlace(e: EnumType, sym: ref Symbol): Integer
+    for i := 0 to length(e.members) - 1 do
+        if e.members[i].name = sym.name then
+            return i
+    return -1
+
+{ The values a long enum's member `sym` gives its fields (SPEC §4.3), as written, a
+  field's default where the member gives none: the fields' names and the values' text. }
+export function memberValues(a: Analysis, sym: ref Symbol): List[List[String]]
+    var out: List[List[String]] := []
+    if memberEnum(a, sym) is Some(e) then
+        let i := memberPlace(e, sym)
+        if i < 0 or i >= length(e.memberArgs) then
+            return out
+        for f in e.fields do
+            var text := ""
+            if f.default is Some(d) then
+                text := sub(a.texts[sym.file], exprSpan(d).start, end: exprSpan(d).end)
+            for arg in e.memberArgs[i] do
+                let mine := if arg.name is Some(n) then n.name = f.name.name else length(e.fields) = 1
+                if mine then
+                    text := sub(a.texts[sym.file], exprSpan(arg.value).start, end: exprSpan(arg.value).end)
+            add(var out, [f.name.name, text])
+    return out
 
 { The directives on the declaration of `sym` (SPEC §5.3). }
 export function directivesOf(a: Analysis, sym: ref Symbol): List[Directive]
@@ -826,7 +868,7 @@ function signatureInfo(a: Analysis, env: ref Env, sym: ref Symbol): Option[Strin
     if g.isFunction then
         label := "{label}: {show(g.result)}"
     var info := "\{\"label\":{quote(label)},\"parameters\":[{join(params, separator: ",")}]"
-    if docOf(sym) is Some(d) then
+    if docOf(a, sym) is Some(d) then
         info := "{info},\"documentation\":\{\"kind\":\"markdown\",\"value\":{quote(d)}}"
     return Some("{info}}")
 

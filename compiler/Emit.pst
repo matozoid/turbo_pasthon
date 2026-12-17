@@ -293,6 +293,8 @@ type
 
     Em = record
         env: ref Env
+        { The tables of the enums' fields in the data, by the field's symbol id (SPEC §4.3). }
+        fieldTables: Map[Integer, String] := [:]
         index: ref SymbolIndex
         checked: Boolean
         { `pst release --profile`: a frame for every runtime routine (`emitRuntime`) and
@@ -3657,6 +3659,9 @@ procedure eFieldAccess(g: ref Em, x: FieldAccess, e: Expr)
         return
     let boxed := isRef(t)  { `r.x` reads the field of the value in the box }
     t := unboxed(t)
+    if kind(g, t) = "enum" then
+        enumField(g, x, e, t)
+        return
     if kind(g, t) <> "record" then
         unsupported(g, x.span, "a field of {show(t)}")
         return
@@ -3696,6 +3701,81 @@ procedure eFieldAccess(g: ref Em, x: FieldAccess, e: Expr)
     if managed(g, typeOfExpr(g, e)) then
         retain(g)
     drop(g, 1)
+
+{ rax := `m.code`, a field of the enum member `m` (SPEC §4.3): known where the member
+  is (`Status.Error.code`), else read from the field's table by the member's place. }
+procedure enumField(g: ref Em, x: FieldAccess, e: Expr, t: Type)
+    let a := g.a
+    let ft := typeOfExpr(g, e)
+    let known := fixedOf(g.env, e, g.f.file)
+    if known.kind <> "" then
+        fixedValue(g, known, ft)
+        return
+    var field: Option[ref Symbol] := None
+    for f in decl(g.env, namedSym(t).get()).fields do
+        if f.name = x.name.name then
+            field := f.sym
+    if field.isNone() then
+        unsupported(g, x.span, "this field")
+        return
+    let table := fieldTable(g, namedSym(t).get(), field: field.get(), t: ft)
+    expr(g, x.target)
+    if g.bad then
+        return
+    scale(a, Rax, size: elemSize(g, ft))
+    leaData(a, Rcx, label: table)
+    add(a, Rax, Rcx)
+    loadElem(g, Rax, Rax, t: ft)
+
+{ rax := the value `v` of type `t`, known when the program is compiled. }
+procedure fixedValue(g: ref Em, v: Fixed, t: Type)
+    let a := g.a
+    if v.kind = "string" then
+        leaData(a, Rax, label: literal(g, v.s))
+        return
+    let bits := fixedBits(g, v, t)
+    if bits >= 0 and bits < 4294967296 then
+        movImm(a, Rax, value: bits)
+    else
+        movImm64(a, Rax, value: bits)
+
+{ The bits of the value `v` of type `t` (not a String), as a register holds them. }
+function fixedBits(g: ref Em, v: Fixed, t: Type): Integer
+    if v.kind = "real" then
+        if base(g.env, t) = real32T() then
+            let bits := real32Bits(v.digits)
+            return if v.negative then bits or (1 shl 31) else bits
+        let bits := realBits(v.digits)
+        return if v.negative then bits or (1 shl 63) else bits
+    return v.i
+
+{ The label of the table of `field` of enum `owner`, of type `t`, in the data: each
+  member's value in order of place, each taking its type's size; for a String, the
+  address of its literal. }
+function fieldTable(g: ref Em, owner: ref Symbol, field: ref Symbol, t: Type): String
+    if get(g.fieldTables, field.id) is Some(known) then
+        return known
+    let values := fieldValues(g.env, owner, field: field)
+    let size := elemSize(g, t)
+    var block: List[Byte] := []
+    var strings: Map[Integer, String] := [:]
+    for v in values do
+        if v.kind = "string" then
+            let lit := literal(g, v.s)
+            strings[length(block)] := lit
+            word(var block, g.a.dataLabels[lit])  { unique, so `data` doesn't share it; replaced }
+        else
+            var bits := fixedBits(g, v, t)
+            for k := 1 to size do
+                add(var block, Byte(bits and $FF))
+                bits := bits shr 8
+    if length(block) = 0 then
+        word(var block, 0)
+    let lbl := data(g.a, block, align: 8)
+    for offset, lit in strings do
+        dataAddr(g.a, lbl, offset: offset, target: lit)
+    g.fieldTables[field.id] := lbl
+    return lbl
 
 procedure eListLit(g: ref Em, x: ListLit, e: Expr)
     let a := g.a

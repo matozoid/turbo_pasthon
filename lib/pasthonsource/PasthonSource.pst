@@ -46,6 +46,15 @@ type
         export exported: Boolean
         export directives: List[DirectiveUse]
 
+    { An enum's member (SPEC §4.3). }
+    export MemberDeclaration = record
+        export name: String
+        export doc: String
+        export directives: List[DirectiveUse]
+        { of an enum with fields: each field's name and the value's source text the member
+          gives it, or the field's default }
+        export values: Map[String, String]
+
     export TypeDeclaration = record
         export name: String
         export doc: String
@@ -62,6 +71,9 @@ type
         export line: Integer
         { a `const record` }
         export isConst: Boolean := false
+        { an enum's members in full, in `members`' order: their docs, directives and
+          values; an enum with fields has its fields in `fields` }
+        export memberDeclarations: List[MemberDeclaration] := []
 
     export ParameterDeclaration = record
         export name: String
@@ -103,10 +115,10 @@ const
     { SPEC §2.6 }
     Keywords = [
         "and", "assert", "break", "case", "const", "continue", "defer", "deref", "directive", "div", "do", "downto",
-        "else", "ensures", "export", "external", "false", "for", "function", "if", "in", "is", "let", "mod", "not",
-        "of", "or", "pass", "procedure", "program", "record", "ref", "repeat", "requires", "return", "shl", "shr",
-        "test", "then", "this", "This", "to", "trait", "true", "try", "type", "unit", "unsafe", "until", "uses", "var",
-        "while", "wrapper", "xor",
+        "else", "ensures", "enum", "export", "external", "false", "for", "function", "if", "in", "is", "let", "mod",
+        "not", "of", "or", "pass", "procedure", "program", "record", "ref", "repeat", "requires", "return", "shl",
+        "shr", "test", "then", "this", "This", "to", "trait", "true", "try", "type", "unit", "unsafe", "until", "uses",
+        "var", "while", "wrapper", "xor",
     ]
 
 { ------------------------------------------------------------------------ text }
@@ -501,6 +513,19 @@ function routineOf(symbol: JValue, line: Integer): RoutineDeclaration
         line: line,
     )
 
+{ The enum member of a symbol whose kind is `enum member`. }
+function memberOf(symbol: JValue): MemberDeclaration
+    var values: Map[String, String] := [:]
+    if field(symbol, "values") is JObject(members) then
+        for m in members do
+            values[m.key] := getOr(asString(m.value), "")
+    return MemberDeclaration(
+        name: textOf(symbol, "name"),
+        doc: textOf(symbol, "doc"),
+        directives: directivesOf(symbol),
+        values: values,
+    )
+
 { The type of a symbol whose kind is `type` or `trait`, without its fields and members. }
 function typeOf(symbol: JValue, line: Integer): TypeDeclaration
     let kind := case textOf(symbol, "typeKind") of
@@ -556,6 +581,7 @@ export unsafe function declarationsOf(index: JValue, file: Path): UnitDeclaratio
                         ))
                     else
                         add(var found.types[k].members, name)
+                        add(var found.types[k].memberDeclarations, memberOf(s))
         else if (kind = "function" or kind = "procedure") and textOf(s, "container") = "" then
             add(var found.routines, routineOf(s, line: line))
     return found
@@ -621,7 +647,7 @@ test "the header of a generated unit"
     assert generatedHeader("T", tool: "t", sources: [], doc: "Tables.") = "generated\nunit T\n\n\{ Tables.\n\n  Written by t: don't edit it here. }\n\n"
 
 test "names"
-    assert isKeyword("wrapper") and isKeyword("This") and not isKeyword("this2")
+    assert isKeyword("wrapper") and isKeyword("enum") and isKeyword("This") and not isKeyword("this2")
     assert isIdentifier("maxZoom") and isIdentifier("a_1") and not isIdentifier("1a")
     assert not isIdentifier("_a") and not isIdentifier("type") and not isIdentifier("")
     assert lowerCamel("max_zoom") = "maxZoom" and upperCamel("max_zoom") = "MaxZoom"
@@ -644,6 +670,33 @@ test "a file is written formatted, or only checked"
     assert readText(file).get() = "generated\nunit Made\n\nexport function one(): Integer\n    return 1\n"
     assert not writeSource(file, text: text, compiler: compilerPath(), check: true).get()
     assert not writeSource(file, text: text, compiler: compilerPath()).get()
+    assert removeTree(dir).isOk()
+
+test "an enum's fields and its members' values, from pst index"
+    let dir := tempDir().get()
+    let file := resolved(dir, rest: "Codes.pst")
+    let source := """
+        unit Codes
+
+        type
+            export Status = enum
+                export code: Int32
+                label: String := ""
+            of
+                \{ The old one. }
+                Legacy(code: -1, label: "legacy")
+                deprecated Unknown(code: 0)
+        """
+    assert writeText(file, text: source).isOk()
+    let u := readDeclarations(file, compiler: compilerPath()).get()
+    let t := u.types[0]
+    assert t.kind = TypeKind.Enum and t.members = ["Legacy", "Unknown"] and length(t.fields) = 2
+    assert t.fields[0].name = "code" and t.fields[0].typeText = "Int32" and t.fields[0].exported
+    assert t.fields[1].default = "\"\"" and not t.fields[1].exported
+    let legacy := t.memberDeclarations[0]
+    assert legacy.name = "Legacy" and legacy.doc = "The old one." and legacy.values = ["code": "-1", "label": "\"legacy\""]
+    let unknown := t.memberDeclarations[1]
+    assert unknown.directives[0].name = "deprecated" and unknown.values = ["code": "0", "label": "\"\""]
     assert removeTree(dir).isOk()
 
 test "what a unit declares, from pst index"

@@ -85,6 +85,20 @@ reference; `pst query explain CODE` explains an error code.
   lines: `"""` ends its line, and the closing `"""` on its own line says how much
   indentation the lines lose (SPEC §2.8).
 - Enum members are qualified, `Color.Red`, except as `case` labels.
+- Numbers or text that belong to each member (a protocol's codes, a label) are the
+  enum's fields, not a `case` function: write `enum`, the fields, `of`, then a member a
+  line with its values. A member's number (`Integer(m)`) stays its place; `m.code` is
+  the field, and `Status.Error.code` is a constant, usable as a `case` label.
+
+  ```pascal
+  type
+      Status = enum
+          export code: Int32
+          label: String := ""
+      of
+          Legacy(code: -1, label: "legacy")
+          Error(code: 5)
+  ```
 - Records are built with named fields: `Point(x: 1, y: 2)`.
 - `=` on records compares every field. When that's wrong (a cache field, a circular buffer),
   give the record `function equals(a, b: R): Boolean` in its unit, or `function compare(a,

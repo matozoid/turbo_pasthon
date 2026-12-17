@@ -202,6 +202,21 @@ type
         export lo: Integer
         export hi: Integer
 
+    { A value known when the program is compiled, of an enum's field (SPEC §4.3): `kind`
+      is "int", "real", "bool", "char", "string" or "member", or "" when it isn't known,
+      with `why` saying why. }
+    export Fixed = record
+        export kind: String
+        { An integer; a Boolean as 0 or 1; a Char's code point; a member's place. }
+        export i: Integer := 0
+        { A real's literal, without its sign. }
+        export digits: String := ""
+        export negative: Boolean := false
+        export s: String := ""
+        { A member's enum. }
+        export enumSym: Option[ref Symbol] := None
+        why: String := ""
+
     { Everything shared between the units: declared types, signatures, constants. }
     export Env = record
         export c: ref Checker
@@ -229,6 +244,11 @@ type
         satWhy: Map[String, String]
         { Enum members, fields, trait routines, by id: the type that declares them. }
         export owner: Map[Integer, ref Symbol]
+        { The values of the enums' fields, by the field's id: one for each member, in
+          order (SPEC §4.3). }
+        export fieldValues: Map[Integer, List[Fixed]] := [:]
+        { The enums whose values are being worked out, against a cycle through fields. }
+        fixing: Set[Integer] := []
         { Generic types written in type expressions, by file and span: their bounds are
           checked once every declaration is known (checkBounds). }
         written: Map[String, Written]
@@ -1451,6 +1471,7 @@ function typeDecl(env: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
                 if defSym(env, file, g.name.span) is Some(r) then
                     add(var d.routines, r)
         EnumType(et):
+            addFields(env, d, et.fields, file, false)
             for m in et.members do
                 add(var d.members, m.name)
         UnionType(ut):
@@ -1487,6 +1508,12 @@ procedure addFields(
             default: f.default,
             exported: exported,
         ))
+
+{ Whether field `f` is marked `export` itself, whether or not its type is. }
+function markedExport(f: FieldInfo): Boolean
+    if f.sym is Some(s) and s.node is FieldDecl(fd) then
+        return fd.exported
+    return f.exported
 
 function findFieldInfo(d: ref TypeInfo, name: String): Option[FieldInfo]
     for f in d.fields do
@@ -1994,6 +2021,8 @@ procedure typeDirectives(tc: ref TC, ts: TypeSection)
             EnumType(e):
                 for list in e.memberDirectives do
                     checkDirectives(tc, list, target: "member")
+                for f in e.fields do
+                    checkDirectives(tc, f.directives, target: "field")
             RecordType(r):
                 for f in r.fields do
                     checkDirectives(tc, f.directives, target: "field")
@@ -2004,6 +2033,253 @@ procedure typeDirectives(tc: ref TC, ts: TypeSection)
                     sigDirectives(tc, sig)
             else:
                 pass
+
+{ ----------------------------------------------------------------- enum fields }
+
+{ Whether an enum's field may have type `t` (SPEC §4.3): a number, `Boolean`, `Char`,
+  `String` or an enum, the types a directive's arguments take. }
+function enumFieldType(tc: ref TC, t: Type): Boolean
+    let b := base(tc.env, t)
+    if hasError(b) or isNumeric(b) or kindOf(tc.env, b) = "enum" then
+        return true
+    if b is PrimT(name) then
+        return name = "Boolean" or name = "Char" or name = "String"
+    return false
+
+{ Checks the fields of enum `sym` and its members' values (SPEC §4.3): each field's
+  type and default, and for each member a value for every field without a default,
+  given once, by name (or without it when the enum has one field), and known when the
+  program is compiled without reading the enum's own fields (E0822). }
+procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumType)
+    var i := 0
+    while i < length(info.fields) and i < length(et.fields) do
+        let f := info.fields[i]
+        if not enumFieldType(tc, f.ty) then
+            fail(
+                tc,
+                typeSpan(et.fields[i].declType),
+                "E0822",
+                "an enum's field is a number, Boolean, Char, String or an enum, not {show(f.ty)}",
+            )
+        else if f.default is Some(x) then
+            if not hasError(check(tc, x, f.ty)) then
+                fixedOrFail(tc, x, sym)
+        i := i + 1
+    if not et.isLong then
+        return
+    for m := 0 to length(et.members) - 1 do
+        let member := et.members[m]
+        var given: List[Boolean] := []
+        for _ in info.fields do
+            add(var given, false)
+        for a in et.memberArgs[m] do
+            var k := -1
+            case a.name of
+                Some(n):
+                    for j := 0 to length(info.fields) - 1 do
+                        if info.fields[j].name = n.name then
+                            k := j
+                    if k < 0 then
+                        fail(tc, n.span, "E0320", "enum '{sym.name}' has no field '{n.name}'")
+                        _ := value(tc, a.value, noType())
+                        continue
+                    if info.fields[k].sym is Some(fs) then
+                        add(tc.env.index, tc.file, n.span, [fs])
+                None:
+                    if length(info.fields) <> 1 then
+                        fail(
+                            tc,
+                            a.span,
+                            "E0822",
+                            "a member names the fields it gives, 'code: 5'; only the value of an enum's one field may be given without its name",
+                        )
+                        _ := value(tc, a.value, noType())
+                        continue
+                    k := 0
+            if given[k] then
+                fail(tc, a.span, "E0822", "'{member.name}' gives '{info.fields[k].name}' twice")
+            given[k] := true
+            if a.isVar then
+                fail(tc, a.span, "E0822", "a member's values are values, not 'var'")
+            if not hasError(check(tc, a.value, info.fields[k].ty)) and enumFieldType(tc, info.fields[k].ty) then
+                fixedOrFail(tc, a.value, sym)
+        for j := 0 to length(info.fields) - 1 do
+            if not given[j] and not info.fields[j].hasDefault then
+                fail(
+                    tc,
+                    member.span,
+                    "E0822",
+                    "'{member.name}' needs a value for '{info.fields[j].name}', which has no default: '{member.name}({info.fields[j].name}: ...)'",
+                )
+
+{ E0822 if `e`, a value of a field of enum `home`, isn't known when the program is
+  compiled. }
+procedure fixedOrFail(tc: ref TC, e: Expr, home: ref Symbol)
+    let v := fixedOf(tc.env, e, tc.file, home: home.id)
+    if v.kind = "" then
+        fail(tc, exprSpan(e), "E0822", v.why)
+
+{ The field of an enum that the name at `span` in `file` reads, if it reads one. }
+export function enumField(env: ref Env, file: String, span: Span): Option[ref Symbol]
+    if lookup(env.index, file, span) is Some(found) and length(found.targets) = 1 then
+        let s := found.targets[0]
+        if s.kind = Kind.FieldSym and get(env.owner, s.id) is Some(o) and decl(env, o).kind = "enum" then
+            return Some(s)
+    return None
+
+function unknownFixed(why: String): Fixed
+    return Fixed(kind: "", why: why)
+
+function notFixed(): Fixed
+    return unknownFixed("a field's value must be known when the program is compiled: a literal, an enum member, a constant with such a value, another enum's field, or arithmetic on integers or Booleans")
+
+{ The value of `e`, in `file`, when the program is compiled: a literal, an enum member, a
+  constant with such a value, a field of another enum's member, or arithmetic on
+  integers or Booleans (SPEC §4.3). `home` is the enum whose values `e` gives (-1 for
+  none), whose own fields it can't read. }
+export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1): Fixed
+    case e of
+        IntLit(x):
+            return Fixed(kind: "int", i: litInt(Lit(kind: 1, neg: false, mag: x.value)))
+        RealLit(x):
+            return Fixed(kind: "real", digits: x.digits)
+        CharLit(x):
+            return Fixed(kind: "char", i: Integer(x.value))
+        BoolLit(x):
+            return Fixed(kind: "bool", i: if x.value then 1 else 0)
+        StringLit(x):
+            return Fixed(kind: "string", s: x.value)
+        Paren(x):
+            return fixedOf(env, x.inner, file, home: home)
+        Unary(x):
+            let v := fixedOf(env, x.operand, file, home: home)
+            if v.kind = "" then
+                return v
+            if x.op = "-" and v.kind = "int" then
+                return Fixed(kind: "int", i: 0 - v.i)
+            if x.op = "-" and v.kind = "real" then
+                return Fixed(kind: "real", digits: v.digits, negative: not v.negative)
+            if x.op = "not" and v.kind = "bool" then
+                return Fixed(kind: "bool", i: 1 - v.i)
+            if x.op = "not" and v.kind = "int" then
+                return Fixed(kind: "int", i: not v.i)
+            return notFixed()
+        Binary(x):
+            return fixedBinary(env, x, file, home: home)
+        Name(x):
+            return fixedSym(env, x.span, file, home: home)
+        FieldAccess(x):
+            let named := fixedSym(env, x.name.span, file, home: home)
+            if named.kind <> "" or named.why <> notFixed().why then
+                return named
+            let owner := fixedOf(env, x.target, file, home: home)
+            if owner.kind = "" then
+                return owner
+            if owner.kind <> "member" then
+                return notFixed()
+            return memberField(env, owner, x.name.name, home: home)
+        else:
+            return notFixed()
+
+{ The value of a constant or enum member named at `span`. }
+function fixedSym(env: ref Env, span: Span, file: String, home: Integer): Fixed
+    if lookup(env.index, file, span) is Some(found) and length(found.targets) = 1 then
+        let s := found.targets[0]
+        if s.kind = Kind.EnumMember then
+            if get(env.owner, s.id) is Some(o) then
+                let members := decl(env, o).members
+                for i := 0 to length(members) - 1 do
+                    if members[i] = s.name then
+                        return Fixed(kind: "member", i: i, enumSym: Some(o))
+        if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
+            if cd.declType.isNone() then
+                return fixedOf(env, cd.value, s.file, home: home)
+    return notFixed()
+
+{ The value of field `name` of the member `m` (a "member" value). }
+function memberField(env: ref Env, m: Fixed, name: String, home: Integer): Fixed
+    if m.enumSym is Some(o) then
+        if o.id = home then
+            return unknownFixed("'{name}' is a field of {o.name} itself: a member's values can't read the enum's own fields; write the value, or name another member ('{o.name}.Other')")
+        for f in decl(env, o).fields do
+            if f.name = name and f.sym is Some(fs) then
+                let values := fieldValues(env, o, field: fs)
+                if m.i < length(values) then
+                    return values[m.i]
+                return unknownFixed("the fields of {o.name} and the values that use them go round in a circle")
+    return notFixed()
+
+{ Integer or Boolean arithmetic on values known when the program is compiled. }
+function fixedBinary(env: ref Env, x: Binary, file: String, home: Integer): Fixed
+    let l := fixedOf(env, x.left, file, home: home)
+    if l.kind = "" then
+        return l
+    let r := fixedOf(env, x.right, file, home: home)
+    if r.kind = "" then
+        return r
+    if l.kind = "bool" and r.kind = "bool" then
+        if x.op = "and" then
+            return Fixed(kind: "bool", i: l.i * r.i)
+        if x.op = "or" then
+            return Fixed(kind: "bool", i: if l.i + r.i > 0 then 1 else 0)
+        if x.op = "xor" then
+            return Fixed(kind: "bool", i: if l.i <> r.i then 1 else 0)
+        return notFixed()
+    if l.kind <> "int" or r.kind <> "int" then
+        if l.kind = "real" or r.kind = "real" then
+            return unknownFixed("arithmetic on reals isn't worked out when the program is compiled: write the value of a Real field as a literal")
+        return notFixed()
+    let a := l.i
+    let b := r.i
+    case x.op of
+        "+": return Fixed(kind: "int", i: a + b)
+        "-": return Fixed(kind: "int", i: a - b)
+        "*": return Fixed(kind: "int", i: a * b)
+        "and": return Fixed(kind: "int", i: a and b)
+        "or": return Fixed(kind: "int", i: a or b)
+        "xor": return Fixed(kind: "int", i: a xor b)
+        "shl": return Fixed(kind: "int", i: a shl b)
+        "shr": return Fixed(kind: "int", i: a shr b)
+        "div":
+            if b = 0 then
+                return unknownFixed("division by zero")
+            return Fixed(kind: "int", i: a div b)
+        "mod":
+            if b = 0 then
+                return unknownFixed("division by zero")
+            return Fixed(kind: "int", i: a mod b)
+        else: return notFixed()
+
+{ The values of `field` of enum `sym`, one for each member, worked out once; fewer when
+  they read each other in a circle. }
+export function fieldValues(env: ref Env, sym: ref Symbol, field: ref Symbol): List[Fixed]
+    if get(env.fieldValues, field.id) is Some(known) then
+        return known
+    let none: List[Fixed] := []
+    if sym.id in env.fixing then
+        return none
+    var et := EnumType(span: sym.span.get(), members: [])
+    if sym.node is TypeDecl(td) and td.body is EnumType(e) then
+        et := e
+    let d := decl(env, sym)
+    add(var env.fixing, sym.id)
+    for k := 0 to length(d.fields) - 1 do
+        let f := d.fields[k]
+        var values: List[Fixed] := []
+        for m := 0 to length(et.members) - 1 do
+            var v := unknownFixed("no value")
+            if f.default is Some(x) then
+                v := fixedOf(env, x, sym.file, home: sym.id)
+            if m < length(et.memberArgs) then
+                for a in et.memberArgs[m] do
+                    let mine := if a.name is Some(n) then n.name = f.name else length(d.fields) = 1
+                    if mine then
+                        v := fixedOf(env, a.value, sym.file, home: sym.id)
+            add(var values, v)
+        if f.sym is Some(fs) then
+            env.fieldValues[fs.id] := values
+    remove(var env.fixing, sym.id)
+    return getOr(env.fieldValues, field.id, default: none)
 
 { ------------------------------------------------------------------ directives }
 
@@ -2043,7 +2319,10 @@ function fixedValue(tc: ref TC, e: Expr, file: String): Boolean
                     return false
             return true
         Name(x): return fixedName(tc, x.span, file)
-        FieldAccess(x): return fixedName(tc, x.name.span, file)
+        FieldAccess(x):
+            if enumField(tc.env, file, x.name.span).isSome() then
+                return fixedValue(tc, x.target, file)
+            return fixedName(tc, x.name.span, file)
         else: return false
 
 function fixedName(tc: ref TC, span: Span, file: String): Boolean
@@ -2233,6 +2512,9 @@ procedure checkTypeDecl(tc: ref TC, d: TypeDecl)
                     param: true,
                 )
                 i := i + 1
+    if info.kind = "enum" then
+        if d.body is EnumType(et) then
+            enumFields(tc, sym, info, et)
     if info.kind = "record" then
         for f in info.fields do
             if f.default is Some(x) then
@@ -2520,8 +2802,11 @@ procedure walkTypeSection(tc: ref TC, ts: TypeSection)
         case td.body of
             TypeExpr(t):
                 walkType(tc, t, noParent())
-            EnumType(_):
-                pass
+            EnumType(et):
+                walkFields(tc, et.fields)
+                for args in et.memberArgs do
+                    for a in args do
+                        walkExpr(tc, a.value, noParent())
             SubrangeType(sr):
                 walkExpr(tc, sr.low, noParent())
                 walkExpr(tc, sr.high, noParent())
@@ -3743,7 +4028,21 @@ function constLabel(tc: ref TC, info: CaseInfo, e: Expr): LVal
             return LVal(kind: 3, i: 0, s: s.value)
         Name(_):
             return noVal()
-        FieldAccess(_):
+        FieldAccess(x):
+            if enumField(tc.env, tc.file, x.name.span).isSome() then  { `Status.Error.code` }
+                let v := fixedOf(tc.env, e, tc.file)
+                case v.kind of
+                    "int", "char": return LVal(kind: 1, i: v.i, s: "")
+                    "bool": return LVal(kind: 2, i: v.i, s: "")
+                    "string": return LVal(kind: 3, i: 0, s: v.s)
+                    "":
+                        fail(
+                            tc,
+                            exprSpan(e),
+                            "E0603",
+                            "case labels must be constants; '{text(tc, exprSpan(e))}' isn't known when the program is compiled",
+                        )
+                    else: pass
             return noVal()
         else:
             let v := literalValue(e)
@@ -4023,7 +4322,7 @@ procedure bareMember(tc: ref TC, e: Expr, elem: Type)
     if e is Name(n) then
         if refAt(tc, n.span).isSome() or kindOf(tc.env, elem) <> "enum" then
             return
-        if get(namedSym(elem).get().members, n.name) is Some(m) then
+        if get(namedSym(elem).get().members, n.name) is Some(m) and m.kind = Kind.EnumMember then
             add(tc.env.index, tc.file, n.span, [m])
             var kept: List[Diagnostic] := []
             for d in tc.c.diagnostics do
@@ -4273,7 +4572,7 @@ function findField(tc: ref TC, t: Type, name: String): Option[FoundField]
     case b of
         NamedT(n):
             let d := decl(tc.env, n.sym)
-            if d.kind = "record" then
+            if d.kind = "record" or d.kind = "enum" then
                 if findFieldInfo(d, name) is Some(f) then
                     return Some(FoundField(
                         f: f,
@@ -6313,6 +6612,9 @@ function immutable(tc: ref TC, e: Expr): String
         FieldAccess(f):
             if staticOwner(tc, f.target).isSome() then
                 return "'{text(tc, f.span)}'"
+            let owner := getOr(tc.types, exprId(f.target), default: noType())
+            if kindOf(tc.env, owner) = "enum" then
+                return "'{f.name.name}', a read-only field of enum {show(owner)}"
             if throughRef(tc, f.target) then
                 return ""
             return immutable(tc, f.target)
@@ -6465,6 +6767,9 @@ function structural(
         var s2 := s
         if findField(tc, t, f.name) is Some(x) then
             ok := unify(need, subst(x.f.ty, x.s), var s2, vars)
+            if ok and kindOf(tc.env, t) = "enum" and not markedExport(x.f) then
+                tc.why := "its field '{f.name}' isn't exported, as an enum's field must be to satisfy a trait"
+                return false
         if not ok then
             tc.why := "it has no field '{f.name}: {show(need)}'"
             return false

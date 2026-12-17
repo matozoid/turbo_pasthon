@@ -38,16 +38,18 @@ uses C, Win32, Sources
 
 type
     { The signals a program can wait on. }
-    export Signal = (
+    export Signal = enum
+        { The number that names a signal's event: the signal's own on Linux. }
+        number: Integer
+    of
         { SIGHUP: the terminal closed, or, for a service, "read your settings again". }
-        Hangup,
+        Hangup(1)
         { SIGINT: Ctrl-C in a terminal. }
-        Interrupt,
+        Interrupt(2)
         { SIGTERM: stop, as a service manager or `kill` asks. }
-        Terminate,
+        Terminate(15)
         { SIGWINCH: the terminal changed its size. }
-        WindowChanged,
-    )
+        WindowChanged(28)
 
     { Control events waited on through events; see the unit's description. }
     export Signals = record
@@ -98,14 +100,6 @@ external "kernel32.dll"
 external "ucrtbase.dll"
     function malloc(size: CSize): Pointer
     procedure free(p: Pointer)
-
-{ The number that names a signal's event: the signal's own on Linux. }
-function number(s: Signal): Integer
-    return case s of
-        Signal.Hangup: 1
-        Signal.Interrupt: 2
-        Signal.Terminate: 15
-        Signal.WindowChanged: 28
 
 { The `i`th UTF-16 unit of `Local\pst-signal-`. }
 function prefixUnit(i: Integer): Integer
@@ -173,12 +167,12 @@ unsafe function onControl(kind: CUInt): CInt
     let k := Integer(kind)
     var n := 0
     if k = CtrlC or k = CtrlBreak then
-        n := number(Signal.Interrupt)
+        n := Signal.Interrupt.number
     else if k = CtrlClose or k = CtrlShutdown then
-        n := number(Signal.Terminate)
+        n := Signal.Terminate.number
     if n = 0 or not deliver(n) then
         return 0  { the next handler, at last Windows' own, which ends the program }
-    if n = number(Signal.Terminate) then
+    if n = Signal.Terminate.number then
         { Windows ends the program when this returns: the program ends itself first. }
         sleep(Infinite)
     return 1
@@ -210,7 +204,7 @@ export unsafe function signals(which: List[Signal]): Result[ref Signals, String]
     var events := [0, 0, 0, 0]
     for k in which do
         if events[Integer(k)] = 0 then
-            let name := eventName(number(k))
+            let name := eventName(k.number)
             let e := createEventW(cast[Pointer](0), manualReset: 1, initial: 0, name: name)
             free(cast[Pointer](name))
             if isNull(e) then
@@ -266,7 +260,7 @@ export unsafe function poll(s: ref Signals): List[Signal]
   it, `s` comes there; else `WindowChanged` does nothing and the others end the program
   as Ctrl-C does, with exit code `STATUS_CONTROL_C_EXIT`. }
 export unsafe procedure raise(s: Signal)
-    if not deliver(number(s)) and s <> Signal.WindowChanged then
+    if not deliver(s.number) and s <> Signal.WindowChanged then
         exitProcess(StatusControlCExit)
 
 test "a signal waited on is read, not acted on"

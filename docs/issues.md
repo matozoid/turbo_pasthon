@@ -961,85 +961,6 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #217 Enums whose members carry constants
-
-language · request · reported 2026-12-17, by the user, while porting widgetlink
-
-An enum member's number is its place (`Integer(Color.Green) = 1`, SPEC §4.3), with no way
-to give it another. Numbers that come from outside often have gaps and negatives, and
-the enum then can't say them:
-
-- Protobuf's enums (#142): `NO_SELECTION = 0; SINGLE_SELECTION = 1; MULTI_SELECTION = 2`
-  in widgetlink's protocol fits, but `UNKNOWN = 0; ERROR = 5; LEGACY = -1` doesn't. A
-  proto3 enum is also open: a number that the `.proto` doesn't name must come through a
-  decode and an encode unchanged.
-- C's enums in `external` blocks, and protocols and file formats (HTTP status codes,
-  GTK's constants, which `Gtk` now writes as integers).
-
-Without it, a generator writes the enum and two functions per enum, member to number and
-number to `Option` of a member, and a field of an open enum becomes a union of the
-member and the plain number. That works, but every generator and binding repeats it.
-
-To decide: Free Pascal's form, `Status = (Unknown = 0, Error = 5, Legacy = -1)`, with
-`Integer(e)` giving the number and `Status(n)` taking only the numbers named (a `case` over the
-members stays exhaustive). Or no change, with the two functions as the way, written by
-#216's library for each generator to use. Which holds for `BitSet`, `for` over an enum and `inc`,
-when the numbers have gaps.
-
-**Decided with the user (2026-12-17)**, after the proposal (a look at Java's, Kotlin's and
-Scala's enums) was reviewed and discussed point by point:
-
-```pascal
-type
-    Status = enum
-        export code: Int32
-        label: String := ""
-    of
-        Legacy(code: -1, label: "legacy")
-        Unknown(code: 0)
-        Error(code: 5, label: "error")
-```
-
-1. A member stays its place: `Integer(m)`, `Status(n)`, `<`, `for`, `inc`/`dec`,
-   `BitSet`, `=`, `hash` and `case` go by place, as now, and a member takes a byte. Each
-   field is a table indexed by place, in read-only data.
-2. `enum` is a reserved keyword (one parameter in `compiler/Resolve.pst` is renamed).
-   Fields come first, as record fields are written (§4.4: types, defaults, `export`,
-   directives), then `of`, then the members, one a line, each giving its values by name.
-   An end marker `{ end enum Status }` is allowed as for other long blocks (§2.4). The
-   one-line form `Color = (Red, Yellow)` stays for an enum without fields.
-3. Fields are private unless `export`ed, as record fields are.
-4. Field types: numbers, `Boolean`, `Char`, `String` and enum members, the types a
-   directive's arguments take (E0817's evaluator). Lists and records later (#223).
-5. `m.code` reads a field; `Status.Error.code` is a constant, usable in `const` and as a
-   `case` label. Fields are read-only (`:=` and `var` are errors).
-6. No lookup from a value to a member, no `unique`, no lookup by name: a loop over the
-   members does it (`for s in Status do if s.code = n then return Some(s)`). A generic
-   one in a library would need `for` over a type parameter's members (E0306 now), an
-   issue of its own when someone asks.
-7. Errors: `enum ... of` without fields (use the one-line form) or without members; a
-   member without a value for a field that has no default; a value that isn't constant;
-   a field value that reads the enum's own fields (a member may name another member of
-   its own enum, `North(opposite: Direction.South)`).
-8. One field may be given without its name, as a record with one field (§4.4).
-9. A trait requiring a field (§4.10) is satisfied by an enum with that exported field.
-10. Two names for one member: a constant, `const Obsolete = Status.Error`.
-11. Platform files (§3.5, #207): the members and the fields' names, types and `export`
-    must match; the values may differ (`Signal`'s numbers on Linux and Windows).
-12. SPEC §5.3 states the line: a directive is data for tools, which the program sees only
-    when a generator writes it into code (as `tools/Reflect` writes a field's `jsonKey`
-    into `Tag` values that a format's `fieldKey` reads); a field is the program's own data.
-13. The compiler and the std units it uses can't use the form before the release after
-    v0.11 (the seed); lib and the other std units can at once.
-
-Protobuf (#142): an open proto3 enum keeps the number beside the enum (a union of the
-enum and an `Int32`), which the generator decides.
-
-2026-12-17, the minimalism study judges it weak on the evidence: 13 functions in 239k lines
-map an enum to constants with a `case` (checked complete already); with lookup dropped,
-protobuf's open enums still need a union and a function. It suggests waiting for #142's
-generator to show the count. The design stands as decided; this is for when to build it.
-
 ### #218 `pst test` gives its tests the compiler
 
 tooling · request · reported 2026-12-17, while writing `PasthonSource` (#216)
@@ -1465,6 +1386,96 @@ then tells that a declared name is not one the compiler provides (E0106, now che
 against those lists) is to settle then.
 
 ## Closed
+
+### #217 Enums whose members carry constants
+
+language · request · reported 2026-12-17, by the user, while porting widgetlink
+
+An enum member's number is its place (`Integer(Color.Green) = 1`, SPEC §4.3), with no way
+to give it another. Numbers that come from outside often have gaps and negatives, and
+the enum then can't say them:
+
+- Protobuf's enums (#142): `NO_SELECTION = 0; SINGLE_SELECTION = 1; MULTI_SELECTION = 2`
+  in widgetlink's protocol fits, but `UNKNOWN = 0; ERROR = 5; LEGACY = -1` doesn't. A
+  proto3 enum is also open: a number that the `.proto` doesn't name must come through a
+  decode and an encode unchanged.
+- C's enums in `external` blocks, and protocols and file formats (HTTP status codes,
+  GTK's constants, which `Gtk` now writes as integers).
+
+Without it, a generator writes the enum and two functions per enum, member to number and
+number to `Option` of a member, and a field of an open enum becomes a union of the
+member and the plain number. That works, but every generator and binding repeats it.
+
+To decide: Free Pascal's form, `Status = (Unknown = 0, Error = 5, Legacy = -1)`, with
+`Integer(e)` giving the number and `Status(n)` taking only the numbers named (a `case` over the
+members stays exhaustive). Or no change, with the two functions as the way, written by
+#216's library for each generator to use. Which holds for `BitSet`, `for` over an enum and `inc`,
+when the numbers have gaps.
+
+**Decided with the user (2026-12-17)**, after the proposal (a look at Java's, Kotlin's and
+Scala's enums) was reviewed and discussed point by point:
+
+```pascal
+type
+    Status = enum
+        export code: Int32
+        label: String := ""
+    of
+        Legacy(code: -1, label: "legacy")
+        Unknown(code: 0)
+        Error(code: 5, label: "error")
+```
+
+1. A member stays its place: `Integer(m)`, `Status(n)`, `<`, `for`, `inc`/`dec`,
+   `BitSet`, `=`, `hash` and `case` go by place, as now, and a member takes a byte. Each
+   field is a table indexed by place, in read-only data.
+2. `enum` is a reserved keyword (one parameter in `compiler/Resolve.pst` is renamed).
+   Fields come first, as record fields are written (§4.4: types, defaults, `export`,
+   directives), then `of`, then the members, one a line, each giving its values by name.
+   An end marker `{ end enum Status }` is allowed as for other long blocks (§2.4). The
+   one-line form `Color = (Red, Yellow)` stays for an enum without fields.
+3. Fields are private unless `export`ed, as record fields are.
+4. Field types: numbers, `Boolean`, `Char`, `String` and enum members, the types a
+   directive's arguments take (E0817's evaluator). Lists and records later (#223).
+5. `m.code` reads a field; `Status.Error.code` is a constant, usable in `const` and as a
+   `case` label. Fields are read-only (`:=` and `var` are errors).
+6. No lookup from a value to a member, no `unique`, no lookup by name: a loop over the
+   members does it (`for s in Status do if s.code = n then return Some(s)`). A generic
+   one in a library would need `for` over a type parameter's members (E0306 now), an
+   issue of its own when someone asks.
+7. Errors: `enum ... of` without fields (use the one-line form) or without members; a
+   member without a value for a field that has no default; a value that isn't constant;
+   a field value that reads the enum's own fields (a member may name another member of
+   its own enum, `North(opposite: Direction.South)`).
+8. One field may be given without its name, as a record with one field (§4.4).
+9. A trait requiring a field (§4.10) is satisfied by an enum with that exported field.
+10. Two names for one member: a constant, `const Obsolete = Status.Error`.
+11. Platform files (§3.5, #207): the members and the fields' names, types and `export`
+    must match; the values may differ (`Signal`'s numbers on Linux and Windows).
+12. SPEC §5.3 states the line: a directive is data for tools, which the program sees only
+    when a generator writes it into code (as `tools/Reflect` writes a field's `jsonKey`
+    into `Tag` values that a format's `fieldKey` reads); a field is the program's own data.
+13. The compiler and the std units it uses can't use the form before the release after
+    v0.11 (the seed); lib and the other std units can at once.
+
+Protobuf (#142): an open proto3 enum keeps the number beside the enum (a union of the
+enum and an `Int32`), which the generator decides.
+
+2026-12-17, the minimalism study judges it weak on the evidence: 13 functions in 239k lines
+map an enum to constants with a `case` (checked complete already); with lookup dropped,
+protobuf's open enums still need a union and a function. It suggests waiting for #142's
+generator to show the count. The design stands as decided; this is for when to build it.
+
+Done 2026-12-17: `Status = enum` with fields, `of` and a member a line, as decided above.
+`enum` is a keyword; a field is a table by place in read-only data, `Status.Error.code` a
+constant (in `const`, `case` labels and directive arguments); the errors are E0822 (and
+E0340, E0341, E0320, E0321, E0300, E0700 where they fit); platform files compare the
+fields' names, types and `export`; `pst index` gives an enum's `fields` and each member's
+`values`, which `PasthonSource` reads into `MemberDeclaration`s. `Signals` and
+`Curl.HttpVersion` use the form; `GeoClue.level` and `Display.levelName` could too.
+Decided here: a positional value only in an enum with one field; a `Real` field's value is
+a literal (no arithmetic on reals when compiling); an enum's field satisfies a trait's
+when marked `export` itself, even in a program.
 
 ### #252 After the next release: the word `operator` goes
 

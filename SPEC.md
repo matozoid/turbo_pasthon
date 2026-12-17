@@ -93,6 +93,7 @@ matches the block just closed:
 | `case` | `{ end case }` |
 | `function f` / `procedure p` | `{ end function f }` / `{ end procedure p }` (name optional) |
 | `record` / `trait` type `T` | `{ end record T }` / `{ end trait T }` (name optional) |
+| enum `T` with fields (§4.3) | `{ end enum T }` (name optional), after its last member |
 | `test "..."` | `{ end test }` |
 | `defer` block | `{ end defer }` |
 | `external` block | `{ end external }` |
@@ -157,13 +158,13 @@ by the compiler):
 
 ```
 and        assert     break      case       const      continue   defer
-directive  div        do         downto     else       ensures    export
-external   false      for        function   if         in         is
-let        mod        not        of         or         pass       procedure
-program    record     ref        repeat     requires   return     shl
-shr        test       then       this       This       to         trait
-true       try        type       unit       unsafe     until      uses
-var        while      wrapper    xor        deref      _
+directive  div        do         downto     else       ensures    enum
+export     external   false      for        function   if         in
+is         let        mod        not        of         or         pass
+procedure  program    record     ref        repeat     requires   return
+shl        shr        test       then       this       This       to
+trait      true       try        type       unit       unsafe     until
+uses       var        while      wrapper    xor        deref      _
 ```
 
 ### 2.7 Literals
@@ -378,7 +379,9 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   names; routines with the same signatures (parameter names and groups, types, `var`,
   defaults, the result, `unsafe` or not, and as many overloads); types with the same
   exported part (a record's exported fields and whether it has private ones, an enum's
-  members, a union's variants, a trait's members); and constants of the same type, the
+  members and its fields' names, types and `export`, but not the members' values, which
+  may differ, as a signal's number does on Linux and Windows; a union's variants, a
+  trait's members); and constants of the same type, the
   one written or the one the value's form shows (a literal, a conversion `T(x)`; a value
   that doesn't show it is compared by name only). Bodies and private declarations may
   differ, and so may what mirrors the platform: an alias may stand for another type
@@ -555,6 +558,60 @@ type
   member at a place (it panics, `P0003`, in every build, if there is none). Enums are
   comparable with `<`, usable in `for` and as `BitSet` elements.
 - Enums are `Printable`: a member prints as its name.
+
+**Enums with fields.** The members of an enum can carry values of their own: the
+numbers a protocol or a C library gives them, a label, the opposite direction. Such an
+enum is written with the keyword `enum`: its fields first, as a record's are (§4.4:
+a type, an optional default, `export`, directives, a doc comment), then `of` and the
+members, one a line, each giving its values by name:
+
+```pascal
+type
+    Status = enum
+        export code: Int32
+        label: String := ""
+    of
+        Legacy(code: -1, label: "legacy")
+        Unknown(code: 0)
+        Error(code: 5, label: "error")
+
+    Direction = enum
+        export opposite: Direction
+    of
+        North(Direction.South)
+        East(Direction.West)
+        South(Direction.North)
+        West(Direction.East)
+```
+
+- A member is still its place and nothing else: `Integer(m)`, `Status(n)`, `<`, `for`,
+  `inc` and `dec`, `BitSet`, `=`, `hash` and `case` go by place, a member takes a byte,
+  and `toString(m)` is its name. Each field is a table in the executable's read-only
+  data, indexed by place.
+- `m.code` reads a field of the member `m`. `Status.Error.code` is a constant: it can be
+  a constant's value (`const ErrorCode = Status.Error.code`), a `case` label and a
+  directive's argument. A field can't be assigned or passed as `var` (`E0340`, `E0341`).
+  `Status.code` names no member (`E0100`): a field is read on a member.
+- Fields are private to the unit unless marked `export`, as a record's are; a private
+  field can't be read from another unit (`E0321`).
+- A field's type is a number, `Boolean`, `Char`, `String` or an enum (its own too), the
+  types a directive's arguments take (§5.3).
+- A member gives a value for every field without a default, each once. An enum with one
+  field may give it without its name, `North(Direction.South)`, as a record with one
+  field is built (§4.4).
+- A value (and a default) is known when the program is compiled: a literal, an enum
+  member, a constant with such a value, a field of another enum's member, or arithmetic
+  on integers and Booleans (a `Real` field's value is a literal). It can name a member of
+  its own enum, but not read its own enum's fields.
+- There is no lookup from a value to a member, nor by name: a loop over the members does
+  it, `for s in Status do if s.code = n then return Some(s)`.
+- A trait that requires a field (§4.10) is satisfied by an enum that has it, exported.
+- A second name for a member is a constant: `const Obsolete = Status.Error`.
+- An enum written with `enum` has at least one field and one member; one without fields
+  is written `(A, B)`. These errors, a missing, repeated or unnamed value, a field of
+  another type and a value not known when the program is compiled are `E0822`; a value
+  of the wrong type is `E0300`, a name that is no field `E0320`.
+- The block may end with the end marker `{ end enum Status }` (§2.4).
 
 ### 4.4 Records
 
@@ -882,7 +939,8 @@ type
 
 - `this` stands for the first parameter of the required function. `var this` means the implementation must take its first parameter as `var`.
 - `This` is the type being checked.
-- A trait can require **fields** and **functions**.
+- A trait can require **fields** and **functions**. A record's field or an enum's
+  exported field (§4.3) satisfies a required field.
 - **Structural satisfaction:** type `X` satisfies trait `Tr` if `X` has every required field
   (same name and type) and, for every required function, a function with that name
   exists, visible or brought by `X` (below), whose first parameter is `X` (or `var X`)
@@ -1218,6 +1276,10 @@ export function order(query("max") limit: Integer): Result[Order, String]
   and `embed(path: String)`. The compiler knows each by that declaration, not by its
   name: no other unit may declare a directive of one of their names (`E0113`), and none
   is kept in the compiler alone.
+- **Data for tools, not for the program:** a directive is data for tools, which the
+  program sees only when a generator writes it into code (as `tools/Reflect` writes a
+  field's `jsonKey` into `Tag` values that a format's `fieldKey` reads); a field of an
+  enum (§4.3) is the program's own data.
 - **Meaning:** a directive does nothing by itself, and nothing runs in the compiler
   (§17): tools, generators and the program read them. The compiler reads only
   `System`'s, and what they mean is in its build output, a constant's value and its
@@ -2266,7 +2328,7 @@ one an `Option[Path] := None`; a name inside a file, such as an archive entry's,
 | `gtk3` | `Gtk`: a user interface on GTK 3 (`libgtk-3.so.0`, with `GdkPixbuf` and `Gdk` for its other libraries, and `glib`'s units), using `Cairo`: `ui` (`Result`), `window`, containers (`column`, `row`, `scroller`, `put`; a `board` holds each widget at a place and size of its own, `place(ui, board, child, bounds)` and `setBounds(ui, widget, bounds)` with a `Bounds`, and they stay there when the window grows), widgets named by number (`button`, `toggle`, `label`, `entry`, `checkBox`, `combo`, `choice`, `listBox`, `textArea`, `canvas`, ...), their texts and states, `present(ui, widget, surface)` to show a `Surface`, `poll(ui)` for the `Event`s (it never waits) and `source(ui)` for `Sources.wait` (GLib's main context: the display, its timers and idle work), dialogs, images (`decodeImage(bytes)`, `loadImage(path)`), a `split` of two widgets with a handle between them (`position`, `setPosition`; dragging it gives `Change` with the position as `index`, a double click on it `DoubleClick`), keys typed in an entry as its `Key` events (`entryKeys`) and keys kept out of it (`blockKeys(ui, widget, keys)`, `AllKeys`), a key event's `keycode`, `baseKey` (the key on the first layout), `meta` and `super`, `Opened` and `Closed` of a drop-down's list (`isOpen`) and `Closed` of a menu, `Cancel` for Escape in a `combo` (in its entry, or in its open list after its `Closed`, as in a `choice`'s) or a `completingEntry`, an `overlay(ui, window)` canvas over the whole window that takes the input but in its hole (`setHole(ui, overlay, hole: Option[Bounds])`), `bounds(ui, widget, window)` (where a widget is in a window, a menu too, as `Bounds`), `scrollIntoView`, `dialogWindow(ui, parent, title, width, height)` (modal, Escape giving its `Quit`), `radios(ui, options, selected, vertical := true)` (choosing gives `Commit` with its `index`; `selected`, `setSelected` for them and a `choice`), `iconToggle(ui, icon, tooltip)`, `isActive`, `setMixed` (a toggle or check box neither on nor off), `setBackground(ui, widget, color: Option[Integer])`, `setTint(ui, widget, color: Option[Integer])` (a translucent $RRGGBBAA laid over the theme's background), `calendar(ui, date)` (`Change` when the user picks a day, also one of the month before or after, `Browse` when the user only moves to another month or year, `Commit` on a double click; `calendarDate`, `setCalendarDate`), `animation(ui, path)` (a GIF moving), `FileFilter`s in `openDialog` and `saveDialog` (an `Option[Path]`, `None` if the user cancels), `Highlight` events of a `choice`'s open list, `rowPointer(ui, column)` (pointer events of a column with the row under the pointer as `index`, for dragging rows; `simulatePointer`), `scrollEvents(ui, scroller, block := false)` (`Scroll` events of a scroller, and with `block` the wheel doesn't move it), `setMaxLength(ui, widget, count)` (the most characters an entry or text area takes), `textArea(ui, text, placeholder := "")` (the placeholder shown dim while the area is empty and doesn't have the focus; `setPlaceholder` changes it, as an entry's), `hasSelectedText(ui, window)` (the focus is an entry, text area or selectable label with a selection), a `completingEntry` whose list of suggestions the program fills (`setSuggestions(ui, widget, options, complete := true)`, inline completion of what was typed, arrow keys and the pointer giving `Highlight` events, Enter, Tab or a click choosing one as a `Commit` with its `index`, Escape closing it and giving a `Cancel`; `highlighted`, `suggestionsOpen`), labels of Pango markup with links (`markupLabel(ui, markup, openLinks := true)`, `setMarkup`, `markupEscape`; markup GTK can't read shows as plain text; with `openLinks` false a link is a `Link` event with its address in `text`), `snapshot` of an offscreen window, `destroy(ui, widget)` (a window or any other widget, with the widgets in it and in its popovers; as after `clear(ui, container)` their numbers are gone: a call with one panics, and their events `poll` hasn't given are dropped; a window's close button gives only a `Quit`), and `simulate...` routines for tests. Touch: an `Event`'s `pointerType` (`Mouse`, `Touch`, `Pen`) and `pointerId` (1 the mouse, 2 a pen, from 3 on one per touch while it lasts, as the DOM's); a canvas gives each touch as `MouseDown`, `MouseMove`, `MouseUp` or `MouseCancel` of its own `pointerId` (not GTK's emulated mouse events), and its `LongPress` and `Pinch` gestures as well; `acceptFileDrops` gives `FileDrop` events with the paths in `files` (`List[Path]`); `colorButton`, `badgeLabel` and list rows' `badges` (colours `$RRGGBB`) and `tooltip`, `themeIcon`, `copyText`, `setOpacity`, `setRightToLeft`, `setHovered` (GTK's PRELIGHT state), `setTitle` of a window, `spinner` and `setSpinning`, `iconLink(ui, icon, uri, tooltip)` (a link shown as a theme icon). Keys: a canvas with the focus gives `Key` and `KeyUp`; `windowKeys(ui, window)` makes the window give them too for the keys its focus widget leaves alone, none while a text field has the focus; `dropFocus(ui, window)`. It holds no C memory of its own: callbacks find their hook through `C.handle`. |
 | `geos` | `Geos`: polygon operations on GEOS (`libgeos_c.so.1`): `union` of a geometry's parts, `difference(a, b)` and the planar `area`, each on WKT text (`Result`, with invalid input made valid first), and `toWkt(polygons)` and `parseWkt(text)` (`Result`) between WKT and `Polygon`s, rings of `Coordinate`s. Each call has a GEOS context of its own |
 | `oauth2` | `OAuth2`: OAuth 2.0 access tokens for desktop programs and services, written in Pasthon on `Curl`, `Net`, `Hashes` and `Random`. It makes the requests' forms and reads the answers, and the program sends them (`post(net, endpoint, form)`), so it keeps waiting on all its sources. Signing in from a desktop program (RFC 8252): `pkce()` (RFC 7636, S256), `authorizeUrl`, a `loopback(port)` listener for the redirect (`redirectUri`, `source`, `poll(lb, state)` answering the browser and checking the state), `codeForm`. The device flow (RFC 8628): `deviceForm`, `parseDeviceCode`, `deviceTokenForm`, `parseDevicePoll` (`Pending`, `SlowDown`, `Granted`). Client credentials: `clientCredentialsForm`. A `Token` from `parseToken(body, now)` (access and refresh token, type, scope, `expiresAt`), `authorization(t)` for the header, `needsRefresh(t, now)` (within a minute) and `refreshForm`; `toString` leaves its secrets out. Discovery (RFC 8414): `discoveryUrl(issuer)`, `parseProvider(body, issuer)` (endpoints, the issuer checked) |
-| `pasthonsource` | `PasthonSource`: for programs that write Pasthon source, such as `tools/Reflect`, `tools/UnicodeTables` and `tools/HtmlEntities`, which are written on it. `literal(s)` writes a string literal with every escape of §2.7 (control characters and U+2028, U+2029 as `\u{...}`); `wrapped(entries, indent, width)` gives entries as lines wrapped to a width, `textBlock(entries, indent, width)` as a text block (§2.8), and `docComment(text, indent, width)` a comment in braces, its paragraphs wrapped; `generatedHeader(unitName, tool, sources, doc)` starts a generated unit with `generated` (§5.3), `unit` and a doc comment naming the tool and its sources. Names: `isKeyword` (§2.6), `isIdentifier` (§2.5), `lowerCamel` and `upperCamel` (`max_zoom` as `maxZoom`); source text: `parseTypeName` (a `TypeName` and its `args`, back with `toString`) and `commaSeparated`. The compiler runs as a process, `compilerPath()` (`$PST`, else `pst` on the `PATH`) or a tool's `--pst PATH` (`generatorOptions(args)`, with `--check`): `writeSource(file, text, compiler, check)` formats the text through `pst fmt` (a first line `generated` kept out of its way) and writes the file where it differs, or with `check` only says whether it does (`Result[Boolean, String]`); `readDeclarations(file, compiler)` reads what `pst index` (§15.5) says the file declares into `UnitDeclarations`: `TypeDeclaration`s (`TypeKind`, type parameters, `FieldDeclaration`s with type, doc and default, enum members, union variants) and `RoutineDeclaration`s (`ParameterDeclaration`s, result), each with its doc, `DirectiveUse`s, line and whether it is exported (a routine also whether it is unsafe, an operator or external, a parameter `var` or `const`, a record `const`), all read from the index's fields, not from the source. Written in Pasthon |
+| `pasthonsource` | `PasthonSource`: for programs that write Pasthon source, such as `tools/Reflect`, `tools/UnicodeTables` and `tools/HtmlEntities`, which are written on it. `literal(s)` writes a string literal with every escape of §2.7 (control characters and U+2028, U+2029 as `\u{...}`); `wrapped(entries, indent, width)` gives entries as lines wrapped to a width, `textBlock(entries, indent, width)` as a text block (§2.8), and `docComment(text, indent, width)` a comment in braces, its paragraphs wrapped; `generatedHeader(unitName, tool, sources, doc)` starts a generated unit with `generated` (§5.3), `unit` and a doc comment naming the tool and its sources. Names: `isKeyword` (§2.6), `isIdentifier` (§2.5), `lowerCamel` and `upperCamel` (`max_zoom` as `maxZoom`); source text: `parseTypeName` (a `TypeName` and its `args`, back with `toString`) and `commaSeparated`. The compiler runs as a process, `compilerPath()` (`$PST`, else `pst` on the `PATH`) or a tool's `--pst PATH` (`generatorOptions(args)`, with `--check`): `writeSource(file, text, compiler, check)` formats the text through `pst fmt` (a first line `generated` kept out of its way) and writes the file where it differs, or with `check` only says whether it does (`Result[Boolean, String]`); `readDeclarations(file, compiler)` reads what `pst index` (§15.5) says the file declares into `UnitDeclarations`: `TypeDeclaration`s (`TypeKind`, type parameters, `FieldDeclaration`s with type, doc and default, enum members and their `MemberDeclaration`s with doc, directives and, of an enum with fields, each field's value, union variants) and `RoutineDeclaration`s (`ParameterDeclaration`s, result), each with its doc, `DirectiveUse`s, line and whether it is exported (a routine also whether it is unsafe, an operator or external, a parameter `var` or `const`, a record `const`), all read from the index's fields, not from the source. Written in Pasthon |
 | `libsecret` | `LibSecret`: passwords and tokens in the desktop's keyring through libsecret (`libsecret-1.so.0`): `store`, `lookup` and `clear`, each by a schema name and one attribute; without a keyring `store` and `clear` fail and `lookup` finds nothing |
 
 A library that wraps a C library is named after it, its directory and its units (`Pcre2`, `LibXml2`); one written in Pasthon after what it does (`QrCode`, `Csv`). A program that uses one needs that C
@@ -2594,7 +2656,7 @@ default, a value) is given as written:
   `"exported"`, whether it is marked `export`. A record field's is its own mark; an enum
   member and a trait's field and routine, which have none, take their type's;
 - a type: `"typeKind"`, one of `"alias"` (with `"aliasOf"`), `"enum"` (with
-  `"members"`), `"subrange"` (with `"low"` and `"high"`), `"union"` (with
+  `"members"`, and for an enum with fields `"fields"`, their names, §4.3), `"subrange"` (with `"low"` and `"high"`), `"union"` (with
   `"variants"`), `"record"`, `"wrapper"`, `"trait"` and `"builtin"` (a type or trait the
   compiler provides, declared without a definition, §3.6); a record or wrapper also
   `"isConst"` (a `const record`, §11.1) and `"isExternal"` (a C record, declared in an
@@ -2615,7 +2677,10 @@ default, a value) is given as written:
   `"isVar"`, `"isConst"` (§10.1), `"isThis"`, `"isVarargs"`, `"default"` when it has one,
   and its `"directives"`. A parameter's own symbol has the same fields after hover's;
 - a constant: `"value"`, unless its value is embedded (`Help: String`, §5.1);
-- a field: `"default"` when it has one;
+- a field: `"default"` when it has one; an enum's field (§4.3) is a field, its
+  `"container"` the enum;
+- an enum member of an enum with fields: `"values"`, from each field's name to the value
+  the member gives it, or the field's default where it gives none;
 - a directive: `"params"` as a routine's, and `"targets"`, the kinds in its brackets
   (empty for any, §5.3).
 
@@ -2834,12 +2899,15 @@ typeSect    = "type" NEWLINE INDENT { typeDecl } DEDENT ;
 typeDecl    = { directive } ["export"] IDENT [typeParams] "=" typeBody ;
 typeBody    = typeExpr NEWLINE
             | "(" {directive} IDENT { "," {directive} IDENT } ")" NEWLINE   (* enum *)
+            | "enum" NEWLINE INDENT field { field } DEDENT                 (* enum with fields, §4.3 *)
+              "of" NEWLINE INDENT enumMember { enumMember } DEDENT
             | constExpr ".." constExpr NEWLINE                         (* subrange *)
             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE           (* union *)
             | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE   (* union *)
             | (["const"] "record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
             | "trait" NEWLINE INDENT { field | signature NEWLINE } DEDENT ;
 field       = { directive } ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
+enumMember  = { directive } IDENT ["(" [arg { "," arg }] ")"] NEWLINE ;   (* arg: [IDENT ":"] constExpr *)
 typeExpr    = IDENT { "." IDENT } [typeArgs] | "This" | "ref" typeExpr
             | ("function" | "procedure") "(" [typeExpr {"," typeExpr}] ")" [":" typeExpr] ;
 typeParams  = "[" typeParam { "," typeParam } "]" ;
@@ -2920,7 +2988,7 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `E0051` | `operator` before `function` or `procedure`, which once marked an operator routine: a routine is one by its name and the record it takes (fix: remove the word; §4.4) |
 
 The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0801`, `E0803`, `E0804`,
-`E0805`, and `E0903` where they are purely syntactic.
+`E0805`, `E0822` and `E0903` where they are purely syntactic.
 
 Recovery: an error skips the rest of its line and any block indented under it, leaving an
 error node, so one mistake gives one diagnostic. Syntax errors on a logical line that
@@ -2968,8 +3036,8 @@ already has a lexical error are not reported.
 | `E0320` | no such field |
 | `E0321` | field private to its unit |
 | `E0330` | constructing a record with private fields outside its unit |
-| `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, or a constant |
-| `E0341` | `var` argument that isn't a mutable place |
+| `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, a constant, or an enum's field (§4.3) |
+| `E0341` | `var` argument that isn't a mutable place, such as an enum's field (§4.3) |
 | `E0342` | change of a value parameter that the routine's `ensures` names (§6.2) |
 | `E0350` | `for ... in` over something not iterable |
 | `E0420` | trait used as the type of a value |
@@ -3018,6 +3086,7 @@ already has a lexical error are not reported.
 | `E0820` | an `embed` constant that can't be made: its file can't be read or isn't UTF-8 for a `String`, its type isn't `String` or `List[Byte]`, or a constant without a value that has no `embed`, or `embed` on one with a value (§5.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
 | `E0821` | the platform files of a unit export something otherwise: a name only one has, a routine with another signature, a type with another exported part, a constant of another type; only an exported external routine or C record may be missing, from a file for targets its block names no library for (§3.5) |
+| `E0822` | an enum written with `enum ... of` (§4.3) without fields (write `(A, B)`) or without members; a field of a type other than a number, `Boolean`, `Char`, `String` or an enum; a member without a value for a field that has no default, or giving one twice, or without its name when the enum has more than one field; a value not known when the program is compiled, or one that reads the enum's own fields |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |

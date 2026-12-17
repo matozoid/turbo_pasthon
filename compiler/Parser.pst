@@ -56,6 +56,13 @@ type
     { A line in a record or trait. }
     Member = FieldDecl | Signature
 
+    { A member's line in a long enum: `Legacy(code: -1)`. }
+    EnumLine = record
+        name: Ident
+        args: List[Arg]
+        directives: List[Directive]
+        doc: Option[String]
+
     State = record
         toks: List[Token]
         i: Integer
@@ -674,6 +681,10 @@ function typeDeclTarget(d: TypeDecl): Target
                 endMarker: d.endMarker,
             )
         TraitType(_): return closes("trait", name: d.name.name, endMarker: d.endMarker)
+        EnumType(e):
+            if e.isLong then
+                return closes("enum", name: d.name.name, endMarker: d.endMarker)
+            return target(TargetKind.NoTarget)
         else: return target(TargetKind.NoTarget)
 
 function markTypeDecl(d: TypeDecl, at: Span): TypeDecl
@@ -1260,6 +1271,8 @@ function typeBody(p: ref State): Parsed[TypeBody]
                 Signature(s): add(var routines, s)
                 FieldDecl(_): continue
         return Ok(TraitType(span: finish(p, start), fields: fieldsOf(members), routines: routines))
+    if at(p, TokenKind.KwEnum) then
+        return Ok(try longEnum(p, start))
     if at(p, TokenKind.Lparen) and parenUnion(p) then
         step(p)
         var variants := [try typeExpr(p)]
@@ -1309,6 +1322,62 @@ function typeBody(p: ref State): Parsed[TypeBody]
     if length(variants) > 1 then
         return Ok(UnionType(span: finish(p, start), variants: variants))
     return Ok(variants[0])
+
+{ An enum whose members carry fields (SPEC §4.3): `enum`, its fields as a record's,
+  then `of` and a member a line, each with its values. }
+function longEnum(p: ref State, start: Span): Parsed[TypeBody]
+    let kw := advance(p)
+    let members := try indented(p, how: memberLines(false), what: "list of fields", optional: true)
+    let fields := fieldsOf(members)
+    if length(fields) = 0 then
+        report(
+            p,
+            "E0822",
+            kw.span,
+            message: "an enum written with 'enum' has fields before 'of'; one without fields is written '(A, B)'",
+        )
+    _ := try expect(p, TokenKind.KwOf, what: "'of' and the enum's members")
+    let lines := try indented(p, how: enumLines(), what: "list of enum members", optional: true)
+    if length(lines) = 0 then
+        report(p, "E0822", kw.span, message: "the enum has no members: write them after 'of', one a line")
+    var names: List[Ident] := []
+    var args: List[List[Arg]] := []
+    var marks: List[List[Directive]] := []
+    var docs: List[Option[String]] := []
+    var any := false
+    for l in lines do
+        add(var names, l.name)
+        add(var args, l.args)
+        add(var marks, l.directives)
+        add(var docs, l.doc)
+        any := any or length(l.directives) > 0
+    return Ok(EnumType(
+        span: finish(p, start),
+        members: names,
+        memberDirectives: if any then marks else [],
+        isLong: true,
+        fields: fields,
+        memberArgs: args,
+        memberDocs: docs,
+    ))
+
+{ Whether a long enum's member starts at token `k`: a name that isn't a directive's,
+  then its values or the line's end. }
+function isLongMember(p: ref State, k: Integer): Boolean
+    return kindAt(p, k) = TokenKind.Ident and not lowerAt(p, k) and kindAt(p, k + 1) in [TokenKind.Lparen, TokenKind.Newline]
+
+function enumLine(p: ref State): Parsed[Option[EnumLine]]
+    let start := peek(p).span
+    let list := try directives(p, isLongMember, lines: true)
+    let name := try ident(p, "enum member")
+    var args: List[Arg] := []
+    if at(p, TokenKind.Lparen) then
+        args := try callArgs(p)
+    _ := try endLine(p)
+    return Ok(Some(EnumLine(name: name, args: args, directives: list, doc: doc(p, start))))
+
+function enumLines(): Lines[EnumLine]
+    return Lines(one: enumLine, onError: None, marks: None)
 
 { Whether the `(` here opens a union over several lines (`(A | B ...)`) rather than an
   enum (`(A, B)`): a type, `Unit.Name` with optional `[...]`, followed by `|`. }

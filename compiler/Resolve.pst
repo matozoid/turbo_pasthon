@@ -1413,6 +1413,15 @@ procedure typeDecl(c: ref Checker, u: ref Unit, d: TypeDecl)
     let sym := declare(c, u, kind, d.name, exported: d.exported, node: d)
     case d.body of
         EnumType(e):
+            for f in e.fields do
+                member(c, u, sym, declare(
+                    c,
+                    u,
+                    Kind.FieldSym,
+                    f.name,
+                    exported: d.exported and f.exported,
+                    node: f,
+                ))
             for m in e.members do
                 member(c, u, sym, declare(c, u, Kind.EnumMember, m, exported: d.exported, node: m))
         RecordType(rt):
@@ -1874,22 +1883,31 @@ function unitMember(r: ref Resolver, unitSym: ref Symbol, ident: Ident): List[re
         None:
             return []
 
-procedure enumMember(r: ref Resolver, enum: ref Symbol, ident: Ident)
-    case get(enum.members, ident.name) of
-        Some(found):
-            let m := found
-            if enum.unitName <> r.cur.name and not m.exported then
+procedure enumMember(r: ref Resolver, owner: ref Symbol, ident: Ident)
+    let found := get(owner.members, ident.name)
+    if found is Some(f) and f.kind = Kind.FieldSym then
+        fail(
+            r,
+            "E0100",
+            ident.span,
+            message: "'{ident.name}' is a field of enum '{owner.name}', which each member has: read it on a member, '{owner.name}.Member.{ident.name}'",
+        )
+        return
+    case found of
+        Some(m):
+            if owner.unitName <> r.cur.name and not m.exported then
                 fail(
                     r,
                     "E0109",
                     ident.span,
-                    message: "'{enum.name}' is not exported by unit {enum.unitName}",
+                    message: "'{owner.name}' is not exported by unit {owner.unitName}",
                 )
             note(r, ident.span, targets: [m])
         None:
             var names: List[String] := []
-            for n, _ in enum.members do
-                add(var names, n)
+            for n, m in owner.members do
+                if m.kind = Kind.EnumMember then
+                    add(var names, n)
             sort(var names)
             var fixes: List[Fix] := []
             for m in closeMatches(ident.name, names, 3, num: 3, den: 5) do
@@ -1898,7 +1916,7 @@ procedure enumMember(r: ref Resolver, enum: ref Symbol, ident: Ident)
                 r,
                 "E0100",
                 ident.span,
-                message: "enum '{enum.name}' has no member '{ident.name}'",
+                message: "enum '{owner.name}' has no member '{ident.name}'",
                 fixes: fixes,
             )
 
@@ -2127,8 +2145,12 @@ procedure typeDecl(r: ref Resolver, d: TypeDecl)
                 signature(r, sig)
             r.inTrait := false
         EnumType(e):
+            fields(r, e.fields)
             for i := 0 to length(e.memberDirectives) - 1 do
                 directives(r, e.memberDirectives[i], owner: Some(e.members[i]))
+            for args in e.memberArgs do
+                for a in args do
+                    expr(r, a.value)
     popTypeParams(r)
 
 { --------------------------------------------------------------------- routines }

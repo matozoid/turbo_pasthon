@@ -24,16 +24,18 @@ uses C, LibC, Sources
 
 type
     { The signals a program can wait on. }
-    export Signal = (
+    export Signal = enum
+        { The signal's number on Linux (<bits/signum-generic.h>, <bits/signum-arch.h>). }
+        number: Integer
+    of
         { SIGHUP: the terminal closed, or, for a service, "read your settings again". }
-        Hangup,
+        Hangup(1)
         { SIGINT: Ctrl-C in a terminal. }
-        Interrupt,
+        Interrupt(2)
         { SIGTERM: stop, as a service manager or `kill` asks. }
-        Terminate,
+        Terminate(15)
         { SIGWINCH: the terminal changed its size. }
-        WindowChanged,
-    )
+        WindowChanged(28)
 
     { Signals blocked and read from a descriptor; see the unit's description. }
     export Signals = record
@@ -59,14 +61,6 @@ external "libc.so.6"
     function signalfd(fd: CInt, mask: Pointer, flags: CInt): CInt
     function cRaise(sig: CInt): CInt name "raise"
 
-{ The signal's number on Linux (<bits/signum-generic.h>, <bits/signum-arch.h>). }
-function number(s: Signal): Integer
-    return case s of
-        Signal.Hangup: 1
-        Signal.Interrupt: 2
-        Signal.Terminate: 15
-        Signal.WindowChanged: 28
-
 unsafe procedure destroy(var s: Signals)
     if s.fd >= 0 then
         _ := cClose(CInt(s.fd))
@@ -85,7 +79,7 @@ export unsafe function signals(which: List[Signal]): Result[ref Signals, String]
         return Err("out of memory")
     _ := sigemptyset(mask)
     for s in which do
-        _ := sigaddset(mask, CInt(number(s)))
+        _ := sigaddset(mask, CInt(s.number))
     if sigprocmask(CInt(SigBlock), mask, old: cast[Pointer](0)) <> 0 then
         let e := lastError()
         free(mask)
@@ -112,14 +106,14 @@ export unsafe function poll(s: ref Signals): List[Signal]
     while cRead(CInt(s.fd), info, count: CSize(InfoBytes)) = InfoBytes do
         let signo := Integer(deref(cast[Ptr[UInt32]](info)))
         for k in [Signal.Hangup, Signal.Interrupt, Signal.Terminate, Signal.WindowChanged] do
-            if number(k) = signo then
+            if k.number = signo then
                 add(var out, k)
     free(info)
     return out
 
 { Sends `s` to this process, as `kill` from outside would: for tests. }
 export unsafe procedure raise(s: Signal)
-    _ := cRaise(CInt(number(s)))
+    _ := cRaise(CInt(s.number))
 
 test "a blocked signal is read, not acted on"
     let s := signals([Signal.Terminate, Signal.Hangup]).get()
