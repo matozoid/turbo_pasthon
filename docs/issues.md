@@ -1405,6 +1405,8 @@ language · design · reported 2026-12-17, from the minimalism study (an agent's
 
 Decided with the user, 2026-12-17, one by one: `defer`'s block form stays.
 `_name` discards go; `_` alone is the discard.
+`This` stays: no trait could require an operation between two values of one type without
+it (#230's traits will likely use it).
 
 ### #246 Unwrap or leave: an early exit that binds
 
