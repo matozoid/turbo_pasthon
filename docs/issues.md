@@ -922,20 +922,6 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #216 A library for programs that write Pasthon
-
-library · request · reported 2026-12-17, by the user
-
-The generators in tools/ each write code their own way: `Reflect` has its own string
-literals, reads `pst index` with its own types and formats its output with `pst fmt`;
-`UnicodeTables` and `HtmlEntities` each wrap entries into a text block with their own
-loop, write their own header, and leave out the `generated` directive (§5.3), so
-`pst fmt` takes their output for hand-written and nothing tells that it is stale; only
-`Reflect` has `--check`. Decided (the user): a lib unit for writing Pasthon source:
-literals, text blocks, doc comments, the `generated` header naming the tool and its
-sources, writing a file through `pst fmt` or only checking that it is up to date, and
-`pst index`'s JSON read into typed records; the three tools rewritten on it.
-
 ### #217 Enum members with numbers of their own
 
 language · request · reported 2026-12-17, by the user, while porting widgetlink
@@ -961,7 +947,43 @@ members stays exhaustive). Or no change, with the two functions as the way, writ
 #216's library for each generator to use. Which holds for `BitSet`, `for` over an enum and `inc`,
 when the numbers have gaps.
 
+### #218 `pst test` gives its tests the compiler
+
+tooling · request · reported 2026-12-17, while writing `PasthonSource` (#216)
+
+`PasthonSource`'s tests that format, check or read `pst index` run the compiler, which
+they find as `$PST` or `pst` on the `PATH`. `tests/Run.pst` sets `PST`, so the cases pass,
+but a plain `pst test -r lib` where `pst` isn't on the `PATH` fails those three. Asked
+for: `pst test` runs a test program with `PST` set to its own path. Neither `Env` nor
+`Processes.run` can set a variable yet, so this needs one of them to (`Env`'s
+`setVariable`, or an `environment` for `run`, which programs want too).
+
+### #219 After the next release: `UnicodeData` marked `generated`
+
+tooling · request · reported 2026-12-17, while writing `PasthonSource` (#216)
+
+`tools/UnicodeTables.pst` leaves the `generated` directive out of `std/UnicodeData.pst`
+only: the v0.11 seed doesn't know the directive (E0100), and the compiler reads
+`UnicodeData` through `Strings`. Once a release that knows `generated` is the seed, the
+tool writes it there too, as it does for `UnicodeWidths`, and the comment in the tool
+saying why goes.
+
 ## Closed
+
+### #216 A library for programs that write Pasthon
+
+library · request · reported 2026-12-17, by the user
+
+The generators in tools/ each write code their own way: `Reflect` has its own string
+literals, reads `pst index` with its own types and formats its output with `pst fmt`;
+`UnicodeTables` and `HtmlEntities` each wrap entries into a text block with their own
+loop, write their own header, and leave out the `generated` directive (§5.3), so
+`pst fmt` takes their output for hand-written and nothing tells that it is stale; only
+`Reflect` has `--check`. Decided (the user): a lib unit for writing Pasthon source:
+literals, text blocks, doc comments, the `generated` header naming the tool and its
+sources, writing a file through `pst fmt` or only checking that it is up to date, and
+`pst index`'s JSON read into typed records; the three tools rewritten on it.
+Done 2026-12-17: `PasthonSource` in lib/pasthonsource, named after what it handles, Pasthon source, both written and read through `pst index` (SPEC §14.1). `literal` with every escape of §2.7, control characters and U+2028/U+2029 as `\u{...}` (a test runs the literals through the compiler); `wrapped` and `textBlock` for entries, `docComment`, `generatedHeader` (`generated`, `unit`, the doc and "Written by TOOL from SOURCES: don't edit it here."); `isKeyword`, `isIdentifier`, `lowerCamel`, `upperCamel`, `parseTypeName`, `commaSeparated`; `compilerPath` (`$PST`, else `pst` on the `PATH`), `generatorOptions` (`--check`, `--pst`), `writeSource` (through `pst fmt`, the `generated` line kept out of its way; writes only a file that differs, or with `check` only says so) and `readDeclarations` (`pst index` into `UnitDeclarations`, `TypeDeclaration`, `FieldDeclaration`, `RoutineDeclaration`, `ParameterDeclaration`, `DirectiveUse`). tools/Reflect, UnicodeTables and HtmlEntities are rewritten on it, each with `--check`; their output is the same apart from the header. std/UnicodeData.pst goes without `generated` until the release after v0.11: `Strings`, and so the compiler, uses it, and v0.11 doesn't know the directive. reflect.repo runs Reflect with `--check`; the other two read data the repository doesn't hold.
 
 ### #213 Bytes from standard input and to standard output
 

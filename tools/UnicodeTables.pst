@@ -3,7 +3,7 @@ program UnicodeTables
 { Writes std's Unicode tables from the Unicode Character Database, in the layout it is
   published in:
 
-      pst run tools/UnicodeTables.pst -- UCD-DIRECTORY [OUT-DIRECTORY]
+      pst run tools/UnicodeTables.pst -- [--check] [--pst PATH] UCD-DIRECTORY [OUT-DIRECTORY]
 
   - `UnicodeData.pst`, the tables `Strings`' case mapping and `Unicode`'s normalization
     read;
@@ -13,7 +13,8 @@ program UnicodeTables
   They go to OUT-DIRECTORY, by default `std` in the current directory, the repository's
   when the tool is run from its root. Both name the version of the database, the one
   the first line of `DerivedCoreProperties.txt` names; a file that names another stops
-  the tool. It reads, in UCD-DIRECTORY:
+  the tool. With `--check` nothing is written: a file that differs is named, and the exit
+  status is 1. It reads, in UCD-DIRECTORY:
 
   - `UnicodeData.txt`: General_Category, Canonical_Combining_Class, the decompositions
     and the simple case mappings;
@@ -36,7 +37,7 @@ program UnicodeTables
   code points, a block that repeats is written once, and a list gives each 128 code
   points their block, a run of one block as `block*count`. }
 
-uses IO, Strings, Paths, Files, Env
+uses IO, Strings, Paths, Files, Env, PasthonSource
 
 type
     Ucd = record
@@ -306,19 +307,6 @@ function codes(cps: List[Integer]): String
         add(var parts, hexText(c))
     return join(parts, separator: ".")
 
-{ The entries as lines indented by 8: as many to a line as fit in `width` columns. }
-function block(entries: List[String], width: Integer): String
-    var out: List[String] := []
-    var line := ""
-    for e in entries do
-        if line <> "" and 8 + byteLength(line) + 1 + byteLength(e) > width then
-            add(var out, "        {line}")
-            line := ""
-        line := if line = "" then e else "{line} {e}"
-    if line <> "" then
-        add(var out, "        {line}")
-    return join(out, separator: "\n")
-
 { The ranges of the code points for which `holds` is true, as `first-last` (or `first`). }
 function ranges(u: Ucd, holds: function(Ucd, Integer): Boolean): List[String]
     var out: List[String] := []
@@ -336,7 +324,7 @@ function ranges(u: Ucd, holds: function(Ucd, Integer): Boolean): List[String]
     return out
 
 function constant(name, doc: String, entries: List[String]): String
-    return "    \{ {doc} }\n    export {name} = \"\"\"\n{block(entries, width: 92)}\n        \"\"\"\n"
+    return "{docComment(doc, indent: 4, width: 120)}\n    export {name} = {textBlock(entries, indent: 8, width: 92)}\n"
 
 { The text of std/UnicodeData.pst. }
 function unicodeData(u: Ucd): String
@@ -372,21 +360,22 @@ function unicodeData(u: Ucd): String
             if length(d) = 2 and not (cp in u.compat) and starter and not isExcluded(cp) then
                 add(var compose, "{hexText(d[0])}.{hexText(d[1])}={hexText(cp)}")
 
-    var out: List[String] := []
-    add(var out, "unit UnicodeData\n")
-    add(
-        var out,
-        "\{ The tables of the Unicode Character Database {u.version} that `Strings`' case mapping",
+    let doc := """
+        The tables of the Unicode Character Database {u.version} that `Strings`' case mapping
+        and `Unicode`'s normalization read. Code points are in hexadecimal; an entry is
+        `code=value`, a sequence of code points has `.` between them, and a range is
+        `first-last`.
+        """
+    let header := generatedHeader(
+        "UnicodeData",
+        tool: "tools/UnicodeTables.pst",
+        sources: ["UnicodeData.txt", "SpecialCasing.txt", "PropList.txt", "auxiliary/WordBreakProperty.txt"],
+        doc: doc,
     )
-    add(
-        var out,
-        "  and `Unicode`'s normalization read, written by tools/UnicodeTables.pst: don't edit",
-    )
-    add(
-        var out,
-        "  them here. Code points are in hexadecimal; an entry is `code=value`, a sequence of",
-    )
-    add(var out, "  code points has `.` between them, and a range is `first-last`. }\n")
+    { `Strings` uses this unit, and so the compiler does, which the latest release must
+      build: `generated` (#178) came after v0.11, so the directive waits for the release
+      after it. }
+    var out: List[String] := [slice(header, byteLength("generated\n"), byteLength(header))]
     add(var out, "const")
     add(var out, constant("SimpleLower", "Simple_Lowercase_Mapping (UnicodeData.txt)", lower))
     add(var out, constant("SimpleUpper", "Simple_Uppercase_Mapping (UnicodeData.txt)", upper))
@@ -477,21 +466,34 @@ unsafe function unicodeWidths(u: Ucd): String
         add(var index, blocks[text])
         start := start + BlockSize
 
-    var out: List[String] := []
-    add(var out, "unit UnicodeWidths\n")
-    add(var out, "\{ The table `Unicode`'s `displayWidth` and `graphemes` measure text by, from the Unicode")
-    add(var out, "  Character Database {u.version}, written by tools/UnicodeTables.pst: don't edit it here.")
-    add(var out, "  Each code point has a byte: bits 0 and 1 its columns, bits 2 to 5 its `BreakClass`,")
-    add(var out, "  bits 6 and 7 its Indic_Conjunct_Break of Linker (1) or Extend (2). `Blocks` gives the")
-    add(var out, "  block of each {BlockSize} code points (2 to the power `BlockBits`), `n*count` for a run")
-    add(var out, "  of one, and `Bytes` the blocks, two hexadecimal digits a byte. }\n")
+    let doc := """
+        The table `Unicode`'s `displayWidth` and `graphemes` measure text by, from the Unicode
+        Character Database {u.version}. Each code point has a byte: bits 0 and 1 its columns,
+        bits 2 to 5 its `BreakClass`, bits 6 and 7 its Indic_Conjunct_Break of Linker (1) or
+        Extend (2). `Blocks` gives the block of each {BlockSize} code points (2 to the power
+        `BlockBits`), `n*count` for a run of one, and `Bytes` the blocks, two hexadecimal
+        digits a byte.
+        """
+    let header := generatedHeader(
+        "UnicodeWidths",
+        tool: "tools/UnicodeTables.pst",
+        sources: [
+            "UnicodeData.txt",
+            "DerivedCoreProperties.txt",
+            "EastAsianWidth.txt",
+            "auxiliary/GraphemeBreakProperty.txt",
+            "emoji/emoji-data.txt",
+        ],
+        doc: doc,
+    )
+    var out: List[String] := [header]
     add(var out, "type")
     add(var out, "    \{ Grapheme_Cluster_Break, with Other split into Extended_Pictographic,")
     add(var out, "      Indic_Conjunct_Break=Consonant and the rest }")
     var names: List[String] := []
     for c in Classes do
         add(var names, "{replace(c, target: "_", replacement: "")},")
-    add(var out, "    export BreakClass = (\n{block(names, width: 120)}\n    )\n")
+    add(var out, "    export BreakClass = (\n{wrapped(names, indent: 8, width: 120)}\n    )\n")
     add(var out, "const")
     add(var out, "    export UnicodeVersion = \"{u.version}\"")
     add(var out, "    export BlockBits = {BlockBits}")
@@ -504,7 +506,7 @@ unsafe function unicodeWidths(u: Ucd): String
             inc(var count)
         add(var runs, if count = 1 then "{index[at]}" else "{index[at]}*{count}")
         at := at + count
-    add(var out, "    export Blocks = \"\"\"\n{block(runs, width: 92)}\n        \"\"\"")
+    add(var out, "    export Blocks = {textBlock(runs, indent: 8, width: 92)}")
     var rows: List[String] := []
     for b in bytes do
         for row := 0 to byteLength(b) div 64 - 1 do
@@ -512,26 +514,33 @@ unsafe function unicodeWidths(u: Ucd): String
     add(var out, "    export Bytes = \"\"\"\n{join(rows, separator: "\n")}\n        \"\"\"\n")
     return join(out, separator: "\n")
 
-unsafe procedure save(file: Path, text: String)
-    case create(file) of
-        Ok(f):
-            if writeAll(f, text) is Err(e) then
-                fail("{file}: {e}")
-            if close(f) is Err(e) then
-                fail("{file}: {e}")
+{ Writes `text` to `file`; with `options.check`, only names `file` if it differs. Whether
+  it is out of date then. }
+unsafe function save(file: Path, text: String, options: GeneratorOptions): Boolean
+    case writeSource(file, text: text, compiler: options.compiler, check: options.check) of
+        Ok(changed):
+            if changed and options.check then
+                writeln("{file} is out of date: run tools/UnicodeTables.pst")
+                return true
         Err(e):
             fail("{file}: {e}")
+    return false
 
 unsafe procedure main()
-    let a := args()
+    let options := generatorOptions(args())
+    let a := options.arguments
     if length(a) < 1 or length(a) > 2 then
-        writelnErr("usage: pst run tools/UnicodeTables.pst -- UCD-DIRECTORY [OUT-DIRECTORY]")
+        writelnErr(
+            "usage: pst run tools/UnicodeTables.pst -- [--check] [--pst PATH] UCD-DIRECTORY [OUT-DIRECTORY]",
+        )
         halt(2)
     let out := if length(a) > 1 then path(a[1]) else path("std")
     if not isDir(out) then
         fail("{out} is no directory")
     let u := load(path(a[0]))
-    save(resolved(out, rest: "UnicodeData.pst"), text: unicodeData(u))
-    save(resolved(out, rest: "UnicodeWidths.pst"), text: unicodeWidths(u))
+    let staleData := save(resolved(out, rest: "UnicodeData.pst"), text: unicodeData(u), options: options)
+    let staleWidths := save(resolved(out, rest: "UnicodeWidths.pst"), text: unicodeWidths(u), options: options)
+    if staleData or staleWidths then
+        halt(1)
 
 main()

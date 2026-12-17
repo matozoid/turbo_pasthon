@@ -5,15 +5,41 @@ program HtmlEntities
   the HTML Standard's §13.5). Only the names that end in `;` are kept: CommonMark takes an
   entity only with its semicolon.
 
-      pst run tools/HtmlEntities.pst -- entities.json > lib/md4c/HtmlEntities.pst }
+      pst run tools/HtmlEntities.pst -- [--check] [--pst PATH] entities.json [OUT]
 
-uses IO, Strings, Paths, Files, Env, Json
+  OUT is by default lib/md4c/HtmlEntities.pst in the current directory, the repository's
+  when the tool is run from its root. With `--check` nothing is written: a file that
+  differs is named, and the exit status is 1. }
+
+uses IO, Strings, Paths, Files, Env, Json, PasthonSource
+
+unsafe procedure fail(message: String)
+    writelnErr(message)
+    halt(1)
 
 unsafe procedure main()
-    let f := open(path(args()[0])).get()
-    let doc := parse(readAll(f).get()).get()
+    let options := generatorOptions(args())
+    let a := options.arguments
+    if length(a) < 1 or length(a) > 2 then
+        writelnErr("usage: pst run tools/HtmlEntities.pst -- [--check] [--pst PATH] entities.json [OUT]")
+        halt(2)
+    let target := if length(a) > 1 then path(a[1]) else path("lib/md4c/HtmlEntities.pst")
+    var json: JValue := JNull()
+    case open(path(a[0])) of
+        Ok(f):
+            case readAll(f) of
+                Ok(text):
+                    case parse(text) of
+                        Ok(j):
+                            json := j
+                        Err(e):
+                            fail("{a[0]}: {e}")
+                Err(e):
+                    fail("{a[0]}: {e}")
+        Err(e):
+            fail("{a[0]}: {e}")
     var entries: List[String] := []
-    if doc is JObject(members) then
+    if json is JObject(members) then
         for m in members do
             if not endsWith(m.key, suffix: ";") then
                 continue
@@ -24,30 +50,24 @@ unsafe procedure main()
                     if c is JNumber(text) then
                         add(var codes, hexText(parseInteger(text).get()))
             add(var entries, "{name}={join(codes, separator: ".")}")
-    writeln("unit HtmlEntities")
-    writeln("")
-    writeln(
-        "\{ The named character references of HTML that end in `;`, without the `&` and the `;`,",
+    let doc := """
+        The named character references of HTML that end in `;`, without the `&` and the `;`,
+        from WHATWG's list of them (the HTML Standard's §13.5). An entry is `name=code`, its
+        code points in hexadecimal, with `.` between them when there are two.
+        """
+    let header := generatedHeader(
+        "HtmlEntities",
+        tool: "tools/HtmlEntities.pst",
+        sources: ["entities.json"],
+        doc: doc,
     )
-    writeln("  from WHATWG's list of them (the HTML Standard's §13.5), written by")
-    writeln(
-        "  tools/HtmlEntities.pst: don't edit them here. An entry is `name=code`, its code points",
-    )
-    writeln("  in hexadecimal, with `.` between them when there are two. }")
-    writeln("")
-    writeln("const")
-    writeln("    export Entities = \"\"\"")
-    var line := ""
-    for e in entries do
-        if line <> "" and charCount(line) + 1 + charCount(e) > 88 then
-            writeln("        {line}")
-            line := e
-        else if line = "" then
-            line := e
-        else
-            line := "{line} {e}"
-    if line <> "" then
-        writeln("        {line}")
-    writeln("        \"\"\"")
+    let text := "{header}const\n    export Entities = {textBlock(entries, indent: 8, width: 96)}\n"
+    case writeSource(target, text: text, compiler: options.compiler, check: options.check) of
+        Ok(changed):
+            if changed and options.check then
+                writeln("{target} is out of date: run tools/HtmlEntities.pst on entities.json")
+                halt(1)
+        Err(e):
+            fail("{target}: {e}")
 
 main()
