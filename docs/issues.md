@@ -1431,6 +1431,10 @@ docs · request · reported 2026-12-17, from the minimalism study (an agent's re
 `s := "{s}…"` occurs 215 times (61 in the compiler). The SPEC doesn't say whether appending
 this way is linear or copies each time. A sentence, or a lint pointing to a builder.
 
+Decided with the user, 2026-12-17: measure it; if appending copies the text each time,
+the compiler appends in place when the variable holds the only reference to its text;
+SPEC states the guarantee. No builder is pointed to.
+
 ### #249 "called from" in panics for libraries too
 
 language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
