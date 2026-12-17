@@ -605,7 +605,8 @@ type
   its own enum, but not read its own enum's fields.
 - There is no lookup from a value to a member, nor by name: a loop over the members does
   it, `for s in Status do if s.code = n then return Some(s)`.
-- A trait that requires a field (§4.10) is satisfied by an enum that has it, exported.
+- A trait that requires a field (§4.10) is satisfied by an enum that has it, where the
+  field is visible, as by a record.
 - A second name for a member is a constant: `const Obsolete = Status.Error`.
 - An enum written with `enum` has at least one field and one member; one without fields
   is written `(A, B)`. These errors, a missing, repeated or unnamed value, a field of
@@ -940,8 +941,9 @@ type
 
 - `this` stands for the first parameter of the required function. `var this` means the implementation must take its first parameter as `var`.
 - `This` is the type being checked.
-- A trait can require **fields** and **functions**. A record's field or an enum's
-  exported field (§4.3) satisfies a required field.
+- A trait can require **fields** and **functions**. A record's or an enum's field (§4.3)
+  satisfies a required field where it is visible: exported, or inside its own unit. A
+  private field stays private through a trait as through a name.
 - **Structural satisfaction:** type `X` satisfies trait `Tr` if `X` has every required field
   (same name and type) and, for every required function, a function with that name
   exists, visible or brought by `X` (below), whose first parameter is `X` (or `var X`)
