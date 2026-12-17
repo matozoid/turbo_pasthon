@@ -1124,6 +1124,17 @@ that declaration, their names can't be declared again, and no directive is ever 
 kept in the compiler alone. Maybe #219 can then close at once: the v0.11 seed would see
 `generated` as an ordinary directive of `System`.
 
+### #225 `pst index` reports keyword modifiers
+
+tooling · request · reported 2026-12-17, by the user, from a study of what could be directives
+
+`pst index` reports a declaration's names, types, docs, defaults and directives, but not
+its keyword modifiers: `unsafe`, `operator`, `wrapper`, `const record`, `var` and `const`
+parameters, an external routine's `name`. `PasthonSource` finds `unsafe` by searching the
+declaration's text and cuts parameters out of it by counting brackets. Decided (the
+user): the index reports them as fields, `PasthonSource` reads them, and from now on
+every change to what a declaration can say updates the index with it.
+
 ## Closed
 
 ### #216 A library for programs that write Pasthon
