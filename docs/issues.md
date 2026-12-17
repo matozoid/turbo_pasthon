@@ -1377,33 +1377,6 @@ a declaration (§10.1). As a directive, `symbol("_exit") procedure exitNow(code:
 would be uniform; but it has 721 uses and the seed needs two releases. Only if external
 syntax is reopened.
 
-### #252 After the next release: the word `operator` goes
-
-language · request · reported 2026-12-17, while doing #226
-
-Since #226 an operator routine is known by its name and the record it takes (SPEC §4.4),
-but the v0.11 seed knows one only by the word `operator`, and only `get` and `set` for
-indexing. So the compiler still takes the old form for one release: `opOf` in
-`Typecheck.pst` treats a routine marked `operator` as an operator whatever it takes, maps
-an `operator` `get` and `set` to `elementAt` and `setElementAt`, and keeps the E0730
-messages for an `operator` routine of another name or for another unit's record. The
-seed-built units keep the word: `System`'s `equals` and `hash` for `Map`, `Paths`' for
-`Path`, and `Time`'s operator routines (`Files` uses `Time`), each unit with a comment
-pointing here.
-
-Once a release with #226 is the seed:
-
-- `System`, `Time` and `Paths` drop the word, and their comments about it go.
-- The old form leaves the compiler: the `r.isOperator` branch of `opOf`, the `found =
-  None` cases of `ownOp` and `callOp` and their messages, the E0730 meaning's "until the
-  next release" part (SPEC §16.3 and `Explain.pst`), §4.4's paragraph on it and §16's
-  grammar note; the test case `Records.operators-old-form` and the old-form part of
-  `check.typecheck.Errors.test_own_equality`.
-- Then `operator` before `function` or `procedure` becomes an error with a fix that
-  removes it (a new code), and `Ast`'s `isOperator`, the parser's `atOperator`, `Fmt`'s
-  case for the word, `AstDump`'s flag and `PlatformFiles.routineShape`'s go with it.
-  `pst index`'s `"isOperator"` stays: it says what the rule says.
-
 ### #253 The types and traits the compiler provides, declared in `System`
 
 language · request · reported 2026-12-17, by the user
@@ -1439,6 +1412,34 @@ Settled with the user, 2026-12-17:
   shadows System's, and still does. SPEC §3.6 points to the declarations.
 
 ## Closed
+
+### #252 After the next release: the word `operator` goes
+
+language · request · reported 2026-12-17, while doing #226
+
+Since #226 an operator routine is known by its name and the record it takes (SPEC §4.4),
+but the v0.11 seed knows one only by the word `operator`, and only `get` and `set` for
+indexing. So the compiler still takes the old form for one release: `opOf` in
+`Typecheck.pst` treats a routine marked `operator` as an operator whatever it takes, maps
+an `operator` `get` and `set` to `elementAt` and `setElementAt`, and keeps the E0730
+messages for an `operator` routine of another name or for another unit's record. The
+seed-built units keep the word: `System`'s `equals` and `hash` for `Map`, `Paths`' for
+`Path`, and `Time`'s operator routines (`Files` uses `Time`), each unit with a comment
+pointing here.
+
+Once a release with #226 is the seed:
+
+- `System`, `Time` and `Paths` drop the word, and their comments about it go.
+- The old form leaves the compiler: the `r.isOperator` branch of `opOf`, the `found =
+  None` cases of `ownOp` and `callOp` and their messages, the E0730 meaning's "until the
+  next release" part (SPEC §16.3 and `Explain.pst`), §4.4's paragraph on it and §16's
+  grammar note; the test case `Records.operators-old-form` and the old-form part of
+  `check.typecheck.Errors.test_own_equality`.
+- Then `operator` before `function` or `procedure` becomes an error with a fix that
+  removes it (a new code), and `Ast`'s `isOperator`, the parser's `atOperator`, `Fmt`'s
+  case for the word, `AstDump`'s flag and `PlatformFiles.routineShape`'s go with it.
+  `pst index`'s `"isOperator"` stays: it says what the rule says.
+Done 2026-12-17: `System`, `Paths` and `Time` drop the word and their comments about it; the old form left `opOf`, `ownOp` and `callOp` (with their messages for it), §4.4's paragraph, §16's grammar note and E0730's "until the next release" part (SPEC and `Explain.pst`); `operator` before `function` or `procedure` is now `E0051` (§16.1), with a fix that removes the word and its space, and `Records.operators-old-form` became that error's case, `check.operator-word`. `Ast`'s `isOperator`, `AstDump`'s flag, `Fmt`'s case and `PlatformFiles.routineShape` are gone; the parser keeps `atOperator` only to report E0051. The word is no longer in the grammar; `pst index`'s `"isOperator"` and `"operator"` stay, and §15.5 no longer mentions the word.
 
 ### #227 After the next release: `System`'s file directives declared `directive[unit]`
 

@@ -224,8 +224,8 @@ function isDeclStart(k: TokenKind): Boolean
 function atDirectiveDecl(p: ref State): Boolean
     return peek(p).kind = TokenKind.KwDirective
 
-{ Whether `operator function` or `operator procedure` starts here: `operator` is a
-  word, not a keyword. }
+{ Whether `operator function` or `operator procedure` starts here: the word that once
+  marked an operator routine, now an error (E0051). }
 function atOperator(p: ref State): Boolean
     let next := peek(p, ahead: 1).kind
     return isWordOp(peek(p), word: "operator") and (next = TokenKind.KwFunction or next = TokenKind.KwProcedure)
@@ -1527,7 +1527,24 @@ function constDecl(p: ref State): Parsed[ConstDecl]
     ))
 
 function routine(p: ref State, exported: Boolean, start: Span): Parsed[Routine]
-    let isOperator := atOperator(p) and acceptWord(p, word: "operator")
+    if atOperator(p) then
+        let word := advance(p)
+        let next := peek(p).span
+        let gone := Span(
+            start: word.span.start,
+            end: next.start,
+            line: word.span.line,
+            col: word.span.col,
+            endLine: next.line,
+            endCol: next.col,
+        )
+        reportWith(
+            p,
+            "E0051",
+            word.span,
+            message: "'operator' is no longer written: a routine is an operator routine by its name and the record of its unit that it takes (SPEC §4.4)",
+            fixes: [Fix(description: "remove 'operator'", edits: [Edit(span: gone, text: "")])],
+        )
     let isUnsafe := accept(p, TokenKind.KwUnsafe)
     if at(p, TokenKind.KwExport) then
         return fail(p, "E0040", peek(p).span, message: "write 'export unsafe', not 'unsafe export'")
@@ -1558,7 +1575,6 @@ function routine(p: ref State, exported: Boolean, start: Span): Parsed[Routine]
         span: finish(p, start),
         exported: exported,
         isUnsafe: isUnsafe,
-        isOperator: isOperator,
         sig: sig,
         pre: pre,
         post: post,

@@ -593,10 +593,10 @@ in the record's unit. Nothing else can give an operator a meaning:
 | `c[k] := v` | `setElementAt(var c, k, v)` |
 | a `Map` key's or `Set` element's hash | `hash(var h, x)` |
 
-No keyword marks them, as none marks `destroy`, `toString` or `iter`. A routine is an
-operator routine when it has one of these names, is declared in the unit (or program)
-that declares a record, and takes one of that unit's records, or a `ref` to one, where
-the operator takes its record:
+No keyword marks them, as none marks `destroy`, `toString` or `iter` (the word `operator`
+that once did is `E0051`). A routine is an operator routine when it has one of these
+names, is declared in the unit (or program) that declares a record, and takes one of that
+unit's records, or a `ref` to one, where the operator takes its record:
 
 - `equals`, `compare`, `plus`, `minus`, `times` and `divide` as their first or second
   parameter;
@@ -659,15 +659,6 @@ procedure setElementAt(var g: Grid, x, y: Integer, value: Integer)
   `setElementAt` for the same keys, the one gives the type the other takes (`E0730`
   otherwise). Without a `setElementAt`, `c[k]` can't be assigned. Unlike a `Map`'s
   `m[k]`, it isn't a `var` argument.
-
-**Until the next release**, a routine can still be marked `operator` (`operator function
-equals(...)`), as it had to be before: the release the compiler is built with (the seed)
-knows operator routines only by that word, so the standard units the compiler uses keep
-it (System's `Map`, Paths' `Path`, Time's values). A marked routine is an operator
-routine whatever it takes; `operator` on a routine of another name, of the wrong shape
-or for a record of another unit is `E0730`; and a marked `get` and `set` are `elementAt`
-and `setElementAt`.
-After that release the word is an error (#252).
 
 ### 4.5 Arrays, lists, maps, sets
 
@@ -2587,8 +2578,7 @@ default, a value) is given as written:
   `external` block, §10.5); and `"typeParams"`, each with its `"name"` and the
   `"bounds"` written after it;
 - a routine (`"kind"` is `"function"` or `"procedure"`): `"isUnsafe"`, `"isOperator"`
-  (whether it is an operator routine, by §4.4's rule, with or without the word
-  `operator`) and then, for one, `"operator"`, its operator as §4.4's table writes it
+  (whether it is an operator routine, by §4.4's rule) and then, for one, `"operator"`, its operator as §4.4's table writes it
   (`"a = b"`, `"a < b"`, `"hash"`, `"a + b"`, `"-a"`, `"x in c"`, `"c[k]"`, `"c[k] :=
   v"`), `"isExternal"`, `"typeParams"`, `"params"` and, of a function, `"result"`. One that is
   not external also has `"requires"` and `"ensures"`, its contracts' expressions (§6.5);
@@ -2835,7 +2825,7 @@ typeArgs    = "[" (typeExpr | constExpr) { "," (typeExpr | constExpr) } "]" ;
 
 constSect   = "const" NEWLINE INDENT { { directive } ["export"] IDENT "=" expr NEWLINE } DEDENT ;
 
-routine     = ["export"] ["unsafe" | "operator"] signature routineBody ;  (* operator: a word, until the next release (§4.4) *)
+routine     = ["export"] ["unsafe"] signature routineBody ;
 signature   = ("function" | "procedure") IDENT [typeParams]
               "(" [param { "," param }] ")" [":" typeExpr] ;
 param       = { directive } ["var" | "const"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
@@ -2901,6 +2891,7 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `E0048` | declaration not allowed here (types, routines, externs, tests are top level only) |
 | `E0049` | block doesn't start on a new line (`if a then f()`) |
 | `E0050` | `pst fmt` would turn a file that parses into one that doesn't, so it leaves it alone: a bug of the formatter (§15.3) |
+| `E0051` | `operator` before `function` or `procedure`, which once marked an operator routine: a routine is one by its name and the record it takes (fix: remove the word; §4.4) |
 
 The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0801`, `E0803`, `E0804`,
 `E0805`, and `E0903` where they are purely syntactic.
@@ -2981,7 +2972,7 @@ already has a lexical error are not reported.
 | `E0700` | type argument doesn't satisfy a bound, or isn't a valid `BitSet` element |
 | `E0710` | operation on a type parameter that its bounds don't provide |
 | `E0720` | generic instances nest more than 64 deep (§8) |
-| `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape, a record's second `equals`, `compare` or `hash`, an `elementAt` and a `setElementAt` of different element types, or, until the next release, an `operator` routine of another name, of the wrong shape or for a record of another unit (§4.4) |
+| `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape, a record's second `equals`, `compare` or `hash`, an `elementAt` and a `setElementAt` of different element types (§4.4) |
 | `E0801` | `if` without `else` in a `for` expression (§9.4) |
 | `E0802` | `if` / `case` expression branches of different types |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |

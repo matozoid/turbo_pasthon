@@ -242,8 +242,7 @@ type
         { "unit name|plus" (or another operator routine that isn't a record's own
           `=`, `<` or hash) -> the unit's routines of that name. }
         opRoutines: Map[String, List[ref Symbol]]
-        { The operator routines' symbol ids -> the operator routine each is: its name, or
-          `elementAt` and `setElementAt` for an `operator` `get` and `set`. }
+        { The operator routines' symbol ids -> their names. }
         export operatorOf: Map[Integer, String] := [:]
         { A variable for "the element type", when asking whether a type is an iterator. }
         elemVar: ref Symbol
@@ -780,8 +779,7 @@ procedure hookOf(env: ref Env, u: ref Unit, r: Routine)
 
 { The operator routines (SPEC §4.4). A routine in a record's unit named like an operator
   and taking one of the unit's records where the operator takes it (`opRecord`) is that
-  operator, and must have its shape. Until the next release a routine marked `operator`
-  is one too, with `get` and `set` for `elementAt` and `setElementAt` (#252).
+  operator, and must have its shape.
   `equals(a, b: R): Boolean`, `compare(a, b: R): Order` and `hash(var h: Hasher, x: R)`
   give record R its own `=`, `<` and hash, by "record id|name"; a generic record's
   routine has the same type parameters, in the same order. The others (`plus`, `minus`,
@@ -839,26 +837,9 @@ procedure opOf(env: ref Env, u: ref Unit, r: Routine)
     if found.isNone() then
         return
     let sym := found.get()
-    var name := sym.name
-    if r.isOperator then
-        { The old form, until the next release (#252). }
-        if name = "get" then
-            name := "elementAt"
-        else if name = "set" then
-            name := "setElementAt"
-        if not isOpName(name) then
-            envError(
-                env,
-                r.sig.name.span,
-                u.path,
-                "E0730",
-                "'{name}' isn't an operator; the operator routines are equals, compare, hash, plus, minus, times, divide, negate, contains, elementAt and setElementAt",
-            )
-            return
-        addOp(env, u, r, sym, name, None)
-    else if isOpName(name) then
-        if opRecord(env, u, sym, name) is Some(t) then
-            addOp(env, u, r, sym, name, Some(t))
+    if isOpName(sym.name) then
+        if opRecord(env, u, sym, sym.name) is Some(t) then
+            addOp(env, u, r, sym, sym.name, t)
 
 { The type of the first parameter of routine `sym` that is a record of unit `u`, or a
   `ref` to one, among those where operator `name` takes its record: `equals`, `compare`
@@ -884,7 +865,7 @@ procedure addOp(
     r: Routine,
     sym: ref Symbol,
     name: String,
-    found: Option[Type],
+    found: Type,
 )
     if name in ["equals", "compare", "hash"] then
         ownOp(env, u, r, sym, name, found)
@@ -899,34 +880,21 @@ function ownRecord(env: ref Env, u: ref Unit, t: Type): Boolean
         else:
             return false
 
-{ What a wrong shape's message adds for a routine that is an operator by its name and a
-  record of its unit (`found`): that another name makes it an ordinary one. }
-function renameHint(found: Option[Type]): String
-    if found.isSome() then
-        return "; under another name it is an ordinary routine"
-    return ""
-
 procedure ownOp(
     env: ref Env,
     u: ref Unit,
     r: Routine,
     sym: ref Symbol,
     name: String,
-    found: Option[Type],
+    found: Type,
 )
     let g := sig(env, sym)
     let hasher := named(sys(env, "Hasher").get(), [])
     var at := 0
     if name = "hash" then
         at := 1
-    var t := noType()
-    if found is Some(f) then
-        t := unref(f)
-    else if length(g.params) > at then
-        t := g.params[at].ty
-    var rec := "R"
-    if kindOf(env, t) = "record" then
-        rec := show(t)
+    let t := unref(found)
+    let rec := show(t)
     var shape := "function equals(a, b: {rec}): Boolean"
     var ok := g.isFunction and length(g.params) = 2
     if name = "equals" then
@@ -945,24 +913,6 @@ procedure ownOp(
         ok := ok and length(n.args) = length(g.tparams)
         for i := 0 to length(n.args) - 1 do
             ok := ok and i < length(g.tparams) and n.args[i] = ParamT(sym: g.tparams[i])
-        if kindOf(env, t) = "record" and n.sym.unitName <> u.name then
-            envError(
-                env,
-                r.sig.name.span,
-                u.path,
-                "E0730",
-                "'{name}' for '{n.sym.name}' must be declared in its unit, '{n.sym.unitName}'",
-            )
-            return
-    if not ownRecord(env, u, t) then
-        envError(
-            env,
-            r.sig.name.span,
-            u.path,
-            "E0730",
-            "operator '{name}' must be '{shape}', with R a record of unit '{u.name}'",
-        )
-        return
     let rs := namedSym(t).get()
     if not ok then
         envError(
@@ -970,7 +920,7 @@ procedure ownOp(
             r.sig.name.span,
             u.path,
             "E0730",
-            "'{name}' for '{rs.name}' gives it its own {opText(name)}, so it must be '{shape}'{renameHint(found)}",
+            "'{name}' for '{rs.name}' gives it its own {opText(name)}, so it must be '{shape}'; under another name it is an ordinary routine",
         )
         return
     let k := "{rs.id}|{name}"
@@ -986,18 +936,14 @@ procedure callOp(
     r: Routine,
     sym: ref Symbol,
     name: String,
-    found: Option[Type],
+    found: Type,
 )
     let g := sig(env, sym)
     let n := length(g.params)
-    var rec := "R"
-    var shape := "function {name}(a: A, b: B): C"
-    if found is Some(f) then
-        rec := show(unref(f))
-        if n > 0 and g.params[0].ty = f then
-            shape := "function {name}(a: {rec}, b: B): C"
-        else
-            shape := "function {name}(a: A, b: {rec}): C"
+    let rec := show(unref(found))
+    var shape := "function {name}(a: A, b: {rec}): C"
+    if n > 0 and g.params[0].ty = found then
+        shape := "function {name}(a: {rec}, b: B): C"
     var ok := g.isFunction and n = 2
     var first := 0
     if name = "negate" then
@@ -1017,25 +963,14 @@ procedure callOp(
         ok := ok and not g.params[i].isVar
     for p in g.params do
         ok := ok and not p.hasDefault
-    var says := "operator '{name}'"
-    if found is Some(f) then
-        ok := ok and not (f is RefT(_))
-        says := "'{name}' taking a '{show(f)}' of its unit is the operator {opText(name)}, so it"
+    ok := ok and not (found is RefT(_))
     if not ok then
-        envError(env, r.sig.name.span, u.path, "E0730", "{says} must be '{shape}'{renameHint(found)}")
-        return
-    var own := ownRecord(env, u, g.params[0].ty)
-    var which := "its first parameter"
-    if name in ["plus", "minus", "times", "divide"] then
-        own := own or ownRecord(env, u, g.params[1].ty)
-        which := "a parameter"
-    if not own then
         envError(
             env,
             r.sig.name.span,
             u.path,
             "E0730",
-            "operator '{name}' needs {which} to be a record of unit '{u.name}'",
+            "'{name}' taking a '{show(found)}' of its unit is the operator {opText(name)}, so it must be '{shape}'; under another name it is an ordinary routine",
         )
         return
     let k := "{u.name}|{name}"

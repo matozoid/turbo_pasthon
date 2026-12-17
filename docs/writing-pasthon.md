@@ -94,8 +94,8 @@ reference; `pst query explain CODE` explains an error code.
   be given a meaning. There is no keyword: a routine of one of these names in the
   record's unit that takes the record where the operator does is that operator, and
   another shape is an error (`E0730`), so name a routine that isn't one otherwise
-  (`compareNodes(g: Graph, a, b: Node)`). Don't write `operator`: it is only still
-  accepted for the compiler's seed.
+  (`compareNodes(g: Graph, a, b: Node)`). Don't write `operator` before one: that is
+  `E0051`.
 - Conversions that keep the value use the type's name, both ways: `Int32(x)` between
   integer types, `Real(i)`, `Integer(c)` and `Char(i)` for code points,
   `Integer(Color.Green)` and `Color(i)` for an enum member's place. From `Real` to
