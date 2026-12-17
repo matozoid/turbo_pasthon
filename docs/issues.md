@@ -924,6 +924,17 @@ std's `Unicode` rather than to `lib/textwidth`, and lib/utf8proc is gone; its ta
 are std's `UnicodeWidths`, written with `UnicodeData` by tools/UnicodeTables.pst.
 Breaking; the ports adapt.
 
+### #212 `for c in s` allocates for every character
+
+compiler · speed · reported 2026-12-17, from writing `Unicode.displayWidth` (#209)
+
+Going through a `String` with `for c in s` makes an `Option[Char]` for each character,
+on the heap, through the string's iterator: about 160 ns a character for a width
+measurement where 8 to 28 are possible. `Unicode.displayWidth` and its cluster walk
+read the bytes from `toCString(s)` instead, which makes them `unsafe`. Asked for: a
+`for` over a `String` decoded in place, without an iterator or an `Option`, so that
+`displayWidth` can go back to an ordinary loop.
+
 ## Closed
 
 ### #209 `TextWidth` written in Pasthon
