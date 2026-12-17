@@ -1480,6 +1480,19 @@ changes no binding) is the right way to keep that safe, and what other languages
 (Haskell's `newtype`, Rust's tuple structs, Kotlin's value classes, Scala's case classes).
 71 wrappers exist (the minimalism study's count).
 
+### #255 Consider: a money library after Joda-Money
+
+library · request · reported 2026-12-17, by the user
+
+To consider porting Joda-Money (https://www.joda.org/joda-money/), as `Time` follows
+Joda-Time: amounts in a currency (`Money` at the currency's scale, `BigMoney` at any),
+`CurrencyUnit` with ISO 4217 codes and their decimal places, arithmetic that keeps the
+currency and refuses to mix two, rounding by a stated mode, allocation without losing a
+cent, and formatting and parsing. To decide: std or lib; built on `Numbers.Decimal`;
+where the currency data comes from (ISO 4217's list, as `Time` takes its zones from the
+system) and how it is kept current; what of Joda-Money's API to keep and what to name in
+Pasthon's way (§2.5).
+
 ## Closed
 
 ### #217 Enums whose members carry constants
