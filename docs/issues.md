@@ -908,6 +908,19 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
+### #211 A unit that wraps a C library is named after it
+
+library · request · reported 2026-12-17, by the user
+
+SPEC §14.1 names a library's directory after the C library it wraps, but eight units in
+them are named after what they do. The user: the units in lib/ that wrap a C library are
+named after that C library. So `Regex` becomes `Pcre2`, `Intl` `Icu`, `Html` `Gumbo`,
+`Markdown` `Md4c`, `TagSoup` `LibXml2`, `Exif` `Gexiv2`, `Archive` `LibArchive` (in
+`lib/libarchive`) and `Secret` `LibSecret` (in `lib/libsecret`): the project's name,
+written as a unit name as `Glib` and `Sqlite` are. The other way round, a directory
+whose units are written in Pasthon is named after its unit: `lib/utf8proc` becomes
+`lib/textwidth`, `lib/qrencode` `lib/qrcode`. Breaking; the ports adapt.
+
 ## Closed
 
 ### #209 `TextWidth` written in Pasthon
