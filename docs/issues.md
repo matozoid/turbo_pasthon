@@ -1157,6 +1157,9 @@ hints at `iter(xs)`), and the shared shapes become traits in std (such as `Seque
 test that uses every collection with them, so a missing or misnamed routine stops it
 compiling. Which routines each trait holds is settled while writing. Whether a plural
 name gives a list or an iterator is asked separately.
+The user, on plural names: a plural name gives more than one thing, in whatever type is
+most efficient for it (a `List` or an iterator); no rule ties the name to the type, and
+`chars` and `entries` stay iterators.
 
 ### #231 Misuse of std panics differently per build
 
