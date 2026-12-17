@@ -1171,6 +1171,9 @@ Decided with the user, 2026-12-17, point by point:
   parameters still needs `()`.
 - An enum member as a `case` label and in a `BitSet` literal, where its enum is known, is
   written bare (`Red:`, `[Red, Blue]`); `Color.Red` there is an error with a fix.
+- Which variant a value holds is asked with `is` (`o is None`, `r is Ok(_)`), the one form
+  for every union. `isSome`, `isNone`, `isOk`, `isErr` and `= None` first warn with a fix
+  that rewrites them, then go (about 2,300 uses; the compiler's own under the seed rule).
 
 ### #235 End markers: unused, and a misspelt one passes silently
 
