@@ -1564,6 +1564,11 @@ Decided one by one:
 1. A field's value is anything a `const` may be, through the same evaluator, real
    arithmetic included (the implementation took only a literal for a `Real`); anything
    else is the error a `const` gives.
+2. A field satisfies a trait's field only where it is visible (exported, or inside its
+   own unit), for records and enums alike. Records don't check this today: a private
+   field of `Shapes.Box` is read from another unit through a trait (a bug, found while
+   reviewing; a test program printed the field's value).
+
 
 ## Closed
 
