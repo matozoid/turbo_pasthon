@@ -1268,6 +1268,13 @@ Decided with the user, 2026-12-17, point by point:
   JString | …` → `JsonValue = JsonNull | JsonString | …`; Toml's `TValue`, `TString` →
   `TomlValue`, `TomlString`; Reflect's `Value`, `VBoolean` → `ReflectValue`,
   `ReflectBoolean`; and wherever else a letter prefix appears.
+- One concept, one name: `ArchiveEntryKind` takes `FileKind`'s member names
+  (`RegularFile`, `SymbolicLink`); Reflect's kind (`ReflectKind`) drops "Kind" from its
+  members (`Record`, …) as PasthonSource's `TypeKind` has; `Numbers.pow`, `powMod` →
+  `power`, `powerModulo` as `Math.power`; what a writer holds is named after the part,
+  `text(w)` for text and `bytes(w)` for bytes (Xml's `written`, Binary's `toBytes`,
+  Streams' `contents`); `Json.field` gives an `Option` as Toml's does; `Json.Member` and
+  `Toml.TEntry` → `JsonMember`, `TomlMember`.
 
 ### #237 The `pst` command's surface
 
