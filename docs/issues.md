@@ -1393,6 +1393,9 @@ expression the same form is an error (E0801), and it is a second implicit wrap b
 union injection §4.7 calls "the only implicit conversion". It brings E0810. Removing it:
 those 22 write `else None`.
 
+The user, 2026-12-17: the `if` without `else` giving an `Option` stays; what is to be
+looked at again is the form inside a `for` expression (#256).
+
 ### #244 Small features nobody uses
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1523,6 +1526,19 @@ cent, and formatting and parsing. To decide: std or lib; built on `Numbers.Decim
 where the currency data comes from (ISO 4217's list, as `Time` takes its zones from the
 system) and how it is kept current; what of Joda-Money's API to keep and what to name in
 Pasthon's way (§2.5).
+
+### #256 Re-evaluate: `if` inside a `for` expression
+
+language · design · reported 2026-12-17, by the user, while deciding #243
+
+Inside a `for` expression an `if` needs `else` (E0801), and `else continue` leaves the
+item out: `for p in people do if p.age >= 18 then p.name else continue` (§9.4). Elsewhere
+an `if` without `else` gives an `Option` (§9.3, kept by #243). So the same form is an
+error in one place and a value in another, and leaving an item out is spelt with a
+statement word inside an expression. To look at: whether an `if` without `else` there
+should leave the item out (the filter it reads as), whether `else continue` then goes,
+how `break` there fits (#244 found it unused), and how other languages filter in their
+comprehensions (Haskell's guards, Scala's `for … if …`, Kotlin's `filter`).
 
 ## Closed
 
