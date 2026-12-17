@@ -1378,6 +1378,12 @@ and `EnumerateIter` sit in System's namespace for nothing. Meanwhile 581 loops a
 `for i := 0 to length(xs) - 1`, 476 of them using `xs[i]`. Either one rule (two loop
 variables bind the two fields of a two-field item record), or remove the adapters.
 
+Decided with the user, 2026-12-17: any number of loop variables. One binds the whole
+item, as now; two or more bind the item record's fields in declaration order, their
+count exactly the fields' (`_` skips one), so `Entry[K, V]` is the two-field case and
+`enumerate` and `zip` work. Reordering two fields of one type swaps the variables: the
+cost of binding by order, accepted.
+
 ### #243 `if` without `else` as an `Option`
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
