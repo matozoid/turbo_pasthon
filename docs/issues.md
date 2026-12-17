@@ -688,6 +688,12 @@ Against it:
   land in steps under the seed rule (new form first, old one removed after a release).
 - `ref R` stays needed for identity and `Weak[R]`.
 
+2026-12-17, the consistency study: a record's kind is said four ways (`wrapper`, `const
+record`, inside `external`, and a `destroy` elsewhere in the unit), and the most restrictive,
+a resource record, shows nothing in its declaration (`File = record`), while `const record`
+already requires one (E1104). Whatever this issue decides, the kind belongs in the
+declaration, and `destroy` follows from it.
+
 ### #183 The compiler's architecture for optimizations
 
 code generator · design · reported 2026-12-15, from the user
@@ -772,6 +778,12 @@ signature says (its error type), how a call to it reads (with `try`, and where i
 is handled instead), and how it relates to `Result[Done, E]` values that are stored or
 passed on. Pascal has no precedent: its procedures fail by raising exceptions, which
 Pasthon doesn't have (SPEC §1, item 2).
+
+2026-12-17, counts from the studies: 124 `return Ok(Done)`, 119 `Result[Done, E]`
+signatures, 945 bare `try f()` statements; and 71 exported std/lib routines still give
+`Result[Integer, String]`, often a meaningless 0 (`Files.close`, `removeFile`, `makeDir`,
+Reflect's `readNull`, `beginRecord`, `skip`, `Net.close`), against 33 giving `Done`.
+Deciding this first spares those 71 two moves.
 
 ### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
 
@@ -1023,6 +1035,11 @@ type
 Protobuf (#142): an open proto3 enum keeps the number beside the enum (a union of the
 enum and an `Int32`), which the generator decides.
 
+2026-12-17, the minimalism study judges it weak on the evidence: 13 functions in 239k lines
+map an enum to constants with a `case` (checked complete already); with lookup dropped,
+protobuf's open enums still need a union and a function. It suggests waiting for #142's
+generator to show the count. The design stands as decided; this is for when to build it.
+
 ### #218 `pst test` gives its tests the compiler
 
 tooling · request · reported 2026-12-17, while writing `PasthonSource` (#216)
@@ -1099,6 +1116,10 @@ record constants made at compile time, in read-only data as strings are, so that
 enum's field can be a `List[String]` or a `Rgb` record, and a directive can take a list
 (`linkStatic(["z"])` does, as its one special case) or a record.
 
+2026-12-17, the minimalism study: user-declared directives have 0 declarations in real
+code, against 279 compiler lines, the most of any feature measured; don't grow them ahead
+of a user.
+
 ### #226 No `operator` marker: an operator routine is known by its name and shape
 
 language · request · reported 2026-12-17, by the user, from the consistency and minimalism studies
@@ -1116,6 +1137,11 @@ saying the shape the operator needs (the user); outside the record's unit the na
 free. To settle while writing: the steps for the seed (std keeps `operator` until a release that doesn't
 need it, so the compiler accepts the word and ignores it meanwhile, then reports it).
 
+2026-12-17, the consistency study: `unsafe` and `operator` can't be combined in either
+order, and `export unsafe operator function` gives "expected procedure name, found
+'function'"; that goes with the marker. `hash` is an operator routine though no operator
+stands for it.
+
 ### #227 After the next release: `System`'s file directives declared `directive[unit]`
 
 compiler · request · reported 2026-12-17, while declaring the compiler's directives in `System` (#224)
@@ -1127,6 +1153,289 @@ keyword `unit`, and the v0.11 seed, which reads this checkout's `System`, still 
 The parser takes `unit` since #224; once a release with that is the seed, `System`
 declares the three `directive[unit]`, that line in `Typecheck.pst` goes, and so does
 the sentence about it in `System`'s comment.
+
+### #228 `get` means five things
+
+library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+§2.5 says "`get` is the operator `c[k]`", but in std `get` is also `Map`'s lookup giving an
+`Option` (while `m[k]` panics, P0008), `Option`'s and `Result`'s panicking unwrap (P0005),
+`Weak`'s lookup giving an `Option`, and `Curl.get`, an HTTP GET. For the main collection the
+name and the operator disagree. To decide: a name for the panicking unwrap other than `get`
+(it is written 807 times as `.get(`, so the change is mechanical but wide), and whether
+`get(m, k)` and `m[k]` on a map should mean the same.
+
+### #229 `SortedMap` can be assigned by index but not read by it
+
+library · bug · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+`m["a"] := 1` works on a `SortedMap` (`set`, `std/Collections.pst:320`), `writeln(m["a"])`
+doesn't: its `get` (:358) is a plain function giving `Option`, and the error names the wrong
+type: "parameter 'd' of 'get': expected Deque[T], found SortedMap".
+
+### #230 The collections offer uneven routines
+
+library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+- `SortedMap` has `keys`, `values`, `first`, `last`; `Map` has none of them.
+- `SortedSet` has `toList`; `Set` hasn't.
+- `Deque` has `first`/`last`; `List` has neither.
+- `for x in arr` and `for c in s` work, `x in arr` and `c in s` are E0305, whose message
+  ("needs a Set, List or Map") also leaves out `BitSet` and records with `contains`.
+- `for` takes a collection, a routine over an iterator doesn't: `count([1, 2])` is E0700 "no
+  visible function 'next' takes List[Integer]", with no hint to write `iter(xs)`.
+- Plural nouns give a `List` (`lines`, `bytes`, `keys`, `names`, `graphemes`) or an iterator
+  (`chars`, `entries`), with no rule saying which.
+
+### #231 Misuse of std panics differently per build
+
+language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+A built-in check panics the same in every build (`5 div 0` is P0004). Std's preconditions
+are `requires` (58 of them), which release builds drop (§1.4), so a misuse then fails
+somewhere else, by accident: `Numbers.quotient(bigInt(5), bigInt(0))` is P0010 in debug and
+`P0001 index out of bounds at Numbers.pst:187` in release. Also: P0003 is debug-only for
+subranges and `inc`, but `Color(i)` panics with it in every build; `removeLast` on an empty
+list reports P0001. Direction the study gives: `assert` (kept in release) for the
+preconditions of exported std routines.
+
+### #232 A `ref` doesn't satisfy a trait's `var this`
+
+language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+§6.6: mutating through a `ref` doesn't need `var`. But a trait routine declared with
+`var this` isn't satisfied by one taking `r: ref R` (E0700). So `Files.read` and `write`
+(`std/Files.pst:242`, :256) take `var f: ref File`, a `var` that marks no change, while every
+other routine of the unit takes the ref plain, and a file read as a stream must be a `var`
+variable. Also `Net.Connection`'s `read(c, max, timeout)` has another shape than
+`InStream`'s, so a socket isn't a stream while a file is.
+
+### #233 Visibility holes
+
+language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+- An exported union with a private variant compiles; a user's `case` then gets "doesn't
+  cover Circle" and "unknown name 'Circle'" together, and only `else` works.
+- An exported routine can give a private type: callers hold and print the value but can't
+  name its type (`List[Hidden]` is E0100).
+- An `export` field in an unexported record is private, silently (E0321 only on use).
+- A C record's fields are all exported (§10.5), an ordinary record's private, with no reason
+  given.
+- `unsafe` is part of an exported signature, though callers need no marker (§10.4); platform
+  files must agree on it, so the libc file's detail binds the Windows file.
+- An unexported operator routine works from other units through its operator but not by
+  name (`d[0]` works, `get(d, 0)` is E0511); std writes `export` on some and not others.
+Direction: errors at the declaration for the first two.
+
+### #234 Two spellings of one thing
+
+language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
+
+- `None` and `None()` (any record without fields) are both accepted and equal; std never
+  writes `()`.
+- Enum members as `case` labels: `Red:` and `Color.Red:` both work, and a `BitSet` literal
+  can mix them.
+- Testing a variant: `o is None`, `o = None`, `isNone(o)`, `o.isNone()`, `not (o is
+  Some(_))` and `case`. Counts: `isSome` 804, `isNone` 968, `isOk` 124, `isErr` 398, `is
+  None` 11, `is V(_)` 68. A lint with a fix, as W0801 and W0802 do for other pairs.
+- A one-field record is built positionally (`Circle(1.5)`), but only a `wrapper` binds its
+  field in `case` and `is`. #217's one positional field should follow what is decided here.
+- Dot calls (§6.6) give every call two spellings: 2,331 in the ports, few in std and lib;
+  `.get(` 807 against 4 plain. §6.6 states no convention; write one.
+- `inc`/`dec` (759) beside `x := x + 1` (518; the compiler writes the latter 222 times, `inc`
+  3 times).
+- One-line bodies are allowed after a `case` label and `defer`, not after `then` and `do`
+  (E0049), with no reason in §7.2.
+
+### #235 End markers: unused, and a misspelt one passes silently
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
+
+End markers (§2.4) appear 0 times in 239k lines outside `tests/`. They cost 77 compiler
+lines, E0010 and an exception in the indentation rule (§2.2). And only a known form is
+checked: `{ end recrod P }`, `{ end enum Color }` and `{ end type }` pass as comments; §2.4's
+table also lacks `wrapper`. Either remove them (nothing breaks, no seed cost; #217 item 2
+would drop its `{ end enum T }`), or make any `{ end <word> ... }` alone on a line that isn't a
+valid marker E0010.
+
+### #236 Names that break §2.5
+
+library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+What remains after #79 and #88:
+- Changed copies named as verbs: `Strings.trim`, `replace`, `replaceFirst`;
+  `System.concat`, `justify`; `Unicode.normalize`, `pad`, `fit`; `Url.resolve`;
+  `Icu.maximize`. Next to `Paths.normalized`, `Paths.resolved` and others.
+- Abbreviations: `Dir` (`listDir`, `makeDir`, `isDir`, `homeDir`), `Iter` (`ListIter`,
+  `KeyIter`, beside `Iterator`), `Ptr[T]` beside `Pointer`, `Millis`/`Nanos` beside
+  `milliseconds`, `wsRecv`, `queryParams`, `FileInfo`, `stdin`/`stdout`/`stderr`,
+  `writeErr`; argument names `sub`, `pred`, `ext`.
+- Acronyms not as words: `Math.isNaN`, `NormalForm = (NFC, NFD, NFKC, NFKD)`.
+- Type names too general to stand alone, as the rule itself says (`Terminal.Attribute` is
+  its example): `Color`, `Style`, `Size`, `Stream`, `Key`, `Net.Address`, `Connection`,
+  `Reflect.Value`, `Kind`, `Tag`, `Curl.Request`, `Response`, `Header`, `Pcre2.Match`,
+  `Group`, `Flag`; `Text` in Xml, Gumbo and Md4c; `Element`, `Node` in Xml and Gumbo.
+- Variant prefixes of a letter (`JNull`, `TString`, `VBoolean`) and of a word (`SqlNull`,
+  `XmlEvent`, `MvtPoint`).
+- One concept, several names: `FileKind (RegularFile, Directory, SymbolicLink, Other)`
+  against `ArchiveEntryKind (File, Directory, Symlink, Other)`; `Reflect.Kind (RecordKind,
+  ...)` against `PasthonSource.TypeKind (Record, ...)`; `Math.power` against
+  `Numbers.pow`; a writer's text as `written`, `toBytes`, `contents`, `text`;
+  `Json.field(): JValue` against `Toml.field(): Option[TValue]`; `Json.Member`,
+  `Toml.TEntry`, `System.Entry`.
+- Conversion prefixes `of…`, `from…`, `to…`, `as…`, `…Text`, `…Hex` without a rule;
+  `C.fromCBytes` with `C.bytesFromC`; `Strings.fromBytes` (replaces bad UTF-8) against
+  `Encoding.fromUtf8` (gives `Err`).
+- Homes: `min`, `max` in System, `abs` in Math; `Zone` in Time, `zone(name)` in Clock.
+- §2.5 doesn't say that acquiring a resource is a verb (`open`, `connect`, `compile`).
+
+### #237 The `pst` command's surface
+
+tooling · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
+
+- `pst check` takes one file: `pst check d` prints `d:1:1: error E0000: Is a directory`
+  (E0000 means not valid UTF-8). `test`, `fmt`, `index` and `query symbols` take a path and
+  `-r`; §15 writes `pst check [path]`.
+- §15.1's `pst explain E0502` is `pst query explain`.
+- No `--help` or `--version`: both print the usage as an error.
+- `query` and `index` are always JSON and accept `--json`.
+- Codes with several meanings, against §1.5: E0818 (four `linkStatic` failures and a call
+  into a block without a library), E0820 (four), E0105 (a name mismatch and platform files),
+  E0306 ("not a value" and `Map(...)` outside System), E0511, E0510 (directive ambiguity,
+  where names use E0110), E0700 (bounds and `BitSet` elements). §16 puts E0814 to E0821
+  under "Type errors", E0820 before E0819, W-codes among them.
+- Hints: `Integer("12")` and `String(12)` say "can't convert" without naming
+  `parseInteger` or `toString`.
+- `tokens` and `ast` could be one `dump`; `index` and `query symbols` overlap.
+
+### #238 Stale passages in SPEC and the compiler
+
+docs · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the directives study
+
+- §15.2 "No IR and no optimization passes" against §1.12 (speed, #183).
+- §7.5 "Map only" against §4.14.
+- §16's grammar: no `uses ... from`, no parenthesized `uses`, no `unsafe operator`, and
+  end markers cited as §2.2. (The directive brackets and the external map were fixed in #225.)
+- §15.5's "so far" list lacks `directive`.
+- `compiler/Symbols.pst:30` and :62 cite §6.7 for directives; it is §5.3.
+
+### #239 Failure reported in other ways than §2.5 says
+
+library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+- `Option` where §2.5 asks for `Result`: `IO.readln()` and `IO.read(count)` (end of input
+  and a read error are the same `None`), `Icu.parseNumber`, `Terminal.readKey`.
+- `Boolean` for success: `Curl.cancel`, `pause`, `wsSend`, `setCookieList`.
+- Sentinels: `timeout: Integer := -1` (Net, Terminal), `maxSize := 0` (Zlib, LibArchive),
+  beside `Option` parameters elsewhere.
+- Nesting: `Result[Option[T], String]` (Csv `next`, Sqlite `step`, `nextEntry`; forced by
+  `Iterator`) against `Option[Result[T, String]]` (`LibArchive.next`, `OAuth2.redirected`).
+
+### #240 `ensures`, `old` and `result`: unused
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`ensures` 0 uses, `old(` 0; `requires` 114, nearly all in std and lib. They cost a keyword,
+two contextual words, E0342 (a parameter `ensures` names can't change, which touches #31's
+value parameters) and P0011. `assert` before `return` covers the rare case. Removing them
+changes §1's principle 5, breaks nothing, and costs the seed nothing. See also #231.
+
+### #241 Subranges: unused
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+No subrange is declared in 239k lines; `BitSet` is used over enums and `Byte` only. They cost
+44 compiler lines, a run-time check (P0003, see #231), and rows in the `Ordinal`,
+`Printable`, `BitSet` and `inc` rules. Wirth dropped them from Modula-2 to Oberon. Nothing
+breaks; no seed cost.
+
+### #242 Two loop variables only for map entries
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`for k, v in` takes only `Entry[K, V]`; `for i, x in enumerate(iter(xs))` and `for a, b in
+zip(...)` are E0350, so `zip` has 0 uses, `enumerate` 1, `sum` 1, and `Indexed`, `ZipIter`
+and `EnumerateIter` sit in System's namespace for nothing. Meanwhile 581 loops are
+`for i := 0 to length(xs) - 1`, 476 of them using `xs[i]`. Either one rule (two loop
+variables bind the two fields of a two-field item record), or remove the adapters.
+
+### #243 `if` without `else` as an `Option`
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
+
+§9.3's `if` expression without `else` gives an `Option` (about 22 uses), while in a `for`
+expression the same form is an error (E0801), and it is a second implicit wrap beside the
+union injection §4.7 calls "the only implicit conversion". It brings E0810. Removing it:
+those 22 write `else None`.
+
+### #244 Small features nobody uses
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`break` in a `for` expression (0), `defer`'s block form (0 of 45), `_name` discards (1),
+`This` (0), `Real64` (only `Real = Real64`), `UInt8` beside `Byte` (14 against 1,790).
+
+### #245 A program's own unit named as a std unit is silently ignored
+
+language · bug · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+Std is searched before a program's directory, so 32 names are taken: a program's own
+`Url.pst` is ignored in favour of std's, and the error is "E0100: unknown name 'mine'". At
+least a diagnostic. And §14.1's rule (std is what needs `external "pst"`) isn't what std
+holds: Net, Numbers, Collections, Binary, Reflect, Args, Url, Hashes, Random, Terminal and
+Unicode could move to lib (`uses X` reads the same; the compiler uses none of them, so no
+seed cost). Rarely used: Net (0 ports), Numbers (0), Collections (1), Binary (0), Reflect (0).
+
+### #246 Unwrap or leave: an early exit that binds
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`is` binds only inside its `then`, so "take the value or leave" is a test and then a
+panicking `.get()`: `if isNone(x) then return/continue/break` followed by `x.get()` 145 times
+(39 in the compiler); 1,104 `.get()` outside tests; 370 two-arm `case`s over Some/None or
+Ok/Err. The `.get()` is a second proof the compiler doesn't check. To design with #221, as
+one answer to where `is` may bind.
+
+### #247 A character literal where a byte is expected
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`Integer('c')` or `Byte('c')` is written 367 times, 228 in lib's parsers. §4.1 lets an integer
+literal take the expected integer type; the same for an ASCII character literal would be no
+conversion.
+
+### #248 Text built by appending
+
+docs · request · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`s := "{s}…"` occurs 215 times (61 in the compiler). The SPEC doesn't say whether appending
+this way is linear or copies each time. A sentence, or a lint pointing to a builder.
+
+### #249 "called from" in panics for libraries too
+
+language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
+
+A std routine's panic names the user's line it was called from; only std gets this
+(`Emit.pst:5176` tests `isStd`, §12), so a panic in lib or a user's library points into the
+library. A directive declared in System (e.g. `reportsCaller` on a unit) would give it to any
+unit, as Rust's `#[track_caller]` and C#'s `[CallerLineNumber]` do; each call into such a unit
+passes its position. No library has asked yet.
+
+### #250 `name "sym"` as a directive
+
+language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
+
+An external routine's C name is a trailing `name "sym"`, the only contextual keyword after
+a declaration (§10.1). As a directive, `symbol("_exit") procedure exitNow(code: CInt)`, it
+would be uniform; but it has 721 uses and the seed needs two releases. Only if external
+syntax is reopened.
+
+### #251 `pst index`: a C record's fields have no `container`
+
+tooling · bug · reported 2026-12-17, while doing #225
+
+Fields of a record declared in an `external` block appear in the index without the
+`container` an ordinary record's fields have.
 
 ## Closed
 
