@@ -1568,6 +1568,9 @@ Decided one by one:
    own unit), for records and enums alike. Records don't check this today: a private
    field of `Shapes.Box` is read from another unit through a trait (a bug, found while
    reviewing; a test program printed the field's value).
+3. E0822's seven meanings each get their own code (#237: one meaning a code), reusing an
+   existing code where the mistake is the same elsewhere (a value not known when
+   compiling is what a `const` gives).
 
 
 ## Closed
