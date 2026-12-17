@@ -1350,6 +1350,10 @@ two contextual words, E0342 (a parameter `ensures` names can't change, which tou
 value parameters) and P0011. `assert` before `return` covers the rare case. Removing them
 changes §1's principle 5, breaks nothing, and costs the seed nothing. See also #231.
 
+Decided with the user, 2026-12-17: `ensures`, `old` and `result` go (with E0342 and
+P0011; `ensures` stops being a keyword), `requires` stays (#231). §1's principle 5 is
+reworded; an `assert` before `return` checks a result where one is wanted.
+
 ### #241 Subranges: unused
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
