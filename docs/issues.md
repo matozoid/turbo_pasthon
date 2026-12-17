@@ -1321,6 +1321,7 @@ docs · request · reported 2026-12-17, from the consistency study (an agent's r
   end markers cited as §2.2. (The directive brackets and the external map were fixed in #225.)
 - §15.5's "so far" list lacks `directive`.
 - `compiler/Symbols.pst:30` and :62 cite §6.7 for directives; it is §5.3.
+- §14.1's line between std and lib, as the user put it under #245.
 
 ### #239 Failure reported in other ways than §2.5 says
 
@@ -1756,6 +1757,10 @@ seed cost). Rarely used: Net (0 ports), Numbers (0), Collections (1), Binary (0)
 saying that the file is hidden by the standard unit and should be renamed. Std stays first
 and can't be replaced. Moving units from std to lib is a later question.
 Done 2026-12-17: `uses X` is `E0114` when the standard units have `X` and the directory of the file that says it has `X.pst` or a platform file of `X`: "'Url.pst' next to this file is hidden by the standard unit 'Url': rename the unit and its file" (`hiddenByStd` in `Resolve.pst`; a standard unit's own `uses`, and a file in the standard units' directory, are left alone). SPEC §3.5 (the search order and the platform-file paragraph), §14.1 and §16.2 say so, as does `pst query explain E0114`. The repository, lib and the ports have no such file. Case check.resolve.Units.test_unit_not_found_and_program.
+The user, 2026-12-17, on moving units: no. std is the set of standard units: generally
+useful libraries that keep applications from reinventing the wheel. lib holds units that
+may move into std one day, are less generally useful, or wrap a specific library. SPEC
+§14.1 is to say that, not "std is what needs `external "pst"`" (with #238's fixes).
 
 ### #225 `pst index` reports keyword modifiers
 
