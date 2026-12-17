@@ -1402,6 +1402,11 @@ holds: Net, Numbers, Collections, Binary, Reflect, Args, Url, Hashes, Random, Te
 Unicode could move to lib (`uses X` reads the same; the compiler uses none of them, so no
 seed cost). Rarely used: Net (0 ports), Numbers (0), Collections (1), Binary (0), Reflect (0).
 
+2026-12-17, decided with the user: when the directory of the file that says `uses X` has
+`X.pst` (or a platform file of it) and the standard units have `X` too, `uses X` is an error
+saying that the file is hidden by the standard unit and should be renamed. Std stays first
+and can't be replaced. Moving units from std to lib is a later question.
+
 ### #246 Unwrap or leave: an early exit that binds
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
