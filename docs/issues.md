@@ -1416,6 +1416,23 @@ Once a release with #226 is the seed:
   case for the word, `AstDump`'s flag and `PlatformFiles.routineShape`'s go with it.
   `pst index`'s `"isOperator"` stays: it says what the rule says.
 
+### #253 The types and traits the compiler provides, declared in `System`
+
+language · request · reported 2026-12-17, by the user
+
+`std/System.pst`'s header says that the compiler provides, without a declaration: the
+primitive types `Int8` to `Int64`, `UInt8` to `UInt64`, `Real32`, `Real64`, `Boolean`,
+`Char` and `String`; the generic types `List[T]`, `Array[T, N]` and `Weak[T]`; and the
+traits `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable`. So they have no doc
+comment, hover shows no declaration, go-to-definition finds nothing, and `pst index`
+doesn't list them. As with the compiler's directives (#224), they are to be declared in
+`System`, each with a doc comment saying what it is and what the compiler does with it,
+and the compiler knows them by those declarations, not by a name list. To settle while
+writing: the form of a declaration whose meaning the compiler supplies (a primitive type,
+a list's layout, a built-in trait that the compiler decides for a type, §4.10), as
+`external "pst"` blocks already are for routines; which of these the v0.11 seed can read
+in `System` now, and which wait for the next release.
+
 ## Closed
 
 ### #229 `SortedMap` can be assigned by index but not read by it
