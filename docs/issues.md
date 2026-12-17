@@ -1208,6 +1208,8 @@ a checked `end` for long blocks so that a line moved a level in or out is caught
 code uses them, the AI-written code they were for included. Such a comment becomes an
 ordinary comment; E0010, the lexer's handling and §2.4 go, and #217's `{ end enum T }`
 with them.
+And a rule with it (the user): the compiler never interprets a comment, for any reason;
+SPEC says so where comments are described (§2.3).
 
 ### #236 Names that break §2.5
 
