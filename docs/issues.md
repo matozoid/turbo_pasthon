@@ -1214,6 +1214,10 @@ language · design · reported 2026-12-17, from the consistency study (an agent'
   name (`d[0]` works, `get(d, 0)` is E0511); std writes `export` on some and not others.
 Direction: errors at the declaration for the first two.
 
+Decided with the user, 2026-12-17: errors at the declaration for an exported union with a
+private variant, an exported routine giving (or taking) a private type, and `export` on a
+field of an unexported record.
+
 ### #234 Two spellings of one thing
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
