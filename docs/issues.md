@@ -1151,6 +1151,13 @@ the compiler or the ports); and when a record has both, `elementAt`'s result typ
 `SortedMap` gets `elementAt` giving the value (panicking on a missing key, as `Map`'s
 `m[k]` does), which fixes the read of #229.
 
+The other names stay (the user): `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
+`divide`, `negate`, `contains`. Every unmarked routine of these names in the ports taking a
+record of its unit first means the operator (`contains(extent, point)`; did's
+`GeoExtent.equals`, which `=` ignores today), except three `compare`s of another shape,
+which become errors to rename: did's `BehaviorLasso.compare(graph, node1, node2)`,
+deflower's `Emulator.compare(var mpu, ...)`, lindeboom's `Cases.compare(var r, ...)`.
+
 ### #227 After the next release: `System`'s file directives declared `directive[unit]`
 
 compiler · request · reported 2026-12-17, while declaring the compiler's directives in `System` (#224)
