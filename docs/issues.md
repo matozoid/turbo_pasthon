@@ -1424,14 +1424,6 @@ one answer to where `is` may bind.
 2026-12-17, the user: delayed. (The form put to the user: `let Some(x) := o else return`,
 the `else` part bound to leave, as Swift's `guard let` and Rust's `let … else`.)
 
-### #247 A character literal where a byte is expected
-
-language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
-
-`Integer('c')` or `Byte('c')` is written 367 times, 228 in lib's parsers. §4.1 lets an integer
-literal take the expected integer type; the same for an ASCII character literal would be no
-conversion.
-
 ### #248 Text built by appending
 
 docs · request · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1552,6 +1544,15 @@ how `break` there fits (#244 found it unused), and how other languages filter in
 comprehensions (Haskell's guards, Scala's `for … if …`, Kotlin's `filter`).
 
 ## Closed
+
+### #247 A character literal where a byte is expected
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`Integer('c')` or `Byte('c')` is written 367 times, 228 in lib's parsers. §4.1 lets an integer
+literal take the expected integer type; the same for an ASCII character literal would be no
+conversion.
+Dropped 2026-12-17 (the user): the parsers read UTF-8 bytes, in which a byte below 128 is always that character; `Byte('<')` says exactly that, so no literal rule is added.
 
 ### #217 Enums whose members carry constants
 
