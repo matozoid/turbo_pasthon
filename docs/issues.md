@@ -1264,6 +1264,10 @@ Decided with the user, 2026-12-17, point by point:
   `Header` → `Curl…`; Xml's, Gumbo's and Md4c's `Text`, `Element`, `Node` → `Xml…`,
   `Html…`, `Markdown…`. Pcre2 takes its own name, leaving the plain names to a regex unit
   in std one day: `Pcre2Regex`, `Pcre2Match`, `Pcre2Group`, `Pcre2Flag`.
+- A union and its variants carry their subject as a word, not a letter: `JValue = JNull |
+  JString | …` → `JsonValue = JsonNull | JsonString | …`; Toml's `TValue`, `TString` →
+  `TomlValue`, `TomlString`; Reflect's `Value`, `VBoolean` → `ReflectValue`,
+  `ReflectBoolean`; and wherever else a letter prefix appears.
 
 ### #237 The `pst` command's surface
 
