@@ -193,6 +193,149 @@ function directiveInfo(a: Analysis, file: String, m: Directive): String
         add(var args, "\{{item}\"text\":{quote(sub(a.texts[file], sp.start, end: sp.end))}}")
     return "\{\"name\":{quote(m.name.name)},\"unit\":{quote(unitName)},\"args\":[{join(args, separator: ",")}]}"
 
+{ ---------------------------------------------------------- what a declaration says }
+
+{ The source text at `sp` in `file`. }
+function textAt(a: Analysis, file: String, sp: Span): String
+    return sub(a.texts[file], sp.start, end: sp.end)
+
+function quotedList(texts: List[String]): String
+    return "[{join(for t in texts do quote(t), separator: ",")}]"
+
+{ Type parameters as JSON: each one's name and the source text of its bounds. }
+function typeParamsInfo(a: Analysis, file: String, params: List[TypeParam]): String
+    var out: List[String] := []
+    for p in params do
+        let bounds := for b in p.bounds do textAt(a, file, typeSpan(b))
+        add(var out, "\{\"name\":{quote(p.name.name)},\"bounds\":{quotedList(bounds)}}")
+    return "[{join(out, separator: ",")}]"
+
+{ A parameter group's own words as JSON fields, without its name, type and directives. }
+function paramWords(a: Analysis, file: String, p: Param): String
+    var out := "\"isVar\":{p.isVar},\"isConst\":{p.isConst},\"isThis\":{p.isThis},\"isVarargs\":{p.isVarargs}"
+    if p.default is Some(d) then
+        out := "{out},\"default\":{quote(textAt(a, file, exprSpan(d)))}"
+    return out
+
+{ Parameters as JSON, one per name: `a, b: Integer` gives two. `...` is one named
+  `...`. }
+function paramsInfo(a: Analysis, file: String, params: List[Param]): String
+    var out: List[String] := []
+    for p in params do
+        let typeText := if p.declType is Some(t) then textAt(a, file, typeSpan(t)) else ""
+        let names := if p.isVarargs then ["..."] else for n in p.names do n.name
+        for n in names do
+            var item := "\{\"name\":{quote(n)},\"type\":{quote(typeText)},{paramWords(a, file, p)}"
+            if length(p.directives) > 0 then
+                let shown := for m in p.directives do directiveInfo(a, file, m)
+                item := "{item},\"directives\":[{join(shown, separator: ",")}]"
+            add(var out, "{item}}")
+    return "[{join(out, separator: ",")}]"
+
+{ A signature as JSON fields: its keywords, type parameters, parameters and result. }
+function signatureInfo(
+    a: Analysis,
+    file: String,
+    g: Signature,
+    isUnsafe: Boolean,
+    isOperator: Boolean,
+    isExternal: Boolean,
+): String
+    var out := ",\"isUnsafe\":{isUnsafe},\"isOperator\":{isOperator},\"isExternal\":{isExternal}"
+    out := "{out},\"typeParams\":{typeParamsInfo(a, file, g.typeParams)}"
+    out := "{out},\"params\":{paramsInfo(a, file, g.params)}"
+    if g.result is Some(t) then
+        out := "{out},\"result\":{quote(textAt(a, file, typeSpan(t)))}"
+    return out
+
+{ The libraries of the external block that declares `e` in `file`, as a JSON object
+  from each target that has one to its library (SPEC §10.1). }
+function librariesInfo(a: Analysis, file: String, e: ExternDecl): String
+    let own := ownTarget(file)
+    for u in a.checked.resolved.units do
+        if u.path <> file then
+            continue
+        for item in u.parsed.file.items do
+            if item is Decl(d) and d is ExternBlock(b) then
+                for x in b.decls do
+                    if x is ExternDecl(xd) and xd.id = e.id then
+                        var out: List[String] := []
+                        for t in Targets do
+                            let lib := libraryFor(b, target: t, own: own)
+                            if lib <> "" then
+                                add(var out, "{quote(t)}:{quote(lib)}")
+                        return "\{{join(out, separator: ",")}}"
+    return "\{}"
+
+{ What the declaration of `sym` says beyond `symbolInfo`, as JSON fields each starting
+  with a comma (SPEC §15.5): whether it is exported, a type's kind and parts, a routine's
+  keywords and parameters, a constant's value, a field's default. "" for a symbol with no
+  declaration of its own. }
+function declaredInfo(a: Analysis, sym: ref Symbol): String
+    if sym.file = "" or not (sym.file in a.texts) then
+        return ""
+    let file := sym.file
+    case sym.node of
+        TypeDecl(d):
+            var out := ",\"exported\":{d.exported}"
+            out := "{out},\"typeParams\":{typeParamsInfo(a, file, d.params)}"
+            case d.body of
+                EnumType(e):
+                    out := "{out},\"typeKind\":\"enum\",\"members\":{quotedList(for m in e.members do m.name)}"
+                SubrangeType(s):
+                    out := "{out},\"typeKind\":\"subrange\",\"low\":{quote(textAt(a, file, exprSpan(s.low)))}"
+                    out := "{out},\"high\":{quote(textAt(a, file, exprSpan(s.high)))}"
+                UnionType(u):
+                    let variants := for v in u.variants do textAt(a, file, typeSpan(v))
+                    out := "{out},\"typeKind\":\"union\",\"variants\":{quotedList(variants)}"
+                RecordType(r):
+                    let kind := if r.isWrapper then "wrapper" else "record"
+                    out := "{out},\"typeKind\":{quote(kind)},\"isConst\":{r.isConst},\"isExternal\":{r.c}"
+                TraitType(_):
+                    out := "{out},\"typeKind\":\"trait\""
+                TypeExpr(t):
+                    out := "{out},\"typeKind\":\"alias\",\"aliasOf\":{quote(textAt(a, file, typeSpan(t)))}"
+            return out
+        Routine(r):
+            var out := ",\"exported\":{r.exported}"
+            out := "{out}{signatureInfo(a, file, r.sig, r.isUnsafe, isOperator: r.isOperator, isExternal: false)}"
+            out := "{out},\"requires\":{quotedList(for e in r.pre do textAt(a, file, exprSpan(e)))}"
+            out := "{out},\"ensures\":{quotedList(for e in r.post do textAt(a, file, exprSpan(e)))}"
+            return out
+        ExternDecl(e):
+            var out := ",\"exported\":{e.exported}"
+            out := "{out}{signatureInfo(a, file, e.sig, false, isOperator: false, isExternal: true)}"
+            if e.symbol is Some(s) then
+                out := "{out},\"cName\":{quote(s)}"
+            return "{out},\"libraries\":{librariesInfo(a, file, e)}"
+        Signature(g):
+            { A trait's routine: exported with its trait. }
+            let out := ",\"exported\":{sym.exported}"
+            return "{out}{signatureInfo(a, file, g, false, isOperator: false, isExternal: false)}"
+        ConstDecl(d):
+            var out := ",\"exported\":{d.exported}"
+            if d.declType.isNone() then
+                out := "{out},\"value\":{quote(textAt(a, file, exprSpan(d.value)))}"
+            return out
+        FieldDecl(f):
+            { A trait's field has no `export` of its own: it is exported with its trait. }
+            var exported := f.exported
+            if a.checked.env is Some(env) and get(env.owner, sym.id) is Some(o) and o.kind = Kind.TraitSym then
+                exported := sym.exported
+            var out := ",\"exported\":{exported}"
+            if f.default is Some(v) then
+                out := "{out},\"default\":{quote(textAt(a, file, exprSpan(v)))}"
+            return out
+        DirectiveDecl(d):
+            var out := ",\"exported\":{d.exported},\"params\":{paramsInfo(a, file, d.params)}"
+            return "{out},\"targets\":{quotedList(for t in d.targets do t.name)}"
+        Param(p):
+            return ",{paramWords(a, file, p)}"
+        else:
+            if sym.kind = Kind.EnumMember then
+                return ",\"exported\":{sym.exported}"
+            return ""
+
 { Whether `marks` has a directive named `name`. }
 function hasDirective(marks: List[Directive], name: String): Boolean
     for m in marks do
@@ -606,9 +749,10 @@ export function queryIndex(files: List[String], stdDir: Path): Result[String, St
                 if not (key in ids) then
                     ids[key] := length(symbols)
                     let info := symbolInfo(a, sym)
+                    let more := declaredInfo(a, sym)
                     add(
                         var symbols,
-                        "\{\"id\":{length(symbols)},{slice(info, 1, byteLength(info))}",
+                        "\{\"id\":{length(symbols)},{slice(info, 1, byteLength(info) - 1)}{more}}",
                     )
                 let at := "{r.file}:{r.span.start}:{ids[key]}"
                 if at in seen then

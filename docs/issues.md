@@ -1099,17 +1099,6 @@ record constants made at compile time, in read-only data as strings are, so that
 enum's field can be a `List[String]` or a `Rgb` record, and a directive can take a list
 (`linkStatic(["z"])` does, as its one special case) or a record.
 
-### #225 `pst index` reports keyword modifiers
-
-tooling · request · reported 2026-12-17, by the user, from a study of what could be directives
-
-`pst index` reports a declaration's names, types, docs, defaults and directives, but not
-its keyword modifiers: `unsafe`, `operator`, `wrapper`, `const record`, `var` and `const`
-parameters, an external routine's `name`. `PasthonSource` finds `unsafe` by searching the
-declaration's text and cuts parameters out of it by counting brackets. Decided (the
-user): the index reports them as fields, `PasthonSource` reads them, and from now on
-every change to what a declaration can say updates the index with it.
-
 ### #226 No `operator` marker: an operator routine is known by its name and shape
 
 language · request · reported 2026-12-17, by the user, from the consistency and minimalism studies
@@ -1140,6 +1129,18 @@ declares the three `directive[unit]`, that line in `Typecheck.pst` goes, and so 
 the sentence about it in `System`'s comment.
 
 ## Closed
+
+### #225 `pst index` reports keyword modifiers
+
+tooling · request · reported 2026-12-17, by the user, from a study of what could be directives
+
+`pst index` reports a declaration's names, types, docs, defaults and directives, but not
+its keyword modifiers: `unsafe`, `operator`, `wrapper`, `const record`, `var` and `const`
+parameters, an external routine's `name`. `PasthonSource` finds `unsafe` by searching the
+declaration's text and cuts parameters out of it by counting brackets. Decided (the
+user): the index reports them as fields, `PasthonSource` reads them, and from now on
+every change to what a declaration can say updates the index with it.
+Done 2026-12-17: `pst index` gives each symbol declared in source fields for what its declaration says, after hover's, which stay as they were (SPEC §15.5 lists them): `exported` on every type, constant, routine, external routine, field, enum member and directive (a record field's own mark; an enum member and a trait's members take their type's); a type's `typeKind` (alias, enum, subrange, union, record, wrapper, trait) with `aliasOf`, `members`, `low`/`high` or `variants`, a record's `isConst` and `isExternal` (C record), and `typeParams` with their bounds; a routine's `isUnsafe`, `isOperator`, `isExternal`, `typeParams`, `params` and `result`, `requires` and `ensures`, and an external one's `cName` and `libraries` per target (#208); a parameter's `name`, `type`, `isVar`, `isConst`, `isThis`, `isVarargs`, `default` and directives, also on its own symbol; a constant's `value`; a field's `default`; a directive's `params` and `targets`. Function or procedure was already the `kind`. `PasthonSource.readDeclarations` reads them instead of the source (no `unsafe ` search, no bracket counting, no source read), with `isOperator`, `isExternal`, a parameter's and a record's `isConst`, and `TypeKind.Subrange`. SPEC §15.5 states the rule: a change that adds to what a declaration can say adds it to the index in the same change. §16's grammar now has the directive's brackets and the external block's map. Case index.declarations.
 
 ### #219 After the next release: `UnicodeData` marked `generated`
 

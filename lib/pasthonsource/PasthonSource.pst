@@ -34,7 +34,7 @@ type
         export argumentNames: List[String]
         export arguments: List[String]
 
-    export TypeKind = (Record, Wrapper, Union, Enum, Alias, Trait)
+    export TypeKind = (Record, Wrapper, Union, Enum, Alias, Trait, Subrange)
 
     export FieldDeclaration = record
         export name: String
@@ -60,6 +60,8 @@ type
         export directives: List[DirectiveUse]
         { the line it is declared on, from 1 }
         export line: Integer
+        { a `const record` }
+        export isConst: Boolean := false
 
     export ParameterDeclaration = record
         export name: String
@@ -67,6 +69,8 @@ type
         export isVar: Boolean
         { the default's source text, or "" }
         export default: String
+        { a `const` parameter of an external routine }
+        export isConst: Boolean := false
 
     export RoutineDeclaration = record
         export name: String
@@ -74,6 +78,10 @@ type
         export isFunction: Boolean
         export isUnsafe: Boolean
         export exported: Boolean
+        { an `operator` routine }
+        export isOperator: Boolean := false
+        { declared in an `external` block }
+        export isExternal: Boolean := false
         export params: List[ParameterDeclaration]
         { a function's result type, "" for a procedure }
         export result: String
@@ -454,11 +462,8 @@ export unsafe function writeSource(
 function textOf(j: JValue, key: String): String
     return getOr(asString(field(j, key)), "")
 
-{ The text after `:= ` in a declaration, or "". }
-function defaultOf(declaration: String): String
-    if find(declaration, sub: " := ") is Some(at) then
-        return slice(declaration, at + 4, byteLength(declaration))
-    return ""
+function flagOf(j: JValue, key: String): Boolean
+    return getOr(asBoolean(field(j, key)), false)
 
 function directivesOf(symbol: JValue): List[DirectiveUse]
     var out: List[DirectiveUse] := []
@@ -471,99 +476,54 @@ function directivesOf(symbol: JValue): List[DirectiveUse]
         ))
     return out
 
-{ The parameters of a declaration's `(...)`, `a, b: Integer` given as two. }
-function paramsOf(inside: String): List[ParameterDeclaration]
-    var out: List[ParameterDeclaration] := []
-    var pending: List[String] := []
-    for part in commaSeparated(inside) do
-        var p := part
-        var isVar := false
-        if startsWith(p, prefix: "var ") then
-            isVar := true
-            p := slice(p, 4, byteLength(p))
-        case find(p, sub: ":") of
-            Some(at):
-                var rest := trim(slice(p, at + 1, byteLength(p)))
-                var default := ""
-                if find(rest, sub: " := ") is Some(d) then
-                    default := slice(rest, d + 4, byteLength(rest))
-                    rest := slice(rest, 0, d)
-                add(var pending, trim(slice(p, 0, at)))
-                for n in pending do
-                    add(var out, ParameterDeclaration(name: n, typeText: rest, isVar: isVar, default: default))
-                pending := []
-            None:
-                add(var pending, trim(p))
-    return out
-
-{ The routine of a declaration such as `function f(a: Integer): String`. }
-function routineOf(symbol: JValue, sourceLine: String, line: Integer, exported: Boolean): RoutineDeclaration
-    let declaration := textOf(symbol, "declaration")
-    let isFunction := startsWith(declaration, prefix: "function")
-    let open := getOr(find(declaration, sub: "("), default: 0)
-    var depth := 0
-    var close := open
-    for k := open to byteLength(declaration) - 1 do
-        let c := slice(declaration, k, k + 1)
-        if c = "(" or c = "[" then
-            depth := depth + 1
-        else if c = ")" or c = "]" then
-            depth := depth - 1
-            if depth = 0 then
-                close := k
-                break
+{ The routine of a symbol whose kind is `function` or `procedure`. }
+function routineOf(symbol: JValue, line: Integer): RoutineDeclaration
     return RoutineDeclaration(
         name: textOf(symbol, "name"),
         doc: textOf(symbol, "doc"),
-        isFunction: isFunction,
-        isUnsafe: find(sourceLine, sub: "unsafe ").isSome(),
-        exported: exported,
-        params: paramsOf(slice(declaration, open + 1, close)),
-        result: if isFunction then trim(slice(declaration, close + 2, byteLength(declaration))) else "",
+        isFunction: textOf(symbol, "kind") = "function",
+        isUnsafe: flagOf(symbol, "isUnsafe"),
+        exported: flagOf(symbol, "exported"),
+        isOperator: flagOf(symbol, "isOperator"),
+        isExternal: flagOf(symbol, "isExternal"),
+        params: for p in items(field(symbol, "params")) do ParameterDeclaration(
+            name: textOf(p, "name"),
+            typeText: textOf(p, "type"),
+            isVar: flagOf(p, "isVar"),
+            default: textOf(p, "default"),
+            isConst: flagOf(p, "isConst"),
+        ),
+        result: textOf(symbol, "result"),
         directives: directivesOf(symbol),
         line: line,
     )
 
-{ The type of a declaration such as `type Order = record`, without its fields and
-  members. }
-function typeOf(symbol: JValue, line: Integer, exported: Boolean): TypeDeclaration
-    let declaration := textOf(symbol, "declaration")
-    let equals := find(declaration, sub: " = ")
-    let rhs := if equals is Some(at) then trim(slice(declaration, at + 3, byteLength(declaration))) else ""
-    let head := if equals is Some(at) then slice(declaration, 5, at) else declaration
-    var params: List[String] := []
-    if find(head, sub: "[") is Some(at) then
-        params := commaSeparated(slice(head, at + 1, byteLength(head) - 1))
-    var kind := TypeKind.Alias
-    var variants: List[String] := []
-    if startsWith(declaration, prefix: "trait ") then
-        kind := TypeKind.Trait
-    else if rhs = "record" then
-        kind := TypeKind.Record
-    else if rhs = "wrapper" then
-        kind := TypeKind.Wrapper
-    else if startsWith(rhs, prefix: "(") then
-        kind := TypeKind.Enum
-    else if find(rhs, sub: " | ").isSome() then
-        kind := TypeKind.Union
-        variants := for v in split(rhs, separator: "|") do trim(v)
+{ The type of a symbol whose kind is `type` or `trait`, without its fields and members. }
+function typeOf(symbol: JValue, line: Integer): TypeDeclaration
+    let kind := case textOf(symbol, "typeKind") of
+        "record": TypeKind.Record
+        "wrapper": TypeKind.Wrapper
+        "union": TypeKind.Union
+        "enum": TypeKind.Enum
+        "trait": TypeKind.Trait
+        "subrange": TypeKind.Subrange
+        else: TypeKind.Alias
     return TypeDeclaration(
         name: textOf(symbol, "name"),
         doc: textOf(symbol, "doc"),
         kind: kind,
-        params: params,
+        params: for p in items(field(symbol, "typeParams")) do textOf(p, "name"),
         fields: [],
-        variants: variants,
+        variants: for v in items(field(symbol, "variants")) do getOr(asString(v), ""),
         members: [],
-        exported: exported,
+        exported: flagOf(symbol, "exported"),
         directives: directivesOf(symbol),
         line: line,
+        isConst: flagOf(symbol, "isConst"),
     )
 
-{ What `file` declares, from `index`, the JSON of `pst index` on it, and `source`, its
-  lines, which say what the index doesn't: whether a declaration is exported, and a
-  routine unsafe. }
-export unsafe function declarationsOf(index: JValue, file: Path, source: List[String]): UnitDeclarations
+{ What `file` declares, from `index`, the JSON of `pst index` on it. }
+export unsafe function declarationsOf(index: JValue, file: Path): UnitDeclarations
     var found := UnitDeclarations(name: stem(file), file: file, doc: "", types: [], routines: [])
     let wanted := normalized(resolved(currentDir(), rest: file))
     for s in items(field(index, "symbols")) do
@@ -573,14 +533,11 @@ export unsafe function declarationsOf(index: JValue, file: Path, source: List[St
         let kind := textOf(s, "kind")
         let name := textOf(s, "name")
         let line := getOr(asInteger(field(location, "line")), 0)
-        let col := getOr(asInteger(field(location, "col")), 0)
-        let sourceLine := if line >= 1 and line <= length(source) then source[line - 1] else ""
-        let exported := find(slice(sourceLine, 0, min(col - 1, byteLength(sourceLine))), sub: "export").isSome()
         if kind = "unit" or kind = "program" then
             found.name := name
             found.doc := textOf(s, "doc")
         else if kind = "type" or kind = "trait" then
-            add(var found.types, typeOf(s, line: line, exported: exported))
+            add(var found.types, typeOf(s, line: line))
         else if kind = "field" or kind = "enum member" then
             let container := textOf(s, "container")
             for k := 0 to length(found.types) - 1 do
@@ -590,14 +547,14 @@ export unsafe function declarationsOf(index: JValue, file: Path, source: List[St
                             name: name,
                             typeText: textOf(s, "type"),
                             doc: textOf(s, "doc"),
-                            default: defaultOf(textOf(s, "declaration")),
-                            exported: exported,
+                            default: textOf(s, "default"),
+                            exported: flagOf(s, "exported"),
                             directives: directivesOf(s),
                         ))
                     else
                         add(var found.types[k].members, name)
         else if (kind = "function" or kind = "procedure") and textOf(s, "container") = "" then
-            add(var found.routines, routineOf(s, sourceLine: sourceLine, line: line, exported: exported))
+            add(var found.routines, routineOf(s, line: line))
     return found
 
 { What the unit or program in `file` declares at its top level, from `pst index` run
@@ -609,9 +566,7 @@ export unsafe function readDeclarations(file: Path, compiler: Path): Result[Unit
         prepare: (dir) => Ok(Done),
         collect: (dir) => readText(resolved(dir, rest: "said.txt")),
     )
-    let index := try Json.parse(ran)
-    let source := lines(try readText(file))
-    return Ok(declarationsOf(index, file: file, source: source))
+    return Ok(declarationsOf(try Json.parse(ran), file: file))
 
 { ----------------------------------------------------------------------- tests }
 
@@ -694,6 +649,8 @@ test "what a unit declares, from pst index"
     let source := """
         unit Shop
 
+        uses C
+
         type
             \{ A thing sold. }
             export Item = record
@@ -704,6 +661,7 @@ test "what a unit declares, from pst index"
             export Page[T] = record
                 export items: List[T]
             Sold = Item | Page[Item]
+            Small = 1..9
 
         \{ Adds `n`. }
         export unsafe function restock(var i: Item, n, m: Integer := 2): Option[Item]
@@ -712,10 +670,16 @@ test "what a unit declares, from pst index"
 
         deprecated("no") procedure old()
             pass
+
+        operator function equals(a, b: Item): Boolean
+            return a.name = b.name
+
+        external "libc.so.6"
+            function strlen(const s: Pointer): CSize name "strlen"
         """
     assert writeText(file, text: source).isOk()
     let u := readDeclarations(file, compiler: compilerPath()).get()
-    assert u.name = "Shop" and length(u.types) = 4 and length(u.routines) = 2
+    assert u.name = "Shop" and length(u.types) = 5 and length(u.routines) = 4
     let item := u.types[0]
     assert item.name = "Item" and item.kind = TypeKind.Record and item.exported and item.doc = "A thing sold."
     assert item.fields[0].name = "name" and item.fields[0].exported and item.fields[0].typeText = "String"
@@ -723,12 +687,16 @@ test "what a unit declares, from pst index"
     assert u.types[1].kind = TypeKind.Enum and u.types[1].members = ["Red", "Green"] and not u.types[1].exported
     assert u.types[2].params = ["T"] and toString(parseTypeName(u.types[2].fields[0].typeText)) = "List[T]"
     assert u.types[3].kind = TypeKind.Union and u.types[3].variants = ["Item", "Page[Item]"]
+    assert u.types[4].kind = TypeKind.Subrange and not u.types[0].isConst
     let r := u.routines[0]
     assert r.name = "restock" and r.isFunction and r.isUnsafe and r.exported and r.doc = "Adds `n`."
     assert r.result = "Option[Item]" and length(r.params) = 3 and r.params[0].isVar and r.params[0].typeText = "Item"
     assert r.params[1].name = "n" and r.params[1].default = "2" and r.params[2].name = "m"
     let o := u.routines[1]
-    assert not o.isFunction and not o.isUnsafe and not o.exported and o.line = 19
+    assert not o.isFunction and not o.isUnsafe and not o.exported and o.line = 22
     assert o.directives[0].name = "deprecated" and o.directives[0].arguments = ["\"no\""]
     assert o.directives[0].argumentNames = ["message"]
+    assert u.routines[2].isOperator and not u.routines[2].isExternal and not r.isOperator
+    let c := u.routines[3]
+    assert c.isExternal and c.params[0].isConst and not r.params[0].isConst and c.result = "CSize"
     assert removeTree(dir).isOk()
