@@ -1403,6 +1403,8 @@ language · design · reported 2026-12-17, from the minimalism study (an agent's
 `break` in a `for` expression (0), `defer`'s block form (0 of 45), `_name` discards (1),
 `This` (0), `Real64` (only `Real = Real64`), `UInt8` beside `Byte` (14 against 1,790).
 
+Decided with the user, 2026-12-17, one by one: `defer`'s block form stays.
+
 ### #246 Unwrap or leave: an early exit that binds
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
