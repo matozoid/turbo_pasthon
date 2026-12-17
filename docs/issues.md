@@ -1280,6 +1280,8 @@ Decided with the user, 2026-12-17, point by point:
   text and can fail. `from…` becomes `of…`, `…Text` and `…Hex` become `to…`, and `as…`
   goes (`is` reads a variant): `C.fromCBytes`/`bytesFromC` → `ofCBytes`/`toCBytes`.
   §2.5 states the rule.
+- `abs` moves into System beside `min` and `max`. `zone(name)` stays in `Clock`: `Time` is
+  pure computation, `Clock` reads the system (its zone database).
 
 ### #237 The `pst` command's surface
 
