@@ -1421,6 +1421,9 @@ panicking `.get()`: `if isNone(x) then return/continue/break` followed by `x.get
 Ok/Err. The `.get()` is a second proof the compiler doesn't check. To design with #221, as
 one answer to where `is` may bind.
 
+2026-12-17, the user: delayed. (The form put to the user: `let Some(x) := o else return`,
+the `else` part bound to leave, as Swift's `guard let` and Rust's `let … else`.)
+
 ### #247 A character literal where a byte is expected
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
