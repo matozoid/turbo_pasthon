@@ -1192,6 +1192,11 @@ other routine of the unit takes the ref plain, and a file read as a stream must 
 variable. Also `Net.Connection`'s `read(c, max, timeout)` has another shape than
 `InStream`'s, so a socket isn't a stream while a file is.
 
+Decided with the user, 2026-12-17: a routine taking `r: ref R` satisfies a trait's `var
+this` for `ref R`, as mutating through a `ref` needs no `var` (§6.6); `Files.read` and
+`write` drop the `var`. And `Net.Connection` gets `InStream`'s and `OutStream`'s shapes,
+so a socket is a stream as a file is.
+
 ### #233 Visibility holes
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
