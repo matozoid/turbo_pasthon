@@ -1435,6 +1435,12 @@ in `System` now, and which wait for the next release.
 
 ## Closed
 
+Also `C`'s `CString`, `Ptr[T]` and `Pointer`, which §3.6 lists as provided too.
+2026-12-17, decided with the user: such a type or trait is declared without a definition
+in an `external "pst"` block, as the compiler's routines are (`export Int64`, `export
+List[T]`, `export Equatable = trait`, each with its doc comment): `external` means the
+compiler supplies it, for types as for routines, and only std may write it (E0106).
+
 ### #229 `SortedMap` can be assigned by index but not read by it
 
 library · bug · reported 2026-12-17, from the consistency study (an agent's review of the language)
