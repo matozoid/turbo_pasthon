@@ -1304,6 +1304,13 @@ tooling · request · reported 2026-12-17, from the consistency study (an agent'
   `parseInteger` or `toString`.
 - `tokens` and `ast` could be one `dump`; `index` and `query symbols` overlap.
 
+Decided with the user, 2026-12-17: `pst check` takes a path and `-r`; SPEC says `pst query
+explain`; `pst --help` prints the usage without an error and `pst --version` the version;
+each meaning of a code used for several gets its own code, the oldest keeping the old one;
+§16's tables sorted into groups, in order; conversion hints name `parseInteger` and
+`toString`. `tokens` and `ast` stay two commands; `index` (declarations for generators)
+and `query symbols` (lookup for editors) both stay.
+
 ### #238 Stale passages in SPEC and the compiler
 
 docs · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the directives study
