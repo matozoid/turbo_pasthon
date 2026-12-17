@@ -1285,32 +1285,6 @@ Decided with the user, 2026-12-17, point by point:
 - §2.5 adds: a routine that acquires a resource (a file, a connection, a compiled pattern)
   is named by the act, as a verb: `open(path)`, `connect(address)`, `compile(pattern)`.
 
-### #237 The `pst` command's surface
-
-tooling · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
-
-- `pst check` takes one file: `pst check d` prints `d:1:1: error E0000: Is a directory`
-  (E0000 means not valid UTF-8). `test`, `fmt`, `index` and `query symbols` take a path and
-  `-r`; §15 writes `pst check [path]`.
-- §15.1's `pst explain E0502` is `pst query explain`.
-- No `--help` or `--version`: both print the usage as an error.
-- `query` and `index` are always JSON and accept `--json`.
-- Codes with several meanings, against §1.5: E0818 (four `linkStatic` failures and a call
-  into a block without a library), E0820 (four), E0105 (a name mismatch and platform files),
-  E0306 ("not a value" and `Map(...)` outside System), E0511, E0510 (directive ambiguity,
-  where names use E0110), E0700 (bounds and `BitSet` elements). §16 puts E0814 to E0821
-  under "Type errors", E0820 before E0819, W-codes among them.
-- Hints: `Integer("12")` and `String(12)` say "can't convert" without naming
-  `parseInteger` or `toString`.
-- `tokens` and `ast` could be one `dump`; `index` and `query symbols` overlap.
-
-Decided with the user, 2026-12-17: `pst check` takes a path and `-r`; SPEC says `pst query
-explain`; `pst --help` prints the usage without an error and `pst --version` the version;
-each meaning of a code used for several gets its own code, the oldest keeping the old one;
-§16's tables sorted into groups, in order; conversion hints name `parseInteger` and
-`toString`. `tokens` and `ast` stay two commands; `index` (declarations for generators)
-and `query symbols` (lookup for editors) both stay.
-
 ### #238 Stale passages in SPEC and the compiler
 
 docs · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the directives study
@@ -1596,7 +1570,58 @@ decide: which of these are worth having; in `Time` or a lib of its own; what `Ti
 are kept current, as `Time` takes its zones from the system.
 
 
+### #258 Codes with several meanings, after #237's seven
+
+tooling · request · reported 2026-12-18, while doing #237
+
+#237 decided that each meaning of a code gets its own code, the oldest meaning keeping
+the old one, and did it for E0818, E0820, E0105, E0306, E0511, E0510 and E0700 (E0822 is
+#257's). These have several meanings too, by SPEC §16's own tables:
+
+- E0106: `external "pst"` outside the standard units; a type without a definition in an
+  `external` block; an external block's map of libraries with a key that isn't a target,
+  a target twice, or no entry.
+- E0302: a type argument that can't be inferred; an overloaded or generic routine used as
+  a value.
+- E0505: `try` on something that isn't an `Option` or `Result`; `try` in a function that
+  doesn't give a matching one.
+- E0730: an operator routine of the wrong shape; a record's second `equals`, `compare` or
+  `hash`; an `elementAt` and a `setElementAt` of different element types.
+- E0816: a directive where its kinds don't allow it; with wrong arguments; twice on one
+  declaration; declared with a parameter type or kind it can't have.
+- E0901: a type that isn't C-compatible; reading a C record's function field.
+- E0112, perhaps: `uses X from` whose source isn't an exported string constant, whose URL
+  has no tag or commit, that can't be fetched, whose directory doesn't exist, or whose
+  `X` is loaded from elsewhere. One feature, but the fixes differ.
+
 ## Closed
+
+### #237 The `pst` command's surface
+
+tooling · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
+
+- `pst check` takes one file: `pst check d` prints `d:1:1: error E0000: Is a directory`
+  (E0000 means not valid UTF-8). `test`, `fmt`, `index` and `query symbols` take a path and
+  `-r`; §15 writes `pst check [path]`.
+- §15.1's `pst explain E0502` is `pst query explain`.
+- No `--help` or `--version`: both print the usage as an error.
+- `query` and `index` are always JSON and accept `--json`.
+- Codes with several meanings, against §1.5: E0818 (four `linkStatic` failures and a call
+  into a block without a library), E0820 (four), E0105 (a name mismatch and platform files),
+  E0306 ("not a value" and `Map(...)` outside System), E0511, E0510 (directive ambiguity,
+  where names use E0110), E0700 (bounds and `BitSet` elements). §16 puts E0814 to E0821
+  under "Type errors", E0820 before E0819, W-codes among them.
+- Hints: `Integer("12")` and `String(12)` say "can't convert" without naming
+  `parseInteger` or `toString`.
+- `tokens` and `ast` could be one `dump`; `index` and `query symbols` overlap.
+
+Decided with the user, 2026-12-17: `pst check` takes a path and `-r`; SPEC says `pst query
+explain`; `pst --help` prints the usage without an error and `pst --version` the version;
+each meaning of a code used for several gets its own code, the oldest keeping the old one;
+§16's tables sorted into groups, in order; conversion hints name `parseInteger` and
+`toString`. `tokens` and `ast` stay two commands; `index` (declarations for generators)
+and `query symbols` (lookup for editors) both stay.
+Done 2026-12-18: `pst check PATH [-r]` checks a file or a directory's `.pst` files (with `-r` its subdirectories'), showing a diagnostic of a unit several use once, and with `--target` leaving out other targets' platform files (`checkCommand` in Pst.pst; case cli.check-path). `pst --help` prints the usage with status 0; `pst --version` prints the file `version` next to the executable, which `scripts/bootstrap.sh` writes from `$PST_VERSION` (the release workflow sets the tag) or else `git describe --tags --always --dirty`, and `package.sh` packs (case cli.usage). SPEC §15 and §15.1 (`pst query explain`, one meaning a code). New codes, the oldest meaning keeping the old one: E0115 (platform file of a program or of no target; was E0105), E0308 (a type called that has no such call: `Map(...)`, a union, an enum; was E0306), E0512 (arguments that don't fit one routine or record, and the `cast` and conversion forms; was E0511), E0701 (`BitSet` element; was E0700), E0830 (`linkStatic` library nothing calls), E0991 (no archive), E0992 (archive member can't be linked), E0993 (a call into a block without a library for the target; all four were E0818), E0831, E0832, E0833 (`embed`'s type, a constant without value or `embed`, `embed` with a value; were E0820); a directive ambiguous between units is E0110 as names are (was E0510), and `linkStatic`'s argument forms E0816 as `runPath`'s. §16's tables are grouped and in order: names, types, declarations (E0814 to E0833), C interop, build, resources, warnings; Explain.pst follows. `Integer("12")` names `parseInteger` (`Real`: `parseReal`), `String(12)` names `toString` (case check.conversion-hints); case check.argument-errors for E0512, check.directives for the directive's E0110. `tokens`/`ast` and `index`/`query symbols` stay. The other codes with several meanings are #258.
 
 ### #247 A character literal where a byte is expected
 

@@ -10,13 +10,16 @@
 #
 # The compiler may only use the language features that the latest release supports:
 # a feature the compiler needs goes into one release before the compiler uses it.
+#
+# build/version, which `pst --version` prints, is $PST_VERSION if set (the release
+# workflow sets the tag), else what `git describe --tags --always --dirty` says.
 
 set -eu
 cd "$(dirname "$0")/.."
 
 RELEASE=https://github.com/matozoid/turbo_pasthon/releases/latest/download/pst-linux-x86_64.tar.gz
 
-rm -rf build/seed build/stage1 build/stage2 build/stage3 build/pst build/units build/lib build/docs
+rm -rf build/seed build/stage1 build/stage2 build/stage3 build/pst build/version build/units build/lib build/docs
 
 # Puts the units and lib links next to an executable in build/$1.
 stage() {
@@ -47,7 +50,8 @@ if ! cmp -s build/stage2/pst build/stage3/pst; then
 fi
 
 cp build/stage3/pst build/pst
+echo "${PST_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo unknown)}" > build/version
 ln -s ../std build/units
 ln -s ../lib build/lib
 ln -s ../docs build/docs
-echo "built build/pst"
+echo "built build/pst, $(cat build/version)"

@@ -364,7 +364,7 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   target only by its name is one file, its `external` blocks naming the library for
   each target (§10.1), as `Math` names libm on Linux and UCRT on Windows.
   Only units have platform files: a `program` in a file with a `.T` part, or a `T` that
-  isn't a known target, is `E0105`. At each place `uses X` looks (the standard units, the
+  isn't a known target, is `E0115`. At each place `uses X` looks (the standard units, the
   file's own directory, the libraries, a directory or a repository's root), it takes
   `X.T.pst` for the target, else `X.pst`, else goes on to the next place, so the order of
   places still decides: a program's own `X.pst` hides a library's `X.T.pst`, and a
@@ -412,7 +412,7 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   (`ucrtbase.dll`), with the command line in UTF-8 and the standard files in binary mode,
   so `\n` is written as it is, and to a console as UTF-16. The standard units have
   Windows platform files where they call C otherwise; a library whose `external` blocks
-  name no Windows library doesn't build for Windows (`E0818`, §10.1). The compiler runs on Windows too, where the host's
+  name no Windows library doesn't build for Windows (`E0993`, §10.1). The compiler runs on Windows too, where the host's
   target is `windows`: `pst.exe` with `units\` and `lib\` beside it, as on Linux; it
   takes paths with `\` or `/` and a drive or UNC root. `pst build --target macos` checks
   the program and then fails. Not yet: architecture variants
@@ -747,7 +747,7 @@ procedure setElementAt(var g: Grid, x, y: Integer, value: Integer)
 | `List[T]` | growable, 0-based |
 | `Map[K, V]` | hash map in insertion order; `K` must satisfy `Hashable` |
 | `Set[T]` | hash set; `T` must satisfy `Hashable` |
-| `BitSet[T]` | `T` must be an ordinal type with at most 256 values (`E0700`); stored as a bitset |
+| `BitSet[T]` | `T` must be an ordinal type with at most 256 values (`E0701`); stored as a bitset |
 
 All indexing is 0-based and bounds-checked, in release builds too (panic `P0001`).
 
@@ -792,7 +792,7 @@ block in place.)
 A `Map` is a record in System holding lists of keys, values and hashes, in insertion
 order, plus an open-addressing slot table that points into them. The compiler provides
 only the `[k: v]` and `[:]` literals, `m[k]`, `k in m`, and an internal `hash`; everything
-else is Pasthon in System. `Map(...)` can't be written outside System (`E0306`).
+else is Pasthon in System. `Map(...)` can't be written outside System (`E0308`).
 
 - `m[k]` reads a value and panics `P0008` if the key is missing; `m[k] := v` inserts or
   overwrites; `m[k]` is also a `var` argument (`inc(var m[k])`), which panics `P0008`
@@ -815,11 +815,11 @@ the literals, `x in s` and the operators is Pasthon in System.
 - `add(var s, x)` (no-op if present), `remove(var s, x)` (no-op if absent), `length(s)`,
   `x in s`. All are O(1) on average; the operators are O(n).
 - The order of iteration is unspecified (insertion order, for now). `Set(...)` can't be
-  written outside System (`E0306`).
+  written outside System (`E0308`).
 
 A `BitSet` is the Pascal set: a record in System holding 256 bits, one per possible
 element: Boolean, Byte, Int8, an enum, or a subrange with at most 256 values
-(`BitSet[Char]` and `BitSet[Integer]` are `E0700`; use a subrange like `'a'..'z'`, or a
+(`BitSet[Char]` and `BitSet[Integer]` are `E0701`; use a subrange like `'a'..'z'`, or a
 `Set`). Element `x` is bit `Integer(x)` minus that of the type's first value. The
 compiler provides the literals, `x in s`, the operators and the element-to-bit mapping;
 the rest is Pasthon in System.
@@ -831,7 +831,7 @@ the rest is Pasthon in System.
   for a `d: Digit`; elsewhere, `a..b` is `E0305`.
 - The operators, `add`, `remove`, `length` and `in` are those of `Set`.
 - Iterating gives the elements in order of their place (`Integer(x)`). `BitSet(...)` can't be written outside
-  System (`E0306`).
+  System (`E0308`).
 
 The only aliasing in the language comes from `ref T` (§4.9).
 
@@ -1180,11 +1180,12 @@ resource records they hold run.
 
 A constant can hold a file's contents, read when the program is compiled: the
 directive `embed(path)` (§5.3) on a constant written with its type and no value. A
-`String` holds the text (`E0820` when it isn't UTF-8), a `List[Byte]` the bytes; the
-path is relative to the unit's file. In the executable it is data, so using it costs
-nothing, and a copy that is changed is copied first. Nothing else takes a type without
-a value (`E0820`); a help text or a built-in sample stays a file of its own, edited and
-tested as such:
+`String` holds the text (`E0820` when it isn't UTF-8 or the file can't be read), a
+`List[Byte]` the bytes (another type is `E0831`); the path is relative to the unit's
+file. In the executable it is data, so using it costs nothing, and a copy that is
+changed is copied first. Nothing else takes a type without a value (`E0832`), and a
+constant with a value takes no `embed` (`E0833`); a help text or a built-in sample
+stays a file of its own, edited and tested as such:
 
 ```pascal
 const
@@ -1252,8 +1253,8 @@ export function order(query("max") limit: Integer): Result[Order, String]
 - **Names:** directives are a namespace of their own: where a directive stands only
   directives are looked up, in the unit, then those that used units export, `System`'s
   among them. A directive `get` and a function `get` don't clash. When two used units
-  export one of the same name, write it with its unit (`E0510`). A directive can't have
-  a keyword's name.
+  export one of the same name, write it with its unit (`E0110`, as for other names). A
+  directive can't have a keyword's name.
 - **Where:** on a unit or program (before `unit` or `program`), a type (and so a union
   variant, at its record), a field, an enum member (`(Small, deprecated Medium,
   Large)`), a constant, a routine or operator routine, a trait's routine, a parameter,
@@ -1439,7 +1440,8 @@ its union is expected, also inside a list or map literal argument, which is chec
 against each candidate's parameter type. A candidate that fits exactly goes first, then
 one that needs the conversion, then one where a number literal takes a type other than
 `Integer` or `Real` (§4.1); at each step a routine without type parameters goes before a
-generic one. Two that fit equally well are an error (`E0510`).
+generic one. Two that fit equally well are an error (`E0510`); none that fits is
+`E0511`.
 
 ---
 
@@ -1861,12 +1863,12 @@ external ["linux": "libm.so.6", "windows": "ucrtbase.dll"]
   only how it is loaded, not which system has it (FreeBSD loads `.so` files too), so
   the targets are always the ones the block names.
 - A target the block names no library for can't use it. Building for that target, a
-  call into the block is `E0818`, which names the libraries the block has. Checking
+  call into the block is `E0993`, which names the libraries the block has. Checking
   for it, a `uses` of a unit that wraps only such libraries (it has external blocks,
   besides `external "pst"`, and none names one for the target) is warning `W0805`,
   naming them, so that the program learns it where it uses the unit, not at a call
   deep inside it. A unit with a block for the target is partly usable and isn't
-  warned about: a call into one of its other blocks is the `E0818`. The `uses` in such
+  warned about: a call into one of its other blocks is the `E0993`. The `uses` in such
   a wrapper itself isn't warned about either, as its own users are, and neither are
   the standard units', whose ports are the compiler's.
 - One file serves every target whose library differs only by its name (SQLite's,
@@ -1929,9 +1931,9 @@ external ["linux": "libm.so.6", "windows": "ucrtbase.dll"]
   calls in it, and what those need in turn, and links them in; what they take from
   other libraries, libc above all, still comes from those when the program starts.
   Building the program is `E0818` for a name no `external` block of the units it uses
-  declares, for a library nothing it calls is in, for one without an archive, and for
-  an archive member pst can't link: one with thread-local data, with constructors
-  (`.init_array`), or that needs the address of a shared library's symbol in its data.
+  declares, `E0830` for a library nothing it calls is in, `E0991` for one without an
+  archive, and `E0992` for an archive member pst can't link: one with thread-local
+  data, with constructors (`.init_array`), or that needs the address of a shared library's symbol in its data.
 - **Run path:** the libraries an executable loads come from the system's places, unless
   the program names its own with the compiler's directive `runPath` before `program`,
   for a library no distribution packages that ships with the program. Those directories
@@ -2344,13 +2346,14 @@ library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 | `pst release Main.pst [-o out] [--target T] [--profile]` | compile a release build, the one to hand out and to measure (§15.2) |
 | `pst run Main.pst [-- args]` | make a debug build in a temp dir and run it |
 | `pst test PATH [-r] [--filter text] [--timeout seconds] [--release]` | run `test` blocks (§13) |
-| `pst check [path] [--target T] --json` | type-check only, emit diagnostics |
+| `pst check PATH [-r] [--target T] [--json]` | type-check only, emit diagnostics |
 | `pst fmt PATH [-r] [--check]` | canonical formatter (§15.3) |
 | `pst lsp [--root DIR]` | language server over stdio, for human editors (§15.4) |
 | `pst mcp [--root DIR]` | MCP server over stdio, for AI agents (§15.7) |
 | `pst query <request> [-r] --json` | one-shot semantic queries for scripts and AI agents (§15.5) |
 | `pst index [path] [-r] --json` | dump the whole project's symbol index (§15.5) |
 | `pst tokens FILE` / `pst ast FILE` | debugging dumps of the lexer and parser |
+| `pst --help` / `pst --version` | the usage, or the version, on standard output |
 
 `compiler/Pst.pst` is the tool, written in Pasthon. It has `check`, `build`, `release`, `run`, `test`,
 `fmt`, `lsp`, `mcp`, `query`, `index`, `tokens` and `ast` so far, and finds the standard units in `units` next to its executable (without them it stops with a message saying so).
@@ -2358,8 +2361,15 @@ library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 files of the units (§3.5). A unit's users can be in other directories (`uses X from`,
 §3.5), so the commands that take a directory work on its `.pst` files, and with `-r` on
 those of its subdirectories too, apart from directories whose names start with `.`.
-`tokens` and `ast` print their own text format, one token or node per line, then the
-diagnostics; they exit with status 1 if there are errors.
+`pst check` checks each file on its own, as `pst check FILE` would, and shows a
+diagnostic in a unit that several of them use once; in a directory, with `--target`, it
+leaves out the platform files of other targets. It exits with status 1 if there are
+errors. `tokens` and `ast` print their own text format, one token or node per line, then
+the diagnostics; they exit with status 1 if there are errors. A command line that
+`pst` doesn't take prints the usage and an error, with status 2; `pst --help` prints the
+usage alone, with status 0. `pst --version` prints the text of the file `version` next
+to the executable, which `scripts/bootstrap.sh` writes: a release's tag, or what `git
+describe` says of the checkout it was built from.
 
 Every build has a symbol table naming its routines (not loaded; for debuggers and
 profilers), and every routine of the program keeps an rbp frame, the outermost one ending
@@ -2377,7 +2387,8 @@ called; valgrind's `callgrind` counts instructions exactly, slower.
 build), stage 1 builds stage 2 and stage 2 builds stage 3, both with `pst release`, so
 the compiler is a release build; stages 2 and 3 must be identical (stage 1 differs when
 the code generation changed since the seed). A tag `v*` makes the release workflow publish
-`pst-linux-x86_64.tar.gz` (`pst` and `units/`). The compiler may only use the features
+`pst-linux-x86_64.tar.gz` (`pst`, `version`, `units/`, `lib/` and `docs/`) and
+`pst-windows-x86_64.zip` (the same with `pst.exe`), the version being the tag. The compiler may only use the features
 that the latest release compiles. `scripts/build-commit.sh COMMIT DIR` builds an older
 commit's compiler into `DIR/pst`, with that commit's units, to compare with it.
 
@@ -2406,7 +2417,8 @@ JSON format (`--json`, one object per line):
   ]
 }
 ```
-Error codes are stable forever. Each has a doc page (`pst explain E0502`).
+Error codes are stable forever, and each has one meaning: a mistake of another kind gets
+a code of its own. Each has a doc page (`pst query explain E0502`).
 
 Errors that would only follow from an earlier one are left out: in a file with syntax
 errors, unknown names (E0100), unused names (E0206) and missing returns (E0501), as the
@@ -2965,9 +2977,7 @@ syntactically. It produces one `Index` node, resolved in the check pass.
 A block may end with an end marker (§2.2) on its own line; the parser checks it against
 the block it closes.
 
-Codes starting with `W` are warnings: they don't stop a build. `W0206` is `E0206` where
-code is being written (§5.2). The lint warnings, `W08..`, are shown by `pst check` and
-the language server, not by `pst build`, `pst run` or `pst test`.
+The codes are in groups, each a table below, and in order within it.
 
 ### 16.1 Syntax errors
 
@@ -3004,16 +3014,17 @@ already has a lexical error are not reported.
 | `E0102` | unit not found, not a unit, or without a file for the target (only platform files `X.T.pst` of other targets) |
 | `E0103` | top-level variable of the program used inside a routine or `const` |
 | `E0104` | a discard `_` read as a value |
-| `E0105` | `program` / `unit` name doesn't match the file name (fix: rename); or a platform file `X.T.pst` of a `program`, or for a `T` that isn't a target |
+| `E0105` | `program` / `unit` name doesn't match the file name (fix: rename) |
 | `E0106` | `external "pst"` outside the standard units; a type without a definition in another `external` block, or one the compiler doesn't provide or with other type parameters (§3.6); or an `external` block's map of libraries with a key that isn't a target, a target twice, or no entry (§10.1) |
 | `E0107` | cyclic `uses` |
 | `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list; or a unit named twice in a `uses` clause |
 | `E0109` | name not exported by its unit |
-| `E0110` | unqualified name ambiguous between used units (fix: qualify) |
+| `E0110` | unqualified name or directive ambiguous between used units (fix: qualify) |
 | `E0111` | `This` outside a trait |
 | `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, the directory doesn't exist, or `X` is already loaded from elsewhere |
 | `E0113` | a directive declared with the name of one of System's, the compiler's directives (`deprecated`, `linkStatic`, `runPath`, `generated`, `embed`; §5.3) |
 | `E0114` | `uses X` where the directory of the file has `X.pst` or a platform file of `X` and the standard units have `X` too: the standard unit hides that file (fix: rename the unit and its file; §3.5) |
+| `E0115` | a platform file `X.T.pst` of a `program`, or for a `T` that isn't a target (§3.5) |
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |
@@ -3031,6 +3042,7 @@ already has a lexical error are not reported.
 | `E0305` | operator not defined for the operand types (`/` is Real only; `div`/`mod` integers only) |
 | `E0306` | not a value: a type, a unit, or a procedure call |
 | `E0307` | calling something that isn't a function |
+| `E0308` | a type called to make a value it has no such call for: `List`, `Map`, `Set` and `BitSet` values are literals (`Map(...)` is written in System only), a union's are its variants, an enum's its members |
 | `E0310` | indexing a string |
 | `E0311` | indexing a type that can't be indexed |
 | `E0320` | no such field |
@@ -3052,7 +3064,8 @@ already has a lexical error are not reported.
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
 | `E0507` | `return`, `try`, or a `break`/`continue` of an outer loop in a deferred statement (§7.8) |
 | `E0510` | ambiguous overloaded call |
-| `E0511` | no overload matches (argument count, names, or types) |
+| `E0511` | no overload of a routine takes the arguments (the candidates are listed) |
+| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, a name it doesn't have, one given twice, a field not named; and `cast[T](x)` or a conversion `T(x)` without exactly one value |
 | `E0520` | dot call of a routine whose first parameter is `var` (fix: `f(var a, ...)`) |
 | `E0521` | argument for a `var` parameter not marked `var` (fix: add `var`) |
 | `E0522` | `var` on an argument whose parameter isn't `var` |
@@ -3063,7 +3076,8 @@ already has a lexical error are not reported.
 | `E0601` | overlapping `case` labels |
 | `E0602` | non-exhaustive `case` (enum or union), or missing `else` (other types) |
 | `E0603` | invalid `case` label for the subject's type |
-| `E0700` | type argument doesn't satisfy a bound, or isn't a valid `BitSet` element |
+| `E0700` | type argument doesn't satisfy a bound |
+| `E0701` | `BitSet` element type that isn't an ordinal type with at most 256 values (§4.5) |
 | `E0710` | operation on a type parameter that its bounds don't provide |
 | `E0720` | generic instances nest more than 64 deep (§8) |
 | `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape, a record's second `equals`, `compare` or `hash`, an `elementAt` and a `setElementAt` of different element types (§4.4) |
@@ -3078,25 +3092,55 @@ already has a lexical error are not reported.
 | `E0809` | `is` that names the variant's value outside the condition of an `if` or an `and` in it (§9.1) |
 | `E0810` | `if` expression without `else` whose branch is itself an `Option` (§9.3) |
 | `E0811` | `wrapper` record without exactly one field (§4.4) |
+
+### 16.4 Declaration errors
+
+Directives, constants, enums and platform files.
+
+| Code | Meaning |
+|---|---|
 | `E0814` | directive written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
 | `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
 | `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
 | `E0817` | directive argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
-| `E0818` | a library in `linkStatic` that no used unit declares, that nothing the program calls is in, that has no archive, or whose archive can't be linked; or a call into an `external` block that names no library for the target being built (§10.1) |
-| `E0820` | an `embed` constant that can't be made: its file can't be read or isn't UTF-8 for a `String`, its type isn't `String` or `List[Byte]`, or a constant without a value that has no `embed`, or `embed` on one with a value (§5.1) |
+| `E0818` | a library in `linkStatic` that no used unit declares in an `external` block (§10.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
+| `E0820` | an `embed` constant whose file can't be read, or isn't UTF-8 for a `String` (§5.1) |
 | `E0821` | the platform files of a unit export something otherwise: a name only one has, a routine with another signature, a type with another exported part, a constant of another type; only an exported external routine or C record may be missing, from a file for targets its block names no library for (§3.5) |
 | `E0822` | an enum written with `enum ... of` (§4.3) without fields (write `(A, B)`) or without members; a field of a type other than a number, `Boolean`, `Char`, `String` or an enum; a member without a value for a field that has no default, or giving one twice, or without its name when the enum has more than one field; a value not known when the program is compiled, or one that reads the enum's own fields |
-| `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
-| `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
-| `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
-| `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
+| `E0830` | a library in `linkStatic` that nothing the program calls is in (fix: take it out; §10.1) |
+| `E0831` | an `embed` constant of a type other than `String` or `List[Byte]` (§5.1) |
+| `E0832` | a constant without a value and without `embed` (§5.1) |
+| `E0833` | `embed` on a constant that has a value (fix: write its type instead; §5.1) |
+
+### 16.5 C interop errors
+
+| Code | Meaning |
+|---|---|
 | `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument, `addr` of an `Array` variable of elements C doesn't keep in 8 bytes; §10.1), or a C record's function field read (§10.5) |
 | `E0902` | unsafe operation outside an `unsafe` routine (§10.4) |
 | `E0903` | invalid declaration in an external block's `type` section (§10.5) |
 | `E0904` | `cast` between types other than pointers and integers (§10.4) |
 | `E0905` | `addr` of something other than a variable or a C record field in one (§4.13) |
 | `E0906` | `const` parameter outside an external block, or of a type other than `Pointer` or `Ptr[T]` (§10.1) |
+
+### 16.6 Build errors
+
+Found when the program is built, after it checks: `pst check` doesn't report them.
+
+| Code | Meaning |
+|---|---|
+| `E0990` | the program checks, but uses a construct the code generator doesn't support yet |
+| `E0991` | a library in `linkStatic` without its static archive `libX.a` (§10.1) |
+| `E0992` | a static library in `linkStatic` with a member that can't be linked: thread-local data, constructors, or a shared library's address in its data (§10.1) |
+| `E0993` | a call into an `external` block that names no library for the target being built (§10.1) |
+
+### 16.7 Resource errors
+
+Destroy hooks and resource records (§11.1).
+
+| Code | Meaning |
+|---|---|
 | `E1101` | calling a destroy hook, or using it as a value (§11.1) |
 | `E1102` | destroy hook declared outside its record's unit |
 | `E1103` | a value of a resource record outside `ref`: its type written elsewhere than in `ref R` or `Weak[R]`, `R(...)` not directly inside `new`, `deref` of a `ref R`, or a copy of one |
@@ -3104,11 +3148,18 @@ already has a lexical error are not reported.
 | `E1105` | field of a `const record` assigned or passed as `var` outside its destroy hook (§11.1) |
 | `E1106` | `Pointer` or `Ptr` field of a `const record` used other than directly as the argument of a `const` parameter, outside its destroy hook (§11.1) |
 
-### 16.4 Build errors
+### 16.8 Warnings
+
+Codes starting with `W` are warnings: they don't stop a build. `W0206` is `E0206` where
+code is being written (§5.2). The lint warnings, `W08..`, are shown by `pst check` and
+the language server, not by `pst build`, `pst run` or `pst test`.
 
 | Code | Meaning |
 |---|---|
-| `E0990` | the program checks, but uses a construct the code generator doesn't support yet |
+| `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
+| `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
+| `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
+| `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
 
 ---
 
