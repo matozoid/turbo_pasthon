@@ -378,9 +378,9 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   their `expect`, so that code that checks for one target checks for every one: the same
   names; routines with the same signatures (parameter names and groups, types, `var`,
   defaults, the result, `unsafe` or not, and as many overloads); types with the same
-  exported part (a record's exported fields and whether it has private ones, an enum's
-  members and its fields' names, types and `export`, but not the members' values, which
-  may differ, as a signal's number does on Linux and Windows; a union's variants, a
+  exported part (a record's exported fields and whether it has private ones; an enum's
+  members and its exported fields' names and types, while its private fields and the
+  members' values may differ, as a signal's number does on Linux and Windows; a union's variants, a
   trait's members); and constants of the same type, the
   one written or the one the value's form shows (a literal, a conversion `T(x)`; a value
   that doesn't show it is compared by name only). Bodies and private declarations may
