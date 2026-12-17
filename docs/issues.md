@@ -1258,6 +1258,12 @@ Decided with the user, 2026-12-17, point by point:
   `part`, `predicate`, `extension`. Kept: `stdin`/`stdout`/`stderr`, `FileInfo`, `Ptr[T]`.
 - Acronyms stay written as words (§2.5 unchanged; all caps was considered and turned
   down): `Math.isNaN` → `isNan`, `NormalForm` → `(Nfc, Nfd, Nfkc, Nfkd)`.
+- General type names take their unit's subject, as §2.5 asks: Terminal's `Attribute`,
+  `Color`, `Style`, `Size`, `Stream`, `Key` → `Terminal…`; Net's `Address`, `Connection` →
+  `Net…`; Reflect's `Value`, `Kind`, `Tag` → `Reflect…`; Curl's `Request`, `Response`,
+  `Header` → `Curl…`; Xml's, Gumbo's and Md4c's `Text`, `Element`, `Node` → `Xml…`,
+  `Html…`, `Markdown…`. Pcre2 takes its own name, leaving the plain names to a regex unit
+  in std one day: `Pcre2Regex`, `Pcre2Match`, `Pcre2Group`, `Pcre2Flag`.
 
 ### #237 The `pst` command's surface
 
