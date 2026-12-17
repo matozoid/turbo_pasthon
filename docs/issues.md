@@ -1140,6 +1140,8 @@ private variant, an exported routine giving (or taking) a private type, and `exp
 field of an unexported record.
 The user: a C record's fields stay always exported; a C struct's fields are all its
 layout, and a unit hides them by not exporting the record. §10.5 says so.
+The user: `unsafe` stays on the declaration, where readers and tools see it, but is no
+longer part of the exported signature; platform files needn't agree on it.
 
 ### #234 Two spellings of one thing
 
