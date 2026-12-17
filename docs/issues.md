@@ -1142,6 +1142,8 @@ The user: a C record's fields stay always exported; a C struct's fields are all 
 layout, and a unit hides them by not exporting the record. §10.5 says so.
 The user: `unsafe` stays on the declaration, where readers and tools see it, but is no
 longer part of the exported signature; platform files needn't agree on it.
+The user: an operator routine is exported whenever its record is, so the operator and
+the call by name always work together; `export` on it is neither needed nor an error.
 
 ### #234 Two spellings of one thing
 
