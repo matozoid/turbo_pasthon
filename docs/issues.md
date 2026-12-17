@@ -967,7 +967,7 @@ Asked for: `destroy(ui, widget)` for a window or any widget, with its children: 
 numbers can't be used any more after that, as after `clear`. Closing a window by its
 close button stays a `Quit` event and nothing more, so that the program decides.
 
-### #213 A library for programs that write Pasthon
+### #216 A library for programs that write Pasthon
 
 library · request · reported 2026-12-17, by the user
 
