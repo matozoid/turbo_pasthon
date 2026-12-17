@@ -77,6 +77,8 @@ type
         { The text of each doc comment on a line without code, by line. }
         docs: Map[Integer, String]
         nextId: Integer
+        { In an external block's `type` section, where a type may have no definition. }
+        externTypes: Boolean := false
 
 { Parses `text`, the contents of `file`. }
 export function parse(text: String, file: String := "<input>"): ParseResult
@@ -1198,6 +1200,20 @@ function typeDecl(p: ref State): Parsed[TypeDecl]
     var params: List[TypeParam] := []
     if at(p, TokenKind.Lbracket) then
         params := try typeParams(p)
+    if p.externTypes and (at(p, TokenKind.Newline) or at(p, TokenKind.Dedent) or at(p, TokenKind.Eof)) then
+        { A type the compiler provides, without a definition (SPEC §3.6). }
+        _ := try endLine(p)
+        return Ok(TypeDecl(
+            span: finish(p, start),
+            exported: exported,
+            name: name,
+            params: params,
+            body: RecordType(span: name.span, fields: [], c: false, isWrapper: false),
+            doc: doc(p, start),
+            endMarker: None,
+            directives: list,
+            provided: true,
+        ))
     _ := try expect(p, TokenKind.Eq, what: "'=' after the type name")
     let body := try typeBody(p)
     return Ok(TypeDecl(
@@ -1749,12 +1765,32 @@ function externDecl(p: ref State): Parsed[ExternItem]
     ))
 
 { A type section in an extern block: C records (SPEC §10.5), whose fields are all
-  exported. }
+  exported, and the types and traits the compiler provides, declared without a
+  definition (`export Int64`, `export Equatable = trait`; SPEC §3.6), which the
+  resolver allows in `external "pst"` blocks only. }
 function cRecords(p: ref State): Parsed[TypeSection]
-    let section := try typeSection(p)
+    p.externTypes := true
+    let parsed := typeSection(p)
+    p.externTypes := false
+    let section := try parsed
     var decls: List[TypeDecl] := []
+    var provided: List[TypeDecl] := []
     for d in section.decls do
+        if d.provided then
+            add(var provided, d)
+            continue
         case d.body of
+            TraitType(t):
+                if length(t.fields) + length(t.routines) > 0 then
+                    report(
+                        p,
+                        "E0903",
+                        t.span,
+                        message: "a trait in an external block is the compiler's, declared without members: '{d.name.name} = trait'",
+                    )
+                var b := d
+                b.provided := true
+                add(var provided, b)
             RecordType(r):
                 if length(d.params) > 0 then
                     report(p, "E0903", d.params[0].span, message: "a C record can't be generic")
@@ -1782,10 +1818,10 @@ function cRecords(p: ref State): Parsed[TypeSection]
                     p,
                     "E0903",
                     d.name.span,
-                    message: "only records can be declared in an external block",
+                    message: "an external block's types are C records, or types without a definition that the compiler provides",
                 )
                 add(var decls, d)
-    return Ok(TypeSection(span: section.span, decls: decls))
+    return Ok(TypeSection(span: section.span, decls: decls, provided: provided))
 
 function testBlock(p: ref State): Parsed[TestBlock]
     let start := advance(p).span

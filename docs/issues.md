@@ -1411,6 +1411,26 @@ Settled with the user, 2026-12-17:
 - `Integer`, `Real` and `Byte` stay aliases. A program's own `String` or `Done` already
   shadows System's, and still does. SPEC §3.6 points to the declarations.
 
+Step 1 done 2026-12-17: the compiler reads a type or trait declared without a definition
+in the `type` section of an `external "pst"` block (`export Int64`, `export List[T]`,
+`export Array[T, N: Integer]`, `export Equatable = trait`; `TypeSection.provided` in
+`Ast`), and knows a built-in by its declaration in `System` (or `C`, for its C types) when
+there is one, by `Resolve.pst`'s name lists when not. Hover, go to definition and `pst
+index` (`"typeKind": "builtin"`) find the declaration. Another name, other type
+parameters than the compiler gives it, or the form in another external block is E0106;
+a trait with members there is E0903. Tested by `check.provided-types` (a copy of the
+compiler beside a copy of std whose `System` declares four of them), and by building the
+compiler with a std whose `System`, `C` and `C.windows` declare them all: the same
+compiler, but for `System`'s line numbers in panic locations.
+
+Step 2, once a release with step 1 (v0.13) is the seed: `System` declares its primitive
+types, `List`, `Array`, `Weak` and the five traits, and `C` and `C.windows` `CString`,
+`Ptr` and `Pointer`, each with a doc comment; their header comments no longer say the
+compiler provides them undeclared; `Resolve.pst`'s `SystemTypes`, `CTypes` and
+`SystemTraits` go, with `collect`'s fallback, and SPEC §3.6's sentence about it. What
+then tells that a declared name is not one the compiler provides (E0106, now checked
+against those lists) is to settle then.
+
 ## Closed
 
 ### #252 After the next release: the word `operator` goes

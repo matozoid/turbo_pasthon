@@ -1200,20 +1200,44 @@ procedure unusableUnit(c: ref Checker, user: ref Unit, ident: Ident, used: ref U
     if c.diagnostics[n - 1].code = "W0805" and c.diagnostics[n - 1].span = ident.span then
         c.diagnostics[n - 1].severity := Severity.Warning
 
-{ Collects the top-level names of one unit (SPEC §15.2 step 2). }
+{ The names of the types and traits that standard unit `u` declares without a
+  definition, in its external blocks, that the compiler provides there (SPEC §3.6). }
+function providedNames(u: ref Unit): Set[String]
+    var out: Set[String] := []
+    for item in u.parsed.file.items do
+        if item is Decl(d) then
+            if d is ExternBlock(b) then
+                for x in b.decls do
+                    if x is TypeSection(ts) then
+                        for td in ts.provided do
+                            if td.name.name in providable(u, traits: td.body is TraitType(_)) then
+                                add(var out, td.name.name)
+    return out
+
+{ The types (or with `traits`, the traits) the compiler provides in standard unit `u`. }
+function providable(u: ref Unit, traits: Boolean): List[String]
+    if u.name = "System" then
+        return if traits then SystemTraits else SystemTypes
+    if u.name = "C" and not traits then
+        return CTypes
+    return []
+
+{ Collects the top-level names of one unit (SPEC §15.2 step 2). The types and traits the
+  compiler provides are known by their declarations in `System` and `C` (§3.6); one
+  that isn't declared there is still provided, until they all are (#253). }
 procedure collect(c: ref Checker, u: ref Unit)
     if u.std then
-        var types: List[String] := []
-        if u.name = "System" then
-            types := SystemTypes
-        else if u.name = "C" then
-            types := CTypes
-        for name in types do
+        let declared := providedNames(u)
+        for name in providable(u, traits: false) do
+            if name in declared then
+                continue
             let b := newSymbol(c, Kind.BuiltinType, name, span: None, file: "", unitName: u.name)
             b.exported := true
             u.top[name] := [b]
         if u.name = "System" then
             for name in SystemTraits do
+                if name in declared then
+                    continue
                 let b := newSymbol(
                     c,
                     Kind.BuiltinTrait,
@@ -1269,6 +1293,8 @@ procedure declaration(c: ref Checker, u: ref Unit, d: Decl)
                     TypeSection(ts):
                         for td in ts.decls do
                             typeDecl(c, u, td)
+                        for td in ts.provided do
+                            providedType(c, u, b, td)
                     ExternDecl(e):
                         let sym := declare(
                             c,
@@ -1297,6 +1323,34 @@ procedure declaration(c: ref Checker, u: ref Unit, d: Decl)
                     u.directives[a.name.name] := sym
                     if u.std and u.name = "System" then
                         c.systemDirectives[a.name.name] := sym
+
+{ A type or trait declared without a definition in an external block of `u`: one the
+  compiler provides, in an `external "pst"` block of `System` or `C` (SPEC §3.6). }
+procedure providedType(c: ref Checker, u: ref Unit, b: ExternBlock, d: TypeDecl)
+    let isTrait := d.body is TraitType(_)
+    let what := if isTrait then "trait" else "type"
+    if b.mapped or b.library <> "pst" then
+        error(
+            c,
+            u.path,
+            "E0106",
+            d.name.span,
+            message: "a {what} without a definition is one the compiler provides, declared in an 'external \"pst\"' block",
+        )
+        return
+    if not u.std then
+        return  { the block is E0106 already }
+    if not (d.name.name in providable(u, traits: isTrait)) then
+        error(
+            c,
+            u.path,
+            "E0106",
+            d.name.span,
+            message: "the compiler provides no {what} '{d.name.name}' in '{u.name}'",
+        )
+        return
+    let kind := if isTrait then Kind.BuiltinTrait else Kind.BuiltinType
+    addTop(c, u, declare(c, u, kind, d.name, exported: d.exported, node: d))
 
 { A new symbol for a declaration in `u`, entered in the index. }
 function declare(
@@ -1489,6 +1543,8 @@ procedure resolveDecl(r: ref Resolver, d: Decl)
                     TypeSection(ts):
                         for td in ts.decls do
                             typeDecl(r, td)
+                        for td in ts.provided do
+                            directives(r, td.directives, owner: Some(td.name))
                     ExternDecl(e):
                         signature(r, e.sig)
         TestBlock(t):

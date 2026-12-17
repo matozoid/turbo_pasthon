@@ -476,6 +476,28 @@ external "pst"
 
 `export` on a declaration inside an `external` block exports it, as for routines.
 
+A type or trait the compiler provides is declared in such a block too, without a
+definition, in its `type` section: a type as its name and type parameters, a trait as
+`= trait` with no members. Its doc comment says what it is; the compiler supplies the
+rest, and for a trait decides which types satisfy it (§4.10). Hover, go to definition
+and `pst index` (§15.5) find the declaration:
+
+```pascal
+external "pst"
+    type
+        { Signed 64-bit integer. }
+        export Int64
+        export List[T]
+        export Array[T, N: Integer]
+        export Equatable = trait
+```
+
+Only `System` declares them, and `C` its C types: each one of the names above, with the
+type parameters the compiler gives it. Another name, other type parameters, or the form
+in another `external` block is `E0106`; a trait with members there is `E0903`. One that
+`System` or `C` doesn't declare is still provided by its name, until they declare them
+all (#253).
+
 ---
 
 ## 4. Types
@@ -2573,19 +2595,21 @@ default, a value) is given as written:
   member and a trait's field and routine, which have none, take their type's;
 - a type: `"typeKind"`, one of `"alias"` (with `"aliasOf"`), `"enum"` (with
   `"members"`), `"subrange"` (with `"low"` and `"high"`), `"union"` (with
-  `"variants"`), `"record"`, `"wrapper"` and `"trait"`; a record or wrapper also
+  `"variants"`), `"record"`, `"wrapper"`, `"trait"` and `"builtin"` (a type or trait the
+  compiler provides, declared without a definition, §3.6); a record or wrapper also
   `"isConst"` (a `const record`, §11.1) and `"isExternal"` (a C record, declared in an
   `external` block, §10.5); and `"typeParams"`, each with its `"name"` and the
   `"bounds"` written after it;
 - a routine (`"kind"` is `"function"` or `"procedure"`): `"isUnsafe"`, `"isOperator"`
-  (whether it is an operator routine, by §4.4's rule) and then, for one, `"operator"`, its operator as §4.4's table writes it
-  (`"a = b"`, `"a < b"`, `"hash"`, `"a + b"`, `"-a"`, `"x in c"`, `"c[k]"`, `"c[k] :=
-  v"`), `"isExternal"`, `"typeParams"`, `"params"` and, of a function, `"result"`. One that is
-  not external also has `"requires"` and `"ensures"`, its contracts' expressions (§6.5);
-  an external one has `"cName"`, the C symbol of `name "symbol"` when it is given, and
-  `"libraries"`, its block's library for each target that has one (`{"linux":
-  "libc.so.6", "windows": "ucrtbase.dll"}`, §10.1). A trait's routine has the fields of a
-  routine without contracts;
+  (whether it is an operator routine, by §4.4's rule) and then, for one, `"operator"`,
+  its operator as §4.4's table writes it (`"a = b"`, `"a < b"`, `"hash"`, `"a + b"`,
+  `"-a"`, `"x in c"`, `"c[k]"`, `"c[k] := v"`), `"isExternal"`, `"typeParams"`,
+  `"params"` and, of a function, `"result"`. One that is not external also has
+  `"requires"` and `"ensures"`, its contracts' expressions (§6.5); an external one has
+  `"cName"`, the C symbol of `name "symbol"` when it is given, and `"libraries"`, its
+  block's library for each target that has one (`{"linux": "libc.so.6", "windows":
+  "ucrtbase.dll"}`, §10.1). A trait's routine has the fields of a routine without
+  contracts;
 - a parameter, in `"params"` one per name (`a, b: Integer` gives two): `"name"`
   (`"this"`, or `"..."` for C varargs), `"type"` (`""` for `this` and `...`),
   `"isVar"`, `"isConst"` (§10.1), `"isThis"`, `"isVarargs"`, `"default"` when it has one,
@@ -2833,7 +2857,9 @@ routineBody = NEWLINE INDENT { "requires" expr NEWLINE } { "ensures" expr NEWLIN
               stmt { stmt } DEDENT ;
 
 externBlk   = "external" (STRING | "[" STRING ":" STRING { "," STRING ":" STRING } "]")
-              NEWLINE INDENT { externDecl NEWLINE | typeSect } DEDENT ;
+              NEWLINE INDENT { externDecl NEWLINE | externTypes } DEDENT ;
+externTypes = "type" NEWLINE INDENT { typeDecl | providedDecl } DEDENT ;
+providedDecl = { directive } ["export"] IDENT [typeParams] NEWLINE ;  (* external "pst" only (§3.6) *)
 externDecl  = { directive } ["export"] signature ["name" STRING] ;
 testBlk     = "test" STRING block ;
 
@@ -2911,7 +2937,7 @@ already has a lexical error are not reported.
 | `E0103` | top-level variable of the program used inside a routine or `const` |
 | `E0104` | a discard `_` read as a value |
 | `E0105` | `program` / `unit` name doesn't match the file name (fix: rename); or a platform file `X.T.pst` of a `program`, or for a `T` that isn't a target |
-| `E0106` | `external "pst"` outside the standard units; or an `external` block's map of libraries with a key that isn't a target, a target twice, or no entry (§10.1) |
+| `E0106` | `external "pst"` outside the standard units; a type without a definition in another `external` block, or one the compiler doesn't provide or with other type parameters (§3.6); or an `external` block's map of libraries with a key that isn't a target, a target twice, or no entry (§10.1) |
 | `E0107` | cyclic `uses` |
 | `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list; or a unit named twice in a `uses` clause |
 | `E0109` | name not exported by its unit |
