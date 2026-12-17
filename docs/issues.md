@@ -918,6 +918,8 @@ mostly tables is written in Pasthon: display width by UAX #11 (East Asian Width)
 emoji presentation, grapheme clusters by UAX #29, from the Unicode Character Database
 with a generator in tools/, as std's `UnicodeData.pst` is made. Same API.
 
+## Closed
+
 ### #210 `QrCode` written in Pasthon
 
 library · request · reported 2026-12-17, from the Beeldvangst port
@@ -926,8 +928,7 @@ library · request · reported 2026-12-17, from the Beeldvangst port
 specified by ISO/IEC 18004 (versions 1 to 40, numeric, alphanumeric and byte modes,
 Reed-Solomon error correction, masks chosen by the penalty rules); written in Pasthon
 per #205, with the same API.
-
-## Closed
+Done 2026-12-17: `lib/qrencode/QrCode.pst` in Pasthon by ISO/IEC 18004:2015, no `external` block, same API; `pst check --target windows` has no W0805 and a program printing a code runs under Wine. Versions 1 to 40, levels L/M/Q/H, numeric, alphanumeric and byte segments (a text split by the fewest bits, found by trying every split per byte; bytes one byte segment), Reed-Solomon blocks of Table 9, the masks scored 64 modules at a time. Against libqrencode 4.1.1 over about 11 000 inputs (every level, prefixes up to version 40 and the exact lengths where its version changes): digits, upper case, lower case, UTF-8 and bytes give the same modules but in 8 codes, where libqrencode rounds the dark share to a whole percent before the N4 rule (the standard takes it as it is) and so picks another mask; mixed texts never need a larger version (457 smaller, 16 that fit only here), as libqrencode splits by its own rules and not by the fewest bits. The empty text is "there is no data to encode", not "Invalid argument". Encoding a version 40 code takes 7.5 to 8.5 ms in a release build, libqrencode 3.9 ms. CI installs `libqrencode4` only for this unit.
 
 ### #208 An `external` block names its library per target
 
