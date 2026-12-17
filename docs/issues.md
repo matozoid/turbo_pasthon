@@ -967,6 +967,8 @@ Asked for: `destroy(ui, widget)` for a window or any widget, with its children: 
 numbers can't be used any more after that, as after `clear`. Closing a window by its
 close button stays a `Quit` event and nothing more, so that the program decides.
 
+## Closed
+
 ### #216 A library for programs that write Pasthon
 
 library · request · reported 2026-12-17, by the user
@@ -980,8 +982,7 @@ loop, write their own header, and leave out the `generated` directive (§5.3), s
 literals, text blocks, doc comments, the `generated` header naming the tool and its
 sources, writing a file through `pst fmt` or only checking that it is up to date, and
 `pst index`'s JSON read into typed records; the three tools rewritten on it.
-
-## Closed
+Done 2026-12-17: `PasthonSource` in lib/pasthonsource, named after what it handles, Pasthon source, both written and read through `pst index` (SPEC §14.1). `literal` with every escape of §2.7, control characters and U+2028/U+2029 as `\u{...}` (a test runs the literals through the compiler); `wrapped` and `textBlock` for entries, `docComment`, `generatedHeader` (`generated`, `unit`, the doc and "Written by TOOL from SOURCES: don't edit it here."); `isKeyword`, `isIdentifier`, `lowerCamel`, `upperCamel`, `parseTypeName`, `commaSeparated`; `compilerPath` (`$PST`, else `pst` on the `PATH`), `generatorOptions` (`--check`, `--pst`), `writeSource` (through `pst fmt`, the `generated` line kept out of its way; writes only a file that differs, or with `check` only says so) and `readDeclarations` (`pst index` into `UnitDeclarations`, `TypeDeclaration`, `FieldDeclaration`, `RoutineDeclaration`, `ParameterDeclaration`, `DirectiveUse`). tools/Reflect, UnicodeTables and HtmlEntities are rewritten on it, each with `--check`; their output is the same apart from the header. std/UnicodeData.pst goes without `generated` until the release after v0.11: `Strings`, and so the compiler, uses it, and v0.11 doesn't know the directive. reflect.repo runs Reflect with `--check`; the other two read data the repository doesn't hold.
 
 ### #212 `for c in s` allocates for every character
 

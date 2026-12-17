@@ -1,0 +1,734 @@
+unit PasthonSource
+
+{ For programs that write Pasthon source, such as tools/Reflect and the generators of
+  tables: the parts of a generated file (`literal`, `wrapped` and `textBlock` for entries
+  wrapped to a width, `docComment`, `generatedHeader`), names (`isKeyword`,
+  `isIdentifier`, `lowerCamel`, `upperCamel`), writing a file through `pst fmt` or only
+  checking that it is up to date (`writeSource`), and what a unit declares, read from
+  `pst index` into records (`readDeclarations`). The compiler is a program of its own,
+  run as a process: `compilerPath` finds it, and a tool's `--pst` names it
+  (`generatorOptions`). }
+
+uses Strings, Paths, Files, Env, Processes, Json
+
+type
+    { What a generator's command line says: `--check` (only report the files that are
+      out of date, and fail), `--pst PATH` (the compiler, by default `compilerPath()`),
+      and the other arguments, in order. }
+    export GeneratorOptions = record
+        export check: Boolean
+        export compiler: Path
+        export arguments: List[String]
+
+    { A type as written, parsed: `Map[String, List[Integer]]` is `Map` with two
+      arguments. }
+    export TypeName = record
+        export name: String
+        export args: List[TypeName]
+
+    { A directive on a declaration (SPEC §5.3): its name, the unit that declares it, and
+      each argument's source text with the parameter it is for ("" where unknown). }
+    export DirectiveUse = record
+        export name: String
+        export unitName: String
+        export argumentNames: List[String]
+        export arguments: List[String]
+
+    export TypeKind = (Record, Wrapper, Union, Enum, Alias, Trait)
+
+    export FieldDeclaration = record
+        export name: String
+        { the field's type as the index writes it, `List[Item]` }
+        export typeText: String
+        export doc: String
+        { the default's source text, or "" }
+        export default: String
+        export exported: Boolean
+        export directives: List[DirectiveUse]
+
+    export TypeDeclaration = record
+        export name: String
+        export doc: String
+        export kind: TypeKind
+        { the type parameters, `T` of `Page[T]` }
+        export params: List[String]
+        export fields: List[FieldDeclaration]
+        { a union's variants, an enum's members }
+        export variants: List[String]
+        export members: List[String]
+        export exported: Boolean
+        export directives: List[DirectiveUse]
+        { the line it is declared on, from 1 }
+        export line: Integer
+
+    export ParameterDeclaration = record
+        export name: String
+        export typeText: String
+        export isVar: Boolean
+        { the default's source text, or "" }
+        export default: String
+
+    export RoutineDeclaration = record
+        export name: String
+        export doc: String
+        export isFunction: Boolean
+        export isUnsafe: Boolean
+        export exported: Boolean
+        export params: List[ParameterDeclaration]
+        { a function's result type, "" for a procedure }
+        export result: String
+        export directives: List[DirectiveUse]
+        { the line it is declared on, from 1 }
+        export line: Integer
+
+    { What one file declares at its top level, as `pst index` gives it. }
+    export UnitDeclarations = record
+        export name: String
+        export file: Path
+        export doc: String
+        export types: List[TypeDeclaration]
+        export routines: List[RoutineDeclaration]
+
+const
+    { SPEC §2.6 }
+    Keywords = [
+        "and", "assert", "break", "case", "const", "continue", "defer", "deref", "directive", "div", "do", "downto",
+        "else", "ensures", "export", "external", "false", "for", "function", "if", "in", "is", "let", "mod", "not",
+        "of", "or", "pass", "procedure", "program", "record", "ref", "repeat", "requires", "return", "shl", "shr",
+        "test", "then", "this", "This", "to", "trait", "true", "try", "type", "unit", "unsafe", "until", "uses", "var",
+        "while", "wrapper", "xor",
+    ]
+
+{ ------------------------------------------------------------------------ text }
+
+{ `s` as a Pasthon string literal (SPEC §2.7, §2.8): in quotes, with `"`, `\` and the
+  opening brace escaped, and every control character (C0, DEL and C1) and the line and
+  paragraph separators U+2028 and U+2029 written as an escape, so that the literal is one
+  line of printable text. Other characters are written as they are. }
+export function literal(s: String): String
+    var out: List[String] := ["\""]
+    for c in s do
+        add(var out, escaped(c))
+    add(var out, "\"")
+    return join(out)
+
+{ `c` as it is written inside a string literal or a text block. }
+function escaped(c: Char): String
+    case c of
+        '"':
+            return "\\\""
+        '\\':
+            return "\\\\"
+        '\{':
+            return "\\\{"
+        '\n':
+            return "\\n"
+        '\t':
+            return "\\t"
+        '\r':
+            return "\\r"
+        '\0':
+            return "\\0"
+        else:
+            let n := Integer(c)
+            if n < $20 or (n >= $7F and n <= $9F) or n = $2028 or n = $2029 then
+                return "\\u\{{hexText(n)}}"
+            return toString(c)
+
+{ `entries` as lines indented by `indent` spaces, with a space between two entries on a
+  line and as many on a line as fit in `width` columns; an entry wider than that has a
+  line of its own. The lines are joined with `\n`, without one at the end. }
+export function wrapped(entries: List[String], indent: Integer, width: Integer): String
+    let margin := repeated(" ", count: indent)
+    var out: List[String] := []
+    var line := ""
+    for e in entries do
+        if line <> "" and indent + charCount(line) + 1 + charCount(e) > width then
+            add(var out, "{margin}{line}")
+            line := ""
+        line := if line = "" then e else "{line} {e}"
+    if line <> "" then
+        add(var out, "{margin}{line}")
+    return join(out, separator: "\n")
+
+{ A text block (SPEC §2.8) of `entries`, from its opening `"""` to its closing one, the
+  entries `wrapped` at `indent` and the closing `"""` there too: `export Names = ` and
+  this declares the constant. Each entry is escaped as in a string literal; an entry
+  with a space in it can't be told from two. }
+export function textBlock(entries: List[String], indent: Integer, width: Integer): String
+    let lines := wrapped(for e in entries do escapedText(e), indent: indent, width: width)
+    return "\"\"\"\n{lines}\n{repeated(" ", count: indent)}\"\"\""
+
+function escapedText(s: String): String
+    return join(for c in s do escaped(c))
+
+{ `text` as a comment in braces, its first line at `indent` spaces and the others two
+  further, so that each line fits in `width` columns where its words allow. A blank line
+  in `text` starts a paragraph; the lines of a paragraph are wrapped anew. Braces in
+  `text` must pair up, as in any comment (SPEC §2.3). The result has no line end at the
+  end. }
+export function docComment(text: String, indent: Integer, width: Integer): String
+    let margin := repeated(" ", count: indent)
+    let all := paragraphs(text)
+    if length(all) = 0 then
+        return "{margin}\{ }"
+    var out: List[String] := []
+    var line := "{margin}\{"
+    for i := 0 to length(all) - 1 do
+        if i > 0 then
+            add(var out, line)
+            add(var out, "")
+            line := "{margin} "
+        var words: List[String] := []
+        for word in split(all[i], separator: " ") do
+            if word <> "" then
+                add(var words, word)
+        if i = length(all) - 1 then
+            words[length(words) - 1] := "{words[length(words) - 1]} }"
+        var empty := true
+        for word in words do
+            if not empty and charCount(line) + 1 + charCount(word) > width then
+                add(var out, line)
+                line := "{margin} "
+            line := "{line} {word}"
+            empty := false
+    add(var out, line)
+    return join(out, separator: "\n")
+
+{ The paragraphs of `text`, each on one line. }
+function paragraphs(text: String): List[String]
+    var out: List[String] := []
+    var current: List[String] := []
+    for l in lines(text) do
+        if trim(l) = "" then
+            if length(current) > 0 then
+                add(var out, join(current, separator: " "))
+                current := []
+        else
+            add(var current, trim(l))
+    if length(current) > 0 then
+        add(var out, join(current, separator: " "))
+    return out
+
+{ The start of a generated unit: the directive `generated` (SPEC §5.3), so that
+  `pst fmt` leaves the file alone, `unit` and its doc comment, which is `doc` and then
+  that `tool` wrote it from `sources` (named in the order given) and that it isn't to be
+  edited. It ends with a blank line, after which the unit's sections follow. }
+export function generatedHeader(
+    unitName: String,
+    tool: String,
+    sources: List[String],
+    doc: String := "",
+    width: Integer := 92,
+): String
+    let from := if length(sources) = 0 then "" else " from {listed(sources)}"
+    let written := "Written by {tool}{from}: don't edit it here."
+    let comment := if doc = "" then written else "{doc}\n\n{written}"
+    return "generated\nunit {unitName}\n\n{docComment(comment, indent: 0, width: width)}\n\n"
+
+{ `a`, `a and b`, `a, b and c` }
+function listed(items: List[String]): String
+    let n := length(items)
+    if n = 1 then
+        return items[0]
+    var first: List[String] := []
+    for k := 0 to n - 2 do
+        add(var first, items[k])
+    return "{join(first, separator: ", ")} and {items[n - 1]}"
+
+{ ----------------------------------------------------------------------- names }
+
+{ Whether `word` is one of Pasthon's keywords (SPEC §2.6), which can't name anything. }
+export function isKeyword(word: String): Boolean
+    return word in Keywords
+
+{ Whether `word` can name a declaration: a letter, then letters, digits and `_` (SPEC
+  §2.5), and no keyword. Its casing isn't checked. }
+export function isIdentifier(word: String): Boolean
+    if word = "" or isKeyword(word) then
+        return false
+    var first := true
+    for c in word do
+        let letter := (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+        if not letter and (first or not ((c >= '0' and c <= '9') or c = '_')) then
+            return false
+        first := false
+    return true
+
+{ The words of `name`: the runs of ASCII letters and digits between other characters
+  (`max_zoom`, `MAX-ZOOM`, `max zoom`). }
+function wordsOf(name: String): List[String]
+    var out: List[String] := []
+    var word := ""
+    for c in name do
+        if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') then
+            word := "{word}{c}"
+        else if word <> "" then
+            add(var out, word)
+            word := ""
+    if word <> "" then
+        add(var out, word)
+    return out
+
+{ A word with its first letter upper case; a word all in upper case is written as a
+  word, `MAX` as `Max`. }
+function capitalized(word: String): String
+    let w := if upperCase(word) = word then lowerCase(word) else word
+    return "{upperCase(slice(w, 0, 1))}{slice(w, 1, byteLength(w))}"
+
+{ `name` in UpperCamel, as types, enum members, constants and units are named (SPEC
+  §2.5): `max_zoom` and `MAX_ZOOM` as `MaxZoom`, `maxZoom` as `MaxZoom`. }
+export function upperCamel(name: String): String
+    return join(for w in wordsOf(name) do capitalized(w))
+
+{ `name` in lowerCamel, as routines, variables and fields are named (SPEC §2.5):
+  `max_zoom` and `MaxZoom` as `maxZoom`. A keyword stays one: see `isKeyword`. }
+export function lowerCamel(name: String): String
+    let upper := upperCamel(name)
+    if upper = "" then
+        return ""
+    var k := 0
+    for c in upper do
+        if not (c >= 'A' and c <= 'Z') then
+            break
+        k := k + 1
+    { `HTTPServer` as `httpServer`, `URL` as `url` }
+    if k > 1 and k < byteLength(upper) then
+        k := k - 1
+    return "{lowerCase(slice(upper, 0, k))}{slice(upper, k, byteLength(upper))}"
+
+{ The items of `s`, a list of source text such as a call's arguments or a type's: `s`
+  split at the commas that aren't inside brackets, parentheses or string literals, each
+  item trimmed, an empty last one left out. }
+export function commaSeparated(s: String): List[String]
+    var parts: List[String] := []
+    var depth := 0
+    var inString := false
+    var escape := false
+    var start := 0
+    var k := 0
+    for c in s do
+        if inString then
+            if escape then
+                escape := false
+            else if c = '\\' then
+                escape := true
+            else if c = '"' then
+                inString := false
+        else if c = '"' then
+            inString := true
+        else if c = '(' or c = '[' then
+            depth := depth + 1
+        else if c = ')' or c = ']' then
+            depth := depth - 1
+        else if c = ',' and depth = 0 then
+            add(var parts, trim(slice(s, start, k)))
+            start := k + 1
+        k := k + byteLength(toString(c))
+    if trim(slice(s, start, byteLength(s))) <> "" then
+        add(var parts, trim(slice(s, start, byteLength(s))))
+    return parts
+
+{ The type written `text`, such as `Map[String, List[Integer]]`. }
+export function parseTypeName(text: String): TypeName
+    let t := trim(text)
+    if find(t, sub: "[") is Some(at) and endsWith(t, suffix: "]") then
+        let inner := slice(t, at + 1, byteLength(t) - 1)
+        return TypeName(name: slice(t, 0, at), args: for a in commaSeparated(inner) do parseTypeName(a))
+    return TypeName(name: t, args: [])
+
+{ The type as it is written. }
+export function toString(t: TypeName): String
+    if length(t.args) = 0 then
+        return t.name
+    return "{t.name}[{join(for a in t.args do toString(a), separator: ", ")}]"
+
+{ ------------------------------------------------------------ the compiler }
+
+{ The compiler: the environment variable `PST` if it is set, as in the repository's
+  test cases, else `pst` on the `PATH`, else just `pst`, which can't be run. }
+export function compilerPath(): Path
+    if env("PST") is Some(p) and p <> "" then
+        return path(p)
+    for dir in split(getOr(env("PATH"), default: ""), separator: ":") do
+        if dir <> "" and isFile(resolved(path(dir), rest: "pst")) then
+            return resolved(path(dir), rest: "pst")
+    return path("pst")
+
+{ A generator's options from its arguments `arguments`: `--check` and `--pst PATH`
+  anywhere, the rest kept in order. }
+export function generatorOptions(arguments: List[String]): GeneratorOptions
+    var options := GeneratorOptions(check: false, compiler: compilerPath(), arguments: [])
+    var k := 0
+    while k < length(arguments) do
+        if arguments[k] = "--check" then
+            options.check := true
+        else if arguments[k] = "--pst" and k + 1 < length(arguments) then
+            k := k + 1
+            options.compiler := path(arguments[k])
+        else
+            add(var options.arguments, arguments[k])
+        k := k + 1
+    return options
+
+{ The text of `file`. }
+unsafe function readText(file: Path): Result[String, String]
+    let f := try open(file)
+    let text := readAll(f)
+    _ := close(f)
+    return text
+
+unsafe function writeText(file: Path, text: String): Result[Done, String]
+    let f := try create(file)
+    let written := writeAll(f, text)
+    _ := close(f)
+    _ := try written
+    return Ok(Done)
+
+{ Runs `compiler` with `arguments` in a new temporary directory, which `prepare` may put
+  a file in first, and gives what `collect` then reads from the directory, where
+  `said.txt` holds what the compiler wrote. A status other than 0 is an error, with
+  that text. }
+unsafe function runIn(
+    compiler: Path,
+    arguments: function(Path): List[String],
+    prepare: function(Path): Result[Done, String],
+    collect: function(Path): Result[String, String],
+): Result[String, String]
+    let dir := try tempDir()
+    let said := resolved(dir, rest: "said.txt")
+    var result: Result[String, String] := Err("")
+    case prepare(dir) of
+        Ok(_):
+            case run(compiler, arguments(dir), output: Some(said)) of
+                Ok(status):
+                    if status = 127 then
+                        result := Err("can't run '{compiler}': give the compiler's path with --pst")
+                    else if status <> 0 then
+                        let text := getOr(readText(said), default: "")
+                        result := Err("'{compiler} {join(arguments(dir), separator: " ")}' ended with status {status}: {trim(text)}")
+                    else
+                        result := collect(dir)
+                Err(e):
+                    result := Err(e)
+        Err(e):
+            result := Err(e)
+    _ := removeTree(dir)
+    return result
+
+{ `text`, a whole file, as `pst fmt` formats it, run as `compiler`. A first line
+  `generated` stays out of the formatter's way, which would leave the file alone. }
+export unsafe function formatted(text: String, compiler: Path): Result[String, String]
+    let mark := "generated\n"
+    let isGenerated := startsWith(text, prefix: mark)
+    let body := if isGenerated then slice(text, byteLength(mark), byteLength(text)) else text
+    let ran := try runIn(
+        compiler,
+        arguments: (dir) => ["fmt", toString(resolved(dir, rest: "Source.pst"))],
+        prepare: (dir) => writeText(resolved(dir, rest: "Source.pst"), text: body),
+        collect: (dir) => readText(resolved(dir, rest: "Source.pst")),
+    )
+    return Ok(if isGenerated then "{mark}{ran}" else ran)
+
+{ Writes `text`, formatted by `compiler` (`formatted`), to `file` where the file holds
+  something else; with `check`, writes nothing. Whether the file held something else (or
+  wasn't there): with `check`, whether it is out of date. }
+export unsafe function writeSource(
+    file: Path,
+    text: String,
+    compiler: Path,
+    check: Boolean := false,
+): Result[Boolean, String]
+    let code := try formatted(text, compiler: compiler)
+    var old: Option[String] := None
+    if isFile(file) then
+        old := Some(try readText(file))
+    if old = Some(code) then
+        return Ok(false)
+    if not check then
+        try writeText(file, text: code)
+    return Ok(true)
+
+{ ------------------------------------------------------------ pst index }
+
+function textOf(j: JValue, key: String): String
+    return getOr(asString(field(j, key)), "")
+
+{ The text after `:= ` in a declaration, or "". }
+function defaultOf(declaration: String): String
+    if find(declaration, sub: " := ") is Some(at) then
+        return slice(declaration, at + 4, byteLength(declaration))
+    return ""
+
+function directivesOf(symbol: JValue): List[DirectiveUse]
+    var out: List[DirectiveUse] := []
+    for d in items(field(symbol, "directives")) do
+        add(var out, DirectiveUse(
+            name: textOf(d, "name"),
+            unitName: textOf(d, "unit"),
+            argumentNames: for a in items(field(d, "args")) do textOf(a, "name"),
+            arguments: for a in items(field(d, "args")) do textOf(a, "text"),
+        ))
+    return out
+
+{ The parameters of a declaration's `(...)`, `a, b: Integer` given as two. }
+function paramsOf(inside: String): List[ParameterDeclaration]
+    var out: List[ParameterDeclaration] := []
+    var pending: List[String] := []
+    for part in commaSeparated(inside) do
+        var p := part
+        var isVar := false
+        if startsWith(p, prefix: "var ") then
+            isVar := true
+            p := slice(p, 4, byteLength(p))
+        case find(p, sub: ":") of
+            Some(at):
+                var rest := trim(slice(p, at + 1, byteLength(p)))
+                var default := ""
+                if find(rest, sub: " := ") is Some(d) then
+                    default := slice(rest, d + 4, byteLength(rest))
+                    rest := slice(rest, 0, d)
+                add(var pending, trim(slice(p, 0, at)))
+                for n in pending do
+                    add(var out, ParameterDeclaration(name: n, typeText: rest, isVar: isVar, default: default))
+                pending := []
+            None:
+                add(var pending, trim(p))
+    return out
+
+{ The routine of a declaration such as `function f(a: Integer): String`. }
+function routineOf(symbol: JValue, sourceLine: String, line: Integer, exported: Boolean): RoutineDeclaration
+    let declaration := textOf(symbol, "declaration")
+    let isFunction := startsWith(declaration, prefix: "function")
+    let open := getOr(find(declaration, sub: "("), default: 0)
+    var depth := 0
+    var close := open
+    for k := open to byteLength(declaration) - 1 do
+        let c := slice(declaration, k, k + 1)
+        if c = "(" or c = "[" then
+            depth := depth + 1
+        else if c = ")" or c = "]" then
+            depth := depth - 1
+            if depth = 0 then
+                close := k
+                break
+    return RoutineDeclaration(
+        name: textOf(symbol, "name"),
+        doc: textOf(symbol, "doc"),
+        isFunction: isFunction,
+        isUnsafe: find(sourceLine, sub: "unsafe ").isSome(),
+        exported: exported,
+        params: paramsOf(slice(declaration, open + 1, close)),
+        result: if isFunction then trim(slice(declaration, close + 2, byteLength(declaration))) else "",
+        directives: directivesOf(symbol),
+        line: line,
+    )
+
+{ The type of a declaration such as `type Order = record`, without its fields and
+  members. }
+function typeOf(symbol: JValue, line: Integer, exported: Boolean): TypeDeclaration
+    let declaration := textOf(symbol, "declaration")
+    let equals := find(declaration, sub: " = ")
+    let rhs := if equals is Some(at) then trim(slice(declaration, at + 3, byteLength(declaration))) else ""
+    let head := if equals is Some(at) then slice(declaration, 5, at) else declaration
+    var params: List[String] := []
+    if find(head, sub: "[") is Some(at) then
+        params := commaSeparated(slice(head, at + 1, byteLength(head) - 1))
+    var kind := TypeKind.Alias
+    var variants: List[String] := []
+    if startsWith(declaration, prefix: "trait ") then
+        kind := TypeKind.Trait
+    else if rhs = "record" then
+        kind := TypeKind.Record
+    else if rhs = "wrapper" then
+        kind := TypeKind.Wrapper
+    else if startsWith(rhs, prefix: "(") then
+        kind := TypeKind.Enum
+    else if find(rhs, sub: " | ").isSome() then
+        kind := TypeKind.Union
+        variants := for v in split(rhs, separator: "|") do trim(v)
+    return TypeDeclaration(
+        name: textOf(symbol, "name"),
+        doc: textOf(symbol, "doc"),
+        kind: kind,
+        params: params,
+        fields: [],
+        variants: variants,
+        members: [],
+        exported: exported,
+        directives: directivesOf(symbol),
+        line: line,
+    )
+
+{ What `file` declares, from `index`, the JSON of `pst index` on it, and `source`, its
+  lines, which say what the index doesn't: whether a declaration is exported, and a
+  routine unsafe. }
+export unsafe function declarationsOf(index: JValue, file: Path, source: List[String]): UnitDeclarations
+    var found := UnitDeclarations(name: stem(file), file: file, doc: "", types: [], routines: [])
+    let wanted := normalized(resolved(currentDir(), rest: file))
+    for s in items(field(index, "symbols")) do
+        let location := field(s, "location")
+        if normalized(resolved(currentDir(), rest: path(textOf(location, "file")))) <> wanted then
+            continue
+        let kind := textOf(s, "kind")
+        let name := textOf(s, "name")
+        let line := getOr(asInteger(field(location, "line")), 0)
+        let col := getOr(asInteger(field(location, "col")), 0)
+        let sourceLine := if line >= 1 and line <= length(source) then source[line - 1] else ""
+        let exported := find(slice(sourceLine, 0, min(col - 1, byteLength(sourceLine))), sub: "export").isSome()
+        if kind = "unit" or kind = "program" then
+            found.name := name
+            found.doc := textOf(s, "doc")
+        else if kind = "type" or kind = "trait" then
+            add(var found.types, typeOf(s, line: line, exported: exported))
+        else if kind = "field" or kind = "enum member" then
+            let container := textOf(s, "container")
+            for k := 0 to length(found.types) - 1 do
+                if found.types[k].name = container then
+                    if kind = "field" then
+                        add(var found.types[k].fields, FieldDeclaration(
+                            name: name,
+                            typeText: textOf(s, "type"),
+                            doc: textOf(s, "doc"),
+                            default: defaultOf(textOf(s, "declaration")),
+                            exported: exported,
+                            directives: directivesOf(s),
+                        ))
+                    else
+                        add(var found.types[k].members, name)
+        else if (kind = "function" or kind = "procedure") and textOf(s, "container") = "" then
+            add(var found.routines, routineOf(s, sourceLine: sourceLine, line: line, exported: exported))
+    return found
+
+{ What the unit or program in `file` declares at its top level, from `pst index` run
+  as `compiler`: its types with their fields and members, and its routines. }
+export unsafe function readDeclarations(file: Path, compiler: Path): Result[UnitDeclarations, String]
+    let ran := try runIn(
+        compiler,
+        arguments: (dir) => ["index", toString(file)],
+        prepare: (dir) => Ok(Done),
+        collect: (dir) => readText(resolved(dir, rest: "said.txt")),
+    )
+    let index := try Json.parse(ran)
+    let source := lines(try readText(file))
+    return Ok(declarationsOf(index, file: file, source: source))
+
+{ ----------------------------------------------------------------------- tests }
+
+test "literals escape what Pasthon escapes"
+    assert literal("") = "\"\""
+    assert literal("a \"b\" \\ \{x} 'c'") = "\"a \\\"b\\\" \\\\ \\\{x} 'c'\""
+    assert literal("\n\t\r\0") = "\"\\n\\t\\r\\0\""
+    assert literal("\u{1B}[0m\u{7F}\u{85}\u{2028}") = "\"\\u\{1B}[0m\\u\{7F}\\u\{85}\\u\{2028}\""
+    assert literal("é😀") = "\"é😀\""
+
+{ Every character from U+0000 to U+00FF and some beyond, and the escapes in a row. }
+function trickyTexts(): List[String]
+    var all := ""
+    for n := 0 to $FF do
+        all := "{all}{Char(n)}"
+    return [all, "", "\"\"\"", "\\\{\\}", "\u{2028}\u{2029}\u{FEFF}\u{10FFFF}", "trailing  "]
+
+test "a literal reads back as its text, through the compiler"
+    let dir := tempDir().get()
+    let texts := trickyTexts()
+    var source := "program Back\n\nuses IO, Strings\n\n"
+    for t in texts do
+        source := "{source}for b in bytes({literal(t)}) do\n    write(\"\{b} \")\nwriteln(\"\")\n"
+    assert writeText(resolved(dir, rest: "Back.pst"), text: source).isOk()
+    let said := resolved(dir, rest: "said.txt")
+    let status := run(compilerPath(), ["run", toString(resolved(dir, rest: "Back.pst"))], output: Some(said)).get()
+    let got := readText(said).get()
+    assert status = 0, got
+    var expected := ""
+    for t in texts do
+        for b in bytes(t) do
+            expected := "{expected}{b} "
+        expected := "{expected}\n"
+    assert got = expected, got
+    assert removeTree(dir).isOk()
+
+test "entries wrap to the width"
+    assert wrapped(["aa", "bb", "cc", "dd"], indent: 2, width: 10) = "  aa bb cc\n  dd"
+    assert wrapped(["toolongforit", "a"], indent: 2, width: 6) = "  toolongforit\n  a"
+    assert wrapped([], indent: 4, width: 10) = ""
+    assert textBlock(["a\{", "b"], indent: 4, width: 20) = "\"\"\"\n    a\\\{ b\n    \"\"\""
+
+test "doc comments wrap their paragraphs"
+    assert docComment("One line.", indent: 0, width: 40) = "\{ One line. }"
+    assert docComment("The words of a\nlonger text, wrapped.\n\nAnother.", indent: 4, width: 24) = "    \{ The words of a\n      longer text,\n      wrapped.\n\n      Another. }"
+
+test "the header of a generated unit"
+    assert generatedHeader("Tables", tool: "tools/Tables.pst", sources: ["a.txt", "b.txt", "c.txt"]) = "generated\nunit Tables\n\n\{ Written by tools/Tables.pst from a.txt, b.txt and c.txt: don't edit it here. }\n\n"
+    assert generatedHeader("T", tool: "t", sources: [], doc: "Tables.") = "generated\nunit T\n\n\{ Tables.\n\n  Written by t: don't edit it here. }\n\n"
+
+test "names"
+    assert isKeyword("wrapper") and isKeyword("This") and not isKeyword("this2")
+    assert isIdentifier("maxZoom") and isIdentifier("a_1") and not isIdentifier("1a")
+    assert not isIdentifier("_a") and not isIdentifier("type") and not isIdentifier("")
+    assert lowerCamel("max_zoom") = "maxZoom" and upperCamel("max_zoom") = "MaxZoom"
+    assert upperCamel("MAX_ZOOM") = "MaxZoom" and lowerCamel("MaxZoom") = "maxZoom"
+    assert lowerCamel("URL") = "url" and lowerCamel("HTTPServer") = "httpServer"
+
+test "type names"
+    let t := parseTypeName("Map[String, List[Pair[Integer, Real]]]")
+    assert t.name = "Map" and length(t.args) = 2 and t.args[1].args[0].name = "Pair"
+    assert toString(t) = "Map[String, List[Pair[Integer, Real]]]"
+    assert toString(parseTypeName(" Integer ")) = "Integer"
+
+test "a file is written formatted, or only checked"
+    let dir := tempDir().get()
+    let file := resolved(dir, rest: "Made.pst")
+    let text := "generated\nunit Made\n\nexport function  one( ):Integer\n    return 1\n"
+    assert writeSource(file, text: text, compiler: compilerPath(), check: true).get()
+    assert not isFile(file)
+    assert writeSource(file, text: text, compiler: compilerPath()).get()
+    assert readText(file).get() = "generated\nunit Made\n\nexport function one(): Integer\n    return 1\n"
+    assert not writeSource(file, text: text, compiler: compilerPath(), check: true).get()
+    assert not writeSource(file, text: text, compiler: compilerPath()).get()
+    assert removeTree(dir).isOk()
+
+test "what a unit declares, from pst index"
+    let dir := tempDir().get()
+    let file := resolved(dir, rest: "Shop.pst")
+    let source := """
+        unit Shop
+
+        type
+            \{ A thing sold. }
+            export Item = record
+                export name: String
+                \{ how many }
+                count: Integer := 1
+            Color = (Red, Green)
+            export Page[T] = record
+                export items: List[T]
+            Sold = Item | Page[Item]
+
+        \{ Adds `n`. }
+        export unsafe function restock(var i: Item, n, m: Integer := 2): Option[Item]
+            i.count := i.count + n + m
+            return Some(i)
+
+        deprecated("no") procedure old()
+            pass
+        """
+    assert writeText(file, text: source).isOk()
+    let u := readDeclarations(file, compiler: compilerPath()).get()
+    assert u.name = "Shop" and length(u.types) = 4 and length(u.routines) = 2
+    let item := u.types[0]
+    assert item.name = "Item" and item.kind = TypeKind.Record and item.exported and item.doc = "A thing sold."
+    assert item.fields[0].name = "name" and item.fields[0].exported and item.fields[0].typeText = "String"
+    assert item.fields[1].default = "1" and not item.fields[1].exported and item.fields[1].doc = "how many"
+    assert u.types[1].kind = TypeKind.Enum and u.types[1].members = ["Red", "Green"] and not u.types[1].exported
+    assert u.types[2].params = ["T"] and toString(parseTypeName(u.types[2].fields[0].typeText)) = "List[T]"
+    assert u.types[3].kind = TypeKind.Union and u.types[3].variants = ["Item", "Page[Item]"]
+    let r := u.routines[0]
+    assert r.name = "restock" and r.isFunction and r.isUnsafe and r.exported and r.doc = "Adds `n`."
+    assert r.result = "Option[Item]" and length(r.params) = 3 and r.params[0].isVar and r.params[0].typeText = "Item"
+    assert r.params[1].name = "n" and r.params[1].default = "2" and r.params[2].name = "m"
+    let o := u.routines[1]
+    assert not o.isFunction and not o.isUnsafe and not o.exported and o.line = 19
+    assert o.directives[0].name = "deprecated" and o.directives[0].arguments = ["\"no\""]
+    assert o.directives[0].argumentNames = ["message"]
+    assert removeTree(dir).isOk()
