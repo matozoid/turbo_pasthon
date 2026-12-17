@@ -1174,6 +1174,9 @@ Decided with the user, 2026-12-17, point by point:
 - Which variant a value holds is asked with `is` (`o is None`, `r is Ok(_)`), the one form
   for every union. `isSome`, `isNone`, `isOk`, `isErr` and `= None` first warn with a fix
   that rewrites them, then go (about 2,300 uses; the compiler's own under the seed rule).
+- `wrapper` stays (whether a pattern unwraps is said in the declaration, §4.4). Only a
+  wrapper is made positionally; a record with one field names it (`Circle(radius: 1.5)`),
+  as it is matched by its whole value.
 
 ### #235 End markers: unused, and a misspelt one passes silently
 
