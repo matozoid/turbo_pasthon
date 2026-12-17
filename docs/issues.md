@@ -1445,6 +1445,8 @@ library. A directive declared in System (e.g. `reportsCaller` on a unit) would g
 unit, as Rust's `#[track_caller]` and C#'s `[CallerLineNumber]` do; each call into such a unit
 passes its position. No library has asked yet.
 
+2026-12-17, the user: it waits until a library asks for it.
+
 ### #250 `name "sym"` as a directive
 
 language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
