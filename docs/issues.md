@@ -453,6 +453,11 @@ to test against. The runtime wants `readDelimited`/`writeDelimited` for such str
 `protoc` 3.21.12 is installed here. Its package doesn't ship `plugin.proto`, only
 `descriptor.proto`.
 
+Found while porting widgetlink (2026-12-17): `Binary`'s `readVarInt`/`writeVarInt` are
+zigzag (`sint64`), while `int32`, `int64` and enum fields are plain two's-complement
+varints (a negative `int32` takes 10 bytes), and `Binary`'s `signed()`/`unsigned()` aren't
+exported. `Mvt.pst` has a private field reader the runtime could take over.
+
 ### #143 Lindeboom in Pasthon: the parser generator, written anew
 
 tooling · request · medium priority · reported 2026-12-14, from the user
@@ -930,6 +935,31 @@ loop, write their own header, and leave out the `generated` directive (§5.3), s
 literals, text blocks, doc comments, the `generated` header naming the tool and its
 sources, writing a file through `pst fmt` or only checking that it is up to date, and
 `pst index`'s JSON read into typed records; the three tools rewritten on it.
+
+### #217 Enum members with numbers of their own
+
+language · request · reported 2026-12-17, by the user, while porting widgetlink
+
+An enum member's number is its place (`Integer(Color.Green) = 1`, SPEC §4.3), with no way
+to give it another. Numbers that come from outside often have gaps and negatives, and
+the enum then can't say them:
+
+- Protobuf's enums (#142): `NO_SELECTION = 0; SINGLE_SELECTION = 1; MULTI_SELECTION = 2`
+  in widgetlink's protocol fits, but `UNKNOWN = 0; ERROR = 5; LEGACY = -1` doesn't. A
+  proto3 enum is also open: a number that the `.proto` doesn't name must come through a
+  decode and an encode unchanged.
+- C's enums in `external` blocks, and protocols and file formats (HTTP status codes,
+  GTK's constants, which `Gtk` now writes as integers).
+
+Without it, a generator writes the enum and two functions per enum, member to number and
+number to `Option` of a member, and a field of an open enum becomes a union of the
+member and the plain number. That works, but every generator and binding repeats it.
+
+To decide: Free Pascal's form, `Status = (Unknown = 0, Error = 5, Legacy = -1)`, with
+`Integer(e)` giving the number and `Status(n)` taking only the numbers named (a `case` over the
+members stays exhaustive). Or no change, with the two functions as the way, written by
+#216's library for each generator to use. Which holds for `BitSet`, `for` over an enum and `inc`,
+when the numbers have gaps.
 
 ## Closed
 
