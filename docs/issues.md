@@ -922,7 +922,7 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #217 Enum members with numbers of their own
+### #217 Enums whose members carry constants
 
 language · request · reported 2026-12-17, by the user, while porting widgetlink
 
@@ -946,6 +946,71 @@ To decide: Free Pascal's form, `Status = (Unknown = 0, Error = 5, Legacy = -1)`,
 members stays exhaustive). Or no change, with the two functions as the way, written by
 #216's library for each generator to use. Which holds for `BitSet`, `for` over an enum and `inc`,
 when the numbers have gaps.
+
+**Proposal (2026-12-17), to discuss with the user before writing.** The user asked to
+look at Java's, Kotlin's and Scala's enums instead of numbers alone. What they have, and
+where it goes in Pasthon:
+
+- Java and Kotlin: each member carries constant fields set where it is declared
+  (`MERCURY(3.303e+23, 2.4397e6)`), plus methods, per-member bodies, `values()`,
+  `valueOf(name)`, `ordinal()`, `EnumSet`/`EnumMap`. Scala 3 adds enum cases that take
+  parameters, which make the enum an algebraic data type.
+- Pasthon already has: Scala's cases with parameters (a union of records); per-member
+  behaviour (a free function with an exhaustive `case`, §6.6, which also proves every
+  member handled); `values()` (`for m in Status`); `ordinal()` (`Integer(m)`);
+  `EnumSet` (`BitSet[Status]`); a member's name (`Printable`).
+- Missing: the constant fields, and finding a member by one of them. A number of its
+  own is then one such field, not a rule of its own.
+
+Proposed form:
+
+```pascal
+type
+    Status = enum
+        unique code: Int32
+        label: String := ""
+    of
+        Legacy(code: -1, label: "legacy")
+        Unknown(code: 0)
+        Error(code: 5, label: "error")
+```
+
+1. `enum` declares fields as a record does (types, defaults), then after `of` its
+   members, one a line, each giving its fields by name as a record is made (§4.4).
+   `(Red, Green, Blue)` stays: an enum without fields, as now.
+2. A field's value is a constant expression (§5): integers, reals, `Boolean`, `Char`,
+   `String`, members of other enums, and lists and records of those. No function
+   fields: a `case` over the members does that, and checks that each one is handled.
+3. A member is still its place. `Integer(m)`, `Status(n)` (panics `P0003` past the
+   members), `<`, `for`, `inc`/`dec`, `BitSet`, `=`, `hash` and `case` work as now, by
+   place. The fields sit in a table per field, in read-only data, indexed by place.
+4. `m.code` reads a field, `Status.Error.code` too (folded to a constant).
+5. A field marked `unique` gives the lookup: the values must differ (an error at the
+   declaration otherwise), and `Status(code: n)` gives `Option[Status]`, `None` for a
+   value no member has. That is the way to turn untrusted input into a member without a
+   panic. Members can't be made at run time, so `Status(code: ...)` can't mean making one.
+   A field that isn't `unique` has no lookup (an error at the call).
+6. A member by its name: `Status(name: "Error")` gives `Option[Status]` for every enum,
+   the reverse of printing one (`valueOf`; codecs, configuration, command lines).
+7. New errors: a field without a value and without a default, a value that isn't
+   constant, two members with the same `unique` value, a lookup by a field that isn't
+   `unique`.
+
+What it gives the uses that asked for it:
+
+- Protobuf (#142): `unique number: Int32` holds the wire number; decoding is
+  `Status(number: n)`, encoding `m.number`. An open proto3 enum still needs the number
+  kept when it has no member: the generator gives such a field a union of the enum and
+  an `Int32`. A closed enum can't hold that, in any of these languages (Java's protobuf
+  keeps an `UNRECOGNIZED` member and the number beside it).
+- C enums and constants (`Gtk`'s, `Curl`'s): `unique value: CInt`, passed as `m.value`
+  and read back with `Status(value: v)`.
+- HTTP status codes, file format tags: `unique code` with a `label`.
+- `tools/Reflect`'s codecs: a JSON name per member as a field.
+
+Questions for the user: the `enum ... of` form (or members first, as Java writes them);
+the word `unique` (or `key`); and whether point 6 comes with it.
+
 
 ### #218 `pst test` gives its tests the compiler
 
