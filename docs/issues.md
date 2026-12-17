@@ -1142,6 +1142,15 @@ order, and `export unsafe operator function` gives "expected procedure name, fou
 'function'"; that goes with the marker. `hash` is an operator routine though no operator
 stands for it.
 
+2026-12-17, decided with the user: `get` and `set` are too general for names that make an
+operator by themselves (`SortedMap`'s `get(m, key): Option[V]` would become `m[k]`, and
+`Curl.get(net, url)` would make `net[url]` download). The indexing routines are named
+`elementAt(c, k)` and `setElementAt(var c, k, v)` (no routine of those names in std, lib,
+the compiler or the ports); and when a record has both, `elementAt`'s result type is
+`setElementAt`'s value type. `get`, `getOr` and Curl's `get` are then ordinary routines.
+`SortedMap` gets `elementAt` giving the value (panicking on a missing key, as `Map`'s
+`m[k]` does), which fixes the read of #229.
+
 ### #227 After the next release: `System`'s file directives declared `directive[unit]`
 
 compiler · request · reported 2026-12-17, while declaring the compiler's directives in `System` (#224)
