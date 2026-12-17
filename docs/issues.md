@@ -1138,6 +1138,8 @@ Direction: errors at the declaration for the first two.
 Decided with the user, 2026-12-17: errors at the declaration for an exported union with a
 private variant, an exported routine giving (or taking) a private type, and `export` on a
 field of an unexported record.
+The user: a C record's fields stay always exported; a C struct's fields are all its
+layout, and a unit hides them by not exporting the record. §10.5 says so.
 
 ### #234 Two spellings of one thing
 
