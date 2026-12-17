@@ -1203,6 +1203,12 @@ table also lacks `wrapper`. Either remove them (nothing breaks, no seed cost; #2
 would drop its `{ end enum T }`), or make any `{ end <word> ... }` alone on a line that isn't a
 valid marker E0010.
 
+Decided with the user, 2026-12-17: removed. They came with the first draft, to give back
+a checked `end` for long blocks so that a line moved a level in or out is caught; but no
+code uses them, the AI-written code they were for included. Such a comment becomes an
+ordinary comment; E0010, the lexer's handling and §2.4 go, and #217's `{ end enum T }`
+with them.
+
 ### #236 Names that break §2.5
 
 library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
