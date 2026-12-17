@@ -2521,6 +2521,9 @@ procedure forIn(g: ref Em, s: ForIn)
     if t is TypeValueT(tv) then
         forEnum(g, s, tv)
         return
+    if t = stringT() then
+        forString(g, s)
+        return
     if not isList(t) then
         forIterator(g, s, t)
         return
@@ -2562,6 +2565,55 @@ procedure forIn(g: ref Em, s: ForIn)
     load(a, Rax, Rbp, disp: pos)
     incR(a, Rax)
     store(a, Rbp, disp: pos, src: Rax)
+    jmp(a, top)
+    label(a, fin)
+    releaseScopes(g, depth)
+    if g.bad then
+        return
+    removeLast(var g.f.scopes)
+
+{ `for c in s` over a string: its characters decoded in place, from a byte offset into
+  the string, as `next` of its `CharIter` gives them (SPEC §4.14) but without one or an
+  `Option` a character. The loop keeps the string as it was when the loop started in a
+  slot of its own block, so the body changing `s` changes nothing for the loop. An ASCII
+  character is read here; a longer one by `rt_next_char`. }
+procedure forString(g: ref Em, s: ForIn)
+    let a := g.a
+    let depth := length(g.f.scopes)
+    add(var g.f.scopes, [])
+    expr(g, s.iterable)
+    if g.bad then
+        return
+    let text := alloc(g)
+    let pos := alloc(g)
+    store(a, Rbp, disp: text, src: Rax)
+    own(g, text)
+    let v := local(g, s.vars[0].span)
+    storeImm(a, Rbp, disp: pos, value: 0)
+    let top := newLabel(a, "for")
+    let ascii := newLabel(a, "ascii")
+    let have := newLabel(a, "char")
+    let fin := newLabel(a, "rof")
+    label(a, top)
+    load(a, Rsi, Rbp, disp: pos)
+    load(a, Rdi, Rbp, disp: text)
+    cmpMem(a, Rsi, Rdi, disp: Len)
+    jcc(a, "ge", label: fin)
+    mov(a, Rcx, Rdi)
+    add(a, Rcx, Rsi)
+    load8(a, Rax, Rcx, disp: BytesAt)
+    cmpImm(a, Rax, value: $80)
+    jcc(a, "b", label: ascii)
+    call(a, runtime(g, "rt_next_char"))
+    jmp(a, have)
+    label(a, ascii)
+    incR(a, Rsi)
+    label(a, have)
+    store(a, Rbp, disp: pos, src: Rsi)
+    store(a, Rbp, disp: v, src: Rax)
+    loop(g, s.body, fin, cont: top)
+    if g.bad then
+        return
     jmp(a, top)
     label(a, fin)
     releaseScopes(g, depth)
@@ -7026,6 +7078,7 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_str_from": rtStrFrom(g)
         "rt_utf8_len": rtUtf8Len(g)
         "rt_decode_utf8": rtDecodeUtf8(g)
+        "rt_next_char": rtNextChar(g)
         "rt_from_cstring": rtFromCString(g)
         "rt_from_bytes": rtFromBytes(g)
         "rt_concat": rtConcat(g)
@@ -8976,6 +9029,47 @@ procedure rtDecodeUtf8(g: ref Em)
     load8(a, Rcx, Rsi, disp: BytesAt)
     and32Imm(a, Rcx, value: $3F)
     orR(a, Rax, Rcx)
+    decR(a, Rdx)
+    jcc(a, "ne", label: more)
+    label(a, done)
+    ret(a)
+
+{ rax := the code point at byte offset rsi of the string rdi, as `rt_decode_utf8` reads
+  it, and rsi := the offset after it. Changes rcx, rdx and r8. }
+procedure rtNextChar(g: ref Em)
+    let a := g.a
+    let l := labels(a, "nc", 4)
+    let two := l[0]
+    let three := l[1]
+    let more := l[2]
+    let done := l[3]
+    mov(a, Rcx, Rdi)
+    add(a, Rcx, Rsi)
+    load8(a, Rax, Rcx, disp: BytesAt)
+    incR(a, Rsi)
+    cmpImm(a, Rax, value: $80)
+    jcc(a, "b", label: done)
+    movImm(a, Rdx, value: 1)  { continuation bytes }
+    cmpImm(a, Rax, value: $E0)
+    jcc(a, "b", label: two)
+    incR(a, Rdx)
+    cmpImm(a, Rax, value: $F0)
+    jcc(a, "b", label: three)
+    incR(a, Rdx)
+    and32Imm(a, Rax, value: $07)
+    jmp(a, more)
+    label(a, three)
+    and32Imm(a, Rax, value: $0F)
+    jmp(a, more)
+    label(a, two)
+    and32Imm(a, Rax, value: $1F)
+    label(a, more)
+    shlImm(a, Rax, n: 6)
+    incR(a, Rcx)
+    incR(a, Rsi)
+    load8(a, R8, Rcx, disp: BytesAt)
+    and32Imm(a, R8, value: $3F)
+    orR(a, Rax, R8)
     decR(a, Rdx)
     jcc(a, "ne", label: more)
     label(a, done)

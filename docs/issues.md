@@ -908,6 +908,8 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
+## Closed
+
 ### #212 `for c in s` allocates for every character
 
 compiler · speed · reported 2026-12-17, from writing `Unicode.displayWidth` (#209)
@@ -918,8 +920,7 @@ measurement where 8 to 28 are possible. `Unicode.displayWidth` and its cluster w
 read the bytes from `toCString(s)` instead, which makes them `unsafe`. Asked for: a
 `for` over a `String` decoded in place, without an iterator or an `Option`, so that
 `displayWidth` can go back to an ordinary loop.
-
-## Closed
+Done 2026-12-17: Emit compiles `for c in s` over a String as a loop over its bytes (`forString`): an offset into the string and its own reference to it, an ASCII character read inline and a longer one decoded by `rt_next_char`, with no iterator or `Option`, in debug and release builds alike. Counting the characters of 50 MB of text went from 25 to 3.3 ns a character for ASCII and from 31 to 7.5 for mixed text. `Unicode.displayWidth` and its cluster walk are ordinary `for` loops again and no longer `unsafe`, as fast as before or faster (8.9 ns a character for ASCII, 30 for mixed, from 9.4 and 34). The case is build.string-loops.
 
 ### #211 A unit that wraps a C library is named after it
 

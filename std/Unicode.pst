@@ -23,7 +23,7 @@ unit Unicode
   characters, tab and line breaks among them, count 0 columns: a terminal moves its cursor
   on them rather than drawing, so a caller that shows them expands or replaces them first. }
 
-uses C, Strings, UnicodeData, UnicodeWidths
+uses Strings, UnicodeData, UnicodeWidths
 
 type
     { NFD takes characters apart into their canonical decompositions (`é` into `e` and
@@ -305,17 +305,6 @@ function breaksBefore(var b: Breaker, props: Integer): Boolean
     b.linker := conjunct = Linker or (conjunct = ConjunctExtend and b.linker)
     return boundary
 
-{ The code point whose UTF-8 bytes start at `p`, which are valid, as a `String`'s are. }
-unsafe function decodeAt(p: Ptr[Byte]): Integer
-    let first := Integer(deref(p))
-    if first < $80 then
-        return first
-    else if first < $E0 then
-        return ((first and $1F) shl 6) or (Integer(deref(p + 1)) and $3F)
-    else if first < $F0 then
-        return ((first and $0F) shl 12) or ((Integer(deref(p + 1)) and $3F) shl 6) or (Integer(deref(p + 2)) and $3F)
-    return ((first and $07) shl 18) or ((Integer(deref(p + 1)) and $3F) shl 12) or ((Integer(deref(p + 2)) and $3F) shl 6) or (Integer(deref(p + 3)) and $3F)
-
 { The number of bytes of `cp` in UTF-8. }
 function utf8Length(cp: Integer): Integer
     if cp < $80 then
@@ -326,18 +315,15 @@ function utf8Length(cp: Integer): Integer
         return 3
     return 4
 
-{ The grapheme clusters of `s`, in order. The text is read through its bytes, which is
-  faster than through its characters. }
-unsafe function clusters(s: String): List[Cluster]
-    let p := cast[Ptr[Byte]](toCString(s))
-    let size := byteLength(s)
+{ The grapheme clusters of `s`, in order. }
+function clusters(s: String): List[Cluster]
     var out: List[Cluster] := []
     var b := startBreaker()
     var start := 0
     var at := 0
     var width := 0
-    while at < size do
-        let cp := decodeAt(p + at)
+    for c in s do
+        let cp := Integer(c)
         let props := propertiesOf(cp)
         if breaksBefore(var b, props) then
             if at > start then
@@ -353,21 +339,16 @@ unsafe function clusters(s: String): List[Cluster]
         add(var out, Cluster(start: start, stop: at, width: width))
     return out
 
-{ The number of terminal columns `s` takes. It is `unsafe` only because it reads the
-  text's bytes in place, through `toCString(s)`: going through its characters would
-  cost an allocation a character (#212). }
-export unsafe function displayWidth(s: String): Integer
-    let p := cast[Ptr[Byte]](toCString(s))
-    let size := byteLength(s)
+{ The number of terminal columns `s` takes. }
+export function displayWidth(s: String): Integer
     var b := startBreaker()
     var total := 0
     var width := 0
-    var at := 0
-    while at < size do
-        let first := Integer(deref(p + at))
+    for c in s do
+        let cp := Integer(c)
         { printable ASCII, the most of most text, is a cluster of one column of its own
           unless a prepended character is before it (GB9b) }
-        if first >= $20 and first < $7F and b.previous <> BreakClass.Prepend then
+        if cp >= $20 and cp < $7F and b.previous <> BreakClass.Prepend then
             total := total + width
             width := 1
             b.started := true
@@ -376,9 +357,7 @@ export unsafe function displayWidth(s: String): Integer
             b.pictographic := false
             b.pictographicJoiner := false
             b.linker := false
-            inc(var at)
             continue
-        let cp := decodeAt(p + at)
         let props := propertiesOf(cp)
         if breaksBefore(var b, props) then
             total := total + width
@@ -387,7 +366,6 @@ export unsafe function displayWidth(s: String): Integer
             width := 2
         if (props and 3) > width then
             width := props and 3
-        at := at + utf8Length(cp)
     return total + width
 
 { The grapheme clusters of `s`, as text: what the cursor moves over and Backspace
