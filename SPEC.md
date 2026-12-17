@@ -1104,16 +1104,19 @@ call them attributes.
 ```pascal
 { The JSON key of a field; tools/Reflect reads it. }
 export directive[field] jsonKey(key: String)
-export directive[field, parameter] range(low, high: Integer)
+{ A route of the web server; the generator of its routing table reads it. }
+export directive[routine] get(path: String)
+{ The query parameter a routine's parameter comes from; the same generator reads it. }
+export directive[parameter] query(name: String)
 
 type
     reflect export Order = record
         jsonKey("order_id") export id: Integer
-        range(1, 100) export count: Integer := 1
+        jsonKey("item_count") export count: Integer := 1
 
 get("/orders/{id}")
 deprecated("use findOrder")
-export function order(range(1, 10) limit: Integer): Result[Order, String]
+export function order(query("max") limit: Integer): Result[Order, String]
 ```
 
 - **Declaration:** `directive[kinds] name(params)`, lowerCamel, exported as any
@@ -1130,10 +1133,10 @@ export function order(range(1, 10) limit: Integer): Result[Order, String]
   arguments, a directive twice on one declaration, or one where its kinds don't
   allow it is `E0816`.
 - **Names:** directives are a namespace of their own: where a directive stands only
-  directives are looked up, in the unit, then those that used units export, then the
-  compiler's (`deprecated`). A directive `range` and a function `range` don't clash.
-  When two used units export one of the same name, write it with its unit (`E0510`). An
-  directive can't have a keyword's name.
+  directives are looked up, in the unit, then those that used units export, `System`'s
+  among them. A directive `get` and a function `get` don't clash. When two used units
+  export one of the same name, write it with its unit (`E0510`). A directive can't have
+  a keyword's name.
 - **Where:** on a unit or program (before `unit` or `program`), a type (and so a union
   variant, at its record), a field, an enum member (`(Small, deprecated Medium,
   Large)`), a constant, a routine or operator routine, a trait's routine, a parameter,
@@ -1150,21 +1153,29 @@ export function order(range(1, 10) limit: Integer): Result[Order, String]
   line each with their directives.
 - **For other languages' habits,** `@get("/x")` (Java, Kotlin, Python) and
   `[Get("/x")]` (C#, Delphi) are `E0814`, with a fix to `get("/x")`.
-- **Meaning:** none by itself; nothing runs in the compiler (§17). The compiler reads
-  `deprecated(message := "")`: a use of what it is on, from another file, is warning
-  `W0804` with the message; `linkStatic(libraries: List[String])` before `program`,
-  which links those C libraries into the executable, and `runPath(paths: List[String])`,
-  where the executable looks for them first (§10.1); `generated` before `program`
-  or `unit` says a program wrote the file, so the formatter leaves it alone (§15.3):
-  a generator writes it at the top of what it writes (the library `PasthonSource`'s
-  `generatedHeader` does, §14.1); and `embed(path: String)` on a
-  constant gives it a file's contents (§5.1). Tools read the rest: `pst ast` and `pst index` show each
+- **The compiler's directives** are declared in `System` (§3.5), as any directive is,
+  each with a doc comment that says what it does: `deprecated(message: String := "")`,
+  `linkStatic(libraries: List[String])`, `runPath(paths: List[String])`, `generated`
+  and `embed(path: String)`. The compiler knows each by that declaration, not by its
+  name: no other unit may declare a directive of one of their names (`E0113`), and none
+  is kept in the compiler alone.
+- **Meaning:** a directive does nothing by itself, and nothing runs in the compiler
+  (§17): tools, generators and the program read them. The compiler reads only
+  `System`'s, and what they mean is in its build output, a constant's value and its
+  warnings, never in the types a caller sees. `deprecated` on a type, field, enum
+  member, constant or routine makes a use of it from another file warning `W0804`, with
+  the message; `linkStatic` before `program` links those C libraries into the
+  executable, and `runPath` there names where the executable looks for them first
+  (§10.1); `generated` before `program` or `unit` says a program wrote the file, so the
+  formatter leaves it alone (§15.3): a generator writes it at the top of what it writes
+  (the library `PasthonSource`'s `generatedHeader` does, §14.1); and `embed` on a
+  constant gives it a file's contents (§5.1). `pst ast` and `pst index` show each
   declaration's directives, with their unit and each argument's parameter, type and
   text, `pst query directive NAME [PATH] [-r]` lists the declarations that have one, and
   the MCP server's `pst_symbols` takes `directive` for the same. In the editor, hover
   shows a directive's declaration and doc comment, completion offers the directives
-  outside routine bodies, and references and rename include them. A directive's doc
-  comment says what reads it.
+  outside routine bodies, and go to definition, references and rename include them. A
+  directive's doc comment says what reads it.
 - **Formatting (§15.3):** directives stay on the declaration's line while it fits;
   in a routine the parameter list is broken first, one per line, and only when the
   line up to `(` is still too long do the directives go one per line above it, except
@@ -2828,6 +2839,7 @@ already has a lexical error are not reported.
 | `E0110` | unqualified name ambiguous between used units (fix: qualify) |
 | `E0111` | `This` outside a trait |
 | `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, the directory doesn't exist, or `X` is already loaded from elsewhere |
+| `E0113` | a directive declared with the name of one of System's, the compiler's directives (`deprecated`, `linkStatic`, `runPath`, `generated`, `embed`; §5.3) |
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |

@@ -1034,16 +1034,6 @@ for: `pst test` runs a test program with `PST` set to its own path. Neither `Env
 `Processes.run` can set a variable yet, so this needs one of them to (`Env`'s
 `setVariable`, or an `environment` for `run`, which programs want too).
 
-### #219 After the next release: `UnicodeData` marked `generated`
-
-tooling · request · reported 2026-12-17, while writing `PasthonSource` (#216)
-
-`tools/UnicodeTables.pst` leaves the `generated` directive out of `std/UnicodeData.pst`
-only: the v0.11 seed doesn't know the directive (E0100), and the compiler reads
-`UnicodeData` through `Strings`. Once a release that knows `generated` is the seed, the
-tool writes it there too, as it does for `UnicodeWidths`, and the comment in the tool
-saying why goes.
-
 ### #220 A name from outside that is a keyword
 
 library · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
@@ -1109,21 +1099,6 @@ record constants made at compile time, in read-only data as strings are, so that
 enum's field can be a `List[String]` or a `Rgb` record, and a directive can take a list
 (`linkStatic(["z"])` does, as its one special case) or a record.
 
-### #224 The compiler's directives declared in `System`
-
-language · request · reported 2026-12-17, by the user, from a study of what could be directives
-
-`deprecated`, `linkStatic`, `runPath`, `generated` and `embed` are a name list in
-`compiler/Resolve.pst` (`builtinDirective`), their parameters written out by hand in
-`Typecheck.pst`, and their effects found by matching the bare name in Emit, Fmt and
-Typecheck. Only `deprecated` has hover and completion (a string in `Lsp.pst`); `pst index`
-doesn't list them; and a unit's own directive of one of these names is found first while
-the compiler still does the built-in thing. Decided (the user): they are declared in
-`std/System.pst` like any directive, each with a doc comment, the compiler knows them by
-that declaration, their names can't be declared again, and no directive is ever again
-kept in the compiler alone. Maybe #219 can then close at once: the v0.11 seed would see
-`generated` as an ordinary directive of `System`.
-
 ### #225 `pst index` reports keyword modifiers
 
 tooling · request · reported 2026-12-17, by the user, from a study of what could be directives
@@ -1152,7 +1127,46 @@ saying the shape the operator needs (the user); outside the record's unit the na
 free. To settle while writing: the steps for the seed (std keeps `operator` until a release that doesn't
 need it, so the compiler accepts the word and ignores it meanwhile, then reports it).
 
+### #227 After the next release: `System`'s file directives declared `directive[unit]`
+
+compiler · request · reported 2026-12-17, while declaring the compiler's directives in `System` (#224)
+
+`linkStatic`, `runPath` and `generated` go on a unit or program only, but `System`
+declares them without kinds: the parser took `type` and `test` as kinds and not the
+keyword `unit`, and the v0.11 seed, which reads this checkout's `System`, still doesn't
+(E0040). So `checkDirectives` in `Typecheck.pst` adds `unit` to their kinds by hand.
+The parser takes `unit` since #224; once a release with that is the seed, `System`
+declares the three `directive[unit]`, that line in `Typecheck.pst` goes, and so does
+the sentence about it in `System`'s comment.
+
 ## Closed
+
+### #219 After the next release: `UnicodeData` marked `generated`
+
+tooling · request · reported 2026-12-17, while writing `PasthonSource` (#216)
+
+`tools/UnicodeTables.pst` leaves the `generated` directive out of `std/UnicodeData.pst`
+only: the v0.11 seed doesn't know the directive (E0100), and the compiler reads
+`UnicodeData` through `Strings`. Once a release that knows `generated` is the seed, the
+tool writes it there too, as it does for `UnicodeWidths`, and the comment in the tool
+saying why goes.
+Done 2026-12-17: with `generated` declared in `System` (#224) the v0.11 seed reads it as an ordinary directive, so the tool writes it into `UnicodeData.pst` too; the bootstrap with the seed builds.
+
+### #224 The compiler's directives declared in `System`
+
+language · request · reported 2026-12-17, by the user, from a study of what could be directives
+
+`deprecated`, `linkStatic`, `runPath`, `generated` and `embed` are a name list in
+`compiler/Resolve.pst` (`builtinDirective`), their parameters written out by hand in
+`Typecheck.pst`, and their effects found by matching the bare name in Emit, Fmt and
+Typecheck. Only `deprecated` has hover and completion (a string in `Lsp.pst`); `pst index`
+doesn't list them; and a unit's own directive of one of these names is found first while
+the compiler still does the built-in thing. Decided (the user): they are declared in
+`std/System.pst` like any directive, each with a doc comment, the compiler knows them by
+that declaration, their names can't be declared again, and no directive is ever again
+kept in the compiler alone. Maybe #219 can then close at once: the v0.11 seed would see
+`generated` as an ordinary directive of `System`.
+Done 2026-12-17: `std/System.pst` declares `deprecated`, `linkStatic`, `runPath`, `generated` and `embed` with doc comments; the compiler knows them by those symbols (`isSystemDirective`, `directiveIs` in `Resolve.pst`; `pst fmt`, which reads one file alone, by `generated` or `System.generated`), and `builtinDirective`, the hand-written parameters and Lsp's `deprecated` string are gone. A directive of one of their names elsewhere is `E0113`. SPEC §5.3 says so, with a new meaning paragraph and an example without `range`. The three that go on a unit only wait for `directive[unit]` in the seed: #227.
 
 ### #216 A library for programs that write Pasthon
 

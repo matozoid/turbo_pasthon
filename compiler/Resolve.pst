@@ -57,9 +57,8 @@ type
         export index: ref SymbolIndex
         export diagnostics: List[Diagnostic]
         nextSymbol: Integer
-        { The directives the compiler knows without a declaration: `deprecated`, `linkStatic`,
-          `generated`, `embed`. }
-        export builtinDirectives: Map[String, ref Symbol] := [:]
+        { System's directives by name: the compiler's, which it gives a meaning (SPEC §5.3). }
+        export systemDirectives: Map[String, ref Symbol] := [:]
         nextUnit: Integer
 
     export Resolved = record
@@ -1270,6 +1269,8 @@ procedure declaration(c: ref Checker, u: ref Unit, d: Decl)
                     )
                 None:
                     u.directives[a.name.name] := sym
+                    if u.std and u.name = "System" then
+                        c.systemDirectives[a.name.name] := sym
 
 { A new symbol for a declaration in `u`, entered in the index. }
 function declare(
@@ -1470,6 +1471,7 @@ procedure resolveDecl(r: ref Resolver, d: Decl)
             stmts(r, t.body.stmts)
             endCtx(r)
         DirectiveDecl(a):
+            systemName(r, a)
             for p in a.params do
                 paramTypes(r, p)
 
@@ -1496,7 +1498,7 @@ function onlyDirective(r: ref Resolver, unitName: String, name: String): Boolean
         return false
     if length(lookup(r, name).symbols) > 0 then
         return false
-    if directiveIn(r, r.cur, name).isSome() or builtinDirective(r, name).isSome() then
+    if directiveIn(r, r.cur, name).isSome() then
         return true
     for u in usedUnits(r.cur) do
         if directiveIn(r, u, name).isSome() then
@@ -1563,20 +1565,33 @@ function directiveIn(r: ref Resolver, u: ref Unit, name: String): Option[ref Sym
         return Some(s)
     return None
 
-{ A compiler-provided directive (SPEC §5.3): `deprecated`, `linkStatic` and `runPath` on
-  a program, `generated` on a file, and `embed` on a constant. }
-function builtinDirective(r: ref Resolver, name: String): Option[ref Symbol]
-    if not (name in ["deprecated", "linkStatic", "runPath", "generated", "embed"]) then
-        return None
-    if get(r.c.builtinDirectives, name) is Some(s) then
-        return Some(s)
-    let s := newSymbol(r.c, Kind.DirectiveSym, name, span: None, file: "", unitName: "System")
-    s.exported := true
-    r.c.builtinDirectives[name] := s
-    return Some(s)
+{ Whether `s` is System's directive `name`: one the compiler gives a meaning (SPEC §5.3). }
+export function isSystemDirective(c: ref Checker, s: ref Symbol, name: String): Boolean
+    if get(c.systemDirectives, name) is Some(d) then
+        return d = s
+    return false
+
+{ Whether the directive `d`, written in `file`, is System's directive `name`. }
+export function directiveIs(c: ref Checker, file: String, d: Directive, name: String): Boolean
+    if lookup(c.index, file, d.name.span) is Some(found) and length(found.targets) = 1 then
+        return isSystemDirective(c, found.targets[0], name: name)
+    return false
+
+{ E0113 for a directive declared outside System with the name of one of System's: those
+  are the compiler's, and a second of the name would look like it does what they do. }
+procedure systemName(r: ref Resolver, a: DirectiveDecl)
+    if r.cur.std and r.cur.name = "System" then
+        return
+    if a.name.name in r.c.systemDirectives then
+        fail(
+            r,
+            "E0113",
+            a.name.span,
+            message: "'{a.name.name}' is a directive of System, which the compiler reads; give this one another name",
+        )
 
 { Resolves directives in their own namespace: the unit's, then those its used units
-  export, then the compiler's; `Unit.name` in that unit only. Their arguments resolve
+  export (System's among them); `Unit.name` in that unit only. Their arguments resolve
   as expressions. }
 procedure directives(r: ref Resolver, list: List[Directive], owner: Option[Ident] := None)
     for a in list do
@@ -1597,8 +1612,6 @@ procedure directives(r: ref Resolver, list: List[Directive], owner: Option[Ident
                     for u in usedUnits(r.cur) do
                         if directiveIn(r, u, a.name.name) is Some(s) then
                             add(var found, s)
-                    if length(found) = 0 and builtinDirective(r, a.name.name) is Some(s) then
-                        add(var found, s)
         if length(found) = 0 then
             fail(r, "E0100", a.name.span, message: "unknown directive '{a.name.name}'")
         else if length(found) > 1 then
@@ -1613,7 +1626,7 @@ procedure directives(r: ref Resolver, list: List[Directive], owner: Option[Ident
             )
         else
             note(r, a.name.span, found)
-            if found[0].file = "" and found[0].name = "deprecated" and owner is Some(o) then
+            if isSystemDirective(r.c, found[0], name: "deprecated") and owner is Some(o) then
                 deprecate(r, o, a)
         for arg in a.args do
             expr(r, arg.value)
