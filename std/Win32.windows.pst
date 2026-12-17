@@ -238,6 +238,13 @@ external "kernel32.dll"
         info: Ptr[ConsoleScreenBufferInfo],
     ): CInt name "GetConsoleScreenBufferInfo"
     export function closeHandle(handle: Pointer): CInt name "CloseHandle"
+    function writeConsoleW(
+        handle: Pointer,
+        buf: Ptr[UInt16],
+        count: CUInt,
+        written: Ptr[CUInt],
+        reserved: Pointer,
+    ): CInt name "WriteConsoleW"
     function createFileW(
         name: Ptr[UInt16],
         access: CUInt,
@@ -294,6 +301,41 @@ export unsafe function lastErrorMessage(): String
 export unsafe function isConsole(h: Pointer): Boolean
     var mode := CUInt(0)
     return getConsoleMode(h, addr(var mode)) <> 0
+
+{ Writes the `count` bytes of UTF-8 at `text` to console screen buffer `h`, as UTF-16
+  (`WriteConsoleW`), as the runtime writes `IO`'s text to a console: in the console's
+  output code page the bytes would show as other characters. Invalid UTF-8 shows as
+  U+FFFD. False if Windows refused, with its error in `GetLastError`. }
+export unsafe function writeConsoleText(h: Pointer, text: Pointer, count: Integer): Boolean
+    if count = 0 then
+        return true
+    let none := cast[Ptr[UInt16]](0)
+    let units := multiByteToWideChar(
+        CpUtf8,
+        flags: 0,
+        text: cast[CString](text),
+        count: CInt(count),
+        wide: none,
+        size: 0,
+    )
+    if units = 0 then
+        return false
+    let wide := cast[Ptr[UInt16]](malloc(CSize(2 * Integer(units))))
+    _ := multiByteToWideChar(CpUtf8, flags: 0, text: cast[CString](text), count: CInt(count), wide: wide, size: units)
+    var done := 0
+    var ok := true
+    while ok and done < Integer(units) do
+        var wrote := CUInt(0)
+        ok := writeConsoleW(
+            h,
+            wide + done,
+            count: CUInt(Integer(units) - done),
+            written: addr(var wrote),
+            reserved: cast[Pointer](0),
+        ) <> 0
+        done := done + Integer(wrote)
+    free(cast[Pointer](wide))
+    return ok
 
 { The size of the window of console screen buffer `h`; `None` if `h` isn't one. }
 export unsafe function windowSizeOf(h: Pointer): Option[WindowSize]

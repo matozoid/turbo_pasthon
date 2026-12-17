@@ -7,7 +7,7 @@ out=$1
 mkdir -p "$out"
 here=$(dirname "$0")
 cases=$here/../cases/build.windows
-for p in Hello Ext Divide Deep Std Child Proc FilesTest Clocks Zones Wait; do
+for p in Hello Ext Divide Deep Std Child Proc FilesTest Bytes Clocks Zones Wait; do
     build/pst build "$cases/$p.pst" --target windows -o "$out/$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
 done
 # What only Windows itself runs as it should (Wine doesn't): its own programs here.

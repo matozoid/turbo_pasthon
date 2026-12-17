@@ -917,28 +917,6 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #213 Bytes from standard input and to standard output
-
-library · request · reported 2026-12-17, by the user, while porting widgetlink
-
-`IO` reads standard input only as text (`readln`, `read(count)`), and writes only text.
-A program that is given or gives binary data through a pipe has no portable way to
-do it: a `protoc` plugin (#142) reads a protobuf `CodeGeneratorRequest` on stdin and
-writes the response on stdout, and the same goes for a filter of images or archives.
-
-On Linux it works through the device files, which isn't portable (Windows has none):
-
-```pascal
-if open(path("/dev/stdin")) is Ok(f) and readAllBytes(f) is Ok(bytes) then
-    ...
-if create(path("/dev/stdout")) is Ok(out) then
-    _ := writeBytes(out, bytes)
-```
-
-Asked for: standard input, output and error as `ref File` values (`stdin()`, `stdout()`,
-`stderr()` in `Files`?), so that `readAllBytes`, `read` and `writeBytes` work on them
-too. Text written through `IO` and bytes written through `Files` must stay in order.
-
 ### #214 `Gtk`: widgets at fixed places
 
 library · request · reported 2026-12-17, by the user, while porting widgetlink
@@ -982,6 +960,36 @@ sources, writing a file through `pst fmt` or only checking that it is up to date
 `pst index`'s JSON read into typed records; the three tools rewritten on it.
 
 ## Closed
+
+### #213 Bytes from standard input and to standard output
+
+library · request · reported 2026-12-17, by the user, while porting widgetlink
+
+`IO` reads standard input only as text (`readln`, `read(count)`), and writes only text.
+A program that is given or gives binary data through a pipe has no portable way to
+do it: a `protoc` plugin (#142) reads a protobuf `CodeGeneratorRequest` on stdin and
+writes the response on stdout, and the same goes for a filter of images or archives.
+
+On Linux it works through the device files, which isn't portable (Windows has none):
+
+```pascal
+if open(path("/dev/stdin")) is Ok(f) and readAllBytes(f) is Ok(bytes) then
+    ...
+if create(path("/dev/stdout")) is Ok(out) then
+    _ := writeBytes(out, bytes)
+```
+
+Asked for: standard input, output and error as `ref File` values (`stdin()`, `stdout()`,
+`stderr()` in `Files`?), so that `readAllBytes`, `read` and `writeBytes` work on them
+too. Text written through `IO` and bytes written through `Files` must stay in order.
+
+Done 2026-12-17: `stdin()`, `stdout()` and `stderr()` in `Files` give a `ref File` on
+descriptors 0, 1 and 2 (on Windows `GetStdHandle`'s handles), so `read`, `readAllBytes`,
+`writeBytes` and the rest work on them; dropping one doesn't close it, `close` does.
+`IO` doesn't buffer, so its text and `Files`' bytes stay in order. On Windows bytes to
+a pipe or file pass as they are; to a console they are taken for UTF-8 and written as
+UTF-16, as `IO`'s text is. Case io.bytes, and the same program in build.windows and
+tests/windows.
 
 ### #212 `for c in s` allocates for every character
 

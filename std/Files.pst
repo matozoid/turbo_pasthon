@@ -6,9 +6,12 @@ unit Files
 uses C, Strings, LibC, Time, Paths
 
 type
-    { An open file. Closed automatically when the last reference goes away. }
+    { An open file. Closed automatically when the last reference goes away, unless it is
+      standard input, output or error. }
     export File = record
         fd: Integer
+        { Standard input, output or error, which only `close` closes. }
+        standard: Boolean
 
     { What a directory entry is. `fileInfo` doesn't follow a symbolic link: it says what
       the link is. }
@@ -43,7 +46,7 @@ const
     CloseOnExec = $80000
 
 procedure destroy(var f: File)
-    if f.fd >= 0 then
+    if f.fd >= 0 and not f.standard then
         _ := cClose(CInt(f.fd))
 
 { The message for C's `errno`. }
@@ -54,7 +57,24 @@ unsafe function openWith(path: Path, flags: Integer, mode: Integer): Result[ref 
     let fd := cOpen(toCString(toString(path)), CInt(flags + CloseOnExec), CInt(mode))
     if fd < 0 then
         return Err("{path}: {lastError()}")
-    return Ok(new(File(fd: Integer(fd))))
+    return Ok(new(File(fd: Integer(fd), standard: false)))
+
+{ Standard input, file descriptor 0, to read bytes from with `read`, `readAllBytes` or
+  `readRaw`. Dropping it doesn't close it; `close` does. `IO`'s `readln` and `read` read it
+  unbuffered too, so they can take turns. }
+export function stdin(): ref File
+    return new(File(fd: 0, standard: true))
+
+{ Standard output, file descriptor 1, to write bytes to with `write`, `writeBytes`,
+  `writeAll` or `writeRaw`. Dropping it doesn't close it; `close` does. `IO` doesn't
+  buffer what it writes, so its text and these bytes come out in the order they were
+  written. }
+export function stdout(): ref File
+    return new(File(fd: 1, standard: true))
+
+{ Standard error, file descriptor 2, as `stdout` is standard output. }
+export function stderr(): ref File
+    return new(File(fd: 2, standard: true))
 
 { Opens the file at `path` for reading. }
 export function open(path: Path): Result[ref File, String]
