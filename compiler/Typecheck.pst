@@ -216,6 +216,8 @@ type
         { A member's enum. }
         export enumSym: Option[ref Symbol] := None
         why: String := ""
+        { Not known because it reads a field of the enum it is a value of. }
+        own: Boolean := false
 
     { Everything shared between the units: declared types, signatures, constants. }
     export Env = record
@@ -2041,9 +2043,10 @@ function enumFieldType(tc: ref TC, t: Type): Boolean
     return false
 
 { Checks the fields of enum `sym` and its members' values (SPEC §4.3): each field's
-  type and default, and for each member a value for every field without a default,
-  given once, by name (or without it when the enum has one field), and known when the
-  program is compiled without reading the enum's own fields (E0822). }
+  type (E0824) and default, and for each member a value for every field without a
+  default, given once, by name (or without it when the enum has one field) (E0512, as
+  for a record), not `var` (E0522), and known when the program is compiled (E0817)
+  without reading the enum's own fields (E0825). }
 procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumType)
     var i := 0
     while i < length(info.fields) and i < length(et.fields) do
@@ -2052,7 +2055,7 @@ procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumTy
             fail(
                 tc,
                 typeSpan(et.fields[i].declType),
-                "E0822",
+                "E0824",
                 "an enum's field is a number, Boolean, Char, String or an enum, not {show(f.ty)}",
             )
         else if f.default is Some(x) then
@@ -2084,17 +2087,17 @@ procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumTy
                         fail(
                             tc,
                             a.span,
-                            "E0822",
+                            "E0512",
                             "a member names the fields it gives, 'code: 5'; only the value of an enum's one field may be given without its name",
                         )
                         _ := value(tc, a.value, noType())
                         continue
                     k := 0
             if given[k] then
-                fail(tc, a.span, "E0822", "'{member.name}' gives '{info.fields[k].name}' twice")
+                fail(tc, a.span, "E0512", "'{member.name}' gives '{info.fields[k].name}' twice")
             given[k] := true
             if a.isVar then
-                fail(tc, a.span, "E0822", "a member's values are values, not 'var'")
+                fail(tc, a.span, "E0522", "a member's values are values, not 'var'; remove 'var'")
             if not hasError(check(tc, a.value, info.fields[k].ty)) and enumFieldType(tc, info.fields[k].ty) then
                 fixedOrFail(tc, a.value, sym)
         for j := 0 to length(info.fields) - 1 do
@@ -2102,16 +2105,16 @@ procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumTy
                 fail(
                     tc,
                     member.span,
-                    "E0822",
+                    "E0512",
                     "'{member.name}' needs a value for '{info.fields[j].name}', which has no default: '{member.name}({info.fields[j].name}: ...)'",
                 )
 
-{ E0822 if `e`, a value of a field of enum `home`, isn't known when the program is
-  compiled. }
+{ E0817 if `e`, a value of a field of enum `home`, isn't known when the program is
+  compiled, E0825 if it reads a field of `home`. }
 procedure fixedOrFail(tc: ref TC, e: Expr, home: ref Symbol)
     let v := fixedOf(tc.env, e, tc.file, home: home.id)
     if v.kind = "" then
-        fail(tc, exprSpan(e), "E0822", v.why)
+        fail(tc, exprSpan(e), if v.own then "E0825" else "E0817", v.why)
 
 { The field of an enum that the name at `span` in `file` reads, if it reads one. }
 export function enumField(env: ref Env, file: String, span: Span): Option[ref Symbol]
@@ -2194,7 +2197,9 @@ function fixedSym(env: ref Env, span: Span, file: String, home: Integer): Fixed
 function memberField(env: ref Env, m: Fixed, name: String, home: Integer): Fixed
     if m.enumSym is Some(o) then
         if o.id = home then
-            return unknownFixed("'{name}' is a field of {o.name} itself: a member's values can't read the enum's own fields; write the value, or name another member ('{o.name}.Other')")
+            var own := unknownFixed("'{name}' is a field of {o.name} itself: a member's values can't read the enum's own fields; write the value, or name another member ('{o.name}.Other')")
+            own.own := true
+            return own
         for f in decl(env, o).fields do
             if f.name = name and f.sym is Some(fs) then
                 let values := fieldValues(env, o, field: fs)

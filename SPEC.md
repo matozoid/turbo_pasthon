@@ -608,10 +608,12 @@ type
 - A trait that requires a field (§4.10) is satisfied by an enum that has it, where the
   field is visible, as by a record.
 - A second name for a member is a constant: `const Obsolete = Status.Error`.
-- An enum written with `enum` has at least one field and one member; one without fields
-  is written `(A, B)`. These errors, a missing, repeated or unnamed value, a field of
-  another type and a value not known when the program is compiled are `E0822`; a value
-  of the wrong type is `E0300`, a name that is no field `E0320`.
+- An enum written with `enum` has at least one field (`E0822`; one without fields is
+  written `(A, B)`) and one member (`E0823`). A field of another type is `E0824`. A
+  missing, repeated or unnamed value is `E0512`, as for a record built (§4.4), and `var`
+  on one `E0522`; a value of the wrong type is `E0300`, a name that is no field `E0320`.
+  A value not known when the program is compiled is `E0817`, as a directive's argument
+  is (§5.3), and one that reads its own enum's fields `E0825`.
 - The block may end with the end marker `{ end enum Status }` (§2.4).
 
 ### 4.4 Records
@@ -3022,7 +3024,7 @@ The codes are in groups, each a table below, and in order within it.
 | `E0051` | `operator` before `function` or `procedure`, which once marked an operator routine: a routine is one by its name and the record it takes (fix: remove the word; §4.4) |
 
 The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0801`, `E0803`, `E0804`,
-`E0805`, `E0822` and `E0903` where they are purely syntactic.
+`E0805`, `E0822`, `E0823` and `E0903` where they are purely syntactic.
 
 Recovery: an error skips the rest of its line and any block indented under it, leaving an
 error node, so one mistake gives one diagnostic. Syntax errors on a logical line that
@@ -3089,10 +3091,10 @@ already has a lexical error are not reported.
 | `E0507` | `return`, `try`, or a `break`/`continue` of an outer loop in a deferred statement (§7.8) |
 | `E0510` | ambiguous overloaded call |
 | `E0511` | no overload of a routine takes the arguments (the candidates are listed) |
-| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, a name it doesn't have, one given twice, a field not named; and `cast[T](x)` or a conversion `T(x)` without exactly one value |
+| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record or an enum member (§4.3): too many, one missing, a name it doesn't have, one given twice, a field not named; and `cast[T](x)` or a conversion `T(x)` without exactly one value |
 | `E0520` | dot call of a routine whose first parameter is `var` (fix: `f(var a, ...)`) |
 | `E0521` | argument for a `var` parameter not marked `var` (fix: add `var`) |
-| `E0522` | `var` on an argument whose parameter isn't `var` |
+| `E0522` | `var` on an argument whose parameter isn't `var`, or on an enum member's value (§4.3) |
 | `E0523` | two `var` arguments of one call overlap (§6.3) |
 | `E0524` | `try` inside a `var` argument (§6.3) |
 | `E0525` | value argument reading a place that a later argument changes as a `var` argument of a nested call (§6.3) |
@@ -3126,12 +3128,15 @@ Directives, constants, enums and platform files.
 | `E0814` | directive written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
 | `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
 | `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
-| `E0817` | directive argument not known when the program is compiled: not a literal, an enum member or such a constant (§5.3) |
+| `E0817` | a value not known when the program is compiled where one must be: a directive's argument (§5.3) or an enum member's value (§4.3) that isn't a literal, an enum member, such a constant, another enum's field or arithmetic on these |
 | `E0818` | a library in `linkStatic` that no used unit declares in an `external` block (§10.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
 | `E0820` | an `embed` constant whose file can't be read, or isn't UTF-8 for a `String` (§5.1) |
 | `E0821` | the platform files of a unit export something otherwise: a name only one has, a routine with another signature, a type with another exported part, a constant of another type; only an exported external routine or C record may be missing, from a file for targets its block names no library for (§3.5) |
-| `E0822` | an enum written with `enum ... of` (§4.3) without fields (write `(A, B)`) or without members; a field of a type other than a number, `Boolean`, `Char`, `String` or an enum; a member without a value for a field that has no default, or giving one twice, or without its name when the enum has more than one field; a value not known when the program is compiled, or one that reads the enum's own fields |
+| `E0822` | an enum written with `enum ... of` (§4.3) without fields (write `(A, B)`) |
+| `E0823` | an enum written with `enum ... of` (§4.3) without members |
+| `E0824` | an enum's field of a type other than a number, `Boolean`, `Char`, `String` or an enum (§4.3) |
+| `E0825` | an enum member's value that reads a field of its own enum (§4.3) |
 | `E0830` | a library in `linkStatic` that nothing the program calls is in (fix: take it out; §10.1) |
 | `E0831` | an `embed` constant of a type other than `String` or `List[Byte]` (§5.1) |
 | `E0832` | a constant without a value and without `embed` (§5.1) |
