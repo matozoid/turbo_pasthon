@@ -1251,6 +1251,11 @@ Decided with the user, 2026-12-17, point by point:
   `rescale`, `wrap`, `format`). `Strings.repeated` stays (`repeat` is a keyword).
   Overloads differing only by `var` are E0510 now; should a copy and a change in place ever
   share a verb, the call's `var` could choose between them (not needed yet).
+- Abbreviations written out: `Dir` → `Directory` (`listDirectory`, `makeDirectory`,
+  `isDirectory`, `homeDirectory`, …), `Iter` → `Iterator` in type names, `Millis`/`Nanos`
+  → `Milliseconds`/`Nanoseconds`, `wsRecv` → `wsReceive`, `queryParams` →
+  `queryParameters`, `writeErr` → `writeError`, argument names `sub`, `pred`, `ext` →
+  `part`, `predicate`, `extension`. Kept: `stdin`/`stdout`/`stderr`, `FileInfo`, `Ptr[T]`.
 
 ### #237 The `pst` command's surface
 
