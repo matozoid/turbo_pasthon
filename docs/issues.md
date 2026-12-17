@@ -918,8 +918,11 @@ named after that C library. So `Regex` becomes `Pcre2`, `Intl` `Icu`, `Html` `Gu
 `Markdown` `Md4c`, `TagSoup` `LibXml2`, `Exif` `Gexiv2`, `Archive` `LibArchive` (in
 `lib/libarchive`) and `Secret` `LibSecret` (in `lib/libsecret`): the project's name,
 written as a unit name as `Glib` and `Sqlite` are. The other way round, a directory
-whose units are written in Pasthon is named after its unit: `lib/utf8proc` becomes
-`lib/textwidth`, `lib/qrencode` `lib/qrcode`. Breaking; the ports adapt.
+whose units are written in Pasthon is named after its unit: `lib/qrencode` becomes
+`lib/qrcode`. `TextWidth` wraps no C library either, so by the user's decision it went to
+std's `Unicode` rather than to `lib/textwidth`, and lib/utf8proc is gone; its tables
+are std's `UnicodeWidths`, written with `UnicodeData` by tools/UnicodeTables.pst.
+Breaking; the ports adapt.
 
 ## Closed
 

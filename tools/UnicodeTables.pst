@@ -1,23 +1,50 @@
 program UnicodeTables
 
-{ Writes std/UnicodeData.pst, the tables `Strings`' case mapping and `Unicode`'s
-  normalization read, from the Unicode Character Database: `UnicodeData.txt`,
-  `SpecialCasing.txt`, `PropList.txt` and `WordBreakProperty.txt` in the directory given.
+{ Writes std's Unicode tables from the Unicode Character Database, in the layout it is
+  published in:
 
-      pst run tools/UnicodeTables.pst -- UCD-DIRECTORY [VERSION] > std/UnicodeData.pst
+      pst run tools/UnicodeTables.pst -- UCD-DIRECTORY [OUT-DIRECTORY]
+
+  - `UnicodeData.pst`, the tables `Strings`' case mapping and `Unicode`'s normalization
+    read;
+  - `UnicodeWidths.pst`, the table `Unicode`'s `displayWidth` and `graphemes` measure
+    text by.
+
+  They go to OUT-DIRECTORY, by default `std` in the current directory, the repository's
+  when the tool is run from its root. Both name the version of the database, the one
+  the first line of `DerivedCoreProperties.txt` names; a file that names another stops
+  the tool. It reads, in UCD-DIRECTORY:
+
+  - `UnicodeData.txt`: General_Category, Canonical_Combining_Class, the decompositions
+    and the simple case mappings;
+  - `SpecialCasing.txt`: the case mappings to more than one character;
+  - `PropList.txt`: Other_Lowercase and Other_Uppercase;
+  - `DerivedCoreProperties.txt`: Indic_Conjunct_Break;
+  - `EastAsianWidth.txt`: East_Asian_Width (UAX #11);
+  - `auxiliary/WordBreakProperty.txt`: MidLetter, MidNumLet and Single_Quote;
+  - `auxiliary/GraphemeBreakProperty.txt`: Grapheme_Cluster_Break (UAX #29);
+  - `emoji/emoji-data.txt`: Extended_Pictographic (UTS #51).
 
   The composition exclusions (`CompositionExclusions.txt`) are written out below, as
   the standard lists them: the scripts whose decomposed forms are the preferred ones, and
   the characters added after Unicode 3.0 that decompose. Singletons and decompositions
-  that start with a non-starter are excluded by rule, from `UnicodeData.txt`. }
+  that start with a non-starter are excluded by rule, from `UnicodeData.txt`.
+
+  In `UnicodeWidths.pst` each code point has one byte: bits 0 and 1 are its columns,
+  bits 2 to 5 its class for the grapheme cluster rules, bits 6 and 7 its
+  Indic_Conjunct_Break of Linker (1) or Extend (2). The bytes are cut into blocks of 128
+  code points, a block that repeats is written once, and a list gives each 128 code
+  points their block, a run of one block as `block*count`. }
 
 uses IO, Strings, Paths, Files, Env
 
 type
     Ucd = record
-        { General_Category, Canonical_Combining_Class, the decomposition as written and
-          whether it is a compatibility one, and the simple case mappings, by code point }
-        category: Map[Integer, String]
+        version: String
+        { General_Category, by code point: two letters, "Cn" where not assigned }
+        category: List[String]
+        { Canonical_Combining_Class, the decomposition as written and whether it is a
+          compatibility one, and the simple case mappings, by code point }
         combining: Map[Integer, Integer]
         decomposition: Map[Integer, List[Integer]]
         compat: Set[Integer]
@@ -28,6 +55,13 @@ type
         specialUpper: Map[Integer, List[Integer]]
         { the code points with a property of PropList or WordBreakProperty }
         props: Map[String, Set[Integer]]
+        { East_Asian_Width, by code point: "N" where not listed }
+        eastAsian: List[String]
+        { the grapheme cluster class, by code point: its place in `Classes` }
+        class: List[Integer]
+        { Indic_Conjunct_Break, by code point: 0 None, 1 Linker, 2 Extend, 3 Consonant }
+        conjunct: List[Integer]
+        pictographic: List[Boolean]
 
 const
     { CompositionExclusions.txt: script-specific and post-composition-version }
@@ -38,6 +72,16 @@ const
         [$0FB9, $0FB9], [$FB1D, $FB1D], [$FB1F, $FB1F], [$FB2A, $FB36], [$FB38, $FB3C], [$FB3E, $FB3E], [$FB40, $FB41],
         [$FB43, $FB44], [$FB46, $FB4E], [$2ADC, $2ADC], [$1D15E, $1D164], [$1D1BB, $1D1C0],
     ]
+    { The classes, in the order of `BreakClass` in `UnicodeWidths`: Grapheme_Cluster_Break,
+      with Other split into Extended_Pictographic, InCB=Consonant and the rest. }
+    Classes = [
+        "Other", "CR", "LF", "Control", "Extend", "ZWJ", "Regional_Indicator", "Prepend", "SpacingMark", "L", "V", "T",
+        "LV", "LVT", "Pictographic", "Consonant",
+    ]
+    { a block is 2 to the power `BlockBits` code points }
+    BlockBits = 7
+    BlockSize = 128
+    CodePoints = $110000
 
 function hex(s: String): Integer
     return parseInteger(trim(s), base: 16).get()
@@ -59,12 +103,16 @@ function fields(line: String): List[String]
         add(var out, trim(f))
     return out
 
-{ The code points of a range field, `0041` or `0041..005A`. }
+{ The first and last code points of a range field, `0041` or `0041..005A`. }
 function range(s: String): List[Integer]
     let ends := split(s, separator: "..")
     let first := hex(ends[0])
     let last := if length(ends) > 1 then hex(ends[1]) else first
     return [first, last]
+
+unsafe procedure fail(message: String)
+    writelnErr(message)
+    halt(1)
 
 unsafe function textOf(file: Path): String
     case open(file) of
@@ -73,15 +121,35 @@ unsafe function textOf(file: Path): String
                 Ok(text):
                     return text
                 Err(e):
-                    writelnErr("{file}: {e}")
+                    fail("{file}: {e}")
         Err(e):
-            writelnErr("{file}: {e}")
-    halt(1)
+            fail("{file}: {e}")
     return ""
+
+{ The lines of `name` in `dir`. A file whose first line names it with a version, as
+  `# EastAsianWidth-18.0.0.txt`, must name `u.version`; the first to name one sets it. }
+unsafe function linesOf(var u: Ucd, dir: Path, name: String): List[String]
+    let all := lines(textOf(resolved(dir, rest: name)))
+    let base := Paths.name(path(name))
+    let stem := slice(base, 0, stop: byteLength(base) - byteLength(".txt"))
+    if length(all) > 0 and startsWith(all[0], prefix: "# {stem}-") and endsWith(all[0], suffix: ".txt") then
+        let version := slice(all[0], byteLength("# {stem}-"), stop: byteLength(all[0]) - byteLength(".txt"))
+        if u.version = "" then
+            u.version := version
+        else if version <> u.version then
+            fail("{name} is of Unicode {version}, DerivedCoreProperties.txt of {u.version}")
+    return all
+
+function classOf(name: String): Integer
+    for i := 0 to length(Classes) - 1 do
+        if Classes[i] = name then
+            return i
+    return -1
 
 unsafe function load(dir: Path): Ucd
     var u := Ucd(
-        category: [:],
+        version: "",
+        category: [],
         combining: [:],
         decomposition: [:],
         compat: [],
@@ -90,19 +158,41 @@ unsafe function load(dir: Path): Ucd
         specialLower: [:],
         specialUpper: [:],
         props: [:],
+        eastAsian: [],
+        class: [],
+        conjunct: [],
+        pictographic: [],
     )
+    for i := 1 to CodePoints do
+        add(var u.category, "Cn")
+        add(var u.eastAsian, "N")
+        add(var u.class, 0)
+        add(var u.conjunct, 0)
+        add(var u.pictographic, false)
+    for line in linesOf(var u, dir, name: "DerivedCoreProperties.txt") do
+        let f := fields(line)
+        if length(f) >= 3 and f[1] = "InCB" then
+            let value := case f[2] of
+                "Linker": 1
+                "Extend": 2
+                "Consonant": 3
+                else: 0
+            let r := range(f[0])
+            for cp := r[0] to r[1] do
+                u.conjunct[cp] := value
+    if u.version = "" then
+        fail("DerivedCoreProperties.txt names no version on its first line")
     var first := 0
-    for line in lines(textOf(resolved(dir, rest: "UnicodeData.txt"))) do
+    for line in linesOf(var u, dir, name: "UnicodeData.txt") do
         let f := split(line, separator: ";")
         if length(f) < 15 then
             continue
         let cp := hex(f[0])
-        u.category[cp] := f[2]
         { a range is given by its first and last code points: CJK ideographs, Hangul
-          syllables, Tangut; its letters count, its private use and surrogates don't }
-        if endsWith(f[1], suffix: ", Last>") and startsWith(f[2], prefix: "L") then
-            for c := first + 1 to cp - 1 do
-                u.category[c] := f[2]
+          syllables, Tangut, private use, surrogates }
+        let start := if endsWith(f[1], suffix: ", Last>") then first else cp
+        for c := start to cp do
+            u.category[c] := f[2]
         first := cp
         if f[3] <> "0" then
             u.combining[cp] := parseInteger(f[3]).get()
@@ -116,7 +206,7 @@ unsafe function load(dir: Path): Ucd
             u.upper[cp] := hex(f[12])
         if f[13] <> "" then
             u.lower[cp] := hex(f[13])
-    for line in lines(textOf(resolved(dir, rest: "SpecialCasing.txt"))) do
+    for line in linesOf(var u, dir, name: "SpecialCasing.txt") do
         let f := fields(line)
         { code; lower; title; upper; and a condition, which only some have }
         if length(f) < 4 or (length(f) > 4 and f[4] <> "") then
@@ -126,8 +216,8 @@ unsafe function load(dir: Path): Ucd
             u.specialLower[cp] := hexList(f[1])
         if hexList(f[3]) <> [cp] then
             u.specialUpper[cp] := hexList(f[3])
-    for file in ["PropList.txt", "WordBreakProperty.txt"] do
-        for line in lines(textOf(resolved(dir, rest: file))) do
+    for file in ["PropList.txt", "auxiliary/WordBreakProperty.txt"] do
+        for line in linesOf(var u, dir, name: file) do
             let f := fields(line)
             if length(f) < 2 then
                 continue
@@ -136,6 +226,27 @@ unsafe function load(dir: Path): Ucd
             for cp := r[0] to r[1] do
                 add(var set, cp)
             u.props[f[1]] := set
+    for line in linesOf(var u, dir, name: "EastAsianWidth.txt") do
+        let f := fields(line)
+        if length(f) >= 2 then
+            let r := range(f[0])
+            for cp := r[0] to r[1] do
+                u.eastAsian[cp] := f[1]
+    for line in linesOf(var u, dir, name: "auxiliary/GraphemeBreakProperty.txt") do
+        let f := fields(line)
+        if length(f) >= 2 then
+            let class := classOf(f[1])
+            if class < 0 then
+                fail("unknown Grapheme_Cluster_Break {f[1]}")
+            let r := range(f[0])
+            for cp := r[0] to r[1] do
+                u.class[cp] := class
+    for line in linesOf(var u, dir, name: "emoji/emoji-data.txt") do
+        let f := fields(line)
+        if length(f) >= 2 and f[1] = "Extended_Pictographic" then
+            let r := range(f[0])
+            for cp := r[0] to r[1] do
+                u.pictographic[cp] := true
     return u
 
 function has(u: Ucd, prop: String, cp: Integer): Boolean
@@ -147,24 +258,24 @@ function has(u: Ucd, prop: String, cp: Integer): Boolean
 
 { Whether `cp` is Cased (Unicode §3.13, D135). }
 function isCased(u: Ucd, cp: Integer): Boolean
-    let gc := getOr(get(u.category, cp), default: "Cn")
+    let gc := u.category[cp]
     return gc = "Lu" or gc = "Ll" or gc = "Lt" or has(u, "Other_Lowercase", cp) or has(u, "Other_Uppercase", cp)
 
 { Whether `cp` is Uppercase: Lu and Other_Uppercase (DerivedCoreProperties). }
 function isUppercase(u: Ucd, cp: Integer): Boolean
-    return getOr(get(u.category, cp), default: "Cn") = "Lu" or has(u, "Other_Uppercase", cp)
+    return u.category[cp] = "Lu" or has(u, "Other_Uppercase", cp)
 
 { Whether `cp` is Lowercase: Ll and Other_Lowercase (DerivedCoreProperties). }
 function isLowercase(u: Ucd, cp: Integer): Boolean
-    return getOr(get(u.category, cp), default: "Cn") = "Ll" or has(u, "Other_Lowercase", cp)
+    return u.category[cp] = "Ll" or has(u, "Other_Lowercase", cp)
 
 { Whether `cp` is a letter: General_Category L (Lu, Ll, Lt, Lm, Lo). }
 function isLetter(u: Ucd, cp: Integer): Boolean
-    return startsWith(getOr(get(u.category, cp), default: "Cn"), prefix: "L")
+    return startsWith(u.category[cp], prefix: "L")
 
 { Whether `cp` is Case_Ignorable (Unicode §3.13, D136). }
 function isCaseIgnorable(u: Ucd, cp: Integer): Boolean
-    let gc := getOr(get(u.category, cp), default: "Cn")
+    let gc := u.category[cp]
     if gc = "Mn" or gc = "Me" or gc = "Cf" or gc = "Lm" or gc = "Sk" then
         return true
     return has(u, "MidLetter", cp) or has(u, "MidNumLet", cp) or has(u, "Single_Quote", cp)
@@ -195,12 +306,12 @@ function codes(cps: List[Integer]): String
         add(var parts, hexText(c))
     return join(parts, separator: ".")
 
-{ The entries as the lines of a text block: as many to a line as fit. }
-function block(entries: List[String]): String
+{ The entries as lines indented by 8: as many to a line as fit in `width` columns. }
+function block(entries: List[String], width: Integer): String
     var out: List[String] := []
     var line := ""
     for e in entries do
-        if line <> "" and byteLength(line) + 1 + byteLength(e) > 84 then
+        if line <> "" and 8 + byteLength(line) + 1 + byteLength(e) > width then
             add(var out, "        {line}")
             line := ""
         line := if line = "" then e else "{line} {e}"
@@ -212,8 +323,8 @@ function block(entries: List[String]): String
 function ranges(u: Ucd, holds: function(Ucd, Integer): Boolean): List[String]
     var out: List[String] := []
     var start := -1
-    for cp := 0 to $110000 do
-        let inside := cp < $110000 and holds(u, cp)
+    for cp := 0 to CodePoints do
+        let inside := cp < CodePoints and holds(u, cp)
         if inside and start < 0 then
             start := cp
         else if not inside and start >= 0 then
@@ -225,20 +336,10 @@ function ranges(u: Ucd, holds: function(Ucd, Integer): Boolean): List[String]
     return out
 
 function constant(name, doc: String, entries: List[String]): String
-    return "    \{ {doc} }\n    export {name} = \"\"\"\n{block(entries)}\n        \"\"\"\n"
+    return "    \{ {doc} }\n    export {name} = \"\"\"\n{block(entries, width: 92)}\n        \"\"\"\n"
 
-unsafe procedure main()
-    let a := args()
-    if length(a) < 1 then
-        writelnErr("usage: pst run tools/UnicodeTables.pst -- UCD-DIRECTORY [VERSION] > std/UnicodeData.pst")
-        halt(2)
-    let u := load(path(a[0]))
-    let version := if length(a) > 1 then a[1] else "18.0"
-    var cps: List[Integer] := []
-    for cp, _ in u.category do
-        add(var cps, cp)
-    sort(var cps)
-
+{ The text of std/UnicodeData.pst. }
+function unicodeData(u: Ucd): String
     var lower: List[String] := []
     var upper: List[String] := []
     var specialLower: List[String] := []
@@ -247,7 +348,9 @@ unsafe procedure main()
     var canonical: List[String] := []
     var compat: List[String] := []
     var compose: List[String] := []
-    for cp in cps do
+    for cp := 0 to CodePoints - 1 do
+        if u.category[cp] = "Cn" then
+            continue
         if get(u.lower, cp) is Some(m) then
             add(var lower, "{hexText(cp)}={hexText(m)}")
         if get(u.upper, cp) is Some(m) then
@@ -273,17 +376,17 @@ unsafe procedure main()
     add(var out, "unit UnicodeData\n")
     add(
         var out,
-        "\{ The tables of the Unicode Character Database {version} that `Strings`' case mapping and",
+        "\{ The tables of the Unicode Character Database {u.version} that `Strings`' case mapping",
     )
     add(
         var out,
-        "  `Unicode`'s normalization read, written by tools/UnicodeTables.pst: don't edit them",
+        "  and `Unicode`'s normalization read, written by tools/UnicodeTables.pst: don't edit",
     )
     add(
         var out,
-        "  here. Code points are in hexadecimal; an entry is `code=value`, a sequence of code",
+        "  them here. Code points are in hexadecimal; an entry is `code=value`, a sequence of",
     )
-    add(var out, "  points has `.` between them, and a range is `first-last`. }\n")
+    add(var out, "  code points has `.` between them, and a range is `first-last`. }\n")
     add(var out, "const")
     add(var out, constant("SimpleLower", "Simple_Lowercase_Mapping (UnicodeData.txt)", lower))
     add(var out, constant("SimpleUpper", "Simple_Uppercase_Mapping (UnicodeData.txt)", upper))
@@ -322,6 +425,113 @@ unsafe procedure main()
         "the primary composites: `first.second=composite`",
         compose,
     ))
-    write(join(out, separator: "\n"))
+    return join(out, separator: "\n")
+
+{ The columns of `cp`: by its East_Asian_Width where that is Wide or Fullwidth (2) or
+  Ambiguous, Narrow or Halfwidth (1); a neutral character by its General_Category,
+  marks, controls, format characters, line and paragraph separators and surrogates none
+  and the rest 1. Nonspacing marks never take a column, the soft hyphen is drawn as a
+  hyphen and the line and paragraph separators start a line, and a regional indicator
+  is half a flag, drawn two columns wide on its own too. }
+function width(u: Ucd, cp: Integer): Integer
+    let gc := u.category[cp]
+    let ea := u.eastAsian[cp]
+    if gc = "Mn" or cp = $2028 or cp = $2029 then
+        return 0
+    if cp = $AD or u.class[cp] = classOf("Regional_Indicator") then
+        return if cp = $AD then 1 else 2
+    if ea = "W" or ea = "F" then
+        return 2
+    if ea = "A" or ea = "Na" or ea = "H" then
+        return 1
+    if gc in ["Me", "Mc", "Cc", "Cf", "Zl", "Zp", "Cs"] then
+        return 0
+    return 1
+
+{ The byte of `cp`; halts when the properties don't fit it. }
+unsafe function entry(u: Ucd, cp: Integer): Integer
+    var class := u.class[cp]
+    let conjunct := u.conjunct[cp]
+    if u.pictographic[cp] or conjunct = 3 then
+        if class <> 0 or (u.pictographic[cp] and conjunct = 3) then
+            fail(
+                "{hexText(cp)}: Extended_Pictographic or InCB=Consonant, and Grapheme_Cluster_Break {Classes[class]}",
+            )
+        class := if conjunct = 3 then classOf("Consonant") else classOf("Pictographic")
+    let flag := if conjunct = 3 then 0 else conjunct
+    return width(u, cp) + class * 4 + flag * 64
+
+{ The text of std/UnicodeWidths.pst. }
+unsafe function unicodeWidths(u: Ucd): String
+    var blocks: Map[String, Integer] := [:]
+    var bytes: List[String] := []
+    var index: List[Integer] := []
+    var start := 0
+    while start < CodePoints do
+        var text := ""
+        for cp := start to start + BlockSize - 1 do
+            text := "{text}{hexText(entry(u, cp), digits: 2)}"
+        if not (text in blocks) then
+            blocks[text] := length(blocks)
+            add(var bytes, text)
+        add(var index, blocks[text])
+        start := start + BlockSize
+
+    var out: List[String] := []
+    add(var out, "unit UnicodeWidths\n")
+    add(var out, "\{ The table `Unicode`'s `displayWidth` and `graphemes` measure text by, from the Unicode")
+    add(var out, "  Character Database {u.version}, written by tools/UnicodeTables.pst: don't edit it here.")
+    add(var out, "  Each code point has a byte: bits 0 and 1 its columns, bits 2 to 5 its `BreakClass`,")
+    add(var out, "  bits 6 and 7 its Indic_Conjunct_Break of Linker (1) or Extend (2). `Blocks` gives the")
+    add(var out, "  block of each {BlockSize} code points (2 to the power `BlockBits`), `n*count` for a run")
+    add(var out, "  of one, and `Bytes` the blocks, two hexadecimal digits a byte. }\n")
+    add(var out, "type")
+    add(var out, "    \{ Grapheme_Cluster_Break, with Other split into Extended_Pictographic,")
+    add(var out, "      Indic_Conjunct_Break=Consonant and the rest }")
+    var names: List[String] := []
+    for c in Classes do
+        add(var names, "{replace(c, target: "_", replacement: "")},")
+    add(var out, "    export BreakClass = (\n{block(names, width: 120)}\n    )\n")
+    add(var out, "const")
+    add(var out, "    export UnicodeVersion = \"{u.version}\"")
+    add(var out, "    export BlockBits = {BlockBits}")
+    { a run of one block is written `block*count` }
+    var runs: List[String] := []
+    var at := 0
+    while at < length(index) do
+        var count := 1
+        while at + count < length(index) and index[at + count] = index[at] do
+            inc(var count)
+        add(var runs, if count = 1 then "{index[at]}" else "{index[at]}*{count}")
+        at := at + count
+    add(var out, "    export Blocks = \"\"\"\n{block(runs, width: 92)}\n        \"\"\"")
+    var rows: List[String] := []
+    for b in bytes do
+        for row := 0 to byteLength(b) div 64 - 1 do
+            add(var rows, "        {slice(b, row * 64, stop: row * 64 + 64)}")
+    add(var out, "    export Bytes = \"\"\"\n{join(rows, separator: "\n")}\n        \"\"\"\n")
+    return join(out, separator: "\n")
+
+unsafe procedure save(file: Path, text: String)
+    case create(file) of
+        Ok(f):
+            if writeAll(f, text) is Err(e) then
+                fail("{file}: {e}")
+            if close(f) is Err(e) then
+                fail("{file}: {e}")
+        Err(e):
+            fail("{file}: {e}")
+
+unsafe procedure main()
+    let a := args()
+    if length(a) < 1 or length(a) > 2 then
+        writelnErr("usage: pst run tools/UnicodeTables.pst -- UCD-DIRECTORY [OUT-DIRECTORY]")
+        halt(2)
+    let out := if length(a) > 1 then path(a[1]) else path("std")
+    if not isDir(out) then
+        fail("{out} is no directory")
+    let u := load(path(a[0]))
+    save(resolved(out, rest: "UnicodeData.pst"), text: unicodeData(u))
+    save(resolved(out, rest: "UnicodeWidths.pst"), text: unicodeWidths(u))
 
 main()
