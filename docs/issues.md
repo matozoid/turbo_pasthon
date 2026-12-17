@@ -1363,6 +1363,11 @@ No subrange is declared in 239k lines; `BitSet` is used over enums and `Byte` on
 `Printable`, `BitSet` and `inc` rules. Wirth dropped them from Modula-2 to Oberon. Nothing
 breaks; no seed cost.
 
+Decided with the user, 2026-12-17: subranges go (with their run-time check and their
+rows in the `Ordinal`, `Printable`, `BitSet` and `inc` rules; PasthonSource's
+`TypeKind.Subrange` and the index's `"subrange"` with them). Ranges in `BitSet` literals
+stay.
+
 ### #242 Two loop variables only for map entries
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
