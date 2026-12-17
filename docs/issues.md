@@ -1185,6 +1185,8 @@ Decided with the user, 2026-12-17, point by point:
   a release of warnings (the compiler's own calls and the v0.12 seed). As in a trait,
   `this` names the value the routine is about; completion after `x.` offers fields and
   `this` routines. did may break (the user: no problem; 2,331 dot calls).
+- `inc`/`dec` and `x := x + 1` both stay, without a warning (`inc` also moves enums and
+  `Char`).
 
 ### #235 End markers: unused, and a misspelt one passes silently
 
