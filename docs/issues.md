@@ -908,6 +908,8 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
+## Closed
+
 ### #209 `TextWidth` written in Pasthon
 
 library · request · reported 2026-12-17, from the Beeldvangst port
@@ -917,8 +919,7 @@ library · request · reported 2026-12-17, from the Beeldvangst port
 mostly tables is written in Pasthon: display width by UAX #11 (East Asian Width) and
 emoji presentation, grapheme clusters by UAX #29, from the Unicode Character Database
 with a generator in tools/, as std's `UnicodeData.pst` is made. Same API.
-
-## Closed
+Done 2026-12-17: `TextWidth` is written in Pasthon, without utf8proc, so it works on every target and `pst check --target windows` of Display and Prompts gives no W0805. Its tables, from the Unicode 18.0 database, are in `TextWidthData` (written by tools/TextWidthTables.pst): a byte a code point in blocks of 128, a repeated block stored once. Widths by UAX #11 (Wide and Fullwidth 2; marks, controls and format characters 0, as before). Grapheme clusters by UAX #29 of 18.0 (GB9c and GB11 to GB13 too); all 853 lines of GraphemeBreakTest.txt pass. Compared with utf8proc (15.1) on the code points 15.1 assigns, the widths differ only where 18.0's East Asian Width changed from N to W: the Yijing trigrams, digrams and hexagrams, Tai Xuan Jing symbols and counting rods (188 code points, now 2). The clusters differ only by 18.0's data and rules: GB9c joins a linker and a consonant of the scripts InCB has added, with no consonant needed before the linker, and U+11A3A is a linker rather than Prepend. displayWidth is 8 ns a character on ASCII and 28 on mixed text, where utf8proc took 75. The directory keeps its name `lib/utf8proc`, so `uses` keeps working. SPEC §14.1; tests in `TextWidth`.
 
 ### #210 `QrCode` written in Pasthon
 

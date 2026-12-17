@@ -1,0 +1,246 @@
+program TextWidthTables
+
+{ Writes lib/utf8proc/TextWidthData.pst, the table `TextWidth` measures text by, from the
+  Unicode Character Database in the directory given:
+
+      pst run tools/TextWidthTables.pst -- UCD-DIRECTORY > lib/utf8proc/TextWidthData.pst
+
+  It reads `UnicodeData.txt` (General_Category), `EastAsianWidth.txt` (UAX #11),
+  `auxiliary/GraphemeBreakProperty.txt` (UAX #29's Grapheme_Cluster_Break),
+  `emoji/emoji-data.txt` (Extended_Pictographic, UTS #51) and `DerivedCoreProperties.txt`
+  (Indic_Conjunct_Break); the version is the one `EastAsianWidth.txt` names.
+
+  Each code point gets one byte: bits 0 and 1 are its columns, bits 2 to 5 its class for
+  the grapheme cluster rules, bits 6 and 7 its Indic_Conjunct_Break of Linker (1) or
+  Extend (2). The bytes are cut into blocks of 128 code points, a block that repeats is
+  written once, and a list gives each 128 code points their block, a run of one block as
+  `block*count`. }
+
+uses IO, Strings, Paths, Files, Env
+
+const
+    { The classes, in the order of `BreakClass` in the unit written: Grapheme_Cluster_Break,
+      with Other split into Extended_Pictographic, InCB=Consonant and the rest. }
+    Classes = [
+        "Other", "CR", "LF", "Control", "Extend", "ZWJ", "Regional_Indicator", "Prepend", "SpacingMark", "L", "V", "T",
+        "LV", "LVT", "Pictographic", "Consonant",
+    ]
+    { a block is 2 to the power `BlockBits` code points }
+    BlockBits = 7
+    BlockSize = 128
+    CodePoints = $110000
+
+type
+    Ucd = record
+        { General_Category, two letters, "Cn" where not assigned }
+        category: List[String]
+        { East_Asian_Width: "N" where not listed }
+        eastAsian: List[String]
+        { the class's place in `Classes` }
+        class: List[Integer]
+        { Indic_Conjunct_Break: 0 None, 1 Linker, 2 Extend, 3 Consonant }
+        conjunct: List[Integer]
+        pictographic: List[Boolean]
+        version: String
+
+function hex(s: String): Integer
+    return parseInteger(trim(s), base: 16).get()
+
+{ The fields of a data line, without its comment; [] for a comment or empty line. }
+function fields(line: String): List[String]
+    let text := if find(line, sub: "#") is Some(at) then slice(line, 0, stop: at) else line
+    if trim(text) = "" then
+        return []
+    var out: List[String] := []
+    for f in split(text, separator: ";") do
+        add(var out, trim(f))
+    return out
+
+{ The first and last code points of a range field, `0041` or `0041..005A`. }
+function range(s: String): List[Integer]
+    let ends := split(s, separator: "..")
+    let first := hex(ends[0])
+    let last := if length(ends) > 1 then hex(ends[1]) else first
+    return [first, last]
+
+unsafe function textOf(file: Path): String
+    case open(file) of
+        Ok(f):
+            case readAll(f) of
+                Ok(text):
+                    return text
+                Err(e):
+                    writelnErr("{file}: {e}")
+        Err(e):
+            writelnErr("{file}: {e}")
+    halt(1)
+    return ""
+
+function classOf(name: String): Integer
+    for i := 0 to length(Classes) - 1 do
+        if Classes[i] = name then
+            return i
+    return -1
+
+unsafe function load(dir: Path): Ucd
+    var u := Ucd(category: [], eastAsian: [], class: [], conjunct: [], pictographic: [], version: "")
+    for i := 1 to CodePoints do
+        add(var u.category, "Cn")
+        add(var u.eastAsian, "N")
+        add(var u.class, 0)
+        add(var u.conjunct, 0)
+        add(var u.pictographic, false)
+    var first := 0
+    for line in lines(textOf(resolved(dir, rest: "UnicodeData.txt"))) do
+        let f := split(line, separator: ";")
+        if length(f) < 15 then
+            continue
+        let cp := hex(f[0])
+        { a range is given by its first and last code points }
+        let start := if endsWith(f[1], suffix: ", Last>") then first else cp
+        for c := start to cp do
+            u.category[c] := f[2]
+        first := cp
+    let widths := textOf(resolved(dir, rest: "EastAsianWidth.txt"))
+    { the first line is `# EastAsianWidth-18.0.0.txt` }
+    let name := lines(widths)[0]
+    u.version := slice(name, find(name, sub: "-").get() + 1, stop: find(name, sub: ".txt").get())
+    for line in lines(widths) do
+        let f := fields(line)
+        if length(f) >= 2 then
+            let r := range(f[0])
+            for cp := r[0] to r[1] do
+                u.eastAsian[cp] := f[1]
+    for line in lines(textOf(resolved(dir, rest: "auxiliary/GraphemeBreakProperty.txt"))) do
+        let f := fields(line)
+        if length(f) >= 2 then
+            let class := classOf(f[1])
+            if class < 0 then
+                writelnErr("unknown Grapheme_Cluster_Break {f[1]}")
+                halt(1)
+            let r := range(f[0])
+            for cp := r[0] to r[1] do
+                u.class[cp] := class
+    for line in lines(textOf(resolved(dir, rest: "emoji/emoji-data.txt"))) do
+        let f := fields(line)
+        if length(f) >= 2 and f[1] = "Extended_Pictographic" then
+            let r := range(f[0])
+            for cp := r[0] to r[1] do
+                u.pictographic[cp] := true
+    for line in lines(textOf(resolved(dir, rest: "DerivedCoreProperties.txt"))) do
+        let f := fields(line)
+        if length(f) >= 3 and f[1] = "InCB" then
+            let value := case f[2] of
+                "Linker": 1
+                "Extend": 2
+                "Consonant": 3
+                else: 0
+            let r := range(f[0])
+            for cp := r[0] to r[1] do
+                u.conjunct[cp] := value
+    return u
+
+{ The columns of `cp`: by its East_Asian_Width where that is Wide or Fullwidth (2) or
+  Ambiguous, Narrow or Halfwidth (1); a neutral character by its General_Category,
+  marks, controls, format characters, line and paragraph separators and surrogates none
+  and the rest 1. Nonspacing marks never take a column, the soft hyphen is drawn as a
+  hyphen and the line and paragraph separators start a line, and a regional indicator
+  is half a flag, drawn two columns wide on its own too. }
+function width(u: Ucd, cp: Integer): Integer
+    let gc := u.category[cp]
+    let ea := u.eastAsian[cp]
+    if gc = "Mn" or cp = $2028 or cp = $2029 then
+        return 0
+    if cp = $AD or u.class[cp] = classOf("Regional_Indicator") then
+        return if cp = $AD then 1 else 2
+    if ea = "W" or ea = "F" then
+        return 2
+    if ea = "A" or ea = "Na" or ea = "H" then
+        return 1
+    if gc in ["Me", "Mc", "Cc", "Cf", "Zl", "Zp", "Cs"] then
+        return 0
+    return 1
+
+{ The byte of `cp`; halts when the properties don't fit it. }
+unsafe function entry(u: Ucd, cp: Integer): Integer
+    var class := u.class[cp]
+    let conjunct := u.conjunct[cp]
+    if u.pictographic[cp] or conjunct = 3 then
+        if class <> 0 or (u.pictographic[cp] and conjunct = 3) then
+            writelnErr(
+                "{hexText(cp)}: Extended_Pictographic or InCB=Consonant, and Grapheme_Cluster_Break {Classes[class]}",
+            )
+            halt(1)
+        class := if conjunct = 3 then classOf("Consonant") else classOf("Pictographic")
+    let flag := if conjunct = 3 then 0 else conjunct
+    return width(u, cp) + class * 4 + flag * 64
+
+{ The entries as lines indented by 8: as many to a line as fit in `width` columns. }
+function block(entries: List[String], width: Integer): String
+    var out: List[String] := []
+    var line := ""
+    for e in entries do
+        if line <> "" and 8 + byteLength(line) + 1 + byteLength(e) > width then
+            add(var out, "        {line}")
+            line := ""
+        line := if line = "" then e else "{line} {e}"
+    if line <> "" then
+        add(var out, "        {line}")
+    return join(out, separator: "\n")
+
+unsafe procedure main()
+    let a := args()
+    if length(a) < 1 then
+        writelnErr("usage: pst run tools/TextWidthTables.pst -- UCD-DIRECTORY > lib/utf8proc/TextWidthData.pst")
+        halt(2)
+    let u := load(path(a[0]))
+    var blocks: Map[String, Integer] := [:]
+    var bytes: List[String] := []
+    var index: List[Integer] := []
+    var start := 0
+    while start < CodePoints do
+        var text := ""
+        for cp := start to start + BlockSize - 1 do
+            text := "{text}{hexText(entry(u, cp), digits: 2)}"
+        if not (text in blocks) then
+            blocks[text] := length(blocks)
+            add(var bytes, text)
+        add(var index, blocks[text])
+        start := start + BlockSize
+
+    var out: List[String] := []
+    add(var out, "unit TextWidthData\n")
+    add(var out, "\{ The table `TextWidth` measures text by, from the Unicode Character Database")
+    add(var out, "  {u.version}, written by tools/TextWidthTables.pst: don't edit it here. Each code point")
+    add(var out, "  has a byte: bits 0 and 1 its columns, bits 2 to 5 its `BreakClass`, bits 6 and 7 its")
+    add(var out, "  Indic_Conjunct_Break of Linker (1) or Extend (2). `Blocks` gives the block of each")
+    add(var out, "  {BlockSize} code points (2 to the power `BlockBits`), `n*count` for a run of one, and")
+    add(var out, "  `Bytes` the blocks, two hexadecimal digits a byte. }\n")
+    add(var out, "type")
+    add(var out, "    \{ Grapheme_Cluster_Break, with Other split into Extended_Pictographic,")
+    add(var out, "      Indic_Conjunct_Break=Consonant and the rest }")
+    var names: List[String] := []
+    for c in Classes do
+        add(var names, "{replace(c, target: "_", replacement: "")},")
+    add(var out, "    export BreakClass = (\n{block(names, width: 120)}\n    )\n")
+    add(var out, "const")
+    add(var out, "    export UnicodeVersion = \"{u.version}\"")
+    add(var out, "    export BlockBits = {BlockBits}")
+    { a run of one block is written `block*count` }
+    var runs: List[String] := []
+    var at := 0
+    while at < length(index) do
+        var count := 1
+        while at + count < length(index) and index[at + count] = index[at] do
+            inc(var count)
+        add(var runs, if count = 1 then "{index[at]}" else "{index[at]}*{count}")
+        at := at + count
+    add(var out, "    export Blocks = \"\"\"\n{block(runs, width: 92)}\n        \"\"\"")
+    var rows: List[String] := []
+    for b in bytes do
+        for row := 0 to byteLength(b) div 64 - 1 do
+            add(var rows, "        {slice(b, row * 64, stop: row * 64 + 64)}")
+    add(var out, "    export Bytes = \"\"\"\n{join(rows, separator: "\n")}\n        \"\"\"")
+    writeln(join(out, separator: "\n"))
+
+main()
