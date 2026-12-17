@@ -1146,9 +1146,10 @@ ran it). The marker was meant to prevent mistakes; it makes one. And `toString`,
 `entries`, `next` and `destroy` are called by the language by name alone. The user:
 `operator` means a symbol (`<`, `=`, `+`), and `destroy` isn't one; drop the marker.
 Decided: a routine with an operator's name in the record's unit, with the shape §4.4
-gives that operator, is that operator, as the other names are. To settle while writing:
-what a routine with an operator's name but another shape is (an ordinary routine, or an
-error), and the steps for the seed (std keeps `operator` until a release that doesn't
+gives that operator, is that operator, as the other names are. A routine with an
+operator's name in the record's unit but another shape is an error at its declaration,
+saying the shape the operator needs (the user); outside the record's unit the names are
+free. To settle while writing: the steps for the seed (std keeps `operator` until a release that doesn't
 need it, so the compiler accepts the word and ignores it meanwhile, then reports it).
 
 ## Closed
