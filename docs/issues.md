@@ -453,6 +453,29 @@ to test against. The runtime wants `readDelimited`/`writeDelimited` for such str
 `protoc` 3.21.12 is installed here. Its package doesn't ship `plugin.proto`, only
 `descriptor.proto`.
 
+2026-12-17: the user gave #142 to the widgetlink session, and Pasthon provides what it
+needs. The first version is in the worktree `~/dev/turbo_pasthon-protobuf`, branch
+`protobuf`, `lib/protobuf/` (not committed yet):
+
+- `Protobuf`: the wire format (`readField`, the `...Of` readers per type, which check the
+  wire type, and the `write...Field` writers), packed fields both ways, unknown fields
+  kept (`writeField`), and `delimited`/`DelimitedReader` for length-prefixed messages on a
+  stream. 9 tests.
+- `ProtocPlugin`: `CodeGeneratorRequest`, `CodeGeneratorResponse` and the part of
+  `descriptor.proto` they need, written by hand, in the shape the generator writes. 3 tests.
+- `ProtocGenPasthon`: the plugin. Decided: protoc's plugin, not a parser of our own.
+  Mapping: a record per message, fields with presence as `Option`, `List`, `Map`, a
+  oneof as an `Option` of a union of wrappers, enums as enums with `number(e)` and a
+  lookup by number (until #217), keywords plus `Field` (#220), `unknownFields`
+  exported (#222). Not yet: groups, extensions, editions, `[default = ...]`, imports from
+  other directories.
+- `tests/`: three .proto files, their generated units, and bytes from `protoc --encode`
+  that the units read and write back byte for byte. 8 tests. Widgetlink's
+  `protocol.proto` also comes through protoc's `--decode` and `--encode` unchanged.
+
+Next: generating `ProtocPlugin` from `descriptor.proto` and `plugin.proto`, and Mvt on
+`Protobuf`. SPEC §14.1 needs its row.
+
 Found while porting widgetlink (2026-12-17): `Binary`'s `readVarInt`/`writeVarInt` are
 zigzag (`sint64`), while `int32`, `int64` and enum fields are plain two's-complement
 varints (a negative `int32` takes 10 bytes), and `Binary`'s `signed()`/`unsigned()` aren't
@@ -1032,6 +1055,71 @@ only: the v0.11 seed doesn't know the directive (E0100), and the compiler reads
 `UnicodeData` through `Strings`. Once a release that knows `generated` is the seed, the
 tool writes it there too, as it does for `UnicodeWidths`, and the comment in the tool
 saying why goes.
+
+### #220 A name from outside that is a keyword
+
+library · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
+
+A generator that turns another system's names into Pasthon's meets names that are
+keywords: a protobuf field or oneof called `type` (widgetlink's protocol has
+`oneof type`, and `descriptor.proto` has `FieldDescriptorProto.type`), and others called `unit`,
+`record`, `test`, `to` or `in`. Pasthon has no way to write a keyword as a name (Kotlin's
+backquotes, Rust's `r#type`, C#'s `@type`), so each generator picks its own other name.
+`PasthonSource.lowerCamel` leaves a keyword as it is (its comment says so), and
+`isKeyword` only tells. For JSON, a hand-written record renames the field and gives the key
+with `jsonKey("type")`. A generator has to make the name up itself.
+
+`protoc-gen-pasthon` adds `Field` for now: `type` becomes `typeField`, `unit`
+`unitField`. Asked for: one rule, in `PasthonSource`, that every generator uses (a
+`fieldName(word)` beside `lowerCamel`?), so that the same outside name comes out the same
+in protobuf, a JSON or XML schema, or a C binding. Or a way in the language to write a
+keyword as a name, if that is wanted for other reasons too.
+
+### #221 `while x is Some(v) do`
+
+language · request · reported 2026-12-17, by the user, while writing `Protobuf` (#142)
+
+`is` with a binding can be the condition of an `if`, not of a `while` (E0809). Taking items
+out of something until there are none is then a `while true` with a `break`:
+
+```pascal
+while true do
+    if nextMessage(var reader).get() is Some(message) then
+        handle(message)
+    else
+        break
+```
+
+Every reader of a stream writes this loop: `Protobuf.nextMessage` over a socket's bytes,
+a queue's `poll`, a tokenizer's next token. Asked for: `while e is V(v) do`, with the
+names of `and` chains as for `if` (§9.1), bound for the body and `e` evaluated again on
+every turn, as Swift's and Rust's `while let`.
+
+### #222 A record with a private field can't be made outside its unit, even with a default
+
+language · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
+
+A record with a private field can only be constructed in its own unit (E0330), even when
+that field has a default and the caller doesn't name it. A generated protobuf message
+keeps the fields it doesn't know in `unknownFields`, which only its own decode and encode
+should touch. Private, it makes `Drawing(title: "x")` impossible outside the unit, so
+`protoc-gen-pasthon` exports it, and any program can change it.
+
+Asked for: a constructor call outside the unit may leave private fields to their
+defaults (E0330 only when the record has a private field without a default). Or a field
+that other units can read but not set, if that is wanted elsewhere too.
+
+### #223 Lists and records as constants of enum fields and directive arguments
+
+language · request · reported 2026-12-17, by the user, while deciding #217
+
+An enum's fields (#217) and a directive's arguments (§5.3, E0817) take constants of the
+simple types only: numbers, `Boolean`, `Char`, `String` and enum members. A list or
+record constant is built the first time it is used (§5.1), which a table per field and
+a directive's argument, both read without running code, don't fit. Asked for: list and
+record constants made at compile time, in read-only data as strings are, so that an
+enum's field can be a `List[String]` or a `Rgb` record, and a directive can take a list
+(`linkStatic(["z"])` does, as its one special case) or a record.
 
 ## Closed
 
