@@ -1441,6 +1441,17 @@ in an `external "pst"` block, as the compiler's routines are (`export Int64`, `e
 List[T]`, `export Equatable = trait`, each with its doc comment): `external` means the
 compiler supplies it, for types as for routines, and only std may write it (E0106).
 
+Settled with the user, 2026-12-17:
+- In two steps, as v0.11 and v0.12 can't parse a type without a definition (E0903):
+  first the compiler learns the form and knows the built-ins by those declarations, in a
+  release (v0.13); then `System` and `C` declare them, and the compiler's name lists go
+  (`Resolve.pst`'s primitives, `SystemTraits`).
+- The five built-in traits are declared empty (`export Ordered = trait`), the rule by
+  which the compiler decides them (§4.10) in their doc comments; a routine in them would
+  read as the ordinary structural rule and be wrong for `Integer`.
+- `Integer`, `Real` and `Byte` stay aliases. A program's own `String` or `Done` already
+  shadows System's, and still does. SPEC §3.6 points to the declarations.
+
 ### #229 `SortedMap` can be assigned by index but not read by it
 
 library · bug · reported 2026-12-17, from the consistency study (an agent's review of the language)
