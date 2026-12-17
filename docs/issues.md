@@ -314,6 +314,10 @@ below is its own decision, with phase 1's code to judge it by:
   function without `this` (`Json.decode[Order](text)`); generic trait functions for a
   typed field visitor; per-instance generics.
 
+2026-12-17, from deciding #217: a JSON (or XML) name per enum member is a tag on the
+member, which `tools/Reflect` turns into its `case`; its enum codecs now write a member
+only by its Pasthon name.
+
 ### #95 Text in other encodings
 
 library · request · low priority · reported 2026-12-08
@@ -970,27 +974,13 @@ members stays exhaustive). Or no change, with the two functions as the way, writ
 #216's library for each generator to use. Which holds for `BitSet`, `for` over an enum and `inc`,
 when the numbers have gaps.
 
-**Proposal (2026-12-17), to discuss with the user before writing.** The user asked to
-look at Java's, Kotlin's and Scala's enums instead of numbers alone. What they have, and
-where it goes in Pasthon:
-
-- Java and Kotlin: each member carries constant fields set where it is declared
-  (`MERCURY(3.303e+23, 2.4397e6)`), plus methods, per-member bodies, `values()`,
-  `valueOf(name)`, `ordinal()`, `EnumSet`/`EnumMap`. Scala 3 adds enum cases that take
-  parameters, which make the enum an algebraic data type.
-- Pasthon already has: Scala's cases with parameters (a union of records); per-member
-  behaviour (a free function with an exhaustive `case`, §6.6, which also proves every
-  member handled); `values()` (`for m in Status`); `ordinal()` (`Integer(m)`);
-  `EnumSet` (`BitSet[Status]`); a member's name (`Printable`).
-- Missing: the constant fields, and finding a member by one of them. A number of its
-  own is then one such field, not a rule of its own.
-
-Proposed form:
+**Decided with the user (2026-12-17)**, after the proposal (a look at Java's, Kotlin's and
+Scala's enums) was reviewed and discussed point by point:
 
 ```pascal
 type
     Status = enum
-        unique code: Int32
+        export code: Int32
         label: String := ""
     of
         Legacy(code: -1, label: "legacy")
@@ -998,42 +988,40 @@ type
         Error(code: 5, label: "error")
 ```
 
-1. `enum` declares fields as a record does (types, defaults), then after `of` its
-   members, one a line, each giving its fields by name as a record is made (§4.4).
-   `(Red, Green, Blue)` stays: an enum without fields, as now.
-2. A field's value is a constant expression (§5): integers, reals, `Boolean`, `Char`,
-   `String`, members of other enums, and lists and records of those. No function
-   fields: a `case` over the members does that, and checks that each one is handled.
-3. A member is still its place. `Integer(m)`, `Status(n)` (panics `P0003` past the
-   members), `<`, `for`, `inc`/`dec`, `BitSet`, `=`, `hash` and `case` work as now, by
-   place. The fields sit in a table per field, in read-only data, indexed by place.
-4. `m.code` reads a field, `Status.Error.code` too (folded to a constant).
-5. A field marked `unique` gives the lookup: the values must differ (an error at the
-   declaration otherwise), and `Status(code: n)` gives `Option[Status]`, `None` for a
-   value no member has. That is the way to turn untrusted input into a member without a
-   panic. Members can't be made at run time, so `Status(code: ...)` can't mean making one.
-   A field that isn't `unique` has no lookup (an error at the call).
-6. A member by its name: `Status(name: "Error")` gives `Option[Status]` for every enum,
-   the reverse of printing one (`valueOf`; codecs, configuration, command lines).
-7. New errors: a field without a value and without a default, a value that isn't
-   constant, two members with the same `unique` value, a lookup by a field that isn't
-   `unique`.
+1. A member stays its place: `Integer(m)`, `Status(n)`, `<`, `for`, `inc`/`dec`,
+   `BitSet`, `=`, `hash` and `case` go by place, as now, and a member takes a byte. Each
+   field is a table indexed by place, in read-only data.
+2. `enum` is a reserved keyword (one parameter in `compiler/Resolve.pst` is renamed).
+   Fields come first, as record fields are written (§4.4: types, defaults, `export`,
+   directives), then `of`, then the members, one a line, each giving its values by name.
+   An end marker `{ end enum Status }` is allowed as for other long blocks (§2.4). The
+   one-line form `Color = (Red, Yellow)` stays for an enum without fields.
+3. Fields are private unless `export`ed, as record fields are.
+4. Field types: numbers, `Boolean`, `Char`, `String` and enum members, the types a
+   directive's arguments take (E0817's evaluator). Lists and records later (#223).
+5. `m.code` reads a field; `Status.Error.code` is a constant, usable in `const` and as a
+   `case` label. Fields are read-only (`:=` and `var` are errors).
+6. No lookup from a value to a member, no `unique`, no lookup by name: a loop over the
+   members does it (`for s in Status do if s.code = n then return Some(s)`). A generic
+   one in a library would need `for` over a type parameter's members (E0306 now), an
+   issue of its own when someone asks.
+7. Errors: `enum ... of` without fields (use the one-line form) or without members; a
+   member without a value for a field that has no default; a value that isn't constant;
+   a field value that reads the enum's own fields (a member may name another member of
+   its own enum, `North(opposite: Direction.South)`).
+8. One field may be given without its name, as a record with one field (§4.4).
+9. A trait requiring a field (§4.10) is satisfied by an enum with that exported field.
+10. Two names for one member: a constant, `const Obsolete = Status.Error`.
+11. Platform files (§3.5, #207): the members and the fields' names, types and `export`
+    must match; the values may differ (`Signal`'s numbers on Linux and Windows).
+12. SPEC §5.3 states the line: a directive is data for tools, which the program sees only
+    when a generator writes it into code (as `tools/Reflect` writes a field's `jsonKey`
+    into `Tag` values that a format's `fieldKey` reads); a field is the program's own data.
+13. The compiler and the std units it uses can't use the form before the release after
+    v0.11 (the seed); lib and the other std units can at once.
 
-What it gives the uses that asked for it:
-
-- Protobuf (#142): `unique number: Int32` holds the wire number; decoding is
-  `Status(number: n)`, encoding `m.number`. An open proto3 enum still needs the number
-  kept when it has no member: the generator gives such a field a union of the enum and
-  an `Int32`. A closed enum can't hold that, in any of these languages (Java's protobuf
-  keeps an `UNRECOGNIZED` member and the number beside it).
-- C enums and constants (`Gtk`'s, `Curl`'s): `unique value: CInt`, passed as `m.value`
-  and read back with `Status(value: v)`.
-- HTTP status codes, file format tags: `unique code` with a `label`.
-- `tools/Reflect`'s codecs: a JSON name per member as a field.
-
-Questions for the user: the `enum ... of` form (or members first, as Java writes them);
-the word `unique` (or `key`); and whether point 6 comes with it.
-
+Protobuf (#142): an open proto3 enum keeps the number beside the enum (a union of the
+enum and an `Int32`), which the generator decides.
 
 ### #218 `pst test` gives its tests the compiler
 
