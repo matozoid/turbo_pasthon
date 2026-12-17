@@ -1242,6 +1242,16 @@ What remains after #79 and #88:
 - Homes: `min`, `max` in System, `abs` in Math; `Zone` in Time, `zone(name)` in Clock.
 - §2.5 doesn't say that acquiring a resource is a verb (`open`, `connect`, `compile`).
 
+Decided with the user, 2026-12-17, point by point:
+- The opposite of the first bullet: a routine that gives a changed copy is named as a verb,
+  as a change in place is (`normalize(path)`, `trim(s)`); a function's result can't be
+  ignored (E0502), so the assignment shows where the result goes. §2.5 is rewritten so.
+  Renamed: `Paths.normalized` and `resolved`, `Numbers.normalized` and `rescaled`,
+  `Time.normalized`, `PasthonSource.wrapped` and `formatted` (to `normalize`, `resolve`,
+  `rescale`, `wrap`, `format`). `Strings.repeated` stays (`repeat` is a keyword).
+  Overloads differing only by `var` are E0510 now; should a copy and a change in place ever
+  share a verb, the call's `var` could choose between them (not needed yet).
+
 ### #237 The `pst` command's surface
 
 tooling · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
