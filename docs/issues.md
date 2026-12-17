@@ -1407,6 +1407,8 @@ Decided with the user, 2026-12-17, one by one: `defer`'s block form stays.
 `_name` discards go; `_` alone is the discard.
 `This` stays: no trait could require an operation between two values of one type without
 it (#230's traits will likely use it).
+`Real64` and `UInt8` stay, as the sized family C bindings use (#253 declares them);
+`break` in a `for` expression is #256's.
 
 ### #246 Unwrap or leave: an early exit that binds
 
