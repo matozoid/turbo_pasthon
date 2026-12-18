@@ -1279,6 +1279,10 @@ It is an `Iterator`'s `next`, which must give an `Option` (§4.14), so with the 
 nesting `for e in entries(r)` no longer compiles; `nextEntry` already gives
 `Result[Option[ArchiveEntry], String]`. Either `next` stays, or it and `entries` go.
 
+Decided with the user, 2026-12-18: `LibArchive.next` follows the rule too, and gives
+`Result[Option[ArchiveEntry], String]`; `try for` (#269) loops over it. This closes with
+#269.
+
 ### #240 `ensures`, `old` and `result`: unused
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1694,6 +1698,37 @@ functions, tables in the program instead of built at first use (speed is a goal)
 literals such as regular expressions when compiling. And how: an interpreter over the
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
+
+### #269 `try for`: a loop over something that can fail
+
+language · design · requested 2026-12-18, by the user, while deciding #239
+
+A `for` takes an iterator whose `next` gives an `Option` (§4.14). One whose items can fail
+to be read gives `Result[Option[T], E]` by §2.5's rule, as the CSV reader's `next` does,
+and can't be looped over; `LibArchive.next` turned the two round so that it could.
+
+Decided with the user, 2026-12-18 (`try for` is the user's form):
+
+```pascal
+try for e in entries(r) do
+    writeln(e.name)
+
+let names := try for e in entries(r) do e.name   { List[String] }
+let result := for e in entries(r) do e.name      { Result[List[String], String] }
+```
+
+- A `for` over an iterator whose `next` gives `Result[Option[T], E]` gives a `Result`: the
+  loop variable is a `T`, `Ok(None)` ends the loop, and an `Err` ends it with that `Err`.
+  The expression gives `Result[List[U], E]`; the statement's value is only whether it
+  failed. Other loops stay as they are.
+- `try` before it is the ordinary `try` (§9.2): it returns the `Err` from the function.
+- As a statement such a loop needs `try`; without it, it is an ignored `Result`, an error
+  with a fix that adds `try`. `try` before a loop that can't fail is an error.
+- `try` covers only getting the next item: what can fail in the body needs its own `try`.
+- With several clauses, the `for` can fail if any of its iterators can; their error types
+  must be the same.
+- `LibArchive.next` gives `Result[Option[ArchiveEntry], String]`, and `Csv`'s reader works
+  in a `for`.
 
 ## Closed
 
