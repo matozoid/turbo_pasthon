@@ -81,8 +81,8 @@ type
         export members: List[String]
         { A C record (SPEC §10.5). }
         export c: Boolean
-        { A wrapper record (§4.8). }
-        export isWrapper: Boolean
+        { A distinct type (§4.4), a record with one field; also one written `wrapper`. }
+        export isDistinct: Boolean
         { A `const record`: an unchangeable resource record (§11.1). }
         export isConst: Boolean := false
 
@@ -1474,7 +1474,7 @@ function emptyInfo(kind: String, params: List[ref Symbol], c: Boolean): ref Type
         routines: [],
         members: [],
         c: c,
-        isWrapper: false,
+        isDistinct: false,
     ))
 
 export function decl(this: ref Env, sym: ref Symbol): ref TypeInfo
@@ -1507,13 +1507,13 @@ function typeDecl(this: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
                 ))
     var kind := "alias"
     var c := false
-    var isWrapper := false
+    var isDistinct := false
     var isConst := false
     case node.body of
         RecordType(rt):
             kind := "record"
             c := rt.c
-            isWrapper := rt.isWrapper
+            isDistinct := rt.isWrapper or rt.isDistinct
             isConst := rt.isConst
         TraitType(_):
             kind := "trait"
@@ -1524,7 +1524,7 @@ function typeDecl(this: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
         else:
             pass
     let d := emptyInfo(kind, params, c)
-    d.isWrapper := isWrapper
+    d.isDistinct := isDistinct
     d.isConst := isConst
     this.declCache[sym.id] := d  { before the parts, which may refer back to the type }
     case node.body of
@@ -1831,7 +1831,7 @@ export function recordSig(this: ref Env, sym: ref Symbol): Sig
         params: params,
         result: result,
         kind: "record",
-        positional: d.isWrapper,
+        positional: d.isDistinct,
     )
 
 function functype(this: Sig): Type
@@ -1966,6 +1966,7 @@ procedure run(this: ref TC)
     if this.env.hooks().length() > 0 then
         this.walkFile(this.home.parsed.file)
     _ := this.env.userOps()
+    this.wrappers()
 
 procedure runDecl(this: ref TC, d: Decl)
     case d of
@@ -2168,7 +2169,7 @@ procedure exposure(this: ref TC, d: Decl)
                                         "the exported union '{td.name.name}' has the variant '{p.name}', which isn't exported: another unit couldn't name it in a 'case'; export '{p.name}' too",
                                     )
                     RecordType(r):
-                        if not td.exported and not r.c then
+                        if not td.exported and not r.c and not r.isDistinct then
                             this.fieldsExposed(td, r.fields)
                     EnumType(e):
                         if not td.exported then
@@ -2889,7 +2890,7 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
         if this.symAt(p.name.span) is Some(tp) then
             _ := this.env.bounds(tp)
     let info := this.env.decl(sym)
-    if info.isWrapper and info.fields.length() <> 1 then
+    if info.isDistinct and info.fields.length() <> 1 then  { only a `wrapper` can }
         this.fail(
             d.name.span,
             "E0811",
@@ -2913,8 +2914,8 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
         for f in info.fields do
             if f.default is Some(x) then
                 _ := this.check(x, f.ty)
-        if info.isConst then
-            if d.body is RecordType(rt) then
+        if d.body is RecordType(rt) then
+            if info.isConst then
                 this.unchangeableRecord(d, sym, info, rt)
     else if info.kind = "trait" then
         for r in info.routines do
@@ -2938,6 +2939,83 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
                     )
                 seen.add(v)
                 i := i + 1
+
+{ W0812 for each `wrapper` of this file, with the fix that makes it a distinct type and calls
+  its field `value` in the file. It runs after all the file was checked, for the uses. }
+procedure wrappers(this: ref TC)
+    if not this.c.isAsked(this.home) then return
+    for item in this.home.parsed.file.items do
+        if item is Decl(x) and x is TypeSection(ts) then
+            for d in ts.decls do
+                if d.body is RecordType(rt) and rt.isWrapper and rt.fields.length() = 1 then
+                    if this.symAt(d.name.span) is Some(sym) and not (sym.id in this.env.hooks()) then
+                        this.formerWrapper(d, rt)
+
+procedure formerWrapper(this: ref TC, d: TypeDecl, rt: RecordType)
+    let f := rt.fields[0]
+    let held := f.declType.wholeSpan()
+    let shown := "{this.src.sub(d.name.span.start, end: rt.span.start)}distinct {this.text(held)}".shortened()
+    if f.default is Some(_) or f.directives.length() > 0 then
+        let what := if f.default is Some(_) then "a default" else "a directive"
+        this.warn(
+            d.name.span,
+            "W0812",
+            "'wrapper' is the former way to write '{shown}'; here its field has {what}, which needs a 'record'",
+        )
+        return
+    var edits: List[Edit] := []
+    var above := ""
+    var after := ""
+    let indent := " ".repeated(count: d.span.col - 1)
+    { What the comments in it say is kept: above the declaration, or behind it if it has a
+      comment of its own. }
+    for c in this.home.parsed.comments do
+        if c.span.start > rt.span.start and c.span.end <= held.start then
+            if d.doc is None then
+                let lines := c.text.replace(target: "\n    ", replacement: "\n")
+                above := "{above}{lines}\n{indent}"
+            else
+                after := "{after} {c.text}"
+    if above <> "" then
+        edits.add(Edit(span: d.span.point(), text: above))
+    edits.add(Edit(
+        span: this.src.span(rt.span.start, end: held.end),
+        text: "distinct {this.text(held)}{after}",
+    ))
+    var named := ""
+    if f.name.name <> "value" then
+        named := "; what it holds is '.value' then, not '.{f.name.name}'"
+        if this.symAt(f.name.span) is Some(fs) then
+            edits := concat(edits, this.valueUses(fs))
+    if d.exported and not f.exported then
+        named := "{named}; '{f.name.name}' is private, and what a distinct type holds never is: write a 'record' if other units shouldn't see it"
+    this.warn(
+        d.name.span,
+        "W0812",
+        "'wrapper' is the former way to write '{shown}'{named}",
+        fixes: [Fix(description: "write '{shown}'", edits: edits)],
+    )
+
+{ The edits that write `.value` where this file reads or sets the field `fs` of a wrapper,
+  and leave its name out where it makes one, `Name(text: s)`. }
+function valueUses(this: ref TC, fs: ref Symbol): List[Edit]
+    var edits: List[Edit] := []
+    var seen: Set[Integer] := []
+    for r in this.env.index.references(fs) do
+        if r.isDef or r.file <> this.file or r.span.start in seen then continue
+        seen.add(r.span.start)
+        let cs := this.src.chars
+        var before := r.span.start - 1
+        while before > 0 and (cs[before] = ' ' or cs[before] = '\n') do
+            before := before - 1
+        if cs[before] = '.' then
+            edits.add(Edit(span: r.span, text: "value"))
+        else
+            var after := r.span.end + 1
+            while cs[after] = ' ' do
+                after := after + 1
+            edits.add(Edit(span: this.src.span(r.span.start, end: after), text: ""))
+    return edits
 
 { A `const record` (SPEC §11.1) is a resource record whose pointers go only to `const`
   parameters, and whose other fields are unchangeable (E1104). }
@@ -3912,7 +3990,7 @@ function errorText(this: ref TC, t: TypeExpr, e: Type): Option[String]
     if t is TypeName(n) and this.typeSym(n) is Some(s) then
         if this.env.isSys(s, "Result") and n.args.length() = 2 then
             return case n.args[1] of
-                TypeExpr(x): Some(this.text(x.typeSpan()))
+                TypeExpr(x): Some(this.text(x.wholeSpan()))
                 Expr(x): Some(this.text(x.exprSpan()))
         if s.file = this.file and n.args.length() = 0 and s.node is TypeDecl(d) then
             if d.body is TypeExpr(x) then return this.errorText(x, e)
@@ -4312,7 +4390,7 @@ function formHead(
     if not this.withoutEffect(v.value) then return Some(plain)
     if this.commentIn(v.span.start, end: at.start) then return None
     let word := if this.changedAfter(x, at.end) then "var" else "let"
-    let shown := if v.declType is Some(t) then ": {this.text(t.typeSpan())}" else ""
+    let shown := if v.declType is Some(t) then ": {this.text(t.wholeSpan())}" else ""
     if shown = "" and not this.typedAlone(values, x) then return None
     return Some(FormHead(start: v.span.start, col: v.span.col, text: "{word} {x.name}{shown} := "))
 
@@ -4504,7 +4582,7 @@ procedure loopForm(this: ref TC, s: Stmt, before: VarDecl)
     var shown := ""
     if not this.typedAlone(values, x, item: true) then
         if before.declType is Some(t) then
-            shown := ": {this.text(t.typeSpan())}"
+            shown := ": {this.text(t.wholeSpan())}"
     line := "{word} {x.name}{shown} := {line}"
     if before.span.col - 1 + line.charCount() > FormWidth then return
     this.warn(
@@ -4955,12 +5033,12 @@ procedure variantLabel(this: ref TC, var info: CaseInfo, label: VariantLabel)
         this.fail(label.span, "E0603", "'{name}(...)' needs a union to match, not {info.ty.show()}")
     this.setType(binding, this.wrapped(vt).getOr(vt))
 
-{ The type of the field of wrapper record `t` (SPEC §4.8), which a `case` arm or an `is`
-  binds; none if `t` isn't a wrapper. }
+{ What distinct type `t` holds (SPEC §4.4), which a `case` arm or an `is` binds; none if `t`
+  isn't one. }
 export function wrapped(this: ref TC, t: Type): Option[Type]
     if t.namedSym() is Some(sym) then
         let d := this.env.decl(sym)
-        if d.kind <> "record" or not d.isWrapper or d.fields.length() <> 1 then
+        if d.kind <> "record" or not d.isDistinct or d.fields.length() <> 1 then
             return None
         if this.findField(t, d.fields[0].name) is Some(x) then
             return Some(x.f.ty.subst(x.s))
@@ -5667,8 +5745,28 @@ function field(this: ref TC, t: Type, ident: Ident): Type
     var msg := "{t.show()} has no field '{ident.name}'"
     if this.visibleRoutines(ident.name).length() > 0 then
         msg := "{msg}; to call function '{ident.name}', add parentheses: '.{ident.name}()'"
-    this.fail(ident.span, "E0320", msg)
+    var fixes: List[Fix] := []
+    if this.holdsValue(t.unref()) and not this.takenBy(ident.name, t) then
+        msg := "{msg}; what it holds is '.value'"
+        fixes := [Fix(description: "write '.value'", edits: [Edit(span: ident.span, text: "value")])]
+    this.fail(ident.span, "E0320", msg, fixes: fixes)
     return errorT()
+
+{ Whether `t` is a distinct type (SPEC §4.4), with what it holds as its field `value`. }
+function holdsValue(this: ref TC, t: Type): Boolean
+    if t is NamedT(n) then
+        let d := this.env.decl(n.sym)
+        return d.isDistinct and d.fields.length() = 1 and d.fields[0].name = "value"
+    return false
+
+{ Whether a visible routine `name` can have a `t` before its dot. }
+function takenBy(this: ref TC, name: String, t: Type): Boolean
+    for r in this.visibleRoutines(name) do
+        if r.takesThis() then
+            let g := this.env.sig(r)
+            var s: Subst := [:]
+            if unify(g.params[0].ty, t, var s, setOf(g.tparams)) then return true
+    return false
 
 function derefExpr(this: ref TC, x: Deref): Type
     let t := this.value(x.target, noType())
@@ -6758,7 +6856,7 @@ function namesPrivate(this: ref TC, d: ref TypeInfo, owner: ref Symbol, args: Li
     var found := false
     for a in args do
         var field: Option[FieldInfo] := None
-        if d.isWrapper and d.fields.length() > 0 then
+        if d.isDistinct and d.fields.length() > 0 then
             field := Some(d.fields[0])
         if a.name is Some(n) then
             field := d.findFieldInfo(n.name)
@@ -7331,6 +7429,17 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                     if i < 0 and params[j].name = n and not params[j].varargs then
                         i := j
                 if i < 0 then
+                    if g.kind = "record" and g.positional and params[0].name = "value" then
+                        return Fail(
+                            code: "E0320",
+                            span: nm.span,
+                            message: "'{g.name}' has no field '{n}'; it takes what it holds without a name",
+                            bound: false,
+                            fixes: [Fix(
+                                description: "leave out '{n}:'",
+                                edits: [Edit(span: upTo(nm.span, a.expr.exprSpan()), text: "")],
+                            )],
+                        )
                     if g.kind = "record" then
                         return failure(nm.span, "E0320", "'{g.name}' has no field '{n}'", false)
                     return failure(nm.span, "E0512", "'{g.name}' has no parameter '{n}'", false)

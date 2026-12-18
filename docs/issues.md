@@ -828,41 +828,6 @@ passes its position. No library has asked yet.
 
 2026-12-17, the user: it waits until a library asks for it.
 
-### #254 Rethink: wrappers and records with one field
-
-language · design · reported 2026-12-17, by the user, while deciding #234
-
-#234 keeps `wrapper` and makes positional construction a wrapper's alone: a record with
-one field, and an enum member with one field (#217), name their value. The user wants the
-whole of it thought through again: what a wrapper is for (`Some`, `Ok`, `Err`, a name for
-one value), whether a record with one field should differ from it at all, whether the
-binding rule of §4.4 (a pattern unwraps a wrapper, never a record, so adding a field
-changes no binding) is the right way to keep that safe, and what other languages do
-(Haskell's `newtype`, Rust's tuple structs, Kotlin's value classes, Scala's case classes).
-71 wrappers exist (the minimalism study's count).
-
-Decided with the user, 2026-12-18: a wrapper is close to an alias, but a type of its own, and
-is written so. `wrapper` and its field go:
-
-```pascal
-type
-    Distance = Real              { an alias: the same type }
-    Meters = distinct Real       { a type of its own, that holds a Real }
-    Some[T] = distinct T
-```
-
-It is made and matched as a wrapper is now: `Meters(3.0)`, and a `case` arm or an `is` gives
-the value. Elsewhere the value is `m.value`, always under that name and never private; a type
-that hides what it holds is a `record` with a private field. A `Real` isn't a `Meters`, nor
-the other way round, and `Meters + Meters` stays an error, as now. A record with one field
-stays a record, made with the name of its field: adding a second field then changes no
-binding. (Rejected: `type Real`, which says little and in Free Pascal still mixes with the
-old type; `newtype`, as a record is a new type too; `opaque`, as the value isn't hidden;
-`new`, which makes a `ref`; `wrapper Real`.)
-
-As the seed has to build the compiler, `wrapper` gets a warning with a fix first, and is
-removed in the release after.
-
 ### #255 Consider: a money library after Joda-Money
 
 library · request · reported 2026-12-17, by the user
@@ -1098,7 +1063,61 @@ each(xs, x => writeln(x))       { E0306 now; to be allowed }
 It holds for lambdas only: the name of a procedure that can't fail, `each(xs, show)`, has
 another type and stays an error.
 
+### #315 After the next release: `wrapper` goes
+
+language · filed 2026-12-18, from #254
+
+v0.14, which builds the compiler, can't read `distinct T` (SPEC §4.4). So
+what it has to build still has the old forms: `wrapper` for `Some`, `Ok` and `Err` in
+`System`, five types in lib/json (`Json`) and eleven in `Ast`, `Tokens` and `Types`. When
+the seed is a release that has #254:
+
+- `pst run tools/ApplyFixes.pst` on those files rewrites them. The case check.repo then stops
+  leaving out their `W0812`. In `System` and `Json` the field is called `value`
+  already, so nothing changes for who uses them.
+- `wrapper` goes, as the user decided in #254: the keyword, `W0812`, `E0811`, `isWrapper` in
+  `Ast`, and `"wrapper"` as a `typeKind` of `pst index`, in `PasthonSource` too. SPEC §2.6, §4.4,
+  §15.5, §16 and the grammar name it, and the case check.is-errors has one. To look at then:
+  whether to say how to write it, for who still has one.
+
 ## Closed
+
+### #254 Rethink: wrappers and records with one field
+
+language · design · reported 2026-12-17, by the user, while deciding #234
+
+#234 keeps `wrapper` and makes positional construction a wrapper's alone: a record with
+one field, and an enum member with one field (#217), name their value. The user wants the
+whole of it thought through again: what a wrapper is for (`Some`, `Ok`, `Err`, a name for
+one value), whether a record with one field should differ from it at all, whether the
+binding rule of §4.4 (a pattern unwraps a wrapper, never a record, so adding a field
+changes no binding) is the right way to keep that safe, and what other languages do
+(Haskell's `newtype`, Rust's tuple structs, Kotlin's value classes, Scala's case classes).
+71 wrappers exist (the minimalism study's count).
+
+Decided with the user, 2026-12-18: a wrapper is close to an alias, but a type of its own, and
+is written so. `wrapper` and its field go:
+
+```pascal
+type
+    Distance = Real              { an alias: the same type }
+    Meters = distinct Real       { a type of its own, that holds a Real }
+    Some[T] = distinct T
+```
+
+It is made and matched as a wrapper is now: `Meters(3.0)`, and a `case` arm or an `is` gives
+the value. Elsewhere the value is `m.value`, always under that name and never private; a type
+that hides what it holds is a `record` with a private field. A `Real` isn't a `Meters`, nor
+the other way round, and `Meters + Meters` stays an error, as now. A record with one field
+stays a record, made with the name of its field: adding a second field then changes no
+binding. (Rejected: `type Real`, which says little and in Free Pascal still mixes with the
+old type; `newtype`, as a record is a new type too; `opaque`, as the value isn't hidden;
+`new`, which makes a `ref`; `wrapper Real`.)
+
+As the seed has to build the compiler, `wrapper` gets a warning with a fix first, and is
+removed in the release after.
+
+Done 2026-12-18: `Meters = distinct Real` (SPEC §4.4), also generic, as a variant and holding itself through a list, a map or a `ref`. It is a word only after the `=` of a type, so it isn't reserved. `wrapper` is `W0812`, whose fix rewrites the declaration and its uses in the file; in other files the fix of `E0320` writes `.value`. What an `Err` holds is `value` now, not `error`. std, lib, tools and tests have the new form, except what v0.14 has to build: that, and the end of `wrapper`, is #315 (cases build.distinct, check.distinct-errors, check.wrappers, lsp.distinct).
 
 ### #243 `if` without `else` as an `Option`
 

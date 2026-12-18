@@ -283,6 +283,8 @@ writeln(s.type)
   `:`.
 - Variables, parameters, routines, types, enum members and units can't have a keyword's name
   (`E0040`). The casing of §2.5 holds, so no field is called `This`, and `_` is never a name.
+- `distinct` (§4.4) is a word of the language only after the `=` of a type, as `from` is only in
+  `uses` (§3.5). Elsewhere it is a name as any other.
 
 ### 2.7 Literals
 
@@ -881,6 +883,8 @@ type
     Meters = Real
 ```
 
+A type of its own that holds a `Real`, and isn't one, is `distinct Real` (§4.4).
+
 **Details**
 
 - An alias may name a type that has the alias in a field: `Nodes = List[Node]`, where `Node` is
@@ -1013,14 +1017,26 @@ function length(this: Point): Real
 writeln(p.length())
 ```
 
-**Wrappers.** A `wrapper` is a record with exactly one field, made from its value alone:
+**Distinct types.** `distinct T` is a type of its own that holds one `T`:
 
 ```pascal
 type
-    Name = wrapper
-        text: String
-    Count = wrapper
-        number: Integer
+    Distance = Real                  { an alias: the same type }
+    Meters = distinct Real           { a type of its own }
+
+let m := Meters(3.0)
+let d: Distance := m.value           { m alone is an error: a Meters is no Real }
+```
+
+It is made from what it holds, without a name, and `.value` is that again. Nothing of the `T`
+goes over to it: `m + m` needs a `plus` for `Meters` (below). It is also for a variant of a
+union (§4.7) that only carries a value, as a `case` arm (§7.6) or an `is` (§9.1) that names it
+gives what it holds:
+
+```pascal
+type
+    Name = distinct String
+    Count = distinct Integer
     Token = Name | Count
 
 let t: Token := Name("x")
@@ -1029,9 +1045,9 @@ case t of
     Count(n): writeln(n)
 ```
 
-It is for a variant of a union (§4.7) that only carries a value: a `case` arm (§7.6) or an `is`
-(§9.1) that names it gives the value, not the record. A variant with fields that mean something
-on their own, as a `Circle` with its `r`, stays a record.
+A record with one field is something else: it is made with the name of its field,
+`Circle(r: 1.5)`, and an arm gives the record. So a second field changes nothing for who uses
+the first.
 
 **Who can see a field.** A field is private to its unit, unless it is marked `export`:
 
@@ -1085,13 +1101,26 @@ procedure hash(var h: Hasher, v: Version)
 Making a record:
 
 - Every field is given by its name, also if there is only one: `Circle(r: 1.5)` (`E0513`
-  otherwise, with a fix). Only a wrapper is made from its value alone.
+  otherwise, with a fix). Only a distinct type is made from a value alone.
 - One without a default is given once (`E0512`), and a name that is no field is `E0320`.
 - A record without fields is a value, written by its name: `None`. `None()` is `E0309`, with a
   fix. A routine without parameters keeps its parentheses: `deque()`.
-- A `wrapper` with no field or more than one is `E0811`. Apart from how it is made and what a
-  pattern gives, it is a record in every way.
 - A field can hold a function (§4.11).
+
+Distinct types:
+
+- `distinct` stands before any type that a field can have: `distinct List[Tree]`,
+  `distinct ref Node`, `distinct function(Integer): Integer`. A union gets a name first. The
+  type can be generic, `Held[T] = distinct T`, and hold itself through a list, a map or a `ref`:
+  `Tree = distinct List[Tree]`.
+- What it holds is always called `value`, and can be read wherever the type can be named. In a
+  `var` it can be changed: `m.value := 4.0`. A type that hides what it holds is a record with a
+  private field.
+- Another name after the dot is `E0320`, with a fix.
+- Apart from how it is made and what a pattern gives, it is a record in every way: two are equal
+  if what they hold is, and it has operators of its own.
+- `wrapper`, with the one field on a line under it, is the former way to write one. It is
+  `W0812`, with a fix, and `E0811` if it doesn't have exactly one field.
 
 Private fields:
 
@@ -1459,15 +1488,12 @@ unions, declared in `System`:
 
 ```pascal
 type
-    Some[T] = wrapper
-        value: T
+    Some[T] = distinct T
     None = record
     Option[T] = Some[T] | None
 
-    Ok[T] = wrapper
-        value: T
-    Err[E] = wrapper
-        error: E
+    Ok[T] = distinct T
+    Err[E] = distinct E
     Result[T, E] = Ok[T] | Err[E]
 
     Done = record
@@ -1495,7 +1521,7 @@ case half(7) of
 
 **Details**
 
-- `Some`, `Ok` and `Err` are wrappers (§4.4): they are made from what they hold, `Some(3)`,
+- `Some`, `Ok` and `Err` are distinct types (§4.4): made from what they hold, `Some(3)`,
   `Err("no")`, and a `case` arm or an `is` gives what they hold.
 - `Done` is what the `Result` holds when there is nothing to give. A call of a procedure that
   can fail, `procedure save(...): Err[String]` (§6.1), is a `Result[Done, String]`, and such a
@@ -2450,7 +2476,7 @@ A field and a routine with one name:
   that field as `this` and both are in one unit (`E0836`, at the routine). The call with the dot
   would never mean the routine.
 - It is the same for a field that a trait promises (§8.2), where the value has the type of a type
-  parameter, and for the field of a wrapper (§4.8).
+  parameter, and for the `value` of a distinct type (§4.4).
 
 Completion in an editor (§15.4):
 
@@ -2681,7 +2707,8 @@ case n of
 Over an enum or a union the labels cover every member or variant, or there is an `else`. Over
 other types there is always an `else`.
 
-For a union, the name in the label is the variant's record, or what a wrapper holds (§4.4):
+For a union, the name in the label is the variant's record, or what a distinct type holds
+(§4.4):
 
 ```pascal
 case shape of
@@ -3058,8 +3085,8 @@ let area := if shape is Circle(c) then Math::Pi * c.r * c.r else 0.0
 let missing := a is None
 ```
 
-The name is for the variant's record, or for what a wrapper holds (§4.4), as in an arm of a
-`case` (§7.6).
+The name is for the variant's record, or for what a distinct type holds (§4.4), as in an arm of
+a `case` (§7.6).
 
 **Details**
 
@@ -4807,7 +4834,7 @@ let order := try decode(text, with: decodeOrder[ref JsonCodec::Decoder])
   for a type (a generic one with any argument, `reflect[Page[String]]()`), `reflect(routine)`
   for a routine, and what a format says of a field, such as `jsonKey`. The field is read in a
   lambda, so that the compiler checks it. The fields of the types have to be exported.
-- For each record, wrapper, enum and union it writes `decodeT[D: Decoder](this: D): Result[T,
+- For each record, distinct type, enum and union it writes `decodeT[D: Decoder](this: D): Result[T,
   String]` and `encodeT[E: Encoder](this: E, x: T)`. Those of a generic record take the ones of
   its type arguments. If the unit declares one itself, that is used. There are `types()`,
   `routines()` and `invoke(name, args)` too. With `--check` it only says whether the file is
@@ -5916,9 +5943,10 @@ The index:
 | `"typeKind"` | With |
 |---|---|
 | `"alias"` | `"aliasOf"` |
+| `"distinct"` | `"distinctOf"`, the type that it holds (§4.4), which is also that of its field `value` |
 | `"enum"` | `"members"`, and `"fields"`, their names, if it has any (§4.3) |
 | `"union"` | `"variants"` |
-| `"record"`, `"wrapper"` | `"isConst"` (§11.1), `"isExternal"` for a C record (§10.5) |
+| `"record"`, `"wrapper"` (§4.4) | `"isConst"` (§11.1), `"isExternal"` for a C record (§10.5) |
 | `"trait"` | |
 | `"builtin"` | what the compiler provides (§3.6) |
 
@@ -6127,6 +6155,7 @@ typeBody     = typeExpr NEWLINE                                               (*
              | "enum" NEWLINE fields "of" NEWLINE INDENT enumMember { enumMember } DEDENT
              | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE                 (* union, §4.7 *)
              | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE
+             | "distinct" typeExpr NEWLINE                                            (* §4.4 *)
              | (["const"] "record" | "wrapper") NEWLINE [fields]              (* §4.4, §11.1 *)
              | "trait" NEWLINE [INDENT traitMember { traitMember } DEDENT] ;        (* §4.10 *)
 enumName     = { directive } IDENT ;
@@ -6441,7 +6470,7 @@ Directives, constants, enums and platform files.
 |---|---|
 | `E0901` | a type that C doesn't have, in a declaration for C or a call to it, or `addr` of an `Array` that C lays out otherwise (§10.1, §4.13) |
 | `E0902` | something unsafe, such as `deref` of a pointer, in a routine that isn't marked `unsafe` (§10.4) |
-| `E0903` | something in the `type` section of an `external` block that is no plain C record, such as a type parameter, a default, a `wrapper`, a trait with members (§10.5, §3.6) |
+| `E0903` | something in the `type` section of an `external` block that is no plain C record, such as a type parameter, a default, a `distinct` type, a trait with members (§10.5, §3.6) |
 | `E0904` | `cast` between types other than pointers and integers (§10.4) |
 | `E0905` | `addr` of something other than a variable, or a field of a C record in one (§4.13) |
 | `E0906` | a `const` parameter outside an `external` block, or one that isn't a `Pointer` or `Ptr[T]` (§10.1) |
@@ -6488,6 +6517,7 @@ run` or `pst test`.
 | `W0806` | a loop that only fills a list made empty just before it (§9.4); fix: a `for` expression |
 | `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another one called with the dot (`x.sqrt()`) (§6.6); fix: the other form |
 | `W0811` | a function that gives `Result[Done, E]`, also in a trait or as a function type: it is a procedure that can fail (§6.1); fix: `procedure ...: Err[E]` |
+| `W0812` | a `wrapper`, the former way to write a distinct type (§4.4); fix: `distinct T`, and `.value` for its field in the same file |
 
 ---
 

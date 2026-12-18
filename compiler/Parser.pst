@@ -1035,8 +1035,55 @@ function typeDecl(this: ref State): Parsed[TypeDecl]
         directives: list,
     ))
 
+{ `distinct T` (SPEC §4.4): a type of its own that holds a `T`, as its field `value`. }
+function distinctType(this: ref State): Parsed[RecordType]
+    let word := this.advance().span
+    let next := this.peek().kind
+    if next = TokenKind.KwRecord or next = TokenKind.KwEnum or next = TokenKind.Lparen then
+        return this.fail(
+            "E0040",
+            word,
+            message: "'distinct' goes before the name of a type; a record, an enum or a union is a type of its own without it",
+        )
+    let held := try this.typeExpr()
+    if this.at(TokenKind.Pipe) then
+        return this.fail(
+            "E0040",
+            this.peek().span,
+            message: "'distinct' goes before the name of one type: declare the union first, and write its name here",
+        )
+    _ := try this.endLine()
+    let value := FieldDecl(
+        span: join(word, b: held.wholeSpan()),
+        exported: true,
+        name: Ident(span: word, name: "value"),
+        declType: held,
+        default: None,
+        doc: None,
+    )
+    return Ok(RecordType(
+        span: value.span,
+        fields: [value],
+        c: false,
+        isWrapper: false,
+        isDistinct: true,
+    ))
+
+{ Whether the token `k` places on starts the definition of a type that only a type can have:
+  `distinct` is a word there, and a name elsewhere. }
+function startsType(this: ref State, k: Integer): Boolean
+    let tok := this.peek(k)
+    let next := this.peek(k + 1).kind
+    return (
+        tok.kind = TokenKind.KwRecord
+        or tok.kind = TokenKind.Lparen
+        or tok.isWordOp(word: "distinct")
+        and next in [TokenKind.Ident, TokenKind.KwRef]
+    )
+
 function typeBody(this: ref State): Parsed[TypeBody]
     let start := this.peek().span
+    if this.peek().isWordOp(word: "distinct") then return Ok(try this.distinctType())
     let isConst := this.at(TokenKind.KwConst) and this.peek(1).kind = TokenKind.KwRecord
     if isConst then
         this.step()
@@ -1680,6 +1727,12 @@ function cRecords(this: ref State): Parsed[TypeSection]
                 var c := d
                 if r.isWrapper then
                     this.report("E0903", r.span, message: "a C record can't be a wrapper")
+                if r.isDistinct then
+                    this.report(
+                        "E0903",
+                        r.span,
+                        message: "a C record can't be a distinct type: declare that outside the external block",
+                    )
                 if r.isConst then
                     this.report("E0903", r.span, message: "a C record can't be 'const': only a resource record can")
                 c.body := RecordType(span: r.span, fields: fields, c: true, isWrapper: false)
@@ -1832,10 +1885,7 @@ function stmt(this: ref State): Parsed[Stmt]
         return this.fail("E0040", start, message: "'else' without a matching 'if'")
     if k = TokenKind.KwUntil then
         return this.fail("E0040", start, message: "'until' without a matching 'repeat'")
-    if k = TokenKind.Ident and this.peek(1).kind = TokenKind.Eq and (
-        this.peek(2).kind = TokenKind.KwRecord
-        or this.peek(2).kind = TokenKind.Lparen
-    ) then
+    if k = TokenKind.Ident and this.peek(1).kind = TokenKind.Eq and this.startsType(2) then
         return this.fail(
             "E0040",
             start,

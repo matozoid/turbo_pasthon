@@ -157,9 +157,12 @@ that gets hard to read, write the statement.
           Error(code: 5)
   ```
 - Records are built with named fields, also one: `Point(x: 1, y: 2)`, `Circle(r: 1.5)`.
-  Only a `wrapper` takes its value without a name: `Some(5)`. A record without fields is
+  Only a distinct type takes its value without a name: `Some(5)`. A record without fields is
   its name alone: `None`, `Done`, not `None()` (`E0309`). A field may have a keyword as its
   name: `type: String`, `Shape(type: "circle")`, `s.type`. Nothing else may.
+- A type of its own for one value is `Meters = distinct Real`, made as `Meters(3.0)`; `m.value`
+  is the `Real`, and a `case` arm or an `is` gives it too. `Meters = Real` is only another name
+  for `Real`. `wrapper` is the former form (`W0812`).
 - `=` on records compares every field. When that's wrong (a cache field, a circular
   buffer), give the record `function equals(a, b: R): Boolean` in its unit, or
   `function compare(a, b: R): Order` for `<` too, plus

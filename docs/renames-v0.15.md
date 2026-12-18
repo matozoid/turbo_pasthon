@@ -1,4 +1,4 @@
-# From v0.14 to v0.15: calls with the dot, procedures that can fail
+# From v0.14 to v0.15: calls with the dot, procedures that can fail, distinct types
 
 What a program has to change to go from release v0.14 to v0.15, and how. Nearly all of it
 the compiler's own fixes do.
@@ -28,6 +28,8 @@ program on an older release first goes to v0.14 (docs/renames-v0.14.md).
 | `add(var xs, 3)`, `length(xs)`, `name(p)`, `readAll(f)`, `iter(xs)` | `xs.add(3)`, `xs.length()`, `p.name()`, `f.readAll()`, `xs.iter()` | the fix of `W0809` |
 | `x.sqrt()`, `n.half()`, where the routine has no `this` | `sqrt(x)`, `half(n)` | the fix of `W0809` |
 | `function save(d: Doc): Result[Done, String]`, also in a trait and as a function type | `procedure save(d: Doc): Err[String]` | the fix of `W0811` |
+| `Name = wrapper` with a field `text: String` under it | `Name = distinct String`, and `n.value` for `n.text` | the fixes of `W0812`, and of `E0320` in other files |
+| `e.error` of an `Err`, `Err(error: x)` | `e.value`, `Err(x)` | the fix of `E0320` |
 
 A routine is called with the dot always, unless it has no clear single object or is
 mathematics (SPEC §2.5). Its declaration says which: the first parameter is named `this`
@@ -53,6 +55,12 @@ A routine that can fail and gives nothing is a procedure with an `Err` (SPEC §6
 The fix leaves a function alone in which a `return f()` stands inside an expression. `W0811` is
 a warning in this release, and is an error in the next.
 
+What a distinct type holds is always called `value`, and is never private (SPEC §4.4): `W0812`
+says so where the field of a `wrapper` is, and `NEW check -r .` before step 3 shows which. Make
+such a type a `record` if other units shouldn't see the field. A `wrapper` whose field has a
+default or a directive isn't changed: make it a `record` too. `W0812` is a warning in
+this release, and `wrapper` goes in the next.
+
 ## Changes to do by hand
 
 | Where | Old | New | Why |
@@ -63,6 +71,8 @@ a warning in this release, and is an error in the next.
 | a function that passes such a result on, `return f.writeAll(s)` | `function writeFile(...): Result[Integer, String]` | `procedure writeFile(...): Err[String]` with `try f.writeAll(s)` | the types differ (`E0300`) |
 | a result that is printed, `writeln(f.close())` | `Ok(0)` | `f.close() is Ok(_)` | `Done` has no text (`E0700`, `E0421`) |
 | an own `Decoder` of which `readNull`, `beginRecord`, `beginList`, `skip` or `unknownField` gives a number | `function skip(this: ref D): Result[Integer, String]` | `procedure skip(this: ref D): Err[String]` | the trait of `Reflect` says so (`E0700`) |
+| a trait with a field that a `wrapper` had, `name: String` | `Name = wrapper` | `Name = record`, or `value` in the trait | the field is called `value` now (`E0700`) |
+| `TypeKind.Wrapper` of `PasthonSource`, `Kind.Wrapper` of `Reflect` | `Wrapper` | `Distinct` | the word (`E0100`) |
 | an own routine that a local variable has the name of | `x.half()`, beside `let half` | `function half(this: Integer)` | without the dot the name is the variable (`W0809` without a fix) |
 
 `_ := try f.close()` may stay, and can be `try f.close()`. These gave a `Result[Integer, String]`
@@ -79,6 +89,20 @@ and now give a `Result[Done, String]`:
 | `Cairo`, `Curl`, `Gtk`, `LibSecret` | `writePng`; `saveTo`; `snapshot`; `store` |
 | `LibArchive` | `addFile`, `addDirectory`, `addSymlink`, `close`, `writeArchive` |
 | `Zlib` | `write` and `close` of a `GzWriter`, `writeGzip` |
+
+These fields of std and lib are `value` now, by the fix of `E0320`:
+
+| Unit | Types |
+|---|---|
+| `System` | `Err` (`error`) |
+| `Terminal` | `Control` (`letter`), `FunctionKey` (`number`), `Unknown` (`bytes`) |
+| `Reflect` | `ReflectList` (`items`) |
+| `Json` | `JsonNumber` (`text`), `JsonArray` (`items`), `JsonObject` (`members`) |
+| `Toml` | `TomlArray` (`items`), `TomlTable` (`members`) |
+| `Xml` | `EndTag` (`name`), `Doctype` (`text`) |
+| `Gumbo` | `Text` (`text`) |
+| `Md4c` | `Text`, `CodeSpan`, `Html`, `HtmlBlock` (`text`), `Emphasis`, `Strong`, `Strikethrough` (`children`), `Paragraph` (`inlines`), `BlockQuote` (`blocks`) |
+| `OAuth2` | `Granted` (`token`) |
 
 A unit that tools/Reflect wrote is made again with the one of v0.15.
 

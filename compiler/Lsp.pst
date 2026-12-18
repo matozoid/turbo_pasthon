@@ -432,7 +432,10 @@ export function headOf(this: Analysis, sym: ref Symbol): String
         ConstDecl(d):
             head := "const {this.firstLine(sym.file, d.span)}"
         FieldDecl(d):
-            head := "field {this.firstLine(sym.file, d.span)}"
+            head := (
+                if sym.isHeldValue() then "field value: {this.firstLine(sym.file, d.declType.wholeSpan())}"
+                else "field {this.firstLine(sym.file, d.span)}"
+            )
         DirectiveDecl(d):
             head := this.firstLine(sym.file, d.span)
         else:
@@ -445,6 +448,12 @@ export function headOf(this: Analysis, sym: ref Symbol): String
                 let values := for v in this.memberValues(sym, defaults: true) do "{v[0]}: {v[1]}"
                 head := "{head}({values.join(separator: ", ")})"
     return head
+
+{ Whether `this` is the `value` of a distinct type (SPEC §4.4), which has no name of its own in
+  the declaration: its place is the word `distinct`. }
+function isHeldValue(this: ref Symbol): Boolean
+    if this.node is FieldDecl(f) then return f.name.span.end - f.name.span.start > f.name.name.byteLength()
+    return false
 
 { How hover shows a symbol: its declaration, which operator it is if it is an operator
   routine, then its documentation. }
@@ -621,6 +630,7 @@ export function renamingOf(this: Server, o: Occurrences, newName: String): Resul
     if o.std then return Err("{sym.describe()} is in a standard unit")
     if sym.kind = Kind.UnitSym then
         return Err("units are renamed by renaming their files")
+    if sym.isHeldValue() then return Err("what a distinct type holds is always named 'value'")
     if not newName.validName(k: sym.kind) then
         return Err("'{newName}' is not a valid name for a {sym.kind.name()}")
     var byFile: Map[String, List[Ref]] := [:]
@@ -1052,7 +1062,7 @@ procedure names(var this: Completions, a: Analysis, path: String, offset: Intege
                     this.offer(a, sym: sym, rank: "2")
     if inside is None then
         this.directiveNames(a, path: path)
-    for word, _ in keywords() do
+    for word in concat(for k, _ in keywords() do if k <> "wrapper" then k, ["distinct"]) do
         if word.startsWith(prefix: this.prefix) and not (word in this.seen) then
             this.seen.add(word)
             this.items.add(Candidate(
@@ -1316,7 +1326,7 @@ function symbolKind(this: ref Symbol): Integer
 function documentSymbol(this: Text, sym: ref Symbol): String
     var children: List[String] := []
     for _, m in sym.members do
-        if m.span is Some(_) and m.file = sym.file then
+        if m.span is Some(_) and m.file = sym.file and not m.isHeldValue() then
             children.add(this.documentSymbol(m))
     let ranges := "\"range\":{this.range(sym.declSpan())},\"selectionRange\":{this.range(sym.span.value())}"
     return "\{\"name\":{sym.name.quote()},\"kind\":{sym.symbolKind()},{ranges},\"children\":[{children.join(separator: ",")}]}"
@@ -1452,6 +1462,15 @@ procedure perLine(this: Text, span: Span, kind: Integer, mods: Integer, var foun
 function isFieldAt(this: Map[Integer, Ref], start: Integer): Boolean
     return if this.get(start) is Some(r) then r.targets[0].kind = Kind.FieldSym else false
 
+{ Whether the token at `i` is `distinct` after the `=` of a type (SPEC §4.4,
+  §11.1), where it is a keyword: before a type or `record`, and not a name in an expression. }
+function isTypeWord(this: List[Token], i: Integer): Boolean
+    if i = 0 or i = this.length() - 1 or this[i - 1].kind <> TokenKind.Eq then return false
+    let next := this[i + 1].kind
+    return case this[i].text of
+        "distinct": next in [TokenKind.Ident, TokenKind.KwRef, TokenKind.KwFunction, TokenKind.KwProcedure]
+        else: false
+
 { The document's names, by what they mean, and its keywords, literals and comments, as
   LSP's relative encoding: five numbers per token. }
 function semanticTokens(this: Server, path: String): String
@@ -1470,10 +1489,13 @@ function semanticTokens(this: Server, path: String): String
             refs[r.span.start] := r
     let lexed := lex(t.str, file: path)
     var found: List[Semantic] := []
-    for tok in lexed.tokens do
+    for i := 0 to lexed.tokens.length() - 1 do
+        let tok := lexed.tokens[i]
         var ty := -1
         var mods := 0
-        if tok.kind = TokenKind.Ident or (tok.kind.isKeyword() and refs.isFieldAt(tok.span.start)) then
+        if lexed.tokens.isTypeWord(i) then
+            ty := 11
+        else if tok.kind = TokenKind.Ident or (tok.kind.isKeyword() and refs.isFieldAt(tok.span.start)) then
             if refs.get(tok.span.start) is Some(r) then
                 let sym := r.targets[0]
                 ty := env.semType(sym)
