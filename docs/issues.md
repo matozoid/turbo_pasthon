@@ -1215,6 +1215,8 @@ Decided with the user, 2026-12-18, one by one:
   name; routines and types follow §2.5.
 - `Strings.realText(x, maxDecimals)` → `toString(x, maxDecimals)`, an overload;
   `Toml.valueText(v)` → `toInlineString(v)`.
+- `Strings.bytes(s)` and `Net.bytes(a)` → `toBytes`: a conversion, with `ofBytes` the other
+  way. What a writer holds stays `bytes(w)` (#236), and `chars(s)` and `lines(s)` stay.
 
 ### #284 After the next release: the compiler's loops that leave items out
 
