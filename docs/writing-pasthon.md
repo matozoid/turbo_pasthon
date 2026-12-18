@@ -211,6 +211,8 @@ line that gets hard to read, write the statement.
 - `List[T]` is `[1, 2]`, `Map[K, V]` is `["a": 1]` (empty: `[:]`), `Set[T]` is `[1, 2]`
   (empty: `[]`). A Set's order is unspecified.
 - Change them through `var`: `add(var xs, x)`, `remove(var m, key)`, `xs[0] := 5`.
+- To count, `m[k] := m.getOr(k, 0) + 1`; to group, `putIfAbsent(var m, k, [])` and then
+  `add(var m[k], x)`. Each statement searches the map once.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a
   `String`.
 - With the position: `for i, x in enumerate(iter(xs)) do`; two lists side by side:

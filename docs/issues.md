@@ -1011,6 +1011,8 @@ changed copy of one name. Left, for the library-wide change:
 - The routines of std and lib get `this` by the rule above. The units that the compiler uses
   can have `this: T` now (v0.13 reads it) but `var this: T`, and the dot calls of those, only
   with v0.14 as the seed. The other units of std, and lib, can have both now.
+- `putIfAbsent` in `System` (#289) has a plain `var m` only because the seed can't read `var this`:
+  it is to be called `people.putIfAbsent(city, [])`. SPEC §4.5 and docs/writing-pasthon.md show it.
 - A unit's first routine of `this` makes W0809 ask for the plain form of its other routines
   (`adoptedThis`), and for the dot at the calls through its traits, so a unit is best changed as
   a whole. `Iterator`'s `next` and `Printable`'s `toString` follow when `System` has one.
@@ -1018,24 +1020,6 @@ changed copy of one name. Left, for the library-wide change:
 - W0809's fixes rewrite the calls in the repository and the ports. W0806 knows `xs.add(x)`.
 - Then SPEC's and docs/writing-pasthon.md's examples, and later both directions of W0809 as
   errors, and `adoptedThis` goes.
-
-### #289 Reading and writing one entry of a `Map` searches twice
-
-performance · design · reported 2026-12-18, by the agent that did #168
-
-`m[k] := getOr(m, k, 0) + 1` finds the entry twice (about 27 ns, against 6.5 for Nim's
-`withValue`); `inc(var m[k])` searches once, but panics on a key that isn't there. Either
-the compiler sees the pair of one key and keeps the place, or std gets a routine that
-updates an entry or adds it with a first value. A new routine is to be discussed with the
-user.
-
-Decided with the user, 2026-12-18, two parts. (A) The compiler searches once for a
-statement that reads and writes one entry, `m[k] := m.getOr(k, 0) + 1` and the like
-(`m[k] := m[k] + n`), where the key is the same and nothing between can change the map; the
-source stays as it is. (B) `System` gets `putIfAbsent`, which adds an entry only if the key
-isn't there, for grouping: `people.putIfAbsent(city, [])`, then `people[city].add(name)`.
-Not Java's `computeIfAbsent`, whose result would be a copy here, and no map with a default
-that reading adds. `putIfAbsent` is declared with `var this` (#286).
 
 ### #294 SPEC.md is hard to read
 
@@ -1119,6 +1103,30 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #289 Reading and writing one entry of a `Map` searches twice
+
+performance · design · reported 2026-12-18, by the agent that did #168
+
+`m[k] := getOr(m, k, 0) + 1` finds the entry twice (about 27 ns, against 6.5 for Nim's
+`withValue`); `inc(var m[k])` searches once, but panics on a key that isn't there. Either
+the compiler sees the pair of one key and keeps the place, or std gets a routine that
+updates an entry or adds it with a first value. A new routine is to be discussed with the
+user.
+
+Decided with the user, 2026-12-18, two parts. (A) The compiler searches once for a
+statement that reads and writes one entry, `m[k] := m.getOr(k, 0) + 1` and the like
+(`m[k] := m[k] + n`), where the key is the same and nothing between can change the map; the
+source stays as it is. (B) `System` gets `putIfAbsent`, which adds an entry only if the key
+isn't there, for grouping: `people.putIfAbsent(city, [])`, then `people[city].add(name)`.
+Not Java's `computeIfAbsent`, whose result would be a copy here, and no map with a default
+that reading adds. `putIfAbsent` is declared with `var this` (#286).
+Done 2026-12-18. (A) `updated` and `updateEntry` in Emit: `m[k] := v` with `m[k]` or
+`m.getOr(k, d)` in `v` searches once, if `m` and `k` are variables or fields, or `k` is computed
+from those without a call, and nothing else in `v` can see or change the map. A count of an entry
+that is there went from 22 to 13 ns, of a `String` key among 1024 from 40 to 27
+(docs/compiler-notes.md). (B) `putIfAbsent(var m, k, x)` in System, with a plain `var m` until the
+seed reads `var this` (#286).
 
 ### #298 A lambda that gives `Some(x)` to a generic parameter is no `Option`
 

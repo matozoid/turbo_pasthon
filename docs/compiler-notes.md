@@ -24,7 +24,7 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   | `getOr`, there | 197, 24 | 94, 8.7 | 83, 11 | 53, 4.5 |
   | `getOr`, not there | 165, 18 | 95, 8-11 | 89, 10 | |
   | `m[k] := i`, there | 197, 24 | 158, 17 | 83, 10 | 62, 5.0 |
-  | `getOr`, then `m[k] :=` | 377, 41 | 236, 25-29 | 66, 6.5 (`withValue`) | |
+  | `getOr`, then `m[k] :=` | 377, 41 | 236, 25-29; 140, 13 since #289 | 66, 6.5 (`withValue`) | |
   | filling a new map with 64 | 677, 80 | 423, 45 | 205, 22 | 223, 33 |
   | filling a new map with 4 | 983, 125 | 434, 45 | 313, 31 | 163, 14 |
   | `String` key, 1024 entries | 363, 50 | 135, 19 | 171, 21 | |
@@ -49,6 +49,22 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   $D6E8FEB86659FD93, which gave up to 28 probes for packed pairs.
   Not changed: lookups with record keys of more than 4 entries, whose time is in `hash`
   and `=`.
+
+- **One search for a statement that reads and writes an entry** (#289, 2026-12-18): `updated`
+  and `updateEntry` in `Emit`, in checked builds too. Instructions and ns per operation in a
+  release build, the loop (13, 2.1) included:
+
+  | statement | before | now |
+  |---|---|---|
+  | `m[k] := m.getOr(k, 0) + 1`, 64 entries, there | 216, 22 | 140, 13 |
+  | `m[k] := m[k] + 1`, the same | 212, 22 | 107, 12 |
+  | the first, filling a new map with 64 | 436, 50 | 376, 44 |
+  | the first, 1024 `String` keys, there | 302, 40 | 199, 27 |
+
+  With `getOr`, a missing key is added before the value is computed, and its value after it
+  (`keyEntry`, `addValue`), so nothing in between may read the map or leave the statement
+  (`restFits`); else there are two searches as before. Also not for `m[k].n := m[k].n + 1` and
+  `m[k] := m.get(k).getOr(0) + 1`.
 
 - **Global state that threads would share** (SPEC §11.2 gives each thread a heap of its own).
   Before there are threads, each of these has to be made per thread, or locked:
