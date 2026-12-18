@@ -1254,6 +1254,14 @@ the compiler sees the pair of one key and keeps the place, or std gets a routine
 updates an entry or adds it with a first value. A new routine is to be discussed with the
 user.
 
+Decided with the user, 2026-12-18, two parts. (A) The compiler searches once for a
+statement that reads and writes one entry, `m[k] := m.getOr(k, 0) + 1` and the like
+(`m[k] := m[k] + n`), where the key is the same and nothing between can change the map; the
+source stays as it is. (B) `System` gets `putIfAbsent`, which adds an entry only if the key
+isn't there, for grouping: `people.putIfAbsent(city, [])`, then `people[city].add(name)`.
+Not Java's `computeIfAbsent`, whose result would be a copy here, and no map with a default
+that reading adds. `putIfAbsent` is declared with `var this` (#286).
+
 ### #291 An alias that reaches itself isn't reported, or isn't known inside its own record
 
 type checker · bug · reported 2026-12-18, while doing #259
