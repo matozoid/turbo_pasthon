@@ -23,24 +23,25 @@ program Average
 
 uses IO, Strings
 
-function average(xs: List[Integer]): Option[Integer]
-    return if length(xs) > 0 then sum(iter(xs)) div length(xs)
+function average(this: List[Integer]): Option[Integer]
+    return if this.length() > 0 then this.iter().sum() div this.length()
 
-if average([3, 4, 8]) is Some(a) then
+if [3, 4, 8].average() is Some(a) then
     writeln("the average is {a}")
 else
     writeln("no numbers")
 ```
 
 1. **One way to write it.** A construct has one syntax, and the formatter one layout, which
-   can't be configured.
+   can't be configured. Whether a routine is called `xs.add(3)` or `max(a, b)` is in its
+   declaration (§6.6).
 2. **Nothing hidden.** There are no exceptions, no null and no macros, and an error is a
    value. Nothing is converted unless it is written, except a variant to its union (§4.7). The
    operators are a fixed set; on a record some of them stand for routines with a fixed name in
    its unit, so that `a + b` is `plus(a, b)` (§4.4).
-3. **Contracts can be seen.** The signature of a routine has all its types, and `var` marks
-   what it changes, there and at the call, where only the object before a dot goes without it
-   (§6.6).
+3. **Contracts can be seen.** The signature of a routine has all its types, and `var` before
+   what the routine changes. The call has that `var` too, except for the object before the dot:
+   in `xs.add(3)` the name of the routine says it (§6.3).
 4. **No surprises when it runs.** Overflow, an index out of bounds and a broken contract panic
    in a debug build. A release build (`pst release`) wraps overflow and leaves the contracts
    out, but still checks every index. Outside `unsafe` there is no undefined behaviour.
@@ -175,14 +176,14 @@ compiler doesn't check:
 |---|---|---|
 | making a value of type `T` | the type, in lowerCamel | `deque()`, `byteReader(data)`, `localDate(2026, 11, 10)` |
 | acquiring a resource | the act, a verb | `open(path)`, `connect(address)`, `compile(pattern)` |
-| turning a value into an `X` | `toX(v)` | `toString(x)`, `toHex(bytes)`, `toUpperCase(s)`, `toLines(s)` |
-| the unit's type made from an `X` | `ofX(x)` | `ofSeconds(90)`, `ofEpochDay(n)`, `ofUtf8(bytes)` |
-| reading a `T` from text | `parseT(s)`, or `parse(s)` in a unit with one main type | `parseInstant(s)` |
-| a part that a value has | the part, a noun, without `get` | `year(d)`, `keys(m)`, `children(e)` |
-| a question | `is` or `has` first | `isDirectory`, `isLeapYear` |
-| a changed copy, or a change in place | the change, a verb | `normalize(path)`, `trim(s)`; `sort(var xs)`, `add(var xs, x)` |
-| a copy with one part replaced | `with` and the part | `withExtension(path, ".c")` |
-| more than one thing | a plural | `keys(m)`, `entries(m)` |
+| turning a value into an `X` | `toX` | `x.toString()`, `bytes.toHex()`, `s.toUpperCase()`, `s.toLines()` |
+| the unit's type made from an `X` | `ofX` | `ofSeconds(90)`, `ofEpochDay(n)`, `ofUtf8(bytes)` |
+| reading a `T` from text | `parseT`, or `parse` in a unit with one main type | `parseInstant(s)` |
+| a part that a value has | the part, a noun, without `get` | `d.year()`, `p.parent()`, `e.attribute("id")` |
+| a question | `is` or `has` first | `p.isDirectory()`, `c.isLetter()` |
+| a changed copy, or a change in place | the change, a verb | `path.normalize()`, `s.trim()`; `xs.sort()`, `xs.add(x)` |
+| a copy with one part replaced | `with` and the part | `path.withExtension(".c")` |
+| more than one thing | a plural | `p.names()`, `m.entries()` |
 
 - **Whole words.** `byteLength`, `listDirectory` and `separator`, not `byteLen`, `listDir` and
   `sep`. Shortened are only:
@@ -204,13 +205,23 @@ compiler doesn't check:
   - So a union whose variants would be named as Pasthon's own types has its subject, as a
     word, before its own name and those of all its variants: `JsonValue = JsonNull |
     JsonBoolean | JsonString | ...`.
+- **Dot or not.** What a routine is about is its first parameter, named `this`, and the call
+  has the dot: `s.trim()`, `f.close()`, `m.remove(k)`, `it.next()`. Where there is no one
+  object, it has not (§6.6):
+  - what makes a value, or starts from a name or a text to get something else: `deque()`,
+    `open(path)`, `parse(text)`, `ofHex(s)`;
+  - what takes two or more of a kind that are equals: `max(a, b)`, `swap(var a, var b)`;
+  - mathematics, written as mathematics writes it: `sqrt(x)`, `abs(x)`, `gcd(a, b)`,
+    `isNan(x)`, `inc(var n)`;
+  - what goes to the console, `writeln(s)`, and the memory and C primitives, `new(x)`,
+    `deref(r)`, `addr(var x)`.
 - **Making a value.** A routine that makes one in another way says what it starts from, as
   `toX` and `ofX` do. Not `newT`: `new` puts a value behind a `ref` (§11.1).
-- **Conversions.** `toX` also takes a text apart: `toBytes(s)`, `toChars(s)`, `toLines(s)`.
-  `toString(x)` is the text that interpolation uses (§2.8). There is no `asX`: `is` asks for a
+- **Conversions.** `toX` also takes a text apart: `s.toBytes()`, `s.toChars()`, `s.toLines()`.
+  `x.toString()` is the text that interpolation uses (§2.8). There is no `asX`: `is` asks for a
   variant of a union (§9.1).
-- **Parts.** What a writer holds is a part too: `text(w)` if it is text, `bytes(w)` if it is
-  bytes. `c[k]` is `elementAt(c, k)` (§4.4).
+- **Parts.** What a writer holds is a part too: `w.text()` if it is text, `w.bytes()` if it is
+  bytes. `c[k]` is `c.elementAt(k)` (§4.4).
 - **Words that come in pairs** hint at cleaning up: `open` and `close`, `start` and `stop`,
   `begin` and `end`, `enter` and `leave`, `lock` and `unlock`, `pause` and `resume`. Where
   something has to be undone or released, the two routines have the two words of a pair, so
@@ -219,10 +230,10 @@ compiler doesn't check:
 - **Copy or change.** A change in place has the verb, `sort`, and a changed copy of the same
   type beside it the participle, `sorted`: called with the dot, one name for both wouldn't
   show which it is (`E0835`, §6.6). Where there is only a copy it has the verb,
-  `normalize(path)`; as the result of a function can't be ignored (`E0502`), the assignment
+  `path.normalize()`; as the result of a function can't be ignored (`E0502`), the assignment
   shows where it goes.
 - **Plurals** don't say what type they give, which is the one that is most efficient:
-  `keys(m)` and `toLines(s)` give a `List`, `entries(m)` and `toChars(s)` an iterator.
+  `p.names()` and `s.toLines()` give a `List`, `m.entries()` and `s.toChars()` an iterator.
 - **Operators.** A value with an order, arithmetic, membership or indexing has operator
   routines (§4.4), not routines of other names: `a < b`, `i + d`, `x in c`, `m[k] := v`.
   `compare` is always the operator routine and gives an `Order`.
@@ -351,7 +362,7 @@ Placeholders:
 Width and decimals:
 
 - Both are `Integer` expressions. Text that is longer than the width stays whole. The padding
-  is that of `System::justify(text, width)`.
+  is that of `System`'s `text.justify(width)`.
 - Decimals are for a `Real` or `Real32` (`E0422`). There are exactly as many as asked, from 0
   (no point either) to 100; a number outside that becomes the nearest of the two.
 - The number is rounded as `{x}` writes it, a half away from zero: `{2.675:0:2}` gives `2.68`,
@@ -445,11 +456,11 @@ type
     export Circle = record
         export r: Real
 
-export function area(c: Circle): Real
-    return Math::Pi * c.r * c.r
+export function area(this: Circle): Real
+    return Math::Pi * this.r * this.r
 
 test "area of the unit circle"
-    assert area(Circle(r: Unit)) = Math::Pi
+    assert Circle(r: Unit).area() = Math::Pi
 ```
 
 | Part | Holds | See |
@@ -629,7 +640,7 @@ Exporting:
 - The fields of a record or enum that isn't exported are private with it: `export` on one is
   `E0323`. The fields of a C record are an exception (§10.5).
 - As operator routines are exported with their record, the call works where the operator does:
-  `elementAt(d, 0)` where `d[0]` does.
+  `d.elementAt(0)` where `d[0]` does.
 - Two declarations of one name at the top level of a unit are `E0108`, except routines, which
   are then overloads (§6.7).
 
@@ -768,7 +779,7 @@ find a declaration with its doc comment for everything:
 ```pascal
 external "pst"
     { Number of elements. }
-    export function length[T](xs: List[T]): Integer
+    export function length[T](this: List[T]): Integer
     type
         { Signed 64-bit integer. }
         export Int64
@@ -1998,7 +2009,7 @@ A body is an indented block. If it is one simple statement, it can go on the lin
 ```pascal
 if n < 0 then return Err("negative")
 else if n = 0 then inc(var zeros)
-else add(var rest, n)
+else rest.add(n)
 ```
 
 The same goes for the body after the `do` of `while` (§7.3) and `for` (§7.5):
@@ -2099,7 +2110,7 @@ for key, value in stock do
 When the next item is an `Err(x)`, the function returns that `Err(x)`, as with `try` (§9.2):
 
 ```pascal
-try for e in entries(archive) do
+try for e in archive.entries() do
     writeln("{e.path}")
 ```
 
@@ -2216,7 +2227,7 @@ is opened and what closes it stand together:
 
 ```pascal
 let f := try open(path)
-defer _ := close(f)
+defer _ := f.close()
 ```
 
 **Details**
@@ -2234,7 +2245,7 @@ The result of a function can't be ignored silently (`E0502`). `_ := e` evaluates
 the value.
 
 ```pascal
-_ := close(f)
+_ := f.close()
 for _ in items do
     writeln("one more")
 ```
@@ -2399,7 +2410,7 @@ The operators are a fixed set. One that stands lower in this table binds tighter
 let inside := x >= 0 and x < width         { (x >= 0) and (x < width) }
 let isEven := (flags and 1) = 0            { `=` binds tighter than `and` }
 let average := Real(total) / Real(count)   { both operands of one type }
-let blank := find(line, part: "x") is None
+let blank := line.find(part: "x") is None
 ```
 
 Both operands of an arithmetic operator have the same type; there is no conversion between
@@ -2445,7 +2456,7 @@ value must be rounded, a function says how.
 `and` and `or` evaluate the right operand only if it still matters:
 
 ```pascal
-if i < length(xs) and xs[i] = wanted then
+if i < xs.length() and xs[i] = wanted then
     writeln("found")
 let low := x and $FF
 let rest := not low
@@ -2469,7 +2480,7 @@ own. As the condition of an `if` or a `while` it can also name the value, for th
 or the body:
 
 ```pascal
-if find(people, p => p.name = wanted) is Some(p) then
+if people.iter().find(p => p.name = wanted) is Some(p) then
     writeln(p.street)
 if a is Some(x) and b is Some(y) and x < y then
     writeln("{x} to {y}")
@@ -2664,7 +2675,7 @@ variable on the left gets no value:
 let runtime := case runtimeOf(request) of
     Ok(r): r
     Err(e): return failure(e)
-let size := if line = "" then continue else byteLength(line)
+let size := if line = "" then continue else line.byteLength()
 ```
 
 **Layout.** An `if` expression is on one line, or goes over several in parentheses. A `case`
@@ -2739,7 +2750,7 @@ loop of §7.5.
 let names := for p in people do p.name
 let squares := for i := 1 to 10 do i * i
 let labels := for key, value in stock do "{key}: {value}"
-let total := sum(iter(for item in items do item.count * item.price))
+let total := (for item in items do item.count * item.price).iter().sum()
 ```
 
 **Leaving items out.** An `if` without `else` after the `do` leaves out the items for which no
@@ -2765,8 +2776,8 @@ is a `Result`: the list in an `Ok`, or the `Err` of the first item that can't be
 ends all the loops. `try` before it takes the list out (§9.2):
 
 ```pascal
-let names := try for e in entries(archive) do e.path   { List[String] }
-let result := for e in entries(archive) do e.path      { Result[List[String], String] }
+let names := try for e in archive.entries() do e.path   { List[String] }
+let result := for e in archive.entries() do e.path      { Result[List[String], String] }
 ```
 
 What can fail in the expression after `do` has its own `try`, which leaves the function:
@@ -2788,10 +2799,10 @@ The loops:
   var r: List[T] := []
   for a in xs do
       for b in neighbours(a) do
-          add(var r, e)
+          r.add(e)
   ```
 - The loops run to their end before the value is there. An endless iterator is cut off first:
-  `for n in take(naturals(), 10) do n * n`. A loop that stops at some item, or that depends on
+  `for n in naturals().take(10) do n * n`. A loop that stops at some item, or that depends on
   what it has collected so far, is written as a statement.
 - `try` in a loop head or after `do` leaves the enclosing function, as in a statement.
 - If several of the loops can fail, they fail with the same type (`E0834`).
@@ -2839,7 +2850,7 @@ external "libc.so.6"
     function printf(fmt: CString, ...): CInt
     procedure free(p: Pointer)
 
-writeln("{strlen(toCString("four"))}")
+writeln("{strlen("four".toCString())}")
 ```
 
 **The library** is named as the system loads it. One that differs per target (§3.5) is a map;
@@ -2977,7 +2988,7 @@ itself.
 
 ```pascal
 function env(name: String): Option[String]
-    let p := getenv(toCString(name))
+    let p := getenv(name.toCString())
     if p.isNull() then
         return None
     return Some(ofCString(p))
@@ -3016,8 +3027,8 @@ unsafe function byValue(a, b: Pointer): CInt
     let y := deref(cast[Ptr[Integer]](b))
     return if x < y then -1 else if x > y then 1 else 0
 
-unsafe procedure sortNumbers(var numbers: Array[Integer, 3])
-    qsort(cast[Pointer](addr(var numbers)), count: 3, size: 8, compare: byValue)
+unsafe procedure sortNumbers(var this: Array[Integer, 3])
+    qsort(cast[Pointer](addr(var this)), count: 3, size: 8, compare: byValue)
 ```
 
 | Value | Goes to C |
@@ -3144,8 +3155,8 @@ no garbage collector that pauses the program.
 
 ```pascal
 procedure report(names: List[String])
-    let sorted := sortedCopy(names)    { a new list, which goes when `report` ends }
-    for name in sorted do writeln(name)
+    let shown := for name in names do name.trim()   { a new list, which goes when `report` ends }
+    for name in shown do writeln(name)
 ```
 
 Two things need care:
@@ -3222,11 +3233,11 @@ type
     export File = record
         fd: CInt
 
-procedure destroy(var f: File)
-    _ := close(f.fd)
+procedure destroy(var this: File)
+    _ := close(this.fd)
 
 export function open(path: Path): Result[ref File, String]
-    let fd := try sysOpen(toString(path))
+    let fd := try sysOpen(path.toString())
     return Ok(new(File(fd: fd)))
 ```
 
@@ -3251,7 +3262,7 @@ type
         export pattern: String
         code: Pointer
 
-unsafe procedure destroy(var r: Regex)
+unsafe procedure destroy(var this: Regex)
     pcre2CodeFree(r.code)
 ```
 
@@ -3259,7 +3270,7 @@ unsafe procedure destroy(var r: Regex)
 
 Destroy hooks:
 
-- The hook is in the unit of the record, and is exactly `procedure destroy(var r: R)`
+- The hook is in the unit of the record, and is exactly `procedure destroy(var this: R)`
   (elsewhere it is `E1102`). It can't be called, or used as a value (`E1101`).
 - `Weak` references already give `None` while it runs. After it, what the record holds is
   released and the memory is freed.
@@ -3288,9 +3299,9 @@ it out: threads share nothing, and send each other values.
 | In the unit `Threads` | Does |
 |---|---|
 | `spawn(worker, arg): Task[T]` | starts a thread |
-| `join(t): T` | waits for its result |
+| `t.join(): T` | waits for its result |
 | `Channel[T]` | carries values between threads |
-| `send(var ch, value)`, `receive(var ch): Option[T]` | put one in, take one out |
+| `ch.send(value)`, `ch.receive(): Option[T]` | put one in, take one out |
 
 **Details**
 
@@ -3317,9 +3328,9 @@ function parseAge(text: String): Result[Integer, String]
     let age := try parseInteger(text)           { the text can be anything: a Result }
     return if age < 0 then Err("an age can't be negative") else Ok(age)
 
-function average(xs: List[Integer]): Integer
-    assert length(xs) > 0, "no numbers"         { the caller has a bug: a panic }
-    return sum(iter(xs)) div length(xs)
+function average(this: List[Integer]): Integer
+    assert this.length() > 0, "no numbers"       { the caller has a bug: a panic }
+    return this.iter().sum() div this.length()
 ```
 
 A panic prints its code, what is wrong, and the file, line and column:
@@ -3373,11 +3384,11 @@ A `test` block is a piece of program that `pst test` runs. The test passes if it
 end, so it says what must hold with `assert`:
 
 ```pascal
-test "largest of an empty list is None"
-    assert largest[Integer]([]) is None
+test "largest of one is that one"
+    assert [7].largest().value() = 7
 
 test "largest of three"
-    assert largest([3, 9, 4]).value() = 9
+    assert [3, 9, 4].largest().value() = 9
 ```
 
 `pst test` takes a file, or a directory for the `.pst` files in it, and prints a line for each
@@ -3707,9 +3718,9 @@ itself, and prints the name of each file that it changed.
 procedure report( xs:List[Integer],title : String )
 
     if not(title = "")  then   {with a title}
-        writeln("{ title }: { length(xs)+1 :3}")
+        writeln("{ title }: { xs.length()+1 :3}")
     else
-        if length(xs)>1 then
+        if xs.length()>1 then
             writeln( "no title" )
 ```
 
@@ -3718,8 +3729,8 @@ becomes
 ```pascal
 procedure report(xs: List[Integer], title: String)
     if not (title = "") then  {with a title}
-        writeln("{title}: {length(xs) + 1:3}")
-    else if length(xs) > 1 then
+        writeln("{title}: {xs.length() + 1:3}")
+    else if xs.length() > 1 then
         writeln("no title")
 ```
 
@@ -4476,7 +4487,7 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
 | `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
 | `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
-| `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another routine of a unit that has such routines called with the dot; with a fix (§6.6) |
+| `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another one called with the dot (`x.sqrt()`); with a fix (§6.6) |
 
 ---
 
@@ -4535,18 +4546,18 @@ type
 const
     MaxCount = 1000
 
-{ Adds `amount` to the stock of `item`, and gives the new number. }
-function restock(var item: Item, amount: Integer): Result[Integer, String]
+{ Adds `amount` to the stock of `this`, and gives the new number. }
+function restock(var this: Item, amount: Integer): Result[Integer, String]
     requires amount > 0
-    if item.count + amount > MaxCount then return Err("{item.name}: over capacity")
-    item.count := item.count + amount
-    return Ok(item.count)
+    if this.count + amount > MaxCount then return Err("{this.name}: over capacity")
+    this.count := this.count + amount
+    return Ok(this.count)
 
 { Restocks every item, and gives the total. Stops at the first that is over capacity. }
-function restockAll(var items: List[Item], amount: Integer): Result[Integer, String]
+function restockAll(var this: List[Item], amount: Integer): Result[Integer, String]
     var total := 0
-    for i := 0 to length(items) - 1 do
-        total := total + try restock(var items[i], amount: amount)
+    for i := 0 to this.length() - 1 do
+        total := total + try this[i].restock(amount)
     return Ok(total)
 
 function describe(this: Item): String
@@ -4556,24 +4567,24 @@ function describe(this: Item): String
         Backorder: "{this.name}: waiting"
 
 { The names of anything that has a `name`. }
-function names[T: Named](xs: List[T]): String
-    return Strings::join(for x in xs do x.name, separator: ", ")
+function names[T: Named](this: List[T]): String
+    return (for x in this do x.name).join(separator: ", ")
 
 test "restock refuses over capacity"
     var item := Item(name: "bolt", count: 999, status: Status.Active)
-    assert restock(var item, amount: 5) is Err(_)
+    assert item.restock(5) is Err(_)
     assert item.count = 999
 
 var items := [
     Item(name: "bolt", count: 10, status: Status.Active),
     Item(name: "nut", count: 0, status: Status.Backorder),
 ]
-case restockAll(var items, amount: 5) of
+case items.restockAll(5) of
     Ok(n): writeln("total stock: {n}")
     Err(e): writeln("error: {e}")
 for item in items do
     writeln(item.describe())
-writeln(names(items))
+writeln(items.names())
 ```
 
 `pst run Inventory.pst` prints:
