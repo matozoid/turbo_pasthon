@@ -1216,7 +1216,10 @@ Decided with the user, 2026-12-18, one by one:
 - `Strings.realText(x, maxDecimals)` → `toString(x, maxDecimals)`, an overload;
   `Toml.valueText(v)` → `toInlineString(v)`.
 - `Strings.bytes(s)` and `Net.bytes(a)` → `toBytes`: a conversion, with `ofBytes` the other
-  way. What a writer holds stays `bytes(w)` (#236), and `chars(s)` and `lines(s)` stay.
+  way. Likewise the others that turn a text into its pieces: `chars(s)`, `lines(s)` and
+  `Unicode.graphemes(s)` → `toChars`, `toLines`, `toGraphemes`. What a writer holds stays
+  `bytes(w)` (#236), and so do the parts of a collection or record (`keys(m)`,
+  `names(p)`, `children(e)`): those are in it already.
 
 ### #284 After the next release: the compiler's loops that leave items out
 
