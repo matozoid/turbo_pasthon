@@ -163,6 +163,9 @@ that gets hard to read, write the statement.
 - A type of its own for one value is `Meters = distinct Real`, made as `Meters(3.0)`; `m.value`
   is the `Real`, and a `case` arm or an `is` gives it too. `Meters = Real` is only another name
   for `Real`. `wrapper` is the former form (`W0812`).
+- A record that has to give something back when it goes (a file, what a C library made) is a
+  `File = resource record`, with `procedure destroy(var this: File)` in its unit (`E1107`
+  without). It exists only behind `ref`: `new(File(...))`.
 - `=` on records compares every field. When that's wrong (a cache field, a circular
   buffer), give the record `function equals(a, b: R): Boolean` in its unit, or
   `function compare(a, b: R): Order` for `<` too, plus

@@ -541,47 +541,6 @@ straight into `Ast` by the generated code (actions as hooks), a cheaper first pa
 broken input, and a way for the compiler to keep one cache (#165 is how it can be done
 today, and shouldn't be).
 
-### #175 Resource records as values
-
-language · design · low priority · reported 2026-12-15, split from #174
-
-A design to review, and maybe to drop. A resource record (§11.1) exists only behind `ref`.
-It could instead be a value, refcounted as a `String` is: a copy shares it, and `destroy`
-runs once, when the last copy goes. As copies share one resource and can't be copied before
-they're changed (§4.6), its fields would be fixed after it is made; "only behind `ref`",
-E1103 and "the constructor only as `new`'s argument" would go.
-
-Against it:
-- #174 doesn't need it: a constant holds a `ref R` of an unchangeable `R`.
-- Most resource records change after they're made (Curl's `Transfers` holds its requests,
-  Gtk's widgets their tints, `Deflater` and `Connection` their state). They would stay
-  `ref R`, so there would be two forms, not one.
-- `destroy(var r: R)` takes the record as `var`, which fixed fields forbid: it would need
-  an exception or another signature.
-- Moving over touches 10 units with 18 `destroy`s, did and tweedehands-zoeker, and must
-  land in steps under the seed rule (new form first, old one removed after a release).
-- `ref R` stays needed for identity and `Weak[R]`.
-
-2026-12-17, the consistency study: a record's kind is said four ways (`wrapper`, `const
-record`, inside `external`, and a `destroy` elsewhere in the unit), and the most restrictive,
-a resource record, shows nothing in its declaration (`File = record`), while `const record`
-already requires one (E1104). Whatever this issue decides, the kind belongs in the
-declaration, and `destroy` follows from it.
-
-Decided with the user, 2026-12-18: the kind is said in the declaration, and the design above
-(a resource record as a value) is dropped.
-
-```pascal
-type
-    File = resource record
-        handle: Integer
-```
-
-A `resource record` must have a `destroy` in its unit, and any other record may not have one:
-both are errors. The rest stays as it is: it exists only behind `ref`, and `destroy` runs when
-the last `ref` goes. As the seed has to build the compiler, a `destroy` for a record that
-isn't marked gets a warning with a fix first, and is an error in the release after.
-
 ### #183 The compiler's architecture for optimizations
 
 code generator · design · reported 2026-12-15, from the user
@@ -1063,24 +1022,69 @@ each(xs, x => writeln(x))       { E0306 now; to be allowed }
 It holds for lambdas only: the name of a procedure that can't fail, `each(xs, show)`, has
 another type and stays an error.
 
-### #315 After the next release: `wrapper` goes
+### #315 After the next release: `wrapper` goes, and a `destroy` needs a `resource record`
 
-language · filed 2026-12-18, from #254
+language · filed 2026-12-18, from #254 and #175
 
-v0.14, which builds the compiler, can't read `distinct T` (SPEC §4.4). So
-what it has to build still has the old forms: `wrapper` for `Some`, `Ok` and `Err` in
-`System`, five types in lib/json (`Json`) and eleven in `Ast`, `Tokens` and `Types`. When
-the seed is a release that has #254:
+v0.14, which builds the compiler, can't read `distinct T` (SPEC §4.4) or `resource record`
+(§11.1). So what it has to build still has the old forms: `wrapper` for `Some`, `Ok` and `Err` in
+`System`, five types in lib/json (`Json`) and eleven in `Ast`, `Tokens` and `Types`; and `File` in
+`Files` and `Files.windows` isn't marked. When the seed is a release that has #254 and #175:
 
 - `pst run tools/ApplyFixes.pst` on those files rewrites them. The case check.repo then stops
-  leaving out their `W0812`. In `System` and `Json` the field is called `value`
+  leaving out their `W0812` and `W0813`. In `System` and `Json` the field is called `value`
   already, so nothing changes for who uses them.
 - `wrapper` goes, as the user decided in #254: the keyword, `W0812`, `E0811`, `isWrapper` in
   `Ast`, and `"wrapper"` as a `typeKind` of `pst index`, in `PasthonSource` too. SPEC §2.6, §4.4,
   §15.5, §16 and the grammar name it, and the case check.is-errors has one. To look at then:
   whether to say how to write it, for who still has one.
+- A `destroy` for a record that isn't marked becomes an error, as the user decided in #175.
+  `E1108` says that of a distinct type already; `W0813` goes.
 
 ## Closed
+
+### #175 Resource records as values
+
+language · design · low priority · reported 2026-12-15, split from #174
+
+A design to review, and maybe to drop. A resource record (§11.1) exists only behind `ref`.
+It could instead be a value, refcounted as a `String` is: a copy shares it, and `destroy`
+runs once, when the last copy goes. As copies share one resource and can't be copied before
+they're changed (§4.6), its fields would be fixed after it is made; "only behind `ref`",
+E1103 and "the constructor only as `new`'s argument" would go.
+
+Against it:
+- #174 doesn't need it: a constant holds a `ref R` of an unchangeable `R`.
+- Most resource records change after they're made (Curl's `Transfers` holds its requests,
+  Gtk's widgets their tints, `Deflater` and `Connection` their state). They would stay
+  `ref R`, so there would be two forms, not one.
+- `destroy(var r: R)` takes the record as `var`, which fixed fields forbid: it would need
+  an exception or another signature.
+- Moving over touches 10 units with 18 `destroy`s, did and tweedehands-zoeker, and must
+  land in steps under the seed rule (new form first, old one removed after a release).
+- `ref R` stays needed for identity and `Weak[R]`.
+
+2026-12-17, the consistency study: a record's kind is said four ways (`wrapper`, `const
+record`, inside `external`, and a `destroy` elsewhere in the unit), and the most restrictive,
+a resource record, shows nothing in its declaration (`File = record`), while `const record`
+already requires one (E1104). Whatever this issue decides, the kind belongs in the
+declaration, and `destroy` follows from it.
+
+Decided with the user, 2026-12-18: the kind is said in the declaration, and the design above
+(a resource record as a value) is dropped.
+
+```pascal
+type
+    File = resource record
+        handle: Integer
+```
+
+A `resource record` must have a `destroy` in its unit, and any other record may not have one:
+both are errors. The rest stays as it is: it exists only behind `ref`, and `destroy` runs when
+the last `ref` goes. As the seed has to build the compiler, a `destroy` for a record that
+isn't marked gets a warning with a fix first, and is an error in the release after.
+
+Done 2026-12-18: `File = resource record` (SPEC §11.1). One without a `destroy` in its unit is `E1107`, a distinct type with one `E1108`, and a `destroy` for a record that isn't marked `W0813`, with a fix that marks it; that becomes an error with #315. A `const record` is one without the word. std, lib and tests are marked, except `File` in `Files`, which v0.14 has to build (cases build.resource-records, check.resource-records).
 
 ### #254 Rethink: wrappers and records with one field
 

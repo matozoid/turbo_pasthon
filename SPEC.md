@@ -283,8 +283,8 @@ writeln(s.type)
   `:`.
 - Variables, parameters, routines, types, enum members and units can't have a keyword's name
   (`E0040`). The casing of §2.5 holds, so no field is called `This`, and `_` is never a name.
-- `distinct` (§4.4) is a word of the language only after the `=` of a type, as `from` is only in
-  `uses` (§3.5). Elsewhere it is a name as any other.
+- `distinct` (§4.4) and `resource` (§11.1) are words of the language only after the `=` of a
+  type, as `from` is only in `uses` (§3.5). Elsewhere they are names as any other.
 
 ### 2.7 Literals
 
@@ -1132,8 +1132,8 @@ Private fields:
 
 Other kinds of records:
 
-- A record whose unit declares `procedure destroy(var this: R)` for it is a *resource record*.
-  It exists only behind a `ref` (§11.1).
+- A `resource record` has a `destroy` in its unit, which runs when the last reference to it
+  goes. It exists only behind a `ref` (§11.1).
 - Records are stored as strings are (§11), so C can't use them. Those declared in an `external`
   block are C structs (§10.5).
 
@@ -3823,13 +3823,13 @@ Where the memory comes from:
 
 ### 11.1 Destroy hooks and resource records
 
-A **destroy hook** is a procedure `destroy` that runs by itself when a value goes away: it
-closes the file, or gives back what a C library made. A record with one is a **resource
-record**.
+A **resource record** stands for something that has to be given back: an open file, or what a C
+library made. Its **destroy hook**, the procedure `destroy` in its unit, does that. It runs by
+itself when the value goes away.
 
 ```pascal
 type
-    export File = record
+    export File = resource record
         fd: CInt
 
 procedure destroy(var this: File)
@@ -3840,7 +3840,8 @@ export function open(path: Path): Result[ref File, String]
     return Ok(new(File(fd: fd)))
 ```
 
-A resource record exists only behind `ref`, so that there is one file however many variables
+The declaration says what kind of record it is, as it can't be used like any other: a resource
+record exists only behind `ref`, so that there is one file however many variables
 refer to it. Copying the `ref` adds a reference, and `destroy` runs exactly once, when the
 last one goes.
 
@@ -3870,7 +3871,11 @@ unsafe procedure destroy(var this: Regex)
 Destroy hooks:
 
 - The hook is in the unit of the record, and is exactly `procedure destroy(var this: R)`
-  (elsewhere it is `E1102`). It can't be called, or used as a value (`E1101`).
+  (elsewhere it is `E1102`). A `resource record` without one is `E1107`, also a generic one,
+  which can't have it. It can't be called, or used as a value (`E1101`).
+- Another kind of record has no hook. A distinct type (§4.4) with one is `E1108`, and a record
+  that isn't marked `W0813`, with a fix that marks it; it is a resource record all the same. A C
+  record (§10.5) can't be marked: it goes in a field of a resource record.
 - `Weak` references already give `None` while it runs. After it, what the record holds is
   released and the memory is freed.
 - Releasing a record releases the `ref`s in it, which can run their hooks in turn.
@@ -3881,6 +3886,7 @@ Destroy hooks:
 
 `const record`:
 
+- It is a resource record, without the word: `const resource record` is an error (`E0040`).
 - Its fields are set when it is made. After that they can't be assigned or passed as `var`, in
   its own unit either, except in its destroy hook (`E1105`).
 - It has a destroy hook and a field of type `Pointer` or `Ptr`, and its other fields are
@@ -5946,7 +5952,7 @@ The index:
 | `"distinct"` | `"distinctOf"`, the type that it holds (§4.4), which is also that of its field `value` |
 | `"enum"` | `"members"`, and `"fields"`, their names, if it has any (§4.3) |
 | `"union"` | `"variants"` |
-| `"record"`, `"wrapper"` (§4.4) | `"isConst"` (§11.1), `"isExternal"` for a C record (§10.5) |
+| `"record"`, `"wrapper"` (§4.4) | `"isConst"` for a `const record`, `"isResource"` for that and a `resource record` (§11.1), `"isExternal"` for a C record (§10.5) |
 | `"trait"` | |
 | `"builtin"` | what the compiler provides (§3.6) |
 
@@ -6156,7 +6162,7 @@ typeBody     = typeExpr NEWLINE                                               (*
              | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE                 (* union, §4.7 *)
              | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE
              | "distinct" typeExpr NEWLINE                                            (* §4.4 *)
-             | (["const"] "record" | "wrapper") NEWLINE [fields]              (* §4.4, §11.1 *)
+             | (["const" | "resource"] "record" | "wrapper") NEWLINE [fields] (* §4.4, §11.1 *)
              | "trait" NEWLINE [INDENT traitMember { traitMember } DEDENT] ;        (* §4.10 *)
 enumName     = { directive } IDENT ;
 enumMember   = { directive [NEWLINE] } IDENT [args] NEWLINE ;
@@ -6470,7 +6476,7 @@ Directives, constants, enums and platform files.
 |---|---|
 | `E0901` | a type that C doesn't have, in a declaration for C or a call to it, or `addr` of an `Array` that C lays out otherwise (§10.1, §4.13) |
 | `E0902` | something unsafe, such as `deref` of a pointer, in a routine that isn't marked `unsafe` (§10.4) |
-| `E0903` | something in the `type` section of an `external` block that is no plain C record, such as a type parameter, a default, a `distinct` type, a trait with members (§10.5, §3.6) |
+| `E0903` | something in the `type` section of an `external` block that is no plain C record, such as a type parameter, a default, a `distinct` type, a `resource record`, a trait with members (§10.5, §3.6) |
 | `E0904` | `cast` between types other than pointers and integers (§10.4) |
 | `E0905` | `addr` of something other than a variable, or a field of a C record in one (§4.13) |
 | `E0906` | a `const` parameter outside an `external` block, or one that isn't a `Pointer` or `Ptr[T]` (§10.1) |
@@ -6500,6 +6506,8 @@ Destroy hooks and resource records (§11.1).
 | `E1104` | a `const record` without a destroy hook or a `Pointer` or `Ptr` field, or with a field that can change (§11.1) |
 | `E1105` | a field of a `const record` changed outside its destroy hook (§11.1) |
 | `E1106` | the pointer in a `const record` used otherwise than as the argument of a `const` parameter, outside its destroy hook (§11.1) |
+| `E1107` | a `resource record` without a destroy hook in its unit (§11.1) |
+| `E1108` | a destroy hook for a distinct type (§11.1) |
 
 ### 16.8 Warnings
 
@@ -6518,6 +6526,7 @@ run` or `pst test`.
 | `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another one called with the dot (`x.sqrt()`) (§6.6); fix: the other form |
 | `W0811` | a function that gives `Result[Done, E]`, also in a trait or as a function type: it is a procedure that can fail (§6.1); fix: `procedure ...: Err[E]` |
 | `W0812` | a `wrapper`, the former way to write a distinct type (§4.4); fix: `distinct T`, and `.value` for its field in the same file |
+| `W0813` | a record with a destroy hook that isn't declared as one (§11.1); fix: `resource record` |
 
 ---
 

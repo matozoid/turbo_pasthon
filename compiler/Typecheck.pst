@@ -2917,6 +2917,8 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
         if d.body is RecordType(rt) then
             if info.isConst then
                 this.unchangeableRecord(d, sym, info, rt)
+            else
+                this.resourceMark(d, sym, rt)
     else if info.kind = "trait" then
         for r in info.routines do
             _ := this.env.sig(r)
@@ -2939,6 +2941,43 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
                     )
                 seen.add(v)
                 i := i + 1
+
+{ The declaration says that a record is a resource record, `rt` of `sym` (SPEC §11.1): E1107
+  for a `resource record` without a destroy hook, E1108 for a distinct type with one, and
+  W0813 for another record with one. }
+procedure resourceMark(this: ref TC, d: TypeDecl, sym: ref Symbol, rt: RecordType)
+    let hooked := sym.id in this.env.hooks()
+    if rt.isResource and not hooked then
+        let why := (
+            if d.params.length() > 0 then "a generic record can't have one"
+            else "declare 'procedure destroy(var this: {sym.name})' in its unit, or write 'record'"
+        )
+        this.fail(
+            d.name.span,
+            "E1107",
+            "'{sym.name}' is a 'resource record' without a destroy hook: {why}",
+        )
+    if not hooked or rt.isResource then return
+    if rt.isDistinct then
+        this.fail(
+            d.name.span,
+            "E1108",
+            "'{sym.name}' has a destroy hook, and a distinct type can't have one: write a 'resource record' with a field",
+        )
+    else if this.c.isAsked(this.home) then
+        this.warn(
+            d.name.span,
+            "W0813",
+            (
+                if rt.c
+                then "'{sym.name}' is a C record, which shouldn't have a destroy hook: keep it in a field of a 'resource record'"
+                else "'{sym.name}' has a destroy hook, so it is declared as one: 'resource record'"
+            ),
+            fixes: (if rt.isWrapper or rt.c then [] else [Fix(
+                description: "write 'resource record'",
+                edits: [Edit(span: rt.span.point(), text: "resource ")],
+            )]),
+        )
 
 { W0812 for each `wrapper` of this file, with the fix that makes it a distinct type and calls
   its field `value` in the file. It runs after all the file was checked, for the uses. }

@@ -30,6 +30,7 @@ program on an older release first goes to v0.14 (docs/renames-v0.14.md).
 | `function save(d: Doc): Result[Done, String]`, also in a trait and as a function type | `procedure save(d: Doc): Err[String]` | the fix of `W0811` |
 | `Name = wrapper` with a field `text: String` under it | `Name = distinct String`, and `n.value` for `n.text` | the fixes of `W0812`, and of `E0320` in other files |
 | `e.error` of an `Err`, `Err(error: x)` | `e.value`, `Err(x)` | the fix of `E0320` |
+| `File = record` with a `destroy` | `File = resource record` | the fix of `W0813` |
 
 A routine is called with the dot always, unless it has no clear single object or is
 mathematics (SPEC §2.5). Its declaration says which: the first parameter is named `this`
@@ -58,8 +59,8 @@ a warning in this release, and is an error in the next.
 What a distinct type holds is always called `value`, and is never private (SPEC §4.4): `W0812`
 says so where the field of a `wrapper` is, and `NEW check -r .` before step 3 shows which. Make
 such a type a `record` if other units shouldn't see the field. A `wrapper` whose field has a
-default or a directive isn't changed: make it a `record` too. `W0812` is a warning in
-this release, and `wrapper` goes in the next.
+default or a directive isn't changed: make it a `record` too. `W0812` and `W0813` are warnings
+in this release, and the old forms are errors in the next.
 
 ## Changes to do by hand
 

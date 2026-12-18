@@ -1070,13 +1070,15 @@ function distinctType(this: ref State): Parsed[RecordType]
     ))
 
 { Whether the token `k` places on starts the definition of a type that only a type can have:
-  `distinct` is a word there, and a name elsewhere. }
+  `distinct` and `resource` are words there, and names elsewhere. }
 function startsType(this: ref State, k: Integer): Boolean
     let tok := this.peek(k)
     let next := this.peek(k + 1).kind
     return (
         tok.kind = TokenKind.KwRecord
         or tok.kind = TokenKind.Lparen
+        or tok.isWordOp(word: "resource")
+        and next = TokenKind.KwRecord
         or tok.isWordOp(word: "distinct")
         and next in [TokenKind.Ident, TokenKind.KwRef]
     )
@@ -1084,6 +1086,19 @@ function startsType(this: ref State, k: Integer): Boolean
 function typeBody(this: ref State): Parsed[TypeBody]
     let start := this.peek().span
     if this.peek().isWordOp(word: "distinct") then return Ok(try this.distinctType())
+    if this.at(TokenKind.KwConst) and this.peek(1).isWordOp(word: "resource") then
+        return this.fail(
+            "E0040",
+            this.peek(1).span,
+            message: "a 'const record' is a resource record already: leave out 'resource'",
+        )
+    let isResource := this.acceptWord("resource")
+    if isResource and not this.at(TokenKind.KwRecord) then
+        return this.fail(
+            "E0040",
+            this.peek().span,
+            message: "expected 'record' after 'resource', found {this.peek().describe()}",
+        )
     let isConst := this.at(TokenKind.KwConst) and this.peek(1).kind = TokenKind.KwRecord
     if isConst then
         this.step()
@@ -1100,6 +1115,7 @@ function typeBody(this: ref State): Parsed[TypeBody]
             c: false,
             isWrapper: isWrapper,
             isConst: isConst,
+            isResource: isResource,
         ))
     if this.accept(TokenKind.KwTrait) then
         let members := try this.indented(
@@ -1733,8 +1749,13 @@ function cRecords(this: ref State): Parsed[TypeSection]
                         r.span,
                         message: "a C record can't be a distinct type: declare that outside the external block",
                     )
-                if r.isConst then
-                    this.report("E0903", r.span, message: "a C record can't be 'const': only a resource record can")
+                if r.isConst or r.isResource then
+                    let word := if r.isConst then "const" else "resource"
+                    this.report(
+                        "E0903",
+                        r.span,
+                        message: "a C record can't be a '{word} record', which has a destroy hook",
+                    )
                 c.body := RecordType(span: r.span, fields: fields, c: true, isWrapper: false)
                 decls.add(c)
             else:
