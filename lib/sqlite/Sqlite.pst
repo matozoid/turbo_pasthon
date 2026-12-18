@@ -463,7 +463,7 @@ export function rollback(t: ref Transaction): Result[Done, String]
 
 { A database in memory with the schema of the tests. }
 function testDatabase(): ref Database
-    let db := memoryDatabase().get()
+    let db := memoryDatabase().value()
     let schema := """
         CREATE TABLE media (
             id INTEGER PRIMARY KEY,
@@ -490,7 +490,7 @@ test "a script makes the schema, and every type goes in and comes out"
     ])
     assert added = Ok(1)
     assert lastInsertRowid(db) = 1 and changes(db) = 1
-    let rows := query(db, "SELECT id, sha256, size, score, thumbnail FROM media").get()
+    let rows := query(db, "SELECT id, sha256, size, score, thumbnail FROM media").value()
     assert length(rows) = 1
     let row := rows[0]
     assert row.columns = ["id", "sha256", "size", "score", "thumbnail"]
@@ -505,8 +505,8 @@ test "text keeps its characters, and an empty blob isn't null"
     let db := testDatabase()
     let text := "naïve ☃ 𝄞 \"quoted\""
     let empty: List[Byte] := []
-    _ := execute(db, "INSERT INTO media (sha256, thumbnail) VALUES (?, ?)", [SqlText(text), SqlBlob(empty)]).get()
-    let row := queryRow(db, "SELECT sha256, thumbnail, length(sha256) FROM media").get().get()
+    _ := execute(db, "INSERT INTO media (sha256, thumbnail) VALUES (?, ?)", [SqlText(text), SqlBlob(empty)]).value()
+    let row := queryRow(db, "SELECT sha256, thumbnail, length(sha256) FROM media").value().value()
     assert row[0] = SqlText(text) and row[1] = SqlBlob(empty)
     assert row[2] = SqlInteger(charCount(text))
 
@@ -516,8 +516,8 @@ test "null goes in as a parameter and comes out as a column"
         db,
         "INSERT INTO media (sha256, size, score) VALUES (?, ?, ?)",
         [SqlText("a"), SqlNull(), SqlNull()],
-    ).get()
-    let row := queryRow(db, "SELECT size, score, thumbnail FROM media WHERE sha256 = ?", [SqlText("a")]).get().get()
+    ).value()
+    let row := queryRow(db, "SELECT size, score, thumbnail FROM media WHERE sha256 = ?", [SqlText("a")]).value().value()
     assert isNull(row["size"]) and isNull(row["score"]) and isNull(row["thumbnail"])
     assert not (row["size"] is SqlInteger(_)) and not (row["score"] is SqlReal(_))
     assert not (row["thumbnail"] is SqlText(_)) and not (row["thumbnail"] is SqlBlob(_))
@@ -527,17 +527,17 @@ test "null goes in as a parameter and comes out as a column"
 
 test "a prepared statement runs again with other parameters"
     let db := testDatabase()
-    let insert := prepare(db, "INSERT INTO downloads (day, bytes) VALUES (?, ?)").get()
+    let insert := prepare(db, "INSERT INTO downloads (day, bytes) VALUES (?, ?)").value()
     for d := 1 to 3 do
         assert execute(insert, [SqlText("2026-12-{d:02}"), SqlInteger(d * 1000)]) = Ok(1)
-    let total := prepare(db, "SELECT sum(bytes) AS total, count(*) FROM downloads WHERE day >= ?").get()
-    assert query(total, [SqlText("2026-12-02")]).get()[0]["total"] = SqlInteger(5000)
-    assert query(total, [SqlText("2026-12-01")]).get()[0][1] = SqlInteger(3)
-    let each := prepare(db, "SELECT day FROM downloads ORDER BY day").get()
+    let total := prepare(db, "SELECT sum(bytes) AS total, count(*) FROM downloads WHERE day >= ?").value()
+    assert query(total, [SqlText("2026-12-02")]).value()[0]["total"] = SqlInteger(5000)
+    assert query(total, [SqlText("2026-12-01")]).value()[0][1] = SqlInteger(3)
+    let each := prepare(db, "SELECT day FROM downloads ORDER BY day").value()
     assert bind(each, []) = Ok(Done)
     var days: List[String] := []
     while true do
-        case step(each).get() of
+        case step(each).value() of
             Some(row):
                 if row[0] is SqlText(day) then
                     add(var days, day)
@@ -561,7 +561,7 @@ test "parameters are counted, and SQL is one statement"
 
 test "errors give SQLite's message"
     let db := testDatabase()
-    _ := execute(db, "INSERT INTO media (sha256) VALUES (?)", [SqlText("x")]).get()
+    _ := execute(db, "INSERT INTO media (sha256) VALUES (?)", [SqlText("x")]).value()
     let again := execute(db, "INSERT INTO media (sha256) VALUES (?)", [SqlText("x")])
     assert again = Err("UNIQUE constraint failed: media.sha256")
     assert execute(db, "INSERT INTO media (size) VALUES (1)") = Err("NOT NULL constraint failed: media.sha256")
@@ -581,57 +581,57 @@ function insertThenFail(db: ref Database): Result[Done, String]
 
 test "a committed transaction stays, a rolled back one and one let go don't"
     let db := testDatabase()
-    let t := begin(db).get()
+    let t := begin(db).value()
     assert inTransaction(db)
-    _ := execute(db, "INSERT INTO downloads (day, bytes) VALUES ('a', 1)").get()
+    _ := execute(db, "INSERT INTO downloads (day, bytes) VALUES ('a', 1)").value()
     assert commit(t) = Ok(Done)
     assert not inTransaction(db)
     assert commit(t) = Err("the transaction has ended")
-    let u := begin(db, mode: TransactionMode.Immediate).get()
-    _ := execute(db, "INSERT INTO downloads (day, bytes) VALUES ('b', 2)").get()
+    let u := begin(db, mode: TransactionMode.Immediate).value()
+    _ := execute(db, "INSERT INTO downloads (day, bytes) VALUES ('b', 2)").value()
     assert rollback(u) = Ok(Done)
     assert begin(db).isOk()
     assert not inTransaction(db)
     assert insertThenFail(db) = Err("UNIQUE constraint failed: downloads.day")
     assert not inTransaction(db)
-    let days := for row in query(db, "SELECT day FROM downloads").get() do if row[0] is SqlText(day) then day
+    let days := for row in query(db, "SELECT day FROM downloads").value() do if row[0] is SqlText(day) then day
     assert days = ["a"]
-    let v := begin(db).get()
+    let v := begin(db).value()
     assert begin(db) = Err("cannot start a transaction within a transaction")
     assert rollback(v) = Ok(Done)
 
 test "PRAGMA table_info is read as rows"
     let db := testDatabase()
-    let columns := query(db, "PRAGMA table_info(media)").get()
+    let columns := query(db, "PRAGMA table_info(media)").value()
     let names := for c in columns do if c["name"] is SqlText(name) then name
     assert names = ["id", "sha256", "size", "score", "thumbnail"]
     assert columns[1]["type"] = SqlText("TEXT") and columns[1]["notnull"] = SqlInteger(1)
     assert columns[0]["pk"] = SqlInteger(1) and isNull(columns[2]["dflt_value"])
-    let downloads := query(db, "SELECT name, dflt_value FROM pragma_table_info(?)", [SqlText("downloads")]).get()
+    let downloads := query(db, "SELECT name, dflt_value FROM pragma_table_info(?)", [SqlText("downloads")]).value()
     assert downloads[1]["dflt_value"] = SqlText("0")
 
 { Writes to and reads from a database file in `dir` in WAL mode with a busy timeout,
   through two connections. }
 function walDatabase(dir: Path): Boolean
     let path := resolve(dir, "cache.db")
-    let db := openDatabase(path).get()
+    let db := openDatabase(path).value()
     assert db.path = Some(path)
-    let mode := queryRow(db, "PRAGMA journal_mode = WAL").get().get()
+    let mode := queryRow(db, "PRAGMA journal_mode = WAL").value().value()
     assert mode[0] = SqlText("wal")
     assert exec(db, "PRAGMA busy_timeout = 2500; CREATE TABLE tiles (z INTEGER, data BLOB)") = Ok(Done)
-    assert queryRow(db, "PRAGMA busy_timeout").get().get()[0] = SqlInteger(2500)
+    assert queryRow(db, "PRAGMA busy_timeout").value().value()[0] = SqlInteger(2500)
     let tile: List[Byte] := [1, 2, 3]
-    _ := execute(db, "INSERT INTO tiles VALUES (?, ?)", [SqlInteger(7), SqlBlob(tile)]).get()
-    let reader := openDatabase(path, mode: OpenMode.ReadOnly).get()
-    assert queryRow(reader, "PRAGMA journal_mode").get().get()[0] = SqlText("wal")
-    let row := queryRow(reader, "SELECT z, data FROM tiles").get().get()
+    _ := execute(db, "INSERT INTO tiles VALUES (?, ?)", [SqlInteger(7), SqlBlob(tile)]).value()
+    let reader := openDatabase(path, mode: OpenMode.ReadOnly).value()
+    assert queryRow(reader, "PRAGMA journal_mode").value().value()[0] = SqlText("wal")
+    let row := queryRow(reader, "SELECT z, data FROM tiles").value().value()
     assert row["z"] = SqlInteger(7) and row["data"] = SqlBlob(tile)
     assert execute(reader, "DELETE FROM tiles") = Err("attempt to write a readonly database")
     assert isFile(withName(path, "cache.db-wal"))
     return true
 
 test "a file database in WAL mode with a busy timeout"
-    let dir := tempDirectory().get()
+    let dir := tempDirectory().value()
     assert walDatabase(dir)
     { The last connection to close removes the WAL files. }
     assert not isFile(resolve(dir, "cache.db-wal"))

@@ -156,7 +156,7 @@ line that gets hard to read, write the statement.
   `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch
   only, and `and` can add more (`if a is Some(x) and b is Some(y) then`). Or use
   `try f()` (in a routine that returns an `Option` or `Result`), `getOr(r, default)`,
-  `case`, or `.get()` (which panics on `None`/`Err`). An `if` expression without `else`
+  `case`, or `.value()` (which panics on `None`/`Err`). An `if` expression without `else`
   gives an `Option` (but leaves the item out as the value of a `for`
   expression): `let name := if found is Some(e) then e.name` is an
   `Option[String]`, and `if r is Ok(v) then v * 2` one without the error.

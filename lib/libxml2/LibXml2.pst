@@ -533,22 +533,22 @@ function messages(s: Soup): List[String]
 test "well-formed XML"
     let s := readXml(
         "<?xml version='1.0'?><!--top--><shop xmlns:p='urn:p'><item id='1' p:n='x'>Tea <b>green</b></item><![CDATA[a<b]]><?pi d?></shop>",
-    ).get()
+    ).value()
     assert length(s.issues) = 0
     assert length(s.document.prolog) = 1
     let root := s.document.root
     assert root.name = name("shop")
     assert root.attributes[0].name = QName(prefix: "xmlns", local: "p", uri: XmlnsUri)
-    let item := child(root, "item").get()
+    let item := child(root, "item").value()
     assert attribute(item, "id") = Some("1")
     assert attribute(item, "n", uri: "urn:p") = Some("x")
     assert textContent(item) = "Tea green"
     assert root.children[1] = XmlText(value: "a<b", cdata: true)
     assert root.children[2] = Instruction(target: "pi", data: "d")
-    assert Xml.parse(Xml.toString(s.document)).get() = s.document
+    assert Xml.parse(Xml.toString(s.document)).value() = s.document
 
 test "a control character in text and in an attribute"
-    let s := readXml("<map>\n<layer name='gr\u{1}ound' w='3'>1\u{2},2</layer><layer name='top'/></map>").get()
+    let s := readXml("<map>\n<layer name='gr\u{1}ound' w='3'>1\u{2},2</layer><layer name='top'/></map>").value()
     let layers := children(s.document.root, "layer")
     assert length(layers) = 2
     assert attribute(layers[0], "name") = Some("ground")
@@ -560,41 +560,41 @@ test "a control character in text and in an attribute"
     ]
 
 test "a missing end tag and other errors"
-    let s := readXml("<a><b>text</a>").get()
+    let s := readXml("<a><b>text</a>").value()
     assert textContent(s.document.root) = "text"
     assert child(s.document.root, "b").isSome()
     assert length(s.issues) > 0
     assert s.issues[0].severity = Severity.Fatal
     assert s.issues[0].line = 1
     assert find(s.issues[0].message, part: "mismatch").isSome()
-    let two := readXml("<a/><b/>").get()
+    let two := readXml("<a/><b/>").value()
     assert two.document.root.name.local = "a"
     assert length(two.issues) = 1
     assert readXml("").isErr()
     assert readXml("no markup").isErr()
 
 test "entities"
-    let s := readXml("<!DOCTYPE a [<!ENTITY e \"x<i>y</i>\"><!ENTITY f \"1\">]><a v='&f;s'>&e;&amp;&#65;</a>").get()
+    let s := readXml("<!DOCTYPE a [<!ENTITY e \"x<i>y</i>\"><!ENTITY f \"1\">]><a v='&f;s'>&e;&amp;&#65;</a>").value()
     assert s.document.doctype = "a"
     let root := s.document.root
     assert textContent(root) = "xy&A"
     assert length(elements(root)) = 1
     assert attribute(root, "v") = Some("1s")
     assert length(s.issues) = 0
-    let outside := readXml("<!DOCTYPE a [<!ENTITY f SYSTEM \"/etc/hostname\">]><a>&f;</a>").get()
+    let outside := readXml("<!DOCTYPE a [<!ENTITY f SYSTEM \"/etc/hostname\">]><a>&f;</a>").value()
     assert textContent(outside.document.root) = ""
     assert messages(outside) = ["warning at line 1: the external entity 'f' isn't read"]
     var laughs := "<!DOCTYPE l [<!ENTITY l0 \"lol\">"
     for i := 1 to 9 do
         laughs := "{laughs}<!ENTITY l{i} \"{repeated("&l{i - 1};", count: 10)}\">"
-    let bomb := readXml("{laughs}]><a>&l9;</a>").get()
+    let bomb := readXml("{laughs}]><a>&l9;</a>").value()
     assert byteLength(textContent(bomb.document.root)) < 100000
     assert length(bomb.issues) > 0
 
 test "HTML as it is written"
     let s := readHtml(
         "<!DOCTYPE html><title>T</title><p class=intro>one<p>two &amp; caf&eacute;<br>three<img src=a.png alt=hi><script>if (a<b) x()</script>",
-    ).get()
+    ).value()
     assert s.document.doctype = "html"
     let root := s.document.root
     assert root.name.local = "html"
@@ -604,38 +604,38 @@ test "HTML as it is written"
     assert textContent(ps[0]) = "one"
     assert textContent(ps[1]) = "two & caféthreeif (a<b) x()"
     assert length(findAll(ps[1], "br")) = 1
-    assert attribute(findFirst(root, "img").get(), "alt") = Some("hi")
-    assert textContent(findFirst(root, "script").get()) = "if (a<b) x()"
-    assert textContent(findFirst(root, "title").get()) = "T"
+    assert attribute(findFirst(root, "img").value(), "alt") = Some("hi")
+    assert textContent(findFirst(root, "script").value()) = "if (a<b) x()"
+    assert textContent(findFirst(root, "title").value()) = "T"
 
 test "HTML fragments and errors"
-    let s := readHtml("<div id=x><unknown>z</unknown><p>a\u{1}b").get()
-    let body := findFirst(s.document, "body").get()
+    let s := readHtml("<div id=x><unknown>z</unknown><p>a\u{1}b").value()
+    let body := findFirst(s.document, "body").value()
     assert textContent(body) = "zab"
     assert s.document.doctype = ""
     assert messages(s) = [
         "error at line 1, column 19: Tag unknown invalid",
         "error at line 1, column 35: a control character, U+0001, left out",
     ]
-    let empty := readHtml("").get()
+    let empty := readHtml("").value()
     assert empty.document.root = XmlElement(name: name("html"), attributes: [], children: [])
 
 test "UTF-8"
-    let x := readXml("<?xml version='1.0' encoding='ISO-8859-1'?><a n='é'>ŝtraße 日本 🎉</a>").get()
+    let x := readXml("<?xml version='1.0' encoding='ISO-8859-1'?><a n='é'>ŝtraße 日本 🎉</a>").value()
     assert textContent(x.document.root) = "ŝtraße 日本 🎉"
     assert attribute(x.document.root, "n") = Some("é")
-    let h := readHtml("<p>ŝtraße &#x65E5; &euro;</p>").get()
-    assert textContent(findFirst(h.document, "p").get()) = "ŝtraße 日 €"
+    let h := readHtml("<p>ŝtraße &#x65E5; &euro;</p>").value()
+    assert textContent(findFirst(h.document, "p").value()) = "ŝtraße 日 €"
 
 test "finding elements"
     let s := readHtml(
         "<ul><li class=a id=1>x<li class=b>y<li class=a id=3><span class=a>z</span></ul>",
-    ).get()
+    ).value()
     let d := s.document
     assert length(findAll(d, "li")) = 3
     assert length(findAll(d, "li", where: ["class": "a"])) = 2
     assert length(findAll(d, "", where: ["class": "a"])) = 3
-    assert textContent(findFirst(d, "li", where: ["class": "a", "id": "3"]).get()) = "z"
+    assert textContent(findFirst(d, "li", where: ["class": "a", "id": "3"]).value()) = "z"
     assert findFirst(d, "li", where: ["class": "c"]).isNone()
     assert findAll(d, "html")[0] = d.root
     assert length(findAll(d.root, "html")) = 0

@@ -1051,22 +1051,6 @@ enum's field can be a `List[String]` or a `Rgb` record, and a directive can take
 code, against 279 compiler lines, the most of any feature measured; don't grow them ahead
 of a user.
 
-### #228 `get` means five things
-
-library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
-
-§2.5 says "`get` is the operator `c[k]`", but in std `get` is also `Map`'s lookup giving an
-`Option` (while `m[k]` panics, P0008), `Option`'s and `Result`'s panicking unwrap (P0005),
-`Weak`'s lookup giving an `Option`, and `Curl.get`, an HTTP GET. For the main collection the
-name and the operator disagree. To decide: a name for the panicking unwrap other than `get`
-(it is written 807 times as `.get(`, so the change is mechanical but wide), and whether
-`get(m, k)` and `m[k]` on a map should mean the same.
-
-Decided with the user, 2026-12-17: since #226 `get` is no longer the indexing operator;
-the panicking `get` of `Option` and `Result` becomes `value` (`o.value()`), so `get`
-always means a lookup that may find nothing (`Map`, `SortedMap`, `Weak`). About 1,100
-calls move; System's routine is plain Pasthon, so the seed reads the new name at once.
-
 ### #234 Two spellings of one thing
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
@@ -1471,6 +1455,23 @@ Until this is better the loops that use `xs[i]` should stay. Two ways: the loop 
 two adapters on a `List` compiled directly, as a loop over a `List` is, or records that
 don't leave the loop kept off the heap, which helps every iterator.
 Done 2026-12-18: the general way, for every iterator. In a release build `next` gives the loop its item without an `Option`, and without a record if the loop uses only the item's fields (`for i, x in`, or `e.key` of one variable); a small `next` is compiled in the loop itself, and the iterator's fields are kept in slots. ns an item, integers: `enumerate` 42 to 4.1 and `zip` 91 to 7.2, next to 2.4 and 2.7 for the index loops; strings 44 to 6.5 and 90 to 10.7, next to 4.1 for the index loop over one list. A map's entries went from 25 to 5.0, a user's iterator from 20 to 2.8, `try for` from 35 to 3.0. Debug builds still call `next` and make its item. Case build.iterator-items; measurements in docs/compiler-notes.md.
+
+### #228 `get` means five things
+
+library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+§2.5 says "`get` is the operator `c[k]`", but in std `get` is also `Map`'s lookup giving an
+`Option` (while `m[k]` panics, P0008), `Option`'s and `Result`'s panicking unwrap (P0005),
+`Weak`'s lookup giving an `Option`, and `Curl.get`, an HTTP GET. For the main collection the
+name and the operator disagree. To decide: a name for the panicking unwrap other than `get`
+(it is written 807 times as `.get(`, so the change is mechanical but wide), and whether
+`get(m, k)` and `m[k]` on a map should mean the same.
+
+Decided with the user, 2026-12-17: since #226 `get` is no longer the indexing operator;
+the panicking `get` of `Option` and `Result` becomes `value` (`o.value()`), so `get`
+always means a lookup that may find nothing (`Map`, `SortedMap`, `Weak`). About 1,100
+calls move; System's routine is plain Pasthon, so the seed reads the new name at once.
+Done 2026-12-18: the panicking `get` of `Option` and `Result` is `value` (`o.value()`), in System and at its 1,008 uses in the repository; `get` is a lookup that may find nothing (`Map`, `SortedMap`, `Weak`). `docs/renames-v0.13.md` has it, and `tools/Rename.pst` tells the overloads of one name apart by the type of their first parameter (`Option.get`).
 
 ### #260 Warnings that point to the expression forms of `if`, `case` and `for`
 

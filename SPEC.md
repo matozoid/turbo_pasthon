@@ -915,7 +915,7 @@ statement with `try save(...)` (§9.2).
 `Some`, `Ok` and `Err` are wrappers (§4.4): a `case` arm or an `is` names what they hold,
 `Some(v): use(v)`, `Err(e): writeln(e)`; built as records, `Some(3)`, `Err("no")`.
 
-Helper functions in `System`: `isSome`, `isNone`, `isOk`, `isErr`, `get` (panics on `None`/`Err`), `getOr(default)`.
+Helper functions in `System`: `isSome`, `isNone`, `isOk`, `isErr`, `value` (panics on `None`/`Err`), `getOr(default)`.
 
 ### 4.9 References
 
@@ -2371,7 +2371,7 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
   Paths are relative to the program's directory; standard units show their file name.
   A panic in a standard unit also shows where the program called into it:
   ```
-  panic P0005: get on None
+  panic P0005: value on None
       at System.pst:575:15
       called from Main.pst:7:9
   ```
@@ -2383,7 +2383,7 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
 | `P0002` | integer overflow |
 | `P0003` | `inc`/`dec` past the ends of an enum or `Boolean`, or `Color(i)` with no member at `i` |
 | `P0004` | division by zero |
-| `P0005` | `get` on `None` / `Err` |
+| `P0005` | `value` on `None` / `Err` |
 | `P0006` | string byte offset not on a `Char` boundary |
 | `P0007` | `ofCString` of a null pointer |
 | `P0008` | missing map key (check with `k in m`, or use `get`/`getOr`) |

@@ -1,9 +1,11 @@
-# Renames of #236: std and lib
+# Renames of v0.13: std and lib
 
-The rule of each line is the "Decided with the user, 2026-12-17" point with that number in
-#236. A `member` is written with its enum (`NormalForm.NFC`); its new name is the member's
-alone. A `parameter` is every parameter of that name in the unit, so also the name at its
-named arguments. The windows files of a unit are renamed alike.
+The renames of #236 and #228. The rule of each line is the "Decided with the user,
+2026-12-17" point with that number in #236, or #228. A `member` is written with its enum
+(`NormalForm.NFC`); its new name is the member's alone. A `parameter` is every parameter of
+that name in the unit, so also the name at its named arguments. A `routine` with overloads
+that keep their name is written with the type of its first parameter (`Option.get`). The
+windows files of a unit are renamed alike.
 
 ## Renames
 
@@ -21,6 +23,8 @@ named arguments. The windows files of a unit are renamed alike.
 | System | ZipIter | ZipIterator | type | 2 abbreviation: Iter |
 | System | EnumerateIter | EnumerateIterator | type | 2 abbreviation: Iter |
 | System | pred | predicate | parameter | 2 abbreviation |
+| System | Option.get | value | routine | #228: `get` is a lookup that may find nothing |
+| System | Result.get | value | routine | #228: `get` is a lookup that may find nothing |
 | Collections | DequeIter | DequeIterator | type | 2 abbreviation: Iter |
 | Collections | SortedMapIter | SortedMapIterator | type | 2 abbreviation: Iter |
 | Collections | SortedKeyIter | SortedKeyIterator | type | 2 abbreviation: Iter |

@@ -15,7 +15,9 @@ program Rename
 
   TABLE is a Markdown file. Each row `| unit | old | new | kind | ... |` is a renamed name
   if its kind is `routine`, `type`, `variant`, `parameter`, `field` or `member`; a field
-  or member is written with its type (`NormalForm.NFC`), and its new name alone. A
+  or member is written with its type (`NormalForm.NFC`), and its new name alone. A routine
+  that has overloads with another meaning is written with the type of its first parameter
+  (`Option.get`): only the overloads that take that type first change. A
   parameter is every parameter of that name in the unit. A routine of kind `moved` went to
   `System`: a call that names the old unit (`Math.abs(x)`) loses it. Rows of kind `changed`
   and `removed` need an edit by hand, and the places that mean them are printed as
@@ -34,7 +36,8 @@ type
 
     Rule = record
         unitName: String
-        { the enum or record of a member or field, "" for another }
+        { the enum or record of a member or field, the type of a routine's first parameter
+          if the table gives it, "" for another }
         container: String
         old: String
         new: String
@@ -162,6 +165,12 @@ function numberOf(j: JsonValue, key: String): Integer
 function itemsOf(j: JsonValue, key: String): List[JsonValue]
     return if field(j, key) is Some(v) then items(v) else []
 
+{ The type of the first parameter of `routine`, without its arguments (`Option`), "" if it
+  has no parameters. }
+function firstType(routine: JsonValue): String
+    let params := itemsOf(routine, "params")
+    return if length(params) = 0 then "" else split(textOf(params[0], "type"), separator: "[")[0]
+
 { The rule for `symbol`, one of `pst index`'s, by its place in `rules`. }
 unsafe function ruleOf(w: Work, symbol: JsonValue): Option[Integer]
     let name := textOf(symbol, "name")
@@ -172,7 +181,8 @@ unsafe function ruleOf(w: Work, symbol: JsonValue): Option[Integer]
         return None
     { `Files.windows.pst` is unit `Files` }
     let unitName := split(Paths.name(path(file)), separator: ".")[0]
-    let container := textOf(symbol, "container")
+    let isRoutine := textOf(symbol, "kind") in ["function", "procedure"]
+    let container := if isRoutine then firstType(symbol) else textOf(symbol, "container")
     let kinds := case textOf(symbol, "kind") of
         "function", "procedure": [Kind.Routine, Kind.Moved, Kind.ByHand]
         "type", "trait": [Kind.TypeKind]
@@ -183,7 +193,7 @@ unsafe function ruleOf(w: Work, symbol: JsonValue): Option[Integer]
     for i := 0 to length(w.rules) - 1 do
         let r := w.rules[i]
         if r.old = name and r.unitName = unitName and r.kind in kinds then
-            if r.container = container then
+            if r.container = container or isRoutine and r.container = "" then
                 return Some(i)
     return None
 
@@ -209,10 +219,10 @@ function piecesOf(tokens: String): List[Piece]
             let b := split(ends[1], separator: ":")
             add(var found, Piece(
                 comment: not isString,
-                line: parseInteger(a[0]).get(),
-                col: parseInteger(a[1]).get(),
-                endLine: parseInteger(b[0]).get(),
-                endCol: parseInteger(b[1]).get(),
+                line: parseInteger(a[0]).value(),
+                col: parseInteger(a[1]).value(),
+                endLine: parseInteger(b[0]).value(),
+                endCol: parseInteger(b[1]).value(),
             ))
     return found
 
@@ -359,7 +369,7 @@ unsafe procedure main()
     if parsed is Err(e) then
         writelnError("Rename: {e}")
         halt(2)
-    let given := parsed.get()
+    let given := parsed.value()
     if given.help then
         write(usage(cli, given.command))
         return
@@ -368,10 +378,10 @@ unsafe procedure main()
         writelnError("Rename: give a compiler from before the renames with --pst")
         halt(2)
     var w := Work(
-        rules: readRules(path(given.text("table").get())),
+        rules: readRules(path(given.text("table").value())),
         distinctive: [:],
         olds: [],
-        compiler: path(compiler.get()),
+        compiler: path(compiler.value()),
         check: given.flag("check"),
         own: given.flag("own"),
         changed: 0,
@@ -390,7 +400,7 @@ unsafe procedure main()
     var files: List[Path] := []
     for p in given.texts("paths") do
         collectFiles(var files, at: path(p))
-    let dir := tempDirectory().get()
+    let dir := tempDirectory().value()
     for f in files do
         renameIn(var w, f, dir: dir)
     _ := removeTree(dir)
