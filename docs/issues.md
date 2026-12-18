@@ -911,6 +911,21 @@ list at once and use no function values), and whether something is missing, in t
 language or in std. Found under #256: stopping early on a condition (`takeWhile`) now takes
 a loop. To be discussed with the user before anything is built.
 
+Findings, 2026-12-18 (an agent; rough counts over std, lib, compiler, tools and the ports).
+Good as they are: map, filter, flatMap, take, drop, any, all, find, sort by a key, join, and as
+a loop fold, partition and scan. Rare or fine as a loop, so left alone: takeWhile, dropWhile,
+chunks, windows, a sorted copy. The gaps, each to be decided by the user:
+- `for i, name in names.indexed() do`, in place of `.iter().enumerate()` (about 298 loops).
+- A routine over an `Iterator` also takes what `for` takes: `people.any(p => p.age > 70)`
+  without `.iter()`. A change to the language; decide it first, as it changes how the others
+  are written.
+- `names.indexOf("fig")`, giving an `Option` (about 30 loops).
+- `count` with a condition; now it goes through a list, at 22 ms against 8 ms for a loop over
+  2 million records.
+- The largest and the smallest, also by a key, giving an `Option`.
+- `groupBy`, and leaving out repeats (not named `distinct`, #254).
+The last two need #313 first.
+
 ### #268 Investigate: running more of a program while compiling, as Nim does
 
 language · design · requested 2026-12-18, by the user, while deciding #257
@@ -940,6 +955,18 @@ unions could replace, as #298 did for the type of several values; what a program
 union would gain (a `try` on it, say); how a union in `System` would say what it takes
 part in, as directives are declared in std and matched by symbol; and which places should
 stay as they are, and why. The findings go to the user before anything is built.
+
+Findings, 2026-12-18 (an agent). The names are matched by symbol, but for W0802 (#312). What
+needs them: `try` (which variant goes on, and how an error converts), an `if` without `else`,
+`try for` and a `for` expression that gives a `Result`, `next`. Only `try` could get a general
+rule; the others make a value, so they need one named type. A program's own union would gain
+`try` and nothing else, and no arms were found that pass a failure variant on unchanged (the
+search saw one-line arms only). Designs: (A) the names stay, and SPEC says that `Option` and
+`Result` are the two unions that the language itself makes; (B) a directive in `System` on
+the variant that goes on, so that `try` works on any union with one such variant, against
+§5.3's rule that a directive never shows in a type; (C) a trait that says "go on" or "leave",
+which needs a result type that traits can't say. The agent recommends A. To be decided by the
+user.
 
 ### #301 What SPEC planned for editors and isn't built
 
@@ -1037,6 +1064,23 @@ compiler/ and the standard units that it loads still write functions that give
 - `W0811` becomes an error with a code of its own in chapter 16, as the user decided in #184,
   and the docs/renames file of that release says so. To look at then: the function that the
   fix leaves alone, with a `return f()` inside an expression.
+
+### #312 W0802 advises an `if` that doesn't compile, for a program's own union with `None`
+
+compiler · filed 2026-12-18, by the agent of #299
+
+With `Perhaps[T] = Some[T] | None`, a `case` on it with the arm `None: None` gets W0802, whose
+`if p is Some(n) then ...` without `else` gives an `Option`, so it is `E0300`. `Typecheck.pst`
+tests the names of the arms, not that the type is `System`'s `Option`.
+
+### #313 A lambda's result isn't inferred in a generic routine over an iterator
+
+compiler · filed 2026-12-18, by the agent of #267
+
+`function groupBy[T, K: Hashable, I: Iterator[T]](var this: I, key: function(T): K): Map[K, List[T]]`
+called as `words.iter().groupBy(w => w.byteLength())` is `E0302`, "can't infer 'K'": the lambda
+is looked at before `T` is known from the bound `I: Iterator[T]`. With a `List[T]` as `this` it
+works. Every routine over an iterator that takes a function with a free result has this.
 
 ## Closed
 
