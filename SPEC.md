@@ -1572,162 +1572,297 @@ generic one. Two that fit equally well are an error (`E0510`); none that fits is
 ## 7. Statements
 
 ### 7.1 Assignment
+
+`:=` gives a variable, or a part of one, a new value.
+
 ```pascal
-x := expr
-p.x := expr
-list[i] := expr
-deref(r) := expr
+x := 5
+p.x := 1.5
+list[i] := "new"
+deref(r) := other
 ```
-There are no compound operators (`+=`). Use `inc(var x)`, `inc(var x, n)`, `dec(var x)`, `dec(var x, n)` for counters.
-They take any `Ordinal` variable: `inc(var c)` moves an enum or a `Char` to the next
-value. Going past the ends of an enum or of `Boolean` panics (`P0003`) in debug builds; a
-`Char` that isn't a Unicode scalar value panics (`P0009`) in every build.
+
+There are no compound operators such as `+=`. A counter is changed with `inc` and `dec`:
+
+```pascal
+inc(var x)
+inc(var x, 10)
+dec(var x)
+```
+
+**Details**
+
+- `inc` and `dec` take a variable of any `Ordinal` type: `inc(var color)` moves an enum to its
+  next member, and `inc(var c)` a `Char` to its next code point.
+- Going past the ends of an enum or of `Boolean` panics in debug builds (`P0003`). Going to a
+  `Char` that isn't a Unicode scalar value panics in every build (`P0009`).
 
 ### 7.2 if
+
+`if` runs the statements of the first condition that holds, or those after `else`.
+
 ```pascal
 if x > 0 then
-    writeln("pos")
+    writeln("positive")
 else if x < 0 then
-    writeln("neg")
+    writeln("negative")
 else
     writeln("zero")
 ```
-- A body is an indented block, or one simple statement on the line of its `then` or `else`:
-  a call, an assignment (also `_ := e`), `return`, `break` or `continue`. Another statement
-  there, or one that goes on in an indented block (a `case` expression), is `E0049`. The same
-  holds for the body after the `do` of `while` (§7.3) and `for` (§7.5):
 
-  ```pascal
-  if n < 0 then return Err("negative")
-  else if n = 0 then zeros := zeros + 1
-  else add(var rest, n)
-  for x in xs do writeln(x)
-  while i < n and s[i] = ' ' do inc(var i)
-  ```
+A body is an indented block. If it is one simple statement, it can go on the line of its
+`then` or `else`:
 
-  `repeat`, `test` and routines have their bodies on the lines below.
-- `else` starts a line, as a statement ends with its line: an `else` later on a line belongs
-  to an `if` expression there (§9.3). An `if` statement after a `case` label leaves
-  an `else:` on the next line to the `case`.
-- `else if` on one line continues the same chain. It does not open a nested `if` block,
-  so the chain stays flat. Writing `else` followed by an
-  indented `if` on the next line is a nested `if`, and the formatter rewrites it to `else if`.
+```pascal
+if n < 0 then return Err("negative")
+else if n = 0 then inc(var zeros)
+else add(var rest, n)
+```
+
+The same goes for the body after the `do` of `while` (§7.3) and `for` (§7.5):
+
+```pascal
+for x in xs do writeln(x)
+while i < n and xs[i] = "" do inc(var i)
+```
+
+`if` can also give a value (§9.3), and its condition can take the value out of an `Option` or
+another union: `if found is Some(e) then` (§9.1).
+
+**Details**
+
+- The simple statements are a call, an assignment (also `_ := e`), `return`, `break` and
+  `continue`. Any other there is `E0049`, and so is one that goes on in an indented block, as
+  with a `case` expression.
+- `repeat`, `test` and routines always have their bodies on the lines below.
+- `else` starts a line, because a statement ends with its line. An `else` later on a line
+  belongs to an `if` expression there (§9.3).
+- `else if` on one line goes on with the same chain and opens no block of its own. An `else`
+  with an indented `if` on the next line is a nested `if`, which the formatter rewrites to
+  `else if`.
+- After an `if` statement on the line of a `case` label, an `else:` on the next line belongs
+  to the `case`.
 
 ### 7.3 while
+
+`while` repeats its body as long as the condition holds. The condition is looked at before
+each time, so the body may not run at all.
+
 ```pascal
 while i < n do
-    inc(var i)
+    i := i * 2
 ```
 
 ### 7.4 repeat ... until
+
+`repeat` runs its body, and repeats it until the condition holds. The condition is looked at
+after each time, so the body runs at least once.
+
 ```pascal
 repeat
     let answer := ask("Again?")
 until answer = "no"
 ```
-`until` sits at the same indentation as `repeat` and closes the block. The condition can
-use variables declared in the body. So `continue` isn't allowed in a `repeat` body
-(`E0506`): it would reach the condition past declarations that didn't run.
+
+**Details**
+
+- `until` has the indentation of `repeat` and closes the block.
+- The condition can use the variables declared in the body.
+- `continue` isn't allowed in the body (`E0506`): it would go to the condition past
+  declarations that didn't run.
 
 ### 7.5 for
+
+`for` runs its body for each number from one bound to another, or for each item of something.
+
 ```pascal
-for i := 0 to n - 1 do        { inclusive bounds, step +1 }
-    ...
-for i := n - 1 downto 0 do    { inclusive bounds, step -1 }
-    ...
-for item in items do          { any iterable (§4.14) }
-    ...
-for key, value in map do      { the fields of each item, here a Map's entries (§4.14) }
-    ...
+for i := 0 to n - 1 do
+    writeln("{i}: {names[i]}")
+for name in names do
+    writeln(name)
+for key, value in stock do
+    writeln("{key}: {value}")
 ```
-- A loop variable is a fresh `let` binding scoped to the body. `for ... in` is defined by
-  the iterator protocol (§4.14).
-- The bounds of `to`/`downto` are evaluated once.
-- **`try for`** is the loop over an iterator whose items can fail to be read (§4.14):
-  ```pascal
-  try for e in entries(archive) do
-      writeln(e.path)
-  ```
-  When getting the next item gives an `Err(x)`, the enclosing function returns `Err(x)`,
-  by the rules of `try` (§9.2). The `try` covers only that: what can fail in the body
-  needs its own `try`. Without `try` the loop's `Err` would be ignored, which is an error
-  as for a call (`E0502`, with a fix); `try` before a loop that can't fail is `E0505`, with
-  a fix. Where `try` can't be used, as in a program's body, the `for` expression gives
-  the `Result`, or `next` is called in a `while` loop.
-- Where a value is expected, `for` is an expression that builds a list (§9.4).
+
+| Form | Runs for |
+|---|---|
+| `for i := a to b do` | `a`, `a + 1`, ... up to and including `b` |
+| `for i := a downto b do` | `a`, `a - 1`, ... down to and including `b` |
+| `for x in xs do` | each item of anything that can be iterated (§4.14) |
+| `for k, v in m do` | each item, with its fields as variables: here the entries of a `Map` (§4.14) |
+| `try for x in e do` | each item of an iterator whose items can fail to be read |
+
+**`try for`** is the loop over items that can fail to be read, such as those of an archive.
+When the next item is an `Err(x)`, the function returns that `Err(x)`, as with `try` (§9.2):
+
+```pascal
+try for e in entries(archive) do
+    writeln("{e.path}")
+```
+
+The `try` is only about getting the items. What can fail in the body needs its own `try`.
+
+Where a value is expected, `for` is an expression that builds a list (§9.4).
+
+**Details**
+
+- A loop variable is new for each time around and can't be assigned (a `let`). It is known in
+  the body only.
+- The bounds of `to` and `downto` are evaluated once.
+- What `for ... in` does step by step is in §4.14, the iterator protocol.
+- Without `try`, a loop over items that can fail would ignore the `Err`, which is an error as
+  it is for a call (`E0502`, with a fix). `try` before a loop that can't fail is `E0505`, with
+  a fix.
+- Where `try` can't be used, as in a program's body, the `for` expression gives the `Result`,
+  or a `while` loop calls `next`.
 
 ### 7.6 case
+
+`case` compares a value with labels and runs the arm that fits.
+
 ```pascal
-case expr of
+case n of
     1, 2:
         writeln("low")
-    3..9: writeln("mid")
+    3..9: writeln("middle")
     else: writeln("high")
 ```
-- Labels: constants, ranges, comma lists, enum members (bare: `Color.Red:` is `E0604`, with
-  a fix), union variants with binding.
-- An arm body is a single statement on the same line, or an indented block.
-- Labels must not overlap (`E0601`).
-- Over an **enum or union**, `case` must be exhaustive or have `else` (`E0602`).
-  Over other types, `else` is required.
-- Union arms bind the variant value:
-  ```pascal
-  case shape of
-      Circle(c): return Pi * c.r * c.r
-      Rect(r):   return r.w * r.h
-  ```
-  The binding is optional: `None: return 0`. A label that binds needs an arm of its own
-  (`E0607`): in `X(x), Y(y):` one of the two would hold nothing. The name is the variant
-  record, or a wrapper's field value (§4.4).
-- A label is looked up in the type that is matched: an enum's label among its members, a
-  union's among its variants, wherever those are declared. So `Node(n):` over a
-  `Tree = Node | Text` is `Tree`'s `Node`, also when another used unit has a `Node` too or
-  the unit declaring it isn't in `uses`. Only a name that no variant has is looked up as
-  any other (§3.5), for an alias of a variant.
-- A union's label may name the variant's unit, `Xml::Node(n):` or `Xml::Nothing:`; in the
-  unit that declares the variant, that is the unit's own name. A union with two variants of
-  one name, `Trees::Node | Shapes::Node`, needs it: there `Node(n):` is ambiguous (`E0110`).
-- The same holds for the variant after `is` (§9.1).
-- A `case` over a union with two arms, of which one only does `pass`, gets warning
-  `W0802` from `pst check`, with a fix that rewrites it to `if x is V(v) then` (§9.1); so
-  does a `case` expression whose arm for `None` is `None`.
 
-Expression forms of `if` and `case` are described in §9.3.
+| Label | Fits |
+|---|---|
+| `5:`, `"one":`, `MaxQty:` | that constant |
+| `3..9:`, `'a'..'z':` | a range, both ends included |
+| `1, 2, 7..9:` | any of these |
+| `Red:` | that member of an enum |
+| `Circle(c):` | that variant of a union, whose value is named `c` |
+| `None:`, `Circle(_):` | that variant, without a name |
+| `else:` | everything that no label fits |
 
-### 7.7 break / continue / return / pass
-As usual; they can also be branches of an `if` or `case` expression (§9.3). `break`/`continue` apply to the innermost loop (`continue` not in `repeat`, §7.4).
-`pass` does nothing; it fills a block or `case` arm that has nothing to do:
+Over an enum or a union the labels cover every member or variant, or there is an `else`. Over
+other types there is always an `else`.
+
+For a union, the name in the label is the variant's record, or what a wrapper holds (§4.4):
+
 ```pascal
 case shape of
-    Circle(c): draw(c)
+    Circle(c): return Math::Pi * c.r * c.r
+    Rect(r):   return r.w * r.h
+```
+
+For one variant out of more, `if x is V(v) then` is shorter (§9.1). `case` can also give a
+value (§9.3).
+
+**Details**
+
+Arms and labels:
+
+- The body of an arm is one statement on the line of the label, or an indented block.
+- Labels that overlap are `E0601`.
+- A member or variant without an arm, or an `else` that is missing, is `E0602`.
+- An enum's label is the bare member. `Color.Red:` is `E0604`, with a fix.
+- A label that names the variant's value has an arm of its own (`E0607`): in `X(x), Y(y):` one
+  of the two names would hold nothing.
+
+Which type a label belongs to:
+
+- A label is looked up in the type of the value: an enum's among its members, a union's among
+  its variants, wherever those are declared. So `Node(n):` over a `Tree = Node | Text` is
+  `Tree`'s `Node`, also when another unit in `uses` has a `Node` too, or when the unit of
+  `Tree`'s isn't in `uses`.
+- Only a name that no variant has is looked up as other names are (§3.5), for an alias of a
+  variant.
+- A union's label may name the variant's unit, also the unit it stands in: `Xml::Node(n):`,
+  `Xml::Nothing:`.
+- A union with two variants of one name, `Trees::Node | Shapes::Node`, needs the unit: there
+  `Node(n):` is ambiguous (`E0110`).
+- The variant after `is` (§9.1) follows the same rules.
+
+`W0802`:
+
+- A `case` over a union with two arms, of which one only does `pass`, gets warning `W0802`
+  from `pst check`, with a fix that rewrites it to `if x is V(v) then`. So does a `case`
+  expression whose arm for `None` is `None`.
+
+### 7.7 break / continue / return / pass
+
+| Statement | Does |
+|---|---|
+| `break` | ends the loop it is in |
+| `continue` | goes on with the next time around of the loop it is in |
+| `return`, `return e` | leaves the routine, a function with the value `e` |
+| `pass` | nothing; it fills a block or an arm that has nothing to do |
+
+```pascal
+case light of
+    Red: stop()
+    Green: go()
     else: pass
 ```
 
+**Details**
+
+- `break` and `continue` are about the innermost loop. `continue` can't be used in a `repeat`
+  (§7.4).
+- `break`, `continue` and `return` can also be branches of an `if` or `case` expression
+  (§9.3).
+
 ### 7.8 defer
+
+`defer` puts off a statement until the block it is in is left, however that happens. So what
+is opened and what closes it stand together:
+
 ```pascal
 let f := try open(path)
 defer _ := close(f)
 ```
-Runs at scope exit in reverse order, on every path, including `return`, `break`,
-`continue` and `try` propagation (not on panic). Takes a single statement or an indented
-block. A deferred statement runs at the scope's exit, so it can't leave itself: no
-`return` or `try` in it, and no `break` or `continue` of a loop outside it (`E0507`).
+
+**Details**
+
+- It takes one statement, or an indented block.
+- Deferred statements run in reverse order: the last one first.
+- They run at the end of the block and on `return`, `break`, `continue` and a `try` that
+  returns, but not on a panic.
+- A deferred statement can't leave itself: no `return` or `try` in it, and no `break` or
+  `continue` of a loop outside it (`E0507`).
 
 ### 7.9 Discarding results
-`_ := expr` evaluates and drops a value. Required for ignored function results.
 
-`_` is the discard. It can't be read (`E0104`), only assigned, and it appears in exactly four
-places:
+The result of a function can't be ignored silently (`E0502`). `_ := e` evaluates `e` and drops
+the value.
 
-- left of `:=`: `_ := f()`
-- as a binding of `case` or `is`: `Circle(_): ...`, `x is Some(_)`
-- as a `for ... in` loop variable: `for _ in items do`
-- as a lambda's parameter: `_ => 1`
+```pascal
+_ := close(f)
+for _ in items do
+    writeln("one more")
+```
+
+`_` stands in exactly these places:
+
+| Place | Example |
+|---|---|
+| left of `:=` | `_ := f()` |
+| the name in a label of `case`, or after `is` | `Circle(_): ...`, `x is Some(_)` |
+| a variable of a `for ... in` loop | `for _ in items do` |
+| the parameter of a lambda | `_ => 1` |
+
+**Details**
+
+- `_` can't be read (`E0104`).
 
 ### 7.10 assert
-`assert cond` or `assert cond, message`. Panics with `P0020`. Always active (also in release builds).
-The message is any `String` expression (`"{x} is too big"`, `describe(x)`), evaluated only
-when the assertion fails.
+
+`assert` checks something that must be true, and stops the program if it isn't.
+
+```pascal
+assert count > 0
+assert width <= MaxWidth, "{width} is too wide"
+```
+
+**Details**
+
+- It panics with `P0020`, in release builds too.
+- The message is any `String` expression. It is evaluated only when the check fails.
+- What to check with `requires` instead, and what to return as a `Result`, is in §6.5 and §12.
 
 ---
 
