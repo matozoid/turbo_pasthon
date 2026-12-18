@@ -1132,6 +1132,12 @@ In `procedure check[T: Equatable, S: Sequence[T]](s: S, expected: List[T])`:
 To decide: whether a member's name also finds the visible routines when the argument isn't
 the bound type, and whether the operators use a bound's routines.
 
+Decided with the user, 2026-12-18: the members of a bound are ordinary routines, and the
+ordinary rules of overloading (SPEC §6.7) choose between them and the visible routines of
+the same name; §8.2's "no further lookup" goes. Two that fit equally well are E0510, in a
+generic as elsewhere: the bound's member gets no preference. The operators (`s[i]`,
+`x in s`, `<`, `+`, ...) use a bound's operator routines, as they do a record's (§4.4).
+
 ### #278 After the next release: the compiler and std use branches that leave
 
 language · cleanup · filed 2026-12-18, from #261, #273 and #274
@@ -1311,6 +1317,9 @@ Decided with the user, 2026-12-18: `::`, as in `Net::Address`, `Session::close(s
 others. In two steps: the next release (v0.14) takes both, with a warning and a fix on the
 dot after a unit's name, which tools/ApplyFixes.pst applies; the release after it drops
 the dot. compiler/ and the std units it uses keep the dot until v0.14 is the seed.
+
+The two steps are only for the seed, as v0.13 can't parse `::`: the dot is dropped in the
+release right after v0.14, without waiting for the ports.
 
 ### #296 Reading JSON with defaults: every port writes the same helper
 
