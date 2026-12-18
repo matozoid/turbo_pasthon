@@ -66,13 +66,9 @@ function pages(name: String): Boolean
 { The page of a tool's JSON result that `cursor` asks for: each list of the object cut to
   `PageSize` items from the cursor's offset, with `"nextCursor"` if any list goes on. }
 function paged(text, cursor: String): Result[String, String]
-    var start := 0
-    if cursor <> "" then
-        start := case parseInteger(cursor) of
-            Ok(n): n
-            Err(_): -1
-        if start < 0 then
-            return Err("bad cursor '{cursor}'")
+    let start := if cursor = "" then 0 else getOr(parseInteger(cursor), -1)
+    if start < 0 then
+        return Err("bad cursor '{cursor}'")
     var members: List[Member] := []
     var more := false
     case parse(text) of
@@ -473,12 +469,7 @@ function applyFix(arguments: JsonValue, stdDir: Path): Result[String, String]
         return Err("expected 'file', 'line', 'col' and 'code'")
     let path := file.value()
     let which := integerMember(arguments, key: "fix").getOr(0)
-    var source := ""
-    case readFile(path) of
-        Ok(text):
-            source := text
-        Err(e):
-            return Err(e)
+    let source := try readFile(path)
     for d in typecheck(path, stdDir: stdDir).resolved.checker.diagnostics do
         if absolute(d.file) <> absolute(path) or d.code <> code.value() then
             continue
@@ -511,30 +502,14 @@ function later(a, b: Edit): Boolean
 function renameSymbol(arguments: JsonValue, stdDir: Path): Result[String, String]
     let newName := textMember(arguments, key: "newName").getOr("")
     let dryRun := flagMember(arguments, key: "dryRun").getOr(false)
-    var file := ""
-    var line := 0
-    var col := 0
-    case positionOf(arguments, key: "symbol") of
-        Ok(position):
-            case locate(position, stdDir: stdDir, recursive: true) of
-                Ok(p):
-                    file := p.first
-                    line := p.second[0]
-                    col := p.second[1]
-                Err(e):
-                    return Err(e)
-        Err(e):
-            return Err(e)
-    var files: List[String] := []
-    case neighbours(file, recursive: true) of
-        Ok(f):
-            files := f
-        Err(e):
-            return Err(e)
+    let position := try positionOf(arguments, key: "symbol")
+    let at := try locate(position, stdDir: stdDir, recursive: true)
+    let file := at.first
+    let files := try neighbours(file, recursive: true)
     case serverFor(stdDir, files) of
         Ok(s):
             let a := analyze(s, file)
-            let found := refAtLine(a, file, line, col: col)
+            let found := refAtLine(a, file, at.second[0], col: at.second[1])
             case renamingOf(s, occurrencesOf(s, a, found: found), newName: newName) of
                 Ok(r):
                     var edits: List[String] := []
@@ -605,12 +580,7 @@ function runProgram(arguments: JsonValue): Result[String, String]
     if file is None then
         return Err("expected 'file'")
     let timeoutMs := integerMember(arguments, key: "timeoutMs").getOr(10000)
-    var tmp := Paths.path("")
-    case tempDirectory() of
-        Ok(d):
-            tmp := d
-        Err(e):
-            return Err(e)
+    let tmp := try tempDirectory()
     let exe := resolve(tmp, rest: "program")
     let log := resolve(tmp, rest: "build")
     var result: Result[String, String] := Err("")
@@ -682,12 +652,7 @@ function runBuilt(
 
 { Runs the tests of `paths` whose names contain `filter`. }
 function runTests(arguments: JsonValue): Result[String, String]
-    var tmp := Paths.path("")
-    case tempDirectory() of
-        Ok(d):
-            tmp := d
-        Err(e):
-            return Err(e)
+    let tmp := try tempDirectory()
     let log := resolve(tmp, rest: "test")
     var tests: List[String] := []
     var diagnostics: List[String] := []

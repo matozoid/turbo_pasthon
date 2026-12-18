@@ -1032,17 +1032,6 @@ literals such as regular expressions when compiling. And how: an interpreter ove
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
 
-### #278 After the next release: the compiler and std use branches that leave
-
-language · cleanup · filed 2026-12-18, from #261, #273 and #274
-
-`return`, `continue` and `break` as branches (#261), `try if` and `try case` (#273) and
-`try` to a union of errors (#274) can't be used yet in compiler/ and the standard units it
-uses, which v0.12 builds. Once a release knows them, some 25 places in the compiler (in
-Emit, Mcp, Query, Resolve, Link, Lsp, Parser and Typecheck) that give a `var` a value only
-to have it replaced by a `case` or `if` with a branch that returns can be a `let`, as can
-those in `std/Args.pst`. #260's W0801 would find them if it knows these branches.
-
 ### #286 After the next release: `System`'s `value` and `getOr` take `this`
 
 language · library · filed 2026-12-18, from #234
@@ -1281,6 +1270,18 @@ time, the value goes to another element. v0.13 does so too. The indexes (and a `
 way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
+
+### #278 After the next release: the compiler and std use branches that leave
+
+language · cleanup · filed 2026-12-18, from #261, #273 and #274
+
+`return`, `continue` and `break` as branches (#261), `try if` and `try case` (#273) and
+`try` to a union of errors (#274) can't be used yet in compiler/ and the standard units it
+uses, which v0.12 builds. Once a release knows them, some 25 places in the compiler (in
+Emit, Mcp, Query, Resolve, Link, Lsp, Parser and Typecheck) that give a `var` a value only
+to have it replaced by a `case` or `if` with a branch that returns can be a `let`, as can
+those in `std/Args.pst`. #260's W0801 would find them if it knows these branches.
+Done 2026-12-18: in Emit, Link, Mcp, Query, Resolve, Typecheck and Args, as a `let` whose branch leaves, or as `try` where the branch only handed the error on. Left as they were are those whose leaving branch first reports an error, which is a statement more.
 
 ### #285 After the next release: `isSome`, `isNone`, `isOk` and `isErr` go
 
