@@ -3177,8 +3177,6 @@ it out: threads share nothing, and send each other values.
 
 **Details**
 
-The design:
-
 - Each thread has its own heap, so the counts of references stay non-atomic and fast. As there
   are no global variables (§3.3), nothing can be shared by accident.
 - Only `Sendable` values go to another thread: those with no `ref`, `Weak`, `Ptr` or `Pointer`
@@ -3188,24 +3186,6 @@ The design:
   so the receiver always has a value of its own.
 - `spawn` takes a top-level function by name, or a lambda that captures only `Sendable`
   values.
-
-What the runtime must change for it: it can't rely on global state of its own that isn't made
-per thread, or locked. It has this state:
-
-- in release builds, the free lists and the chunk of the allocator for small blocks (`free`,
-  `chunkNext`, `chunkEnd`, `chunks`);
-- the queue of blocks to release (`pending`, `draining`);
-- the place that a panic in a standard unit shows as its caller (`caller`, §12);
-- the constants that are made at their first use (§5.1), and the marks that say they are made
-  (`const/N`, `const?/N`);
-- in debug builds, the list and count of live blocks (`live`, `blocks`), the place of the
-  current allocation (`site`) and the queue of freed blocks (`quarantineHead`,
-  `quarantineTail`, `quarantined`);
-- the separate signal stack that reports a stack overflow (`guardStack`, `P0013`), of which
-  each thread needs its own.
-
-The counts of the blocks in the executable's data (string literals, static records), which all
-threads would share, are changed with plain instructions too.
 
 ---
 

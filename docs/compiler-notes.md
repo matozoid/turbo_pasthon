@@ -50,6 +50,23 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   Not changed: lookups with record keys of more than 4 entries, whose time is in `hash`
   and `=`.
 
+- **Global state that threads would share** (SPEC §11.2 gives each thread a heap of its own).
+  Before there are threads, each of these has to be made per thread, or locked:
+  - in release builds, the free lists and the chunk of the allocator for small blocks
+    (`free/0` and on, `chunkNext`, `chunkEnd`, `chunks`);
+  - the queue of blocks to release (`pending`, `draining`);
+  - the place that a panic in a standard unit shows as its caller (`caller`);
+  - the constants that are made at their first use (`const/N`), the marks that say they are
+    (`const?/N`), and the order in which they are released at the end (`const#/N`,
+    `constCount`);
+  - in debug builds, the list and count of live blocks (`live`, `blocks`), the place of the
+    current allocation (`site`) and the queue of freed blocks (`quarantineHead`,
+    `quarantineTail`, `quarantined`);
+  - the signal stack that reports a stack overflow (`guardStack`), one for each thread.
+
+  `args` is only written at the start. The counts of the blocks in data (string literals,
+  static records), which all threads would share, are changed with plain instructions too.
+
 ## Code generator
 
 - **Locals in callee-saved registers don't pay off** with the stack-based emitter: tried
