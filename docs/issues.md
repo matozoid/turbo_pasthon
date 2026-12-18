@@ -663,6 +663,21 @@ signatures, 945 bare `try f()` statements; and 71 exported std/lib routines stil
 Reflect's `readNull`, `beginRecord`, `skip`, `Net.close`), against 33 giving `Done`.
 Deciding this first spares those 71 two moves.
 
+Decided with the user, 2026-12-18: a procedure that can fail says so after a colon:
+
+```pascal
+procedure save(this: Doc): Err[String]
+    if this.locked then
+        return Err("locked")
+    try this.file.write(this.text)
+```
+
+Reaching the end, or a bare `return`, is success; `return Err(x)` is failure, and `try` in it
+returns the `Err`. A call gives a `Result[Done, String]`, so callers are as they were:
+`try doc.save()`, `if doc.save() is Err(e) then`, and a call whose result is ignored is
+E0502. `Err[...]` is the only type a procedure may have there. (Rejected: a word of its own,
+`fails String`; `or Err[String]`; the whole `Result[Done, String]`.)
+
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
