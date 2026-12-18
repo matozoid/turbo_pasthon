@@ -1084,6 +1084,7 @@ Making a record:
 
 - Every field is given by its name, also if there is only one: `Circle(r: 1.5)` (`E0513`
   otherwise, with a fix). Only a wrapper is made from its value alone.
+- One without a default is given once (`E0512`), and a name that is no field is `E0320`.
 - A record without fields is a value, written by its name: `None`. `None()` is `E0309`, with a
   fix. A routine without parameters keeps its parentheses: `deque()`.
 - A `wrapper` with no field or more than one is `E0811`. Apart from how it is made and what a
@@ -6299,7 +6300,7 @@ CODE` gives the same line.
 | `E0314` | an overloaded or generic routine used as a value, where nothing says which one is meant (§4.11) |
 | `E0315` | an index that isn't one value, `a[i, j]` or a type, where no `elementAt` takes that (§4.4) |
 | `E0316` | several values that must share a type, where more than one union fits, or where they leave a type argument open, `[None, None]`: give the type (§4.7) |
-| `E0320` | a value has no field of this name (§4.4), or the members of an enum give one that it doesn't have (§4.3) |
+| `E0320` | a type has no field of this name: after a dot, in making a record (§4.4), or in a member of an enum (§4.3) |
 | `E0321` | a field that is private to its unit (§4.4) |
 | `E0322` | an exported declaration shows a type that the unit doesn't export (§3.5) |
 | `E0323` | `export` on a field of a record or enum that isn't exported itself (§3.5) |
@@ -6322,7 +6323,7 @@ CODE` gives the same line.
 | `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error (§9.2) |
 | `E0510` | a call that fits two overloads equally well (§6.7) |
 | `E0511` | a call that fits none of the overloads; the message lists them (§6.7) |
-| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, one given twice, or a name that isn't one of them (§6.4, §4.4); also a conversion without exactly one value |
+| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, one given twice, or a name that is no parameter (§6.4, §4.4); also a conversion without exactly one value |
 | `E0513` | a field of a record or an enum member given without its name (§4.3, §4.4); fix, if it is the only one: write the name |
 | `E0520` | the dot before a routine that changes its first parameter, but doesn't call it `this` (§6.6); fix: `f(var a, ...)` |
 | `E0521` | an argument that the routine changes, without `var` before it (§6.3); fix: write it |
