@@ -352,6 +352,11 @@ a well-tried design with fast implementations, and worth learning from on two co
 
 Then file what is worth doing as issues.
 
+2026-12-18, from #318: to measure here as well, a `SortedMap` as a B-tree of several levels
+that keeps counts in its nodes, beside the present one of two levels (pieces of at most 128
+keys). In the present one a piece that splits shifts the list of pieces, and `indexOf` adds
+up the lengths of all pieces before the key.
+
 ### #139 Investigate: plugins, as a text editor written in Pasthon would load them
 
 language · request · low priority · reported 2026-12-14, from the user
@@ -1017,6 +1022,21 @@ measured before and after: the speed of these routines and of `for`, and compile
 
 Decided with the user, 2026-12-18: `enumerate` is renamed to `indexed`, as what it gives is an
 `Indexed[T]` and it changes nothing: `for i, name in names.indexed() do`.
+
+### #318 `indexOf`: at which place something is
+
+library · decided with the user, 2026-12-18, from #267
+
+```pascal
+if names.indexOf("fig") is Some(i) then
+```
+
+For what has an order: `List`, `Array` and `Deque` (the first element that is equal, looked for
+one by one), `SortedMap` (the place of a key) and `SortedSet`. It gives an `Option[Integer]`,
+counted from 0. The sorted two find the piece and the key by halving, and add up the lengths
+of the pieces before it. `Map` and `Set` don't get it, as a place means nothing there. The
+doc comments say what it costs, as others here do, without advice. `X86.pst` in compiler/
+and `Display` have routines of their own for it; did has 10.
 
 ## Closed
 
