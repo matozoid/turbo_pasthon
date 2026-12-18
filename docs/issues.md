@@ -1481,6 +1481,13 @@ should leave the item out (the filter it reads as), whether `else continue` then
 how `break` there fits (#244 found it unused), and how other languages filter in their
 comprehensions (Haskell's guards, Scala's `for … if …`, Kotlin's `filter`).
 
+Decided with the user, 2026-12-18: an `if` without `else` as the value of a `for`
+expression leaves the item out when its condition is false (E0801 today):
+`for p in people do if p.age >= 18 then p.name`. Elsewhere such an `if` still gives an
+`Option` (#243); a list of `Option`s writes `else None`. `else continue` gets a warning
+with a fix now, and goes after a release. #260's W0806 can then rewrite loops that leave
+items out too.
+
 ### #257 Enums with fields: the implementation's own choices, reviewed
 
 language · request · reported 2026-12-17, by the user, reviewing what #217's
