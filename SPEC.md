@@ -1829,144 +1829,256 @@ function largest[T: Ordered](xs: List[T]): Option[T]
 
 ### 9.1 Operator precedence (lowest to highest)
 
-| Level | Operators | Operand types |
+The operators are a fixed set. One that stands lower in this table binds tighter, so
+`a + b * c` is `a + (b * c)`, and `not a = b` is `not (a = b)`.
+
+| Level | Operators | Operands |
 |---|---|---|
 | 1 | `or` | Boolean, or integers (bitwise) |
 | 1a | `xor` | Boolean, or integers (bitwise) |
 | 2 | `and` | Boolean, or integers (bitwise) |
 | 3 | `not` | Boolean, or an integer (bitwise) |
-| 4 | `=` `<>` `<` `<=` `>` `>=` `in` `is` | non-associative: `a < b < c` is an error |
-| 5 | `+` `-` | numeric, or sets (§4.6) (strings: §2.8; lists: `add`, `concat`) |
-| 6 | `*` `/` `div` `mod` `shl` `shr` | |
-| 7 | unary `-`, `try` | |
-| 8 | postfix: call `()`, index `[]`, field `.`, name of a unit `::` (§3.5) | |
+| 4 | `=` `<>` `<` `<=` `>` `>=` `in` `is` | see below; not chained: `a < b < c` is an error (`E0043`) |
+| 5 | `+` `-` | numbers, or sets (§4.6) |
+| 6 | `*` `/` `div` `mod` `shl` `shr` | numbers; `*` also sets (§4.6) |
+| 7 | unary `-`, `try` | a number; an `Option` or a `Result` (§9.2) |
+| 8 | call `()`, index `[]`, field `.`, name of a unit `::` (§3.5) | |
 
-- `x in c` asks whether a `List`, `Array`, `Set` or `BitSet` has the element `x`, a `Map`
-  the key `x`, or what a record's `contains` says (§4.4). A `String` is searched with
-  `find` (`E0305`).
-- `/` works on Real only. `div` and `mod` work on integers only. `div` truncates toward
-  zero and `a mod b` takes the sign of `a`, so `a = (a div b) * b + a mod b`:
-  `-7 div 2 = -3`, `-7 mod 2 = -1`. `x mod -1` is `0`; `Integer.min div -1` overflows.
-- Integer division by zero panics (`P0004`), in release builds too.
-- `Real` arithmetic is IEEE-754 double precision, rounding to nearest: `1.0 / 0.0` is
-  infinity and `0.0 / 0.0` a NaN, without a panic. A comparison with a NaN is false,
-  except `<>`, which is true; `0.0 = -0.0`. Structural `=` compares reals the same way,
-  so a record holding a NaN is unequal to itself. A literal is the double nearest its
-  decimal value (ties to even); one too large is infinity.
-- `Real32` arithmetic is IEEE-754 single precision: each operation is exact in double
-  and then rounded to the nearest single, so it gives the single-precision result. A
-  `Real32` literal is the single nearest its decimal value. `Real(x)` widens a `Real32`
-  exactly and `Real32(x)` rounds a `Real` to the nearest single.
-- From `Real` to `Integer` the rounding is named: `trunc(r)` toward zero, `round(r)` half
-  away from zero (`round(2.5) = 3`, `round(-2.5) = -3`), `floor(r)` down and `ceil(r)`
-  up. A result outside `Integer`, or a NaN, panics (`P0002`) in debug builds.
-- `and`, `or`, `xor` and `not` are logical on Booleans (`and` and `or` short-circuit) and
-  bitwise on integers, as in Pascal: both operands of one integer type, and the result
-  wraps to its width (`not b` of a `Byte` is `255 - b`). A comparison binds tighter, so
-  write `(x and $FF) = 0`. `x shl n` and `x shr n` shift an integer by an `Integer` count:
-  `shr` shifts in zeros, and a count outside 0 to width - 1 gives 0.
-- Mixed numeric types are an error. Convert explicitly. A conversion that keeps the
-  value is written with the target type's name, in both directions: `Int32(x)` between
-  integer types (checked: `P0002` if the value doesn't fit), `Real(i)` (the nearest
-  real), `Integer(c)` a `Char`'s code point and `Char(i)` the `Char` of code point `i`,
-  `Integer(Color.Green)` an enum member's place and `Color(i)` the member at a place,
-  `Integer(b)` of a `Boolean` (0 or 1), and `Integer(x)` of any `T: Ordinal`. `Char(i)`
-  panics (`P0009`) if `i` is negative, above U+10FFFF or a surrogate, and `Color(i)`
-  (`P0003`) if there is no member at `i`, in release builds too. Where a value
-  must be rounded, a function says how (`trunc`, `round`, `floor`, `ceil`, above);
-  `Integer(r)` of a `Real` is an error (`E0300`) that names them.
-- Integer overflow panics in debug builds (`P0002`) and wraps in release builds.
-- `x is V(v)`, with `x` a union (an `Option`, a `Result`, or a program's own) and `V`
-  one of its variants, is true when `x` holds a `V`, and then names its value `v` in the
-  `then` branch, as a `case` arm does (§7.6): the variant record, or a wrapper's field
-  value. `x is None`, or `x is V(_)`, only tests. `V` is looked up among `x`'s variants
-  and may name its unit, `x is Xml::Node(n)`, as a label does (§7.6). A variant of another
-  type is `E0603`.
-  ```pascal
-  if find(graph, id) is Some(e) then
-      draw(var map, e)
-  if a is Some(x) and b is Some(y) and x < y then
-      writeln(x)
-  let area := if shape is Circle(c) then Pi * c.r * c.r else 0.0
-  ```
-  - The name is bound in the `then` branch only: the statement's block, or the
-    expression's branch. It is a new name (`E0205` if it hides one), immutable. The left
-    side is evaluated once, and no name changes its type in a branch.
-  - `is` names a value only as the whole condition of an `if` (statement or
-    expression), or as an operand of `and` in it: the names of an operand are seen by
-    the operands after it and by the `then` branch, not by an `else` or `else if`. Under
-    `or` or `not`, in a `while` or anywhere else that is `E0809`; the forms that name
-    nothing are Boolean expressions that can stand anywhere.
-  - `is` is the one way to ask which variant a value holds. `isSome(o)`, `isNone(o)`,
-    `isOk(r)` and `isErr(r)`, and `=` or `<>` with a variant without fields (`o = None`),
-    get warning `W0808` from `pst check`, with a fix that writes `is`: `not isNone(o)`
-    becomes `o is Some(_)`. Of a union with more variants, the opposite is `not (x is
-    Empty)`.
-  - Binding several values (`Pair(a, b)`) or nested patterns (`Some(Circle(c))`) are
-    not in the language, as in `case`.
-- `=` is structural for records, unions, lists, maps, sets, and strings, and identity for `ref`.
-  Structural `=` recurses into what the values hold, so comparing values nested about
-  100 000 deep (a chain of union values, each holding the next) runs out of stack (`P0013`).
-  Freeing such a value doesn't (§11).
+```pascal
+let inside := x >= 0 and x < width         { (x >= 0) and (x < width) }
+let isEven := (flags and 1) = 0            { `=` binds tighter than `and` }
+let average := Real(total) / Real(count)   { both operands of one type }
+let blank := find(line, part: "x") is None
+```
+
+Both operands of an arithmetic operator have the same type; there is no conversion between
+number types unless it is written. Strings aren't joined with `+` but with interpolation
+(§2.8), and lists with `add` and `concat`. An operator on operands it isn't defined for is
+`E0305`; on a record, some operators stand for routines of its unit (§4.4).
+
+**Arithmetic**
+
+| Expression | Value |
+|---|---|
+| `a + b`, `a - b`, `a * b`, `-a` | of the type of the operands, integer or real |
+| `a / b` | the quotient of two reals; not for integers |
+| `a div b` | the quotient of two integers, truncated toward zero: `-7 div 2 = -3` |
+| `a mod b` | the remainder of `div`, with the sign of `a`: `-7 mod 2 = -1` |
+| `a shl n`, `a shr n` | the integer `a` shifted by `n` bits; zeros come in |
+
+- `a = (a div b) * b + a mod b` always holds.
+- An integer result that doesn't fit its type panics (`P0002`) in debug builds and wraps in
+  release builds. Dividing by the integer zero panics (`P0004`) in both.
+
+**Converting numbers**
+
+A conversion that keeps the value is written with the name of the type it goes to. Where the
+value must be rounded, a function says how.
+
+| Expression | Value |
+|---|---|
+| `Int32(x)`, `Byte(x)`, ... | the integer `x` in another integer type (`P0002` in debug builds if it doesn't fit) |
+| `Real(i)` | the real nearest the integer `i` |
+| `Real(x)`, `Real32(r)` | a `Real32` as a `Real`, exactly; a `Real` as the nearest `Real32` |
+| `trunc(r)` | the integer toward zero: `trunc(2.7) = 2` |
+| `round(r)` | the nearest integer, a half away from zero: `round(2.5) = 3`, `round(-2.5) = -3` |
+| `floor(r)`, `ceil(r)` | the integer below, the integer above |
+| `Integer(c)`, `Char(i)` | the code point of a `Char`; the `Char` of a code point |
+| `Integer(Color.Green)`, `Color(i)` | the place of an enum's member; the member at a place |
+| `Integer(b)` | 0 or 1 for a `Boolean` |
+| `Integer(x)` | the place of any value `x` of a type parameter `T: Ordinal` |
+
+**Logic and bits**
+
+`and`, `or`, `xor` and `not` are logical on Booleans and bitwise on integers. On Booleans,
+`and` and `or` evaluate the right operand only if it still matters:
+
+```pascal
+if i < length(xs) and xs[i] = wanted then
+    writeln("found")
+let low := x and $FF
+let rest := not low
+```
+
+**Comparing**
+
+| Expression | True when |
+|---|---|
+| `a = b`, `a <> b` | the values are equal, or not |
+| `a < b`, `<=`, `>`, `>=` | `a` comes before `b`, and so on (§4.10); on sets, subset and superset (§4.6) |
+| `x in c` | the `List`, `Array`, `Set` or `BitSet` `c` has the element `x`, or the `Map` `c` the key `x` |
+| `x is V(v)` | the union `x` holds its variant `V`, whose value is then named `v` |
+| `x is V(_)`, `x is None` | the same, without a name |
+
+`=` compares what is in records, unions, lists, maps, sets and strings. On a `ref` it asks
+whether both refer to the same value (§4.9).
+
+**`is`** asks which variant a union holds: an `Option`, a `Result` or a union of the program's
+own. As the condition of an `if` it can also name the value, for the `then` branch:
+
+```pascal
+if find(people, p => p.name = wanted) is Some(p) then
+    writeln(p.street)
+if a is Some(x) and b is Some(y) and x < y then
+    writeln("{x} to {y}")
+let area := if shape is Circle(c) then Math::Pi * c.r * c.r else 0.0
+let missing := a is None
+```
+
+The name is for the variant's record, or for what a wrapper holds (§4.4), as in an arm of a
+`case` (§7.6).
+
+**Details**
+
+Integers:
+
+- `x mod -1` is 0. The lowest `Integer` `div -1` overflows.
+- The bitwise operators take two operands of one integer type and the result wraps to its
+  width: `not b` of a `Byte` is `255 - b`.
+- The count of `shl` and `shr` is an `Integer`. Outside 0 to the width - 1 the result is 0.
+
+Reals:
+
+- `Real` is IEEE-754 double precision, rounding to nearest. `1.0 / 0.0` is infinity and
+  `0.0 / 0.0` a NaN, without a panic.
+- A comparison with a NaN is false, except `<>`, which is true, and `0.0 = -0.0`. `=` on
+  records compares the reals in them in the same way, so a record with a NaN in it isn't equal
+  to itself.
+- `Real32` is IEEE-754 single precision: an operation is exact in double precision and then
+  rounded to the nearest single, which gives the single-precision result.
+- A literal is the `Real` or `Real32` nearest its decimal value, ties to even; one that is too
+  large is infinity.
+
+Conversions:
+
+- `Integer(r)` of a `Real` is an error that names the functions that round (`E0300`).
+- `trunc`, `round`, `floor` and `ceil` of a NaN, or with a result outside `Integer`, panic in
+  debug builds (`P0002`).
+- `Char(i)` panics if `i` is negative, above U+10FFFF or a surrogate (`P0009`), and `Color(i)`
+  if the enum has no member at `i` (`P0003`), both in release builds too.
+
+`in` and `=`:
+
+- `x in c` also works on a record `c` whose unit has a routine `contains` for it (§4.4). A
+  `String` is searched with `find` (`E0305`).
+- `=` goes into what the values hold. On values nested about 100 000 deep, such as a chain of
+  union values that each hold the next, it runs out of stack (`P0013`). Freeing such a value
+  doesn't (§11).
+
+`is`:
+
+- The variant is looked up among those of the union, as a label of a `case` is, and may name
+  its unit: `x is Xml::Node(n)` (§7.6). A variant of another type is `E0603`.
+- A name stands only where the `is` is the whole condition of an `if` statement or expression,
+  or an operand of `and` in it. Under `or` or `not`, in a `while` and anywhere else it is
+  `E0809`. An `is` that names nothing is a Boolean expression and can stand anywhere.
+- The name is seen by the operands of the `and` after it and by the `then` branch, not by an
+  `else` or `else if`. It can't be assigned, and it is a new name: one that hides another is
+  `E0205`.
+- The left side is evaluated once. No name changes its type in a branch.
+- One `is` names one value: not several (`Pair(a, b)`), and not one inside another
+  (`Some(Circle(c))`). The same goes for `case`.
+- `isSome(o)`, `isNone(o)`, `isOk(r)` and `isErr(r)`, and `=` or `<>` with a variant without
+  fields (`o = None`), get warning `W0808` from `pst check`, with a fix that writes `is`:
+  `not isNone(o)` becomes `o is Some(_)`. For a union of more variants, the opposite of
+  `x is Empty` is `not (x is Empty)`.
 
 ### 9.2 try
-`try e`:
-- If `e: Result[T, E]`: on `Ok(v)` the value is `v`. On `Err(x)` the enclosing function immediately returns `Err(x)`, so the enclosing function must return a `Result[_, E]`, or a `Result[_, U]` where `U` is a union with `E` as a variant, to which the error converts (§4.7):
-  ```pascal
-  LoadError = NotFound | Broken
 
-  function load(n: Integer): Result[String, LoadError]
-      let at := try find(n)       { Result[Integer, NotFound] }
-      return Ok(try open(at))     { Result[String, Broken] }
-  ```
-  An error that the union doesn't have is `E0508`: no union is made for it.
-- `try` before an `if` or `case` expression (§9.3) is the `try` of the value of the branch
-  or arm chosen:
-  ```pascal
-  let x := try if n < 5 then half(n) else third(n)
-  let y := try case kind of
-      Half:  half(n)
-      Third: third(n)
-  ```
-  It needs no parentheses where it is the whole right side of `:=` / `var` / `let`, or the
-  whole operand of `return`; elsewhere the `if` expression has them, `f(try (if c then a
-  else b))`. Each branch gives an `Option` or a `Result` (`E0505`), and the values in them
-  have one type (`E0802`), but their errors may be different variants of the function's
-  union. A branch that is only `Ok(x)`, `Some(x)`, `Err(e)` or `None` is the whole
-  `Result` or `Option`, with the value type of the other branches and the function's error
-  type: `Ok(x)` and `Some(x)` give `x`, the other two leave the function. At least one
-  branch must tell the type of the value (`E0805`):
-  ```pascal
-  let z := try case kind of
-      Same: Ok(n)
-      Half: half(n)
-      Far:  Err("too far")
-  ```
-  An `if` without `else` gives an `Option`, so `try` gives its value or returns
-  `None`. An `if` or `case` statement has no value, and `try` before one is an error
-  (`E0053`).
-- If `e: Option[T]`: on `Some(v)` the value is `v`. On `None` the function returns `None`, so it must return an `Option`.
-- In the body of a lambda (§4.11), `try` leaves the lambda, not the function around it, so
-  it is the lambda's value that must be an `Option` or a `Result` with a fitting error:
-  ```pascal
-  let quarter: function(Integer): Option[Integer] := n => half(try half(n))
-  ```
-  In a lambda whose value is anything else it is `E0508`. To stop the whole function at the
-  first failure, write a `for` expression with `try` (§9.4) instead of a lambda:
-  `for n in ns do try half(n)`.
-- `try e` may stand alone as a statement when its value is a record without fields, such
-  as `Done` (§4.8). Any other value it would drop is an error, as a call's is (`E0502`):
-  write `_ := try e`.
-- `try for x in e do` is a loop that returns the `Err` of its iterator (§7.5), and
-  `try for x in e do v`, where a value is expected, the `try` of the whole `for` expression
-  (§9.4).
+**`try`** takes the value out of a `Result` or an `Option`. If there is no value, it leaves
+the function.
 
-Deferred statements run before the early return.
+```pascal
+function load(path: Path): Result[Config, String]
+    let text := try readText(path)
+    let config := try parse(text)
+    return Ok(config)
+```
+
+| `e` is | `try e` gives | or the function returns |
+|---|---|---|
+| `Ok(v)` | `v` | |
+| `Err(x)` | | `Err(x)` |
+| `Some(v)` | `v` | |
+| `None` | | `None` |
+
+Deferred statements (§7.8) run before the function returns.
+
+So a function with a `try` of a `Result` gives a `Result` itself, and one with a `try` of an
+`Option` gives an `Option`.
+
+**Different errors.** The error must be one that the function can return: of the same type, or
+a variant of the function's error type, to which it then converts (§4.7). So a function that
+calls others with different errors declares a union of them:
+
+```pascal
+type
+    LoadError = NotFound | Broken
+
+function load(n: Integer): Result[String, LoadError]
+    let at := try find(n)       { Result[Integer, NotFound] }
+    return Ok(try open(at))     { Result[String, Broken] }
+```
+
+**Before `if` and `case`.** When every branch of an `if` or `case` expression (§9.3) can fail,
+one `try` goes before the whole. It applies to the branch that is chosen:
+
+```pascal
+let x := try if n < 5 then half(n) else third(n)
+let y := try case kind of
+    Same: Ok(n)
+    Half: half(n)
+    Far:  Err("too far")
+```
+
+A branch `Ok(x)` or `Some(x)` gives `x`; `Err(e)` and `None` leave the function.
+
+**In a lambda.** `try` leaves the lambda, not the function around it, so it is the lambda's
+value that is the `Option` or the `Result`:
+
+```pascal
+let quarter: function(Integer): Option[Integer] := n => half(try half(n))
+```
+
+To stop the whole function at the first failure, write a `for` expression instead of a lambda:
+`for n in ns do try half(n)` (§9.4).
+
+**As a statement.** `try save(x)` stands alone when there is no value to use, that is, when
+the value is a record without fields, such as `Done` (§4.8).
+
+**In a loop.** `try for x in e do` is a loop over items that can fail to be read (§7.5). Where
+a value is expected, it is the `try` of a whole `for` expression (§9.4).
+
+**Details**
+
+What fits:
+
+- A `try` in a function or lambda that gives no `Option` or no `Result` to match, or whose
+  error is another and no variant of the function's, is `E0508`. No union is made for it.
+- `try` on something that can't fail is `E0505`.
+
+Before `if` and `case`:
+
+- Each branch gives an `Option` or a `Result` (`E0505`). The values in them have one type
+  (`E0802`); the errors may be different variants of the function's error type.
+- A branch that is only `Ok(x)`, `Some(x)`, `Err(e)` or `None` is a whole `Result` or
+  `Option`, with the value type of the other branches and the function's error type. At least
+  one branch must tell the type of the value (`E0805`).
+- An `if` without `else` gives an `Option` (§9.3), so its `try` gives the value or returns
+  `None`.
+- It needs no parentheses where it is the whole right side of `:=`, `var` or `let`, or the
+  whole operand of `return`. Elsewhere the `if` has them: `f(try (if c then a else b))`.
+- An `if` or `case` statement has no value, so `try` before one is `E0053`.
+
+As a statement:
+
+- Any other value that a `try` would drop is an error, as the value of a call is (`E0502`).
+  Write `_ := try e`.
 
 ### 9.3 if and case expressions
-`if` and `case` also exist as **expressions**. The form is chosen by position: in
-statement position they are statements (§7.2, §7.6) and produce no value; where a value
-is expected they are expressions. There is no "last expression of a block is its value" rule.
+
+`if` and `case` can give a value. They do where a value is expected; where a statement is
+expected they are the statements of §7.2 and §7.6, which have none.
 
 ```pascal
 let sign := if x > 0 then 1 else if x < 0 then -1 else 0
@@ -1979,138 +2091,189 @@ let label := case item.status of
 return if r is Ok(_) then "ok" else "failed"
 ```
 
-Rules:
-- Each branch is a **single expression**, never a statement block, or it leaves (below).
-- An `if` expression without `else` gives an `Option[T]`, `T` being its branches' type:
-  `Some(value)` when a condition holds, else `None`. `let big := if x > 9 then x` is an
-  `Option[Integer]`, and with `is` it gives the "map" of an `Option`:
-  `let name := if found is Some(e) then e.name`. A branch that is itself an
-  `Option` needs `else None` (`E0810`): there are no nested options by accident. As
-  the value of a `for` expression such an `if` leaves the item out instead (§9.4).
-- `case` expressions must be exhaustive, or over non-enum, non-union types have `else`
-  (`E0602`, as for statements).
-- All branches must have the same type (`E0802`). No implicit conversion, except union
-  injection when the expected type is a union.
-- The expected type is that of the place the expression is in, also where it is an
-  argument, an item or the body of a lambda, and the type follows from what is expected
-  around it: in a function that gives a `Result[Option[String], String]`,
-  `return Ok(if n < 5 then Some("a") else None)`.
-- Union arms bind values as in statements: `Circle(c): Pi * c.r * c.r`.
-- Only the chosen branch is evaluated.
-- **Branches that leave.** Instead of a value, a whole branch or arm may be `return`, with
-  its value if the routine has one, `continue` or `break`:
-  ```pascal
-  let runtime := case runtimeOf(request.parameter) of
-      Ok(r): r
-      Err(e): return Response(error: Some(e))
-  let size := if line = "" then continue else byteLength(line)
-  ```
-  They mean what the statements do (§7.7), deferred statements included (§7.8), and the
-  variable or place on the left gets no value. The branches that have a value give the
-  type; at least one must (`E0805`). They may stand only where the conditional is the whole
-  right-hand side of `:=` / `var` / `let`, or the whole operand of `return`, also in
-  parentheses or after `try` (§9.2), and in a conditional that is itself a branch there;
-  never in an operand, an argument or an item, the body of a lambda or the value of a `for`
-  expression (`E0040`).
-- **`if` expression layout:** a single line, or wrapped in parentheses (newlines inside
-  brackets are free, §2.2). It has the lowest precedence, so as an operand it must be
-  parenthesized: `1 + (if a then 2 else 3)` (`E0803` otherwise).
-- **`case` expression layout:** as the statement, with an expression after each arm's
-  colon. Because its arms form an indented block, a `case` expression may only appear as
-  the whole right-hand side of `:=` / `var` / `let`, or as the whole operand of `return`,
-  or as the body of a lambda that is (§4.11; `E0804`). As the
-  right-hand side or the operand of `return` it may have `try` before it (§9.2).
-- **Prefer the expression.** A statement `if`/`case` whose every branch only assigns the
-  same variable gets warning `W0801` from `pst check`, with a fix that rewrites it to the
-  expression form. A `var` just above, which only has a value until then, goes: it becomes
-  `let x := if ...`, or `var x := if ...` if `x` changes later.
-  ```pascal
-  var kind := 0
-  if n > 9 then                { W0801: `let kind := if n > 9 then 1 else 2` }
-      kind := 1
-  else
-      kind := 2
-  ```
-  There is no warning where the rewrite would lose a comment, where a branch reads `x`, or
-  where it would read worse: a line of more than 100 columns, a value that takes several
-  lines, more than one `else if`, or a branch of an `if` that is a conditional, a `for`
-  expression or a lambda itself.
+A branch is one expression, and only the chosen one is evaluated. All branches have the same
+type. The arms of a `case` name the variant's value as in the statement:
+`Circle(c): c.r * c.r`.
+
+**`if` without `else`** gives an `Option`: `Some` of the value when a condition holds, and
+`None` otherwise. With `is` it changes what is in an `Option`, if there is something:
+
+```pascal
+let big := if x > 9 then x                        { Option[Integer] }
+let name := if found is Some(e) then e.name       { Option[String] }
+```
+
+As the value of a `for` expression such an `if` leaves the item out instead (§9.4).
+
+**Branches that leave.** Instead of giving a value, a branch may be `return` (with its value,
+if the routine has one), `continue` or `break`. They do what the statements do (§7.7), and the
+variable on the left gets no value:
+
+```pascal
+let runtime := case runtimeOf(request) of
+    Ok(r): r
+    Err(e): return failure(e)
+let size := if line = "" then continue else byteLength(line)
+```
+
+**Layout.** An `if` expression is on one line, or goes over several in parentheses. A `case`
+expression is laid out as the statement, so it stands only where a line can end in a block:
+
+| Expression | May stand |
+|---|---|
+| `if` | anywhere a value may; as an operand in parentheses: `1 + (if a then 2 else 3)` |
+| `case` | as the whole right side of `:=`, `var` or `let`, the whole operand of `return`, or the body of a lambda that is one of those (§4.11) |
+
+**Prefer the expression.** An `if` or `case` statement whose every branch only assigns the
+same variable gets warning `W0801` from `pst check`, with a fix that writes the expression:
+
+```pascal
+var kind := 0
+if n > 9 then
+    kind := 1
+else
+    kind := 2
+```
+
+becomes `let kind := if n > 9 then 1 else 2`.
+
+**Details**
+
+Branches and types:
+
+- A branch is never a block of statements, and the last expression of a block is never its
+  value.
+- A `case` expression covers every case, or has an `else`, by the rules of the statement
+  (`E0602`).
+- Branches of different types are `E0802`. Nothing is converted, except a variant to a union
+  where the union is expected (§4.7).
+- The type expected from a branch is that of the place where the whole expression stands, also
+  if that is an argument, an item or the body of a lambda. So in a function that gives a
+  `Result[Option[String], String]`, this is right: `return Ok(if n < 5 then Some("a") else
+  None)`.
+- An `if` without `else` whose branch is itself an `Option` is `E0810`: write `else None`.
+
+Branches that leave:
+
+- The branches with a value give the type; at least one must have one (`E0805`).
+- They stand only in a conditional that is the whole right side of `:=`, `var` or `let`, or
+  the whole operand of `return`, also in parentheses or after `try` (§9.2), and in a
+  conditional that is itself a branch of such a one. In an operand, an argument, an item, the
+  body of a lambda or the value of a `for` expression they are `E0040` (but see §9.4 for
+  `continue`).
+- Deferred statements run as for the statements (§7.8).
+
+Layout:
+
+- The `if` expression has the lowest precedence; as an operand without parentheses it is
+  `E0803`. Inside parentheses line ends don't count (§2.2).
+- A `case` expression elsewhere is `E0804`. As a right side or the operand of `return` it may
+  have `try` before it (§9.2).
+
+`W0801`:
+
+- If the statement just above only gives the variable a value to start with, the fix removes
+  it: the expression becomes `let x := if ...`, or `var x := if ...` if `x` changes later.
+- There is no warning where the rewrite would lose a comment, where a branch reads `x`, or
+  where the result would read worse: a line of more than 100 columns, a value that takes
+  several lines, more than one `else if`, or a branch of an `if` that is itself a conditional,
+  a `for` expression or a lambda.
 
 ### 9.4 for expressions
-`for` is an expression too, like `if` and `case` (§9.3), and by the same rule: the
-form is chosen by position. In statement position it is the loop of §7.5, with its body on
-the following lines. Where a value is expected, `do` is followed by a single expression,
-and the value is a list of its results:
+
+`for` can give a value too: a list, with one item for each time around. It does where a value
+is expected; `do` is then followed by one expression. Where a statement is expected it is the
+loop of §7.5.
 
 ```pascal
 let names := for p in people do p.name
 let squares := for i := 1 to 10 do i * i
 let labels := for key, value in stock do "{key}: {value}"
+let total := sum(iter(for item in items do item.count * item.price))
+```
+
+**Leaving items out.** An `if` without `else` after the `do` leaves out the items for which no
+condition holds:
+
+```pascal
 let adults := for p in people do if p.age >= 18 then p.name
+```
+
+**Several loops.** With more than one `for` before the `do`, each runs once for every item of
+those before it, and sees their variables:
+
+```pascal
 let pairs := (
     for a in xs
     for b in neighbours(a)
     do if a < b then Pair(first: a, second: b)
 )
-let total := sum(iter(for item in items do item.qty * item.price))
 ```
 
-- A `for` expression is one or more `for` clauses, then `do e`. A clause is any loop head
-  of §7.5 (`x in e`, `k, v in m`, `i := a to b`, `i := a downto b`). Several clauses nest:
-  a later clause runs once for each item of the earlier ones and sees their names. Only the
-  expression form takes more than one clause.
-- The value is a new `List[T]`, where `T` is the type of `e`, in loop order. It is built as
-  the statement loops would build it:
+**Loops that can fail.** Over an iterator whose items can fail to be read (§4.14), the value
+is a `Result`: the list in an `Ok`, or the `Err` of the first item that can't be read, which
+ends all the loops. `try` before it takes the list out (§9.2):
+
+```pascal
+let names := try for e in entries(archive) do e.path   { List[String] }
+let result := for e in entries(archive) do e.path      { Result[List[String], String] }
+```
+
+What can fail in the expression after `do` has its own `try`, which leaves the function:
+`for s in parts do try parseInteger(s)`.
+
+**Prefer the expression.** A loop whose body only adds to a list that the statement just above
+makes empty gets warning `W0806` from `pst check`, with a fix to `let xs := for ... do e`.
+
+**Details**
+
+The loops:
+
+- A `for` in the expression is any loop head of §7.5: `x in e`, `k, v in m`, `i := a to b`,
+  `i := a downto b`. Only the expression takes more than one.
+- The value is a new `List[T]`, `T` being the type of the expression after `do`, in the order
+  of the loops. It is what these statements build, so the loop variables are new `let`
+  bindings and the loop goes over a snapshot of its source (§4.14):
   ```pascal
   var r: List[T] := []
   for a in xs do
       for b in neighbours(a) do
           add(var r, e)
   ```
-  So loop variables are fresh `let` bindings and sources are snapshots (§4.14).
-- **Leaving items out.** When `e` is an `if` expression without `else`, an item for which
-  no condition holds is left out of the list: `for x in xs do if x > 0 then x`. The value
-  of a branch is the value of the `for` expression too, so the same goes for an `if` there,
-  and for one in parentheses:
+- The loops run to their end before the value is there. An endless iterator is cut off first:
+  `for n in take(naturals(), 10) do n * n`. A loop that stops at some item, or that depends on
+  what it has collected so far, is written as a statement.
+- `try` in a loop head or after `do` leaves the enclosing function, as in a statement.
+- If several of the loops can fail, they fail with the same type (`E0834`).
+
+Leaving items out:
+
+- The value of a branch is the value of the `for` expression too, so an `if` without `else`
+  leaves items out there as well, and so does one in parentheses:
   ```pascal
-  for x in xs do if x > 0 then if x < 9 then x       { those from 1 to 8 }
+  for x in xs do if x > 0 then if x < 9 then x         { those from 1 to 8 }
   for x in xs do if x > 0 then if x < 9 then x else 9  { the `else` is the inner `if`'s }
   ```
-  Everywhere else such an `if` gives an `Option` (§9.3), also inside `e`, as an argument
-  say; a list of `Option`s has `else None`. The branches have one type, `T` (`E0802`).
-- An `if` there may have the branch `continue`, which leaves the item out as well:
-  `if x > 0 then x else continue`. It says nothing that the `if` without it doesn't, and
-  gets warning `W0807`, with a fix. At least one branch must be a value (`E0805`).
-  `break` and `return` can't be branches there (`E0040`).
-- **Loops that can fail.** With a clause over an iterator whose items can fail to be read
-  (§4.14), the value is a `Result[List[T], E]`: the list in an `Ok`, or the `Err` of the
-  first item that can't be read, which ends all the loops. `try` before it gives the list,
-  or returns the `Err` (§9.2):
-  ```pascal
-  let names := try for e in entries(archive) do e.path   { List[String] }
-  let result := for e in entries(archive) do e.path      { Result[List[String], String] }
-  ```
-  Several such clauses must fail with the same type (`E0834`).
-- No function values are involved. `try` in a clause or in `e` returns from the enclosing
-  function, as in a loop: `for s in parts do try parseInteger(s)`.
-- **Eager.** The loops run to the end before the value exists. An endless iterator is cut
-  off first:
-  ```pascal
-  let first := for n in take(naturals(), 10) do n * n
-  ```
-  A loop that stops at an item ("the squares below 1000"), or on what it has collected so
-  far ("the first ten primes") is written as
-  a statement.
-- **Prefer the expression.** A loop whose body only adds to a list that the statement just
-  above it makes empty gets warning `W0806` from `pst check`, with a fix: to `let xs := for
-  ... do e`, or `var` if the list changes later. `e` may be what an `if` around the `add`
-  leaves in, or what its two branches add. A list of a type that its values don't show
-  keeps it, `let xs: List[Byte] := ...`. There is no warning where the rewrite would lose
-  a comment, where the list is read in the loop, or where it would read worse, as for
-  `W0801` (§9.3) and for an `if` in a loop in a loop.
-- **Layout and precedence** are those of the `if` expression: a single line, or wrapped in
-  parentheses, and parenthesized when it is an operand (`E0803`). `e` extends as far as it
-  can, so an `if` expression there needs no parentheses.
+- Everywhere else such an `if` gives an `Option` (§9.3), also inside the expression, as an
+  argument for example. A list of `Option`s has `else None`.
+- The branches have one type, `T` (`E0802`).
+- A branch `continue` leaves the item out too, `if x > 0 then x else continue`. It says no
+  more than the `if` without it, and gets warning `W0807`, with a fix. At least one branch is
+  a value (`E0805`). `break` and `return` can't be branches here (`E0040`).
+
+Layout:
+
+- It is that of the `if` expression: on one line, or over several in parentheses, and in
+  parentheses as an operand (`E0803`).
+- The expression after `do` goes on as far as it can, so an `if` there needs no parentheses.
+
+`W0806`:
+
+- The fix writes `var` instead of `let` if the list changes later. What is added may be under
+  an `if`, or be added by both branches of one.
+- A list whose type its values don't show keeps it: `let xs: List[Byte] := ...`.
+- There is no warning where the rewrite would lose a comment, where the loop reads the list,
+  for an `if` in a loop in a loop, or where it would read worse in the ways of `W0801` (§9.3).
 
 ---
 
