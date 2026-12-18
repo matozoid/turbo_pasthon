@@ -1292,20 +1292,6 @@ those 22 write `else None`.
 The user, 2026-12-17: the `if` without `else` giving an `Option` stays; what is to be
 looked at again is the form inside a `for` expression (#256).
 
-### #244 Small features nobody uses
-
-language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
-
-`break` in a `for` expression (0), `defer`'s block form (0 of 45), `_name` discards (1),
-`This` (0), `Real64` (only `Real = Real64`), `UInt8` beside `Byte` (14 against 1,790).
-
-Decided with the user, 2026-12-17, one by one: `defer`'s block form stays.
-`_name` discards go; `_` alone is the discard.
-`This` stays: no trait could require an operation between two values of one type without
-it (#230's traits will likely use it).
-`Real64` and `UInt8` stay, as the sized family C bindings use (#253 declares them);
-`break` in a `for` expression is #256's.
-
 ### #246 Unwrap or leave: an early exit that binds
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1724,6 +1710,23 @@ Done 2026-12-18: the files of one `pst check` share a checker (`checkNext` in `T
 | `test lib -r` | 39.9 s, 94 MB | 12.6 s, 166 MB |
 
 The output is the same, except that "unit not found" (E0102) always says where was looked; before, the second place that named the unit got a shorter message. Cases cli.check-shared and check.repo, which checks whole directories now.
+
+### #244 Small features nobody uses
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`break` in a `for` expression (0), `defer`'s block form (0 of 45), `_name` discards (1),
+`This` (0), `Real64` (only `Real = Real64`), `UInt8` beside `Byte` (14 against 1,790).
+
+Decided with the user, 2026-12-17, one by one: `defer`'s block form stays.
+`_name` discards go; `_` alone is the discard.
+`This` stays: no trait could require an operation between two values of one type without
+it (#230's traits will likely use it).
+`Real64` and `UInt8` stay, as the sized family C bindings use (#253 declares them);
+`break` in a `for` expression is #256's.
+
+Done 2026-12-18: `_name` is an error (`E0006`, with a fix to `_`); `_` alone is the
+discard. The rest stays or is another issue's, as decided above.
 
 ### #241 Subranges: unused
 

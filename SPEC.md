@@ -84,8 +84,8 @@ and examples, the standard units and generated code never use `_` in names. They
 that names from other systems can be kept unchanged. A C symbol that is not a valid
 Pasthon name (`_exit`, `SDL_Init`) is imported under a new name with `symbol` (§10.1).
 
-A word starting with `_` is never an identifier. It is a **discard** (§7.9): `_` alone, or
-`_name` to document what is being dropped. Discards can't be read.
+`_` alone is the **discard** (§7.9). A longer word that starts with `_` is an error
+(`E0006`).
 
 Casing is enforced (error `E0020`), decided by the first letter:
 
@@ -220,7 +220,7 @@ let json := "\{\"name\": \"{name}\"}"     { a backslash makes a literal brace }
 | `E0003` | indentation increases by more than one level |
 | `E0004` | unterminated string literal or text block |
 | `E0005` | invalid escape sequence |
-| `E0006` | unexpected character (including non-ASCII outside strings and comments) |
+| `E0006` | unexpected character (including non-ASCII outside strings and comments, and a `_` at the start of a longer word; fix: `_` alone) |
 | `E0007` | malformed number literal, or integer above 2^64 - 1 |
 | `E0008` | invalid char literal |
 | `E0009` | unmatched or unclosed bracket |
@@ -1551,11 +1551,11 @@ block. A deferred statement runs at the scope's exit, so it can't leave itself: 
 ### 7.9 Discarding results
 `_ := expr` evaluates and drops a value. Required for ignored function results.
 
-Every word starting with `_` is a discard: `_` alone, or `_name` when a name helps the reader.
-A discard can't be read (`E0104`), only assigned. Discards appear in exactly four places:
+`_` is the discard. It can't be read (`E0104`), only assigned, and it appears in exactly four
+places:
 
-- left of `:=`: `_ := f()`, `_status := close(fd)`
-- as a binding of `case` or `is`: `Circle(_): ...`, `Circle(_radius): ...`, `x is Some(_)`
+- left of `:=`: `_ := f()`
+- as a binding of `case` or `is`: `Circle(_): ...`, `x is Some(_)`
 - as a `for ... in` loop variable: `for _ in items do`
 - as a lambda's parameter: `_ => 1`
 
@@ -2911,7 +2911,7 @@ All tooling layers share one front end, so each layer after the first is small:
 ## 16. Grammar (EBNF sketch)
 
 `NEWLINE`, `INDENT`, `DEDENT` come from the lexer. `block = NEWLINE INDENT stmt+ DEDENT`.
-`DISCARD` is `_` or any word starting with `_` (§7.9).
+`DISCARD` is `_` (§7.9).
 
 ```ebnf
 file        = {directive [NEWLINE]} header [uses] { topDecl | stmt } ;   (* stmt: program only *)
