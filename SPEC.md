@@ -1178,7 +1178,7 @@ const
     Pi2 = 2.0 * Pi
     Origin = Point(x: 0.0, y: 0.0)
 ```
-The value must be computable at compile time. The type is inferred.
+The value is any expression that uses only constants and routines. The type is inferred.
 A constant has one value: one that isn't a literal, a name or arithmetic on those (a
 call, a list, map or record, text with placeholders) is built when it is first used and
 kept, so a table that many routines share costs its construction once, and a function
