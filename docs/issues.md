@@ -1620,6 +1620,16 @@ union labels in the matched type; a `uses` of only some names; or an escape for 
 in std, so that did needs no Xml there. #236 takes one cause away (`Xml`'s own variants
 get a prefix), not the rule. To be discussed with the user.
 
+A label can't be qualified at all: `Shapes.Node(n)` in a `case` or after `is` is E0603
+("labels over Entity must be names"), though E0110 says to qualify it.
+
+Decided with the user, 2026-12-18, both:
+- a label in `case` or after `is` is looked up first among the variants of the type being
+  matched, as an enum's labels are, so `Node(n)` over an `Entity` isn't ambiguous and a
+  new `uses` can't break it;
+- a label may be qualified by its unit, `Xml.Node(n)`, which a union holding two variants
+  of one name (`Xml.Node | Shapes.Node`) needs: there the plain name is ambiguous.
+
 ### #264 `Url` doesn't encode form data as WHATWG says
 
 library · bug · high priority · reported 2026-12-18, by the DiD session (did #113)
