@@ -1835,7 +1835,17 @@ function largest[T: Ordered](xs: List[T]): Option[T]
   whole operand of `return`; elsewhere the `if` expression has them, `f(try (if c then a
   else b))`. Each branch gives an `Option` or a `Result` (`E0505`), and the values in them
   have one type (`E0802`), but their errors may be different variants of the function's
-  union. An `if` without `else` gives an `Option`, so `try` gives its value or returns
+  union. A branch that is only `Ok(x)`, `Some(x)`, `Err(e)` or `None` is the whole
+  `Result` or `Option`, with the value type of the other branches and the function's error
+  type: `Ok(x)` and `Some(x)` give `x`, the other two leave the function. At least one
+  branch must tell the type of the value (`E0805`):
+  ```pascal
+  let z := try case kind of
+      Same: Ok(n)
+      Half: half(n)
+      Far:  Err("too far")
+  ```
+  An `if` without `else` gives an `Option`, so `try` gives its value or returns
   `None`. An `if` or `case` statement has no value, and `try` before one is an error
   (`E0047`).
 - If `e: Option[T]`: on `Some(v)` the value is `v`. On `None` the function returns `None`, so it must return an `Option`.
@@ -3243,7 +3253,7 @@ already has a lexical error are not reported.
 | `E0802` | `if` / `case` expression branches of different types |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |
 | `E0804` | `case` expression that isn't the whole right side of `:=`, `var`, `let`, or `return`, or the body of a lambda that is |
-| `E0805` | conditional without a value in any branch: they all leave (§9.3), or `continue` in a `for` expression (§9.4) |
+| `E0805` | conditional without a value in any branch: they all leave (§9.3), also as `Err(e)` or `None` after `try` (§9.2), or `continue` in a `for` expression (§9.4) |
 | `E0806` | lambda where no function type is expected |
 | `E0807` | lambda with a different number of parameters than the function type expected |
 | `E0808` | lambda that captures variables passed to C, or set to a C record's field (§10.3) |

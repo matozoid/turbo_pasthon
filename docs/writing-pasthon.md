@@ -152,7 +152,7 @@ reference; `pst query explain CODE` explains an error code.
   whole right side of `let`, `var`, `:=` or `return`.
 - When every branch can fail, one `try` goes before the whole conditional:
   `let x := try if n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only
-  some can, put `try` in those branches.
+  some can, put `try` in those branches, or write `Ok(x)` in the others.
 - A routine that can fail but has nothing to give returns `Result[Done, E]` and ends with
   `return Ok(Done)`; `try save(x)` alone calls it. `try` alone on any other value is
   `E0502`, as an ignored call is: `_ := try f()`.

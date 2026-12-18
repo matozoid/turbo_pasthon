@@ -5257,7 +5257,17 @@ function tryExpr(tc: ref TC, u: Unary, expected: Type): Type
         for v in branchValues(u.operand) do
             if not leaves(v) then
                 add(var tc.tried, exprId(v))
-        return value(tc, u.operand, noType())
+        { What a single `Ok([])` holds can't be told from another branch. }
+        let rank := triedRank(tc, u.operand)
+        if rank = 2 then
+            fail(
+                tc,
+                exprSpan(u.operand),
+                "E0805",
+                "this expression needs a value in some branch; to only leave, write a statement",
+            )
+        let hint := if rank = 0 then noType() else expected
+        return value(tc, u.operand, hint)
     let loops := unparen(u.operand) is ForExpr(_)
     { A `for` expression takes the type of its list from what `try` gives. }
     let t := value(tc, u.operand, if loops then expected else noType())
@@ -5282,11 +5292,35 @@ function tryExpr(tc: ref TC, u: Unary, expected: Type): Type
 function canFail(tc: ref TC, t: Type): Boolean
     return isSysType(tc.env, t, "Option") or isSysType(tc.env, t, "Result")
 
-{ The type of a branch's value `v`, which a `try` before the whole conditional unwraps. }
-function triedValue(tc: ref TC, v: Expr): Type
-    let t := value(tc, v, noType())
+{ The type in the `Option` or `Result` of a branch's value `v`, which a `try` before the
+  whole conditional unwraps. A `v` that is only a variant, `Ok(x)`, `Some(x)`, `Err(e)` or
+  `None`, stands for one with `good`, the type the other branches give if known, and the
+  function's error type. }
+function triedValue(tc: ref TC, v: Expr, good: Type): Type
+    var want := noType()
+    if onlyVariant(tc, v) is Some(name) then
+        let whole := if name = "Ok" or name = "Err" then "Result" else "Option"
+        if known(good) and not hasError(good) and isSysType(tc.env, tc.result, whole) then
+            var args := argsOf(tc.result)
+            args[0] := good
+            want := named(sys(tc.env, whole).get(), args)
+        else if isSysType(tc.env, tc.result, whole) and name = "Err" then
+            want := tc.result
+    let t := value(tc, v, want)
     if hasError(t) then
         return errorT()
+    let variant := sumVariant(tc.env, t)
+    if variant <> "" then
+        if known(want) and not assignable(tc, t, want) then
+            mismatch(tc, exprSpan(v), t, want)
+            return errorT()
+        let option := variant = "Some" or variant = "None"
+        let error := if variant = "Err" then argsOf(t)[0] else errorT()
+        let args := if option then [errorT()] else [errorT(), error]
+        tryReturns(tc, exprSpan(v), named(sys(tc.env, if option then "Option" else "Result").get(), args))
+        if variant = "Ok" or variant = "Some" then
+            return argsOf(t)[0]
+        return if known(good) then good else errorT()
     if not canFail(tc, t) then
         fail(
             tc,
@@ -5298,6 +5332,42 @@ function triedValue(tc: ref TC, v: Expr): Type
     tryReturns(tc, exprSpan(v), t)
     return argsOf(t)[0]
 
+{ The variant of System's `Option` or `Result` that `v` makes in so many words: `Ok`,
+  `Err`, `Some` or `None`. }
+function onlyVariant(tc: ref TC, v: Expr): Option[String]
+    let made := unparen(v)
+    let callee := if made is Call(c) then c.callee else made
+    var span := exprSpan(callee)
+    if callee is FieldAccess(f) then
+        span := f.name.span
+    if refAt(tc, span) is Some(r) then
+        for s in r.targets do
+            for name in ["Ok", "Err", "Some", "None"] do
+                if isSys(tc.env, s, name) then
+                    return Some(name)
+    return None
+
+{ Which of `Ok`, `Err`, `Some` and `None` the type `t` is, "" if none. }
+export function sumVariant(env: ref Env, t: Type): String
+    for name in ["Ok", "Err", "Some", "None"] do
+        if isSysType(env, t, name) then
+            return name
+    return ""
+
+{ How much the branch `v` of a conditional after `try` tells of the type of its value: 0
+  for a whole `Option` or `Result`, 1 if there is only an `Ok(x)` or `Some(x)`, and 2 for
+  nothing but `Err(e)`, `None` and leaving. }
+function triedRank(tc: ref TC, v: Expr): Integer
+    var rank := 2
+    for b in branchValues(v) do
+        if not leaves(b) then
+            case onlyVariant(tc, b) of
+                None: return 0
+                Some(name):
+                    if name = "Ok" or name = "Some" then
+                        rank := 1
+    return rank
+
 { Checks that the function returns what a `try` at `span` on a `t` may: its `None`, or its
   `Err` with the same error type or a union that has it as a variant (SPEC §9.2). }
 procedure tryReturns(tc: ref TC, span: Span, t: Type)
@@ -5306,7 +5376,11 @@ procedure tryReturns(tc: ref TC, span: Span, t: Type)
         return
     let args := argsOf(t)
     let failing := length(args) = 2
-    let want := if failing then "a Result[..., {show(args[1])}]" else "an Option"
+    let want := (
+        if not failing then "an Option"
+        else if hasError(args[1]) then "a Result"
+        else "a Result[..., {show(args[1])}]"
+    )
     if not tc.isFunction then
         fail(tc, span, "E0505", "'try' can only be used in a function that returns {want}")
     else if not hasError(tc.result) then
@@ -5566,6 +5640,19 @@ function optionOfBranches(tc: ref TC, x: IfExpr, values: List[Expr], expected: T
             return errorT()
     return named(opt.get(), [t])
 
+{ The branches `values` in the order to type them in: after a `try`, those that tell the
+  type of their value go first (`triedRank`). }
+function byRank(tc: ref TC, values: List[Expr]): List[Expr]
+    if length(tc.tried) = 0 then
+        return values
+    var out: List[Expr] := []
+    for rank := 0 to 2 do
+        for v in values do
+            let tried := any(iter(branchValues(v)), b => exprId(b) in tc.tried)
+            if (if tried then triedRank(tc, v) else 0) = rank then
+                add(var out, v)
+    return out
+
 function branches(tc: ref TC, values: List[Expr], expected: Type): Type
     var left := length(values) > 0
     for v in values do
@@ -5579,18 +5666,18 @@ function branches(tc: ref TC, values: List[Expr], expected: Type): Type
             if leaves(v) then
                 _ := expr(tc, v, noType())
             else if exprId(v) in tc.tried then
-                let t := triedValue(tc, v)
+                let t := triedValue(tc, v, good: expected)
                 if not assignable(tc, t, expected) then
                     mismatch(tc, exprSpan(v), t, expected)
             else
                 _ := check(tc, v, expected)
         return expected
     var first := noType()
-    for v in values do
+    for v in byRank(tc, values) do
         if leaves(v) then
             _ := expr(tc, v, noType())
             continue
-        let t := if exprId(v) in tc.tried then triedValue(tc, v) else value(tc, v, first)
+        let t := if exprId(v) in tc.tried then triedValue(tc, v, good: first) else value(tc, v, first)
         if not known(first) or hasError(first) then
             first := t
         else if not hasError(t) and not (t = first) then
