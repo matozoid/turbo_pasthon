@@ -1048,6 +1048,36 @@ language · questions for the user · filed 2026-12-19, by the agent of #327
   compiler 779 of 1194, the ports about 109 of 165. Not each of them can change: where another
   reference changes the same value during the call, `var this: T` gives another result.
 
+### #329 A trait may ask for a maker: a function without `this` that gives the type
+
+language · decided with the user, 2026-12-19, from #89
+
+A trait can only ask for routines that start from a value, so a generic routine that has to
+make a `T` must be given a function for it. But the type is known at `load[Order](path)`, and
+its unit with it:
+
+```pascal
+type
+    Readable = trait
+        function read(text: String): Result[This, String]
+
+function read(text: String): Result[Order, String]        { next to Order }
+
+function load[T: Readable](path: Path): Result[T, String]
+    let text := try readAll(path)
+    return T.read(text)
+```
+
+A trait's function may leave `this` out if `This` is in its result. `T.read(text)` calls the
+one whose result has `T` there, found in the unit of the type and in sight, as the other
+routines of a bound are (§4.10). One for `List[T]` with `T: Readable` makes lists work. A maker
+is written as a normal function; there is no word for it, such as `constructor`. Two makers of
+one name in a unit that differ only in what they give may be declared now, but a plain call
+is `E0510`: to work out whether the expected type, or `Order.read(text)`, tells them apart.
+
+The user: how will an AI know when to use this? docs/writing-pasthon.md has to say when, not
+only how, and std has to show it.
+
 ## Closed
 
 ### #327 A routine after the dot goes through a `ref`, as a field does
