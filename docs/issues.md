@@ -846,6 +846,15 @@ with `jsonKey("type")`. A generator has to make the name up itself.
 in protobuf, a JSON or XML schema, or a C binding. Or a way in the language to write a
 keyword as a name, if that is wanted for other reasons too.
 
+Decided with the user, 2026-12-18: a field may have a keyword as its name, written as it
+is, without a sign (Kotlin's backquotes and C#'s `@` are noise). A keyword is a plain name
+in three places, where only a name can come: a record's field before its `:`, after a dot
+(`s.type`), and as a named argument (`Shape(type: "circle")`). The casing rule (E0020)
+holds. Variables, parameters, routines, types and enum members still can't have a
+keyword's name. `pst fmt`, `pst index`, the language server's colors and completion, and
+PasthonSource follow: `lowerCamel` of an outside name is a field's name as it is, and
+tools/Reflect and the generators need no other name for a field.
+
 ### #221 `while x is Some(v) do`
 
 language · request · reported 2026-12-17, by the user, while writing `Protobuf` (#142)
