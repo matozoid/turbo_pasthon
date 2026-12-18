@@ -986,6 +986,20 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 `resource record`: it says what memory looks like to C. It goes in a field of a resource
 record. So `W0813` becomes an error for it too.
 
+### #316 `if` and `case` with procedure calls in a lambda for a plain procedure
+
+language · decided with the user, 2026-12-18, from #314
+
+Where a lambda is expected to be a plain `procedure(...)`, its body may be an `if` or a `case`
+whose branches are calls of procedures, as #314 allows it where the procedure can fail:
+
+```pascal
+visit(xs, x => if x > 0 then writeln(x) else writeln(-x))     { E0306 now }
+```
+
+The `else` is required (a `case` covers everything): an `if` without one in an expression
+gives an `Option` (§9.3), and shouldn't mean something else here.
+
 ## Closed
 
 ### #299 Investigate: `Option` and `Result` without rules of their own
