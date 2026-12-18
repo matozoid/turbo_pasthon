@@ -1227,6 +1227,7 @@ What does the same has the same name on each of them, and on the collections of 
 | `m.get(k)`, `m.getOr(k, default)` | the value of a key as an `Option[V]`, or `default` without one | `Map` |
 | `m.keys()`, `m.values()` | a `List` | `Map` |
 | `s.toList()` | a `List` of the elements | `Set`, `BitSet` |
+| `c.toSet()` | a `Set` of the elements, each once | all, and any other `Iterable` (§4.14) |
 
 **Lists.**
 
@@ -1918,6 +1919,7 @@ let total := numbers.sum()
 | Goes through it | Gives |
 |---|---|
 | `xs.collect()` | a `List[T]` |
+| `xs.toSet()` | a `Set[T]`, each item once; `T` is `Hashable` |
 | `xs.sum()` | their sum, of an `Integer` or a `Real` |
 | `it.count()`, of an iterator only | how many there are; a collection has `length()` for that |
 | `xs.count(f)` | for how many of them `f` holds |
@@ -4184,7 +4186,7 @@ can declare what the compiler itself implements (`external "pst"`, §3.6).
 | What | Names |
 |---|---|
 | types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
-| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `concat(xs, ys)`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
+| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `toSet`, `concat(xs, ys)`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
 | iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `zip`, `toChars`, `collect`, `count`, `sum`, `any`, `all`, `find` |
 | numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `popCount` |
 | references (§4.9) | `new`, `weak` |

@@ -235,6 +235,11 @@ that gets hard to read, write the statement.
 - `List[T]` is `[1, 2]`, `Map[K, V]` is `["a": 1]` (empty: `[:]`), `Set[T]` is `[1, 2]`
   (empty: `[]`). A Set keeps the order in which its elements came.
 - Change them through `var`: `xs.add(x)`, `m.remove(key)`, `xs[0] := 5`.
+- What has to be there once goes in a `Set`, which looks an element up at once, not in a `List`
+  with `if not (x in out) then out.add(x)`, which goes through the whole list for each item:
+  `let names := xs.toSet()`, `let cities := (for p in people do p.city).toSet()`, or
+  `seen.add(x)` on a `var seen: Set[String] := []`. `xs.toSet().toList()` gives a list
+  without repeats.
 - To count, `m[k] := m.getOr(k, 0) + 1`; to group, `m.putIfAbsent(k, [])` and then
   `m[k].add(x)`. Each statement searches the map once.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a

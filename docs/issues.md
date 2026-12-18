@@ -1003,6 +1003,17 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 `resource record`: it says what memory looks like to C. It goes in a field of a resource
 record. So `W0813` becomes an error for it too.
 
+### #322 After the next release: `System` loops over an `Iterable` without `iter()`
+
+library · filed 2026-12-18, from #317
+
+v0.14 compiles `System`, and can't go over a `C: Iterable[J]` with a `for`. So `sum`, `any`,
+`all`, `find` and `collect` there say `for x in this.iter() do`. Once the seed is v0.15 they can
+say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop over a list is
+then the compiler's own also in a debug build.
+
+## Closed
+
 ### #320 `toSet`: a set of anything that gives items
 
 library · decided with the user, 2026-12-18, from #267
@@ -1016,16 +1027,11 @@ There is none for leaving out repeats in a list: `xs.toSet().toList()` does it. 
 write `if not (x in out) then out.add(x)`, a set written by hand, which looks through the
 whole list for each item; docs/writing-pasthon.md should show the set for it.
 
-### #322 After the next release: `System` loops over an `Iterable` without `iter()`
-
-library · filed 2026-12-18, from #317
-
-v0.14 compiles `System`, and can't go over a `C: Iterable[J]` with a `for`. So `sum`, `any`,
-`all`, `find` and `collect` there say `for x in this.iter() do`. Once the seed is v0.15 they can
-say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop over a list is
-then the compiler's own also in a debug build.
-
-## Closed
+Done 2026-12-18: `toSet` is in `System` and always gives a `Set[T]`, also of a `BitSet`. It takes as
+long as a loop that adds to a set; 20,000 numbers of which 5,003 differ take 0.8 ms, and 92 ms with
+`if not (x in out) then out.add(x)`. It is used in the compiler, `ApplyFixes` and `tests/Run.pst`
+where a loop only filled a set, and docs/writing-pasthon.md shows it for what has to be there
+once. An own `toSet` for a list goes first. Case `build.to-set`.
 
 ### #319 `count` with a test
 

@@ -88,6 +88,7 @@ in this release, and the old forms are errors in the next.
 | type arguments written at a call of a routine over an iterator | `collect[Integer, ListIterator[Integer]](it)` | `it.collect()` | the routines take any `Iterable`, with a type parameter more |
 | an own `indexOf` for any `List[T]` | `indexOf[T: Equatable](this: List[T], x: T): Integer` | take it out, and write `is Some(i)` for `>= 0` | it fits as well as the one that `System` has now (`E0510`); one for a type, such as `List[String]`, goes first and may stay |
 | an own `count` with a test for anything that gives items | `count[T, J: Iterator[T], C: Iterable[J]](this: C, f: function(T): Boolean): Integer` | take it out | as above; one for any `List[T]` goes first |
+| an own `toSet` for anything that gives items | `toSet[T: Hashable, J: Iterator[T], C: Iterable[J]](c: C): Set[T]` | take it out, and call `c.toSet()` | as above; one for a `List` goes first |
 | an own routine that a local variable has the name of | `x.half()`, beside `let half` | `function half(this: Integer)` | without the dot the name is the variable (`W0809` without a fix) |
 
 `_ := try f.close()` may stay, and can be `try f.close()`. These gave a `Result[Integer, String]`
