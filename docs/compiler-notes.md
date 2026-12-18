@@ -51,12 +51,48 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   and its self-build takes 4% fewer instructions; with the new code the compiler is 2.6%
   larger. Not covered: an item made by a function that `next` calls, which returns a
   record (24 ns), and C records, which are still made.
+- **Calls compiled in place for their lambda** (2026-12-18, #156, with #167 and #151):
+  `any(iter(xs), e => e.low >= 5)` made a block for the lambda's captures, one for the
+  iterator, and called `any` and, for every item, the lambda. Now the routine is compiled
+  where it is called if it has at most 80 expressions and only calls the lambda, the lambda's
+  body where that is called, and the iterator is kept as its fields. Instructions and ns an
+  iteration, release builds, before and after (the empty loop is 13 and 2.1, or 17 and 3.7
+  for the rows about `area`), and C at `-O1` with its own empty loop in it:
+
+  | body | before | after | C |
+  |---|---|---|---|
+  | `any(iter(states[i and 1023].edges), e => e.low >= 5)`, one element | 330, 49 | 67, 7.2 | 20, 1.6 |
+  | the same with a captured variable for 5 | 451, 63 | 67, 7.2 | |
+  | `all` | 331, 50 | 71, 7.1 | |
+  | `find(...) is Some(e)` | 355, 52 | 85, 11 | |
+  | `count(iter(...))` | 295, 38 | 68, 7.4 | |
+  | `any` over 8 elements | 786, 103 | 141, 19 | |
+  | `for e in states[i and 1023].edges`, one element | 72, 9.8 | 56, 7.2 | 18, 1.8 |
+  | `for e in eight`, 8 elements | 272, 33 | 151, 21 | 52, 5.7 |
+  | `length(xss[i and 1])` | 38, 4.5 | 27, 3.0 | |
+  | `states[j].edges[k].target` for all `k` | 94, 11 | 62, 5.7 | |
+  | `s.memory[i].area is Some(_)` | 36, 5.1 | 24, 3.0 | |
+  | `s.memory[i].area.isSome()` | 66, 11 | 24, 3.0 | |
+  | `... is Some(a) and a.address = i` | 48, 7.2 | 43, 6.7 | |
+  | `peek(s, i).isSome()` | 76, 11 | 31, 4.0 | |
+
+  A loop over a list borrows its elements, as the list it holds can't change. The rest of
+  the distance to C is loads and stores of slots, which needs registers (#183).
+  The compiler itself became 3% larger and its self-build takes 3.5% more instructions
+  (9143 to 9471 million) in the same time: the code that looks for these calls costs more
+  than they give there, as it has few.
+- **Compiling every small routine that gives an `Option` in place doesn't pay** (tried
+  2026-12-18, dropped): with the limit of 80 expressions that loops use, the compiler's
+  code grew by 7%, 2 KB a call for the largest, for no time. Outside a loop over an iterator
+  the limit is 20, enough for `get` of a map.
 - **A move at a `return` is not a last-use move** (above): the variable's scope ends there
   anyway, so nothing is released earlier; only the retain and the release that cancel
   each other go.
 - **To check code that only release builds have for leaks**, valgrind is no help, as small
   blocks come from chunks: make a compiler that uses it in debug builds too (for #283,
-  without the `not g.checked` in `forIterator`), and run the tests with that.
+  without the `not g.checked` in `forIterator`; for #156 also before `isInto`, `caseInto`,
+  `wholeInPlace` and in `variantJump`), and run the cases with that as `PST`, and the
+  compiler itself built with it.
 
 ## Tooling
 

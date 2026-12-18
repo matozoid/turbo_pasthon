@@ -541,97 +541,6 @@ straight into `Ast` by the generated code (actions as hooks), a cheaper first pa
 broken input, and a way for the compiler to keep one cache (#165 is how it can be done
 today, and shouldn't be).
 
-### #151 `isSome()` on a field retains and releases its value
-
-code generator · speed · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`), from measurements
-
-`xs[i].area.isSome()` costs far more than the same test as `xs[i].area is Some(_)`: the
-argument is retained, passed to a generic routine and released, though only the tag is
-read. Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`, a list of
-65,536 records with a field `area: Option[Area]`, 100 rounds, with `inc(var count)` in
-the `if`), where an `if` on an Integer instead is 30:
-
-| condition | instructions | over the empty loop |
-|---|---|---|
-| `s.memory[i].area is Some(_)` | 49 | 19 |
-| `s.memory[i].area.isSome()` | 80 | 50 |
-| `s.memory[i].area is Some(a) and a.address = i` | 67 | 37 |
-| `s.peek(i) is Some(a) and a.address = i` | 78 | 48 |
-| `s.peek(i).isSome()` | 91 | 61 |
-
-`peek` is `return s.memory[i].area`. The count also has to be read and written in the
-record's own block, a cache line the test doesn't need. Deflower walks 64K such records
-some twenty times a run; in its profile `peek` is 22% of the time, 78% of that on one
-load through the record's pointer, and `rt_release` is 20%.
-
-Suggested, the simplest first:
-
-- `isSome`, `isNone`, `isOk` and `isErr` on a place emitted as the tag test `is Some(_)`
-  already gets.
-- More generally, an argument that is a place, passed to a routine that only reads that
-  parameter, borrowed as #103 does for a field read. The compiler would need to know per
-  routine which parameters it never keeps, returns or assigns, so this needs measuring
-  against the cost of finding that out.
-
-### #156 `any(iter(xs), ...)` costs nine times the loop it stands for
-
-code generator, library · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
-
-With `states: List[State]`, whose `edges: List[Edge]` has one element, `Edge` being a
-record of three Integers (measured as in #155, the empty loop being 11):
-
-| body | instructions | ms for 10 million |
-|---|---|---|
-| `for e in states[i and 1023].edges do total := total + e.low` | 69 | 116 |
-| `if any(iter(states[i and 1023].edges), e => e.low >= 5) then inc(var total)` | 601 | 1041 |
-
-For the `any`, 40% is `rt_release`, 15% `next`, 10% `rt_unique`, and the rest `any` itself
-and the making and freeing of the iterator. A `for` over a list has a loop of its own,
-but `any`, `all` and the other routines that take an iterator go through `ListIter`,
-whose `next` checks for sharing, retains the element and wraps it in an `Option`.
-
-The clearest way to write a test is so the one to avoid in a hot routine, which nothing
-tells the reader. Suggested, the simplest first:
-
-- `any` and `all` (and perhaps `count` and `find`) with an overload for `List[T]`, whose
-  `for` is the fast one: `any(xs, e => e.low >= 5)`. It is also shorter to write.
-- A `for` over `iter(xs)` in a generic routine, with `I` a `ListIter`, compiled as the
-  `for` over a list that it is. All routines that take iterators would gain.
-
-### #167 Reading a list retains and releases it: `length(xs)`, and each element of a `for`
-
-code generator · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
-
-#103 made a field read of a list element borrow the record. Reading the list itself
-still counts a reference: `length(xs)` retains `xs` and releases it after, and a `for`
-over a list retains and releases every element, also when the element is a record of
-Integers only. Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`,
-10 million rounds), where the empty loop, which adds to a total, is 11:
-
-| body | instructions | `rt_release` |
-|---|---|---|
-| `total := total + length(xs)`, `xs` a global `var` | 31 | 46% |
-| `length(xss[i and 1])` | 39 | 50% |
-| `for e in one do total := total + e.target`, `one` a local list of one `Edge` | 75 | 35% |
-| the same over 8 elements | 320 | 35% |
-| `for e in states[i and 1023] do ...`, one element each | 83 | 29% |
-| `for k := 0 to length(states[j]) - 1 do ... states[j][k].target` | 101 | 41% |
-
-`Edge` is a record of two Integers. System's own routines pay it as well: `Map`'s
-`slotOf` retains and releases `m.slots` on every lookup for its `length` (#168).
-
-In Lindeboom's parsers this is the largest single cost. Parsing Lua spends 95% of its
-time in prediction, whose `closure` is a `for edge in net.states[c.state]` and some
-`length` calls; `rt_release` is 21% of the time on its own and 25% with what it calls.
-The Nim version does the same work in a third of the time, with no such cost in its
-profile.
-
-Suggested: `length` of a place read without retaining it, as a built-in; and a `for`
-over a place that the loop's body can't change borrowing the list for the loop and each
-element as it reads it, by the rule #103 uses for `xs[i].f` (`steadyPath`). #151's
-general suggestion, borrowing a place passed to a routine that only reads it, would cover
-`length` too.
-
 ### #168 `Map` is 2.5 to 8 times slower than Nim's `Table`
 
 library · runtime · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
@@ -1491,6 +1400,100 @@ Decided with the user, 2026-12-17, point by point:
   `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
   `test` and routine bodies keep theirs below. E0049 shrinks to those.
 Done 2026-12-18: `Name()` of a record without fields (E0309), `Color.Red` where its enum is known (E0604) and a lone field or an enum member's value without its name (E0512) are errors with a fix; `isSome`, `isNone`, `isOk`, `isErr` and `= None` get W0808, with a fix to `is`; a routine whose first parameter is `this: T` is called with the dot and the others of its unit plainly (W0809, with a fix; a misplaced `this` is E0052), for now only in units that declare such a routine, in std `Terminal`'s styles; and one simple statement may follow `then`, `else` and `do` on their line (E0049 for another), which the formatter keeps where it fits. What waits for a release is in #285, #286 and #287.
+
+### #151 `isSome()` on a field retains and releases its value
+
+code generator · speed · reported 2026-12-14, from porting Deflower (`~/dev/deflower/pasthon`), from measurements
+
+`xs[i].area.isSome()` costs far more than the same test as `xs[i].area is Some(_)`: the
+argument is retained, passed to a generic routine and released, though only the tag is
+read. Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`, a list of
+65,536 records with a field `area: Option[Area]`, 100 rounds, with `inc(var count)` in
+the `if`), where an `if` on an Integer instead is 30:
+
+| condition | instructions | over the empty loop |
+|---|---|---|
+| `s.memory[i].area is Some(_)` | 49 | 19 |
+| `s.memory[i].area.isSome()` | 80 | 50 |
+| `s.memory[i].area is Some(a) and a.address = i` | 67 | 37 |
+| `s.peek(i) is Some(a) and a.address = i` | 78 | 48 |
+| `s.peek(i).isSome()` | 91 | 61 |
+
+`peek` is `return s.memory[i].area`. The count also has to be read and written in the
+record's own block, a cache line the test doesn't need. Deflower walks 64K such records
+some twenty times a run; in its profile `peek` is 22% of the time, 78% of that on one
+load through the record's pointer, and `rt_release` is 20%.
+
+Suggested, the simplest first:
+
+- `isSome`, `isNone`, `isOk` and `isErr` on a place emitted as the tag test `is Some(_)`
+  already gets.
+- More generally, an argument that is a place, passed to a routine that only reads that
+  parameter, borrowed as #103 does for a field read. The compiler would need to know per
+  routine which parameters it never keeps, returns or assigns, so this needs measuring
+  against the cost of finding that out.
+Done 2026-12-18: `isSome`, `isNone`, `isOk` and `isErr` are the test of the variant that `is` is, and both only borrow a place: `xs[i].area.isSome()` and `is Some(_)` are 24 instructions, 7 more than the empty loop (66 and 36 before). On a call, `s.peek(i).isSome()`, and for `is Some(a)` and `case`, a release build takes the `Option` apart without a block for it (76 to 31, 58 to 44). Case build.calls-in-place; measurements in docs/compiler-notes.md.
+
+### #167 Reading a list retains and releases it: `length(xs)`, and each element of a `for`
+
+code generator · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+#103 made a field read of a list element borrow the record. Reading the list itself
+still counts a reference: `length(xs)` retains `xs` and releases it after, and a `for`
+over a list retains and releases every element, also when the element is a record of
+Integers only. Instructions an iteration (`perf stat -e instructions:u`, `--unchecked`,
+10 million rounds), where the empty loop, which adds to a total, is 11:
+
+| body | instructions | `rt_release` |
+|---|---|---|
+| `total := total + length(xs)`, `xs` a global `var` | 31 | 46% |
+| `length(xss[i and 1])` | 39 | 50% |
+| `for e in one do total := total + e.target`, `one` a local list of one `Edge` | 75 | 35% |
+| the same over 8 elements | 320 | 35% |
+| `for e in states[i and 1023] do ...`, one element each | 83 | 29% |
+| `for k := 0 to length(states[j]) - 1 do ... states[j][k].target` | 101 | 41% |
+
+`Edge` is a record of two Integers. System's own routines pay it as well: `Map`'s
+`slotOf` retains and releases `m.slots` on every lookup for its `length` (#168).
+
+In Lindeboom's parsers this is the largest single cost. Parsing Lua spends 95% of its
+time in prediction, whose `closure` is a `for edge in net.states[c.state]` and some
+`length` calls; `rt_release` is 21% of the time on its own and 25% with what it calls.
+The Nim version does the same work in a third of the time, with no such cost in its
+profile.
+
+Suggested: `length` of a place read without retaining it, as a built-in; and a `for`
+over a place that the loop's body can't change borrowing the list for the loop and each
+element as it reads it, by the rule #103 uses for `xs[i].f` (`steadyPath`). #151's
+general suggestion, borrowing a place passed to a routine that only reads it, would cover
+`length` too.
+Done 2026-12-18: a loop over a list borrows its elements, since the list it holds can't change (75 instructions for one element became 46 here, 320 for 8 became 151, with the empty loop in them), and `length` and reads through elements of lists (`states[j].edges[k].target`, 101 to 62) borrow the lists and records on the way; `length` of a variable was #283. What is left is slots in memory (#183). Case build.calls-in-place; measurements in docs/compiler-notes.md.
+
+### #156 `any(iter(xs), ...)` costs nine times the loop it stands for
+
+code generator, library · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+With `states: List[State]`, whose `edges: List[Edge]` has one element, `Edge` being a
+record of three Integers (measured as in #155, the empty loop being 11):
+
+| body | instructions | ms for 10 million |
+|---|---|---|
+| `for e in states[i and 1023].edges do total := total + e.low` | 69 | 116 |
+| `if any(iter(states[i and 1023].edges), e => e.low >= 5) then inc(var total)` | 601 | 1041 |
+
+For the `any`, 40% is `rt_release`, 15% `next`, 10% `rt_unique`, and the rest `any` itself
+and the making and freeing of the iterator. A `for` over a list has a loop of its own,
+but `any`, `all` and the other routines that take an iterator go through `ListIter`,
+whose `next` checks for sharing, retains the element and wraps it in an `Option`.
+
+The clearest way to write a test is so the one to avoid in a hot routine, which nothing
+tells the reader. Suggested, the simplest first:
+
+- `any` and `all` (and perhaps `count` and `find`) with an overload for `List[T]`, whose
+  `for` is the fast one: `any(xs, e => e.low >= 5)`. It is also shorter to write.
+- A `for` over `iter(xs)` in a generic routine, with `I` a `ListIter`, compiled as the
+  `for` over a list that it is. All routines that take iterators would gain.
+Done 2026-12-18: a release build compiles a call of a small routine in place if an argument is a lambda that the routine only calls, or an iterator that it loops over once: the lambda's body where it is called, the iterator as its fields, without blocks for either. So `any`, `all`, `find`, `count`, `sum` and routines of one's own. One element: 330 instructions and 49 ns became 67 and 7.2, next to 56 and 7.2 for the loop; `for x in iter(xs)` makes no iterator either. No overload for lists was needed. Case build.calls-in-place; measurements in docs/compiler-notes.md.
 
 ### #218 `pst test` gives its tests the compiler
 
