@@ -324,6 +324,9 @@ Looked at again, 2026-12-18. Solved by now: inference widens to the union
 lambda parameters with types, a trait function without `this`, and what is listed as "still
 to decide".
 
+Decided with the user, 2026-12-19: lambda parameters get no types. `key[Order, Integer](...)`
+or a type at the variable says it already.
+
 ### #95 Text in other encodings
 
 library · request · low priority · reported 2026-12-08
