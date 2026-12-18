@@ -1687,6 +1687,14 @@ converts to a `LoadError` anywhere else (§4.7). So arms or steps that fail in d
 ways can't be combined with `try`; a `case` per call rewraps each error. To be discussed
 with the user.
 
+Decided with the user, 2026-12-18: `try` converts the error to the error type of the
+function's `Result` when that is a union which has it as a variant, as §4.7 does
+elsewhere; so with `try if` and `try case` (#273), arms may fail with different errors.
+- The union is the one the function's head names; the compiler makes none by itself.
+- Only the error converts: the arms' good values are of one type.
+- Without `try`, arms of different `Result` types stay an error (E0802), and an error that
+  isn't in the union stays E0505, naming the variant that is missing.
+
 ## Closed
 
 ### #257 Enums with fields: the implementation's own choices, reviewed
