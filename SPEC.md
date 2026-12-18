@@ -3950,91 +3950,1389 @@ The output:
 
 ## 14. Standard units (v0.1 scope)
 
-The standard units are the generally useful libraries, which keep applications from
-reinventing the wheel. They ship with the compiler, and only they can declare what the
-compiler implements (`external "pst"`, §3.6).
+The standard units come with the compiler and hold what programs generally need. This chapter
+says what is in each of them. The exact signatures are in the units themselves (`std/`), with a
+comment on each routine, and the editor and `pst query` show them (§15).
 
-| Unit | Contents |
+| Unit | For |
 |---|---|
-| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `FallibleIterator`, `iter`, adapters (including `toChars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `append`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `first`, `last`, `keys`, `values`, `putIfAbsent`, `toList` (§4.5), `elementAt` and `contains` for generic code, `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `abs(x)` of an `Integer` or `Real` (`abs(-0.0)` is `0.0`, as IEEE 754's is), `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
-| `IO` | the console: `write`, `writeln` (standard output), `writeError`, `writelnError` (standard error), `readln(): Result[Option[String], String]`, `read(count): Result[Option[String], String]` (exactly `count` bytes; both `Ok(None)` at the end of the input and an `Err` when it can't be read, `read` also when the input ends inside the `count` bytes). Written in Pasthon on libc's `read` and the runtime's writes, neither buffered: bytes go with `Files::stdin()`, `stdout()` and `stderr()` |
-| `Files` | files and directories, each named by a `Path` (`Paths`). Files: `open(path)` (reading), `create(path, mode := $1A4)` (octal 644) (writing; creates or empties), `openToWrite(path, mode)` (writing, keeping what the file holds; creates it if missing), `openToAppend(path, mode)` (every write at the end), `seek(f, position)`, `position(f)`, `truncate(f, size)`, `sync(f)` (`fsync`), `tryLock(f): Result[Boolean, String]` (an exclusive `flock` without waiting: false if another process has it; it goes with `unlock(f)` or when the file closes), `close`, `readAll`, `readAllBytes`, `writeAll`, `writeBytes`, `writeRaw(f, data, count)` (bytes that C gave), and `read(f, var into, max)` and `write(f, data)`, which make a `ref File` a stream of `Streams` (a `ref` meets the traits' `var this`, §4.10) (writing to a file opened to read, or the reverse, is the `Err` C gives); a `File` closes when its last reference goes away. `stdin()`, `stdout()` and `stderr()` give standard input, output and error as a `ref File` (descriptors 0, 1 and 2), for bytes through a pipe: dropping one doesn't close it, `close` does. Neither `IO` nor `Files` buffers, so `IO`'s text and `Files`' bytes on one stream come out in the order they were written, and `IO::readln` and `Files::read` on standard input take turns. Directories: `currentDirectory(): Path`, `changeDirectory(path)`, `realPath(path): Result[Path, String]` (absolute, with symbolic links, `.` and `..` resolved), `isFile(path): Boolean` (a regular file, following symbolic links), `isDirectory(path): Boolean`, `fileInfo(path): Result[FileInfo, String]` (`kind`: `RegularFile`, `Directory`, `SymbolicLink` or `Other`, of the link itself and not of what it points to; `size` in bytes; `modified`, an `Instant`; `permissions`, the mode's bits), `listDirectory(path): Result[List[String], String]` (the entry names, without `.` and `..`, in no particular order: names, not paths, so an entry's path is `resolve(path, rest: name)`), `tempDirectory(): Result[Path, String]` (a new private directory under `TMPDIR`, or `/tmp`), `makeDirectory(path, mode := $1ED)` (octal 755), `makeDirectories(path, mode)` (with every missing parent; one that exists is fine), `removeFile(path)`, `removeDirectory(path)` (an empty directory), `removeTree(path)` (with all it holds; a symbolic link is removed, not followed), `rename(path, newPath)` (atomic, within one file system: across two it says so), `copyFile(path, newPath)` (with the permissions) and `setPermissions(path, mode)` (`chmod`). What can fail returns `Result[_, String]` with C's error message, after the path as the system writes it where the message names one. Written in Pasthon on libc (`open`, `read`, `write`, `close`, `getcwd`, `chdir`, `realpath`, `stat`, `mkdtemp`, `mkdir`, `unlink`, `rmdir`, `opendir`, `readdir`, `rename`, `lseek`, `ftruncate`, `fsync`, `chmod`, `flock`). On Windows, on `kernel32.dll`'s file functions with UTF-16 paths (`CreateFileW`, `FindFirstFileW`, `MoveFileExW`, ...), files shared for reading, writing and deleting as on POSIX, and Windows' messages (`FormatMessageW`): the permission bits are the read-only attribute, which a mode without the owner's write bit (`$80`) sets (`fileInfo` gives `$124` or `$1A4`, and `$1ED` for a directory, where Windows doesn't honor it); `tryLock` locks one byte far past a file's data with `LockFileEx`, so the lock stays advisory; a file opened to append can't be truncated; a symbolic link is a reparse point that names another file (a link or a junction), of size 0; `tempDirectory` makes its directory under `GetTempPathW`'s; `copyFile` is `CopyFileW`, which keeps the time of the last change too; `stdin()`, `stdout()` and `stderr()` are `GetStdHandle`'s handles, which `IO` writes to too: bytes pass as they are, except to a console, where what is written is taken for UTF-8 and written as UTF-16 (`WriteConsoleW`), as `IO` writes its text there |
-| `Streams` | reading and writing in pieces (#93), for data bigger than memory or arriving over time: the traits `InStream` (`read(var this, var into: List[Byte], max: Integer): Result[Integer, String]`: makes `into` the next bytes, at most `max`, reusing its block; their count, 0 only at the end) and `OutStream` (`write(var this, data: List[Byte]): Result[Done, String]`: all of `data`, or the error; ending what was written, as `finish` or `close`, is each kind's own routine). `copy(var source, var target, pieceSize := PieceSize)` (65536) reads an `InStream` to its end into an `OutStream` (the count of bytes; the target stays open), `readToEnd(var source): Result[List[Byte], String]`, `MemoryStream` (both: `memoryStream(data := [])`, `bytes(m)`, the bytes not read yet, `take(var m)`, those, emptying it), and `fill(var into, data, start, count)` for an `InStream` of one's own. Streams: `ref File` (`Files`), `ref Connection` (`Net`), `MemoryStream`, the hashes of `Hashes` (out), zlib's `Deflating` (out) and `Inflating` (in); `Curl` writes a download to one as it comes. Written in Pasthon |
-| `Env` | what the program was started with: `args(): List[String]` (without the program name), `env(name): Option[String]`, `programPath(): Path` (the running executable, from `/proc/self/exe`). The user's directories: `homeDirectory()` (`HOME` if it is an absolute path, else the user database's), and by the XDG Base Directory Specification the directory of an application `app` under each base: `configDirectory(app)` (`$XDG_CONFIG_HOME` or `~/.config`), `dataDirectory(app)` (`$XDG_DATA_HOME` or `~/.local/share`), `cacheDirectory(app)` (`$XDG_CACHE_HOME` or `~/.cache`) and `stateDirectory(app)` (`$XDG_STATE_HOME` or `~/.local/state`); a variable that isn't an absolute path is ignored, as the specification says; each a `Result[Path, String]`, an error only without a home; not made (`Files::makeDirectories`). `args` reads `argv`, which the program's entry point keeps in a writable word after the GOT (§15.2). To end the program, `halt` |
-| `Processes` | `run(path: Path, args: List[String], output: Option[Path] := None, errors: Option[Path] := None, input: Option[Path] := None, directory: Option[Path] := None, timeout: Option[Integer] := None, environment: Map[String, String] := [:]): Result[Integer, String]` runs an executable and waits (`output: Some(file)`): its exit status, or minus the signal that ended it; 127 if it can't be started; with `output`, its standard output goes to that file, and its standard error too unless `errors` names another file; with `input`, it reads that file; with `directory`, it runs in that directory, while the file paths stay relative to the caller's; with `timeout` (milliseconds), it is ended with SIGALRM (14) then; it gets the caller's environment variables, with those in `environment` added or replaced. Written in Pasthon on libc (`fork`, `dup2`, `chdir`, `setenv`, `setitimer`, `execv`, `waitpid`). On Windows, on `CreateProcessW`: a `path` without an extension gets `.exe`, and one name without a root (`path("cmd")`) is looked for where Windows looks for it (the program's directory, the current one, the system directories, then `PATH`); the arguments are quoted so a program that splits its command line by Microsoft's rules gets them as given; `/dev/null` is `NUL`; a timeout ends the program with `TerminateProcess` and gives -14; `openUrl(url)` opens an address in the desktop's web browser (`xdg-open`, in the background) |
-| `Strings` | `toBytes`, `ofBytes` (invalid UTF-8 becomes U+FFFD), `charCount`, `byteLength`, `slice`, `find` (byte offsets), `split(s, separator)`, `join(parts, separator)`, `trim`, `replace`, `replaceFirst` (the first occurrence only, the replacement as it is), `startsWith`, `endsWith`, `parseInteger(s, base := 10)` (bases 2 to 36, the digits after 9 letters in either case, no `0x`), `parseReal` (`[+-]digits[.digits][(e|E)[+-]digits]`), `repeated(s, count)`, `toUpperCase`/`toLowerCase` of a `String` (Unicode's full case mapping for every language: `ß` to `SS`, a word's final `Σ` to `ς`) or of a `Char` (its simple mapping, one character), `isUpper` and `isLower` (Unicode's Uppercase and Lowercase properties), `isLetter` (the letter categories, any script), `isLetterOrDigit` (a letter or `0` to `9`), `isAsciiLetter`, `isDigit` (`0` to `9`), `isHexDigit` and `isWhiteSpace` of a `Char`, `toLines` (split at `\n` or `\r\n`; a break at the end starts no line), `toHex(n, digits := 1)` and `toBinary(n, digits := 1)` (upper case, zero-padded, `-` for negatives), `toString(x, maxDecimals)` (at most so many decimals, rounded as `{x:0:d}`, without the zeros that end the fraction: `toString(2.50, maxDecimals: 2)` is `2.5`), `globMatch(text, pattern)` (the whole text; `*`, `?`, `[a-z]`, `[!...]`). `split` and `replace` require a non-empty separator. Written in Pasthon on libc's `memmem`, `memcpy`, `strtod` and `snprintf`, except `charCount`, `byteLength`, `slice` and `startsWith` (compiler intrinsics) |
-| `Math` | `Pi`, `E`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `exp`, `ln`, `log10`, `log2`, `power(x, y)`, `hypot(x, y)` (libm's, UCRT's on Windows, angles in radians), `isNan`, `isInfinite`, `round(x, decimals)` (a `Real`, rounded as `{x:0:decimals}` writes it: `round(2.675, decimals: 2)` is `2.68`). `sqrt`, `isNan` and `isInfinite`, and `System`'s `abs`, and its `min` and `max` of two `Integer`s or `Real`s, are an instruction or two where they are called. The one unit that declares libm: a library or program uses these rather than its own `external "libm.so.6"` |
-| `Paths` | file paths as values: a `Path` is a style (`PathStyle` `Posix` or `Windows`), a root and the names after it. Text becomes a `Path` where it comes in, `path(text)` in the host's style (`hostStyle()`) or `path(text, style)` in another system's (as in an archive), and text again where it goes out, `toString(p)` with the style's own separator (`.` for an empty path; `"{p}"` writes the same). By POSIX's rules `/` separates names and starts an absolute path. By Windows' ("File path formats on Windows systems") `\` and `/` both separate names and `\` is written; a path may start with a drive (`C:`), a UNC share (`\\server\share`) or a device path (`\\?\C:`, `\\.\pipe`, `\\?\UNC\server\share`), then a root `\`; it is absolute with a drive and a root, or on a share (`\x` and `C:x` aren't); and names compare without case, as Windows compares them, in `=`, hashing, `startsWith` and `relativeTo`. Empty names and `.` are left out, except the `.` that starts a relative path (`./prog` is the program in the current directory, `prog` one that a shell or Windows looks for along `PATH`) until `normalize`; `..` stays until `normalize`. The parts: `style`, `root` (as written, empty for a relative path), `names`, `name` (the last, empty for a root), `parent` (a root is its own), `extension` (with its dot; leading dots don't start one, so `.profile` has none), `stem`, `withExtension(p, extension)`, `withName(p, newName)`, `isAbsolute`. Paths from paths: `resolve(base, rest)` (`rest` a `Path`, or a `String` read in `base`'s style; `rest` itself if it is absolute, on Windows also if it names another drive, and on `base`'s drive if it has only a root; a `.` that starts `rest` is dropped), `normalize` (the leading `.` and each `..` with the name before it removed; at the root a `..` stays there), `relativeTo(p, base): Option[Path]` (of one style, both absolute or both relative; `None` across roots, or when the way out of `base` passes a `..`), `startsWith(p, prefix)` (by the names as written). Lexical only: the file system is never looked at, so symbolic links aren't followed (`Files::realPath` does that). Written in Pasthon on `Strings` |
-| `PathSystem` | what `Paths` takes from the target, one file per platform; programs use `Paths`: `HostIsWindows`, true in `PathSystem.windows.pst` |
-| `Collections` | Traits for code generic over the kind of collection, which System's collections satisfy too: `Collection` (`length`; all of them), `Iterable[I]` (`iter`, giving the iterator `I`; all but `PriorityQueue`, and `String`), `Sequence[T]` (`length`, `first`, `last`, `elementAt`; `List`, `Array`, `Deque`), `Keyed[K, V]` (`length`, `get`, `getOr`, `keys`, `values`, `remove`; `Map`, `SortedMap`) and `Distinct[T]` (`length`, `contains`, `toList`, `add`, `remove`; `Set`, `BitSet`, `SortedSet`). `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `m[k]` (`P0008` for a missing key, as on a `Map`), `m[k] := v`, `get` (`Option[V]`), `getOr`, `k in m`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n); a two-level B-tree (chunks of up to 128 entries), so `m[k] := v` and `remove` are O(log n + 128); also `first`/`last` entries, `for k in m`, entries `entriesFrom`/`entriesBelow`/`entriesUpTo`/`entriesBetween` (lo ≤ k < hi), and `=` and `hash` by contents. `SortedSet[T: Ordered]`: `sortedSet()`, `add`, `remove`, `in`, `length`, `first`, `last`, `for x in s`, `elementsFrom`/`elementsBelow`/`elementsUpTo`/`elementsBetween`, `toList`, `toString`, `=` and `hash`. On a sorted `List`: `binarySearch(xs, x)` (`Option[Integer]`), `lowerBound`, `upperBound`. Written in Pasthon |
-| `Random` | pseudo-random numbers from a `Generator` value (xoshiro256**, seeded through SplitMix64; not cryptographic): `generator(seed)` (the same seed gives the same numbers), `generator()` (seeded from `getrandom`), `random(var g, n)` (0 to `n` - 1, unbiased), `random(var g)` (a `Real` from 0 up to 1), `nextBits(var g)` (a `UInt64`), `randomFrom(var g, xs)`, `shuffle(var g, var xs)`; `randomBytes(count)`, straight from `getrandom`, for secrets. Written in Pasthon |
-| `Threads` | reserved for §11.2; not in v0.1 |
-| `C` | C interop types, `toCString`, `ofCString`, `ofCBytes`, `toBytes`, `isNull`, `addr`, `cast`, and `handle(r: ref T): Pointer` and `unsafe ofHandle[T](p): ref T`, to give a box to C as a callback's user data and have it back in the callback (the pointer doesn't count as a reference: the program keeps the box as long as C may call with it) |
-| `Signals` | signals as something to wait on, so a program stopped with SIGTERM or Ctrl-C ends as it chooses, its `defer`s run: `interceptSignals(which: List[Signal]): Result[ref Signals, String]` (`Signal = (Hangup, Interrupt, Terminate, WindowChanged)`) blocks them and reads them from a `signalfd`; `source(s)` joins `wait`, `poll(s): List[Signal]` gives those that came (each once), `raise(signal)` sends one to the process. Make it before starting threads: one started earlier doesn't block them. When the `Signals` goes, they act again. On Windows the console's control events, through `SetConsoleCtrlHandler`: `Interrupt` is Ctrl-C or Ctrl-Break, `Terminate` the console closing or the system shutting down, `WindowChanged` the console's window changing its size; `Hangup` comes only from `raise` |
-| `Sources` | one wait for everything a program waits on: a `Source` is descriptors to read or write and a time; `wait(sources): List[Integer]` blocks until at least one is ready and gives the positions of those that are (one `poll`; a signal doesn't end it; `[]` at once if none waits for anything). `after(milliseconds)`, and for libraries `readable(fds)`, `writable(fds)`, `within(s, milliseconds)`, `anyOf(sources)`, `nothing()`, `isNothing(s)`. Libraries give their own (`Gtk::source(ui)`, `Curl::source(net)`), made anew for each wait; their `poll` never blocks. Written in Pasthon on libc; on Windows on `WaitForMultipleObjects`, where the integers of `readable` and `writable` are C runtime descriptors, or sockets, handles and a console window size as `Win32` makes them, and a pipe is asked every 10 ms |
-| `Encoding` | Base64 (RFC 4648): `toBase64`/`toBase64Url(data or string, padded := true)`, `ofBase64`/`ofBase64Url` (padding optional); hex: `toHex(data, upper := false)`, `ofHex`; percent-encoding: `percentEncode(s, keep := "")` (RFC 3986 unreserved characters stay), `percentDecode`; form data (`application/x-www-form-urlencoded`, space as `+`): `formEncode` of a string or of `List[Entry[String, String]]`, `formDecode`, `formFields`; and as the WHATWG URL Standard reads them, never failing (a `%` without two hex digits stays, bytes that aren't UTF-8 become U+FFFD): `lenientPercentDecode`, `lenientFormDecode`, `lenientFormFields`; strict UTF-8 `ofUtf8(bytes)`; UTF-16: `toUtf16`/`ofUtf16` (`List[UInt16]`), `toUtf16Le`/`toUtf16Be`/`ofUtf16Le`/`ofUtf16Be` (bytes; surrogate pairs; a BOM is kept as U+FEFF). Bytes are `List[Byte]`; decoding returns `Result[_, String]` naming the first bad offset or index. Written in Pasthon |
-| `Hashes` | checksums and non-cryptographic hashes of a `List[Byte]` or a `String` (its UTF-8): `crc32` (IEEE, as zlib and PNG), `adler32` (`UInt32`), `fnv1a64`, `xxHash64(data, seed := 0)` (`UInt64`), `sha1`, `sha256` (`List[Byte]`), `toSha1Hex`, `toSha256Hex`; each also as a value taking data in parts: `crc32()` ... `sha256()` (without data), `update(var h, data)`, then `value(h)` or `digest(h)` (the SHAs), which leave `h` going; each such value is also an `OutStream` of `Streams` (`write(var h, data)`, always `Ok`), so `copy(var file, var h)` hashes a file of any size in constant memory. Not for secrets (passwords, keys, signatures). Written in Pasthon |
-| `Binary` | `ByteReader` over a `List[Byte]` (`byteReader`, `position`, `remaining`, `atEnd`, `skip`, `seek`) and `ByteWriter` (`byteWriter`, `bytes`, `length`): `read`/`write` of `Byte`, `Int8`, `UInt16`/`Int16`/`UInt32`/`Int32`/`UInt64`/`Int64` with `Be` or `Le`, `Real32`/`Real` (IEEE bits, `Be`/`Le`), `VarUInt` (LEB128), `VarInt` (two's complement, as protobuf's `int64`, `int32` and enums: a negative one takes 10 bytes) and `VarZigzag` (as protobuf's `sint64`), `Bytes(count)`, `String(count)` (strict UTF-8), and `SizedBytes`/`SizedString` with a varint length prefix. Reads return `Result[_, String]`: past the end is `Err` with the offset, never a panic, and a failed read leaves the reader where it was. Written in Pasthon |
-| `Unicode` | by the tables of Unicode 18.0 (`UnicodeData`, `UnicodeWidths`): `normalize(s, form)` to a `NormalForm` (`Nfc`, `Nfd`, `Nfkc`, `Nfkd`, Unicode Standard Annex #15), with Hangul syllables by arithmetic; ASCII text comes back as it is. The width of text on a terminal, by extended grapheme cluster (UAX #29, with GB9c's Indic conjuncts and GB11's emoji ZWJ sequences): `displayWidth(s)` in columns, each cluster as wide as its widest character by East Asian Width (UAX #11: Wide and Fullwidth 2, Ambiguous 1; a neutral mark, control or format character 0, nonspacing marks always 0), an emoji sequence one glyph of 2 (with U+FE0F, a flag of two regional indicators, a ZWJ sequence, a skin tone), control characters 0; `toGraphemes(s)` (the clusters as text); `fit(s, width)` (the start of `s` in at most `width` columns, not splitting a cluster); `pad(s, width)` and `padStart(s, width)` (spaces after or before, to `width` columns); `unicodeVersion()` (that of the tables, `18.0.0`). Written in Pasthon |
-| `UnicodeData` | the Unicode Character Database tables `Strings`' case mapping and character classes and `Unicode`'s normalization read, as text: written by `tools/UnicodeTables.pst` from the database's files, Unicode 18.0 |
-| `UnicodeWidths` | the Unicode Character Database table `Unicode`'s `displayWidth` and `toGraphemes` read (East Asian Width, Grapheme_Cluster_Break, Extended_Pictographic, Indic_Conjunct_Break), a byte a code point, as text: written by `tools/UnicodeTables.pst` with `UnicodeData`, Unicode 18.0; kept apart from `UnicodeData`, which `Strings` and the compiler read |
-| `Url` | URI references after RFC 3986: `Url` (`scheme`, `userInfo`, `host`, `port`, `path`, `query`, `fragment`; parts as written, percent-encoded; IPv6 hosts in brackets), `parse(text): Result[Url, String]` (byte offset in the error), `toString`, `isAbsolute`, `resolve(base, reference)` (§5.2 of the RFC, a `Url` or text), and the query as ordered pairs (`Entry[String, String]`): `parseQuery`, `buildQuery` (encoded as WHATWG's `application/x-www-form-urlencoded`: `+` for a space, `%7E` for `~`), `queryParameters`, `queryValue`, `withQuery`. Written in Pasthon |
-| `Args` | command line parsing from declarations: a `Command` (`name`, `about`, `options`, `arguments`, `commands`) of `flag`, `counter`, `option` (text, optional `choices`), `integerOption`, `realOption` (each `long`, `short`, `value`, `help`, `default`) and `argument`/`arguments` (the rest); `parse(command, args): Result[Parsed, String]` (`-v`, `--out FILE`, `--out=FILE`, `-oFILE`, `-abc`, `--`, subcommands; the error names the argument), read by name with `flag`, `count`, `text`/`texts`, `integer`/`integers`, `real`/`reals`; `Parsed.command` and `Parsed.help`; `usage(command, path)` writes the help. Written in Pasthon |
-| `Numbers` | `BigInt`, integers of any size: `bigInt(i)`, `toInteger` (`Option`), `parseBigInt(s, base := 10)` (`Result`), `toString(a, base)` (bases 2..36), `+ - *` (also with `Integer`), unary `-`, comparison and `hash`, `divMod`/`quotient`/`remainder` truncating like `div`/`mod`, `power`, `powerModulo`, `gcd`, `abs`, `sign`, `isZero`, `isOdd`, `bitLength`. `Decimal`, a `BigInt` over 10^scale: `decimal(x, scale := 0)`, `parseDecimal` (`[+-]digits[.digits]`), `toString` keeping the scale, exact `+ - *`, `quotient(a, b, scale, rounding := HalfEven)`, `rescale`, `normalize`, `unscaled`, `scale`, comparison by value. `Rounding` = `HalfEven`, `HalfUp`, `HalfDown`, `Down`, `Up`, `Floor`, `Ceiling`. Written in Pasthon |
-| `Terminal` | `isTerminal(stream)` (`Stream = Input \| Output \| Error`), `size(stream): Option[Size]` (`TIOCGWINSZ`, else `COLUMNS`/`LINES`), styled text: `style()` with `bold`, `dim`, `italic`, `underline`, `foreground`/`background` (`basic(BasicColor)`, `indexed(n)`, `rgb(r, g, b)`, `defaultColor()`), `applyStyle(text, style, stream)` (plain unless `colorEnabled(stream)`: a terminal, `NO_COLOR` unset or empty, `TERM` not `dumb`), `applyStyle(text, style)` (always escape sequences, for a caller that checked `colorEnabled` once); escape strings `cursorTo`, `cursorUp`/`Down`/`Right`/`Left`, `hideCursor`, `showCursor`, `clearScreen`, `clearLine`, `clearToEndOfLine`; raw input: `enterRawMode()` gives a `ref RawMode` (a resource record that restores the terminal), `leaveRawMode`, `readKey(r, timeout: Option[Integer] := None): Result[Option[Key], String]` (`Ok(None)` when no key came within `timeout` milliseconds, an `Err` when the input ended, can't be read, or after `leaveRawMode`; `Character`, `Control`, `Enter`, `Escape`, `Backspace`, `Tab`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `FunctionKey`, `Unknown`), `source(r)` for `wait` (ready at once while bytes already read wait to be keys). Written in Pasthon on `TerminalSystem` |
-| `TerminalSystem` | what `Terminal` asks of the system, one file per platform; programs use `Terminal`. A stream by number (0 to 2): `isTerminal`, `terminalSize` (`TIOCGWINSZ`; the console window's), `enableSequences` (always on POSIX; on Windows turns on `ENABLE_VIRTUAL_TERMINAL_PROCESSING`), `enterRaw` and `leaveRaw` with a `SavedMode` (termios; the console's modes and code pages, raw with `ENABLE_VIRTUAL_TERMINAL_INPUT` and UTF-8), `inputSource()` and `readInput(var pending, timeout): Result[Boolean, String]` (whether bytes came, an `Err` when the input ended; the bytes typed: `poll` and `read`; `ReadConsoleW`'s UTF-16 as UTF-8) |
-| `Net` | TCP and UDP over IPv4 and IPv6: `Address` (`ipv4(a, b, c, d)`, `parseAddress` (`Result`), `isIpv6`, `toBytes`, `toString`), `Endpoint`, `lookup(host): Result[List[Address], String]`; `connect(address or host, port, timeout)`, `listen(port)` / `listen(address, port)`, `accept(l, timeout)`, `read(c, var into, max)` and `write(c, data)` (`Result[Done, String]`), which make a `ref Connection` a stream of `Streams` (each also with a `timeout: Integer` of its own), `readText`, `readAll`, `write(c, text, timeout)`, `closeWrite`; `openUdp(port)` / `openUdp(address, port)`, `send(u, data, address, port)`, `receive(u, max, timeout): Result[Datagram, String]`; `close`, `fd` (for `Sources`), `local`, `peer`, `localPort`. Timeouts in milliseconds, `Option[Integer] := None` for none (`"timed out"`). `Connection`, `Listener` and `UdpSocket` are resource records (§11.1) that close their non-blocking socket. Written in Pasthon on libc |
-| `LibC` | The C library (`libc.so.6`) as std, the libraries and the compiler use it, raw and exported (§10.1): the heap (`malloc`, `calloc`, `realloc`, `free`, `memcpy`), files and processes (`cOpen`, `cRead`, `cWrite`, `fork`, `execv`, `waitpid`, ...), `strtod`, `snprintf`, `clockGettime`, `setlocale`, and the `Stat` and `Timespec` records |
-| `Time` | dates and times modeled on Joda-Time, with nanosecond precision and the proleptic Gregorian calendar (years -999_999 to 999_999). Immutable values: `Instant` (seconds and nanoseconds since 1970-01-01T00:00:00Z), `Duration` (seconds and 0 to 999_999_999 nanoseconds), `LocalDate`, `LocalTime`, `LocalDateTime`, and the enum `Weekday`. Made with `ofEpochSecond(s, nanoseconds := 0)`, `ofEpochMillisecond`, `ofSeconds(s, nanoseconds := 0)`, `ofDays`, `ofHours`, `ofMinutes`, `ofMilliseconds`, `ofNanoseconds`, `localDate(y, m, d)`, `localTime(h, m, second := 0, nanosecond := 0)` (both panic `P0010` on invalid parts; `isValidDate`, `isValidTime` check first), `localDateTime(date, time)`, `ofEpochDay`, `ofNanosecondOfDay`. Read with accessors (`year`, `month`, `day`, `weekday`, `dayOfYear`, `hour`, `minute`, `second`, `nanosecond`, also on a `LocalDateTime` and a `DateTime` (its local date-time in its zone); `epochSecond`, `toEpochMillisecond`, `toEpochDay`, `toNanosecondOfDay`, `seconds`, `nanoseconds`, `toMilliseconds`, `toNanoseconds`). Arithmetic, as operators (§4.4): `+`/`-` with a `Duration` (a `LocalTime` wraps around midnight), `plusDays`, `plusMonths` (a day past the new month's end becomes its last day), `plusYears`, `between(a, b)`, `daysBetween`, unary `-`, `abs`, `d * n` and `n * d`; `<`, `<=`, `>`, `>=` (`compare`) on each kind of value (a `DateTime` by its instant, then its zone's name, so that it agrees with `=`). `toLocalDateTime(i, offsetSeconds := 0)` and `toInstant(dt, offsetSeconds := 0)` convert at a fixed UTC offset. `toString` writes ISO-8601 (`2026-11-10T09:30:00.250Z`, `PT8H6M12.5S` as `PT8H6M12.500S`: fractions in 3, 6 or 9 digits, years past 9999 with `+`); `parseLocalDate`, `parseLocalTime`, `parseLocalDateTime`, `parseInstant` (`Z` or `±hh:mm`), `parseDuration` (`[±]PnDTnHnMn.nS`, a day being 24 hours) return `Result[_, String]` with the byte offset of the error. Time zones: a `Zone` comes from `utc()`, `fixedZone(offsetSeconds)`, `posixZone(rule)` (a POSIX TZ rule such as `CET-1CEST,M3.5.0,M10.5.0/3`) or `tzif(name, data)` (TZif data, RFC 8536, versions 1 to 4, leap seconds ignored, with the POSIX TZ rule in its footer for instants after its last transition); the system's zones are in `Clock`; `offsetAt(z, i)`, `isDstAt`, `abbreviationAt`, `name`. A `DateTime` is an `Instant` in a `Zone`: `inZone(i, z)`, `atZone(localDateTime, z)` (in a gap the time moves forward by the gap's length, in an overlap the earlier instant is taken), `toInstant`, `zone`, `offset`, `toLocalDateTime`, `date`, `time`; `+`/`-` add exact durations, `plusDays`/`plusMonths`/`plusYears` move the local date-time and resolve it again; `toString` gives `2026-11-10T09:30:00+01:00[Europe/Amsterdam]` (no brackets for a fixed offset, `Z` for offset 0), `parseDateTime(s, find)` reads it back (the offset gives the instant, `find` the zone of a name). A `Period` is calendar years, months and days, each may be negative: `period(years := 0, months := 0, days := 0)`, `years`, `months`, `days`, `+`, unary `-`, `normalize` (whole years out of the months), `between(a, b)` for dates (adding it to `a` gives `b` when `b` isn't before `a`), and `+`/`-` on a `LocalDate`, `LocalDateTime` or `DateTime` (years and months first, clamping the day, then days; a `DateTime` is resolved again with `atZone`); `toString` gives `P1Y2M3D` (`P0D` for zero), `parsePeriod` reads `[±]PnYnMnWnD` (a week is 7 days, a part may have its own sign). An `Interval` is the instants from a start up to, not including, an end: `interval(start, end)`, `interval(start, d)`, `start`, `end`, `duration`, `i in iv`, `overlaps`, `abuts`, `overlap` and `gap` (`Option`s); `toString` gives `start/end`, `parseInterval` reads `start/end`, `start/duration` or `duration/end`. Patterns, after Joda-Time's `DateTimeFormat`: `format(x, pattern, names := English)` writes a `LocalDate`, `LocalTime`, `LocalDateTime` or `DateTime` (`format(dt, "dd-MM-yyyy HH:mm")`), with the letters `G` era, `C` century, `Y` year of era, `y` year (`yy` two digits), `x` and `w` ISO 8601's week year and week, `e` weekday number (Monday 1), `E` weekday name (`EEEE` in full), `D` day of year, `M` month (`MMM`, `MMMM` its name), `d` day, `a` AM/PM, `H` (0-23), `k` (1-24), `h` (1-12), `K` (0-11), `m`, `s`, `S` (fraction), `Z` (`+0100`), `ZZ` (`+01:00`), `ZZZ` (the zone's name), `z` (its abbreviation); a number has at least as many digits as its letter is repeated; text in single quotes, `''` a quote; another letter panics. `parseLocalDate`, `parseLocalTime`, `parseLocalDateTime(s, pattern, names := English, defaultYear := 2000)` and `parseDateTime(s, pattern, zone, find, ...)` read the same patterns into a `Result`: numbers of 1 to 9 digits, or exactly the letter's count when a number follows at once (`yyyyMMdd`); `yy` as 2000-2099; names ignoring case; a missing year is `defaultYear`, a missing month, day or time field 1 or 0; other fields given (a weekday) must fit the date; `z` can't be read (panics). `DateNames` holds the `months`, `shortMonths`, `weekdays`, `shortWeekdays`, `halfdays` and `eras` (`English` is the default). Written in Pasthon, without the system |
-| `Clock` | the system's clock and time zones, for `Time`'s values: `now(): Instant`, `now(z): DateTime`, `monotonicMilliseconds()` and `monotonicNanoseconds()` (an `Integer` on the monotonic clock, which counts from a fixed point and is never set: for timing and time-outs), `zone(name): Result[Zone, String]` (an IANA name, read from the TZif file under `TZDIR` or `/usr/share/zoneinfo`), `systemZone()` (`TZ`: a name, a file, or a POSIX TZ rule; else `/etc/localtime`), `parseDateTime(s)` (`Time::parseDateTime` with `zone`), and `parseDateTime(s, pattern, zone)` (with a pattern, a zone name `ZZZ` read with `zone`). Written in Pasthon on libc's `clock_gettime` and `Files`. On Windows (#34) the zones come from the ICU Windows has had since Windows 10 1903 (`icu.dll`), which a program that reads a zone needs to start: the tz database's offsets and history as ICU has them (its main data: the history of zones the tz database merged into others, as Europe/Amsterdam into Europe/Brussels, is the other zone's), up to 2038 and then the zone's yearly rule, read from ICU's transitions where they follow one, else its transitions up to 2200; the abbreviations are ICU's English short names for a zone's present standard and daylight saving time (`EST`, `GMT`), and else the offset (`+01`, `+0530`), not tzdata's (`CET`); `systemZone()` is `TZ` (a name or a rule such as `PST8PDT`) or Windows' own zone under the IANA name ICU gives it |
-| `Reflect` | reflection, phase 1 (#33): what `tools/Reflect` generates code for. A unit marks what is reflected in a procedure nothing calls, `reflection()`: `reflect[T]()` for a type (a generic one with any argument: `reflect[Page[String]]()`), `reflect(routine)` for a routine, and a format's tag routines for a field, which name the record's and the field's types and read the field in a lambda (`jsonKey[Order, Integer]((o) => o.maxZoom, "max_zoom")`), so the checker checks them. `pst run tools/Reflect.pst -- Orders.pst` writes `OrdersReflect.pst` beside it (`--check` only says whether it is out of date): per marked record, wrapper, enum and union, `decodeT[D: Decoder](d: D): Result[T, String]` and `encodeT[E: Encoder](e: E, x: T)` (a generic record's take its type arguments' codecs; a codec the unit declares itself is used instead), and `types()`, `routines()` and `invoke(name, args: List[ReflectValue])`. A missing field takes its default, `None` or `[]`, or is an error naming it; a `None` field is left out. The marked types' fields must be exported. `Decoder` and `Encoder` are the traits a format implements on its reader and writer, held as `ref`s; `decodeList`, `decodeOption`, `decodeMap` (text keys), `required`, `encodeList`, `encodeOption`, `encodeMap` cover System's types; `Tag`, `keyFor`, `hasTag` read a field's tags. The dynamic path: `ReflectValue = ReflectNone \| ReflectBoolean \| ReflectInteger \| ReflectReal \| ReflectString \| ReflectList \| ReflectRecord \| ReflectVariant`, one more format (`toValue(x, with: encodeT[ref ValueEncoder])`, `ofValue(v, with: decodeT[ref ValueDecoder])`), `field(v, name)`, `withField`, `toString`, and the descriptions `TypeInfo`, `FieldInfo`, `RoutineInfo`, `ParameterInfo`. Written in Pasthon |
+| `System` | the core of the language; every unit uses it without asking |
+| `IO` | text on the console |
+| `Files`, `Paths`, `Streams` | files and directories, their names, data in pieces |
+| `Env`, `Args`, `Processes`, `Signals` | the arguments and environment of the program, other programs, being told to stop |
+| `Strings`, `Encoding`, `Unicode`, `Url` | text |
+| `Collections` | deques, priority queues, sorted maps and sets |
+| `Math`, `Numbers`, `Random` | functions on reals, big and decimal numbers, chance |
+| `Time`, `Clock` | dates and times, and what time it is |
+| `Binary`, `Hashes` | bytes of a file format, checksums |
+| `Net`, `Sources` | TCP and UDP, waiting for several things at once |
+| `Terminal` | colours, the cursor and keys |
+| `Reflect` | code that is generated from types |
+| `C`, `LibC` | calling C |
+| `Threads` | nothing yet; reserved for §11.2 |
+
+`PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData` and `UnicodeWidths` are parts of other
+units, which programs don't use themselves.
+
+Where something can fail, the routine gives a `Result[_, String]`. Where nothing else is said,
+a unit is written in Pasthon, on the C library where it needs the system. Only a standard unit
+can declare what the compiler itself implements (`external "pst"`, §3.6).
+
+**`System`**
+
+| What | Names |
+|---|---|
+| types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
+| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `concat(xs, ys)`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
+| iterators (§4.14) | `iter`, `take`, `skip`, `enumerate`, `zip`, `toChars`, `collect`, `count`, `sum`, `any`, `all`, `find` |
+| numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `popCount` |
+| references (§4.9) | `new`, `weak` |
+| text | `toString`, and `justify`, which pads to a width (§2.8) |
+| the program | `halt`, which ends it |
+
+- `min(a, b)` and `max(a, b)` take any `Ordered` type.
+- `abs(x)` is of an `Integer` or a `Real`; `abs(-0.0)` is `0.0`, as in IEEE 754.
+- `popCount(x)` counts the 1 bits of an integer of any type. The other operations on bits are
+  operators (§9.1).
+- `s.justify(width)` puts spaces in front of `s`, or after it if the width is negative, up to
+  `width` characters.
+
+**`IO`** writes and reads text.
+
+```pascal
+writeln("What is your name?")
+if try readln() is Some(name) then
+    writeln("hello, {name}")
+```
+
+- `write` and `writeln` go to standard output, `writeError` and `writelnError` to standard
+  error.
+- `readln()` gives a line, and `read(count)` exactly `count` bytes, both as a
+  `Result[Option[String], String]`: `Ok(None)` at the end of the input, and an `Err` if it
+  can't be read. `read` also gives an `Err` if the input ends within the `count` bytes.
+- Nothing is buffered. For bytes there are `stdin()`, `stdout()` and `stderr()` in `Files`.
+
+**`Files`** has files and directories, each named by a `Path` (`Paths`).
+
+```pascal
+let f := try open(path("notes.txt"))
+let text := try f.readAll()
+let out := try create(path("copy.txt"))
+_ := try out.writeAll(text)
+for name in try path("photos").listDirectory() do
+    writeln(name)
+```
+
+| To open | Gives a `ref File` |
+|---|---|
+| `open(path)` | for reading |
+| `create(path, mode := $1A4)` | for writing; the file is made, or made empty |
+| `openToWrite(path, mode)` | for writing, with what the file holds kept; it is made if it isn't there |
+| `openToAppend(path, mode)` | for writing, always at the end |
+| `stdin()`, `stdout()`, `stderr()` | standard input, output and error, for bytes through a pipe |
+
+| With an open file | Does |
+|---|---|
+| `f.readAll()`, `f.readAllBytes()` | reads all that is left |
+| `f.writeAll(text)`, `f.writeBytes(data)` | writes it |
+| `f.read(var into, max)`, `f.write(data)` | reads or writes a piece; they make a `ref File` a stream (`Streams`) |
+| `f.writeRaw(data, count)`, `f.readRaw(data, count)` | the same with a `Pointer` that C gave |
+| `f.seek(position)`, `f.position()` | goes to a byte, or says where it is |
+| `f.truncate(size)`, `f.sync()` | cuts the file off, or has it written to the disk |
+| `f.tryLock()`, `f.unlock()` | takes a lock for this process alone, and gives it up |
+| `f.close()` | closes it |
+
+| With a path | Does |
+|---|---|
+| `p.isFile()`, `p.isDirectory()` | whether it is there and is one, after following symbolic links |
+| `p.fileInfo()` | a `FileInfo`: `kind`, `size` in bytes, `modified` (an `Instant`), `permissions` |
+| `p.realPath()` | the absolute path, without symbolic links, `.` and `..` |
+| `p.listDirectory()` | the names in it, in no particular order |
+| `p.copyFile(newPath: q)`, `p.rename(newPath: q)` | copies it with its permissions, or gives it another name |
+| `p.setPermissions(mode)` | changes the permission bits |
+| `p.removeFile()`, `p.removeDirectory()`, `p.removeTree()` | removes a file, an empty directory, or a directory with all that is in it |
+| `makeDirectory(p, mode := $1ED)`, `makeDirectories(p)` | makes it, or makes it with each parent that isn't there |
+| `tempDirectory()` | makes a new private directory under `TMPDIR` or `/tmp`, and gives its path |
+| `currentDirectory()`, `changeDirectory(p)` | where the program is, and goes elsewhere |
+
+- A file closes when the last reference to it goes. The three standard ones don't: those only
+  close by `close`.
+- The modes are those of POSIX: `$1A4` is octal 644 and `$1ED` octal 755.
+- Writing to a file that is open for reading, or the other way round, is the `Err` that C
+  gives. The error texts are those of the system, after the path.
+- `listDirectory` gives names and not paths: the path of one is `p.resolve(rest: name)`. `.`
+  and `..` aren't among them.
+- The `kind` in a `FileInfo` is `RegularFile`, `Directory`, `SymbolicLink` or `Other`, of the
+  link itself and not of what it points to.
+- `tryLock` gives false if another process has the lock. It is a `flock`, which other programs
+  only notice if they ask for one too.
+- `rename` replaces the target in one step. It can't go from one file system to another, and
+  says so.
+- `removeTree` removes a symbolic link and doesn't follow it. `makeDirectories` is content with
+  one that is there.
+- Neither `IO` nor `Files` buffers, so their output to one stream comes out in the order in
+  which it was written, and they can take turns in reading standard input.
+- On Windows the unit uses the file functions of `kernel32.dll`:
+  - Files are shared for reading, writing and deleting, as on POSIX, and the error texts are
+    those of Windows.
+  - The only permission is the read-only attribute, which a mode without the write bit of the
+    owner (`$80`) sets. `fileInfo` gives `$124` or `$1A4`, and `$1ED` for a directory.
+  - `tryLock` locks one byte far past the data of the file, so that others can still read and
+    write it.
+  - A file that was opened to append can't be truncated.
+  - A symbolic link is a link or a junction, and has size 0.
+  - `copyFile` keeps the time of the last change too. `tempDirectory` uses the directory for
+    temporary files of Windows.
+  - On a console, what is written to `stdout()` and `stderr()` is taken for UTF-8, as the text
+    of `IO` is. Elsewhere the bytes go as they are.
+
+**`Paths`** has the names of files as values. A text becomes a `Path` where it comes in, and
+text again where it goes out.
+
+```pascal
+let file := path("/home/ann/notes.txt")
+writeln(file.name())                            { notes.txt }
+writeln(file.parent().resolve(rest: "old"))     { /home/ann/old }
+writeln(file.withExtension(".bak"))             { /home/ann/notes.bak }
+```
+
+| Call | Gives |
+|---|---|
+| `path(text)`, `path(text, style)` | a `Path` in the style of this system, or in that of another, as in an archive |
+| `p.toString()`, `"{p}"` | the text, with the separator of its style; `.` for an empty path |
+| `p.name()`, `p.stem()`, `p.extension()` | the last name, the same without its extension, and the extension with its dot |
+| `p.parent()` | the path without the last name; a root is its own parent |
+| `p.root()`, `p.names()`, `p.style()` | the parts it is made of: root, names, `Posix` or `Windows` |
+| `p.withName(newName)`, `p.withExtension(extension)` | the path with another last name or extension |
+| `p.resolve(rest: r)` | `r` (a `Path` or a `String`) seen from `p`, and `r` itself if it is absolute |
+| `p.relativeTo(base: b)` | the way from `b` to `p`, an `Option[Path]` |
+| `p.normalize()` | the path without `.` and without each `..` and the name before it |
+| `p.isAbsolute()`, `p.startsWith(prefix: q)` | whether it starts at a root, and whether it starts with the names of `q` |
+
+- Only the text is looked at, never the file system. So symbolic links aren't followed;
+  `realPath` in `Files` does that.
+- Empty names and `.` are left out. Only the `.` that starts a relative path stays, until
+  `normalize`: `./prog` is the program in this directory, and `prog` one that is looked for
+  along `PATH`. A `.` that starts `rest` is left out by `resolve`.
+- `..` stays until `normalize`, which keeps one at a root.
+- A name that starts with a dot, `.profile`, has no extension for that.
+- `relativeTo` gives `None` if the roots or the styles differ, if one is absolute and the other
+  isn't, or if the way out of `base` goes through a `..`.
+- In the `Posix` style `/` separates names and starts an absolute path.
+- In the `Windows` style (after "File path formats on Windows systems"):
+  - `\` and `/` separate names, and `\` is written.
+  - A path may start with a drive (`C:`), a share (`\\server\share`) or a device path
+    (`\\?\C:`, `\\.\pipe`, `\\?\UNC\server\share`), and then a root `\`. It is absolute with a
+    drive and a root, or on a share; `\x` and `C:x` aren't.
+  - Names are compared without regard to case, in `=`, hashing, `startsWith` and `relativeTo`.
+  - For `resolve`, a `rest` on another drive is absolute too, and one that has only a root is
+    on the drive of `p`.
+- `hostStyle()` is the style of this system.
+
+**`Streams`** is for data that is larger than the memory, or comes in over time. It reads and
+writes in pieces:
+
+```pascal
+var file := try open(path("film.mkv"))
+var hash := sha256()
+_ := try copy(var file, var hash)
+writeln(hash.digest().toHex())
+```
+
+- There are two traits. An `InStream` has `read(var this, var into: List[Byte], max: Integer):
+  Result[Integer, String]`, which puts the next bytes in `into`, at most `max`, and gives their
+  number: 0 only at the end. An `OutStream` has `write(var this, data: List[Byte]):
+  Result[Done, String]`, which writes all of `data`.
+- Streams are a `ref File`, a `ref Connection` of `Net`, the hashes of `Hashes` (out),
+  `Deflating` (out) and `Inflating` (in) of `Zlib`, and a `MemoryStream`. `Curl` can write a
+  download to one.
+- `copy(var source, var target, pieceSize := PieceSize)` reads to the end, in pieces of 65536
+  bytes, and gives the number of bytes. It doesn't end the target: how that is done, with
+  `finish` or `close`, is up to each kind.
+- `source.readToEnd()` gives all bytes.
+- `memoryStream(data := [])` is a stream in both directions. `m.bytes()` are the bytes that
+  aren't read yet, and `m.take()` gives those and empties it.
+- `into.fill(data, start: i, count: n)` helps to write an `InStream`: it makes `into` a part of
+  `data`, and reuses its memory.
+
+**`Env`** has what the program was started with.
+
+```pascal
+for a in args() do
+    writeln(a)
+let editor := env("EDITOR").getOr("nano")
+```
+
+- `args()` are the arguments, without the name of the program. `programPath()` is the running
+  executable.
+- `env(name)` is a variable of the environment, an `Option[String]`.
+- `homeDirectory()` is the directory of the user: `HOME` if that is an absolute path, else what
+  the user database says.
+- `configDirectory(app)`, `dataDirectory(app)`, `cacheDirectory(app)` and `stateDirectory(app)`
+  are where an application keeps its files, by the XDG Base Directory Specification: in
+  `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_CACHE_HOME` and `$XDG_STATE_HOME`, or else in
+  `~/.config`, `~/.local/share`, `~/.cache` and `~/.local/state`. A variable that isn't an
+  absolute path is ignored, as the specification says. They aren't made (`makeDirectories` in
+  `Files`), and fail only without a home.
+
+**`Args`** reads the command line by a description of it, and writes the help from the same:
+
+```pascal
+let cli := Command(
+    name: "grep",
+    about: "Finds lines that hold a pattern.",
+    options: [
+        flag("ignore-case", short: "i", help: "Ignore upper and lower case"),
+        integerOption("max-count", short: "m", value: "NUM", help: "Stop after NUM lines"),
+    ],
+    arguments: [argument("pattern"), arguments("files", help: "Files to read")],
+)
+case cli.parse(args()) of
+    Ok(p):
+        if p.help then
+            write(cli.usage(p.command))
+        else
+            search(p.text("pattern").value(), files: p.texts("files"), limit: p.integer("max-count"))
+    Err(e): writelnError("grep: {e}")
+```
+
+- An option is a `flag`, a `counter` (how often it is given), an `option` with text (and
+  perhaps `choices`), an `integerOption` or a `realOption`. Each has a `long` name and can have
+  a `short` one, a `help` text, and where it has a value also a name for that and a `default`.
+- `argument` is one argument that isn't an option, `arguments` all that are left. `commands`
+  are subcommands, each a `Command`.
+- It understands `-v`, `--out FILE`, `--out=FILE`, `-oFILE`, `-abc`, `--` and subcommands. An
+  error names the argument.
+- What was found is read by name: `p.flag(name)`, `p.count(name)`, `p.text(name)`,
+  `p.integer(name)` and `p.real(name)` (an `Option` each), or all values with `p.texts(name)`,
+  `p.integers(name)` and `p.reals(name)`. `p.command` is the subcommand, and `p.help` whether
+  help was asked.
+
+**`Processes`** runs other programs.
+
+```pascal
+let status := try run(path("/usr/bin/sort"), ["-u"], input: Some(words), output: Some(sorted))
+```
+
+- `run(path, args)` waits until the program ends and gives its exit status, minus the signal if
+  one ended it, or 127 if it couldn't be started.
+- With `output`, `errors` and `input` its standard output, error and input are files. Standard
+  error goes with `output` if `errors` isn't given.
+- `directory` is where it runs; the paths of the files are still seen from here. `environment`
+  adds variables to those of this program, or replaces them.
+- After `timeout` milliseconds it is ended with SIGALRM (14).
+- `openUrl(url)` opens an address in the web browser of the desktop, with `xdg-open`, without
+  waiting.
+- On Windows:
+  - A path without an extension gets `.exe`, and a single name, `path("cmd")`, is looked for
+    where Windows looks for it: in the directory of this program, the current one, those of the
+    system and then along `PATH`.
+  - The arguments are quoted so that a program that takes its command line apart by the rules
+    of Microsoft gets them as given.
+  - `/dev/null` is `NUL`. A timeout gives -14.
+
+**`Signals`** lets a program that is told to stop, with Ctrl-C or by the system, end as it
+chooses.
+
+```pascal
+let stop := try interceptSignals([Signal.Terminate, Signal.Interrupt])
+var running := true
+while running do
+    let ready := wait([stop.source(), net.source()])
+    if 0 in ready and stop.poll().length() > 0 then
+        running := false
+```
+
+- `interceptSignals` keeps the signals from ending the program: `Hangup`, `Interrupt`,
+  `Terminate` or `WindowChanged`. They act again when the `Signals` goes.
+- `s.source()` is for `wait` (`Sources`), and `s.poll()` gives those that came, each once.
+  `raise(signal)` sends one to this program.
+- It has to be called before threads are started, as one that runs already doesn't keep them
+  back.
+- On Windows they are the events of the console. `Interrupt` is Ctrl-C or Ctrl-Break,
+  `Terminate` the closing of the console or the end of Windows, `WindowChanged` another size of
+  the window. `Hangup` only comes from `raise`.
+
+**`Sources`** waits for several things at once: a window, the network, a signal, a moment.
+
+```pascal
+while running do
+    let ready := wait([ui.source(), net.source(), after(500)])
+    if 0 in ready then
+        for e in ui.poll() do
+            app.handle(e)
+```
+
+- `wait(sources)` waits until at least one is ready, and gives the positions of those that are.
+  If none of them waits for anything it gives `[]` at once. A signal doesn't end it.
+- What can be waited for gives a `Source`, which is made again for each `wait`: `ui.source()`
+  of `Gtk`, `net.source()` of `Curl`, `stop.source()` of `Signals`. The `poll` beside it never
+  waits.
+- `after(milliseconds)` is a moment. For libraries there are `readable(fds)`, `writable(fds)`,
+  `s.within(milliseconds)`, which is ready then at the latest, `anyOf(sources)`, `nothing()`
+  and `s.isNothing()`.
+- On Windows the numbers for `readable` and `writable` are descriptors of the C runtime, or
+  sockets and handles as `Win32` makes them. A pipe is looked at every 10 ms.
+
+**`Strings`** works on text. Positions are byte offsets (§4.5.1).
+
+```pascal
+let fields := line.split(separator: ",")
+let name := fields[0].trim().toUpperCase()
+let count := try parseInteger(fields[1])
+writeln([name, "{count}"].join(separator: ": "))
+```
+
+| Call | Gives |
+|---|---|
+| `s.charCount()`, `s.byteLength()`, `s.slice(start, stop)` | see §4.5.1 |
+| `s.find(part: p, start := 0)` | where `p` starts, an `Option[Integer]` |
+| `s.startsWith(prefix: p)`, `s.endsWith(suffix: p)` | whether it does |
+| `s.split(separator: p)`, `parts.join(separator: p)` | the parts as a list, and one text from a list |
+| `s.toLines()` | the lines, split at `\n` or `\r\n`; a line end at the very end starts no line |
+| `s.trim()` | the text without white space around it |
+| `s.replace(target: a, replacement: b)`, `s.replaceFirst(...)` | with each `a`, or the first one, replaced |
+| `s.repeated(count)` | the text so many times |
+| `s.toUpperCase()`, `s.toLowerCase()` | for every language; of a `Char` too |
+| `s.toBytes()`, `ofBytes(data)` | the UTF-8 bytes, and the text of them |
+| `parseInteger(s, base := 10)`, `parseReal(s)` | the number, a `Result` |
+| `n.toHex(digits := 1)`, `n.toBinary(digits := 1)` | the digits of an `Integer`, with zeros in front up to that number |
+| `x.toString(maxDecimals: 2)` | a `Real` with at most so many decimals, without zeros at the end: `2.5` |
+| `s.globMatch(pattern: p)` | whether all of `s` fits a pattern with `*`, `?`, `[a-z]` and `[!...]` |
+| `c.isLetter()`, `c.isDigit()`, ... | what kind of `Char` it is |
+
+- The questions on a `Char` are `isLetter` (of any script), `isDigit` (`0` to `9`),
+  `isLetterOrDigit`, `isAsciiLetter`, `isHexDigit`, `isWhiteSpace`, and `isUpper` and `isLower`
+  (by the properties of Unicode).
+- The case of a text is changed by the full rules of Unicode: `ß` becomes `SS`, and a `Σ` at
+  the end of a word `ς`. That of a `Char` stays one character.
+- `parseInteger` takes a base from 2 to 36, with letters in either case after the 9, and no
+  `0x`. `parseReal` takes `[+-]digits[.digits][(e|E)[+-]digits]`.
+- `toHex` and `toBinary` write capitals, and `-` before a negative number. `toString` with
+  `maxDecimals` rounds as `{x:0:d}` does (§2.8).
+- `ofBytes` replaces invalid UTF-8 with U+FFFD. The separator of `split` and the target of
+  `replace` can't be empty.
+
+**`Encoding`** writes bytes as text, and back.
+
+| To text | From text | Is |
+|---|---|---|
+| `data.toBase64()`, `data.toBase64Url()` | `ofBase64(s)`, `ofBase64Url(s)` | Base64 (RFC 4648); `padded: false` leaves out the `=` |
+| `data.toHex(upper := false)` | `ofHex(s)` | two digits for each byte |
+| `s.percentEncode(keep := "")` | `s.percentDecode()` | `%20` (RFC 3986), which leaves unreserved characters and those in `keep` |
+| `s.formEncode()`, `pairs.formEncode()` | `s.formDecode()`, `s.formFields()` | form data, with `+` for a space |
+| | `ofUtf8(data)` | strict UTF-8 |
+| `s.toUtf16()`, `s.toUtf16Le()`, `s.toUtf16Be()` | `ofUtf16(units)`, `ofUtf16Le(data)`, `ofUtf16Be(data)` | UTF-16, as `List[UInt16]` or as bytes |
+
+- Bytes are a `List[Byte]`, and Base64 takes a `String` too. What comes from outside can be
+  wrong, so reading gives a `Result`, with the place of the first error.
+- The pairs of a form are a `List[Entry[String, String]]`.
+- `s.lenientPercentDecode()`, `s.lenientFormDecode()` and `s.lenientFormFields()` never fail,
+  and read as the WHATWG URL Standard says: a `%` without two digits stays as it is, and bytes
+  that aren't UTF-8 become U+FFFD.
+- A byte order mark in UTF-16 is kept, as U+FEFF.
+
+**`Unicode`** measures text on a terminal, and normalizes it, by Unicode 18.0.
+
+```pascal
+writeln("{name.pad(20)}{price.padStart(8)}")          { columns, also with "日本" in a name }
+```
+
+- `s.displayWidth()` is how many columns a text takes. It goes by extended grapheme clusters,
+  what a reader sees as one character (UAX #29), each as wide as its widest character by East
+  Asian Width (UAX #11). Wide and Fullwidth are 2, Ambiguous 1, control characters and marks 0,
+  and an emoji of several code points 2.
+- `s.toGraphemes()` gives the clusters, `s.fit(width)` as much of the start as fits in the
+  width, and `s.pad(width)` and `s.padStart(width)` the text with spaces after or before it.
+- `s.normalize(form)` gives the `NormalForm` `Nfc`, `Nfd`, `Nfkc` or `Nfkd` (UAX #15).
+- `unicodeVersion()` is `18.0.0`.
+- The tables are in `UnicodeData` (normalization, and the case and kinds of characters for
+  `Strings`) and `UnicodeWidths`, which `tools/UnicodeTables.pst` writes from the Unicode
+  Character Database.
+
+**`Url`** takes an address apart, and puts it together (RFC 3986).
+
+```pascal
+let u := try parse("https://example.org/search?q=tea&page=2")
+writeln("{u.host.getOr("")} {u.queryValue("q").getOr("")}")    { example.org tea }
+let next := try u.resolve(reference: "../about")
+```
+
+- A `Url` has `scheme`, `userInfo`, `host`, `port`, `path`, `query` and `fragment`, as they are
+  written, so percent-encoded, and the host of IPv6 in brackets. `u.toString()` is the text
+  again, and `u.isAbsolute()` says whether it has a scheme.
+- `u.resolve(reference: r)` is what the link `r` (a `Url` or text) means on the page `u` (§5.2
+  of the RFC).
+- The query is a list of pairs, `Entry[String, String]`, in order: `u.queryParameters()`,
+  `u.queryValue(key)`, `u.withQuery(parameters)`, and for the text alone `parseQuery(query)`
+  and `buildQuery(parameters)`. They are encoded as form data: `+` for a space, `%7E` for `~`.
+
+**`Collections`** has what `System` hasn't.
+
+```pascal
+var jobs: Deque[String] := deque()
+jobs.pushBack("wash")
+jobs.pushBack("dry")
+while jobs.popFront() is Some(job) do
+    writeln(job)
+
+var queue: PriorityQueue[Task] := priorityQueue((a, b) => a.due < b.due)
+```
+
+| Type | Is | Made with |
+|---|---|---|
+| `Deque[T]` | a row that grows and shrinks at both ends | `deque()` |
+| `PriorityQueue[T]` | gives the smallest first | `priorityQueue()`, or `priorityQueue(less)` |
+| `SortedMap[K, V]` | a map in the order of its keys, which are `Ordered` | `sortedMap()` |
+| `SortedSet[T]` | a set in order | `sortedSet()` |
+
+- `Deque`: `pushFront`, `pushBack`, `popFront`, `popBack`, `first` and `last` (`Option[T]`),
+  `length`, `d[i]` from the front (`P0001`), `in`, `for`, `=` and hashing. Everything takes
+  O(1) but `in`.
+- `PriorityQueue`: `push`, `pop` and `peek` (`Option[T]`), and `length`. It has no `=`.
+- `SortedMap` has what `Map` has (`P0008` for `m[k]` without the key), and
+  - `firstKey` and `lastKey`, `first` and `last` (entries), all an `Option`, and `entries`;
+  - parts, as iterators: `m.entriesFrom(lo)`, `m.entriesBelow(hi)`, `m.entriesUpTo(hi)` and
+    `m.entriesBetween(lo, hi)`, from `lo` up to and not including `hi`.
+- `SortedSet`: `add`, `remove`, `in`, `length`, `first`, `last`, `for`, `toList`, and
+  `elementsFrom`, `elementsBelow`, `elementsUpTo` and `elementsBetween`.
+- Both are two-level B-trees with up to 128 entries in a chunk. Looking up takes O(log n),
+  changing O(log n + 128). They have `=` and hashing by contents, and print as `[k: v]` and
+  `[a, b]`.
+- In a sorted `List`, `xs.binarySearch(x)` gives the place of `x` as an `Option[Integer]`,
+  `xs.lowerBound(x)` the first place whose element isn't below `x`, and `xs.upperBound(x)` the
+  first whose element is above it.
+
+The traits are for code that is generic over the kind of collection. Those of `System` have
+them too:
+
+| Trait | Asks for | Had by |
+|---|---|---|
+| `Collection` | `length` | all |
+| `Iterable[I]` | `iter`, which gives the iterator `I` | all but `PriorityQueue`, and `String` |
+| `Sequence[T]` | `length`, `first`, `last`, `elementAt` | `List`, `Array`, `Deque` |
+| `Keyed[K, V]` | `length`, `get`, `getOr`, `keys`, `values`, `remove` | `Map`, `SortedMap` |
+| `Distinct[T]` | `length`, `contains`, `toList`, `add`, `remove` | `Set`, `BitSet`, `SortedSet` |
+
+**`Math`** has the functions of the C library on reals, with angles in radians: `sqrt`, `sin`,
+`cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `exp`, `ln`,
+`log10`, `log2`, `power(x, y)` and `hypot(x, y)`, with the constants `Pi` and `E`.
+
+- `isNan(x)` and `isInfinite(x)` ask for the special values.
+- `round(x, decimals: 2)` gives a `Real`, rounded as `{x:0:2}` writes it:
+  `round(2.675, decimals: 2)` is `2.68`.
+- `sqrt`, `isNan` and `isInfinite` are an instruction or two where they are called, and so are
+  `abs`, `min` and `max` of `System` on numbers.
+- It is the one unit that declares libm. Others use it, rather than an `external "libm.so.6"`
+  of their own.
+
+**`Numbers`** has integers of any size and exact decimal fractions.
+
+```pascal
+let big := power(bigInt(2), 200)
+let price := try parseDecimal("19.99")
+writeln("{big} {price * decimal(3)}")                    { ... 59.97 }
+```
+
+- `BigInt`: `bigInt(i)` and `parseBigInt(s, base := 10)` make one. It has `+`, `-` and `*`
+  (also with an `Integer`), the comparisons and hashing; `quotient(a, b)`, `remainder(a, b)`
+  and `divMod(a, b)`, which round toward 0 as `div` and `mod` do; `power(a, n)`,
+  `powerModulo(a, exponent: e, modulus: m)`, `gcd(a, b)`, `abs(a)`, `sign(a)`, `isZero(a)`,
+  `isOdd(a)` and `a.bitLength()`. `a.toInteger()` is an `Option`, and `a.toString(base)` takes
+  a base from 2 to 36.
+- `Decimal` is a `BigInt` divided by 10 to the power of its scale. `decimal(x, scale := 0)` and
+  `parseDecimal(s)` (`[+-]digits[.digits]`) make one. `+`, `-` and `*` are exact, and the
+  comparisons go by value. `quotient(a, b, scale: 2)` and `a.rescale(2)` round, by a
+  `Rounding`: `HalfEven` if nothing is said, or `HalfUp`, `HalfDown`, `Down`, `Up`, `Floor`,
+  `Ceiling`. `a.normalize()` takes the zeros off the end, `a.unscaled()` and `a.scale()` are
+  its parts, and its text keeps the scale.
+
+**`Random`** has pseudo-random numbers, from a `Generator`.
+
+```pascal
+var g := generator()
+writeln(g.random(6) + 1)                                 { a die }
+g.shuffle(var cards)
+```
+
+- `generator()` starts anywhere, `generator(seed)` gives the same numbers for the same seed.
+- `g.random(n)` is from 0 to `n` - 1, each as likely. `g.random()` is a `Real` from 0 up to 1,
+  `g.nextBits()` a `UInt64`, and `g.randomFrom(xs)` an element of a list.
+- The numbers can be predicted (xoshiro256**, seeded through SplitMix64). For secrets there is
+  `randomBytes(count)`, which comes from the system.
+
+**`Binary`** reads and writes the fields of a file format.
+
+```pascal
+var r := byteReader(data)
+let width := try r.readUInt32Be()
+let name := try r.readSizedString()
+var w := byteWriter()
+w.writeUInt16Le(5)
+```
+
+| `read...` and `write...` | Of |
+|---|---|
+| `Byte`, `Int8` | one byte |
+| `UInt16`, `Int16`, `UInt32`, `Int32`, `UInt64`, `Int64`, `Real32`, `Real`, each with `Be` or `Le` | a number, with the high byte first or last |
+| `VarUInt`, `VarInt`, `VarZigzag` | a number in as many bytes as it needs: LEB128, and as `int64` and `sint64` of protobuf |
+| `Bytes`, `String` | so many bytes, or that much UTF-8 |
+| `SizedBytes`, `SizedString` | the same, after their length as a varint |
+
+- A `ByteReader` has `position`, `remaining`, `atEnd`, `skip` and `seek`, a `ByteWriter` has
+  `bytes` and `length`.
+- Reading past the end is an `Err` with the offset, and leaves the reader where it was.
+- A negative `VarInt` takes 10 bytes.
+
+**`Hashes`** has checksums and hashes of bytes or a text.
+
+```pascal
+writeln(data.toSha256Hex())
+var h := crc32()
+h.update(first)
+h.update(second)
+writeln(h.value())
+```
+
+- `crc32` and `adler32` give a `UInt32`, `fnv1a64` and `xxHash64(data, seed := 0)` a `UInt64`,
+  `sha1` and `sha256` a `List[Byte]`, and `data.toSha1Hex()` and `data.toSha256Hex()` text.
+- Without data, `sha256()` and the others start a hash that takes its data in parts with
+  `update`. `h.value()`, or `h.digest()` for the SHAs, gives what it is so far. Such a hash is
+  an `OutStream` too (`Streams`).
+- They aren't for passwords, keys and signatures.
+
+**`Time`** has dates and times as values, after Joda-Time, with nanoseconds. It knows no clock
+of its own (`Clock`).
+
+```pascal
+let d := localDate(2026, 12, 18)
+writeln(d.plusMonths(2))                                     { 2027-02-18 }
+writeln(d.format("EEEE d MMMM yyyy"))                        { Friday 18 December 2026 }
+let start := try parseInstant("2026-11-10T09:30:00Z")
+writeln(start + ofHours(2))                                  { 2026-11-10T11:30:00Z }
+if localTime(9, 30) < localTime(17, 0) then
+    writeln("in the morning")
+```
+
+| Type | Is | Made with |
+|---|---|---|
+| `Instant` | a moment, counted from 1970-01-01T00:00:00Z | `ofEpochSecond(s)`, `ofEpochMillisecond(ms)`, `now()` of `Clock` |
+| `LocalDate`, `LocalTime`, `LocalDateTime` | what a calendar and a wall clock show, without a zone | `localDate(y, m, d)`, `localTime(h, m, second := 0, nanosecond := 0)`, `localDateTime(date, time)`, `ofEpochDay(n)`, `ofNanosecondOfDay(n)`, `midnight()`, `noon()` |
+| `DateTime` | an `Instant` in a `Zone` | `i.inZone(z)`, `local.atZone(z)` |
+| `Duration` | a length of time, in seconds and nanoseconds | `ofDays(n)`, `ofHours(n)`, `ofMinutes(n)`, `ofSeconds(n)`, `ofMilliseconds(n)`, `ofNanoseconds(n)` |
+| `Period` | years, months and days of the calendar | `period(years := 0, months := 0, days := 0)` |
+| `Interval` | the instants from a start up to, not including, an end | `interval(start, end: e)`, `interval(start, d)` |
+| `Zone` | the offsets from UTC of a place | `utc()`, `fixedZone(offsetSeconds)`, `posixZone(rule)`, `tzif(name, data)`, and by name in `Clock` |
+| `Weekday` | `Monday` to `Sunday` | `d.weekday()` |
+
+| To | Write |
+|---|---|
+| ask for a part | `d.year()`, `d.month()`, `d.day()`, `d.weekday()`, `d.dayOfYear()`, `t.hour()`, `t.minute()`, `t.second()`, `t.nanosecond()`, also of a `LocalDateTime` and a `DateTime` |
+| take a date and time apart | `dt.date()`, `dt.time()`, and of a `DateTime` `zone()`, `offset()`, `toInstant()`, `toLocalDateTime()` |
+| count on | `x + duration`, `x - duration`, `x + period`, `x - period`, `d.plusDays(n)`, `d.plusMonths(n)`, `d.plusYears(n)` |
+| compare | `<`, `<=`, `>`, `>=`, `=` between two of a kind |
+| know what lies between | `between(a, b)`, a `Duration` for instants and a `Period` for dates, and `daysBetween(a, b)` |
+| calculate with durations | `a + b`, `a - b`, `-d`, `d * 3`, `abs(d)` |
+| get a number | `i.epochSecond()`, `i.toEpochMillisecond()`, `d.toEpochDay()`, `t.toNanosecondOfDay()`, `duration.seconds()`, `duration.nanoseconds()`, `duration.toMilliseconds()`, `duration.toNanoseconds()` |
+| write it | `"{x}"` by ISO 8601, or `x.format(pattern)` |
+| read it | `parseLocalDate(s)`, `parseLocalTime(s)`, `parseLocalDateTime(s)`, `parseInstant(s)`, `parseDateTime(s, find)`, `parseDuration(s)`, `parsePeriod(s)`, `parseInterval(s)` |
+
+Dates and times:
+
+- The calendar is the Gregorian one, also for before it existed, and the years go from -999_999
+  to 999_999.
+- `localDate` and `localTime` panic (`P0010`) for what doesn't exist. `isValidDate(y, m, d)`
+  and `isValidTime(...)` ask that first. `isLeapYear(year)` and `monthLength(year, month)` are
+  there too.
+- A day past the end of the new month becomes the last day of it. A `LocalTime` goes on after
+  midnight.
+- `i.toLocalDateTime(offsetSeconds := 0)` and `dt.toInstant(offsetSeconds := 0)` go between the
+  two at an offset from UTC that is given.
+- A `Period` can have negative parts, each on its own. `p.normalize()` makes whole years of the
+  months. Adding one takes the years and months first, then the days. `a + between(a, b)` is
+  `b`, if `b` isn't before `a`.
+- Of an `Interval` there are `start()`, `end()` and `duration()`, `i in iv`, `overlaps(a, b)`
+  and `abuts(a, b)`, and `overlap(a, b)` and `gap(a, b)`, which give an `Option`.
+
+Zones:
+
+- `posixZone` takes a rule of POSIX, such as `CET-1CEST,M3.5.0,M10.5.0/3`. `tzif` takes the
+  data of a file in the format of RFC 8536 (versions 1 to 4; leap seconds are ignored), whose
+  last rule goes for the time after its last change.
+- `z.offsetAt(i)`, `z.isDstAt(i)`, `z.abbreviationAt(i)` and `z.name()` say what goes for an
+  instant.
+- `atZone` moves a time that was skipped, when the clock went forward, on by as much, and takes
+  the first of two when the clock went back.
+- A `Duration` added to a `DateTime` is an exact time. `plusDays`, `plusMonths`, `plusYears`
+  and a `Period` change the date on the calendar, and then look for the instant again.
+- Two `DateTime`s are compared by their instant, then by the name of the zone, so that it
+  agrees with `=`.
+
+Text by ISO 8601:
+
+- `2026-11-10T09:30:00.250Z`, `PT8H6M12.500S`, `P1Y2M3D` (`P0D` for nothing), `start/end` for
+  an interval. Fractions have 3, 6 or 9 digits, and years past 9999 a `+`.
+- A `DateTime` is `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`, without brackets for a fixed
+  offset and with `Z` for offset 0. In `parseDateTime(s, find)` the offset gives the instant,
+  and `find` the zone that has the name.
+- Reading gives a `Result` with the byte offset of the error. An instant has `Z` or `±hh:mm`. A
+  duration is `[±]PnDTnHnMn.nS`, with days of 24 hours, a period `[±]PnYnMnWnD`, in which each
+  part can have its own sign. An interval can be `start/end`, `start/duration` or
+  `duration/end`.
+
+Patterns, after the `DateTimeFormat` of Joda-Time:
+
+| Letter | Is |
+|---|---|
+| `y`, `Y`, `C`, `G` | year (`yy` is two digits), year of the era, century, era |
+| `M` | month; `MMM` and `MMMM` are its name, short and full |
+| `d`, `D` | day of the month, day of the year |
+| `E`, `e` | name of the weekday (`EEEE` in full), its number (Monday is 1) |
+| `x`, `w` | year and week by ISO 8601 |
+| `H`, `k`, `K`, `h`, `a` | hour from 0 to 23, 1 to 24, 0 to 11, 1 to 12, and AM or PM |
+| `m`, `s`, `S` | minute, second, fraction |
+| `Z`, `ZZ`, `ZZZ`, `z` | `+0100`, `+01:00`, name of the zone, its abbreviation |
+| `'text'`, `''` | text as it is, a quote |
+
+- A number has at least as many digits as the letter is repeated. Another letter panics.
+- `parseLocalDate`, `parseLocalTime` and `parseLocalDateTime` also take a pattern,
+  `parseLocalDate(s, pattern: "dd-MM-yyyy")`, and so does `parseDateTime(s, pattern, zone, find)`.
+  - A number has 1 to 9 digits, or exactly as many as the letter if another number follows at
+    once (`yyyyMMdd`). `yy` is from 2000 to 2099. Names are read without regard to case.
+  - What is missing is `defaultYear` (2000) for the year, and 1 or 0 for the rest. What is
+    there besides, such as a weekday, has to agree with the date. `z` can't be read (it
+    panics).
+- `names` gives the names of another language, as a `DateNames`: `months`, `shortMonths`,
+  `weekdays`, `shortWeekdays`, `halfdays` and `eras`. It is `English` if nothing is said.
+
+**`Clock`** says what time it is, and has the time zones of the system.
+
+```pascal
+let home := try systemZone()
+writeln(now(home).format("HH:mm"))
+let begun := monotonicMilliseconds()
+work()
+writeln("{monotonicMilliseconds() - begun} ms")
+```
+
+- `now()` is an `Instant`, and `now(z)` a `DateTime`.
+- `monotonicMilliseconds()` and `monotonicNanoseconds()` count from some point and are never
+  set, so they are for measuring.
+- `zone(name)` takes a name such as `Europe/Amsterdam`, and reads it from the files under
+  `TZDIR` or `/usr/share/zoneinfo`. `systemZone()` is the zone of this computer: `TZ`, which is
+  a name, a file or a rule of POSIX, or else `/etc/localtime`.
+- `parseDateTime(s)` is that of `Time`, with the zones looked up by `zone`. With a pattern it
+  is `parseDateTime(s, pattern, zone: z)`.
+- On Windows:
+  - The zones come from ICU, which Windows has since Windows 10 1903 (`icu.dll`). A program
+    that reads a zone doesn't start without it.
+  - The offsets are those of the tz database up to 2038, and after that by the yearly rule of
+    the zone. For a zone that the database merged into another, as Europe/Amsterdam into
+    Europe/Brussels, the history is that of the other.
+  - Abbreviations are the short English names in ICU (`EST`, `GMT`), and else the offset
+    (`+01`), where other systems have `CET`.
+  - `systemZone()` is `TZ` (a name, or a rule such as `PST8PDT`), or the zone of Windows under
+    its name in the tz database.
+
+**`Net`** has TCP and UDP, over IPv4 and IPv6.
+
+```pascal
+let c := try connect("example.org", 80, timeout: Some(5000))
+_ := try c.write("GET / HTTP/1.0\r\n\r\n")
+writeln(try c.readAll())
+```
+
+| Call | Does |
+|---|---|
+| `connect(host, port, timeout)` | makes a `ref Connection` to a name or an `Address` |
+| `listen(port)`, `listen(address, port)` | makes a `ref Listener` |
+| `l.accept(timeout)` | waits for the next connection |
+| `c.read(var into, max)`, `c.readText()`, `c.readAll()` | reads what comes |
+| `c.write(data)`, `c.write(text)`, `c.closeWrite()` | sends bytes or text, and says that no more comes |
+| `openUdp(port)`, `openUdp(address, port)` | makes a `ref UdpSocket` |
+| `u.send(data, address, port)`, `u.receive(max, timeout)` | sends a message, and waits for one: a `Datagram` |
+| `x.close()` | closes any of the three |
+| `lookup(host)` | the `Address`es of a name |
+| `ipv4(a, b, c, d)`, `parseAddress(s)` | an `Address`, with `isIpv6`, `toBytes` and `toString` |
+
+- A `timeout` is in milliseconds, an `Option[Integer]`, and `None` waits as long as it takes.
+  When it is over the error is `"timed out"`.
+- A `ref Connection` is a stream (`Streams`). `read` and `write` also have a form with a
+  `timeout: Integer`.
+- `x.fd()` is for `Sources`. `c.local()` and `c.peer()` are the two ends, each an `Endpoint`,
+  and `localPort()` is the port of a listener or UDP socket.
+- All three are resource records (§11.1), which close their socket when the last reference
+  goes.
+
+**`Terminal`** has colours, the cursor, and keys one at a time.
+
+```pascal
+let title := style().bold().foreground(BasicColor.Cyan)
+writeln("Results".applyStyle(title, stream: Stream.Output))
+let raw := try enterRawMode()
+if try raw.readKey() is Some(key) and key is Character(c) then
+    writeln("you typed {c}")
+```
+
+| Call | Is |
+|---|---|
+| `Stream.Output.isTerminal()` | whether the `Stream` (`Input`, `Output` or `Error`) is a terminal |
+| `size()` | its `Size`, an `Option`: what the terminal says, else `COLUMNS` and `LINES` |
+| `style()` | a `Style`, with `bold`, `dim`, `italic`, `underline`, `foreground(color)` and `background(color)` |
+| `basic(c)`, `indexed(n)`, `rgb(r, g, b)`, `defaultColor()` | a `Color`; a `BasicColor` can be given as it is too |
+| `s.applyStyle(style, stream: s)` | the text in that style, if the stream shows colours |
+| `cursorTo(row, column: c)`, `cursorUp(n)`, `cursorDown(n)`, `cursorLeft(n)`, `cursorRight(n)`, `hideCursor()`, `showCursor()`, `clearScreen()`, `clearLine()`, `clearToEndOfLine()` | text that does so when it is written |
+| `enterRawMode()` | a `ref RawMode`, in which keys come at once and aren't shown |
+| `r.readKey(timeout)` | the next `Key`: `Ok(None)` if none came in so many milliseconds |
+
+- Colours are shown if `colorEnabled(stream)`: the stream is a terminal, `NO_COLOR` isn't set
+  or is empty, and `TERM` isn't `dumb`. `s.applyStyle(style)`, without a stream, always makes
+  them, for who asked that once.
+- A `RawMode` is a resource record, which puts the terminal back when it goes;
+  `r.leaveRawMode()` does it sooner. `r.source()` is for `wait` (`Sources`), and is ready at
+  once if there are bytes that aren't keys yet.
+- `readKey` gives an `Err` when the input has ended or can't be read, and after `leaveRawMode`.
+- A `Key` is `Character`, `Control`, `Enter`, `Escape`, `Backspace`, `Tab`, `ArrowUp` and the
+  other arrows, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `FunctionKey` or
+  `Unknown`.
+- `TerminalSystem` has what differs between systems: termios, or the console of Windows with
+  its virtual terminal turned on.
+
+**`Reflect`** is for programs that work with types in general, such as the reading and writing
+of JSON. It isn't done while the program runs: `tools/Reflect` writes the code for the types
+that are marked.
+
+```pascal
+type
+    export Order = record
+        export id: Integer
+        export maxZoom: Integer := 3
+
+procedure reflection()
+    reflect[Order]()
+    jsonKey[Order, Integer]((o) => o.maxZoom, "max_zoom")
+```
+
+`pst run tools/Reflect.pst -- Orders.pst` writes `OrdersReflect.pst` beside it, with a
+`decodeOrder` and an `encodeOrder`, which the libraries for formats take (`JsonCodec`,
+`XmlCodec`):
+
+```pascal
+let text := encode(order, with: encodeOrder[ref JsonCodec::Encoder])
+let order := try decode(text, with: decodeOrder[ref JsonCodec::Decoder])
+```
+
+- What is reflected is marked in a procedure `reflection()` that nothing calls: `reflect[T]()`
+  for a type (a generic one with any argument, `reflect[Page[String]]()`), `reflect(routine)`
+  for a routine, and what a format says of a field, such as `jsonKey`. The field is read in a
+  lambda, so that the compiler checks it. The fields of the types have to be exported.
+- For each record, wrapper, enum and union it writes `decodeT[D: Decoder](this: D): Result[T,
+  String]` and `encodeT[E: Encoder](this: E, x: T)`. Those of a generic record take the ones of
+  its type arguments. If the unit declares one itself, that is used. There are `types()`,
+  `routines()` and `invoke(name, args)` too. With `--check` it only says whether the file is
+  out of date.
+- A field that is missing in the data gets its default, `None` or `[]`, or else it is an error
+  with its name. A field that is `None` is left out.
+- `Decoder` and `Encoder` are the traits for a format. `decodeList`, `decodeOption`,
+  `decodeMap` (whose keys are text), `required`, `encodeList`, `encodeOption` and `encodeMap`
+  help to write one, and `Tag`, `keyFor` and `hasTag` read what is said of a field.
+- A value whose type is only known when the program runs is a `ReflectValue`: `ReflectNone`,
+  `ReflectBoolean`, `ReflectInteger`, `ReflectReal`, `ReflectString`, `ReflectList`,
+  `ReflectRecord` or `ReflectVariant`. It is one more format:
+  `x.toValue(with: encodeT[ref ValueEncoder])` and
+  `ofValue(v, with: decodeT[ref ValueDecoder])`. `v.field(name)` and `v.withField(name, x: w)`
+  read and replace a field.
+- `types()` and `routines()` describe what is marked, with `TypeInfo`, `FieldInfo`,
+  `RoutineInfo` and `ParameterInfo`.
+
+**`C` and `LibC`** are for calling C (§10).
+
+- `C` has the types of §4.13, `s.toCString()`, `ofCString(p)`, `ofCBytes(p, count)`,
+  `p.toBytes(count)`, `isNull(p)`, `addr(var x)` and `cast[T](x)`. `handle(r)` gives a `ref T`
+  to C as the user data of a callback, and `ofHandle[T](p)` takes it back there. The pointer
+  doesn't count as a reference, so the program keeps the `ref` as long as C may call.
+- `LibC` has the routines of the C library (`libc.so.6`) as they are (§10.1), for the standard
+  units and the libraries: memory, files and processes (`cOpen`, `cRead`, `fork`, `execv`,
+  ...), `strtod`, `snprintf`, `clockGettime`, `setlocale`, and the records `Stat` and
+  `Timespec`.
 
 ### 14.1 Libraries
 
-Units that ship with the compiler but aren't standard units: ones that may become
-standard units one day, that are less generally useful, or that wrap a specific library
-(a C library, mostly). They are ordinary Pasthon, without `external "pst"`, kept in
-`lib/NAME/` in the repository and installed as `lib/` next to `units/`. `uses X` finds
-`lib/*/X.pst` (or its platform file, §3.5) after the standard units and the user's own
-directory, so a program's own `X.pst` hides a library's; a
-library's `X.pst` with the name of a standard unit is never found, and one of its units
-that uses `X` from its own directory is `E0114` (§3.5). A library can use the other units
-in its directory, and those of the other libraries. As in the standard units, a file or
-directory that a library's routine or record names is a `Path` (`Paths`), and an optional
-one an `Option[Path] := None`; a name inside a file, such as an archive entry's, stays a
-`String`.
+Libraries come with the compiler too, but are less generally useful, may become a standard unit
+later, or wrap one C library. `uses Json` finds them as it does a standard unit.
 
-| Library | Units |
+```pascal
+uses IO, Json
+
+let v := Json::parse("\{\"user\": \{\"name\": \"Ann\"}}").value()
+writeln(v.field("user").field("name").string().getOr("nobody"))
+```
+
+| For | Libraries |
 |---|---|
-| `json` | `Json`: `JsonValue = JsonNull \| JsonBoolean \| JsonNumber \| JsonString \| JsonArray \| JsonObject` (an object keeps its `Member`s in order; a number keeps its text), `parse(s): Result[JsonValue, String]` (RFC 8259, arrays and objects nested at most 512 deep; the error gives the byte offset), `toString(j)` (one line, no spaces), `quote(s)` (a JSON string literal), `number(x)` (a `JsonNumber` from a finite `Real`, written as `{x}` writes it, or from an `Integer`), and readers that never fail: `j.field(key)`, `string()`, `integer()`, `real()` and `boolean()` (each an `Option`, `None` if the value is of another kind) and `items()` (a list, empty if not an array), which an `Option[JsonValue]` has too, so that they follow each other: `j.field("user").field("name").string().getOr("nobody")`; a missing value and one of another kind can't be told apart so, which `JsonCodec` does, or `is` (`if v is JsonString(s) then`). `isNull()`. Written in Pasthon. `JsonCodec`: JSON for the codecs of `Reflect`, read without a tree in between: `decode(text, with: decodeT[ref JsonCodec::Decoder], skipUnknown := false)` (a key the record hasn't is an error, or skipped with `skipUnknown`, as a web API's answers need; a top-level array is `with: (d) => decodeList(d, decodeT[ref JsonCodec::Decoder])`) and `encode(x, with: encodeT[ref JsonCodec::Encoder])` (one line); a record is an object, `None` is `null` or a missing field, an enum member its name, a union an object with its variant's name as the one key; `jsonKey[R, F](field, key)` gives a field another key; errors give the byte offset |
-| `xml` | `Xml`: XML 1.0 with namespaces, UTF-8, written in Pasthon. A pull reader, `reader(text)` and `next(var r): Result[Event, String]`, with `Event = StartTag \| EndTag \| Text \| Comment \| Instruction \| Doctype \| EndOfDocument` (`<a/>` gives a start and an end; every `QName` has its `prefix`, `local` and resolved `uri`; text has its references replaced and line ends made `\n`; a CDATA section is an `Text` with `cdata`). A tree on it: `parse(s): Result[Document, String]` (a `Document`'s `root: Element` holds `children: List[Node]`, `Node = Element \| Text \| Comment \| Instruction`; elements nested at most 512 deep), read with `elements`, `children(e, local, uri := "*")`, `child`, `attribute(e, local, uri := "")` (an `Attribute`) and `textContent`. A writer: `toString(e or doc, indent := "")` (indenting only elements that hold no text) and a stream, `writer()`, `writeStart`, `writeAttribute`, `writeText`, `writeCData`, `writeComment`, `writeEnd`, `text`. Only the five predefined entities and character references are read: a DTD is kept as text, and an entity it declares is an error where it is used. Errors give line and column. `XmlCodec`: XML for the codecs of `Reflect`: `decode(text, with: decodeT[ref XmlCodec::Decoder], skipUnknown := false)` and `encode(x, with: encodeT[ref XmlCodec::Encoder])`; a record is an element named after its type or field, its fields child elements, or attributes by `xmlAttribute[R, F](field)`, a list field its element repeated, a missing `Option` field `None`; `xmlName[R, F](field, name)` renames |
-| `curl` | `Curl`: HTTP and HTTPS on libcurl (`libcurl.so.4`, 7.87 or later). `startTransfers(agent, maxBytes, maxHostConnections, maxTotalConnections, multiplex, cookies)` gives a `ref Transfers`, whose requests run alongside the program on libcurl's multi interface. A `Request` holds libcurl's options for one request, as fields named after them and with libcurl's defaults (`method`, `url`, `httpHeader`, `followLocation`, `timeoutMs`, `userName`, `caInfo`, `proxy`, `resolve`, ...; `AuthBasic`, `TlsV12` and the like for the numeric ones); `send(net, r)` starts it and gives its id, and `get(net, url)` downloads, following redirects with timeouts. The body to send comes from `postFields`, a file (`uploadFile`; every file of a `Request`, such as `outputFile`, `cookieJar` or `caInfo`, is an `Option[Path]`), a form (`mimePost: List[MimePart]`) or the program (`uploadPieces`, then `feed(net, id, bytes, last)`, a `Result[Done, String]`); the one that comes back is kept in memory, written to `outputFile`, or taken as it arrives (`outputPieces`, then `take(net, id)`, or `take(net, id, var into)` to write it to an `OutStream` of `Streams`). `poll(net)` moves the requests along without waiting and gives the `Response`s that finished: `id`, curl's `code` and `error` (0 and "" when it worked), `status`, `headers: List[Header]` (`header(r, name)` finds one, ignoring case), `body` (`text(r)`, `saveTo(r, path)`), and what curl knows of the transfer, named after its `CURLINFO_*` items (`effectiveUrl`, `redirectCount`, `primaryIp`, `totalTime` in microseconds, `sizeDownload`, `httpVersion`, `certInfo`, ...). `source(net)` for `Sources::wait`, `cancel` and `pause` (`Result[Done, String]`, an `Err` for a request that isn't running), `progress`, `activeCount`; with `cookies`, one cookie engine for the requests of a net (`cookieList`, `setCookieList`, a `Result[Done, String]`). A `ws://` or `wss://` URL opens a WebSocket: `wsSend(net, id, data, flags)` (or `text`) queues a message (`Result[Done, String]`), `wsReceive(net, id)` gives the `WsMessage`s that came (`data`, `flags`: `WsText`, `WsBinary`, `WsClose`, `WsPing`, `WsPong`), and `poll` gives its `Response` when it ends. `fetch(r)` sends one request and waits for it. An option the installed libcurl lacks ends its request with curl's code; `features()` says what it has. `Transfers` is a resource record (§11.1); the C declarations are the unit's own |
-| `zlib` | `Zlib`: deflate compression (RFC 1951), written in Pasthon, with no C library, so on every target: `compress(data, level, format)` (`level := 6`, from 0, stored, to 9) and `decompress(data, format, maxSize)` (`Format` `Zlib`, `Gzip`, `Raw`, or `Detect` for reading either of the first two; `maxSize: Option[Integer] := None` turns a "zip bomb" into an `Err`), in parts with a `Deflater` or `Inflater` (`update`, `finish`), gzip files (`readGzip`, `writeGzip`, or `openGzip`/`read` and `createGzip`/`write`/`close`), and as streams of `Streams`: `deflating(target, level, format)` gives a `Deflating[O]`, an `OutStream` that compresses what is written to it into the `OutStream` `target` (`finish(var d)` ends the compressed data; the target is `d.target`), and `inflating(source, format, maxSize)` an `Inflating[I]`, an `InStream` that gives what it reads from `source` decompressed (a piece of the source decompresses whole, so memory stays at what 64 KB decompress to); the checksums of whole data are in `Hashes`. A `GzWriter` is a resource record (§11.1) that ends and closes its file when dropped unclosed. Inflating decodes with tables, deflating finds matches with hash chains (RFC 1951 §4), lazily from level 4, and writes each block stored, with the fixed codes or with its own, whichever is smallest. Measured on 50 MB (#206): 3 to 3.5 times the time of libz's inflate and deflate |
-| `pcre2` | `Pcre2`: regular expressions on PCRE2 (`libpcre2-8.so.0`), always UTF-8, JIT where available: `compile(pattern, flags)` gives `Result[ref Regex, String]` (the message and byte offset), `matches` (the whole text), `find(re, text, start)`, `findAll`, a `Match` with groups by number or name (`group`, `groupText`) as byte ranges and text, `replace`/`replaceAll` with a `replacement` of `$1`, `${name}` and `$$`, `split`, `escape`. `Regex` is an unchangeable resource record (§11.1), so a constant may hold one |
-| `display` | `Display`: tables, progress bars and log lines on a terminal, in Pasthon on `Terminal`, widths from `Unicode`'s `displayWidth`. A `Table` (`table(title, borders)`, `addColumn(t, header, align, overflow)`, `addRow(t, cells)`) gives its lines with `toText(t, width)` (`width: Option[Integer] := None`, `None` as wide as it needs): the title centred, columns `Align.Left` or `Right` as wide as their widest cell, the wide ones sharing what `width` leaves and their cells wrapped (`Overflow.Wrap`) or cut with `…` (`Cut`), `Borders` `Box`, `Rounded`, `Ascii` or `Spaces` (none); `wrap(s, width)` and `cut(s, width)` by columns. `progress(stream, perSecond)` gives a `ref Progress` that owns the bottom lines of a terminal: `addTask(p, description, total, bytes)` (`total: Option[Integer] := None`, `None` unknown) gives an id, `advance(p, id, amount)`, `setTotal`, `setDescription`, `removeTask(p, id, keep)`; each bar line has the description, the bar, the count (`12.4/80.0 MB`, decimal units), the rate and the time left (from a rate averaged with weights decaying by time, 0.1 after 15 s), redrawn at most `perSecond` times a second (`refresh`, and `source(p)` for `Sources::wait`, draw a change the throttle held back); `render(p, now)` gives the bar lines as text. `log(p, level, message)` (`Level` `Debug`, `Info`, `Warning`, `Error`; `logLine(time, level, message, color)` is the layout), `printLine` and `printTable` write above the bars: clear them, write, draw them again, in one write. When the stream isn't a terminal (or `TERM` is `dumb`): no bars or cursor movement, only the lines; colours only when `colorEnabled`. `formatBytes`, `formatCount`, `formatRate`, `formatDuration` (`m:ss`, `h:mm:ss`). `Progress` is a resource record (§11.1) that clears its bars and shows the cursor again |
-| `prompts` | `Prompts`: questions in a terminal, written in Pasthon on `Terminal` and `Unicode`: `ask(question, default, check): Option[String]` (a line edited as readline edits one, by grapheme cluster; `check: function(String): Result[Done, String]` refuses an answer with why), `askSecret(question, check)` (not shown), `choose(question, options, disabled): Option[Integer]` (arrows and Enter, typing filters; `disabled: Map[Integer, String]` maps an option that can't be chosen to why, shown dim on its line), `chooseSeveral(question, options, ticked, disabled): Option[List[Integer]]` (Space ticks, a filter, a long list scrolls; `ticked` the indexes ticked at the start, a disabled option keeps its tick), `confirm(question, default: Option[Boolean]): Option[Boolean]`. `None` on Ctrl-C, Escape, or the end of the input; the terminal is put back on every way out. Drawn on standard error; off a terminal each reads a line, so a script can answer (an option's text or number, several separated by commas, an empty line keeping those ticked at the start and `none` unticking them, a disabled option refused with its reason; `y`/`n`). Step by step, to wait on other things too: `asking`, `askingSecret`, `choosing`, `choosingSeveral`, `confirming` give a `ref Prompt`, with `source(p)` for `wait`, `step(p)` (takes the keys that came, redraws), `finished(p)`, and `answer`, `choice`, `choices`, `confirmed` |
-| `qrcode` | `QrCode`: QR codes by ISO/IEC 18004, written in Pasthon, with no C library, so on every target: `encode(text, level)` and `encode(bytes, level)` (`Level` `L`, `M`, `Q`, `H`) give `Result[Code, String]`, the smallest version (1 to 40) that holds the data; a text's UTF-8 is split into numeric, alphanumeric and byte segments, whichever take the fewest bits, and bytes are one byte segment (no Kanji mode, ECI or Micro QR). The mask is the one of the 8 with the fewest penalty points, the dark share taken unrounded. A `Code` has its `version`, `width` and `modules[y][x]` (`true` is dark). An `Err` for no data or data too large for any version. `toText(code, invert := false)` draws it for a terminal in Unicode half blocks, two module rows per line, with the quiet zone of 4 modules; the characters are the light modules (for light text on a dark background), or with `invert` the dark ones. Nothing reads QR codes |
-| `libarchive` | `LibArchive`: archives on libarchive (`libarchive.so.13`). Reading zip, tar (plain, gzip, bzip2, xz), 7z and more from a file or memory (`openArchive`, `openArchiveBytes`, then `try for e in entries(r) do` or `nextEntry`, or `readArchive`), each `ArchiveEntry` with `path`, `kind`, `size`, `mtime`, `mode`, `link` and `data`, with an optional largest entry size (`maxSize: Option[Integer] := None`). Writing zip, tar, tar.gz/bz2/xz and 7z to a file or memory (`createArchive`, `createArchiveBytes`, `addFile`, `addDirectory`, `addSymlink`, `close`, `bytes`, or `writeArchive`/`archiveBytes` from a `Map[String, List[Byte]]`). `Reader` and `Writer` are resource records (§11.1) |
-| `sqlite` | `Sqlite`: embedded SQL databases on SQLite (`libsqlite3.so.0`; on Windows `winsqlite3.dll`, Windows 10's own): `openDatabase(path, mode)` (a file; `OpenMode` `ReadOnly`, `ReadWrite`, `Create`; a file named `:memory:` is written `./:memory:`, as SQLite takes that name alone for a database in memory) and `openMemoryDatabase()` (a new one in memory, gone when it is closed) give `Result[ref Database, String]`, whose `path` is the file (`None` in memory); `executeScript(db, script)` runs several statements without parameters (a schema, `PRAGMA`s), `execute(db, sql, parameters)` one statement and gives the rows it changed, `query` its rows and `queryRow` the first; parameters are bound to the `?`s in order as `SqlValue` = `SqlNull \| SqlInteger \| SqlReal \| SqlText \| SqlBlob`, never pasted into the SQL. `prepare(db, sql)` keeps a `Statement` to run again (`execute`, `query`, or `bind` then `step`). A `Row` has its `columns` and `values`, read with `row[i]` or `row["name"]` and `is` (`if row["name"] is SqlText(name) then`), `isNull`. `begin(db, mode)` gives a `Transaction` (`Deferred`, `Immediate`, `Exclusive`) that `commit` or `rollback` ends, rolled back if it goes uncommitted; `inTransaction`, `lastInsertRowid`, `changes`. Errors are SQLite's message. `Database`, `Statement` and `Transaction` are resource records (§11.1) |
-| `csv` | `Csv`: RFC 4180 with a chosen separator and quote: a pull reader, `reader(text, separator, quote)`, for `try for fields in reader(text) do` or `next(var r): Result[Option[List[String]], String]`, and `parse` for all records (CRLF, LF or CR line ends; empty lines skipped; errors give line and column); a writer that quotes only where needed: `formatField`, `formatRecord`, `toString(records, separator, quote, lineEnd := "\r\n")`. Written in Pasthon |
-| `toml` | `Toml`: TOML 1.0 into `TomlValue = TomlString \| TomlInteger \| TomlFloat \| TomlBoolean \| TomlDateTime \| TomlLocalDateTime \| TomlLocalDate \| TomlLocalTime \| TomlArray \| TomlTable` (a table keeps its `Member`s in order; dates and times are `Time`'s values), `parse(s): Result[TomlValue, String]` (duplicate keys and redefined tables are errors; nesting at most 512 deep; errors give line and column), readers that never fail: those of `Json`, `field`, `string`, `integer`, `real` (a float or an integer), `boolean` and `items`, also on an `Option[TomlValue]`, and `t.lookup("a.b")`, `members`, `keys` (`is` reads a date or a time: `if v is TomlLocalDate(d) then`); a writer, `toString(t)`, `toInlineString`, `quote`. Written in Pasthon on `Time` |
-| `ecmascript` | `EcmaScriptNumbers`: ECMAScript's (JavaScript's) own rules for numbers, after ECMA-262, for programs ported from JavaScript that must give the same answers: `parseFloat(s)` (the decimal number that starts `s`, after white space; `NaN` if none), `parseInt(s, radix := 0)` (the integer that starts `s`; radix 0 is 10, or 16 after `0x`), `number(s)` (`Number(s)`: the whole text, white space around it allowed, `""` is 0, `0x`/`0o`/`0b`; else `NaN`), `numberToString(x)` (Number::toString: `1`, `2.5`, `1e+21`, `1.5e-7`) and `toFixed(x, digits)` (rounds the value the `Real` holds: `toFixed(2.675, digits: 2)` is `2.67`, where `{2.675:0:2}` is `2.68`), `mathRound(x)` (`Math.round`: a half toward +∞, `mathRound(-2.5)` is -2). `EcmaScriptStrings`: `stringReplace(s, target, replacement)` (`String.prototype.replace` with a string target: the first occurrence, with `$$`, `$&`, `` $` `` and `$'`), `encodeUriComponent` and `encodeUri`, `compareCodeUnits(a, b)` (UTF-16 order, as JavaScript's default sort). Written in Pasthon |
-| `gexiv2` | `Gexiv2`: what a photo says about itself, on gexiv2 over Exiv2 (`libgexiv2.so.2`), from JPEG, PNG, HEIC, TIFF, WebP and raw formats: `openPhoto(path)` and `openPhotoBytes(bytes)` (`Result[ref Photo, String]`), `tag(p, key)` for any Exif, IPTC or XMP tag by its Exiv2 key, and `latitude`, `longitude` (signed decimal degrees), `takenAt` (`LocalDateTime`, the camera's clock), `direction` (degrees from north) and `orientation` (Exif's 1 to 8), each `None` when the photo hasn't it |
-| `gumbo` | `Gumbo`: HTML read by gumbo (`libgumbo.so.2`) as the HTML Standard reads it, errors included: `parse(html)` gives `Node`s (`Element(tag, attributes, children)`, `Text`), tags and attribute names in lower case, "" for a tag gumbo doesn't know. `toPango(html)` or `toPango(nodes)` gives Pango markup that is safe to show in `Gtk::markupLabel`: text escaped, links to http, https and mailto, bold, italics, code, struck and underlined text, line breaks, paragraphs, headings and lists kept; scripts, styles, forms and attributes dropped, other elements by their text. |
-| `libxml2` | `LibXml2`: XML and HTML that break the rules, read by libxml2 (`libxml2.so.2`) as Beautiful Soup reads them through lxml, into `Xml`'s `Document` (so code reads both alike): `readXml(text)` in libxml2's recover mode, which reads on after an error, and `readHtml(text)` with its HTML parser (implied `html`, `head` and `body`, unclosed elements, attributes without quotes, HTML's entities; names in lower case; script and style as text; a text without elements an empty `html`). Each gives a `Soup`: the `document` and the `issues` libxml2 reported (`Issue`: `line`, `column`, `severity` `Warning`, `Error` or `Fatal`, `message`; `describe(i)`). A control character XML doesn't allow is left out first, and reported; entities a DTD declares are expanded up to ten times the text's size, external ones not read. `readXml` is an `Err` only without a root element. `findAll(e or doc, local, where)` and `findFirst` find elements at any depth by name ("" any) and attribute values; `Xml`'s `textContent` gives their text. Unlike `Gumbo`, which reads HTML as the HTML Standard and browsers do into a tree of its own, this reads as libxml2 does, XML too, and reports what was wrong. libxml2's tree is freed as soon as it is read |
-| `icu` | `Icu`: how a locale (a BCP 47 tag) writes numbers, dates and times, by ICU 74 (`libicui18n.so.74`) and its CLDR data, after JavaScript's `Intl`: `formatNumber(locale, x, minFractionDigits, maxFractionDigits, grouping, maxSignificantDigits)`, `formatInteger`, `parseNumber(locale, text): Result[Real, String]`; `pluralCategory(locale, x)` (`zero` … `other`); `formatDate(locale, instant, zone, skeleton)` and `formatDate(locale, date, skeleton)` with the fields of a TR 35 skeleton (`yMMMd`, `EEEE`) in the locale's order; `formatRelative(locale, value, timeUnit, numeric, style)` (`3 days ago`, `yesterday`); `languageName(locale, code)`; `locale(tag)`, a tag's parts canonical by TR 35 as `Intl.Locale` has them (`Locale`: `language`, `script`, `region`, `variants`, `baseName`; CLDR's aliases replaced, `cnr` is `sr-ME`), `None` for what isn't a tag; `maximize(locale)` and `maximize(l: Locale)` (likely subtags: `sr` is `sr-Cyrl-RS`). |
-| `snippets` | `Snippets`: snippet tests, each a text file holding its input and the output expected from it: an optional description between `>>>` and `<<<` lines, the input (parts separated by `===` lines), a `^^^` line, the expectations (separated by `~~~` lines) and a closing `vvv` line, the markers changeable in a `SnippetFormat`. `runSnippets(directory, run, filter := "", extension := ".txt")` runs each file below the directory through `run(name, input): Result[String, String]` and prints `N passed, M failed` (a `Tally`), with the lines around the first difference of each failure; a file without expectations, or every file with REGENERATE_EXPECTATIONS set, gets the actual output written into it and fails once, for review. `parseSnippet`, `toString`, `inputParts`, `joinExpectations`, `endLine`, `snippetFiles`, `runSnippetFile` and `printDifference` are the steps. After the Java library snippets-test-junit5. Written in Pasthon |
-| `md4c` | `Md4c`: Markdown as a tree, read by md4c (`libmd4c.so.0`, CommonMark 0.30): `parse(text, flavor := Flavor.CommonMark)` gives the `Block`s (`Paragraph`, `Heading`, `CodeBlock`, `HtmlBlock`, `BlockQuote`, `ListBlock` of `ListItem`s, `ThematicBreak`, `Table`) of `Inline`s (`Text`, `CodeSpan`, `Emphasis`, `Strong`, `Strikethrough`, `Link`, `Image`, `Html`, `HardBreak`, `SoftBreak`); `Flavor.GitHub` adds tables, strikethrough, task lists and links without `<>`. Entities are decoded by HTML's list of them (`HtmlEntities`, written by tools/HtmlEntities.pst from WHATWG's), `decodeEntity`. `toPango(blocks)` gives Pango markup for `Gtk::markupLabel`, with links clickable; `toPlainText(inlines)`. |
-| `cairo` | `Cairo`: drawing into an image in memory, on cairo (`libcairo.so.2`): a `Surface` from `surface(width, height, scale)` or `sprite`, colors as `$RRGGBB` integers, paths (`moveTo`, `lineTo`, `curveTo`, `rectangle`, `circle`, `roundedRect`), `stroke`, `fill`, `clip`, line and dash settings, `translate`, `scale`, `rotate`, text (`setFont`, `textWidth`, `fontExtents` (`ascent`, `descent`, `height`), `drawText`, `drawHaloText`; `textPath` adds the letters' outlines to the path, and `textAlongPath(s, xs, ys, text, startOffset, dy)` along a line, as SVG's `<textPath>`, leaving out letters whose middle is off the line), `Image`s (`image`, `drawImage`, `drawImagePart`, `drawSurface`), `paint` (the whole surface), `writePng` (`Result`), `pixel(s, x, y)` to read a color back, and hit tests on the current path: `inFill(s, x, y)` (by the fill rule; a point on the path counts as inside), `inStroke(s, x, y)` (at the current line width, caps, joins and dashes), `fillExtents` and `strokeExtents` (an `Extents`: `left`, `top`, `right`, `bottom`). `Surface` and `Image` are resource records (§11.1), held as `ref Surface` and `ref Image`. For units that hand cairo to C, such as `Gtk`, unsafe: `retainHandle`/`releaseHandle` (a surface's own reference, for C to keep), `paintHandle(cr, handle)` and `fillFrom(image, setSource)`. SVG drawings (`loadDrawing`, `drawDrawing(s, d, x, y, w, h, rgb: Option[Integer] := None, alpha)`) through `Rsvg`, librsvg's C functions (`librsvg-2.so.2`) |
-| `glib` | GLib's C functions for the libraries on it (`Gtk`, `Cairo`, `GeoClue`, `LibSecret`), raw: `Glib` (`libglib-2.0.so.0`, with `errorMessage` to read and free a `GError`), `GObject` and `Gio`. `Collation`, on GLib: `collate(a, b)` compares texts as the locale sorts them and `natural` with runs of digits by value (both an `Order`), `useLocale` takes the collation from the environment |
-| `gtk3` | `Gtk`: a user interface on GTK 3 (`libgtk-3.so.0`, with `GdkPixbuf` and `Gdk` for its other libraries, and `glib`'s units), using `Cairo`: `ui` (`Result`), `window`, containers (`column`, `row`, `scroller(ui, width, height: Option[Integer] := None, fixedWidth)`, `put`; a `board` holds each widget at a place and size of its own, `place(ui, board, child, bounds)` and `setBounds(ui, widget, bounds)` with a `Bounds`, and they stay there when the window grows), widgets named by number (`button`, `toggle`, `label`, `entry`, `checkBox`, `combo`, `choice`, `listBox`, `textArea`, `canvas`, ...), their texts and states, `present(ui, widget, surface)` to show a `Surface`, `poll(ui)` for the `Event`s (it never waits) and `source(ui)` for `Sources::wait` (GLib's main context: the display, its timers and idle work), dialogs, images (`decodeImage(bytes)`, `loadImage(path)`), a `split` of two widgets with a handle between them (`position`, `setPosition`; dragging it gives `Change` with the position as `index`, a double click on it `DoubleClick`), keys typed in an entry as its `Key` events (`entryKeys`) and keys kept out of it (`blockKeys(ui, widget, keys)`, `AllKeys`), a key event's `keycode`, `baseKey` (the key on the first layout), `meta` and `super`, `Opened` and `Closed` of a drop-down's list (`isOpen`) and `Closed` of a menu, `Cancel` for Escape in a `combo` (in its entry, or in its open list after its `Closed`, as in a `choice`'s) or a `completingEntry`, an `overlay(ui, window)` canvas over the whole window that takes the input but in its hole (`setHole(ui, overlay, hole: Option[Bounds])`), `bounds(ui, widget, window)` (where a widget is in a window, a menu too, as `Bounds`), `scrollIntoView`, `dialogWindow(ui, parent, title, width, height)` (modal, Escape giving its `Quit`), `radios(ui, options, selected, vertical := true)` (choosing gives `Commit` with its `index`; `selected`, `setSelected` for them and a `choice`), `iconToggle(ui, icon, tooltip)`, `isActive`, `setMixed` (a toggle or check box neither on nor off), `setBackground(ui, widget, color: Option[Integer])`, `setTint(ui, widget, color: Option[Integer])` (a translucent $RRGGBBAA laid over the theme's background), `calendar(ui, date)` (`Change` when the user picks a day, also one of the month before or after, `Browse` when the user only moves to another month or year, `Commit` on a double click; `calendarDate`, `setCalendarDate`), `animation(ui, path)` (a GIF moving), `FileFilter`s in `openDialog` and `saveDialog` (an `Option[Path]`, `None` if the user cancels), `Highlight` events of a `choice`'s open list, `rowPointer(ui, column)` (pointer events of a column with the row under the pointer as `index`, for dragging rows; `simulatePointer`), `scrollEvents(ui, scroller, block := false)` (`Scroll` events of a scroller, and with `block` the wheel doesn't move it), `setMaxLength(ui, widget, count)` (the most characters an entry or text area takes), `textArea(ui, text, placeholder := "")` (the placeholder shown dim while the area is empty and doesn't have the focus; `setPlaceholder` changes it, as an entry's), `hasSelectedText(ui, window)` (the focus is an entry, text area or selectable label with a selection), a `completingEntry` whose list of suggestions the program fills (`setSuggestions(ui, widget, options, complete := true)`, inline completion of what was typed, arrow keys and the pointer giving `Highlight` events, Enter, Tab or a click choosing one as a `Commit` with its `index`, Escape closing it and giving a `Cancel`; `highlighted`, `suggestionsOpen`), labels of Pango markup with links (`markupLabel(ui, markup, openLinks := true)`, `setMarkup`, `markupEscape`; markup GTK can't read shows as plain text; with `openLinks` false a link is a `Link` event with its address in `text`), `snapshot` of an offscreen window, `destroy(ui, widget)` (a window or any other widget, with the widgets in it and in its popovers; as after `clear(ui, container)` their numbers are gone: a call with one panics, and their events `poll` hasn't given are dropped; a window's close button gives only a `Quit`), and `simulate...` routines for tests. Touch: an `Event`'s `pointerType` (`Mouse`, `Touch`, `Pen`) and `pointerId` (1 the mouse, 2 a pen, from 3 on one per touch while it lasts, as the DOM's); a canvas gives each touch as `MouseDown`, `MouseMove`, `MouseUp` or `MouseCancel` of its own `pointerId` (not GTK's emulated mouse events), and its `LongPress` and `Pinch` gestures as well; `acceptFileDrops` gives `FileDrop` events with the paths in `files` (`List[Path]`); `colorButton`, `badgeLabel` and list rows' `badges` (colours `$RRGGBB`) and `tooltip`, `themeIcon`, `copyText`, `setOpacity`, `setRightToLeft`, `setHovered` (GTK's PRELIGHT state), `setTitle` of a window, `spinner` and `setSpinning`, `iconLink(ui, icon, uri, tooltip)` (a link shown as a theme icon), `imageLink(ui, path, size, uri, tooltip)` (as the picture in a file; empty if it can't be read). Keys: a canvas with the focus gives `Key` and `KeyUp`; `windowKeys(ui, window)` makes the window give them too for the keys its focus widget leaves alone, none while a text field has the focus; `dropFocus(ui, window)`. It holds no C memory of its own: callbacks find their hook through `C::handle`. |
-| `geos` | `Geos`: polygon operations on GEOS (`libgeos_c.so.1`): `union` of a geometry's parts, `difference(a, b)` and the planar `area`, each on WKT text (`Result`, with invalid input made valid first), and `toWkt(polygons)` and `parseWkt(text)` (`Result`) between WKT and `Polygon`s, rings of `Coordinate`s. Each call has a GEOS context of its own |
-| `oauth2` | `OAuth2`: OAuth 2.0 access tokens for desktop programs and services, written in Pasthon on `Curl`, `Net`, `Hashes` and `Random`. It makes the requests' forms and reads the answers, and the program sends them (`post(net, endpoint, form)`), so it keeps waiting on all its sources. Signing in from a desktop program (RFC 8252): `pkce()` (RFC 7636, S256), `authorizeUrl`, a `listenLoopback(port)` listener for the redirect (`redirectUri`, `source`, `poll(lb, state): Result[Option[String], String]` answering the browser and checking the state: the code, the server's error, or `None` while neither came), `codeForm`. The device flow (RFC 8628): `deviceForm`, `parseDeviceCode`, `deviceTokenForm`, `parseDevicePoll` (`Pending`, `SlowDown`, `Granted`). Client credentials: `clientCredentialsForm`. A `Token` from `parseToken(body, now)` (access and refresh token, type, scope, `expiresAt`), `authorization(t)` for the header, `needsRefresh(t, now)` (within a minute) and `refreshForm`; `toString` leaves its secrets out. Discovery (RFC 8414): `discoveryUrl(issuer)`, `parseProvider(body, issuer)` (endpoints, the issuer checked) |
-| `pasthonsource` | `PasthonSource`: for programs that write Pasthon source, such as `tools/Reflect`, `tools/UnicodeTables` and `tools/HtmlEntities`, which are written on it. `literal(s)` writes a string literal with every escape of §2.7 (control characters and U+2028, U+2029 as `\u{...}`); `wrap(entries, indent, width)` gives entries as lines wrapped to a width, `textBlock(entries, indent, width)` as a text block (§2.8), and `docComment(text, indent, width)` a comment in braces, its paragraphs wrapped; `generatedHeader(unitName, tool, sources, doc)` starts a generated unit with `generated` (§5.3), `unit` and a doc comment naming the tool and its sources. Names: `isKeyword` (§2.6), `isIdentifier` (§2.5), `lowerCamel` and `upperCamel` (`max_zoom` as `maxZoom`); source text: `parseTypeName` (a `TypeName` and its `args`, back with `toString`) and `commaSeparated`. The compiler runs as a process, `compilerPath()` (`$PST`, else `pst` on the `PATH`) or a tool's `--pst PATH` (`generatorOptions(args)`, with `--check`): `writeSource(file, text, compiler, check)` formats the text through `pst fmt` (a first line `generated` kept out of its way) and writes the file where it differs, or with `check` only says whether it does (`Result[Boolean, String]`); `readDeclarations(file, compiler)` reads what `pst index` (§15.5) says the file declares into `UnitDeclarations`: `TypeDeclaration`s (`TypeKind`, type parameters, `FieldDeclaration`s with type, doc and default, enum members and their `MemberDeclaration`s with doc, directives and, of an enum with fields, each field's value, union variants) and `RoutineDeclaration`s (`ParameterDeclaration`s, result), each with its doc, `DirectiveUse`s, line and whether it is exported (a routine also whether it is unsafe, an operator or external, a parameter `var` or `const`, a record `const`), all read from the index's fields, not from the source. Written in Pasthon |
-| `libsecret` | `LibSecret`: passwords and tokens in the desktop's keyring through libsecret (`libsecret-1.so.0`): `store`, `lookup` and `clear`, each by a schema name and one attribute; without a keyring `store` and `clear` fail and `lookup` finds nothing |
+| formats | `json`, `xml`, `toml`, `csv`, `md4c` (Markdown), `gumbo` and `libxml2` (HTML), `zlib`, `libarchive`, `qrcode`, `mvt` (map tiles) |
+| the network | `curl`, `oauth2` |
+| data | `sqlite` |
+| text | `pcre2` (regular expressions), `icu` (languages and their rules) |
+| a terminal | `display`, `prompts` |
+| a window | `gtk3`, `cairo`, `glib`, `geoclue`, `libsecret` |
+| the rest | `gexiv2` (photos), `geos` (polygons), `ecmascript` (the rules of JavaScript), `snippets` (tests), `pasthonsource` (writing Pasthon) |
 
-A library that wraps a C library is named after it, its directory and its units (`Pcre2`, `LibXml2`); one written in Pasthon after what it does (`QrCode`, `Csv`). A program that uses one needs that C
-library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
+**Details**
+
+- They are ordinary Pasthon, without `external "pst"`, in `lib/NAME/` in the repository, and
+  installed as `lib/` next to `units/`.
+- `uses X` looks for `lib/*/X.pst` (or its platform file, §3.5) after the standard units and
+  the directory of the program, so an `X.pst` of the program goes before that of a library. A
+  library's `X.pst` with the name of a standard unit is never found, and a unit of the library
+  that uses it is `E0114` (§3.5). A library can use the other units in its directory, and the
+  other libraries.
+- A library that wraps a C library is named after it, its directory and its units (`Pcre2`,
+  `LibXml2`). One written in Pasthon is named after what it does (`QrCode`, `Csv`).
+- A program that uses one of the first kind needs the C library installed: it becomes a
+  `DT_NEEDED` entry of the executable (§10.1).
+- As in the standard units, the name of a file or directory is a `Path`, and one that can be
+  left out an `Option[Path] := None`. A name inside a file, as in an archive, is a `String`.
+
+**`json`**: `Json` has JSON as a tree, and `JsonCodec` reads it into your own types
+(`Reflect`).
+
+- `parse(s)` gives a `JsonValue`, which is a `JsonNull`, `JsonBoolean`, `JsonNumber`,
+  `JsonString`, `JsonArray` or `JsonObject`. `v.toString()` is the text on one line.
+- Reading it never fails: `v.field(key)`, `v.string()`, `v.integer()`, `v.real()` and
+  `v.boolean()` give an `Option`, which is `None` if the value is of another kind, and
+  `v.items()` a list, which is then empty. An `Option[JsonValue]` has them too, so that they
+  can follow each other. To tell a missing value from one of another kind there is `is`:
+  `if v is JsonString(s) then`. `v.isNull()` is there too.
+- `number(x)` makes a `JsonNumber`, and `s.quote()` a text with quotes and escapes.
+- It follows RFC 8259, up to 512 levels deep. An object keeps the order of its `Member`s and a
+  number its text. Errors have the byte offset.
+- `JsonCodec::decode(text, with: decodeT[ref JsonCodec::Decoder], skipUnknown := false)` reads
+  without a tree in between, and `JsonCodec::encode(x, with: encodeT[ref JsonCodec::Encoder])`
+  writes on one line.
+  - A record is an object, `None` is `null` or left out, an enum member its name, and a union
+    an object with the name of the variant as its one key. `jsonKey[R, F](field, key)` gives a
+    field another key.
+  - A key that the record doesn't have is an error, unless `skipUnknown` is true, as the
+    answers of a web service need.
+  - A list at the top is read with `with: (d) => d.decodeList(decodeT[ref
+    JsonCodec::Decoder])`.
+
+**`xml`**: `Xml` has XML 1.0 with namespaces, as a tree or one thing at a time, and `XmlCodec`
+reads it into your own types.
+
+```pascal
+let doc := try parse("<a><b id='1'>hi</b></a>")
+for b in doc.root.elements("b") do
+    writeln("{b.attribute("id").getOr("")}: {b.textContent()}")
+```
+
+- A `Document` has a `root: Element`, whose `children` are `Node`s: `Element`, `Text`,
+  `Comment` or `Instruction`. `e.elements()` are the elements in it,
+  `e.elements(local, uri := "*")` those with a name, and `e.child(local)` the first of them.
+  `e.attribute(local)` and `e.textContent()` give text.
+- `d.toString(indent := "")` writes it. An indent is only used in elements that hold no text.
+  `writer()` writes as it goes, with `writeStart`, `writeAttribute`, `writeText`, `writeCData`,
+  `writeComment`, `writeEnd` and `text`.
+- `reader(text)` with `r.next()` gives an `Event` at a time: `StartTag`, `EndTag`, `Text`,
+  `Comment`, `Instruction`, `Doctype` or `EndOfDocument`. `<a/>` gives a start and an end. A
+  name is a `QName`, with `prefix`, `local` and `uri`. In texts references are replaced, and
+  line ends are `\n`; a CDATA section is a `Text` with `cdata`.
+- Elements go up to 512 levels deep, and errors have the line and column. Only the five
+  entities of XML itself and references to characters are read: a DTD is kept as text, and an
+  entity of it is an error where it is used.
+- `XmlCodec::decode` and `XmlCodec::encode` are as those of `JsonCodec`. A record is an element
+  with the name of its type or field, and its fields are elements in it, or attributes by
+  `xmlAttribute[R, F](field)`. A list is its element repeated, and `None` a field that is
+  missing. `xmlName[R, F](field, name)` gives another name.
+
+**`toml`**: `Toml` has TOML 1.0. `parse(s)` gives a `TomlValue`, which is a `TomlString`,
+`TomlInteger`, `TomlFloat`, `TomlBoolean`, `TomlDateTime`, `TomlLocalDateTime`,
+`TomlLocalDate`, `TomlLocalTime`, `TomlArray` or `TomlTable`, with the dates and times of
+`Time`.
+
+- It is read as JSON is: `t.field(key)`, `string`, `integer`, `real` (of a float or an
+  integer), `boolean` and `items`, also on an `Option`; and `t.lookup("a.b")`, `t.members()`
+  and `t.keys()`. `is` reads a date: `if v is TomlLocalDate(d) then`.
+- `t.toString()`, `t.toInlineString()` and `s.quote()` write it.
+- A key that is there twice and a table that is defined again are errors. Tables and arrays go
+  up to 512 levels deep, a table keeps its order, and errors have the line and column.
+
+**`csv`**: `Csv` has tables in text, by RFC 4180, with a separator and quote of your choice.
+
+```pascal
+try for fields in reader(text, separator: ';') do
+    writeln(fields[0])
+```
+
+- `reader(text)` gives a record at a time, and `parse(text)` all of them, as
+  `List[List[String]]`. A line can end in CRLF, LF or CR, and empty lines are skipped. Errors
+  have the line and column.
+- `records.toString(lineEnd := "\r\n")`, `fields.formatRecord()` and `s.formatField()` write
+  it, with quotes only where they are needed.
+
+**`zlib`**: `Zlib` compresses by deflate (RFC 1951), in Pasthon, so on every system.
+
+- `data.compress(level := 6, format := Format.Zlib)` and
+  `data.decompress(format := ..., maxSize: None)` do so at once. The level is from 0, not
+  compressed, to 9. The `Format` is `Zlib`, `Gzip` or `Raw`, or `Detect` to read one of the
+  first two. With `maxSize` a small file that becomes huge (a "zip bomb") is an `Err`.
+- `readGzip(path)` and `writeGzip(path, data)` are for a whole file, and `openGzip(path)` with
+  `read`, and `createGzip(path)` with `write` and `close`, for one in parts. A `GzWriter` is a
+  resource record (§11.1), which ends and closes its file if that wasn't done.
+- `deflating(target)` is an `OutStream` that writes compressed to another one, which is
+  `d.target`; `d.finish()` ends it. `inflating(source)` is an `InStream` that gives what it
+  reads from another one decompressed. Each piece of 64 KB is decompressed whole. `deflater()`
+  and `inflater()`, with `update` and `finish`, do it for parts that you bring yourself.
+- It decodes with tables, and finds repeats with hash chains (RFC 1951 §4), lazily from level 4
+  up. Each block is written as it is, with the fixed codes or with its own, whichever is
+  smallest. For 50 MB it took 3 to 3.5 times as long as the zlib in C (#206).
+
+**`curl`**: `Curl` has HTTP and HTTPS, and WebSockets, on libcurl (`libcurl.so.4`, 7.87 or
+later).
+
+```pascal
+let r := fetch(Request(url: "https://example.org", timeoutMs: Some(5000)))
+if r.error = "" then
+    writeln("{r.status} {r.text()}")
+```
+
+- `fetch(r)` sends one request and waits for it. `startTransfers()` gives a `ref Transfers`,
+  whose requests go on beside the program, together with what else it does:
+  ```pascal
+  let net := startTransfers("my program")
+  let id := net.send(Request(url: url, outputFile: Some(file)))
+  while net.activeCount() > 0 do
+      _ := wait([net.source()])
+      for r in net.poll() do
+          writeln("{r.id}: {r.status}")
+  ```
+- A `Request` has the options of libcurl as its fields, with their names and defaults:
+  `method`, `url`, `httpHeader`, `followLocation`, `timeoutMs`, `userName`, `caInfo`, `proxy`,
+  `resolve` and so on, with constants as `AuthBasic` and `TlsV12`. `net.get(url)` is for a
+  plain download, which follows redirects and has time-outs. An option that the installed
+  libcurl lacks ends the request with the code of curl; `features()` says what it has.
+- The body to send is in `postFields`, in a file (`uploadFile`), a form (`mimePost`, a list of
+  `MimePart`s), or comes from the program (`uploadPieces`, then `net.feed(id, bytes, last)`).
+  That of the answer is kept, or written to `outputFile`, or taken as it comes (`outputPieces`,
+  then `net.take(id)`, or `net.take(id, var into)` with an `OutStream`).
+- `net.poll()` gives each `Response` that is complete: `id`, the `code` and `error` of curl (0
+  and "" if it worked), `status`, `headers`, `body`, and what curl knows of it by the names of
+  its `CURLINFO_*`: `effectiveUrl`, `redirectCount`, `primaryIp`, `totalTime` (in
+  microseconds), `sizeDownload`, `httpVersion`, `certInfo` and more. `r.header(name)` finds one
+  without regard to case, `r.text()` is the body as text, and `r.saveTo(path)` writes it to a
+  file.
+- `net.cancel(id)`, `net.pause(id, paused: true)` (an `Err` if there is no such request),
+  `net.progress(id)` and `net.activeCount()` are about the requests that are under way.
+- `startTransfers` takes the name of the program (`agent`), `maxBytes`, `maxHostConnections`,
+  `maxTotalConnections`, `multiplex` and `cookies`. With `cookies` the requests share their
+  cookies, which `net.cookieList()` and `net.setCookieList(line)` read and change.
+- A `ws://` or `wss://` address opens a WebSocket. `net.wsSend(id, text)`, or with `data` and
+  `flags`, sends a message, and `net.wsReceive(id)` gives those that came, as a `WsMessage`
+  with `data` and `flags` (`WsText`, `WsBinary`, `WsClose`, `WsPing`, `WsPong`). Its `Response`
+  comes when it ends.
+- A `Transfers` is a resource record (§11.1).
+
+**`oauth2`**: `OAuth2` gets access tokens by OAuth 2.0, for programs on the desktop and
+services. It makes the forms and reads the answers, and the program sends them, so that it can
+go on with other things.
+
+- To sign in with a browser (RFC 8252) there are `pkce()` (RFC 7636, S256),
+  `authorizeUrl(...)`, and `listenLoopback()`, which waits for the browser to come back:
+  `lb.redirectUri()`, `lb.source()` and `lb.poll(state)`, which answers the browser, checks the
+  state, and gives the code, the error of the server, or `None` while neither came. Then
+  `codeForm(...)`.
+- For a device without a browser (RFC 8628) there are `deviceForm`, `parseDeviceCode`,
+  `d.deviceTokenForm(clientId)` and `parseDevicePoll`, which gives `Pending`, `SlowDown` or
+  `Granted`. A service uses `clientCredentialsForm`.
+- `net.post(endpoint, form: f)` sends a form. `parseToken(body, now)` gives a `Token`, with the
+  access and the refresh token, the type, the scope and `expiresAt`. `t.authorization()` is for
+  the header, `t.needsRefresh(now)` says whether it ends within a minute, and
+  `t.refreshForm(clientId)` asks for a new one. As text it leaves out its secrets.
+- `discoveryUrl(issuer)` and `parseProvider(body, issuer: i)` find the addresses of a server
+  (RFC 8414), and check who it says it is.
+
+**`sqlite`**: `Sqlite` has SQL databases in a file, on SQLite (`libsqlite3.so.0`; on Windows
+its own `winsqlite3.dll`).
+
+```pascal
+let db := try openDatabase(path("music.db"))
+try db.executeScript("CREATE TABLE IF NOT EXISTS song (name TEXT, year INTEGER)")
+_ := try db.execute("INSERT INTO song VALUES (?, ?)", [SqlText("Roxanne"), SqlInteger(1978)])
+for row in try db.query("SELECT name FROM song WHERE year < ?", [SqlInteger(1980)]) do
+    if row["name"] is SqlText(name) then
+        writeln(name)
+```
+
+- `openDatabase(path, mode)` opens a file, as `ReadOnly`, `ReadWrite` or `Create`, and
+  `openMemoryDatabase()` a new database in memory, which is gone when it is closed. (SQLite
+  takes the name `:memory:` for that too, so a file that is called so is written `./:memory:`.)
+  `db.path` is the file, `None` in memory.
+- `db.executeScript(script)` runs several statements without parameters,
+  `db.execute(sql, parameters)` one, and gives how many rows it changed,
+  `db.query(sql, parameters)` gives the rows, and `db.queryRow(sql, parameters)` the first.
+- Parameters take the place of the `?`s in order, as a `SqlValue`: `SqlNull`, `SqlInteger`,
+  `SqlReal`, `SqlText` or `SqlBlob`. They are never put in the text of the SQL.
+- `db.prepare(sql)` gives a `Statement` to run more than once, with `execute`, `query`, or
+  `bind` and then `step`.
+- A `Row` has `columns` and `values`, read as `row[i]` or `row["name"]`. `v.isNull()` is there
+  too.
+- `db.begin(mode)` starts a `Transaction` (`Deferred`, `Immediate` or `Exclusive`), which
+  `t.commit()` or `t.rollback()` ends. One that is dropped is rolled back.
+  `db.inTransaction()`, `db.lastInsertRowid()` and `db.changes()` ask for the state.
+- Errors are the messages of SQLite. `Database`, `Statement` and `Transaction` are resource
+  records (§11.1).
+
+**`pcre2`**: `Pcre2` has regular expressions, on PCRE2 (`libpcre2-8.so.0`), always in UTF-8.
+
+```pascal
+let number := try compile("(\\d+)-(\\d+)")
+if number.find(line) is Some(m) then
+    writeln(m.groupText(1))
+```
+
+- `compile(pattern, flags)` gives a `ref Regex`, or an error with its place in the pattern.
+  `r.matches(text)` is about the whole text, `r.find(text, start)` gives the first `Match` and
+  `r.findAll(text)` all.
+- `m.group(1)` and `m.group("name")` give the byte range of a group, and `m.groupText(...)` its
+  text.
+- `r.replace(text, replacement: t)` and `r.replaceAll(...)` put `t` in its place, in which `$1`
+  and `${name}` are groups and `$$` is a `$`. `r.split(text)` splits, and `s.escape()` makes a
+  pattern that fits `s` itself.
+- A `Regex` never changes, so a constant can hold one (§5.1). It is a resource record, and is
+  compiled to machine code where PCRE2 can.
+
+**`icu`**: `Icu` writes numbers, dates and times as they are written in a language, by ICU 74
+(`libicui18n.so.74`) and the data of CLDR, as the `Intl` of JavaScript does. The language is a
+BCP 47 tag: `formatNumber("nl", 1234.5)` is `1.234,5`.
+
+- `formatNumber(locale, x, minFractionDigits, maxFractionDigits, grouping,
+  maxSignificantDigits)`, `formatInteger(locale, n)` and `parseNumber(locale, text)` are about
+  numbers.
+- `formatDate(locale, date, skeleton: "yMMMd")`, or with an `instant` and a `zone`, puts the
+  fields that the skeleton (TR 35) names in the order of the language. `formatRelative(locale,
+  value, timeUnit, numeric, style)` gives `3 days ago` and `yesterday`.
+- `pluralCategory(locale, x)` is from `zero` to `other`, and `languageName(locale, code)` the
+  name of a language.
+- `locale(tag)` takes a tag apart as `Intl.Locale` does: a `Locale` has `language`, `script`,
+  `region`, `variants` and `baseName`, with the old names replaced (`cnr` is `sr-ME`). It is
+  `None` for what isn't a tag. `l.maximize()` adds what is most likely, for a tag or a
+  `Locale`: `sr` is `sr-Cyrl-RS`.
+
+**`display`**: `Display` has tables, progress bars and log lines in a terminal.
+
+```pascal
+var t := table(title: "Songs")
+t.addColumn("Name")
+t.addColumn("Year", align: Align.Right)
+t.addRow(["Roxanne", "1978"])
+for line in t.toText() do
+    writeln(line)
+```
+
+- `t.toText(width)` gives the lines of a table, `None` being as wide as it needs. The wide
+  columns share what there is. A cell that doesn't fit goes on in the next line
+  (`Overflow.Wrap`), or is cut off with `…` (`Cut`). The `Borders` are `Box`, `Rounded`,
+  `Ascii` or `Spaces`. `s.wrap(width)` and `s.cut(width)` do the same for a text.
+- `progress(stream, perSecond)` gives a `ref Progress`, which has the last lines of the
+  terminal. `p.addTask(description, total, bytes)` gives a number for a task, `None` being an
+  unknown total, and `p.advance(id, amount)`, `p.setTotal`, `p.setDescription` and
+  `p.removeTask(id, keep)` change it. A line has the description, the bar, the count, the speed
+  and the time left.
+  - It is drawn again at most `perSecond` times in a second. `p.refresh()`, and `p.source()`
+    for `wait` (`Sources`), draw what was held back. `p.render(now)` gives the lines as text.
+  - The speed is an average in which the last time weighs most: what was 15 seconds ago counts
+    for 0.1.
+- `p.log(level, message: m)` (`Debug`, `Info`, `Warning` or `Error`), `p.printLine(text)` and
+  `p.printTable(t)` write above the bars. `logLine(time, level, message, color)` is how such a
+  line looks.
+- If the stream isn't a terminal there are no bars, and no colours if not `colorEnabled`
+  (`Terminal`).
+- `n.formatBytes()`, `n.formatRate()` and `n.formatDuration()` give `12.4 MB`, `1.2 MB/s` and
+  `1:05`, and `formatCount(done, total)` both.
+- A `Progress` is a resource record (§11.1), which clears its bars and shows the cursor again.
+
+**`prompts`**: `Prompts` asks questions in a terminal.
+
+```pascal
+if ask("Your name?") is Some(name) and confirm("Sure, {name}?") is Some(sure) then
+    writeln(sure)
+```
+
+| Call | Gives |
+|---|---|
+| `ask(question, default, check)` | a line of text; `check` can refuse it, and says why |
+| `askSecret(question, check)` | the same, without showing it |
+| `choose(question, options, disabled)` | the number of an option, chosen with the arrows, or by typing a part of it |
+| `chooseSeveral(question, options, ticked, disabled)` | the numbers of those that are ticked, with Space |
+| `confirm(question, default)` | yes or no |
+
+- Each gives an `Option`, which is `None` after Ctrl-C, Escape, or the end of the input. The
+  terminal is always put back.
+- `disabled` gives the options that can't be chosen, with the reason, which is shown. `ticked`
+  has those that are ticked at the start.
+- They are drawn on standard error. Where the input isn't a terminal they read a line, so that
+  a script can answer: the text or the number of an option, several with commas, an empty line
+  for those that were ticked and `none` for none of them, `y` or `n`.
+- To wait for other things at the same time, `asking`, `askingSecret`, `choosing`,
+  `choosingSeveral` and `confirming` give a `ref Prompt`. `p.source()` is for `wait`
+  (`Sources`), `p.step()` takes the keys that came, `p.finished()` says whether it is done, and
+  `p.answer()`, `p.choice()`, `p.choices()` and `p.confirmed()` are what was answered.
+
+**`gtk3`**: `Gtk` makes windows, on GTK 3 (`libgtk-3.so.0`), and `Cairo` draws in them. Widgets
+are numbers, and what the user does comes as events:
+
+```pascal
+let app := try ui(offscreen: false)
+let win := app.window("Hello", width: 300, height: 100)
+let button := app.button("Press me")
+app.put(win, child: button)
+app.show(win)
+var running := true
+while running do
+    _ := wait([app.source()])
+    for e in app.poll() do
+        if e.kind = EventKind.Quit then
+            running := false
+        else if e.widget = button then
+            app.message(win, text: "Thank you")
+```
+
+| To | There are |
+|---|---|
+| put widgets together | `column`, `row`, `scroller`, `split`, `expander`, `board`, `overlay`, `put`, `clear`, `destroy` |
+| show | `label`, `markupLabel`, `badgeLabel`, `image`, `animation`, `spinner`, `separator`, `canvas` |
+| let the user choose | `button`, `iconButton`, `toggle`, `iconToggle`, `checkBox`, `radios`, `choice`, `combo`, `listBox`, `slider`, `calendar`, `colorButton`, `linkButton`, `iconLink`, `imageLink` |
+| let the user type | `entry`, `searchEntry`, `completingEntry`, `textArea` |
+| ask | `message`, `confirm`, `ask`, `askText`, `openDialog`, `saveDialog`, `dialogWindow`, `menu`, `popoverButton` |
+| change a widget | `setText`, `setMarkup`, `setActive` (`isActive`), `setSpinning`, `setVisible`, `setEnabled`, `setTooltip`, `setSize`, `setBackground`, `setTint`, `setOpacity`, `setMixed`, `setCursor`, ... |
+
+All are called on the `ref Ui`. The fine points:
+
+- *Events.* `ui.poll()` never waits, and `ui.source()` covers all that GLib waits for. The
+  close button of a window only gives a `Quit`. `ui.destroy(widget)` takes a widget away with
+  all in it, as `ui.clear(container)` does with its contents. Their numbers are gone then: a
+  call with one panics, and their events that weren't given yet are dropped.
+- *Places.* On a `board` each widget has a place and size of its own
+  (`ui.place(board, child, bounds)`, `ui.setBounds(widget, bounds)`), which stay when the
+  window grows. `ui.bounds(widget, window)` says where a widget, or a menu, is. A `split` has a
+  handle that can be dragged, which gives a `Change` with the position as `index`, or
+  `DoubleClick`; `position` and `setPosition` read and set it. `scroller` takes a `height` that
+  can be `None`, and `fixedWidth`. An `overlay` is a canvas over the whole window that takes
+  all input but in its hole (`setHole`).
+- *Drawing.* `ui.present(canvas, surface)` shows a `Surface` of `Cairo`. `decodeImage(data)`
+  and `loadImage(path)` read pictures.
+- *Choosing.* Of a `choice` and `radios`, a choice gives a `Commit` with its `index`
+  (`selected`, `setSelected`). The list of a `choice` or `combo` gives `Opened`, `Highlight`
+  and `Closed` (`isOpen`), and Escape in a `combo` or `completingEntry` gives `Cancel`, after
+  the `Closed` of an open list. The close of a menu gives `Closed` too. `setMixed` makes a
+  toggle or check box neither on nor off. A `calendar` gives `Change` for a day, also one in
+  the month before or after, `Browse` for another month or year, and `Commit` for a double
+  click (`calendarDate`, `setCalendarDate`).
+- *Typing.* The program fills the list of a `completingEntry` with
+  `ui.setSuggestions(widget, options, complete)`. The arrow keys and the pointer give
+  `Highlight`, and Enter, Tab or a click a `Commit` with its `index` (`highlighted`,
+  `suggestionsOpen`). A `placeholder` is shown while a text is empty (`setPlaceholder`), and
+  `setMaxLength` limits it. `hasSelectedText(window)` is whether the focus has a selection.
+- *Keys.* `entryKeys` gives the keys typed in an entry, `blockKeys(widget, keys)` keeps keys
+  from it (`AllKeys` for all). `windowKeys(window)` gives those that the focus leaves alone,
+  though none while a text has the focus, and `dropFocus(window)` takes the focus away. A
+  canvas with the focus gives `Key` and `KeyUp`. An event has `keycode`, `baseKey` (the key on
+  the first layout), `meta` and `super`.
+- *Pointer and touch.* An event has a `pointerType` (`Mouse`, `Touch` or `Pen`) and a
+  `pointerId`, as in the DOM: 1 is the mouse, 2 a pen, and from 3 on each touch has its own
+  while it lasts. A canvas gives each touch as `MouseDown`, `MouseMove`, `MouseUp` or
+  `MouseCancel`, and `LongPress` and `Pinch`. `rowPointer(column)` gives pointer events with
+  the row as `index`, to drag rows. `scrollEvents(scroller, block)` gives `Scroll`, and with
+  `block` the wheel doesn't scroll. `acceptFileDrops` gives `FileDrop`, with the paths in
+  `files`.
+- *Markup.* `markupLabel(markup, openLinks)` shows Pango markup, and what GTK can't read as
+  plain text. With `openLinks` false a link gives a `Link` event, with its address in `text`.
+  `s.markupEscape()` makes plain text safe for it.
+- *Colours* are `$RRGGBB`; `setBackground` and `setTint` take an `Option`, and that of
+  `setTint` is `$RRGGBBAA`, laid over the colours of the theme. Rows of a `listBox` can have
+  `badges` and a `tooltip`.
+- *Dialogs* for files take `FileFilter`s and give an `Option[Path]`, `None` if the user
+  cancels. A `dialogWindow` keeps the user from the window behind it, and Escape gives its
+  `Quit`.
+- *The rest:* `setTitle`, `focus`, `hasFocus`, `copyText`, `themeIcon(name)`,
+  `setRightToLeft(on)`, `setHovered`, `scrollIntoView`, `beep`.
+- *Tests.* `ui(offscreen: true)` makes windows that aren't shown. `ui.snapshot(window, path)`
+  writes a picture of one, and `simulateClick`, `simulateKey`, `simulateTyping`,
+  `simulateTouch` and others do what a user does.
+- `GdkPixbuf` and `Gdk` have the other libraries of GTK, raw. The unit keeps no memory of C:
+  callbacks find their data through `handle` of `C`.
+
+**`cairo`**: `Cairo` draws in a picture in memory, on cairo (`libcairo.so.2`).
+
+```pascal
+let s := surface(200, height: 100, scale: 1)
+s.paint($FFFFFF)
+s.setColor($CC0000)
+s.circle(50.0, y: 50.0, r: 20.0)
+s.fill()
+_ := try s.writePng(path("dot.png"))
+```
+
+- A `Surface` comes from `surface` or `sprite`, and an `Image` from `image`. Both are resource
+  records (§11.1), held as a `ref`. Colours are `$RRGGBB`.
+- A path is made with `moveTo`, `lineTo`, `curveTo`, `closePath`, `rectangle`, `circle` and
+  `roundedRect`, and then used by `stroke`, `fill` or `clip`. `setLineWidth`, `setDash`,
+  `setLineCap` and others say how, and `translate`, `scale` and `rotate` move what comes.
+- `setFont`, `textWidth`, `fontExtents` (`ascent`, `descent`, `height`), `drawText` and
+  `drawHaloText` are for text. `textPath` adds its outlines to the path, and
+  `s.textAlongPath(xs, ys: ys, text: t, startOffset: o)` sets it along a line, as `<textPath>`
+  of SVG does, without the letters whose middle is off the line.
+- `drawImage`, `drawImagePart` and `drawSurface` draw another picture. `s.pixel(x, y: y)` reads
+  a colour back.
+- `s.inFill(x, y: y)` and `s.inStroke(x, y: y)` ask whether a point is in the current path, the
+  first by the fill rule, its edge included, the second by the width, caps, joins and dashes of
+  the line. `fillExtents` and `strokeExtents` give its `Extents`.
+- `loadDrawing(path)` reads an SVG file, with librsvg (`librsvg-2.so.2`, in `Rsvg`), and
+  `s.drawDrawing(d, x: 0.0, ...)` draws it, with `rgb` in one colour. `SvgPath` adds the path
+  data of SVG to a path.
+- For units that give cairo to C, as `Gtk` does, there are the unsafe `retainHandle`,
+  `releaseHandle`, `paintHandle` and `fillFrom`.
+
+**`glib`**: the functions of GLib for the libraries on it, raw: `Glib` (`libglib-2.0.so.0`,
+with `errorMessage` to read a `GError`), `GObject` and `Gio`. `Collation` sorts as the user
+expects: `collate(a, b)` by the language, and `natural(a, b)` with numbers by their value, both
+giving an `Order`, after `useLocale()`.
+
+**`geoclue`**: `GeoClue` asks the desktop where the computer is. `locate(desktopId)` starts it,
+and `l.result()` gives the place once it is there.
+
+**`libsecret`**: `LibSecret` keeps passwords in the keyring of the desktop
+(`libsecret-1.so.0`), with `store`, `lookup` and `clear`, by the name of a schema and one
+attribute. Without a keyring `store` and `clear` fail, and `lookup` finds nothing.
+
+**`libarchive`**: `LibArchive` reads and writes zip, tar (plain, or with gzip, bzip2 or xz), 7z
+and others, on libarchive (`libarchive.so.13`).
+
+```pascal
+try for e in (try openArchive(path("photos.zip"))).entries() do
+    writeln("{e.path}: {e.size}")
+```
+
+- `openArchive(path)` and `openArchiveBytes(data)` give a `ref Reader`, with `r.entries()` or
+  `r.nextEntry()`. An `ArchiveEntry` has `path`, `kind`, `size`, `mtime`, `mode`, `link` and
+  `data`. `readArchive(path)` reads all. `maxSize` is the largest entry that is read.
+- `createArchive(path, format)` and `createArchiveBytes(format)` give a `ref Writer`, with
+  `addFile`, `addDirectory`, `addSymlink` and `close`, and `bytes` for one in memory.
+  `writeArchive` and `archiveBytes` do it at once, from a `Map[String, List[Byte]]`.
+- `Reader` and `Writer` are resource records (§11.1).
+
+**`qrcode`**: `QrCode` makes QR codes (ISO/IEC 18004), in Pasthon, but doesn't read them.
+`encode(text, level)`, or with bytes, gives the smallest `Code` that holds the data, and
+`code.toText()` draws it in a terminal.
+
+- The `Level` is `L`, `M`, `Q` or `H`. The versions go from 1 to 40, and data that is too large
+  for that, or empty, is an `Err`. A text is split in numeric, alphanumeric and byte parts so
+  that it takes the fewest bits; there is no Kanji mode, ECI or Micro QR. The mask is the one
+  of the eight with the fewest penalty points, in which the share of dark isn't rounded.
+- A `Code` has `version`, `width` and `modules[y][x]`, where `true` is dark. `toText` has two
+  rows on a line, with a margin of 4. It draws the light ones, for light text on a dark
+  background, or with `invert: true` the dark ones.
+
+**`md4c`**: `Md4c` reads Markdown (`libmd4c.so.0`, CommonMark 0.30). `parse(text)` gives a list
+of `Block`s: `Paragraph`, `Heading`, `CodeBlock`, `HtmlBlock`, `BlockQuote`, `ListBlock` with
+`ListItem`s, `ThematicBreak` and `Table`, with `Inline`s in them: `Text`, `CodeSpan`,
+`Emphasis`, `Strong`, `Strikethrough`, `Link`, `Image`, `Html`, `HardBreak` and `SoftBreak`.
+
+- With `Flavor.GitHub` it knows tables, text that is struck out, lists of tasks, and links
+  without `<>`.
+- `blocks.toPango()` gives markup for a `markupLabel` of `Gtk`, with links, and
+  `inlines.toPlainText()` text.
+- The entities are those of HTML, by the list that `tools/HtmlEntities.pst` writes;
+  `name.decodeEntity()` reads one.
+
+**`gumbo`**: `Gumbo` reads HTML as the HTML Standard and browsers do, errors included
+(`libgumbo.so.2`). `parse(html)` gives `Node`s: `Element(tag, attributes, children)` and
+`Text`. Names are in lower case, and `""` for a tag that gumbo doesn't know.
+
+- `html.toPango()`, or that of the nodes, gives markup that is safe for a `markupLabel` of
+  `Gtk`. It keeps links to http, https and mailto, bold, italic, code, underlined and struck
+  text, line breaks, paragraphs, headings and lists. Scripts, styles, forms and attributes go,
+  and of all else only the text stays.
+
+**`libxml2`**: `LibXml2` reads HTML and XML that break the rules, as Beautiful Soup does
+through lxml (`libxml2.so.2`), into the `Document` of `Xml`. `readXml(text)` goes on after an
+error, and `readHtml(text)` adds what HTML leaves out.
+
+- Each gives a `Soup`: the `document`, and the `issues` that were found, with `line`, `column`,
+  `severity` (`Warning`, `Error` or `Fatal`) and `message`; `i.describe()` is one as text.
+  `readXml` is only an `Err` if there is no element at all.
+- `e.findAll(local, where: ["class": "x"])` and `e.findFirst(...)` find elements at any depth,
+  by name (`""` for any) and attributes, also of a `Document`.
+- `readHtml` gives names in lower case, makes `html`, `head` and `body`, closes what is open,
+  and reads scripts and styles as text. Without any elements it gives an empty `html`.
+- Control characters that XML doesn't allow are left out, and reported. Entities of a DTD are
+  replaced up to ten times the size of the text, and those outside it aren't read.
+
+**`mvt`**: `Mvt` reads the vector tiles of maps. `readTile(data)` gives a `Tile`,
+`t.layer(name)` a layer of it, `g.rings()` the rings of a geometry, and `p.lonLat(extent, ...)`
+where a point is on earth.
+
+**`geos`**: `Geos` calculates with polygons, on GEOS (`libgeos_c.so.1`): `union(wkt)` of the
+parts of a geometry, `difference(a, b)` and `area(wkt)`, on WKT text. Input that isn't valid is
+made so first. `polygons.toWkt()` and `parseWkt(wkt)` go between that and `Polygon`s, which are
+rings of `Coordinate`s.
+
+**`gexiv2`**: `Gexiv2` says what a photo tells about itself, on gexiv2 (`libgexiv2.so.2`):
+JPEG, PNG, HEIC, TIFF, WebP and raw files. `openPhoto(path)` and `openPhotoBytes(bytes)` give a
+`ref Photo`. `p.latitude()` and `p.longitude()` (in degrees), `p.takenAt()` (a `LocalDateTime`,
+by the clock of the camera), `p.direction()` (in degrees from north) and `p.orientation()` (1
+to 8, by Exif) are `None` if it doesn't say. `p.tag(key)` is any tag of Exif, IPTC or XMP, by
+its name in Exiv2.
+
+**`ecmascript`**: the rules of JavaScript (ECMA-262), for programs that were written in it and
+have to give the same answers.
+
+- `EcmaScriptNumbers`: `parseFloat(s)` and `parseInt(s, radix := 0)` read the number at the
+  start of a text, and `number(s)` a whole one (white space around it, `""` as 0, `0x`, `0o`
+  and `0b`); they give `NaN` if there is none. `x.numberToString()` writes `1`, `2.5`, `1e+21`
+  and `1.5e-7`. `x.toFixed(digits: 2)` rounds the value that the `Real` holds, so that `2.675`
+  gives `2.67`, where `{2.675:0:2}` gives `2.68`. `mathRound(x)` rounds a half up:
+  `mathRound(-2.5)` is -2.
+- `EcmaScriptStrings`: `s.stringReplace(target: a, replacement: b)` replaces the first, with `$$`,
+  `$&`, `` $` `` and `$'` in `b`. `s.encodeUriComponent()` and `s.encodeUri()` are those of JavaScript, and `compareCodeUnits(a,
+  b)` the order in which it sorts text.
+
+**`snippets`**: `Snippets` has tests as text files, after the Java library
+snippets-test-junit5. A file holds the input, a line `^^^`, the output that is expected, and a
+line `vvv`, with a description before it between `>>>` and `<<<`.
+
+- `runSnippets(directory, run, filter := "", extension := ".txt")` gives each file below the
+  directory to `run(name, input): Result[String, String]`, and writes the lines around the
+  first difference, and `N passed, M failed`, a `Tally`.
+- The input can have parts, separated by `===`, and so can the expectations, by `~~~`. A
+  `SnippetFormat` changes the markers.
+- A file without expectations gets those of this run, and fails once, so that they are looked
+  at. With `REGENERATE_EXPECTATIONS` set every file does.
+- The steps are there too: `parseSnippet`, `s.toString()`, `s.inputParts()`,
+  `parts.joinExpectations()`, `s.endLine()`, `snippetFiles`, `runSnippetFile` and
+  `printDifference`.
+
+**`pasthonsource`**: `PasthonSource` is for programs that write Pasthon, as `tools/Reflect`
+does.
+
+- To write: `literal(s)` is a text in quotes, with every escape of §2.7,
+  `textBlock(entries, indent, width)` a text block (§2.8), `docComment(text, indent, width)` a
+  comment, and `entries.wrap(indent, width)` lines of at most that width.
+  `generatedHeader(unitName, tool, sources)` is the start of a unit, with `generated` (§5.3).
+- Names: `s.isKeyword()`, `s.isIdentifier()`, `s.lowerCamel()` and `s.upperCamel()`, which
+  makes `MaxZoom` of `max_zoom`. `parseTypeName(text)` takes a type apart, into a `TypeName`
+  with `args`, and `s.commaSeparated()` splits a text at the commas outside brackets.
+- `writeSource(file, text, compiler, check)` formats the text with `pst fmt`, and writes the
+  file if it is different. With `check` it only says whether it is.
+- `readDeclarations(file, compiler)` gives what a file declares, from `pst index` (§15.5), as
+  `UnitDeclarations`: each `TypeDeclaration` with its kind, type parameters,
+  `FieldDeclaration`s, members (`MemberDeclaration`) and variants, and each
+  `RoutineDeclaration` with its `ParameterDeclaration`s and result, all with their comments,
+  directives (`DirectiveUse`) and line, and whether they are exported, unsafe, external or an
+  operator.
+- `compilerPath()` is `$PST`, or else `pst` on the `PATH`, and `generatorOptions(args)` reads
+  the `--pst PATH` and `--check` of a tool.
 
 ---
 
