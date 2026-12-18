@@ -1119,28 +1119,6 @@ builds the compiler, needs the `else`. Once a release knows the short form:
   rewrite their loops). One test in `System` gave its items an `else` to stay without the
   warning: `if isEven(x) then x else 0`.
 
-### #277 What a generic routine over a collection can't write
-
-language · design · reported 2026-12-18, by me, writing #230's traits
-
-In `procedure check[T: Equatable, S: Sequence[T]](s: S, expected: List[T])`:
-- `length(expected)` is E0300 ("parameter 'this' of 'length': expected S, found List[T]"):
-  a name of a bound's member is always that member, with no further lookup (SPEC §8.2).
-  `Collections`' own test goes round it with a second generic, `size[C: Collection]`. With
-  traits whose members are called as System's routines are, this comes up in nearly every
-  generic over a collection.
-- `s[i]` and `x in s` don't work on a bound with `elementAt` or `contains`, which then have
-  to be called by name, although a record's operators are those routines (§4.4).
-
-To decide: whether a member's name also finds the visible routines when the argument isn't
-the bound type, and whether the operators use a bound's routines.
-
-Decided with the user, 2026-12-18: the members of a bound are ordinary routines, and the
-ordinary rules of overloading (SPEC §6.7) choose between them and the visible routines of
-the same name; §8.2's "no further lookup" goes. Two that fit equally well are E0510, in a
-generic as elsewhere: the bound's member gets no preference. The operators (`s[i]`,
-`x in s`, `<`, `+`, ...) use a bound's operator routines, as they do a record's (§4.4).
-
 ### #278 After the next release: the compiler and std use branches that leave
 
 language · cleanup · filed 2026-12-18, from #261, #273 and #274
@@ -1397,6 +1375,34 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #277 What a generic routine over a collection can't write
+
+language · design · reported 2026-12-18, by me, writing #230's traits
+
+In `procedure check[T: Equatable, S: Sequence[T]](s: S, expected: List[T])`:
+- `length(expected)` is E0300 ("parameter 'this' of 'length': expected S, found List[T]"):
+  a name of a bound's member is always that member, with no further lookup (SPEC §8.2).
+  `Collections`' own test goes round it with a second generic, `size[C: Collection]`. With
+  traits whose members are called as System's routines are, this comes up in nearly every
+  generic over a collection.
+- `s[i]` and `x in s` don't work on a bound with `elementAt` or `contains`, which then have
+  to be called by name, although a record's operators are those routines (§4.4).
+
+To decide: whether a member's name also finds the visible routines when the argument isn't
+the bound type, and whether the operators use a bound's routines.
+
+Decided with the user, 2026-12-18: the members of a bound are ordinary routines, and the
+ordinary rules of overloading (SPEC §6.7) choose between them and the visible routines of
+the same name; §8.2's "no further lookup" goes. Two that fit equally well are E0510, in a
+generic as elsewhere: the bound's member gets no preference. The operators (`s[i]`,
+`x in s`, `<`, `+`, ...) use a bound's operator routines, as they do a record's (§4.4).
+Done 2026-12-18: the members of the bounds in scope and the visible routines of a name are the
+candidates of a call together (`candidates` in `Typecheck`), and the operators (`s[i]`,
+`s[i] := v`, `x in s`, `+ - * /`, unary `-`, `=`, `<` and the others) use a bound's members
+that have an operator routine's shape (§4.4), before what `Equatable` and `Ordered` give. A
+member of another shape is called by name only; a `compare` in a bound doesn't make the type
+`Ordered` for another routine's bound.
 
 ### #293 W0808 about a value that couldn't be typed
 

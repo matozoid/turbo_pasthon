@@ -1017,6 +1017,8 @@ procedure setElementAt(var g: Grid, x, y: Integer, value: Integer)
   operands bring, visible or not (§4.10), as for a call: `2 * m` and `m * 2` need a
   `times` each. An arithmetic operator on a record means only its routine: `-` is
   `minus` and nothing else.
+- In a generic routine, the operators on a value of a type parameter use the operator
+  routines that its bounds require (§8.2).
 - `c[k]` is one element, read or written: when a record has an `elementAt` and a
   `setElementAt` for the same keys, the one gives the type the other takes (`E0732`
   otherwise). Without a `setElementAt`, `c[k]` can't be assigned. Unlike a `Map`'s
@@ -1863,7 +1865,7 @@ against each candidate's parameter type. A candidate that fits exactly goes firs
 one that needs the conversion, then one where a number literal takes a type other than
 `Integer` or `Real` (§4.1); at each step a routine without type parameters goes before a
 generic one. Two that fit equally well are an error (`E0510`); none that fits is
-`E0511`.
+`E0511`. In a generic routine the members of its bounds are candidates too (§8.2).
 
 ---
 
@@ -2195,20 +2197,33 @@ assert width <= MaxWidth, "{width} is too wide"
   A cache lookup happens before every instantiation, so mutual and self recursion terminate.
 
 ### 8.2 Name resolution inside generics
-A name used in a generic body is resolved in one of two ways:
+What a name or an operator in a generic body means is settled once, where the generic is
+declared, when its body is checked against its bounds. Instantiation never changes it.
 
-1. **Bound members are resolved at the instantiation site.** Fields and functions required
-   by the bounds of `T` (e.g. `area` from `T: Measurable`) are looked up where the trait is
-   checked, that is where `T` is substituted, with the visibility of that place and the
-   unit the type brings (§4.10). This lets a generic in unit `Geometry` call `area` for a
-   `Circle` whose `area` lives in the program that uses `Geometry`.
-2. **Everything else is resolved at the definition site**, once, when the generic body is
-   checked against its bounds. That covers other functions, types, constants, and units
-   visible in the generic's own unit. Instantiation never changes their meaning.
+**The members of the bounds are routines like others.** In a routine with `T: Measurable`,
+`area(this): Real` of the trait is the routine `area(T): Real`. A call of a name chooses
+among the members of that name of all the bounds and the visible routines of that name, by
+the ordinary rules of overloading (§6.7): in `[T, S: Sequence[T]](s: S, xs: List[T])`,
+`length(s)` is the bound's member and `length(xs)` is System's. The member gets no
+preference. Two that fit equally well are `E0510`, as elsewhere, also when they are members
+of two bounds. A visible name that isn't a routine is hidden by a member.
 
-A name that matches a bound member, and also something visible at the definition site,
-always resolves to the bound member. There is no further lookup and no overload ranking
-between the two sources.
+**Operators use the members too.** A member with the name and the shape of an operator
+routine (§4.4), with `this` for the record, is that operator on values of `T`, as a record's
+routine is on the record: `s[i]` is `elementAt(s, i)` for `s: S` with `S: Sequence[T]`,
+`x in s` is `contains(s, x)` with `S: Distinct[T]`, and `a < b` is
+`compare(a, b) = Order.Less` with a bound that has `compare(this, other: This): Order`. A
+member of another shape is called by its name only. For `=` and the comparisons the member
+goes before what `Equatable` or `Ordered` (§4.10) give, as a record's own routine goes
+before the comparison of its fields. A bound with a `compare` doesn't make `T` `Ordered`:
+to pass `T` where `Ordered` is asked takes that bound.
+
+**A member is found where `T` is substituted.** When the call or operator has chosen a
+member, the routine that provides it, and the field that a bound requires, are looked up
+where the trait is checked, with the visibility of that place and the unit the type brings
+(§4.10). This lets a generic in unit `Geometry` call `area` for a `Circle` whose `area`
+lives in the program that uses `Geometry`. Everything else is that of the generic's own
+unit.
 
 ```pascal
 unit Geometry
@@ -2220,8 +2235,8 @@ type
 export function totalArea[T: Measurable](xs: List[T]): Real
     var sum := 0.0
     for x in xs do
-        sum := sum + x.area()     { bound member: resolved where totalArea[T] is instantiated }
-    return round2(sum)            { not a bound member: resolved here, in Geometry }
+        sum := sum + x.area()     { bound member: found where totalArea[T] is instantiated }
+    return round2(sum)            { not a bound member: found here, in Geometry }
 
 function round2(x: Real): Real
     return Real(round(x * 100.0)) / 100.0
@@ -2243,7 +2258,7 @@ writeln("{totalArea([Circle(r: 1.0), Circle(r: 2.0)])}")
 ```
 
 `round2` is not exported from `Geometry` and is not visible in `Shapes`, but the
-instance `totalArea[Circle]` still uses it, because it was resolved at the definition site.
+instance `totalArea[Circle]` still uses it, as it isn't a member of a bound.
 
 ```pascal
 function largest[T: Ordered](xs: List[T]): Option[T]

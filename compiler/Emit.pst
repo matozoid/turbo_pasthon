@@ -1148,7 +1148,7 @@ function negatedCompare(op: String): String
 { The type a comparison `x` is made in, if it is of plain values that `cmp` compares:
   integers of any size, characters, Booleans, enums and pointers. }
 function plainCompare(g: ref Em, x: Binary): Option[Type]
-    if not isCompare(x.op) then
+    if not isCompare(x.op) or opCall(g, x) is Some(_) then
         return None
     let t := typeOfExpr(g, x.left)
     let r := typeOfExpr(g, x.right)
@@ -4921,7 +4921,11 @@ function isCPlace(g: ref Em, e: Expr): Boolean
         FieldAccess(fa):
             return isCRecord(g, unboxed(typeOfExpr(g, fa.target)))
         Index(ix):  { an element of an `Array` in C memory }
-            return arrayCount(typeOfExpr(g, ix.target)) >= 0 and isCPlace(g, ix.target)
+            return (
+                arrayCount(typeOfExpr(g, ix.target)) >= 0
+                and isCPlace(g, ix.target)
+                and opCall(g, unparen(e)) is None
+            )
         else:
             return false
 
@@ -5279,6 +5283,8 @@ procedure exprHere(g: ref Em, e: Expr)
         return
     if opCall(g, e) is Some(c) then
         callExpr(g, c)
+        if not g.bad and e is Binary(b) and isCompare(b.op) then
+            comparedBy(g, b, c)
         return
     case e of
         IntLit(x):
@@ -6368,6 +6374,18 @@ procedure eBinary(g: ref Em, x: Binary, e: Expr)
     pop(a, Rax)
     scalarBinary(g, x, e, t)
 
+{ rax := whether comparison `x` holds, from what `c`, the call of a bound's `compare` or
+  `equals` it stands for, gave (SPEC §8.2). }
+procedure comparedBy(g: ref Em, x: Binary, c: Call)
+    let a := g.a
+    if callOf(g, c).value().sig.name = "equals" then
+        if x.op = "<>" then
+            xorImm32(a, Rax, value: 1)
+        return
+    cmpImm(a, Rax, value: 1)  { Order.Equal }
+    setcc(a, compareCC(x.op), Rax)
+    movzx8(a, Rax, Rax)
+
 { rax := rax op rcx for the operands of `x`, of type `t`, not reference counted. }
 procedure scalarBinary(g: ref Em, x: Binary, e: Expr, t: Type)
     let a := g.a
@@ -6876,12 +6894,14 @@ function valueOf(g: ref Em, e0: Expr): Option[Integer]
                         return v
             return None
         Unary(x):
+            if opCall(g, e) is Some(_) then  { a bound's `negate` }
+                return None
             if x.op = "-" and (x.operand is IntLit(_) or typeOfExpr(g, e) = integerT()) then
                 if valueOf(g, x.operand) is Some(v) and abs(v div 2) < 2305843009213693952 then
                     return Some(-v)
             return None
         Binary(x):
-            if typeOfExpr(g, e) <> integerT() then
+            if typeOfExpr(g, e) <> integerT() or opCall(g, e) is Some(_) then
                 return None
             if valueOf(g, x.left) is Some(l) and valueOf(g, x.right) is Some(r) then
                 let small := abs(l div 2) < 1073741824 and abs(r div 2) < 1073741824
@@ -7828,7 +7848,7 @@ function isElementPath(g: ref Em, e: Expr): Boolean
                 return false
             return isElementPath(g, x.target)
         Index(ix):
-            if not isList(typeOfExpr(g, ix.target)) or length(ix.items) <> 1 then
+            if not isList(typeOfExpr(g, ix.target)) or length(ix.items) <> 1 or opCall(g, e) is Some(_) then
                 return false
             if steadyPath(g, ix.target, other: itemExpr(ix.items[0])) then
                 return true

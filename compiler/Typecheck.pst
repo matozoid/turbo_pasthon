@@ -137,7 +137,7 @@ type
         id: Integer
         opSpan: Span
         name: String
-        syms: List[ref Symbol]
+        cands: List[Cand]
 
     { What one call asks: the callee's name, its candidates and the arguments. }
     CallReq = record
@@ -1120,19 +1120,52 @@ export function userOp(env: ref Env, t: Type, name: String): Option[ref Symbol]
 { The operator routines called `name` that can apply to operands of types `ts`: those of
   the units of the records among them, which the records bring (SPEC §4.10), whose
   parameter for one of those records is of that record. Another record's routine in the
-  same unit isn't one: `m[k]` on a record without `elementAt` is no call to its neighbour's. }
-function opRoutines(tc: ref TC, ts: List[Type], name: String): List[ref Symbol]
+  same unit isn't one: `m[k]` on a record without `elementAt` is no call to its neighbour's.
+  And those that the bounds of the type parameters among them give. }
+function opRoutines(tc: ref TC, ts: List[Type], name: String): List[Cand]
     _ := userOps(tc.env)
     var units: List[String] := []
-    var out: List[ref Symbol] := []
+    var out := boundOps(tc, ts, name)
     for t in ts do
         if kindOf(tc.env, t) = "record" and typeUnit(tc.env, t) is Some(u) then
             if not (u.name in units) then
                 add(var units, u.name)
                 for s in getOr(tc.env.opRoutines, "{u.name}|{name}", default: []) do
                     if takesOperand(tc, s, ts) then
-                        add(var out, s)
+                        add(var out, Cand(sig: sig(tc.env, s), pre: [:]))
     return out
+
+{ The members called `name` of the bounds in scope that have the shape of that operator
+  routine (SPEC §4.4) and take one of the operands, of types `ts`, where the operator has
+  a value of the bound's type parameter. }
+function boundOps(tc: ref TC, ts: List[Type], name: String): List[Cand]
+    var out: List[Cand] := []
+    for c in boundCandidates(tc, name) do
+        let self := c.pre[ThisId]
+        let types := for p in c.sig.params do subst(p.ty, c.pre)
+        var taken := false
+        for i := 0 to min(length(types), length(ts)) - 1 do
+            taken := taken or types[i] = self and ts[i] = self
+        if taken and opShape(tc.env, c.sig, name, types, self) then
+            add(var out, c)
+    return out
+
+{ Whether a trait's routine `g`, whose parameters are of `types` for type `self`, has the
+  shape of operator routine `name`. }
+function opShape(env: ref Env, g: Sig, name: String, types: List[Type], self: Type): Boolean
+    let n := length(types)
+    for i := 0 to n - 1 do
+        if g.params[i].isVar <> (name = "setElementAt" and i = 0) then
+            return false
+    return case name of
+        "equals": n = 2 and types[1] = self and g.result = booleanT()
+        "compare": n = 2 and types[1] = self and isSysType(env, g.result, "Order")
+        "plus", "minus", "times", "divide": n = 2 and g.isFunction
+        "negate": n = 1 and g.isFunction
+        "contains": n = 2 and g.result = booleanT()
+        "elementAt": n >= 2 and g.isFunction
+        "setElementAt": n >= 3 and not g.isFunction
+        else: false
 
 { Whether operator routine `s` has, at some operand's place, a parameter of that
   operand's record. }
@@ -5652,7 +5685,7 @@ function unary(tc: ref TC, u: Unary, e: Expr, expected: Type): Type
     if length(ops) > 0 then
         return opCall(
             tc,
-            OpCall(span: u.span, id: u.id, opSpan: u.span, name: "negate", syms: ops),
+            OpCall(span: u.span, id: u.id, opSpan: u.span, name: "negate", cands: ops),
             [given(tc, u.operand, t, isVar: false)],
             [],
             expected,
@@ -5873,11 +5906,23 @@ function binary(tc: ref TC, b: Binary, expected: Type): Type
         if length(ops) > 0 then
             return opCall(
                 tc,
-                OpCall(span: b.span, id: b.id, opSpan: b.opSpan, name: name, syms: ops),
+                OpCall(span: b.span, id: b.id, opSpan: b.opSpan, name: name, cands: ops),
                 [given(tc, b.left, lt, isVar: false), given(tc, b.right, rt, isVar: false)],
                 [],
                 expected,
             )
+    if isComparisonExpr(b) then  { a bound's `equals` or `compare`; a record's is in its `=` and `<` }
+        for name in if op = "=" or op = "<>" then ["equals", "compare"] else ["compare"] do
+            let ops := boundOps(tc, [lt, rt], name)
+            if length(ops) > 0 then
+                _ := opCall(
+                    tc,
+                    OpCall(span: b.span, id: b.id, opSpan: b.opSpan, name: name, cands: ops),
+                    [given(tc, b.left, lt, isVar: false), given(tc, b.right, rt, isVar: false)],
+                    [],
+                    noType(),
+                )
+                return booleanT()
     if isAnySet(tc.env, lt) and (isArith(op) or op = "<" or op = "<=" or op = ">" or op = ">=") then
         return setOp(tc, b, lt, rt)
     if isArith(op) then
@@ -6029,13 +6074,13 @@ function inOp(tc: ref TC, b: Binary): Type
     let rt := value(tc, b.right, noType())
     { System's own types have their `in` from the compiler, not from their `contains`. }
     let builtin := isBuiltin(rt, "List") or isBuiltin(rt, "Array") or isMap(tc.env, rt) or isAnySet(tc.env, rt)
-    var ops: List[ref Symbol] := []
+    var ops: List[Cand] := []
     if not builtin then
         ops := opRoutines(tc, [rt], "contains")
     if length(ops) > 0 then
         return opCall(
             tc,
-            OpCall(span: b.span, id: b.id, opSpan: b.opSpan, name: "contains", syms: ops),
+            OpCall(span: b.span, id: b.id, opSpan: b.opSpan, name: "contains", cands: ops),
             [given(tc, b.right, rt, isVar: false)],
             [b.left],
             noType(),
@@ -6046,7 +6091,10 @@ function inOp(tc: ref TC, b: Binary): Type
     else
         _ := value(tc, b.left, noType())
         if not hasError(rt) then
-            var msg := "'in' needs a List, Array, Set, BitSet, Map or a record with a 'contains' on the right, not {show(rt)}"
+            var msg := (
+                if rt is ParamT(p) then "'in' needs a bound of '{p.name}' with a 'contains'"
+                else "'in' needs a List, Array, Set, BitSet, Map or a record with a 'contains' on the right, not {show(rt)}"
+            )
             if rt = stringT() then
                 msg := "{msg}; search a string with Strings' find(s, sub: ...)"
             fail(tc, b.opSpan, "E0305", msg)
@@ -6203,7 +6251,7 @@ function index(tc: ref TC, ix: Index, expected: Type): Type
     let t := value(tc, ix.target, noType())
     let b := unref(t)
     var name := "elementAt"
-    var ops: List[ref Symbol] := []
+    var ops: List[Cand] := []
     var wanted := "function 'elementAt'"
     if setting is Some(_) then
         wanted := "procedure 'setElementAt'"
@@ -6223,7 +6271,7 @@ function index(tc: ref TC, ix: Index, expected: Type): Type
                 TypeExpr(_):
                     fail(tc, itemSpan(x), "E0315", "'{name}' takes values, not types")
                     return errorT()
-        let site := OpCall(span: ix.span, id: ix.id, opSpan: ix.span, name: name, syms: ops)
+        let site := OpCall(span: ix.span, id: ix.id, opSpan: ix.span, name: name, cands: ops)
         if setting is None then
             return opCall(tc, site, [given(tc, ix.target, t, isVar: false)], keys, expected)
         add(var keys, setting.value())
@@ -6281,7 +6329,7 @@ function opCall(tc: ref TC, o: OpCall, given: List[CArg], more: List[Expr], expe
         callee: Name(span: o.opSpan, id: o.id, name: o.name),
         args: args,
     )
-    var req := request(c, o.name, candidates(tc, o.syms), None, expected, None)
+    var req := request(c, o.name, o.cands, None, expected, None)
     req.given := given
     return call(tc, req)
 
@@ -6357,7 +6405,7 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
                     receiver: true,
                     items: [],
                 )
-                let cands := ufcsCandidates(tc, name)
+                let cands := dotCandidates(tc, name)
                 if length(cands) = 0 then
                     _ := prepare(tc, e.args)
                     fail(
@@ -6473,52 +6521,32 @@ procedure addrPlace(tc: ref TC, arg: Expr)
                 "'addr' needs a variable, or a field of a C record held in one",
             )
 
-{ Candidates from the bounds of the type parameters in scope: the bound member `one`,
-  or else the trait routines called `name`. }
-function boundCandidates(tc: ref TC, one: Option[ref Symbol], name: String): List[Cand]
+{ Candidates from the bounds of the type parameters in scope: their members called
+  `name`. }
+function boundCandidates(tc: ref TC, name: String): List[Cand]
     var out: List[Cand] := []
     for tp in tc.tparams do
         for b in bounds(tc.env, tp) do
-            if b is TraitT(bt) then
-                if bt.sym.kind = Kind.TraitSym then
-                    let d := decl(tc.env, bt.sym)
-                    var ms: List[ref Symbol] := []
-                    case one of
-                        Some(s):
-                            if get(tc.env.owner, s.id) is Some(o) then
-                                if o = bt.sym then
-                                    add(var ms, s)
-                        None:
-                            for m in d.routines do
-                                if m.name = name then
-                                    add(var ms, m)
-                    for m in ms do
+            if b is TraitT(bt) and bt.sym.kind = Kind.TraitSym then
+                let d := decl(tc.env, bt.sym)
+                for m in d.routines do
+                    if m.name = name then
                         var pre := zipSubst(d.params, bt.args)
                         pre[ThisId] := param(tp)
                         add(var out, Cand(sig: sig(tc.env, m), pre: pre))
     return out
 
+{ `syms`, the routines a name means, as the candidates of a call. A bound's member stands for
+  every member of that name that the bounds in scope give, next to the other routines
+  (SPEC §8.2). }
 function candidates(tc: ref TC, syms: List[ref Symbol]): List[Cand]
-    var out: List[Cand] := []
-    for s in syms do
-        if isSignatureNode(s) then  { a bound member (SPEC §8.2) }
-            for c in boundCandidates(tc, Some(s), "") do
-                add(var out, c)
-        else
-            add(var out, Cand(sig: sig(tc.env, s), pre: [:]))
-    return out
+    let plain := for s in syms do if not isSignatureNode(s) then Cand(sig: sig(tc.env, s), pre: [:])
+    return if length(plain) < length(syms) then concat(boundCandidates(tc, syms[0].name), plain) else plain
 
-function ufcsCandidates(tc: ref TC, name: String): List[Cand]
-    let bound := boundCandidates(tc, None, name)
-    if length(bound) > 0 then
-        return bound
-    var out: List[Cand] := []
-    for s in visibleRoutines(tc, name) do
-        if not isSignatureNode(s) then
-            add(var out, Cand(sig: sig(tc.env, s), pre: [:]))
-    return out
+{ The candidates of `x.name(...)`. }
+function dotCandidates(tc: ref TC, name: String): List[Cand]
+    return concat(boundCandidates(tc, name), candidates(tc, visibleRoutines(tc, name)))
 
-{ `Point(x: 1.0)`, `Some(5)`, or a conversion like `Int32(x)`. }
 function construct(
     tc: ref TC,
     e: Call,
@@ -6724,7 +6752,7 @@ function flex(tc: ref TC, v: Expr): Type
                 if not isRoutine(s.kind) then
                     all := false
             if all then
-                return OverloadsT(syms: r.targets)
+                return OverloadsT(syms: for s in r.targets do if not isSignatureNode(s) then s)
     return noType()
 
 { For a call with one candidate, the type each of `args` (after `pos` others) is

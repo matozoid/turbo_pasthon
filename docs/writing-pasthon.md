@@ -209,8 +209,9 @@ line that gets hard to read, write the statement.
   `List`. A routine over an iterator takes `iter(xs)`, not `xs`: `count(iter(xs))`,
   `any(iter(xs), x => x > 0)`.
 - A routine for any kind of list, map or set has a trait of `Collections` as its bound:
-  `[T, S: Sequence[T]]`, `[K, V, M: Keyed[K, V]]`, `[T, S: Distinct[T]]`. `length(x)` in it
-  is the trait's, so it doesn't take another collection.
+  `[T, S: Sequence[T]]`, `[K, V, M: Keyed[K, V]]`, `[T, S: Distinct[T]]`. In it the trait's
+  routines are called as any other, and `s[i]` and `x in s` work where the trait has
+  `elementAt` or `contains`.
 - `BitSet[T]` is the Pascal set: an enum or other ordinal type with at most 256 values, and
   the only set that takes ranges (`[Red..Blue]`).
 - Several bounds on one type parameter are joined with `+`: `[T: Hashable + Ordered]`.
