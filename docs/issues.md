@@ -1418,6 +1418,23 @@ routine of `System` without `this` is called plainly, and the warning covers dot
 `xs.length()` in the ports too. A release later both directions become errors, and the
 exception for units without any `this` goes.
 
+The proposal, with dot/plain calls in the repository and then in the ports (to be
+discussed with the user):
+- Clear: `value` of `Option` (355/9, 707/0) and of `Result` (476/0, 746/0); `getOr` of
+  `Option` (69/37, 21/126) and of `Result` (30/5, 18/67).
+- They fit the rule, but are written plainly today: `Args`' readers of a `Parsed`; `Paths`'
+  `name`, `parent`, `stem`, `extension`, `names`, `root`, `isAbsolute`, `normalize`,
+  `withName`, `withExtension`, `resolve` (0/162, 0/162), `relativeTo`; `Time`'s parts,
+  conversions and `plusX`; `Json.field` (0/21, 0/402), `items`, `isNull`; `Toml`'s and
+  `Xml`'s readers; `Url`'s `resolve`, `queryValue`, `queryParameters`, `isAbsolute`,
+  `withQuery`; `Pcre2`'s `groupText`, `group`; `Curl`'s `text` and `header` of a response;
+  `Numbers`' `isZero`, `isOdd`, `sign`, `bitLength`, `toInteger`; `Hashes`' `digest`,
+  `value`; `Gexiv2`'s readers of a `Photo`.
+- Better plain: `Map`'s `get` (17/130, 0/182), `length`, `toString`, `abs`, `floor`,
+  `collect`, and everything that acts on a handle (`Gtk`, `Cairo`, `Files`, `Net`, `Sqlite`).
+- Open: whether routines on a `ref` ever take `this`, and whether calls through a trait's
+  `this` follow the dot rule.
+
 ### #287 After the next release: one-line bodies in the compiler and std
 
 language · cleanup · filed 2026-12-18, from #234
