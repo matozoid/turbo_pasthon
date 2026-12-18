@@ -850,6 +850,8 @@ chunks, windows, a sorted copy. The gaps, each to be decided by the user:
 - `groupBy`, and leaving out repeats (not named `distinct`, #254).
 The last two need #313 first.
 
+2026-12-18, the user: the second gap is solved by a trait `Iterable`, #317.
+
 ### #268 Investigate: running more of a program while compiling, as Nim does
 
 language · design · requested 2026-12-18, by the user, while deciding #257
@@ -985,6 +987,33 @@ v0.14, which builds the compiler, can't read `distinct T` (SPEC §4.4) or `resou
 Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`, and can't be a
 `resource record`: it says what memory looks like to C. It goes in a field of a resource
 record. So `W0813` becomes an error for it too.
+
+### #317 `Iterable`: what `for` can go over, and `any`, `sum` and the others take
+
+library · language · decided with the user, 2026-12-18, from #267
+
+`System` gets a trait for what has an iterator, as Java's `Iterable` and Free Pascal's
+`IEnumerable`:
+
+```pascal
+type
+    Iterable[J] = trait
+        function iter(this): J
+
+export function any[T, J: Iterator[T], C: Iterable[J]](this: C, predicate: function(T): Boolean): Boolean
+```
+
+- `any`, `all`, `find`, `count`, `sum`, `collect`, `take`, `skip`, `zip` and `enumerate` take an
+  `Iterable`, so `people.any(p => p.age > 70)` and `numbers.sum()` need no `.iter()`.
+- An iterator is an `Iterable` too: its `iter` gives itself. So `xs.skip(1).any(...)` goes on
+  working, and `xs.take(3)` still gives an iterator.
+- `for x in e do` goes over any `Iterable`: one rule in place of "an iterator" and "a type
+  with a routine `iter`". An enum type (`for c in Color do`) stays apart, as it is no value,
+  and so does `try for`. Loops over std's collections stay as fast as they are.
+- `String` gets an `iter`, which gives its `Char`s.
+
+(Rejected: the compiler putting in `iter()` by itself where an `Iterator` is expected.) To be
+measured before and after: the speed of these routines and of `for`, and compile time.
 
 ## Closed
 
