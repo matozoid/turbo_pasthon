@@ -113,6 +113,7 @@ type
         message: String
         { The arguments fit the parameters; a type was wrong. }
         bound: Boolean
+        fixes: List[Fix] := []
 
     { The overload a call chose, for the backend. }
     export Match = record
@@ -1750,7 +1751,7 @@ export function recordSig(env: ref Env, sym: ref Symbol): Sig
         params: params,
         result: result,
         kind: "record",
-        positional: length(params) = 1,
+        positional: d.isWrapper,
     )
 
 function functype(g: Sig): Type
@@ -2144,8 +2145,7 @@ function enumFieldType(tc: ref TC, t: Type): Boolean
 
 { Checks the fields of enum `sym` and its members' values (SPEC §4.3): each field's
   type (E0824) and default, and for each member a value for every field without a
-  default, given once, by name (or without it when the enum has one field) (E0512, as
-  for a record), not `var` (E0522), and known when the program is compiled (E0817)
+  default, given once and by name (E0512, as for a record), not `var` (E0522), and known when the program is compiled (E0817)
   without reading the enum's own fields (E0825). }
 procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumType)
     var i := 0
@@ -2183,13 +2183,16 @@ procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumTy
                     if info.fields[k].sym is Some(fs) then
                         add(tc.env.index, tc.file, n.span, [fs])
                 None:
-                    if length(info.fields) <> 1 then
-                        fail(
-                            tc,
-                            a.span,
-                            "E0512",
-                            "a member names the fields it gives, 'code: 5'; only the value of an enum's one field may be given without its name",
-                        )
+                    let one := length(info.fields) = 1
+                    let field := if one then info.fields[0].name else "code"
+                    fail(
+                        tc,
+                        a.span,
+                        "E0512",
+                        "a member names the fields it gives: '{member.name}({field}: ...)'",
+                        fixes: if one then [nameIt(a.span, name: field)] else [],
+                    )
+                    if not one then
                         _ := value(tc, a.value, noType())
                         continue
                     k := 0
@@ -4882,6 +4885,8 @@ function namedLabel(tc: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean): 
         if memberIndex(info, member) < 0 or foreign then
             fail(tc, span, "E0603", "'{name}' is not a member of {show(info.ty)}")
             return None
+        if name <> member then
+            qualifiedMember(tc, span, name, member)
         if sym.isNone() then
             add(tc.env.index, tc.file, span, [owner.members[member]])
         if doCover then
@@ -4906,6 +4911,17 @@ function namedLabel(tc: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean): 
         if doCover then
             cover(tc, var info, span, toString(i), name)
     return None
+
+{ E0604: the enum member `name`, `Color.Red`, where its enum is known: a label or an item
+  of a `BitSet` literal, which are written `Red` (SPEC §4.3). }
+procedure qualifiedMember(tc: ref TC, span: Span, name, member: String)
+    fail(
+        tc,
+        span,
+        "E0604",
+        "the enum is known here: write '{member}', not '{name}'",
+        fixes: [Fix(description: "write '{member}'", edits: [Edit(span: span, text: member)])],
+    )
 
 { A constant label over a non-enum, non-union type. Returns its value, if known. }
 function constLabel(tc: ref TC, info: CaseInfo, e: Expr): LVal
@@ -5231,19 +5247,29 @@ function listLit(tc: ref TC, x: ListLit, expected: Type): Type
         _ := check(tc, x.items[i], first)
     return builtin("List", [first])
 
-{ `Red` in a literal of a `BitSet[Color]`: a bare name that Resolve didn't find, and
-  a member of the enum `elem`, is that member, and its unknown-name error goes. }
+{ `Red` in a literal of a `BitSet[Color]` is the member of that name, as in a label, also
+  where something else called `Red` is visible; what Resolve said of the name goes.
+  `Color.Red` there is E0604. }
 procedure bareMember(tc: ref TC, e: Expr, elem: Type)
-    if e is Name(n) then
-        if refAt(tc, n.span).isSome() or kindOf(tc.env, elem) <> "enum" then
-            return
-        if get(namedSym(elem).value().members, n.name) is Some(m) and m.kind = Kind.EnumMember then
+    if kindOf(tc.env, elem) <> "enum" then
+        return
+    let owner := namedSym(elem).value()
+    if e is FieldAccess(f) and refAt(tc, f.name.span) is Some(r) and length(r.targets) = 1 then
+        let m := r.targets[0]
+        if m.kind = Kind.EnumMember and get(tc.env.owner, m.id) = Some(owner) then
+            qualifiedMember(tc, f.span, name: text(tc, f.span), member: m.name)
+    if e is Name(n) and get(owner.members, n.name) is Some(m) and m.kind = Kind.EnumMember then
+        if refAt(tc, n.span) is Some(r) then
+            if r.targets = [m] then
+                return
+            narrow(tc.env.index, tc.file, n.span, [m])
+        else
             add(tc.env.index, tc.file, n.span, [m])
-            var kept: List[Diagnostic] := []
-            for d in tc.c.diagnostics do
-                if not (d.code = "E0100" and d.file = tc.file and d.span = n.span) then
-                    add(var kept, d)
-            tc.c.diagnostics := kept
+        var kept: List[Diagnostic] := []
+        for d in tc.c.diagnostics do
+            if not (d.code in ["E0100", "E0109", "E0110"] and d.file = tc.file and d.span = n.span) then
+                add(var kept, d)
+        tc.c.diagnostics := kept
 
 function mapLit(tc: ref TC, x: MapLit, expected: Type): Type
     if isMap(tc.env, expected) then
@@ -6512,6 +6538,17 @@ function construct(
             "{target.name} has private fields ({join(private, separator: ", ")}), so only unit {target.unitName} can construct it; use a function it exports",
         )
         return errorT()
+    if length(d.fields) = 0 and length(d.params) = 0 and length(e.args) = 0 then
+        let callee := exprSpan(e.callee)
+        let shown := text(tc, callee)
+        fail(
+            tc,
+            e.span,
+            "E0309",
+            "a record without fields is written without parentheses: '{shown}'",
+            fixes: [Fix(description: "write '{shown}'", edits: [Edit(span: e.span, text: shown)])],
+        )
+        return named(target, [])
     let cand := Cand(sig: recordSig(tc.env, target), pre: pre)
     return call(tc, request(e, target.name, [cand], explicit, expected, None))
 
@@ -6681,9 +6718,11 @@ function prepare(tc: ref TC, args: List[Arg], hints: List[Type] := [], trial: Bo
         var itemFlex: List[Type] := []
         case a.value of
             ListLit(l):
-                if length(l.items) > 0 and hasConditional(l) and i < length(hints) and known(hints[i]) then
-                    { An `if` of different variants gets the element type from
-                      the one candidate's parameter, not from the other items (#185). }
+                let byHint := hasConditional(l) or hinted and isBitSet(tc.env, hints[i])
+                if length(l.items) > 0 and hinted and byHint then
+                    { An `if` of different variants gets the element type from the one
+                      candidate's parameter, not from the other items (#185), and so do
+                      the bare members of a `BitSet` literal. }
                     t := value(tc, a.value, hints[i])
                 else if length(l.items) > 0 then
                     items := listItems(tc, l)
@@ -6720,11 +6759,22 @@ function prepare(tc: ref TC, args: List[Arg], hints: List[Type] := [], trial: Bo
 { Types the items of a list literal argument; they may differ (variants that fit a union
   parameter). }
 function listItems(tc: ref TC, l: ListLit): List[Type]
-    let first := value(tc, l.items[0], noType())
+    let first := listItem(tc, l.items[0], noType())
     var all := [first]
     for i := 1 to length(l.items) - 1 do
-        add(var all, value(tc, l.items[i], first))
+        add(var all, listItem(tc, l.items[i], first))
     return all
+
+{ The type of an item of a list literal argument; a type's name may be an enum's member
+  (`bareItems`), so `finish` reports it when it isn't. }
+function listItem(tc: ref TC, e: Expr, expected: Type): Type
+    return if isTypeName(tc, e) then errorT() else value(tc, e, expected)
+
+{ Whether `e` is the bare name of a type that isn't a value. }
+function isTypeName(tc: ref TC, e: Expr): Boolean
+    if e is Name(n) and refAt(tc, n.span) is Some(r) and length(r.targets) = 1 then
+        return isType(r.targets[0].kind) and expr(tc, e, noType()) is TypeValueT(_)
+    return false
 
 { Whether the type of `e` can depend on that of a conditional in it, whose branches may
   need to know the type expected (SPEC §9.3): an `if` or `case` expression, or one that is
@@ -6839,6 +6889,9 @@ function call(tc: ref TC, req: CallReq): Type
       the name is meant, and so the type of the result, isn't known. }
     let unsure := anyError(args)
     if unsure and length(matches) = 0 and length(req.cands) > 1 then
+        for a in args do
+            if a.flex = listLitT() and length(bareItems(tc, a)) > 0 then
+                _ := value(tc, a.expr, noType())
         return errorT()
     if length(matches) = 0 then
         { A map literal that has errors of its own shows them (`quietly` dropped them). }
@@ -6852,7 +6905,13 @@ function call(tc: ref TC, req: CallReq): Type
         let iterating := withIter(tc, req.cands, mr)
         let advice := if length(iterating) > 0 then "; {iterating[0].description}" else ""
         if length(fails) = 1 then
-            fail(tc, fails[0].span, fails[0].code, "{fails[0].message}{advice}", fixes: iterating)
+            fail(
+                tc,
+                fails[0].span,
+                fails[0].code,
+                "{fails[0].message}{advice}",
+                fixes: concat(fails[0].fixes, iterating),
+            )
         else if length(bound) = 1 then
             fail(tc, bound[0].span, bound[0].code, "{bound[0].message}{advice}", fixes: iterating)
         else if length(req.cands) > 0 then
@@ -6914,7 +6973,10 @@ function call(tc: ref TC, req: CallReq): Type
             span: req.refSpan.getOr(req.e.span),
         ))
     if unsure and m.sig.kind = "routine" then
-        return errorT()
+        for a in args do
+            let bare := a.flex = listLitT() and not hasError(getOr(tc.types, exprId(a.expr), default: errorT()))
+            if known(a.ty) and hasError(a.ty) and not bare then
+                return errorT()
     return subst(m.result, m.s)
 
 { For a call that no candidate takes: if one would, were each collection given for an
@@ -7052,7 +7114,13 @@ function matchWith(tc: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchResul
                     var pn := "x"
                     if length(params) > 0 then
                         pn := params[0].name
-                    return failure(a.span, "E0512", "name the fields: '{g.name}({pn}: ...)'", false)
+                    return Fail(
+                        code: "E0512",
+                        span: a.span,
+                        message: "name the fields: '{g.name}({pn}: ...)'",
+                        bound: false,
+                        fixes: if length(params) = 1 and not a.isVar then [nameIt(a.span, name: pn)] else [],
+                    )
                 if pos < length(params) and not params[pos].varargs then
                     slots[pos] := Some(a)
                     pos := pos + 1
@@ -7368,6 +7436,17 @@ function sameRecord(tc: ref TC, have: Type, want: Type): Boolean
             return false
 
 function listFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Integer
+    let bare := bareItems(tc, a)
+    if length(bare) > 0 then
+        if not isBitSet(tc.env, want) then
+            return 2
+        let elem := subst(argsOf(want)[0], s)
+        if kindOf(tc.env, elem) <> "enum" then
+            return 2
+        for n in bare do
+            if not (n in namedSym(elem).value().members) then
+                return -1
+        return 1
     if known(a.ty) then
         var s2 := s
         if unify(want, a.ty, var s2, vars) then
@@ -7413,6 +7492,16 @@ function listFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Int
     s := s2
     return tier
 
+{ The items of a list literal argument that are names of nothing visible, or of a type:
+  the members of an enum, if the parameter is a `BitSet` of it (`bareMember`). }
+function bareItems(tc: ref TC, a: CArg): List[String]
+    var names: List[String] := []
+    if unparen(a.expr) is ListLit(l) then
+        for item in l.items do
+            if item is Name(n) and (refAt(tc, n.span).isNone() or isTypeName(tc, item)) then
+                add(var names, n.name)
+    return names
+
 { Whether a list literal argument has integer or real literal items, which are checked
   again once their element type is known. }
 function hasLiteralItem(a: CArg): Boolean
@@ -7440,7 +7529,8 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
         let p := m.params[i]
         let want := subst(p.ty, m.s)
         if a.flex = listLitT() then
-            if isBuiltin(want, "Array") or isAnySet(tc.env, want) or hasLiteralItem(a) then
+            let again := hasLiteralItem(a) or length(bareItems(tc, a)) > 0
+            if isBuiltin(want, "Array") or isAnySet(tc.env, want) or again then
                 _ := check(tc, a.expr, want)
             else if (not known(a.ty) or not assignable(tc, a.ty, want)) and hasBranches(a.expr) then
                 _ := check(tc, a.expr, want)
@@ -7542,11 +7632,12 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
                 a.span,
                 "E0530",
                 "'{p.name}' has the same type as '{dp[q].name}'; pass it by name: '{p.name}: ...'",
-                fixes: [Fix(
-                    description: "name the argument '{p.name}'",
-                    edits: [Edit(span: point(a.span), text: "{p.name}: ")],
-                )],
+                fixes: [nameIt(a.span, name: p.name)],
             )
+
+{ The fix that gives the argument or field's value at `span` its name. }
+function nameIt(span: Span, name: String): Fix
+    return Fix(description: "name it '{name}'", edits: [Edit(span: point(span), text: "{name}: ")])
 
 { Whether `e` is a variable named `name`, which then needs no `name:` in front of it
   (E0530). }

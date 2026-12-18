@@ -549,7 +549,9 @@ type
     Color = (Red, Green, Blue)
 ```
 
-- Members are always written qualified (`Color.Red`), **except** as `case` labels where the type is known (`Red:`).
+- A member is written with its enum, `Color.Red`, but bare where the enum is known from
+  what it is matched with or an element of: as a `case` label (`Red:`, `Red..Blue:`, §7.6)
+  and in a `BitSet` literal (`[Red, Blue]`, §4.5). `Color.Red` there is `E0604`, with a fix.
 - Enums are ordinal: a member has a place, `Integer(Color.Green) = 1`, and `Color(1)` is the
   member at a place (it panics, `P0003`, in every build, if there is none). Enums are
   comparable with `<`, usable in `for` and as `BitSet` elements.
@@ -574,10 +576,10 @@ type
     Direction = enum
         export opposite: Direction
     of
-        North(Direction.South)
-        East(Direction.West)
-        South(Direction.North)
-        West(Direction.East)
+        North(opposite: Direction.South)
+        East(opposite: Direction.West)
+        South(opposite: Direction.North)
+        West(opposite: Direction.East)
 ```
 
 - A member is still its place and nothing else: `Integer(m)`, `Status(n)`, `<`, `for`,
@@ -592,9 +594,8 @@ type
   field can't be read from another unit (`E0321`).
 - A field's type is a number, `Boolean`, `Char`, `String` or an enum (its own too), the
   types a directive's arguments take (§5.3).
-- A member gives a value for every field without a default, each once. An enum with one
-  field may give it without its name, `North(Direction.South)`, as a record with one
-  field is built (§4.4).
+- A member gives a value for every field without a default, each once and by name, also
+  when the enum has one field, as a record is built (§4.4).
 - A value (and a default) is known when the program is compiled: a literal, an enum
   member, a constant with such a value, a field of another enum's member, or arithmetic,
   comparisons and conversions (§9.1) on these, reals included (`2.0 * Pi`, `Int32(5)`,
@@ -627,15 +628,17 @@ type
 
 - **Value type.** Assignment copies.
 - Construction names every field without a default: `Point(x: 1.0, y: 2.0)`.
-- A record with exactly one field may be constructed positionally: `Some(5)`.
-- A record with zero fields is used as a value by its bare name: `None`.
+  A record with one field names it too, `Circle(r: 1.5)` (`E0512` otherwise, with a fix);
+  only a wrapper (below) is built from its value alone: `Some(5)`.
+- A record without fields is a value, written by its name alone: `None`. `None()` is
+  `E0309`, with a fix. A routine without parameters keeps its parentheses (`deque()`).
 - Records are stored like strings (§11), so C can't use them. Records declared in an
   `external` block are C structs instead (§10.5).
 - Routines aren't declared in a record: behavior is provided by free functions (§6.6). A
   field can hold a function value (§4.11).
 - A **wrapper** is declared with `wrapper` instead of `record` and has exactly one field
-  (`E0811` otherwise). It is a record in every way (construction, field access, `=`,
-  layout), except that a `case` arm (§7.6) or an `is` (§9.1) that names it as a union
+  (`E0811` otherwise). It is a record in every way (field access, `=`, layout), except
+  that it is built from its value, `Name("x")`, and that a `case` arm (§7.6) or an `is` (§9.1) that names it as a union
   variant names its field's value, not the record: for `Name = wrapper text: String` in
   `Token = Name | Count`, `Name(s):` makes `s` the `String`. That the binding unwraps is
   written in the type's declaration; adding a field to a record variant changes no
@@ -847,10 +850,10 @@ element: Boolean, Byte, Int8 or an enum with at most 256 members (`BitSet[Char]`
 the type's first value. The compiler provides the literals, `x in s`, the operators and
 the element-to-bit mapping; the rest is Pasthon in System.
 
-- A literal lists elements and ranges, as in Pascal: `[]`, `[Color.Red, Color.Blue]`,
-  `[1..9, 32]`; `[5..3]` is empty. Where a `BitSet[Color]` is expected, a bare name that
-  isn't otherwise visible is a member of `Color`: `[Red, Green..Blue]`. A literal with a
-  range is a `BitSet` even with nothing expected: `b in [1..9, 32]` is `BitSet[Byte]` for
+- A literal lists elements and ranges, as in Pascal: `[]`, `[1..9, 32]`; `[5..3]` is
+  empty. Where a `BitSet[Color]` is expected, the members of `Color` are written bare,
+  `[Red, Green..Blue]` (§4.3), and looked up in `Color` first, as labels are (§7.6). A
+  literal with a range is a `BitSet` even with nothing expected: `b in [1..9, 32]` is `BitSet[Byte]` for
   a `b: Byte`; elsewhere, `a..b` is `E0305`.
 - The operators, `add`, `remove`, `length`, `toList` and `in` are those of `Set`.
 - Iterating gives the elements in order of their place (`Integer(x)`). `BitSet(...)` can't be written outside
@@ -913,7 +916,7 @@ type
 statement with `try save(...)` (§9.2).
 
 `Some`, `Ok` and `Err` are wrappers (§4.4): a `case` arm or an `is` names what they hold,
-`Some(v): use(v)`, `Err(e): writeln(e)`; built as records, `Some(3)`, `Err("no")`.
+`Some(v): use(v)`, `Err(e): writeln(e)`; they are built from it, `Some(3)`, `Err("no")`.
 
 Helper functions in `System`: `isSome`, `isNone`, `isOk`, `isErr`, `value` (panics on `None`/`Err`), `getOr(default)`.
 
@@ -1581,7 +1584,8 @@ case expr of
     3..9: writeln("mid")
     else: writeln("high")
 ```
-- Labels: constants, ranges, comma lists, enum members (bare), union variants with binding.
+- Labels: constants, ranges, comma lists, enum members (bare: `Color.Red:` is `E0604`, with
+  a fix), union variants with binding.
 - An arm body is a single statement on the same line, or an indented block.
 - Labels must not overlap (`E0601`).
 - Over an **enum or union**, `case` must be exhaustive or have `else` (`E0602`).
@@ -3240,6 +3244,7 @@ already has a lexical error are not reported.
 | `E0306` | not a value: a type, a unit, or a procedure call |
 | `E0307` | calling something that isn't a function |
 | `E0308` | a type called to make a value it has no such call for: `List`, `Map`, `Set` and `BitSet` values are literals (`Map(...)` is written in System only), a union's are its variants, an enum's its members |
+| `E0309` | a record without fields written with parentheses, `None()` (fix: `None`; §4.4) |
 | `E0310` | indexing a string |
 | `E0311` | indexing a type that can't be indexed |
 | `E0320` | no such field |
@@ -3263,7 +3268,7 @@ already has a lexical error are not reported.
 | `E0507` | `return`, `try`, or a `break`/`continue` of an outer loop in a deferred statement (§7.8) |
 | `E0510` | ambiguous overloaded call |
 | `E0511` | no overload of a routine takes the arguments (the candidates are listed) |
-| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record or an enum member (§4.3): too many, one missing, a name it doesn't have, one given twice, a field not named; and `cast[T](x)` or a conversion `T(x)` without exactly one value |
+| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record or an enum member (§4.3): too many, one missing, a name it doesn't have, one given twice, a field not named (fix, if it is the only one: name it; §4.4); and `cast[T](x)` or a conversion `T(x)` without exactly one value |
 | `E0520` | dot call of a routine whose first parameter is `var` (fix: `f(var a, ...)`) |
 | `E0521` | argument for a `var` parameter not marked `var` (fix: add `var`) |
 | `E0522` | `var` on an argument whose parameter isn't `var`, or on an enum member's value (§4.3) |
@@ -3274,6 +3279,7 @@ already has a lexical error are not reported.
 | `E0601` | overlapping `case` labels |
 | `E0602` | non-exhaustive `case` (enum or union), or missing `else` (other types) |
 | `E0603` | invalid `case` label for the subject's type |
+| `E0604` | an enum member written with its enum, `Color.Red`, as a `case` label or in a `BitSet` literal, where the enum is known (fix: `Red`; §4.3) |
 | `E0700` | type argument doesn't satisfy a bound |
 | `E0701` | `BitSet` element type that isn't an ordinal type with at most 256 values (§4.5) |
 | `E0710` | operation on a type parameter that its bounds don't provide |

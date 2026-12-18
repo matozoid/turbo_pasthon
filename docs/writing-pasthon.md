@@ -118,7 +118,8 @@ line that gets hard to read, write the statement.
   `{cents:02}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
   lines: `"""` ends its line, and the closing `"""` on its own line says how much
   indentation the lines lose (SPEC §2.8).
-- Enum members are qualified, `Color.Red`, except as `case` labels.
+- Enum members are qualified, `Color.Red`, except where the enum is known: `case` labels
+  (`Red:`) and `BitSet` literals (`[Red, Blue]`), where `Color.Red` is an error (`E0604`).
 - Numbers or text that belong to each member (a protocol's codes, a label) are the
   enum's fields, not a `case` function: write `enum`, the fields, `of`, then a member a
   line with its values. A member's number (`Integer(m)`) stays its place; `m.code` is
@@ -133,7 +134,9 @@ line that gets hard to read, write the statement.
           Legacy(code: -1, label: "legacy")
           Error(code: 5)
   ```
-- Records are built with named fields: `Point(x: 1, y: 2)`.
+- Records are built with named fields, also one: `Point(x: 1, y: 2)`, `Circle(r: 1.5)`.
+  Only a `wrapper` takes its value without a name: `Some(5)`. A record without fields is
+  its name alone: `None`, `Done`, not `None()` (`E0309`).
 - `=` on records compares every field. When that's wrong (a cache field, a circular buffer),
   give the record `function equals(a, b: R): Boolean` in its unit, or `function compare(a,
   b: R): Order` for `<` too, plus `procedure hash(var h: Hasher, r: R)`. `+ - * /`, unary
@@ -196,7 +199,7 @@ line that gets hard to read, write the statement.
   `[T, S: Sequence[T]]`, `[K, V, M: Keyed[K, V]]`, `[T, S: Distinct[T]]`. `length(x)` in it
   is the trait's, so it doesn't take another collection.
 - `BitSet[T]` is the Pascal set: an enum or other ordinal type with at most 256 values, and
-  the only set that takes ranges (`[Color.Red..Color.Blue]`).
+  the only set that takes ranges (`[Red..Blue]`).
 - Several bounds on one type parameter are joined with `+`: `[T: Hashable + Ordered]`.
 - `+`, `*` and `-` on two sets are union, intersection and difference. `<=` and `>=` test
   subset and superset.
