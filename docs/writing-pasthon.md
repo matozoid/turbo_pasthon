@@ -142,6 +142,9 @@ reference; `pst query explain CODE` explains an error code.
   gives an `Option` (but leaves the item out as the value of a `for`
   expression): `let name := if found is Some(e) then e.name` is an
   `Option[String]`, and `if r is Ok(v) then v * 2` one without the error.
+- Calls that fail with different errors go together with `try` in a function whose error is
+  a union of them: with `LoadError = NotFound | Broken`, a function that gives
+  `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.
 - A routine that can fail but has nothing to give returns `Result[Done, E]` and ends with
   `return Ok(Done)`; `try save(x)` alone calls it. `try` alone on any other value is
   `E0502`, as an ignored call is: `_ := try f()`.

@@ -1802,7 +1802,15 @@ function largest[T: Ordered](xs: List[T]): Option[T]
 
 ### 9.2 try
 `try e`:
-- If `e: Result[T, E]`: on `Ok(v)` the value is `v`. On `Err(x)` the enclosing function immediately returns `Err(x)`, so the enclosing function must return `Result[_, E]` with the same `E`.
+- If `e: Result[T, E]`: on `Ok(v)` the value is `v`. On `Err(x)` the enclosing function immediately returns `Err(x)`, so the enclosing function must return a `Result[_, E]`, or a `Result[_, U]` where `U` is a union with `E` as a variant, to which the error converts (§4.7):
+  ```pascal
+  LoadError = NotFound | Broken
+
+  function load(n: Integer): Result[String, LoadError]
+      let at := try find(n)       { Result[Integer, NotFound] }
+      return Ok(try open(at))     { Result[String, Broken] }
+  ```
+  An error that the union doesn't have is `E0505`: no union is made for it.
 - If `e: Option[T]`: on `Some(v)` the value is `v`. On `None` the function returns `None`, so it must return an `Option`.
 - `try e` may stand alone as a statement when its value is a record without fields, such
   as `Done` (§4.8). Any other value it would drop is an error, as a call's is (`E0502`):

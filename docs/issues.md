@@ -1501,24 +1501,6 @@ let y := try case kind of
 - The arms' types follow §9.3's rule, and #261's `return`, `continue` and `break` arms may
   stand beside them.
 
-### #274 `try` doesn't convert an error to the function's union of errors
-
-language · design · requested 2026-12-18, by the user, while deciding #273
-
-With `LoadError = NotFound | Broken`, a function that gives `Result[Integer, LoadError]`
-can't `try find(n)`, which gives `Result[Integer, NotFound]`: E0505, though a `NotFound`
-converts to a `LoadError` anywhere else (§4.7). So arms or steps that fail in different
-ways can't be combined with `try`; a `case` per call rewraps each error. To be discussed
-with the user.
-
-Decided with the user, 2026-12-18: `try` converts the error to the error type of the
-function's `Result` when that is a union which has it as a variant, as §4.7 does
-elsewhere; so with `try if` and `try case` (#273), arms may fail with different errors.
-- The union is the one the function's head names; the compiler makes none by itself.
-- Only the error converts: the arms' good values are of one type.
-- Without `try`, arms of different `Result` types stay an error (E0802), and an error that
-  isn't in the union stays E0505, naming the variant that is missing.
-
 ### #275 After the next release: `continue` in a `for` expression goes
 
 language · cleanup · filed 2026-12-18, from #256
@@ -1554,6 +1536,26 @@ To decide: whether a member's name also finds the visible routines when the argu
 the bound type, and whether the operators use a bound's routines.
 
 ## Closed
+
+### #274 `try` doesn't convert an error to the function's union of errors
+
+language · design · requested 2026-12-18, by the user, while deciding #273
+
+With `LoadError = NotFound | Broken`, a function that gives `Result[Integer, LoadError]`
+can't `try find(n)`, which gives `Result[Integer, NotFound]`: E0505, though a `NotFound`
+converts to a `LoadError` anywhere else (§4.7). So arms or steps that fail in different
+ways can't be combined with `try`; a `case` per call rewraps each error. To be discussed
+with the user.
+
+Decided with the user, 2026-12-18: `try` converts the error to the error type of the
+function's `Result` when that is a union which has it as a variant, as §4.7 does
+elsewhere; so with `try if` and `try case` (#273), arms may fail with different errors.
+- The union is the one the function's head names; the compiler makes none by itself.
+- Only the error converts: the arms' good values are of one type.
+- Without `try`, arms of different `Result` types stay an error (E0802), and an error that
+  isn't in the union stays E0505, naming the variant that is missing.
+Done 2026-12-18: `try` and `try for` convert the error to the function's union (SPEC §9.2);
+E0505 says which error isn't a variant of it. Cases build.try-union and check.try-union.
 
 ### #276 An `if` or `case` expression inside `Ok(...)` doesn't get its expected type
 
