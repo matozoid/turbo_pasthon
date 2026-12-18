@@ -249,3 +249,7 @@ that gets hard to read, write the statement.
   `pst release --profile` then `perf record -g`. `pst test --release` runs the tests in a
   release build.
 - There is no `--unchecked`: it became `pst release`.
+- A C library that Windows doesn't have is named in the unit that declares it, with the
+  directive `download` before `unit` (SPEC §10.1): an https address of a zip or tar.gz, its
+  SHA-256 and the files. A build for that target fetches it once and puts the files beside the
+  executable: hand them out with it.

@@ -1,0 +1,479 @@
+unit Archives
+
+{ Reads files out of an archive in memory, for the directive `download` (SPEC §10.1): zip
+  (PKWARE's APPNOTE.TXT; stored and deflated files) and tar compressed with gzip (POSIX's
+  ustar and pax, and GNU's long names). Which of the two it is shows in its first bytes.
+
+  Nothing is written here, and a path in the archive is only compared with the one asked
+  for, so no name in it can lead out of a directory. Every position and size that the
+  archive gives is checked against its length before use, a file's contents must have the
+  size that the archive says, and in a zip the CRC-32 too. }
+
+uses Strings, Encoding, Hashes, Zlib
+
+const
+    { The most bytes that a file in an archive, or a whole tar, may unpack to. }
+    MaxSize = $20000000
+    { How many links may follow each other. }
+    MaxLinks = 8
+    Block = 512
+    { The signatures of a zip's records, read as little-endian numbers. }
+    LocalHeader = $04034B50
+    CentralHeader = $02014B50
+    EndRecord = $06054B50
+    { The sizes of those records without their names, extra fields and comments. }
+    LocalSize = 30
+    CentralSize = 46
+    EndSize = 22
+
+type
+    { A file in the archive. }
+    Entry = record
+        { Where its bytes are in `Archive.data`, and how many. }
+        start: Integer
+        stored: Integer
+        { The size of its contents. }
+        size: Integer
+        deflated: Boolean := false
+        crc: Option[UInt32] := None
+        { A symbolic link in a zip: its contents are the path it points to. }
+        isLink: Boolean := false
+        { What a link in a tar points to: a path in the archive, or "". }
+        target: String := ""
+
+    { An archive whose list of files has been read. }
+    export Archive = record
+        data: List[Byte]
+        { By path, with `/` and without a `./` in front. }
+        entries: Map[String, Entry]
+
+{ ----------------------------------------------------------------------- bytes }
+
+function part(this: List[Byte], from, past: Integer): List[Byte]
+    return for k := from to past - 1 do this[k]
+
+{ The little-endian number of `count` bytes at `at`, which are there. }
+function number(this: List[Byte], at: Integer, count: Integer): Integer
+    var n := 0
+    for k := count - 1 downto 0 do
+        n := n shl 8 or Integer(this[at + k])
+    return n
+
+{ The text of a field of `count` bytes at `at` that ends at its first NUL, if it has one. }
+function field(this: List[Byte], at: Integer, count: Integer): String
+    var past := at
+    while past < at + count and this[past] <> 0 do
+        inc(var past)
+    return ofBytes(this.part(at, past: past))
+
+{ ------------------------------------------------------------------------ paths }
+
+{ `path` as the archive's list has it: without `./` in front and `/` at the end. }
+function plain(path: String): String
+    while path.startsWith(prefix: "./") do
+        path := path.slice(2, path.byteLength())
+    while path.endsWith(suffix: "/") do
+        path := path.slice(0, path.byteLength() - 1)
+    return path
+
+{ What the link at `from` points to with `target`, a path relative to its directory:
+  another path in the archive, or None if it leads out of it. }
+function linked(target: String, from: String): Option[String]
+    if target.startsWith(prefix: "/") then return None
+    var parts := from.split(separator: "/")
+    parts.removeLast()
+    for p in target.split(separator: "/") do
+        if p = "" or p = "." then continue
+        if p = ".." then
+            if parts.length() = 0 then return None
+            parts.removeLast()
+        else
+            parts.add(p)
+    return Some(parts.join(separator: "/"))
+
+{ -------------------------------------------------------------------------- zip }
+
+{ The files of the zip `data`, from its central directory. }
+function zipEntries(data: List[Byte]): Result[Map[String, Entry], String]
+    { The end record is the last thing in the file, but for a comment of at most 65535
+      bytes whose length it gives. }
+    var ending := data.length() - EndSize
+    while ending >= 0 do
+        if data.number(ending, count: 4) = EndRecord then
+            if ending + EndSize + data.number(ending + 20, count: 2) = data.length() then break
+        dec(var ending)
+        if ending < data.length() - EndSize - $FFFF then
+            ending := -1
+    if ending < 0 then return Err("the zip has no end record: it is cut off, or not a zip")
+    let count := data.number(ending + 10, count: 2)
+    let size := data.number(ending + 12, count: 4)
+    var at := data.number(ending + 16, count: 4)
+    if count = $FFFF or size = $FFFFFFFF or at = $FFFFFFFF then return Err("it is a zip64, which can't be read")
+    if at + size > ending then return Err("the zip's directory doesn't fit in the file")
+    let past := at + size
+    var out: Map[String, Entry] := [:]
+    for i := 1 to count do
+        if at + CentralSize > past or data.number(at, count: 4) <> CentralHeader then
+            return Err("the zip's directory is damaged")
+        let nameLength := data.number(at + 28, count: 2)
+        let next := at + CentralSize + nameLength + data.number(at + 30, count: 2) + data.number(at + 32, count: 2)
+        if next > past then return Err("the zip's directory is damaged")
+        let name := ofBytes(data.part(at + CentralSize, past: at + CentralSize + nameLength))
+        if not name.endsWith(suffix: "/") then  { else a directory }
+            out[plain(name)] := try zipEntry(data, at: at, name: name)
+        at := next
+    return Ok(out)
+
+{ The file `name`, whose record in the zip's directory is at `at`. }
+function zipEntry(data: List[Byte], at: Integer, name: String): Result[Entry, String]
+    let madeBy := data.number(at + 5, count: 1)
+    let flags := data.number(at + 8, count: 2)
+    let method := data.number(at + 10, count: 2)
+    let crc := data.number(at + 16, count: 4)
+    let stored := data.number(at + 20, count: 4)
+    let size := data.number(at + 24, count: 4)
+    let header := data.number(at + 42, count: 4)
+    if (flags and 1) <> 0 then return Err("'{name}' is encrypted")
+    if method <> 0 and method <> 8 then
+        return Err("'{name}' is compressed with method {method}; only stored and deflated files can be read")
+    if header + LocalSize > data.length() or data.number(header, count: 4) <> LocalHeader then
+        return Err("'{name}' isn't where the zip's directory says")
+    let start := header + LocalSize + data.number(header + 26, count: 2) + data.number(header + 28, count: 2)
+    if start + stored > data.length() then return Err("'{name}' doesn't fit in the file")
+    if method = 0 and stored <> size then return Err("'{name}' has two sizes, {stored} and {size}")
+    { The upper half of the external attributes is the file's mode, if the zip was made on
+      Unix (3): $A000 is a symbolic link. }
+    let mode := data.number(at + 40, count: 2)
+    return Ok(Entry(
+        start: start,
+        stored: stored,
+        size: size,
+        deflated: method = 8,
+        crc: Some(UInt32(crc)),
+        isLink: madeBy = 3 and (mode and $F000) = $A000,
+    ))
+
+{ -------------------------------------------------------------------------- tar }
+
+{ The number in the octal field of `count` bytes at `at`. }
+function octal(this: List[Byte], at: Integer, count: Integer): Result[Integer, String]
+    let text := this.field(at, count: count).trim()
+    if text = "" then return Ok(0)
+    if parseInteger(text, base: 8) is Ok(n) and n >= 0 then return Ok(n)
+    return Err("the tar is damaged: '{text}' is no octal number")
+
+{ The records `LENGTH KEY=VALUE` and a line end, of the pax header `text`. }
+function paxFields(data: List[Byte]): Result[Map[String, String], String]
+    var out: Map[String, String] := [:]
+    var at := 0
+    while at < data.length() do
+        var space := at
+        while space < data.length() and data[space] <> Byte(32) do
+            inc(var space)
+        let length := parseInteger(ofBytes(data.part(at, past: space))).getOr(0)
+        if length <= space - at + 1 or at + length > data.length() then
+            return Err("the tar is damaged: a pax header with a wrong length")
+        let line := ofBytes(data.part(space + 1, past: at + length - 1))
+        if line.find(part: "=") is Some(i) then
+            out[line.slice(0, i)] := line.slice(i + 1, line.byteLength())
+        at := at + length
+    return Ok(out)
+
+{ The files of the tar `data`. If a path is there twice, the last one counts, as it does
+  for `tar`. }
+function tarEntries(data: List[Byte]): Result[Map[String, Entry], String]
+    var out: Map[String, Entry] := [:]
+    { A path and a link's target that a header before the file gives, or "". }
+    var longName := ""
+    var longTarget := ""
+    var at := 0
+    while at + Block <= data.length() do
+        var sum := 0
+        for k := 0 to Block - 1 do
+            sum := sum + (if k >= 148 and k < 156 then 32 else Integer(data[at + k]))
+        if sum = 8 * 32 then return Ok(out)  { a block of zeros: the end }
+        if try data.octal(at + 148, count: 8) <> sum then
+            return Err("the tar is damaged: a header with a wrong checksum")
+        if data[at + 124] >= Byte($80) then return Err("the tar has a file of 8 GiB or more")
+        let size := try data.octal(at + 124, count: 12)
+        let kind := Char(Integer(data[at + 156]))
+        let start := at + Block
+        if start + size > data.length() then return Err("the tar is cut off")
+        var name := data.field(at, count: 100)
+        if data.field(at + 257, count: 6) = "ustar" then
+            let prefix := data.field(at + 345, count: 155)
+            if prefix <> "" then
+                name := "{prefix}/{name}"
+        if longName <> "" then
+            name := longName
+        let target := if longTarget <> "" then longTarget else data.field(at + 157, count: 100)
+        case kind of
+            'L': longName := data.field(start, count: size)
+            'K': longTarget := data.field(start, count: size)
+            'x':
+                let fields := try paxFields(data.part(start, past: start + size))
+                longName := fields.getOr("path", default: "")
+                longTarget := fields.getOr("linkpath", default: "")
+            else:
+                let p := plain(name)
+                longName := ""
+                longTarget := ""
+                if kind = '0' or Integer(kind) = 0 or kind = '7' then
+                    out[p] := Entry(start: start, stored: size, size: size)
+                else if kind = '1' then  { a hard link: its target is a path from the top }
+                    out[p] := Entry(start: start, stored: 0, size: 0, target: plain(target))
+                else if kind = '2' and linked(target, from: p) is Some(t) then
+                    out[p] := Entry(start: start, stored: 0, size: 0, target: t)
+        at := start + (size + Block - 1) div Block * Block
+    return Err("the tar is cut off")
+
+{ --------------------------------------------------------------------- archives }
+
+{ The archive `data`: a zip, or a tar compressed with gzip. }
+export function openArchive(data: List[Byte]): Result[Archive, String]
+    if data.length() >= 4 and data[0] = Byte($50) and data[1] = Byte($4B) then
+        return Ok(Archive(data: data, entries: try zipEntries(data)))
+    if data.length() >= 2 and data[0] = Byte($1F) and data[1] = Byte($8B) then
+        let tar := try data.decompress(format: Zlib::Format.Gzip, maxSize: Some(MaxSize))
+        return Ok(Archive(data: tar, entries: try tarEntries(tar)))
+    return Err("it is neither a zip nor a tar.gz")
+
+{ The contents of the file at `path` in the archive: for a link, of what it points to. }
+export function read(this: Archive, path: String): Result[List[Byte], String]
+    var at := path
+    for i := 0 to MaxLinks do
+        if this.entries.get(at) is Some(e) then
+            if e.target <> "" then
+                at := e.target
+            else
+                let bytes := try this.contents(e, path: at)
+                if not e.isLink then return Ok(bytes)
+                if linked(ofBytes(bytes), from: at) is Some(next) then
+                    at := next
+                else
+                    return Err("'{at}' is a link to a place outside the archive")
+        else
+            return Err(this.missing(at))
+    return Err("'{path}' is a link in a circle")
+
+{ The bytes of the file `e` at `path`. }
+function contents(this: Archive, e: Entry, path: String): Result[List[Byte], String]
+    if e.size > MaxSize then return Err("'{path}' unpacks to {e.size} bytes, more than the {MaxSize} allowed")
+    var bytes := this.data.part(e.start, past: e.start + e.stored)
+    if e.deflated then
+        case bytes.decompress(format: Zlib::Format.Raw, maxSize: Some(e.size)) of
+            Ok(b):
+                bytes := b
+            Err(m):
+                return Err("'{path}' can't be unpacked: {m}")
+    if bytes.length() <> e.size then
+        return Err("'{path}' unpacks to {bytes.length()} bytes, not the {e.size} that the archive says")
+    if e.crc is Some(want) and crc32(bytes) <> want then
+        return Err("'{path}' is damaged: its CRC-32 isn't the one in the archive")
+    return Ok(bytes)
+
+{ The message for a `path` that isn't in the archive, with the files of its name that are. }
+function missing(this: Archive, path: String): String
+    let parts := path.split(separator: "/")
+    let name := parts[parts.length() - 1]
+    var same: List[String] := []
+    for p, _ in this.entries do
+        if p = name or p.endsWith(suffix: "/{name}") then
+            same.add("'{p}'")
+    same.sort()
+    if same.length() = 0 then return "there is no '{path}' in it"
+    return "there is no '{path}' in it, but there is {same.join(separator: ", ")}"
+
+{ ----------------------------------------------------------------------- tests }
+
+{ Adds the little-endian number `n` in `count` bytes. }
+procedure putNumber(var this: List[Byte], n: Integer, count: Integer)
+    for k := 0 to count - 1 do
+        this.add(Byte(n shr (8 * k) and $FF))
+
+type
+    { A file of a test archive. }
+    Sample = record
+        name: String
+        text: String
+        deflated: Boolean := false
+        { The mode in the zip, or the kind in the tar. }
+        mode: Integer := $81A4
+        kind: Char := '0'
+        target: String := ""
+        { The size it claims, if it lies. }
+        claims: Option[Integer] := None
+        crc: Option[UInt32] := None
+
+function zipOf(files: List[Sample], comment: String := ""): List[Byte]
+    var out: List[Byte] := []
+    var directory: List[Byte] := []
+    for f in files do
+        let at := out.length()
+        let raw := f.text.toBytes()
+        let packed := if f.deflated then raw.compress(format: Zlib::Format.Raw) else raw
+        let name := f.name.toBytes()
+        var common: List[Byte] := []
+        common.putNumber(20, count: 2)
+        common.putNumber(0, count: 2)
+        common.putNumber(if f.deflated then 8 else 0, count: 2)
+        common.putNumber(0, count: 4)
+        common.putNumber(Integer(f.crc.getOr(crc32(raw))), count: 4)
+        common.putNumber(packed.length(), count: 4)
+        common.putNumber(f.claims.getOr(raw.length()), count: 4)
+        common.putNumber(name.length(), count: 2)
+        common.putNumber(0, count: 2)
+        out.putNumber(LocalHeader, count: 4)
+        out.append(common)
+        out.append(name)
+        out.append(packed)
+        directory.putNumber(CentralHeader, count: 4)
+        directory.putNumber($0314, count: 2)
+        directory.append(common)
+        directory.putNumber(0, count: 6)
+        directory.putNumber(f.mode shl 16, count: 4)
+        directory.putNumber(at, count: 4)
+        directory.append(name)
+    let start := out.length()
+    out.append(directory)
+    out.putNumber(EndRecord, count: 4)
+    out.putNumber(0, count: 4)
+    out.putNumber(files.length(), count: 2)
+    out.putNumber(files.length(), count: 2)
+    out.putNumber(directory.length(), count: 4)
+    out.putNumber(start, count: 4)
+    out.putNumber(comment.byteLength(), count: 2)
+    out.append(comment.toBytes())
+    return out
+
+function octalText(n, digits: Integer): String
+    return (for k := digits - 1 downto 0 do "{n shr (3 * k) and 7}").join()
+
+procedure putField(var this: List[Byte], text: String, count: Integer)
+    let bytes := text.toBytes()
+    for k := 0 to count - 1 do
+        this.add(if k < bytes.length() then bytes[k] else Byte(0))
+
+function tarOf(files: List[Sample], ended: Boolean := true): List[Byte]
+    var out: List[Byte] := []
+    for f in files do
+        let bytes := f.text.toBytes()
+        var header: List[Byte] := []
+        header.putField(f.name, count: 100)
+        header.putField("0000644", count: 8)
+        header.putField("", count: 16)
+        header.putField(octalText(f.claims.getOr(bytes.length()), digits: 11), count: 12)
+        header.putField("", count: 12)
+        header.putField("        ", count: 8)
+        header.add(Byte(Integer(f.kind)))
+        header.putField(f.target, count: 100)
+        header.putField("ustar", count: 6)
+        header.putField("00", count: 249)
+        var sum := 0
+        for b in header do
+            sum := sum + Integer(b)
+        let digits := octalText(sum, digits: 6).toBytes()
+        for k := 0 to 5 do
+            header[148 + k] := digits[k]
+        header[154] := Byte(0)
+        out.append(header)
+        out.append(bytes)
+        while out.length() mod Block <> 0 do
+            out.add(Byte(0))
+    if ended then
+        for i := 1 to 2 * Block do
+            out.add(Byte(0))
+    return out.compress(format: Zlib::Format.Gzip)
+
+{ What `read` gives for `path` in `data`, as text. }
+function textIn(data: List[Byte], path: String): Result[String, String]
+    let a := try openArchive(data)
+    return Ok(ofBytes(try a.read(path)))
+
+test "a zip"
+    let long := "many words, ".repeated(count: 2000)
+    let zip := zipOf(
+        [
+            Sample(name: "pkg/", text: ""),
+            Sample(name: "pkg/bin/a.dll", text: "stored"),
+            Sample(name: "pkg/bin/b.dll", text: long, deflated: true),
+            Sample(name: "pkg/empty", text: ""),
+            Sample(name: "pkg/lib/b.so", text: "../bin/a.dll", mode: $A1FF),
+            Sample(name: "pkg/out", text: "../../etc/passwd", mode: $A1FF),
+            Sample(name: "pkg/round", text: "round", mode: $A1FF),
+            Sample(name: "../../evil", text: "x"),
+        ],
+        comment: "made by a test",
+    )
+    assert textIn(zip, path: "pkg/bin/a.dll") = Ok("stored")
+    assert textIn(zip, path: "pkg/bin/b.dll") = Ok(long)
+    assert textIn(zip, path: "pkg/empty") = Ok("")
+    assert textIn(zip, path: "pkg/lib/b.so") = Ok("stored")
+    assert textIn(zip, path: "pkg/out") = Err("'pkg/out' is a link to a place outside the archive")
+    assert textIn(zip, path: "pkg/round") = Err("'pkg/round' is a link in a circle")
+    assert textIn(zip, path: "pkg") = Err("there is no 'pkg' in it")
+    assert textIn(zip, path: "bin/a.dll") = Err("there is no 'bin/a.dll' in it, but there is 'pkg/bin/a.dll'")
+
+test "a damaged zip"
+    let long := "many words, ".repeated(count: 2000)
+    let small := zipOf([Sample(name: "a", text: long, deflated: true, claims: Some(10))])
+    assert textIn(small, path: "a") = Err("'a' can't be unpacked: the data decompresses to more than 10 bytes")
+    let large := zipOf([Sample(name: "a", text: long, deflated: true, claims: Some(30000))])
+    assert textIn(large, path: "a") = Err("'a' unpacks to 24000 bytes, not the 30000 that the archive says")
+    let huge := zipOf([Sample(name: "a", text: long, deflated: true, claims: Some($7FFFFFFF))])
+    assert textIn(huge, path: "a") is Err(_)
+    let two := zipOf([Sample(name: "a", text: "abc", claims: Some(4))])
+    assert textIn(two, path: "a") = Err("'a' has two sizes, 3 and 4")
+    let crc := zipOf([Sample(name: "a", text: "abc", crc: Some(1))])
+    assert textIn(crc, path: "a") = Err("'a' is damaged: its CRC-32 isn't the one in the archive")
+    { Cut off anywhere, and with any one byte of its headers changed, it is an error or the
+      right contents, never a panic. }
+    let zip := zipOf([Sample(name: "a", text: "abc"), Sample(name: "b", text: "abc", deflated: true)])
+    for n := 0 to zip.length() - 1 do
+        assert textIn(zip.part(0, past: n), path: "a") is Err(_)
+        for v in [0, 1, $7F, $FF] do
+            var bad := zip
+            bad[n] := Byte(v)
+            for name in ["a", "b"] do
+                assert textIn(bad, path: name).getOr("abc") = "abc"
+
+test "a tar.gz"
+    let deep := "deep/".repeated(count: 30)
+    let path := "{deep}file"
+    let line := " path={path}\n"
+    let tar := tarOf([
+        Sample(name: "./lib/", text: "", kind: '5'),
+        Sample(name: "./lib/libx.so.1.2", text: "the library"),
+        Sample(name: "lib/libx.so.1", text: "", kind: '2', target: "libx.so.1.2"),
+        Sample(name: "hard", text: "", kind: '1', target: "./lib/libx.so.1.2"),
+        Sample(name: "out", text: "", kind: '2', target: "../x"),
+        Sample(name: "lib/round", text: "", kind: '2', target: "../lib/round"),
+        Sample(name: "g", text: "18 comment=ignored", kind: 'g'),
+        Sample(name: "long", text: path, kind: 'L'),
+        Sample(name: "cut", text: "by a long name"),
+        Sample(
+            name: "pax",
+            text: "{line.byteLength() + 3}{line.replace(target: "file", replacement: "pax!")}",
+            kind: 'x',
+        ),
+        Sample(name: "cut", text: "by pax"),
+        Sample(name: "last", text: "last"),
+    ])
+    assert textIn(tar, path: "lib/libx.so.1.2") = Ok("the library")
+    assert textIn(tar, path: "lib/libx.so.1") = Ok("the library")
+    assert textIn(tar, path: "hard") = Ok("the library")
+    assert textIn(tar, path: path) = Ok("by a long name")
+    assert textIn(tar, path: "{deep}pax!") = Ok("by pax")
+    assert textIn(tar, path: "last") = Ok("last")
+    assert textIn(tar, path: "out") = Err("there is no 'out' in it")
+    assert textIn(tar, path: "lib/round") = Err("'lib/round' is a link in a circle")
+    assert textIn(tar, path: "lib") = Err("there is no 'lib' in it")
+
+test "a damaged tar.gz"
+    assert textIn(tarOf([Sample(name: "a", text: "x")], ended: false), path: "a") = Err("the tar is cut off")
+    let large := tarOf([Sample(name: "a", text: "x", claims: Some(5000))])
+    assert textIn(large, path: "a") = Err("the tar is cut off")
+    let tar := tarOf([Sample(name: "a", text: "x")])
+    assert textIn(tar.part(0, past: tar.length() - 9), path: "a") is Err(_)
+    assert textIn("neither".toBytes(), path: "a") = Err("it is neither a zip nor a tar.gz")
+    assert textIn([], path: "a") is Err(_)

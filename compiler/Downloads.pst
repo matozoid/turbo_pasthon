@@ -1,0 +1,276 @@
+unit Downloads
+
+{ What the directive `download` asks for (SPEC §10.1): an archive with the library files of
+  a target, fetched once into the cache, checked against its SHA-256 and read (`Archives`),
+  and its files put beside an executable.
+
+  It is fetched with the command `curl`, so that the compiler needs no network library.
+  The archive stands in the cache as `downloads/SHA256`, and its hash is computed again
+  each time it is read, as a person may have put it there. }
+
+uses Strings, IO, Encoding, Hashes, Paths, Files, Env, Processes, Archives
+
+const
+    { The most bytes that are fetched for an archive. }
+    MaxArchive = $20000000
+    { How many builds may fetch one archive at the same time, with those that were stopped
+      while they did. }
+    MaxParts = 1000
+    { The exit status of a command that isn't there. }
+    NotFound = 127
+
+type
+    { A `download` directive. }
+    export Download = record
+        export target: String
+        export url: String
+        { In lower case. }
+        export sha256: String
+        export files: List[String]
+
+    { A file to put beside the executable. }
+    export LibraryFile = record
+        export name: String
+        contents: List[Byte]
+
+    { Why a download can't be used: an error of SPEC §16.6. }
+    export Failure = record
+        export code: String
+        export message: String
+
+{ -------------------------------------------------------------- what is written }
+
+{ What is wrong with `url` as the address of an archive, if anything. }
+export function addressError(url: String): Option[String]
+    let scheme := "https://"
+    if not url.startsWith(prefix: scheme) then
+        return Some("an archive comes from an address with 'https://', not '{url}'")
+    for c in url do
+        if Integer(c) <= 32 or Integer(c) = 127 then return Some("an address has no spaces or control characters")
+    let host := url.slice(scheme.byteLength(), url.byteLength()).split(separator: "/")[0]
+    if host = "" then return Some("'{url}' has no host")
+    return None
+
+{ Whether `this` is a SHA-256: 64 hex digits. }
+export function isSha256(this: String): Boolean
+    return this.byteLength() = 64 and ofHex(this) is Ok(_)
+
+{ What is wrong with `path` as the path of a file in an archive, if anything: it is
+  written with `/`, relative, and without `..`. Its last part becomes the name of a file,
+  on Windows too. }
+export function filePathError(path: String): Option[String]
+    for part in path.split(separator: "/") do
+        if part = "" or part = "." or part = ".." then
+            return Some("'{path}' is no path of a file in an archive: write it from the top of the archive, without '.' or '..'")
+    for c in path do
+        if c in ['\\', ':', '*', '?', '"', '<', '>', '|'] or Integer(c) < 32 then
+            return Some(
+                "'{path}' can't be the path of a library file: write it with '/', and without \\ : * ? \" < > |",
+            )
+    return None
+
+{ The name that the file at `path` in an archive gets. }
+export function fileName(path: String): String
+    let parts := path.split(separator: "/")
+    return parts[parts.length() - 1]
+
+{ -------------------------------------------------------------------- fetching }
+
+{ The command `curl`. On Windows it is the one that comes with the system: a `curl.exe` in
+  the current directory, where Windows looks first, isn't taken. }
+function curl(args: List[String], log: Path): Result[Integer, String]
+    if hostStyle() = PathStyle.Windows then
+        let own := path(env("SystemRoot").getOr("C:\\Windows")).resolve(rest: "System32\\curl.exe")
+        if not own.isFile() then return Ok(NotFound)
+        return run(own, args, output: Some(log), input: Some(path("NUL")))
+    return run(path("/usr/bin/env"), concat(["curl"], b: args), output: Some(log), input: Some(path("/dev/null")))
+
+{ Fetches `url` into the new file `into`. Only https is followed, also when the server
+  sends it elsewhere, and a server that says nothing for a minute is given up. }
+function fetch(url: String, into: Path, log: Path): Result[Done, String]
+    let status := try curl(
+        [
+            "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+            "--globoff", "--connect-timeout", "60", "--speed-time", "60", "--max-filesize", "{MaxArchive}", "--output",
+            into.toString(), "--url", url,
+        ],
+        log: log,
+    )
+    if status = 0 and into.isFile() then return Ok(Done)
+    if status = NotFound then return Err("the command 'curl', which fetches it, isn't installed")
+    let said := if open(log) is Ok(f) then f.readAll().getOr("").trim() else ""
+    return Err(if said = "" then "curl failed with status {status}" else said.split(separator: "\n")[0])
+
+{ A new directory in `dir` for a file that is being fetched, so that builds at the same
+  time don't write the same one. }
+function newPart(dir: Path, name: String): Result[Path, String]
+    var why := ""
+    for n := 1 to MaxParts do
+        let part := dir.resolve(rest: "{name}.part{n}")
+        case makeDirectory(part) of
+            Ok(_): return Ok(part)
+            Err(e): why := e
+    return Err(why)
+
+function readFile(file: Path): Result[List[Byte], String]
+    let f := try open(file)
+    let data := try f.readAllBytes()
+    _ := try f.close()
+    return Ok(data)
+
+{ Writes `data` to the file at `place`. }
+function write(place: Path, data: List[Byte]): Result[Done, String]
+    let f := try create(place)
+    _ := try f.writeBytes(data)
+    _ := try f.close()
+    return Ok(Done)
+
+{ The archive of `this`, its hash checked: from the cache, or fetched into it. It is
+  fetched into a directory of its own and gets its place in the cache only when its hash
+  is right, by a rename, so that there is never a part of one. }
+function archive(this: Download, cache: Path, silent: Boolean): Result[List[Byte], Failure]
+    let dir := cache.resolve(rest: "downloads")
+    let place := dir.resolve(rest: this.sha256)
+    if place.isFile() then
+        let data := case readFile(place) of
+            Ok(d): d
+            Err(e): return Err(Failure(code: "E0995", message: "can't read the archive in the cache: {e}"))
+        let hash := data.toSha256Hex()
+        if hash = this.sha256 then return Ok(data)
+        return Err(Failure(
+            code: "E0996",
+            message: "'{place}' in the cache has the SHA-256 {hash}, not {this.sha256}: remove it, and the next build fetches {this.url} again",
+        ))
+    if not silent then
+        writelnError("fetching {this.url}")
+    let fetched := this.fetchInto(dir)
+    if fetched is Ok(_) then return fetched
+    if fetched is Err(f) and f.code <> "E0995" then return fetched
+    let why := if fetched is Err(f) then f.message else ""
+    return Err(Failure(
+        code: "E0995",
+        message: "can't fetch {this.url}: {why}; a copy of it, with the SHA-256 {this.sha256}, can also be put at '{place}'",
+    ))
+
+{ Fetches the archive of `this` to its place in the directory `dir`. }
+function fetchInto(this: Download, dir: Path): Result[List[Byte], Failure]
+    if makeDirectories(dir) is Err(e) then return Err(Failure(code: "E0995", message: e))
+    let part := case newPart(dir, name: this.sha256) of
+        Ok(p): p
+        Err(e): return Err(Failure(code: "E0995", message: e))
+    defer _ := part.removeTree()
+    let file := part.resolve(rest: "archive")
+    if fetch(this.url, into: file, log: part.resolve(rest: "log")) is Err(e) then
+        return Err(Failure(code: "E0995", message: e))
+    let data := case readFile(file) of
+        Ok(d): d
+        Err(e): return Err(Failure(code: "E0995", message: e))
+    let hash := data.toSha256Hex()
+    if hash <> this.sha256 then
+        return Err(Failure(
+            code: "E0996",
+            message: "{this.url} has the SHA-256 {hash}, not {this.sha256}: it isn't the file that the unit was written for, and nothing of it is used",
+        ))
+    if file.rename(newPath: dir.resolve(rest: this.sha256)) is Err(e) then
+        return Err(Failure(code: "E0995", message: e))
+    return Ok(data)
+
+{ The files of `this`, from its archive in the cache directory `cache`, where it is
+  fetched if it isn't there. Unless `silent`, the standard error says that it is. }
+export function libraryFiles(
+    this: Download,
+    cache: Path,
+    silent: Boolean := false,
+): Result[List[LibraryFile], Failure]
+    let data := try this.archive(cache, silent: silent)
+    let opened := case openArchive(data) of
+        Ok(a): a
+        Err(e): return Err(Failure(code: "E0997", message: "can't read the archive {this.url}: {e}"))
+    var out: List[LibraryFile] := []
+    for p in this.files do
+        case opened.read(p) of
+            Ok(bytes): out.add(LibraryFile(name: fileName(p), contents: bytes))
+            Err(e): return Err(Failure(code: "E0997", message: "can't read the archive {this.url}: {e}"))
+    return Ok(out)
+
+{ ------------------------------------------------------------ beside the program }
+
+{ Why `this` can't be put beside the executable `exe` and `others`, if it can't: something
+  else there has its name, in upper or lower case, which Windows doesn't tell apart. }
+export function problemBeside(this: LibraryFile, exe: Path, others: List[LibraryFile]): Option[String]
+    let name := this.name.toLowerCase()
+    if name = exe.name().toLowerCase() then
+        return Some("'{this.name}' of this download would take the place of the executable")
+    for f in others do
+        if f.name.toLowerCase() = name and not (f = this) then
+            return Some("the download of another unit has another file named '{this.name}', and only one can be beside the executable")
+    return None
+
+{ Writes `this` into the directory `dir`, in the place of a file of its name. One that is
+  there with the same contents is left alone, as a program that is running may have it
+  open. }
+export function putInto(this: LibraryFile, dir: Path): Result[Done, String]
+    let place := dir.resolve(rest: this.name)
+    if readFile(place) is Ok(there) and there = this.contents then return Ok(Done)
+    let part := dir.resolve(rest: "{this.name}.part")
+    let written := write(part, data: this.contents)
+    let done := if written is Ok(_) then part.rename(newPath: place) else written
+    if done is Err(_) then
+        _ := part.removeFile()
+    return done
+
+{ ----------------------------------------------------------------------- tests }
+
+test "what a download may say"
+    assert addressError("https://example.org/a.zip") is None
+    for bad in [
+        "http://example.org/a.zip",
+        "file:///a.zip",
+        "HTTPS://example.org/a",
+        "https:///a",
+        "https://a b",
+        "a.zip",
+    ] do
+        assert addressError(bad) is Some(_), bad
+    assert "0123456789abcdefABCDEF0123456789abcdef0123456789abcdef0123456789".isSha256()
+    assert not "0123456789abcdef".isSha256() and not "g".repeated(count: 64).isSha256()
+    assert filePathError("bin/a-x64.dll") is None and filePathError("a.dll") is None
+    for bad in ["", "/a", "a/", "../a", "a/../b", "a//b", "./a", "..", "a\\b", "C:a", "a\n"] do
+        assert filePathError(bad) is Some(_), bad
+    assert fileName("bin/a.dll") = "a.dll" and fileName("a.dll") = "a.dll"
+
+{ The code of the error that `this` gives, or "". }
+function codeFrom(this: Download, cache: Path): String
+    if this.libraryFiles(cache) is Err(f) then return f.code
+    return ""
+
+test "an archive that is in the cache"
+    let cache := tempDirectory().value()
+    defer _ := cache.removeTree()
+    { A zip with the file `bin/a.dll`, whose contents are `a library`. }
+    let zip := ofHex(
+        [
+            "504b030414000000000000002100dda48b6809000000090000000900000062696e2f612e646c6c61206c696272617279",
+            "504b0102140314000000000000002100dda48b6809000000090000000900000000000000000000008001000000006269",
+            "6e2f612e646c6c504b0506000000000100010037000000300000000000",
+        ].join(),
+    ).value()
+    let hash := zip.toSha256Hex()
+    let d := Download(target: "windows", url: "https://example.org/a.zip", sha256: hash, files: ["bin/a.dll"])
+    let dir := cache.resolve(rest: "downloads")
+    let place := dir.resolve(rest: hash)
+    assert makeDirectories(dir) is Ok(_)
+    assert write(place, data: zip) is Ok(_)
+    let found := d.libraryFiles(cache).value()
+    assert (for f in found do f.name) = ["a.dll"]
+    assert found[0].putInto(dir) is Ok(_) and found[0].putInto(dir) is Ok(_)
+    assert readFile(dir.resolve(rest: "a.dll")).value() = "a library".toBytes()
+    let exe := path("main.exe")
+    assert found[0].problemBeside(exe, others: found) is None
+    assert found[0].problemBeside(exe, others: [LibraryFile(name: "A.DLL", contents: [])]) is Some(_)
+    assert found[0].problemBeside(path("a.dll"), others: []) is Some(_)
+    var other := d
+    other.files := ["a.dll"]
+    assert other.codeFrom(cache) = "E0997"
+    assert write(place, data: [1, 2, 3]) is Ok(_)
+    assert d.codeFrom(cache) = "E0996"

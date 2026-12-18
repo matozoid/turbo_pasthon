@@ -6,7 +6,7 @@ program Pst
 
 uses (
     IO, Strings, Source, Ast, Diagnostics, Resolve, Typecheck, Emit, Fmt, Lsp, Mcp, Query, Paths, LexDump, AstDump,
-    Files, Env, Processes
+    Files, Env, Processes, Downloads
 )
 
 const
@@ -235,6 +235,61 @@ procedure forget(this: Checked)
     if this.env is Some(env) then
         env.forget()
 
+{ The files that the units of `this` have in their `download` directives for its target
+  (SPEC §10.1), each once; they are to be put beside the executable `exe`. Their archives
+  are fetched if they aren't in the cache, which the standard error says unless `asJson`.
+  What goes wrong is in `failures`. }
+function downloadedFiles(
+    this: Resolved,
+    exe: Path,
+    asJson: Boolean,
+    var failures: List[Diagnostic],
+): List[LibraryFile]
+    var out: List[LibraryFile] := []
+    for u in this.units do
+        for d in u.parsed.file.directives do
+            if not this.checker.directiveIs(u.path, d, name: "download") then continue
+            if this.checker.downloadOf(d, file: u.path) is Some(wanted) and wanted.target = this.checker.target then
+                let files := case cacheDir() of
+                    Ok(cache): wanted.libraryFiles(cache, silent: asJson)
+                    Err(e): Err(Failure(code: "E0995", message: "no cache for {wanted.url}: {e}"))
+                case files of
+                    Ok(fs):
+                        for f in fs do
+                            if f.problemBeside(exe, others: out) is Some(message) then
+                                failures.add(u.path.failureAt(d, code: "E0998", message: message))
+                            else if not (f in out) then
+                                out.add(f)
+                    Err(f):
+                        failures.add(u.path.failureAt(d, code: f.code, message: f.message))
+    return out
+
+{ The error for what goes wrong with the directive `d` in the file `this`. }
+function failureAt(this: String, d: Directive, code, message: String): Diagnostic
+    return Diagnostic(
+        file: this,
+        span: d.name.span,
+        severity: Severity.Error,
+        code: code,
+        message: message,
+        fixes: [],
+    )
+
+{ Writes the executable `exe` to `out`, and beside it the files that the program downloads
+  for its target, and gives those files' places: or None after reporting why it can't. }
+function writeProgram(out: Path, exe: List[Byte], built: Resolved, asJson: Boolean): Option[List[Path]]
+    var failures: List[Diagnostic] := []
+    let files := built.downloadedFiles(out, asJson: asJson, failures: var failures)
+    if failures.length() > 0 then
+        failures.report(asJson: asJson)
+        return None
+    writeExe(out, exe)
+    let dir := out.parent()
+    for f in files do
+        if f.putInto(dir) is Err(e) then
+            fatal("can't write '{f.name}' beside the executable: {e}")
+    return Some(for f in files do dir.resolve(rest: f.name))
+
 { Checks and compiles `path` into the executable `out`, and prints the diagnostics.
   Whether it succeeded. }
 function buildTo(
@@ -266,8 +321,7 @@ function buildTo(
     built.diagnostics.report(asJson: asJson)
     case built.executable of
         Some(exe):
-            writeExe(out, exe)
-            return true
+            return writeProgram(out, exe, built: result.resolved, asJson: asJson) is Some(_)
         None:
             return false
 
@@ -343,11 +397,15 @@ function testFile(
     ds.report(asJson: o.json)
     built.diagnostics.report(asJson: o.json)
     if built.executable is None then return tally
-    tally.built := true
     let exe := tmp.resolve(rest: "tests{executableSuffix(HostTarget)}")
     let output := tmp.resolve(rest: "output")
-    writeExe(exe, built.executable.value())
     let tests := result.resolved.main.value().parsed.file.testsOf()
+    if not tests.iter().any(t => t.name.find(part: o.filter) is Some(_)) then
+        tally.built := true
+        return tally
+    let beside := writeProgram(exe, built.executable.value(), built: result.resolved, asJson: o.json)
+    if beside is None then return tally
+    tally.built := true
     for i := 0 to tests.length() - 1 do
         let t := tests[i]
         if t.name.find(part: o.filter) is None then continue
@@ -392,6 +450,8 @@ function testFile(
                 writeln("    exit status {code}")
     _ := output.removeFile()
     _ := exe.removeFile()
+    for p in beside.value() do
+        _ := p.removeFile()
     return tally
 
 { `path`, or the `.pst` files in it if it's a directory, sorted; with `recursive`, those
@@ -625,6 +685,5 @@ else
                 code := c
             Err(e):
                 writelnError("pst: error: {e}")
-        _ := exe.removeFile()
-    _ := dir.removeDirectory()
+    _ := dir.removeTree()
     halt(code)

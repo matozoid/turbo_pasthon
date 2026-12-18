@@ -63,7 +63,9 @@ unit Emit
   `bad`, which makes the emitting routines return at once until the statement being
   compiled ends. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Paths, X86, Elf, Pe, Link, Decimal
+uses (
+    Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Paths, X86, Elf, Pe, Link, Decimal, Downloads
+)
 
 const
     PanicStatus = 70
@@ -1977,23 +1979,9 @@ procedure staticError(this: ref Em, span: Span, message: String, code: String :=
         fixes: [],
     ))
 
-{ The text of a directive's argument `e` in `file`: a string literal, or a constant
-  whose value is one (SPEC §5.3). }
-function fixedText(this: ref Em, e: Expr, file: String): Option[String]
-    let span := case e of
-        StringLit(s): return Some(s.value)
-        Paren(x): return this.fixedText(x.inner, file: file)
-        Name(_): e.exprSpan()
-        FieldAccess(x): x.name.span
-        else: return None
-    if this.index.lookup(file, span) is Some(found) and found.targets.length() = 1 then
-        let s := found.targets[0]
-        if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
-            return this.fixedText(cd.value, file: s.file)
-    return None
-
-{ The program's `runPath` (SPEC §10.1): its directories joined by `:`, or "". Windows
-  has no run path: it looks for a DLL in the executable's directory first. }
+{ The program's `runPath` (SPEC §10.1): its directories joined by `:`, or "", and after
+  them the executable's own if a unit downloads a library for Linux, which is put there.
+  Windows has no run path: it looks for a DLL in the executable's directory first. }
 function runPathOf(this: ref Em): String
     var dirs: List[String] := []
     for d in this.main.parsed.file.directives do
@@ -2001,7 +1989,7 @@ function runPathOf(this: ref Em): String
             case d.args[0].value of
                 ListLit(l):
                     for it in l.items do
-                        if this.fixedText(it.itemExpr(), file: this.main.path) is Some(dir) then
+                        if this.env.c.fixedText(it.itemExpr(), file: this.main.path) is Some(dir) then
                             dirs.add(dir)
                         else
                             this.staticError(
@@ -2015,7 +2003,18 @@ function runPathOf(this: ref Em): String
                         "write the directories as a list of strings: 'runPath([\"$ORIGIN/lib\"])'",
                         code: "E0826",
                     )
+    if this.downloads() and not ("$ORIGIN" in dirs) then
+        dirs.add("$ORIGIN")
     return dirs.join(separator: ":")
+
+{ Whether a unit of the program has a `download` for its target. }
+function downloads(this: ref Em): Boolean
+    let c := this.env.c
+    for _, u in this.units do
+        for d in u.parsed.file.directives do
+            if c.directiveIs(u.path, d, name: "download") then
+                if c.downloadOf(d, file: u.path) is Some(wanted) and wanted.target = c.target then return true
+    return false
 
 { A static library that can't be linked: at the program's `linkStatic`. }
 procedure linkError(this: ref Em, message: String)
