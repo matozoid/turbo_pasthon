@@ -365,7 +365,7 @@ type
         { The depth of the trait check in progress, for provider(). }
         depth: Integer
 
-    { A question which variant `subject` holds, asked otherwise than with `is` (W0808). }
+    { A question which variant `subject` holds, asked with `=` or `<>` (E0608). }
     VariantTest = record
         { What the form with `is` replaces: with the `not` before it. }
         span: Span
@@ -6949,8 +6949,6 @@ function call(tc: ref TC, req: CallReq): Type
                 return errorT()
     finish(tc, req.e, req.name, m, req.refSpan)
     tc.calls[req.e.id] := m
-    if m.sig.sym is Some(tested) and tested.unitName = "System" then
-        testCall(tc, req.e, m, name: tested.name)
     if m.sig.sym is Some(_) and length(m.sig.tparams) > 0 then
         let targs := for tp in m.sig.tparams do subst(param(tp), m.s)
         add(var tc.env.calls, Instance(
@@ -7490,19 +7488,8 @@ function bareItems(tc: ref TC, a: CArg): List[String]
                 add(var names, n.name)
     return names
 
-{ Notes a call of `isSome`, `isNone`, `isOk` or `isErr` of System (W0808). }
-procedure testCall(tc: ref TC, e: Call, m: Match, name: String)
-    let pair: Option[Pair[String, String]] := case name of
-        "isSome": Some(Pair(first: "Some(_)", second: "None"))
-        "isNone": Some(Pair(first: "None", second: "Some(_)"))
-        "isOk": Some(Pair(first: "Ok(_)", second: "Err(_)"))
-        "isErr": Some(Pair(first: "Err(_)", second: "Ok(_)"))
-        else: None
-    if pair is Some(p) and m.slots[0] is Some(a) then
-        tc.tests[e.id] := VariantTest(span: e.span, subject: a.expr, holds: p.first, other: p.second)
-
 { Notes `x = None` and `x <> None`, where `x`, `subject`, holds a union and `e` is the
-  name of a variant of it without fields (W0808). }
+  name of a variant of it without fields (E0608). }
 procedure testEqual(tc: ref TC, b: Binary, subject, e: Expr)
     let t := getOr(tc.types, exprId(e), default: noType())
     let union := getOr(tc.types, exprId(subject), default: noType())
@@ -7521,13 +7508,9 @@ procedure testOperand(tc: ref TC, e: Expr)
     if exprId(e) in tc.tests then
         tc.tests[exprId(e)].operand := true
 
-{ W0808: the form with `is` asks which variant a value holds (SPEC §9.1). }
+{ E0608: the form with `is` asks which variant a value holds (SPEC §9.1). }
 procedure variantTest(tc: ref TC, t: VariantTest)
-    let holds := getOr(tc.types, exprId(t.subject), default: noType())
-    if hasError(holds) then  { its error is reported }
-        return
-    if known(holds) and kindOf(tc.env, holds) <> "union" then  { `Some(1).isSome()` }
-        warn(tc, t.span, "W0808", "there is nothing to ask: this is always {show(holds)}")
+    if hasError(getOr(tc.types, exprId(t.subject), default: noType())) then  { its error is reported }
         return
     var subject := text(tc, exprSpan(t.subject))
     let loose := case t.subject of
@@ -7543,10 +7526,10 @@ procedure variantTest(tc: ref TC, t: VariantTest)
     if t.operand then
         asked := "({asked})"
     let shown := if severalLines(exprSpan(t.subject)) then "x is {if t.negated then t.other else t.holds}" else asked
-    warn(
+    fail(
         tc,
         t.span,
-        "W0808",
+        "E0608",
         "'is' asks which variant a value holds: '{shown}'",
         fixes: [Fix(description: "write '{shown}'", edits: [Edit(span: t.span, text: asked)])],
     )

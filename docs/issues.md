@@ -1043,17 +1043,6 @@ Emit, Mcp, Query, Resolve, Link, Lsp, Parser and Typecheck) that give a `var` a 
 to have it replaced by a `case` or `if` with a branch that returns can be a `let`, as can
 those in `std/Args.pst`. #260's W0801 would find them if it knows these branches.
 
-### #285 After the next release: `isSome`, `isNone`, `isOk` and `isErr` go
-
-language · cleanup · filed 2026-12-18, from #234
-
-`is` asks which variant a value holds; the four routines of `System` and `=` or `<>` with a
-variant without fields (`o = None`) get W0808, with a fix. After a release of warnings the
-routines leave `System`, `docs/renames-v0.13.md`'s successor says so, and the comparison
-becomes an error with the same fix. The compiler and std no longer use them, so the seed
-isn't in the way, only the ports: 27 uses in telegram_downloader, 252 in batchpad, 190 in
-lindeboom, 111 in deflower and 1,062 in did, which the fixes rewrite.
-
 ### #286 After the next release: `System`'s `value` and `getOr` take `this`
 
 language · library · filed 2026-12-18, from #234
@@ -1292,6 +1281,18 @@ time, the value goes to another element. v0.13 does so too. The indexes (and a `
 way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
+
+### #285 After the next release: `isSome`, `isNone`, `isOk` and `isErr` go
+
+language · cleanup · filed 2026-12-18, from #234
+
+`is` asks which variant a value holds; the four routines of `System` and `=` or `<>` with a
+variant without fields (`o = None`) get W0808, with a fix. After a release of warnings the
+routines leave `System`, `docs/renames-v0.13.md`'s successor says so, and the comparison
+becomes an error with the same fix. The compiler and std no longer use them, so the seed
+isn't in the way, only the ports: 27 uses in telegram_downloader, 252 in batchpad, 190 in
+lindeboom, 111 in deflower and 1,062 in did, which the fixes rewrite.
+Done 2026-12-18: `isSome`, `isNone`, `isOk` and `isErr` are gone from `System`, `=` or `<>` with a variant without fields is E0608 with the fix that W0808 had, and docs/renames-v0.14.md says how a program moves.
 
 ### #281 After the next release: std's builtins under the names before #236 go
 

@@ -53,7 +53,7 @@ unit Emit
   calls it, as `any(iter(xs), x => x > 0)`, or for an iterator that such a routine loops
   over: the routine is compiled in place (`wholeInPlace`), the lambda where it is called
   (`lambdaHere`) and the iterator as its fields (`partsInto`). An `Option` that a call gives
-  to an `is`, a `case` or `isSome` is taken apart in the same way as an item.
+  to an `is` or a `case` is taken apart in the same way as an item.
 
   A release build computes integers from variables, fields, elements and calls of routines
   that only give such a value, as `rotr32(x, by: 7)`, in registers, without the stack
@@ -1156,22 +1156,6 @@ function plainCompare(g: ref Em, x: Binary): Option[Type]
         return None
     return Some(t)
 
-{ The variant that the call `c` asks for if it is `isSome(x)`, `isNone(x)`, `isOk(x)` or
-  `isErr(x)` of System, with `x` an `Option` or a `Result`: 0 for `Some` and `Ok`, 1 for
-  the other, and -1 for another call. Such a call is compiled as the test of the variant
-  that it is (`variantJump`, #151). }
-function asksVariant(g: ref Em, c: Call): Integer
-    if callOf(g, c) is Some(m) and m.sig.sym is Some(sym) and sym.unitName = "System" and length(m.slots) = 1 then
-        let v := case sym.name of
-            "isSome", "isOk": 0
-            "isNone", "isErr": 1
-            else: -1
-        if v >= 0 and m.slots[0] is Some(_) then
-            let t := typeOfExpr(g, slotExpr(m.slots[0]))
-            if isSysType(g.env, t, "Option") or isSysType(g.env, t, "Result") then
-                return v
-    return -1
-
 { Jumps to `fail` unless `e`, of union type `t`, holds its variant `v`. A place is only
   borrowed for it, and a call that can give its `Option` without a block for it does. }
 procedure variantJump(g: ref Em, e: Expr, t: Type, v: Integer, fail: String)
@@ -1236,11 +1220,6 @@ procedure jumpUnless(g: ref Em, e: Expr, fail: String)
     if unparen(e) is Call(c) then
         if lambdaOf(g, c) is Some(lam) then
             lambdaHere(g, lam, callOf(g, c).value(), fail: fail)
-            return
-        let v := asksVariant(g, c)
-        if v >= 0 then
-            let x := slotExpr(callOf(g, c).value().slots[0])
-            variantJump(g, x, typeOfExpr(g, x), v, fail: fail)
             return
     if unparen(e) is IsExpr(x) then
         let t := typeOfExpr(g, x.subject)
@@ -8891,21 +8870,6 @@ function instruction(g: ref Em, c: Call, sym: ref Symbol, m: Match): Boolean
     let a := g.a
     let u := sym.unitName
     let n := sym.name
-    if u = "System" and startsWith(n, prefix: "is") then
-        let v := asksVariant(g, c)
-        if v >= 0 then
-            let no := newLabel(a, "no")
-            let done := newLabel(a, "is")
-            let x := slotExpr(m.slots[0])
-            variantJump(g, x, typeOfExpr(g, x), v, fail: no)
-            if g.bad then
-                return true
-            movImm(a, Rax, value: 1)
-            jmp(a, done)
-            label(a, no)
-            xor32(a, Rax, Rax)
-            label(a, done)
-            return true
     let args := for sl in m.slots do slotExpr(sl)
     if u = "System" and n = "add" and length(args) = 2 and isList(typeOfExpr(g, args[0])) then
         listAdd(g, args[0], value: args[1])

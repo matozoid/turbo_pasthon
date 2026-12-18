@@ -1201,8 +1201,7 @@ statement with `try save(...)` (§9.2).
 
 `is` asks which one a value holds: `o is None`, `r is Ok(_)` (§9.1). `value(o)` gives what
 a `Some` or an `Ok` holds and panics on `None` and `Err` (`P0005`), and `getOr(o, default)`
-gives `default` then. `isSome`, `isNone`, `isOk` and `isErr` in `System` are the older form
-of `is`, and get warning `W0808`.
+gives `default` then.
 
 ### 4.9 References
 
@@ -2439,10 +2438,9 @@ Conversions:
 - The left side is evaluated once. No name changes its type in a branch.
 - One `is` names one value: not several (`Pair(a, b)`), and not one inside another
   (`Some(Circle(c))`). The same goes for `case`.
-- `isSome(o)`, `isNone(o)`, `isOk(r)` and `isErr(r)`, and `=` or `<>` with a variant without
-  fields (`o = None`), get warning `W0808` from `pst check`, with a fix that writes `is`:
-  `not isNone(o)` becomes `o is Some(_)`. For a union of more variants, the opposite of
-  `x is Empty` is `not (x is Empty)`.
+- `=` or `<>` with the name of a variant without fields (`o = None`) is `E0608`, with a fix
+  that writes `is`: `o <> None` becomes `o is Some(_)`. For a union of more variants, the
+  opposite of `x is Empty` is `not (x is Empty)`.
 
 ### 9.2 try
 
@@ -4286,6 +4284,7 @@ already has a lexical error are not reported.
 | `E0605` | a `case` label that isn't a constant (§7.6) |
 | `E0606` | a range as a `case` label that is empty: its low end is above its high end |
 | `E0607` | a `case` label that names the variant's value, in an arm with other labels (§7.6) |
+| `E0608` | `=` or `<>` with a variant without fields, `o = None`: `is` asks which variant a value holds (fix: `o is None`; §9.1) |
 | `E0700` | type argument doesn't satisfy a bound |
 | `E0701` | `BitSet` element type that isn't an ordinal type with at most 256 values (§4.5) |
 | `E0710` | operation on a type parameter that its bounds don't provide |
@@ -4383,7 +4382,6 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
 | `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
 | `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
-| `W0808` | `isSome`, `isNone`, `isOk` or `isErr`, or `=` or `<>` with a variant without fields (`o = None`): `is` asks which variant a value holds (§9.1), with a fix |
 | `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another routine of a unit that has such routines called with the dot; with a fix (§6.6) |
 | `W0810` | a dot between a unit and its name, `Net.Address`: `Net::Address` (§3.5), with a fix |
 
