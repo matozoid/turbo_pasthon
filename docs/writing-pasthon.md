@@ -77,6 +77,10 @@ reference; `pst query explain CODE` explains an error code.
   name (`E0530`): `copyFile("a", dst: "b")`, `join(parts, separator: ", ")`.
 - `var` parameters are marked at the call too: `add(var xs, 3)`, `sort(var xs)`.
 - Routines can be called with a dot: `xs.length()` is `length(xs)`.
+- A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
+  directive `symbol` before the declaration in the `external` block:
+  `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`. Older code writes
+  `name "SDL_Init"` after the declaration instead.
 
 ## Values
 

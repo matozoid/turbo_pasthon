@@ -1377,21 +1377,6 @@ passes its position. No library has asked yet.
 
 2026-12-17, the user: it waits until a library asks for it.
 
-### #250 `name "sym"` as a directive
-
-language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
-
-An external routine's C name is a trailing `name "sym"`, the only contextual keyword after
-a declaration (§10.1). As a directive, `symbol("_exit") procedure exitNow(code: CInt)`, it
-would be uniform; but it has 721 uses and the seed needs two releases. Only if external
-syntax is reopened.
-
-Decided with the user, 2026-12-17 ("releases are cheap"): it becomes a directive declared
-in System, `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`, and the trailing
-`name "…"` and its contextual keyword go. In two steps under the seed rule: the directive
-first, beside the old form, in a release; then the 721 uses move and the old form is an
-error.
-
 ### #253 The types and traits the compiler provides, declared in `System`
 
 language · request · reported 2026-12-17, by the user
@@ -1720,7 +1705,38 @@ let result := for e in entries(r) do e.name      { Result[List[String], String] 
 - `LibArchive.next` gives `Result[Option[ArchiveEntry], String]`, and `Csv`'s reader works
   in a `for`.
 
+### #270 After the next release: the trailing `name "…"` goes
+
+language · cleanup · filed 2026-12-18, from #250
+
+Since #250 an external routine's C symbol is the directive `symbol("SDL_Init")`, declared
+in `System`; the trailing `name "SDL_Init"` still works, as v0.12 builds the compiler and
+knows no `symbol`. Once a release knows it:
+
+- move all uses of `name "…"`: 94 in `std`, 466 in `lib`, 34 in `tests` (not those that
+  test the old form), and those in the ports (telegram_downloader has 4);
+- make the old form an error with a fix that writes the directive, and remove the
+  contextual keyword `name` from the parser, `ExternDecl.symbol` (`cSymbol` in `Typecheck`
+  then reads only the directive), the E0816 for both on one routine, and what SPEC §2.8,
+  §10.1, §15.5 and §16 and docs/writing-pasthon.md say of it.
+
 ## Closed
+
+### #250 `name "sym"` as a directive
+
+language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
+
+An external routine's C name is a trailing `name "sym"`, the only contextual keyword after
+a declaration (§10.1). As a directive, `symbol("_exit") procedure exitNow(code: CInt)`, it
+would be uniform; but it has 721 uses and the seed needs two releases. Only if external
+syntax is reopened.
+
+Decided with the user, 2026-12-17 ("releases are cheap"): it becomes a directive declared
+in System, `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`, and the trailing
+`name "…"` and its contextual keyword go. In two steps under the seed rule: the directive
+first, beside the old form, in a release; then the 721 uses move and the old form is an
+error.
+Done 2026-12-18, the first step: `symbol(name: String)` is declared in `System` beside the other directives and recognised by that declaration. It goes on external routines only (an `external` block declares no variables or constants), takes a constant as well as a literal, and `pst index` gives its value as `"cName"`. Elsewhere, or beside `name "…"`, it is E0816. `name "…"` works as before. Moving the uses and the end of `name` are #270. Case build.c-symbol.
 
 ### #262 `pst check PATH -r` checks shared units once per file
 

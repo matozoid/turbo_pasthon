@@ -106,7 +106,7 @@ A mismatch is error `E0010`. Markers are never required.
 Underscores inside names are allowed but not recommended: idiomatic Pasthon uses camelCase,
 and examples, the standard units and generated code never use `_` in names. They exist so
 that names from other systems can be kept unchanged. A C symbol that is not a valid
-Pasthon name (`_exit`, `SDL_Init`) is imported under a new name with `name` (§10.1).
+Pasthon name (`_exit`, `SDL_Init`) is imported under a new name with `symbol` (§10.1).
 
 A word starting with `_` is never an identifier. It is a **discard** (§7.9): `_` alone, or
 `_name` to document what is being dropped. Discards can't be read.
@@ -1301,8 +1301,8 @@ export function order(query("max") limit: Integer): Result[Order, String]
   `[Get("/x")]` (C#, Delphi) are `E0814`, with a fix to `get("/x")`.
 - **The compiler's directives** are declared in `System` (§3.5), as any directive is,
   each with a doc comment that says what it does: `deprecated(message: String := "")`,
-  `linkStatic(libraries: List[String])`, `runPath(paths: List[String])`, `generated`
-  and `embed(path: String)`. The compiler knows each by that declaration, not by its
+  `linkStatic(libraries: List[String])`, `runPath(paths: List[String])`, `generated`,
+  `embed(path: String)` and `symbol(name: String)`. The compiler knows each by that declaration, not by its
   name: no other unit may declare a directive of one of their names (`E0113`), and none
   is kept in the compiler alone.
 - **Data for tools, not for the program:** a directive is data for tools, which the
@@ -1318,8 +1318,9 @@ export function order(query("max") limit: Integer): Result[Order, String]
   executable, and `runPath` there names where the executable looks for them first
   (§10.1); `generated` before `program` or `unit` says a program wrote the file, so the
   formatter leaves it alone (§15.3): a generator writes it at the top of what it writes
-  (the library `PasthonSource`'s `generatedHeader` does, §14.1); and `embed` on a
-  constant gives it a file's contents (§5.1). `pst ast` and `pst index` show each
+  (the library `PasthonSource`'s `generatedHeader` does, §14.1); `embed` on a
+  constant gives it a file's contents (§5.1); and `symbol` on an external routine gives
+  its C symbol (§10.1). `pst ast` and `pst index` show each
   declaration's directives, with their unit and each argument's parameter, type and
   text, `pst query directive NAME [PATH] [-r]` lists the declarations that have one, and
   the MCP server's `pst_symbols` takes `directive` for the same. In the editor, hover
@@ -1904,20 +1905,22 @@ external ["linux": "libm.so.6", "windows": "ucrtbase.dll"]
   libm's functions in UCRT); a unit has platform files (§3.5) where its declarations
   differ: another API, or C's `long`, which is 32 bits on Windows.
 - Every library becomes a `DT_NEEDED` entry in the output ELF. Symbols are bound at load time through the GOT (no PLT, no lazy binding).
-- `name "symbol"` binds a declaration to a C symbol with a different name. Without `name`, the
-  Pasthon name is the symbol name. Use it for symbols that aren't valid Pasthon names
-  (leading `_`, or casing that breaks `E0020`):
+- The compiler's directive `symbol("...")` (§5.3) binds a routine to a C symbol with a
+  different name. Without it, the Pasthon name is the symbol name. Use it for symbols that
+  aren't valid Pasthon names (leading `_`, or casing that breaks `E0020`):
 
   ```pascal
   external "libc.so.6"
-      procedure exitNow(code: CInt) name "_exit"
-      function errnoLocation(): Ptr[CInt] name "__errno_location"
+      symbol("_exit") procedure exitNow(code: CInt)
+      symbol("__errno_location") function errnoLocation(): Ptr[CInt]
 
   external "libSDL2-2.0.so.0"
-      function sdlInit(flags: CUInt): CInt name "SDL_Init"
+      symbol("SDL_Init") function sdlInit(flags: CUInt): CInt
   ```
-  The symbol string may not contain placeholders.
-- `name` is a keyword only there; elsewhere it's an ordinary identifier.
+  It goes on a routine of an `external` block only (`E0816`). `name "_exit"` after the
+  declaration, with a string without placeholders, is an older way to write the same; a
+  routine with both is `E0816`. `name` is a keyword only there; elsewhere it's an
+  ordinary identifier.
 - `...` (C varargs) is allowed only in external declarations.
 - Calls use the target's calling convention: the System V AMD64 ABI on Linux, Windows'
   x64 convention on Windows.
@@ -2049,7 +2052,7 @@ external "libSDL2-2.0.so.0"
             y: CInt
             w: CInt
             h: CInt
-    function sdlFillRect(s: Ptr[SdlSurface], r: Ptr[SdlRect], color: CUInt): CInt name "SDL_FillRect"
+    symbol("SDL_FillRect") function sdlFillRect(s: Ptr[SdlSurface], r: Ptr[SdlRect], color: CUInt): CInt
 
 unsafe procedure fill(s: Ptr[SdlSurface])
     var r := SdlRect(x: 0, y: 0, w: 8, h: 8)
@@ -2724,7 +2727,7 @@ default, a value) is given as written:
   `"-a"`, `"x in c"`, `"c[k]"`, `"c[k] := v"`), `"isExternal"`, `"typeParams"`,
   `"params"` and, of a function, `"result"`. One that is not external also has
   `"requires"` and `"ensures"`, its contracts' expressions (§6.5); an external one has
-  `"cName"`, the C symbol of `name "symbol"` when it is given, and `"libraries"`, its
+  `"cName"`, the C symbol of `symbol("...")` or `name "..."` when it is given, and `"libraries"`, its
   block's library for each target that has one (`{"linux": "libc.so.6", "windows":
   "ucrtbase.dll"}`, §10.1). A trait's routine has the fields of a routine without
   contracts;
@@ -3158,7 +3161,7 @@ Directives, constants, enums and platform files.
 |---|---|
 | `E0814` | directive written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
 | `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
-| `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
+| `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3); `symbol` on a routine that isn't external or beside `name "..."` (§10.1) |
 | `E0817` | a value not known when the program is compiled where one must be: a directive's argument (§5.3) or an enum member's value (§4.3) that isn't a literal, an enum member, such a constant, another enum's field, or arithmetic and comparisons on these |
 | `E0818` | a library in `linkStatic` that no used unit declares in an `external` block (§10.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
