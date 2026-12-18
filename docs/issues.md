@@ -1308,6 +1308,13 @@ and 67 places; batchpad has `integerOf`, `textOf` and `booleanOf` beside it. did
 such places. To discuss with the user: whether `Json` should have this itself, and in what
 form, or whether such programs are better off with `JsonCodec` and records.
 
+Decided with the user, 2026-12-18: `Json` gets `string()`, `integer()`, `real()` and
+`boolean()`, each an `Option`, `None` if the value is of another kind; those four, `field`
+and `items` are there for an `Option[JsonValue]` too, so that they chain and a missing step
+gives `None`: `j.field("user").field("name").string().getOr("nobody")`. `Toml` gets the
+same. The doc comments say that a missing value and one of another kind can't be told
+apart this way, and point to `JsonCodec` for where that matters.
+
 ### #297 After the next release: the dot after a unit's name goes
 
 language · request · reported 2026-12-18, by me, from #295
@@ -1324,6 +1331,16 @@ read `::`. When the seed is v0.14, without waiting for the ports:
   names, tools/Reflect's tags.
 - tools/Rename.pst and tools/ApplyFixes.pst avoid naming anything by its unit, so that
   v0.13's compiler runs them. That can go when no program moves to v0.13 any more.
+
+### #298 A lambda that gives `Some(x)` to a generic parameter is no `Option`
+
+language · design · reported 2026-12-18, by the agent that did #279
+
+In `apply(4, n => Some(try half(n)))`, with `function apply[T, R](x: T, f: function(T): R):
+R`, `R` becomes `Some[Integer]`, the variant, not `Option[Integer]`, so the `try` is E0508,
+and the caller gets a value that is no `Option`. To be decided with the user: whether a
+type parameter found from `Some(x)`, `Ok(x)` or `Err(e)` becomes the union, and for which
+unions.
 
 ## Closed
 
