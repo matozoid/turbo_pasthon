@@ -1029,6 +1029,11 @@ decide: which of these are worth having; in `Time` or a lib of its own; what `Ti
 `Interval` and `Period` already cover; and where the leap seconds come from, and how they
 are kept current, as `Time` takes its zones from the system.
 
+The user, 2026-12-18: ThreeTen-Extra was written for `java.time`, the reworked Joda-Time
+that is in the JDK. So first compare `Time` and `Clock` as they are now with the JDK's
+`java.time`: its types, what each can do, and where the two differ on purpose or have a
+gap. Only then look at what ThreeTen-Extra adds to it. The comparison is discussed with
+the user before any porting starts.
 
 ### #267 Compare the expression forms with other languages' functional operations
 
