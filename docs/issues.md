@@ -993,6 +993,15 @@ don't; `SortedMap`'s and `Toml`'s do. To decide:
 Then `keys` and `values` take `this`, and docs/renames-v0.15.md and SPEC §4.6 lose the
 exception.
 
+Decided with the user, 2026-12-18, a better rule than either: the parentheses tell. `b.size`
+is the field, always. `b.size()` is the routine, unless the field `size` holds a function
+(`b.onClick(3)`): a field that can't be called doesn't count, private or not. A field that
+holds a function and a routine of the same name that takes the record as `this`, in one
+unit, is an error at the routine. From another unit a private field never counts; where no
+routine fits, the message still says that the field is private. Then `keys` and `values` of
+`Map` take `this`, and `Xml`'s `elements(local, uri)`, renamed in #286 only for the field
+`children`, is `children` again.
+
 ### #306 A name is asked for an argument that has the type of `this`
 
 language · question for the user · filed 2026-12-18, by the agent of #286
