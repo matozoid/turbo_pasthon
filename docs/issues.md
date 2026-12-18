@@ -1246,6 +1246,8 @@ what it does. Left of the plan:
   checked again, if what it exports changed. `checkAll` in `Lsp` checks every open document
   from the start.
 
+## Closed
+
 ### #303 A default of a generic record's field fails in the build
 
 code generator · bug · reported 2026-12-18, by me, testing #286
@@ -1254,8 +1256,9 @@ code generator · bug · reported 2026-12-18, by me, testing #286
 "E0990: a value of type List[T] is not supported by the code generator yet" at the `[]`, as
 soon as `Stack[Integer]()` is made. v0.13 does the same. The default has to be generated for
 the type arguments of the constructor call.
-
-## Closed
+Done 2026-12-18: `argument` in `Emit` computes a default, of a field or a parameter, with the type
+parameters of what is called as they are in the call. A lambda in a field's default (`v => v`)
+was E0100: the resolver gives a default a context of its own, as it did a constant.
 
 ### #302 The index of a `var` place with a call in it is evaluated twice
 
