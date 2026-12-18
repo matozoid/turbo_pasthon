@@ -313,12 +313,18 @@ function decode(s: String, form: Boolean): String
             i := i + 1
     return fromBytes(out)
 
-{ `s` percent-encoded for a query's key or value in form style: unreserved characters
-  stay, a space becomes `+`, every other byte of its UTF-8 becomes `%XX`. }
+{ Whether a form's keys and values hold byte `b` as it is: the ASCII letters and digits,
+  `*`, `-`, `.` and `_`, which is all that the application/x-www-form-urlencoded
+  percent-encode set leaves out (https://url.spec.whatwg.org/#percent-encoded-bytes). }
+function staysInForm(b: Integer): Boolean
+    return isAlpha(b) or isDigitByte(b) or b = Integer('*') or b = Integer('-') or b = Integer('.') or b = Integer('_')
+
+{ `s` as a form's key or value: a space becomes `+`, and every byte of its UTF-8 for which
+  `staysInForm` doesn't hold becomes `%XX`. }
 function encodeForm(s: String): String
     var out: List[Byte] := []
     for b in bytes(s) do
-        if isUnreserved(Integer(b)) then
+        if staysInForm(Integer(b)) then
             add(var out, b)
         else if Integer(b) = Integer(' ') then
             add(var out, Byte(Integer('+')))
@@ -349,8 +355,11 @@ export function parseQuery(query: String): List[Entry[String, String]]
     return params
 
 { The query (without `?`) for `params`, in their order: `key=value` joined with `&`,
-  encoded as HTML forms do (a space as `+`, all but the unreserved characters as
-  `%XX`). }
+  encoded as `application/x-www-form-urlencoded`, as HTML forms send it and the URL
+  Standard says (https://url.spec.whatwg.org/#urlencoded-serializing): a space is `+`,
+  ASCII letters, digits, `*`, `-`, `.` and `_` stay, and every other byte of the UTF-8 is
+  `%XX`. That isn't RFC 3986's percent-encoding, which a signature may ask for (OAuth 1.0):
+  there a space is `%20`, `*` is encoded and `~` stays. }
 export function buildQuery(params: List[Entry[String, String]]): String
     let parts := for p in params do "{encodeForm(p.key)}={encodeForm(p.value)}"
     return join(parts, separator: "&")
@@ -486,10 +495,18 @@ test "query pairs"
     assert ps[0] = Entry(key: "a", value: "1") and ps[1] = Entry(key: "b", value: "x y+z")
     assert ps[3] = Entry(key: "flag", value: "") and ps[4].value = "é"
     assert queryValue(u, key: "a") = Some("1") and queryValue(u, key: "zz").isNone()
-    assert buildQuery([Entry(key: "é k", value: "a/b=c~")]) = "%C3%A9+k=a%2Fb%3Dc~"
+    assert buildQuery([Entry(key: "é k", value: "a/b=c~")]) = "%C3%A9+k=a%2Fb%3Dc%7E"
     assert parseQuery(buildQuery(ps)) = ps
     assert parseQuery("bad=%zz%4") = [Entry(key: "bad", value: "%zz%4")]
     assert withQuery(u, []).query.isNone() and queryParams(parse("http://h/").get()) = []
+
+test "buildQuery encodes the form set of the URL Standard"
+    { Every ASCII character from the space on, in order. }
+    let ascii := join(for i := 32 to 126 do toString(Char(i)))
+    let encoded := "+%21%22%23%24%25%26%27%28%29*%2B%2C-.%2F0123456789%3A%3B%3C%3D%3E%3F%40ABCDEFGHIJKLMNOPQRSTUVWXYZ%5B%5C%5D%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D%7E"
+    assert buildQuery([Entry(key: "", value: ascii)]) = "={encoded}"
+    assert queryValue(Url(query: Some("={encoded}")), key: "") = Some(ascii)
+    assert buildQuery([Entry(key: "\n\u{7F}", value: "")]) = "%0A%7F="
 
 test "empty and edge inputs"
     assert not isAbsolute(Url()) and toString(Url()) = ""

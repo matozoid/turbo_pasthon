@@ -1580,15 +1580,6 @@ Decided with the user, 2026-12-18, both:
 - a label may be qualified by its unit, `Xml.Node(n)`, which a union holding two variants
   of one name (`Xml.Node | Shapes.Node`) needs: there the plain name is ambiguous.
 
-### #264 `Url` doesn't encode form data as WHATWG says
-
-library · bug · high priority · reported 2026-12-18, by the DiD session (did #113)
-
-`Url.buildQuery` says it encodes "as HTML forms do", but keeps `~` and encodes `*`
-(`encodeForm`, std/Url.pst). WHATWG's `application/x-www-form-urlencoded` percent-encode
-set is the opposite: `*`, `-`, `.`, `_` and ASCII letters and digits stay, all else is
-encoded, so `~` becomes `%7E`.
-
 ### #265 Gtk: `iconLink` with a picture from a file
 
 library · request · high priority · reported 2026-12-18, by the DiD session (did #151)
@@ -1741,6 +1732,17 @@ ways can't be combined with `try`; a `case` per call rewraps each error. To be d
 with the user.
 
 ## Closed
+
+### #264 `Url` doesn't encode form data as WHATWG says
+
+library · bug · high priority · reported 2026-12-18, by the DiD session (did #113)
+
+`Url.buildQuery` says it encodes "as HTML forms do", but keeps `~` and encodes `*`
+(`encodeForm`, std/Url.pst). WHATWG's `application/x-www-form-urlencoded` percent-encode
+set is the opposite: `*`, `-`, `.`, `_` and ASCII letters and digits stay, all else is
+encoded, so `~` becomes `%7E`.
+
+Done 2026-12-18: `buildQuery` leaves only ASCII letters and digits, `*`, `-`, `.` and `_` as they are, as the URL Standard's set says (read at url.spec.whatwg.org and cited), so `~` is `%7E`. `Url.withQuery` and `OAuth2` (the authorization address and its forms) use it: OAuth 2.0 asks for this very encoding (RFC 6749 appendix B). Nothing in std or lib needs RFC 3986's for a query; the doc comment says that OAuth 1.0 signatures do.
 
 ### #266 An unknown unit in a qualified type gives no error of its own
 
