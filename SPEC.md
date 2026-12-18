@@ -319,6 +319,7 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   it: `export` on one is `E0323`. A C record's fields are the exception (§10.5).
 - `uses Strings` makes exported names available both qualified (`Strings.split`) and unqualified (`split`).
 - If an unqualified name is ambiguous between units, using it is an error (`E0110`); qualify it.
+  A `case` label is looked up in the matched type first (§7.6).
 - The `System` unit (core types, `Option`, `Result`, `length`, etc.) is implicitly used.
 - Lookup order for an unqualified name: local variables and parameters (innermost first),
   type parameters and the members their bounds require (§8.2), the file's own top-level
@@ -1526,6 +1527,15 @@ case expr of
   The binding is optional: `None: return 0`. A label that binds needs an arm of its own
   (`E0603`): in `X(x), Y(y):` one of the two would hold nothing. The name is the variant
   record, or a wrapper's field value (§4.4).
+- A label is looked up in the type that is matched: an enum's label among its members, a
+  union's among its variants, wherever those are declared. So `Node(n):` over a
+  `Tree = Node | Text` is `Tree`'s `Node`, also when another used unit has a `Node` too or
+  the unit declaring it isn't in `uses`. Only a name that no variant has is looked up as
+  any other (§3.5), for an alias of a variant.
+- A union's label may name the variant's unit, `Xml.Node(n):` or `Xml.Nothing:`; in the
+  unit that declares the variant, that is the unit's own name. A union with two variants of
+  one name, `Xml.Node | Shapes.Node`, needs it: there `Node(n):` is ambiguous (`E0110`).
+- The same holds for the variant after `is` (§9.1).
 - A `case` over a union with two arms, of which one only does `pass`, gets warning
   `W0802` from `pst check`, with a fix that rewrites it to `if x is V(v) then` (§9.1); so
   does a `case` expression whose arm for `None` is `None`.
@@ -1714,7 +1724,9 @@ function largest[T: Ordered](xs: List[T]): Option[T]
 - `x is V(v)`, with `x` a union (an `Option`, a `Result`, or a program's own) and `V`
   one of its variants, is true when `x` holds a `V`, and then names its value `v` in the
   `then` branch, as a `case` arm does (§7.6): the variant record, or a wrapper's field
-  value. `x is None`, or `x is V(_)`, only tests. A variant of another type is `E0603`.
+  value. `x is None`, or `x is V(_)`, only tests. `V` is looked up among `x`'s variants
+  and may name its unit, `x is Xml.Node(n)`, as a label does (§7.6). A variant of another
+  type is `E0603`.
   ```pascal
   if find(graph, id) is Some(e) then
       draw(var map, e)
@@ -2570,7 +2582,8 @@ its document again and looks up the name at the position, or the name just befor
   members, or the fields of a value's record type followed by the routines whose first
   parameter takes it (UFCS, §6.6). Elsewhere it offers the locals declared earlier in the
   same routine (or main body), the document's top-level names, the units it uses and their
-  exports, and keywords. Only names starting with the word before the position are
+  exports, and keywords. Where a `case` label or the variant after `is` is typed, the
+  variants or members of the matched type come first. Only names starting with the word before the position are
   offered, each with its hover's first line as detail. Hover on an operator routine
   (§4.4) says which operator it is. When the text doesn't parse, the
   receiver is looked up in the text without the `.` and the word, and then in the text
@@ -2976,7 +2989,7 @@ forStmt     = "for" IDENT ":=" expr ("to" | "downto") expr "do" block
             | "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr "do" block ;
 caseStmt    = "case" expr "of" NEWLINE INDENT { caseArm } DEDENT ;
 caseArm     = (label { "," label } | "else") ":" (simpleStmt | block) ;
-label       = constExpr [".." constExpr] | IDENT ["(" (IDENT | DISCARD) ")"] ;
+label       = constExpr [".." constExpr] | [IDENT "."] IDENT ["(" (IDENT | DISCARD) ")"] ;   (* §7.6 *)
 deferStmt   = "defer" (simpleStmt | block) ;
 
 expr        = lambda | ifExpr | forExpr | orExpr ;     (* orExpr: precedence levels of §9.1 *)
@@ -2986,7 +2999,7 @@ ifExpr      = "if" expr "then" expr { "else" "if" expr "then" expr } ["else" exp
 forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr's branch may be "continue" or "break", §9.4 *)
 forClause   = "for" IDENT ":=" expr ("to" | "downto") expr
             | "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr ;
-isTest      = addExpr "is" (IDENT "(" (IDENT | DISCARD) ")" | IDENT { "." IDENT }) ;  (* level 4 *)
+isTest      = addExpr "is" ([IDENT "."] IDENT "(" (IDENT | DISCARD) ")" | IDENT { "." IDENT }) ;  (* level 4 *)
 caseExpr    = "case" expr "of" NEWLINE INDENT { exprArm } DEDENT ;
 exprArm     = (label { "," label } | "else") ":" expr NEWLINE ;
 rhs         = caseExpr | rhsLambda | expr NEWLINE ;  (* right side of := / var / let, and return operand *)
@@ -3037,7 +3050,7 @@ already has a lexical error are not reported.
 | `E0107` | cyclic `uses` |
 | `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list; or a unit named twice in a `uses` clause |
 | `E0109` | name not exported by its unit |
-| `E0110` | unqualified name or directive ambiguous between used units (fix: qualify) |
+| `E0110` | unqualified name or directive ambiguous between used units, or a label that two variants of the matched union have (fix: qualify; §7.6) |
 | `E0111` | `This` outside a trait |
 | `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, the directory doesn't exist, or `X` is already loaded from elsewhere |
 | `E0113` | a directive declared with the name of one of System's, the compiler's directives (`deprecated`, `linkStatic`, `runPath`, `generated`, `embed`; §5.3) |

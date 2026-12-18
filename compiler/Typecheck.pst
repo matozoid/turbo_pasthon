@@ -18,7 +18,7 @@ unit Typecheck
   works on it (SPEC §8). A type error produces the error type, which is compatible with
   everything, so one mistake gives one diagnostic. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding, Paths, Decimal
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding, Paths, Decimal, Difflib
 
 type
     { ----------------------------------------------------------- signatures }
@@ -4042,8 +4042,18 @@ function keyAt(info: CaseInfo, i: Integer): String
 
 function keyName(info: CaseInfo, i: Integer): String
     if info.kind = "union" then
-        return show(info.variants[i])
+        return variantShown(info, i)
     return keyAt(info, i)
+
+{ The `i`th variant as messages show it: with its unit where another variant shows the
+  same. }
+function variantShown(info: CaseInfo, i: Integer): String
+    let shown := show(info.variants[i])
+    for j := 0 to length(info.variants) - 1 do
+        if j <> i and show(info.variants[j]) = shown then
+            if namedSym(info.variants[i]) is Some(s) then
+                return "{s.unitName}.{shown}"
+    return shown
 
 function caseEnd(tc: ref TC, info: CaseInfo, hasElse: Boolean, span: Span): Boolean
     if info.kind = "error" or hasElse then
@@ -4175,39 +4185,112 @@ function labelHead(tc: ref TC, sym: ref Symbol): String
     return ""
 
 { The position of the variant `sym` names in the union. }
-function variantOf(
-    tc: ref TC,
-    info: CaseInfo,
-    sym: ref Symbol,
-    span: Span,
-    name: String,
-): Option[Integer]
+function variantOf(tc: ref TC, info: CaseInfo, sym: ref Symbol): Option[Integer]
     let h := labelHead(tc, sym)
     for i := 0 to length(info.variants) - 1 do
         if h <> "" and head(info.variants[i]) = h then
             return Some(i)
+    return None
+
+{ E0603 for `name`, which isn't a variant of the matched union. }
+procedure notVariant(tc: ref TC, info: CaseInfo, name: String, span: Span)
     var names: List[String] := []
-    for v in info.variants do
-        add(var names, show(v))
+    for i := 0 to length(info.variants) - 1 do
+        add(var names, variantShown(info, i))
     fail(
         tc,
         span,
         "E0603",
         "'{name}' is not a variant of {show(info.ty)} (variants: {join(names, separator: ", ")})",
+        fixes: closeVariants(info, name, span),
     )
-    return None
+
+{ Fixes that replace `name` with the variants it resembles. }
+function closeVariants(info: CaseInfo, name: String, span: Span): List[Fix]
+    var names: List[String] := []
+    for v in info.variants do
+        add(var names, variantName(v))
+    var fixes: List[Fix] := []
+    for m in closeMatches(name, names, 3, num: 3, den: 4) do
+        add(var fixes, Fix(description: "replace with '{m}'", edits: [Edit(span: span, text: m)]))
+    return fixes
+
+{ The name a label gives the variant `t` by; "" for a type without one. }
+function variantName(t: Type): String
+    case t of
+        NamedT(n):
+            return n.sym.name
+        PrimT(p):
+            return p
+        BuiltinT(b):
+            return b.name
+        else:
+            return ""
+
+{ The variant that the label `name`, written without a unit, names (SPEC §7.6): the one of
+  that name among the union's variants, wherever it is declared, or else the one that a
+  visible alias `name` stands for. }
+function bareVariant(tc: ref TC, info: CaseInfo, name: String, span: Span): Option[ref Symbol]
+    var found: List[ref Symbol] := []
+    for v in info.variants do
+        if variantName(v) = name then
+            var sym := namedSym(v)
+            if sym.isNone() then
+                sym := sys(tc.env, name)
+            if sym is Some(s) and not containsSym(found, s) then
+                add(var found, s)
+    if length(found) > 1 then
+        var names: List[String] := []
+        var fixes: List[Fix] := []
+        for s in found do
+            let full := "{s.unitName}.{name}"
+            add(var names, full)
+            add(var fixes, Fix(description: "qualify as '{full}'", edits: [Edit(span: span, text: full)]))
+        fail(
+            tc,
+            span,
+            "E0110",
+            "'{name}' is ambiguous: {show(info.ty)} has the variants {join(names, separator: " and ")}; qualify it",
+            fixes: fixes,
+        )
+        return None
+    if length(found) = 0 then
+        let seen := visible(tc, name)
+        if length(seen) = 0 then
+            fail(
+                tc,
+                span,
+                "E0100",
+                "unknown name '{name}'",
+                fixes: closeVariants(info, name, span),
+            )
+            return None
+        for s in seen do
+            if variantOf(tc, info, s).isSome() then
+                add(var found, s)
+        if length(found) = 0 then
+            notVariant(tc, info, name, span)
+            return None
+    add(tc.env.index, tc.file, span, [found[0]])
+    return Some(found[0])
 
 procedure variantLabel(tc: ref TC, var info: CaseInfo, label: VariantLabel)
     let tn := label.variant
     let binding := symAt(tc, label.binding.span)
     var vt := errorT()
     let name := join(tn.parts, separator: ".")
-    let r := refAt(tc, lastSpan(tn))
     if info.kind = "union" then
-        if r.isSome() and length(r.get().targets) = 1 then
-            if variantOf(tc, info, r.get().targets[0], tn.span, name) is Some(i) then
+        var sym: Option[ref Symbol] := None
+        if length(tn.parts) = 1 then
+            sym := bareVariant(tc, info, name, tn.span)
+        else if refAt(tc, lastSpan(tn)) is Some(r) and length(r.targets) = 1 then
+            sym := Some(r.targets[0])
+        if sym is Some(s) then
+            if variantOf(tc, info, s) is Some(i) then
                 vt := info.variants[i]
                 cover(tc, var info, label.span, toString(i), name)
+            else
+                notVariant(tc, info, name, tn.span)
     else if info.kind <> "error" then
         fail(tc, label.span, "E0603", "'{name}(...)' needs a union to match, not {show(info.ty)}")
     setType(tc, binding, wrapped(tc, vt).getOr(vt))
@@ -4262,16 +4345,13 @@ function namedLabel(tc: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean): 
             cover(tc, var info, span, member, member)
         return Some(member)
     if sym.isNone() then
-        var found: List[ref Symbol] := []
-        for s in visible(tc, name) do
-            if s.kind = Kind.TypeSym or s.kind = Kind.BuiltinType then
-                add(var found, s)
-        if length(found) <> 1 then
-            fail(tc, span, "E0603", "'{name}' is not a variant of {show(info.ty)}")
+        sym := bareVariant(tc, info, name, span)
+        if sym.isNone() then
             return None
-        sym := Some(found[0])
-        add(tc.env.index, tc.file, span, [found[0]])
-    if variantOf(tc, info, sym.get(), span, name) is Some(i) then
+    let place := variantOf(tc, info, sym.get())
+    if place.isNone() then
+        notVariant(tc, info, name, span)
+    if place is Some(i) then
         let v := info.variants[i]
         if kindOf(tc.env, v) <> "record" or length(decl(tc.env, namedSym(v).get()).fields) > 0 then
             fail(
@@ -7334,6 +7414,8 @@ procedure checkUnits(env: ref Env, units: List[ref Unit])
     addUnits(env, units)
     for u in units do
         run(checker(env, u))
+    for u in units do
+        checkCasing(env.c, u.path)
     checkBounds(env)
     deprecations(env)
 

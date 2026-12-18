@@ -1521,28 +1521,6 @@ the statement has:
 Counted in std, lib, the compiler, tools and the ports: 28 times a `var` with a dummy
 value and a `case` whose other arm returns, 2 times one that continues.
 
-### #263 A union's `case` labels are ambiguous between units
-
-language · design · high priority · reported 2026-12-18, by the DiD session (did #94)
-
-In a `case` over a union whose type is known, a label is still looked up among all used
-units: with `uses Xml` beside a unit declaring `Entity = Node | Other`, `Node(n)` in a
-`case` over an `Entity` is E0110 (and E0602 with it). An enum's labels are found in the
-matched type (SPEC §5.2's bare `Red:`). did's suggestions, any of which would do: find
-union labels in the matched type; a `uses` of only some names; or an escape for XML text
-in std, so that did needs no Xml there. #236 takes one cause away (`Xml`'s own variants
-get a prefix), not the rule. To be discussed with the user.
-
-A label can't be qualified at all: `Shapes.Node(n)` in a `case` or after `is` is E0603
-("labels over Entity must be names"), though E0110 says to qualify it.
-
-Decided with the user, 2026-12-18, both:
-- a label in `case` or after `is` is looked up first among the variants of the type being
-  matched, as an enum's labels are, so `Node(n)` over an `Entity` isn't ambiguous and a
-  new `uses` can't break it;
-- a label may be qualified by its unit, `Xml.Node(n)`, which a union holding two variants
-  of one name (`Xml.Node | Shapes.Node`) needs: there the plain name is ambiguous.
-
 ### #267 Compare the expression forms with other languages' functional operations
 
 language · design · requested 2026-12-18, by the user, while deciding #256
@@ -1696,6 +1674,29 @@ elsewhere; so with `try if` and `try case` (#273), arms may fail with different 
   isn't in the union stays E0505, naming the variant that is missing.
 
 ## Closed
+
+### #263 A union's `case` labels are ambiguous between units
+
+language · design · high priority · reported 2026-12-18, by the DiD session (did #94)
+
+In a `case` over a union whose type is known, a label is still looked up among all used
+units: with `uses Xml` beside a unit declaring `Entity = Node | Other`, `Node(n)` in a
+`case` over an `Entity` is E0110 (and E0602 with it). An enum's labels are found in the
+matched type (SPEC §5.2's bare `Red:`). did's suggestions, any of which would do: find
+union labels in the matched type; a `uses` of only some names; or an escape for XML text
+in std, so that did needs no Xml there. #236 takes one cause away (`Xml`'s own variants
+get a prefix), not the rule. To be discussed with the user.
+
+A label can't be qualified at all: `Shapes.Node(n)` in a `case` or after `is` is E0603
+("labels over Entity must be names"), though E0110 says to qualify it.
+
+Decided with the user, 2026-12-18, both:
+- a label in `case` or after `is` is looked up first among the variants of the type being
+  matched, as an enum's labels are, so `Node(n)` over an `Entity` isn't ambiguous and a
+  new `uses` can't break it;
+- a label may be qualified by its unit, `Xml.Node(n)`, which a union holding two variants
+  of one name (`Xml.Node | Shapes.Node`) needs: there the plain name is ambiguous.
+Done 2026-12-18: the type checker looks up a label without a unit among the matched union's variants, then as an alias of one (`bareVariant`); E0110, with fixes that qualify it, where two variants have its name. A label may name the variant's unit, or the own unit's name in the unit that declares it. Completion offers the matched type's variants and members where a label is typed. E0020's fixes are now made after type checking, as that is where labels are resolved. Cases build.union-labels, check.union-labels, query.union-labels, lsp.union-labels.
 
 ### #257 Enums with fields: the implementation's own choices, reviewed
 

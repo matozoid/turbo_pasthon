@@ -384,6 +384,8 @@ export function resolve(
     target: String := "",
 ): Resolved
     let r := resolveUnits(path, stdDir: stdDir, overlay: overlay, target: target)
+    for u in r.units do
+        checkCasing(r.checker, u.path)
     r.checker.diagnostics := sortedDiagnostics(r.checker.diagnostics, mainFile: mainFile(r))
     return r
 
@@ -1627,7 +1629,6 @@ procedure run(r: ref Resolver)
             Stmt(_):
                 continue
     directives(r, r.cur.parsed.file.directives)
-    checkCasing(r)
 
 procedure resolveDecl(r: ref Resolver, d: Decl)
     case d of
@@ -2521,7 +2522,11 @@ procedure labels(r: ref Resolver, ls: List[Label])
     for label in ls do
         case label of
             ValueLabel(v):
-                if not isName(v.value) then  { bare names need the subject's type }
+                if isName(v.value) then  { bare names need the subject's type }
+                    continue
+                if v.value is FieldAccess(f) and f.target is Name(u) and u.name = r.cur.name then
+                    ownMember(r, Ident(span: u.span, name: u.name), member: f.name)
+                else
                     expr(r, v.value)
             RangeLabel(rl):
                 if not isName(rl.low) then
@@ -2529,8 +2534,31 @@ procedure labels(r: ref Resolver, ls: List[Label])
                 if not isName(rl.high) then
                     expr(r, rl.high)
             VariantLabel(vl):
-                _ := typeName(r, vl.variant)
+                if length(vl.variant.parts) = 2 then
+                    qualifiedVariant(r, vl.variant)
                 define(r, Kind.Binding, vl.binding, node: vl, unusedFix: Some(vl.binding.span))
+
+{ The label `unit.variant`, whose unit can also be this one, as a union may hold a type of
+  it and another unit's of the same name (SPEC §7.6). A label without a unit is left to
+  the type checker, which looks it up in the matched type. }
+procedure qualifiedVariant(r: ref Resolver, v: TypeName)
+    if v.parts[0] = r.cur.name then
+        ownMember(
+            r,
+            Ident(span: v.partSpans[0], name: v.parts[0]),
+            member: Ident(span: v.partSpans[1], name: v.parts[1]),
+        )
+    else
+        _ := typeName(r, v)
+
+{ `unit.member`, with `unit` the resolver's own. }
+procedure ownMember(r: ref Resolver, owner: Ident, member: Ident)
+    note(r, owner.span, [r.cur.symbol])
+    let syms := getOr(r.cur.top, member.name, default: [])
+    if length(syms) = 0 then
+        fail(r, "E0100", member.span, message: "unit {owner.name} has no '{member.name}'")
+    else
+        note(r, member.span, syms)
 
 { ------------------------------------------------------------------ expressions }
 
@@ -2645,7 +2673,6 @@ procedure isLabel(r: ref Resolver, x: IsExpr, bind: Boolean)
             if bind or vl.binding.name = "_" then
                 labels(r, [x.label])
             else
-                _ := typeName(r, vl.variant)
                 fail(
                     r,
                     "E0809",
@@ -2657,12 +2684,14 @@ procedure isLabel(r: ref Resolver, x: IsExpr, bind: Boolean)
 
 { ----------------------------------------------------------------------- naming }
 
-{ E0020 (SPEC §2.5), with a fix that renames the definition and its uses here. }
-procedure checkCasing(r: ref Resolver)
+{ E0020 (SPEC §2.5) for the names defined in `file`, with a fix that renames the
+  definition and its uses there: after the type checker, which finds the uses that are
+  `case` labels. }
+export procedure checkCasing(c: ref Checker, file: String)
     var defs: List[Ref] := []
-    for i := r.c.index.fresh to length(r.c.index.refs) - 1 do
-        let d := r.c.index.refs[i]
-        if d.isDef and d.file = r.file then
+    for i := c.index.fresh to length(c.index.refs) - 1 do
+        let d := c.index.refs[i]
+        if d.isDef and d.file = file then
             add(var defs, d)
     for d in defs do
         let sym := d.targets[0]
@@ -2671,24 +2700,25 @@ procedure checkCasing(r: ref Resolver)
         let first := firstChar(sym.name)
         if first.isNone() or not isLetter(first.get()) then
             continue
-        let c := first.get()
+        let ch := first.get()
         let rest := slice(sym.name, 1, byteLength(sym.name))
         var want := ""
         var style := ""
-        if isUpperCamel(sym.kind) and not isUpper(c) then
-            want := "{Char(Integer(c) - 32)}{rest}"
+        if isUpperCamel(sym.kind) and not isUpper(ch) then
+            want := "{Char(Integer(ch) - 32)}{rest}"
             style := "UpperCamel"
-        else if isLowerCamel(sym.kind) and isUpper(c) then
-            want := "{Char(Integer(c) + 32)}{rest}"
+        else if isLowerCamel(sym.kind) and isUpper(ch) then
+            want := "{Char(Integer(ch) + 32)}{rest}"
             style := "lowerCamel"
         else
             continue
         var edits: List[Edit] := []
-        for x in references(r.c.index, sym) do
-            if x.file = r.file and length(x.targets) = 1 then
+        for x in references(c.index, sym) do
+            if x.file = file and length(x.targets) = 1 then
                 add(var edits, Edit(span: x.span, text: want))
-        fail(
-            r,
+        error(
+            c,
+            file,
             "E0020",
             d.span,
             message: "{name(sym.kind)} names are {style}: '{want}', not '{sym.name}'",

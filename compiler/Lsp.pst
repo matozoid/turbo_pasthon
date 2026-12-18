@@ -1094,6 +1094,114 @@ procedure names(var c: Completions, a: Analysis, path: String, offset: Integer)
                 sortText: "3{word}",
             ))
 
+{ The labels that fit where a `case` label or the variant after `is` is typed, at
+  `start`: the variants or members of the matched type, also of units the document doesn't
+  use. A name that two variants have is offered with its unit (SPEC §7.6). }
+procedure labelNames(var c: Completions, a: Analysis, path: String, t: Text, start: Integer)
+    if a.checked.env.isNone() then
+        return
+    let env := a.checked.env.get()
+    let subject := labelSubject(lex(t.str, file: path).tokens, start: start)
+    if subject.isNone() then
+        return
+    let sym := subjectSym(a, path, subject.get())
+    if sym.isNone() then
+        return
+    var ty := typeOfSym(env, sym.get())
+    if ty is Some(f) and f is FuncT(ft) then
+        ty := Some(ft.result)
+    if ty.isNone() then
+        return
+    if kindOf(env, ty.get()) = "enum" then
+        members(var c, a, path: path, receiver: namedSym(ty.get()).get())
+    var syms: List[ref Symbol] := []
+    for v in variants(env, ty.get()) do
+        if namedSym(v) is Some(s) then
+            add(var syms, s)
+    for s in syms do
+        var same := 0
+        for other in syms do
+            if other.name = s.name then
+                same := same + 1
+        if same = 1 then
+            offer(var c, a, sym: s, rank: "0")
+        else if startsWith(s.name, prefix: c.prefix) then
+            let label := "{s.unitName}.{s.name}"
+            add(var c.seen, s.name)
+            add(var c.items, Candidate(
+                label: label,
+                kind: name(s.kind),
+                lspKind: itemKind(s),
+                detail: headOf(a, s),
+                sortText: "0{label}",
+            ))
+
+{ What `subject`, a name in the document, means: from the symbol index, or where its line
+  didn't parse, the last definition of that name before it. }
+function subjectSym(a: Analysis, path: String, subject: Token): Option[ref Symbol]
+    let ix := a.checked.resolved.checker.index
+    if at(ix, path, subject.span.line, col: subject.span.col) is Some(r) then
+        return if length(r.targets) = 1 then Some(r.targets[0]) else None
+    var found: Option[ref Symbol] := None
+    for r in ix.refs do
+        if r.isDef and r.file = path and length(r.targets) = 1 and r.targets[0].name = subject.text then
+            let s := r.targets[0]
+            if s.kind <> Kind.FieldSym and (r.span.end <= subject.span.start or not isLocal(s.kind)) then
+                found := Some(s)
+    return found
+
+{ The name that says what the label starting at `start` matches: `s` of `s is ...` and of
+  `case s of`, the last name of a longer subject (`a.b`), and the routine of a call. None
+  where no label is written. }
+function labelSubject(tokens: List[Token], start: Integer): Option[Token]
+    var k := 0
+    while k < length(tokens) and tokens[k].span.start < start do
+        k := k + 1
+    var last := k - 1
+    while last >= 0 and isLayout(tokens[last].kind) do
+        last := last - 1
+    if last < 0 or k >= length(tokens) then
+        return None
+    if tokens[last].kind <> TokenKind.KwIs then
+        { A label starts its line, or follows other labels on it. }
+        var first := k
+        while first > 0 and not isLayout(tokens[first - 1].kind) do
+            first := first - 1
+            if tokens[first].kind = TokenKind.Colon then
+                return None
+        if first < k and tokens[k - 1].kind <> TokenKind.Comma then
+            return None
+        let col := tokens[first].span.col
+        { The line above that is indented less ends in `of`. }
+        last := first - 1
+        while last >= 0 do
+            while last >= 0 and isLayout(tokens[last].kind) do
+                last := last - 1
+            var begin := last
+            while begin > 0 and not isLayout(tokens[begin - 1].kind) do
+                begin := begin - 1
+            if begin < 0 then
+                return None
+            if tokens[begin].span.col < col then
+                break
+            last := begin - 1
+        if last < 0 or tokens[last].kind <> TokenKind.KwOf then
+            return None
+    last := last - 1
+    if last >= 0 and tokens[last].kind = TokenKind.Rparen then
+        var depth := 0
+        while last >= 0 do
+            if tokens[last].kind = TokenKind.Rparen then
+                depth := depth + 1
+            else if tokens[last].kind = TokenKind.Lparen then
+                depth := depth - 1
+            last := last - 1
+            if depth = 0 then
+                break
+    if last < 0 or tokens[last].kind <> TokenKind.Ident then
+        return None
+    return Some(tokens[last])
+
 { The directives the document can put on its declarations (SPEC §5.3): its own, and those
   its units export, System's among them. }
 procedure directiveNames(var c: Completions, a: Analysis, path: String)
@@ -1188,7 +1296,9 @@ export function completionsAt(s: Server, path: String, line, col: Integer): List
             if length(found.targets) > 0 then
                 members(var c, a, path: path, receiver: found.targets[0])
     else
-        names(var c, analyze(s, path), path: path, offset: offset)
+        let a := analyze(s, path)
+        labelNames(var c, a, path: path, t: t, start: start)
+        names(var c, a, path: path, offset: offset)
     return c.items
 
 { Whether `c` can be part of a name. }

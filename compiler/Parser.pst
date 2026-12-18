@@ -2083,10 +2083,20 @@ function labels(p: ref State): Parsed[List[Label]]
         add(var out, try label(p))
     return Ok(out)
 
+{ Whether a label that binds its variant starts here: `Node(n)`, or with the variant's
+  unit, `Xml.Node(n)`. }
+function bindingAhead(p: ref State): Boolean
+    if not at(p, TokenKind.Ident) then
+        return false
+    let qualified := peek(p, 1).kind = TokenKind.Dot and peek(p, 2).kind = TokenKind.Ident
+    return peek(p, if qualified then 3 else 1).kind = TokenKind.Lparen
+
 function label(p: ref State): Parsed[Label]
     let start := peek(p).span
-    if at(p, TokenKind.Ident) and peek(p, 1).kind = TokenKind.Lparen then
-        let name := advance(p)
+    if bindingAhead(p) then
+        var names := [advance(p)]
+        if accept(p, TokenKind.Dot) then
+            add(var names, advance(p))
         step(p)
         if not (at(p, TokenKind.Ident) or at(p, TokenKind.Underscore)) then
             return fail(
@@ -2098,10 +2108,10 @@ function label(p: ref State): Parsed[Label]
         let binding := try loopVar(p)
         _ := try expect(p, TokenKind.Rparen, what: "')'")
         let variant := TypeName(
-            span: name.span,
-            parts: [name.text],
+            span: join(names[0].span, b: names[length(names) - 1].span),
+            parts: for n in names do n.text,
             args: [],
-            partSpans: [name.span],
+            partSpans: for n in names do n.span,
         )
         return Ok(VariantLabel(span: finish(p, start), variant: variant, binding: binding))
     let low := try expr(p)
@@ -2321,10 +2331,10 @@ function comparison(p: ref State): Parsed[Expr]
         chained := true
     return Ok(left)
 
-{ The right side of `is`: `Some(e)`, `Circle(_)`, or a variant without a value: `None`,
+{ The right side of `is`: `Some(e)`, `Circle(_)`, `Xml.Node(n)`, or a variant without a value: `None`,
   `Color.Red` (SPEC §9.1). }
 function variantPattern(p: ref State): Parsed[Label]
-    if at(p, TokenKind.Ident) and peek(p, 1).kind = TokenKind.Lparen then
+    if bindingAhead(p) then
         let lb := try label(p)
         return Ok(lb)
     let start := peek(p).span
