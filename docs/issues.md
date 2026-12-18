@@ -1359,17 +1359,6 @@ one answer to where `is` may bind.
 2026-12-17, the user: delayed. (The form put to the user: `let Some(x) := o else return`,
 the `else` part bound to leave, as Swift's `guard let` and Rust's `let … else`.)
 
-### #248 Text built by appending
-
-docs · request · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
-
-`s := "{s}…"` occurs 215 times (61 in the compiler). The SPEC doesn't say whether appending
-this way is linear or copies each time. A sentence, or a lint pointing to a builder.
-
-Decided with the user, 2026-12-17: measure it; if appending copies the text each time,
-the compiler appends in place when the variable holds the only reference to its text;
-SPEC states the guarantee. No builder is pointed to.
-
 ### #249 "called from" in panics for libraries too
 
 language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
@@ -1586,6 +1575,30 @@ written. std, lib, the compiler, tools and examples are rewritten by the fixes, 
 docs/writing-pasthon.md shows the forms first.
 
 ## Closed
+
+### #248 Text built by appending
+
+docs · request · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`s := "{s}…"` occurs 215 times (61 in the compiler). The SPEC doesn't say whether appending
+this way is linear or copies each time. A sentence, or a lint pointing to a builder.
+
+Decided with the user, 2026-12-17: measure it; if appending copies the text each time,
+the compiler appends in place when the variable holds the only reference to its text;
+SPEC states the guarantee. No builder is pointed to.
+
+Done 2026-12-18: appending copied the whole text each time. Measured in a release build, `s := "{s}{piece}"` n times, against a buffer in C that doubles (gcc -O1), in ms:
+
+| piece | n | before | after | C |
+|---|---|---|---|---|
+| 1 byte | 40 000 | 29 | 0 | 0 |
+| 1 byte | 10 000 000 | - | 193 | 77 |
+| 10 bytes | 40 000 | 2758 | 0 | 0 |
+| 10 bytes | 10 000 000 | - | 224 | 136 |
+| 100 bytes | 20 000 | 11861 | 3 | 3 |
+| 100 bytes | 1 000 000 | - | 81 | 128 |
+
+Now `s := "{s}…"` appends in place (`rt_str_append`) when `s`, a variable or `var` parameter that no other part names, holds the only reference; a block over 256 bytes keeps its size after the NUL and at least doubles when full. SPEC §4.6 states the guarantee. Fields and elements (`r.text := "{r.text}x"`, 7 uses in std, lib and the compiler) still copy. Case build.string-append counts how often the bytes move in 100 000 appends, instead of timing them.
 
 ### #233 Visibility holes
 

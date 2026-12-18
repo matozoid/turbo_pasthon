@@ -802,6 +802,17 @@ block in place.)
   `sort(var xs, key: f)` sorts by an `Ordered` key `f(x)`, computed once per element. All
   are stable merge sorts, O(n log n).
 
+A `String` is one block holding its length in bytes and in characters, its UTF-8 bytes
+and a NUL. Text built by appending, `s := "{s}{x}"` or `s := "{s}, "`, where `s` is a
+variable or `var` parameter that no other part of the text names, is appended in place
+when `s` holds the only reference to its text: building a text this way costs amortized
+O(1) per byte, as `add` does on a list. When the block is full it grows to at least
+twice its size, so most appends only write the new bytes. A string whose block is at most
+256 bytes is copied into a new one, and so is one that another variable, a list or a
+`toCString` (§10.2) still holds, which keeps its text. Any other form builds a new string,
+copying all of its parts: `s := "{x}{s}"`, `s := "{s}{s}"`, `t := "{s}x"`, and appending
+to a field or an element, `r.text := "{r.text}x"`.
+
 A `Map` is a record in System holding lists of keys, values and hashes, in insertion
 order, plus an open-addressing slot table that points into them. The compiler provides
 only the `[k: v]` and `[:]` literals, `m[k]`, `k in m`, and an internal `hash`; everything

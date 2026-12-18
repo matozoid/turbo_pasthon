@@ -14,7 +14,7 @@ unit Emit
   Strings, records and unions (SPEC §4.6, §11) are pointers to reference-counted heap
   blocks. Every block starts with a refcount and a descriptor:
 
-      string: refcount | 0          | byte length | char count | UTF-8 bytes | NUL
+      string: refcount | 0          | byte length | char count | UTF-8 bytes | NUL [| capacity]
       record: refcount | descriptor | field 0 | field 1 | ...     (8 bytes per field)
       union:  refcount | descriptor | the variant's value
       ref T:  refcount | descriptor | the value | weak cell or 0
@@ -68,6 +68,10 @@ const
     Len = 16
     Chars = 24
     BytesAt = 32
+    { A string block larger than SmallMax (its bytes, the header and the NUL) has room for
+      a word after the NUL: the block's size, which may leave room to append in place
+      (`rt_str_append`). Whether a string has it follows from its length. }
+    CapWord = 8
     Fields = 16
     { A list block: the header, the element count, the capacity, then the elements, each
       as many bytes as its type takes (`elemSize`). }
@@ -2241,6 +2245,9 @@ procedure stmtHere(g: ref Em, s: Stmt)
                     return
                 pop(a, Rcx)
                 storeAt(g, x.target, t)
+                return
+            if appended(g, x.target, x.value) is Some(parts) then
+                appendTo(g, x.target, parts)
                 return
             coerce(g, x.value, t)
             if g.bad then
@@ -4877,21 +4884,63 @@ procedure divide64(g: ref Em, signed: Boolean)
 procedure stringOf(g: ref Em, parts: List[InterpPart])
     let a := g.a
     for p in parts do
-        case p of
-            TextPart(tp):
-                leaData(a, Rax, label: literal(g, tp))
-            Expr(pe):
-                toString(g, pe)
-                if g.bad then
-                    return
-            FormatPart(fp):
-                formatted(g, fp)
-                if g.bad then
-                    return
-        save(g, stringT())
+        pushPart(g, p)
+        if g.bad then
+            return
     mov(a, Rdi, Rsp)
     lea(a, Rsi, Rsp, disp: 8 * length(parts))
     callRuntime(g, "rt_concat")
+    addImm(a, Rsp, value: 8 * length(parts))
+
+{ Pushes part `p` of an interpolated string as a string. }
+procedure pushPart(g: ref Em, p: InterpPart)
+    case p of
+        TextPart(tp):
+            leaData(g.a, Rax, label: literal(g, tp))
+        Expr(pe):
+            toString(g, pe)
+        FormatPart(fp):
+            formatted(g, fp)
+    if g.bad then
+        return
+    save(g, stringT())
+
+{ The parts after the first of `s := "{s}..."`, where `s` is a String variable or `var`
+  parameter that no other part names: what `appendTo` appends. None for any other
+  assignment. }
+function appended(g: ref Em, target, value: Expr): Option[List[InterpPart]]
+    if base(g.env, typeOfExpr(g, target)) <> stringT() then
+        return None
+    var sym: Option[ref Symbol] := None
+    if unparen(target) is Name(n) then
+        sym := refSym(g, n.span)
+    if not hasSlot(g, sym) or sym.get().kind = Kind.ResultSym then
+        return None
+    let id := sym.get().id
+    if unparen(value) is InterpString(x) and length(x.parts) >= 2 then
+        if x.parts[0] is Expr(first) and unparen(first) is Name(fn) then
+            if refSym(g, fn.span) is Some(fs) and fs.id = id and countUses(g, value, id) = 1 then
+                var rest: List[InterpPart] := []
+                for i := 1 to length(x.parts) - 1 do
+                    add(var rest, x.parts[i])
+                return Some(rest)
+    return None
+
+{ `s := "{s}..."`, with the `parts` after `{s}`: appends them to the string in `s`, in
+  place when `s` holds its only reference (`rt_str_append`). }
+procedure appendTo(g: ref Em, target: Expr, parts: List[InterpPart])
+    let a := g.a
+    for p in parts do
+        pushPart(g, p)
+        if g.bad then
+            return
+    address(g, target)
+    if g.bad then
+        return
+    mov(a, Rdi, Rax)
+    mov(a, Rsi, Rsp)
+    lea(a, Rdx, Rsp, disp: 8 * length(parts))
+    callRuntime(g, "rt_str_append")
     addImm(a, Rsp, value: 8 * length(parts))
 
 { `{x:width}` or `{x:width:decimals}`: the value as text, a real with `decimals` digits
@@ -7163,6 +7212,7 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_from_cstring": rtFromCString(g)
         "rt_from_bytes": rtFromBytes(g)
         "rt_concat": rtConcat(g)
+        "rt_str_append": rtStrAppend(g)
         "rt_int_to_str": rtIntToStr(g, "%lld")
         "rt_uint_to_str": rtIntToStr(g, "%llu")
         "rt_real_to_str": rtRealToStr(g, single: false)
@@ -8951,12 +9001,21 @@ procedure winGuard(g: ref Em)
     ret(a)
 
 { rax := a new string block of rdi bytes, refcount 1, NUL-terminated. The bytes and the
-  char count are the caller's to fill in. }
+  char count are the caller's to fill in. A block larger than SmallMax gets its
+  capacity word (CapWord). }
 procedure rtStrNew(g: ref Em)
     let a := g.a
-    push(a, Rbx)
+    let small := newLabel(a, "sn")
+    let done := newLabel(a, "sn")
+    let saved := [Rbx, R12]
+    pushAll(a, saved)
     mov(a, Rbx, Rdi)
-    addImm(a, Rdi, value: BytesAt + 1)
+    lea(a, R12, Rdi, disp: BytesAt + 1)  { the block's size }
+    cmpImm(a, R12, value: SmallMax)
+    jcc(a, "be", label: small)
+    addImm(a, R12, value: CapWord)
+    label(a, small)
+    mov(a, Rdi, R12)
     callRuntime(g, "rt_alloc")
     storeImm(a, Rax, disp: Rc, value: 1)
     storeImm(a, Rax, disp: Desc, value: 0)
@@ -8964,7 +9023,11 @@ procedure rtStrNew(g: ref Em)
     lea(a, Rcx, Rax, disp: BytesAt)
     add(a, Rcx, Rbx)
     store8Imm(a, Rcx, disp: 0, value: 0)
-    pop(a, Rbx)
+    cmpImm(a, R12, value: SmallMax)
+    jcc(a, "be", label: done)
+    store(a, Rcx, disp: 1, src: R12)
+    label(a, done)
+    popAll(a, saved)
     ret(a)
 
 { rax := a new string holding the rsi UTF-8 bytes at rdi. }
@@ -9288,6 +9351,142 @@ procedure rtConcat(g: ref Em)
     jmp(a, copy)
     label(a, done)
     mov(a, Rax, R14)
+    popAll(a, saved)
+    ret(a)
+
+{ `s := "{s}..."`: appends the strings in [rsi, rdx), last to first as `rt_concat` takes
+  them, to the string in the variable at rdi, and releases them. When the variable holds
+  the only reference to a block with a capacity word (CapWord), the bytes go after its
+  own: in place if there is room, else after growing the block to at least twice its
+  size, so appending is amortized O(1) per byte. Otherwise the variable gets a new block. }
+procedure rtStrAppend(g: ref Em)
+    let a := g.a
+    let l := labels(a, "sa", 10)
+    let total := l[0]
+    let sized := l[1]
+    let copy := l[2]
+    let fits := l[3]
+    let doubled := l[4]
+    let small := l[5]
+    let parts := l[6]
+    let loop := l[7]
+    let ended := l[8]
+    let done := l[9]
+    let saved := [Rbx, R12, R13, R14, R15]
+    pushAll(a, saved)
+    mov(a, Rbx, Rdi)  { the variable }
+    mov(a, R12, Rsi)  { first slot (the last part) }
+    mov(a, R13, Rdx)  { end (just past the first part) }
+    xor32(a, R14, R14)  { bytes added }
+    xor32(a, R15, R15)  { chars added }
+    mov(a, Rcx, R13)
+    label(a, total)
+    cmp(a, Rcx, R12)
+    jcc(a, "e", label: sized)
+    subImm(a, Rcx, value: 8)
+    load(a, Rax, Rcx)
+    load(a, Rdx, Rax, disp: Len)
+    add(a, R14, Rdx)
+    load(a, Rdx, Rax, disp: Chars)
+    add(a, R15, Rdx)
+    jmp(a, total)
+    label(a, sized)
+    load(a, Rax, Rbx)  { the string }
+    load(a, Rcx, Rax, disp: Len)
+    lea(a, Rdx, Rcx, disp: BytesAt + 1)  { its size, without the capacity word }
+    cmpMemImm(a, Rax, disp: Rc, value: 1)
+    jcc(a, "ne", label: copy)
+    cmpImm(a, Rdx, value: SmallMax)
+    jcc(a, "be", label: copy)  { no capacity word }
+    mov(a, R9, Rax)
+    add(a, R9, Rdx)
+    load(a, R9, R9)  { the capacity }
+    lea(a, R8, Rdx, disp: CapWord)
+    add(a, R8, R14)  { the size needed }
+    cmp(a, R8, R9)
+    jcc(a, "be", label: fits)
+    mov(a, Rsi, R9)  { the new size: twice the old one, or what is needed }
+    add(a, Rsi, R9)
+    cmp(a, Rsi, R8)
+    jcc(a, "ae", label: doubled)
+    mov(a, Rsi, R8)
+    label(a, doubled)
+    push(a, Rsi)
+    mov(a, Rdi, Rax)
+    if g.checked then
+        addImm(a, Rdi, value: -Prefix)
+        addImm(a, Rsi, value: Prefix)
+        addImm(a, Rdx, value: Prefix)
+        push(a, Rdx)
+        push(a, Rsi)
+        unlinkBlock(g, Rdi)
+        pop(a, Rsi)
+        pop(a, Rdx)
+    callRuntime(g, "rt_grow")
+    if g.checked then
+        linkBlock(g, Rax)
+        addImm(a, Rax, value: Prefix)
+    store(a, Rbx, disp: 0, src: Rax)
+    jmp(a, parts)
+    label(a, fits)
+    push(a, R9)
+    jmp(a, parts)
+    label(a, copy)  { a new block, with the old bytes }
+    mov(a, Rdi, Rcx)
+    add(a, Rdi, R14)
+    callRuntime(g, "rt_str_new")
+    load(a, Rcx, Rax, disp: Len)
+    lea(a, Rdx, Rcx, disp: BytesAt + 1)
+    xor32(a, Rsi, Rsi)
+    cmpImm(a, Rdx, value: SmallMax)
+    jcc(a, "be", label: small)
+    lea(a, Rsi, Rdx, disp: CapWord)
+    label(a, small)
+    push(a, Rsi)  { its capacity, or 0 }
+    push(a, Rax)
+    load(a, Rsi, Rbx)
+    lea(a, Rdi, Rax, disp: BytesAt)
+    load(a, Rdx, Rsi, disp: Len)
+    addImm(a, Rsi, value: BytesAt)
+    ccall(g, "memcpy")
+    pop(a, Rax)
+    load(a, Rdi, Rbx)
+    load(a, Rcx, Rdi, disp: Len)
+    store(a, Rax, disp: Len, src: Rcx)
+    load(a, Rcx, Rdi, disp: Chars)
+    store(a, Rax, disp: Chars, src: Rcx)
+    store(a, Rbx, disp: 0, src: Rax)
+    release(g, Rdi)  { keeps rax }
+    label(a, parts)  { rax: the block, of the variable's only reference, with room; pushed: its capacity, or 0 }
+    load(a, Rcx, Rax, disp: Len)
+    lea(a, Rdx, Rcx, disp: 0)
+    add(a, Rdx, R14)
+    store(a, Rax, disp: Len, src: Rdx)
+    load(a, Rdx, Rax, disp: Chars)
+    add(a, Rdx, R15)
+    store(a, Rax, disp: Chars, src: Rdx)
+    lea(a, R14, Rax, disp: BytesAt)
+    add(a, R14, Rcx)  { where the next part goes }
+    label(a, loop)
+    cmp(a, R13, R12)
+    jcc(a, "e", label: ended)
+    subImm(a, R13, value: 8)
+    load(a, Rsi, R13)
+    load(a, Rdx, Rsi, disp: Len)
+    addImm(a, Rsi, value: BytesAt)
+    mov(a, Rdi, R14)
+    add(a, R14, Rdx)
+    ccall(g, "memcpy")
+    load(a, Rdi, R13)
+    release(g, Rdi)
+    jmp(a, loop)
+    label(a, ended)
+    store8Imm(a, R14, disp: 0, value: 0)
+    pop(a, Rcx)
+    testR(a, Rcx, Rcx)
+    jcc(a, "e", label: done)
+    store(a, R14, disp: 1, src: Rcx)
+    label(a, done)
     popAll(a, saved)
     ret(a)
 
