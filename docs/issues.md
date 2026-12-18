@@ -1290,6 +1290,17 @@ rare cases) last, under "Details". No rule is lost. It goes chapter by chapter a
 starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
 `E0047`.
 
+### #295 A separator of its own between a unit and its names
+
+language · request · reported 2026-12-18, by the user, while deciding #272
+
+`Net.Address` (a name of a unit), `Color.Red` (a member of a type) and `point.x` (a field)
+are all written with a dot. The user would like the first to look different from the other
+two. It would also settle #272: with `Session::Session` or the like for the unit, the plain
+`Session` and `Session.Open` can only be the type. About 750 places in the repository and
+the ports name something by its unit (a count by text search). To be decided with the user:
+which separator, and whether the dot goes at once or after a release of warnings.
+
 ## Closed
 
 ### #282 Names that #236 didn't decide
