@@ -78,11 +78,10 @@ function peek(this: ref Decoder): Integer
     this.space()
     return if this.pos < this.bs.length() then Integer(this.bs[this.pos]) else -1
 
-function expect(this: ref Decoder, c: Char): Result[Integer, String]
+procedure expect(this: ref Decoder, c: Char): Err[String]
     if this.peek() <> Integer(c) then
         return Err(this.failure("expected '{c}'"))
     this.pos := this.pos + 1
-    return Ok(0)
 
 { Reads `word` (`true`, `false`, `null`). }
 function literal(this: ref Decoder, word: String): Boolean
@@ -119,7 +118,7 @@ function hex4(this: ref Decoder): Result[Integer, String]
     return Ok(n)
 
 export function readString(this: ref Decoder): Result[String, String]
-    _ := try this.expect(c: '"')
+    try this.expect(c: '"')
     var out: List[Byte] := []
     while true do
         if this.pos >= this.bs.length() then
@@ -212,19 +211,18 @@ export function readBoolean(this: ref Decoder): Result[Boolean, String]
 export function isNull(this: ref Decoder): Boolean
     return this.peek() = Integer('n')
 
-export function readNull(this: ref Decoder): Result[Integer, String]
+export procedure readNull(this: ref Decoder): Err[String]
     this.space()
     if this.literal("null") then
-        return Ok(0)
+        return
     return Err(this.failure("expected null"))
 
-function enter(this: ref Decoder, open: Char): Result[Integer, String]
+procedure enter(this: ref Decoder, open: Char): Err[String]
     if this.depth >= MaxDepth then
         return Err(this.failure("nested more than {MaxDepth} deep"))
-    _ := try this.expect(c: open)
+    try this.expect(c: open)
     this.firsts.add(true)
     this.depth := this.depth + 1
-    return Ok(0)
 
 { Whether the container ends here (`close`); if not, reads the `,` before a member
   that isn't the first. }
@@ -236,50 +234,50 @@ function more(this: ref Decoder, close: Char): Result[Boolean, String]
         this.depth := this.depth - 1
         return Ok(false)
     if not this.firsts[n] then
-        _ := try this.expect(c: ',')
+        try this.expect(c: ',')
     this.firsts[n] := false
     return Ok(true)
 
-export function beginRecord(this: ref Decoder, name: String): Result[Integer, String]
-    return this.enter(open: '{')
+export procedure beginRecord(this: ref Decoder, name: String): Err[String]
+    try this.enter(open: '{')
 
 export function nextField(this: ref Decoder): Result[Option[String], String]
     if not (try this.more(close: '}')) then
         return Ok(None)
     let key := try this.readString()
-    _ := try this.expect(c: ':')
+    try this.expect(c: ':')
     return Ok(Some(key))
 
-export function beginList(this: ref Decoder): Result[Integer, String]
-    return this.enter(open: '[')
+export procedure beginList(this: ref Decoder): Err[String]
+    try this.enter(open: '[')
 
 export function nextItem(this: ref Decoder): Result[Boolean, String]
     return this.more(close: ']')
 
-export function skip(this: ref Decoder): Result[Integer, String]
+export procedure skip(this: ref Decoder): Err[String]
     case this.peek() of
         34:
             _ := try this.readString()
         123:
-            _ := try this.beginRecord("")
+            try this.beginRecord("")
             while (try this.nextField()) is Some(_) do
-                _ := try this.skip()
+                try this.skip()
         91:
-            _ := try this.beginList()
+            try this.beginList()
             while try this.nextItem() do
-                _ := try this.skip()
+                try this.skip()
         116, 102:
             _ := try this.readBoolean()
         110:
-            _ := try this.readNull()
+            try this.readNull()
         else:
             _ := try this.number()
-    return Ok(0)
 
-export function unknownField(this: ref Decoder, key: String): Result[Integer, String]
+export procedure unknownField(this: ref Decoder, key: String): Err[String]
     if this.skipUnknown then
-        return this.skip()
-    return Err(this.failure("no field '{key}' in this record"))
+        try this.skip()
+    else
+        return Err(this.failure("no field '{key}' in this record"))
 
 export function fieldKey(this: ref Decoder, name: String, tags: List[Tag]): String
     return keyFor("json", name: name, tags: tags)

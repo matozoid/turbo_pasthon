@@ -411,14 +411,14 @@ unsafe function writeHeaderNow(this: ref Writer): CInt
     return rc
 
 { Writes the header of an entry. }
-function writeHeader(
+procedure writeHeader(
     this: ref Writer,
     path: String,
     kind: Integer,
     mode: Integer,
     mtime: Integer,
     size: Integer,
-): Result[Integer, String]
+): Err[String]
     this.startEntry(path)
     archiveEntrySetFiletype(this.entry, CUInt(kind))
     archiveEntrySetPerm(this.entry, CUInt(mode))
@@ -427,7 +427,6 @@ function writeHeader(
     let rc := this.writeHeaderNow()
     if rc <> Ok0 and rc <> Warn then
         return Err("{path}: {failure(this.handle)}")
-    return Ok(0)
 
 { The time to give an entry: `mtime`, or now without one. }
 function timeOf(mtime: Option[Integer]): Integer
@@ -438,40 +437,39 @@ function timeOf(mtime: Option[Integer]): Integer
 { Adds the file `path` (with `/` between directories) with the contents `data`.
   `mode` is its permission bits (`$1A4` is octal 644); `mtime` its time in seconds
   since 1970, now without one. }
-export unsafe function addFile(
+export unsafe procedure addFile(
     this: ref Writer,
     path: String,
     data: List[Byte],
     mode: Integer := $1A4,
     mtime: Option[Integer] := None,
-): Result[Integer, String]
+): Err[String]
     requires not this.closed
-    _ := try this.writeHeader(path, RegularFile, mode, mtime: timeOf(mtime), size: data.length())
+    try this.writeHeader(path, RegularFile, mode, mtime: timeOf(mtime), size: data.length())
     if data.length() > 0 then
         let buf := buffer(data)
         let n := archiveWriteData(this.handle, cast[Pointer](buf), size: CSize(data.length()))
         free(cast[Pointer](buf))
         if n < 0 then
             return Err("{path}: {failure(this.handle)}")
-    return Ok(0)
 
 { Adds the directory `path`; `mode` and `mtime` as for `addFile`. }
-export function addDirectory(
+export procedure addDirectory(
     this: ref Writer,
     path: String,
     mode: Integer := $1ED,
     mtime: Option[Integer] := None,
-): Result[Integer, String]
+): Err[String]
     requires not this.closed
-    return this.writeHeader(path, DirectoryType, mode, mtime: timeOf(mtime), size: 0)
+    try this.writeHeader(path, DirectoryType, mode, mtime: timeOf(mtime), size: 0)
 
 { Adds a symbolic link `path` to `target`; zip and 7z keep it too. }
-export function addSymlink(
+export procedure addSymlink(
     this: ref Writer,
     path: String,
     target: String,
     mtime: Option[Integer] := None,
-): Result[Integer, String]
+): Err[String]
     requires not this.closed
     this.startEntry(path, target)
     archiveEntrySetFiletype(this.entry, CUInt(SymlinkType))
@@ -480,16 +478,14 @@ export function addSymlink(
     let rc := this.writeHeaderNow()
     if rc <> Ok0 and rc <> Warn then
         return Err("{path}: {failure(this.handle)}")
-    return Ok(0)
 
 { Ends the archive. Only then is all of it written. }
-export function close(this: ref Writer): Result[Integer, String]
+export procedure close(this: ref Writer): Err[String]
     requires not this.closed
     this.closed := true
     let rc := archiveWriteClose(this.handle)
     if rc <> Ok0 and rc <> Warn then
         return Err(failure(this.handle))
-    return Ok(0)
 
 { The bytes of an archive written into memory, once it is closed. }
 export unsafe function bytes(this: ref Writer): List[Byte]
@@ -499,15 +495,15 @@ export unsafe function bytes(this: ref Writer): List[Byte]
     return out
 
 { Writes the files `files`, by path, into the archive file `path`, in `format`. }
-export function writeArchive(
+export procedure writeArchive(
     path: Path,
     format: Format,
     files: Map[String, List[Byte]],
-): Result[Integer, String]
+): Err[String]
     let w := try createArchive(path, format)
     for name, data in files do
-        _ := try w.addFile(name, data)
-    return w.close()
+        try w.addFile(name, data)
+    try w.close()
 
 { The files `files`, by path, as an archive in `format`. }
 export function archiveBytes(
@@ -516,8 +512,8 @@ export function archiveBytes(
 ): Result[List[Byte], String]
     let w := createArchiveBytes(format)
     for name, data in files do
-        _ := try w.addFile(name, data)
-    _ := try w.close()
+        try w.addFile(name, data)
+    try w.close()
     return Ok(w.bytes())
 
 { The bytes of a text, for the tests. }
@@ -593,7 +589,7 @@ test "archives are written into memory and read from it"
 test "writeArchive writes the files of a map"
     let dir := tempDirectory().value()
     let path := dir.resolve("m.zip")
-    assert writeArchive(path, Format.Zip, ["a": textBytes("1"), "b": textBytes("2")]) = Ok(0)
+    assert writeArchive(path, Format.Zip, ["a": textBytes("1"), "b": textBytes("2")]) is Ok(_)
     let r := openArchive(path).value()
     assert (for e in r.entries() do e.path) = Ok(["a", "b"])
     assert r.nextEntry() = Ok(None)

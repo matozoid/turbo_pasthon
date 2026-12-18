@@ -239,9 +239,8 @@ unsafe function endOf(fd: Integer, peer: Boolean): Result[Endpoint, String]
 { ----------------------------------------------------------------- the basics }
 
 { An error unless `port` is one: 0 to 65535. }
-function checkPort(port: Integer): Result[Integer, String]
+procedure checkPort(port: Integer): Err[String]
     if port < 0 or port > 65535 then return Err("port {port} is out of range")
-    return Ok(port)
 
 { The message for C's `errno`. }
 unsafe function lastError(): String
@@ -287,7 +286,7 @@ unsafe function setOption(fd: CInt, level: CInt, option: CInt, value: Integer): 
 { A socket of `kind` bound to `a` and `port`: for a listener with `SO_REUSEADDR`, and an
   IPv6 one also takes IPv4 unless `a` is an IPv6 address other than `::`. }
 unsafe function boundSocket(a: Address, port: Integer, kind: CInt): Result[CInt, String]
-    _ := try checkPort(port)
+    try checkPort(port)
     var family := AfInet
     if a.isIpv6() then
         family := AfInet6
@@ -349,7 +348,7 @@ export function connect(
     return Err(message)
 
 unsafe function connectBy(a: Address, port: Integer, limit: Integer): Result[ref Connection, String]
-    _ := try checkPort(port)
+    try checkPort(port)
     let where := Endpoint(address: a, port: port).toString()
     var family := AfInet
     if a.isIpv6() then
@@ -546,12 +545,12 @@ export unsafe function readAll(this: ref Connection, timeout: Option[Integer] :=
     return Ok(text)
 
 { Sends the `n` bytes at `p` over connection `fd`, all of them, by `limit`. }
-unsafe function sendAll(
+unsafe procedure sendAll(
     fd: Integer,
     p: Ptr[Byte],
     n: Integer,
     limit: Integer,
-): Result[Integer, String]
+): Err[String]
     if fd < 0 then return Err(Closed)
     var done := 0
     while done < n do
@@ -566,7 +565,6 @@ unsafe function sendAll(
             else if e <> EIntr then
                 message := lastError()
             if message <> "" then return Err(message)
-    return Ok(n)
 
 { A buffer from `malloc` holding `data`, for the caller to free. }
 unsafe function bufferOf(data: List[Byte]): Ptr[Byte]
@@ -576,40 +574,37 @@ unsafe function bufferOf(data: List[Byte]): Ptr[Byte]
     return buf
 
 { Sends all of `data` over `this`, waiting as long as it takes: `Streams` wants it so. }
-export function write(this: ref Connection, data: List[Byte]): Result[Done, String]
-    return this.sendBytes(data, limit: -1)
+export procedure write(this: ref Connection, data: List[Byte]): Err[String]
+    try this.sendBytes(data, limit: -1)
 
 { Sends all of `data` over `this`, within `timeout` milliseconds. }
-export function write(this: ref Connection, data: List[Byte], timeout: Integer): Result[Done, String]
-    return this.sendBytes(data, limit: deadline(Some(timeout)))
+export procedure write(this: ref Connection, data: List[Byte], timeout: Integer): Err[String]
+    try this.sendBytes(data, limit: deadline(Some(timeout)))
 
-unsafe function sendBytes(this: ref Connection, data: List[Byte], limit: Integer): Result[Done, String]
+unsafe procedure sendBytes(this: ref Connection, data: List[Byte], limit: Integer): Err[String]
     let buf := bufferOf(data)
     let r := sendAll(this.fd, buf, n: data.length(), limit: limit)
     free(cast[Pointer](buf))
     _ := try r
-    return Ok(Done)
 
 { Sends `text`, UTF-8, over `this`, within `timeout` milliseconds. }
-export unsafe function write(
+export unsafe procedure write(
     this: ref Connection,
     text: String,
     timeout: Option[Integer] := None,
-): Result[Done, String]
-    _ := try sendAll(
+): Err[String]
+    try sendAll(
         this.fd,
         cast[Ptr[Byte]](text.toCString()),
         n: text.byteLength(),
         limit: deadline(timeout),
     )
-    return Ok(Done)
 
 { Tells the other end that nothing more will be sent: its reads come to the end, while
   this end can still read. }
-export function closeWrite(this: ref Connection): Result[Integer, String]
+export procedure closeWrite(this: ref Connection): Err[String]
     if this.fd < 0 then return Err(Closed)
     if shutdown(CInt(this.fd), how: ShutWr) <> 0 then return Err(lastError())
-    return Ok(0)
 
 { -------------------------------------------------------------------------- UDP }
 
@@ -623,14 +618,14 @@ export function openUdp(a: Address, port: Integer := 0): Result[ref UdpSocket, S
     let fd := try boundSocket(a, port, kind: SockDgram)
     return Ok(new(UdpSocket(fd: Integer(fd), family: familyOf(fd))))
 
-unsafe function sendTo(
+unsafe procedure sendTo(
     this: ref UdpSocket,
     p: Ptr[Byte],
     n: Integer,
     target: Endpoint,
-): Result[Integer, String]
+): Err[String]
     if this.fd < 0 then return Err(Closed)
-    _ := try checkPort(target.port)
+    try checkPort(target.port)
     let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
     let size := writeEndpoint(buf, this.family, a: target.address, port: target.port)
     if size = 0 then
@@ -655,29 +650,28 @@ unsafe function sendTo(
         if message <> "" then break
     free(cast[Pointer](buf))
     if message <> "" then return Err("{target.toString()}: {message}")
-    return Ok(n)
 
 { Sends `data` as one datagram to `a` at `port`. }
-export unsafe function send(
+export unsafe procedure send(
     this: ref UdpSocket,
     data: List[Byte],
     a: Address,
     port: Integer,
-): Result[Integer, String]
+): Err[String]
     let buf := bufferOf(data)
     let r := this.sendTo(buf, n: data.length(), target: Endpoint(address: a, port: port))
     free(cast[Pointer](buf))
-    return r
+    _ := try r
 
 { Sends `text`, UTF-8, as one datagram to `a` at `port`. }
-export unsafe function send(
+export unsafe procedure send(
     this: ref UdpSocket,
     text: String,
     a: Address,
     port: Integer,
-): Result[Integer, String]
+): Err[String]
     let p := cast[Ptr[Byte]](text.toCString())
-    return this.sendTo(p, n: text.byteLength(), target: Endpoint(address: a, port: port))
+    try this.sendTo(p, n: text.byteLength(), target: Endpoint(address: a, port: port))
 
 { The next datagram that comes to `this`, waiting up to `timeout` milliseconds for one. A
   datagram longer than `max` bytes is cut to that length. }
@@ -701,22 +695,21 @@ export unsafe function receive(
 { ------------------------------------------------------------ common to sockets }
 
 { Closes the file descriptor in `this` now and sets it to -1. }
-unsafe function closeFd(var this: Integer): Result[Integer, String]
+unsafe procedure closeFd(var this: Integer): Err[String]
     if this < 0 then return Err(Closed)
     let r := cClose(CInt(this))
     this := -1
     if r <> 0 then return Err(lastError())
-    return Ok(0)
 
 { Closes the connection now, instead of when the last reference goes away. }
-export function close(this: ref Connection): Result[Integer, String]
-    return this.fd.closeFd()
+export procedure close(this: ref Connection): Err[String]
+    try this.fd.closeFd()
 
-export function close(this: ref Listener): Result[Integer, String]
-    return this.fd.closeFd()
+export procedure close(this: ref Listener): Err[String]
+    try this.fd.closeFd()
 
-export function close(this: ref UdpSocket): Result[Integer, String]
-    return this.fd.closeFd()
+export procedure close(this: ref UdpSocket): Err[String]
+    try this.fd.closeFd()
 
 { The socket's file descriptor, to wait on with others; -1 once it is closed. Reading,
   writing or closing it other than through this unit breaks the socket. }
@@ -842,11 +835,11 @@ test "UDP over loopback"
     let b := openUdp(localhost()).value()
     assert a.localPort() > 0 and a.localPort() <> b.localPort()
     assert a.receive(timeout: Some(0)) = Err(TimedOut)
-    assert b.send("ping", localhost(), a.localPort()).value() = 4
+    assert b.send("ping", localhost(), a.localPort()) is Ok(_)
     let d := a.receive(timeout: Some(2000)).value()
     assert d.data = [112, 105, 110, 103]
     assert d.sender = Endpoint(address: localhost(), port: b.localPort())
-    assert a.send([9, 8, 7], d.sender.address, d.sender.port).value() = 3
+    assert a.send([9, 8, 7], d.sender.address, d.sender.port) is Ok(_)
     assert b.receive(max: 2, timeout: Some(2000)).value().data = [9, 8]
     assert a.send("x", parseAddress("::1").value(), b.localPort()) is Err(_)
     let any := openUdp().value()
@@ -904,7 +897,7 @@ test "using closed sockets"
     let l := listen(localhost(), 0).value()
     let c := connect(localhost(), l.localPort(), timeout: Some(2000)).value()
     let s := l.accept(timeout: Some(2000)).value()
-    assert c.close() = Ok(0)
+    assert c.close() is Ok(_)
     assert c.close() = Err(Closed)
     assert c.fd() = -1
     var piece: List[Byte] := []
@@ -918,13 +911,13 @@ test "using closed sockets"
     { The other end reads the end of the connection. }
     assert s.read(var piece, max: 1, timeout: 2000) = Ok(0)
     assert s.readAll(timeout: Some(2000)).value() = ""
-    assert l.close() = Ok(0)
+    assert l.close() is Ok(_)
     assert l.close() = Err(Closed)
     assert l.accept() = Err(Closed)
     assert l.localPort() = 0
     let u := openUdp(localhost()).value()
     let port := u.localPort()
-    assert u.close() = Ok(0)
+    assert u.close() is Ok(_)
     assert u.close() = Err(Closed)
     assert u.fd() = -1 and u.localPort() = 0
     assert u.receive() = Err(Closed)
@@ -966,10 +959,10 @@ test "text and bytes"
 test "UDP edge cases"
     let a := openUdp(localhost()).value()
     let b := openUdp(localhost()).value()
-    assert b.send("", localhost(), a.localPort()) = Ok(0)
+    assert b.send("", localhost(), a.localPort()) is Ok(_)
     let empty := a.receive(timeout: Some(2000)).value()
     assert empty.data.length() = 0 and empty.sender.port = b.localPort()
-    assert b.send([1, 2, 3, 4], localhost(), a.localPort()) = Ok(4)
+    assert b.send([1, 2, 3, 4], localhost(), a.localPort()) is Ok(_)
     assert a.receive(max: 1, timeout: Some(2000)).value().data = [1]
     { The rest of a cut datagram is gone. }
     assert a.receive(timeout: Some(50)) = Err(TimedOut)

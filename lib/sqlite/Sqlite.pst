@@ -196,7 +196,7 @@ unsafe function opened(path: Option[Path], name: String, mode: OpenMode): Result
 { Runs `script`, any number of SQL statements separated by `;` (a schema, `PRAGMA`s),
   without parameters; rows they give are left unread. It stops at the first statement
   that fails, with SQLite's message. }
-export unsafe function executeScript(this: ref Database, script: String): Result[Done, String]
+export unsafe procedure executeScript(this: ref Database, script: String): Err[String]
     var message := cast[CString](0)
     let rc := sqliteExec(
         this.handle,
@@ -206,7 +206,7 @@ export unsafe function executeScript(this: ref Database, script: String): Result
         errmsg: addr(var message),
     )
     if rc = SqliteOk then
-        return Ok(Done)
+        return
     var text := ofCString(sqliteErrstr(rc))
     if not isNull(message) then
         text := ofCString(message)
@@ -308,7 +308,7 @@ unsafe function bindOne(this: ref Statement, index: Integer, value: SqlValue): C
 
 { Makes `this` ready to run from its start with `parameters` bound to its `?`this in order:
   as many as it has. A run that was going is ended. }
-export unsafe function bind(this: ref Statement, parameters: List[SqlValue]): Result[Done, String]
+export unsafe procedure bind(this: ref Statement, parameters: List[SqlValue]): Err[String]
     _ := sqliteReset(this.handle)
     _ := sqliteClearBindings(this.handle)
     let count := Integer(sqliteBindParameterCount(this.handle))
@@ -317,7 +317,6 @@ export unsafe function bind(this: ref Statement, parameters: List[SqlValue]): Re
     for i := 0 to count - 1 do
         if this.bindOne(i + 1, parameters[i]) <> SqliteOk then
             return Err(this.database.errorMessage())
-    return Ok(Done)
 
 { The value of column `c` of the row `this` is on. }
 unsafe function column(this: ref Statement, c: Integer): SqlValue
@@ -442,22 +441,21 @@ export function begin(
     return Ok(new(Transaction(database: this, going: true)))
 
 { Ends `this` with `sql`, `COMMIT` or `ROLLBACK`. If that fails, `this` is still going. }
-function finish(this: ref Transaction, sql: String): Result[Done, String]
+procedure finish(this: ref Transaction, sql: String): Err[String]
     if not this.going then
         return Err("the transaction has ended")
     try this.database.executeScript(sql)
     this.going := false
-    return Ok(Done)
 
 { Makes the changes of `this` last. If SQLite can't (another connection holds a lock, past
   its busy timeout) `this` is still going: commit again later, or let it go to roll it
   back. }
-export function commit(this: ref Transaction): Result[Done, String]
-    return this.finish("COMMIT")
+export procedure commit(this: ref Transaction): Err[String]
+    try this.finish("COMMIT")
 
 { Undoes the changes of `this`. }
-export function rollback(this: ref Transaction): Result[Done, String]
-    return this.finish("ROLLBACK")
+export procedure rollback(this: ref Transaction): Err[String]
+    try this.finish("ROLLBACK")
 
 { ------------------------------------------------------------------- tests }
 
@@ -571,12 +569,11 @@ test "errors give SQLite's message"
     assert missing = Err("/nonexistent/dir/x.db: unable to open database file")
 
 { Inserts a row in a transaction, then fails before committing it. }
-function insertThenFail(this: ref Database): Result[Done, String]
+procedure insertThenFail(this: ref Database): Err[String]
     let t := try this.begin(mode: TransactionMode.Exclusive)
     _ := try this.execute("INSERT INTO downloads (day, bytes) VALUES ('c', 3)")
     _ := try this.execute("INSERT INTO downloads (day, bytes) VALUES ('a', 3)")
     try t.commit()
-    return Ok(Done)
 
 test "a committed transaction stays, a rolled back one and one let go don't"
     let db := testDatabase()

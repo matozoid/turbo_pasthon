@@ -685,7 +685,7 @@ unsafe function onWrite(data: Ptr[Byte], size, count: CSize, body: Pointer): CSi
     let b := ofHandle[Body](body)
     let n := Integer(size) * Integer(count)
     if b.file is Some(f) then
-        return CSize(f.writeRaw(data: cast[Pointer](data), count: n).getOr(0))
+        return CSize(if f.writeRaw(data: cast[Pointer](data), count: n) is Ok(_) then n else 0)
     for i := 0 to n - 1 do
         b.bytes.add(deref(data + i))
     return CSize(n)
@@ -1121,12 +1121,12 @@ unsafe function configureBody(
 
 { Ends the request `id` if it hasn't finished: `poll` then gives no response for it. An
   error if there is no such request. }
-export unsafe function cancel(this: ref Transfers, id: Integer): Result[Done, String]
+export unsafe procedure cancel(this: ref Transfers, id: Integer): Err[String]
     for key, t in this.transfers do
         if t.id = id then
             discard(this.multi, t)
             this.transfers.remove(key)
-            return Ok(Done)
+            return
     return Err(noRequest(id))
 
 { The error for a request `id` that isn't running. }
@@ -1164,12 +1164,12 @@ export function take[O: OutStream](this: ref Transfers, id: Integer, var into: O
   says they end it. curl sends what it has and waits for more, so a program gives the
   body in pieces as it has them, the last with `last`. An error if there is no such
   request still taking pieces. }
-export unsafe function feed(
+export unsafe procedure feed(
     this: ref Transfers,
     id: Integer,
     bytes: List[Byte],
     last: Boolean := false,
-): Result[Done, String]
+): Err[String]
     if this.keyOf(id) is Some(key) then
         let t := this.transfers[key]
         let o := t.outgoing
@@ -1183,12 +1183,12 @@ export unsafe function feed(
         if o.waiting and not t.paused then
             o.waiting := false
             _ := curlEasyPause(t.handle, PauseContinue)
-        return Ok(Done)
+        return
     return Err(noRequest(id))
 
 { Pauses the request `id` in both directions, or lets it go on (`curl_easy_pause`). An
   error if there is no such request, or curl's. }
-export unsafe function pause(this: ref Transfers, id: Integer, paused: Boolean): Result[Done, String]
+export unsafe procedure pause(this: ref Transfers, id: Integer, paused: Boolean): Err[String]
     if this.keyOf(id) is Some(key) then
         this.transfers[key].paused := paused
         let o := this.transfers[key].outgoing
@@ -1197,7 +1197,7 @@ export unsafe function pause(this: ref Transfers, id: Integer, paused: Boolean):
         let code := curlEasyPause(this.transfers[key].handle, if paused then PauseAll else PauseContinue)
         if Integer(code) <> 0 then
             return Err(message(Integer(code)))
-        return Ok(Done)
+        return
     return Err(noRequest(id))
 
 { How far the running request `id` has come. }
@@ -1351,23 +1351,23 @@ unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
   `send`: `data` as a frame of `flags` (`WsBinary`, `WsText`, `WsPing`, `WsClose`...).
   It goes once the connection is made and its socket takes it, as `poll` moves it
   along. An error if there is no such WebSocket. }
-export function wsSend(
+export procedure wsSend(
     this: ref Transfers,
     id: Integer,
     data: List[Byte],
     flags: Integer := WsBinary,
-): Result[Done, String]
+): Err[String]
     if this.keyOf(id) is Some(key) then
         let w := this.transfers[key].socket
         if not w.isWebSocket then
             return Err("request {id} isn't a WebSocket")
         w.queue.add(WsMessage(data: data, flags: flags))
-        return Ok(Done)
+        return
     return Err(noRequest(id))
 
 { The same with a text message, sent as its UTF-8 bytes. }
-export function wsSend(this: ref Transfers, id: Integer, text: String): Result[Done, String]
-    return this.wsSend(id, text.toBytes(), flags: WsText)
+export procedure wsSend(this: ref Transfers, id: Integer, text: String): Err[String]
+    try this.wsSend(id, text.toBytes(), flags: WsText)
 
 { The messages that came on the WebSocket `id` since the last `wsReceive`, each whole:
   curl puts a message's fragments together, and answers a ping itself (it still comes
@@ -1527,7 +1527,7 @@ export unsafe function cookieList(this: ref Transfers): List[String]
   Netscape cookie file's line adds one, "ALL" forgets them all, "SESS" those that end
   with the session, "RELOAD" reads the request's `cookieFile`s again. An error if `this`
   keeps no cookies, or curl's if it doesn't take the line. }
-export unsafe function setCookieList(this: ref Transfers, line: String): Result[Done, String]
+export unsafe procedure setCookieList(this: ref Transfers, line: String): Err[String]
     if not this.cookies then
         return Err("the transfers keep no cookies")
     let h := curlEasyInit()
@@ -1539,7 +1539,6 @@ export unsafe function setCookieList(this: ref Transfers, line: String): Result[
     curlEasyCleanup(h)
     if Integer(code) <> 0 then
         return Err(message(Integer(code)))
-    return Ok(Done)
 
 { What the installed libcurl has. }
 export unsafe function features(): Features
@@ -1570,14 +1569,13 @@ unsafe function texts(array: Pointer): List[String]
 export unsafe function text(this: Response): String
     return ofBytes(this.body)
 
-{ Writes the body to a file: the number of bytes written, or why it couldn't. }
-export unsafe function saveTo(this: Response, path: Path): Result[Integer, String]
+{ Writes the body to a file. }
+export unsafe procedure saveTo(this: Response, path: Path): Err[String]
     let f := try create(path)
     let written := f.writeBytes(this.body)
     let closed := f.close()
-    let n := try written
+    _ := try written
     _ := try closed
-    return Ok(n)
 
 { Runs the requests of `this` to their ends, waiting on its source, for at most ten
   seconds. }
@@ -1792,7 +1790,7 @@ test "a file:// URL gives the file's bytes"
     let r := done[0]
     assert r.id = id and r.code = 0 and r.error = "" and r.status = 0
     assert r.text() = "héllo\n" and r.body.length() = 7 and r.scheme = "file"
-    assert r.saveTo(dir.resolve("copy.txt")) = Ok(7) and r.saveTo(dir.resolve("none/copy.txt")) is Err(_)
+    assert r.saveTo(dir.resolve("copy.txt")) is Ok(_) and r.saveTo(dir.resolve("none/copy.txt")) is Err(_)
     _ := dir.resolve("copy.txt").removeFile()
     _ := path.removeFile()
     _ := dir.removeDirectory()

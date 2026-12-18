@@ -33,19 +33,19 @@ type
         function readBoolean(this): Result[Boolean, String]
         { Whether the value here is a null (JSON's `null`). }
         function isNull(this): Boolean
-        function readNull(this): Result[Integer, String]
+        procedure readNull(this): Err[String]
         { Enters the record (or map) here, of type `name`. }
-        function beginRecord(this, name: String): Result[Integer, String]
+        procedure beginRecord(this, name: String): Err[String]
         { The key of the record's next field, whose value is then here; `None` after the
           last, leaving the record. }
         function nextField(this): Result[Option[String], String]
-        function beginList(this): Result[Integer, String]
+        procedure beginList(this): Err[String]
         { Whether there is one more item, which is then here; `false` leaves the list. }
         function nextItem(this): Result[Boolean, String]
         { Moves past the value here, whatever it is. }
-        function skip(this): Result[Integer, String]
+        procedure skip(this): Err[String]
         { What to do with a field no record field has: skip it, or fail. }
-        function unknownField(this, key: String): Result[Integer, String]
+        procedure unknownField(this, key: String): Err[String]
         { The key the format has for field `name` with tags `tags`. }
         function fieldKey(this, name: String, tags: List[Tag]): String
         { Whether a list field comes as one field per item (XML's repeated elements)
@@ -119,7 +119,8 @@ type
         export isVar: Boolean
         export default: String
 
-    { A reflected routine; `result` is "" for a procedure. }
+    { A reflected routine; `result` is "" for a procedure, or the `Err[E]` of one that can
+      fail. }
     export RoutineInfo = record
         export name: String
         export doc: String
@@ -164,7 +165,7 @@ export function decodeList[D: Decoder, T](
     this: D,
     item: function(D): Result[T, String],
 ): Result[List[T], String]
-    _ := try this.beginList()
+    try this.beginList()
     var out: List[T] := []
     while try this.nextItem() do
         out.add(try item(this))
@@ -173,7 +174,7 @@ export function decodeList[D: Decoder, T](
 { An option: `None` for a null. }
 export function decodeOption[D: Decoder, T](this: D, item: function(D): Result[T, String]): Result[Option[T], String]
     if this.isNull() then
-        _ := try this.readNull()
+        try this.readNull()
         return Ok(None)
     return Ok(Some(try item(this)))
 
@@ -182,7 +183,7 @@ export function decodeMap[D: Decoder, V](
     this: D,
     item: function(D): Result[V, String],
 ): Result[Map[String, V], String]
-    _ := try this.beginRecord("")
+    try this.beginRecord("")
     var out: Map[String, V] := [:]
     while true do
         case try this.nextField() of
@@ -346,13 +347,12 @@ export function isNull(this: ref ValueDecoder): Boolean
     if this.here is Some(v) then return v is ReflectNone
     return false
 
-export function readNull(this: ref ValueDecoder): Result[Integer, String]
+export procedure readNull(this: ref ValueDecoder): Err[String]
     let v := try this.take()
-    if v is ReflectNone then return Ok(0)
-    return Err("expected none, found {v.kindOf()}")
+    if not (v is ReflectNone) then return Err("expected none, found {v.kindOf()}")
 
 { A variant is entered as a record with one field, its name. }
-export function beginRecord(this: ref ValueDecoder, name: String): Result[Integer, String]
+export procedure beginRecord(this: ref ValueDecoder, name: String): Err[String]
     let v := try this.take()
     case v of
         ReflectRecord(r):
@@ -362,10 +362,8 @@ export function beginRecord(this: ref ValueDecoder, name: String): Result[Intege
                 keys.add(f.key)
                 values.add(f.value)
             this.frames.add(Frame(keys: keys, values: values, at: 0))
-            return Ok(0)
         ReflectVariant(x):
             this.frames.add(Frame(keys: [x.name], values: [x.value], at: 0))
-            return Ok(0)
         else:
             return Err("expected {if name = "" then "a map" else "a record of type {name}"}, found {v.kindOf()}")
 
@@ -380,11 +378,11 @@ export function nextField(this: ref ValueDecoder): Result[Option[String], String
     this.frames[n].at := f.at + 1
     return Ok(Some(f.keys[f.at]))
 
-export function beginList(this: ref ValueDecoder): Result[Integer, String]
+export procedure beginList(this: ref ValueDecoder): Err[String]
     let v := try this.take()
     if v is ReflectList(items) then
         this.frames.add(Frame(keys: [], values: items, at: 0))
-        return Ok(0)
+        return
     return Err("expected a list, found {v.kindOf()}")
 
 export function nextItem(this: ref ValueDecoder): Result[Boolean, String]
@@ -398,13 +396,14 @@ export function nextItem(this: ref ValueDecoder): Result[Boolean, String]
     this.frames[n].at := f.at + 1
     return Ok(true)
 
-export function skip(this: ref ValueDecoder): Result[Integer, String]
+export procedure skip(this: ref ValueDecoder): Err[String]
     _ := try this.take()
-    return Ok(0)
 
-export function unknownField(this: ref ValueDecoder, key: String): Result[Integer, String]
-    if this.skipUnknown then return this.skip()
-    return Err("no field '{key}' in this record")
+export procedure unknownField(this: ref ValueDecoder, key: String): Err[String]
+    if this.skipUnknown then
+        try this.skip()
+    else
+        return Err("no field '{key}' in this record")
 
 export function fieldKey(this: ref ValueDecoder, name: String, tags: List[Tag]): String
     return name

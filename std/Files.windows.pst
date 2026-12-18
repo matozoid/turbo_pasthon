@@ -381,12 +381,12 @@ export unsafe function unlock(this: ref File): Result[Done, String]
     return Ok(Done)
 
 { Closes the file now, instead of when the last reference goes away. }
-export unsafe function close(this: ref File): Result[Integer, String]
+export unsafe function close(this: ref File): Result[Done, String]
     if this.handle = InvalidHandle then return Err("the file is already closed")
     let r := closeHandle(cast[Pointer](this.handle))
     this.handle := InvalidHandle
     if r = 0 then return Err(lastError())
-    return Ok(0)
+    return Ok(Done)
 
 { `ReadFile` of at most `count` bytes into `buf`: the number read, 0 at the end, or -1.
   The end of a pipe is its end. }
@@ -421,7 +421,7 @@ unsafe function readHandle(handle: Integer, var n: Integer): Result[Ptr[Byte], S
         n := n + got
 
 { Writes the `n` bytes at `p` to `handle`. }
-unsafe function writeHandle(handle: Integer, p: Ptr[Byte], n: Integer): Result[Integer, String]
+unsafe function writeHandle(handle: Integer, p: Ptr[Byte], n: Integer): Result[Done, String]
     var done := 0
     while done < n do
         var wrote: CUInt := 0
@@ -435,14 +435,14 @@ unsafe function writeHandle(handle: Integer, p: Ptr[Byte], n: Integer): Result[I
         ) = 0 then
             return Err(lastError())
         done := done + Integer(wrote)
-    return Ok(n)
+    return Ok(Done)
 
 { Writes the `n` bytes at `p` to `this`: to a console as UTF-16. }
-unsafe function writeTo(this: ref File, p: Ptr[Byte], n: Integer): Result[Integer, String]
+unsafe function writeTo(this: ref File, p: Ptr[Byte], n: Integer): Result[Done, String]
     if this.console then
         if not writeConsoleText(cast[Pointer](this.handle), text: cast[Pointer](p), count: n) then
             return Err(lastError())
-        return Ok(n)
+        return Ok(Done)
     return writeHandle(this.handle, p, n: n)
 
 { The rest of the file as text. Invalid UTF-8 is replaced with U+FFFD. }
@@ -461,13 +461,12 @@ export unsafe function readAllBytes(this: ref File): Result[List[Byte], String]
     free(cast[Pointer](buf))
     return Ok(bytes)
 
-{ Writes `text` to the file. The result is the number of bytes written. }
-export unsafe function writeAll(this: ref File, text: String): Result[Integer, String]
+{ Writes all of `text`, in UTF-8, to the file. }
+export unsafe function writeAll(this: ref File, text: String): Result[Done, String]
     return this.writeTo(cast[Ptr[Byte]](text.toCString()), n: text.byteLength())
 
-{ Writes the `count` bytes at `data`, memory that C gave, to the file. The result is the
-  number of bytes written. }
-export unsafe function writeRaw(this: ref File, data: Pointer, count: Integer): Result[Integer, String]
+{ Writes the `count` bytes at `data`, memory that C gave, to the file. }
+export unsafe function writeRaw(this: ref File, data: Pointer, count: Integer): Result[Done, String]
     return this.writeTo(cast[Ptr[Byte]](data), n: count)
 
 { Reads at most `count` bytes of the file into `data`, memory that C gave. The result is
@@ -477,8 +476,8 @@ export unsafe function readRaw(this: ref File, data: Pointer, count: Integer): R
     if got < 0 then return Err(lastError())
     return Ok(got)
 
-{ Writes `data` to the file. The result is the number of bytes written. }
-export unsafe function writeBytes(this: ref File, data: List[Byte]): Result[Integer, String]
+{ Writes all of `data` to the file. }
+export unsafe function writeBytes(this: ref File, data: List[Byte]): Result[Done, String]
     let n := data.length()
     let buf := cast[Ptr[Byte]](malloc(CSize(n + 1)))
     var i := 0
@@ -518,8 +517,7 @@ export unsafe function read(this: ref File, var into: List[Byte], max: Integer):
 
 { Writes all of `data` to the file: `writeBytes` as `Streams` wants it. }
 export function write(this: ref File, data: List[Byte]): Result[Done, String]
-    _ := try this.writeBytes(data)
-    return Ok(Done)
+    return this.writeBytes(data)
 
 { The current working directory (`GetCurrentDirectoryW`). }
 export unsafe function currentDirectory(): Path
@@ -690,12 +688,12 @@ export unsafe function tempDirectory(): Result[Path, String]
     return Err("{base}: no free name for a directory")
 
 { Makes `path` the current directory. }
-export unsafe function changeDirectory(path: Path): Result[Integer, String]
+export unsafe function changeDirectory(path: Path): Result[Done, String]
     let w := toWide(path.toString())
     let r := setCurrentDirectoryW(w)
     release(w)
     if r = 0 then return Err("{path}: {lastError()}")
-    return Ok(0)
+    return Ok(Done)
 
 { `SetFileAttributesW`, keeping the last error. }
 unsafe function setAttributes(path: Path, attributes: Integer): Boolean
@@ -714,30 +712,30 @@ unsafe function attributesOf(path: Path): Integer
 { Deletes the file at `this`, or the symbolic link, of a file or a directory. A
   read-only file is deleted too, as on Linux, where only the directory's permissions
   matter: its read-only attribute is cleared first. }
-export unsafe function removeFile(this: Path): Result[Integer, String]
+export unsafe function removeFile(this: Path): Result[Done, String]
     let w := toWide(this.toString())
     defer freeWide(w)
-    if deleteFileW(w) <> 0 then return Ok(0)
+    if deleteFileW(w) <> 0 then return Ok(Done)
     let code := getLastError()
     let attributes := attributesOf(this)
     if Integer(code) = ErrorAccessDenied and attributes <> InvalidAttributes then
         if (attributes and AttributeDirectory) <> 0 and (attributes and AttributeReparsePoint) <> 0 then
-            if removeDirectoryW(w) <> 0 then return Ok(0)
+            if removeDirectoryW(w) <> 0 then return Ok(Done)
             return Err("{this}: {lastError()}")
         if (attributes and AttributeReadOnly) <> 0 and setAttributes(this, attributes - AttributeReadOnly) then
-            if deleteFileW(w) <> 0 then return Ok(0)
+            if deleteFileW(w) <> 0 then return Ok(Done)
             let again := getLastError()
             _ := setAttributes(this, attributes)
             return Err("{this}: {errorMessage(again)}")
     return Err("{this}: {errorMessage(code)}")
 
 { Creates the directory `path`. Windows has no permission bits: `mode` is unused. }
-export unsafe function makeDirectory(path: Path, mode: Integer := $1ED): Result[Integer, String]
+export unsafe function makeDirectory(path: Path, mode: Integer := $1ED): Result[Done, String]
     let w := toWide(path.toString())
     let r := createDirectoryW(w, security: null())
     release(w)
     if r = 0 then return Err("{path}: {lastError()}")
-    return Ok(0)
+    return Ok(Done)
 
 { Creates the directory `path` and every missing directory above it. One that exists
   already is fine. `mode` is unused, as in `makeDirectory`. }
@@ -804,16 +802,16 @@ export unsafe function removeTree(this: Path): Result[Done, String]
     let info := try this.fileInfo()
     if info.kind = FileKind.Directory then
         for name in try this.listDirectory() do
-            _ := try this.resolve(rest: name).removeTree()
-        _ := try this.removeDirectory()
+            try this.resolve(rest: name).removeTree()
+        try this.removeDirectory()
     else
-        _ := try this.removeFile()
+        try this.removeFile()
     return Ok(Done)
 
 { Deletes the empty directory at `this`. }
-export unsafe function removeDirectory(this: Path): Result[Integer, String]
+export unsafe function removeDirectory(this: Path): Result[Done, String]
     let w := toWide(this.toString())
     let r := removeDirectoryW(w)
     release(w)
     if r = 0 then return Err("{this}: {lastError()}")
-    return Ok(0)
+    return Ok(Done)
