@@ -1003,6 +1003,11 @@ two can't be swapped. It counts `this` too: `s.find(part: "x")`, `s.startsWith(p
 be swapped with what is in the parentheses, and these calls are many. Should `this` not count,
 so that `s.find("x")` is right? The names could stay where they are written.
 
+Decided with the user, 2026-12-18: `this` doesn't count. An argument needs its name only if
+another parameter in the parentheses before it has the same type: `s.find("x")` and
+`name.startsWith("Dr.")` are right, and `s.replace("o", replacement: "0")` keeps the second
+name.
+
 ### #307 Constants that are defined by each other overflow the compiler's stack in a directive
 
 compiler · filed 2026-12-18, by the agent of #205
