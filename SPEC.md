@@ -4408,7 +4408,8 @@ These are left out on purpose. Most have something else that does the work:
 
 ## 18. Open questions
 
-None at the moment.
+Questions about the language that aren't decided are in `docs/issues.md`, as issues of the
+kind `language · design`. This text has only what is decided.
 
 ---
 
