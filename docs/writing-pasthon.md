@@ -191,6 +191,9 @@ line that gets hard to read, write the statement.
   `entries`, Csv's `reader`) is looped over with `try for e in entries(r) do`; `e` is the
   item, and an `Err` is returned. `let names := try for e in entries(r) do e.path` gives the
   list, and without `try` a `Result` of it. What fails in the body needs its own `try`.
+- `try` in a lambda leaves only the lambda, whose value must then be an `Option` or a
+  `Result`. To stop the whole function at the first failure, write
+  `let halves := for n in ns do try half(n)`.
 
 ## Collections
 

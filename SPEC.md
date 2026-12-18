@@ -1094,6 +1094,7 @@ Lambdas are restricted so that the common, safe cases work and the classic bugs 
   one is expected (`E0806`), with as many parameters (`E0807`). When that type's result
   is a type parameter still to infer, as `K` of `sort(var xs, key: f)`, the type of the
   body gives it.
+- `try` in the body leaves the lambda (§9.2).
 - Captures are **by value**: the lambda keeps a copy of each variable it uses, taken when it
   is created. There is no shared loop-variable bug, and captured variables can't be changed
   through it (`E0341`). A lambda that captures nothing is as cheap as a named routine.
@@ -1943,8 +1944,16 @@ function largest[T: Ordered](xs: List[T]): Option[T]
   ```
   An `if` without `else` gives an `Option`, so `try` gives its value or returns
   `None`. An `if` or `case` statement has no value, and `try` before one is an error
-  (`E0047`).
+  (`E0053`).
 - If `e: Option[T]`: on `Some(v)` the value is `v`. On `None` the function returns `None`, so it must return an `Option`.
+- In the body of a lambda (§4.11), `try` leaves the lambda, not the function around it, so
+  it is the lambda's value that must be an `Option` or a `Result` with a fitting error:
+  ```pascal
+  let quarter: function(Integer): Option[Integer] := n => half(try half(n))
+  ```
+  In a lambda whose value is anything else it is `E0508`. To stop the whole function at the
+  first failure, write a `for` expression with `try` (§9.4) instead of a lambda:
+  `for n in ns do try half(n)`.
 - `try e` may stand alone as a statement when its value is a record without fields, such
   as `Done` (§4.8). Any other value it would drop is an error, as a call's is (`E0502`):
   write `_ := try e`.
@@ -3375,7 +3384,7 @@ already has a lexical error are not reported.
 | `E0505` | `try` on something that can't fail: a value that isn't an Option or a Result, or a loop (§7.5) |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
 | `E0507` | `return`, `try`, or a `break`/`continue` of an outer loop in a deferred statement (§7.8) |
-| `E0508` | `try` in a routine that gives no matching Option or Result (§9.2) |
+| `E0508` | `try` in a routine or lambda that gives no matching Option or Result (§9.2) |
 | `E0510` | ambiguous overloaded call |
 | `E0511` | no overload of a routine takes the arguments (the candidates are listed) |
 | `E0512` | arguments that don't fit the parameters of a routine or the fields of a record or an enum member (§4.3): too many, one missing, a name it doesn't have, one given twice; and `cast[T](x)` or a conversion `T(x)` without exactly one value |

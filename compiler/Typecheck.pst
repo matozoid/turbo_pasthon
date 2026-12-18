@@ -3600,9 +3600,7 @@ function stmt(tc: ref TC, s: Stmt): Boolean
             pass
     return false
 
-{ A `for` expression: its loops are checked as statements, and its values give the
-  element type, as the items of a list literal do.
-  A lambda takes its parameter types from the function type `expected`; its body is
+{ A lambda takes its parameter types from the function type `expected`; its body is
   checked against the result type, with what it captures read-only. }
 function lambda(tc: ref TC, x: Lambda, expected: Type): Type
     var params: List[Type] := []
@@ -3634,12 +3632,11 @@ function lambda(tc: ref TC, x: Lambda, expected: Type): Type
         if ok then
             t := params[i]
         setType(tc, symAt(tc, x.params[i].span), t)
-    tc.lambdas := tc.lambdas + 1
     add(var tc.open, x)
     if not ok then
-        _ := expr(tc, x.body, noType())
+        _ := lambdaBody(tc, x, errorT(), expected: noType())
     else if result = voidT() then
-        let t := expr(tc, x.body, noType())
+        let t := lambdaBody(tc, x, result, expected: noType())
         if not (t = voidT()) and not hasError(t) then
             fail(
                 tc,
@@ -3648,13 +3645,31 @@ function lambda(tc: ref TC, x: Lambda, expected: Type): Type
                 "expected no value (the lambda is a procedure), found {show(t)}",
             )
     else
-        _ := check(tc, x.body, result)
+        _ := lambdaBody(tc, x, result, expected: result)
     removeLast(var tc.open)
-    tc.lambdas := tc.lambdas - 1
     if not ok then
         return errorT()
     return expected
 
+{ The type of lambda `x`'s body, which gives `result`: a `try` in it leaves the lambda
+  (SPEC §9.2). With an unknown `result`, any `try` is fine. }
+function lambdaBody(tc: ref TC, x: Lambda, result: Type, expected: Type): Type
+    let outer := tc.result
+    let isFunction := tc.isFunction
+    let inDefer := tc.inDefer
+    tc.result := result
+    tc.isFunction := not (result = voidT())
+    tc.inDefer := false
+    tc.lambdas := tc.lambdas + 1
+    let t := if known(expected) then check(tc, x.body, expected) else expr(tc, x.body, noType())
+    tc.lambdas := tc.lambdas - 1
+    tc.result := outer
+    tc.isFunction := isFunction
+    tc.inDefer := inDefer
+    return t
+
+{ A `for` expression: its loops are checked as statements, and its values give the
+  element type, as the items of a list literal do. }
 function forExpr(tc: ref TC, x: ForExpr, expected: Type): Type
     var info := ForInfo(elem: noType(), given: false)
     var list := expected
@@ -5782,12 +5797,21 @@ procedure tryReturns(tc: ref TC, span: Span, t: Type)
         return
     let args := argsOf(t)
     let failing := length(args) = 2
+    let around := if tc.lambdas > 0 then "lambda" else "function"
     let want := (
         if not failing then "an Option"
         else if hasError(args[1]) then "a Result"
         else "a Result[..., {show(args[1])}]"
     )
-    if not tc.isFunction then
+    if tc.lambdas > 0 and not hasError(tc.result) and not canFail(tc, tc.result) then
+        let given := if tc.isFunction then "gives {show(tc.result)}" else "gives no value"
+        let advice := (
+            if sumVariant(tc.env, tc.result) <> ""  { inferred from its body }
+            then "say what it gives with the type arguments of the call it is passed to, or with the type of a variable"
+            else "to leave the function around it, use a 'for' expression with 'try' instead of the lambda"
+        )
+        fail(tc, span, "E0508", "'try' leaves the lambda it is in, which {given}, not {want}; {advice}")
+    else if not tc.isFunction then
         fail(tc, span, "E0508", "'try' can only be used in a function that returns {want}")
     else if not hasError(tc.result) then
         let r := tc.result
@@ -5797,14 +5821,14 @@ procedure tryReturns(tc: ref TC, span: Span, t: Type)
                 tc,
                 span,
                 "E0508",
-                "'try' here needs the function to return {want}, not {show(r)}",
+                "'try' here needs the {around} to return {want}, not {show(r)}",
             )
         else if failing and not assignable(tc, args[1], argsOf(r)[1]) then
             let given := argsOf(r)[1]
             let why := (
                 if kindOf(tc.env, given) = "union"
-                then "which isn't a variant of {show(given)}, the function's error type"
-                else "but the function returns errors of type {show(given)}"
+                then "which isn't a variant of {show(given)}, the {around}'s error type"
+                else "but the {around} returns errors of type {show(given)}"
             )
             fail(tc, span, "E0508", "'try' would return an error of type {show(args[1])}, {why}")
 
@@ -7389,9 +7413,7 @@ function lambdaFit(tc: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars): I
     let n := length(tc.c.diagnostics)
     for i := 0 to length(l.params) - 1 do
         setType(tc, symAt(tc, l.params[i].span), subst(f.params[i], s))
-    tc.lambdas := tc.lambdas + 1
-    let t := expr(tc, l.body, noType())
-    tc.lambdas := tc.lambdas - 1
+    let t := lambdaBody(tc, l, errorT(), expected: noType())
     while length(tc.c.diagnostics) > n do
         removeLast(var tc.c.diagnostics)
     if not known(t) then

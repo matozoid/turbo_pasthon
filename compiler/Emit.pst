@@ -236,6 +236,8 @@ type
     Frame = record
         file: String
         sym: Option[ref Symbol]
+        { In a lambda: its result type. }
+        gives: Option[Type] := None
         { The label of the epilogue. }
         exit: String
         { Symbol id -> rbp offset. }
@@ -543,6 +545,10 @@ function newFrame(file: String, sym: Option[ref Symbol], exit: String): ref Fram
         moved: [],
         parts: [:],
     ))
+
+{ The result type of the function or lambda being compiled. }
+function resultOf(g: ref Em): Type
+    return if g.f.gives is Some(t) then t else subT(g, sig(g.env, g.f.sym.value()).result)
 
 function alloc(g: ref Em): Integer
     g.f.size := g.f.size + 8
@@ -2517,7 +2523,7 @@ procedure stmtHere(g: ref Em, s: Stmt)
                 intoExpr(g, v, d)
                 return
             if x.value is Some(v) then
-                coerce(g, v, subT(g, sig(g.env, g.f.sym.value()).result))
+                coerce(g, v, resultOf(g))
                 if g.bad then
                     return
             releaseStack(g, g.f.base)
@@ -4010,6 +4016,13 @@ function lambdaFrame(g: ref Em, lam: KnownLambda): ref Frame
         add(var f.copied, id)
     return f
 
+{ The end of a lambda's body, its value in rax, where a `try` in it goes too. }
+procedure endLambda(g: ref Em)
+    releaseScopes(g, 1)
+    removeLast(var g.f.scopes)
+    label(g.a, g.f.exit)
+    releaseScopes(g, 0)
+
 { Compiles the body of `lam` where `c`, whose match is `m`, calls it: its value is left in
   rax, or with a `fail` other than "", a condition jumps there unless it holds. }
 procedure lambdaHere(g: ref Em, lam: KnownLambda, m: Match, fail: String)
@@ -4030,7 +4043,12 @@ procedure lambdaHere(g: ref Em, lam: KnownLambda, m: Match, fail: String)
             if length(args[i].parts) > 0 then
                 f.parts[sym.id] := args[i].parts
     keepAliveExpr(g, lam.node.body)
+    add(var f.scopes, [])  { what a `try` releases before it goes to the end }
     let result := if lam.ty is FuncT(ft) then ft.result else voidT()
+    f.gives := Some(result)
+    f.exit := newLabel(a, "ret")
+    f.placed := true
+    f.base := length(a.stack)
     let owns := length(outer.scopes[length(outer.scopes) - 1]) > 0
     let jumps := fail <> "" and not owns and length(f.keep) = 0 and not binds(lam.node.body)
     if jumps then
@@ -4040,7 +4058,7 @@ procedure lambdaHere(g: ref Em, lam: KnownLambda, m: Match, fail: String)
     else
         coerce(g, lam.node.body, result)
     if not g.bad then
-        releaseScopes(g, 0)
+        endLambda(g)
     outer.size := f.size
     g.f := outer
     g.isSubjects := subjects
@@ -5973,15 +5991,17 @@ procedure lambdaRoutine(g: ref Em, lm: Lam)
             if managed(g, subT(g, symType(g, c))) then
                 retain(g)
                 ownParam(g, slot)
+        add(var f.scopes, [])  { what a `try` releases before it goes to the end }
+        f.gives := Some(result)
         if result = voidT() then
             expr(g, lm.node.body)
         else
             coerce(g, lm.node.body, result)
     if g.bad then
         g.bad := false
+        label(a, f.exit)
     else
-        releaseScopes(g, 0)
-    label(a, f.exit)
+        endLambda(g)
     leave(a)
     ret(a)
     patch32(a, sizeAt, value: align(f.size, 16))
@@ -6054,9 +6074,6 @@ procedure eUnary(g: ref Em, x: Unary, e: Expr)
   stack (pushed by the enclosing expressions) and leaving the open blocks, which runs
   their defers. }
 procedure tryOf(g: ref Em, x: Unary)
-    if g.f.sym is None then
-        unsupported(g, x.span, "'try' outside a function")
-        return
     if isConditional(x.operand) then  { each branch is tried (`branchValue`) }
         for v in branchValues(x.operand) do
             if not leaves(v) then
@@ -6166,7 +6183,7 @@ procedure returnFailure(g: ref Em, v: Type, span: Span)
     let a := g.a
     if g.f.into is None then  { else `leaveInto` does }
         releaseStack(g, g.f.base)
-    let result := subT(g, sig(g.env, g.f.sym.value()).result)
+    let result := resultOf(g)
     let ends := variants(g.env, result)
     if v in ends then
         wrap(g, v, want: result, span: span)

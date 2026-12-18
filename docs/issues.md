@@ -1130,26 +1130,6 @@ Emit, Mcp, Query, Resolve, Link, Lsp, Parser and Typecheck) that give a `var` a 
 to have it replaced by a `case` or `if` with a branch that returns can be a `let`, as can
 those in `std/Args.pst`. #260's W0801 would find them if it knows these branches.
 
-### #279 `try` in a lambda passes the check and fails in the build
-
-language · bug · reported 2026-12-18, by me, testing #273
-
-`let f: function(Integer): Option[Integer] := m => Some(try half(m))`, in a function that
-gives an `Option`, passes `pst check`, and `pst build` says "E0990: 'try' outside a
-function is not supported by the code generator yet". The checker holds the `try` against
-the result of the function around the lambda, while it would return from the lambda. Either
-the lambda's own result type decides, or `try` in a lambda is an error of the checker.
-
-2026-12-18: the SPEC doesn't settle it. §9.2 says that the enclosing function returns, and
-§4.11 doesn't say whether a lambda is one; §9.4 says of a `for` expression that `try` in it
-returns from the enclosing function as "no function values are involved". To be decided
-with the user.
-
-Decided with the user, 2026-12-18: `try` in a lambda leaves the lambda, as it leaves a
-function, with a `Result` or an `Option` alike. A lambda whose value is neither gives an
-error at `check`, whose text points to a `for` expression with `try` for stopping the
-whole function. SPEC §9.2 says it.
-
 ### #281 After the next release: std's builtins under the names before #236 go
 
 std · reported 2026-12-18, by me, from #236
@@ -1325,6 +1305,27 @@ read `::`. When the seed is v0.14, without waiting for the ports:
   v0.13's compiler runs them. That can go when no program moves to v0.13 any more.
 
 ## Closed
+
+### #279 `try` in a lambda passes the check and fails in the build
+
+language · bug · reported 2026-12-18, by me, testing #273
+
+`let f: function(Integer): Option[Integer] := m => Some(try half(m))`, in a function that
+gives an `Option`, passes `pst check`, and `pst build` says "E0990: 'try' outside a
+function is not supported by the code generator yet". The checker holds the `try` against
+the result of the function around the lambda, while it would return from the lambda. Either
+the lambda's own result type decides, or `try` in a lambda is an error of the checker.
+
+2026-12-18: the SPEC doesn't settle it. §9.2 says that the enclosing function returns, and
+§4.11 doesn't say whether a lambda is one; §9.4 says of a `for` expression that `try` in it
+returns from the enclosing function as "no function values are involved". To be decided
+with the user.
+
+Decided with the user, 2026-12-18: `try` in a lambda leaves the lambda, as it leaves a
+function, with a `Result` or an `Option` alike. A lambda whose value is neither gives an
+error at `check`, whose text points to a `for` expression with `try` for stopping the
+whole function. SPEC §9.2 says it.
+Done 2026-12-18: `try` in a lambda leaves the lambda (SPEC §9.2, §4.11), also in the program's body and in a `defer`. A lambda with another value is `E0508`, whose text points to a `for` expression with `try`. Where the lambda's type is inferred from its body, `n => Some(try half(n))` gives a `Some[Integer]`, which is no `Option`: the error asks for type arguments or a variable's type.
 
 ### #272 A type with its unit's name can't be named without the unit
 
