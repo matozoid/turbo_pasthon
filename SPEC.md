@@ -1201,6 +1201,39 @@ type
 - A variant comes out with `case ... of` (§7.6), which must be exhaustive, or with
   `if x is V(v) then` (§9.1) for one variant.
 
+**Several values that must have one type** get the union, if they are different variants of
+it and nothing else says their type:
+
+```pascal
+let shapes := [Circle(r: 2.0), Rect(w: 1.0, h: 3.0)]                  { List[Shape] }
+let found := if n > 0 then Some(n) else None                        { Option[Integer] }
+let halves := apply(4, f: n => Some(try half(n)))                   { Option[Integer] }
+```
+
+| Values | Which share a type |
+|---|---|
+| the items of a list literal | all of them |
+| the keys, and the values, of a map literal | the keys with the keys, the values with the values |
+| the branches of an `if` or `case` expression (§9.3), the values of a `for` expression (§9.4) | those that don't leave |
+| the ways out of a lambda whose result isn't known yet (§4.11) | the value of its body, and the `None` or `Err` of each `try` in it |
+
+One value alone keeps its own type: after `var best := Some(3)`, `best` is a `Some[Integer]`,
+and `best := None` is `E0300`. The fix writes the union as the type of the variable:
+`var best: Option[Integer] := Some(3)`.
+
+**Details**
+
+- The unions that count are those that the unit can name: its own, and those exported by the
+  units it uses. If the values are variants of more than one of them, the type has to be given
+  (`E0316`): `let shapes: List[Shape] := [...]`.
+- The type has to be given too if the values leave a type argument of the union unknown, as
+  `[None, None]` does (`E0316`). Values of one variant that has fields keep its type:
+  `[Some(1), Some(2)]` is a `List[Some[Integer]]`.
+- If one of the values has the union itself as its type, that is the type of all:
+  `[first(xs), None]`, where `first` gives an `Option`.
+- Type arguments are never converted: `[Some(1), Some("a")]` is `E0300`.
+- Where a type is expected, that is the type, and each value must fit it.
+
 ### 4.8 Option and Result
 Defined in `System` as ordinary unions:
 
@@ -1363,7 +1396,7 @@ Lambdas are restricted so that the common, safe cases work and the classic bugs 
 - Parameter types come from the expected function type, so a lambda can only appear where
   one is expected (`E0806`), with as many parameters (`E0807`). When that type's result
   is a type parameter still to infer, as `K` of `sort(var xs, key: f)`, the type of the
-  body gives it.
+  body gives it, with the `None` or `Err` of a `try` in it (§4.7).
 - `try` in the body leaves the lambda (§9.2).
 - Captures are **by value**: the lambda keeps a copy of each variable it uses, taken when it
   is created. There is no shared loop-variable bug, and captured variables can't be changed
@@ -2603,7 +2636,7 @@ return if r is Ok(_) then "ok" else "failed"
 ```
 
 A branch is one expression, and only the chosen one is evaluated. All branches have the same
-type. The arms of a `case` name the variant's value as in the statement:
+type, or are variants of one union, which is then the type (§4.7). The arms of a `case` name the variant's value as in the statement:
 `Circle(c): c.r * c.r`.
 
 **`if` without `else`** gives an `Option`: `Some` of the value when a condition holds, and
@@ -2656,8 +2689,8 @@ Branches and types:
   value.
 - A `case` expression covers every case, or has an `else`, by the rules of the statement
   (`E0602`).
-- Branches of different types are `E0802`. Nothing is converted, except a variant to a union
-  where the union is expected (§4.7).
+- Branches of different types are `E0802`. Nothing is converted, except a variant to a union:
+  the one expected, or the one that the branches share (§4.7).
 - The type expected from a branch is that of the place where the whole expression stands, also
   if that is an argument, an item or the body of a lambda. So in a function that gives a
   `Result[Option[String], String]`, this is right: `return Ok(if n < 5 then Some("a") else
@@ -2766,7 +2799,7 @@ Leaving items out:
   ```
 - Everywhere else such an `if` gives an `Option` (§9.3), also inside the expression, as an
   argument for example. A list of `Option`s has `else None`.
-- The branches have one type, `T` (`E0802`).
+- The branches have one type, `T`, or are variants of the union `T` (§4.7), else `E0802`.
 - `continue`, `break` and `return` can't be branches here (`E0040`). For `continue` the error
   has a fix: the `if` without it leaves the item out.
 
@@ -4297,6 +4330,7 @@ already has a lexical error are not reported.
 | `E0313` | a variant that a union has twice |
 | `E0314` | an overloaded or generic routine used as a value where nothing says which one is meant |
 | `E0315` | an index that isn't one value: `a[i, j]`, where no `elementAt` takes two, or a type |
+| `E0316` | values that must have one type and are variants of more than one visible union, or of one with a type argument that they don't tell, `[None, None]`: give the type (§4.7) |
 | `E0320` | no such field |
 | `E0321` | field private to its unit |
 | `E0322` | an exported declaration that shows a type its unit doesn't export: a union's variant, a routine's parameter or result (§3.5) |
@@ -4344,7 +4378,7 @@ already has a lexical error are not reported.
 | `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape (§4.4) |
 | `E0731` | a record's second `equals`, `compare` or `hash` (§4.4) |
 | `E0732` | an `elementAt` and a `setElementAt` of different element types for the same keys (§4.4) |
-| `E0802` | `if` / `case` expression branches of different types |
+| `E0802` | `if` / `case` expression branches of different types that aren't variants of one union (§4.7) |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |
 | `E0804` | `case` expression that isn't the whole right side of `:=`, `var`, `let`, or `return`, or the body of a lambda that is |
 | `E0805` | conditional without a value in any branch: they all leave (§9.3), also as `Err(e)` or `None` after `try` (§9.2) |

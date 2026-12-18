@@ -1088,26 +1088,6 @@ read `::`. When the seed is v0.14, without waiting for the ports:
 - tools/Rename.pst and tools/ApplyFixes.pst avoid naming anything by its unit, so that
   v0.13's compiler runs them. That can go when no program moves to v0.13 any more.
 
-### #298 A lambda that gives `Some(x)` to a generic parameter is no `Option`
-
-language · design · reported 2026-12-18, by the agent that did #279
-
-In `apply(4, n => Some(try half(n)))`, with `function apply[T, R](x: T, f: function(T): R):
-R`, `R` becomes `Some[Integer]`, the variant, not `Option[Integer]`, so the `try` is E0508,
-and the caller gets a value that is no `Option`. To be decided with the user: whether a
-type parameter found from `Some(x)`, `Ok(x)` or `Err(e)` becomes the union, and for which
-unions.
-
-Decided with the user, 2026-12-18: a general rule, for every union and not only `Option`
-and `Result`. Where several values must have one type (the items of a list or map literal,
-the branches of an `if` or `case` expression, the ways out of a lambda, a `try` in it
-among them), and they are different variants of one union, that type is the union:
-`[Circle(r: 2), Square(side: 3)]` is a `List[Shape]`. An error that asks for the type where
-they are variants of more than one visible union, or where a type argument stays unknown
-(`[None, None]`). One value alone keeps its own type, also for a `var`
-(`var best := Some(3)` is a `Some[Integer]`); assigning another variant to it stays E0300,
-with a fix that writes the union as the variable's type. SPEC §4.7 says it.
-
 ### #299 Investigate: `Option` and `Result` without rules of their own
 
 language · design · requested 2026-12-18, by the user, while deciding #298
@@ -1139,6 +1119,33 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #298 A lambda that gives `Some(x)` to a generic parameter is no `Option`
+
+language · design · reported 2026-12-18, by the agent that did #279
+
+In `apply(4, n => Some(try half(n)))`, with `function apply[T, R](x: T, f: function(T): R):
+R`, `R` becomes `Some[Integer]`, the variant, not `Option[Integer]`, so the `try` is E0508,
+and the caller gets a value that is no `Option`. To be decided with the user: whether a
+type parameter found from `Some(x)`, `Ok(x)` or `Err(e)` becomes the union, and for which
+unions.
+
+Decided with the user, 2026-12-18: a general rule, for every union and not only `Option`
+and `Result`. Where several values must have one type (the items of a list or map literal,
+the branches of an `if` or `case` expression, the ways out of a lambda, a `try` in it
+among them), and they are different variants of one union, that type is the union:
+`[Circle(r: 2), Square(side: 3)]` is a `List[Shape]`. An error that asks for the type where
+they are variants of more than one visible union, or where a type argument stays unknown
+(`[None, None]`). One value alone keeps its own type, also for a `var`
+(`var best := Some(3)` is a `Some[Integer]`); assigning another variant to it stays E0300,
+with a fix that writes the union as the variable's type. SPEC §4.7 says it.
+Done 2026-12-18: `sharedType` in Typecheck finds the union that the types of several values are
+variants of, for the items of list and map literals, the branches of `if` and `case` expressions
+(also after a `try` before them), the values of a `for` expression and the ways out of a lambda;
+E0316 asks for the type if there are more such unions or a type argument isn't known. A value
+that already is of the union makes it the type too. E0300 for another variant in a variable
+declared without a type has the fix. `pst check` of the compiler takes as long as before (1.32 s).
+Also: a lambda that gives `Some(x)` fits a `function(T): Option[R]`.
 
 ### #220 A name from outside that is a keyword
 

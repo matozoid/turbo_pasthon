@@ -182,6 +182,11 @@ line that gets hard to read, write the statement.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.
+- Values that must have one type, the items of `[...]` or the branches of an `if`, get the
+  union that they are variants of: `[Circle(r: 1.0), Rect(w: 1.0, h: 2.0)]` is a `List[Shape]`
+  and `if n > 0 then Some(n) else None` an `Option[Integer]`. With more than one such union,
+  or only `None`s, give the type (`E0316`). One value alone stays what it is: a variable that
+  gets another variant later is declared `var best: Option[Integer] := Some(3)`.
 - Where `try` doesn't fit, because the function gives no `Result` or a different error, an
   arm or a branch may leave: `let r := case load(s) of`, then `Ok(x): x` and
   `Err(e): return failure(e)`. `continue` and `break` work so too. Don't declare a `var`

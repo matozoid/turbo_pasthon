@@ -173,8 +173,19 @@ type
     ForInfo = record
         elem: Type
         given: Boolean
+        { The types of its values, if it isn't given. }
+        values: Shared := Shared()
         { What its loops fail with, if one can. }
         error: Option[Type] := None
+
+    { What is known so far of values that must have one type (SPEC §4.7): their different
+      types, in the order met, without those in error, and whether one didn't fit (`apart`). }
+    Shared = record
+        types: List[Type] := []
+        { How many values there are. }
+        count: Integer := 0
+        failed: Boolean := false
+        apart: Boolean := false
 
     { What an iterator gives, and what its `next` fails with, if it can (SPEC §4.14). }
     export LoopItem = record
@@ -346,6 +357,19 @@ type
         capturing: Set[Integer]
         { The ids of the branches' values that a `try` before the conditional unwraps. }
         tried: Set[Integer]
+        { The ids of the conditionals whose expected type is only a hint: that of a value
+          beside them which must have the same type (`beside`). }
+        hinted: Set[Integer] := []
+        { The ids of the arguments that were tried as other types than their own
+          (`fitsWhenExpected`), so that what is in them has to be typed again. }
+        retyped: Set[Integer] := []
+        { What else than its body's value the lambda being checked gives, while what it gives
+          isn't known: the `None` or `Err` of a `try`. }
+        ways: List[Type] := []
+        { The list literal, an argument, whose items are variants of a union that isn't known. }
+        undecided: Option[Expr] := None
+        { The unions that can be named here (`visibleUnions`), once asked for. }
+        unions: Option[List[ref Symbol]] := None
         { By the id of a `var`: the last place in the source that changes it. }
         changed: Map[Integer, Integer]
         { By expression id: the questions which variant a value holds that aren't asked
@@ -432,6 +456,17 @@ function point(span: Span): Span
         col: span.col,
         endLine: span.line,
         endCol: span.col,
+    )
+
+{ The empty place right after `span`. }
+function pointAfter(span: Span): Span
+    return Span(
+        start: span.end,
+        end: span.end,
+        line: span.endLine,
+        col: span.endCol,
+        endLine: span.endLine,
+        endCol: span.endCol,
     )
 
 function plural(n: Integer): String
@@ -1873,7 +1908,7 @@ function assignable(tc: ref TC, actual, expected: Type): Boolean
         return true
     return containsType(variants(tc.env, expected), actual)
 
-procedure mismatch(tc: ref TC, span: Span, actual, expected: Type)
+procedure mismatch(tc: ref TC, span: Span, actual, expected: Type, fixes: List[Fix] := [])
     var msg := "expected {show(expected)}, found {show(actual)}"
     if isInteger(actual) and isReal(expected) then
         msg := "{msg}; convert with Real(...)"
@@ -1881,7 +1916,7 @@ procedure mismatch(tc: ref TC, span: Span, actual, expected: Type)
         msg := "{msg}; say how to round: trunc(x), round(x), floor(x) or ceil(x)"
     else if isInteger(actual) and isInteger(expected) then
         msg := "{msg}; convert with {show(expected)}(...)"
-    fail(tc, span, "E0300", msg)
+    fail(tc, span, "E0300", msg, fixes: fixes)
 
 { ------------------------------------------------------------------------ units }
 
@@ -3503,7 +3538,9 @@ function stmt(tc: ref TC, s: Stmt): Boolean
                     fail(tc, exprSpan(a.target), "E0340", "can't assign to {why}")
                 else
                     paramChange(tc, a.target)
-                _ := check(tc, a.value, t)
+                let given := value(tc, a.value, t)
+                if not assignable(tc, given, t) then
+                    mismatch(tc, exprSpan(a.value), given, t, fixes: asUnion(tc, a.target, types: [t, given]))
                 capturedForC(tc, a.target, value: a.value)
         Discard(d):
             _ := value(tc, d.value, noType())
@@ -3597,6 +3634,8 @@ function lambda(tc: ref TC, x: Lambda, expected: Type): Type
     add(var tc.open, x)
     if not ok then
         _ := lambdaBody(tc, x, errorT(), expected: noType())
+    else if hasError(result) then
+        _ := lambdaGives(tc, x)
     else if result = voidT() then
         let t := lambdaBody(tc, x, result, expected: noType())
         if not (t = voidT()) and not hasError(t) then
@@ -3629,6 +3668,21 @@ function lambdaBody(tc: ref TC, x: Lambda, result: Type, expected: Type): Type
     tc.inDefer := inDefer
     return t
 
+{ What lambda `x` gives, found from its ways out: its body's value, and the `None` or `Err`
+  of each `try` in it (SPEC §4.7). If they can't have one type, it is the body's, with which
+  the others are then in error. }
+function lambdaGives(tc: ref TC, x: Lambda): Type
+    let outer := tc.ways
+    tc.ways := []
+    let t := lambdaBody(tc, x, errorT(), expected: noType())
+    let ways := tc.ways
+    tc.ways := outer
+    if not known(t) or t = voidT() or hasError(t) or length(ways) = 0 then return t
+    var all := Shared()
+    for w in concat([t], ways) do
+        if not joins(tc, var all, w) then return t
+    return sharedType(tc, all, exprSpan(x.body))
+
 { A `for` expression: its loops are checked as statements, and its values give the
   element type, as the items of a list literal do. }
 function forExpr(tc: ref TC, x: ForExpr, expected: Type): Type
@@ -3643,6 +3697,8 @@ function forExpr(tc: ref TC, x: ForExpr, expected: Type): Type
     _ := stmt(tc, x.loop)
     info := tc.fors[length(tc.fors) - 1]
     removeLast(var tc.fors)
+    if not info.given and length(info.values.types) > 0 then
+        info.elem := sharedType(tc, info.values, x.span)
     if not known(info.elem) or hasError(info.elem) then return errorT()
     let made := builtin("List", [info.elem])
     return if info.error is Some(e) then named(sys(tc.env, "Result").value(), [made, e]) else made
@@ -3655,16 +3711,9 @@ procedure forValue(tc: ref TC, v: ForValue)
     if info.given then
         _ := check(tc, v.value, info.elem)
         return
-    let t := value(tc, v.value, info.elem)
-    if not known(info.elem) or hasError(info.elem) then
-        tc.fors[n].elem := t
-    else if not hasError(t) and not (t = info.elem) then
-        fail(
-            tc,
-            exprSpan(v.value),
-            "E0802",
-            "this branch is {show(t)}, but the first is {show(info.elem)}; all branches must have the same type",
-        )
+    let t := beside(tc, v.value, info.values)
+    if not joins(tc, var tc.fors[n].values, t) then
+        unlikeBranch(tc, v.value, t, first: info.values.types[0])
 
 procedure leave(tc: ref TC, span: Span, word: String)
     let n := length(tc.loops)
@@ -4880,7 +4929,7 @@ function expr(tc: ref TC, e: Expr, expected: Type): Type
                 add(var values, b.value)
             if x.hasElse then
                 add(var values, x.elseValue)
-                t := branches(tc, values, expected)
+                t := branches(tc, values, expected, x.span, hint: exprId(e) in tc.hinted)
             else
                 t := optionOfBranches(tc, x, values, expected)
         IsExpr(x):
@@ -4905,7 +4954,7 @@ function expr(tc: ref TC, e: Expr, expected: Type): Type
                 caseLabels(tc, var info, arm.labels)
                 add(var values, arm.value)
             _ := caseEnd(tc, info, hasElse, x.span)
-            t := branches(tc, values, expected)
+            t := branches(tc, values, expected, x.span, hint: exprId(e) in tc.hinted)
             if info.kind = "union" then
                 noneArm(tc, x)
         Index(x):
@@ -5080,10 +5129,17 @@ function listLit(tc: ref TC, x: ListLit, expected: Type): Type
             "the type of '[]' isn't known here; declare it: 'var xs: List[T] := []'",
         )
         return errorT()
-    let first := value(tc, x.items[0], noType())
-    for i := 1 to length(x.items) - 1 do
-        _ := check(tc, x.items[i], first)
-    return builtin("List", [first])
+    return builtin("List", [sharedItems(tc, x.items, x.span)])
+
+{ The type of `items`, the items of a literal or its keys or values, with nothing expected
+  of them (SPEC §4.7). }
+function sharedItems(tc: ref TC, items: List[Expr], span: Span): Type
+    var all := Shared()
+    for item in items do
+        let t := beside(tc, item, all)
+        if not joins(tc, var all, t) then
+            mismatch(tc, exprSpan(item), t, all.types[0])
+    return sharedType(tc, all, span)
 
 { `Red` in a literal of a `BitSet[Color]` is the member of that name, as in a label, also
   where something else called `Red` is visible; what Resolve said of the name goes.
@@ -5126,11 +5182,8 @@ function mapLit(tc: ref TC, x: MapLit, expected: Type): Type
             "the type of '[:]' isn't known here; declare it: 'var m: Map[K, V] := [:]'",
         )
         return errorT()
-    let k := value(tc, x.entries[0].key, noType())
-    let v := value(tc, x.entries[0].value, noType())
-    for i := 1 to length(x.entries) - 1 do
-        _ := check(tc, x.entries[i].key, k)
-        _ := check(tc, x.entries[i].value, v)
+    let k := sharedItems(tc, for en in x.entries do en.key, x.span)
+    let v := sharedItems(tc, for en in x.entries do en.value, x.span)
     return named(sys(tc.env, "Map").value(), [k, v])
 
 { names }
@@ -5482,8 +5535,8 @@ function canFail(tc: ref TC, t: Type): Boolean
 { The type in the `Option` or `Result` of a branch's value `v`, which a `try` before the
   whole conditional unwraps. A `v` that is only a variant, `Ok(x)`, `Some(x)`, `Err(e)` or
   `None`, stands for one with `good`, the type the other branches give if known, and the
-  function's error type. }
-function triedValue(tc: ref TC, v: Expr, good: Type): Type
+  function's error type. With `hint`, an `Ok(x)` or `Some(x)` may have another type than `good`. }
+function triedValue(tc: ref TC, v: Expr, good: Type, hint: Boolean): Type
     var want := noType()
     if onlyVariant(tc, v) is Some(name) then
         let whole := if name = "Ok" or name = "Err" then "Result" else "Option"
@@ -5497,7 +5550,8 @@ function triedValue(tc: ref TC, v: Expr, good: Type): Type
     if hasError(t) then return errorT()
     let variant := sumVariant(tc.env, t)
     if variant <> "" then
-        if known(want) and not assignable(tc, t, want) then
+        let other := hint and (variant = "Ok" or variant = "Some")
+        if known(want) and not other and not assignable(tc, t, want) then
             mismatch(tc, exprSpan(v), t, want)
             return errorT()
         let option := variant = "Some" or variant = "None"
@@ -5559,6 +5613,11 @@ procedure tryReturns(tc: ref TC, span: Span, t: Type)
         return
     let args := argsOf(t)
     let failing := length(args) = 2
+    if tc.lambdas > 0 and tc.isFunction and hasError(tc.result) then
+        if not failing then
+            add(var tc.ways, named(sys(tc.env, "None").value(), []))
+        else if not hasError(args[1]) then
+            add(var tc.ways, named(sys(tc.env, "Err").value(), [args[1]]))
     let around := if tc.lambdas > 0 then "lambda" else "function"
     let want := (
         if not failing then "an Option"
@@ -5824,7 +5883,7 @@ function optionOfBranches(tc: ref TC, x: IfExpr, values: List[Expr], expected: T
     if expected is NamedT(n) then
         if n.sym = opt.value() and length(n.args) = 1 then
             inner := n.args[0]
-    let t := branches(tc, values, inner)
+    let t := branches(tc, values, inner, x.span, hint: x.id in tc.hinted)
     if hasError(t) or t = voidT() then return errorT()
     if t is NamedT(n) then
         if n.sym = opt.value() then
@@ -5849,7 +5908,9 @@ function byRank(tc: ref TC, values: List[Expr]): List[Expr]
                 add(var out, v)
     return out
 
-function branches(tc: ref TC, values: List[Expr], expected: Type): Type
+{ The type of a conditional at `span` with the branches `values`: what is expected, or with
+  `hint` or nothing expected the type that they share (SPEC §4.7). }
+function branches(tc: ref TC, values: List[Expr], expected: Type, span: Span, hint: Boolean := false): Type
     var left := length(values) > 0
     for v in values do
         left := left and leaves(v)
@@ -5857,34 +5918,155 @@ function branches(tc: ref TC, values: List[Expr], expected: Type): Type
         for v in values do
             _ := expr(tc, v, noType())
         return voidT()
-    if known(expected) and not hasError(expected) then
+    let given := known(expected) and not hasError(expected)
+    if given and not hint then
         for v in values do
             if leaves(v) then
                 _ := expr(tc, v, noType())
             else if exprId(v) in tc.tried then
-                let t := triedValue(tc, v, good: expected)
+                let t := triedValue(tc, v, good: expected, hint: false)
                 if not assignable(tc, t, expected) then
                     mismatch(tc, exprSpan(v), t, expected)
             else
                 _ := check(tc, v, expected)
         return expected
-    var first := noType()
+    var all := Shared()
+    var fits := given
     for v in byRank(tc, values) do
         if leaves(v) then
             _ := expr(tc, v, noType())
             continue
-        let t := if exprId(v) in tc.tried then triedValue(tc, v, good: first) else value(tc, v, first)
-        if not known(first) or hasError(first) then
-            first := t
-        else if not hasError(t) and not (t = first) then
-            fail(
-                tc,
-                exprSpan(v),
-                "E0802",
-                "this branch is {show(t)}, but the first is {show(first)}; all branches must have the same type",
-            )
-    if known(first) then return first
+        let t := (
+            if exprId(v) in tc.tried then triedValue(tc, v, good: if fits then expected else firstOf(all), hint: true)
+            else if fits then beside(tc, v, Shared(types: [expected]))
+            else beside(tc, v, all)
+        )
+        fits := fits and assignable(tc, t, expected)
+        if not joins(tc, var all, t) then
+            unlikeBranch(tc, v, t, first: all.types[0])
+    return if fits then expected else sharedType(tc, all, span)
+
+{ ------------------------------------------------------ one type for several values }
+
+{ The first type met, `<none>` before any. }
+function firstOf(all: Shared): Type
+    return if length(all.types) = 0 then noType() else all.types[0]
+
+{ The type of `e`, one of several values that must have one type; those before it had the
+  types `all`, the first of which is a hint for a literal (`3` beside a Byte, `[]`). }
+function beside(tc: ref TC, e: Expr, all: Shared): Type
+    let hint := firstOf(all)
+    if known(hint) and conditionalIn(e) is Some(c) then
+        add(var tc.hinted, c)
+        let t := value(tc, e, hint)
+        remove(var tc.hinted, c)
+        return t
+    return value(tc, e, hint)
+
+{ The id of the conditional that gives the value of `e`, after a `try` or not. }
+function conditionalIn(e: Expr): Option[Integer]
+    let inner := unparen(e)
+    case inner of
+        IfExpr(_), CaseExpr(_): return Some(exprId(inner))
+        Unary(u): return if u.op = "try" and isConditional(u.operand) then conditionalIn(u.operand) else None
+        else: return None
+
+{ Adds a value of type `t` to those of `all`, if one type can still hold them. }
+function joins(tc: ref TC, var all: Shared, t: Type): Boolean
+    if not known(t) or hasError(t) then
+        all.failed := true
+        return true
+    all.count := all.count + 1
+    if containsType(all.types, t) then return true
+    let types := concat(all.types, [t])
+    if length(types) > 1 and length(holders(tc, types)) = 0 then
+        all.apart := true
+        return false
+    all.types := types
+    return true
+
+{ The type that the values of `all`, at `span`, share: their own if it is the same, or the
+  union they are variants of (SPEC §4.7). E0316 if that can't be told. }
+function sharedType(tc: ref TC, all: Shared, span: Span): Type
+    if length(all.types) = 0 or all.apart then return errorT()
+    if length(all.types) = 1 and (all.count = 1 or all.failed or not fieldless(tc, all.types[0])) then
+        return all.types[0]
+    let found := holders(tc, all.types)
+    let open := for t in found do if isOpen(tc, t) then t
+    if length(all.types) = 1 then
+        { `[None, None]`: a list of nothing but `None` is of no use. }
+        if length(open) = 0 or length(open) < length(found) then return all.types[0]
+    else if length(found) = 1 and length(open) = 0 then
+        return found[0]
+    if not all.failed then
+        let shown := for t in all.types do show(t)
+        let unions := for t in found do show(t)
+        let values := (
+            if length(shown) = 1 then "{shown[0]} is a variant"
+            else "{join(shown, separator: " and ")} are variants"
+        )
+        let why := (
+            if length(found) > 1 then "{values} of {join(unions, separator: " and of ")}"
+            else "{values} of {unions[0]}, and nothing here says what {join(unknownIn(tc, found[0]), separator: " and ")} is"
+        )
+        fail(tc, span, "E0316", "{why}; say which type is meant, as that of a variable: 'var x: ... := ...'")
     return errorT()
+
+{ The union types that have a place for a value of each of `types`, which differ unless
+  there is one: one of `types` itself, or the visible unions (SPEC §4.7). A type argument
+  that `types` don't tell is the union's own parameter (`isOpen`). }
+function holders(tc: ref TC, types: List[Type]): List[Type]
+    for t in types do
+        if kindOf(tc.env, t) = "union" then
+            if not any(iter(types), other => not assignable(tc, other, t)) then return [t]
+    return for u in visibleUnions(tc) do if holding(tc, u, types) is Some(t) then t
+
+{ Union `u`, with the type arguments with which each of `types` is a variant of it. }
+function holding(tc: ref TC, u: ref Symbol, types: List[Type]): Option[Type]
+    let d := decl(tc.env, u)
+    let vars := setOf(d.params)
+    var s: Subst := [:]
+    for t in types do
+        var found := false
+        for v in d.variants do
+            var s2 := s
+            if not found and unify(v, t, var s2, vars) then
+                s := s2
+                found := true
+        if not found then return None
+    return Some(named(u, for p in d.params do subst(param(p), s)))
+
+{ Whether a type argument of `t`, from `holders`, isn't known. }
+function isOpen(tc: ref TC, t: Type): Boolean
+    return length(unknownIn(tc, t)) > 0
+
+{ The parameters of the union `t`, from `holders`, that no type argument is known for. }
+function unknownIn(tc: ref TC, t: Type): List[String]
+    if t is NamedT(n) then
+        return for p in decl(tc.env, n.sym).params do if containsType(n.args, param(p)) then p.name
+    return []
+
+{ The unions that this unit declares or the units it uses export. }
+function visibleUnions(tc: ref TC): List[ref Symbol]
+    if tc.unions is Some(known) then return known
+    var out: List[ref Symbol] := []
+    for u in concat([tc.home], usedUnits(tc.home)) do
+        for _, syms in u.top do
+            for s in syms do
+                if (s.exported or u = tc.home) and s.node is TypeDecl(d) then
+                    if d.body is UnionType(_) then
+                        add(var out, s)
+    tc.unions := Some(out)
+    return out
+
+{ E0802: branch `v`, of type `t`, has no type in common with those before it. }
+procedure unlikeBranch(tc: ref TC, v: Expr, t, first: Type)
+    fail(
+        tc,
+        exprSpan(v),
+        "E0802",
+        "this branch is {show(t)}, but the first is {show(first)}; all branches must have the same type, or be variants of one union",
+    )
 
 { indexing }
 
@@ -6560,18 +6742,14 @@ function prepare(tc: ref TC, args: List[Arg], hints: List[Type] := [], trial: Bo
     return out
 
 { Types the items of a list literal argument; they may differ (variants that fit a union
-  parameter). }
+  parameter). A type's name may be an enum's member (`bareItems`), so `finish` reports it
+  when it isn't. }
 function listItems(tc: ref TC, l: ListLit): List[Type]
-    let first := listItem(tc, l.items[0], noType())
-    var all := [first]
-    for i := 1 to length(l.items) - 1 do
-        add(var all, listItem(tc, l.items[i], first))
-    return all
-
-{ The type of an item of a list literal argument; a type's name may be an enum's member
-  (`bareItems`), so `finish` reports it when it isn't. }
-function listItem(tc: ref TC, e: Expr, expected: Type): Type
-    return if isTypeName(tc, e) then errorT() else value(tc, e, expected)
+    var types: List[Type] := []
+    for item in l.items do
+        let first := if length(types) = 0 then noType() else types[0]
+        add(var types, if isTypeName(tc, item) then errorT() else beside(tc, item, Shared(types: [first])))
+    return types
 
 { Whether `e` is the bare name of a type that isn't a value. }
 function isTypeName(tc: ref TC, e: Expr): Boolean
@@ -6664,6 +6842,7 @@ function call(tc: ref TC, req: CallReq): Type
     var matches: List[Match] := []
     var fails: List[Fail] := []
     var mr := MatchReq(args: args, explicit: req.explicit, expected: req.expected, span: req.e.span)
+    tc.undecided := None
     for again in [false, true] do
         mr.args := args
         for c in req.cands do
@@ -6684,6 +6863,10 @@ function call(tc: ref TC, req: CallReq): Type
                 _ := value(tc, a.expr, noType())
         return errorT()
     if length(matches) = 0 then
+        if tc.undecided is Some(literal) then
+            if any(iter(args), a => exprId(a.expr) = exprId(literal)) then
+                _ := value(tc, literal, noType())
+                return errorT()
         { A map literal that has errors of its own shows them (`quietly` dropped them). }
         for a in args do
             if a.flex = mapLitT() and not known(a.ty) then
@@ -7125,7 +7308,7 @@ function lambdaFit(tc: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars): I
     let n := length(tc.c.diagnostics)
     for i := 0 to length(l.params) - 1 do
         setType(tc, symAt(tc, l.params[i].span), subst(f.params[i], s))
-    let t := lambdaBody(tc, l, errorT(), expected: noType())
+    let t := lambdaGives(tc, l)
     while length(tc.c.diagnostics) > n do
         removeLast(var tc.c.diagnostics)
     if not known(t) then return 0
@@ -7137,7 +7320,7 @@ function lambdaFit(tc: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars): I
                 s[id] := errorT()
         return 0
     var s2 := s
-    if not unify(f.result, t, var s2, vars) then return -1
+    if not unify(f.result, t, var s2, vars) and not inject(tc, f.result, t, var s2, vars) then return -1
     s := s2
     return 0
 
@@ -7150,6 +7333,7 @@ function fitsWhenExpected(tc: ref TC, e: Expr, have: Type, want: Type): Boolean
     if hasError(want) or hasError(have) then return false
     if not hasBranches(e) and not (unparen(e) is Call(_) and sameRecord(tc, have, want)) then
         return false
+    add(var tc.retyped, exprId(e))
     let t := quietly(tc, e, want)
     return known(t) and assignable(tc, t, want)
 
@@ -7198,6 +7382,28 @@ function sameRecord(tc: ref TC, have: Type, want: Type): Boolean
             return false
 
 function listFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Integer
+    let fit := itemsFit(tc, a, want, var s, vars)
+    if fit >= 0 or known(a.ty) then return fit
+    if not isBuiltin(want, "List") and not isBuiltin(want, "Array") and not isAnySet(tc.env, want) then
+        return fit
+    let elem := subst(argsOf(want)[0], s)
+    if not mentions(elem, vars) then return fit
+    { Variants that make the union, as without a parameter (SPEC §4.7). }
+    var all := Shared()
+    for t in a.items do
+        if not joins(tc, var all, t) then return fit
+    if all.failed then return fit
+    let found := holders(tc, all.types)
+    if length(found) > 1 or isOpen(tc, found[0]) then
+        tc.undecided := Some(a.expr)
+        return fit
+    var s2 := s
+    if not unify(elem, found[0], var s2, vars) then return fit
+    s := s2
+    return 1
+
+{ The same, each item fitted to the element type by itself. }
+function itemsFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Integer
     let bare := bareItems(tc, a)
     if length(bare) > 0 then
         if not isBitSet(tc.env, want) then return 2
@@ -7327,7 +7533,11 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
         let a := m.slots[i].value()
         let p := m.params[i]
         let want := subst(p.ty, m.s)
-        if a.flex = listLitT() then
+        if exprId(a.expr) in tc.retyped then
+            remove(var tc.retyped, exprId(a.expr))
+            if not hasError(a.ty) then
+                _ := check(tc, a.expr, want)
+        else if a.flex = listLitT() then
             let again := hasLiteralItem(a) or length(bareItems(tc, a)) > 0
             if isBuiltin(want, "Array") or isAnySet(tc.env, want) or again then
                 _ := check(tc, a.expr, want)
@@ -7335,6 +7545,8 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
                 _ := check(tc, a.expr, want)
             else if not known(a.ty) or not assignable(tc, a.ty, want) then
                 tc.types[exprId(a.expr)] := want
+            else if length(a.items) > 1 then
+                _ := sharedType(tc, Shared(types: [a.items[0]], count: 2), exprSpan(a.expr))
         else if known(a.flex) then
             _ := check(tc, a.expr, want)
         else if known(a.ty) and not hasError(a.ty) and not hasError(want) and not assignable(tc, a.ty, want) then
@@ -7459,6 +7671,19 @@ function asVar(tc: ref TC, e: Expr): List[Fix]
                     )]
             return []
         else: return []
+
+{ The fix for giving the variable `target`, declared without a type, a value of another of
+  `types` than its own: the union of both as its type (`var best := Some(3)`, `best := None`). }
+function asUnion(tc: ref TC, target: Expr, types: List[Type]): List[Fix]
+    if target is Name(n) and refAt(tc, n.span) is Some(r) and length(r.targets) = 1 then
+        if r.targets[0].node is VarDecl(v) and v.declType is None then
+            let found := holders(tc, types)
+            if length(found) = 1 and not isOpen(tc, found[0]) then
+                return [Fix(
+                    description: "declare '{v.name.name}' as {show(found[0])}",
+                    edits: [Edit(span: pointAfter(v.name.span), text: ": {show(found[0])}")],
+                )]
+    return []
 
 { The arguments of call `c`, with before them what stands before the dot if the call changes
   it: `xs` of `xs.add(3)`, as `var xs` (SPEC §6.6). `calls` are its file's. }
