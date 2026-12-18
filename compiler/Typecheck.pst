@@ -849,11 +849,6 @@ export function operatorOf(env: ref Env, sym: ref Symbol): String
         else:
             return ""
 
-{ Whether `name` is an operator routine's name. }
-export function isOpName(name: String): Boolean
-    let arithmetic := ["plus", "minus", "times", "divide", "negate"]
-    return name in ["equals", "compare", "hash", "contains", "elementAt", "setElementAt"] or name in arithmetic
-
 procedure opOf(env: ref Env, u: ref Unit, r: Routine)
     let found := defSym(env, u.path, r.sig.name.span)
     if found.isNone() then
@@ -1910,6 +1905,7 @@ procedure run(tc: ref TC)
             Decl(d):
                 runDecl(tc, d)
                 declDirectives(tc, d)
+                exposure(tc, d)
             Stmt(s):
                 add(var rest, s)
     body(tc, rest)
@@ -2029,6 +2025,102 @@ procedure typeDirectives(tc: ref TC, ts: TypeSection)
                     sigDirectives(tc, sig)
             else:
                 pass
+
+{ -------------------------------------------------------------------- exposure }
+
+{ Checks that what a unit exports doesn't show what it keeps private (SPEC §3.5): an
+  exported union's variants and an exported routine's parameters and result are types
+  another unit can name (E0322), and only an exported record or enum has exported fields
+  (E0323). A C record's fields are its layout and always exported (§10.5). }
+procedure exposure(tc: ref TC, d: Decl)
+    if tc.home.parsed.file.kind <> "unit" then
+        return
+    case d of
+        TypeSection(ts):
+            for td in ts.decls do
+                case td.body of
+                    UnionType(u):
+                        if td.exported then
+                            for v in u.variants do
+                                if privateType(tc, v) is Some(p) then
+                                    fail(
+                                        tc,
+                                        p.span,
+                                        "E0322",
+                                        "the exported union '{td.name.name}' has the variant '{p.name}', which isn't exported: another unit couldn't name it in a 'case'; export '{p.name}' too",
+                                    )
+                    RecordType(r):
+                        if not td.exported and not r.c then
+                            fieldsExposed(tc, td, r.fields)
+                    EnumType(e):
+                        if not td.exported then
+                            fieldsExposed(tc, td, e.fields)
+                    else:
+                        pass
+        Routine(r):
+            if symAt(tc, r.sig.name.span) is Some(s) and s.exported then
+                sigExposed(tc, r.sig)
+        ExternBlock(b):
+            for item in b.decls do
+                if item is ExternDecl(x) and x.exported then
+                    sigExposed(tc, x.sig)
+        else:
+            pass
+
+{ E0322 for each parameter or result of the exported routine `sig` whose type isn't
+  exported. }
+procedure sigExposed(tc: ref TC, sig: Signature)
+    for p in sig.params do
+        if p.declType is Some(t) and privateType(tc, t) is Some(x) then
+            fail(
+                tc,
+                x.span,
+                "E0322",
+                "the exported routine '{sig.name.name}' takes a '{x.name}', which isn't exported: another unit couldn't name it; export '{x.name}' too",
+            )
+    if sig.result is Some(t) and privateType(tc, t) is Some(x) then
+        fail(
+            tc,
+            x.span,
+            "E0322",
+            "the exported routine '{sig.name.name}' gives a '{x.name}', which isn't exported: another unit couldn't name it; export '{x.name}' too",
+        )
+
+{ E0323 for each field marked `export` of `td`, a record or enum that isn't exported. }
+procedure fieldsExposed(tc: ref TC, td: TypeDecl, fields: List[FieldDecl])
+    for f in fields do
+        if f.exported then
+            fail(
+                tc,
+                f.name.span,
+                "E0323",
+                "'{f.name.name}' is marked 'export', but '{td.name.name}' isn't exported: its fields are private with it; export '{td.name.name}', or remove 'export' here",
+            )
+
+{ The first type that type expression `t` names, declared in the unit being checked and
+  not exported, so that another unit can't name it. }
+function privateType(tc: ref TC, t: TypeExpr): Option[Ident]
+    case t of
+        RefType(r):
+            return privateType(tc, r.target)
+        FuncType(f):
+            for p in f.params do
+                if privateType(tc, p) is Some(x) then
+                    return Some(x)
+            if f.result is Some(res) then
+                return privateType(tc, res)
+            return None
+        TypeName(n):
+            let spans := if length(n.partSpans) > 0 then n.partSpans else [n.span]
+            let last := spans[length(spans) - 1]
+            if lookup(tc.env.index, tc.file, last) is Some(found) and length(found.targets) = 1 then
+                let s := found.targets[0]
+                if s.kind = Kind.TypeSym and not s.exported and s.unitName = tc.home.name then
+                    return Some(Ident(span: last, name: s.name))
+            for a in n.args do
+                if a is TypeExpr(x) and privateType(tc, x) is Some(found) then
+                    return Some(found)
+            return None
 
 { ----------------------------------------------------------------- enum fields }
 

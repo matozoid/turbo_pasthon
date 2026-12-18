@@ -332,6 +332,15 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
 - Exporting a record type exports only the fields marked `export` (§4.4). Exporting a
   trait exports all of its members.
 - Enum members are exported with their enum.
+- An operator routine (§4.4) is exported with its record, `export` written or not, so
+  that the operator and the call by name work together: where `d[0]` works, so does
+  `elementAt(d, 0)`.
+- What a unit exports doesn't show what it keeps: another unit must be able to name
+  every type it is given or must give. An exported union whose variant isn't exported
+  (a `case` elsewhere could neither cover it nor name it), and an exported routine that
+  takes or gives a type that isn't (anywhere in it: `List[Hidden]`), are errors at the
+  declaration (`E0322`). A field of a record or enum that isn't exported is private with
+  it: `export` on one is `E0323`. A C record's fields are the exception (§10.5).
 - `uses Strings` makes exported names available both qualified (`Strings.split`) and unqualified (`split`).
 - If an unqualified name is ambiguous between units, using it is an error (`E0110`); qualify it.
 - The `System` unit (core types, `Option`, `Result`, `length`, etc.) is implicitly used.
@@ -377,7 +386,8 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   The platform files of a unit export the same, as Kotlin's `actual` declarations match
   their `expect`, so that code that checks for one target checks for every one: the same
   names; routines with the same signatures (parameter names and groups, types, `var`,
-  defaults, the result, `unsafe` or not, and as many overloads); types with the same
+  defaults, the result, and as many overloads; not `unsafe`, which is no part of what
+  a routine exports, §10.4); types with the same
   exported part (a record's exported fields and whether it has private ones; an enum's
   members and its exported fields' names and types, while its private fields and the
   members' values may differ, as a signal's number does on Linux and Windows; a union's variants, a
@@ -388,8 +398,7 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   (`CLong` is `Int64` on Linux, `Int32` on Windows), and an exported external routine or
   C record is the C library's own, which a platform file need not have when its block
   names no library for that file's targets (§10.1; `X.pst` is for the targets without a
-  file of their own); an external routine matches a routine with its signature,
-  `unsafe` or not. Checking
+  file of their own); an external routine matches a routine with its signature. Checking
   any of the files (`pst check`, `pst test`, the language server) compares it with the
   others next to it, by the text of their declarations, without checking them for their
   targets; a difference is `E0821` at the declaration, or at the unit's name for what
@@ -2005,7 +2014,11 @@ function field.
 Dereferencing `Ptr[T]`/`Pointer`, pointer arithmetic (`p + n`, in units of `T`), `cast[T](x)`
 and `addr(var x)` are allowed only inside functions declared `unsafe function` /
 `unsafe procedure`. Calling an unsafe
-function requires no marker. Unsafe code is greppable, not contagious.
+function requires no marker. Unsafe code is greppable, not contagious. So `unsafe` is
+written on the declaration, where readers and tools see it (`pst index` reports it,
+§15.5), but is no part of the routine's exported signature: the platform files of a
+unit (§3.5) needn't agree on it, as one may reach the platform through C where another
+doesn't.
 
 
 ### 10.5 C records
@@ -2031,7 +2044,9 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 ```
 
 - Fields must be C-compatible (§10.1): no `String`, unions, `ref`, `List`, or Pasthon
-  records. Fields have no defaults and are all exported.
+  records. Fields have no defaults and are all exported: a C struct's fields are all
+  its layout, and C code reads them all, so there is no private part to keep. A unit
+  hides a C record by not exporting it (§10.1's safe API on its declarations).
 - An `Array[T, N]` field is `N` elements one after another, as a C array is: `c_cc` of
   `struct termios` is `cc: Array[UInt8, 32]`. Its elements are read and changed in place
   (`t.cc[VMin] := 1`, panicking `P0001` outside it); read whole, it is an `Array` value.
@@ -3073,6 +3088,8 @@ already has a lexical error are not reported.
 | `E0311` | indexing a type that can't be indexed |
 | `E0320` | no such field |
 | `E0321` | field private to its unit |
+| `E0322` | an exported declaration that shows a type its unit doesn't export: a union's variant, a routine's parameter or result (§3.5) |
+| `E0323` | `export` on a field of a record or enum that isn't exported (§3.5) |
 | `E0330` | constructing a record with private fields outside its unit |
 | `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, a constant, or an enum's field (§4.3) |
 | `E0341` | `var` argument that isn't a mutable place, such as an enum's field (§4.3) |

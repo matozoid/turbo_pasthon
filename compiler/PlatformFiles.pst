@@ -10,8 +10,8 @@ unit PlatformFiles
   on each target, as C's `CLong`; it only has to be an alias in each. An exported
   external routine or C record is the platform's C library itself, which differs per
   target: one file may have one that another doesn't when its external block names no
-  library for that file's targets (SPEC §10.1), and an external routine counts as
-  `unsafe` or not. A constant's type is the one written, or the one its value's form
+  library for that file's targets (SPEC §10.1). `unsafe` is no part of a routine's
+  exported signature (§10.4), so the files needn't agree on it. A constant's type is the one written, or the one its value's form
   shows (a literal, a conversion `T(x)`); when the form doesn't show it, only the name
   is compared. }
 
@@ -35,10 +35,6 @@ type
         name: String
         { The declaration as text, with what the files must agree on. }
         shape: String
-        { The same without `unsafe`. }
-        bare: String
-        { An external routine: compared by `bare` with any routine. }
-        isExtern: Boolean
         { An external routine or a C record: another file need not have it when `named`
           has none of that file's targets. }
         fromC: Boolean
@@ -214,8 +210,6 @@ function exportOf(key: String, shape: String, kind: String, span: Span): Export
         key: key,
         name: key,
         shape: shape,
-        bare: shape,
-        isExtern: false,
         fromC: false,
         named: [],
         loose: false,
@@ -272,12 +266,9 @@ function exportsOf(p: ParseResult, own: String, all: List[String]): List[Export]
                                 x.loose := true
                             add(var out, x)
                 Routine(r):
-                    if r.exported then
-                        let bare := textAt(src, r.sig.span)
-                        var x := exportOf(r.sig.name.name, shape: bare, kind: "routine", span: r.sig.name.span)
-                        if r.isUnsafe then
-                            x.shape := "unsafe {bare}"
-                        add(var out, x)
+                    if routineExported(p.file, r) then
+                        let shape := textAt(src, r.sig.span)
+                        add(var out, exportOf(r.sig.name.name, shape: shape, kind: "routine", span: r.sig.name.span))
                 ExternBlock(b):
                     let named := namedTargets(b, own: own, all: all)
                     for x in b.decls do
@@ -291,7 +282,6 @@ function exportsOf(p: ParseResult, own: String, all: List[String]): List[Export]
                                         kind: "routine",
                                         span: e.sig.name.span,
                                     )
-                                    r.isExtern := true
                                     r.fromC := true
                                     r.named := named
                                     add(var out, r)
@@ -313,13 +303,11 @@ function exportsOf(p: ParseResult, own: String, all: List[String]): List[Export]
                     pass
     return out
 
-{ Whether `a` and `b` agree: the same shape, but for `unsafe` when one is an external
-  routine, or for a constant whose type its form doesn't show, the same kind. }
+{ Whether `a` and `b` agree: the same shape, or for a constant whose type its form
+  doesn't show, the same kind. }
 function agree(a, b: Export): Boolean
     if a.loose or b.loose then
         return a.kind = b.kind
-    if a.isExtern or b.isExtern then
-        return a.bare = b.bare
     return a.shape = b.shape
 
 { Whether a file for `targets` need not have `x`: an external routine or C record
