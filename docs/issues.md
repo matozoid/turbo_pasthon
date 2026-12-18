@@ -1221,6 +1221,13 @@ Decided with the user, 2026-12-18, one by one:
   `bytes(w)` (#236), and so do the parts of a collection or record (`keys(m)`,
   `names(p)`, `children(e)`): those are in it already.
 - `upperCase(s)`, `lowerCase(s)` → `toUpperCase`, `toLowerCase`.
+- Acquiring: `Net.udp` → `openUdp`, `Sqlite.memoryDatabase` → `openMemoryDatabase`,
+  `OAuth2.loopback` → `listenLoopback`, `Curl.transfers` → `startTransfers`,
+  `Signals.signals` → `catchSignals`. And for §2.5 (the user): what needs cleaning up can
+  be shown by words that come in pairs (open/close, start/stop, begin/end, enter/leave),
+  so that the one is a hint to look for the other. It isn't a rule that every such word
+  has its partner, where nothing needs cleaning up: no `stop` or `release` is added for
+  transfers and signals, which end with their last reference.
 - General type names get no prefix: the opposite is done, in #292. `Progress`, `Table`,
   `Level`, `Align`, `Event`, `Row`, `Document`, `Link` and the others listed stay.
 
