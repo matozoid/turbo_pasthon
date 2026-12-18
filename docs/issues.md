@@ -1029,6 +1029,10 @@ SPEC §6.1 and docs/writing-pasthon.md say that a procedure that can fail return
 statement". `_ := try wrote` works. Either the statement is allowed, or the two texts say
 `_ := try r`.
 
+Decided with the user, 2026-12-19: `try saved` is a statement, where `try` leaves nothing to
+use (a `Result[Done, E]`). With something left, such as an `Integer`, it stays an error, which
+says so.
+
 ### #327 A routine after the dot goes through a `ref`, as a field does
 
 language · decided with the user, 2026-12-19
