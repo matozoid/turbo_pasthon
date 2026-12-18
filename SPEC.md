@@ -2895,48 +2895,85 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 
 ## 11. Memory model
 
-- **Automatic reference counting.** `String`, records, unions, `List`, `Array`, `Map`, `Set`, `BitSet` and `ref T` are refcounted.
-- Increments and decrements are inserted by the compiler. Destruction is deterministic: memory is freed as soon as the last owner goes away.
-  Freeing doesn't recurse: what a freed block held is freed in the same step, from a work
-  list, so a linked list of any length goes away without using up the stack.
-- **No cycle collector.** Strong cycles leak, so use `Weak[T]`. A debug build keeps track
-  of the heap blocks it allocates and frees, and of the file and line of the code that
-  allocated each. If any are still alive when the program (or a test block) reaches its
-  end, it prints `leak: N blocks still alive at exit` to stderr, then a line per type and
-  place, most blocks first, and exits with status 70:
+Memory is freed by itself. Every value that needs memory of its own counts how many places
+refer to it, and goes away as soon as the last of them does. There is no `free` to write, and
+no garbage collector that pauses the program.
 
-  ```
-  leak: 4 blocks still alive at exit
-    1 × Node allocated at Main.pst:9
-    1 × ref Node allocated at Main.pst:9
-    1 × Node allocated at Main.pst:10
-    1 × ref Node allocated at Main.pst:10
-  ```
+```pascal
+procedure report(names: List[String])
+    let sorted := sortedCopy(names)    { a new list, which goes when `report` ends }
+    for name in sorted do writeln(name)
+```
 
-  A block made outside any code, by the runtime itself, has no place. `halt` and
-  panics end the program without this check.
-- A debug build also marks each block it frees, and keeps its memory from being used
-  again until 64 MB of other blocks were freed after it. A retain or release that meets
-  the mark, which only a compiler bug or `unsafe` code can cause, panics (`P0014`) with
-  the place of the code that did it.
-- Primitives and enums live inline (stack or embedded). Strings, records (C records too,
-  §10.5), unions and collections, arrays among them, are pointers to refcounted heap
-  blocks, shared on copy and copied before they're changed (§4.6). A union value's block
-  records which variant it holds: a record variant's own descriptor tells it apart. A
-  record without fields has a single static block. A record whose only field is never null
-  (a string, list, `ref`, record, or union other than the kind below) and that has no `=`,
-  `compare`, `hash` or destroy hook of its own is represented by that field's value,
-  without a block. A union of two variants, one a record without fields and the other such
-  a record (`Option[String]`, `Option[ref Node]`), is null for the first and the field's
-  value for the second, so it allocates nothing.
-- Blocks of up to 256 bytes come from free lists, one per multiple of 8 bytes, refilled
-  from 64 KB chunks of libc `malloc` that are never given back; larger blocks use
-  `malloc`/`free` directly. Debug builds use `malloc`/`free` for every block, so
-  memory checkers such as valgrind see each one. If `malloc` fails, the program prints
-  `panic: out of memory` to stderr and exits with status 70.
-- Refcounts are **not atomic**. Every heap object belongs to exactly one thread (§11.2).
+Two things need care:
+
+- **Cycles.** Values that refer to each other with `ref` keep each other alive, and leak. One
+  of the references in a cycle is a `Weak[T]`, which doesn't count (§4.9).
+- **Anything besides memory**, such as a file or a connection, is released by a destroy hook
+  (§11.1).
+
+A debug build tells of a leak. If something is still alive when the program, or a test,
+reaches its end, it says what and where it was made, and exits with status 70:
+
+```
+leak: 4 blocks still alive at exit
+  1 × Node allocated at Main.pst:9
+  1 × ref Node allocated at Main.pst:9
+  1 × Node allocated at Main.pst:10
+  1 × ref Node allocated at Main.pst:10
+```
+
+**Details**
+
+Counting references:
+
+- `String`, records, unions, `List`, `Array`, `Map`, `Set`, `BitSet` and `ref T` are counted.
+  The compiler writes the code that counts.
+- Freeing doesn't recurse: what a freed block held is freed in the same step, from a list of
+  work. So a linked list of any length goes away without using up the stack.
+- The counts aren't atomic: every block belongs to one thread (§11.2).
+
+What debug builds check:
+
+- The leak report goes to standard error. It has a line for each type and place, most blocks
+  first. A block that the runtime made itself has no place. `halt` and a panic end the program
+  without the report.
+- A freed block is marked, and its memory isn't used again until 64 MB of other blocks were
+  freed after it. Code that counts a reference to a marked block panics (`P0014`), with its
+  place. Only a bug in the compiler or `unsafe` code can cause that.
+
+How values are stored:
+
+| Value | Is |
+|---|---|
+| a number, `Boolean`, `Char`, an enum | in place: on the stack, or inside what holds it |
+| a string, a record (a C record too, §10.5), a union, a collection | a pointer to a counted block, shared by copies and copied before it is changed (§4.6) |
+| a record without fields | one static block |
+| a record with one field that is never null | the value of that field, without a block |
+| a union of a record without fields and such a one-field record, as `Option[String]` or `Option[ref Node]` | null for the first, the field's value for the second, without a block |
+
+- A field is never null if it is a string, a list, a `ref`, a record or a union other than the
+  kind in the last row. A record with one field has a block all the same if it has an `=`,
+  `compare`, `hash` or destroy hook of its own.
+- The block of a union's value says which variant it is. For a variant that is a record, the
+  record's own descriptor does.
+
+Where the memory comes from:
+
+- Blocks of up to 256 bytes come from free lists, one for each multiple of 8 bytes. Those are
+  filled from chunks of 64 KB from `malloc` of libc, which are never given back. Larger blocks
+  use `malloc` and `free` themselves.
+- A debug build uses `malloc` and `free` for every block, so that a memory checker such as
+  valgrind sees each one.
+- If `malloc` fails, the program prints `panic: out of memory` to standard error and exits
+  with status 70.
 
 ### 11.1 Destroy hooks and resource records
+
+A **destroy hook** is a procedure `destroy` that runs by itself when a value goes away: it
+closes the file, or gives back what a C library made. A record with one is a **resource
+record**.
+
 ```pascal
 type
     export File = record
@@ -2950,25 +2987,21 @@ export function open(path: Path): Result[ref File, String]
     return Ok(new(File(fd: fd)))
 ```
 
-- A record whose unit declares `procedure destroy(var r: R)` for it is a **resource record**.
-  `destroy` must be in the same unit as the record, with exactly this signature (one
-  declared in another unit is `E1102`). It is called automatically and can never be
-  called explicitly, nor used as a value (`E1101`).
-- **Resource records exist only behind `ref`.** A value of type `R` itself can't be stored
-  in a variable, parameter, field, list, or return value (`E1103`). Only `ref R` can.
-  - The constructor `R(...)` may appear only as the direct argument of `new(...)`.
-  - `deref(r)` on a `ref R` is an error (it would copy). Field access `r.fd` works.
-  - `R` can't be a generic type argument, but `ref R` can: `List[ref File]`. `Weak[R]` is
-    allowed, as its argument is the type of what it refers to, like `ref`'s.
-- `ref R` copies freely (refcount +1). Cleanup is deterministic: `destroy` runs exactly once,
-  when the last strong reference goes away. Weak references to it already get `None` while
-  it runs. Then what the record holds is released and the memory is freed.
-- If a record holds `ref R` fields, releasing the record releases them, which may trigger
-  their `destroy`.
-- There are **no moves** and no move tracking. Ownership is always the refcount.
-- Destroy does not run on panic or `halt`. The process exits and the OS reclaims resources.
+A resource record exists only behind `ref`, so that there is one file however many variables
+refer to it. Copying the `ref` adds a reference, and `destroy` runs exactly once, when the
+last one goes.
 
-A unit may declare a resource record **unchangeable**, as a `const record`:
+| For a resource record `R` | |
+|---|---|
+| `new(R(...))` | makes one |
+| `ref R`, `Weak[R]`, `List[ref R]` | are types to use |
+| `r.fd` | reads a field |
+| a variable, parameter, field, result or list of type `R` | is an error (`E1103`) |
+| `R(...)` outside `new(...)`, `deref(r)` | is an error (`E1103`), as either gives an `R` without `ref` |
+
+**`const record`** makes a resource record unchangeable. It is for what a C library made and
+then only reads, such as a compiled pattern. A constant can hold a `ref` to one (§5.1):
+
 ```pascal
 type
     export Regex = const record
@@ -2979,47 +3012,74 @@ unsafe procedure destroy(var r: Regex)
     pcre2CodeFree(r.code)
 ```
 
-- Its fields are set when it is made, and never assigned or passed as `var` after that,
-  in its own unit too, except in its destroy hook (`E1105`).
-- It holds a `Pointer` or `Ptr` field, which goes only directly to `const` parameters of
-  external routines (§10.1): not into a variable, another routine or a result. Its destroy
-  hook may use it as it likes (`E1106`).
-- Its other fields are unchangeable (§5.1). A record without a destroy hook or a pointer
-  field, or with a field that can be changed, can't be a `const record` (`E1104`).
-- As nothing can change what a `ref` to it reaches, a constant may hold one (§5.1).
-  `Sendable` (§11.2) still leaves resource records out.
+**Details**
+
+Destroy hooks:
+
+- The hook is in the unit of the record, and is exactly `procedure destroy(var r: R)`
+  (elsewhere it is `E1102`). It can't be called, or used as a value (`E1101`).
+- `Weak` references already give `None` while it runs. After it, what the record holds is
+  released and the memory is freed.
+- Releasing a record releases the `ref`s in it, which can run their hooks in turn.
+- It doesn't run on a panic or `halt`: the process ends, and the system takes everything back.
+- A `ref` isn't moved from one owner to another: only the count says who owns a value.
+- `R` can't be a type argument, except of `Weak`, whose argument is the type referred to, as
+  with `ref`.
+
+`const record`:
+
+- Its fields are set when it is made. After that they can't be assigned or passed as `var`, in
+  its own unit either, except in its destroy hook (`E1105`).
+- It has a destroy hook and a field of type `Pointer` or `Ptr`, and its other fields are
+  unchangeable (§5.1). Anything else is `E1104`.
+- The pointer goes only to a `const` parameter of an external routine (§10.1), directly: not
+  into a variable, another routine or a result (`E1106`). The destroy hook can use it as it
+  likes.
+- It isn't `Sendable` (§11.2), as no resource record is.
 
 ### 11.2 Concurrency (reserved design, not implemented in v0.1)
-v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out:
 
-- **Threads share nothing.** Each thread has its own heap. Refcounts stay non-atomic and fast.
-- There are no mutable globals (§3.3), so no shared state can exist by accident.
-- Communication is by **message passing** only, through the `Threads` unit:
-  `spawn(worker, arg): Task[T]`, `join(t): T`, `Channel[T]`, `send(var ch, value)`,
-  `receive(var ch): Option[T]`.
-- Only `Sendable` values cross threads: types containing no `ref`, `Weak`, `Ptr`, or
-  `Pointer`. Sending transfers the value (a runtime operation, not compile-time move tracking). Buffers with refcount 1 are handed over in O(1),
-  shared buffers are deep-copied, so the receiver always gets an object it owns alone.
-- `spawn` takes a named top-level function (or a lambda that only captures `Sendable`
-  values).
-- v0.1 implementation constraint: the runtime must not rely on any global mutable state
-  of its own (allocator caches, string tables) without being made per-thread. Today's
-  runtime is single-threaded and has such state, which threads must make per-thread or
-  lock:
-  - in release builds, the small-block allocator's free lists and chunk (`free`,
-    `chunkNext`, `chunkEnd`, `chunks`);
-  - the drain queue of releases (`pending`, `draining`);
-  - the place a panic in a standard unit shows as its caller (`caller`, §12);
-  - the constants that are built at their first use (§5.1) and the marks that say they
-    are (`const/N`, `const?/N`);
-  - in debug builds, the live-block list and count (`live`, `blocks`), the current
-    allocation site (`site`), and the queue of freed blocks (`quarantineHead`,
-    `quarantineTail`, `quarantined`);
-  - the alternate signal stack that reports stack overflow (`guardStack`, P0013), which
-    each thread needs its own of.
+A program has one thread. The design for more is fixed, so that nothing in the language rules
+it out: threads share nothing, and send each other values.
 
-  Refcounts are changed with plain, non-atomic instructions, including those of the
-  blocks in data (string literals, static records) that every thread would share.
+| In the unit `Threads` | Does |
+|---|---|
+| `spawn(worker, arg): Task[T]` | starts a thread |
+| `join(t): T` | waits for its result |
+| `Channel[T]` | carries values between threads |
+| `send(var ch, value)`, `receive(var ch): Option[T]` | put one in, take one out |
+
+**Details**
+
+The design:
+
+- Each thread has its own heap, so the counts of references stay non-atomic and fast. As there
+  are no global variables (§3.3), nothing can be shared by accident.
+- Only `Sendable` values go to another thread: those with no `ref`, `Weak`, `Ptr` or `Pointer`
+  in them.
+- Sending hands the value over, which is done when the program runs and not tracked by the
+  compiler. A buffer with one reference is handed over in O(1), a shared one is copied whole,
+  so the receiver always has a value of its own.
+- `spawn` takes a top-level function by name, or a lambda that captures only `Sendable`
+  values.
+
+What the runtime must change for it: it can't rely on global state of its own that isn't made
+per thread, or locked. It has this state:
+
+- in release builds, the free lists and the chunk of the allocator for small blocks (`free`,
+  `chunkNext`, `chunkEnd`, `chunks`);
+- the queue of blocks to release (`pending`, `draining`);
+- the place that a panic in a standard unit shows as its caller (`caller`, §12);
+- the constants that are made at their first use (§5.1), and the marks that say they are made
+  (`const/N`, `const?/N`);
+- in debug builds, the list and count of live blocks (`live`, `blocks`), the place of the
+  current allocation (`site`) and the queue of freed blocks (`quarantineHead`,
+  `quarantineTail`, `quarantined`);
+- the separate signal stack that reports a stack overflow (`guardStack`, `P0013`), of which
+  each thread needs its own.
+
+The counts of the blocks in the executable's data (string literals, static records), which all
+threads would share, are changed with plain instructions too.
 
 ---
 
