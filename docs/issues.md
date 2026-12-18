@@ -1488,6 +1488,10 @@ expression leaves the item out when its condition is false (E0801 today):
 with a fix now, and goes after a release. #260's W0806 can then rewrite loops that leave
 items out too.
 
+And `break` goes there too (decided with the user, 2026-12-18), at once, as nothing uses
+it: a list that stops early is written as a loop, or takes a known number of items with
+`take`. `break` and `continue` in loops stay.
+
 ### #257 Enums with fields: the implementation's own choices, reviewed
 
 language · request · reported 2026-12-17, by the user, reviewing what #217's
@@ -1656,6 +1660,19 @@ diagnostics · bug · high priority · reported 2026-12-18, by the DiD session
 later `find(r, s)` ("ambiguous"), far from the cause. The type itself should get the error
 that the unit is unknown, with the unit that has a type `Regex` as a hint, and what
 follows from it should stay silent.
+
+### #267 Compare the expression forms with other languages' functional operations
+
+language · design · requested 2026-12-18, by the user, while deciding #256
+
+Compare the expression forms of `for` and `if` (§9.3, §9.4) with the usual functional
+operations of other languages: `filter`, `map`, `zip`, `take`, `flatMap`, and the like
+(`takeWhile`, `drop`, `fold`, `any`, `all`, `groupBy`, `partition`, `enumerate`, ...), in
+for instance Haskell, Scala, Kotlin, Rust, F#, C#'s LINQ and Java's streams. For each: how
+it is written in Pasthon now, whether that reads well, what it costs (the forms build their
+list at once and use no function values), and whether something is missing, in the
+language or in std. Found under #256: stopping early on a condition (`takeWhile`) now takes
+a loop. To be discussed with the user before anything is built.
 
 ## Closed
 
