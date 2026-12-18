@@ -1155,25 +1155,6 @@ Decided with the user, 2026-12-17, point by point:
   `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
   `test` and routine bodies keep theirs below. E0049 shrinks to those.
 
-### #235 End markers: unused, and a misspelt one passes silently
-
-language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
-
-End markers (§2.4) appear 0 times in 239k lines outside `tests/`. They cost 77 compiler
-lines, E0010 and an exception in the indentation rule (§2.2). And only a known form is
-checked: `{ end recrod P }`, `{ end enum Color }` and `{ end type }` pass as comments; §2.4's
-table also lacks `wrapper`. Either remove them (nothing breaks, no seed cost; #217 item 2
-would drop its `{ end enum T }`), or make any `{ end <word> ... }` alone on a line that isn't a
-valid marker E0010.
-
-Decided with the user, 2026-12-17: removed. They came with the first draft, to give back
-a checked `end` for long blocks so that a line moved a level in or out is caught; but no
-code uses them, the AI-written code they were for included. Such a comment becomes an
-ordinary comment; E0010, the lexer's handling and §2.4 go, and #217's `{ end enum T }`
-with them.
-And a rule with it (the user): the compiler never interprets a comment, for any reason;
-SPEC says so where comments are described (§2.3).
-
 ### #236 Names that break §2.5
 
 library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
@@ -1770,6 +1751,29 @@ Done 2026-12-18: the files of one `pst check` share a checker (`checkNext` in `T
 | `test lib -r` | 39.9 s, 94 MB | 12.6 s, 166 MB |
 
 The output is the same, except that "unit not found" (E0102) always says where was looked; before, the second place that named the unit got a shorter message. Cases cli.check-shared and check.repo, which checks whole directories now.
+
+### #235 End markers: unused, and a misspelt one passes silently
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
+
+End markers (§2.4) appear 0 times in 239k lines outside `tests/`. They cost 77 compiler
+lines, E0010 and an exception in the indentation rule (§2.2). And only a known form is
+checked: `{ end recrod P }`, `{ end enum Color }` and `{ end type }` pass as comments; §2.4's
+table also lacks `wrapper`. Either remove them (nothing breaks, no seed cost; #217 item 2
+would drop its `{ end enum T }`), or make any `{ end <word> ... }` alone on a line that isn't a
+valid marker E0010.
+
+Decided with the user, 2026-12-17: removed. They came with the first draft, to give back
+a checked `end` for long blocks so that a line moved a level in or out is caught; but no
+code uses them, the AI-written code they were for included. Such a comment becomes an
+ordinary comment; E0010, the lexer's handling and §2.4 go, and #217's `{ end enum T }`
+with them.
+And a rule with it (the user): the compiler never interprets a comment, for any reason;
+SPEC says so where comments are described (§2.3).
+
+Done 2026-12-18: end markers and `E0010` are gone; a `{ end ... }` comment is a comment like
+any other, and takes no part in the indentation. SPEC §2.3 says that the compiler never
+interprets a comment, and §2.4 is now "Doc comments".
 
 ### #248 Text built by appending
 

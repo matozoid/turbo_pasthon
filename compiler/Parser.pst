@@ -28,30 +28,12 @@ type
 
     Parsed[T] = Result[T, Failed]
 
-    { What an end marker after an item would close. }
-    TargetKind = (NoTarget, Broken, RepeatBlock, Closes)
-
-    Target = record
-        kind: TargetKind
-        { For `Closes`: the marker's keyword, and the block's name or "". }
-        keyword: String
-        name: String
-        hasMarker: Boolean
-
     { How to parse the lines of one kind of list. }
     Lines[T] = record
         { One line; `None` for a line that adds nothing. }
         one: function(ref State): Parsed[Option[T]]
         { The item that stands for a broken line. }
         onError: Option[function(Span): T]
-        { For items that end markers can close. }
-        marks: Option[Marks[T]]
-
-    Marks[T] = record
-        { What an end marker after the item closes. }
-        target: function(T): Target
-        { The item with its end marker set. }
-        mark: function(T, Span): T
 
     { A line in a record or trait. }
     Member = FieldDecl | Signature
@@ -193,8 +175,6 @@ function describe(tok: Token): String
         return "end of file"
     if k = TokenKind.Ident then
         return "identifier '{tok.text}'"
-    if k = TokenKind.EndMarker then
-        return "an end marker"
     if k = TokenKind.IntLit then
         return "integer literal {tok.text}"
     if k = TokenKind.RealLit then
@@ -303,11 +283,6 @@ function charValue(t: Token): Char
     case t.value of
         CharValue(v): return v
         else: return Char(0)
-
-function markerValue(t: Token): MarkerValue
-    case t.value of
-        MarkerValue(v): return v
-        else: return MarkerValue(keyword: "", name: None)
 
 { -------------------------------------------------------------- union injections }
 
@@ -457,15 +432,6 @@ procedure sync(p: ref State)
 function lineList[T](p: ref State, how: Lines[T]): List[T]
     var out: List[T] := []
     while not at(p, TokenKind.Dedent) and not at(p, TokenKind.Eof) do
-        if at(p, TokenKind.EndMarker) then
-            let n := length(out)
-            var prev := target(TargetKind.NoTarget)
-            if n > 0 and isSome(how.marks) then
-                prev := get(how.marks).target(out[n - 1])
-            let marked := endMarker(p, prev)
-            if isSome(marked) then
-                out[n - 1] := get(how.marks).mark(out[n - 1], get(marked))
-            continue
         if at(p, TokenKind.Indent) then
             report(p, "E0041", peek(p).span, message: "unexpected indentation")
             step(p)
@@ -506,106 +472,7 @@ function indented[T](
         report(p, "E0042", indent.span, message: "expected an indented {what}")
     return Ok(out)
 
-{ Checks the end marker at the current token against the item before it, and gives
-  the marker's span if the item takes it. }
-function endMarker(p: ref State, prev: Target): Option[Span]
-    let tok := advance(p)
-    let m := markerValue(tok)
-    let text := trimEnd(tok.text)
-    var result: Option[Span] := None
-    if prev.kind = TargetKind.RepeatBlock then
-        report(
-            p,
-            "E0010",
-            tok.span,
-            message: "a 'repeat' block is closed by 'until' and takes no end marker",
-        )
-    else if prev.kind = TargetKind.NoTarget then
-        report(
-            p,
-            "E0010",
-            tok.span,
-            message: "end marker '{text}' does not directly follow a block it can close",
-        )
-    else if prev.kind = TargetKind.Closes then
-        if m.keyword <> prev.keyword or (isSome(m.name) and get(m.name) <> prev.name) then
-            var correct := "end {prev.keyword}"
-            if prev.name <> "" and isSome(m.name) then
-                correct := "{correct} {prev.name}"
-            correct := "\{ {correct} }"
-            let what := if prev.name <> "" then "{prev.keyword} '{prev.name}'" else "'{prev.keyword}' block"
-            reportWith(
-                p,
-                "E0010",
-                tok.span,
-                message: "end marker '{text}' does not match the {what} it closes; expected '{correct}'",
-                fixes: [Fix(
-                    description: "correct the end marker",
-                    edits: [Edit(span: tok.span, text: correct)],
-                )],
-            )
-        else if prev.hasMarker then
-            report(p, "E0010", tok.span, message: "the block already has an end marker")
-        else
-            result := Some(tok.span)
-    skipOver(p, TokenKind.Newline)
-    return result
-
-function target(kind: TargetKind): Target
-    return Target(kind: kind, keyword: "", name: "", hasMarker: false)
-
-function closes(keyword: String, name: String, endMarker: Option[Span]): Target
-    return Target(
-        kind: TargetKind.Closes,
-        keyword: keyword,
-        name: name,
-        hasMarker: isSome(endMarker),
-    )
-
 { Statements. }
-
-function stmtTarget(s: Stmt): Target
-    case s of
-        If(x): return closes("if", name: "", endMarker: x.endMarker)
-        While(x): return closes("while", name: "", endMarker: x.endMarker)
-        ForRange(x): return closes("for", name: "", endMarker: x.endMarker)
-        ForIn(x): return closes("for", name: "", endMarker: x.endMarker)
-        Case(x): return closes("case", name: "", endMarker: x.endMarker)
-        Defer(x):
-            case x.body of
-                Block(_): return closes("defer", name: "", endMarker: x.endMarker)
-                Stmt(_): return target(TargetKind.NoTarget)
-        Repeat(_): return target(TargetKind.RepeatBlock)
-        ErrorStmt(_): return target(TargetKind.Broken)
-        else: return target(TargetKind.NoTarget)
-
-function markStmt(s: Stmt, at: Span): Stmt
-    case s of
-        If(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        While(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        ForRange(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        ForIn(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        Case(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        Defer(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        else: return s
 
 function stmtLine(p: ref State): Parsed[Option[Stmt]]
     return Ok(Some(try stmt(p)))
@@ -614,91 +481,24 @@ function errorStmt(s: Span): Stmt
     return ErrorStmt(span: s)
 
 function stmtLines(): Lines[Stmt]
-    return Lines(
-        one: stmtLine,
-        onError: Some(errorStmt),
-        marks: Some(Marks(target: stmtTarget, mark: markStmt)),
-    )
+    return Lines(one: stmtLine, onError: Some(errorStmt))
 
 { Top-level items. }
-
-function declTarget(d: Decl): Target
-    case d of
-        Routine(r): return closes(
-            if r.sig.isFunction then "function" else "procedure",
-            name: r.sig.name.name,
-            endMarker: r.endMarker,
-        )
-        TestBlock(t): return closes("test", name: "", endMarker: t.endMarker)
-        ExternBlock(e): return closes("external", name: "", endMarker: e.endMarker)
-        else: return target(TargetKind.NoTarget)
-
-function topTarget(t: TopItem): Target
-    case t of
-        Decl(d): return declTarget(d)
-        Stmt(s): return stmtTarget(s)
-
-function markDecl(d: Decl, at: Span): Decl
-    case d of
-        Routine(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        TestBlock(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        ExternBlock(x):
-            var y := x
-            y.endMarker := Some(at)
-            return y
-        else: return d
-
-function markTop(t: TopItem, at: Span): TopItem
-    case t of
-        Decl(d): return markDecl(d, at: at)
-        Stmt(s): return markStmt(s, at: at)
 
 function errorTop(s: Span): TopItem
     let e: Stmt := ErrorStmt(span: s)
     return e
 
 function topLines(): Lines[TopItem]
-    return Lines(
-        one: topItem,
-        onError: Some(errorTop),
-        marks: Some(Marks(target: topTarget, mark: markTop)),
-    )
+    return Lines(one: topItem, onError: Some(errorTop))
 
 { Type declarations, members. }
-
-function typeDeclTarget(d: TypeDecl): Target
-    case d.body of
-        RecordType(r):
-            return closes(
-                if r.isWrapper then "wrapper" else "record",
-                name: d.name.name,
-                endMarker: d.endMarker,
-            )
-        TraitType(_): return closes("trait", name: d.name.name, endMarker: d.endMarker)
-        EnumType(e):
-            if e.isLong then
-                return closes("enum", name: d.name.name, endMarker: d.endMarker)
-            return target(TargetKind.NoTarget)
-        else: return target(TargetKind.NoTarget)
-
-function markTypeDecl(d: TypeDecl, at: Span): TypeDecl
-    d.endMarker := Some(at)
-    return d
 
 function typeDeclLine(p: ref State): Parsed[Option[TypeDecl]]
     return Ok(Some(try typeDecl(p)))
 
 function typeDeclLines(): Lines[TypeDecl]
-    return Lines(one: typeDeclLine, onError: None, marks: Some(Marks(
-        target: typeDeclTarget,
-        mark: markTypeDecl,
-    )))
+    return Lines(one: typeDeclLine, onError: None)
 
 function recordMember(p: ref State): Parsed[Option[Member]]
     return Ok(Some(try member(p, inTrait: false)))
@@ -707,11 +507,7 @@ function traitMember(p: ref State): Parsed[Option[Member]]
     return Ok(Some(try member(p, inTrait: true)))
 
 function memberLines(inTrait: Boolean): Lines[Member]
-    return Lines(
-        one: if inTrait then traitMember else recordMember,
-        onError: None,
-        marks: None,
-    )
+    return Lines(one: if inTrait then traitMember else recordMember, onError: None)
 
 { The other lists. }
 
@@ -719,25 +515,25 @@ function constLine(p: ref State): Parsed[Option[ConstDecl]]
     return Ok(Some(try constDecl(p)))
 
 function constLines(): Lines[ConstDecl]
-    return Lines(one: constLine, onError: None, marks: None)
+    return Lines(one: constLine, onError: None)
 
 function externLine(p: ref State): Parsed[Option[ExternItem]]
     return Ok(Some(try externDecl(p)))
 
 function externLines(): Lines[ExternItem]
-    return Lines(one: externLine, onError: None, marks: None)
+    return Lines(one: externLine, onError: None)
 
 function caseArmLine(p: ref State): Parsed[Option[CaseArm]]
     return Ok(Some(try caseArm(p)))
 
 function caseArmLines(): Lines[CaseArm]
-    return Lines(one: caseArmLine, onError: None, marks: None)
+    return Lines(one: caseArmLine, onError: None)
 
 function caseExprArmLine(p: ref State): Parsed[Option[CaseExprArm]]
     return Ok(Some(try caseExprArm(p)))
 
 function caseExprArmLines(): Lines[CaseExprArm]
-    return Lines(one: caseExprArmLine, onError: None, marks: None)
+    return Lines(one: caseExprArmLine, onError: None)
 
 { The doc comment directly above `start`, without its braces. }
 function doc(p: ref State, start: Span): Option[String]
@@ -1221,7 +1017,6 @@ function typeDecl(p: ref State): Parsed[TypeDecl]
             params: params,
             body: RecordType(span: name.span, fields: [], c: false, isWrapper: false),
             doc: doc(p, start),
-            endMarker: None,
             directives: list,
             provided: true,
         ))
@@ -1234,7 +1029,6 @@ function typeDecl(p: ref State): Parsed[TypeDecl]
         params: params,
         body: body,
         doc: doc(p, start),
-        endMarker: None,
         directives: list,
     ))
 
@@ -1377,7 +1171,7 @@ function enumLine(p: ref State): Parsed[Option[EnumLine]]
     return Ok(Some(EnumLine(name: name, args: args, directives: list, doc: doc(p, start))))
 
 function enumLines(): Lines[EnumLine]
-    return Lines(one: enumLine, onError: None, marks: None)
+    return Lines(one: enumLine, onError: None)
 
 { Whether the `(` here opens a union over several lines (`(A | B ...)`) rather than an
   enum (`(A, B)`): a type, `Unit.Name` with optional `[...]`, followed by `|`. }
@@ -1665,7 +1459,6 @@ function routine(p: ref State, exported: Boolean, start: Span): Parsed[Routine]
         post: post,
         body: body,
         doc: doc(p, start),
-        endMarker: None,
     ))
 
 { A `requires` or `ensures` clause, after its keyword `tok`. }
@@ -1801,7 +1594,6 @@ function externBlock(p: ref State): Parsed[ExternBlock]
         libraries: libraries,
         mapped: mapped,
         decls: decls,
-        endMarker: None,
     ))
 
 function externDecl(p: ref State): Parsed[ExternItem]
@@ -1896,7 +1688,7 @@ function testBlock(p: ref State): Parsed[TestBlock]
     let start := advance(p).span
     let name := try stringConst(p, "test name")
     let body := try block(p)
-    return Ok(TestBlock(span: finish(p, start), name: name, body: body, endMarker: None))
+    return Ok(TestBlock(span: finish(p, start), name: name, body: body))
 
 { -------------------------------------------------------------------- statements }
 
@@ -1953,7 +1745,7 @@ function stmt(p: ref State): Parsed[Stmt]
         let cond := try expr(p)
         _ := try expect(p, TokenKind.KwDo, what: "'do'")
         let body := try block(p)
-        return Ok(While(span: finish(p, start), cond: cond, body: body, endMarker: None))
+        return Ok(While(span: finish(p, start), cond: cond, body: body))
     if k = TokenKind.KwRepeat then
         step(p)
         let body := try block(p)
@@ -1968,11 +1760,11 @@ function stmt(p: ref State): Parsed[Stmt]
         let subject := try expr(p)
         _ := try expect(p, TokenKind.KwOf, what: "'of'")
         let arms := try indented(p, how: caseArmLines(), what: "list of case arms")
-        return Ok(Case(span: finish(p, start), subject: subject, arms: arms, endMarker: None))
+        return Ok(Case(span: finish(p, start), subject: subject, arms: arms))
     if k = TokenKind.KwDefer then
         step(p)
         let body := try armBody(p)
-        return Ok(Defer(span: finish(p, start), body: body, endMarker: None))
+        return Ok(Defer(span: finish(p, start), body: body))
     if k = TokenKind.KwBreak or k = TokenKind.KwContinue or k = TokenKind.KwPass then
         step(p)
         _ := try endLine(p)
@@ -2148,7 +1940,7 @@ function ifStmt(p: ref State): Parsed[If]
         else
             elseBody := Some(try block(p))
             break
-    return Ok(If(span: finish(p, start), branches: branches, elseBody: elseBody, endMarker: None))
+    return Ok(If(span: finish(p, start), branches: branches, elseBody: elseBody))
 
 function loopVar(p: ref State): Parsed[Ident]
     let tok := peek(p)
@@ -2188,7 +1980,6 @@ function forClause(p: ref State): Parsed[Stmt]
             stop: high,
             down: down,
             body: Block(span: point(p.last.span, atEnd: true), stmts: []),
-            endMarker: None,
         ))
     var vars: List[Ident] := [first]
     if accept(p, TokenKind.Comma) then
@@ -2200,7 +1991,6 @@ function forClause(p: ref State): Parsed[Stmt]
         vars: vars,
         iterable: iterable,
         body: Block(span: point(p.last.span, atEnd: true), stmts: []),
-        endMarker: None,
     ))
 
 { The `for` statement `head` with `body`, spanning `span`. }
@@ -2300,7 +2090,6 @@ function forBody(p: ref State): Parsed[Stmt]
         span: span,
         branches: branches,
         elseBody: Some(Block(span: stmtSpan(last), stmts: [last])),
-        endMarker: None,
     ))
 
 { A branch of a `for` expression's `if`: a value, `continue` or `break`. }

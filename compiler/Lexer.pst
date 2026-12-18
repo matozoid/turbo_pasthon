@@ -295,8 +295,8 @@ function hasWord(lx: State, w: String, i: Integer): Boolean
 function isWordCharOrOther(c: Char): Boolean
     return isWordChar(c) or Integer(c) >= $80
 
-{ Whether the line at `i` clearly starts a statement: a statement keyword, an assignment
-  `name :=`, or an end marker. }
+{ Whether the line at `i` clearly starts a statement: a statement keyword, or an
+  assignment `name :=`. }
 function startsStatement(lx: State, i: Integer): Boolean
     let words := [
         "var", "let", "if", "while", "for", "repeat", "case", "defer", "break", "continue", "pass", "return", "assert",
@@ -305,8 +305,6 @@ function startsStatement(lx: State, i: Integer): Boolean
     for w in words do
         if hasWord(lx, w, i) then
             return true
-    if hasAt(lx, "\{ end ", i) then
-        return true
     if i >= lx.n or not (isAsciiLetter(at(lx, i)) or at(lx, i) = '_') then
         return false
     var j := i + 1
@@ -326,7 +324,7 @@ function nextLineStartsStatement(lx: State, pos: Integer): Boolean
             pos := pos + 1
         if pos >= lx.n then
             return false
-        if at(lx, pos) = '\{' and not hasAt(lx, "\{ end ", pos) then
+        if at(lx, pos) = '\{' then
             let after := commentEnd(lx, pos)
             if after < 0 then
                 return false
@@ -348,8 +346,7 @@ function nextLineStartsStatement(lx: State, pos: Integer): Boolean
 
 { Handles indentation at the start of a logical line.
 
-  Skips blank and comment-only lines. End-marker lines count as content lines, because a
-  marker sits at the indentation of the block it closes. Returns false at end of input. }
+  Skips blank and comment-only lines. Returns false at end of input. }
 function lineStart(var lx: State): Boolean
     while true do
         let lineBegin := lx.pos
@@ -364,7 +361,7 @@ function lineStart(var lx: State): Boolean
         if lx.pos >= lx.n then
             return false
         var c := at(lx, lx.pos)
-        while c = '{' and not isSome(matchMarker(lx)) do
+        while c = '{' do
             braceComment(var lx)
             while lx.pos < lx.n and at(lx, lx.pos) = ' ' do
                 lx.pos := lx.pos + 1
@@ -375,8 +372,6 @@ function lineStart(var lx: State): Boolean
             lx.pos := lx.pos + 1
             continue
         indent(var lx, width, lineBegin: lineBegin)
-        if matchMarker(lx) is Some(m) then
-            marker(var lx, m)
         return true
     return false
 
@@ -445,42 +440,6 @@ function commentEnd(lx: State, start: Integer): Integer
         start := start + 1
     return -1
 
-{ The value and end of an end marker at `lx.pos`: `{ end <keyword> [<name>] }` (SPEC
-  §2.4). Names only follow keywords that declare one. }
-function matchMarker(lx: State): Option[Indexed[MarkerValue]]
-    let stop := lineEnd(lx)
-    if not hasAt(lx, "\{ end ", lx.pos) then
-        return None
-    var close := lx.pos
-    while close < stop and at(lx, close) <> '}' do
-        close := close + 1
-    if close >= stop or not onlySpaces(lx, close + 1, stop: stop) then
-        return None
-    let start := lx.pos + 6
-    let plain := ["if", "while", "for", "case", "test", "defer", "external"]
-    let named := ["function", "procedure", "record", "trait", "enum"]
-    for k in plain do
-        if hasAt(lx, k, start) and onlySpaces(lx, start + byteLength(k), stop: close) then
-            return Some(Indexed(index: stop, value: MarkerValue(keyword: k, name: None)))
-    for k in named do
-        if hasAt(lx, k, start) then
-            var i := start + byteLength(k)
-            if i + 1 < close and at(lx, i) = ' ' and isAsciiLetter(at(lx, i + 1)) then
-                let nameStart := i + 1
-                i := i + 2
-                while i < close and isWordChar(at(lx, i)) do
-                    i := i + 1
-                if onlySpaces(lx, i, stop: close) then
-                    return Some(Indexed(index: stop, value: MarkerValue(keyword: k, name: Some(text(
-                        lx,
-                        nameStart,
-                        end: i,
-                    )))))
-                return None
-            if onlySpaces(lx, i, stop: close) then
-                return Some(Indexed(index: stop, value: MarkerValue(keyword: k, name: None)))
-    return None
-
 { Whether the source from `start` to `stop` is all spaces. }
 function onlySpaces(lx: State, start: Integer, stop: Integer): Boolean
     while start < stop do
@@ -488,11 +447,6 @@ function onlySpaces(lx: State, start: Integer, stop: Integer): Boolean
             return false
         start := start + 1
     return true
-
-procedure marker(var lx: State, m: Indexed[MarkerValue])
-    let start := lx.pos
-    lx.pos := m.index
-    emit(var lx, TokenKind.EndMarker, start, end: lx.pos, value: m.value)
 
 { -------------------------------------------------------------------- whitespace }
 

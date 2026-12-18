@@ -51,9 +51,7 @@ Non-goals:
 - Tab characters anywhere outside string literals are an error.
 - An indentation change not a multiple of 4, or an indent of more than one level, is an error.
 - The lexer emits `NEWLINE`, `INDENT`, `DEDENT` tokens (as in Python).
-- Blank lines and comment-only lines do not affect indentation. End markers (§2.4) are the
-  exception: a marker line counts as a line at its own indentation, so it closes the block
-  it follows.
+- Blank lines and comment-only lines do not affect indentation.
 - **Line continuation:** only inside open `(` and `[`. Inside brackets, newlines and indentation are ignored. There is no backslash continuation.
 
 ### 2.3 Comments
@@ -63,42 +61,20 @@ Non-goals:
   where that comment starts, where its inner `{` is and where it ends.
 - There is no other comment style: `#` is `E0006`, as is any character outside the
   language.
-- Doc comments: a `{ }` comment directly above a declaration; attached to it
-  by tooling. The text of a `{ }` doc comment drops the braces, and each line after the
-  first drops up to two leading spaces, so lines can be aligned under the first:
+- The compiler never interprets a comment, for any reason: no text in one, in any form,
+  changes what a program means, or which errors and warnings it gives. What the compiler
+  is to know is written in the language, as a directive (§5.3) for instance.
+
+### 2.4 Doc comments
+A `{ }` comment directly above a declaration is its doc comment. Tools show it (§15); to
+the compiler it is a comment like any other. Its text drops the braces, and each line after
+the first drops up to two leading spaces, so lines can be aligned under the first:
 
 ```pascal
 { Adds one.
   Never fails. }
 function inc(x: Integer): Integer
 ```
-
-### 2.4 Block end markers (optional, verified)
-A comment of the exact form
-
-```
-{ end <keyword> [<name>] }
-```
-
-placed on its own line, at the indentation of a block header, immediately after
-that block's last line, is an **end marker**. The compiler verifies that it
-matches the block just closed:
-
-| Block | Marker |
-|---|---|
-| `if` / `else if` / `else` chain | `{ end if }` |
-| `while` | `{ end while }` |
-| `for` | `{ end for }` |
-| `repeat ... until` | not allowed (`until` already closes it) |
-| `case` | `{ end case }` |
-| `function f` / `procedure p` | `{ end function f }` / `{ end procedure p }` (name optional) |
-| `record` / `trait` type `T` | `{ end record T }` / `{ end trait T }` (name optional) |
-| enum `T` with fields (§4.3) | `{ end enum T }` (name optional), after its last member |
-| `test "..."` | `{ end test }` |
-| `defer` block | `{ end defer }` |
-| `external` block | `{ end external }` |
-
-A mismatch is error `E0010`. Markers are never required.
 
 ### 2.5 Identifiers and naming
 `[A-Za-z][A-Za-z0-9_]*`. An identifier starts with a letter.
@@ -256,7 +232,7 @@ The lexer reports every error and continues; it always produces a complete token
 
 An unclosed bracket doesn't swallow the rest of the file. Inside open brackets, a line
 that is not indented deeper than the line that opened them, and that starts like a new
-statement (a statement or declaration keyword, `name :=`, or an end marker), closes them:
+statement (a statement or declaration keyword, or `name :=`), closes them:
 `E0009` is reported for each, with a fix inserting the missing closers at the end of the
 previous line.
 
@@ -623,7 +599,6 @@ type
   on one `E0522`; a value of the wrong type is `E0300`, a name that is no field `E0320`.
   A value not known when the program is compiled is `E0817`, as a directive's argument
   is (§5.3), and one that reads its own enum's fields `E0825`.
-- The block may end with the end marker `{ end enum Status }` (§2.4).
 
 ### 4.4 Records
 
@@ -650,8 +625,7 @@ type
   `Token = Name | Count`, `Name(s):` makes `s` the `String`. That the binding unwraps is
   written in the type's declaration; adding a field to a record variant changes no
   binding. A variant that only carries one value is a wrapper; one with fields that mean
-  something on their own (`Circle` with `r`) stays a record. Its end marker is
-  `{ end wrapper T }`.
+  something on their own (`Circle` with `r`) stays a record.
 
 **Field visibility.** Fields are private to the declaring unit unless marked `export`:
 
@@ -1499,7 +1473,7 @@ else
 ```
 - Bodies always start on a new line.
 - `else if` on one line continues the same chain. It does not open a nested `if` block,
-  so the chain stays flat and a single `{ end if }` closes it. Writing `else` followed by an
+  so the chain stays flat. Writing `else` followed by an
   indented `if` on the next line is a nested `if`, and the formatter rewrites it to `else if`.
 
 ### 7.3 while
@@ -2531,13 +2505,11 @@ directory or checks, and saying why when the file is named. Editors' formatting 
 - The expressions in string placeholders are formatted the same way.
 - Blank lines: a run of blank lines becomes one; none at the start of a block, the start or
   the end of the file.
-- An `else` whose block is a single `if` chain (and nothing else, not even an end marker)
-  becomes `else if`.
+- An `else` whose block is a single `if` chain (and nothing else) becomes `else if`.
 - Comments stay on their line. A trailing comment gets two spaces before it. A `{ }`
   comment followed by code on its line stays in front of that code. A comment on
   its own line is indented like the next line of code, or deeper (up to the previous line's
   depth) if it was written deeper, so a comment closing a block stays in it.
-- Existing end markers are preserved. The formatter never adds or removes them.
 - A line longer than 120 columns breaks inside brackets: the widest group, preferring a
   `(` group, is printed one item per line, one level deeper, each item followed by a comma,
   and the closer on its own line. If its last item is itself a group taking more than half of
@@ -2673,7 +2645,7 @@ as does the end of the input. The table below is the full plan.
 | Formatting | `pst fmt` (whole document only, since the format is canonical) |
 | Inlay hints | Inferred types for `var x :=` / `let x :=`, and inferred generic arguments |
 | Semantic tokens | Distinguishes types, traits, enum members, functions, `var` parameters, constants |
-| Folding ranges | From indentation, and from end markers |
+| Folding ranges | From indentation |
 | Call hierarchy | Incoming and outgoing calls |
 
 ### 15.5 Query CLI for agents (`pst query`, `pst index`)
@@ -2823,7 +2795,7 @@ These follow from serving editors and agents, and constrain the compiler impleme
   follow-on diagnostics. Unlike classic Turbo Pascal, the compiler never stops at the
   first error.
 - **Full source positions.** Every token and AST node keeps its range. Comments, including
-  doc comments and end markers, are retained for hover and formatting.
+  doc comments, are retained for hover and formatting.
 - **Symbol index.** The check pass records, for every identifier occurrence: the symbol it
   resolves to, its kind, its type, and whether it is a definition or a reference. The
   index also records trait satisfaction and generic instances. LSP and query requests are
@@ -3032,16 +3004,12 @@ rhsLambda   = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" (ca
 The parser can't tell `name[...]` (index) from `name[...]` (explicit instantiation)
 syntactically. It produces one `Index` node, resolved in the check pass.
 
-A block may end with an end marker (§2.4) on its own line; the parser checks it against
-the block it closes.
-
 The codes are in groups, each a table below, and in order within it.
 
 ### 16.1 Syntax errors
 
 | Code | Meaning |
 |---|---|
-| `E0010` | end marker doesn't match its block, or follows no block it can close (fix: correct marker) |
 | `E0040` | syntax error: expected X, found Y |
 | `E0041` | unexpected indentation |
 | `E0042` | expected an indented block; bodies can't be empty |
