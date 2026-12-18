@@ -1210,6 +1210,9 @@ Decided with the user, 2026-12-18, one by one:
   (`tempDirectory`, `configDirectory`), and `addSymlink`: "symlink" is a common name.
 - `Sqlite.exec` → `executeScript`: it runs many statements without parameters, where
   `execute` runs one with them.
+- `Curl`'s options keep libcurl's names (`maxRedirs`, `timeoutMs`). SPEC §2.5 gets the
+  rule: a field or constant that only passes on a C library's option keeps the library's
+  name; routines and types follow §2.5.
 
 ### #284 After the next release: the compiler's loops that leave items out
 
