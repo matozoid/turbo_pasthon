@@ -958,8 +958,17 @@ function visibleRoutines(this: Analysis, path: String): List[ref Symbol]
     return out
 
 { The routines `path` sees whose first parameter takes a `ty`: what `x.` can call on a
-  value of that type (§6.6). }
+  value of that type (§6.6). Those for what a `ref` refers to come after those for the `ref`. }
 export function acceptorsOf(this: Analysis, path: String, ty: Type): List[ref Symbol]
+    if this.checked.env is None then return []
+    let own := this.takersOf(path, ty)
+    if this.checked.env.value().referred(ty) is Some(t) then
+        let through := for sym in this.takersOf(path, t) do if sym.takesThis() and not own.containsSym(sym) then sym
+        return concat(own, through)
+    return own
+
+{ The routines `path` sees whose first parameter takes a `ty` as it is. }
+function takersOf(this: Analysis, path: String, ty: Type): List[ref Symbol]
     var out: List[ref Symbol] := []
     if this.checked.env is None then return out
     let env := this.checked.env.value()
@@ -998,7 +1007,8 @@ function enclosingRoutine(this: Analysis, path: String, offset: Integer): Option
 
 { Names after `receiver.` or `receiver::`: a unit's exports, an enum's members, or the fields of a value's
   record type and the routines that take it first and may be called with the dot (SPEC
-  §6.6), fields first; those that change it only if it isn't a `let` or the like. }
+  §6.6), fields first; those that change it only if it isn't a `let` or the like, or if what
+  they change is what a `ref` refers to. }
 procedure members(var this: Completions, a: Analysis, path: String, receiver: ref Symbol)
     if a.checked.env is None then return
     let env := a.checked.env.value()
@@ -1018,15 +1028,17 @@ procedure members(var this: Completions, a: Analysis, path: String, receiver: re
     let t := env.symTypes.get(receiver.id)
     if t is None then return
     let ty := t.value()
-    if ty.namedSym() is Some(owner) then
+    let holder := if ty is RefT(r) then r else ty
+    if holder.namedSym() is Some(owner) then
         for _, m in owner.members do
             if m.kind = Kind.FieldSym and (m.exported or m.file = path) then
                 this.offer(a, sym: m, rank: "0")
                 if env.typeOfSym(m) is Some(ft) and ft is FuncT(_) then
                     this.seen.add("{m.name}()")
     let fixed := receiver.kind in [Kind.LetSym, Kind.LoopVar, Kind.Binding, Kind.ConstSym]
+    let own := a.takersOf(path, ty)
     for sym in a.acceptorsOf(path, ty: ty) do
-        let changes := env.sig(sym).params[0].isVar
+        let changes := env.sig(sym).params[0].isVar and own.containsSym(sym)
         if sym.takesThis() and not (changes and fixed) then
             this.offer(a, sym: sym, rank: "1", called: true)
 

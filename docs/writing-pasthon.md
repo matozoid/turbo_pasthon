@@ -112,6 +112,11 @@ that gets hard to read, write the statement.
   `procedure push[T](var this: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
   or a place in one (`E0341` for a `let`). A changed copy has another name than the change
   in place, `sorted` beside `sort` (`E0835`).
+- A routine of `this: T` or `var this: T` is also called on a `ref T`, `r.up()`, without `var`
+  and also if `r` is a `let`. So don't write one for each, and write `this: ref T` only where the
+  routine needs the reference: to keep it, to pass it on or to compare it. A resource record
+  always has `this: ref File`. This is for what is before the dot alone: in the parentheses a
+  `ref T` isn't a `T`; write `deref(r)`, or `var deref(r)`.
 - `b.size` is the field and `b.size()` the routine, also if a record has both. Only a field
   that holds a function is called by `b.onClick(3)`, and then its unit can't have a routine
   of that name for the record too (`E0836`).

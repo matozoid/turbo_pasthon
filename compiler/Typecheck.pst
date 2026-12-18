@@ -130,6 +130,9 @@ type
         export extra: List[CArg]
         { The candidate's `pre`. }
         export pre: Subst
+        { What is before the dot is a `ref`, and the routine works on what it refers to
+          (SPEC §6.6): the first of `slots` is a `deref` of it. }
+        export through: Boolean := false
 
     MatchResult = Match | Fail
 
@@ -211,6 +214,8 @@ type
         source: Expr
         ty: Type
         iter: ref Symbol
+        { `xs` is a `ref` to the value: only a call with the dot takes it as it is. }
+        through: Boolean := false
 
     { The types of a loop's variables, and what getting its items fails with, if it can. }
     Elements = record
@@ -515,7 +520,7 @@ function plural(n: Integer): String
     if n > 1 then return "s"
     return ""
 
-function containsSym(this: List[ref Symbol], s: ref Symbol): Boolean
+export function containsSym(this: List[ref Symbol], s: ref Symbol): Boolean
     for x in this do
         if x = s then return true
     return false
@@ -1241,6 +1246,11 @@ export function isResource(this: ref Env, t: Type): Boolean
             return n.sym.id in this.hooks()
         else:
             return false
+
+{ What `t`, the type of what is before a dot, refers to if it is a `ref`: the routines for
+  that can be called too (SPEC §6.6). Not a resource record, which no routine takes. }
+export function referred(this: ref Env, t: Type): Option[Type]
+    return if t is RefT(r) and not r.hasError() and not this.isResource(r) then Some(r) else None
 
 { The record of `t`, or of the `ref` `t` is, if it is a `const record`: an unchangeable
   resource record (SPEC §11.1). }
@@ -5982,7 +5992,7 @@ function field(this: ref TC, t: Type, ident: Ident): Type
     if this.visibleRoutines(ident.name).length() > 0 then
         msg := "{msg}; to call function '{ident.name}', add parentheses: '.{ident.name}()'"
     var fixes: List[Fix] := []
-    if this.holdsValue(t.unref()) and not this.takenBy(ident.name, t) then
+    if this.holdsValue(t.unref()) and not this.takenBy(ident.name, t) and not this.takenBy(ident.name, t.unref()) then
         msg := "{msg}; what it holds is '.value'"
         fixes := [Fix(description: "write '.value'", edits: [Edit(span: ident.span, text: "value")])]
     this.fail(ident.span, "E0320", msg, fixes: fixes)
@@ -6876,7 +6886,8 @@ function callExpr(this: ref TC, e: Call, expected: Type): Type
                     return errorT()
                 var req := request(e, name, cands, explicit, expected, Some(f.name.span))
                 req.receiver := Some(recv)
-                if beside is Some(x) and (this.hidden(x) or not cands.takes(rt)) then
+                let taken := cands.takes(rt) or (if this.env.referred(rt) is Some(r) then cands.takes(r) else false)
+                if beside is Some(x) and (this.hidden(x) or not taken) then
                     req.note := this.notCalled(x)
                 return this.call(req)
         else:
@@ -7384,10 +7395,10 @@ function minInt(a, b: Integer): Integer
     if a < b then return a
     return b
 
-{ A match's rank: exact before injected before odd literal types, and then the least
-  general. }
+{ A match's rank: one for what is before the dot itself before one for what it refers to,
+  then exact before injected before odd literal types, and then the least general. }
 function rank(this: Match): Integer
-    return this.tier * 3 + this.sig.generality()
+    return (if this.through then 9 else 0) + this.tier * 3 + this.sig.generality()
 
 function call(this: ref TC, req: CallReq): Type
     var args: List[CArg] := []
@@ -7438,7 +7449,9 @@ function call(this: ref TC, req: CallReq): Type
         for f in fails do
             if f.bound then
                 bound.add(f)
-        let iterating := this.withIter(req.cands, mr)
+        var iterating := this.withIter(req.cands, mr)
+        if iterating.length() = 0 then
+            iterating := this.withDot(req, mr)
         let advice := if iterating.length() > 0 then "{req.note}; {iterating[0].description}" else req.note
         if fails.length() = 1 then
             this.fail(
@@ -7518,7 +7531,8 @@ function withIter(this: ref TC, cands: List[Cand], r: MatchReq): List[Fix]
         for i := 0 to r.args.length() - 1 do
             let a := r.args[i]
             if a.ty.known() and not a.ty.hasError() and this.wantsIterator(c.sig, a, i) then
-                if this.looped(a.ty) is Some(x) and x.made is Some(m) then
+                let over := if a.receiver then this.env.referred(a.ty).getOr(a.ty) else a.ty
+                if this.looped(over) is Some(x) and x.made is Some(m) then
                     let given := a.expr.beforeDot(this.text(a.expr.exprSpan()))
                     edits.add(Edit(span: a.expr.exprSpan(), text: "{given}.iter()"))
                     { An argument of several lines isn't repeated in the message. }
@@ -7528,6 +7542,21 @@ function withIter(this: ref TC, cands: List[Cand], r: MatchReq): List[Fix]
                     changed.args[i].flex := noType()
         if edits.length() > 0 and this.matchCand(c, changed) is Match(_) then
             return [Fix(description: "write {calls.join(separator: " and ")}", edits: edits)]
+    return []
+
+{ For a call `up(r)` that no candidate takes: if a routine of `this` would take what the
+  `ref` `r` refers to, the fix that writes it `r.up()` (SPEC §6.6). }
+function withDot(this: ref TC, req: CallReq, r: MatchReq): List[Fix]
+    if req.receiver is Some(_) or not (req.e.callee is Name(_)) or r.explicit is Some(_) or r.args.length() = 0 then
+        return []
+    if req.e.args.length() <> r.args.length() or r.args[0].name is Some(_) or this.env.referred(r.args[0].ty) is None then
+        return []
+    if this.calledField(r.args[0].ty, req.name) is Some(_) then return []
+    r.args[0].receiver := true
+    r.args[0].isVar := false
+    if req.cands.any(c => this.matchCand(c, r) is Match(_)) then
+        let dotted := this.dotForm(req.e, req.name, r.args[0].expr)
+        return [Fix(description: "write '{dotted.first}'", edits: dotted.second)]
     return []
 
 { Whether `g` takes argument `a`, the `i`th, for a type parameter that an `Iterator` is
@@ -7565,10 +7594,46 @@ function anyError(this: List[CArg]): Boolean
         if a.ty.known() and a.ty.hasError() then return true
     return false
 
+{ Matches the arguments against a candidate, as they are, or else with what the `ref`
+  before the dot refers to (SPEC §6.6). }
+function matchCand(this: ref TC, c: Cand, r: MatchReq): MatchResult
+    let found := this.matchGiven(c, r)
+    if found is Fail(f) and r.args.length() > 0 and r.args[0].receiver and c.takesThis() then
+        if this.env.referred(r.args[0].ty) is Some(t) then
+            let refSpan := r.args[0].span
+            r.args[0].expr := this.derefOf(r.args[0].expr, t)
+            r.args[0].ty := t
+            case this.matchGiven(c, r) of
+                Match(m):
+                    var through := m
+                    through.through := true
+                    return through
+                Fail(g):
+                    { The one that says more: that the routine is for another type, or that
+                      a bound isn't met, says the least. }
+                    if g.vague(refSpan) < f.vague(refSpan) then return g
+    return found
+
+{ How little the error of an argument tells, for choosing between two: 2 if it is about the
+  one at `first`, what is before the dot, 1 if about a bound. }
+function vague(this: Fail, first: Span): Integer
+    if this.code = "E0300" and this.span = first then return 2
+    return if this.code = "E0700" then 1 else 0
+
+{ `deref(e)` of type `t`, with what is before a dot, `e`, as its place in the source. }
+function derefOf(this: ref TC, e: Expr, t: Type): Expr
+    let id := -1 - e.exprId()  { its own, as those of the source are positive }
+    this.types[id] := t
+    return Deref(span: e.exprSpan(), id: id, target: e)
+
+{ Whether the routine of `this` is called with the dot, as `takesThis` says. }
+function takesThis(this: Cand): Boolean
+    return if this.sig.sym is Some(s) then s.takesThis() else false
+
 { Matches the arguments against a candidate. With an expected type, type parameters
   are first inferred from it, so that a variant argument is injected (`Ok(Circle(...))`
   as a `Result[Shape, E]`); if that fails, from the arguments alone. }
-function matchCand(this: ref TC, c: Cand, r: MatchReq): MatchResult
+function matchGiven(this: ref TC, c: Cand, r: MatchReq): MatchResult
     if r.explicit is None and r.expected.known() and not r.expected.hasError() then
         let m := this.matchWith(c, r, true)
         if m is Match(_) then return m
@@ -8372,9 +8437,41 @@ procedure callForm(this: ref TC, e: Call, m: Match)
     if first.flex.known() or first.name is Some(_) or this.calledField(first.ty, sym.name) is Some(_) then
         return
     if e.callee is FieldAccess(_) and this.alsoElsewhere(sym, first.ty) then return
-    let before := first.expr.beforeDot(target)
+    let dotted := this.dotForm(e, sym.name, this.withoutDeref(e, m))
+    this.warn(
+        e.span,
+        "W0809",
+        "'{sym.name}' takes 'this', so it is called with the dot: '{dotted.first}'",
+        fixes: [Fix(description: "write '{dotted.first}'", edits: dotted.second)],
+    )
+
+{ What goes before the dot of the plain call `e`, for which `m` was chosen: its first argument,
+  or `r` of `deref(r)` if the dot finds the same routine for that. }
+function withoutDeref(this: ref TC, e: Call, m: Match): Expr
+    let first := m.slots[0].value()
+    if first.expr.unparen() is Deref(d) then
+        let have := this.types.getOr(d.target.exprId(), default: noType())
+        if this.env.referred(have) is Some(_) then
+            var args := concat(for sl in m.slots do if sl is Some(a) then a, m.extra)
+            args[0].expr := d.target
+            args[0].ty := have
+            args[0].receiver := true
+            args[0].isVar := false
+            let name := m.sig.sym.value().name
+            let req := request(e, name, this.dotCandidates(name), None, noType(), None)
+            let mr := MatchReq(args: args, explicit: None, expected: noType(), span: e.span)
+            if this.calledField(have, name) is None and this.sameCall(req, m, mr, []) then
+                return d.target
+    return first.expr
+
+{ The call `e` of `name` with its first argument, `first`, before a dot, for a message, and
+  the edits that write it so. }
+function dotForm(this: ref TC, e: Call, name: String, first: Expr): Pair[String, List[Edit]]
+    let callee := e.callee.exprSpan()
+    let nameSpan := if e.callee is FieldAccess(f) then f.name.span else callee
+    let given := for x in e.args do x.span
+    let before := first.beforeDot(this.text(first.exprSpan()))
     let others := for i := 1 to given.length() - 1 do this.text(given[i])
-    let shown := "{before}.{sym.name}({others.join(separator: ", ")})".shortened()
     { With one argument, a comma and the end of a line after it go too. }
     let after := e.span.exprEnd()
     var gone := given[0]
@@ -8382,17 +8479,9 @@ procedure callForm(this: ref TC, e: Call, m: Match)
         gone := upTo(given[0], given[1])
     else if this.src.sub(given[0].end, end: after.start).find(part: "\{") is None then
         gone := upTo(given[0], after)
-    this.warn(
-        e.span,
-        "W0809",
-        "'{sym.name}' takes 'this', so it is called with the dot: '{shown}'",
-        fixes: [Fix(
-            description: "write '{shown}'",
-            edits: [
-                Edit(span: upTo(callee, nameSpan), text: "{before}."),
-                Edit(span: gone, text: ""),
-            ],
-        )],
+    return Pair(
+        first: "{before}.{name}({others.join(separator: ", ")})".shortened(),
+        second: [Edit(span: upTo(callee, nameSpan), text: "{before}."), Edit(span: gone, text: "")],
     )
 
 { ------------------------------------------------ an `iter` that isn't needed }
@@ -8408,6 +8497,7 @@ procedure givenIters(this: ref TC, req: CallReq, m: Match, r: MatchReq)
         let a := r.args[j]
         if a.isVar or a.flex.known() then continue
         if this.iterCall(a.expr) is Some(x) and this.asksIterable(m, a) is Some(c) then
+            if x.through and not a.receiver then continue
             { A field that holds a function goes before a routine. }
             if a.receiver and this.calledField(x.ty, req.name) is Some(_) then continue
             if this.sourceArg(a, x) is Some(given) then
@@ -8480,6 +8570,7 @@ procedure loopedIter(this: ref TC, s: ForIn, t: Type)
     let found := if this.c.isAsked(this.home) then this.iterCall(s.iterable) else None
     if found is None then return
     let x := found.value()
+    if x.through then return
     { The compiler itself goes over these, and not by an `iter` that the program has. }
     let direct := x.ty = stringT() or x.ty.isBuiltin("List") or x.ty.isBuiltin("Array")
     if direct and x.iter.unitName <> "System" then return
@@ -8505,7 +8596,11 @@ function iterCall(this: ref TC, e: Expr): Option[IterCall]
         let plain := a.name is None and (literal or not sym.takesThis())
         if not (a.receiver or plain) or not a.ty.known() or a.ty.hasError() then
             return None
-        let found := Some(IterCall(call: c, source: a.expr, ty: a.ty, iter: sym))
+        var call := IterCall(call: c, source: a.expr, ty: a.ty, iter: sym, through: m.through)
+        if m.through and a.expr is Deref(d) then
+            call.source := d.target
+            call.ty := RefT(target: a.ty)
+        let found := Some(call)
         if this.boundIterator(a.ty) is Some(it) and it <> a.ty then
             let asked := if this.env.owner.get(sym.id) is Some(o) then this.env.isSys(o, "Iterable") else false
             return if asked and m.result.subst(m.pre).subst(m.s) = it then found else None
@@ -8718,7 +8813,9 @@ procedure placesRead(this: ref TC, e: Expr, var out: List[Expr])
             let args := this.calls.passed(c)
             if c.callee is FieldAccess(f) and this.calls.get(c.id) is Some(m) and m.sig.kind = "routine" then
                 if args.length() = c.args.length() and this.staticOwner(f.target) is None then
-                    this.placesRead(f.target, var out)  { the whole of what is before the dot }
+                    { The whole of what is before the dot, or of what it refers to. }
+                    let first := if m.through then this.derefOf(f.target, m.slots[0].value().ty) else f.target
+                    this.placesRead(first, var out)
             else
                 this.placesRead(c.callee, var out)
             for a in args do

@@ -1033,6 +1033,8 @@ Decided with the user, 2026-12-19: `try saved` is a statement, where `try` leave
 use (a `Result[Done, E]`). With something left, such as an `Integer`, it stays an error, which
 says so.
 
+## Closed
+
 ### #327 A routine after the dot goes through a `ref`, as a field does
 
 language · decided with the user, 2026-12-19
@@ -1057,8 +1059,7 @@ a `let`. The rule for authors, in SPEC §2.5 and docs/writing-pasthon.md: `this:
 and bounds that a `ref T` then satisfies or not, what `new` and `=` on a `ref` mean for it,
 resource records (which exist only behind `ref`), and changing `r`'s value while a routine
 works on it through another reference.
-
-## Closed
+Done 2026-12-19: after the dot, a `ref T` also finds the routines of `this: T` and `var this: T` (SPEC §6.6), after those that take the `ref` itself; through one `ref`, as a field does, and not for a resource record or a `Weak`. `r.up()` is `deref(r).up()`, with the rules of §6.3 for it: the routine works on what it got and that is put back, but in place where nothing can tell the difference, so that it costs no more than a routine of `this: ref T`. `up(r)` (`E0300`) has `r.up()` as its fix. Found with it: an assignment released the old value before it stored the new one, so a destroy hook that changed the same place released it again (`P0014`).
 
 ### #325 `var` parameters in function types and lambdas
 

@@ -454,6 +454,10 @@ type
         supportedCache: Map[String, Boolean]
         { Type keys -> whether the record is `transparent`. }
         transparentCache: Map[String, Boolean]
+        { Routines' `instKey`s -> whether they keep to their parameters (`keepsApart`). }
+        apartCache: Map[String, Boolean]
+        { Type keys -> what a value of the type `holds`. }
+        holdsCache: Map[String, Set[String]]
         { The records `transparent` is deciding, outermost first, and the position in it
           of the outermost one reached again through its own fields (-1 for none). }
         deciding: List[String]
@@ -1674,6 +1678,8 @@ export function build(
         descs: [:],
         supportedCache: [:],
         transparentCache: [:],
+        apartCache: [:],
+        holdsCache: [:],
         deciding: [],
         loopFrom: -1,
         isSubjects: [:],
@@ -3401,7 +3407,7 @@ function intoCall(this: ref Em, c: Call, d: Into): Boolean
                     if j <> i and m.params[j].isVar and m.slots[j] is Some(_) then
                         others.add(m.slots[j].slotExpr())
                 { A place that the callee can't reach otherwise stays where it is. }
-                if not this.movable(place, others, types) then return false
+                if not this.movable(place, others, types, m) then return false
             else if not this.hasSlot(this.refSym(place.calleeSpan())) then
                 return false
     for i := 0 to m.params.length() - 1 do
@@ -5026,6 +5032,10 @@ procedure boxValue(this: ref Em, e: Expr)
     var rooted := false
     if e.exprId() in this.f.held then
         rooted := true
+    else if this.isPath(e, throughRefs: true) then
+        this.pathLoad(e)
+        this.a.addImm(Rax, value: Value)
+        return
     else if e.placeRoot(throughDeref: true) is Name(n) then
         rooted := this.hasSlot(this.refSym(n.span))
     this.expr(e)
@@ -5099,19 +5109,20 @@ procedure cplace(this: ref Em, e0: Expr)
     this.unique()
     a.addImm(Rax, value: Fields)
 
-{ Stores the owned value rcx of type `t` at address rax of `place`, releasing what it
-  replaces. }
+{ Stores the owned value rcx of type `t` at address rax of `place`, and then releases what it
+  replaced: a destroy hook that runs then finds the new value there. }
 procedure storeAt(this: ref Em, place: Expr, t: Type)
     if this.isCPlace(place) then
         this.storeC(t, place.exprSpan())
         return
     if this.managed(t) then
         this.a.load(Rdi, Rax)
-        this.release(Rdi)
     if place.unparen() is Index(_) then  { an element of a list, or a map's value }
         this.storeElem(Rax, src: Rcx, t: t)
     else
         this.a.store(Rax, disp: 0, src: Rcx)
+    if this.managed(t) then
+        this.release(Rdi)
 
 { rax := the value of type `t` at address rax of `place` (owned). }
 procedure loadAt(this: ref Em, place: Expr, t: Type)
@@ -6472,7 +6483,7 @@ function direct(this: ref Em, e: Expr, t: Type): Boolean
         else:
             return false
 
-{ `r` := the value of `e`, of type `t` (`direct`). }
+{ `r` := the value of `e`, of type `t` (`direct`, or a path). }
 procedure loadDirect(this: ref Em, e: Expr, t: Type, r: Integer)
     let a := this.a
     case e.unparen() of
@@ -6488,6 +6499,8 @@ procedure loadDirect(this: ref Em, e: Expr, t: Type, r: Integer)
             if this.isVarParam(sym) then
                 a.load(r, r)
             this.widen(t, reg: r)
+        FieldAccess(_), Deref(_):
+            this.pathLoad(e.unparen(), r)
         else:
             this.unsupported(e.exprSpan(), "loading this operand")
 
@@ -6824,7 +6837,7 @@ function counted(this: ref Em, c: Call): Option[Expr]
     return None
 
 { Whether `toReg` can load the value of `e`, or the block it is, without a retain: a
-  variable, or a field or an element of such a value. }
+  variable, or a field or an element of such a value, or what it refers to. }
 function readable(this: ref Em, e0: Expr, var left: Integer): Boolean
     let e := e0.unparen()
     dec(var left)
@@ -6841,6 +6854,8 @@ function readable(this: ref Em, e0: Expr, var left: Integer): Boolean
             if this.kind(t) <> "record" or this.isCRecord(t) then return false
             if this.partOf(x.target) is Some(_) then return false
             return this.readable(x.target, var left)
+        Deref(x):
+            return this.typeOfExpr(x.target).isRef() and this.readable(x.target, var left)
         Index(ix):
             if ix.items.length() <> 1 or not this.typeOfExpr(ix.target).isList() or this.opCall(e) is Some(_) then
                 return false
@@ -7103,6 +7118,9 @@ procedure readTo(this: ref Em, e0: Expr, dst: Integer, free: List[Integer])
                 t := t.unboxed()
             if not this.transparent(t) then
                 a.load(dst, dst, disp: Fields + 8 * this.fieldIndex(t, x.name.name))
+        Deref(x):
+            this.readTo(x.target, dst, free)
+            a.load(dst, dst, disp: Value)
         Index(ix):
             let i := ix.items[0].itemExpr()
             let t := this.typeOfExpr(ix.target).arg0()
@@ -7550,6 +7568,7 @@ procedure callRoutine(this: ref Em, c: Call, m: Match, callee: Callee)
     var pushed: List[Integer] := []
     var temps: List[Integer] := []
     let held := this.f.held
+    let types := for p in m.params do this.subT(p.ty.subst(m.s))
     for i := 0 to m.params.length() - 1 do
         let p := m.params[i]
         let slot := m.slots[i]
@@ -7558,14 +7577,20 @@ procedure callRoutine(this: ref Em, c: Call, m: Match, callee: Callee)
             this.valueArg(i, m, file: callee.sym.file, temps: var temps)
             if this.bad then return
             pushed.add(i)
-    let types := for p in m.params do this.subT(p.ty.subst(m.s))
+    { The last place goes from rax to its register. }
+    var last := -1
+    if m.params.length() <= 6 then
+        for i := 0 to m.params.length() - 1 do
+            if m.params[i].isVar and m.slots[i] is Some(_) then
+                last := i
     for i := 0 to m.params.length() - 1 do
         if not m.params[i].isVar or m.slots[i] is None then continue
         this.varPlace(i, m, types, var copies, var temps)
         if this.bad then return
+        if i = last then break
         a.push(Rax)
         pushed.add(i)
-    let words := this.placeArgs(pushed, m)
+    let words := this.placeArgs(pushed, m, inRax: last)
     let target := this.labelOf(c.span, callee.sym, callee.targs, sites: callee.sites)
     if this.bad then return
     if this.isStd(callee.sym.file) and not this.isStd(this.f.file) then
@@ -7582,7 +7607,8 @@ procedure callRoutine(this: ref Em, c: Call, m: Match, callee: Callee)
     this.releaseTemps(temps)
 
 { rax := the address that a callee takes for the `var` argument `i` of the call `m`: that of a
-  whole variable, or of a copy of any other place, which is added to `copies`. `types`: those of
+  whole variable, or of the value in a box that the callee can't reach otherwise, or of a copy
+  of any other place, which is added to `copies`. `types`: those of
   the values that the callee can reach. }
 procedure varPlace(
     this: ref Em,
@@ -7608,7 +7634,9 @@ procedure varPlace(
         if this.bad then return
         this.address(place)
         if this.bad then return
-        if this.movable(place, others, types) then
+        let alone := this.movable(place, others, types, m)
+        if alone and place is Deref(_) then return  { the box has the value for itself }
+        if alone then
             a.mov(Rcx, Rax)  { moved out, so the callee's copy isn't shared }
             a.load(Rax, Rcx)
             a.storeImm(Rcx, disp: 0, value: 0)
@@ -7699,6 +7727,33 @@ procedure valueArg(this: ref Em, i: Integer, m: Match, file: String, var temps: 
         let tmp := this.alloc()
         a.store(Rbp, disp: tmp, src: Rax)
         temps.add(tmp)
+
+{ Whether the value `e`, behind a `ref`, one of the arguments of the call `m`, stays where it is
+  until the call is done, so that it can be borrowed: the call passes no `var`, computes
+  nothing that could change it, and the callee can't reach the box that it is in through an
+  argument (as in `movable`), nor is a function value, which could hold a `ref` to it. }
+function staysPut(this: ref Em, e: Expr, m: Match): Boolean
+    if m.sig.kind = "value" or not this.isPath(e, throughRefs: true) or not this.borrowable(e.pathRoot(), m) then
+        return false
+    for i := 0 to m.params.length() - 1 do
+        if m.params[i].isVar then return false
+        if m.slots[i] is Some(sl) then
+            if not this.isCalm(sl.expr) then return false
+    let types := for p in m.params do this.subT(p.ty.subst(m.s))
+    return not this.reached(types, this.boxesOf(e)) or this.staysApart(m)
+
+{ Whether computing `e` runs no routine: a literal, a variable, a place (`isPath`), or
+  arithmetic on those, of values that aren't counted. }
+function isCalm(this: ref Em, e: Expr): Boolean
+    if e.atomValue() or this.isPath(e.unparen(), throughRefs: true) then return true
+    case e of
+        Paren(x): return this.isCalm(x.inner)
+        Unary(_), Binary(_):
+            if not e.plainValue() or this.opCall(e) is Some(_) then return false
+            for k in e.exprKids() do
+                if not this.isCalm(k) or this.managed(this.typeOfExpr(k)) then return false
+            return true
+        else: return false
 
 { Whether the argument in `this` is a string literal, which is never freed (passed as a
   String, not wrapped). }
@@ -7839,7 +7894,8 @@ procedure gather(this: ref Em, t: Type, parts: List[FieldPart], span: Span)
         a.store(Rax, disp: Fields + 8 * i, src: Rcx)
 
 { Whether `e` is a variable with a slot, or a field of a record that is one: `x`,
-  `x.a.b`. With `throughRefs`, the records may be in `ref` boxes on the way: `x.r.b`.
+  `x.a.b`. With `throughRefs`, the records may be in `ref` boxes on the way, `x.r.b`, or the
+  value in one itself: `deref(x.r)`.
   A path's value can be loaded without retaining the blocks on the way (`pathLoad`). }
 function isPath(this: ref Em, e: Expr, throughRefs: Boolean): Boolean
     case e of
@@ -7856,6 +7912,8 @@ function isPath(this: ref Em, e: Expr, throughRefs: Boolean): Boolean
                 t := t.unboxed()
             if this.kind(t) <> "record" or this.isCRecord(t) then return false
             return this.isPath(x.target, throughRefs: throughRefs)
+        Deref(x):
+            return throughRefs and this.typeOfExpr(x.target).isRef() and this.isPath(x.target, throughRefs: true)
         else:
             return false
 
@@ -7919,6 +7977,8 @@ function pathRoot(this: Expr): Expr
     case this of
         FieldAccess(x):
             return x.target.pathRoot()
+        Deref(x):
+            return x.target.pathRoot()
         else:
             return this
 
@@ -7948,26 +8008,30 @@ procedure wordOf(this: ref Em, e: Expr, disp: Integer)
     this.a.load(Rax, Rax, disp: disp)
     this.drop(1)
 
-{ rax := the value of the path `e` (`isPath`), borrowed: not retained. }
-procedure pathLoad(this: ref Em, e: Expr)
+{ `r` := the value of the path `e` (`isPath`), borrowed: not retained. Changes no other
+  register. }
+procedure pathLoad(this: ref Em, e: Expr, r: Integer := Rax)
     if this.partOf(e) is Some(p) then
         assert p.fields.length() = 0, "a record kept as its fields, used as a whole"
-        this.a.load(Rax, Rbp, disp: p.slot)
+        this.a.load(r, Rbp, disp: p.slot)
         return
     case e of
         Name(n):
             let sym := this.refSym(n.span).value()
-            this.a.load(Rax, Rbp, disp: this.f.slots[sym.id])
+            this.a.load(r, Rbp, disp: this.f.slots[sym.id])
             if this.isVarParam(sym) then
-                this.a.load(Rax, Rax)
+                this.a.load(r, r)
         FieldAccess(x):
-            this.pathLoad(x.target)
+            this.pathLoad(x.target, r)
             var t := this.typeOfExpr(x.target)
             if t.isRef() then
-                this.a.load(Rax, Rax, disp: Value)
+                this.a.load(r, r, disp: Value)
                 t := t.unboxed()
             if not this.transparent(t) then
-                this.a.load(Rax, Rax, disp: Fields + 8 * this.fieldIndex(t, x.name.name))
+                this.a.load(r, r, disp: Fields + 8 * this.fieldIndex(t, x.name.name))
+        Deref(x):
+            this.pathLoad(x.target, r)
+            this.a.load(r, r, disp: Value)
         else:
             this.unsupported(e.exprSpan(), "loading this path")
 
@@ -7984,14 +8048,14 @@ procedure callValue(this: ref Em, c: Call, m: Match)
     var pushed: List[Integer] := []
     var temps: List[Integer] := []
     let held := this.f.held
+    { What a lambda has captured can reach a place too, so its type counts with the others. }
+    let types := for p in m.params do this.subT(p.ty.subst(m.s))
+    let reached := concat(types, [this.typeOfExpr(c.callee)])
     for i := 0 to m.params.length() - 1 do
         if m.params[i].isVar or this.lateArg(i, m) then continue
         this.valueArg(i, m, file: this.f.file, temps: var temps)
         if this.bad then return
         pushed.add(i)
-    { What a lambda has captured can reach a place too, so its type counts with the others. }
-    let types := for p in m.params do this.subT(p.ty.subst(m.s))
-    let reached := concat(types, [this.typeOfExpr(c.callee)])
     for i := 0 to m.params.length() - 1 do
         if not m.params[i].isVar then continue
         this.varPlace(i, m, reached, var copies, var temps)
@@ -8013,7 +8077,8 @@ procedure callValue(this: ref Em, c: Call, m: Match)
 
 { Whether value argument `i` of the call `m` isn't pushed but loaded straight into its
   register just before the call (by `placeArgs`), as nothing in the call can change it:
-  a borrowable variable or a `direct` literal, in a call with at most six parameters. }
+  a borrowable variable, a counted value behind a `ref` that `staysPut`, or a `direct`
+  literal, in a call with at most six parameters. }
 function lateArg(this: ref Em, i: Integer, m: Match): Boolean
     if m.params.length() > 6 or m.params[i].isVar or m.slots[i] is None then
         return false
@@ -8022,17 +8087,22 @@ function lateArg(this: ref Em, i: Integer, m: Match): Boolean
     case e of
         Name(_):
             return this.typeOfExpr(e) = t and this.borrowable(e, m)
+        FieldAccess(_), Deref(_):
+            return this.managed(t) and this.typeOfExpr(e) = t and this.staysPut(e, m)
         else:
             return this.direct(e, t)
 
 { Moves the pushed arguments, the parameter indexes `pushed` in push order, to where
   the callee takes them: the first six into registers, the others pushed again with the
-  seventh on top; then loads the `lateArg` ones of the call `m`. Returns the words left
-  on the stack, to drop after the call. }
-function placeArgs(this: ref Em, pushed: List[Integer], m: Match): Integer
+  seventh on top; then loads the `lateArg` ones of the call `m`. Argument `inRax`, unless -1,
+  of a call with at most six, is in rax instead. Returns the words left on the stack, to drop
+  after the call. }
+function placeArgs(this: ref Em, pushed: List[Integer], m: Match, inRax: Integer := -1): Integer
     let a := this.a
     let n := pushed.length()
     if n <= 6 then
+        if inRax >= 0 then
+            a.mov(argReg(inRax), Rax)
         for k := n - 1 downto 0 do
             a.pop(argReg(pushed[k]))
         for i := 0 to m.params.length() - 1 do
@@ -8078,6 +8148,8 @@ function boxesOf(this: ref Em, e: Expr): Set[String]
                 r := x.target.unparen()
             Index(x):
                 r := x.target.unparen()
+            Deref(x):
+                r := x.target.unparen()
             else:
                 going := false
         if going then
@@ -8085,38 +8157,154 @@ function boxesOf(this: ref Em, e: Expr): Set[String]
                 boxes.add(b.key())
     return boxes
 
-{ Whether a value of type `t` can hold a `ref` or `Weak` to one of the types `boxes`.
-  `seen`: the types already visited. A function value may: a lambda holds what it
-  captures, which its type doesn't tell. }
-function reaches(
-    this: ref Em,
-    t: Type,
-    boxes: Set[String],
-    var seen: Set[String],
-): Boolean
+{ The keys of the types that a value of type `t` can hold a `ref` or `Weak` to, and "*" if
+  it can hold a function value: a lambda holds what it captures, which its type doesn't
+  tell. }
+function holds(this: ref Em, t: Type): Set[String]
     let k := t.key()
-    if k in seen then return false
-    seen.add(k)
+    if this.holdsCache.get(k) is Some(known) then return known
+    var found: Set[String] := []
+    var seen: Set[String] := []
+    this.addHeld(t, var found, var seen)
+    this.holdsCache[k] := found
+    return found
+
+{ Adds what `holds` gives for `t` to `found`. `seen`: the types already visited. }
+procedure addHeld(this: ref Em, t: Type, var found, seen: Set[String])
+    if t.key() in seen then return
+    seen.add(t.key())
     case t of
         RefT(r):
-            return r.key() in boxes or this.reaches(r, boxes, seen: var seen)
+            found.add(r.key())
+            this.addHeld(r, var found, var seen)
+            return
         BuiltinT(b):
-            if t.isWeak() and b.args[0].key() in boxes then return true
-            if t.isPointer() then return false
-            for u in b.args do
-                if this.reaches(u, boxes, seen: var seen) then return true
-            return false
+            if t.isWeak() then
+                found.add(b.args[0].key())
+            if not t.isPointer() then
+                for u in b.args do
+                    this.addHeld(u, var found, var seen)
+            return
         FuncT(_):
-            return true
+            found.add("*")
+            return
         else:
             pass
     let kd := this.kind(t)
     if kd = "record" then
         for f in this.fields(t) do
-            if this.reaches(f.ty, boxes, seen: var seen) then return true
+            this.addHeld(f.ty, var found, var seen)
     else if kd = "union" then
         for u in this.env.variants(t) do
-            if this.reaches(u, boxes, seen: var seen) then return true
+            this.addHeld(u, var found, var seen)
+
+{ Whether a value of one of the `types` can hold a `ref` or `Weak` to one of the types `boxes`. }
+function reached(this: ref Em, types: List[Type], boxes: Set[String]): Boolean
+    for t in types do
+        let held := this.holds(t)
+        if "*" in held then return true
+        for b in boxes do
+            if b in held then return true
+    return false
+
+{ Whether the routine that `m` calls, if that is known, `keepsApart`. }
+function staysApart(this: ref Em, m: Match): Boolean
+    if m.sig.kind = "routine" and m.sig.sym is Some(sym) and sym.isRoutineNode() then
+        return this.keepsApart(this.instance(sym, m.sig.tparams, m.s))
+    return false
+
+{ Whether `callee` only works on its parameters and variables themselves: it reads and changes
+  nothing that a `ref` refers to, and neither does what it calls, or a destroy hook of what it
+  lets go. Then it makes no difference to it whether it gets a place in a box or a copy. }
+function keepsApart(this: ref Em, callee: Callee): Boolean
+    let k := callee.sym.instKey(callee.targs, Giving.Whole)
+    if this.apartCache.get(k) is Some(known) then return known
+    this.apartCache[k] := false  { for one that calls itself }
+    if callee.sym.node is Routine(node) then
+        let outer := this.f
+        this.f := this.viewOf(callee)
+        var apart := this.blockApart(node.body)
+        for e in concat(node.pre, node.body.bodyExprs()) do
+            apart := apart and this.exprApart(e)
+        this.f := outer
+        this.apartCache[k] := apart and not this.bad
+    return this.apartCache[k]
+
+{ Whether the statements of `b` are of the kinds that `keepsApart` knows. Their expressions
+  are looked at apart from them. }
+function blockApart(this: ref Em, b: Block): Boolean
+    for s in b.stmts do
+        let apart := case s of
+            VarDecl(_), Discard(_), ExprStmt(_), Break(_), Continue(_), Pass(_), Return(_), Assert(_): true
+            Assign(x): not this.hasHook(this.typeOfExpr(x.target))
+            If(x): not x.branches.any(br => not this.blockApart(br.body)) and (if x.elseBody is Some(eb) then this.blockApart(eb) else true)
+            While(x): this.blockApart(x.body)
+            Repeat(x): this.blockApart(x.body)
+            ForRange(x): this.blockApart(x.body)
+            ForIn(x): this.typeOfExpr(x.iterable).isList() and this.blockApart(x.body)
+            else: false
+        if not apart then return false
+    return true
+
+{ Whether computing `e`, or changing the place that it is, is what `keepsApart` allows. }
+function exprApart(this: ref Em, e: Expr): Boolean
+    case e of
+        IntLit(_), RealLit(_), CharLit(_), BoolLit(_), StringLit(_), Name(_):
+            return true
+        Paren(_), IfExpr(_), IsExpr(_), ListLit(_):
+            pass
+        Unary(_):
+            if this.opCall(e) is Some(_) then return false
+        Binary(x):
+            { `=` of records may call an `equals`. }
+            let t := this.typeOfExpr(x.left)
+            if this.opCall(e) is Some(_) or (this.managed(t) and t <> stringT()) then return false
+        FieldAccess(x):
+            let t := this.typeOfExpr(x.target)
+            if this.kind(t) <> "record" or this.isCRecord(t) then return false
+        Index(x):
+            if not this.typeOfExpr(x.target).isList() or this.opCall(e) is Some(_) then return false
+        Call(c):
+            if this.callOf(c) is Some(m) then
+                if not this.callApart(m) then return false
+                for sl in m.slots do
+                    if sl is Some(a) and not this.exprApart(a.expr) then return false
+                return true
+            return this.converted(c) and this.exprApart(c.args[0].value)
+        else:
+            return false
+    for k in e.exprKids() do
+        if not this.exprApart(k) then return false
+    return true
+
+{ Whether the routine that `m` calls is one that `keepsApart` allows, or it makes a record. }
+function callApart(this: ref Em, m: Match): Boolean
+    if m.sig.kind = "record" then return true
+    if m.sig.kind = "routine" and m.sig.sym is Some(sym) then
+        if sym.unitName = "System" and sym.isExtern then
+            return sym.name in ["inc", "dec", "length"]
+        if sym.unitName = "System" and (sym.name = "add" or sym.name = "append") then
+            if m.slots[0] is Some(a) and this.typeOfExpr(a.expr).isList() then return true
+        return this.staysApart(m)
+    return false
+
+{ Whether letting go of a value of type `t` may run a destroy hook, or lose a lambda, whose
+  type doesn't tell what it holds. }
+function hasHook(this: ref Em, t: Type): Boolean
+    var seen: Set[String] := []
+    return this.findHook(t, var seen)
+
+{ `hasHook`, with the types already visited in `seen`. }
+function findHook(this: ref Em, t: Type, var seen: Set[String]): Boolean
+    if t.key() in seen then return false
+    seen.add(t.key())
+    if this.env.isResource(t) or t.isFunc() then return true
+    let inside := case t of
+        RefT(r): [r]
+        BuiltinT(b): if t.isWeak() then [] else b.args
+        else: if this.kind(t) = "record" then this.fieldTypes(t) else this.env.variants(t)
+    for u in inside do
+        if this.findHook(u, var seen) then return true
     return false
 
 { Whether a `var` argument that isn't a whole variable can be moved out of its place for
@@ -8124,19 +8312,18 @@ function reaches(
   and the callee's changes would copy it again; when no other `var` place `others` of the
   call uses its variable but as its root, so none of them sees it empty; and when the
   callee can't reach a box the place is in. Without mutable globals, it can only do that through an
-  argument, so through a value of one of the parameter types `types`. }
-function movable(this: ref Em, place: Expr, others: List[Expr], types: List[Type]): Boolean
+  argument, so through a value of one of the parameter types `types`, unless it is one that
+  follows no `ref` (`keepsApart`). `m`: the call. }
+function movable(this: ref Em, place: Expr, others: List[Expr], types: List[Type], m: Match): Boolean
     if not this.managed(this.typeOfExpr(place)) or this.isCPlace(place) then
         return false
     var sym: Option[ref Symbol] := None
-    if place.placeRoot(throughDeref: false) is Name(n) then
+    if place.placeRoot(throughDeref: true) is Name(n) then
         sym := this.refSym(n.span)
     if sym is None then return false
     let boxes := this.boxesOf(place)
     if boxes.length() > 0 then
-        var seen: Set[String] := []
-        for t in types do
-            if this.reaches(t, boxes, seen: var seen) then return false
+        if this.reached(types, boxes) and not this.staysApart(m) then return false
     let id := sym.value().id
     if this.countUses(place, id) <> 1 then return false
     { Another place of the variable may be passed too: `put2(var q.a, var q.b)`. They are

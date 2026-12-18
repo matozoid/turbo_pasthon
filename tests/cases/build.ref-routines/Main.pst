@@ -1,0 +1,228 @@
+program Main
+
+uses IO, Strings, There
+
+{ After the dot, a `ref` also finds the routines for what it refers to (SPEC §6.6). }
+
+type
+    Counter = record
+        n: Integer
+        name: String
+    Holder = record
+        c: Option[ref Counter]
+        items: List[Integer]
+    Node = record
+        n: Integer
+        next: Option[ref Node]
+    Countable = trait
+        procedure up(var this)
+        function total(this): Integer
+    Stack[T] = record
+        items: List[T]
+    Keeper = record
+        n: Integer
+        file: Option[ref File]
+    File = resource record
+        keeper: Weak[Keeper]
+    Shape = Counter | Node
+
+procedure destroy(var this: File)
+    if this.keeper.get() is Some(k) then
+        deref(k) := Keeper(n: 50, file: None)
+    writeln("file gone")
+
+procedure up(var this: Counter)
+    inc(var this.n)
+
+procedure by(var this: Counter, k: Integer)
+    this.n := this.n + k
+
+function total(this: Counter): Integer
+    return this.n
+
+function bumped(var this: Counter): Integer
+    this.up()
+    return this.n
+
+{ A routine for the `ref` itself goes before one for what it refers to. }
+procedure which(this: Counter)
+    writeln("a Counter")
+
+procedure which(this: ref Counter)
+    writeln("a ref")
+
+function kind[T](this: ref T): String
+    return "a ref to anything"
+
+function kind(this: Counter): String
+    return "a Counter"
+
+{ The arguments choose too. }
+procedure put(this: ref Counter, s: String)
+    this.name := s
+
+procedure put(var this: Counter, n: Integer)
+    this.n := n
+
+procedure push[T](var this: Stack[T], x: T)
+    this.items.add(x)
+
+function pop[T](var this: Stack[T]): Option[T]
+    if this.items.length() = 0 then return None
+    let x := this.items[this.items.length() - 1]
+    this.items.removeLast()
+    return Some(x)
+
+procedure twice[C: Countable](var this: C)
+    this.up()
+    this.up()
+
+function doubled[C: Countable](this: C): Integer
+    return this.total() * 2
+
+procedure throughBound[C: Countable](r: ref C)
+    r.up()
+    writeln("through a bound {r.total()}")
+
+{ Drops what may be the last other reference to what it works on. }
+procedure leave(var this: Counter, h: ref Holder)
+    h.c := None
+    this.n := this.n + 10
+    writeln("left {this.n} {this.name}")
+
+function read(this: Counter, h: ref Holder): String
+    h.c := None
+    return "read {this.n} {this.name}"
+
+{ `this` is the value from before the change, and put back after the call. }
+procedure shadow(var this: Node, other: ref Node)
+    inc(var this.n)
+    other.n := 100
+    writeln("other {other.n} this {this.n}")
+
+function before(this: Node, other: ref Node): Integer
+    other.n := 7
+    return this.n
+
+procedure link(var this: Node, n: ref Node)
+    this.next := Some(n)
+    this.n := this.n + 1
+
+procedure follow(var this: Node)
+    this.n := 5
+    if this.next is Some(m) then
+        writeln("follow {m.n}")
+
+procedure close(var this: Keeper)
+    this.file := None
+    this.n := this.n + 1
+
+procedure fill(var this: List[Integer])
+    for i := 1 to 3 do this.add(i)
+
+procedure swapWith(var this: Counter, var other: Counter)
+    let t := this
+    this := other
+    other := t
+
+function changed(this: Counter): Integer
+    this.n := this.n * 10
+    return this.n
+
+function asShape(this: Shape): Integer
+    return case this of
+        Counter(c): c.n
+        Node(n): n.n
+
+function find(r: ref Counter, ok: Boolean): Option[ref Counter]
+    return if ok then Some(r) else None
+
+function tried(r: ref Counter, ok: Boolean): Option[Integer]
+    return Some((try find(r, ok)).total())
+
+function made(name: String): ref Counter
+    writeln("made {name}")
+    return new(Counter(n: 1, name: name))
+
+let r := new(Counter(n: 1, name: "{"a"}b"))
+r.up()
+r.by(5)
+r.by(k: r.bumped())
+writeln("{r.n} {r.total()} {r.kind()}")
+r.which()
+deref(r).which()
+r.put("name")
+r.put(3)
+writeln("{r.name} {r.n}")
+made("x").up()
+writeln(made("y").total())
+writeln("{tried(r, true)} {tried(r, false)}")
+
+{ A `var` argument beside it, a changed parameter, a union. }
+var v := Counter(n: 77, name: "v")
+r.swapWith(var v)
+writeln("{r.n} {v.n} {r.changed()} {r.n} {r.asShape()}")
+
+{ Where a ref can be. }
+let rs := [r, new(Counter(n: 10, name: "z"))]
+for c in rs do c.up()
+rs[1].up()
+writeln(for c in rs do c.total())
+let add: procedure(ref Counter) := c => c.by(100)
+add(r)
+writeln(r.total())
+
+{ Generic routines, bounds, and collections of System. }
+let s := new(Stack[String](items: []))
+s.push("one")
+s.push("{"two"}!")
+while s.pop() is Some(x) do writeln(x)
+r.twice()
+writeln(r.doubled())
+throughBound(r)
+let xs := new([3, 1, 2])
+xs.add(9)
+xs.sort()
+xs.fill()
+writeln("{xs.length()} {deref(xs)} {xs.any(x => x > 8)} {xs.first()}")
+for x in xs.iter() do write("{x} ")
+writeln("")
+let it := new([1, 2, 3].iter())
+_ := it.next()
+writeln(it.next())
+let m := new(["a": 1])
+m.remove("a")
+writeln(m.length())
+writeln(new("  hi ").trim().toUpperCase())
+
+{ Another unit, with a contract. }
+let t := new(Tally(n: 1))
+t.count()
+t.count(by: 4)
+writeln(t.shown())
+
+{ What the routine works on stays alive. }
+let h := new(Holder(c: Some(new(Counter(n: 1, name: "{"last"} one"))), items: [1]))
+h.c.value().leave(h)
+h.c := Some(new(Counter(n: 2, name: "{"next"} one")))
+writeln(h.c.value().read(h))
+h.c := Some(new(Counter(n: 3, name: "{"third"} one")))
+if h.c is Some(c) then c.leave(h)
+h.items.fill()
+writeln(h.items)
+
+{ What another reference changes meanwhile. }
+let n := new(Node(n: 1, next: None))
+n.shadow(n)
+writeln(n.n)
+writeln("{n.before(n)} {n.n}")
+n.link(n)
+n.follow()
+writeln(n.n)
+n.next := None
+
+{ A destroy hook that changes what the routine works on. }
+let k := new(Keeper(n: 1, file: None))
+k.file := Some(new(File(keeper: weak(k))))
+k.close()
+writeln("{k.n} {k.file is None}")

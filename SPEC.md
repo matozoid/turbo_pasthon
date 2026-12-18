@@ -214,6 +214,10 @@ compiler doesn't check:
     `isNan(x)`, `inc(var n)`;
   - what goes to the console, `writeln(s)`, and the memory and C primitives, `new(x)`,
     `deref(r)`, `addr(var x)`.
+- **`this: T`, `var this: T` or `this: ref T`.** A routine that reads its object takes
+  `this: T`, and one that changes it `var this: T`. Both are also called on a `ref T` (§6.6), so
+  a routine takes `this: ref T` only where it needs the reference: to keep it, to pass it on or
+  to compare it. For a resource record there is nothing else (§11.1).
 - **Making a value.** A routine that makes one in another way says what it starts from, as
   `toX` and `ofX` do. Not `newT`: `new` puts a value behind a `ref` (§4.9).
 - **Conversions.** `toX` also takes a text apart: `s.toBytes()`, `s.toLines()`.
@@ -1559,6 +1563,7 @@ writeln(a.value)                { 2: a and b are the same node }
 |---|---|
 | `new(x)` | a reference to a new place that holds `x` |
 | `r.field` | a field of what `r` refers to |
+| `r.up()` | a call of a routine for `ref T`, or else of one for the `T` that `r` refers to (§6.6) |
 | `deref(r)` | a copy of all of it |
 | `deref(r) := x` | puts another value there |
 | `a = b` | whether the two refer to the same place; `deref(a) = deref(b)` compares what is there |
@@ -1575,7 +1580,12 @@ if w.get() is Some(node) then        { None once the last ref is gone }
 
 **Details**
 
-- A `let` with a reference can't get another one, but what it refers to can be changed.
+- A `let` with a reference can't get another one, but what it refers to can be changed:
+  `r.value := 2`, and `r.up()` with `procedure up(var this: Node)`.
+- Only a field and a routine after the dot are looked for in what a `ref` refers to. Everywhere
+  else a `ref T` isn't a `T`: not as an argument in the parentheses, in a `for`, or where a trait
+  is asked for (§4.10).
+- Both look through one `ref`: for a `ref ref T`, write `deref(r).field` and `deref(r).up()`.
 - `deref` is a keyword, and the only call that can stand on the left of `:=`.
 - The value that a `Weak` refers to is released with the last `ref`, also while weak references
   remain. `=` on two of those is true if they refer to the same place, or both to none.
@@ -1644,6 +1654,8 @@ What has a trait:
   `read(var this, ...)` for `ref File`.
 - The name of the first parameter doesn't count for this, only for how the routine is called
   (§6.6).
+- A `ref T` doesn't meet a trait by the routines for a `T`, although they can be called on it
+  (§6.6). It is the `T` that meets it.
 - A field counts where it can be seen: if it is exported, or in its own unit. That goes for the
   fields of an enum (§4.3) too.
 - A type argument that is only used in a bound, as the `T` of `[T, I: Iterator[T]]`, follows
@@ -2390,7 +2402,10 @@ How a place is passed:
     reach that through an argument: one whose type can hold a `ref` or `Weak` to the type of
     the place, or a function, since a lambda may have captured one. For the same reason the
     place is copied if what is called is a function value itself. There are no other ways to it,
-    as there are no global variables.
+    as there are no global variables. A routine that, with what it calls, uses nothing that a
+    `ref` refers to doesn't reach it either, whatever its arguments can hold.
+- All that a `ref` refers to, `deref(r)`, which is also what `r.up()` passes (§6.6), isn't even
+  moved then: the routine works on it where it is.
 
 Separate places (`E0523`):
 
@@ -2514,6 +2529,18 @@ the call has the dot, and if it isn't, the call hasn't:
 So there is one way to call each. The other way means the same, and gets warning `W0809` with a
 fix.
 
+**Through a `ref`.** After the dot, a `ref` finds the routines for what it refers to as well, as
+it finds the fields of that:
+
+```pascal
+let r := new(Circle(r: 1.0))
+r.grow(0.5)                            { works on the circle that r refers to }
+writeln(r.area())
+```
+
+A routine is first looked for that takes the `ref` itself. Only if there is none does
+`r.grow(0.5)` mean `deref(r).grow(0.5)`.
+
 **When to name it `this`.** Always, unless there is no one object that the routine is about:
 
 - It makes a value, or starts from a name or a text to get something else: `deque()`,
@@ -2555,11 +2582,31 @@ b.onClick(3)                           { calls what the field holds }
 - What is before the dot is a place that can be changed, a variable, or a field or element of
   one (`E0341`, with a fix for a `let`). It is evaluated and passed as a `var` argument is
   (§6.3).
-- Changing what a `ref` refers to needs no `var`, as the reference itself stays as it is. The
-  type `ref` in the declaration shows that the value is shared.
+- Changing what a `ref` refers to needs no `var`, as the reference itself stays as it is: `r` can
+  be a `let` in `r.grow(0.5)`.
 - A routine that changes its `this`, and one that gives a changed copy of it (a function of
   `this: T` that gives a `T`), can't have the same name for one type, as `xs.sort()` wouldn't
   say which of them it is (`E0835`). The one that gives a copy is named `sorted` (§2.5).
+
+Through a `ref`:
+
+- A routine "takes the `ref` itself" if the whole call fits it: the other arguments, and the
+  bounds of its type parameters. So one of `this: ref T` for any `T` and one of any `this: C`
+  go first, the latter unless `C` has a bound that the `ref` doesn't meet and what it refers to
+  does, as with `xs.any(f)` for a `ref List[T]`.
+- What the `ref` refers to is then the argument in everything: for type parameters (a `List[T]`
+  is found for a `ref List[Integer]`), bounds, `requires` and overloads (§6.7). What §6.3 says of
+  `deref(r)` goes for it too, such as `E0523`, `E0524` and `E0525`.
+- It goes for what is before a dot only, and only for a routine with `this`. `up(r)` is an error
+  (`E0300`), with `r.up()` as the fix.
+- A routine of `this: T` has the value from before the call, and keeps it when another reference
+  changes what `r` refers to. One of `var this: T` works on what `r` refers to, and at its end
+  that is what the routine made of `this`: what another reference changed in it meanwhile is lost,
+  as with any `var` argument that isn't a whole variable (§6.3).
+- The value stays alive until the call is done, also if the routine lets the last other reference
+  to it go: `h.c.up()`, where `up` empties `h.c`.
+- It is for one `ref`, as with fields (§4.9). A `Weak` is asked for its `ref` first, and a routine
+  for a resource record takes a `ref` to it (§11.1).
 
 The wrong form:
 
@@ -2593,6 +2640,7 @@ Completion in an editor (§15.4):
 
 - After a dot it offers the fields, and the routines of `this`. Those of `var this` are left
   out where the value can't be changed, as for a `let` or a loop variable.
+- For a `ref` it offers those of what it refers to as well, with `var this` or not.
 
 ### 6.7 Overloading
 
@@ -2623,6 +2671,9 @@ Within each of them, the least general one goes first:
 | generic, and the first parameter can be any type that has its bounds | `sum[J: Iterator[Integer], C: Iterable[J]](this: C)` |
 
 So a type can have a routine of its own beside the general one of `System`.
+
+After the dot of a `ref`, all of this is done for the `ref` itself first, and only if no routine
+fits for what it refers to (§6.6).
 
 **Details**
 
@@ -6504,7 +6555,7 @@ CODE` gives the same line.
 
 | Code | Meaning |
 |---|---|
-| `E0300` | a value of another type than is needed here (§4.7, §9.1); for numbers the message names the conversion |
+| `E0300` | a value of another type than is needed here (§4.7, §9.1); for numbers the message names the conversion; fix: `r.up()` for `up(r)`, if the routine takes what `r` refers to (§6.6) |
 | `E0301` | an empty `[]` or `[:]` where nothing says what is in it: give the variable a type (§2.7) |
 | `E0302` | the arguments don't show what a type parameter is: write it, `f[Integer](x)` (§8) |
 | `E0303` | a type with more or fewer type arguments than it has parameters (§4.12) |
