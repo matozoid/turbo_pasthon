@@ -1032,24 +1032,6 @@ literals such as regular expressions when compiling. And how: an interpreter ove
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
 
-### #275 After the next release: `continue` in a `for` expression goes
-
-language · cleanup · filed 2026-12-18, from #256
-
-Since #256 an `if` without `else` as the value of a `for` expression leaves the item out,
-and the branch `continue`, which did that, has warning W0807 with a fix. v0.12, which
-builds the compiler, needs the `else`. Once a release knows the short form:
-
-- make `continue` there an error like `break` (E0040, with W0807's fix and wording), and
-  take out W0807, E0805 for a `for` expression (an `if` then always has a value; #261 uses
-  the code for other conditionals), `leftOut` in `Typecheck`, the `Continue`s in `Ast.ForExpr`'s loops, and what SPEC §9.4, §16 and §16.8 say of it; the
-  cases check.for-continue, fmt.for_expr, fmt.long-conditionals, ForExpressions.test_errors
-  and ast.parser.Expressions.test_for_expr still use it;
-- the compiler and the standard units it uses may then leave items out in a `for`
-  expression: none did with `else continue`, so nothing has to move (#260's W0806 can
-  rewrite their loops). One test in `System` gave its items an `else` to stay without the
-  warning: `if isEven(x) then x else 0`.
-
 ### #278 After the next release: the compiler and std use branches that leave
 
 language · cleanup · filed 2026-12-18, from #261, #273 and #274
@@ -1335,6 +1317,25 @@ time, the value goes to another element. v0.13 does so too. The indexes (and a `
 way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
+
+### #275 After the next release: `continue` in a `for` expression goes
+
+language · cleanup · filed 2026-12-18, from #256
+
+Since #256 an `if` without `else` as the value of a `for` expression leaves the item out,
+and the branch `continue`, which did that, has warning W0807 with a fix. v0.12, which
+builds the compiler, needs the `else`. Once a release knows the short form:
+
+- make `continue` there an error like `break` (E0040, with W0807's fix and wording), and
+  take out W0807, E0805 for a `for` expression (an `if` then always has a value; #261 uses
+  the code for other conditionals), `leftOut` in `Typecheck`, the `Continue`s in `Ast.ForExpr`'s loops, and what SPEC §9.4, §16 and §16.8 say of it; the
+  cases check.for-continue, fmt.for_expr, fmt.long-conditionals, ForExpressions.test_errors
+  and ast.parser.Expressions.test_for_expr still use it;
+- the compiler and the standard units it uses may then leave items out in a `for`
+  expression: none did with `else continue`, so nothing has to move (#260's W0806 can
+  rewrite their loops). One test in `System` gave its items an `else` to stay without the
+  warning: `if isEven(x) then x else 0`.
+Done 2026-12-18: `continue` in a `for` expression is E0040 with the fix that W0807 had; W0807 and E0805 for a `for` expression are gone.
 
 ### #270 After the next release: the trailing `name "…"` goes
 

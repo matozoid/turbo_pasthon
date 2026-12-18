@@ -63,6 +63,8 @@ type
           several physical lines inside brackets. }
         lexErrorLines: Set[Integer]
         lexErrorRanges: List[Pair[Integer, Integer]]
+        { The decoded source. }
+        src: Text
         { The text of each doc comment on a line without code, by line. }
         docs: Map[Integer, String]
         nextId: Integer
@@ -111,6 +113,7 @@ export function parse(text: String, file: String := "<input>"): ParseResult
         sources: [],
         lexErrorLines: lines,
         lexErrorRanges: ranges,
+        src: lexed.src,
         docs: docs,
         nextId: 0,
     ))
@@ -2250,7 +2253,7 @@ function forExpr(p: ref State): Parsed[ForExpr]
     return Ok(ForExpr(span: span, id: newId(p), loop: loop))
 
 { The body of a `for` expression: a value, or an `if` expression. One that leaves items
-  out, in a branch `continue` or by having no `else`, becomes an `if` statement. }
+  out, by having no `else`, becomes an `if` statement. }
 function forBody(p: ref State): Parsed[Stmt]
     let start := peek(p).span
     if not at(p, TokenKind.KwIf) then
@@ -2272,12 +2275,9 @@ function forBody(p: ref State): Parsed[Stmt]
         add(var items, try forItem(p))
     let span := finish(p, start)
     var values: List[Expr] := []
-    var skips := 0
     for it in items do
         if it is ForValue(v) then
             add(var values, v.value)
-        if it is Continue(_) then
-            skips := skips + 1
     if hasElse and length(values) = length(items) then
         var branches: List[CondExpr] := []
         for i := 0 to length(conds) - 1 do
@@ -2291,15 +2291,15 @@ function forBody(p: ref State): Parsed[Stmt]
             hasElse: true,
         )
         return Ok(ForValue(span: span, value: e))
-    if skips = length(items) then
-        report(p, "E0805", span, message: "a 'for' expression needs a value in some branch")
+    continues(p, conds, items, hasElse: hasElse)
     return Ok(itemIf(span, conds, items, hasElse: hasElse))
 
-{ A branch of a `for` expression's `if`: a value, `continue`, or another `if`. }
+{ A branch of a `for` expression's `if`: a value or another `if`. A `continue` is an
+  `ErrorStmt`, which `continues` reports. }
 function forItem(p: ref State): Parsed[Stmt]
     let tok := peek(p)
     if accept(p, TokenKind.KwContinue) then
-        return Ok(Continue(span: tok.span))
+        return Ok(ErrorStmt(span: tok.span))
     if at(p, TokenKind.KwBreak) then
         return fail(
             p,
@@ -2308,6 +2308,72 @@ function forItem(p: ref State): Parsed[Stmt]
             message: "expected a value, found 'break': a 'for' expression doesn't stop early; loop over 'take(iter(xs), n: ...)', or write a 'for' statement that adds to a list",
         )
     return forBody(p)
+
+{ E0040 for each `continue` in `items`, the branches of the `if` of a `for` expression
+  that was just read: the `if` without it, and so without an `else`, leaves the item out
+  (SPEC §9.4). }
+procedure continues(p: ref State, conds: List[Expr], items: List[Stmt], hasElse: Boolean)
+    let last := length(items) - 1
+    for k := 0 to last do
+        if items[k] is ErrorStmt(c) then
+            var fixes: List[Fix] := []
+            if at(p, TokenKind.KwElse) then
+                pass  { it would then belong to this `if` }
+            else if k = last and hasElse then
+                if not (items[k - 1] is ErrorStmt(_)) then
+                    fixes := withoutElse(p, stmtSpan(items[k - 1]).end, at: c.span)
+            else if k = 0 and last > 0 and not (items[1] is ErrorStmt(_)) then
+                let rest := if length(conds) > 1 then exprSpan(conds[1]) else stmtSpan(items[1])
+                fixes := turnedRound(p, conds[0], at: c.span, rest: rest.start)
+            reportWith(
+                p,
+                "E0040",
+                c.span,
+                message: "expected a value, found 'continue': in a 'for' expression, an 'if' without 'else' leaves the item out",
+                fixes: fixes,
+            )
+
+{ The fix that drops `else continue` after `from`, if nothing else is there; `at` is the
+  `continue`. }
+function withoutElse(p: ref State, from: Integer, at: Span): List[Fix]
+    if trim(sub(p.src, from, end: at.start)) <> "else" then
+        return []
+    return [Fix(
+        description: "drop 'else continue'",
+        edits: [Edit(span: span(p.src, from, end: at.end), text: "")],
+    )]
+
+{ The fix that writes `if cond then continue else e` as `if not cond then e`; `at` is the
+  `continue`, and what comes after `else` starts at `rest`. }
+function turnedRound(p: ref State, cond: Expr, at: Span, rest: Integer): List[Fix]
+    let between := sub(p.src, at.end, end: rest)
+    let word := trim(between)
+    if not startsWith(word, prefix: "else") or find(word, part: "\{") is Some(_) then
+        return []
+    if trim(sub(p.src, exprSpan(cond).end, end: at.start)) <> "then" then
+        return []
+    let shown := written(p, cond)
+    var turned := "not ({shown})"
+    case cond of
+        Unary(u):
+            if u.op = "not" then
+                turned := written(p, u.operand)
+        Name(_), Call(_), FieldAccess(_), Paren(_):
+            turned := "not {shown}"
+        Binary(b):
+            if b.op = "=" or b.op = "<>" then
+                let op := if b.op = "=" then "<>" else "="
+                turned := "{written(p, b.left)} {op} {written(p, b.right)}"
+        else:
+            pass
+    let stop := at.end + find(between, part: "else").value() + byteLength("else")
+    return [Fix(
+        description: "turn the condition round",
+        edits: [Edit(span: span(p.src, exprSpan(cond).start, end: stop), text: "{turned} then")],
+    )]
+
+function written(p: ref State, e: Expr): String
+    return sub(p.src, exprSpan(e).start, end: exprSpan(e).end)
 
 { What adds `e`, the value of a `for` expression: an `if` in parentheses that has no
   `else` leaves items out too. }

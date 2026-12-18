@@ -2620,8 +2620,7 @@ Branches that leave:
 - They stand only in a conditional that is the whole right side of `:=`, `var` or `let`, or
   the whole operand of `return`, also in parentheses or after `try` (§9.2), and in a
   conditional that is itself a branch of such a one. In an operand, an argument, an item, the
-  body of a lambda or the value of a `for` expression they are `E0040` (but see §9.4 for
-  `continue`).
+  body of a lambda or the value of a `for` expression they are `E0040`.
 - Deferred statements run as for the statements (§7.8).
 
 Layout:
@@ -2718,9 +2717,8 @@ Leaving items out:
 - Everywhere else such an `if` gives an `Option` (§9.3), also inside the expression, as an
   argument for example. A list of `Option`s has `else None`.
 - The branches have one type, `T` (`E0802`).
-- A branch `continue` leaves the item out too, `if x > 0 then x else continue`. It says no
-  more than the `if` without it, and gets warning `W0807`, with a fix. At least one branch is
-  a value (`E0805`). `break` and `return` can't be branches here (`E0040`).
+- `continue`, `break` and `return` can't be branches here (`E0040`). For `continue` the error
+  has a fix: the `if` without it leaves the item out.
 
 Layout:
 
@@ -4150,7 +4148,7 @@ lambda      = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" exp
 lambdaParam = IDENT | DISCARD ;
 ifExpr      = "if" expr "then" branch { "else" "if" expr "then" branch } ["else" branch] ;
 branch      = expr | "return" [expr] | "continue" | "break" ;   (* the last three only in a rhs, §9.3 *)
-forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr's branch may be "continue", §9.4 *)
+forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr without "else" leaves items out, §9.4 *)
 forClause   = "for" IDENT ":=" expr ("to" | "downto") expr
             | "for" (IDENT | DISCARD) { "," (IDENT | DISCARD) } "in" expr ;
 isTest      = addExpr "is" ([IDENT "::"] IDENT "(" (IDENT | DISCARD) ")" | [IDENT "::"] IDENT { "." IDENT }) ;  (* level 4 *)
@@ -4298,7 +4296,7 @@ already has a lexical error are not reported.
 | `E0802` | `if` / `case` expression branches of different types |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |
 | `E0804` | `case` expression that isn't the whole right side of `:=`, `var`, `let`, or `return`, or the body of a lambda that is |
-| `E0805` | conditional without a value in any branch: they all leave (§9.3), also as `Err(e)` or `None` after `try` (§9.2), or `continue` in a `for` expression (§9.4) |
+| `E0805` | conditional without a value in any branch: they all leave (§9.3), also as `Err(e)` or `None` after `try` (§9.2) |
 | `E0806` | lambda where no function type is expected |
 | `E0807` | lambda with a different number of parameters than the function type expected |
 | `E0808` | lambda that captures variables passed to C, or set to a C record's field (§10.3) |
@@ -4385,7 +4383,6 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
 | `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
 | `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
-| `W0807` | `continue` in the `if` of a `for` expression, where having no `else` leaves the item out (§9.4), with a fix |
 | `W0808` | `isSome`, `isNone`, `isOk` or `isErr`, or `=` or `<>` with a variant without fields (`o = None`): `is` asks which variant a value holds (§9.1), with a fix |
 | `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another routine of a unit that has such routines called with the dot; with a fix (§6.6) |
 | `W0810` | a dot between a unit and its name, `Net.Address`: `Net::Address` (§3.5), with a fix |
