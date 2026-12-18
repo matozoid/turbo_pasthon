@@ -1056,18 +1056,6 @@ new ones' calls all the same. When the seed is a release that knows the new name
 - declare the new names in `external "pst"`, and take the old declarations and the bodies out;
 - take `isCompilers`, and the old names in `builtin`, out of `Emit`.
 
-### #284 After the next release: the compiler's loops that leave items out
-
-language · cleanup · filed 2026-12-18, from #260
-
-W0806 asks for `let out := for x in xs do if c then x` instead of a loop that adds to an
-empty list under an `if`. v0.12, which builds the compiler, doesn't know an `if` without
-`else` there (#256), so 27 such loops in compiler/ are still statements, and the case
-check.repo leaves their warnings out. Once a release knows the form, apply the fixes of
-`pst check compiler`, and take the filter out of check.repo. `present` in `System`, which
-every program's check sees, skips the removed entries with `continue` to stay without the
-warning; it can be a `for` expression too.
-
 ### #285 After the next release: `isSome`, `isNone`, `isOk` and `isErr` go
 
 language · cleanup · filed 2026-12-18, from #234
@@ -1317,6 +1305,19 @@ time, the value goes to another element. v0.13 does so too. The indexes (and a `
 way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
+
+### #284 After the next release: the compiler's loops that leave items out
+
+language · cleanup · filed 2026-12-18, from #260
+
+W0806 asks for `let out := for x in xs do if c then x` instead of a loop that adds to an
+empty list under an `if`. v0.12, which builds the compiler, doesn't know an `if` without
+`else` there (#256), so 27 such loops in compiler/ are still statements, and the case
+check.repo leaves their warnings out. Once a release knows the form, apply the fixes of
+`pst check compiler`, and take the filter out of check.repo. `present` in `System`, which
+every program's check sees, skips the removed entries with `continue` to stay without the
+warning; it can be a `for` expression too.
+Done 2026-12-18: the fixes are applied in compiler/, `present` in `System` is a `for` expression, and check.repo leaves only W0810 out (#297).
 
 ### #275 After the next release: `continue` in a `for` expression goes
 
