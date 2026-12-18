@@ -866,6 +866,12 @@ a queue's `poll`, a tokenizer's next token. Asked for: `while e is V(v) do`, wit
 names of `and` chains as for `if` (§9.1), bound for the body and `e` evaluated again on
 every turn, as Swift's and Rust's `while let`.
 
+Decided with the user, 2026-12-18: yes. The condition of a `while` takes `is` with names,
+also in an `and` chain, as that of an `if` does (§9.1). It is evaluated again before every
+turn, and the names are those of the body. SPEC §7.3 shows the two ways to empty a queue:
+`while q.pop() is Some(job) do`, and, where an item may have to stay,
+`while q.peek() is Some(job) and job.size < limit do` with the `pop` in the body.
+
 ### #222 A record with a private field can't be made outside its unit, even with a default
 
 language · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
