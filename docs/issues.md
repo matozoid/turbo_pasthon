@@ -887,6 +887,13 @@ packed again as a zip or tar.gz and published by us, or zstd has to be read. And
 that each bring a different `zlib1.dll` can't go in one program (E0998), so builds with
 everything inside, or all from one source, are better.
 
+Decided with the user, 2026-12-18: `Pcre2`, `LibArchive`, `LibXml2` and `Cairo` are for
+Linux only, as no project among them publishes a current Windows build (PCRE2, libarchive
+and libxml2 give source only, the known build of Cairo is one person's, of 2020). Their
+doc comments say so; a Windows program that uses one gets W0805 and E0993. Left: `Curl`,
+whose project does publish one (https://curl.se/windows/), once the user agrees to the
+download.
+
 ### #223 Lists and records as constants of enum fields and directive arguments
 
 language · request · reported 2026-12-17, by the user, while deciding #217
