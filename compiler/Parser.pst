@@ -1625,6 +1625,7 @@ function externDecl(p: ref State): Parsed[ExternItem]
         let s := try cRecords(p)
         return Ok(s)
     let list := try directives(p, isExternDecl, lines: true)
+    let first := peek(p).span
     let exported := accept(p, TokenKind.KwExport)
     if not (at(p, TokenKind.KwFunction) or at(p, TokenKind.KwProcedure)) then
         return fail(
@@ -1635,18 +1636,44 @@ function externDecl(p: ref State): Parsed[ExternItem]
         )
     var sig := try signature(p)
     sig.directives := list
-    var symbol: Option[String] := None
-    if acceptWord(p, "name") then
-        symbol := Some(try stringConst(p, "C symbol name"))
+    trailingName(p, routine: sig.name.name, first: first)
     _ := try endLine(p)
     return Ok(ExternDecl(
         span: finish(p, start),
         id: newId(p),
         exported: exported,
         sig: sig,
-        symbol: symbol,
         doc: doc(p, start),
     ))
+
+{ E0040 for `name "SDL_Init"` after an external routine that starts at `first`: until v0.13
+  this gave the C symbol. The fix writes it as the directive `symbol`. }
+procedure trailingName(p: ref State, routine: String, first: Span)
+    let word := peek(p)
+    if not (isWordOp(word, "name") and peek(p, 1).kind = TokenKind.StringLit) then
+        return
+    let before := p.last.span
+    step(p)
+    let text := peek(p).span
+    let written := advance(p).text
+    let gone := Span(
+        start: before.end,
+        end: text.end,
+        line: before.endLine,
+        col: before.endCol,
+        endLine: text.endLine,
+        endCol: text.endCol,
+    )
+    reportWith(
+        p,
+        "E0040",
+        word.span,
+        message: "the C symbol of '{routine}' goes before the declaration, in the directive 'symbol': 'symbol({written})'",
+        fixes: [Fix(
+            description: "write 'symbol({written})' before it",
+            edits: [Edit(span: point(first), text: "symbol({written}) "), Edit(span: gone, text: "")],
+        )],
+    )
 
 { A type section in an extern block: C records (SPEC §10.5), whose fields are all
   exported, and the types and traits the compiler provides, declared without a

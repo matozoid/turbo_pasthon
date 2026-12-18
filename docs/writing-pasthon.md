@@ -114,8 +114,7 @@ line that gets hard to read, write the statement.
   `sorted` beside `sort` (`E0835`).
 - A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
   directive `symbol` before the declaration in the `external` block:
-  `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`. Older code writes
-  `name "SDL_Init"` after the declaration instead.
+  `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`.
 
 - Check arguments with `requires cond` (the first lines of the body) or `assert cond,
   message`. `requires` is for a mistake in how the program is written: only debug builds

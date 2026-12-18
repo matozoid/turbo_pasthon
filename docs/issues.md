@@ -1032,21 +1032,6 @@ literals such as regular expressions when compiling. And how: an interpreter ove
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
 
-### #270 After the next release: the trailing `name "…"` goes
-
-language · cleanup · filed 2026-12-18, from #250
-
-Since #250 an external routine's C symbol is the directive `symbol("SDL_Init")`, declared
-in `System`; the trailing `name "SDL_Init"` still works, as v0.12 builds the compiler and
-knows no `symbol`. Once a release knows it:
-
-- move all uses of `name "…"`: 94 in `std`, 466 in `lib`, 34 in `tests` (not those that
-  test the old form), and those in the ports (telegram_downloader has 4);
-- make the old form an error with a fix that writes the directive, and remove the
-  contextual keyword `name` from the parser, `ExternDecl.symbol` (`cSymbol` in `Typecheck`
-  then reads only the directive), the E0816 for both on one routine, and what SPEC §2.8,
-  §10.1, §15.5 and §16 and docs/writing-pasthon.md say of it.
-
 ### #275 After the next release: `continue` in a `for` expression goes
 
 language · cleanup · filed 2026-12-18, from #256
@@ -1350,6 +1335,22 @@ time, the value goes to another element. v0.13 does so too. The indexes (and a `
 way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
+
+### #270 After the next release: the trailing `name "…"` goes
+
+language · cleanup · filed 2026-12-18, from #250
+
+Since #250 an external routine's C symbol is the directive `symbol("SDL_Init")`, declared
+in `System`; the trailing `name "SDL_Init"` still works, as v0.12 builds the compiler and
+knows no `symbol`. Once a release knows it:
+
+- move all uses of `name "…"`: 94 in `std`, 466 in `lib`, 34 in `tests` (not those that
+  test the old form), and those in the ports (telegram_downloader has 4);
+- make the old form an error with a fix that writes the directive, and remove the
+  contextual keyword `name` from the parser, `ExternDecl.symbol` (`cSymbol` in `Typecheck`
+  then reads only the directive), the E0816 for both on one routine, and what SPEC §2.8,
+  §10.1, §15.5 and §16 and docs/writing-pasthon.md say of it.
+Done 2026-12-18: std, lib and the tests write `symbol("...")`; `name "..."` after the declaration is E0040, with a fix that writes the directive, and `name` is an ordinary identifier everywhere.
 
 ### #253 The types and traits the compiler provides, declared in `System`
 

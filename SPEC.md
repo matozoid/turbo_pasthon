@@ -326,8 +326,7 @@ Placeholders:
 - An empty `{}`, or a `{` that isn't closed, is `E0030`. A `}` without a `{` is just that, and
   needs no backslash.
 - A string without placeholders is a constant, and costs nothing when the program runs.
-- The library of an `external` block, the name of a C symbol (`name`) and the name of a `test`
-  can't have placeholders.
+- The library of an `external` block and the name of a `test` can't have placeholders.
 
 Width and decimals:
 
@@ -2828,9 +2827,7 @@ A target without a library:
 
 Declaring routines:
 
-- `symbol` goes only on a routine of an `external` block (`E0816`). Older code writes
-  `name "_exit"` after the declaration instead, a string without placeholders; a routine with
-  both is `E0827`. `name` is a keyword only there.
+- `symbol` goes only on a routine of an `external` block (`E0816`).
 - `...`, for C's varargs, is only for external routines.
 - A type that C doesn't have is `E0901`.
 - A parameter of type `Pointer` or `Ptr[T]` can be `const`, where the C header has
@@ -4127,7 +4124,7 @@ externBlk   = "external" (STRING | "[" STRING ":" STRING { "," STRING ":" STRING
               NEWLINE INDENT { externDecl NEWLINE | externTypes } DEDENT ;
 externTypes = "type" NEWLINE INDENT { typeDecl | providedDecl } DEDENT ;
 providedDecl = { directive } ["export"] IDENT [typeParams] NEWLINE ;  (* external "pst" only (§3.6) *)
-externDecl  = { directive } ["export"] signature ["name" STRING] ;
+externDecl  = { directive } ["export"] signature ;
 testBlk     = "test" STRING block ;
 
 stmt        = varDecl | assign | callStmt | ifStmt | whileStmt | repeatStmt
@@ -4329,7 +4326,7 @@ Directives, constants, enums and platform files.
 | `E0824` | an enum's field of a type other than a number, `Boolean`, `Char`, `String` or an enum (§4.3) |
 | `E0825` | an enum member's value that reads a field of its own enum (§4.3) |
 | `E0826` | arguments that don't fit a directive's parameters: too many, one missing, a name it doesn't have, one given twice, one with `var` (§5.3); and `linkStatic` or `runPath` without a list of strings (§10.1) |
-| `E0827` | a directive twice on one declaration (§5.3), or `symbol` beside `name "..."`, which says the same (§10.1) |
+| `E0827` | a directive twice on one declaration (§5.3) |
 | `E0828` | a directive declared with a parameter or a kind it can't have (§5.3) |
 | `E0830` | a library in `linkStatic` that nothing the program calls is in (fix: take it out; §10.1) |
 | `E0831` | an `embed` constant of a type other than `String` or `List[Byte]` (§5.1) |
