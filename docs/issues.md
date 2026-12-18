@@ -1043,19 +1043,6 @@ Emit, Mcp, Query, Resolve, Link, Lsp, Parser and Typecheck) that give a `var` a 
 to have it replaced by a `case` or `if` with a branch that returns can be a `let`, as can
 those in `std/Args.pst`. #260's W0801 would find them if it knows these branches.
 
-### #281 After the next release: std's builtins under the names before #236 go
-
-std · reported 2026-12-18, by me, from #236
-
-The compiler does `C.ofCString`, `ofCBytes`, `toBytes` and `ofHandle`, and `IO.writeError`
-and `writelnError` itself, and v0.12, the seed, knows them only by their names before #236.
-So `std/C.pst`, `C.windows.pst` and `IO.pst` declare the old names in `external "pst"`, not
-exported, and the new ones with a body that calls them; `isCompilers` in `Emit` takes the
-new ones' calls all the same. When the seed is a release that knows the new names:
-
-- declare the new names in `external "pst"`, and take the old declarations and the bodies out;
-- take `isCompilers`, and the old names in `builtin`, out of `Emit`.
-
 ### #285 After the next release: `isSome`, `isNone`, `isOk` and `isErr` go
 
 language · cleanup · filed 2026-12-18, from #234
@@ -1305,6 +1292,20 @@ time, the value goes to another element. v0.13 does so too. The indexes (and a `
 way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
+
+### #281 After the next release: std's builtins under the names before #236 go
+
+std · reported 2026-12-18, by me, from #236
+
+The compiler does `C.ofCString`, `ofCBytes`, `toBytes` and `ofHandle`, and `IO.writeError`
+and `writelnError` itself, and v0.12, the seed, knows them only by their names before #236.
+So `std/C.pst`, `C.windows.pst` and `IO.pst` declare the old names in `external "pst"`, not
+exported, and the new ones with a body that calls them; `isCompilers` in `Emit` takes the
+new ones' calls all the same. When the seed is a release that knows the new names:
+
+- declare the new names in `external "pst"`, and take the old declarations and the bodies out;
+- take `isCompilers`, and the old names in `builtin`, out of `Emit`.
+Done 2026-12-18: the new names are the ones in `external "pst"`, and `isCompilers` and the old names are gone from `Emit`.
 
 ### #284 After the next release: the compiler's loops that leave items out
 
