@@ -150,6 +150,8 @@ type
         explicit: Option[List[Type]]
         expected: Type
         refSpan: Option[Span]
+        { What to add if no candidate fits: why the field of this name isn't called. }
+        note: String := ""
 
     { The arguments of a call being matched against one candidate. }
     MatchReq = record
@@ -1951,6 +1953,7 @@ procedure runDecl(this: ref TC, d: Decl)
             this.routine(r)
             if this.symAt(r.sig.name.span) is Some(s) then
                 this.oneMeaning(s)
+                this.besideField(s)
         ExternBlock(b):
             for item in b.decls do
                 case item of
@@ -1994,6 +1997,18 @@ procedure oneMeaning(this: ref TC, s: ref Symbol)
                 "'{s.name}' {if g.params[0].isVar then "changes" else "gives a changed copy of"} a {t.show()}, and the one at {o.location()} {if g.params[0].isVar then "gives a changed copy" else "changes it"}: a call with the dot wouldn't say which; give the copy another name, such as 'sorted' next to 'sort'",
             )
             return
+
+{ E0836 if routine `s` of `this` has the name of a field of that value's type, of the same
+  unit, that holds a function: `b.onClick(3)` calls the field (SPEC §6.6). }
+procedure besideField(this: ref TC, s: ref Symbol)
+    if not s.takesThis() then return
+    let t := this.env.sig(s).params[0].ty
+    if this.calledField(t, s.name) is Some(x) and x.unitName = s.unitName and not x.f.ty.hasError() then
+        this.fail(
+            s.span.value(),
+            "E0836",
+            "the field '{s.name}' of {t.show()} holds a function, so a call with the dot means the field and never this routine; give one of them another name",
+        )
 
 { A type the compiler provides (SPEC §3.6) declared with as many type parameters as it
   takes. }
@@ -4824,10 +4839,11 @@ function constLabel(this: ref TC, info: CaseInfo, e: Expr): LVal
 
 type
     { A field found on a type: the field, the record declaring it (none for a trait
-      bound's), and the substitution for its type. }
+      bound's), the unit of that record or trait, and the substitution for its type. }
     FoundField = record
         f: FieldInfo
         owner: Option[ref Symbol]
+        unitName: String
         s: Subst
 
 { The type of `e`. `expected` is a hint: literals and empty collections take it, and
@@ -5332,6 +5348,7 @@ function findField(this: ref TC, t: Type, name: String): Option[FoundField]
                     return Some(FoundField(
                         f: f,
                         owner: Some(n.sym),
+                        unitName: n.sym.unitName,
                         s: d.params.zipSubst(n.args),
                     ))
         ParamT(p):
@@ -5342,10 +5359,36 @@ function findField(this: ref TC, t: Type, name: String): Option[FoundField]
                         if d.findFieldInfo(name) is Some(f) then
                             var s := d.params.zipSubst(tr.args)
                             s[ThisId] := b
-                            return Some(FoundField(f: f, owner: None, s: s))
+                            return Some(FoundField(f: f, owner: None, unitName: tr.sym.unitName, s: s))
         else:
             pass
     return None
+
+{ The field `name` of `t` that `x.name(...)` calls, for an `x` of type `t`: one that holds
+  a function and isn't private to another unit (SPEC §6.6). Any other leaves the call to
+  the routines of the name. }
+function calledField(this: ref TC, t: Type, name: String): Option[FoundField]
+    if this.findField(t, name) is Some(x) and not this.hidden(x) then
+        let ft := x.f.ty.subst(x.s)
+        if ft is FuncT(_) or ft.hasError() then return Some(x)
+    return None
+
+{ Whether one of `this` is declared for a first argument of type `t`, its bounds left out. }
+function takes(this: List[Cand], t: Type): Boolean
+    for c in this do
+        var s := c.pre
+        if c.sig.params.length() > 0 and unify(c.sig.params[0].ty, t, var s, setOf(c.sig.tparams)) then
+            return true
+    return false
+
+{ Whether `x` is private to another unit than this one. }
+function hidden(this: ref TC, x: FoundField): Boolean
+    return not x.f.exported and x.owner is Some(_) and x.unitName <> this.home.name
+
+{ Why a call `v.name(...)` doesn't mean the field `x` of `v`, for a message. }
+function notCalled(this: ref TC, x: FoundField): String
+    let why := if this.hidden(x) then "private to unit {x.unitName}" else "{x.f.ty.subst(x.s).show()}, not a function"
+    return "; its field '{x.f.name}' is {why}"
 
 function field(this: ref TC, t: Type, ident: Ident): Type
     if t.hasError() then return errorT()
@@ -6197,10 +6240,15 @@ function callExpr(this: ref TC, e: Call, expected: Type): Type
                 if rt.hasError() then
                     _ := this.prepare(e.args)
                     return errorT()
-                if this.findField(rt, name) is Some(_) then
+                let cands := this.dotCandidates(name)
+                let beside := this.findField(rt, name)
+                if this.calledField(rt, name) is Some(_) or (beside is Some(_) and cands.length() = 0) then
                     { The field's type is the callee's: the code generator retains the
                       function value it reads by it, as it releases it after the call. }
                     let ft := this.field(rt, f.name)
+                    if this.hidden(beside.value()) then  { E0321 }
+                        _ := this.prepare(e.args)
+                        return errorT()
                     this.types[callee.exprId()] := ft
                     return this.callValue(e, ft, name)
                 let recv := CArg(
@@ -6213,7 +6261,6 @@ function callExpr(this: ref TC, e: Call, expected: Type): Type
                     receiver: true,
                     items: [],
                 )
-                let cands := this.dotCandidates(name)
                 if cands.length() = 0 then
                     _ := this.prepare(e.args)
                     this.fail(
@@ -6224,6 +6271,8 @@ function callExpr(this: ref TC, e: Call, expected: Type): Type
                     return errorT()
                 var req := request(e, name, cands, explicit, expected, Some(f.name.span))
                 req.receiver := Some(recv)
+                if beside is Some(x) and (this.hidden(x) or not cands.takes(rt)) then
+                    req.note := this.notCalled(x)
                 return this.call(req)
         else:
             return this.callValue(e, this.value(callee, noType()), this.text(callee.exprSpan()))
@@ -6785,7 +6834,7 @@ function call(this: ref TC, req: CallReq): Type
             if f.bound then
                 bound.add(f)
         let iterating := this.withIter(req.cands, mr)
-        let advice := if iterating.length() > 0 then "; {iterating[0].description}" else ""
+        let advice := if iterating.length() > 0 then "{req.note}; {iterating[0].description}" else req.note
         if fails.length() = 1 then
             this.fail(
                 fails[0].span,
@@ -7653,8 +7702,8 @@ procedure callForm(this: ref TC, e: Call, m: Match)
         )
         return
     { A literal, whose type only the parameter gives, or a value with a field of the
-      routine's name, can't stand before the dot. }
-    if first.flex.known() or first.name is Some(_) or this.findField(first.ty, sym.name) is Some(_) then
+      routine's name that holds a function, can't stand before the dot. }
+    if first.flex.known() or first.name is Some(_) or this.calledField(first.ty, sym.name) is Some(_) then
         return
     if e.callee is FieldAccess(_) and this.alsoElsewhere(sym, first.ty) then return
     let before := first.expr.beforeDot(target)

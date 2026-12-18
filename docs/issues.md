@@ -979,32 +979,6 @@ with a code of its own in chapter 16's E05xx, and `W0809` goes. The compiler, st
 tools have none. To look at then: the calls where both forms stay possible (SPEC §6.6), and
 a local variable with the name of a routine without `this`, which has no fix.
 
-### #305 A private field of another unit hides a routine after the dot
-
-language · question for the user · filed 2026-12-18, by the agent of #286
-
-`m.keys()` on a `Map` is an error: `Map` has a private field `keys`, and the checker takes a
-field before a routine, also a field that the calling unit can't see. So `keys(m)` and
-`values(m)` are the two routines of `System` that should take `this` by the rule of #286 and
-don't; `SortedMap`'s and `Toml`'s do. To decide:
-
-1. After a dot a field that isn't visible doesn't count, so that the routine is found
-   (recommended: a private name then never shows outside its unit, in any library), or
-2. the fields of `Map` get other names. `Emit` reads them by name, so this needs a release in
-   between.
-
-Then `keys` and `values` take `this`, and docs/renames-v0.15.md and SPEC §4.6 lose the
-exception.
-
-Decided with the user, 2026-12-18, a better rule than either: the parentheses tell. `b.size`
-is the field, always. `b.size()` is the routine, unless the field `size` holds a function
-(`b.onClick(3)`): a field that can't be called doesn't count, private or not. A field that
-holds a function and a routine of the same name that takes the record as `this`, in one
-unit, is an error at the routine. From another unit a private field never counts; where no
-routine fits, the message still says that the field is private. Then `keys` and `values` of
-`Map` take `this`, and `Xml`'s `elements(local, uri)`, renamed in #286 only for the field
-`children`, is `children` again.
-
 ### #308 `uses X from "https://..."` can't fetch on Windows
 
 tooling · filed 2026-12-18, by the agent of #205, from reading the code
@@ -1051,9 +1025,41 @@ such calls, also in their tests. When the seed is a release that has #306:
 - Take these names out there, where nothing else needs them: about 280 calls. `percentEncode(keep:
   "/")`, `toHex(digits: 4)` and `join(separator: ", ")` keep theirs, as they tell something.
   `p.resolve(rest: "a")` goes with them, though `rest` was never asked for with a text.
-- tools/Rename.pst keeps them as long as a program may have to run it with v0.14 or older.
+- v0.14 takes a name before parentheses for the field, also one that can't be called (#305).
+  So `System` avoids `m.keys()` in `toList` and writes `keys[String, Integer](m)` in the test
+  of removing from a map, and the compiler calls its routines `runtime`, `labels`,
+  `operatorOf`, `embedded` and `fieldValues` without the dot. Those get the fix of `W0809`, and
+  the case check.repo stops leaving these warnings out.
+- tools/Rename.pst keeps the names as long as a program may have to run it with v0.14 or older.
 
 ## Closed
+
+### #305 A private field of another unit hides a routine after the dot
+
+language · question for the user · filed 2026-12-18, by the agent of #286
+
+`m.keys()` on a `Map` is an error: `Map` has a private field `keys`, and the checker takes a
+field before a routine, also a field that the calling unit can't see. So `keys(m)` and
+`values(m)` are the two routines of `System` that should take `this` by the rule of #286 and
+don't; `SortedMap`'s and `Toml`'s do. To decide:
+
+1. After a dot a field that isn't visible doesn't count, so that the routine is found
+   (recommended: a private name then never shows outside its unit, in any library), or
+2. the fields of `Map` get other names. `Emit` reads them by name, so this needs a release in
+   between.
+
+Then `keys` and `values` take `this`, and docs/renames-v0.15.md and SPEC §4.6 lose the
+exception.
+
+Decided with the user, 2026-12-18, a better rule than either: the parentheses tell. `b.size`
+is the field, always. `b.size()` is the routine, unless the field `size` holds a function
+(`b.onClick(3)`): a field that can't be called doesn't count, private or not. A field that
+holds a function and a routine of the same name that takes the record as `this`, in one
+unit, is an error at the routine. From another unit a private field never counts; where no
+routine fits, the message still says that the field is private. Then `keys` and `values` of
+`Map` take `this`, and `Xml`'s `elements(local, uri)`, renamed in #286 only for the field
+`children`, is `children` again.
+Done 2026-12-18: `b.size` is the field and `b.size()` the routine, unless the field holds a function and can be seen (SPEC §6.6). The error for such a field beside a routine of its unit is `E0836`. `Map`'s `keys` and `values` take `this`, and `Xml` has `children(local, uri)` again, beside `elements()`. W0809 now also holds for a value with a field of the routine's name that can't be called; the compiler's own such calls wait for #310 (case build.field-and-routine).
 
 ### #306 A name is asked for an argument that has the type of `this`
 

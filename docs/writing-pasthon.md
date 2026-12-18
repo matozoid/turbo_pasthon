@@ -112,6 +112,9 @@ that gets hard to read, write the statement.
   `procedure push[T](var this: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
   or a place in one (`E0341` for a `let`). A changed copy has another name than the change
   in place, `sorted` beside `sort` (`E0835`).
+- `b.size` is the field and `b.size()` the routine, also if a record has both. Only a field
+  that holds a function is called by `b.onClick(3)`, and then its unit can't have a routine
+  of that name for the record too (`E0836`).
 - An argument needs its name (`E0530`) if a parameter before it in the parentheses, declared
   separately, has the same type: `s.replace("o", replacement: "0")`. What is before the dot
   doesn't count: `s.find("x")`, `p.copyFile(q)`. A name may always be written, where it
@@ -226,8 +229,8 @@ that gets hard to read, write the statement.
   `for a, b in zip(xs.iter(), b: ys.iter()) do`; a map: `for k, v in m do`. Two or more
   loop variables are the fields of the item record, in order and all of them (`_` skips
   one).
-- `xs.first()` and `xs.last()` give an `Option`; `keys(m)`, `values(m)` (of a `Map`,
-  without the dot) and `s.toList()` a `List`. A routine over an iterator takes `xs.iter()`,
+- `xs.first()` and `xs.last()` give an `Option`; `m.keys()`, `m.values()`
+  (of a `Map`) and `s.toList()` a `List`. A routine over an iterator takes `xs.iter()`,
   not `xs`: `xs.iter().count()`, `xs.iter().any(x => x > 0)`.
 - A routine for any kind of list, map or set has a trait of `Collections` as its bound:
   `[T, S: Sequence[T]]`, `[K, V, M: Keyed[K, V]]`, `[T, S: Distinct[T]]`. In it the trait's

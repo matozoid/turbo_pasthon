@@ -1191,7 +1191,7 @@ What does the same has the same name on each of them, and on the collections of 
 | `c.remove(x)` | removes an element (`List`: the one at a position; `Map`: the key) | all but `Array` |
 | `c.first()`, `c.last()` | an `Option[T]` | `List`, `Array` |
 | `m.get(k)`, `m.getOr(k, default)` | the value of a key as an `Option[V]`, or `default` without one | `Map` |
-| `keys(m)`, `values(m)` | a `List` | `Map` |
+| `m.keys()`, `m.values()` | a `List` | `Map` |
 | `s.toList()` | a `List` of the elements | `Set`, `BitSet` |
 
 **Lists.**
@@ -1266,7 +1266,7 @@ Maps:
 - A loop gives the keys, `for k in m`, or the entries, `for k, v in m`, in the order in which
   the keys came. Replacing a value keeps the place of the key, removing and adding it again
   moves it to the end.
-- `keys(m)` and `values(m)` are in that order too. They are the own lists of the map, without a
+- `m.keys()` and `m.values()` are in that order too. They are the own lists of the map, without a
   copy, unless an entry that was removed is still in them; then they take O(n).
 - `=` compares the contents, whatever their order. A map whose values are `Hashable` is
   `Hashable` too, and equal maps have the same hash.
@@ -2345,9 +2345,21 @@ fix.
 - It writes to the console, `writeln(s)`, or is one of the primitives for memory and C, such as
   `new(x)` and `addr(var x)`.
 
-**What the dot means.** `a.f` is the field `f` of `a` if there is one. Otherwise it calls the
-routine `f` with `a` as its first argument: `a.f(b)` is `f(a, b)`, or `f(var a, b)` for a
-`var this`.
+**What the dot means.** The parentheses tell. `a.f` is the field `f` of `a`, always. `a.f(b)`
+calls the routine `f` with `a` as its first argument: it is `f(a, b)`, or `f(var a, b)` for a
+`var this`. Only if the field `f` of `a` holds a function, it calls that one.
+
+```pascal
+type
+    Box = record
+        size: Integer
+        onClick: procedure(Integer)
+
+function size(this: Box): Integer      { beside the field: b.size, and b.size() }
+    return this.size * 2
+
+b.onClick(3)                           { calls what the field holds }
+```
 
 **Details**
 
@@ -2378,11 +2390,25 @@ The wrong form:
   (`E0520`, with a fix).
 - A call gets no warning if only the form that it has is possible, or clear:
   - it has type arguments: `pick[Integer](xs, 1)`;
-  - the value has a field with the name of the routine;
+  - the value has a field with the name of the routine that holds a function;
   - the first argument is a literal whose type only the parameter gives, or it is given by
     name;
   - it names the unit, `JsonCodec::encode(x)`, and another unit in use has a routine of `this`
     with that name for the type.
+
+A field and a routine with one name:
+
+- A field that can't be called doesn't count before parentheses, and neither does one that is
+  private to another unit. So a private field never hides a routine: `m.keys()` is the routine,
+  though `Map` has a private field `keys`.
+- If no routine fits either, the message says what the field is, or that it is private. If there
+  is no routine of the name at all, the call is an error as a use of the field: `E0307`, or
+  `E0321` for a private one.
+- A routine can't have the name of a field that holds a function, if it takes the record with
+  that field as `this` and both are in one unit (`E0836`, at the routine). The call with the dot
+  would never mean the routine.
+- It is the same for a field that a trait promises (§8.2), where the value has the type of a type
+  parameter, and for the field of a wrapper (§4.8).
 
 Completion in an editor (§15.4):
 
@@ -4833,13 +4859,13 @@ reads it into your own types.
 
 ```pascal
 let doc := try parse("<a><b id='1'>hi</b></a>")
-for b in doc.root.elements("b") do
+for b in doc.root.children("b") do
     writeln("{b.attribute("id").getOr("")}: {b.textContent()}")
 ```
 
 - A `Document` has a `root: Element`, whose `children` are `Node`s: `Element`, `Text`,
   `Comment` or `Instruction`. `e.elements()` are the elements in it,
-  `e.elements(local, uri := "*")` those with a name, and `e.child(local)` the first of them.
+  `e.children(local, uri := "*")` those with a name, and `e.child(local)` the first of them.
   `e.attribute(local)` and `e.textContent()` give text.
 - `d.toString(indent := "")` writes it. An indent is only used in elements that hold no text.
   `writer()` writes as it goes, with `writeStart`, `writeAttribute`, `writeText`, `writeCData`,
@@ -6358,6 +6384,7 @@ Directives, constants, enums and platform files.
 | `E0832` | a constant without a value and without `embed` (§5.1) |
 | `E0833` | `embed` on a constant that has a value (§5.1); fix: its type instead |
 | `E0835` | a routine that changes its `this`, and one that gives a changed copy, with one name for one type (§6.6): call the copy `sorted` beside `sort` |
+| `E0836` | a routine of `this` with the name of a field that holds a function, for a value of that type and in the same unit (§6.6): the call with the dot is the field's |
 
 ### 16.5 C interop errors
 

@@ -33,8 +33,10 @@ mathematics (SPEC §2.5). Its declaration says which: the first parameter is nam
 - what takes equals: `max(a, b)`, `swap(var a, var b)`, `concat(a, b)`, `between(a, b)`;
 - printing: `writeln(x)`, `write(x)`;
 - mathematics: `abs(x)`, `sqrt(x)`, `round(x)`, `gcd(a, b)`, `isNan(x)`, `inc(var n)`;
-- memory and C: `new(x)`, `deref(p)`, `addr(var x)`, `isNull(p)`;
-- `keys(m)` and `values(m)` of a `Map`, until its fields have other names.
+- memory and C: `new(x)`, `deref(p)`, `addr(var x)`, `isNull(p)`.
+
+`b.size` is the field and `b.size()` the routine (SPEC §6.6), so that `keys(m)` becomes
+`m.keys()`, and `children(e, "a")` of `Xml` `e.children("a")`, by the same fix.
 
 An argument no longer needs its name because it has the type of `this` (SPEC §6.4):
 `s.find(part: "x")` can be `s.find("x")`, and `a.copyFile(newPath: b)` `a.copyFile(b)`. The
@@ -46,7 +48,6 @@ second one, as `target` in the parentheses has the same type.
 | Where | Old | New | Why |
 |---|---|---|---|
 | a call that names the first parameter | `maximize(l: x)` | `x.maximize()` | it is `this` now (`E0511`, `E0512`) |
-| `Xml` | `children(e, "a")` | `e.elements("a")` | `children` is a field of an `Element` (`E0100`) |
 | a routine of the program like one of std | `sort(this: List[T]): List[T]` | `sorted(this: List[T]): List[T]` | `System` has a `sort` that changes the list (`E0835`) |
 | an own routine that a local variable has the name of | `x.half()`, beside `let half` | `function half(this: Integer)` | without the dot the name is the variable (`W0809` without a fix) |
 
@@ -61,3 +62,5 @@ error in the next.
   it, or a change of it. Two that play the same part (`a, b: T`) are equals.
 - A record of which the routines change it through `var` gets `var this`.
 - In a trait `this` is there already.
+- A routine can't have the name of a field that holds a function, for the same record and in
+  one unit (`E0836`): rename the one that isn't exported, or else the routine.
