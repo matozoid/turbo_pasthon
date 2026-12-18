@@ -1971,6 +1971,27 @@ while i < n do
     i := i * 2
 ```
 
+With `is`, a `while` goes on as long as there is something, and its body has it under a name
+(§9.1). This is how a queue, or a stream, is emptied:
+
+```pascal
+while q.pop() is Some(job) do
+    run(job)
+```
+
+Where an item may have to stay, look at it first and take it out in the body:
+
+```pascal
+while q.peek() is Some(job) and job.size < limit do
+    _ := q.pop()
+    run(job)
+```
+
+**Details**
+
+- What is before the `is` is evaluated again before each turn, and the name is a new one on
+  each turn, seen in the body only.
+
 ### 7.4 repeat ... until
 
 `repeat` runs its body, and repeats it until the condition holds. The condition is looked at
@@ -2380,7 +2401,8 @@ let rest := not low
 whether both refer to the same value (§4.9).
 
 **`is`** asks which variant a union holds: an `Option`, a `Result` or a union of the program's
-own. As the condition of an `if` it can also name the value, for the `then` branch:
+own. As the condition of an `if` or a `while` it can also name the value, for the `then` branch
+or the body:
 
 ```pascal
 if find(people, p => p.name = wanted) is Some(p) then
@@ -2435,11 +2457,11 @@ Conversions:
 
 - The variant is looked up among those of the union, as a label of a `case` is, and may name
   its unit: `x is Xml::Node(n)` (§7.6). A variant of another type is `E0603`.
-- A name stands only where the `is` is the whole condition of an `if` statement or expression,
-  or an operand of `and` in it. Under `or` or `not`, in a `while` and anywhere else it is
+- A name stands only where the `is` is the whole condition of an `if` statement or expression
+  or of a `while`, or an operand of `and` in it. Under `or` or `not` and anywhere else it is
   `E0809`. An `is` that names nothing is a Boolean expression and can stand anywhere.
-- The name is seen by the operands of the `and` after it and by the `then` branch, not by an
-  `else` or `else if`. It can't be assigned, and it is a new name: one that hides another is
+- The name is seen by the operands of the `and` after it and by the `then` branch or the body of
+  the `while`, not by an `else` or `else if`. It can't be assigned, and it is a new name: one that hides another is
   `E0205`.
 - The left side is evaluated once. No name changes its type in a branch.
 - One `is` names one value: not several (`Pair(a, b)`), and not one inside another
@@ -4305,7 +4327,7 @@ already has a lexical error are not reported.
 | `E0806` | lambda where no function type is expected |
 | `E0807` | lambda with a different number of parameters than the function type expected |
 | `E0808` | lambda that captures variables passed to C, or set to a C record's field (§10.3) |
-| `E0809` | `is` that names the variant's value outside the condition of an `if` or an `and` in it (§9.1) |
+| `E0809` | `is` that names the variant's value outside the condition of an `if` or a `while`, or an `and` in it (§9.1) |
 | `E0810` | `if` expression without `else` whose branch is itself an `Option` (§9.3) |
 | `E0811` | `wrapper` record without exactly one field (§4.4) |
 | `E0834` | `for` expression whose loops fail with errors of different types (§9.4) |

@@ -170,8 +170,9 @@ line that gets hard to read, write the statement.
   `filter`.
 - An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
   `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch
-  only, and `and` can add more (`if a is Some(x) and b is Some(y) then`). To only test,
-  `o is None`, `o is Some(_)`, `r is Err(_)`: not `o = None` (`E0608`). Or use
+  only, and `and` can add more (`if a is Some(x) and b is Some(y) then`). A `while` does
+  so for its body: `while q.pop() is Some(job) do`, not a `while true` with a `break`.
+  To only test, `o is None`, `o is Some(_)`, `r is Err(_)`: not `o = None` (`E0608`). Or use
   `try f()` (in a routine that returns an `Option` or `Result`), `getOr(r, default)`,
   `case`, or `.value()` (which panics on `None`/`Err`). An `if` expression without `else`
   gives an `Option` (but leaves the item out as the value of a `for`

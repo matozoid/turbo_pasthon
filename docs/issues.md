@@ -855,32 +855,6 @@ keyword's name. `pst fmt`, `pst index`, the language server's colors and complet
 PasthonSource follow: `lowerCamel` of an outside name is a field's name as it is, and
 tools/Reflect and the generators need no other name for a field.
 
-### #221 `while x is Some(v) do`
-
-language · request · reported 2026-12-17, by the user, while writing `Protobuf` (#142)
-
-`is` with a binding can be the condition of an `if`, not of a `while` (E0809). Taking items
-out of something until there are none is then a `while true` with a `break`:
-
-```pascal
-while true do
-    if nextMessage(var reader).get() is Some(message) then
-        handle(message)
-    else
-        break
-```
-
-Every reader of a stream writes this loop: `Protobuf.nextMessage` over a socket's bytes,
-a queue's `poll`, a tokenizer's next token. Asked for: `while e is V(v) do`, with the
-names of `and` chains as for `if` (§9.1), bound for the body and `e` evaluated again on
-every turn, as Swift's and Rust's `while let`.
-
-Decided with the user, 2026-12-18: yes. The condition of a `while` takes `is` with names,
-also in an `and` chain, as that of an `if` does (§9.1). It is evaluated again before every
-turn, and the names are those of the body. SPEC §7.3 shows the two ways to empty a queue:
-`while q.pop() is Some(job) do`, and, where an item may have to stay,
-`while q.peek() is Some(job) and job.size < limit do` with the `pop` in the body.
-
 ### #222 A record with a private field can't be made outside its unit, even with a default
 
 language · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
@@ -1214,6 +1188,34 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #221 `while x is Some(v) do`
+
+language · request · reported 2026-12-17, by the user, while writing `Protobuf` (#142)
+
+`is` with a binding can be the condition of an `if`, not of a `while` (E0809). Taking items
+out of something until there are none is then a `while true` with a `break`:
+
+```pascal
+while true do
+    if nextMessage(var reader).get() is Some(message) then
+        handle(message)
+    else
+        break
+```
+
+Every reader of a stream writes this loop: `Protobuf.nextMessage` over a socket's bytes,
+a queue's `poll`, a tokenizer's next token. Asked for: `while e is V(v) do`, with the
+names of `and` chains as for `if` (§9.1), bound for the body and `e` evaluated again on
+every turn, as Swift's and Rust's `while let`.
+
+Decided with the user, 2026-12-18: yes. The condition of a `while` takes `is` with names,
+also in an `and` chain, as that of an `if` does (§9.1). It is evaluated again before every
+turn, and the names are those of the body. SPEC §7.3 shows the two ways to empty a queue:
+`while q.pop() is Some(job) do`, and, where an item may have to stay,
+`while q.peek() is Some(job) and job.size < limit do` with the `pop` in the body.
+Done 2026-12-18: a `while` whose condition names values opens the scope of an `if` branch on every
+turn (`branchCond`), which its end, `continue` and `break` leave. SPEC §7.3 and §9.1.
 
 ### #291 An alias that reaches itself isn't reported, or isn't known inside its own record
 

@@ -1094,7 +1094,7 @@ procedure isChain(e: Expr, var out: List[IsExpr])
         else:
             pass
 
-{ The condition `e` of an `if` branch whose `is` names values: opens the branch's scope,
+{ The condition `e` of an `if` branch or a `while` whose `is` names values: opens its scope,
   with the subjects' and the names' slots set to 0 first, so that leaving it releases
   them whichever test failed; then jumps to `fail` unless `e` holds, having bound the
   names. The branch is closed with `leaveBranch`. }
@@ -2401,11 +2401,20 @@ procedure stmtHere(g: ref Em, s: Stmt)
             let top := newLabel(a, "while")
             let fin := newLabel(a, "wend")
             label(a, top)
-            jumpUnless(g, x.cond, fail: fin)
-            if g.bad then return
-            loop(g, x.body, fin, cont: top)
-            if g.bad then return
-            jmp(a, top)
+            if binds(x.cond) then  { its names are made, and released, on every turn }
+                let depth := length(g.f.scopes)
+                let failed := newLabel(a, "wend")
+                branchCond(g, x.cond, fail: failed)
+                if g.bad then return
+                loop(g, x.body, fin, cont: top, depth: Some(depth))
+                if g.bad then return
+                leaveBranch(g, depth, fin: top, fail: failed)
+            else
+                jumpUnless(g, x.cond, fail: fin)
+                if g.bad then return
+                loop(g, x.body, fin, cont: top)
+                if g.bad then return
+                jmp(a, top)
             label(a, fin)
         Repeat(x):
             repeatStmt(g, x)
@@ -2545,11 +2554,13 @@ procedure forValue(g: ref Em, x: ForValue)
     lea(a, Rdi, Rsp, disp: 8 * (length(a.stack) - ft.stackAt))
     addOwned(g, ft.elem)
 
-procedure loop(g: ref Em, body: Block, brk, cont: String)
+{ The body of a loop, whose `break` and `continue` leave the scopes above `depth`, or those
+  it opens itself. }
+procedure loop(g: ref Em, body: Block, brk, cont: String, depth: Option[Integer] := None)
     add(var g.f.loops, LoopT(
         brk: brk,
         cont: cont,
-        depth: length(g.f.scopes),
+        depth: getOr(depth, length(g.f.scopes)),
         stackAt: length(g.a.stack),
     ))
     block(g, body)
