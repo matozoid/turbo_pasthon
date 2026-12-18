@@ -897,6 +897,28 @@ changes no binding) is the right way to keep that safe, and what other languages
 (Haskell's `newtype`, Rust's tuple structs, Kotlin's value classes, Scala's case classes).
 71 wrappers exist (the minimalism study's count).
 
+Decided with the user, 2026-12-18: a wrapper is close to an alias, but a type of its own, and
+is written so. `wrapper` and its field go:
+
+```pascal
+type
+    Distance = Real              { an alias: the same type }
+    Meters = distinct Real       { a type of its own, that holds a Real }
+    Some[T] = distinct T
+```
+
+It is made and matched as a wrapper is now: `Meters(3.0)`, and a `case` arm or an `is` gives
+the value. Elsewhere the value is `m.value`, always under that name and never private; a type
+that hides what it holds is a `record` with a private field. A `Real` isn't a `Meters`, nor
+the other way round, and `Meters + Meters` stays an error, as now. A record with one field
+stays a record, made with the name of its field: adding a second field then changes no
+binding. (Rejected: `type Real`, which says little and in Free Pascal still mixes with the
+old type; `newtype`, as a record is a new type too; `opaque`, as the value isn't hidden;
+`new`, which makes a `ref`; `wrapper Real`.)
+
+As the seed has to build the compiler, `wrapper` gets a warning with a fix first, and is
+removed in the release after.
+
 ### #255 Consider: a money library after Joda-Money
 
 library · request · reported 2026-12-17, by the user
