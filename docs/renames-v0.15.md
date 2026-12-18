@@ -71,6 +71,7 @@ in this release, and the old forms are errors in the next.
 |---|---|---|---|---|
 | System | enumerate | indexed | routine | it gives `Indexed[T]` values, and changes nothing |
 | System | EnumerateIterator | IndexedIterator | type | the iterator of `indexed` |
+| System | toChars | iter | routine | a `String` has an `iter` as other types do; `for c in s` and `s.any(...)` need neither |
 
 ## Changes to do by hand
 

@@ -1014,6 +1014,14 @@ then the compiler's own also in a debug build.
 
 ## Closed
 
+### #323 `toChars` goes, as a `String` has an `iter`
+
+library · decided with the user, 2026-12-18, from #317
+
+`s.toChars()` and `s.iter()` gave the same iterator. `iter` is what every type has, and
+`toChars` sounded like a finished list, as `toList`.
+Done 2026-12-18; docs/renames-v0.15.md has the row for tools/Rename.pst.
+
 ### #320 `toSet`: a set of anything that gives items
 
 library · decided with the user, 2026-12-18, from #267

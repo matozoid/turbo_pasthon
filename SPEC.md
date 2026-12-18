@@ -216,7 +216,7 @@ compiler doesn't check:
     `deref(r)`, `addr(var x)`.
 - **Making a value.** A routine that makes one in another way says what it starts from, as
   `toX` and `ofX` do. Not `newT`: `new` puts a value behind a `ref` (§4.9).
-- **Conversions.** `toX` also takes a text apart: `s.toBytes()`, `s.toChars()`, `s.toLines()`.
+- **Conversions.** `toX` also takes a text apart: `s.toBytes()`, `s.toLines()`.
   `x.toString()` is the text that interpolation uses (§2.8). There is no `asX`: `is` asks for a
   variant of a union (§9.1).
 - **Parts.** What a writer holds is a part too: `w.text()` if it is text, `w.bytes()` if it is
@@ -232,7 +232,7 @@ compiler doesn't check:
   `path.normalize()`; as the result of a function can't be ignored (`E0502`), the assignment
   shows where it goes.
 - **Plurals** don't say what type they give, which is the one that is most efficient:
-  `p.names()` and `s.toLines()` give a `List`, `m.entries()` and `s.toChars()` an iterator.
+  `p.names()` and `s.toLines()` give a `List`, `m.entries()` and `xs.take(3)` an iterator.
 - **Operators.** A value with an order, arithmetic, membership or indexing has operator
   routines (§4.4), not routines of other names: `a < b`, `i + d`, `x in c`, `m[k] := v`.
   `compare` is always the operator routine and gives an `Order`.
@@ -1357,7 +1357,7 @@ if s.find("=") is Some(at) then
 | `s.byteLength()` | how many bytes there are |
 | `s.slice(start, stop)` | the text from one byte offset up to, not including, another |
 | `s.find("=")` | the byte offset where `part` starts, as an `Option[Integer]` |
-| `s.toChars()` | the `Char`s, as an iterator (§4.14) |
+| `s.iter()` | the `Char`s, as an iterator (§4.14); `for c in s` needs no `iter` |
 | `s.toBytes()` | a copy of the bytes, a `List[Byte]`, which a parser can index |
 
 **Details**
@@ -1914,7 +1914,7 @@ let total := numbers.sum()
 | `xs.take(n)`, `xs.skip(n)` | the first `n` items, or all but those |
 | `xs.indexed()` | an `Indexed[T]` for each, with fields `index` and `value` |
 | `zip(a, b: b)` | a `Pair[A, B]` for each two, with fields `first` and `second`, until one ends |
-| `xs.iter()` | the items of `xs`; the `Char`s of a string, as `s.toChars()` |
+| `xs.iter()` | the items of `xs`; the `Char`s of a string |
 
 | Goes through it | Gives |
 |---|---|
@@ -4187,7 +4187,7 @@ can declare what the compiler itself implements (`external "pst"`, §3.6).
 |---|---|
 | types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
 | collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `toSet`, `concat(xs, ys)`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
-| iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `zip`, `toChars`, `collect`, `count`, `sum`, `any`, `all`, `find` |
+| iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `zip`, `collect`, `count`, `sum`, `any`, `all`, `find` |
 | numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `popCount` |
 | references (§4.9) | `new`, `weak` |
 | text | `toString`, and `justify`, which pads to a width (§2.8) |
