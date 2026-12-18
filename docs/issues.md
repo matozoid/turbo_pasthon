@@ -1241,6 +1241,9 @@ Left as they are, as §2.5 or the decisions of #236 point two ways or don't say:
 Decided with the user, 2026-12-18, one by one:
 - `C.toCBytes(p, count)` → `toBytes(p, count)`: it makes a `List[Byte]`, and `toCString`
   beside it goes the other way.
+- `params` → `parameters` (`Url`, `Sqlite`, `PasthonSource`), `Mvt.GeomType` →
+  `GeometryType`, `LibC`'s `micros` → `microseconds`. Kept: `temp` and `config`
+  (`tempDirectory`, `configDirectory`), and `addSymlink`: "symlink" is a common name.
 
 ### #284 After the next release: the compiler's loops that leave items out
 
