@@ -15,28 +15,55 @@ easy for AI tools (and humans) to read, write, and verify.
 
 ## 1. Design principles
 
-The main users are AI coding models; the language should be readable for humans.
+Turbo Pasthon is made for programs that AI models write and people read. So there is one way
+to write a thing, everything that matters is in the text, and the compiler finds what it can.
 
-1. **One obvious way.** Each construct has a single syntax. The formatter is canonical and unconfigurable.
-2. **Nothing hidden.** No implicit conversions (one exception: injection into a union, §4.7), no exceptions, no null, no macros. Operators are a fixed set; on a record, some of them stand for routines of a fixed name in its unit, so `a + b` is `plus(a, b)` (§4.4). Errors are values.
-3. **Contracts visible.** Function signatures are always fully typed. Mutation is marked with `var`.
-4. **No surprises at runtime.** Overflow, bounds and contract failures panic in debug builds; a release build (`pst release`) wraps overflow and drops contracts, and still checks bounds. No undefined behaviour outside `unsafe`.
-5. **Machine-checkable.** Built-in checks (`requires` on a routine's arguments, `assert` anywhere), built-in tests, JSON diagnostics with stable error codes, and `pst query`, LSP and MCP over one front end (§15).
-6. **Good error messages.** A diagnostic says what is wrong and how to fix it, and offers a fix where it can.
-7. **Familiar syntax.** Pascal's vocabulary with Python's significant indentation.
-8. **Memory safety.** No null, no manual free: automatic reference counting and value semantics (§11). Raw pointers only inside `unsafe`.
-9. **Good C interop.** Pasthon calls C libraries and C calls back into Pasthon. C records have exact C layout and are declared in external blocks. Strings go to C without copying, but explicitly (`toCString`). Bindings are written by hand; headers aren't imported (§10).
-10. **Turbo.** The compiler is fast and simple, inspired by Turbo Pascal: few passes, no forward declarations, parse, check, emit machine code. It is written in Turbo Pasthon itself.
-11. **Platforms.** Linux x86-64 first, other modern hosted platforms later. Relying on libc is fine.
-12. **Fast code.** A release build's speed is measured against the same program in C
-    compiled with `gcc -O1`. Release builds are to run optimization passes on a lowered
-    form of the program between checking and emitting (not built yet, §15.2); debug
-    builds don't. The passes may make the compiler building itself at most a quarter slower
-    (#183).
+```pascal
+program Average
 
-Non-goals:
+uses IO, Strings
 
-- C calling Pasthon libraries.
+function average(xs: List[Integer]): Option[Integer]
+    return if length(xs) > 0 then sum(iter(xs)) div length(xs)
+
+if average([3, 4, 8]) is Some(a) then
+    writeln("the average is {a}")
+else
+    writeln("no numbers")
+```
+
+1. **One way to write it.** A construct has one syntax, and the formatter one layout, which
+   can't be configured.
+2. **Nothing hidden.** There are no exceptions, no null and no macros, and an error is a
+   value. Nothing is converted unless it is written, except a variant to its union (§4.7). The
+   operators are a fixed set; on a record some of them stand for routines with a fixed name in
+   its unit, so that `a + b` is `plus(a, b)` (§4.4).
+3. **Contracts can be seen.** The signature of a routine has all its types, and `var` marks
+   what it changes.
+4. **No surprises when it runs.** Overflow, an index out of bounds and a broken contract panic
+   in a debug build. A release build (`pst release`) wraps overflow and leaves the contracts
+   out, but still checks every index. Outside `unsafe` there is no undefined behaviour.
+5. **A machine can check it.** `requires` checks the arguments of a routine and `assert`
+   anything. Tests are part of the language. Errors have fixed codes and come as JSON, and
+   `pst query`, the language server and the MCP server answer questions about the code (§15).
+6. **Errors help.** A message says what is wrong and how to repair it, and has the repair
+   ready where that is possible.
+7. **Familiar syntax.** The words are Pascal's, and blocks are made by indentation.
+8. **Safe memory.** There is no null and no `free`: references are counted, and what is copied
+   is a value of its own (§11). Pointers are for `unsafe` routines only.
+9. **C is close.** Pasthon calls C libraries, and they can call back. C records have the
+   layout that they have in C, and are declared in `external` blocks. A string goes to C
+   without a copy, but only where `toCString` says so. The declarations are written by hand;
+   headers aren't imported (§10). 10. **Turbo.** The compiler is fast and simple, after Turbo
+   Pascal: it reads, checks and writes machine code in few passes, and needs no forward
+   declarations. It is written in Turbo Pasthon. 11. **Platforms.** Linux on x86-64 comes
+   first, and other modern systems after it. Relying on libc is fine. 12. **Fast programs.**
+   The speed of a release build is measured against the same program in C, compiled with
+   `gcc -O1`. Release builds are to get optimization passes, on a lowered form of the program
+   between checking and writing machine code; they have none yet (§15.2), and debug builds
+   won't. The passes may make the compiler, building itself, at most a quarter slower.
+
+**Not a goal:** Pasthon libraries that C programs call.
 
 ---
 
