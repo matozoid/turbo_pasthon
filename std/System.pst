@@ -52,6 +52,13 @@ type
     export FallibleIterator[T, E] = trait
         function next(var this): Result[Option[T], E]
 
+    { What a `for` loop can go over, and `any`, `sum`, `take` and others take: `iter`
+      makes the iterator `J` of it, an `Iterator[T]` or a `FallibleIterator[T, E]`. Every
+      collection has one, and so do `String` and an iterator, which gives itself. Ask for
+      its items with `[T, J: Iterator[T], C: Iterable[J]]` (SPEC §4.14). }
+    export Iterable[J] = trait
+        function iter(this): J
+
     { Two values side by side, yielded by `zip`. }
     export Pair[A, B] = record
         export first: A
@@ -1037,9 +1044,16 @@ export function next(var this: CharIterator): Option[Char]
     this.pos := this.pos + c.utf8Width()
     return Some(c)
 
+{ An iterator gives itself: it can be where an `Iterable` is asked for. }
+export function iter[T, I: Iterator[T]](this: I): I
+    return this
+
+export function iter[T, E, I: FallibleIterator[T, E]](this: I): I
+    return this
+
 { Yields the first `n` values. }
-export function take[T, I: Iterator[T]](this: I, n: Integer): TakeIterator[I]
-    return TakeIterator(source: this, left: n)
+export function take[T, J: Iterator[T], C: Iterable[J]](this: C, n: Integer): TakeIterator[J]
+    return TakeIterator(source: this.iter(), left: n)
 
 export function next[T, I: Iterator[T]](var this: TakeIterator[I]): Option[T]
     if this.left <= 0 then return None
@@ -1047,8 +1061,8 @@ export function next[T, I: Iterator[T]](var this: TakeIterator[I]): Option[T]
     return this.source.next()
 
 { Yields all but the first `n` values. }
-export function skip[T, I: Iterator[T]](this: I, n: Integer): SkipIterator[I]
-    return SkipIterator(source: this, left: n)
+export function skip[T, J: Iterator[T], C: Iterable[J]](this: C, n: Integer): SkipIterator[J]
+    return SkipIterator(source: this.iter(), left: n)
 
 export function next[T, I: Iterator[T]](var this: SkipIterator[I]): Option[T]
     while this.left > 0 do
@@ -1057,8 +1071,11 @@ export function next[T, I: Iterator[T]](var this: SkipIterator[I]): Option[T]
     return this.source.next()
 
 { Yields pairs until either side ends. }
-export function zip[A, B, I: Iterator[A], J: Iterator[B]](a: I, b: J): ZipIterator[I, J]
-    return ZipIterator(a: a, b: b)
+export function zip[A, B, I: Iterator[A], J: Iterator[B], C: Iterable[I], D: Iterable[J]](
+    a: C,
+    b: D,
+): ZipIterator[I, J]
+    return ZipIterator(a: a.iter(), b: b.iter())
 
 export function next[A, B, I: Iterator[A], J: Iterator[B]](
     var this: ZipIterator[I, J],
@@ -1070,8 +1087,8 @@ export function next[A, B, I: Iterator[A], J: Iterator[B]](
             return None
 
 { Yields each value with its position, starting at 0. }
-export function enumerate[T, I: Iterator[T]](this: I): EnumerateIterator[I]
-    return EnumerateIterator(source: this, index: 0)
+export function enumerate[T, J: Iterator[T], C: Iterable[J]](this: C): EnumerateIterator[J]
+    return EnumerateIterator(source: this.iter(), index: 0)
 
 export function next[T, I: Iterator[T]](var this: EnumerateIterator[I]): Option[Indexed[T]]
     case this.source.next() of
@@ -1083,11 +1100,11 @@ export function next[T, I: Iterator[T]](var this: EnumerateIterator[I]): Option[
 { ------------------------------------------------------------------ consumers }
 
 { All values, in order. }
-export function collect[T, I: Iterator[T]](this: I): List[T]
-    let out := for x in this do x
+export function collect[T, J: Iterator[T], C: Iterable[J]](this: C): List[T]
+    let out := for x in this.iter() do x
     return out
 
-{ Number of values. }
+{ Number of values of an iterator; a collection has `length()`. }
 export function count[T, I: Iterator[T]](this: I): Integer
     var n := 0
     for _ in this do
@@ -1095,33 +1112,33 @@ export function count[T, I: Iterator[T]](this: I): Integer
     return n
 
 { Sum of the values. }
-export function sum[I: Iterator[Integer]](this: I): Integer
+export function sum[J: Iterator[Integer], C: Iterable[J]](this: C): Integer
     var total := 0
-    for x in this do
+    for x in this.iter() do
         total := total + x
     return total
 
-export function sum[I: Iterator[Real]](this: I): Real
+export function sum[J: Iterator[Real], C: Iterable[J]](this: C): Real
     var total := 0.0
-    for x in this do
+    for x in this.iter() do
         total := total + x
     return total
 
 { Whether `predicate` holds for some value. }
-export function any[T, I: Iterator[T]](this: I, predicate: function(T): Boolean): Boolean
-    for x in this do
+export function any[T, J: Iterator[T], C: Iterable[J]](this: C, predicate: function(T): Boolean): Boolean
+    for x in this.iter() do
         if predicate(x) then return true
     return false
 
 { Whether `predicate` holds for every value. }
-export function all[T, I: Iterator[T]](this: I, predicate: function(T): Boolean): Boolean
-    for x in this do
+export function all[T, J: Iterator[T], C: Iterable[J]](this: C, predicate: function(T): Boolean): Boolean
+    for x in this.iter() do
         if not predicate(x) then return false
     return true
 
 { The first value where `predicate` holds. }
-export function find[T, I: Iterator[T]](this: I, predicate: function(T): Boolean): Option[T]
-    for x in this do
+export function find[T, J: Iterator[T], C: Iterable[J]](this: C, predicate: function(T): Boolean): Option[T]
+    for x in this.iter() do
         if predicate(x) then return Some(x)
     return None
 
@@ -1302,13 +1319,13 @@ test "iterators"
     let xs := [1, 2, 3, 4]
     assert (for x in xs do x * 2) = [2, 4, 6, 8]
     assert (for x in xs do if isEven(x) then x) = [2, 4]
-    assert xs.iter().take(n: 2).collect() = [1, 2]
-    assert xs.iter().skip(n: 3).collect() = [4]
-    assert xs.iter().count() = 4 and xs.iter().sum() = 10
-    assert xs.iter().any(predicate: isEven) and not xs.iter().all(predicate: isEven)
-    assert xs.iter().find(predicate: isEven) = Some(2)
+    assert xs.take(n: 2).collect() = [1, 2]
+    assert xs.skip(n: 3).collect() = [4]
+    assert xs.iter().count() = 4 and xs.sum() = 10
+    assert xs.any(predicate: isEven) and not xs.all(predicate: isEven)
+    assert xs.find(predicate: isEven) = Some(2)
     var n := 0
-    for p in xs.iter().enumerate() do
+    for p in xs.enumerate() do
         n := n + p.index * p.value
     assert n = 20
 

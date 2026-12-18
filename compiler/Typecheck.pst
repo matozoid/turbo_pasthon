@@ -197,6 +197,12 @@ type
         export item: Type
         export error: Option[Type]
 
+    { What a loop over a value takes its items from: the iterator that `made` makes of the
+      value, or the value itself, an iterator, if that is None. }
+    export Looped = record
+        export item: LoopItem
+        export made: Option[Found]
+
     { The types of a loop's variables, and what getting its items fails with, if it can. }
     Elements = record
         vars: List[Type]
@@ -1909,15 +1915,23 @@ export function typeRoutines(this: ref TC, t: Type, name: String): List[ref Symb
                     out.add(s)
     return out
 
-{ Of the routines in `found`, the one Pasthon takes, as a call would (SPEC §6.7): one
-  without type parameters before a generic one. Two left equal are ambiguous: None, with
-  the reason in `this.why`. }
+{ How general the routine `this` is, when a choice is made between two that fit equally
+  well (SPEC §6.7): 0 without type parameters, 1 if it is generic, as `iter(this: Deque[T])`,
+  2 if its first parameter is any type that its bounds allow, as `any(this: C, ...)`. }
+function generality(this: Sig): Integer
+    if this.tparams.length() = 0 then return 0
+    if this.params.length() > 0 and this.params[0].ty is ParamT(p) and p.id in setOf(this.tparams) then
+        return 2
+    return 1
+
+{ Of the routines in `found`, the one Pasthon takes, as a call would (SPEC §6.7): the
+  least general one. Two left equal are ambiguous: None, with the reason in `this.why`. }
 function chosen(this: ref TC, found: List[Found], name: String, t: Type): Option[Found]
     var best: List[Found] := []
-    for generic in [false, true] do
+    for general := 0 to 2 do
         if best.length() = 0 then
             for fd in found do
-                if (this.env.sig(fd.f).tparams.length() > 0) = generic then
+                if this.env.sig(fd.f).generality() = general then
                     best.add(fd)
     if best.length() = 0 then return None
     if best.length() > 1 then
@@ -4301,8 +4315,9 @@ function elements(this: ref TC, t0: Type, names: List[Ident], e: Expr): Elements
     if t.hasError() then return bad
     if n = 1 and this.env.isMap(t) then return Elements(vars: [t.argsOf()[0]])
     var item := this.oneElement(t)
+    var why := this.why
     if n > 1 then
-        if this.madeItem(t, routine: "entries") is Some(x) then
+        if this.entriesItem(t) is Some(x) then
             item := Some(x)
     if item is Some(x) then
         if n = 1 or x.item.hasError() then
@@ -4310,7 +4325,6 @@ function elements(this: ref TC, t0: Type, names: List[Ident], e: Expr): Elements
         if this.itemFields(t, x.item, names, e) is Some(types) then
             return Elements(vars: types, error: x.error)
         return bad
-    var why := "it isn't a List, Array, Set, Map, String, enum, or iterator, and no 'iter' function takes it"
     if this.ambiguity() then
         why := this.why
     this.fail(e.exprSpan(), "E0350", "can't iterate over {t.show()}: {why}")
@@ -4352,18 +4366,62 @@ procedure ownField(this: ref TC, f: FieldInfo, owner: ref Symbol, span: Span)
         this.fail(span, "E0321", "field '{f.name}' of {owner.name} is private to unit {owner.unitName}")
 
 { What one loop variable over `t` gets: a list's or array's element, a string's
-  characters, or what `t`'s iterator, or the one an `iter` function makes of it, gives. }
+  characters, or what the iterator of `t`, an `Iterable`, gives. }
 function oneElement(this: ref TC, t: Type): Option[LoopItem]
     if t.isBuiltin("List") or t.isBuiltin("Array") then
         return Some(LoopItem(item: t.argsOf()[0], error: None))
     if t = stringT() then return Some(LoopItem(item: charT(), error: None))
-    if this.iteratorItem(t) is Some(x) then return Some(x)
-    return this.madeItem(t, routine: "iter")
+    if this.boundIterator(t) is Some(it) then return this.iteratorItem(it)
+    return if this.looped(t) is Some(x) then x.item
 
-{ What the iterator that a one-parameter `routine` (`iter`, `entries`) makes of `t`
-  gives. }
-function madeItem(this: ref TC, t: Type, routine: String): Option[LoopItem]
-    if this.maker(t, routine) is Some(fd) then
+{ The iterator that a bound promises of `t`, a type parameter: `J` for `C: Iterable[J]`, and
+  for `I: Iterator[T]` `I` itself. None if it has no such bound. }
+export function boundIterator(this: ref TC, t: Type): Option[Type]
+    if t is ParamT(p) then
+        for b in this.env.bounds(p) do
+            if b is TraitT(bt) and this.env.isSys(bt.sym, "Iterable") then return Some(bt.args[0])
+        if this.iteratorItem(t) is Some(_) then return Some(t)
+    return None
+
+{ How a loop goes over `t`, an `Iterable`: by the iterator that the routine `iter` of `t`
+  makes, visible or brought by `t` (SPEC §4.10). None if it isn't one, or isn't one of an
+  iterator: `this.why` says why. If `iterator` is given, only an `iter` that gives that
+  type counts. }
+export function looped(this: ref TC, t: Type, iterator: Type := noType()): Option[Looped]
+    this.why := ""
+    let iterable := try this.env.sys("Iterable")
+    let d := this.env.decl(iterable)
+    let j := d.params[0]
+    var s: Subst := [:]
+    let wanted := if iterator.known() then iterator else j.param()
+    let sub := this.traitSubst(t, TraitT(sym: iterable, args: [wanted]))
+    this.depth := 0
+    let provided := this.provider(t, d.routines[0], sub: sub, s: var s, vars: setOf([j]))
+    if provided is None and this.why = "" then
+        this.why := "it isn't an Iterable: {this.withoutIter(t)}"
+    let fd := try provided
+    let fs := this.env.sig(fd.f)
+    let made := fs.result.subst(fd.sf)
+    let found := this.iteratorItem(made)
+    if found is None then
+        this.why := "its 'iter' gives {made.show()}, which isn't an iterator"
+    let item := try found
+    { System's `iter` of an iterator, which gives the iterator itself. }
+    let itself := fd.f.unitName = "System" and fs.params[0].ty is ParamT(_)
+    return Some(Looped(item: item, made: if itself then None else Some(fd)))
+
+{ Why `t`, which no `iter` takes, is no `Iterable`, and for a program's own type what makes it
+  one. }
+function withoutIter(this: ref TC, t: Type): String
+    case t of
+        ParamT(p): return "'{p.name}' has no bound Iterable[J]"
+        NamedT(_):
+            return "no visible function 'iter' takes {t.show()}; a 'function iter(this: {t.show()})' that gives an iterator makes it one"
+        else: return "no visible function 'iter' takes {t.show()}"
+
+{ What the iterator that `entries` makes of `t` gives. }
+function entriesItem(this: ref TC, t: Type): Option[LoopItem]
+    if this.maker(t, routine: "entries") is Some(fd) then
         return this.iteratorItem(this.env.sig(fd.f).result.subst(fd.sf))
     return None
 
@@ -4526,7 +4584,7 @@ function withoutEffect(this: ref TC, e: Expr): Boolean
             if made is NamedT(n) and this.refAt(x.callee.exprSpan()) is Some(r) then
                 let plain := r.targets.length() = 1 and r.targets[0] = n.sym and not this.env.isResource(made)
                 if plain and x.args.length() = this.env.decl(n.sym).fields.length() then
-                    return x.args.iter().all(a => this.withoutEffect(a.value))
+                    return x.args.all(a => this.withoutEffect(a.value))
             return false
         else: return false
 
@@ -4541,7 +4599,7 @@ function typedAlone(this: ref TC, values: List[Expr], x: ref Symbol, item: Boole
     let want := if item then have.argsOf()[0] else have
     if values.length() > 1 and this.fieldless(want) then  { `None` twice is E0316 (`sharedType`) }
         let unions := this.holders([want])
-        if unions.length() > 0 and unions.iter().all(t => this.isOpen(t)) then return false
+        if unions.length() > 0 and unions.all(t => this.isOpen(t)) then return false
     let types := this.types
     let calls := this.calls
     let capturing := this.capturing
@@ -6345,7 +6403,7 @@ function byRank(this: ref TC, values: List[Expr]): List[Expr]
     var out: List[Expr] := []
     for rank := 0 to 2 do
         for v in values do
-            let tried := v.branchValues().iter().any(b => b.exprId() in this.tried)
+            let tried := v.branchValues().any(b => b.exprId() in this.tried)
             if (if tried then this.triedRank(v) else 0) = rank then
                 out.add(v)
     return out
@@ -6465,7 +6523,7 @@ function sharedType(this: ref TC, all: Shared, span: Span): Type
 function holders(this: ref TC, types: List[Type]): List[Type]
     for t in types do
         if this.env.kindOf(t) = "union" then
-            if not types.iter().any(other => not this.assignable(other, t)) then return [t]
+            if not types.any(other => not this.assignable(other, t)) then return [t]
     return for u in this.visibleUnions() do if this.holding(u, types) is Some(t) then t
 
 { Union `u`, with the type arguments with which each of `types` is a variant of it. }
@@ -7262,10 +7320,10 @@ function minInt(a, b: Integer): Integer
     if a < b then return a
     return b
 
-{ A match's rank: exact before injected before odd literal types, plain before generic. }
+{ A match's rank: exact before injected before odd literal types, and then the least
+  general. }
 function rank(this: Match): Integer
-    if this.sig.tparams.length() > 0 then return this.tier * 2 + 1
-    return this.tier * 2
+    return this.tier * 3 + this.sig.generality()
 
 function call(this: ref TC, req: CallReq): Type
     var args: List[CArg] := []
@@ -7305,7 +7363,7 @@ function call(this: ref TC, req: CallReq): Type
         return errorT()
     if matches.length() = 0 then
         if this.undecided is Some(literal) then
-            if args.iter().any(a => a.expr.exprId() = literal.exprId()) then
+            if args.any(a => a.expr.exprId() = literal.exprId()) then
                 _ := this.value(literal, noType())
                 return errorT()
         { A map literal that has errors of its own shows them (`quietly` dropped them). }
@@ -7394,7 +7452,7 @@ function withIter(this: ref TC, cands: List[Cand], r: MatchReq): List[Fix]
         for i := 0 to r.args.length() - 1 do
             let a := r.args[i]
             if a.ty.known() and not a.ty.hasError() and this.wantsIterator(c.sig, a, i) then
-                if this.maker(a.ty, routine: "iter") is Some(m) then
+                if this.looped(a.ty) is Some(x) and x.made is Some(m) then
                     let given := a.expr.beforeDot(this.text(a.expr.exprSpan()))
                     edits.add(Edit(span: a.expr.exprSpan(), text: "{given}.iter()"))
                     { An argument of several lines isn't repeated in the message. }
@@ -7697,7 +7755,7 @@ procedure fromBounds(this: ref TC, tparams: List[ref Symbol], var s: Subst, vars
 { Whether `this`, a function type, has a parameter whose type mentions one of `vars` that `s`
   doesn't bind. }
 function takesUnbound(this: Type, vars: Vars, s: Subst): Boolean
-    if this is FuncT(f) then return f.params.iter().any(p => p.mentionsUnbound(vars, s))
+    if this is FuncT(f) then return f.params.any(p => p.mentionsUnbound(vars, s))
     return false
 
 { Matches a variant against a union parameter (`Some[T]` against `Option[T]`). }
@@ -8578,6 +8636,12 @@ function satisfies(
                     if ok then
                         s := s2
                         return true
+        { An iterator is an `Iterable` too: `iter` gives the iterator itself. }
+        if this.env.isSys(sym, "Iterable") and this.iteratorItem(t) is Some(_) then
+            var s2 := s
+            if unify(wanted.args[0], t, var s2, vars) then
+                s := s2
+                return true
         this.why := "'{p.name}' has no bound {wanted.show()}"
         return false
     if this.env.isSys(sym, "Printable") and this.printable(t) then return true
@@ -8687,7 +8751,7 @@ function structural(
         this.depth := depth
         if not this.provides(t, m, wanted, var s, vars) then
             if this.why = "" then
-                this.why := "no visible function '{m.name}' takes {t.show()} as required"
+                this.why := if this.env.isSys(wanted.sym, "Iterable") then this.withoutIter(t) else "no visible function '{m.name}' takes {t.show()} as required"
             return false
     return true
 

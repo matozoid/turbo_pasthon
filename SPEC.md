@@ -23,7 +23,7 @@ program Average
 uses IO, Strings
 
 function average(this: List[Integer]): Option[Integer]
-    return if this.length() > 0 then this.iter().sum() div this.length()
+    return if this.length() > 0 then this.sum() div this.length()
 
 if [3, 4, 8].average() is Some(a) then
     writeln("the average is {a}")
@@ -1611,7 +1611,8 @@ trait asks for. There is nothing to declare: with `function area(this: Circle): 
 | `Hashable` | it can be a key | `Map`, `Set` |
 | `Ordinal` | it is an integer type, `Char`, `Boolean` or an enum | `inc(var x)` |
 | `Printable` | it has `toString(this): String` | `"{x}"`, `writeln(x)` |
-| `Iterator[T]`, `FallibleIterator[T, E]` | it has `next` (§4.14) | `for` |
+| `Iterable[J]` | it has `iter`, which gives an iterator `J` (§4.14) | `for`, `xs.sum()`, `xs.any(f)` |
+| `Iterator[T]`, `FallibleIterator[T, E]` | it has `next` (§4.14) | generic code over an `Iterable`; `try for` |
 | `Sendable` | it can go to another thread (§11.2) | threads |
 
 A procedure in a trait can be one that can fail (§6.1): `procedure save(this): Err[String]`.
@@ -1704,7 +1705,7 @@ written where it is needed: parameters, `=>` and one expression.
 
 ```pascal
 people.sort(key: p => p.name)
-let found := people.iter().find(p => p.name = wanted)
+let found := people.find(p => p.name = wanted)
 let add: function(Integer, Integer): Integer := (a, b) => a + b
 let tick: function(): Integer := () => count + 1
 ```
@@ -1806,8 +1807,51 @@ Integers of a given size:
 
 ### 4.14 Iterators
 
-An iterator gives items one by one. It is a record with the state, and a routine `next` that
-gives the next item, or `None` at the end:
+An iterator gives the items of something one by one. What has one is an `Iterable`: a `for`
+loop can go over it, and routines like `sum` and `any` take it.
+
+```pascal
+let numbers := [3, 80, 5]
+for n in numbers do
+    writeln(n)
+writeln("{numbers.sum()} {numbers.any(n => n > 70)}")       { 88 true }
+```
+
+Every collection is an `Iterable`, and so is an iterator itself. The traits are in `System`:
+
+```pascal
+type
+    Iterable[J] = trait
+        function iter(this): J
+
+    Iterator[T] = trait
+        function next(var this): Option[T]
+
+    FallibleIterator[T, E] = trait
+        function next(var this): Result[Option[T], E]
+```
+
+`iter` gives the iterator, a record with the place where it is, and its `next` gives the next
+item, or `None` at the end. With a `FallibleIterator` an item can fail to be read, as with one
+of a file or an archive.
+
+**A type of a program** is an `Iterable` as soon as it has an `iter`. Often that is the one of
+a field:
+
+```pascal
+type
+    Team = record
+        name: String
+        members: List[String]
+
+function iter(this: Team): ListIterator[String]
+    return this.members.iter()
+
+for member in team do
+    writeln(member)
+```
+
+It can also have an iterator of its own:
 
 ```pascal
 type
@@ -1823,17 +1867,7 @@ for n in Countdown(left: 3) do
     writeln(n)                       { 3, 2, 1 }
 ```
 
-That makes `Countdown` an `Iterator[Integer]`. The trait is in `System`, with one for items
-that can fail to be read, as those of a file or an archive:
-
-```pascal
-type
-    Iterator[T] = trait
-        function next(var this): Option[T]
-
-    FallibleIterator[T, E] = trait
-        function next(var this): Result[Option[T], E]
-```
+That makes `Countdown` an `Iterator[Integer]`, and so an `Iterable` too.
 
 **What `for` can go over:**
 
@@ -1843,42 +1877,44 @@ type
 | `Map` | the keys |
 | `String` | the `Char`s |
 | an enum type, `for c in Color do` | all members, in order |
+| any other `Iterable` | the items of the iterator that its `iter` gives |
 | an iterator | its items |
-| a type with a routine `iter` that gives an iterator | the items of that |
 
-Numbers have a `for` of their own, `for i := a to b do` (§7.5).
+An enum type is no value, so it isn't an `Iterable`. Numbers have a `for` of their own,
+`for i := a to b do` (§7.5).
 
 **Two or more loop variables** are the fields of the items, in the order in which their record
 declares them. `_` skips one:
 
 ```pascal
 for key, value in stock do                    { Entry[K, V] }
-for i, line in lines.iter().enumerate() do    { Indexed[T] }
+for i, line in lines.enumerate() do           { Indexed[T] }
 for name, _, age in people do                 { the second field isn't needed }
 ```
 
-**With iterators, work on items is put together** before anything is done. `iter` gives the
-iterator of a collection. Some routines make another iterator of one, and some go through it to
-the end:
+**The routines of `System`** take any `Iterable`. Some give an iterator, which does nothing until
+its items are asked for, and others go through the items to the end. So work on items is put
+together with the dot:
 
 ```pascal
-let many := lines.iter().skip(1).take(100).any(line => line = "")
-let total := numbers.iter().sum()
+let many := lines.skip(1).take(100).any(line => line = "")
+let total := numbers.sum()
 ```
 
 | Gives an iterator | Of |
 |---|---|
-| `it.take(n)`, `it.skip(n)` | the first `n` items, or all but those |
-| `it.enumerate()` | an `Indexed[T]` for each, with fields `index` and `value` |
+| `xs.take(n)`, `xs.skip(n)` | the first `n` items, or all but those |
+| `xs.enumerate()` | an `Indexed[T]` for each, with fields `index` and `value` |
 | `zip(a, b: b)` | a `Pair[A, B]` for each two, with fields `first` and `second`, until one ends |
-| `s.toChars()` | the `Char`s of a string |
+| `xs.iter()` | the items of `xs`; the `Char`s of a string, as `s.toChars()` |
 
 | Goes through it | Gives |
 |---|---|
-| `it.collect()` | a `List[T]` |
-| `it.count()`, `it.sum()` | how many there are, and their sum |
-| `it.any(f)`, `it.all(f)` | whether `f` holds for one of them, or for all |
-| `it.find(f)` | the first for which `f` holds, an `Option[T]` |
+| `xs.collect()` | a `List[T]` |
+| `xs.sum()` | their sum, of an `Integer` or a `Real` |
+| `it.count()`, of an iterator only | how many there are; a collection has `length()` for that |
+| `xs.any(f)`, `xs.all(f)` | whether `f` holds for one of them, or for all |
+| `xs.find(f)` | the first for which `f` holds, an `Option[T]` |
 
 There is no `map` or `filter`, because a `for` expression (§9.4) does both:
 `for x in xs do if x > 0 then double(x)`.
@@ -1889,7 +1925,7 @@ What the loop does:
 
 - `for x in e do <body>` is:
   ```pascal
-  var it := e.iter()         { or a copy of e, if e is an iterator }
+  var it := e.iter()
   while true do
       case it.next() of
           Some(s):
@@ -1899,12 +1935,13 @@ What the loop does:
   ```
 - It goes over the collection as it was at the start. Changing the collection in the body
   copies it (§4.6), and the loop goes on over the old one.
-- It goes over a copy of an iterator too: after `for x in it`, `it` is where it was. An
-  iterator that takes its items from another one calls `this.source.next()` instead of looping
-  over it.
-- `List`, `Array`, `String` and enum types are gone over by the compiler itself, without
-  `iter`. `Map`, `Set` and `BitSet` have an `iter` in `System`. An iterator is its own `iter`.
-- The `iter` can be one in sight, or one that the type brings (§4.10).
+- The `iter` of an iterator gives the iterator itself. So a loop goes over a copy of it: after
+  `for x in it`, `it` is where it was. An iterator that takes its items from another one calls
+  `this.source.next()` instead of looping over it.
+- The `iter` can be one in sight, or one that the type brings (§4.10). A type for which there is
+  none, or whose `iter` gives no iterator, is `E0350`.
+- A `List`, an `Array`, a `String` and an enum type are gone over by the compiler itself, without
+  an iterator.
 - Each loop is compiled for the type of its iterator, so `next` is a direct call. The iterators
   of the table above allocate nothing.
 
@@ -1914,7 +1951,7 @@ Items that can fail:
   `Err(e)` if reading fails.
 - The loop over one is a `try for` (§7.5), or a `for` expression that gives a `Result` (§9.4).
   An `Err` ends it, and the loop variable is the item itself. The rest of this section holds
-  for it, but the routines in the two tables take an `Iterator` only.
+  for it, but the routines in the two tables need items that can't fail.
 
 Loop variables:
 
@@ -1924,13 +1961,25 @@ Loop variables:
   (`E0321`).
 - With two or more, the items are those of `e.entries()` if there is an `entries` for the type,
   in sight or brought by it, as for `Map` and `SortedMap`. Otherwise they are those that `e`
-  gives.
+  gives, and so they are in generic code for a `C: Iterable[J]`, also if `C` is a `Map`.
 
 Generic code:
 
-- It takes an iterator and not a collection: `xs.iter().count()`, for
-  `count[T, I: Iterator[T]](this: I): Integer`. The error for `xs.count()` has a fix that
-  writes the `iter` (`E0700`, or `E0511` if there are overloads).
+- A routine that takes anything with items asks for both traits, and then goes over it with a
+  `for`. What is given for `C` tells the rest (§8):
+  ```pascal
+  function longest[J: Iterator[String], C: Iterable[J]](this: C): String
+      var best := ""
+      for s in this do
+          if s.byteLength() > best.byteLength() then
+              best := s
+      return best
+  ```
+- One with the bound `I: Iterator[T]` takes an iterator only, to call its `next`. For a
+  collection the error has a fix that writes the `iter` (`E0700`, or `E0511` if there are
+  overloads).
+- A type can have a routine of its own with the name of one of these, as a tree that can
+  `find` something without going through all items. That one goes first (§6.7).
 
 ---
 
@@ -2152,7 +2201,7 @@ A `function` gives a value, a `procedure` only does something.
 ```pascal
 function average(this: List[Real]): Real
     requires this.length() > 0
-    return this.iter().sum() / Real(this.length())
+    return this.sum() / Real(this.length())
 
 procedure greet(name: String, greeting: String := "hello")
     writeln("{greeting}, {name}")
@@ -2517,7 +2566,15 @@ If more than one fits, the first of these goes before the others:
 2. one for which a variant is converted to its union (§4.7);
 3. one for which a number in the source gets another type than `Integer` or `Real` (§4.1).
 
-Within each of them, a routine without type parameters goes before a generic one.
+Within each of them, the least general one goes first:
+
+| | Example, for a `Stack[Integer]` |
+|---|---|
+| without type parameters | `sum(this: Stack[Integer])` |
+| generic | `sum[T](this: Stack[T])` |
+| generic, and the first parameter can be any type that has its bounds | `sum[J: Iterator[Integer], C: Iterable[J]](this: C)` |
+
+So a type can have a routine of its own beside the general one of `System`.
 
 **Details**
 
@@ -2668,7 +2725,7 @@ for key, value in stock do
 |---|---|
 | `for i := a to b do` | `a`, `a + 1`, ... up to and including `b` |
 | `for i := a downto b do` | `a`, `a - 1`, ... down to and including `b` |
-| `for x in xs do` | each item of anything that can be iterated (§4.14) |
+| `for x in xs do` | each item of an `Iterable`: a collection, a string, an iterator, a type with an `iter` (§4.14); or each member of an enum type |
 | `for k, v in m do` | each item, with its fields as variables: here the entries of a `Map` (§4.14) |
 | `try for x in e do` | each item of an iterator whose items can fail to be read |
 
@@ -2905,10 +2962,11 @@ How the type arguments are found:
   that gives a `Result[Shape, String]` makes an `Ok[Shape]`. If that doesn't fit the arguments,
   only the arguments count.
 - A type parameter that only a bound mentions follows from the type that has the bound: with
-  `[T, K, I: Iterator[T]]`, an argument for `I` tells `T` too, and then what the bounds of `T`
-  mention.
+  `[T, J: Iterator[T], C: Iterable[J]]`, an argument for `C` tells `J` and then `T`: a
+  `List[String]` has an `iter` that gives a `ListIterator[String]`, whose `next` gives a
+  `String`.
 - A lambda is looked at when the types of its parameters are known, after the arguments that
-  tell them, and may then tell another: in `words.iter().groupBy(w => w.byteLength())`, with
+  tell them, and may then tell another: in `words.groupBy(w => w.byteLength())`, with
   `key: function(T): K`, `T` is `String`, so `K` is `Integer` (§4.11).
 - A type parameter that nothing tells is `E0302`.
 
@@ -3101,7 +3159,7 @@ own. As the condition of an `if` or a `while` it can also name the value, for th
 or the body:
 
 ```pascal
-if people.iter().find(p => p.name = wanted) is Some(p) then
+if people.find(p => p.name = wanted) is Some(p) then
     writeln(p.street)
 if a is Some(x) and b is Some(y) and x < y then
     writeln("{x} to {y}")
@@ -3374,7 +3432,7 @@ loop of §7.5.
 let names := for p in people do p.name
 let squares := for i := 1 to 10 do i * i
 let labels := for key, value in stock do "{key}: {value}"
-let total := (for item in items do item.count * item.price).iter().sum()
+let total := (for item in items do item.count * item.price).sum()
 ```
 
 **Leaving items out.** An `if` without `else` after the `do` leaves out the items for which no
@@ -3961,7 +4019,7 @@ function parseAge(text: String): Result[Integer, String]
 
 function average(this: List[Integer]): Integer
     assert this.length() > 0, "no numbers"       { the caller has a bug: a panic }
-    return this.iter().sum() div this.length()
+    return this.sum() div this.length()
 ```
 
 A panic prints its code, what is wrong, and the file, line and column:
@@ -4543,12 +4601,12 @@ var queue: PriorityQueue[Task] := priorityQueue((a, b) => a.due < b.due)
   first whose element is above it.
 
 The traits are for code that is generic over the kind of collection. Those of `System` have
-them too:
+them too. All but `PriorityQueue`, whose elements only come in order by taking them out, are an
+`Iterable` (§4.14) as well:
 
 | Trait | Asks for | Had by |
 |---|---|---|
 | `Collection` | `length` | all |
-| `Iterable[I]` | `iter`, which gives the iterator `I` | all but `PriorityQueue`; `String` too |
 | `Sequence[T]` | `length`, `first`, `last`, `elementAt` | `List`, `Array`, `Deque` |
 | `Keyed[K, V]` | `length`, `get`, `getOr`, `keys`, `values`, `remove` | `Map`, `SortedMap` |
 | `Distinct[T]` | `length`, `contains`, `toList`, `add`, `remove` | `Set`, `BitSet`, `SortedSet` |
@@ -6416,7 +6474,7 @@ CODE` gives the same line.
 | `E0330` | making a record of another unit that has a private field without a default (§4.4) |
 | `E0340` | an assignment to something that can't change: a `let`, a loop variable, the name in a `case` label, a constant, or the field of an enum (§5.2) |
 | `E0341` | something that can't change where a call changes it, as a `var` argument or before the dot (§5.2, §6.6); fix for a `let`: make it a `var` |
-| `E0350` | `for ... in` over something that can't be iterated (§4.14) |
+| `E0350` | `for ... in` over something that isn't an `Iterable` (§4.14) |
 | `E0351` | two or more loop variables for items that are no records, or have another number of fields (§4.14) |
 | `E0420` | a trait as the type of a value (§4.10) |
 | `E0421` | a value in a string whose type has no `toString` (§4.10) |

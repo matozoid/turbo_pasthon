@@ -50,7 +50,7 @@ unit Emit
   `next` and takes its `Option` apart.
 
   Nor does it make one for a lambda written as an argument of a small routine that only
-  calls it, as `xs.iter().any(x => x > 0)`, or for an iterator that such a routine loops
+  calls it, as `xs.any(x => x > 0)`, or for an iterator that such a routine loops
   over: the routine is compiled in place (`wholeInPlace`), the lambda where it is called
   (`lambdaHere`) and the iterator as its fields (`partsInto`). An `Option` that a call gives
   to an `is` or a `case` is taken apart in the same way as an item.
@@ -2689,11 +2689,11 @@ procedure forIn(this: ref Em, s: ForIn)
     if t is TypeValueT(tv) then
         this.forEnum(s, tv)
         return
+    if not (t = stringT() or t.isList()) or this.hasOwnIter(s.iterable, t) then
+        this.forIterator(s, t)
+        return
     if t = stringT() then
         this.forString(s)
-        return
-    if not t.isList() then
-        this.forIterator(s, t)
         return
     let depth := this.f.scopes.length()
     this.f.scopes.add([])
@@ -2707,6 +2707,23 @@ procedure forIn(this: ref Em, s: ForIn)
     this.releaseScopes(depth)
     if this.bad then return
     this.f.scopes.removeLast()
+
+{ How a loop over `e`, of type `t`, goes over it. Where the type of `e` is a type parameter,
+  the iterator is the one that its bound promises, made by the `iter` found where the
+  parameter became concrete, as bound members are. }
+function loopOver(this: ref Em, e: Expr, t: Type): Option[Looped]
+    let raw := this.rawType(e.exprId())
+    let chk := this.env.checkers[this.siteOf(raw)]
+    if this.env.checkers[this.f.file].boundIterator(raw) is Some(it) then
+        return chk.looped(t, iterator: this.subT(it))
+    return chk.looped(t)
+
+{ Whether a loop over `e`, a list or a string, has to use another `iter` than System's: one
+  that a program has for a type `t`, found for a type parameter. }
+function hasOwnIter(this: ref Em, e: Expr, t: Type): Boolean
+    if not (this.rawType(e.exprId()) is ParamT(_)) then return false
+    if this.loopOver(e, t) is Some(x) and x.made is Some(m) then return m.f.unitName <> "System"
+    return false
 
 { The loop of `s` over the list in slot `items`, which a scope of the loop holds, from
   the position in slot `pos` on, or from the start if that is 0. Several variables are
@@ -2856,43 +2873,41 @@ function iteratorStep(this: ref Em, t: Type, item: LoopItem, site: String): Opti
         ))
     return None
 
-{ `for x in e` by the iterator protocol (SPEC §4.14): `e` itself if it is an iterator,
-  else `e.iter()`, then `next` until it returns `None`. The `next` of one that can fail
+{ `for x in e` by the iterator protocol (SPEC §4.14): `e.iter()`, which is `e` itself if it is
+  an iterator, then `next` until it returns `None`. The `next` of one that can fail
   returns `Ok(None)` at the end, and its `Err` is returned (`try for`) or ends the `for`
   expression. `iter` and `next` are found where the iterable's type became concrete, as
   bound members are. Two or more loop variables bind the fields of the items, which
   `e.entries()` gives if there is one. }
 procedure forIterator(this: ref Em, s: ForIn, t: Type)
     let a := this.a
-    let site := this.siteOf(this.rawType(s.iterable.exprId()))
+    let raw := this.rawType(s.iterable.exprId())
+    let site := this.siteOf(raw)
     let chk := this.env.checkers[site]
     var itT := t
     var made: Option[Callee] := None
     let apart := s.vars.length() > 1
-    { One loop variable takes the items of `t`'s iterator, or of the one `iter` makes of
-      it; more take apart the items of the one `entries` makes, or else those. }
+    { One loop variable takes the items of the iterator of `t`; more take apart the items of
+      the one `entries` makes, or else those. In generic code a type parameter has `entries`
+      only if a routine there takes any type. }
     var item: Option[LoopItem] := None
-    var tries := ["direct", "iter"]
-    if apart then
-        tries := ["entries", "direct", "iter"]
-    for name in tries do
-        if item is Some(_) then break
-        if name = "direct" then
-            item := chk.iteratorItem(t)
-            continue
-        if chk.maker(t, routine: name) is Some(fd) then
-            if fd.f.isRoutineNode() then
-                let fs := this.env.sig(fd.f)
-                let result := fs.result.subst(fd.sf)
-                item := chk.iteratorItem(result)
-                if item is Some(_) then
-                    itT := result
-                    var targs: List[Type] := []
-                    var sites: Map[Integer, String] := [:]
-                    for tp in fs.tparams do
-                        targs.add(fd.sf.getOr(tp.id, default: noneT()))
-                        sites[tp.id] := site
-                    made := Some(Callee(sym: fd.f, targs: targs, sites: sites))
+    var maker: Option[Found] := None
+    if apart and (not (raw is ParamT(_)) or this.env.checkers[this.f.file].maker(raw, "entries") is Some(_)) then
+        maker := chk.maker(t, routine: "entries")
+        if maker is Some(fd) then
+            item := chk.iteratorItem(this.env.sig(fd.f).result.subst(fd.sf))
+    if item is None and this.loopOver(s.iterable, t) is Some(x) then
+        item := Some(x.item)
+        maker := x.made
+    if item is Some(_) and maker is Some(fd) then
+        let fs := this.env.sig(fd.f)
+        itT := fs.result.subst(fd.sf)
+        var targs: List[Type] := []
+        var sites: Map[Integer, String] := [:]
+        for tp in fs.tparams do
+            targs.add(fd.sf.getOr(tp.id, default: noneT()))
+            sites[tp.id] := site
+        made := Some(Callee(sym: fd.f, targs: targs, sites: sites))
     let error: Option[Type] := if item is Some(it) then it.error else None
     var found: Option[IterStep] := None
     if item is Some(it) then
@@ -3319,6 +3334,23 @@ function calleeOf(this: ref Em, c: Call): Option[Callee]
         Signature(_): this.boundMember(c, m)
         else: return None
     return if not this.bad and callee.sym.isRoutineNode() then callee
+
+{ What `e` is without parentheses, and without the `iter` of an iterator, which gives the
+  iterator itself: `it` for `it.iter()`. In a routine that takes an `Iterable` that is known
+  only here, where the type is. }
+function itself(this: ref Em, e: Expr): Expr
+    var x := e.unparen()
+    while x is Call(c) and this.givesItself(c) do
+        x := this.callOf(c).value().slots[0].slotExpr().unparen()
+    return x
+
+{ Whether `c` calls System's `iter` of an iterator. }
+function givesItself(this: ref Em, c: Call): Boolean
+    let m := this.callOf(c)
+    if m is None or m.value().sig.name <> "iter" or m.value().params.length() <> 1 then return false
+    if this.calleeOf(c) is Some(callee) then
+        return callee.sym.unitName = "System" and this.env.sig(callee.sym).params[0].ty is ParamT(_)
+    return false
 
 { The call `c` of type `d.result`, whose routine gives `d` the `Option` itself. Emits
   nothing and gives false if it can't: if an argument needs more than its place or a
@@ -3768,7 +3800,7 @@ function loopsOnce(this: ref Em, node: Routine, id: Integer): Boolean
         n := n + this.countUses(e, id)
     if n <> 1 then return false
     for s in node.body.stmts do
-        if s is ForIn(x) and x.iterable.unparen() is Name(_) and this.countUses(x.iterable, id) = 1 then
+        if s is ForIn(x) and this.itself(x.iterable) is Name(_) and this.countUses(x.iterable, id) = 1 then
             return true
     return false
 
@@ -3996,7 +4028,7 @@ function mayLeave(this: Expr): Boolean
 { Computes the record `e` of type `t` into the slots of `parts`, owned: without a block for
   it if it is made here, or by a routine that only makes it (`opened`). }
 procedure partsInto(this: ref Em, e: Expr, t: Type, parts: List[FieldPart])
-    let x := e.unparen()
+    let x := this.itself(e)
     if x is Call(c) and this.typeOfExpr(x) = t and not x.mayLeave() then
         if this.madeBy(c) is Some(m) then
             let types := this.fieldTypes(t)
@@ -4032,7 +4064,7 @@ procedure partsInto(this: ref Em, e: Expr, t: Type, parts: List[FieldPart])
 
 { Computes the field `e`, of type `t`, of a record into its place `part`. }
 procedure fieldInto(this: ref Em, e: Expr, t: Type, part: FieldPart)
-    if e.unparen() is Name(n) and this.f.done.length() > 0 and this.refSym(n.span) is Some(sym) and sym.id in this.f.done then
+    if this.itself(e) is Name(n) and this.f.done.length() > 0 and this.refSym(n.span) is Some(sym) and sym.id in this.f.done then
         return
     if part.fields.length() > 0 then
         this.partsInto(e, t, part.fields)
@@ -4068,7 +4100,7 @@ function opened(this: ref Em, callee: Callee): Option[Call]
 
 { Whether `e` is a literal, a variable or a field of one, or makes a record of those. }
 function isQuiet(this: ref Em, e: Expr): Boolean
-    case e.unparen() of
+    case this.itself(e) of
         FieldAccess(x):
             return this.isQuiet(x.target)
         Call(c):
@@ -4080,7 +4112,7 @@ function isQuiet(this: ref Em, e: Expr): Boolean
                 if arg.isVar or not this.isQuiet(arg.value) then return false
             return true
         else:
-            return e.atomValue()
+            return this.itself(e).atomValue()
 
 { `partsInto` for a call of `callee`, which gives `made`, with the arguments `args` of
   the `types`. An argument that is a field of it goes to its place in `parts` at once. }
@@ -4106,7 +4138,7 @@ procedure openedInto(
         if this.madeBy(made) is Some(mm) and this.typeOfExpr(made) = t and this.countUses(made, id) = 1 then
             let fs := this.fieldTypes(t)
             for k := 0 to mm.slots.length() - 1 do
-                let field := mm.slots[k].slotExpr().unparen()
+                let field := this.itself(mm.slots[k].slotExpr())
                 if field is Name(_) and this.countUses(field, id) = 1 and fs[k] = pt then
                     direct := k
         this.f := outer
@@ -4178,7 +4210,7 @@ procedure forInto(
     if parts.length() > 0 then
         { The iterator is kept as its fields too: those that the variable it is in has
           already (`loopsOnce`), or a copy. }
-        if made is None and this.partOf(s.iterable.unparen()) is Some(p) and p.fields.length() > 0 then
+        if made is None and this.partOf(this.itself(s.iterable)) is Some(p) and p.fields.length() > 0 then
             parts := p.fields
             adopted := true
         else
@@ -5424,7 +5456,10 @@ procedure exprHere(this: ref Em, e: Expr)
         Lambda(x):
             this.lambdaValue(x, t)
         Call(x):
-            this.callExpr(x)
+            if this.givesItself(x) then
+                this.expr(this.itself(x))
+            else
+                this.callExpr(x)
         else:
             this.unsupported(e.exprSpan(), "this expression")
 

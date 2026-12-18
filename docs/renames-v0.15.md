@@ -31,6 +31,7 @@ program on an older release first goes to v0.14 (docs/renames-v0.14.md).
 | `Name = wrapper` with a field `text: String` under it | `Name = distinct String`, and `n.value` for `n.text` | the fixes of `W0812`, and of `E0320` in other files |
 | `e.error` of an `Err`, `Err(error: x)` | `e.value`, `Err(x)` | the fix of `E0320` |
 | `File = record` with a `destroy` | `File = resource record` | the fix of `W0813` |
+| `any(iter(xs), x => x > 0)`, `for i, x in enumerate(iter(xs)) do` | `xs.any(x => x > 0)`, `for i, x in xs.enumerate() do` | the fix of `W0809` writes `xs.iter().any(...)`, which is right too; the `.iter()` isn't needed |
 
 A routine is called with the dot always, unless it has no clear single object or is
 mathematics (SPEC §2.5). Its declaration says which: the first parameter is named `this`
@@ -74,6 +75,8 @@ in this release, and the old forms are errors in the next.
 | an own `Decoder` of which `readNull`, `beginRecord`, `beginList`, `skip` or `unknownField` gives a number | `function skip(this: ref D): Result[Integer, String]` | `procedure skip(this: ref D): Err[String]` | the trait of `Reflect` says so (`E0700`) |
 | a trait with a field that a `wrapper` had, `name: String` | `Name = wrapper` | `Name = record`, or `value` in the trait | the field is called `value` now (`E0700`) |
 | `TypeKind.Wrapper` of `PasthonSource`, `Kind.Wrapper` of `Reflect` | `Wrapper` | `Distinct` | the word (`E0100`) |
+| `Iterable` of `Collections`, written with its unit | `Collections.Iterable[I]` | `Iterable[I]` | it is in `System` (`E0100`) |
+| type arguments written at a call of a routine over an iterator | `collect[Integer, ListIterator[Integer]](it)` | `it.collect()` | the routines take any `Iterable`, with a type parameter more |
 | an own routine that a local variable has the name of | `x.half()`, beside `let half` | `function half(this: Integer)` | without the dot the name is the variable (`W0809` without a fix) |
 
 `_ := try f.close()` may stay, and can be `try f.close()`. These gave a `Result[Integer, String]`
