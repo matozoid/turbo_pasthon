@@ -1038,6 +1038,17 @@ of the pieces before it. `Map` and `Set` don't get it, as a place means nothing 
 doc comments say what it costs, as others here do, without advice. `X86.pst` in compiler/
 and `Display` have routines of their own for it; did has 10.
 
+### #319 `count` with a test
+
+library · decided with the user, 2026-12-18, from #267
+
+```pascal
+let old := people.count(p => p.age > 70)
+```
+
+Beside `any`, `all` and `find`, over any `Iterable` (#317), without making a list. The `count`
+without a test goes on taking an iterator only: a collection has `length()` for that.
+
 ## Closed
 
 ### #316 `if` and `case` with procedure calls in a lambda for a plain procedure
