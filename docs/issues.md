@@ -1086,6 +1086,9 @@ isn't marked gets a warning with a fix first, and is an error in the release aft
 
 Done 2026-12-18: `File = resource record` (SPEC §11.1). One without a `destroy` in its unit is `E1107`, a distinct type with one `E1108`, and a `destroy` for a record that isn't marked `W0813`, with a fix that marks it; that becomes an error with #315. A `const record` is one without the word. std, lib and tests are marked, except `File` in `Files`, which v0.14 has to build (cases build.resource-records, check.resource-records).
 
+The user, 2026-12-18: `const record` stays as it is written, and doesn't become
+`const resource record`.
+
 ### #254 Rethink: wrappers and records with one field
 
 language · design · reported 2026-12-17, by the user, while deciding #234
