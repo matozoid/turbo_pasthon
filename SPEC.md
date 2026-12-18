@@ -1909,6 +1909,11 @@ let many := lines.skip(1).take(100).any(line => line = "")
 let total := numbers.sum()
 ```
 
+They go over `lines` itself, as `for` does, so no `iter()` is needed before them:
+`lines.iter().skip(1)` means the same, and gets warning `W0814` with a fix that leaves the
+`iter()` out. It is for where an iterator itself is wanted: in a variable, or for a routine
+that takes an `Iterator`, as `count()` without a test.
+
 | Gives an iterator | Of |
 |---|---|
 | `xs.take(n)`, `xs.skip(n)` | the first `n` items, or all but those |
@@ -1948,6 +1953,7 @@ What the loop does:
 - The `iter` of an iterator gives the iterator itself. So a loop goes over a copy of it: after
   `for x in it`, `it` is where it was. An iterator that takes its items from another one calls
   `this.source.next()` instead of looping over it.
+- `for x in e.iter() do` is the same loop as `for x in e do`, and gets warning `W0814`.
 - The `iter` can be one in sight, or one that the type brings (§4.10). A type for which there is
   none, or whose `iter` gives no iterator, is `E0350`.
 - A `List`, an `Array`, a `String` and an enum type are gone over by the compiler itself, without
@@ -1972,6 +1978,15 @@ Loop variables:
 - With two or more, the items are those of `e.entries()` if there is an `entries` for the type,
   in sight or brought by it, as for `Map` and `SortedMap`. Otherwise they are those that `e`
   gives, and so they are in generic code for a `C: Iterable[J]`, also if `C` is a `Map`.
+
+Where `W0814` is given:
+
+- Only where the program stays the same without the `iter()`: the same routine is called, for
+  items of the same type. There is none where the type has a routine or a field of that name
+  that goes first, where the routine asks more of its argument than an `Iterable` or gives it
+  back, or for two or more loop variables over what has an `entries`, such as a `Map`.
+- In generic code over a `List[T]` there is none either if the program has an `iter` of its own
+  for some `List`, as that one may be meant where `T` is known (§8.2).
 
 Generic code:
 
@@ -6623,6 +6638,7 @@ run` or `pst test`.
 | `W0811` | a function that gives `Result[Done, E]`, also in a trait or as a function type: it is a procedure that can fail (§6.1); fix: `procedure ...: Err[E]` |
 | `W0812` | a `wrapper`, the former way to write a distinct type (§4.4); fix: `distinct T`, and `.value` for its field in the same file |
 | `W0813` | a record with a destroy hook that isn't declared as one (§11.1); fix: `resource record` |
+| `W0814` | an `iter()` that isn't needed, in a loop or before a routine that takes any `Iterable`: `xs.iter().any(f)` for `xs.any(f)` (§4.14); fix: leave it out |
 
 ---
 

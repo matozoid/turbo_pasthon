@@ -203,6 +203,15 @@ type
         export item: LoopItem
         export made: Option[Found]
 
+    { A call of the `iter` by which a value is an `Iterable`, `xs.iter()`, of which W0814 asks
+      whether `xs` does as well. }
+    IterCall = record
+        call: Call
+        { The value, `xs`, and its type. }
+        source: Expr
+        ty: Type
+        iter: ref Symbol
+
     { The types of a loop's variables, and what getting its items fails with, if it can. }
     Elements = record
         vars: List[Type]
@@ -4243,6 +4252,8 @@ procedure forIn(this: ref TC, s: ForIn)
     for i := 0 to s.vars.length() - 1 do
         this.setType(this.symAt(s.vars[i].span), el.vars[i])
     this.loopError(s, el)
+    if el.vars.all(v => not v.hasError()) then
+        this.loopedIter(s, t)
     _ := this.loop(s.body, false)
 
 { What the loop `s` does when getting an item fails: after `try`, it returns the error
@@ -4401,9 +4412,11 @@ export function looped(this: ref TC, t: Type, iterator: Type := noType()): Optio
     if found is None then
         this.why := "its 'iter' gives {made.show()}, which isn't an iterator"
     let item := try found
-    { System's `iter` of an iterator, which gives the iterator itself. }
-    let itself := fd.f.unitName = "System" and fs.params[0].ty is ParamT(_)
-    return Some(Looped(item: item, made: if itself then None else Some(fd)))
+    return Some(Looped(item: item, made: if this.env.givesItself(fd.f) then None else Some(fd)))
+
+{ Whether `f`, an `iter`, is System's of an iterator, which gives the iterator itself. }
+function givesItself(this: ref Env, f: ref Symbol): Boolean
+    return f.unitName = "System" and this.sig(f).params[0].ty is ParamT(_)
 
 { Why `t`, which no `iter` takes, is no `Iterable`, and for a program's own type what makes it
   one. }
@@ -7416,6 +7429,8 @@ function call(this: ref TC, req: CallReq): Type
                     "'popCount' counts the 1 bits of an integer; {t.show()} isn't one",
                 )
                 return errorT()
+    if not unsure and this.c.isAsked(this.home) then
+        this.givenIters(req, m, mr)
     this.finish(req.e, req.name, m, req.refSpan)
     this.calls[req.e.id] := m
     if m.sig.sym is Some(_) and m.sig.tparams.length() > 0 then
@@ -8303,6 +8318,159 @@ procedure callForm(this: ref TC, e: Call, m: Match)
                 Edit(span: gone, text: ""),
             ],
         )],
+    )
+
+{ ------------------------------------------------ an `iter` that isn't needed }
+
+{ W0814 for each argument of the call `req`, to which `m` was chosen for the arguments of
+  `r`, that is an `xs.iter()` where `xs` gives the same: the same routine for the same types,
+  but for the one of the parameter, of which only an `Iterable` is asked (SPEC §4.14). }
+procedure givenIters(this: ref TC, req: CallReq, m: Match, r: MatchReq)
+    { No operator's call: which one is meant goes by the types of its operands. }
+    if m.sig.kind <> "routine" or m.sig.sym is None or req.e.callee.exprId() = req.e.id then return
+    var without: List[ref Symbol] := []
+    for j := 0 to r.args.length() - 1 do
+        let a := r.args[j]
+        if a.isVar or a.flex.known() then continue
+        if this.iterCall(a.expr) is Some(x) and this.asksIterable(m, a) is Some(c) then
+            { A field that holds a function goes before a routine. }
+            if a.receiver and this.calledField(x.ty, req.name) is Some(_) then continue
+            if this.sourceArg(a, x) is Some(given) then
+                { What was taken out before stays out, as both fixes may be applied. }
+                var changed := r
+                changed.args[j] := given
+                if this.sameCall(req, m, changed, concat(without, [c])) then
+                    r := changed
+                    without.add(c)
+                    this.needlessIter(x, "'{req.name}' takes any Iterable", dotted: a.receiver)
+
+{ The type parameter of the routine in `m` that argument `a` is given for, if all that is
+  asked of it is that it is an `Iterable`, and nothing else in the routine's heading has it. }
+function asksIterable(this: ref TC, m: Match, a: CArg): Option[ref Symbol]
+    for i := 0 to m.slots.length() - 1 do
+        if m.slots[i] is Some(x) and x.expr.exprId() = a.expr.exprId() then
+            if m.params[i].isVar or m.params[i].varargs then return None
+            if m.sig.params[i].ty is ParamT(c) and m.sig.tparams.containsSym(c) then
+                let bounds := this.env.bounds(c)
+                if bounds.length() <> 1 then return None
+                let only := if bounds[0] is TraitT(b) then this.env.isSys(b.sym, "Iterable") else false
+                if not only then return None
+                let one := setOf([c])
+                for k := 0 to m.sig.params.length() - 1 do
+                    if k <> i and m.sig.params[k].ty.mentions(one) then return None
+                for tp in m.sig.tparams do
+                    if this.env.bounds(tp).any(o => o.mentions(one)) then return None
+                return if m.sig.result.mentions(one) then None else Some(c)
+    return None
+
+{ Argument `a`, the call `x`, without its `iter`. }
+function sourceArg(this: ref TC, a: CArg, x: IterCall): Option[CArg]
+    var out := a
+    out.expr := x.source
+    out.ty := x.ty
+    if a.receiver or not this.flex(x.source).known() then return Some(out)
+    { A literal in the parentheses is typed for its parameter. }
+    let n := this.c.diagnostics.length()
+    let refs := this.env.index.refs.length()
+    let literal := this.prepare([Arg(
+        span: a.span,
+        id: x.source.exprId(),
+        name: a.name,
+        isVar: false,
+        value: x.source,
+    )])[0]
+    let clean := not this.failedSince(n)
+    while this.c.diagnostics.length() > n do
+        this.c.diagnostics.removeLast()
+    this.env.index.truncate(refs)
+    _ := this.quietly(x.source, noType())  { typed as before the dot again }
+    return if clean then Some(literal) else None
+
+{ Whether the call `req` with the arguments of `r` chooses what `m` is, for the same types but
+  for the type parameters in `without`. }
+function sameCall(this: ref TC, req: CallReq, m: Match, r: MatchReq, without: List[ref Symbol]): Boolean
+    let found := for cand in req.cands do if this.matchCand(cand, r) is Match(x) then x
+    if found.length() = 0 then return false
+    var best := found[0]
+    for x in found do
+        if x.rank() < best.rank() then
+            best := x
+    if found.count(x => x.rank() = best.rank()) <> 1 or best.sig.sym <> m.sig.sym then return false
+    for tp in m.sig.tparams do
+        if not without.containsSym(tp) and best.s.get(tp.id) <> m.s.get(tp.id) then return false
+    return best.result.subst(best.s) = m.result.subst(m.s)
+
+{ W0814 for the loop `s` over an `xs.iter()`, of type `t`, if one over `xs` is the same. }
+procedure loopedIter(this: ref TC, s: ForIn, t: Type)
+    let found := if this.c.isAsked(this.home) then this.iterCall(s.iterable) else None
+    if found is None then return
+    let x := found.value()
+    { The compiler itself goes over these, and not by an `iter` that the program has. }
+    let direct := x.ty = stringT() or x.ty.isBuiltin("List") or x.ty.isBuiltin("Array")
+    if direct and x.iter.unitName <> "System" then return
+    if s.vars.length() > 1 then
+        { More variables take the items of `entries`, if there is one. }
+        for over in [x.ty, t] do
+            if this.maker(over, routine: "entries") is Some(_) or this.ambiguity() then return
+            if this.madeElsewhere(over, "entries", None) then return
+    else if this.env.isMap(x.ty) then
+        if this.iteratorItem(t) is Some(i) and i.item <> x.ty.argsOf()[0] then return
+    this.needlessIter(x, "'for' goes over any Iterable", dotted: false)
+
+{ `e` as a call of the `iter` by which what is before the dot is an `Iterable`; or what is in
+  the parentheses, `iter(x)`, where W0809 leaves it there: a literal, or anything if this
+  `iter` has no `this`. }
+function iterCall(this: ref TC, e: Expr): Option[IterCall]
+    if e.unparen() is Call(c) and this.calls.get(c.id) is Some(m) then
+        if m.sig.kind <> "routine" or m.sig.sym is None or m.slots.length() <> 1 or m.slots[0] is None then
+            return None
+        let sym := m.sig.sym.value()
+        let a := m.slots[0].value()
+        let literal := a.flex = listLitT() or a.flex = mapLitT()
+        let plain := a.name is None and (literal or not sym.takesThis())
+        if not (a.receiver or plain) or not a.ty.known() or a.ty.hasError() then
+            return None
+        let found := Some(IterCall(call: c, source: a.expr, ty: a.ty, iter: sym))
+        if this.boundIterator(a.ty) is Some(it) and it <> a.ty then
+            let asked := if this.env.owner.get(sym.id) is Some(o) then this.env.isSys(o, "Iterable") else false
+            return if asked and m.result.subst(m.pre).subst(m.s) = it then found else None
+        if this.env.sys("Iterable") is Some(tr) and this.env.decl(tr).routines[0].name <> sym.name then
+            return None
+        if this.looped(a.ty) is Some(l) then
+            let same := if l.made is Some(made) then made.f = sym else this.env.givesItself(sym)
+            return if same and not this.madeElsewhere(a.ty, sym.name, Some(sym)) then found else None
+    return None
+
+{ Whether a unit has a `routine`, other than `known`, for what `t` can be once its type
+  parameters are known: generic code over a `List[T]` goes by an `iter(this: List[Color])` of
+  the program where `T` is a `Color` (SPEC §8.2). }
+function madeElsewhere(this: ref TC, t: Type, routine: String, known: Option[ref Symbol]): Boolean
+    var inside: List[Integer] := []
+    t.paramsIn(var inside)
+    if t is ParamT(_) or inside.length() = 0 then return false
+    for _, u in this.env.units do
+        for f in u.top.getOr(routine, default: []) do
+            if not f.kind.isRoutine() or Some(f) = known then continue
+            let ps := this.env.sig(f).params
+            if ps.length() = 1 and ps[0].ty.head() = t.head() then return true
+    return false
+
+{ W0814 for the call `x`, because of what `why` says. `dotted`: it stands before a dot. }
+procedure needlessIter(this: ref TC, x: IterCall, why: String, dotted: Boolean)
+    let all := x.call.span
+    let source := x.source.exprSpan()
+    let after := this.src.span(source.end, end: all.end)
+    let plain := source.start > all.start
+    let loose := plain and dotted and x.source.beforeDot("") <> ""
+    var edits := [Edit(span: after, text: if loose then ")" else "")]
+    if plain then
+        edits := concat([Edit(span: upTo(all, source), text: if loose then "(" else "")], edits)
+    let lost := this.commentIn(all.start, end: source.start) or this.commentIn(source.end, end: all.end)
+    this.warn(
+        if x.call.callee is FieldAccess(f) then this.src.span(f.name.span.start, end: all.end) else all,
+        "W0814",
+        "this '{x.iter.name}' isn't needed: {why}",
+        fixes: if lost then [] else [Fix(description: "leave out '{x.iter.name}'", edits: edits)],
     )
 
 { `text`, the source of `this`, as it stands before a dot: in parentheses if it needs them. }

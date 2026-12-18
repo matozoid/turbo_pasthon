@@ -33,7 +33,7 @@ program on an older release first goes to v0.14 (docs/renames-v0.14.md).
 | `Name = wrapper` with a field `text: String` under it | `Name = distinct String`, and `n.value` for `n.text` | the fixes of `W0812`, and of `E0320` in other files |
 | `e.error` of an `Err`, `Err(error: x)` | `e.value`, `Err(x)` | the fix of `E0320` |
 | `File = record` with a `destroy` | `File = resource record` | the fix of `W0813` |
-| `any(iter(xs), x => x > 0)`, `for i, x in enumerate(iter(xs)) do` | `xs.any(x => x > 0)`, `for i, x in xs.indexed() do` | the fix of `W0809` writes `xs.iter().any(...)`, which is right too; the `.iter()` isn't needed |
+| `any(iter(xs), x => x > 0)`, `for i, x in enumerate(iter(xs)) do` | `xs.any(x => x > 0)`, `for i, x in xs.indexed() do` | the fix of `W0809`, and then that of `W0814`, which takes out the `.iter()` that isn't needed |
 
 A routine is called with the dot always, unless it has no clear single object or is
 mathematics (SPEC §2.5). Its declaration says which: the first parameter is named `this`

@@ -1003,18 +1003,8 @@ library · filed 2026-12-18, from #317
 v0.14 compiles `System`, and can't go over a `C: Iterable[J]` with a `for`. So `sum`, `any`,
 `all`, `find` and `collect` there say `for x in this.iter() do`. Once the seed is v0.15 they can
 say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop over a list is
-then the compiler's own also in a debug build.
-
-### #324 A warning for an `iter()` that isn't needed
-
-language · decided with the user, 2026-12-18, from #317
-
-`people.iter().any(p => p.age > 70)` says no more than `people.any(p => p.age > 70)`. Where a
-routine takes any `Iterable`, and the value before `.iter()` would do as well and mean the
-same, a warning with a fix takes the `.iter()` out; so too in `for x in xs.iter() do`. None
-where the iterator itself is needed: kept in a variable, or given to a routine that takes an
-`Iterator`, such as `count()` without a test. It should work together with the fix of `W0809`,
-which makes `xs.iter().any(...)` of `any(iter(xs), ...)`.
+then the compiler's own also in a debug build. Until then the case check.repo leaves out their
+warnings `W0814` (#324); take that out of it too.
 
 ### #325 `var` parameters in function types and lambdas
 
@@ -1036,7 +1026,29 @@ updateAll(var xs, (var n) => inc(var n))
 `var`, as everywhere; a lambda says it at its parameter. `procedure(var T)` and `procedure(T)`
 are different types.
 
+### #326 `try r` as a statement, where `r` is a variable
+
+language · low · found under #324, 2026-12-19
+
+SPEC §6.1 and docs/writing-pasthon.md say that a procedure that can fail returns the `Err` of a
+`Result[Done, E]` that it has with `try r`. The parser refuses that where `r` is a name, as in
+`let wrote := writeFile(file, text)` and later `try wrote`: `E0047`, "this expression is not a
+statement". `_ := try wrote` works. Either the statement is allowed, or the two texts say
+`_ := try r`.
+
 ## Closed
+
+### #324 A warning for an `iter()` that isn't needed
+
+language · decided with the user, 2026-12-18, from #317
+
+`people.iter().any(p => p.age > 70)` says no more than `people.any(p => p.age > 70)`. Where a
+routine takes any `Iterable`, and the value before `.iter()` would do as well and mean the
+same, a warning with a fix takes the `.iter()` out; so too in `for x in xs.iter() do`. None
+where the iterator itself is needed: kept in a variable, or given to a routine that takes an
+`Iterator`, such as `count()` without a test. It should work together with the fix of `W0809`,
+which makes `xs.iter().any(...)` of `any(iter(xs), ...)`.
+Done 2026-12-19: `W0814`, with a fix, for an `iter()` before a routine of which only an `Iterable` is asked, and in a `for`. Only where the same routine is chosen for the same types without it (SPEC §4.14 says where it isn't given). Also for `iter(x)` without the dot, where `W0809` leaves that. The loops of `System` keep their `iter()` until the seed is v0.15 (#322).
 
 ### #267 Compare the expression forms with other languages' functional operations
 
