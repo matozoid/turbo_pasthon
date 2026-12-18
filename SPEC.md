@@ -390,9 +390,8 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   a routine exports, §10.4); types with the same
   exported part (a record's exported fields and whether it has private ones; an enum's
   members and its exported fields' names and types, while its private fields and the
-  members' values may differ, as a signal's number does on Linux and Windows; a union's variants, a
-  trait's members); and constants of the same type, the
-  one written or the one the value's form shows (a literal, a conversion `T(x)`; a value
+  members' values may differ, as a signal's number does on Linux and Windows; a union's
+  variants, a trait's members); and constants of the same type, the one written or the one the value's form shows (a literal, a conversion `T(x)`; a value
   that doesn't show it is compared by name only). Bodies and private declarations may
   differ, and so may what mirrors the platform: an alias may stand for another type
   (`CLong` is `Int64` on Linux, `Int32` on Windows), and an exported external routine or
@@ -610,8 +609,9 @@ type
   field is built (§4.4).
 - A value (and a default) is known when the program is compiled: a literal, an enum
   member, a constant with such a value, a field of another enum's member, or arithmetic
-  on integers and Booleans (a `Real` field's value is a literal). It can name a member of
-  its own enum, but not read its own enum's fields.
+  and comparisons on these, reals included (`2.0 * Pi`), which give what they give in a
+  constant (§5.1). It can name a member of its own enum, but not read its own enum's
+  fields.
 - There is no lookup from a value to a member, nor by name: a loop over the members does
   it, `for s in Status do if s.code = n then return Some(s)`.
 - A trait that requires a field (§4.10) is satisfied by an enum that has it, where the
@@ -3145,7 +3145,7 @@ Directives, constants, enums and platform files.
 | `E0814` | directive written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
 | `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
 | `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3) |
-| `E0817` | a value not known when the program is compiled where one must be: a directive's argument (§5.3) or an enum member's value (§4.3) that isn't a literal, an enum member, such a constant, another enum's field or arithmetic on these |
+| `E0817` | a value not known when the program is compiled where one must be: a directive's argument (§5.3) or an enum member's value (§4.3) that isn't a literal, an enum member, such a constant, another enum's field, or arithmetic and comparisons on these |
 | `E0818` | a library in `linkStatic` that no used unit declares in an `external` block (§10.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
 | `E0820` | an `embed` constant whose file can't be read, or isn't UTF-8 for a `String` (§5.1) |

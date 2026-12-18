@@ -1118,33 +1118,6 @@ this` for `ref R`, as mutating through a `ref` needs no `var` (§6.6); `Files.re
 `write` drop the `var`. And `Net.Connection` gets `InStream`'s and `OutStream`'s shapes,
 so a socket is a stream as a file is.
 
-### #233 Visibility holes
-
-language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
-
-- An exported union with a private variant compiles; a user's `case` then gets "doesn't
-  cover Circle" and "unknown name 'Circle'" together, and only `else` works.
-- An exported routine can give a private type: callers hold and print the value but can't
-  name its type (`List[Hidden]` is E0100).
-- An `export` field in an unexported record is private, silently (E0321 only on use).
-- A C record's fields are all exported (§10.5), an ordinary record's private, with no reason
-  given.
-- `unsafe` is part of an exported signature, though callers need no marker (§10.4); platform
-  files must agree on it, so the libc file's detail binds the Windows file.
-- An unexported operator routine works from other units through its operator but not by
-  name (`d[0]` works, `get(d, 0)` is E0511); std writes `export` on some and not others.
-Direction: errors at the declaration for the first two.
-
-Decided with the user, 2026-12-17: errors at the declaration for an exported union with a
-private variant, an exported routine giving (or taking) a private type, and `export` on a
-field of an unexported record.
-The user: a C record's fields stay always exported; a C struct's fields are all its
-layout, and a unit hides them by not exporting the record. §10.5 says so.
-The user: `unsafe` stays on the declaration, where readers and tools see it, but is no
-longer part of the exported signature; platform files needn't agree on it.
-The user: an operator routine is exported whenever its record is, so the operator and
-the call by name always work together; `export` on it is neither needed nor an error.
-
 ### #234 Two spellings of one thing
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
@@ -1541,6 +1514,14 @@ Decided one by one:
 Settled by other decisions: a value without its field name goes (#234), and
 `{ end enum T }` with all end markers (#235).
 
+2026-12-18: points 2 to 5 are done. Of point 1, arithmetic on reals and comparisons are:
+a field takes every value that a constant computes where it is used (a literal, a name,
+arithmetic on those). Left to decide: a constant may also be a call, text with
+placeholders or a conversion (`Int32(5)`), which §5.1 builds when it is first used, and a
+`const` gives no error for a value that isn't known when compiling. A field's values are
+a table in read-only data, and `Status.Error.code` is a `case` label and a directive's
+argument (#217), so these are `E0817` for now.
+
 ### #258 Consider: what of ThreeTen-Extra to port
 
 library · request · reported 2026-12-18, by the user
@@ -1605,6 +1586,34 @@ written. std, lib, the compiler, tools and examples are rewritten by the fixes, 
 docs/writing-pasthon.md shows the forms first.
 
 ## Closed
+
+### #233 Visibility holes
+
+language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+- An exported union with a private variant compiles; a user's `case` then gets "doesn't
+  cover Circle" and "unknown name 'Circle'" together, and only `else` works.
+- An exported routine can give a private type: callers hold and print the value but can't
+  name its type (`List[Hidden]` is E0100).
+- An `export` field in an unexported record is private, silently (E0321 only on use).
+- A C record's fields are all exported (§10.5), an ordinary record's private, with no reason
+  given.
+- `unsafe` is part of an exported signature, though callers need no marker (§10.4); platform
+  files must agree on it, so the libc file's detail binds the Windows file.
+- An unexported operator routine works from other units through its operator but not by
+  name (`d[0]` works, `get(d, 0)` is E0511); std writes `export` on some and not others.
+Direction: errors at the declaration for the first two.
+
+Decided with the user, 2026-12-17: errors at the declaration for an exported union with a
+private variant, an exported routine giving (or taking) a private type, and `export` on a
+field of an unexported record.
+The user: a C record's fields stay always exported; a C struct's fields are all its
+layout, and a unit hides them by not exporting the record. §10.5 says so.
+The user: `unsafe` stays on the declaration, where readers and tools see it, but is no
+longer part of the exported signature; platform files needn't agree on it.
+The user: an operator routine is exported whenever its record is, so the operator and
+the call by name always work together; `export` on it is neither needed nor an error.
+Done 2026-12-18: an exported union's variant and an exported routine's parameter or result of a type that isn't exported are `E0322`, `export` on a field of an unexported record or enum `E0323`; an operator routine is exported with its record; platform files needn't agree on `unsafe`; §10.5 says why a C record's fields are all exported. Nothing in std or lib broke either rule.
 
 ### #238 Stale passages in SPEC and the compiler
 

@@ -18,7 +18,7 @@ unit Typecheck
   works on it (SPEC §8). A type error produces the error type, which is compatible with
   everything, so one mistake gives one diagnostic. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding, Paths
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding, Paths, Decimal
 
 type
     { ----------------------------------------------------------- signatures }
@@ -207,9 +207,11 @@ type
       with `why` saying why. }
     export Fixed = record
         export kind: String
-        { An integer; a Boolean as 0 or 1; a Char's code point; a member's place. }
+        { An integer; a Boolean as 0 or 1; a Char's code point; a member's place; the bits
+          of a computed real, a `Real32`'s if `single`. }
         export i: Integer := 0
-        { A real's literal, without its sign. }
+        export single: Boolean := false
+        { A real's literal, without its sign; "" for a computed one. }
         export digits: String := ""
         export negative: Boolean := false
         export s: String := ""
@@ -2220,13 +2222,14 @@ function unknownFixed(why: String): Fixed
     return Fixed(kind: "", why: why)
 
 function notFixed(): Fixed
-    return unknownFixed("a field's value must be known when the program is compiled: a literal, an enum member, a constant with such a value, another enum's field, or arithmetic on integers or Booleans")
+    return unknownFixed("a field's value must be known when the program is compiled: a literal, an enum member, a constant with such a value, another enum's field, or arithmetic and comparisons on these")
 
 { The value of `e`, in `file`, when the program is compiled: a literal, an enum member, a
-  constant with such a value, a field of another enum's member, or arithmetic on
-  integers or Booleans (SPEC §4.3). `home` is the enum whose values `e` gives (-1 for
-  none), whose own fields it can't read. }
-export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1): Fixed
+  constant with such a value, a field of another enum's member, or arithmetic and
+  comparisons on these (SPEC §4.3). `home` is the enum whose values `e` gives (-1 for
+  none), whose own fields it can't read. `single` says that `e` is for a `Real32`, so
+  that arithmetic on literals alone rounds as one. }
+export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1, single: Boolean := false): Fixed
     case e of
         IntLit(x):
             return Fixed(kind: "int", i: litInt(Lit(kind: 1, neg: false, mag: x.value)))
@@ -2239,13 +2242,15 @@ export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1
         StringLit(x):
             return Fixed(kind: "string", s: x.value)
         Paren(x):
-            return fixedOf(env, x.inner, file, home: home)
+            return fixedOf(env, x.inner, file, home: home, single: single)
         Unary(x):
-            let v := fixedOf(env, x.operand, file, home: home)
+            let v := fixedOf(env, x.operand, file, home: home, single: single)
             if v.kind = "" then
                 return v
             if x.op = "-" and v.kind = "int" then
                 return Fixed(kind: "int", i: 0 - v.i)
+            if x.op = "-" and v.kind = "real" and v.digits = "" then
+                return Fixed(kind: "real", i: negated(v.i, single: v.single), single: v.single)
             if x.op = "-" and v.kind = "real" then
                 return Fixed(kind: "real", digits: v.digits, negative: not v.negative)
             if x.op = "not" and v.kind = "bool" then
@@ -2254,7 +2259,7 @@ export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1
                 return Fixed(kind: "int", i: not v.i)
             return notFixed()
         Binary(x):
-            return fixedBinary(env, x, file, home: home)
+            return fixedBinary(env, x, file, home: home, single: single)
         Name(x):
             return fixedSym(env, x.span, file, home: home)
         FieldAccess(x):
@@ -2300,12 +2305,44 @@ function memberField(env: ref Env, m: Fixed, name: String, home: Integer): Fixed
                 return unknownFixed("the fields of {o.name} and the values that use them go round in a circle")
     return notFixed()
 
-{ Integer or Boolean arithmetic on values known when the program is compiled. }
-function fixedBinary(env: ref Env, x: Binary, file: String, home: Integer): Fixed
-    let l := fixedOf(env, x.left, file, home: home)
+{ The bits of the "real" value `v`, as a `Real32` if `single`. }
+export function fixedRealBits(v: Fixed, single: Boolean): Integer
+    if v.digits = "" then
+        return v.i
+    let bits := if single then real32Bits(v.digits) else realBits(v.digits)
+    return if v.negative then negated(bits, single: single) else bits
+
+{ The comparison `l op r` of two values of one kind. }
+function fixedOrder(l, r: Fixed, op: String): Fixed
+    var order := 0
+    if l.kind = "real" then
+        let short := l.single or r.single
+        order := realOrder(
+            fixedRealBits(l, single: short),
+            b: fixedRealBits(r, single: short),
+            single: short,
+        )
+    else if l.kind = "string" then
+        if l.s <> r.s then
+            order := if l.s < r.s then -1 else 1
+    else if l.i <> r.i then
+        order := if l.i < r.i then -1 else 1
+    var holds := false
+    case op of
+        "=": holds := order = 0
+        "<>": holds := order <> 0
+        "<": holds := order = -1
+        "<=": holds := order = -1 or order = 0
+        ">": holds := order = 1
+        else: holds := order = 1 or order = 0
+    return Fixed(kind: "bool", i: if holds then 1 else 0)
+
+{ Arithmetic or a comparison on values known when the program is compiled. }
+function fixedBinary(env: ref Env, x: Binary, file: String, home: Integer, single: Boolean): Fixed
+    let l := fixedOf(env, x.left, file, home: home, single: single)
     if l.kind = "" then
         return l
-    let r := fixedOf(env, x.right, file, home: home)
+    let r := fixedOf(env, x.right, file, home: home, single: single)
     if r.kind = "" then
         return r
     if l.kind = "bool" and r.kind = "bool" then
@@ -2315,10 +2352,23 @@ function fixedBinary(env: ref Env, x: Binary, file: String, home: Integer): Fixe
             return Fixed(kind: "bool", i: if l.i + r.i > 0 then 1 else 0)
         if x.op = "xor" then
             return Fixed(kind: "bool", i: if l.i <> r.i then 1 else 0)
-        return notFixed()
+    if l.kind = r.kind and x.op in ["=", "<>", "<", "<=", ">", ">="] then
+        return fixedOrder(l, r, op: x.op)
+    if l.kind = "real" and r.kind = "real" and x.op in ["+", "-", "*", "/"] then
+        { A literal takes the type of the other operand. }
+        var short := single
+        if l.digits = "" then
+            short := l.single
+        else if r.digits = "" then
+            short := r.single
+        let bits := realArithmetic(
+            x.op,
+            fixedRealBits(l, single: short),
+            b: fixedRealBits(r, single: short),
+            single: short,
+        )
+        return Fixed(kind: "real", i: bits, single: short)
     if l.kind <> "int" or r.kind <> "int" then
-        if l.kind = "real" or r.kind = "real" then
-            return unknownFixed("arithmetic on reals isn't worked out when the program is compiled: write the value of a Real field as a literal")
         return notFixed()
     let a := l.i
     let b := r.i
@@ -2356,16 +2406,17 @@ export function fieldValues(env: ref Env, sym: ref Symbol, field: ref Symbol): L
     add(var env.fixing, sym.id)
     for k := 0 to length(d.fields) - 1 do
         let f := d.fields[k]
+        let single := base(env, f.ty) = real32T()
         var values: List[Fixed] := []
         for m := 0 to length(et.members) - 1 do
             var v := unknownFixed("no value")
             if f.default is Some(x) then
-                v := fixedOf(env, x, sym.file, home: sym.id)
+                v := fixedOf(env, x, sym.file, home: sym.id, single: single)
             if m < length(et.memberArgs) then
                 for a in et.memberArgs[m] do
                     let mine := if a.name is Some(n) then n.name = f.name else length(d.fields) = 1
                     if mine then
-                        v := fixedOf(env, a.value, sym.file, home: sym.id)
+                        v := fixedOf(env, a.value, sym.file, home: sym.id, single: single)
             add(var values, v)
         if f.sym is Some(fs) then
             env.fieldValues[fs.id] := values
