@@ -1,247 +1,296 @@
 # Renames of v0.13: std and lib
 
-The renames of #236 and #228. The rule of each line is the "Decided with the user,
-2026-12-17" point with that number in #236, or #228. A `member` is written with its enum
-(`NormalForm.NFC`); its new name is the member's alone. A `parameter` is every parameter of
-that name in the unit, so also the name at its named arguments. A `routine` with overloads
-that keep their name is written with the type of its first parameter (`Option.get`). The
-windows files of a unit are renamed alike.
+The names in std and lib that differ between commit c551759 and release v0.13, the changes
+to make by hand, and how to bring a program from the one to the other. The names follow
+the rules of SPEC §2.5.
+
+## Moving a program
+
+The program starts out checking without errors with the compiler of c551759 (`OLD`), and
+ends checking with that of v0.13 (`NEW`). Both are paths of a `pst` with its `units/` and
+`lib/` beside it; in a checkout of Turbo Pasthon, `scripts/build-commit.sh c551759 DIR`
+makes `OLD` as `DIR/pst`. `TP` is the checkout of v0.13. All commands run in the program's
+own directory, with absolute paths for `OLD`, `NEW` and `TP`.
+
+1. Commit what the program has, so that each step's changes can be read and undone.
+2. Format it with `NEW fmt -r .`, if it isn't kept formatted, and commit that apart.
+3. See what the renames do: `NEW run TP/tools/Rename.pst -- --pst OLD --check
+   TP/docs/renames-v0.13.md .` Then the same without `--check`, which writes the files.
+   Run it once: some names change places (`Binary.toBytes` is `bytes` now, and
+   `Strings.bytes` is `toBytes`), so a second run on the result would be wrong. Keep what
+   it prints.
+4. Do by hand each line `by hand:` that it printed, as **Changes to do by hand** says.
+5. Look at each line `mentions:`. It is an old name in a comment, or in a string: code that
+   the program generates or runs must get the new name, other text only if it means the
+   renamed one.
+6. Apply the compiler's own fixes: `NEW run TP/tools/ApplyFixes.pst -- --pst NEW .` It
+   asks the compiler again until there is nothing left to apply, and prints the errors and
+   warnings that have no fix, or several to choose from.
+7. Work through what it printed. `NEW query explain CODE` tells what a code means.
+   `E0110` says that two units in `uses` have a type of the same name: write the unit
+   before it, or take the fix that does (see **Names that two units share**). When that is
+   done, run step 6 again, as errors hide warnings. `E0307` ('bytes' is List[Byte], not a
+   function) says that a variable now has the name of a routine that is called after it:
+   rename the variable.
+8. Generate again the files that a generator writes: the program's own with its generator,
+   whose texts step 5 changed, the `…Reflect.pst` ones with `TP/tools/Reflect.pst`, and a
+   parser of Lindeboom's with a Lindeboom that has moved to v0.13.
+9. `NEW fmt -r .`, then `NEW check -r .` and the program's tests.
 
 ## Renames
 
+A `member` or `field` is written with its type (`NormalForm.NFC`); its new name is the
+member's alone. A `parameter` is every parameter of that name in the unit, so also the
+name at its named arguments. A `routine` with overloads that keep their name is written
+with the type of its first parameter (`Option.get`). The windows files of a unit have the
+same names.
+
 | Unit | Old | New | Kind | Rule |
 |---|---|---|---|---|
-| System | SetIter | SetIterator | type | 2 abbreviation: Iter |
-| System | BitSetIter | BitSetIterator | type | 2 abbreviation: Iter |
-| System | KeyIter | KeyIterator | type | 2 abbreviation: Iter |
-| System | EntryIter | EntryIterator | type | 2 abbreviation: Iter |
-| System | ListIter | ListIterator | type | 2 abbreviation: Iter |
-| System | ArrayIter | ArrayIterator | type | 2 abbreviation: Iter |
-| System | CharIter | CharIterator | type | 2 abbreviation: Iter |
-| System | TakeIter | TakeIterator | type | 2 abbreviation: Iter |
-| System | SkipIter | SkipIterator | type | 2 abbreviation: Iter |
-| System | ZipIter | ZipIterator | type | 2 abbreviation: Iter |
-| System | EnumerateIter | EnumerateIterator | type | 2 abbreviation: Iter |
-| System | pred | predicate | parameter | 2 abbreviation |
-| System | Option.get | value | routine | #228: `get` is a lookup that may find nothing |
-| System | Result.get | value | routine | #228: `get` is a lookup that may find nothing |
-| Collections | DequeIter | DequeIterator | type | 2 abbreviation: Iter |
-| Collections | SortedMapIter | SortedMapIterator | type | 2 abbreviation: Iter |
-| Collections | SortedKeyIter | SortedKeyIterator | type | 2 abbreviation: Iter |
-| IO | writeErr | writeError | routine | 2 abbreviation |
-| IO | writelnErr | writelnError | routine | 2 abbreviation |
-| C | fromCString | ofCString | routine | 7 conversion |
-| C | fromCBytes | ofCBytes | routine | 7 conversion |
-| C | bytesFromC | toCBytes | routine | 7 conversion |
-| C | fromHandle | ofHandle | routine | 7 conversion |
-| Clock | monotonicMillis | monotonicMilliseconds | routine | 2 abbreviation: Millis/Nanos |
-| Clock | monotonicNanos | monotonicNanoseconds | routine | 2 abbreviation: Millis/Nanos |
-| Encoding | fromBase64 | ofBase64 | routine | 7 conversion |
-| Encoding | fromBase64Url | ofBase64Url | routine | 7 conversion |
-| Encoding | fromHex | ofHex | routine | 7 conversion |
-| Encoding | fromUtf8 | ofUtf8 | routine | 7 conversion |
-| Encoding | fromUtf16 | ofUtf16 | routine | 7 conversion |
-| Encoding | fromUtf16Le | ofUtf16Le | routine | 7 conversion |
-| Encoding | fromUtf16Be | ofUtf16Be | routine | 7 conversion |
-| Env | homeDir | homeDirectory | routine | 2 abbreviation: Dir |
-| Env | configDir | configDirectory | routine | 2 abbreviation: Dir |
-| Env | dataDir | dataDirectory | routine | 2 abbreviation: Dir |
-| Env | cacheDir | cacheDirectory | routine | 2 abbreviation: Dir |
-| Env | stateDir | stateDirectory | routine | 2 abbreviation: Dir |
-| Files | currentDir | currentDirectory | routine | 2 abbreviation: Dir |
-| Files | isDir | isDirectory | routine | 2 abbreviation: Dir |
-| Files | listDir | listDirectory | routine | 2 abbreviation: Dir |
-| Files | tempDir | tempDirectory | routine | 2 abbreviation: Dir |
-| Files | changeDir | changeDirectory | routine | 2 abbreviation: Dir |
-| Files | makeDir | makeDirectory | routine | 2 abbreviation: Dir |
-| Files | removeDir | removeDirectory | routine | 2 abbreviation: Dir |
-| Files | makeDirs | makeDirectories | routine | 2 abbreviation: Dir |
-| Hashes | sha1Hex | toSha1Hex | routine | 7 conversion |
-| Hashes | sha256Hex | toSha256Hex | routine | 7 conversion |
-| Math | isNaN | isNan | routine | 3 acronym as a word |
-| Net | Address | NetAddress | type | 4 general type name |
-| Net | Connection | NetConnection | type | 4 general type name |
-| Numbers | pow | power | routine | 6 one concept, one name |
-| Numbers | powMod | powerModulo | routine | 6 one concept, one name |
-| Numbers | normalized | normalize | routine | 1 verb for a changed copy |
-| Numbers | rescaled | rescale | routine | 1 verb for a changed copy |
-| Paths | normalized | normalize | routine | 1 verb for a changed copy |
-| Paths | resolved | resolve | routine | 1 verb for a changed copy |
-| Paths | ext | extension | parameter | 2 abbreviation |
-| Processes | dir | directory | parameter | 2 abbreviation: Dir |
-| Binary | toBytes | bytes | routine | 6 one concept, one name |
-| Streams | contents | bytes | routine | 6 one concept, one name |
-| Reflect | Tag | ReflectTag | type | 4 general type name |
-| Reflect | Kind | ReflectKind | type | 4 general type name |
-| Reflect | Value | ReflectValue | type | 4 general type name |
-| Reflect | VNone | ReflectNone | variant | 5 subject as a word, not a letter |
-| Reflect | VBoolean | ReflectBoolean | variant | 5 subject as a word, not a letter |
-| Reflect | VInteger | ReflectInteger | variant | 5 subject as a word, not a letter |
-| Reflect | VReal | ReflectReal | variant | 5 subject as a word, not a letter |
-| Reflect | VString | ReflectString | variant | 5 subject as a word, not a letter |
-| Reflect | VList | ReflectList | variant | 5 subject as a word, not a letter |
-| Reflect | VRecord | ReflectRecord | variant | 5 subject as a word, not a letter |
-| Reflect | VVariant | ReflectVariant | variant | 5 subject as a word, not a letter |
-| Reflect | Kind.RecordKind | Record | member | 6 one concept, one name |
-| Reflect | Kind.WrapperKind | Wrapper | member | 6 one concept, one name |
-| Reflect | Kind.UnionKind | Union | member | 6 one concept, one name |
-| Reflect | Kind.EnumKind | Enum | member | 6 one concept, one name |
-| Reflect | fromValue | ofValue | routine | 7 conversion |
-| Strings | fromBytes | ofBytes | routine | 7 conversion |
-| Strings | hexText | toHex | routine | 7 conversion |
-| Strings | binaryText | toBinary | routine | 7 conversion |
-| Strings | sub | part | parameter | 2 abbreviation |
-| Terminal | Stream | TerminalStream | type | 4 general type name |
-| Terminal | Size | TerminalSize | type | 4 general type name |
-| Terminal | Color | TerminalColor | type | 4 general type name |
-| Terminal | Attribute | TerminalAttribute | type | 4 general type name |
-| Terminal | Style | TerminalStyle | type | 4 general type name |
-| Terminal | Key | TerminalKey | type | 4 general type name |
-| Time | ofMillis | ofMilliseconds | routine | 2 abbreviation: Millis/Nanos |
-| Time | ofNanos | ofNanoseconds | routine | 2 abbreviation: Millis/Nanos |
-| Time | toMillis | toMilliseconds | routine | 2 abbreviation: Millis/Nanos |
-| Time | toNanos | toNanoseconds | routine | 2 abbreviation: Millis/Nanos |
-| Time | nanos | nanoseconds | routine | 2 abbreviation: Millis/Nanos |
-| Time | ofEpochMilli | ofEpochMillisecond | routine | 2 abbreviation: Millis/Nanos |
-| Time | toEpochMilli | toEpochMillisecond | routine | 2 abbreviation: Millis/Nanos |
-| Time | nano | nanosecond | routine | 2 abbreviation: Millis/Nanos |
-| Time | toNanoOfDay | toNanosecondOfDay | routine | 2 abbreviation: Millis/Nanos |
-| Time | ofNanoOfDay | ofNanosecondOfDay | routine | 2 abbreviation: Millis/Nanos |
-| Time | millis | milliseconds | parameter | 2 abbreviation: Millis/Nanos |
-| Time | nanos | nanoseconds | parameter | 2 abbreviation: Millis/Nanos |
-| Time | nano | nanosecond | parameter | 2 abbreviation: Millis/Nanos |
-| Time | normalized | normalize | routine | 1 verb for a changed copy |
-| Unicode | NormalForm.NFC | Nfc | member | 3 acronym as a word |
-| Unicode | NormalForm.NFD | Nfd | member | 3 acronym as a word |
-| Unicode | NormalForm.NFKC | Nfkc | member | 3 acronym as a word |
-| Unicode | NormalForm.NFKD | Nfkd | member | 3 acronym as a word |
-| UnicodeWidths | BreakClass.CR | Cr | member | 3 acronym as a word |
-| UnicodeWidths | BreakClass.LF | Lf | member | 3 acronym as a word |
-| UnicodeWidths | BreakClass.ZWJ | Zwj | member | 3 acronym as a word |
-| UnicodeWidths | BreakClass.LV | Lv | member | 3 acronym as a word |
-| UnicodeWidths | BreakClass.LVT | Lvt | member | 3 acronym as a word |
-| Url | queryParams | queryParameters | routine | 2 abbreviation |
-| Win32 | fromWide | ofWide | routine | 7 conversion |
-| Curl | Request | CurlRequest | type | 4 general type name |
-| Curl | Response | CurlResponse | type | 4 general type name |
-| Curl | Header | CurlHeader | type | 4 general type name |
-| Curl | wsRecv | wsReceive | routine | 2 abbreviation |
-| Gumbo | Node | HtmlNode | type | 4 general type name |
-| Gumbo | Element | HtmlElement | variant | 4 general type name |
-| Gumbo | Text | HtmlText | variant | 4 general type name |
-| Json | JValue | JsonValue | type | 5 subject as a word, not a letter |
-| Json | JNull | JsonNull | variant | 5 subject as a word, not a letter |
-| Json | JBoolean | JsonBoolean | variant | 5 subject as a word, not a letter |
-| Json | JNumber | JsonNumber | variant | 5 subject as a word, not a letter |
-| Json | JString | JsonString | variant | 5 subject as a word, not a letter |
-| Json | JArray | JsonArray | variant | 5 subject as a word, not a letter |
-| Json | JObject | JsonObject | variant | 5 subject as a word, not a letter |
-| Json | Member | JsonMember | type | 6 one concept, one name |
-| LibArchive | ArchiveEntryKind.File | RegularFile | member | 6 one concept, one name |
-| LibArchive | ArchiveEntryKind.Symlink | SymbolicLink | member | 6 one concept, one name |
-| LibArchive | addDir | addDirectory | routine | 2 abbreviation: Dir |
-| LibArchive | written | bytes | routine | 6 one concept, one name |
-| Md4c | Text | MarkdownText | variant | 4 general type name |
-| Md4c | plainText | toPlainText | routine | 7 conversion |
-| PasthonSource | wrapped | wrap | routine | 1 verb for a changed copy |
-| PasthonSource | formatted | format | routine | 1 verb for a changed copy |
-| Pcre2 | Regex | Pcre2Regex | type | 4 general type name |
-| Pcre2 | Match | Pcre2Match | type | 4 general type name |
-| Pcre2 | Group | Pcre2Group | type | 4 general type name |
-| Pcre2 | Flag | Pcre2Flag | type | 4 general type name |
-| Toml | TValue | TomlValue | type | 5 subject as a word, not a letter |
-| Toml | TString | TomlString | variant | 5 subject as a word, not a letter |
-| Toml | TInteger | TomlInteger | variant | 5 subject as a word, not a letter |
-| Toml | TFloat | TomlFloat | variant | 5 subject as a word, not a letter |
-| Toml | TBoolean | TomlBoolean | variant | 5 subject as a word, not a letter |
-| Toml | TDateTime | TomlDateTime | variant | 5 subject as a word, not a letter |
-| Toml | TLocalDateTime | TomlLocalDateTime | variant | 5 subject as a word, not a letter |
-| Toml | TLocalDate | TomlLocalDate | variant | 5 subject as a word, not a letter |
-| Toml | TLocalTime | TomlLocalTime | variant | 5 subject as a word, not a letter |
-| Toml | TArray | TomlArray | variant | 5 subject as a word, not a letter |
-| Toml | TTable | TomlTable | variant | 5 subject as a word, not a letter |
-| Toml | TEntry | TomlMember | type | 6 one concept, one name |
-| Xml | Node | XmlNode | type | 4 general type name |
-| Xml | Element | XmlElement | variant | 4 general type name |
-| Xml | Text | XmlText | variant | 4 general type name |
-| Xml | written | text | routine | 6 one concept, one name |
+| System | SetIter | SetIterator | type | abbreviation |
+| System | BitSetIter | BitSetIterator | type | abbreviation |
+| System | KeyIter | KeyIterator | type | abbreviation |
+| System | EntryIter | EntryIterator | type | abbreviation |
+| System | ListIter | ListIterator | type | abbreviation |
+| System | ArrayIter | ArrayIterator | type | abbreviation |
+| System | CharIter | CharIterator | type | abbreviation |
+| System | TakeIter | TakeIterator | type | abbreviation |
+| System | SkipIter | SkipIterator | type | abbreviation |
+| System | ZipIter | ZipIterator | type | abbreviation |
+| System | EnumerateIter | EnumerateIterator | type | abbreviation |
+| System | pred | predicate | parameter | abbreviation |
+| System | Option.get | value | routine | `get` is a lookup that may find nothing |
+| System | Result.get | value | routine | `get` is a lookup that may find nothing |
+| System | chars | toChars | routine | conversion |
+| Binary | toBytes | bytes | routine | one concept, one name |
+| C | fromCString | ofCString | routine | conversion |
+| C | fromCBytes | ofCBytes | routine | conversion |
+| C | bytesFromC | toBytes | routine | conversion |
+| C | fromHandle | ofHandle | routine | conversion |
+| Clock | monotonicMillis | monotonicMilliseconds | routine | abbreviation |
+| Clock | monotonicNanos | monotonicNanoseconds | routine | abbreviation |
+| Collections | DequeIter | DequeIterator | type | abbreviation |
+| Collections | SortedMapIter | SortedMapIterator | type | abbreviation |
+| Collections | SortedKeyIter | SortedKeyIterator | type | abbreviation |
+| Encoding | fromBase64 | ofBase64 | routine | conversion |
+| Encoding | fromBase64Url | ofBase64Url | routine | conversion |
+| Encoding | fromHex | ofHex | routine | conversion |
+| Encoding | fromUtf8 | ofUtf8 | routine | conversion |
+| Encoding | fromUtf16 | ofUtf16 | routine | conversion |
+| Encoding | fromUtf16Le | ofUtf16Le | routine | conversion |
+| Encoding | fromUtf16Be | ofUtf16Be | routine | conversion |
+| Env | homeDir | homeDirectory | routine | abbreviation |
+| Env | configDir | configDirectory | routine | abbreviation |
+| Env | dataDir | dataDirectory | routine | abbreviation |
+| Env | cacheDir | cacheDirectory | routine | abbreviation |
+| Env | stateDir | stateDirectory | routine | abbreviation |
+| Files | currentDir | currentDirectory | routine | abbreviation |
+| Files | isDir | isDirectory | routine | abbreviation |
+| Files | listDir | listDirectory | routine | abbreviation |
+| Files | tempDir | tempDirectory | routine | abbreviation |
+| Files | changeDir | changeDirectory | routine | abbreviation |
+| Files | makeDir | makeDirectory | routine | abbreviation |
+| Files | removeDir | removeDirectory | routine | abbreviation |
+| Files | makeDirs | makeDirectories | routine | abbreviation |
+| Hashes | sha1Hex | toSha1Hex | routine | conversion |
+| Hashes | sha256Hex | toSha256Hex | routine | conversion |
+| IO | writeErr | writeError | routine | abbreviation |
+| IO | writelnErr | writelnError | routine | abbreviation |
+| LibC | ITimerVal.micros | microseconds | field | abbreviation |
+| LibC | ITimerVal.intervalMicros | intervalMicroseconds | field | abbreviation |
+| Math | isNaN | isNan | routine | acronym as a word |
+| Net | udp | openUdp | routine | a resource is acquired by a verb |
+| Net | bytes | toBytes | routine | conversion |
+| Numbers | pow | power | routine | one concept, one name |
+| Numbers | powMod | powerModulo | routine | one concept, one name |
+| Numbers | normalized | normalize | routine | verb for a changed copy |
+| Numbers | rescaled | rescale | routine | verb for a changed copy |
+| Paths | normalized | normalize | routine | verb for a changed copy |
+| Paths | resolved | resolve | routine | verb for a changed copy |
+| Paths | ext | extension | parameter | abbreviation |
+| Processes | dir | directory | parameter | abbreviation |
+| Reflect | Value | ReflectValue | type | the union of values has its subject, as its variants |
+| Reflect | VNone | ReflectNone | variant | subject as a word, not a letter |
+| Reflect | VBoolean | ReflectBoolean | variant | subject as a word, not a letter |
+| Reflect | VInteger | ReflectInteger | variant | subject as a word, not a letter |
+| Reflect | VReal | ReflectReal | variant | subject as a word, not a letter |
+| Reflect | VString | ReflectString | variant | subject as a word, not a letter |
+| Reflect | VList | ReflectList | variant | subject as a word, not a letter |
+| Reflect | VRecord | ReflectRecord | variant | subject as a word, not a letter |
+| Reflect | VVariant | ReflectVariant | variant | subject as a word, not a letter |
+| Reflect | Kind.RecordKind | Record | member | one concept, one name |
+| Reflect | Kind.WrapperKind | Wrapper | member | one concept, one name |
+| Reflect | Kind.UnionKind | Union | member | one concept, one name |
+| Reflect | Kind.EnumKind | Enum | member | one concept, one name |
+| Reflect | fromValue | ofValue | routine | conversion |
+| Signals | signals | interceptSignals | routine | a resource is acquired by a verb |
+| Streams | contents | bytes | routine | one concept, one name |
+| Strings | fromBytes | ofBytes | routine | conversion |
+| Strings | hexText | toHex | routine | conversion |
+| Strings | binaryText | toBinary | routine | conversion |
+| Strings | sub | part | parameter | abbreviation |
+| Strings | bytes | toBytes | routine | conversion |
+| Strings | upperCase | toUpperCase | routine | conversion |
+| Strings | lowerCase | toLowerCase | routine | conversion |
+| Strings | lines | toLines | routine | conversion |
+| Strings | realText | toString | routine | conversion |
+| TerminalSystem | TerminalSize | Size | type | #292: a type name doesn't repeat its unit |
+| Time | ofMillis | ofMilliseconds | routine | abbreviation |
+| Time | ofNanos | ofNanoseconds | routine | abbreviation |
+| Time | toMillis | toMilliseconds | routine | abbreviation |
+| Time | toNanos | toNanoseconds | routine | abbreviation |
+| Time | nanos | nanoseconds | routine | abbreviation |
+| Time | ofEpochMilli | ofEpochMillisecond | routine | abbreviation |
+| Time | toEpochMilli | toEpochMillisecond | routine | abbreviation |
+| Time | nano | nanosecond | routine | abbreviation |
+| Time | toNanoOfDay | toNanosecondOfDay | routine | abbreviation |
+| Time | ofNanoOfDay | ofNanosecondOfDay | routine | abbreviation |
+| Time | millis | milliseconds | parameter | abbreviation |
+| Time | nanos | nanoseconds | parameter | abbreviation |
+| Time | nano | nanosecond | parameter | abbreviation |
+| Time | normalized | normalize | routine | verb for a changed copy |
+| Unicode | NormalForm.NFC | Nfc | member | acronym as a word |
+| Unicode | NormalForm.NFD | Nfd | member | acronym as a word |
+| Unicode | NormalForm.NFKC | Nfkc | member | acronym as a word |
+| Unicode | NormalForm.NFKD | Nfkd | member | acronym as a word |
+| Unicode | graphemes | toGraphemes | routine | conversion |
+| UnicodeWidths | BreakClass.CR | Cr | member | acronym as a word |
+| UnicodeWidths | BreakClass.LF | Lf | member | acronym as a word |
+| UnicodeWidths | BreakClass.ZWJ | Zwj | member | acronym as a word |
+| UnicodeWidths | BreakClass.LV | Lv | member | acronym as a word |
+| UnicodeWidths | BreakClass.LVT | Lvt | member | acronym as a word |
+| Url | queryParams | queryParameters | routine | abbreviation |
+| Url | params | parameters | parameter | abbreviation |
+| Win32 | fromWide | ofWide | routine | conversion |
+| Csv | CsvReader | Reader | type | #292: a type name doesn't repeat its unit |
+| Csv | csvReader | reader | routine | made values are named after their type |
+| Curl | wsRecv | wsReceive | routine | abbreviation |
+| Curl | transfers | startTransfers | routine | a resource is acquired by a verb |
+| Json | JValue | JsonValue | type | subject as a word, not a letter |
+| Json | JNull | JsonNull | variant | subject as a word, not a letter |
+| Json | JBoolean | JsonBoolean | variant | subject as a word, not a letter |
+| Json | JNumber | JsonNumber | variant | subject as a word, not a letter |
+| Json | JString | JsonString | variant | subject as a word, not a letter |
+| Json | JArray | JsonArray | variant | subject as a word, not a letter |
+| Json | JObject | JsonObject | variant | subject as a word, not a letter |
+| JsonCodec | JsonDecoder | Decoder | type | #292: a type name doesn't repeat its unit |
+| JsonCodec | JsonEncoder | Encoder | type | #292: a type name doesn't repeat its unit |
+| LibArchive | ArchiveEntryKind.File | RegularFile | member | one concept, one name |
+| LibArchive | ArchiveEntryKind.Symlink | SymbolicLink | member | one concept, one name |
+| LibArchive | addDir | addDirectory | routine | abbreviation |
+| LibArchive | written | bytes | routine | one concept, one name |
+| LibArchive | ArchiveFormat | Format | type | #292: a type name doesn't repeat its unit |
+| LibArchive | ArchiveEntryKind | EntryKind | type | #292: a type name doesn't repeat its unit |
+| LibArchive | ArchiveEntries | Entries | type | #292: a type name doesn't repeat its unit |
+| LibArchive | ArchiveReader | Reader | type | #292: a type name doesn't repeat its unit |
+| LibArchive | ArchiveWriter | Writer | type | #292: a type name doesn't repeat its unit |
+| Md4c | plainText | toPlainText | routine | conversion |
+| Mvt | MvtPoint | Point | type | #292: a type name doesn't repeat its unit |
+| Mvt | GeomType | GeometryType | type | abbreviation |
+| Mvt | MvtFeature | Feature | type | #292: a type name doesn't repeat its unit |
+| Mvt | MvtLayer | Layer | type | #292: a type name doesn't repeat its unit |
+| Mvt | MvtTile | Tile | type | #292: a type name doesn't repeat its unit |
+| OAuth2 | loopback | listenLoopback | routine | a resource is acquired by a verb |
+| PasthonSource | wrapped | wrap | routine | verb for a changed copy |
+| PasthonSource | formatted | format | routine | verb for a changed copy |
+| PasthonSource | TypeDeclaration.params | parameters | field | abbreviation |
+| PasthonSource | RoutineDeclaration.params | parameters | field | abbreviation |
+| Rsvg | RsvgRectangle | Rectangle | type | #292: a type name doesn't repeat its unit |
+| Sqlite | memoryDatabase | openMemoryDatabase | routine | a resource is acquired by a verb |
+| Sqlite | exec | executeScript | routine | says what it runs |
+| Sqlite | params | parameters | parameter | abbreviation |
+| Toml | TValue | TomlValue | type | subject as a word, not a letter |
+| Toml | TString | TomlString | variant | subject as a word, not a letter |
+| Toml | TInteger | TomlInteger | variant | subject as a word, not a letter |
+| Toml | TFloat | TomlFloat | variant | subject as a word, not a letter |
+| Toml | TBoolean | TomlBoolean | variant | subject as a word, not a letter |
+| Toml | TDateTime | TomlDateTime | variant | subject as a word, not a letter |
+| Toml | TLocalDateTime | TomlLocalDateTime | variant | subject as a word, not a letter |
+| Toml | TLocalDate | TomlLocalDate | variant | subject as a word, not a letter |
+| Toml | TLocalTime | TomlLocalTime | variant | subject as a word, not a letter |
+| Toml | TArray | TomlArray | variant | subject as a word, not a letter |
+| Toml | TTable | TomlTable | variant | subject as a word, not a letter |
+| Toml | TEntry | Member | type | #292: a type name doesn't repeat its unit |
+| Toml | entries | members | routine | one concept, one name |
+| Toml | TTable.entries | members | field | one concept, one name |
+| Toml | valueText | toInlineString | routine | conversion |
+| Xml | written | text | routine | one concept, one name |
+| Xml | XmlAttribute | Attribute | type | #292: a type name doesn't repeat its unit |
+| Xml | XmlEvent | Event | type | #292: a type name doesn't repeat its unit |
+| Xml | XmlWriter | Writer | type | #292: a type name doesn't repeat its unit |
+| Xml | XmlReader | Reader | type | #292: a type name doesn't repeat its unit |
+| Xml | xmlWriter | writer | routine | made values are named after their type |
+| Xml | xmlReader | reader | routine | made values are named after their type |
+| XmlCodec | XmlDecoder | Decoder | type | #292: a type name doesn't repeat its unit |
+| XmlCodec | XmlEncoder | Encoder | type | #292: a type name doesn't repeat its unit |
+| Zlib | ZlibFormat | Format | type | #292: a type name doesn't repeat its unit |
 
 ## Changes to do by hand
 
 `tools/Rename.pst` prints the places of a `changed` or `removed` name, as the code around
-them changes too; a `moved` one needs nothing but losing its unit where a call names it
-(`Math.abs(x)`), which the tool does.
+them changes too. A `moved` one only loses its unit where a call names it (`Math.abs(x)`),
+which the tool does; `uses Math` goes where nothing else of it is used.
 
 | Unit | Old | New | Kind | Rule |
 |---|---|---|---|---|
-| Math | abs | System.abs | moved | 8 home |
-| Json | field | (gives `Option[JsonValue]`) | changed | 6 one concept, one name |
-| Json | asString | (`is JsonString(s)`) | removed | 7 conversion |
-| Json | asBoolean | (`is JsonBoolean(b)`) | removed | 7 conversion |
-| Json | asInteger | (`is JsonNumber(n)` with `parseInteger(n)`) | removed | 7 conversion |
-| Toml | asString | (`is TomlString(v)`) | removed | 7 conversion |
-| Toml | asInteger | (`is TomlInteger(v)`) | removed | 7 conversion |
-| Toml | asBoolean | (`is TomlBoolean(v)`) | removed | 7 conversion |
-| Toml | asDateTime | (`is TomlDateTime(v)`) | removed | 7 conversion |
-| Toml | asLocalDateTime | (`is TomlLocalDateTime(v)`) | removed | 7 conversion |
-| Toml | asLocalDate | (`is TomlLocalDate(v)`) | removed | 7 conversion |
-| Toml | asLocalTime | (`is TomlLocalTime(v)`) | removed | 7 conversion |
-| Toml | asReal | (`is TomlFloat(v)`) | removed | 7 conversion |
-| Sqlite | asInteger | (`is SqlInteger(v)`) | removed | 7 conversion |
-| Sqlite | asReal | (`is SqlReal(v)`; an integer column: `SqlInteger(n)`, then `Real(n)`) | removed | 7 conversion |
-| Sqlite | asText | (`is SqlText(v)`) | removed | 7 conversion |
-| Sqlite | asBlob | (`is SqlBlob(v)`) | removed | 7 conversion |
+| Math | abs | System.abs | moved | beside `min` and `max` |
+| Json | field | (gives `Option[JsonValue]`, `None` where it gave `JNull`) | changed | one concept, one name |
+| Json | asString | (`is JsonString(s)`) | removed | `is` reads a variant |
+| Json | asBoolean | (`is JsonBoolean(b)`) | removed | `is` reads a variant |
+| Json | asInteger | (`is JsonNumber(n)` with `parseInteger(n)`) | removed | `is` reads a variant |
+| Toml | asString | (`is TomlString(v)`) | removed | `is` reads a variant |
+| Toml | asInteger | (`is TomlInteger(v)`) | removed | `is` reads a variant |
+| Toml | asBoolean | (`is TomlBoolean(v)`) | removed | `is` reads a variant |
+| Toml | asDateTime | (`is TomlDateTime(v)`) | removed | `is` reads a variant |
+| Toml | asLocalDateTime | (`is TomlLocalDateTime(v)`) | removed | `is` reads a variant |
+| Toml | asLocalDate | (`is TomlLocalDate(v)`) | removed | `is` reads a variant |
+| Toml | asLocalTime | (`is TomlLocalTime(v)`) | removed | `is` reads a variant |
+| Toml | asReal | (`is TomlFloat(v)`) | removed | `is` reads a variant |
+| Sqlite | asInteger | (`is SqlInteger(v)`) | removed | `is` reads a variant |
+| Sqlite | asReal | (`is SqlReal(v)`; an integer column: `SqlInteger(n)`, then `Real(n)`) | removed | `is` reads a variant |
+| Sqlite | asText | (`is SqlText(v)`) | removed | `is` reads a variant |
+| Sqlite | asBlob | (`is SqlBlob(v)`) | removed | `is` reads a variant |
+| Terminal | styled | (`applyStyle(text, s, stream: …)`; a call without `stream` writes `stream: Stream.Output`, as without one `applyStyle` always gives escape sequences) | changed | verb for a changed copy |
 
-## Not decided: left as they are
+The first parameter of the style routines in `Terminal` (`bold`, `dim`, `italic`,
+`underline`, `foreground`, `background`) is now `this`: they are called with the dot
+(`style().bold()`), which the fix of `W0809` does.
 
-Names where the decided rules point two ways, or say nothing clear. None is renamed.
+## Names that two units share
 
-- **Abbreviations that the decision doesn't name**: `temp` and `config` in
-  `Files.tempDirectory` and `Env.configDirectory` (only `Dir` was written out);
-  `LibArchive.addSymlink` (its entry's kind is now `SymbolicLink`); `params`
-  (`Url.buildQuery` and `withQuery`, `Sqlite`'s `bind`, `execute`, `query` and `queryRow`,
-  `PasthonSource`'s `TypeDeclaration.params` and `RoutineDeclaration.params`);
-  `Sqlite.exec` beside `execute`; `Mvt.GeomType`; `LibC.ITimerVal.micros` and
-  `intervalMicros`.
-- **libcurl's own option names** as fields of `CurlRequest`: `timeoutMs`, `maxRecvSpeed`,
-  `maxRedirs`. The unit says it keeps libcurl's names; §2.5 wants whole words.
-- **`…Text` routines** whose `to…` name isn't clear: `Strings.realText(x, maxDecimals)`
-  (`toReal` would be wrong; an overload of `toString`?) and `Toml.valueText(t)` (one value
-  on a line, where `toString(t)` writes a document).
-- **`bytes` as a conversion**: `Strings.bytes(s)` and `Net.bytes(a)` turn a value into
-  bytes (`toBytes` by the conversion rule), or read a part (`bytes` by the rule for parts).
-- **General type names that the decision doesn't list**: `Xml.Document`, `Comment`,
-  `Instruction`, `Doctype`, `StartTag`, `EndTag`; Md4c's other variants (`Link`, `Image`,
-  `Html`, `Heading`, `Table`, ...) with `Inline` and `Block`; `TerminalKey`'s variants
-  (`Enter`, `Home`, `Delete`, `Unknown`, ...); `Curl.Progress` beside `Display.Progress`;
-  `Display.Table` beside `Md4c.Table`; `Display.Level` beside `QrCode.Level`;
-  `Display.Align` beside `Gtk.Align`; `Curl.Features`; `OAuth2`'s `Token`, `Provider` and
-  `Pending`; `Gtk.Event`, `Row`, `Bounds` and `Cursor`; `Sqlite.Row`, `Statement` and
-  `Transaction`.
-- **`Toml.entries` and `TomlTable.entries`** give `TomlMember`s now; `JsonObject` has
-  `members`.
-- **Verbs for changed copies**: `Terminal.styled(text, s, stream)` is a participle; its verb,
-  `applyStyle`, is taken by the routine that ignores the stream.
-- **Acquiring a resource**: `Net.udp`, `Signals.signals`, `Curl.transfers`,
-  `OAuth2.loopback` and `Sqlite.memoryDatabase` acquire one, but are named after the value
-  they make, which §2.5 asks of making a value.
-- **`C.toCBytes`** (was `bytesFromC`) is renamed as decided, but reads against the rule: it
-  copies *from* C memory into a Pasthon list, where `toX(v)` turns `v` into an `X`, and
-  `toCString` beside it goes the other way. By the rule it would be `ofCBytes` too, which
-  `fromCBytes` has (giving a `String`).
+A type name doesn't repeat its unit, so units that a program uses together can have a type
+of one name. Where the plain name is used and nothing tells which is meant, that is
+`E0110`, and the program writes the unit before it: `Xml.Node`, `Gumbo.Node`. A label in a
+`case` needs no unit, nor does a program's own type, which goes before the imported ones.
 
-## Names that now stand in two units often used together
+| Name | Units |
+|---|---|
+| `Decoder`, `Encoder` | `Reflect` (the traits), `JsonCodec`, `XmlCodec`: a program that writes a codec by hand, or reads JSON and XML both, qualifies: `decodeOrder[ref JsonCodec.Decoder]` |
+| `Element`, `Node` | `Xml` and `Gumbo` |
+| `Text` | `Xml`, `Gumbo` and `Md4c` |
+| `Event` | `Xml` and `Gtk` |
+| `Attribute` | `Xml` and `Terminal` |
+| `Member` | `Json` and `Toml` |
+| `Reader` | `Xml`, `Csv` and `LibArchive` |
+| `Writer` | `Xml` and `LibArchive` |
+| `Format` | `Zlib` and `LibArchive` |
+| `Image` | `Cairo` and `Md4c` |
+| `Table` | `Display` and `Md4c` |
+| `Progress` | `Display` and `Curl` |
+| `Align` | `Display` and `Gtk` |
+| `Level` | `Display` and `QrCode` |
+| `Row` | `Gtk` and `Sqlite` |
 
-All are overloads that the argument types tell apart, so no call becomes ambiguous:
+A type of the program's own can now have the name of one of std's or lib's too. In its own
+unit it hides the other, which then needs its unit (`Net.Address`); in a program that uses
+both units, the plain name is `E0110`.
 
-- `toHex`: `Strings` (an `Integer`) and `Encoding` (a `List[Byte]`).
-- `normalize`: `Paths`, `Numbers`, `Time` and `Unicode`; `resolve`: `Paths` and `Url`;
-  `wrap`: `PasthonSource` and `Display`; `format`: `PasthonSource` and `Time`; `power`:
-  `Math` and `Numbers`.
-- `bytes`: `Strings`, `Net`, `Binary`, `Streams` and `LibArchive`; `text`: `Xml`, `Curl`,
-  `Args` and `Gtk`.
-- `abs` in `System`: a program's own `abs` of another integer type is now an overload beside
-  it. `abs(-5)`, a literal, takes `System`'s; `abs(CInt(-5))` the program's own.
-- `TerminalSize`: `Terminal` and `TerminalSystem`, which only `Terminal` uses.
-- Parameters `extension`, `directory` and `nanosecond` hide the function of that name inside
-  the routine only.
+Routines that two units share are overloads, which the arguments tell apart: `toBytes`
+(`Strings`, `Net`, `C`), `bytes` (`Binary`, `Streams`, `LibArchive`), `text` (`Xml`,
+`Curl`, `Args`, `Gtk`), `toHex` (`Strings`, `Encoding`), `normalize` (`Paths`, `Numbers`,
+`Time`, `Unicode`), `resolve` (`Paths`, `Url`), `wrap` (`PasthonSource`, `Display`),
+`format` (`PasthonSource`, `Time`), `power` (`Math`, `Numbers`). `reader(text)` is in both
+`Csv` and `Xml`, with a `String` first: a program that uses both writes `Csv.reader(text)`.
+A program's own `abs(x: Real)` or `abs(x: Integer)` is `E0510` beside `System`'s, which does
+the same: take it out. One of another integer type is an overload: `abs(-5)`, a literal,
+takes `System`'s, and `abs(CInt(-5))` the program's own.

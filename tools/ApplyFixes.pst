@@ -1,0 +1,200 @@
+program ApplyFixes
+
+{ Applies the fixes that the compiler offers with its errors and warnings, as a program
+  needs after a release that changed the language:
+
+      pst run tools/ApplyFixes.pst -- --pst NEW [--check] PATH...
+
+  NEW is the compiler to ask. Each PATH is a `.pst` file, or a directory that is checked
+  with its subdirectories. A diagnostic with one fix gets it; one with several, which only
+  a person can choose from, or with none is printed at the end as `pst check` prints it.
+  An unknown name (`E0100`) is left too, as its fix only guesses from names that look like
+  it. Files outside the current directory, such as std's, stay as they are.
+
+  A fix can make place for another, so the compiler is asked again until nothing is left
+  to apply, at most 20 times. With `--check` nothing is written, and the fixes of the
+  first time are counted. It doesn't format: run `pst fmt` after it. }
+
+uses IO, Strings, Paths, Files, Processes, Json, Args, Env
+
+const
+    MaxRounds = 20
+
+type
+    { A place in a file, the line and the column counting from 1, in characters. }
+    Place = record
+        line: Integer
+        col: Integer
+
+    Edit = record
+        start: Place
+        stop: Place
+        new: String
+
+    { One diagnostic: what `pst check` prints, and the edits of its only fix, if it has
+      just one that can be applied. }
+    Found = record
+        text: String
+        code: String
+        file: String
+        edits: List[Edit]
+
+function before(a, b: Place): Boolean
+    return a.line < b.line or a.line = b.line and a.col < b.col
+
+function order(a, b: Edit): Boolean
+    return before(a.start, b.start)
+
+unsafe function fail(message: String): Integer
+    writelnError("ApplyFixes: {message}")
+    halt(1)
+    return 1
+
+unsafe function readText(file: Path): String
+    let f := open(file)
+    if f is Err(e) then
+        _ := fail("{file}: {e}")
+    let text := readAll(f.value())
+    _ := close(f.value())
+    if text is Err(e) then
+        _ := fail("{file}: {e}")
+    return text.value()
+
+unsafe procedure writeText(file: Path, text: String)
+    case create(file, mode: $1A4) of
+        Ok(f):
+            let wrote := writeAll(f, text)
+            _ := close(f)
+            if wrote is Err(why) then
+                _ := fail("{file}: {why}")
+        Err(why):
+            _ := fail("{file}: {why}")
+
+function textOf(j: JsonValue, key: String): String
+    return if field(j, key) is Some(v) and v is JsonString(s) then s else ""
+
+function numberOf(j: JsonValue, key: String): Integer
+    return if field(j, key) is Some(v) and v is JsonNumber(n) then getOr(parseInteger(n), 0) else 0
+
+function itemsOf(j: JsonValue, key: String): List[JsonValue]
+    return if field(j, key) is Some(v) then items(v) else []
+
+{ What `compiler` reports about `at`. }
+unsafe function diagnostics(compiler, at, dir: Path): List[Found]
+    let out := resolve(dir, rest: "said.txt")
+    let deep: List[String] := if isDirectory(at) then ["-r"] else []
+    if run(compiler, concat(["check", toString(at), "--json"], deep), output: Some(out)) is Err(e) then
+        _ := fail(e)
+    var found: List[Found] := []
+    for line in toLines(readText(out)) do
+        case Json.parse(line) of
+            Ok(d):
+                let fixes := itemsOf(d, "fixes")
+                let code := textOf(d, "code")
+                let file := textOf(d, "file")
+                let edits := (if length(fixes) = 1 and code <> "E0100" and not isAbsolute(path(file)) then (for e in itemsOf(fixes[0], "edits") do Edit(
+                    start: Place(line: numberOf(e, "line"), col: numberOf(e, "col")),
+                    stop: Place(line: numberOf(e, "endLine"), col: numberOf(e, "endCol")),
+                    new: textOf(e, "text"),
+                )) else [])
+                add(var found, Found(
+                    text: "{file}:{numberOf(d, "line")}:{numberOf(d, "col")}: {textOf(d, "severity")} {code}: {textOf(d, "message")}",
+                    code: code,
+                    file: file,
+                    edits: edits,
+                ))
+            Err(e):
+                _ := fail("{compiler} check {at}: {e}: {line}")
+    return found
+
+{ The edits of `found` in `file` that can be done at once: a fix that touches another's
+  text waits for the next round. Counts the fixes per code in `done`. }
+function together(found: List[Found], file: String, var done: Map[String, Integer]): List[Edit]
+    var edits: List[Edit] := []
+    for f in found do
+        if f.file <> file or length(f.edits) = 0 then
+            continue
+        let clear := all(
+            iter(f.edits),
+            (e) => all(iter(edits), (o) => before(e.stop, o.start) or before(o.stop, e.start)),
+        )
+        if clear then
+            append(var edits, f.edits)
+            done[f.code] := getOr(get(done, f.code), 0) + 1
+    sort(var edits, less: order)
+    return edits
+
+{ `text` with `edits`, which are in order and apart. }
+function edited(text: String, edits: List[Edit]): String
+    var out: List[String] := []
+    var here := Place(line: 1, col: 1)
+    var e := 0
+    var cutting := false
+    for c in "{text}\0" do
+        if cutting and not before(here, edits[e].stop) then
+            cutting := false
+            e := e + 1
+        while not cutting and e < length(edits) and not before(here, edits[e].start) do
+            add(var out, edits[e].new)
+            if before(here, edits[e].stop) then
+                cutting := true
+            else
+                e := e + 1
+        if not cutting then
+            add(var out, toString(c))
+        here := if c = '\n' then Place(line: here.line + 1, col: 1) else Place(line: here.line, col: here.col + 1)
+    { without the character added so that an edit at the end has one to stand before }
+    removeLast(var out)
+    return join(out)
+
+unsafe procedure main()
+    let cli := Command(
+        name: "ApplyFixes",
+        about: "Applies the fixes of the compiler's errors and warnings.",
+        options: [
+            option("pst", value: "NEW", help: "The compiler to ask"),
+            flag("check", help: "Write nothing"),
+        ],
+        arguments: [arguments("paths", help: "Files and directories", atLeast: 1)],
+    )
+    let parsed := parse(cli, args())
+    if parsed is Err(e) then
+        writelnError("ApplyFixes: {e}")
+        halt(2)
+    let given := parsed.value()
+    if given.help then
+        write(usage(cli, given.command))
+        return
+    let compiler := given.text("pst")
+    if compiler is None then
+        writelnError("ApplyFixes: give the compiler to ask with --pst")
+        halt(2)
+    let dir := tempDirectory().value()
+    var done: Map[String, Integer] := [:]
+    var left: List[String] := []
+    for at in given.texts("paths") do
+        for round := 1 to MaxRounds + 1 do
+            let found := diagnostics(
+                path(compiler.value()),
+                at: path(at),
+                dir: dir,
+            )
+            var files: Set[String] := []
+            for f in found do
+                if round <= MaxRounds and length(f.edits) > 0 then
+                    add(var files, f.file)
+            for file in files do
+                let edits := together(found, file, var done)
+                if not given.flag("check") then
+                    writeText(path(file), text: edited(readText(path(file)), edits))
+            if length(files) = 0 or given.flag("check") then
+                append(var left, for f in found do if length(f.edits) = 0 or round > MaxRounds then f.text)
+                break
+    _ := removeTree(dir)
+    for line in left do
+        writeln(line)
+    for code, count in done do
+        writeln("{count} fixes of {code}")
+    writeln("{length(left)} left")
+
+main()
