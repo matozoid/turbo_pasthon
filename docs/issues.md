@@ -1240,9 +1240,17 @@ Decided with the user, 2026-12-18, instead of the proposal above: a routine is c
 the dot always, except where there is no clear single object (`max(a, b)`, a maker such as
 `deque()`, `writeln(s)`), and mathematics is written as mathematics writes it (`sqrt(x)`,
 `abs(x)`). So `xs.length()`, `s.trim()`, `s.toBytes()`, and also what acts on a handle:
-`f.close()`, `db.execute(sql)`. It holds for a `ref` and for a trait's `this` too. Still to
-decide: routines that change their `var` argument (`add(var xs, x)`), as a dot never
-changes what is before it today (E0520).
+`f.close()`, `db.execute(sql)`. It holds for a `ref` and for a trait's `this` too. A
+routine that changes its object takes the dot as well, without a mark (`!` was considered
+and is the kind of operator noise the language avoids): it is declared with `var this: T`
+and called `xs.add(3)`, `let x := q.pop()`. A `let` before the dot stays an error (E0341),
+a `var` argument other than the object still shows `var` (SPEC §6.3), and a result still
+can't be ignored (E0502). A routine that changes `this` and one that gives a changed copy
+may not share a name for one type, as the call wouldn't show which it is: an error at the
+declaration; a copy then has another name, such as `sorted`, and §2.5 follows.
+
+v0.13 takes `this: T` but not `var this: T` (E0052): that goes into v0.14, and the std units
+that the compiler uses declare it once v0.14 is the seed.
 
 ### #287 After the next release: one-line bodies in the compiler and std
 
