@@ -1082,6 +1082,22 @@ called as `words.iter().groupBy(w => w.byteLength())` is `E0302`, "can't infer '
 is looked at before `T` is known from the bound `I: Iterator[T]`. With a `List[T]` as `this` it
 works. Every routine over an iterator that takes a function with a free result has this.
 
+### #314 A lambda whose body can't fail, where a procedure that can fail is expected
+
+language · decided with the user, 2026-12-18, from #184
+
+Where a lambda is expected to be a `procedure(...): Err[E]`, its body may also be a call of a
+procedure that can't fail; when that is done, it counts as success:
+
+```pascal
+each(xs, x => save(x))          { save can fail }
+each(xs, x => writeln(x))       { E0306 now; to be allowed }
+```
+
+"Can fail" means that it may, and a named procedure with `Err[E]` may do only a `writeln` too.
+It holds for lambdas only: the name of a procedure that can't fail, `each(xs, show)`, has
+another type and stays an error.
+
 ## Closed
 
 ### #243 `if` without `else` as an `Option`
