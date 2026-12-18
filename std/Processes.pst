@@ -16,7 +16,9 @@ unsafe function lastError(): String
   `errors` names another file for it. With `input`, the program reads that file as its
   standard input. With `directory`, it runs in that directory; the paths of the files are
   relative to the current directory, not to `directory`. With `timeout`, in milliseconds, the
-  program is ended with the signal SIGALRM (14) if it is still running then. }
+  program is ended with the signal SIGALRM (14) if it is still running then. The program
+  gets this program's environment variables, with those of `environment` added or in the
+  place of the ones of the same name. }
 export function run(
     path: Path,
     args: List[String],
@@ -25,10 +27,27 @@ export function run(
     input: Option[Path] := None,
     directory: Option[Path] := None,
     timeout: Option[Integer] := None,
+    environment: Map[String, String] := [:],
 ): Result[Integer, String]
     assert timeout.getOr(1) > 0, "run: timeout is {timeout.getOr(0)}"
+    if environmentError(environment) is Some(e) then
+        return Err("{path}: {e}")
     let files := for f in [output, errors, input, directory] do if f is Some(p) then toString(p) else ""
-    return launch(toString(path), args, files: files, timeout: timeout.getOr(0))
+    return launch(toString(path), args, files: files, timeout: timeout.getOr(0), environment: environment)
+
+{ What is wrong with `environment` as environment variables, if anything: a name is not
+  empty and holds no `=`, and neither a name nor a value holds a NUL character. }
+function environmentError(environment: Map[String, String]): Option[String]
+    for k, v in environment do
+        if k = "" then
+            return Some("an environment variable without a name")
+        for c in k do
+            if c = '=' or Integer(c) = 0 then
+                return Some("no name for an environment variable: {k}")
+        for c in v do
+            if Integer(c) = 0 then
+                return Some("a NUL character in the environment variable {k}")
+    return None
 
 { `run`, with its `output`, `errors`, `input` and `directory` in `files`, and the alarm after
   `timeout` milliseconds unless it is 0. }
@@ -37,6 +56,7 @@ unsafe function launch(
     args: List[String],
     files: List[String],
     timeout: Integer,
+    environment: Map[String, String],
 ): Result[Integer, String]
     let output := files[0]
     let errors := files[1]
@@ -70,6 +90,9 @@ unsafe function launch(
                 cExit(CInt(127))
         if dir <> "" and chdir(cwd) <> 0 then
             cExit(CInt(127))
+        for k, v in environment do
+            if setenv(toCString(k), value: toCString(v), overwrite: 1) <> 0 then
+                cExit(CInt(127))
         if timeout > 0 then
             var timer := ITimerVal(
                 intervalSeconds: 0,
@@ -112,3 +135,13 @@ test "running a program"
     assert run(path("/nonexistent"), []) = Ok(127)
     assert run(sh, ["-c", "while true; do :; done"], timeout: Some(200)) = Ok(-14)
     assert run(sh, ["-c", "exit 4"], timeout: Some(1000)) = Ok(4)
+
+test "a program's environment"
+    let sh := path("/bin/sh")
+    let variables := ["PST_TEST_A": "x = y", "HOME": "/nowhere"]
+    let script := "test \"$PST_TEST_A\" = 'x = y' && test \"$HOME\" = /nowhere && test -n \"$PATH\""
+    assert run(sh, ["-c", script], environment: variables) = Ok(0)
+    assert run(sh, ["-c", "test -z \"$PST_TEST_A\""]) = Ok(0)
+    assert run(sh, [], environment: ["": "x"]) is Err(_)
+    assert run(sh, [], environment: ["a=b": "x"]) is Err(_)
+    assert run(sh, [], environment: ["a": "x\u{0}"]) is Err(_)

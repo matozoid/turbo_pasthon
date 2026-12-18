@@ -23,6 +23,7 @@ const
     StdOutputHandle = CUInt($FFFFFFF5)  { (DWORD)-11 }
     StdErrorHandle = CUInt($FFFFFFF4)  { (DWORD)-12 }
     DuplicateSameAccess = CUInt(2)
+    CreateUnicodeEnvironment = CUInt($400)
     CoinitApartmentThreaded = CUInt(2)
     CoinitDisableOle1Dde = CUInt(4)
     SwShowNormal = CInt(1)
@@ -97,6 +98,21 @@ external "kernel32.dll"
         options: CUInt,
     ): CInt name "DuplicateHandle"
 
+    function getEnvironmentStringsW(): Ptr[UInt16] name "GetEnvironmentStringsW"
+    function freeEnvironmentStringsW(block: Ptr[UInt16]): CInt name "FreeEnvironmentStringsW"
+    { Gives 1, 2 or 3 for less, equal and greater. }
+    function compareStringOrdinal(
+        string1: Ptr[UInt16],
+        count1: CInt,
+        string2: Ptr[UInt16],
+        count2: CInt,
+        ignoreCase: CInt,
+    ): CInt name "CompareStringOrdinal"
+
+external "ucrtbase.dll"
+    function malloc(size: CSize): Pointer
+    procedure free(p: Pointer)
+
 external "shell32.dll"
     function shellExecuteW(
         window: Pointer,
@@ -125,7 +141,9 @@ external "ole32.dll"
   input. `NUL` is the null device, and so is `/dev/null`. With `directory`, it runs in that
   directory; the paths of the files are relative to the current directory, not to `directory`.
   With `timeout`, in milliseconds, the program is ended with `TerminateProcess` if it is
-  still running then, and the result is -14, as for a program ended by SIGALRM on Linux. }
+  still running then, and the result is -14, as for a program ended by SIGALRM on Linux.
+  The program gets this program's environment variables, with those of `environment` added
+  or in the place of the ones of the same name; Windows' names don't tell case apart. }
 export function run(
     path: Path,
     args: List[String],
@@ -134,10 +152,13 @@ export function run(
     input: Option[Path] := None,
     directory: Option[Path] := None,
     timeout: Option[Integer] := None,
+    environment: Map[String, String] := [:],
 ): Result[Integer, String]
     assert timeout.getOr(1) > 0, "run: timeout is {timeout.getOr(0)}"
+    if environmentError(environment) is Some(e) then
+        return Err("{path}: {e}")
     let files := for f in [output, errors, input, directory] do fileName(f)
-    return launch(toString(path), args, files: files, timeout: timeout.getOr(0))
+    return launch(toString(path), args, files: files, timeout: timeout.getOr(0), environment: environment)
 
 { The text of `file` for `launch`: `NUL` for `/dev/null` (`\dev\null` on Windows), and
   empty without a file. }
@@ -254,6 +275,82 @@ unsafe function waitFor(process: Pointer, timeout: Integer): Result[Integer, Str
         return Err("can't read the program's exit code (Windows error {getLastError()})")
     return Ok(Integer(code))
 
+{ What is wrong with `environment` as environment variables, if anything: a name is not
+  empty and holds no `=`, and neither a name nor a value holds a NUL character. }
+function environmentError(environment: Map[String, String]): Option[String]
+    for k, v in environment do
+        if k = "" then
+            return Some("an environment variable without a name")
+        for c in k do
+            if c = '=' or Integer(c) = 0 then
+                return Some("no name for an environment variable: {k}")
+        for c in v do
+            if Integer(c) = 0 then
+                return Some("a NUL character in the environment variable {k}")
+    return None
+
+{ Whether the name of the environment entry `a` (`NAME=value`) comes before (-1), is (0)
+  or comes after (1) that of `b`, by Windows' order for them: by UTF-16 unit, upper and
+  lower case alike. A name may start with `=` (`=C:`, the current directory of a drive). }
+unsafe function compareNames(a, b: String): Integer
+    let x := toWide(a)
+    let y := toWide(b)
+    let r := compareStringOrdinal(x, count1: nameLength(x), string2: y, count2: nameLength(y), ignoreCase: 1)
+    freeWide(x)
+    freeWide(y)
+    return Integer(r) - 2
+
+{ The number of UTF-16 units before the `=` that ends the name of the entry `p`. }
+unsafe function nameLength(p: Ptr[UInt16]): CInt
+    var n := 1
+    while deref(p + n) <> 0 and deref(p + n) <> UInt16(Integer('=')) do
+        inc(var n)
+    return CInt(n)
+
+{ The environment for `CreateProcessW`: this program's, with `added` in it, as `NAME=value`
+  strings one after the other, sorted by name as Windows asks, and an empty one; from
+  `malloc`. }
+unsafe function environmentBlock(added: Map[String, String]): Ptr[UInt16]
+    var entries: List[String] := []
+    let inherited := getEnvironmentStringsW()
+    var p := inherited
+    while deref(p) <> 0 do
+        add(var entries, ofWide(p))
+        while deref(p) <> 0 do
+            p := p + 1
+        p := p + 1
+    _ := freeEnvironmentStringsW(inherited)
+    for k, v in added do
+        let entry := "{k}={v}"
+        var at := 0
+        while at < length(entries) and compareNames(entries[at], b: entry) <> 0 do
+            inc(var at)
+        if at < length(entries) then
+            entries[at] := entry
+        else
+            add(var entries, entry)
+    sort(var entries, (a, b) => compareNames(a, b: b) < 0)
+    let wide := for e in entries do toWide(e)
+    var size := 1
+    for w in wide do
+        size := size + wideLength(w) + 1
+    let block := cast[Ptr[UInt16]](malloc(CSize(2 * size)))
+    var q := block
+    for w in wide do
+        for i := 0 to wideLength(w) do
+            deref(q) := deref(w + i)
+            q := q + 1
+        freeWide(w)
+    deref(q) := 0
+    return block
+
+{ The number of UTF-16 units at `p` before the NUL. }
+unsafe function wideLength(p: Ptr[UInt16]): Integer
+    var n := 0
+    while deref(p + n) <> 0 do
+        inc(var n)
+    return n
+
 { `run`, with its `output`, `errors`, `input` and `directory` in `files`, ended after `timeout`
   milliseconds unless it is 0. }
 unsafe function launch(
@@ -261,6 +358,7 @@ unsafe function launch(
     args: List[String],
     files: List[String],
     timeout: Integer,
+    environment: Map[String, String],
 ): Result[Integer, String]
     let output := files[0]
     let errors := files[1]
@@ -308,19 +406,21 @@ unsafe function launch(
     if not failed then
         let line := toWide(commandLine(path, args))
         let cwd := if dir <> "" then toWide(dir) else cast[Ptr[UInt16]](0)
+        let block := if length(environment) > 0 then environmentBlock(environment) else cast[Ptr[UInt16]](0)
         started := createProcessW(
             cast[Ptr[UInt16]](0),
             commandLine: line,
             processAttributes: none,
             threadAttributes: none,
             inheritHandles: if redirected then 1 else 0,
-            creationFlags: 0,
-            environment: none,
+            creationFlags: CreateUnicodeEnvironment,
+            environment: cast[Pointer](block),
             currentDirectory: cwd,
             startupInfo: addr(var info),
             processInformation: addr(var pi),
         ) <> 0
         freeWide(line)
+        free(cast[Pointer](block))
         if dir <> "" then
             freeWide(cwd)
     for h in owned do

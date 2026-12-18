@@ -971,17 +971,6 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #218 `pst test` gives its tests the compiler
-
-tooling · request · reported 2026-12-17, while writing `PasthonSource` (#216)
-
-`PasthonSource`'s tests that format, check or read `pst index` run the compiler, which
-they find as `$PST` or `pst` on the `PATH`. `tests/Run.pst` sets `PST`, so the cases pass,
-but a plain `pst test -r lib` where `pst` isn't on the `PATH` fails those three. Asked
-for: `pst test` runs a test program with `PST` set to its own path. Neither `Env` nor
-`Processes.run` can set a variable yet, so this needs one of them to (`Env`'s
-`setVariable`, or an `environment` for `run`, which programs want too).
-
 ### #220 A name from outside that is a keyword
 
 library · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
@@ -1502,6 +1491,18 @@ Decided with the user, 2026-12-17, point by point:
   `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
   `test` and routine bodies keep theirs below. E0049 shrinks to those.
 Done 2026-12-18: `Name()` of a record without fields (E0309), `Color.Red` where its enum is known (E0604) and a lone field or an enum member's value without its name (E0512) are errors with a fix; `isSome`, `isNone`, `isOk`, `isErr` and `= None` get W0808, with a fix to `is`; a routine whose first parameter is `this: T` is called with the dot and the others of its unit plainly (W0809, with a fix; a misplaced `this` is E0052), for now only in units that declare such a routine, in std `Terminal`'s styles; and one simple statement may follow `then`, `else` and `do` on their line (E0049 for another), which the formatter keeps where it fits. What waits for a release is in #285, #286 and #287.
+
+### #218 `pst test` gives its tests the compiler
+
+tooling · request · reported 2026-12-17, while writing `PasthonSource` (#216)
+
+`PasthonSource`'s tests that format, check or read `pst index` run the compiler, which
+they find as `$PST` or `pst` on the `PATH`. `tests/Run.pst` sets `PST`, so the cases pass,
+but a plain `pst test -r lib` where `pst` isn't on the `PATH` fails those three. Asked
+for: `pst test` runs a test program with `PST` set to its own path. Neither `Env` nor
+`Processes.run` can set a variable yet, so this needs one of them to (`Env`'s
+`setVariable`, or an `environment` for `run`, which programs want too).
+Done 2026-12-18: `Processes.run` has `environment: Map[String, String] := [:]`, the variables added to those the program inherits, or in their place; `pst test` gives its tests the path of the running `pst` in `PST` with it. Not `Env.setVariable`: that changes the whole program for one child, with threads in C libraries reading the same table, and what programs want of it is a child with other variables. An empty name, a `=` in a name and a NUL are an `Err`. On Windows the block for `CreateProcessW` is made in UTF-16, sorted by name, upper and lower case alike. Taking a variable away isn't in it. Cases test.compiler-path and build.windows (Wine); SPEC §13 and §14.
 
 ### #283 A loop over `enumerate` or `zip` takes 15 to 30 times an index loop
 
