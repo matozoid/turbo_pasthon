@@ -698,7 +698,10 @@ function callAt(tokens: List[Token], offset: Integer): Option[CallSite]
         index := index + 1
     var named := ""
     let st := starts[length(starts) - 1]
-    if st + 1 < k and tokens[st].kind = TokenKind.Ident and tokens[st + 1].kind = TokenKind.Colon then
+    if st + 1 < k and (
+        tokens[st].kind = TokenKind.Ident
+        or isKeyword(tokens[st].kind)
+    ) and tokens[st + 1].kind = TokenKind.Colon then
         named := tokens[st].text
     return Some(CallSite(callee: tokens[o - 1], index: index, named: named))
 
@@ -1429,8 +1432,6 @@ function semType(env: ref Env, sym: ref Symbol): Integer
 function semBefore(a, b: Semantic): Boolean
     return a.start < b.start
 
-{ The document's names, by what they mean, and its keywords, literals and comments, as
-  LSP's relative encoding: five numbers per token. }
 { Adds the semantic token for `span`, a token per line of it: LSP's tokens don't span
   lines, and comments and text blocks do. }
 procedure perLine(t: Text, span: Span, kind: Integer, mods: Integer, var found: List[Semantic])
@@ -1448,6 +1449,12 @@ procedure perLine(t: Text, span: Span, kind: Integer, mods: Integer, var found: 
             )
             add(var found, Semantic(start: part.start, span: part, kind: kind, mods: mods))
 
+{ Whether the name at offset `start` is a field's, which may be a keyword (SPEC §2.6). }
+function isFieldAt(refs: Map[Integer, Ref], start: Integer): Boolean
+    return if get(refs, start) is Some(r) then r.targets[0].kind = Kind.FieldSym else false
+
+{ The document's names, by what they mean, and its keywords, literals and comments, as
+  LSP's relative encoding: five numbers per token. }
 function semanticTokens(s: Server, path: String): String
     let a := analyze(s, path)
     let text := get(a.texts, path)
@@ -1467,8 +1474,7 @@ function semanticTokens(s: Server, path: String): String
     for tok in lexed.tokens do
         var ty := -1
         var mods := 0
-        let k := Integer(tok.kind)
-        if tok.kind = TokenKind.Ident then
+        if tok.kind = TokenKind.Ident or (isKeyword(tok.kind) and isFieldAt(refs, tok.span.start)) then
             if get(refs, tok.span.start) is Some(r) then
                 let sym := r.targets[0]
                 ty := semType(env, sym)
@@ -1478,7 +1484,7 @@ function semanticTokens(s: Server, path: String): String
                     mods := mods + 2
                 if sym.file in std or sym.kind in [Kind.BuiltinType, Kind.BuiltinTrait] then
                     mods := mods + 4
-        else if k >= Integer(TokenKind.KwAnd) and k <= Integer(TokenKind.KwWhile) then
+        else if isKeyword(tok.kind) then
             ty := 11
         else if tok.kind in [TokenKind.IntLit, TokenKind.RealLit] then
             ty := 14

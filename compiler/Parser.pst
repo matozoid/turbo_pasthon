@@ -17,6 +17,8 @@ uses Source, Tokens, Diagnostics, Lexer, Ast, Strings
 type
     export ParseResult = record
         export file: SourceFile
+        { As the lexer gives them, but a keyword that is a field's name (SPEC §2.6) is an
+          identifier. }
         export tokens: List[Token]
         export comments: List[Comment]
         export diagnostics: List[Diagnostic]
@@ -121,7 +123,7 @@ export function parse(text: String, file: String := "<input>"): ParseResult
     misplacedLeaves(p)
     return ParseResult(
         file: tree,
-        tokens: lexed.tokens,
+        tokens: p.toks,
         comments: lexed.comments,
         diagnostics: nestingNoted(sorted(concat(lexed.diagnostics, p.diags)), comments: lexed.comments),
         src: lexed.src,
@@ -567,6 +569,18 @@ function ident(p: ref State, what: String): Parsed[Ident]
         )
     return fail(p, "E0040", tok.span, message: "expected {what}, found {describe(tok)}")
 
+{ The name of a field, which may be a keyword (SPEC §2.6). The caller has seen that a name
+  is meant: it is before a `:`, or after a dot. }
+function fieldName(p: ref State, what: String): Parsed[Ident]
+    if isKeyword(peek(p).kind) then
+        p.toks[p.i].kind := TokenKind.Ident
+    return ident(p, what)
+
+{ Whether token `k` is a name or a keyword with a `:` after it, as a field's name has where
+  it is declared or given a value. }
+function namesField(p: ref State, k: Integer): Boolean
+    return (kindAt(p, k) = TokenKind.Ident or isKeyword(kindAt(p, k))) and kindAt(p, k + 1) = TokenKind.Colon
+
 { A string literal without placeholders (library, symbol, and test names). }
 function stringConst(p: ref State, what: String): Parsed[String]
     if at(p, TokenKind.StringLit) then return Ok(textValue(advance(p)))
@@ -933,7 +947,7 @@ function isConstDecl(p: ref State, k: Integer): Boolean
     return namedItem(p, k, after: [TokenKind.Eq, TokenKind.Assign, TokenKind.Colon])
 
 function isField(p: ref State, k: Integer): Boolean
-    return namedItem(p, k, after: [TokenKind.Colon])
+    return kindAt(p, k) = TokenKind.KwExport or namesField(p, k)
 
 function isTraitMember(p: ref State, k: Integer): Boolean
     let t := kindAt(p, k)
@@ -1182,17 +1196,17 @@ function fieldsOf(members: List[Member]): List[FieldDecl]
 function member(p: ref State, inTrait: Boolean): Parsed[Member]
     let start := peek(p).span
     let list := try directives(p, if inTrait then isTraitMember else isField, lines: true)
-    if inTrait and (at(p, TokenKind.KwFunction) or at(p, TokenKind.KwProcedure)) then
+    if inTrait and not namesField(p, p.i) and (at(p, TokenKind.KwFunction) or at(p, TokenKind.KwProcedure)) then
         var sig := try signature(p, inTrait: true)
         _ := try endLine(p)
         sig.doc := doc(p, start)
         sig.directives := list
         return Ok(sig)
-    var exported := accept(p, TokenKind.KwExport)
+    var exported := not namesField(p, p.i) and accept(p, TokenKind.KwExport)
     if exported and inTrait then
         report(p, "E0054", start, message: "trait members are exported with the trait")
         exported := false
-    let name := try ident(p, "field name")
+    let name := if namesField(p, p.i) then try fieldName(p, "field name") else try ident(p, "field name")
     _ := try expect(p, TokenKind.Colon, what: "':' and the field type")
     let declType := try typeExpr(p)
     let default := try defaultValue(p)
@@ -2691,9 +2705,9 @@ function postfix(p: ref State, start: Expr): Parsed[Expr]
                 items: items,
             )
         else if separator(p) is Some(sep) then
-            let name := try ident(
-                p,
-                if sep.isUnit then "name of the unit after '::'" else "field or function name after '.'",
+            let name := try (
+                if sep.isUnit then ident(p, "name of the unit after '::'")
+                else fieldName(p, "field or function name after '.'")
             )
             start := FieldAccess(
                 span: join(exprSpan(start), b: name.span),
@@ -2713,8 +2727,8 @@ function callArgs(p: ref State): Parsed[List[Arg]]
     while not at(p, TokenKind.Rparen) do
         let start := peek(p).span
         var name: Option[Ident] := None
-        if at(p, TokenKind.Ident) and peek(p, 1).kind = TokenKind.Colon then
-            name := Some(try ident(p, "argument name"))
+        if namesField(p, p.i) then
+            name := Some(try fieldName(p, "argument name"))
             step(p)
             namedSeen := true
         else if namedSeen then

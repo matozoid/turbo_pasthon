@@ -827,34 +827,6 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
-### #220 A name from outside that is a keyword
-
-library · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
-
-A generator that turns another system's names into Pasthon's meets names that are
-keywords: a protobuf field or oneof called `type` (widgetlink's protocol has
-`oneof type`, and `descriptor.proto` has `FieldDescriptorProto.type`), and others called `unit`,
-`record`, `test`, `to` or `in`. Pasthon has no way to write a keyword as a name (Kotlin's
-backquotes, Rust's `r#type`, C#'s `@type`), so each generator picks its own other name.
-`PasthonSource.lowerCamel` leaves a keyword as it is (its comment says so), and
-`isKeyword` only tells. For JSON, a hand-written record renames the field and gives the key
-with `jsonKey("type")`. A generator has to make the name up itself.
-
-`protoc-gen-pasthon` adds `Field` for now: `type` becomes `typeField`, `unit`
-`unitField`. Asked for: one rule, in `PasthonSource`, that every generator uses (a
-`fieldName(word)` beside `lowerCamel`?), so that the same outside name comes out the same
-in protobuf, a JSON or XML schema, or a C binding. Or a way in the language to write a
-keyword as a name, if that is wanted for other reasons too.
-
-Decided with the user, 2026-12-18: a field may have a keyword as its name, written as it
-is, without a sign (Kotlin's backquotes and C#'s `@` are noise). A keyword is a plain name
-in three places, where only a name can come: a record's field before its `:`, after a dot
-(`s.type`), and as a named argument (`Shape(type: "circle")`). The casing rule (E0020)
-holds. Variables, parameters, routines, types and enum members still can't have a
-keyword's name. `pst fmt`, `pst index`, the language server's colors and completion, and
-PasthonSource follow: `lowerCamel` of an outside name is a field's name as it is, and
-tools/Reflect and the generators need no other name for a field.
-
 ### #223 Lists and records as constants of enum fields and directive arguments
 
 language · request · reported 2026-12-17, by the user, while deciding #217
@@ -1167,6 +1139,39 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #220 A name from outside that is a keyword
+
+library · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
+
+A generator that turns another system's names into Pasthon's meets names that are
+keywords: a protobuf field or oneof called `type` (widgetlink's protocol has
+`oneof type`, and `descriptor.proto` has `FieldDescriptorProto.type`), and others called `unit`,
+`record`, `test`, `to` or `in`. Pasthon has no way to write a keyword as a name (Kotlin's
+backquotes, Rust's `r#type`, C#'s `@type`), so each generator picks its own other name.
+`PasthonSource.lowerCamel` leaves a keyword as it is (its comment says so), and
+`isKeyword` only tells. For JSON, a hand-written record renames the field and gives the key
+with `jsonKey("type")`. A generator has to make the name up itself.
+
+`protoc-gen-pasthon` adds `Field` for now: `type` becomes `typeField`, `unit`
+`unitField`. Asked for: one rule, in `PasthonSource`, that every generator uses (a
+`fieldName(word)` beside `lowerCamel`?), so that the same outside name comes out the same
+in protobuf, a JSON or XML schema, or a C binding. Or a way in the language to write a
+keyword as a name, if that is wanted for other reasons too.
+
+Decided with the user, 2026-12-18: a field may have a keyword as its name, written as it
+is, without a sign (Kotlin's backquotes and C#'s `@` are noise). A keyword is a plain name
+in three places, where only a name can come: a record's field before its `:`, after a dot
+(`s.type`), and as a named argument (`Shape(type: "circle")`). The casing rule (E0020)
+holds. Variables, parameters, routines, types and enum members still can't have a
+keyword's name. `pst fmt`, `pst index`, the language server's colors and completion, and
+PasthonSource follow: `lowerCamel` of an outside name is a field's name as it is, and
+tools/Reflect and the generators need no other name for a field.
+Done 2026-12-18: the parser takes a keyword before a `:` in a field or an argument, and one after a
+dot, as a name (`fieldName`, SPEC §2.6), and hands it on as an identifier in its tokens, which the
+formatter uses; the language server colors it as a field. `pst index`, `tools/Reflect` and
+`PasthonSource` needed no change but `lowerCamel`'s comment. `protoc-gen-pasthon` (in
+widgetlink) can drop its `typeField` and `unitField`.
 
 ### #222 A record with a private field can't be made outside its unit, even with a default
 

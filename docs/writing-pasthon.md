@@ -149,7 +149,8 @@ line that gets hard to read, write the statement.
   ```
 - Records are built with named fields, also one: `Point(x: 1, y: 2)`, `Circle(r: 1.5)`.
   Only a `wrapper` takes its value without a name: `Some(5)`. A record without fields is
-  its name alone: `None`, `Done`, not `None()` (`E0309`).
+  its name alone: `None`, `Done`, not `None()` (`E0309`). A field may have a keyword as its
+  name: `type: String`, `Shape(type: "circle")`, `s.type`. Nothing else may.
 - `=` on records compares every field. When that's wrong (a cache field, a circular buffer),
   give the record `function equals(a, b: R): Boolean` in its unit, or `function compare(a,
   b: R): Order` for `<` too, plus `procedure hash(var h: Hasher, r: R)`. `+ - * /`, unary

@@ -238,7 +238,7 @@ compiler doesn't check:
 
 ### 2.6 Keywords
 
-These words are part of the language and can't be used as names:
+These words are part of the language. Only a field can be named with one:
 
 ```
 and        assert     break      case       const      continue   defer
@@ -250,6 +250,26 @@ shr        test       then       this       This       to         trait
 true       try        type       unit       unsafe     until      uses
 var        while      wrapper    xor        deref      _
 ```
+
+A field may have the name that something outside the program gives it, such as the `type` of a
+JSON object or a protobuf message. It is written as any other name:
+
+```pascal
+type
+    Shape = record
+        type: String
+        unit: Integer := 1
+
+let s := Shape(type: "circle")
+writeln(s.type)
+```
+
+**Details**
+
+- A keyword is a name in three places, where nothing but a name can come: a field of a record,
+  an enum or a trait before its `:`, after a dot, and as the name of an argument before its `:`.
+- Variables, parameters, routines, types, enum members and units can't have a keyword's name
+  (`E0040`). The casing of §2.5 holds, so no field is called `This`, and `_` is never a name.
 
 ### 2.7 Literals
 
@@ -4106,7 +4126,7 @@ has to wait, this is the order in which they matter:
 ## 16. Grammar (EBNF sketch)
 
 `NEWLINE`, `INDENT`, `DEDENT` come from the lexer. `block = NEWLINE INDENT stmt+ DEDENT`.
-`DISCARD` is `_` (§7.9).
+`DISCARD` is `_` (§7.9). `FIELD` is an `IDENT` or a keyword (§2.6).
 
 ```ebnf
 file        = {directive [NEWLINE]} header [uses] { topDecl | stmt } ;   (* stmt: program only *)
@@ -4129,8 +4149,8 @@ typeBody    = typeExpr NEWLINE
             | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE   (* union *)
             | (["const"] "record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
             | "trait" NEWLINE INDENT { field | signature NEWLINE } DEDENT ;
-field       = { directive } ["export"] IDENT ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
-enumMember  = { directive } IDENT ["(" [arg { "," arg }] ")"] NEWLINE ;   (* arg: [IDENT ":"] constExpr *)
+field       = { directive } ["export"] FIELD ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
+enumMember  = { directive } IDENT ["(" [arg { "," arg }] ")"] NEWLINE ;   (* arg: [FIELD ":"] constExpr *)
 typeExpr    = [IDENT "::"] IDENT [typeArgs] | "This" | "ref" typeExpr
             | ("function" | "procedure") "(" [typeExpr {"," typeExpr}] ")" [":" typeExpr] ;
 typeParams  = "[" typeParam { "," typeParam } "]" ;
