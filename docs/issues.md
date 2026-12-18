@@ -1444,6 +1444,15 @@ which v0.12 doesn't parse, so compiler/ and the units of std it uses have all th
 Once a release knows the form, use it where it reads better (`if x then return y`); nothing
 warns about the other form, so it is a choice by hand.
 
+### #288 `pst index` panics on a copy of `System.pst`
+
+tooling · bug · low priority · reported 2026-12-18, by the agent that built #228
+
+`pst index` on a `System.pst` that isn't the one beside the compiler (a copy in another
+directory) ends in `panic P0005: value on None`, called from Typecheck.pst:968. It should
+index the file, or say that it declares what the compiler's own `System` does. Check
+`pst check` and the language server on such a file too.
+
 ## Closed
 
 ### #234 Two spellings of one thing
