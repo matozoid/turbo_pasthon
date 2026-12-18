@@ -1342,6 +1342,30 @@ and the caller gets a value that is no `Option`. To be decided with the user: wh
 type parameter found from `Some(x)`, `Ok(x)` or `Err(e)` becomes the union, and for which
 unions.
 
+Decided with the user, 2026-12-18: a general rule, for every union and not only `Option`
+and `Result`. Where several values must have one type (the items of a list or map literal,
+the branches of an `if` or `case` expression, the ways out of a lambda, a `try` in it
+among them), and they are different variants of one union, that type is the union:
+`[Circle(r: 2), Square(side: 3)]` is a `List[Shape]`. An error that asks for the type where
+they are variants of more than one visible union, or where a type argument stays unknown
+(`[None, None]`). One value alone keeps its own type, also for a `var`
+(`var best := Some(3)` is a `Some[Integer]`); assigning another variant to it stays E0300,
+with a fix that writes the union as the variable's type. SPEC §4.7 says it.
+
+### #299 Investigate: `Option` and `Result` without rules of their own
+
+language · design · requested 2026-12-18, by the user, while deciding #298
+
+`Option[T] = Some[T] | None` and `Result[T, E] = Ok[T] | Err[E]` are unions declared in
+`System`, but the language knows them by name in several places: `try` and its forms
+(§9.2), `try for` and a `for` expression that gives a `Result` (§4.14, §9.4), an `if`
+without `else` as an `Option` (§9.3), and whatever else the compiler tests for them. To
+find out: every such place, in SPEC and the compiler; which of them a general rule for
+unions could replace, as #298 did for the type of several values; what a program's own
+union would gain (a `try` on it, say); how a union in `System` would say what it takes
+part in, as directives are declared in std and matched by symbol; and which places should
+stay as they are, and why. The findings go to the user before anything is built.
+
 ## Closed
 
 ### #293 W0808 about a value that couldn't be typed
