@@ -1298,6 +1298,9 @@ rare cases) last, under "Details". No rule is lost. It goes chapter by chapter a
 starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
 `E0047`.
 
+2026-12-18: chapters 2, 3, 5, 7, 9, 10, 11, 12 and 13 are done. Left are 1, 4, 6, 8 and 14
+to 19.
+
 ### #296 Reading JSON with defaults: every port writes the same helper
 
 library · design · reported 2026-12-18, by me, from the ports' moves to v0.13
@@ -1365,6 +1368,17 @@ unions could replace, as #298 did for the type of several values; what a program
 union would gain (a `try` on it, say); how a union in `System` would say what it takes
 part in, as directives are declared in std and matched by symbol; and which places should
 stay as they are, and why. The findings go to the user before anything is built.
+
+### #300 P0012 names the wrong file
+
+compiler · bug · reported 2026-12-18, by the agent of #294, while checking SPEC §10.3
+
+A function value that captures variables, passed to C in a variable, panics with `P0012` at
+the right line and column but, when the program uses a unit such as `Env`, in the wrong
+file: `at Env.pst:13:67` for line 13 of `W.pst`. With only `IO` and `C` in `uses` it says
+`W.pst:13:67`. To see it: a program with `uses IO, C, Env` that passes a parameter
+`f: function(Pointer, Pointer): CInt` on to libc's `qsort`, called with `(x, y) => n`,
+where `n` is `CInt(length(args()))`.
 
 ## Closed
 
