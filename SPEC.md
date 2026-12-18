@@ -1841,6 +1841,10 @@ Rules:
   (`E0602`, as for statements).
 - All branches must have the same type (`E0802`). No implicit conversion, except union
   injection when the expected type is a union.
+- The expected type is that of the place the expression is in, also where it is an
+  argument, an item or the body of a lambda, and the type follows from what is expected
+  around it: in a function that gives a `Result[Option[String], String]`,
+  `return Ok(if n < 5 then Some("a") else None)`.
 - Union arms bind values as in statements: `Circle(c): Pi * c.r * c.r`.
 - Only the chosen branch is evaluated.
 - **`if` expression layout:** a single line, or wrapped in parentheses (newlines inside

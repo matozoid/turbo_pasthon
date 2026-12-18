@@ -6141,8 +6141,8 @@ function flex(tc: ref TC, v: Expr): Type
 
 { For a call with one candidate, the type each of `args` (after `pos` others) is
   given to, as a hint for its type (`Fds(fds: filled(0))`): its parameter's, by name or
-  place, unless that has the candidate's type parameters in it. }
-function argHints(c: Cand, args: List[Arg], pos: Integer): List[Type]
+  place, unless that has type parameters of the candidate in it that `s` doesn't give. }
+function argHints(c: Cand, args: List[Arg], pos: Integer, s: Subst := [:]): List[Type]
     var out: List[Type] := []
     let ps := c.sig.params
     let vars := setOf(c.sig.tparams)
@@ -6156,17 +6156,33 @@ function argHints(c: Cand, args: List[Arg], pos: Integer): List[Type]
             if pos < length(ps) and not ps[pos].varargs then
                 t := ps[pos].ty
             pos := pos + 1
-        t := subst(t, c.pre)
+        t := subst(subst(t, c.pre), s)
         if mentions(t, vars) then
             t := noType()
         add(var out, t)
     return out
 
-function prepare(tc: ref TC, args: List[Arg], hints: List[Type] := []): List[CArg]
+{ The arguments of a call, typed as far as they are without their parameters, `hints`
+  being the types of those known already. With `trial`, one whose branches don't agree by
+  themselves gets `branchesT`, without its errors, for the parameter to type. }
+function prepare(tc: ref TC, args: List[Arg], hints: List[Type] := [], trial: Boolean := false): List[CArg]
     var out: List[CArg] := []
     var i := -1
     for a in args do
         i := i + 1
+        let hinted := i < length(hints) and known(hints[i])
+        if trial and not hinted and hasBranches(a.value) then
+            let n := length(tc.c.diagnostics)
+            let refs := length(tc.env.index.refs)
+            var alone := prepare(tc, [a])[0]
+            if failedSince(tc, n) then
+                while length(tc.c.diagnostics) > n do
+                    removeLast(var tc.c.diagnostics)
+                truncate(tc.env.index, refs)
+                alone.ty := noType()
+                alone.flex := branchesT()
+            add(var out, alone)
+            continue
         var f := flex(tc, a.value)
         var t := noType()
         var items: List[Type] := []
@@ -6218,6 +6234,30 @@ function listItems(tc: ref TC, l: ListLit): List[Type]
         add(var all, value(tc, l.items[i], first))
     return all
 
+{ Whether the type of `e` can depend on that of a conditional in it, whose branches may
+  need to know the type expected (SPEC §9.3): an `if` or `case` expression, or one that is
+  an argument, an item, a lambda's body or a `for` expression's value in it. }
+function hasBranches(e: Expr): Boolean
+    case e of
+        IfExpr(_), CaseExpr(_), ForExpr(_):
+            return true
+        Paren(_), Call(_), ListLit(_), MapLit(_):
+            for k in exprKids(e) do
+                if hasBranches(k) then
+                    return true
+            return false
+        Lambda(l):
+            return hasBranches(l.body)
+        else:
+            return false
+
+{ Whether an error was reported since there were `n` diagnostics. }
+function failedSince(tc: ref TC, n: Integer): Boolean
+    for i := n to length(tc.c.diagnostics) - 1 do
+        if tc.c.diagnostics[i].severity = Severity.Error then
+            return true
+    return false
+
 { Whether an item of `l` is an `if` expression. }
 function hasConditional(l: ListLit): Boolean
     for item in l.items do
@@ -6251,6 +6291,8 @@ function argDesc(a: CArg): String
                 return "a lambda"
     if a.flex = mapLitT() then
         return if known(a.ty) then show(a.ty) else "a map literal"
+    if a.flex = branchesT() then
+        return "an expression whose branches differ"
     if a.flex = listLitT() then
         if known(a.ty) then
             return show(a.ty)
@@ -6288,17 +6330,23 @@ function call(tc: ref TC, req: CallReq): Type
     var hints: List[Type] := []
     if length(req.cands) = 1 then
         hints := argHints(req.cands[0], rest, pos: length(args))
-    for a in prepare(tc, rest, hints: hints) do
+    let before := length(args)
+    for a in prepare(tc, rest, hints: hints, trial: true) do
         add(var args, a)
     var matches: List[Match] := []
     var fails: List[Fail] := []
-    let mr := MatchReq(args: args, explicit: req.explicit, expected: req.expected, span: req.e.span)
-    for c in req.cands do
-        case matchCand(tc, c, mr) of
-            Match(m):
-                add(var matches, m)
-            Fail(f):
-                add(var fails, f)
+    var mr := MatchReq(args: args, explicit: req.explicit, expected: req.expected, span: req.e.span)
+    for again in [false, true] do
+        mr.args := args
+        for c in req.cands do
+            case matchCand(tc, c, mr) of
+                Match(m):
+                    add(var matches, m)
+                Fail(f):
+                    add(var fails, f)
+        if again or length(matches) > 0 or not settled(tc, req, rest, var args, before) then
+            break
+        fails := []  { matched again, now with the errors of the arguments reported }
     { An argument in error, which has been reported, could be of any type: which routine of
       the name is meant, and so the type of the result, isn't known. }
     let unsure := anyError(args)
@@ -6419,6 +6467,24 @@ function wantsIterator(tc: ref TC, g: Sig, a: CArg, i: Integer): Boolean
                 if b is TraitT(t) and isSys(tc.env, t.sym, "Iterator") then
                     return true
     return false
+
+{ No candidate fits: types the arguments left for their parameters to type (`branchesT`),
+  `rest` after `before` others, reporting their errors. False if there are none. }
+function settled(tc: ref TC, req: CallReq, rest: List[Arg], var args: List[CArg], before: Integer): Boolean
+    var hints: List[Type] := []
+    if length(req.cands) = 1 then
+        let c := req.cands[0]
+        var s: Subst := [:]
+        if known(req.expected) and not hasError(req.expected) then
+            _ := inferResult(tc, subst(c.sig.result, c.pre), req.expected, var s, setOf(c.sig.tparams))
+        hints := argHints(c, rest, pos: before, s: s)
+    var found := false
+    for i := 0 to length(rest) - 1 do
+        if args[before + i].flex = branchesT() then
+            let hint := if length(hints) > 0 then hints[i] else noType()
+            args[before + i] := prepare(tc, [rest[i]], hints: [hint])[0]
+            found := true
+    return found
 
 { Whether one of `args` has an error of its own. }
 function anyError(args: List[CArg]): Boolean
@@ -6654,9 +6720,19 @@ function flexFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Int
     if hasError(want) then
         return 0
     if k = listLitT() then
-        return listFit(tc, a, want, var s, vars)
+        let fit := listFit(tc, a, want, var s, vars)
+        let w := subst(want, s)
+        if fit < 0 and not mentions(w, vars) and fitsWhenExpected(tc, a.expr, have: a.ty, want: w) then
+            return 1
+        return fit
     if k = mapLitT() then
         return mapFit(tc, a, want, var s, vars)
+    if k = branchesT() then
+        let w := subst(want, s)
+        if mentions(w, vars) then
+            return -1
+        let t := quietly(tc, a.expr, w)
+        return if known(t) and assignable(tc, t, w) then 1 else -1
     if k = lambdaT() then  { its body is checked once the call is chosen (`finish`) }
         if want is FuncT(f) then
             if a.expr is Lambda(l) then
@@ -6746,12 +6822,15 @@ function lambdaFit(tc: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars): I
     s := s2
     return 0
 
-{ Whether call `e`, typed as `want` is expected (`Some(x)` as an `Option[T]` of a union
-  `T`), fits it, when typed on its own it doesn't: the type parameters of a generic call's
-  parameters are known only once the other arguments fixed them (#152). Checked here
-  without reporting its errors; `finish` checks it again as `want`. }
+{ Whether `e`, a call or something with branches, typed as `want` is expected (`Some(x)`
+  as an `Option[T]` of a union `T`, `if c then 1 else 2` as a `Byte`), fits it, when typed
+  on its own it doesn't: the type parameters of a generic call's parameters are known only
+  once the other arguments fixed them (#152). Checked here without reporting its errors;
+  `finish` checks it again as `want`. }
 function fitsWhenExpected(tc: ref TC, e: Expr, have: Type, want: Type): Boolean
-    if not (unparen(e) is Call(_)) or hasError(want) or not sameRecord(tc, have, want) then
+    if hasError(want) or hasError(have) then
+        return false
+    if not hasBranches(e) and not (unparen(e) is Call(_) and sameRecord(tc, have, want)) then
         return false
     let t := quietly(tc, e, want)
     return known(t) and assignable(tc, t, want)
@@ -6880,6 +6959,8 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
         let want := subst(p.ty, m.s)
         if a.flex = listLitT() then
             if isBuiltin(want, "Array") or isAnySet(tc.env, want) or hasLiteralItem(a) then
+                _ := check(tc, a.expr, want)
+            else if (not known(a.ty) or not assignable(tc, a.ty, want)) and hasBranches(a.expr) then
                 _ := check(tc, a.expr, want)
             else if not known(a.ty) or not assignable(tc, a.ty, want) then
                 tc.types[exprId(a.expr)] := want

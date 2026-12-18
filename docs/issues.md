@@ -1537,17 +1537,6 @@ builds the compiler, needs the `else`. Once a release knows the short form:
   rewrite their loops). One test in `System` gave its items an `else` to stay without the
   warning: `if isEven(x) then x else 0`.
 
-### #276 An `if` or `case` expression inside `Ok(...)` doesn't get its expected type
-
-language · bug · reported 2026-12-18, by me, testing #269
-
-In a function that gives `Result[Option[String], String]`,
-`return Ok(if n < 5 then Some("a{n}") else None)` is E0802 ("this branch is None, but the
-first is Some[String]"), while `return if n < 5 then Some("a{n}") else None` works where an
-`Option[String]` is returned. The argument's expected type, `Option[String]`, follows from
-the function's result as it does for `Ok([])`, and should reach the branches. It is the
-shape a `next` that can fail gives (#269).
-
 ### #277 What a generic routine over a collection can't write
 
 language · design · reported 2026-12-18, by me, writing #230's traits
@@ -1565,6 +1554,22 @@ To decide: whether a member's name also finds the visible routines when the argu
 the bound type, and whether the operators use a bound's routines.
 
 ## Closed
+
+### #276 An `if` or `case` expression inside `Ok(...)` doesn't get its expected type
+
+language · bug · reported 2026-12-18, by me, testing #269
+
+In a function that gives `Result[Option[String], String]`,
+`return Ok(if n < 5 then Some("a{n}") else None)` is E0802 ("this branch is None, but the
+first is Some[String]"), while `return if n < 5 then Some("a{n}") else None` works where an
+`Option[String]` is returned. The argument's expected type, `Option[String]`, follows from
+the function's result as it does for `Ok([])`, and should reach the branches. It is the
+shape a `next` that can fail gives (#269).
+Done 2026-12-18: an argument with branches that don't agree by themselves is typed by its
+parameter, whose type may come from what is expected of the call: in `Ok`, `Err`, `Some`,
+records, nested and overloaded calls, list and map literals and lambda bodies. A number in
+a branch takes the expected integer type too (`Ok(if c then 1 else 2)` as a
+`Result[Byte, E]`). Cases build.branch-types and check.branch-types.
 
 ### #230 The collections offer uneven routines
 
