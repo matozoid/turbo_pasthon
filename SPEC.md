@@ -4384,11 +4384,25 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 
 ## 17. Deliberately excluded
 
-Classes, inheritance, exceptions, null, implicit numeric conversions, new operators,
-meanings for operators beyond the operator routines of a record's unit (§4.4), macros, mutable
-globals, `goto`, `with`, compound assignment, chained comparisons, semicolon-separated
-statements, tuples (use records), closures that share variables (lambdas copy them),
-runtime trait objects (use unions).
+These are left out on purpose. Most have something else that does the work:
+
+| Not there | Instead |
+|---|---|
+| classes, inheritance | records, and traits for what types have in common (§4.4, §4.10) |
+| trait objects, chosen when the program runs | unions (§4.7) |
+| exceptions | `Result` and `try` (§4.8, §9.2) |
+| null | `Option` (§4.8) |
+| tuples | records |
+| global variables that can change | parameters, `var` ones where the routine changes them (§3.3) |
+| closures that share variables | lambdas, which copy them (§4.11) |
+| conversions between number types that aren't written | `Real(i)`, `Int32(x)`, `round(r)` (§9.1) |
+| compound assignment, `x += 1` | `inc(var x)` (§7.1) |
+| chained comparisons, `a < b < c` | `a < b and b < c` |
+| new operators, or other meanings for operators than those of a record's operator routines | those routines (§4.4) |
+| macros, or other code that runs in the compiler | generators that read directives (§5.3) |
+| `goto` | `break`, `continue`, `return` (§7.7) |
+| `with` | a variable with a short name |
+| more statements on a line, with `;` | a line for each |
 
 ---
 
