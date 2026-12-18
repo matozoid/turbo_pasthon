@@ -1254,15 +1254,6 @@ let s: Nodes := [Node(sub: [], n: 2)]   { E0301: the type of '[]' isn't known he
 
 `sub: List[Node]` works. The fields of `Node` are read while `Nodes` has no type yet.
 
-### #293 W0808 about a value that couldn't be typed
-
-compiler · bug · reported 2026-12-18, by me, from trying the ports with v0.13's names (#282)
-
-`if isNone(asInteger(j)) then`, where `asInteger` is unknown (`E0100`), also gives `W0808`:
-"there is nothing to ask: this is always <error>". `variantTest` in `Typecheck` tells only
-a missing type (`known`) from a union; what holds an error's type should say nothing more,
-as other diagnostics do.
-
 ### #294 SPEC.md is hard to read
 
 docs · high priority · reported 2026-12-18, by the user, on reading §9.2 (`try`)
@@ -1305,6 +1296,16 @@ read `::`. When the seed is v0.14, without waiting for the ports:
   v0.13's compiler runs them. That can go when no program moves to v0.13 any more.
 
 ## Closed
+
+### #293 W0808 about a value that couldn't be typed
+
+compiler · bug · reported 2026-12-18, by me, from trying the ports with v0.13's names (#282)
+
+`if isNone(asInteger(j)) then`, where `asInteger` is unknown (`E0100`), also gives `W0808`:
+"there is nothing to ask: this is always <error>". `variantTest` in `Typecheck` tells only
+a missing type (`known`) from a union; what holds an error's type should say nothing more,
+as other diagnostics do.
+Done 2026-12-18: `W0808` says nothing about a value whose type holds an error.
 
 ### #279 `try` in a lambda passes the check and fails in the build
 
