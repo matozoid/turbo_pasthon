@@ -274,46 +274,69 @@ previous line.
 ## 3. Program structure
 
 ### 3.1 Files
-Each file is exactly one of:
+
+A file is a program or a unit. A program is built into an executable; a unit holds
+declarations for programs and other units to use.
 
 ```pascal
-program Name          { produces an executable; may contain top-level statements }
-unit Name             { library; declarations only }
+program Hello
 ```
 
-The name must match the file name (`Name.pst`). A unit that differs per platform has one
-file per target OS instead, `Name.T.pst` (§3.5).
+```pascal
+unit Shapes
+```
+
+The name is the name of the file without `.pst`: `program Hello` is in `Hello.pst` (`E0105`).
+A unit that differs per platform has a file for each, `Shapes.windows.pst` (§3.5).
 
 ### 3.2 Top-level layout
-After the header, in any order (and, in programs, interleaved with statements, §3.3):
 
-- `uses A, B, C`: at most once, directly after the header. A long one is parenthesized,
-  so it can go over several lines (§2: lines continue only inside brackets):
+After the header comes `uses`, if there is one, and then the declarations in any order:
+
+```pascal
+unit Shapes
+
+uses Math
+
+const
+    Unit = 1.0
+
+type
+    export Circle = record
+        export r: Real
+
+export function area(c: Circle): Real
+    return Math::Pi * c.r * c.r
+
+test "area of the unit circle"
+    assert area(Circle(r: Unit)) = Math::Pi
+```
+
+| Part | Holds | See |
+|---|---|---|
+| `uses A, B` | the units it uses | §3.5 |
+| `type` sections | types | §4 |
+| `const` sections | constants | §5.1 |
+| `function`, `procedure` | routines | §6 |
+| `external` blocks | routines and types of C | §10 |
+| `test` blocks | tests | §13 |
+| statements | what a program does; not in a unit | §3.3 |
+
+**Details**
+
+- `uses` is there at most once, directly after the header (`E0044`).
+- A long `uses` is put in parentheses, as lines only go on inside brackets (§2.2):
   ```pascal
   uses (
       IO, Strings, GeoVector from "../geo", GeoGeometry from "../geo",
       OsmEntity from "../osm", OsmNode from "../osm"
   )
   ```
-- `type` sections
-- `const` sections
-- `function` / `procedure` declarations
-- `external` blocks
-- `test` blocks
 
 ### 3.3 Program body
-In a `program` file, **all top-level statements** together form the program body
-(the implicit `main`). They run top to bottom, unindented, like a script. There is no
-`begin` keyword and no extra indentation level.
 
-- Statements and declarations may be **freely interleaved**. Declarations are hoisted
-  (§3.4), so their position has no effect on meaning, compile time, or the executable.
-- Top-level `var`/`let` are **locals of main**, visible to later top-level statements only.
-  They are **never visible inside functions**, wherever the function is declared
-  (`E0103`, with a suggested fix: pass the value as a parameter, or as a `var` parameter
-  to mutate it). There are no mutable global variables.
-- `unit` files can't contain top-level statements (`E0101`).
-- Exit status is 0 when the body ends, or set with `halt(code)`.
+The statements at the top level of a `program` file are what the program does. They run from
+top to bottom, like a script; there is no main routine.
 
 ```pascal
 program Hello
@@ -332,193 +355,281 @@ bump(var count)
 writeln("{Greeting}, count = {count}")
 ```
 
+There are no global variables. A `var` or `let` at the top level is seen by the statements
+after it, but not in a routine: `bump` gets `count` as an argument.
+
+**Details**
+
+- A program's variable used in a routine, wherever the routine is declared, is `E0103`. The
+  fix passes the value as a parameter, or as a `var` parameter where the routine changes it.
+- Statements and declarations can stand in any order. Where a declaration stands makes no
+  difference to what it means (§3.4).
+- A unit has no statements at its top level (`E0101`).
+- The exit status is 0 when the last statement is done. `halt(code)` ends the program with
+  another.
+
 ### 3.4 Declaration order
-All top-level declarations in a file (and in used units) are visible everywhere
-in the file. No `forward` declarations are needed. Mutual recursion works.
+
+A declaration at the top level is known in the whole file, also above the place where it
+stands. So routines can call each other in any order, and there are no forward declarations.
+
+```pascal
+function isEven(n: Integer): Boolean
+    return if n = 0 then true else isOdd(n - 1)
+
+function isOdd(n: Integer): Boolean
+    return if n = 0 then false else isEven(n - 1)
+```
 
 ### 3.5 Exports and imports
-- A declaration prefixed with `export` is visible to units/programs that `uses` this unit.
-- Exporting a record type exports only the fields marked `export` (§4.4). Exporting a
-  trait exports all of its members.
-- Enum members are exported with their enum.
-- An operator routine (§4.4) is exported with its record, `export` written or not, so
-  that the operator and the call by name work together: where `d[0]` works, so does
-  `elementAt(d, 0)`.
-- What a unit exports doesn't show what it keeps: another unit must be able to name
-  every type it is given or must give. An exported union whose variant isn't exported
-  (a `case` elsewhere could neither cover it nor name it), and an exported routine that
-  takes or gives a type that isn't (anywhere in it: `List[Hidden]`), are errors at the
-  declaration (`E0322`). A field of a record or enum that isn't exported is private with
-  it: `export` on one is `E0323`. A C record's fields are the exception (§10.5).
-- `uses Strings` makes the names that `Strings` exports available, alone (`split`) and after
-  the unit's name and `::` (`Strings::split`, `Net::Address`, `Terminal::Stream.Output`).
-  `::` only stands after a unit; what is in a type or a value follows a dot: `Color.Red`,
-  `p.x`. `::` after anything else is `E0126`, and after a name that is neither a unit in
-  `uses` nor anything else `E0100`.
-  - A unit's name is only looked up before `::`. Where it stands alone it is whatever else
-    has that name: with `uses Session`, a unit that exports a type `Session`, `var s:
-    Session` is that type, `Session::Session` in full, and `Session.Open` a member of it.
-  - A dot after a unit's name, `Net.Address`, is the older form. It still works, with the
-    warning `W0810`. Where a unit and a type have the same name, `Session.x` is the unit's
-    `x` if it exports one, else the type's.
-- If a name without its unit is ambiguous between units, using it is an error (`E0110`);
-  write the unit before it. A `case` label is looked up in the matched type first (§7.6).
-- The `System` unit (core types, `Option`, `Result`, `length`, etc.) is implicitly used.
-- Lookup order for an unqualified name: local variables and parameters (innermost first),
-  type parameters and the members their bounds require (§8.2), the file's own top-level
-  declarations, then the names exported by the used units. Own declarations hide imported
-  ones, except routines: overloads with the same name from the own unit and every used
-  unit form one overload set (§6.7). A routine that Pasthon calls by itself for a value
-  (`toString` for `"{x}"`, `iter` for `for`) is also found in the unit of the value's
-  type, used or not (§4.10). What hides a name doesn't hide it after its unit: `Paths::path`
-  is the routine, also where a parameter is called `path`.
-- Two top-level declarations with the same name in one unit are an error (`E0108`), except
-  routines (overloads).
-- `uses X` finds `X.pst` among the standard units first, then in the directory of the file
-  that names it, then in the libraries (§14.1). A missing unit is `E0102`, one that is a
-  `program` `E0116`. Cyclic `uses` is an
-  error (`E0107`). A standard unit can't be replaced: when the standard units have `X`
-  and the directory of a file that says `uses X` has `X.pst` or a platform file of `X`,
-  that `uses X` is `E0114`, as the file there would never be read; rename it. The
-  standard units' own `uses` look nowhere else.
-- **Platform units.** There is no conditional compilation. A unit that differs per
-  platform has one file per platform, named `X.T.pst` after the target OS `T` (`linux`,
-  `windows`, `macos`), next to each other and with the same unit name `X` in each:
-  ```
-  std/
-    Strings.pst         { the same on every platform }
-    Files.pst           { on libc, for every target but Windows }
-    Files.windows.pst   { on kernel32.dll }
-  ```
-  Platform files are for declarations that differ: a unit whose C library differs per
-  target only by its name is one file, its `external` blocks naming the library for
-  each target (§10.1), as `Math` names libm on Linux and UCRT on Windows.
-  Only units have platform files: a `program` in a file with a `.T` part, or a `T` that
-  isn't a known target, is `E0115`. At each place `uses X` looks (the standard units, the
-  file's own directory, the libraries, a directory or a repository's root), it takes
-  `X.T.pst` for the target, else `X.pst`, else goes on to the next place, so the order of
-  places still decides: a program's own `X.pst` hides a library's `X.T.pst`, and a
-  standard unit hides a program's own, which is `E0114`. A place that
-  has platform files of `X` but neither `X.T.pst` nor `X.pst` is `E0117` there, so a
-  target never silently gets a unit from another place. A platform file's own directory
-  is the one it is in, so code the platform files share goes in a unit of its own next to
-  them, which each of them uses.
 
-  The platform files of a unit export the same, as Kotlin's `actual` declarations match
-  their `expect`, so that code that checks for one target checks for every one: the same
-  names; routines with the same signatures (parameter names and groups, types, `var`,
-  defaults, the result, and as many overloads; not `unsafe`, which is no part of what
-  a routine exports, §10.4); types with the same
-  exported part (a record's exported fields and whether it has private ones; an enum's
-  members and its exported fields' names and types, while its private fields and the
-  members' values may differ, as a signal's number does on Linux and Windows; a union's
-  variants, a trait's members); and constants of the same type, the one written or the one the value's form shows (a literal, a conversion `T(x)`; a value
-  that doesn't show it is compared by name only). Bodies and private declarations may
-  differ, and so may what mirrors the platform: an alias may stand for another type
-  (`CLong` is `Int64` on Linux, `Int32` on Windows), and an exported external routine or
-  C record is the C library's own, which a platform file need not have when its block
-  names no library for that file's targets (§10.1; `X.pst` is for the targets without a
-  file of their own); an external routine matches a routine with its signature. Checking
-  any of the files (`pst check`, `pst test`, the language server) compares it with the
-  others next to it, by the text of their declarations, without checking them for their
-  targets; a difference is `E0821` at the declaration, or at the unit's name for what
-  only another file exports. A file with syntax errors is left out of the comparison.
+`export` before a declaration makes it visible to other files. `uses` names the units whose
+exports a file uses.
 
-  The target is the host's, or `--target T` of `pst check`, `pst build` and `pst release` (§15); `run`
-  and `test` only build for the host. A platform file is always checked against its own
-  target, wherever it is named (`pst check OS.windows.pst`, `pst test`, the language
-  server); a `--target` that disagrees is an error. `pst test` on a directory checks
-  every platform file but runs only the host's tests; `pst fmt` formats every one.
-  Everything that works over the files of a directory and the units they use (`pst
-  index`, `pst query`, the MCP tools that wrap them, the language server's references,
-  rename and workspace symbols) sees the host target's files only, next to the generic
-  ones. A request that starts in a platform file of another target (`pst query def
-  OS.windows.pst:12:5`, references or rename from that file) answers for that file and
-  its own target alone.
+```pascal
+unit Geometry
 
-  The compiler builds for `linux` and, being ported (#34), `windows`: a PE32+ executable
-  (`.exe`) that calls C with Windows' calling convention and runs on the C runtime UCRT
-  (`ucrtbase.dll`), with the command line in UTF-8 and the standard files in binary mode,
-  so `\n` is written as it is, and to a console as UTF-16. The standard units have
-  Windows platform files where they call C otherwise; a library whose `external` blocks
-  name no Windows library doesn't build for Windows (`E0993`, §10.1). The compiler runs on Windows too, where the host's
-  target is `windows`: `pst.exe` with `units\` and `lib\` beside it, as on Linux; it
-  takes paths with `\` or `/` and a drive or UNC root. `pst build --target macos` checks
-  the program and then fails. Not yet: architecture variants
-  (`X.linux-x86_64.pst`) and renaming a name in all of them at once.
-- Using a name that `X` declares but doesn't export is `E0109`.
-- **Units from elsewhere.** `uses X from "source"` names where `X.pst` (or its platform
-  file `X.T.pst`) is, as Delphi's `uses Sprites in 'gfx\Sprites.pas'`: there is no search
-  through directories, no project root and no configuration. The source is a directory,
-  or with a scheme a git repository.
-  - A source without a scheme is a directory, relative (`"gfx"`, `"../gfx"`) or
-    absolute. The path is relative to the file the string is written in. A directory
-    that doesn't exist is `E0122`, with a hint to add a scheme when the source has an
-    `@`; a directory without `X.pst` is `E0102`, and one
-    with only other targets' platform files `E0117`.
-    ```pascal
-    program Game              { game/Game.pst }
-    uses Button from "ui", Sprites from "gfx"
+type
+    export Point = record
+        export x: Real
+        export y: Real
 
-    unit Button               { game/ui/Button.pst }
-    uses Sprites from "../gfx"
-    ```
-  - A source with a scheme, `"https://github.com/someone/pasthon-x@v1.0"` or
-    `"file:///path/repo@v1"` for a local one, takes `X.pst` from the root of a git
-    repository, at a tag or commit (a commit pins it exactly; without one the URL is
-    `E0120`). `pst` fetches each
-    repository once with `git` into `$PASTHON_CACHE`, else `pasthon` in `$XDG_CACHE_HOME`
-    or `~/.cache`, and never again, so a tag that moves later isn't followed; one that
-    can't be fetched is `E0121`. The
-    repository's other units are found the usual way, next to `X.pst`, and it can use
-    units from elsewhere in turn.
+export function middle(a, b: Point): Point
+    return Point(x: half(a.x + b.x), y: half(a.y + b.y))
 
-  The source can also be `U::C`, an exported string constant of a unit `U` named earlier in
-  the same clause (`E0112` otherwise), so that one unit can list the sources of a whole program; its
-  directories are relative to that unit's file:
-  ```pascal
-  unit Deps
-  const
-      export Yaml = "https://github.com/someone/pasthon-yaml@v1.0"
-      export Gfx = "gfx"
+function half(x: Real): Real       { only for this unit }
+    return x / 2.0
+```
 
-  program Main
-  uses Deps, Yaml from Deps::Yaml, Sprites from Deps::Gfx
-  ```
-  `uses X` without `from` is unchanged. Every file names where its units are, so a unit
-  checked on its own (`pst check`, the language server) gives the same answer as in a
-  program that uses it, unless that program chooses another source.
-- Unit names are global in a program, as in Pascal: two units named `X` can't both be in
-  it. When units disagree on where `X` comes from, the program decides: its own
-  `uses X from ...` holds for every unit that uses `X` from somewhere (a relative path the
-  program chooses is resolved against the program's file first). Without that, the second
-  source is an error (`E0123`). Two paths to the same file, after resolving symlinks, are one
-  source.
+```pascal
+program Main
+
+uses IO, Geometry
+
+let p := middle(Point(x: 0.0, y: 0.0), b: Point(x: 4.0, y: 2.0))
+let q := Geometry::middle(p, b: p)
+writeln("{q.x}, {q.y}")
+```
+
+**Names and units.** An exported name can be used alone, `middle`, or after its unit and `::`,
+`Geometry::middle`. The unit is needed where two units in `uses` have the name, or where
+something nearer hides it. `::` stands only after a unit. What is in a type or a value follows
+a dot: `Color.Red`, `p.x`, and together `Terminal::Stream.Output`.
+
+**What `export` covers.**
+
+| Exported | Comes with |
+|---|---|
+| a record | only the fields that are marked `export` themselves (§4.4) |
+| an enum | its members |
+| a trait | all its routines |
+| a record with operator routines (§4.4) | those routines, also without `export` |
+
+**Where a unit is found.** `uses X` looks for `X.pst` among the standard units, then in the
+directory of the file that says it, then in the libraries (§14.1). For any other place the
+file says where, with `from`. There is no search through directories and there is no project
+file.
+
+```pascal
+uses (
+    Strings,
+    Button from "ui",
+    Sprites from "../gfx",
+    Yaml from "https://github.com/someone/pasthon-yaml@v1.0",
+    Deps,
+    Toml from Deps::Toml
+)
+```
+
+| Source | Is |
+|---|---|
+| `"ui"`, `"../gfx"`, `"/opt/x"` | a directory; a relative one starts at the file that says it |
+| `"https://github.com/someone/pasthon-x@v1.0"` | the root of a git repository, at a tag or commit |
+| `"file:///path/repo@v1"` | the same, for a local repository |
+| `U::C` | an exported string constant `C` of a unit `U`, which holds one of the above |
+
+With constants, one unit can list the sources for a whole program:
+
+```pascal
+unit Deps
+
+const
+    export Yaml = "https://github.com/someone/pasthon-yaml@v1.0"
+    export Gfx = "gfx"
+```
+
+```pascal
+program Main
+
+uses Deps, Yaml from Deps::Yaml, Sprites from Deps::Gfx
+```
+
+**Platform units.** There is no conditional compilation. A unit that differs per platform has
+one file for each, with the target's name in the file's name and the same unit name in each:
+
+```
+std/
+  Strings.pst         { the same on every platform }
+  Files.pst           { for every target without a file of its own }
+  Files.windows.pst   { for Windows }
+```
+
+The targets are `linux`, `windows` and `macos`. The target is that of the machine that
+compiles, or `--target T` of `pst check`, `pst build` and `pst release` (§15). The files of a
+unit export the same, so that code that checks for one target checks for all.
+
+**Details**
+
+Exporting:
+
+- An exported declaration can't show a type that the unit keeps for itself, because another
+  unit must be able to name every type it gets or gives. An exported union with a variant that
+  isn't exported, and an exported routine with such a type in a parameter or its result (also
+  inside another, `List[Hidden]`), are `E0322`.
+- The fields of a record or enum that isn't exported are private with it: `export` on one is
+  `E0323`. The fields of a C record are an exception (§10.5).
+- As operator routines are exported with their record, the call works where the operator does:
+  `elementAt(d, 0)` where `d[0]` does.
+- Two declarations of one name at the top level of a unit are `E0108`, except routines, which
+  are then overloads (§6.7).
+
+Finding a name:
+
+- A name without a unit is looked up in this order:
+  1. local variables and parameters, the innermost first;
+  2. type parameters, and the members that their bounds require (§8.2);
+  3. the declarations at the top level of the file;
+  4. the exports of the units in `uses`, and of `System`, which every file uses without saying
+     so.
+- What is found first hides what comes later. Routines are the exception: those of the file
+  and of all units in `uses` with one name are overloads of each other (§6.7).
+- A name that two units in `uses` export is ambiguous without its unit (`E0110`). A `case`
+  label is first looked up in the type of the value (§7.6).
+- After its unit a name is never hidden: `Paths::path` is the routine, also where a parameter
+  is called `path`.
+- A routine that Pasthon calls by itself for a value, `toString` for `"{x}"` or `iter` for
+  `for`, is also found in the unit of the value's type, in `uses` or not (§4.10).
+- `E0109`: the unit has the name but doesn't export it. `E0126`: `::` after something that
+  isn't a unit. `E0100`: `::` after a name that is unknown, also that of a unit that isn't in
+  `uses`.
+- A unit's name is only looked up before `::`. Elsewhere it is whatever else has that name. If
+  the unit `Session` exports a type `Session`, then `var s: Session` has that type, which is
+  `Session::Session` in full, and `Session.Open` is a member of it.
+- A dot after a unit, `Net.Address`, is the older form, which works with warning `W0810`.
+  Where a unit and a type have one name, `Session.x` is the unit's `x` if it exports one, and
+  else the type's.
+
+Finding a unit:
+
+- `E0102`: there is no such unit. `E0116`: it is a program. `E0107`: units that use each other
+  in a circle.
+- A standard unit can't be replaced. If the directory of a file that says `uses X` has an `X`
+  too, that file would never be read, so the `uses` is `E0114`: rename the unit. The standard
+  units themselves look nowhere else for their units.
+- The names of units are global in a program: it can't have two units `X`. Two paths to one
+  file, also through symbolic links, are one source.
+- If units name different sources for `X`, the program's own `uses X from ...` decides for all
+  units that use `X` from somewhere; if it is a relative path, it starts at the program's
+  file. If the program doesn't say, the second source is `E0123`.
+- As every file says where its units are, a unit checked on its own (`pst check`, the language
+  server) gives the same result as in a program that uses it, unless that program chooses
+  another source.
+
+Sources after `from`:
+
+- `E0122`: the directory doesn't exist (with a hint to add a scheme, if the source has an
+  `@`). A directory without `X` is `E0102`.
+- A repository has its scheme, and a tag or commit after `@` (`E0120`). Only a commit pins it
+  exactly.
+- `pst` fetches a repository once, with `git`, into `$PASTHON_CACHE`, or else into `pasthon`
+  in `$XDG_CACHE_HOME` or `~/.cache`. It never fetches it again, so a tag that is moved later
+  isn't followed. One that can't be fetched is `E0121`.
+- Other units of the repository are found as usual, next to `X.pst`. They can use units from
+  elsewhere themselves.
+- In `X from U::C`, the unit `U` comes earlier in the same `uses` (`E0112`). A directory in
+  the constant starts at the file of `U`.
+
+Platform files, which file is used:
+
+- In each place where it looks for `X`, in the order above, the compiler takes `X.T.pst` for
+  the target, or else `X.pst`, or else goes on to the next place. So the order of the places
+  decides first: a program's own `X.pst` hides a library's `X.T.pst`.
+- A place that has `X` only for other targets is `E0117`, so that a target never silently gets
+  a unit from another place.
+- `E0115`: a platform file of a program, or one for a target that doesn't exist.
+- A platform file is in the directory it stands in, so code that the files share goes in a
+  unit next to them.
+- If only the name of the C library differs, the unit is one file, whose `external` blocks
+  name the library for each target (§10.1). `Math` is one: it uses libm on Linux and UCRT on
+  Windows.
+
+Platform files, what must be the same (`E0821`):
+
+| Exported | The same in every file | May differ |
+|---|---|---|
+| name | that it is there | |
+| routine | names and groups of parameters, types, `var`, defaults, result, the number of overloads | the body, and `unsafe` (§10.4) |
+| record | the exported fields, and whether there are private ones | which private ones |
+| enum | the members, and the names and types of the exported fields | the private fields, and the values of the members |
+| union, trait | the variants, the members | |
+| constant | the type | the value |
+| alias | | what it stands for: `CLong` is `Int64` on Linux and `Int32` on Windows |
+| external routine, C record | | all of it: it may be missing where its block names no library for the targets of the file (§10.1) |
+
+- Declarations that aren't exported may differ.
+- The type of a constant is the one written, or the one that its value shows (a literal, a
+  conversion `T(x)`). If the value doesn't show it, only the name is compared.
+- `X.pst` is for the targets that have no file of their own. An external routine in one file
+  matches a routine with its signature in another.
+- Checking one of the files (`pst check`, `pst test`, the language server) compares it with
+  the others next to it. Only the text of the declarations is compared; the others aren't
+  checked for their targets, and one with syntax errors is left out.
+- The error is at the declaration, or at the unit's name for something that only another file
+  exports.
+
+Platform files and the tools:
+
+- `pst run` and `pst test` build only for the machine they run on. `pst build --target macos`
+  checks the program and then fails.
+- A platform file is always checked for its own target, whoever names it. A `--target` that
+  says otherwise is an error.
+- `pst test` on a directory checks every platform file, and runs only the tests for the
+  machine. `pst fmt` formats every one.
+- What works over the files of a directory and their units (`pst index`, `pst query` and the
+  MCP tools over them; references, rename and workspace symbols of the language server) sees
+  the machine's target only, next to the files without a target. A request that starts in a
+  platform file of another target, as `pst query def OS.windows.pst:12:5`, answers for that
+  file and its target.
+- There are no files per architecture (`X.linux-x86_64.pst`), and no tool renames a name in
+  all files of a unit at once.
+
+The Windows target (not complete yet):
+
+- It makes a PE32+ executable (`.exe`) that calls C with the calling convention of Windows and
+  uses the C runtime UCRT (`ucrtbase.dll`).
+- The command line is in UTF-8. The standard files are in binary mode, so `\n` is written as
+  it is; text goes to a console as UTF-16.
+- The standard units have Windows files where they call C differently. A library whose
+  `external` blocks name no library for Windows doesn't build for it (`E0993`, §10.1).
+- The compiler also runs on Windows, where the target is `windows`: `pst.exe` with `units\`
+  and `lib\` beside it. It takes paths with `\` or `/`, and with a drive or a UNC root.
 
 ### 3.6 Standard units
-The standard units (§14) are ordinary `.pst` files shipped with the compiler (`std/` in the repository; installed as `units/` next to the `pst` executable).
-Primitive types, the built-in generic types (`List`, `Map`, `Set`, `BitSet`, `Array`, `Weak`), the
-traits `Equatable`, `Ordered`, `Hashable`, `Ordinal`, `Sendable`, and the C types `CString`, `Ptr`,
-`Pointer` are provided by the compiler as names in `System` (`C` for the C types). Routines
-the compiler implements are declared like C functions, in `external "pst"` blocks, which are
-allowed only in standard units (`E0106`):
+
+The standard units (§14) are ordinary `.pst` files that come with the compiler. They are in
+`std/` in the repository, and in `units/` next to the `pst` executable once installed.
+
+`System` is the one that every file uses without saying so. It has the basic types and traits,
+`Option`, `Result`, `length` and so on.
+
+**What the compiler provides itself** is declared there too, in blocks `external "pst"`, as C
+functions are declared in theirs (§10.1). So hover, go to definition and `pst index` (§15.5)
+find a declaration with its doc comment for everything:
 
 ```pascal
 external "pst"
     { Number of elements. }
     export function length[T](xs: List[T]): Integer
-```
-
-`export` on a declaration inside an `external` block exports it, as for routines.
-
-A type or trait the compiler provides is declared in such a block too, without a
-definition, in its `type` section: a type as its name and type parameters, a trait as
-`= trait` with no members. Its doc comment says what it is; the compiler supplies the
-rest, and for a trait decides which types satisfy it (§4.10). Hover, go to definition
-and `pst index` (§15.5) find the declaration:
-
-```pascal
-external "pst"
     type
         { Signed 64-bit integer. }
         export Int64
@@ -527,16 +638,27 @@ external "pst"
         export Equatable = trait
 ```
 
-Only `System` declares them, and `C` its C types: each one of the names above, with the
-type parameters the compiler gives it. Another name, other type parameters, or the form
-in another `external` block is `E0118`; a trait with members there is `E0903`. One that
-`System` or `C` doesn't declare is still provided by its name, until they declare them
-all (#253).
+| Provided | In |
+|---|---|
+| the primitive types (§4.1) | `System` |
+| `List`, `Map`, `Set`, `BitSet`, `Array`, `Weak` | `System` |
+| the traits `Equatable`, `Ordered`, `Hashable`, `Ordinal`, `Sendable` | `System` |
+| `CString`, `Ptr`, `Pointer` | `C` |
 
-A file `System.pst` elsewhere, as in another checkout of the standard units, is checked,
-indexed and shown by the language server in the place of the standard `System`. One
-without the types the compiler reads there (`Option`, `Result`, `Order`, `Hasher`, `Map`,
-`BitSet`) is `E0125`: the name is taken.
+**Details**
+
+- Only a standard unit can have an `external "pst"` block (`E0106`).
+- A type there is its name and its type parameters, without a definition. A trait is
+  `= trait`, without members (with members it is `E0903`); the compiler decides which types
+  satisfy it (§4.10).
+- Only the types and traits in the table can be declared this way, with the type parameters
+  that the compiler gives them, and only in `System` and `C`. Another name, other type
+  parameters, or a type without a definition in another `external` block is `E0118`. One that
+  `System` or `C` doesn't declare is provided by its name all the same.
+- A file `System.pst` somewhere else, as in another checkout of the standard units, takes the
+  place of the standard `System` when it is checked, indexed or shown by the language server.
+  One without the types that the compiler reads there (`Option`, `Result`, `Order`, `Hasher`,
+  `Map`, `BitSet`) is `E0125`: the name is taken.
 
 ---
 
