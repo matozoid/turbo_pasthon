@@ -3085,20 +3085,34 @@ threads would share, are changed with plain instructions too.
 
 ## 12. Errors and panics
 
-- **Expected failures** (I/O, parsing, validation) are values: `Result[T, E]`.
-- **Bugs** panic. A panic prints the code, message, file:line:col, and a stack trace to stderr, then exits with status 70:
-  ```
-  panic P0002: integer overflow
-      at Main.pst:12:15
-  ```
-  Paths are relative to the program's directory; standard units show their file name.
-  A panic in a standard unit also shows where the program called into it:
-  ```
-  panic P0005: value on None
-      at System.pst:575:15
-      called from Main.pst:7:9
-  ```
-  `requires` and `assert` panics quote the failed condition (and the assert's message).
+What can go wrong in a correct program is a value: a `Result`, which the caller handles (§4.8,
+§9.2). What only a bug can cause is a **panic**: the program says what happened and where, and
+stops.
+
+```pascal
+function parseAge(text: String): Result[Integer, String]
+    let age := try parseInteger(text)           { the text can be anything: a Result }
+    return if age < 0 then Err("an age can't be negative") else Ok(age)
+
+function average(xs: List[Integer]): Integer
+    assert length(xs) > 0, "no numbers"         { the caller has a bug: a panic }
+    return sum(iter(xs)) div length(xs)
+```
+
+A panic prints its code, what is wrong, and the file, line and column:
+
+```
+panic P0002: integer overflow
+    at Main.pst:12:15
+```
+
+One in a standard unit also shows where the program called it:
+
+```
+panic P0005: value on None
+    at System.pst:896:15
+    called from Main.pst:7:9
+```
 
 | Code | Cause |
 |---|---|
@@ -3117,9 +3131,16 @@ threads would share, are changed with plain instructions too.
 | `P0014` | a retain or release of a freed block, in a debug build (§11): a compiler bug, or `unsafe` code |
 | `P0020` | `assert` failed |
 
-`halt(code)` exits immediately (deferred statements do not run).
+`halt(code)` ends the program at once, with that exit status.
 
-A debug build also ends with status 70 if heap blocks leaked (§11).
+**Details**
+
+- A panic goes to standard error, and the exit status is 70. A debug build also ends with 70
+  if memory leaked (§11).
+- Paths are relative to the directory of the program. Of a standard unit only the file's name
+  is shown.
+- A `requires` or `assert` quotes the condition that failed, and an `assert` its message.
+- Deferred statements (§7.8) and destroy hooks (§11.1) don't run on a panic or a `halt`.
 
 ---
 
