@@ -1238,6 +1238,10 @@ Left as they are, as §2.5 or the decisions of #236 point two ways or don't say:
   `toCString` beside it goes the other way. By the rule it would be `ofCBytes` too, which
   `fromCBytes` has (giving a `String`).
 
+Decided with the user, 2026-12-18, one by one:
+- `C.toCBytes(p, count)` → `toBytes(p, count)`: it makes a `List[Byte]`, and `toCString`
+  beside it goes the other way.
+
 ### #284 After the next release: the compiler's loops that leave items out
 
 language · cleanup · filed 2026-12-18, from #260
