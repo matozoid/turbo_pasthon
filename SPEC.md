@@ -1523,6 +1523,10 @@ case half(7) of
 
 - `Some`, `Ok` and `Err` are distinct types (§4.4): made from what they hold, `Some(3)`,
   `Err("no")`, and a `case` arm or an `is` gives what they hold.
+- They are the two unions that the language itself makes and takes apart: `try` (§9.2) works
+  on them only, an `if` without `else` gives an `Option` (§9.3), and a `for` expression with
+  `try` gives a `Result` (§9.4). Any other union is taken apart with `case` and `is`; where it
+  says what went wrong, it is the `E` of a `Result`.
 - `Done` is what the `Result` holds when there is nothing to give. A call of a procedure that
   can fail, `procedure save(...): Err[String]` (§6.1), is a `Result[Done, String]`, and such a
   type also comes about where the `T` of a generic function becomes `Done`.

@@ -866,32 +866,6 @@ literals such as regular expressions when compiling. And how: an interpreter ove
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
 
-### #299 Investigate: `Option` and `Result` without rules of their own
-
-language · design · requested 2026-12-18, by the user, while deciding #298
-
-`Option[T] = Some[T] | None` and `Result[T, E] = Ok[T] | Err[E]` are unions declared in
-`System`, but the language knows them by name in several places: `try` and its forms
-(§9.2), `try for` and a `for` expression that gives a `Result` (§4.14, §9.4), an `if`
-without `else` as an `Option` (§9.3), and whatever else the compiler tests for them. To
-find out: every such place, in SPEC and the compiler; which of them a general rule for
-unions could replace, as #298 did for the type of several values; what a program's own
-union would gain (a `try` on it, say); how a union in `System` would say what it takes
-part in, as directives are declared in std and matched by symbol; and which places should
-stay as they are, and why. The findings go to the user before anything is built.
-
-Findings, 2026-12-18 (an agent). The names are matched by symbol, but for W0802 (#312). What
-needs them: `try` (which variant goes on, and how an error converts), an `if` without `else`,
-`try for` and a `for` expression that gives a `Result`, `next`. Only `try` could get a general
-rule; the others make a value, so they need one named type. A program's own union would gain
-`try` and nothing else, and no arms were found that pass a failure variant on unchanged (the
-search saw one-line arms only). Designs: (A) the names stay, and SPEC says that `Option` and
-`Result` are the two unions that the language itself makes; (B) a directive in `System` on
-the variant that goes on, so that `try` works on any union with one such variant, against
-§5.3's rule that a directive never shows in a type; (C) a trait that says "go on" or "leave",
-which needs a result type that traits can't say. The agent recommends A. To be decided by the
-user.
-
 ### #301 What SPEC planned for editors and isn't built
 
 tooling · request · low priority · filed 2026-12-18, by the agent of #294
@@ -1013,6 +987,33 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 record. So `W0813` becomes an error for it too.
 
 ## Closed
+
+### #299 Investigate: `Option` and `Result` without rules of their own
+
+language · design · requested 2026-12-18, by the user, while deciding #298
+
+`Option[T] = Some[T] | None` and `Result[T, E] = Ok[T] | Err[E]` are unions declared in
+`System`, but the language knows them by name in several places: `try` and its forms
+(§9.2), `try for` and a `for` expression that gives a `Result` (§4.14, §9.4), an `if`
+without `else` as an `Option` (§9.3), and whatever else the compiler tests for them. To
+find out: every such place, in SPEC and the compiler; which of them a general rule for
+unions could replace, as #298 did for the type of several values; what a program's own
+union would gain (a `try` on it, say); how a union in `System` would say what it takes
+part in, as directives are declared in std and matched by symbol; and which places should
+stay as they are, and why. The findings go to the user before anything is built.
+
+Findings, 2026-12-18 (an agent). The names are matched by symbol, but for W0802 (#312). What
+needs them: `try` (which variant goes on, and how an error converts), an `if` without `else`,
+`try for` and a `for` expression that gives a `Result`, `next`. Only `try` could get a general
+rule; the others make a value, so they need one named type. A program's own union would gain
+`try` and nothing else, and no arms were found that pass a failure variant on unchanged (the
+search saw one-line arms only). Designs: (A) the names stay, and SPEC says that `Option` and
+`Result` are the two unions that the language itself makes; (B) a directive in `System` on
+the variant that goes on, so that `try` works on any union with one such variant, against
+§5.3's rule that a directive never shows in a type; (C) a trait that says "go on" or "leave",
+which needs a result type that traits can't say. The agent recommends A. To be decided by the
+user.
+Done 2026-12-18, as the user decided: design A. `try` stays for `Option` and `Result`, and SPEC §4.8 says that they are the two unions the language itself makes and takes apart. W0802 matches them by symbol now (#312).
 
 ### #314 A lambda whose body can't fail, where a procedure that can fail is expected
 
