@@ -1316,6 +1316,25 @@ let s: Nodes := [Node(sub: [], n: 2)]   { E0301: the type of '[]' isn't known he
 
 `sub: List[Node]` works. The fields of `Node` are read while `Nodes` has no type yet.
 
+### #292 Type names repeat their unit's name
+
+library · design · high priority · reported 2026-12-18, by the user, while deciding #282
+
+#236 gave general type names their unit's subject (`NetAddress`, `TerminalKey`,
+`CurlRequest`, `Pcre2Match`, `XmlNode`). The user: that was a bad decision, as a name can
+already be qualified by its unit where it has to be clear (`Net.Address`); the prefixes
+that only repeat the unit are to be reduced instead. Since then a `case` label is also
+looked up in the matched type first, and may be qualified (#263), so variants of two units
+don't clash there. Own declarations hide imported ones; two used units with one name give
+E0110 where the plain name is used.
+
+A limit, tested: a type named as a built-in one (`String`, `Integer`, `Boolean`, `Array`)
+makes the plain name ambiguous in every file that uses the unit (E0110 on `String`). That
+is what the variants of `JsonValue`, `TomlValue`, `SqlValue` and `ReflectValue` would have.
+
+To settle with the user: the exact rule and the exceptions. Then SPEC §2.5 follows, and
+docs/renames-v0.13.md is changed so that the ports, which haven't moved yet, rename once.
+
 ## Closed
 
 ### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
