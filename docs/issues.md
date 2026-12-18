@@ -1036,6 +1036,31 @@ SPEC §6.1 and docs/writing-pasthon.md say that a procedure that can fail return
 statement". `_ := try wrote` works. Either the statement is allowed, or the two texts say
 `_ := try r`.
 
+### #327 A routine after the dot goes through a `ref`, as a field does
+
+language · decided with the user, 2026-12-19
+
+`r.n` finds the field through a `ref Counter`, but `r.up()` doesn't find a routine for a
+`Counter`, so an author has to choose between `var this: Counter` and `this: ref Counter`, or
+write both. The user: `var` and `ref` overlap. They say different things ("I may change yours",
+"we both hold the same one") and both stay; what goes is the choice:
+
+```pascal
+procedure up(var this: Counter)
+    inc(var this.n)
+
+let r := new(Counter(n: 1))
+r.up()                          { works on what r refers to }
+```
+
+After the dot, a `ref T` also finds the routines whose `this` is a `T`, with or without `var`.
+A routine for `ref T` itself goes first. No `var` is written, as for `r.n := 5`, and `r` may be
+a `let`. The rule for authors, in SPEC §2.5 and docs/writing-pasthon.md: `this: T` or
+`var this: T`; `ref T` only where the routine keeps the reference. To work out: `Weak`, traits
+and bounds that a `ref T` then satisfies or not, what `new` and `=` on a `ref` mean for it,
+resource records (which exist only behind `ref`), and changing `r`'s value while a routine
+works on it through another reference.
+
 ## Closed
 
 ### #324 A warning for an `iter()` that isn't needed
