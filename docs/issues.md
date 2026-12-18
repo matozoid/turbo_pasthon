@@ -1613,6 +1613,43 @@ did/src/Did.pst`, which checks every unit did uses, takes 7 seconds. Each unit s
 loaded and checked once for the whole run, with the same diagnostics as now. `pst test
 PATH -r` builds a program per file; if its checking can share the same way, that too.
 
+### #263 A union's `case` labels are ambiguous between units
+
+language · design · high priority · reported 2026-12-18, by the DiD session (did #94)
+
+In a `case` over a union whose type is known, a label is still looked up among all used
+units: with `uses Xml` beside a unit declaring `Entity = Node | Other`, `Node(n)` in a
+`case` over an `Entity` is E0110 (and E0602 with it). An enum's labels are found in the
+matched type (SPEC §5.2's bare `Red:`). did's suggestions, any of which would do: find
+union labels in the matched type; a `uses` of only some names; or an escape for XML text
+in std, so that did needs no Xml there. #236 takes one cause away (`Xml`'s own variants
+get a prefix), not the rule. To be discussed with the user.
+
+### #264 `Url` doesn't encode form data as WHATWG says
+
+library · bug · high priority · reported 2026-12-18, by the DiD session (did #113)
+
+`Url.buildQuery` says it encodes "as HTML forms do", but keeps `~` and encodes `*`
+(`encodeForm`, std/Url.pst). WHATWG's `application/x-www-form-urlencoded` percent-encode
+set is the opposite: `*`, `-`, `.`, `_` and ASCII letters and digits stay, all else is
+encoded, so `~` becomes `%7E`.
+
+### #265 Gtk: `iconLink` with a picture from a file
+
+library · request · high priority · reported 2026-12-18, by the DiD session (did #151)
+
+`Gtk.iconLink(ui, icon, uri, tooltip)` takes a theme icon's name only. did needs a link
+that shows a picture file (a `Path`), for osm-community-index's logos.
+
+### #266 An unknown unit in a qualified type gives no error of its own
+
+diagnostics · bug · high priority · reported 2026-12-18, by the DiD session
+
+`procedure f(r: Regex.Regex, s: String)` without a unit `Regex` gives only E0510 at a
+later `find(r, s)` ("ambiguous"), far from the cause. The type itself should get the error
+that the unit is unknown, with the unit that has a type `Regex` as a hint, and what
+follows from it should stay silent.
+
 ## Closed
 
 ### #248 Text built by appending
