@@ -1236,6 +1236,14 @@ discussed with the user):
 - Open: whether routines on a `ref` ever take `this`, and whether calls through a trait's
   `this` follow the dot rule.
 
+Decided with the user, 2026-12-18, instead of the proposal above: a routine is called with
+the dot always, except where there is no clear single object (`max(a, b)`, a maker such as
+`deque()`, `writeln(s)`), and mathematics is written as mathematics writes it (`sqrt(x)`,
+`abs(x)`). So `xs.length()`, `s.trim()`, `s.toBytes()`, and also what acts on a handle:
+`f.close()`, `db.execute(sql)`. It holds for a `ref` and for a trait's `this` too. Still to
+decide: routines that change their `var` argument (`add(var xs, x)`), as a dot never
+changes what is before it today (E0520).
+
 ### #287 After the next release: one-line bodies in the compiler and std
 
 language · cleanup · filed 2026-12-18, from #234
