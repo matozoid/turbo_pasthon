@@ -25,7 +25,7 @@ reference; `pst query explain CODE` explains an error code.
   variable named `path` hides the function `path`: name it otherwise, or write
   `Paths::path(...)`.
 - A name can be written after its unit and `::`: `Paths::path("x")`, `Net::Address`,
-  `Terminal::Key.Enter`. It has to be where two units in `uses` have the name (`E0110`) or
+  `Terminal::Stream.Output`. It has to be where two units in `uses` have the name (`E0110`) or
   something nearer hides it. A dot is for what is in a type or a value (`Color.Red`,
   `p.x`); after a unit it is the old form (`W0810`).
 - A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and

@@ -1360,7 +1360,7 @@ the ports name something by its unit (a count by text search). To be decided wit
 which separator, and whether the dot goes at once or after a release of warnings.
 
 Decided with the user, 2026-12-18: `::`, as in `Net::Address`, `Session::close(s)` and
-`Terminal::Key.Enter`. The dot stays for what is in a type or a value: `Color.Red`, `p.x`.
+`Terminal::Stream.Output`. The dot stays for what is in a type or a value: `Color.Red`, `p.x`.
 `#` is free too, but reads as a character code to Pascal's users and as a comment to
 others. In two steps: the next release (v0.14) takes both, with a warning and a fix on the
 dot after a unit's name, which tools/ApplyFixes.pst applies; the release after it drops

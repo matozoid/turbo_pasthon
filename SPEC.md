@@ -351,7 +351,7 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   declaration (`E0322`). A field of a record or enum that isn't exported is private with
   it: `export` on one is `E0323`. A C record's fields are the exception (§10.5).
 - `uses Strings` makes the names that `Strings` exports available, alone (`split`) and after
-  the unit's name and `::` (`Strings::split`, `Net::Address`, `Terminal::Key.Enter`).
+  the unit's name and `::` (`Strings::split`, `Net::Address`, `Terminal::Stream.Output`).
   `::` only stands after a unit; what is in a type or a value follows a dot: `Color.Red`,
   `p.x`. `::` after anything else is `E0126`, and after a name that is neither a unit in
   `uses` nor anything else `E0100`.
