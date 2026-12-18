@@ -678,6 +678,14 @@ returns the `Err`. A call gives a `Result[Done, String]`, so callers are as they
 E0502. `Err[...]` is the only type a procedure may have there. (Rejected: a word of its own,
 `fails String`; `or Err[String]`; the whole `Result[Done, String]`.)
 
+Decided with the user, 2026-12-18: the old way goes. A function that writes `Result[Done, E]`
+as its own result gets a warning with a fix that makes it a procedure (the `return Ok(Done)`
+at the end goes, any other becomes `return`), and an error in the release after. A generic
+function whose `T` becomes `Done` stays right. Traits' signatures and function types have the
+form too: `procedure(String): Err[String]`. The routines of std and lib that give a
+`Result[Integer, String]` whose number means nothing (`close`, `removeFile`, ...) become such
+procedures; where the number means something they stay functions.
+
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
