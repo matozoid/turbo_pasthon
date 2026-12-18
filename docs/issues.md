@@ -1213,6 +1213,8 @@ Decided with the user, 2026-12-18, one by one:
 - `Curl`'s options keep libcurl's names (`maxRedirs`, `timeoutMs`). SPEC §2.5 gets the
   rule: a field or constant that only passes on a C library's option keeps the library's
   name; routines and types follow §2.5.
+- `Strings.realText(x, maxDecimals)` → `toString(x, maxDecimals)`, an overload;
+  `Toml.valueText(v)` → `toInlineString(v)`.
 
 ### #284 After the next release: the compiler's loops that leave items out
 
