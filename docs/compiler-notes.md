@@ -116,6 +116,35 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   The compiler itself became 3% larger and its self-build takes 3.5% more instructions
   (9143 to 9471 million) in the same time: the code that looks for these calls costs more
   than they give there, as it has few.
+- **Integers computed in registers** (2026-12-18, #189): an expression of variables,
+  fields, list elements, arithmetic without a division, conversions and calls of routines
+  that only return such an expression (`rotr32`) is computed in registers in a release
+  build, by `toReg`: no stack, no frame, no retains, constant shift counts as immediates.
+  It has no effects but the panic of an index, and computes from left to right, so the
+  first panic stays the first. Seconds, release builds, before and after, and C at `-O1`
+  (i5-6500, which has no SHA instructions):
+
+  | program | before | after | C |
+  |---|---|---|---|
+  | SHA-256 of 50 MB | 2.96 | 1.06 | 0.27 |
+  | SHA-1 of 20 MB, with making the list | 0.90 | 0.37 | |
+  | 10^8 calls of two one-line functions | 0.51 | 0.27 | 0.12 |
+  | 10^8 times `xs[i - 1] + xs[i + 1] - xs[i]` | 0.54 | 0.28 | 0.06 |
+  | 10^8 steps of xorshift on `UInt32` | 0.87 | 0.69 | 0.19 |
+
+  `sha256sum` takes 0.13 s with its AVX2 assembly. SHA-256 went from 32.7 to 11.7 thousand
+  million instructions; C takes 3.5. The compiler's self-build takes 5% fewer (8389 to 7939
+  million) and it is 0.5% larger. Of SHA-256's gain, 0.07 s is from `for ... do e`, which
+  adds to its list as `add(var xs, x)` does, without a call.
+- **What is left of SHA-256's distance to C** is that its variables live in slots: each
+  statement loads them and stores its result, and the eight of a round move through memory.
+  Keeping them in registers takes what #183's IR is for: their lives over the whole
+  routine, and an allocator that spills around calls.
+- **The limits of `toReg` hardly matter**: 400 expressions, 80 of a routine, gave the same
+  code for the compiler and SHA-256 as 120 and 40. 12 of a routine left `rotr32` a call:
+  22.3 thousand million instructions, with the compiler no smaller.
+- **A routine's place in std keeps it a call** if it may panic and the caller isn't in std:
+  the panic shows the caller's line, which the call sets (`enterStd`).
 - **Compiling every small routine that gives an `Option` in place doesn't pay** (tried
   2026-12-18, dropped): with the limit of 80 expressions that loops use, the compiler's
   code grew by 7%, 2 KB a call for the largest, for no time. Outside a loop over an iterator

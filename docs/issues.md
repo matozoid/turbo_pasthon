@@ -663,18 +663,6 @@ signatures, 945 bare `try f()` statements; and 71 exported std/lib routines stil
 Reflect's `readNull`, `beginRecord`, `skip`, `Net.close`), against 33 giving `Done`.
 Deciding this first spares those 71 two moves.
 
-### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
-
-code generator · speed · reported 2026-12-16, from #93's measurement for Beeldvangst's port
-
-Beeldvangst hashes videos of several gigabytes (#93). `Hashes.sha256Hex` of 50 MB takes
-4.28 s in a release build; `sha256sum` takes 0.17 s (it uses the CPU's SHA instructions;
-OpenSSL without them is about 0.3 s). The profile: 46% in `rotr32`, a one-line function
-called six times per round, 41% in `sha256Block`. What costs is the call: a function of
-one expression is called, with its frame, where C inlines it. The same holds for every
-small helper in the standard units. For #183's IR: inlining small non-recursive
-functions in release builds; `sha256Block` should then be within a few times of C.
-
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
@@ -1317,6 +1305,25 @@ let s: Nodes := [Node(sub: [], n: 2)]   { E0301: the type of '[]' isn't known he
 `sub: List[Node]` works. The fields of `Node` are read while `Nodes` has no type yet.
 
 ## Closed
+
+### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
+
+code generator · speed · reported 2026-12-16, from #93's measurement for Beeldvangst's port
+
+Beeldvangst hashes videos of several gigabytes (#93). `Hashes.sha256Hex` of 50 MB takes
+4.28 s in a release build; `sha256sum` takes 0.17 s (it uses the CPU's SHA instructions;
+OpenSSL without them is about 0.3 s). The profile: 46% in `rotr32`, a one-line function
+called six times per round, 41% in `sha256Block`. What costs is the call: a function of
+one expression is called, with its frame, where C inlines it. The same holds for every
+small helper in the standard units. For #183's IR: inlining small non-recursive
+functions in release builds; `sha256Block` should then be within a few times of C.
+
+Done 2026-12-18: a release build computes integers from variables, fields, elements,
+arithmetic and calls of routines that only return such a value in registers, without the
+stack or a call. SHA-256 of 50 MB went from 2.96 s to 1.06 s, 3.9 times C at `-O1` (0.27
+s; `sha256sum` 0.13 s on the same processor, which has no SHA instructions); small calls
+and elements take about half the time they did. What is left is variables kept in slots,
+for #183. Measurements in docs/compiler-notes.md; case build.registers.
 
 ### #290 `PasthonSource.compilerPath` can't find the compiler on Windows
 

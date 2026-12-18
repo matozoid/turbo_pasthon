@@ -303,6 +303,56 @@ procedure mem(
 export procedure load(a: ref Assembler, dst, base: Integer, disp: Integer := 0)
     mem(a, [$8B], dst, base, disp: disp)
 
+{ `dst := dst op [base + disp]` for `op` "+", "-", "and", "or" or "xor". }
+export procedure aluMem(a: ref Assembler, op: String, dst, base: Integer, disp: Integer)
+    mem(a, [8 * aluNumber(op) + 3], dst, base, disp: disp)
+
+{ `dst := dst op value` for the same operators, with `value` in 32 bits, sign-extended. }
+export procedure aluValue(a: ref Assembler, op: String, dst: Integer, value: Integer)
+    aluImm(a, aluNumber(op), dst: dst, value: value)
+
+{ `dst := dst op src` for the same operators. }
+export procedure alu(a: ref Assembler, op: String, dst, src: Integer)
+    rr(a, 8 * aluNumber(op) + 1, dst, src)
+
+function aluNumber(op: String): Integer
+    case op of
+        "+": return 0
+        "or": return 1
+        "and": return 4
+        "-": return 5
+        "xor": return 6
+        else: assert false, "no such operator"
+    return 0
+
+{ `dst := [base + size * index + disp]`, an integer of `size` bytes (1, 2, 4 or 8), sign- or
+  zero-extended to 64 bits; `disp` is an 8-bit number. }
+export procedure loadElement(
+    a: ref Assembler,
+    dst,
+    base,
+    index: Integer,
+    disp: Integer,
+    size: Integer,
+    signed: Boolean,
+)
+    let op := case size of
+        1: [$0F, if signed then $BE else $B6]
+        2: [$0F, if signed then $BF else $B7]
+        4: [if signed then $63 else $8B]
+        else: [$8B]
+    let scale := case size of
+        1: 0
+        2: 1
+        4: 2
+        else: 3
+    let wide := if signed or size = 8 then 8 else 0
+    let prefix := $40 + wide + 4 * (dst div 8) + 2 * (index div 8) + base div 8
+    if prefix <> $40 then
+        emit(a, [prefix])
+    emit(a, op)
+    emit(a, [$44 + 8 * low(dst), 64 * scale + 8 * low(index) + low(base), disp])
+
 { An instruction with a register `reg` and the operand `[base + 8 * index + disp]`, of 64
   bits; `disp` is an 8-bit number. }
 procedure indexed(a: ref Assembler, op, reg, base, index, disp: Integer)
