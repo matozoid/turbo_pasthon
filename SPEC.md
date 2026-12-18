@@ -3146,40 +3146,74 @@ panic P0005: value on None
 
 ## 13. Tests
 
+A `test` block is a piece of program that `pst test` runs. The test passes if it reaches its
+end, so it says what must hold with `assert`:
+
 ```pascal
-test "largest of empty list is None"
+test "largest of an empty list is None"
     assert largest[Integer]([]) is None
+
+test "largest of three"
+    assert largest([3, 9, 4]).value() = 9
 ```
-- `test` blocks are top-level, in any file. They are checked with the file, but compiled only
-  by `pst test`.
-- Tests can call non-exported functions of their own unit.
-- `pst test PATH [-r] [--filter text] [--timeout seconds] [--release] [--json]` runs the
-  tests of a file (a program or a unit), or of each `.pst` file directly in a directory
-  (with `-r`, in its subdirectories too), in name order. Each file is checked and built on
-  its own, with the units it uses; their tests don't run. A program's body doesn't run
-  either. The tests run in a debug build, or with `--release` in a release build (§15.2),
-  as CI runs them too.
-- Each test runs in its own process: test block number *i* of the file (counting from 0) is
-  run by the test executable with argument *i*, with the file's directory as the current
-  one, so a relative path in a test names a file next to the unit wherever `pst test`
-  starts (as Go runs a package's tests), and with the path of the running `pst` in the
-  environment variable `PST`, for a test that needs the compiler. A test passes if its process exits with
-  status 0, so a panic or a `halt` with another status fails it. `--filter` runs only the
-  tests whose name contains the text. `--timeout` ends a test still running after that many
-  seconds, with the signal SIGALRM, and fails it with the line `timed out after N s`.
-- Output, on standard output: one line per test, `ok   Shop.pst:10: double doubles` or
-  `FAIL Shop.pst:13: half is wrong`; after a failure, what the test wrote to standard output
-  and standard error, indented by 4 spaces, and `exit status N` unless it panicked (status
-  70) or timed out; then `P passed, F failed`. Warnings (`W0206`) are counted there:
-  `P passed, F failed, 3 warnings`. When files didn't compile, none of their tests ran,
-  and that last line says so: `P passed, F failed, 2 files don't compile: their tests
-  didn't run`. Diagnostics go to standard error. The exit status is 1 if a
-  test failed or a file didn't build, else 0.
-- With `--json`, diagnostics and tests are printed as one JSON object per line, without the
-  summary. A test's object is its block's position (§15.1), `"test"` (its name), `"passed"`,
-  `"timedOut"` and `"output"`: `{"file": "Shop.pst", "line": 13, "col": 1, "endLine": 15,
-  "endCol": 23, "test": "half is wrong", "passed": false, "timedOut": false, "output":
-  "panic P0020: ..."}`.
+
+`pst test` takes a file, or a directory for the `.pst` files in it, and prints a line for each
+test:
+
+```
+ok   Shop.pst:10: double doubles
+FAIL Shop.pst:13: half is wrong
+    panic P0020: assertion failed: half(4) = 3
+        at Shop.pst:14:5
+1 passed, 1 failed
+```
+
+| `pst test PATH` with | Does |
+|---|---|
+| `-r` | the files in the subdirectories too |
+| `--filter TEXT` | only the tests with the text in their name |
+| `--timeout SECONDS` | ends a test that runs longer, and fails it |
+| `--release` | runs the tests in a release build instead of a debug build (§15.2) |
+| `--json` | prints one JSON object per line |
+
+**Details**
+
+Writing tests:
+
+- Tests are at the top level of any file, a unit or a program. They can use what the file
+  doesn't export.
+- They are checked with the file, and compiled only by `pst test`.
+
+Running them:
+
+- The files go in the order of their names. Each is checked and built by itself, with the
+  units it uses. The tests of those units don't run, and neither does the body of a program.
+- Every test has a process of its own, and passes if that exits with status 0. So a panic
+  fails it, and so does a `halt` with another status.
+- The current directory is that of the file, so a relative path in a test is a file next to
+  the unit, wherever `pst test` is started.
+- The environment variable `PST` has the path of the `pst` that runs the tests, for a test
+  that needs the compiler.
+- The executable with the tests runs the one whose number is its argument, counting the `test`
+  blocks of the file from 0.
+- A test that takes longer than `--timeout` gets the signal SIGALRM, and the line
+  `timed out after N s`.
+
+The output:
+
+- It is on standard output; errors in the files are on standard error.
+- Under a test that failed is what it wrote to standard output and standard error, indented by
+  4 spaces, and `exit status N`, unless it panicked (status 70) or timed out.
+- The last line also counts the warnings (`W0206`), `P passed, F failed, 3 warnings`, and the
+  files whose tests couldn't run: `P passed, F failed, 2 files don't compile: their tests
+  didn't run`.
+- The exit status is 1 if a test failed or a file couldn't be built, and else 0.
+- With `--json` there is an object for each error and each test, and no last line. That of a
+  test has the position of its block (§15.1), its name, and how it went:
+  ```
+  {"file": "Shop.pst", "line": 13, "col": 1, "endLine": 15, "endCol": 23, "test": "half is wrong",
+   "passed": false, "timedOut": false, "output": "panic P0020: ..."}
+  ```
 
 ---
 
