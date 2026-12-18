@@ -2747,8 +2747,11 @@ Which type a label belongs to:
 `W0802`:
 
 - A `case` over a union with two arms, of which one only does `pass`, gets warning `W0802`
-  from `pst check`, with a fix that rewrites it to `if x is V(v) then`. So does a `case`
-  expression whose arm for `None` is `None`.
+  from `pst check`, with a fix that rewrites it to `if x is V(v) then`.
+- So does a `case` expression that is an `Option` and has two arms, `None: None` and one that
+  gives a `Some(x)`: `if o is Some(v) then x` without `else` is the same `Option` (§9.3). It
+  stays a `case` where that `if` would be something else: where the `case` gives a union of
+  the program's own that has `None`, where `x` is an `Option` itself, and after a `try`.
 
 ### 7.7 break / continue / return / pass
 

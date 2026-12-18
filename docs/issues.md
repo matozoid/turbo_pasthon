@@ -989,14 +989,6 @@ compiler/ and the standard units that it loads still write functions that give
   and the docs/renames file of that release says so. To look at then: the function that the
   fix leaves alone, with a `return f()` inside an expression.
 
-### #312 W0802 advises an `if` that doesn't compile, for a program's own union with `None`
-
-compiler · filed 2026-12-18, by the agent of #299
-
-With `Perhaps[T] = Some[T] | None`, a `case` on it with the arm `None: None` gets W0802, whose
-`if p is Some(n) then ...` without `else` gives an `Option`, so it is `E0300`. `Typecheck.pst`
-tests the names of the arms, not that the type is `System`'s `Option`.
-
 ### #313 A lambda's result isn't inferred in a generic routine over an iterator
 
 compiler · filed 2026-12-18, by the agent of #267
@@ -1046,6 +1038,19 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 record. So `W0813` becomes an error for it too.
 
 ## Closed
+
+### #312 W0802 advises an `if` that doesn't compile, for a program's own union with `None`
+
+compiler · filed 2026-12-18, by the agent of #299
+
+With `Perhaps[T] = Some[T] | None`, a `case` on it with the arm `None: None` gets W0802, whose
+`if p is Some(n) then ...` without `else` gives an `Option`, so it is `E0300`. `Typecheck.pst`
+tests the names of the arms, not that the type is `System`'s `Option`.
+
+Done 2026-12-18: W0802 for a `case` expression only where the `if` is the same `Option`, with
+`System`'s `Some` and `None` by symbol. It also stays silent now where the value is itself an
+`Option` (the `if` is `E0810`) and after `try`. The other place that went by name, whether W0801 may
+drop a variable's first value, takes any record without fields. Case `check.case-pass`.
 
 ### #175 Resource records as values
 

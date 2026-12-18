@@ -4441,7 +4441,11 @@ function withoutEffect(this: ref TC, e: Expr): Boolean
         MapLit(x): return x.entries.length() = 0
         Unary(x): return x.op = "-" and this.withoutEffect(x.operand)
         FieldAccess(x): return this.staticOwner(x.target) is Some(_)
-        Name(x): return x.name = "None"
+        Name(x):  { a record without fields: `None` }
+            if this.refAt(x.span) is Some(r) and r.targets.length() = 1 then
+                let made := r.targets[0].named([])
+                return this.fieldless(made) and not this.env.isResource(made)
+            return false
         Call(x):  { a record without a destroy hook, all its fields given }
             let made := this.types.getOr(x.id, default: noType())
             if made is NamedT(n) and this.refAt(x.callee.exprSpan()) is Some(r) then
@@ -4460,6 +4464,9 @@ function typedAlone(this: ref TC, values: List[Expr], x: ref Symbol, item: Boole
     let have := this.env.symTypes.getOr(x.id, default: errorT())
     if have.hasError() then return false
     let want := if item then have.argsOf()[0] else have
+    if values.length() > 1 and this.fieldless(want) then  { `None` twice is E0316 (`sharedType`) }
+        let unions := this.holders([want])
+        if unions.length() > 0 and unions.iter().all(t => this.isOpen(t)) then return false
     let types := this.types
     let calls := this.calls
     let capturing := this.capturing
@@ -4744,44 +4751,36 @@ procedure passArm(this: ref TC, s: Case)
         )],
     )
 
-{ W0802 for a `case` expression whose arm for `None` gives `None` and whose other arm
-  gives `Some(x)`: an `if ... is ... then x` without `else` gives that (SPEC §9.3). }
-procedure noneArm(this: ref TC, x: CaseExpr)
-    if x.arms.length() <> 2 then return
+{ W0802 for a `case` expression of type `t` whose arm for `None` gives `None` and whose
+  other arm gives `Some(x)`: an `if ... is ... then x` without `else` gives that, if `t` is
+  an `Option` and `x` isn't one (SPEC §9.3), and no `try` before it takes the value out. }
+procedure noneArm(this: ref TC, x: CaseExpr, t: Type)
+    if x.arms.length() <> 2 or not this.env.isSysType(t, "Option") then return
+    if this.env.isSysType(t.argsOf()[0], "Option") then return
     for i := 0 to 1 do
         let arm := x.arms[i]
         let other := x.arms[1 - i]
-        if arm.labels.length() = 1 and other.labels.length() = 1 and arm.value.isNoneName() then
-            if arm.labels[0] is ValueLabel(v) then
-                let given := other.value.someArg()
-                if v.value.isNoneName() and given is Some(_) then
-                    let head := "if {this.text(x.subject.exprSpan())} is {this.text(other.labels[0].labelSpanOf())} then"
-                    let rewritten := "{head} {this.text(given.value().exprSpan())}"
-                    this.warn(
-                        x.span,
-                        "W0802",
-                        "a 'case' whose arm for None gives None is '{head} ...', without 'else'",
-                        fixes: [Fix(
-                            description: "rewrite as '{head} ...'",
-                            edits: [Edit(span: x.span, text: rewritten)],
-                        )],
-                    )
-                    return
+        if arm.value.exprId() in this.tried or this.onlyVariant(arm.value) <> Some("None") then continue
+        if arm.labels.length() = 1 and other.labels.length() = 1 and arm.labels[0] is ValueLabel(v) then
+            if this.onlyVariant(v.value) = Some("None") and this.someArg(other.value) is Some(given) then
+                let head := "if {this.text(x.subject.exprSpan())} is {this.text(other.labels[0].labelSpanOf())} then"
+                let rewritten := "{head} {this.text(given.exprSpan())}"
+                this.warn(
+                    x.span,
+                    "W0802",
+                    "a 'case' whose arm for None gives None is '{head} ...', without 'else'",
+                    fixes: [Fix(
+                        description: "rewrite as '{head} ...'",
+                        edits: [Edit(span: x.span, text: rewritten)],
+                    )],
+                )
+                return
 
 { `x` of `Some(x)`: what an `if` without `else` puts in its `Some`. }
-function someArg(this: Expr): Option[Expr]
-    if this is Call(c) then
-        if c.args.length() = 1 and not c.args[0].isVar then
-            if c.callee is Name(n) then
-                if n.name = "Some" then return Some(c.args[0].value)
+function someArg(this: ref TC, e: Expr): Option[Expr]
+    if e is Call(c) and this.onlyVariant(e) = Some("Some") and c.args.length() = 1 then
+        return Some(c.args[0].value)
     return None
-
-function isNoneName(this: Expr): Boolean
-    case this of
-        Name(n):
-            return n.name = "None"
-        else:
-            return false
 
 function onlyPass(this: ArmBody): Boolean
     case this of
@@ -5291,7 +5290,7 @@ function expr(this: ref TC, e: Expr, expected: Type): Type
             _ := this.caseEnd(info, hasElse, x.span)
             t := this.branches(values, expected, x.span, hint: e.exprId() in this.hinted)
             if info.kind = "union" then
-                this.noneArm(x)
+                this.noneArm(x, t)
         Index(x):
             t := this.index(x, expected)
         Call(x):
