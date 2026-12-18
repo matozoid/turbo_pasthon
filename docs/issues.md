@@ -1601,6 +1601,17 @@ builds the compiler, needs the `else`. Once a release knows the short form:
   rewrite their loops). One test in `System` gave its items an `else` to stay without the
   warning: `if isEven(x) then x else 0`.
 
+### #276 An `if` or `case` expression inside `Ok(...)` doesn't get its expected type
+
+language · bug · reported 2026-12-18, by me, testing #269
+
+In a function that gives `Result[Option[String], String]`,
+`return Ok(if n < 5 then Some("a{n}") else None)` is E0802 ("this branch is None, but the
+first is Some[String]"), while `return if n < 5 then Some("a{n}") else None` works where an
+`Option[String]` is returned. The argument's expected type, `Option[String]`, follows from
+the function's result as it does for `Ok([])`, and should reach the branches. It is the
+shape a `next` that can fail gives (#269).
+
 ## Closed
 
 ### #239 Failure reported in other ways than §2.5 says
