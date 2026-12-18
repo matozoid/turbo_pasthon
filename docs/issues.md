@@ -977,6 +977,17 @@ v0.14 compiles `System`, and can't go over a `C: Iterable[J]` with a `for`. So `
 say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop over a list is
 then the compiler's own also in a debug build.
 
+### #324 A warning for an `iter()` that isn't needed
+
+language · decided with the user, 2026-12-18, from #317
+
+`people.iter().any(p => p.age > 70)` says no more than `people.any(p => p.age > 70)`. Where a
+routine takes any `Iterable`, and the value before `.iter()` would do as well and mean the
+same, a warning with a fix takes the `.iter()` out; so too in `for x in xs.iter() do`. None
+where the iterator itself is needed: kept in a variable, or given to a routine that takes an
+`Iterator`, such as `count()` without a test. It should work together with the fix of `W0809`,
+which makes `xs.iter().any(...)` of `any(iter(xs), ...)`.
+
 ## Closed
 
 ### #267 Compare the expression forms with other languages' functional operations
