@@ -1496,6 +1496,28 @@ Mutating through a `ref` doesn't need `var`: `n.relink(other)` with `relink(n: r
 is allowed, since the reference itself isn't changed. The type `ref` in the signature shows
 that the pointee is shared.
 
+**Which of the two a call is written as, the declaration decides.** A routine whose first
+parameter is named `this` is called with the dot, and any other one plainly:
+
+```pascal
+export function name(this: Path): String             { p.name() }
+export function common(a, b: Path): Option[Path]     { common(a, b: c) }
+```
+
+- `this: T` names the value the routine is about, as `this` does in a trait (§4.10). It is
+  the first parameter, has a type and isn't `var`, as a dot never changes what is before it;
+  a `this` elsewhere is `E0052`. In the routine `this` is a name as any other. The name
+  changes nothing else: such a routine meets a trait's as one with another name would.
+- The other form means the same and gets warning `W0809`, with a fix that rewrites the
+  call. Calling a routine without `this` with the dot gets it only if the unit that
+  declares the routine has at least one routine of `this`: a unit without any hasn't been
+  written by this rule yet.
+- A call that has only one form gets no warning: `f[Integer](xs)`, with type arguments; one
+  whose value has a field of the routine's name; one of a literal whose type the parameter
+  gives; one through a trait's signature, in a generic routine (§8.2).
+- Completion after a dot offers the fields, the routines of `this`, and the routines of
+  the units that have none.
+
 ### 6.7 Overloading
 Functions may share a name if their parameter types differ. A call takes the candidate
 its arguments fit: exactly, or with the one implicit conversion (§4.7), a variant where
@@ -1531,7 +1553,23 @@ else if x < 0 then
 else
     writeln("zero")
 ```
-- Bodies always start on a new line.
+- A body is an indented block, or one simple statement on the line of its `then` or `else`:
+  a call, an assignment (also `_ := e`), `return`, `break` or `continue`. Another statement
+  there, or one that goes on in an indented block (a `case` expression), is `E0049`. The same
+  holds for the body after the `do` of `while` (§7.3) and `for` (§7.5):
+
+  ```pascal
+  if n < 0 then return Err("negative")
+  else if n = 0 then zeros := zeros + 1
+  else add(var rest, n)
+  for x in xs do writeln(x)
+  while i < n and s[i] = ' ' do inc(var i)
+  ```
+
+  `repeat`, `test` and routines have their bodies on the lines below.
+- `else` starts a line, as a statement ends with its line: an `else` later on a line belongs
+  to an `if` expression there (§9.3). An `if` statement after a `case` label leaves
+  an `else:` on the next line to the `case`.
 - `else if` on one line continues the same chain. It does not open a nested `if` block,
   so the chain stays flat. Writing `else` followed by an
   indented `if` on the next line is a nested `if`, and the formatter rewrites it to `else if`.
@@ -2680,7 +2718,8 @@ a test may compare it with: `pst fmt` leaves it alone, without a word when it fo
 directory or checks, and saying why when the file is named. Editors' formatting through
 `pst lsp` and the MCP server's `pst_fmt` leave it alone too.
 
-- 4-space indent, max line length 120, one statement per line, no semicolons.
+- 4-space indent, max line length 120, one statement per line (but for a body
+  after `then`, `else` or `do`, below), no semicolons.
 - Spaces: none before `,` `:` `.` `..` `)` `]` `}`, none after `.` `..` `(` `[` `{`, none
   after a unary `-` or `+`, and none before `(` or `[` after a name, a string literal, `)`,
   `]`, `deref`, `function`, `procedure` or `This`. One space everywhere else, so around
@@ -2688,6 +2727,8 @@ directory or checks, and saying why when the file is named. Editors' formatting 
 - The expressions in string placeholders are formatted the same way.
 - Blank lines: a run of blank lines becomes one; none at the start of a block, the start or
   the end of the file.
+- A body on the line of its `then`, `else` or `do` (§7.2) stays there if the whole fits on
+  one line, and else goes on a line of its own. One written below stays below.
 - An `else` whose block is a single `if` chain (and nothing else) becomes `else if`.
 - Comments stay on their line. A trailing comment gets two spaces before it. A `{ }`
   comment followed by code on its line stays in front of that code. A comment on
@@ -2888,7 +2929,7 @@ default, a value) is given as written:
   "ucrtbase.dll"}`, §10.1). A trait's routine has the fields of a routine without
   contracts;
 - a parameter, in `"params"` one per name (`a, b: Integer` gives two): `"name"`
-  (`"this"`, or `"..."` for C varargs), `"type"` (`""` for `this` and `...`),
+  (`"this"`, or `"..."` for C varargs), `"type"` (`""` for a trait's `this` and `...`),
   `"isVar"`, `"isConst"` (§10.1), `"isThis"`, `"isVarargs"`, `"default"` when it has one,
   and its `"directives"`. A parameter's own symbol has the same fields after hover's;
 - a constant: `"value"`, unless its value is embedded (`Help: String`, §5.1);
@@ -3142,7 +3183,8 @@ constDecl   = { directive } ["export"] IDENT ("=" expr | ":" typeExpr) NEWLINE ;
 routine     = ["export"] ["unsafe"] signature routineBody ;
 signature   = ("function" | "procedure") IDENT [typeParams]
               "(" [param { "," param }] ")" [":" typeExpr] ;
-param       = { directive } ["var" | "const"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
+param       = { directive } ["var" | "const"] ( "this" [":" typeExpr] | IDENT { "," IDENT } ":" typeExpr [":=" expr] )
+            | "..." ;   (* this: without a type in a trait, with one in a routine, first *)
 routineBody = NEWLINE INDENT { "requires" expr NEWLINE } stmt { stmt } DEDENT ;
 
 externBlk   = "external" (STRING | "[" STRING ":" STRING { "," STRING ":" STRING } "]")
@@ -3159,11 +3201,12 @@ stmt        = varDecl | assign | callStmt | ifStmt | whileStmt | repeatStmt
 varDecl     = ("var" | "let") IDENT [":" typeExpr] ":=" rhs ;
 assign      = lvalue ":=" rhs ;               (* lvalue: name, field, index, deref(r) *)
 callStmt    = ["try"] call NEWLINE ;
-ifStmt      = "if" expr "then" block { "else" "if" expr "then" block } ["else" block] ;
-whileStmt   = "while" expr "do" block ;
+ifStmt      = "if" expr "then" body { "else" "if" expr "then" body } ["else" body] ;
+body        = bodyStmt | block ;   (* bodyStmt: a call, an assignment, return, break or continue *)
+whileStmt   = "while" expr "do" body ;
 repeatStmt  = "repeat" block "until" expr NEWLINE ;
-forStmt     = "for" IDENT ":=" expr ("to" | "downto") expr "do" block
-            | ["try"] "for" (IDENT | DISCARD) { "," (IDENT | DISCARD) } "in" expr "do" block ;
+forStmt     = "for" IDENT ":=" expr ("to" | "downto") expr "do" body
+            | ["try"] "for" (IDENT | DISCARD) { "," (IDENT | DISCARD) } "in" expr "do" body ;
 caseStmt    = "case" expr "of" NEWLINE INDENT { caseArm } DEDENT ;
 caseArm     = (label { "," label } | "else") ":" (simpleStmt | block) ;
 label       = constExpr [".." constExpr] | [IDENT "."] IDENT ["(" (IDENT | DISCARD) ")"] ;   (* §7.6 *)
@@ -3202,9 +3245,10 @@ The codes are in groups, each a table below, and in order within it.
 | `E0046` | invalid assignment target |
 | `E0047` | expression is not a statement (fix for `x = 1`: `:=`), or `try` before an `if` or `case` statement (§9.2) |
 | `E0048` | declaration not allowed here (types, routines, externs, tests are top level only) |
-| `E0049` | block doesn't start on a new line (`if a then f()`) |
+| `E0049` | body on the line of its `then`, `else` or `do` that isn't one call, assignment, `return`, `break` or `continue`, or on the line of `repeat` or `test`: start a block on the next line (§7.2) |
 | `E0050` | `pst fmt` would turn a file that parses into one that doesn't, so it leaves it alone: a bug of the formatter (§15.3) |
 | `E0051` | `operator` before `function` or `procedure`, which once marked an operator routine: a routine is one by its name and the record it takes (fix: remove the word; §4.4) |
+| `E0052` | `this` as a parameter that isn't the first, has no type or is `var`; in a trait, one with a type (§6.6) |
 
 The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0803`, `E0804`,
 `E0805`, `E0822`, `E0823` and `E0903` where they are purely syntactic.
@@ -3379,6 +3423,7 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
 | `W0807` | `continue` in the `if` of a `for` expression, where having no `else` leaves the item out (§9.4), with a fix |
 | `W0808` | `isSome`, `isNone`, `isOk` or `isErr`, or `=` or `<>` with a variant without fields (`o = None`): `is` asks which variant a value holds (§9.1), with a fix |
+| `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`), or another routine of a unit that has such routines called with the dot; with a fix (§6.6) |
 
 ---
 

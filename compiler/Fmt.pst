@@ -67,6 +67,7 @@ export function format(text: String, file: String := "<input>"): Result[String, 
             return Err(r.diagnostics)
     var items := itemsOf(r)
     elseIfs(var items)
+    items := splitBodies(items)
     let out := render(items)
     if out <> text and syntaxError(text, file: file) is None then
         if syntaxError(out, file: file) is Some(d) then
@@ -305,6 +306,89 @@ procedure elseIfs(var items: List[Item])
                     remove(var items, i)
                     continue
         i := i + 1
+
+{ `items`, with the body on the line of a `then`, `else` or `do` moved to a line of its
+  own where the whole doesn't fit on one line (SPEC §15.3). }
+function splitBodies(items: List[Item]): List[Item]
+    var out: List[Item] := []
+    for it in items do
+        let n := length(it.atoms)
+        let h := headEnd(it.atoms)
+        if h < 0 or h = n - 1 or onOneLine(it) then
+            add(var out, it)
+            continue
+        var head := it
+        head.atoms := for k := 0 to h do it.atoms[k]
+        head.last := it.atoms[h].endLine
+        var body := it
+        body.atoms := []
+        for k := h + 1 to n - 1 do  { `h + 1` places back, as are its brackets' partners }
+            var a := it.atoms[k]
+            if a.close >= 0 then
+                a.close := a.close - h - 1
+            if a.open >= 0 then
+                a.open := a.open - h - 1
+            add(var body.atoms, a)
+        body.depth := it.depth + 1
+        body.first := body.atoms[0].line
+        { Comments between the two go on lines of their own before the body. }
+        let between := body.atoms[0].before
+        body.atoms[0].before := []
+        add(var out, head)
+        for c in between do
+            add(var out, Item(
+                atoms: [],
+                comment: c,
+                depth: body.depth,
+                col: 0,
+                first: head.last,
+                last: body.first,
+            ))
+        add(var out, body)
+    return out
+
+{ The place of the `then`, `else` or `do` that a body follows in the line of a statement;
+  -1 in other lines. }
+function headEnd(atoms: List[Atom]): Integer
+    let n := length(atoms)
+    if n = 0 then
+        return -1
+    var k := 0
+    if atoms[0].kind = TokenKind.KwElse then
+        if n > 1 and atoms[1].kind = TokenKind.Colon then
+            return -1  { an arm of a `case` }
+        if n = 1 or atoms[1].kind <> TokenKind.KwIf then
+            return 0
+        k := 1
+    else if startsFor(atoms, 0) then
+        k := if atoms[0].kind = TokenKind.KwTry then 1 else 0
+    else if atoms[0].kind <> TokenKind.KwIf and atoms[0].kind <> TokenKind.KwWhile then
+        return -1
+    { The `if` and `for` expressions in the head have a `then` or `do` of their own. }
+    var nested := 0
+    k := k + 1
+    while k < n do
+        let t := atoms[k].kind
+        if atoms[k].close >= 0 then
+            k := atoms[k].close
+        else if t = TokenKind.KwIf or t = TokenKind.KwFor then
+            nested := nested + 1
+        else if t = TokenKind.KwThen or t = TokenKind.KwDo then
+            if nested = 0 then
+                return k
+            nested := nested - 1
+        k := k + 1
+    return -1
+
+{ Whether the logical line `it` is printed on one line. }
+function onOneLine(it: Item): Boolean
+    var atoms := it.atoms
+    markForced(var atoms)
+    for k := 0 to length(atoms) - 1 do
+        let a := atoms[k]
+        if a.explode or length(a.before) > 0 or (a.after <> "" and k < length(atoms) - 1) or find(a.text, part: "\n") is Some(_) then
+            return false
+    return flatWidth(atoms, from: 0, stop: length(atoms)) <= Width - 4 * it.depth
 
 { -------------------------------------------------------------------- printing }
 

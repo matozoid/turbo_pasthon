@@ -71,6 +71,9 @@ line that gets hard to read, write the statement.
 
 - `if c then`, `while c do`, `for x in xs do`, `for i := 1 to n do` (`downto` to count
   down). Not `elif`: write `else if`. An empty body is `pass`.
+- One call, assignment, `return`, `break` or `continue` can stay on that line: `if n = 0 then
+  return 0`, `else f()`, `for x in xs do writeln(x)`. Anything else starts a block, and `else`
+  starts a line.
 - `:=` assigns, `=` compares, `<>` is "not equal". `x = 1` on its own line is `E0047`.
 - No `+=` or `++`: `inc(var x)`, `inc(var x, n)`, `dec(var x)`. They work on any ordinal
   type, so `inc(var color)` moves an enum to its next member.
@@ -97,7 +100,9 @@ line that gets hard to read, write the statement.
 - A parameter with the same type as an earlier, separately declared one must be passed by
   name (`E0530`): `copyFile("a", dst: "b")`, `join(parts, separator: ", ")`.
 - `var` parameters are marked at the call too: `add(var xs, 3)`, `sort(var xs)`.
-- Routines can be called with a dot: `xs.length()` is `length(xs)`.
+- Routines can be called with a dot: `xs.length()` is `length(xs)`. Name the first parameter
+  `this` for a routine about that value, `function name(this: Path): String`, and call it
+  `p.name()`; a unit with such routines has its others called plainly (`W0809`).
 - A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
   directive `symbol` before the declaration in the `external` block:
   `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`. Older code writes

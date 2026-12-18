@@ -300,6 +300,8 @@ type
         { A variable for "the element type", when asking whether a type is an iterator. }
         elemVar: ref Symbol
         errorVar: ref Symbol
+        { Whether a unit, by its name, declares a routine of `this` (`adoptedThis`). }
+        adopted: Map[String, Boolean] := [:]
         { The types of locals, by symbol id. }
         export symTypes: Map[Integer, Type]
         { The calls of generic routines and constructions of generic records. }
@@ -1694,7 +1696,7 @@ export function sig(env: ref Env, sym: ref Symbol): Sig
                 default: None,
             ))
             continue
-        if p.isThis then
+        if p.isThis and p.declType is None then
             add(var params, PInfo(
                 name: "this",
                 ty: thisT(),
@@ -7699,6 +7701,7 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
     staleReads(tc, m)
     if g.kind <> "routine" or exprId(e.callee) = e.id then  { an operator's call (opCall) }
         return
+    callForm(tc, e, m)
     for slot in m.slots do
         if slot is Some(a) and known(a.ty) and hasError(a.ty) then
             return  { it may be meant for another routine of the name }
@@ -7724,6 +7727,123 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
                 "'{p.name}' has the same type as '{dp[q].name}'; pass it by name: '{p.name}: ...'",
                 fixes: [nameIt(a.span, name: p.name)],
             )
+
+{ Whether `sym` is a routine of `this` (SPEC §6.6): its first parameter, with a type of
+  its own, is named `this`, so it is called with the dot. }
+export function takesThis(sym: ref Symbol): Boolean
+    let params := case sym.node of
+        Routine(r): r.sig.params
+        ExternDecl(x): x.sig.params
+        else: []
+    return length(params) > 0 and params[0].isThis and params[0].declType is Some(_)
+
+{ Whether the unit that declares `sym` has a routine of `this`: then its other routines
+  are called without the dot. A unit without any has not chosen yet, and a call of its
+  routines gets no warning. }
+export function adoptedThis(env: ref Env, sym: ref Symbol): Boolean
+    if get(env.adopted, sym.unitName) is Some(known) then
+        return known
+    var found := false
+    if get(env.byFile, sym.file) is Some(u) then
+        for _, syms in u.top do
+            for s in syms do
+                found := found or takesThis(s)
+    env.adopted[sym.unitName] := found
+    return found
+
+{ W0809: a routine of `this` called plainly, `name(p)`, or another one called with the
+  dot, `xs.length()` (SPEC §6.6). }
+procedure callForm(tc: ref TC, e: Call, m: Match)
+    { With type arguments, `pick[Integer](xs)`, only the plain form is possible. }
+    if m.sig.sym is None or length(m.params) = 0 or m.slots[0] is None or e.callee is Index(_) then
+        return
+    let sym := m.sig.sym.value()
+    let first := m.slots[0].value()
+    if isSignatureNode(sym) or m.params[0].isVar or takesThis(sym) = first.receiver then
+        return
+    let callee := exprSpan(e.callee)
+    let nameSpan := if e.callee is FieldAccess(f) then f.name.span else callee
+    let given := for x in e.args do x.span
+    let target := text(tc, first.span)
+    if first.receiver then
+        if not adoptedThis(tc.env, sym) then
+            return
+        let shown := shortened("{sym.name}({join(concat([target], for x in given do text(tc, x)), separator: ", ")})")
+        let local := localNamed(tc, sym.name)
+        let end := exprEnd(e.span)
+        let inside := if length(given) > 0 then Edit(span: point(given[0]), text: "{target}, ") else Edit(
+            span: end,
+            text: target,
+        )
+        let fix := Fix(
+            description: "write '{shown}'",
+            edits: [
+                Edit(
+                    span: upTo(first.span, nameSpan),
+                    text: if local then "{sym.unitName}." else "",
+                ),
+                inside,
+            ],
+        )
+        warn(
+            tc,
+            e.span,
+            "W0809",
+            "'{sym.name}' has no 'this', so it is called without the dot: '{shown}'",
+            fixes: if local and sym.unitName = tc.home.name then [] else [fix],
+        )
+        return
+    { A literal, whose type only the parameter gives, or a value with a field of the
+      routine's name, can't stand before the dot. }
+    if known(first.flex) or first.name is Some(_) or findField(tc, first.ty, sym.name) is Some(_) then
+        return
+    let tight := case first.expr of
+        Name(_), FieldAccess(_), Call(_), Index(_), Paren(_), Deref(_): true
+        else: false
+    let before := if tight then target else "({target})"
+    let others := for i := 1 to length(given) - 1 do text(tc, given[i])
+    let shown := shortened("{before}.{sym.name}({join(others, separator: ", ")})")
+    let gone := if length(given) > 1 then upTo(given[0], given[1]) else given[0]
+    warn(
+        tc,
+        e.span,
+        "W0809",
+        "'{sym.name}' takes 'this', so it is called with the dot: '{shown}'",
+        fixes: [Fix(
+            description: "write '{shown}'",
+            edits: [
+                Edit(span: upTo(callee, nameSpan), text: "{before}."),
+                Edit(span: gone, text: ""),
+            ],
+        )],
+    )
+
+{ Whether a parameter or variable of the file is called `name`, which can hide a routine. }
+function localNamed(tc: ref TC, name: String): Boolean
+    for i := tc.env.index.fresh to length(tc.env.index.refs) - 1 do
+        let r := tc.env.index.refs[i]
+        if r.isDef and r.file = tc.file and isLocal(r.targets[0].kind) and r.targets[0].name = name then
+            return true
+    return false
+
+{ The span from the start of `a` to the start of `b`. }
+function upTo(a, b: Span): Span
+    return join(a, b: point(b))
+
+{ The empty span before the last character of `span`, a call's `)`. }
+function exprEnd(span: Span): Span
+    return Span(
+        start: span.end - 1,
+        end: span.end - 1,
+        line: span.endLine,
+        col: span.endCol - 1,
+        endLine: span.endLine,
+        endCol: span.endCol - 1,
+    )
+
+{ `code`, or "..." for code of several lines, in a message. }
+function shortened(code: String): String
+    return if find(code, part: "\n") is Some(_) then "..." else code
 
 { The fix that gives the argument or field's value at `span` its name. }
 function nameIt(span: Span, name: String): Fix

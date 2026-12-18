@@ -366,11 +366,12 @@ function endLine(p: ref State): Parsed[Boolean]
     if at(p, TokenKind.Newline) then
         step(p)
     else if not prevWasDedent(p) then
+        let hint := if at(p, TokenKind.KwElse) then "; the 'else' of an 'if' statement starts a line of its own" else ""
         return fail(
             p,
             "E0040",
             peek(p).span,
-            message: "expected end of line, found {describe(peek(p))}",
+            message: "expected end of line, found {describe(peek(p))}{hint}",
         )
     return Ok(true)
 
@@ -1197,7 +1198,7 @@ function member(p: ref State, inTrait: Boolean): Parsed[Member]
     let start := peek(p).span
     let list := try directives(p, if inTrait then isTraitMember else isField, lines: true)
     if inTrait and (at(p, TokenKind.KwFunction) or at(p, TokenKind.KwProcedure)) then
-        var sig := try signature(p)
+        var sig := try signature(p, inTrait: true)
         _ := try endLine(p)
         sig.doc := doc(p, start)
         sig.directives := list
@@ -1451,7 +1452,7 @@ function contract(p: ref State, var pre: List[Expr]): Parsed[Boolean]
     _ := try endLine(p)
     return Ok(true)
 
-function signature(p: ref State): Parsed[Signature]
+function signature(p: ref State, inTrait: Boolean := false): Parsed[Signature]
     let start := peek(p).span
     let isFunction := advance(p).kind = TokenKind.KwFunction
     let kw := if isFunction then "function" else "procedure"
@@ -1466,6 +1467,11 @@ function signature(p: ref State): Parsed[Signature]
         if not accept(p, TokenKind.Comma) then
             break
     _ := try expect(p, TokenKind.Rparen, what: "')' to close the parameter list")
+    for i := 0 to length(params) - 1 do
+        if params[i].isThis then
+            let why := misplacedThis(params[i], i, inTrait)
+            if why <> "" then
+                report(p, "E0052", params[i].span, message: why)
     var result: Option[TypeExpr] := None
     if accept(p, TokenKind.Colon) then
         result := Some(try typeExpr(p))
@@ -1493,6 +1499,25 @@ function signature(p: ref State): Parsed[Signature]
         doc: None,
     ))
 
+{ What is wrong with `this`, the `i`th parameter of a routine, "" if nothing: in a trait it
+  stands for a value of the trait's type; elsewhere it names the first parameter, of the
+  type written, of a routine that is called with the dot (SPEC §6.6). }
+function misplacedThis(p: Param, i: Integer, inTrait: Boolean): String
+    if inTrait then
+        return (
+            if p.declType is None then ""
+            else "in a trait 'this' has no type: it is a value of the type that has the trait"
+        )
+    if i > 0 then
+        return "'this' names the first parameter only, the value before the dot"
+    if p.declType is None then
+        return "'this' needs its type here: 'this: T'"
+    return (
+        if p.isVar
+        then "'this' can't be 'var': what is before a dot never changes (SPEC §6.6); name the parameter otherwise"
+        else ""
+    )
+
 function param(p: ref State): Parsed[Param]
     let start := peek(p).span
     let list := try directives(p, isParam, lines: false)
@@ -1511,11 +1536,13 @@ function param(p: ref State): Parsed[Param]
     let isConst := not isVar and accept(p, TokenKind.KwConst)
     if at(p, TokenKind.KwThis) then
         let tok := advance(p)
+        let colon := accept(p, TokenKind.Colon)
+        let thisType: Option[TypeExpr] := if colon then Some(try typeExpr(p)) else None
         return Ok(Param(
             span: finish(p, start),
             isVar: isVar,
             names: [Ident(span: tok.span, name: "this")],
-            declType: None,
+            declType: thisType,
             default: None,
             isThis: true,
             isVarargs: false,
@@ -1684,6 +1711,29 @@ function block(p: ref State): Parsed[Block]
     let stmts := try indented(p, how: stmtLines(), what: "block")
     return Ok(Block(span: blockSpan(stmts, fallback: start), stmts: stmts))
 
+{ The body after `then`, `else` or `do`: an indented block, or one simple statement on the
+  same line (SPEC §7.2). }
+function stmtBody(p: ref State): Parsed[Block]
+    if at(p, TokenKind.Newline) or prevWasDedent(p) then
+        return block(p)
+    let word := p.toks[p.i - 1].text
+    let start := peek(p).span
+    let s := try stmt(p)
+    if not isSimple(s) or prevWasDedent(p) then
+        report(
+            p,
+            "E0049",
+            start,
+            message: "only a call, an assignment, 'return', 'break' or 'continue' goes on the line of '{word}'; start a block on the next line, indented by 4 spaces",
+        )
+    return Ok(Block(span: stmtSpan(s), stmts: [s]))
+
+{ Whether `s` can be a body on the line of its `then`, `else` or `do`. }
+function isSimple(s: Stmt): Boolean
+    return case s of
+        ExprStmt(_), Assign(_), Discard(_), Return(_), Break(_), Continue(_), ErrorStmt(_): true
+        else: false
+
 { An indented block, or one statement on the same line. }
 function armBody(p: ref State): Parsed[ArmBody]
     if at(p, TokenKind.Newline) then
@@ -1722,7 +1772,7 @@ function stmt(p: ref State): Parsed[Stmt]
         step(p)
         let cond := try expr(p)
         _ := try expect(p, TokenKind.KwDo, what: "'do'")
-        let body := try block(p)
+        let body := try stmtBody(p)
         return Ok(While(span: finish(p, start), cond: cond, body: body))
     if k = TokenKind.KwRepeat then
         step(p)
@@ -2030,21 +2080,23 @@ function ifStmt(p: ref State): Parsed[If]
     let start := advance(p).span
     let cond := try expr(p)
     _ := try expect(p, TokenKind.KwThen, what: "'then'")
-    let body := try block(p)
+    let body := try stmtBody(p)
     var branches: List[CondBlock] := [CondBlock(
         span: join(exprSpan(cond), b: body.span),
         cond: cond,
         body: body,
     )]
     var elseBody: Option[Block] := None
-    while accept(p, TokenKind.KwElse) do
+    { `else:` is the last arm of the `case` that this `if` is in. }
+    while at(p, TokenKind.KwElse) and peek(p, 1).kind <> TokenKind.Colon do
+        step(p)
         if accept(p, TokenKind.KwIf) then
             let c := try expr(p)
             _ := try expect(p, TokenKind.KwThen, what: "'then'")
-            let b := try block(p)
+            let b := try stmtBody(p)
             add(var branches, CondBlock(span: join(exprSpan(c), b: b.span), cond: c, body: b))
         else
-            elseBody := Some(try block(p))
+            elseBody := Some(try stmtBody(p))
             break
     return Ok(If(span: finish(p, start), branches: branches, elseBody: elseBody))
 
@@ -2078,7 +2130,7 @@ function forStmt(p: ref State): Parsed[Stmt]
         tries := Some(start)
     let head := try forClause(p)
     _ := try expect(p, TokenKind.KwDo, what: "'do'")
-    let body := try block(p)
+    let body := try stmtBody(p)
     return Ok(withBody(head, body, span: finish(p, start), tries: tries))
 
 { A loop head, `for x in e` or `for i := a to b`, as a `for` statement with an empty body. }
