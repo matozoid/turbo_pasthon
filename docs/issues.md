@@ -1298,8 +1298,8 @@ rare cases) last, under "Details". No rule is lost. It goes chapter by chapter a
 starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
 `E0047`.
 
-2026-12-18: chapters 2, 3, 5, 7, 9, 10, 11, 12 and 13 are done. Left are 1, 4, 6, 8 and 14
-to 19.
+2026-12-18: all chapters are done but 4, 6, 8, 14 and 16, which wait for the work that
+changes them.
 
 ### #296 Reading JSON with defaults: every port writes the same helper
 
@@ -1379,6 +1379,22 @@ file: `at Env.pst:13:67` for line 13 of `W.pst`. With only `IO` and `C` in `uses
 `W.pst:13:67`. To see it: a program with `uses IO, C, Env` that passes a parameter
 `f: function(Pointer, Pointer): CInt` on to libc's `qsort`, called with `(x, y) => n`,
 where `n` is `CInt(length(args()))`.
+
+### #301 What SPEC planned for editors and isn't built
+
+tooling · request · low priority · filed 2026-12-18, by the agent of #294
+
+SPEC §15.4 and §15.6 had a plan beside what the language server does. The new text says only
+what it does. Left of the plan:
+
+- hover shows a routine's `requires`, and of a generic the instance at the position;
+- completion has snippets for the heads of blocks;
+- the symbols of a document and of the workspace include units and tests, and say what is
+  exported;
+- semantic tokens tell `var` parameters from others;
+- after a change only the changed file is read again, and only the units that use it are
+  checked again, if what it exports changed. `checkAll` in `Lsp` checks every open document
+  from the start.
 
 ## Closed
 
