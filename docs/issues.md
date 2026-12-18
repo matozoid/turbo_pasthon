@@ -1054,6 +1054,19 @@ let old := people.count(p => p.age > 70)
 Beside `any`, `all` and `find`, over any `Iterable` (#317), without making a list. The `count`
 without a test goes on taking an iterator only: a collection has `length()` for that.
 
+### #320 `toSet`: a set of anything that gives items
+
+library · decided with the user, 2026-12-18, from #267
+
+```pascal
+let names := xs.toSet()              { each once }
+```
+
+A routine in `System` beside `toList`, over any `Iterable` (#317) whose items are `Hashable`.
+There is none for leaving out repeats in a list: `xs.toSet().toList()` does it. About 74 loops
+write `if not (x in out) then out.add(x)`, a set written by hand, which looks through the
+whole list for each item; docs/writing-pasthon.md should show the set for it.
+
 ## Closed
 
 ### #316 `if` and `case` with procedure calls in a lambda for a plain procedure
