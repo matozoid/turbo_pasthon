@@ -243,7 +243,8 @@ that gets hard to read, write the statement.
   `for a, b in zip(xs, b: ys) do`; a map: `for k, v in m do`. Two or more
   loop variables are the fields of the item record, in order and all of them (`_` skips
   one).
-- `xs.first()` and `xs.last()` give an `Option`; `m.keys()`, `m.values()`
+- `xs.first()` and `xs.last()` give an `Option`, and so does `xs.indexOf(x)`:
+  `if names.indexOf("fig") is Some(i) then`; `m.keys()`, `m.values()`
   (of a `Map`) and `s.toList()` a `List`.
 - `any`, `all`, `find`, `sum`, `collect`, `take`, `skip`, `indexed` and `zip` take
   whatever `for` goes over: `people.any(p => p.age > 70)`, `prices.sum()`,

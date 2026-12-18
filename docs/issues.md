@@ -1003,21 +1003,6 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 `resource record`: it says what memory looks like to C. It goes in a field of a resource
 record. So `W0813` becomes an error for it too.
 
-### #318 `indexOf`: at which place something is
-
-library · decided with the user, 2026-12-18, from #267
-
-```pascal
-if names.indexOf("fig") is Some(i) then
-```
-
-For what has an order: `List`, `Array` and `Deque` (the first element that is equal, looked for
-one by one), `SortedMap` (the place of a key) and `SortedSet`. It gives an `Option[Integer]`,
-counted from 0. The sorted two find the piece and the key by halving, and add up the lengths
-of the pieces before it. `Map` and `Set` don't get it, as a place means nothing there. The
-doc comments say what it costs, as others here do, without advice. `X86.pst` in compiler/
-and `Display` have routines of their own for it; did has 10.
-
 ### #319 `count` with a test
 
 library · decided with the user, 2026-12-18, from #267
@@ -1052,6 +1037,30 @@ say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop
 then the compiler's own also in a debug build.
 
 ## Closed
+
+### #318 `indexOf`: at which place something is
+
+library · decided with the user, 2026-12-18, from #267
+
+```pascal
+if names.indexOf("fig") is Some(i) then
+```
+
+For what has an order: `List`, `Array` and `Deque` (the first element that is equal, looked for
+one by one), `SortedMap` (the place of a key) and `SortedSet`. It gives an `Option[Integer]`,
+counted from 0. The sorted two find the piece and the key by halving, and add up the lengths
+of the pieces before it. `Map` and `Set` don't get it, as a place means nothing there. The
+doc comments say what it costs, as others here do, without advice. `X86.pst` in compiler/
+and `Display` have routines of their own for it; did has 10.
+
+Done 2026-12-18: `indexOf` is in `System` for `List` and `Array`, and in `Collections` for `Deque`,
+`SortedMap` and `SortedSet`. `Sequence` doesn't ask for it: it would then need `Equatable`
+elements. The last key of a million is found in a `SortedMap` in 0.1 ms, nearly all of it for the
+lengths of the pieces before it, and in a `List` in 2.1 ms, as with a loop. The one of `X86.pst`
+is gone, as are such loops in `Typecheck`, `Emit`, `Query`, `Sources`, `Sqlite` and
+`UnicodeTables`; `Display` keeps its tasks in a map by their ids, and needs none. An own
+`indexOf` for a type, such as `List[String]`, goes before that of `System`; one for any `List[T]`
+is `E0510` beside it. Case `build.index-of`.
 
 ### #317 `Iterable`: what `for` can go over, and `any`, `sum` and the others take
 

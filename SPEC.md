@@ -240,7 +240,8 @@ compiler doesn't check:
   wrong, and one that has nothing to give is a `procedure ...: Err[String]` (§6.1). It doesn't
   give a number that tells the caller nothing, such as 0, or the count that it was given. It
   gives an `Option[T]` only when "there is none" is the one other answer (`find`,
-  `get`, `env`), and never a `Boolean` for success. A `parse` that can't fail gives its value.
+  `get`, `indexOf`, `env`), and never a `Boolean` for success. A `parse` that can't fail gives
+  its value.
 - **Measures.** Times are `Integer` milliseconds, or a `Time::Duration`. Positions in text are
   byte offsets, as `slice` takes them, in error messages too. Counts are named for what they
   count: `activeCount`, not `active`.
@@ -1222,6 +1223,7 @@ What does the same has the same name on each of them, and on the collections of 
 | `c.add(x)` | adds an element | `List`, `Set`, `BitSet` |
 | `c.remove(x)` | removes an element (`List`: the one at a position; `Map`: the key) | all but `Array` |
 | `c.first()`, `c.last()` | an `Option[T]` | `List`, `Array` |
+| `c.indexOf(x)` | the index of the first element that is `x`, an `Option[Integer]` | `List`, `Array` |
 | `m.get(k)`, `m.getOr(k, default)` | the value of a key as an `Option[V]`, or `default` without one | `Map` |
 | `m.keys()`, `m.values()` | a `List` | `Map` |
 | `s.toList()` | a `List` of the elements | `Set`, `BitSet` |
@@ -1280,6 +1282,8 @@ Indexes:
 - For code that is generic over a collection, where the operators aren't known, `xs[i]` is
   `xs.elementAt(i)` and `x in s` is `s.contains(x)`. The traits in `Collections` (§14) say what
   each kind of collection has.
+- `x in xs` and `xs.indexOf(x)` compare the elements of a `List` or `Array` one by one, from the
+  first on: O(n). They need `Equatable` elements (§4.10).
 - An `Array` has the layout of a C array inside a C record (§10.5).
 
 Lists:
@@ -4179,7 +4183,7 @@ can declare what the compiler itself implements (`external "pst"`, §3.6).
 | What | Names |
 |---|---|
 | types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
-| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `concat(xs, ys)`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
+| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `concat(xs, ys)`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
 | iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `zip`, `toChars`, `collect`, `count`, `sum`, `any`, `all`, `find` |
 | numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `popCount` |
 | references (§4.9) | `new`, `weak` |
@@ -4587,18 +4591,19 @@ var queue: PriorityQueue[Task] := priorityQueue((a, b) => a.due < b.due)
 | `SortedSet[T]` | a set in order | `sortedSet()` |
 
 - `Deque`: `pushFront`, `pushBack`, `popFront`, `popBack`, `first` and `last` (`Option[T]`),
-  `length`, `d[i]` from the front (`P0001`), `in`, `for`, `=` and hashing. Everything takes
-  O(1) but `in`.
+  `length`, `d[i]` from the front (`P0001`), `in`, `indexOf`, `for`, `=` and hashing. What
+  works on one element takes O(1), but `in` and `indexOf` O(n).
 - `PriorityQueue`: `push`, `pop` and `peek` (`Option[T]`), and `length`. It has no `=`.
 - `SortedMap` has what `Map` has (`P0008` for `m[k]` without the key), and
   - `firstKey` and `lastKey`, `first` and `last` (entries), all an `Option`, and `entries`;
   - parts, as iterators: `m.entriesFrom(lo)`, `m.entriesBelow(hi)`, `m.entriesUpTo(hi)` and
-    `m.entriesBetween(lo, hi)`, from `lo` up to and not including `hi`.
-- `SortedSet`: `add`, `remove`, `in`, `length`, `first`, `last`, `for`, `toList`, and
+    `m.entriesBetween(lo, hi)`, from `lo` up to and not including `hi`;
+  - `m.indexOf(key)`, how many keys are below `key`, an `Option[Integer]`.
+- `SortedSet`: `add`, `remove`, `in`, `indexOf`, `length`, `first`, `last`, `for`, `toList`, and
   `elementsFrom`, `elementsBelow`, `elementsUpTo` and `elementsBetween`.
 - Both are two-level B-trees with up to 128 entries in a chunk. Looking up takes O(log n),
-  changing O(log n + 128). They have `=` and hashing by contents, and print as `[k: v]` and
-  `[a, b]`.
+  changing O(log n + 128) and `indexOf` O(log n + n / 128). They have `=` and hashing by
+  contents, and print as `[k: v]` and `[a, b]`.
 - In a sorted `List`, `xs.binarySearch(x)` gives the place of `x` as an `Option[Integer]`,
   `xs.lowerBound(x)` the first place whose element isn't below `x`, and `xs.upperBound(x)` the
   first whose element is above it.

@@ -180,6 +180,12 @@ function contains[T: Equatable](this: Deque[T], x: T): Boolean
         if this.items[this.slot(i)] = x then return true
     return false
 
+{ The index of the first element that is `x`, if any. O(n). }
+export function indexOf[T: Equatable](this: Deque[T], x: T): Option[Integer]
+    for i := 0 to this.count - 1 do
+        if this.items[this.slot(i)] = x then return Some(i)
+    return None
+
 { `a = b`: the same elements in the same order. }
 function equals[T: Equatable](a, b: Deque[T]): Boolean
     if a.count <> b.count then return false
@@ -401,6 +407,17 @@ export function getOr[K: Ordered, V](this: SortedMap[K, V], key: K, default: V):
 function contains[K: Ordered, V](this: SortedMap[K, V], key: K): Boolean
     return this.holds(this.seek(key, after: false), key)
 
+{ How many keys are below `key`, if it is present: its index in `keys()`.
+  O(log n + n / ChunkMax), the second part for adding up the lengths of the chunks before
+  it. }
+export function indexOf[K: Ordered, V](this: SortedMap[K, V], key: K): Option[Integer]
+    let p := this.seek(key, after: false)
+    if not this.holds(p, key) then return None
+    var before := 0
+    for c := 0 to p.chunk - 1 do
+        inc(var before, this.chunks[c].keys.length())
+    return Some(before + p.pos)
+
 { Removes `key`, if present. O(log n + ChunkMax), and more when a chunk goes. }
 export procedure remove[K: Ordered, V](var this: SortedMap[K, V], key: K)
     let p := this.seek(key, after: false)
@@ -536,6 +553,11 @@ export procedure remove[T: Ordered](var this: SortedSet[T], x: T)
 { `x in s`: whether `x` is an element. O(log n). }
 export function contains[T: Ordered](this: SortedSet[T], x: T): Boolean
     return x in this.map
+
+{ How many elements are below `x`, if it is one: its index in `toList()`.
+  O(log n + n / ChunkMax), as for a sorted map. }
+export function indexOf[T: Ordered](this: SortedSet[T], x: T): Option[Integer]
+    return this.map.indexOf(x)
 
 { The smallest element, if any. }
 export function first[T: Ordered](this: SortedSet[T]): Option[T]
@@ -689,6 +711,23 @@ test "a sorted map agrees with a map through many changes"
         m.remove(k)
     assert m.wellFormed() and m.length() = 0 and m.chunks.length() = 0
 
+test "a sorted map and set say how many keys are below one"
+    var m := sortedMap[Integer, String]()
+    var s := sortedSet[Integer]()
+    assert m.indexOf(0) is None and s.indexOf(0) is None
+    for i := 999 downto 0 do
+        m[3 * i] := ""
+        s.add(3 * i)
+    for i := 100 to 399 do
+        m.remove(3 * i)
+    assert m.wellFormed() and m.chunks.length() > 2
+    for i, k in m.keys().indexed() do
+        assert m.indexOf(k) = Some(i)
+        assert m.indexOf(k + 1) is None
+    for i, x in s.toList().indexed() do
+        assert s.indexOf(x) = Some(i)
+    assert m.indexOf(-1) is None and m.indexOf(300) is None and m.indexOf(5000) is None
+
 test "a sorted map gives its entries from, below, up to and between keys"
     var m := sortedMap[Integer, String]()
     for i := 999 downto 0 do
@@ -799,6 +838,7 @@ test "a deque takes elements at both ends"
     assert d[1] = 1
     d[1] := 10
     assert 10 in d and not (1 in d)
+    assert d.indexOf(10) = Some(1) and d.indexOf(4) = Some(4) and d.indexOf(1) is None
     let out := for x in d do x
     assert out = [0, 10, 2, 3, 4]
 
@@ -812,6 +852,7 @@ test "a deque wraps around its buffer"
         d.pushBack("{i}")
     d.pushFront("3")
     assert d.toString() = "[3, 4, 5, 6, 7, 8, 9]"
+    assert d.indexOf("3") = Some(0) and d.indexOf("9") = Some(6) and d.indexOf("1") is None
     while d.length() > 0 do
         _ := d.popBack()
     assert d.popBack() is None

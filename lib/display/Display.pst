@@ -60,7 +60,6 @@ type
     { A task's state; `total` is `None` when unknown. The rate is an exponentially weighted
       average of the amounts per millisecond, weighted by time (see `sample`). }
     Task = record
-        id: Integer
         description: String
         done: Integer
         total: Option[Integer]
@@ -80,7 +79,8 @@ type
         color: Boolean
         { Milliseconds between two redraws at least. }
         interval: Integer
-        tasks: List[Task]
+        { By their ids, in the order in which they were added. }
+        tasks: Map[Integer, Task]
         nextId: Integer
         { The bar lines on the screen now, with the cursor at the end of the last one. }
         drawn: Integer
@@ -592,7 +592,7 @@ export function progress(stream: Stream := Stream.Error, perSecond: Integer := 1
         live: stream.isTerminal() and env("TERM") <> Some("dumb"),
         color: colorEnabled(stream),
         interval: 1000 div perSecond,
-        tasks: [],
+        tasks: [:],
         nextId: 1,
         drawn: 0,
         cursorHidden: false,
@@ -656,7 +656,7 @@ function clearText(drawn: Integer): String
 { The bar lines at `now`, as they are drawn: in the display's width, less one column so
   that no terminal wraps them. }
 export function render(this: ref Progress, now: Integer): List[String]
-    return this.tasks.barLines(width: max(this.columns() - 1, 1), now: now, color: this.color)
+    return this.tasks.values().barLines(width: max(this.columns() - 1, 1), now: now, color: this.color)
 
 { Clears the bars, writes `lines` (each ending with a line break), and draws the bars
   again, as one write. }
@@ -704,8 +704,7 @@ export function addTask(
     let now := this.nowOf()
     let id := this.nextId
     inc(var this.nextId)
-    this.tasks.add(Task(
-        id: id,
+    this.tasks[id] := Task(
         description: description,
         done: 0,
         total: total,
@@ -714,57 +713,43 @@ export function addTask(
         sampled: now,
         sampledDone: 0,
         smoothed: 0.0,
-    ))
+    )
     this.redraw(lines: "", now: now)
     return id
 
-function indexOf(this: ref Progress, id: Integer): Integer
-    for i := 0 to this.tasks.length() - 1 do
-        if this.tasks[i].id = id then
-            return i
-    return -1
-
 { Adds `amount` to what task `id` has done. An id that is gone is ignored. }
 export procedure advance(this: ref Progress, id: Integer, amount: Integer)
-    let i := this.indexOf(id: id)
-    if i < 0 then
-        return
+    if not (id in this.tasks) then return
     let now := this.nowOf()
-    this.tasks[i].done := this.tasks[i].done + amount
-    this.tasks[i].sample(now: now)
+    this.tasks[id].done := this.tasks[id].done + amount
+    this.tasks[id].sample(now: now)
     this.dirty := true
     this.maybeRedraw(now: now)
 
 { Sets the total of task `id` (`None`: unknown). }
 export procedure setTotal(this: ref Progress, id: Integer, total: Option[Integer])
-    let i := this.indexOf(id: id)
-    if i < 0 then
-        return
-    this.tasks[i].total := total
+    if not (id in this.tasks) then return
+    this.tasks[id].total := total
     this.dirty := true
     this.maybeRedraw(now: this.nowOf())
 
 export procedure setDescription(this: ref Progress, id: Integer, description: String)
-    let i := this.indexOf(id: id)
-    if i < 0 then
-        return
-    this.tasks[i].description := description
+    if not (id in this.tasks) then return
+    this.tasks[id].description := description
     this.dirty := true
     this.maybeRedraw(now: this.nowOf())
 
 { Removes task `id` and its bar. With `keep`, its last line stays above the bars, as
   a log line does; when the stream isn't a terminal, it is written without the bar. }
 export procedure removeTask(this: ref Progress, id: Integer, keep: Boolean := false)
-    let i := this.indexOf(id: id)
-    if i < 0 then
-        return
+    if not (id in this.tasks) then return
     let now := this.nowOf()
     var kept := ""
     if keep then
         let width := if this.live then max(this.columns() - 1, 1) else Unlimited
-        let line := barLines([this.tasks[i]], width: width, now: now, color: this.color, bars: this.live)
+        let line := barLines([this.tasks[id]], width: width, now: now, color: this.color, bars: this.live)
         kept := "{line[0]}\n"
-    this.tasks.remove(index: i)
+    this.tasks.remove(id)
     this.redraw(lines: kept, now: now)
 
 { Writes `text` above the bars, and a line break. }
@@ -792,7 +777,7 @@ function testDisplay(live: Boolean, width: Integer, now: Integer): ref Progress
         live: live,
         color: false,
         interval: 100,
-        tasks: [],
+        tasks: [:],
         nextId: 1,
         drawn: 0,
         cursorHidden: false,
@@ -814,7 +799,6 @@ function taken(this: ref Progress): String
 
 function task(done: Integer, total: Option[Integer]): Task
     return Task(
-        id: 1,
         description: "a.jpg",
         done: done,
         total: total,
