@@ -137,6 +137,8 @@ const
     { $CBF29CE484222325 and $100000001B3, as 64-bit words. }
     FnvOffset = -3750763034362895579
     FnvPrime = $100000001B3
+    { $9E3779B97F4A7C15, 2^64 divided by the golden ratio, as a 64-bit word. }
+    GoldenRatio = -7046029254386353131
 
 type
     { A call into the runtime, returning at code offset `at`, made while compiling the
@@ -2167,6 +2169,8 @@ procedure routine(g: ref Em, inst: Inst)
 procedure routineOf(g: ref Em, inst: Inst, node: Routine)
     let a := g.a
     let sym := inst.sym
+    if mapRoutine(g, inst) then
+        return
     let sg := sig(g.env, sym)
     var s: Subst := [:]
     for i := 0 to length(sg.tparams) - 1 do
@@ -2407,6 +2411,9 @@ procedure stmtHere(g: ref Em, s: Stmt)
                 return
             coerce(g, x.value, t)
             if g.bad then
+                return
+            if unparen(x.target) is Index(ix) and isMap(g.env, typeOfExpr(g, ix.target)) then
+                mapPut(g, ix, t)
                 return
             if slotOf(g, x.target) is Some(slot) then
                 if managed(g, t) then
@@ -4827,6 +4834,27 @@ procedure mapEntry(g: ref Em, e: Index, insert: Boolean)
     pop(a, Rcx)
     element(g, Rax, Rcx, argsOf(t)[1], span: e.span)
 
+{ `m[k] := v` with `v`, of type `t`, owned, in rax: System's `put`, which adds the value
+  with its key. }
+procedure mapPut(g: ref Em, e: Index, t: Type)
+    let a := g.a
+    let mapT := typeOfExpr(g, e.target)
+    save(g, t)
+    coerce(g, itemExpr(e.items[0]), arg0(mapT))
+    if g.bad then
+        return
+    save(g, arg0(mapT))
+    address(g, e.target)
+    if g.bad then
+        return
+    let put := sysLabel(g, e.span, "put", argsOf(mapT))
+    if g.bad then
+        return
+    mov(a, Rdi, Rax)
+    pop(a, Rsi)
+    pop(a, Rdx)
+    callOwned(g, put, owned(g, [Rsi, Rdx], argsOf(mapT)))
+
 { The variable a place is in: `e` without its fields, indexes (and derefs, if
   `throughDeref`) and parentheses. }
 function placeRoot(e: Expr, throughDeref: Boolean): Expr
@@ -5467,6 +5495,9 @@ procedure eListLit(g: ref Em, x: ListLit, e: Expr)
         return
     if not isList(t) then
         unsupported(g, x.span, "a literal of {show(t)}")
+        return
+    if length(x.items) = 0 then
+        leaData(a, Rax, label: staticList(g, t))
         return
     for it in x.items do
         coerce(g, it, arg0(t))
@@ -6836,6 +6867,22 @@ function staticRecord(g: ref Em, t: Type, span: Span): String
         var bs: List[Byte] := []
         word(var bs, Immortal)
         word(var bs, g.a.dataLabels[desc])  { unique, so `data` doesn't share it; replaced }
+        let lbl := data(g.a, bs, align: 8)
+        dataAddr(g.a, lbl, offset: Desc, target: desc)
+        g.descs[k] := lbl
+    return g.descs[k]
+
+{ The one empty list of type `t`, in data, `Immortal`: as it is shared, whoever adds to it
+  gets a list of its own. }
+function staticList(g: ref Em, t: Type): String
+    let k := "static/{key(t)}"
+    if not (k in g.descs) then
+        let desc := listDesc(g, t)
+        var bs: List[Byte] := []
+        word(var bs, Immortal)
+        word(var bs, g.a.dataLabels[desc])  { unique, so `data` doesn't share it; replaced }
+        word(var bs, 0)
+        word(var bs, 0)
         let lbl := data(g.a, bs, align: 8)
         dataAddr(g.a, lbl, offset: Desc, target: desc)
         g.descs[k] := lbl
@@ -8661,7 +8708,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
             mov(a, Rdi, Rax)
             callRuntime(g, "rt_hash")
             drop(g, 1)
-        callRuntime(g, "rt_mix")
+        mix(a)
     else if sysU and n = "vacate" then
         expr(g, args[1])
         if g.bad then
@@ -9065,7 +9112,6 @@ procedure runtimeRoutine(g: ref Em, name: String)
         "rt_unique": rtUnique(g)
         "rt_eq": rtEq(g)
         "rt_hash": rtHash(g)
-        "rt_mix": rtMix(g)
         "rt_enum_name": rtEnumName(g)
         "rt_alloc": rtAlloc(g)
         "rt_memory": rtMemory(g)
@@ -9841,7 +9887,18 @@ procedure rtListResize(g: ref Em)
     cmp(a, R14, R12)
     jcc(a, "ge", label: big)
     mov(a, R14, R12)
-    label(a, big)  { r14 := max(2 * cap, length) }
+    label(a, big)  { r14 := max(2 * cap, length), up to the 16 bytes that blocks come in }
+    let words := newLabel(a, "z")
+    let rounded := newLabel(a, "z")
+    cmpImm(a, R15, value: 8)
+    jcc(a, "e", label: words)
+    addImm(a, R14, value: 3)  { at most 4 bytes each }
+    andImm(a, R14, value: -4)
+    jmp(a, rounded)
+    label(a, words)
+    incR(a, R14)
+    andImm(a, R14, value: -2)
+    label(a, rounded)
     mov(a, Rdi, R13)
     mov(a, Rsi, R14)
     imul(a, Rsi, R15)
@@ -10139,7 +10196,7 @@ procedure rtHash(g: ref Em)
     let block := newLabel(a, "h")
     testR(a, Rdi, Rdi)
     jcc(a, "ne", label: block)
-    { A nullable union's empty variant (`None`): `hash` mixes the result (`rt_mix`), which
+    { A nullable union's empty variant (`None`): `hash` mixes the result (`mix`), which
       makes it a hash like any other. }
     ret(a)
     label(a, block)
@@ -10201,37 +10258,201 @@ procedure rtHash(g: ref Em)
     ret(a)
     label(a, str)
     let fin := newLabel(a, "h")
-    load(a, Rcx, Rdi, disp: Len)
-    lea(a, Rsi, Rdi, disp: BytesAt)
+    { A string: eight bytes at a time, then the last eight, which in one of fewer begin in
+      the header, with the number of characters: equal strings have the same. }
+    load(a, Rdx, Rdi, disp: Len)
+    xorR(a, Rax, Rdx)
+    movImm(a, R11, value: GoldenRatio)
     let top := newLabel(a, "h")
     label(a, top)
-    testR(a, Rcx, Rcx)
-    jcc(a, "e", label: fin)
-    load8(a, Rdx, Rsi)
-    xorR(a, Rax, Rdx)
+    cmpImm(a, Rdx, value: 8)
+    jcc(a, "le", label: fin)
+    load(a, Rcx, Rdi, disp: BytesAt)
+    xorR(a, Rax, Rcx)
     imul(a, Rax, R11)
-    incR(a, Rsi)
-    decR(a, Rcx)
+    fold(a)
+    addImm(a, Rdi, value: 8)
+    addImm(a, Rdx, value: -8)
     jmp(a, top)
     label(a, fin)
+    add(a, Rdi, Rdx)
+    load(a, Rcx, Rdi, disp: BytesAt - 8)
+    xorR(a, Rax, Rcx)
+    imul(a, Rax, R11)
     ret(a)
 
-{ rax := rax with its bits mixed (the SplitMix64 finalizer), then made non-negative: a
-  hash whose low bits are all useful to a table. }
-procedure rtMix(g: ref Em)
-    let a := g.a
-    let shifts := [30, 27, 31]
-    { $BF58476D1CE4E5B9 and $94D049BB133111EB, as 64-bit words }
-    let factors := [-4658895280553007687, -7723592293110705685]
-    for i := 0 to 2 do
-        mov(a, Rcx, Rax)
-        shrImm(a, Rcx, n: shifts[i])
-        xorR(a, Rax, Rcx)
-        if i < 2 then
-            movImm(a, Rcx, value: factors[i])
-            imul(a, Rax, Rcx)
+{ rax := rax with its bits mixed, then made non-negative: a hash whose low bits are all
+  useful to a table. The high half is folded into the low one before and after a
+  multiplication by 2^64 divided by the golden ratio. Keys that differ in high bits
+  only, multiples of a power of two and pairs of small numbers packed in one spread as
+  well as numbers in a row do. Changes rcx. }
+procedure mix(a: ref Assembler)
+    fold(a)
+    movImm(a, Rcx, value: GoldenRatio)
+    imul(a, Rax, Rcx)
+    fold(a)
     shrImm(a, Rax, n: 1)
+
+{ rax := rax xor its high half. Changes rcx. }
+procedure fold(a: ref Assembler)
+    mov(a, Rcx, Rax)
+    shrImm(a, Rcx, n: 32)
+    xorR(a, Rax, Rcx)
+
+{ ------------------------------------------------------------------------- maps }
+
+{ Compiles the instance of System's `find(m, key)` or `slotOf(m, key, h)` for a key that is
+  a number, a character, an enum member or a String as a search in registers (#168): what
+  their Pasthon code, which checked builds run, gives. Whether it was one; emits nothing
+  if not. }
+function mapRoutine(g: ref Em, inst: Inst): Boolean
+    let n := inst.sym.name
+    if g.checked or inst.sym.unitName <> "System" or n <> "find" and n <> "slotOf" then
+        return false
+    let params := sig(g.env, inst.sym).params
+    if length(inst.targs) <> 2 or not isSysType(g.env, params[0].ty, "Map") then
+        return false
+    let k := inst.targs[0]
+    if k <> stringT() and not ordinal(g, k) then
+        return false
+    let a := g.a
+    label(a, g.labels[instKey(inst.sym, inst.targs, inst.giving)])
+    let mapT := subst(params[0].ty, zipSubst(sig(g.env, inst.sym).tparams, inst.targs))
+    let keys := Fields + 8 * fieldIndex(g, mapT, "keys")
+    load(a, R8, Rdi, disp: Fields + 8 * fieldIndex(g, mapT, "slots"))
+    if n = "find" then
+        let big := newLabel(a, "table")
+        load(a, R9, R8, disp: Count)
+        testR(a, R9, R9)
+        jcc(a, "ne", label: big)
+        keyScan(g, k, keys)
+        label(a, big)
+        if k = stringT() then
+            push(a, Rdi)
+            push(a, Rsi)
+            mov(a, Rdi, Rsi)
+            call(a, runtime(g, "rt_hash"))
+            pop(a, Rsi)
+            pop(a, Rdi)
+        else
+            mov(a, Rax, Rsi)
+        mix(a)
+    else
+        load(a, R9, R8, disp: Count)
+        mov(a, Rax, Rdx)
+    tableSearch(g, k, keys, entry: n = "find")
+    return true
+
+{ The search of `find` in a map without a table: returns the first entry whose key, of
+  type `k`, is rsi, or -1. `keys` is where the list of keys is in the map at rdi. }
+procedure keyScan(g: ref Em, k: Type, keys: Integer)
+    let a := g.a
+    let size := elemSize(g, k)
+    let top := newLabel(a, "key")
+    let next := newLabel(a, "key")
+    let none := newLabel(a, "none")
+    load(a, R10, Rdi, disp: keys)
+    load(a, R9, R10, disp: Count)
+    addImm(a, R10, value: Elems)  { the address of the next key }
+    xor32(a, Rax, Rax)
+    label(a, top)
+    cmp(a, Rax, R9)
+    jcc(a, "e", label: none)
+    loadElem(g, Rdx, R10, t: k)
+    if k = stringT() then
+        sameString(g, Rdx, no: next)
+    else
+        cmp(a, Rdx, Rsi)
+        jcc(a, "ne", label: next)
     ret(a)
+    label(a, next)
+    incR(a, Rax)
+    addImm(a, R10, value: size)
+    jmp(a, top)
+    label(a, none)
+    movImm(a, Rax, value: -1)
+    ret(a)
+
+{ The search in a table (`Map`): rdi is the map, rsi the key, of type `k`, rax its hash, r8
+  the list of slots and r9 its length. Returns the slot where it ends, or with `entry` the
+  entry that the slot refers to, -1 for a free one. }
+procedure tableSearch(g: ref Em, k: Type, keys: Integer, entry: Boolean)
+    let a := g.a
+    let top := newLabel(a, "slot")
+    let next := newLabel(a, "slot")
+    let free := newLabel(a, "free")
+    decR(a, R9)  { the mask }
+    mov(a, R10, Rax)
+    and32Imm(a, R10, value: $FFFFFFF)  { the tag: `TagMask` }
+    andR(a, Rax, R9)
+    load(a, Rdi, Rdi, disp: keys)
+    label(a, top)
+    loadIndexed(a, R11, R8, index: Rax, disp: Elems)
+    testR(a, R11, R11)
+    jcc(a, "e", label: free)
+    mov(a, Rcx, R11)
+    and32Imm(a, Rcx, value: $FFFFFFF)
+    cmp(a, Rcx, R10)
+    jcc(a, "ne", label: next)
+    shrImm(a, R11, n: 28)  { the entry's number plus 1: `TagBits` }
+    jcc(a, "e", label: next)  { `GoneSlot` }
+    mov(a, Rdx, R11)
+    scale(a, Rdx, size: elemSize(g, k))
+    add(a, Rdx, Rdi)
+    loadElem(g, Rdx, Rdx, disp: Elems - elemSize(g, k), t: k)
+    if k = stringT() then
+        sameString(g, Rdx, no: next)
+    else
+        cmp(a, Rdx, Rsi)
+        jcc(a, "ne", label: next)
+    if entry then
+        lea(a, Rax, R11, disp: -1)
+    ret(a)
+    label(a, next)
+    incR(a, Rax)
+    andR(a, Rax, R9)
+    jmp(a, top)
+    label(a, free)
+    if entry then
+        movImm(a, Rax, value: -1)
+    ret(a)
+
+{ Goes to `no` unless the strings at `x` and rsi are equal. Changes `x` and rcx.
+  Eight bytes are compared at a time, the last eight together; in a string of fewer, those
+  begin in the header, with the number of characters, which equal strings have in common. }
+procedure sameString(g: ref Em, x: Integer, no: String)
+    let a := g.a
+    let same := newLabel(a, "same")
+    let top := newLabel(a, "same")
+    let last := newLabel(a, "same")
+    let differ := newLabel(a, "differ")
+    cmp(a, x, Rsi)
+    jcc(a, "e", label: same)
+    load(a, Rcx, x, disp: Len)
+    cmpMem(a, Rcx, Rsi, disp: Len)
+    jcc(a, "ne", label: no)
+    push(a, Rsi)
+    push(a, Rdi)
+    label(a, top)
+    cmpImm(a, Rcx, value: 8)
+    jcc(a, "le", label: last)
+    load(a, Rdi, x, disp: BytesAt)
+    cmpMem(a, Rdi, Rsi, disp: BytesAt)
+    jcc(a, "ne", label: differ)
+    addImm(a, x, value: 8)
+    addImm(a, Rsi, value: 8)
+    addImm(a, Rcx, value: -8)
+    jmp(a, top)
+    label(a, last)
+    add(a, x, Rcx)
+    add(a, Rsi, Rcx)
+    load(a, Rdi, x, disp: BytesAt - 8)
+    cmpMem(a, Rdi, Rsi, disp: BytesAt - 8)
+    label(a, differ)
+    pop(a, Rdi)
+    pop(a, Rsi)
+    jcc(a, "ne", label: no)
+    label(a, same)
 
 { rax := the name of enum member rax, from the NUL-separated names at rsi. }
 procedure rtEnumName(g: ref Em)

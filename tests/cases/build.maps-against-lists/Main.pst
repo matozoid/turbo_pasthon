@@ -1,0 +1,102 @@
+program Main
+
+uses IO, Strings
+
+{ Maps of every kind of key the code generator searches for itself, and of some it doesn't,
+  against lists that do the same by looking through all entries (#168). }
+
+type
+    Point = record
+        x: Integer
+        y: Integer
+
+    Colour = (Red, Green, Blue, White)
+
+    Model[K: Hashable] = record
+        keys: List[K]
+        values: List[Integer]
+
+function place[K: Hashable](m: Model[K], key: K): Integer
+    for i := 0 to length(m.keys) - 1 do
+        if m.keys[i] = key then
+            return i
+    return -1
+
+{ The next of a row of numbers that look random. }
+function random(var seed: Integer, below: Integer): Integer
+    seed := (seed * 1103515245 + 12345) mod 2147483648
+    return (seed div 65536) mod below
+
+procedure check[K: Hashable](what: String, range: Integer, steps: Integer, key: function(Integer): K)
+    var seed := 1
+    var m: Map[K, Integer] := [:]
+    var model: Model[K] := Model(keys: [], values: [])
+    var kept := m
+    var keptModel := model
+    var total := 0
+    for step := 1 to steps do
+        let k := key(random(var seed, range))
+        let at := place(model, k)
+        let chance := random(var seed, 10)
+        { More is added than removed for a while, and then the other way around. }
+        let growing := (step div 300) mod 2 = 0
+        if chance < (if growing then 6 else 2) then
+            m[k] := step
+            if at >= 0 then
+                model.values[at] := step
+            else
+                add(var model.keys, k)
+                add(var model.values, step)
+        else if chance < 8 then
+            remove(var m, k)
+            if at >= 0 then
+                remove(var model.keys, at)
+                remove(var model.values, at)
+        else if chance = 8 and at >= 0 then
+            inc(var m[k])
+            inc(var model.values[at])
+        assert getOr(m, k, default: -1) = (if k in m then m[k] else -1)
+        let now := place(model, k)
+        assert (k in m) = (now >= 0)
+        if now >= 0 then
+            assert m[k] = model.values[now]
+        assert length(m) = length(model.keys)
+        if step mod 97 = 0 then
+            assert keys(m) = model.keys
+            assert values(m) = model.values
+            var n := 0
+            for e in entries(m) do
+                assert e.key = model.keys[n] and e.value = model.values[n]
+                inc(var n)
+            assert n = length(m)
+            assert keys(kept) = keptModel.keys and values(kept) = keptModel.values
+            var again: Map[K, Integer] := [:]
+            for i := length(model.keys) - 1 downto 0 do
+                again[model.keys[i]] := model.values[i]
+            assert again = m
+            kept := m
+            keptModel := model
+            total := total + length(m)
+    writeln("{what}: {length(m)} at the end, {total} in all")
+
+function maybe(i: Integer): Option[Integer]
+    return if i = 0 then None else Some(i)
+
+function maybeText(i: Integer): Option[String]
+    return if i = 0 then None else Some("{i}")
+
+check("Integer", 200, steps: 6000, key: i => i * 7)
+check("Integer, high bits", 200, steps: 6000, key: i => i shl 50)
+check("Integer, few", 10, steps: 3000, key: i => -i)
+check("Byte", 256, steps: 6000, key: i => Byte(i))
+check("Int16", 200, steps: 6000, key: i => Int16(i * 300 - 30000))
+check("Boolean", 2, steps: 1000, key: i => i = 1)
+check("Char", 200, steps: 6000, key: i => Char(i * 5 + 32))
+check("Colour", 4, steps: 1000, key: i => Colour(i))
+check("String", 200, steps: 6000, key: i => "{i}")
+check("String, long", 200, steps: 6000, key: i => "a key of the map, number {i}, and more")
+check("String, 0 to 20 bytes", 21, steps: 3000, key: i => repeated("x", i))
+check("Point", 200, steps: 6000, key: i => Point(x: i div 10, y: i mod 10))
+check("Option", 200, steps: 6000, key: maybe)
+check("Option of String", 200, steps: 6000, key: maybeText)
+check("List", 200, steps: 6000, key: i => [i, i + 1])

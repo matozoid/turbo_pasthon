@@ -541,47 +541,6 @@ straight into `Ast` by the generated code (actions as hooks), a cheaper first pa
 broken input, and a way for the compiler to keep one cache (#165 is how it can be done
 today, and shouldn't be).
 
-### #168 `Map` is 2.5 to 8 times slower than Nim's `Table`
-
-library · runtime · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
-
-A `Map[Integer, Integer]` of 64 entries (keys `i * 7`), measured as in #167, the empty
-loop being 11 for both (Nim: `-d:release`, `Table[int, int]`):
-
-| body | Pasthon | Nim |
-|---|---|---|
-| `getOr(m, k, 0)`, a key that is there | 204 | 81 (`getOrDefault`) |
-| `if get(m, k) is Some(v) then total := total + v` | 350 | |
-| `m[k] := i`, a key that is there | 202 | |
-| `get` and then `m[k] := v + 1` | 540 | 65 (`withValue`) |
-| `m[i] := i`, with a new map every 64 | 1158 | 201 |
-
-Where it goes:
-
-- In a lookup, `slotOf` is 54% of the time. Its loop keeps every value on the stack and
-  reads `m.slots`, `m.hashes` and `m.keys` through the map for each probe; it also retains
-  and releases `m.slots` for its `length` (#167).
-- `get` allocates its `Option` and frees it (`rt_new`, `rt_free`, `rt_release`): 146
-  instructions more than `getOr`.
-- Updating a value needs `get` and then `m[k] :=`, which hash and probe twice. Lindeboom's
-  `closure` does this for every configuration.
-- Inserting calls `add` twice and `resize` once, each growing its list by one element
-  (#155); a new map starts at 8 slots and rehashes at 6, 12, 24, ... entries, building
-  the new lists with `add`. Building small maps is 13% `add` and 14% `rt_list_resize`.
-
-Suggested, the simplest first:
-
-- `get` returning its `Option` without a heap block, if an `Option` of a value that
-  holds no references can be one; otherwise say in SPEC that `getOr` is the fast way.
-- One probe for a read and a write: `update(var m, key, default, f)` or `inc(var m[k])`
-  changing the value in place.
-- A capacity for a map that will be filled, as `mapOf(capacity: n)`, and `rehash`
-  resizing its lists once and storing into them.
-- `slotOf` with the lists in locals, borrowed for the loop.
-
-#138 investigates `Map` against Java's `HashMap`; this is what a program that uses it in
-its inner loop runs into now.
-
 ### #175 Resource records as values
 
 language · design · low priority · reported 2026-12-15, split from #174
@@ -1400,6 +1359,52 @@ Decided with the user, 2026-12-17, point by point:
   `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
   `test` and routine bodies keep theirs below. E0049 shrinks to those.
 Done 2026-12-18: `Name()` of a record without fields (E0309), `Color.Red` where its enum is known (E0604) and a lone field or an enum member's value without its name (E0512) are errors with a fix; `isSome`, `isNone`, `isOk`, `isErr` and `= None` get W0808, with a fix to `is`; a routine whose first parameter is `this: T` is called with the dot and the others of its unit plainly (W0809, with a fix; a misplaced `this` is E0052), for now only in units that declare such a routine, in std `Terminal`'s styles; and one simple statement may follow `then`, `else` and `do` on their line (E0049 for another), which the formatter keeps where it fits. What waits for a release is in #285, #286 and #287.
+
+### #168 `Map` is 2.5 to 8 times slower than Nim's `Table`
+
+library · runtime · speed · reported 2026-12-15, from porting Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+A `Map[Integer, Integer]` of 64 entries (keys `i * 7`), measured as in #167, the empty
+loop being 11 for both (Nim: `-d:release`, `Table[int, int]`):
+
+| body | Pasthon | Nim |
+|---|---|---|
+| `getOr(m, k, 0)`, a key that is there | 204 | 81 (`getOrDefault`) |
+| `if get(m, k) is Some(v) then total := total + v` | 350 | |
+| `m[k] := i`, a key that is there | 202 | |
+| `get` and then `m[k] := v + 1` | 540 | 65 (`withValue`) |
+| `m[i] := i`, with a new map every 64 | 1158 | 201 |
+
+Where it goes:
+
+- In a lookup, `slotOf` is 54% of the time. Its loop keeps every value on the stack and
+  reads `m.slots`, `m.hashes` and `m.keys` through the map for each probe; it also retains
+  and releases `m.slots` for its `length` (#167).
+- `get` allocates its `Option` and frees it (`rt_new`, `rt_free`, `rt_release`): 146
+  instructions more than `getOr`.
+- Updating a value needs `get` and then `m[k] :=`, which hash and probe twice. Lindeboom's
+  `closure` does this for every configuration.
+- Inserting calls `add` twice and `resize` once, each growing its list by one element
+  (#155); a new map starts at 8 slots and rehashes at 6, 12, 24, ... entries, building
+  the new lists with `add`. Building small maps is 13% `add` and 14% `rt_list_resize`.
+
+Suggested, the simplest first:
+
+- `get` returning its `Option` without a heap block, if an `Option` of a value that
+  holds no references can be one; otherwise say in SPEC that `getOr` is the fast way.
+- One probe for a read and a write: `update(var m, key, default, f)` or `inc(var m[k])`
+  changing the value in place.
+- A capacity for a map that will be filled, as `mapOf(capacity: n)`, and `rehash`
+  resizing its lists once and storing into them.
+- `slotOf` with the lists in locals, borrowed for the loop.
+
+#138 investigates `Map` against Java's `HashMap`; this is what a program that uses it in
+its inner loop runs into now.
+Done 2026-12-18: a lookup takes 8.7 ns instead of 24 (Nim 11), one with a `String` key 19 instead of 50 (Nim 21), and
+filling a map of 64 entries 45 instead of 80 an entry (Nim 22). The hashes are in the table's slots, maps of up to 4
+entries have no table, and release builds search for number and `String` keys in registers; an entry takes less memory
+at every size. Numbers and what didn't help are in docs/compiler-notes.md. A read and a write of one entry
+(`m[k] := getOr(m, k, 0) + 1`) still search twice; `inc(var m[k])` searches once, for a key that is there.
 
 ### #151 `isSome()` on a field retains and releases its value
 

@@ -15,6 +15,41 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   file by an Integer (start and end) instead of a record was +0.7% instructions: the
   file still needs a String hash, and the second map level costs more than it saves.
 
+- **`Map` in release builds** (#168, 2026-12-18), instructions and ns per operation, the
+  empty loop (18, 3.0) included for Pasthon, as Nim's (9, 1.2) is; C is a table of 16-byte
+  entries written by hand, at `-O1`:
+
+  | operation, 64 entries unless said | before | now | Nim | C |
+  |---|---|---|---|---|
+  | `getOr`, there | 197, 24 | 94, 8.7 | 83, 11 | 53, 4.5 |
+  | `getOr`, not there | 165, 18 | 95, 8-11 | 89, 10 | |
+  | `m[k] := i`, there | 197, 24 | 158, 17 | 83, 10 | 62, 5.0 |
+  | `getOr`, then `m[k] :=` | 377, 41 | 236, 25-29 | 66, 6.5 (`withValue`) | |
+  | filling a new map with 64 | 677, 80 | 423, 45 | 205, 22 | 223, 33 |
+  | filling a new map with 4 | 983, 125 | 434, 45 | 313, 31 | 163, 14 |
+  | `String` key, 1024 entries | 363, 50 | 135, 19 | 171, 21 | |
+  | filling with 1024 `String` keys | 665, 83 | 422, 66 | 545, 97 | |
+  | `getOr`, 1,000,000 entries | 260, 206 | 145, 96 | 110, 101 | |
+  | filling with 1,000,000 | 526, 259 | 358, 139 | 259, 191 | |
+
+  Bytes per entry of a `Map[Integer, Integer]`, before and now: maps of 1 entry 312 and
+  168, of 4 90 and 50, of 8 83 and 53, of 64 44 and 35, of 1000 41 and 33, of 100,000 73
+  and 41, of 1,000,000 41 and 37. The compiler building itself went from 9471 to 8122
+  million instructions.
+
+  What paid: 28 bits of the hash in the slot instead of a list of hashes (one cache miss
+  less, and growing a table moves slots without reading keys); no table up to 4 entries;
+  the search for number and `String` keys in registers (`mapRoutine`); one multiplication
+  in place of two in `hash`, measured against the old mix on 15 kinds of key (numbers in
+  a row, multiples, high bits only, packed pairs, `Real` bits: at most 3.8 probes at
+  3/4 full, the old one 2.6); strings hashed and compared 8 bytes at a time; one empty
+  list in data for every `[]`.
+  What didn't: no table up to 8 entries, as a record key then costs 65 ns instead of 40
+  at 8 entries (calls of `=`) and a `String` key more than with a table; the multiplier
+  $D6E8FEB86659FD93, which gave up to 28 probes for packed pairs.
+  Not changed: lookups with record keys of more than 4 entries, whose time is in `hash`
+  and `=`.
+
 ## Code generator
 
 - **Locals in callee-saved registers don't pay off** with the stack-based emitter: tried
