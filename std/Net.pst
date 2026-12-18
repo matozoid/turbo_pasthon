@@ -3,7 +3,7 @@ unit Net
 { TCP and UDP over IPv4 and IPv6, on libc's sockets: `lookup` finds the addresses of a
   host name, `connect` opens a TCP connection, `listen` and `accept` take them, `read` and
   `write` move bytes or text over one, and a `UdpSocket` sends and receives datagrams.
-  `NetConnection`, `Listener` and `UdpSocket` are resource records (SPEC §11.1): the socket
+  `Connection`, `Listener` and `UdpSocket` are resource records (SPEC §11.1): the socket
   is closed when the last reference goes away, or before with `close`.
 
   Timeouts are in milliseconds; `None` waits as long as it takes. A routine that runs out of
@@ -15,7 +15,7 @@ uses C, LibC, Strings, Clock
 type
     { An IPv4 or IPv6 address. Made by `lookup`, `ipv4` or `parseAddress`; written by
       `toString` as `127.0.0.1` or `::1`. }
-    export NetAddress = record
+    export Address = record
         { 4 or 16 bytes, in network order. }
         bytes: List[Byte]
         { The interface of an IPv6 link-local address, or 0. }
@@ -23,11 +23,11 @@ type
 
     { An address and a port. }
     export Endpoint = record
-        export address: NetAddress
+        export address: Address
         export port: Integer
 
     { A TCP connection. }
-    export NetConnection = record
+    export Connection = record
         fd: Integer
 
     { A TCP socket that takes connections. }
@@ -74,7 +74,7 @@ const
     TimedOut = "timed out"
     Closed = "the socket is closed"
 
-procedure destroy(var c: NetConnection)
+procedure destroy(var c: Connection)
     if c.fd >= 0 then
         _ := cClose(CInt(c.fd))
 
@@ -89,33 +89,33 @@ procedure destroy(var u: UdpSocket)
 { ------------------------------------------------------------------- addresses }
 
 { The IPv4 address `a.b.c.d`; each part 0 to 255. }
-export function ipv4(a, b, c, d: Integer): NetAddress
+export function ipv4(a, b, c, d: Integer): Address
     requires a >= 0 and a <= 255 and b >= 0 and b <= 255
     requires c >= 0 and c <= 255 and d >= 0 and d <= 255
-    return NetAddress(bytes: [Byte(a), Byte(b), Byte(c), Byte(d)], scope: 0)
+    return Address(bytes: [Byte(a), Byte(b), Byte(c), Byte(d)], scope: 0)
 
 { The address written as `text`: IPv4 dotted (`127.0.0.1`) or IPv6 (`::1`). An error for
   anything else, host names included (`lookup` finds those). }
-export unsafe function parseAddress(text: String): Result[NetAddress, String]
+export unsafe function parseAddress(text: String): Result[Address, String]
     let buf := cast[Ptr[Byte]](calloc(16, 1))
-    var result: Result[NetAddress, String] := Err("'{text}' is no IPv4 or IPv6 address")
+    var result: Result[Address, String] := Err("'{text}' is no IPv4 or IPv6 address")
     if inetPton(CInt(AfInet), toCString(text), cast[Pointer](buf)) = 1 then
-        result := Ok(NetAddress(bytes: copyBytes(buf, 4), scope: 0))
+        result := Ok(Address(bytes: copyBytes(buf, 4), scope: 0))
     else if inetPton(CInt(AfInet6), toCString(text), cast[Pointer](buf)) = 1 then
-        result := Ok(NetAddress(bytes: copyBytes(buf, 16), scope: 0))
+        result := Ok(Address(bytes: copyBytes(buf, 16), scope: 0))
     free(cast[Pointer](buf))
     return result
 
 { Whether `a` is an IPv6 address. }
-export function isIpv6(a: NetAddress): Boolean
+export function isIpv6(a: Address): Boolean
     return length(a.bytes) = 16
 
 { The address's bytes in network order: 4 for IPv4, 16 for IPv6. }
-export function bytes(a: NetAddress): List[Byte]
+export function toBytes(a: Address): List[Byte]
     return a.bytes
 
 { `a` written the usual way: `127.0.0.1`, `::1`, `fe80::1%2` (with its interface). }
-export unsafe function toString(a: NetAddress): String
+export unsafe function toString(a: Address): String
     let src := cast[Ptr[Byte]](malloc(16))
     for i := 0 to length(a.bytes) - 1 do
         deref(src + i) := a.bytes[i]
@@ -139,7 +139,7 @@ export function toString(e: Endpoint): String
 
 { The addresses of `host`, a name or an address, as the system finds them (`/etc/hosts`,
   DNS), IPv6 and IPv4, in the order to try them. }
-export unsafe function lookup(host: String): Result[List[NetAddress], String]
+export unsafe function lookup(host: String): Result[List[Address], String]
     var hints := AddrInfo(
         flags: 0,
         family: 0,
@@ -161,7 +161,7 @@ export unsafe function lookup(host: String): Result[List[NetAddress], String]
         if code = CInt(EaiSystem) then
             return Err("{host}: {lastError()}")
         return Err("{host}: {ofCString(gaiStrerror(code))}")
-    var found: List[NetAddress] := []
+    var found: List[Address] := []
     var p := results
     while not isNull(p) do
         let info := deref(p)
@@ -185,7 +185,7 @@ unsafe function copyBytes(p: Ptr[Byte], n: Integer): List[Byte]
 { Writes the socket address of `a` and `port` for a socket of `family` to `buf`, which
   has `AddressRoom` cleared bytes, and gives its length. An IPv4 address for an IPv6
   socket is written as `::ffff:a.b.c.d`. 0 if `a` is IPv6 and the socket IPv4. }
-unsafe function writeEndpoint(buf: Ptr[Byte], family: Integer, a: NetAddress, port: Integer): Integer
+unsafe function writeEndpoint(buf: Ptr[Byte], family: Integer, a: Address, port: Integer): Integer
     deref(buf) := Byte(family)
     deref(buf + 2) := Byte((port shr 8) and $FF)
     deref(buf + 3) := Byte(port and $FF)
@@ -212,16 +212,16 @@ unsafe function writeEndpoint(buf: Ptr[Byte], family: Integer, a: NetAddress, po
 unsafe function endpointAt(buf: Ptr[Byte]): Endpoint
     let port := Integer(deref(buf + 2)) * 256 + Integer(deref(buf + 3))
     if Integer(deref(buf)) = AfInet then
-        return Endpoint(address: NetAddress(bytes: copyBytes(buf + 4, 4), scope: 0), port: port)
+        return Endpoint(address: Address(bytes: copyBytes(buf + 4, 4), scope: 0), port: port)
     let bytes := copyBytes(buf + 8, 16)
     var mapped := bytes[10] = $FF and bytes[11] = $FF
     for i := 0 to 9 do
         if bytes[i] <> 0 then
             mapped := false
     if mapped then
-        return Endpoint(address: NetAddress(bytes: copyBytes(buf + 20, 4), scope: 0), port: port)
+        return Endpoint(address: Address(bytes: copyBytes(buf + 20, 4), scope: 0), port: port)
     let scope := Integer(deref(cast[Ptr[UInt32]](buf + 24)))
-    return Endpoint(address: NetAddress(bytes: bytes, scope: scope), port: port)
+    return Endpoint(address: Address(bytes: bytes, scope: scope), port: port)
 
 { The local or (with `peer`) remote end of socket `fd`. }
 unsafe function endOf(fd: Integer, peer: Boolean): Result[Endpoint, String]
@@ -295,7 +295,7 @@ unsafe function setOption(fd: CInt, level: CInt, option: CInt, value: Integer): 
 
 { A socket of `kind` bound to `a` and `port`: for a listener with `SO_REUSEADDR`, and an
   IPv6 one also takes IPv4 unless `a` is an IPv6 address other than `::`. }
-unsafe function boundSocket(a: NetAddress, port: Integer, kind: CInt): Result[CInt, String]
+unsafe function boundSocket(a: Address, port: Integer, kind: CInt): Result[CInt, String]
     _ := try checkPort(port)
     var family := AfInet
     if isIpv6(a) then
@@ -324,7 +324,7 @@ unsafe function familyOf(fd: CInt): Integer
     return AfInet
 
 { The address every interface has: `::` if this system has IPv6, else `0.0.0.0`. }
-unsafe function anyAddress(): NetAddress
+unsafe function anyAddress(): Address
     let probe := newSocket(AfInet6, SockDgram)
     if probe < 0 then
         return ipv4(0, 0, 0, 0)
@@ -335,10 +335,10 @@ unsafe function anyAddress(): NetAddress
 
 { Opens a TCP connection to `a` at `port`, waiting up to `timeout` milliseconds. }
 export function connect(
-    a: NetAddress,
+    a: Address,
     port: Integer,
     timeout: Option[Integer] := None,
-): Result[ref NetConnection, String]
+): Result[ref Connection, String]
     return connectBy(a, port, limit: deadline(timeout))
 
 { Opens a TCP connection to `host`, a name or an address, at `port`: to the first of its
@@ -347,7 +347,7 @@ export function connect(
     host: String,
     port: Integer,
     timeout: Option[Integer] := None,
-): Result[ref NetConnection, String]
+): Result[ref Connection, String]
     let limit := deadline(timeout)
     let addresses := try lookup(host)
     var message := ""
@@ -359,7 +359,7 @@ export function connect(
             break
     return Err(message)
 
-unsafe function connectBy(a: NetAddress, port: Integer, limit: Integer): Result[ref NetConnection, String]
+unsafe function connectBy(a: Address, port: Integer, limit: Integer): Result[ref Connection, String]
     _ := try checkPort(port)
     let where := toString(Endpoint(address: a, port: port))
     var family := AfInet
@@ -369,7 +369,7 @@ unsafe function connectBy(a: NetAddress, port: Integer, limit: Integer): Result[
     if fd < 0 then
         return Err("{where}: {lastError()}")
     { The connection owns `fd` from here: an error closes it. }
-    let c := new(NetConnection(fd: Integer(fd)))
+    let c := new(Connection(fd: Integer(fd)))
     let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
     let size := writeEndpoint(buf, family, a: a, port: port)
     var r := cConnect(fd, cast[Pointer](buf), CUInt(size))
@@ -406,7 +406,7 @@ export function listen(port: Integer, backlog: Integer := 128): Result[ref Liste
 { A TCP socket that takes connections on `port` of address `a` only: `ipv4(127, 0, 0, 1)`
   for this machine alone. }
 export unsafe function listen(
-    a: NetAddress,
+    a: Address,
     port: Integer,
     backlog: Integer := 128,
 ): Result[ref Listener, String]
@@ -420,7 +420,7 @@ export unsafe function listen(
 export unsafe function accept(
     l: ref Listener,
     timeout: Option[Integer] := None,
-): Result[ref NetConnection, String]
+): Result[ref Connection, String]
     if l.fd < 0 then
         return Err(Closed)
     let limit := deadline(timeout)
@@ -432,7 +432,7 @@ export unsafe function accept(
             flags: CInt(SockNonBlock + SockCloexec),
         )
         if fd >= 0 then
-            return Ok(new(NetConnection(fd: Integer(fd))))
+            return Ok(new(Connection(fd: Integer(fd))))
         let e := errno()
         if e = EAgain then
             let waited := waitFor(l.fd, events: PollIn, limit: limit)
@@ -483,12 +483,12 @@ unsafe function receiveFrom(
   takes for some, and gives their number: 0 when the other end has closed the
   connection. It reuses the block of `into`. With `write`, this makes a connection a
   stream of `Streams` (its `InStream` and `OutStream`). }
-export function read(c: ref NetConnection, var into: List[Byte], max: Integer): Result[Integer, String]
+export function read(c: ref Connection, var into: List[Byte], max: Integer): Result[Integer, String]
     return receiveInto(c, var into, max: max, limit: -1)
 
 { `read`, waiting up to `timeout` milliseconds for some bytes. }
 export function read(
-    c: ref NetConnection,
+    c: ref Connection,
     var into: List[Byte],
     max: Integer,
     timeout: Integer,
@@ -496,7 +496,7 @@ export function read(
     return receiveInto(c, var into, max: max, limit: deadline(Some(timeout)))
 
 unsafe function receiveInto(
-    c: ref NetConnection,
+    c: ref Connection,
     var into: List[Byte],
     max: Integer,
     limit: Integer,
@@ -517,7 +517,7 @@ unsafe function receiveInto(
 { `read` as text: invalid UTF-8 becomes U+FFFD, and so does a character that the
   bytes cut in two, so text with characters beyond ASCII is best read whole (`readAll`). }
 export unsafe function readText(
-    c: ref NetConnection,
+    c: ref Connection,
     max: Integer := DefaultMax,
     timeout: Option[Integer] := None,
 ): Result[String, String]
@@ -535,7 +535,7 @@ export unsafe function readText(
 
 { Everything `c` sends limit the other end closes the connection, as text (invalid
   UTF-8 becomes U+FFFD), all within `timeout` milliseconds. }
-export unsafe function readAll(c: ref NetConnection, timeout: Option[Integer] := None): Result[String, String]
+export unsafe function readAll(c: ref Connection, timeout: Option[Integer] := None): Result[String, String]
     let limit := deadline(timeout)
     var size := 4096
     var buf := cast[Ptr[Byte]](malloc(CSize(size)))
@@ -599,14 +599,14 @@ unsafe function bufferOf(data: List[Byte]): Ptr[Byte]
     return buf
 
 { Sends all of `data` over `c`, waiting as long as it takes: `Streams` wants it so. }
-export function write(c: ref NetConnection, data: List[Byte]): Result[Done, String]
+export function write(c: ref Connection, data: List[Byte]): Result[Done, String]
     return sendBytes(c, data, limit: -1)
 
 { Sends all of `data` over `c`, within `timeout` milliseconds. }
-export function write(c: ref NetConnection, data: List[Byte], timeout: Integer): Result[Done, String]
+export function write(c: ref Connection, data: List[Byte], timeout: Integer): Result[Done, String]
     return sendBytes(c, data, limit: deadline(Some(timeout)))
 
-unsafe function sendBytes(c: ref NetConnection, data: List[Byte], limit: Integer): Result[Done, String]
+unsafe function sendBytes(c: ref Connection, data: List[Byte], limit: Integer): Result[Done, String]
     let buf := bufferOf(data)
     let r := sendAll(c.fd, buf, n: length(data), limit: limit)
     free(cast[Pointer](buf))
@@ -615,7 +615,7 @@ unsafe function sendBytes(c: ref NetConnection, data: List[Byte], limit: Integer
 
 { Sends `text`, UTF-8, over `c`, within `timeout` milliseconds. }
 export unsafe function write(
-    c: ref NetConnection,
+    c: ref Connection,
     text: String,
     timeout: Option[Integer] := None,
 ): Result[Done, String]
@@ -629,7 +629,7 @@ export unsafe function write(
 
 { Tells the other end that nothing more will be sent: its reads come to the end, while
   this end can still read. }
-export function closeWrite(c: ref NetConnection): Result[Integer, String]
+export function closeWrite(c: ref Connection): Result[Integer, String]
     if c.fd < 0 then
         return Err(Closed)
     if shutdown(CInt(c.fd), how: ShutWr) <> 0 then
@@ -640,11 +640,11 @@ export function closeWrite(c: ref NetConnection): Result[Integer, String]
 
 { A UDP socket on `port` of every interface, IPv4 and IPv6 where the system has it. Port
   0 lets the system choose: `localPort` tells which. }
-export function udp(port: Integer := 0): Result[ref UdpSocket, String]
-    return udp(anyAddress(), port)
+export function openUdp(port: Integer := 0): Result[ref UdpSocket, String]
+    return openUdp(anyAddress(), port)
 
 { A UDP socket on `port` of address `a` only. }
-export function udp(a: NetAddress, port: Integer := 0): Result[ref UdpSocket, String]
+export function openUdp(a: Address, port: Integer := 0): Result[ref UdpSocket, String]
     let fd := try boundSocket(a, port, kind: SockDgram)
     return Ok(new(UdpSocket(fd: Integer(fd), family: familyOf(fd))))
 
@@ -690,7 +690,7 @@ unsafe function sendTo(
 export unsafe function send(
     u: ref UdpSocket,
     data: List[Byte],
-    a: NetAddress,
+    a: Address,
     port: Integer,
 ): Result[Integer, String]
     let buf := bufferOf(data)
@@ -702,7 +702,7 @@ export unsafe function send(
 export unsafe function send(
     u: ref UdpSocket,
     text: String,
-    a: NetAddress,
+    a: Address,
     port: Integer,
 ): Result[Integer, String]
     let p := cast[Ptr[Byte]](toCString(text))
@@ -740,7 +740,7 @@ unsafe function closeFd(var fd: Integer): Result[Integer, String]
     return Ok(0)
 
 { Closes the connection now, instead of when the last reference goes away. }
-export function close(c: ref NetConnection): Result[Integer, String]
+export function close(c: ref Connection): Result[Integer, String]
     return closeFd(var c.fd)
 
 export function close(l: ref Listener): Result[Integer, String]
@@ -751,7 +751,7 @@ export function close(u: ref UdpSocket): Result[Integer, String]
 
 { The socket's file descriptor, to wait on with others; -1 once it is closed. Reading,
   writing or closing it other than through this unit breaks the socket. }
-export function fd(c: ref NetConnection): Integer
+export function fd(c: ref Connection): Integer
     return c.fd
 
 export function fd(l: ref Listener): Integer
@@ -761,11 +761,11 @@ export function fd(u: ref UdpSocket): Integer
     return u.fd
 
 { This end of the connection. }
-export function local(c: ref NetConnection): Result[Endpoint, String]
+export function local(c: ref Connection): Result[Endpoint, String]
     return endOf(c.fd, peer: false)
 
 { The other end of the connection. }
-export function peer(c: ref NetConnection): Result[Endpoint, String]
+export function peer(c: ref Connection): Result[Endpoint, String]
     return endOf(c.fd, peer: true)
 
 { The port that `l` takes connections on. }
@@ -782,13 +782,13 @@ export function localPort(u: ref UdpSocket): Integer
 
 { ------------------------------------------------------------------------ tests }
 
-function localhost(): NetAddress
+function localhost(): Address
     return ipv4(127, 0, 0, 1)
 
 test "addresses"
     assert toString(localhost()) = "127.0.0.1"
     assert parseAddress("127.0.0.1") = Ok(localhost())
-    assert bytes(parseAddress("10.1.2.3").value()) = [10, 1, 2, 3]
+    assert toBytes(parseAddress("10.1.2.3").value()) = [10, 1, 2, 3]
     let six := parseAddress("::1").value()
     assert isIpv6(six) and not isIpv6(localhost())
     assert toString(six) = "::1"
@@ -871,8 +871,8 @@ test "TCP over IPv6 loopback, where there is one"
         assert readText(s, timeout: Some(2000)).value() = "six"
 
 test "UDP over loopback"
-    let a := udp(localhost()).value()
-    let b := udp(localhost()).value()
+    let a := openUdp(localhost()).value()
+    let b := openUdp(localhost()).value()
     assert localPort(a) > 0 and localPort(a) <> localPort(b)
     assert receive(a, timeout: Some(0)) = Err(TimedOut)
     assert send(b, "ping", localhost(), localPort(a)).value() = 4
@@ -882,14 +882,14 @@ test "UDP over loopback"
     assert send(a, [9, 8, 7], d.sender.address, d.sender.port).value() = 3
     assert receive(b, max: 2, timeout: Some(2000)).value().data = [9, 8]
     assert send(a, "x", parseAddress("::1").value(), localPort(b)) is Err(_)
-    let any := udp().value()
+    let any := openUdp().value()
     assert send(b, "all", localhost(), localPort(any)) is Ok(_)
     assert receive(any, timeout: Some(2000)).value().sender.address = localhost()
 
 test "more addresses"
     assert ipv4(0, 0, 0, 0) = parseAddress("0.0.0.0").value()
     assert toString(ipv4(255, 255, 255, 255)) = "255.255.255.255"
-    assert bytes(parseAddress("::").value()) = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert toBytes(parseAddress("::").value()) = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     assert toString(parseAddress("::ffff:1.2.3.4").value()) = "::ffff:1.2.3.4"
     assert isIpv6(parseAddress("::ffff:1.2.3.4").value())
     assert parseAddress("") is Err(_)
@@ -914,9 +914,9 @@ test "listening errors"
     assert listen(ipv4(192, 0, 2, 1), 0) is Err(_)
     assert listen(localhost(), 70000) = Err("port 70000 is out of range")
     assert listen(localhost(), -1) is Err(_)
-    let u := udp(localhost()).value()
-    assert udp(localhost(), localPort(u)) is Err(_)
-    assert udp(ipv4(192, 0, 2, 1)) is Err(_)
+    let u := openUdp(localhost()).value()
+    assert openUdp(localhost(), localPort(u)) is Err(_)
+    assert openUdp(ipv4(192, 0, 2, 1)) is Err(_)
 
 test "connection errors"
     let l := listen(localhost(), 0).value()
@@ -955,7 +955,7 @@ test "using closed sockets"
     assert close(l) = Err(Closed)
     assert accept(l) = Err(Closed)
     assert localPort(l) = 0
-    let u := udp(localhost()).value()
+    let u := openUdp(localhost()).value()
     let port := localPort(u)
     assert close(u) = Ok(0)
     assert close(u) = Err(Closed)
@@ -975,7 +975,7 @@ test "timeouts"
     assert write(s, "partial") is Ok(_)
     { Data came, but the connection didn't end in time. }
     assert readAll(c, timeout: Some(100)) = Err(TimedOut)
-    let u := udp(localhost()).value()
+    let u := openUdp(localhost()).value()
     assert receive(u, timeout: Some(50)) = Err(TimedOut)
 
 test "text and bytes"
@@ -997,8 +997,8 @@ test "text and bytes"
     assert readAll(c, timeout: Some(5000)).value() = big
 
 test "UDP edge cases"
-    let a := udp(localhost()).value()
-    let b := udp(localhost()).value()
+    let a := openUdp(localhost()).value()
+    let b := openUdp(localhost()).value()
     assert send(b, "", localhost(), localPort(a)) = Ok(0)
     let empty := receive(a, timeout: Some(2000)).value()
     assert length(empty.data) = 0 and empty.sender.port = localPort(b)

@@ -1,21 +1,21 @@
 unit JsonCodec
 
 { JSON for the codecs `tools/Reflect` generates (SPEC §14, `Reflect`): a pull reader,
-  `JsonDecoder`, that the generated `decodeT` reads values from straight into records,
-  and a writer, `JsonEncoder`. A record is an object, a list an array, `None` is `null`
+  `Decoder`, that the generated `decodeT` reads values from straight into records,
+  and a writer, `Encoder`. A record is an object, a list an array, `None` is `null`
   (a missing field is `None` too), an enum member its name as a string, a union's
   variant an object with one field, its name. `jsonKey(field, key)` in `reflection()`
   gives a field another key:
 
-      Json.decode(text, with: decodeOrder[ref JsonDecoder])
-      JsonCodec.encode(order, with: encodeOrder[ref JsonEncoder])
+      JsonCodec.decode(text, with: decodeOrder[ref JsonCodec.Decoder])
+      JsonCodec.encode(order, with: encodeOrder[ref JsonCodec.Encoder])
 
   Errors give the byte offset. }
 
 uses Strings, Json, Reflect
 
 type
-    export JsonDecoder = record
+    export Decoder = record
         bs: List[Byte]
         pos: Integer
         { per object or array entered: whether its first member is still to come }
@@ -23,7 +23,7 @@ type
         skipUnknown: Boolean
         depth: Integer
 
-    export JsonEncoder = record
+    export Encoder = record
         parts: List[String]
         { per array or object: how many members it has so far }
         counts: List[Integer]
@@ -36,17 +36,17 @@ const
 export procedure jsonKey[R, F](field: function(R): F, key: String)
     pass
 
-{ Reads the JSON `text` with the decoder `with` (`decodeOrder[ref JsonDecoder]`). A key
-  the record hasn't is an error, as a typo in a configuration should be; with
+{ Reads the JSON `text` with the decoder `with` (`decodeOrder[ref JsonCodec.Decoder]`). A
+  key the record hasn't is an error, as a typo in a configuration should be; with
   `skipUnknown`, as a web API's answers need, it is skipped. A top-level array is read
-  with `(d) => decodeList(d, decodeOrder[ref JsonDecoder])`. }
+  with `(d) => decodeList(d, decodeOrder[ref JsonCodec.Decoder])`. }
 export function decode[T](
     text: String,
-    with: function(ref JsonDecoder): Result[T, String],
+    with: function(ref Decoder): Result[T, String],
     skipUnknown: Boolean := false,
 ): Result[T, String]
-    let d := new(JsonDecoder(
-        bs: bytes(text),
+    let d := new(Decoder(
+        bs: toBytes(text),
         pos: 0,
         firsts: [],
         skipUnknown: skipUnknown,
@@ -58,15 +58,15 @@ export function decode[T](
         return Err(failure(d, "text after the value"))
     return Ok(x)
 
-{ `x` as JSON text on one line, written by `with` (`encodeOrder[ref JsonEncoder]`). }
-export function encode[T](x: T, with: procedure(ref JsonEncoder, T)): String
-    let e := new(JsonEncoder(parts: [], counts: []))
+{ `x` as JSON text on one line, written by `with` (`encodeOrder[ref JsonCodec.Encoder]`). }
+export function encode[T](x: T, with: procedure(ref Encoder, T)): String
+    let e := new(Encoder(parts: [], counts: []))
     with(e, x)
     return join(e.parts)
 
 { ------------------------------------------------------------------ the reader }
 
-procedure space(d: ref JsonDecoder)
+procedure space(d: ref Decoder)
     while d.pos < length(d.bs) do
         let b := Integer(d.bs[d.pos])
         if b <> 32 and b <> 9 and b <> 10 and b <> 13 then
@@ -74,19 +74,19 @@ procedure space(d: ref JsonDecoder)
         d.pos := d.pos + 1
 
 { The next byte after spaces, or -1 at the end. }
-function peek(d: ref JsonDecoder): Integer
+function peek(d: ref Decoder): Integer
     space(d)
     return if d.pos < length(d.bs) then Integer(d.bs[d.pos]) else -1
 
-function expect(d: ref JsonDecoder, c: Char): Result[Integer, String]
+function expect(d: ref Decoder, c: Char): Result[Integer, String]
     if peek(d) <> Integer(c) then
         return Err(failure(d, "expected '{c}'"))
     d.pos := d.pos + 1
     return Ok(0)
 
 { Reads `word` (`true`, `false`, `null`). }
-function literal(d: ref JsonDecoder, word: String): Boolean
-    let w := bytes(word)
+function literal(d: ref Decoder, word: String): Boolean
+    let w := toBytes(word)
     if d.pos + length(w) > length(d.bs) then
         return false
     for k := 0 to length(w) - 1 do
@@ -95,7 +95,7 @@ function literal(d: ref JsonDecoder, word: String): Boolean
     d.pos := d.pos + length(w)
     return true
 
-export function failure(d: ref JsonDecoder, message: String): String
+export function failure(d: ref Decoder, message: String): String
     return "{message} at offset {d.pos}"
 
 function hexValue(b: Integer): Integer
@@ -108,7 +108,7 @@ function hexValue(b: Integer): Integer
     return -1
 
 { Four hex digits after `\u`. }
-function hex4(d: ref JsonDecoder): Result[Integer, String]
+function hex4(d: ref Decoder): Result[Integer, String]
     var n := 0
     for k := 0 to 3 do
         let v := if d.pos < length(d.bs) then hexValue(Integer(d.bs[d.pos])) else -1
@@ -118,7 +118,7 @@ function hex4(d: ref JsonDecoder): Result[Integer, String]
         d.pos := d.pos + 1
     return Ok(n)
 
-export function readString(d: ref JsonDecoder): Result[String, String]
+export function readString(d: ref Decoder): Result[String, String]
     _ := try expect(d, c: '"')
     var out: List[Byte] := []
     while true do
@@ -161,14 +161,14 @@ export function readString(d: ref JsonDecoder): Result[String, String]
                     c := $10000 + (c - $D800) * $400 + (low - $DC00)
                 else if c >= $DC00 and c < $E000 then
                     return Err(failure(d, "a lone surrogate"))
-                for x in bytes(toString(Char(c))) do
+                for x in toBytes(toString(Char(c))) do
                     add(var out, x)
             else:
                 return Err(failure(d, "an unknown escape '\\{e}'"))
     return Ok(ofBytes(out))
 
 { The text of the number here. }
-function number(d: ref JsonDecoder): Result[String, String]
+function number(d: ref Decoder): Result[String, String]
     space(d)
     let start := d.pos
     while d.pos < length(d.bs) do
@@ -181,7 +181,7 @@ function number(d: ref JsonDecoder): Result[String, String]
     let text := for k := start to d.pos - 1 do d.bs[k]
     return Ok(ofBytes(text))
 
-export function readInteger(d: ref JsonDecoder): Result[Integer, String]
+export function readInteger(d: ref Decoder): Result[Integer, String]
     let at := d.pos
     let text := try number(d)
     case parseInteger(text) of
@@ -191,7 +191,7 @@ export function readInteger(d: ref JsonDecoder): Result[Integer, String]
             d.pos := at
             return Err(failure(d, "expected an integer, found '{text}'"))
 
-export function readReal(d: ref JsonDecoder): Result[Real, String]
+export function readReal(d: ref Decoder): Result[Real, String]
     let at := d.pos
     let text := try number(d)
     case parseReal(text) of
@@ -201,7 +201,7 @@ export function readReal(d: ref JsonDecoder): Result[Real, String]
             d.pos := at
             return Err(failure(d, "expected a number, found '{text}'"))
 
-export function readBoolean(d: ref JsonDecoder): Result[Boolean, String]
+export function readBoolean(d: ref Decoder): Result[Boolean, String]
     space(d)
     if literal(d, "true") then
         return Ok(true)
@@ -209,16 +209,16 @@ export function readBoolean(d: ref JsonDecoder): Result[Boolean, String]
         return Ok(false)
     return Err(failure(d, "expected true or false"))
 
-export function isNull(d: ref JsonDecoder): Boolean
+export function isNull(d: ref Decoder): Boolean
     return peek(d) = Integer('n')
 
-export function readNull(d: ref JsonDecoder): Result[Integer, String]
+export function readNull(d: ref Decoder): Result[Integer, String]
     space(d)
     if literal(d, "null") then
         return Ok(0)
     return Err(failure(d, "expected null"))
 
-function enter(d: ref JsonDecoder, open: Char): Result[Integer, String]
+function enter(d: ref Decoder, open: Char): Result[Integer, String]
     if d.depth >= MaxDepth then
         return Err(failure(d, "nested more than {MaxDepth} deep"))
     _ := try expect(d, c: open)
@@ -228,7 +228,7 @@ function enter(d: ref JsonDecoder, open: Char): Result[Integer, String]
 
 { Whether the container ends here (`close`); if not, reads the `,` before a member
   that isn't the first. }
-function more(d: ref JsonDecoder, close: Char): Result[Boolean, String]
+function more(d: ref Decoder, close: Char): Result[Boolean, String]
     let n := length(d.firsts) - 1
     if peek(d) = Integer(close) then
         d.pos := d.pos + 1
@@ -240,23 +240,23 @@ function more(d: ref JsonDecoder, close: Char): Result[Boolean, String]
     d.firsts[n] := false
     return Ok(true)
 
-export function beginRecord(d: ref JsonDecoder, name: String): Result[Integer, String]
+export function beginRecord(d: ref Decoder, name: String): Result[Integer, String]
     return enter(d, open: '{')
 
-export function nextField(d: ref JsonDecoder): Result[Option[String], String]
+export function nextField(d: ref Decoder): Result[Option[String], String]
     if not (try more(d, close: '}')) then
         return Ok(None)
     let key := try readString(d)
     _ := try expect(d, c: ':')
     return Ok(Some(key))
 
-export function beginList(d: ref JsonDecoder): Result[Integer, String]
+export function beginList(d: ref Decoder): Result[Integer, String]
     return enter(d, open: '[')
 
-export function nextItem(d: ref JsonDecoder): Result[Boolean, String]
+export function nextItem(d: ref Decoder): Result[Boolean, String]
     return more(d, close: ']')
 
-export function skip(d: ref JsonDecoder): Result[Integer, String]
+export function skip(d: ref Decoder): Result[Integer, String]
     case peek(d) of
         34:
             _ := try readString(d)
@@ -276,76 +276,76 @@ export function skip(d: ref JsonDecoder): Result[Integer, String]
             _ := try number(d)
     return Ok(0)
 
-export function unknownField(d: ref JsonDecoder, key: String): Result[Integer, String]
+export function unknownField(d: ref Decoder, key: String): Result[Integer, String]
     if d.skipUnknown then
         return skip(d)
     return Err(failure(d, "no field '{key}' in this record"))
 
-export function fieldKey(d: ref JsonDecoder, name: String, tags: List[ReflectTag]): String
+export function fieldKey(d: ref Decoder, name: String, tags: List[Tag]): String
     return keyFor("json", name: name, tags: tags)
 
-export function repeatsLists(d: ref JsonDecoder): Boolean
+export function repeatsLists(d: ref Decoder): Boolean
     return false
 
 { ------------------------------------------------------------------ the writer }
 
 { Before a value: the `,` that separates it from the one before, in an array. }
-procedure item(e: ref JsonEncoder)
+procedure item(e: ref Encoder)
     let n := length(e.counts) - 1
     if n >= 0 and e.counts[n] >= 0 then
         if e.counts[n] > 0 then
             add(var e.parts, ",")
         e.counts[n] := e.counts[n] + 1
 
-export procedure writeString(e: ref JsonEncoder, s: String)
+export procedure writeString(e: ref Encoder, s: String)
     item(e)
     add(var e.parts, quote(s))
 
-export procedure writeInteger(e: ref JsonEncoder, i: Integer)
+export procedure writeInteger(e: ref Encoder, i: Integer)
     item(e)
     add(var e.parts, "{i}")
 
 { JSON has no infinities and no NaN: they are written as `null`. }
-export procedure writeReal(e: ref JsonEncoder, r: Real)
+export procedure writeReal(e: ref Encoder, r: Real)
     item(e)
     add(var e.parts, if r = r and r - r = 0.0 then "{r}" else "null")
 
-export procedure writeBoolean(e: ref JsonEncoder, b: Boolean)
+export procedure writeBoolean(e: ref Encoder, b: Boolean)
     item(e)
     add(var e.parts, "{b}")
 
-export procedure writeNull(e: ref JsonEncoder)
+export procedure writeNull(e: ref Encoder)
     item(e)
     add(var e.parts, "null")
 
 { An object counts its fields as minus one more each, so that `item` leaves its values
   alone: `beginField` writes the `,`. }
-export procedure beginRecord(e: ref JsonEncoder, name: String)
+export procedure beginRecord(e: ref Encoder, name: String)
     item(e)
     add(var e.parts, "\{")
     add(var e.counts, -1)
 
-export procedure beginField(e: ref JsonEncoder, name: String, tags: List[ReflectTag])
+export procedure beginField(e: ref Encoder, name: String, tags: List[Tag])
     let n := length(e.counts) - 1
     if e.counts[n] < -1 then
         add(var e.parts, ",")
     e.counts[n] := e.counts[n] - 1
     add(var e.parts, "{quote(keyFor("json", name: name, tags: tags))}:")
 
-export procedure endRecord(e: ref JsonEncoder)
+export procedure endRecord(e: ref Encoder)
     removeLast(var e.counts)
     add(var e.parts, "}")
 
-export procedure beginList(e: ref JsonEncoder)
+export procedure beginList(e: ref Encoder)
     item(e)
     add(var e.parts, "[")
     add(var e.counts, 0)
 
-export procedure endList(e: ref JsonEncoder)
+export procedure endList(e: ref Encoder)
     removeLast(var e.counts)
     add(var e.parts, "]")
 
-function optionalIntegers(d: ref JsonDecoder): Result[Option[List[Integer]], String]
+function optionalIntegers(d: ref Decoder): Result[Option[List[Integer]], String]
     return decodeOption(d, item: (y) => decodeList(y, item: (z) => readInteger(z)))
 
 test "reading JSON into values"

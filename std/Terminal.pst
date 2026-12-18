@@ -2,19 +2,19 @@ unit Terminal
 
 { The terminal: whether a stream is one, its size, styled text, cursor movement, and raw
   input, key by key. Styled text and escape sequences are strings for the program to
-  write; `styled` gives plain text when the stream isn't a terminal or `NO_COLOR` is set.
-  What the system does (the terminal's size, raw mode, reading bytes) is in
-  `TerminalSystem`, which has a file per platform: on POSIX libc's terminal calls, on
-  Windows the console's (#34). }
+  write; `applyStyle` with a stream gives plain text when that isn't a terminal or
+  `NO_COLOR` is set. What the system does (the terminal's size, raw mode, reading bytes)
+  is in `TerminalSystem`, which has a file per platform: on POSIX libc's terminal calls,
+  on Windows the console's (#34). }
 
 uses Strings, Files, Env, Processes, Paths, Sources, TerminalSystem
 
 type
     { Standard input, output and error: file descriptors 0, 1 and 2. }
-    export TerminalStream = (Input, Output, Error)
+    export Stream = (Input, Output, Error)
 
     { The size of a terminal in character cells. }
-    export TerminalSize = record
+    export Size = record
         export columns: Integer
         export rows: Integer
 
@@ -26,21 +26,21 @@ type
 
     { A text or background color: the terminal's own, a `BasicColor`, one of the 256 of
       the palette, or 24-bit RGB. Made with `defaultColor`, `basic`, `indexed` and `rgb`. }
-    export TerminalColor = record
+    export Color = record
         { 0 the terminal's own, 1 basic, 2 indexed, 3 RGB. }
         kind: Integer
         { The color's number, or $RRGGBB. }
         value: Integer
 
-    export TerminalAttribute = (Bold, Dim, Italic, Underline)
+    export Attribute = (Bold, Dim, Italic, Underline)
 
     { How text looks. `style()` is plain; `bold`, `dim`, `italic`, `underline`,
       `foreground` and `background` each give a style with one more thing:
       `style().bold().foreground(BasicColor.Red)`. }
-    export TerminalStyle = record
-        attributes: BitSet[TerminalAttribute]
-        fore: TerminalColor
-        back: TerminalColor
+    export Style = record
+        attributes: BitSet[Attribute]
+        fore: Color
+        back: Color
 
     { Keys that `readKey` gives. A printable character, Ctrl with a letter (or `@`, `[`,
       `\`, `]`, `^`, `_`) as the lower-case letter, a key without a character, a function
@@ -68,14 +68,14 @@ type
     export PageDown = record
     export Insert = record
     export Delete = record
-    export TerminalKey = (
+    export Key = (
         Character | Control | FunctionKey | Unknown | Enter | Escape | Backspace | Tab | ArrowUp | ArrowDown | ArrowLeft
         | ArrowRight | Home | End | PageUp | PageDown | Insert | Delete
     )
 
     { A key decoded from the start of some bytes, and how many of them it took. }
     Decoded = record
-        key: TerminalKey
+        key: Key
         used: Integer
 
     { Standard input in raw mode: keys come one at a time, without echo, and Ctrl-C and
@@ -95,22 +95,22 @@ const
 { ----------------------------------------------------------------- the terminal }
 
 { Whether `s` is a terminal. }
-export function isTerminal(s: TerminalStream): Boolean
+export function isTerminal(s: Stream): Boolean
     return TerminalSystem.isTerminal(Integer(s))
 
 { The size of the terminal `s` is, else from the environment variables `COLUMNS` and
   `LINES`. `None` if neither says. }
-export unsafe function size(s: TerminalStream := TerminalStream.Output): Option[TerminalSize]
+export unsafe function size(s: Stream := Stream.Output): Option[Size]
     if terminalSize(Integer(s)) is Some(t) then
-        return Some(TerminalSize(columns: t.columns, rows: t.rows))
+        return Some(Size(columns: t.columns, rows: t.rows))
     return sizeFrom(env("COLUMNS"), rows: env("LINES"))
 
 { The size that the values of `COLUMNS` and `LINES` give: both positive whole numbers. }
-function sizeFrom(columns: Option[String], rows: Option[String]): Option[TerminalSize]
+function sizeFrom(columns: Option[String], rows: Option[String]): Option[Size]
     let c := positive(columns)
     let r := positive(rows)
     if c > 0 and r > 0 then
-        return Some(TerminalSize(columns: c, rows: r))
+        return Some(Size(columns: c, rows: r))
     return None
 
 { The positive whole number in `text`, or 0. }
@@ -119,10 +119,10 @@ function positive(text: Option[String]): Integer
         return n
     return 0
 
-{ Whether `styled` gives escape sequences for `s`: it is a terminal, `NO_COLOR` is unset
-  or empty (no-color.org), `TERM` isn't `dumb`, and the terminal shows them (a Windows
-  console once they are turned on, which this does). }
-export function colorEnabled(s: TerminalStream := TerminalStream.Output): Boolean
+{ Whether `applyStyle` with stream `s` gives escape sequences: it is a terminal,
+  `NO_COLOR` is unset or empty (no-color.org), `TERM` isn't `dumb`, and the terminal shows
+  them (a Windows console once they are turned on, which this does). }
+export function colorEnabled(s: Stream := Stream.Output): Boolean
     if not colorWanted(isTerminal(s), noColor: env("NO_COLOR"), term: env("TERM")) then
         return false
     return enableSequences(Integer(s))
@@ -133,61 +133,61 @@ function colorWanted(terminal: Boolean, noColor: Option[String], term: Option[St
 { ----------------------------------------------------------------------- styles }
 
 { The terminal's own color. }
-export function defaultColor(): TerminalColor
-    return TerminalColor(kind: 0, value: 0)
+export function defaultColor(): Color
+    return Color(kind: 0, value: 0)
 
-export function basic(c: BasicColor): TerminalColor
-    return TerminalColor(kind: 1, value: Integer(c))
+export function basic(c: BasicColor): Color
+    return Color(kind: 1, value: Integer(c))
 
 { Color `n` of the 256-color palette: 0 to 15 the basic ones, 16 to 231 a 6×6×6 cube,
   232 to 255 grays. }
-export function indexed(n: Integer): TerminalColor
+export function indexed(n: Integer): Color
     assert n >= 0 and n <= 255, "no color {n}: 0 to 255"
-    return TerminalColor(kind: 2, value: n)
+    return Color(kind: 2, value: n)
 
 { A 24-bit color; each part 0 to 255. }
-export function rgb(red, green, blue: Integer): TerminalColor
+export function rgb(red, green, blue: Integer): Color
     assert red >= 0 and red <= 255 and green >= 0 and green <= 255 and blue >= 0 and blue <= 255, "no color {red}, {green}, {blue}: each part 0 to 255"
-    return TerminalColor(kind: 3, value: (red shl 16) or (green shl 8) or blue)
+    return Color(kind: 3, value: (red shl 16) or (green shl 8) or blue)
 
 { Plain text, in the terminal's own colors. }
-export function style(): TerminalStyle
-    return TerminalStyle(attributes: [], fore: defaultColor(), back: defaultColor())
+export function style(): Style
+    return Style(attributes: [], fore: defaultColor(), back: defaultColor())
 
-function with(s: TerminalStyle, a: TerminalAttribute): TerminalStyle
+function with(s: Style, a: Attribute): Style
     s.attributes := s.attributes + [a]
     return s
 
-export function bold(this: TerminalStyle): TerminalStyle
-    return with(this, TerminalAttribute.Bold)
+export function bold(this: Style): Style
+    return with(this, Attribute.Bold)
 
-export function dim(this: TerminalStyle): TerminalStyle
-    return with(this, TerminalAttribute.Dim)
+export function dim(this: Style): Style
+    return with(this, Attribute.Dim)
 
-export function italic(this: TerminalStyle): TerminalStyle
-    return with(this, TerminalAttribute.Italic)
+export function italic(this: Style): Style
+    return with(this, Attribute.Italic)
 
-export function underline(this: TerminalStyle): TerminalStyle
-    return with(this, TerminalAttribute.Underline)
+export function underline(this: Style): Style
+    return with(this, Attribute.Underline)
 
 { `this` with text color `c`. }
-export function foreground(this: TerminalStyle, c: TerminalColor): TerminalStyle
+export function foreground(this: Style, c: Color): Style
     this.fore := c
     return this
 
-export function foreground(this: TerminalStyle, c: BasicColor): TerminalStyle
+export function foreground(this: Style, c: BasicColor): Style
     return this.foreground(basic(c))
 
 { `this` with background color `c`. }
-export function background(this: TerminalStyle, c: TerminalColor): TerminalStyle
+export function background(this: Style, c: Color): Style
     this.back := c
     return this
 
-export function background(this: TerminalStyle, c: BasicColor): TerminalStyle
+export function background(this: Style, c: BasicColor): Style
     return this.background(basic(c))
 
 { The SGR parameters of color `c`: `base` is 30 for text, 40 for the background. }
-function colorCode(c: TerminalColor, base: Integer): String
+function colorCode(c: Color, base: Integer): String
     case c.kind of
         1:
             if c.value < 8 then
@@ -197,17 +197,17 @@ function colorCode(c: TerminalColor, base: Integer): String
         3: return "{base + 8};2;{(c.value shr 16) and $FF};{(c.value shr 8) and $FF};{c.value and $FF}"
         else: return ""
 
-{ `text` with the escape sequences of style `s` around it, whatever the stream (for a
-  caller that checked `colorEnabled` once); plain if `s` is. }
-export function applyStyle(text: String, s: TerminalStyle): String
+{ `text` with the escape sequences of style `s` around it, wherever it goes; plain if
+  `s` is. }
+export function applyStyle(text: String, s: Style): String
     var codes: List[String] := []
-    if TerminalAttribute.Bold in s.attributes then
+    if Attribute.Bold in s.attributes then
         add(var codes, "1")
-    if TerminalAttribute.Dim in s.attributes then
+    if Attribute.Dim in s.attributes then
         add(var codes, "2")
-    if TerminalAttribute.Italic in s.attributes then
+    if Attribute.Italic in s.attributes then
         add(var codes, "3")
-    if TerminalAttribute.Underline in s.attributes then
+    if Attribute.Underline in s.attributes then
         add(var codes, "4")
     if s.fore.kind <> 0 then
         add(var codes, colorCode(s.fore, base: 30))
@@ -219,7 +219,7 @@ export function applyStyle(text: String, s: TerminalStyle): String
 
 { `text` in style `s` for writing to stream `stream`: with escape sequences if
   `colorEnabled(stream)`, else unchanged. }
-export function styled(text: String, s: TerminalStyle, stream: TerminalStream := TerminalStream.Output): String
+export function applyStyle(text: String, s: Style, stream: Stream): String
     if colorEnabled(stream) then
         return applyStyle(text, s)
     return text
@@ -272,7 +272,7 @@ procedure destroy(var r: RawMode)
   UTF-8). Leave it with `leaveRawMode`; it is also left when the last reference goes away,
   but not on a panic or `halt`. }
 export unsafe function enterRawMode(): Result[ref RawMode, String]
-    if not isTerminal(TerminalStream.Input) then
+    if not isTerminal(Stream.Input) then
         return Err("standard input is not a terminal")
     let saved := try enterRaw()
     return Ok(new(RawMode(saved: saved, active: true, pending: [])))
@@ -295,12 +295,12 @@ export function source(r: ref RawMode): Source
 { The next key from standard input in raw mode, waiting up to `timeout` milliseconds
   (`None`: as long as it takes): `Ok(None)` if no key came in that time, an error if the
   input ended, can't be read, or after `leaveRawMode`. }
-export unsafe function readKey(r: ref RawMode, timeout: Option[Integer] := None): Result[Option[TerminalKey], String]
+export unsafe function readKey(r: ref RawMode, timeout: Option[Integer] := None): Result[Option[Key], String]
     if not r.active then
         return Err("the terminal isn't in raw mode")
     var pending := r.pending
     r.pending := []
-    var result: Result[Option[TerminalKey], String] := Ok(None)
+    var result: Result[Option[Key], String] := Ok(None)
     while true do
         if length(pending) > 0 then
             if decode(pending, final: false) is Some(d) then
@@ -375,12 +375,12 @@ function dropLast(bytes: List[Byte], n: Integer): List[Byte]
     return r
 
 { The key of an ASCII byte other than escape. }
-function controlKey(b: Integer): TerminalKey
+function controlKey(b: Integer): Key
     case b of
         9: return Tab
         10, 13: return Enter
         8, 127: return Backspace
-        0..7, 11, 12, 14..31: return Control(lowerCase(Char(b + 64)))
+        0..7, 11, 12, 14..31: return Control(toLowerCase(Char(b + 64)))
         else: return Character(Char(b))
 
 { The key of the escape sequence at the start of `bytes`: `ESC [` or `ESC O`, numbers
@@ -421,7 +421,7 @@ function decodeEscape(bytes: List[Byte], final: Boolean): Option[Decoded]
     return Some(Decoded(key: key, used: used))
 
 { The key of an escape sequence with final byte `final` and first parameter `n`. }
-function sequenceKey(final: Char, n: Integer): TerminalKey
+function sequenceKey(final: Char, n: Integer): Key
     case final of
         'A': return ArrowUp
         'B': return ArrowDown
@@ -448,8 +448,8 @@ function sequenceKey(final: Char, n: Integer): TerminalKey
         else: return Unknown([])
 
 { The keys of `bytes`, as `readKey` would give them if they came at once. }
-function decodeAll(bytes: List[Byte]): List[TerminalKey]
-    var keys: List[TerminalKey] := []
+function decodeAll(bytes: List[Byte]): List[Key]
+    var keys: List[Key] := []
     while length(bytes) > 0 do
         let d := decode(bytes, final: true).value()
         add(var keys, d.key)
@@ -462,11 +462,11 @@ function bs(xs: List[Integer]): List[Byte]
     let r := for x in xs do Byte(x)
     return r
 
-function ks(xs: List[TerminalKey]): List[TerminalKey]
+function ks(xs: List[Key]): List[Key]
     return xs
 
 test "keys from bytes"
-    assert decodeAll(bytes("ab")) = ks([Character('a'), Character('b')])
+    assert decodeAll(toBytes("ab")) = ks([Character('a'), Character('b')])
     assert decodeAll(bs([13, 10, 9, 127, 8, 3, 0, 27, 27])) = ks([
         Enter,
         Enter,
@@ -478,35 +478,35 @@ test "keys from bytes"
         Escape,
         Escape,
     ])
-    assert decodeAll(bytes("é€😀")) = ks([Character('é'), Character('€'), Character('😀')])
+    assert decodeAll(toBytes("é€😀")) = ks([Character('é'), Character('€'), Character('😀')])
     assert decodeAll(bs([27])) = ks([Escape])
     assert decodeAll(bs([27, Integer('x')])) = ks([Escape, Character('x')])
 
 test "escape sequences"
-    assert decodeAll(bytes("\u{1B}[A\u{1B}[B\u{1B}[C\u{1B}[D")) = ks([
+    assert decodeAll(toBytes("\u{1B}[A\u{1B}[B\u{1B}[C\u{1B}[D")) = ks([
         ArrowUp,
         ArrowDown,
         ArrowRight,
         ArrowLeft,
     ])
-    assert decodeAll(bytes("\u{1B}OA\u{1B}[1;5D\u{1B}[H\u{1B}OF")) = ks([
+    assert decodeAll(toBytes("\u{1B}OA\u{1B}[1;5D\u{1B}[H\u{1B}OF")) = ks([
         ArrowUp,
         ArrowLeft,
         Home,
         End,
     ])
-    assert decodeAll(bytes("\u{1B}[2~\u{1B}[3~\u{1B}[5~\u{1B}[6~")) = ks([
+    assert decodeAll(toBytes("\u{1B}[2~\u{1B}[3~\u{1B}[5~\u{1B}[6~")) = ks([
         Insert,
         Delete,
         PageUp,
         PageDown,
     ])
-    assert decodeAll(bytes("\u{1B}OP\u{1B}[15~\u{1B}[24~")) = ks([
+    assert decodeAll(toBytes("\u{1B}OP\u{1B}[15~\u{1B}[24~")) = ks([
         FunctionKey(1),
         FunctionKey(5),
         FunctionKey(12),
     ])
-    assert decodeAll(bytes("\u{1B}[99~x")) = ks([Unknown(bytes("\u{1B}[99~")), Character('x')])
+    assert decodeAll(toBytes("\u{1B}[99~x")) = ks([Unknown(toBytes("\u{1B}[99~")), Character('x')])
 
 test "cut-short input waits for more unless it is final"
     assert decode(bs([27]), final: false) is None
@@ -557,13 +557,13 @@ test "colors"
 
 test "styled text is plain off a terminal"
     { `pst test` gives a test's process pipes, not a terminal. }
-    assert not isTerminal(TerminalStream.Output)
-    assert not isTerminal(TerminalStream.Error)
-    assert not colorEnabled(TerminalStream.Output)
-    assert not colorEnabled(TerminalStream.Error)
-    assert styled("x", style().bold()) = "x"
-    assert styled("x", style().bold(), stream: TerminalStream.Error) = "x"
-    assert styled("é", style().foreground(BasicColor.Green), stream: TerminalStream.Input) = "é"
+    assert not isTerminal(Stream.Output)
+    assert not isTerminal(Stream.Error)
+    assert not colorEnabled(Stream.Output)
+    assert not colorEnabled(Stream.Error)
+    assert applyStyle("x", style().bold(), stream: Stream.Output) = "x"
+    assert applyStyle("x", style().bold(), stream: Stream.Error) = "x"
+    assert applyStyle("é", style().foreground(BasicColor.Green), stream: Stream.Input) = "é"
 
 test "when color is wanted"
     assert colorWanted(true, noColor: None, term: Some("xterm"))
@@ -573,8 +573,8 @@ test "when color is wanted"
     assert not colorWanted(true, noColor: None, term: Some("dumb"))
 
 test "size from COLUMNS and LINES"
-    assert sizeFrom(Some("80"), rows: Some("24")) = Some(TerminalSize(columns: 80, rows: 24))
-    assert sizeFrom(Some(" 132 "), rows: Some("50\n")) = Some(TerminalSize(columns: 132, rows: 50))
+    assert sizeFrom(Some("80"), rows: Some("24")) = Some(Size(columns: 80, rows: 24))
+    assert sizeFrom(Some(" 132 "), rows: Some("50\n")) = Some(Size(columns: 132, rows: 50))
     assert sizeFrom(None, rows: Some("24")) is None
     assert sizeFrom(Some("80"), rows: None) is None
     assert sizeFrom(Some("0"), rows: Some("24")) is None
@@ -582,10 +582,10 @@ test "size from COLUMNS and LINES"
     assert sizeFrom(Some("wide"), rows: Some("24")) is None
     { Off a terminal, `size` is what the environment says. }
     assert size() = sizeFrom(env("COLUMNS"), rows: env("LINES"))
-    assert size(TerminalStream.Error) = size(TerminalStream.Input)
+    assert size(Stream.Error) = size(Stream.Input)
 
 test "no raw mode off a terminal"
-    if not isTerminal(TerminalStream.Input) then
+    if not isTerminal(Stream.Input) then
         assert enterRawMode() = Err("standard input is not a terminal")
 
 test "cursor"
@@ -607,12 +607,12 @@ test "cursor"
 
 { The part of the test below that runs on a terminal: keys typed `a`, Up, Ctrl-C, Enter. }
 unsafe procedure onTerminal()
-    assert isTerminal(TerminalStream.Input) and isTerminal(TerminalStream.Output)
+    assert isTerminal(Stream.Input) and isTerminal(Stream.Output)
     assert colorEnabled()
-    assert styled("x", style().bold()) = "\u{1B}[1mx\u{1B}[0m"
+    assert applyStyle("x", style().bold(), stream: Stream.Output) = "\u{1B}[1mx\u{1B}[0m"
     assert size() is Some(_)
     let r := enterRawMode().value()
-    var keys: List[TerminalKey] := []
+    var keys: List[Key] := []
     _ := wait([source(r), after(5000)])
     add(var keys, readKey(r, timeout: Some(5000)).value().value())
     { The rest came with the first key, and waits in `pending`: ready at once. }

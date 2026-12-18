@@ -13,15 +13,15 @@ uses Strings, C, LibC
 
 type
     { An element: `tag` in lower case, its attributes by name in lower case. }
-    export HtmlElement = record
+    export Element = record
         export tag: String
         export attributes: Map[String, String]
-        export children: List[HtmlNode]
+        export children: List[Node]
 
-    export HtmlText = wrapper
+    export Text = wrapper
         export text: String
 
-    export HtmlNode = (HtmlElement | HtmlText)
+    export Node = (Element | Text)
 
     { Markup being written. `breaks` is the number of line ends owed before the next text
       (2: a paragraph); `space` whether a space is owed; `lineStart` whether the output is
@@ -150,7 +150,7 @@ const
 
 { `html` as the HTML Standard reads it: a document's `html` element, with the `head` and
   `body` it implies around a fragment. An element gumbo doesn't know has the tag "". }
-export unsafe function parse(html: String): List[HtmlNode]
+export unsafe function parse(html: String): List[Node]
     { kGumboDefaultOptions, which C keeps where Pasthon can't take its address }
     var options := GumboOptions(
         allocator: (data, size) => malloc(size),
@@ -163,7 +163,7 @@ export unsafe function parse(html: String): List[HtmlNode]
         fragmentNamespace: 0,
     )
     let output := gumboParseWithOptions(addr(var options), toCString(html), CSize(byteLength(html)))
-    var nodes: List[HtmlNode] := []
+    var nodes: List[Node] := []
     if not isNull(output) then
         if node(deref(output).root) is Some(root) then
             add(var nodes, root)
@@ -171,7 +171,7 @@ export unsafe function parse(html: String): List[HtmlNode]
     return nodes
 
 { The node at `p`, or `None` for a comment, a document or a template's contents. }
-unsafe function node(p: Pointer): Option[HtmlNode]
+unsafe function node(p: Pointer): Option[Node]
     let head := deref(cast[Ptr[GumboNodeHead]](p))
     let body := cast[Ptr[UInt8]](p) + 32
     let kind := Integer(head.nodeType)
@@ -182,13 +182,13 @@ unsafe function node(p: Pointer): Option[HtmlNode]
         for i := 0 to Integer(e.attributes.length) - 1 do
             let a := deref(cast[Ptr[GumboAttribute]](deref(e.attributes.data + i)))
             attributes[ofCString(a.name)] := ofCString(a.value)
-        var children: List[HtmlNode] := []
+        var children: List[Node] := []
         for i := 0 to Integer(e.children.length) - 1 do
             if node(deref(e.children.data + i)) is Some(child) then
                 add(var children, child)
-        return Some(HtmlElement(tag: tag, attributes: attributes, children: children))
+        return Some(Element(tag: tag, attributes: attributes, children: children))
     if kind = NodeText or kind = NodeCdata or kind = NodeWhitespace then
-        return Some(HtmlText(ofCString(deref(cast[Ptr[GumboText]](body)).text)))
+        return Some(Text(ofCString(deref(cast[Ptr[GumboText]](body)).text)))
     return None
 
 { `html` as Pango markup, read by `parse`. }
@@ -196,18 +196,18 @@ export unsafe function toPango(html: String): String
     return toPango(parse(html))
 
 { `nodes` as Pango markup; see the unit's description. }
-export function toPango(nodes: List[HtmlNode]): String
+export function toPango(nodes: List[Node]): String
     var w := Writer(parts: [], breaks: 0, space: false, lineStart: true, pre: false, inLink: false)
     write(var w, nodes, depth: 0)
     return join(w.parts)
 
-procedure write(var w: Writer, nodes: List[HtmlNode], depth: Integer)
+procedure write(var w: Writer, nodes: List[Node], depth: Integer)
     for n in nodes do
         case n of
-            HtmlText(t): text(var w, t)
-            HtmlElement(e): element(var w, e, depth: depth)
+            Text(t): text(var w, t)
+            Element(e): element(var w, e, depth: depth)
 
-procedure element(var w: Writer, e: HtmlElement, depth: Integer)
+procedure element(var w: Writer, e: Element, depth: Integer)
     let tag := e.tag
     if tag in Dropped then
         return
@@ -230,8 +230,8 @@ procedure element(var w: Writer, e: HtmlElement, depth: Integer)
         put(var w, "<tt>")
         var children := e.children
         { a line end just after `<pre>` isn't part of its text }
-        if length(children) > 0 and children[0] is HtmlText(first) and startsWith(first, prefix: "\n") then
-            children[0] := HtmlText(slice(first, 1, stop: byteLength(first)))
+        if length(children) > 0 and children[0] is Text(first) and startsWith(first, prefix: "\n") then
+            children[0] := Text(slice(first, 1, stop: byteLength(first)))
         write(var w, children, depth: depth)
         add(var w.parts, "</tt>")
         w.pre := outer
@@ -260,13 +260,13 @@ procedure element(var w: Writer, e: HtmlElement, depth: Integer)
 
 { A list's items, each on a line of its own after a bullet or its number, indented by
   the depth of the list. }
-procedure list(var w: Writer, e: HtmlElement, depth: Integer)
+procedure list(var w: Writer, e: Element, depth: Integer)
     owe(var w, if depth = 0 then 2 else 1)
     var number := 1
     if e.tag = "ol" and e.attributes.get("start") is Some(s) and parseInteger(s) is Ok(n) then
         number := n
     for child in e.children do
-        if child is HtmlElement(item) and item.tag = "li" then
+        if child is Element(item) and item.tag = "li" then
             owe(var w, 1)
             let marker := if e.tag = "ol" then "{number}." else "\u{2022}"
             put(var w, "{repeated("\u{2003}", count: depth)}{marker} ")
@@ -279,7 +279,7 @@ procedure list(var w: Writer, e: HtmlElement, depth: Integer)
 
 { A link to http, https or mailto as a link; any other, or one inside a link, as its
   text. }
-procedure link(var w: Writer, e: HtmlElement, depth: Integer)
+procedure link(var w: Writer, e: Element, depth: Integer)
     let href := trimmed(getOr(e.attributes, "href", default: ""))
     if w.inLink or not safeHref(href) then
         write(var w, e.children, depth: depth)
@@ -292,7 +292,7 @@ procedure link(var w: Writer, e: HtmlElement, depth: Integer)
 
 { Whether `href` is a URL a label may open: http, https or mailto, in any case. }
 function safeHref(href: String): Boolean
-    let lower := lowerCase(href)
+    let lower := toLowerCase(href)
     for scheme in ["http://", "https://", "mailto:"] do
         if startsWith(lower, prefix: scheme) and byteLength(lower) > byteLength(scheme) then
             return true
@@ -301,7 +301,7 @@ function safeHref(href: String): Boolean
 { `s` without the ASCII whitespace and control characters at its ends, as a browser
   reads an `href`. }
 function trimmed(s: String): String
-    let cs := for c in chars(s) do c
+    let cs := for c in toChars(s) do c
     var start := 0
     var stop := length(cs)
     while start < stop and Integer(cs[start]) <= 32 do
@@ -320,7 +320,7 @@ procedure text(var w: Writer, t: String)
             w.lineStart := endsWith(t, suffix: "\n")
         return
     var word: List[String] := []
-    for c in chars(t) do
+    for c in toChars(t) do
         if isWhiteSpace(c) then
             if length(word) > 0 then
                 put(var w, escape(join(word)))
@@ -369,51 +369,51 @@ function escape(text: String): String
     return text
 
 { Shorthand for building trees in tests. }
-function el(tag: String, children: List[HtmlNode]): HtmlNode
-    return HtmlElement(tag: tag, attributes: [:], children: children)
+function el(tag: String, children: List[Node]): Node
+    return Element(tag: tag, attributes: [:], children: children)
 
-function a(href: String, children: List[HtmlNode]): HtmlNode
-    return HtmlElement(tag: "a", attributes: ["href": href, "rel": "nofollow"], children: children)
+function a(href: String, children: List[Node]): Node
+    return Element(tag: "a", attributes: ["href": href, "rel": "nofollow"], children: children)
 
 test "an OSM note comment"
     let html := [el("p", [
-        HtmlText("See "),
-        a("https://osm.org/n/1?a=1&b=2", [HtmlText("this")]),
+        Text("See "),
+        a("https://osm.org/n/1?a=1&b=2", [Text("this")]),
         el("br", []),
-        HtmlText("and more"),
+        Text("and more"),
     ])]
     assert toPango(html) = "See <a href=\"https://osm.org/n/1?a=1&amp;b=2\">this</a>\nand more"
 
 test "kept and dropped"
     assert toPango([el("p", [
-        el("strong", [HtmlText("bold")]),
-        HtmlText(" "),
-        el("em", [HtmlText("it")]),
+        el("strong", [Text("bold")]),
+        Text(" "),
+        el("em", [Text("it")]),
     ])]) = "<b>bold</b> <i>it</i>"
-    assert toPango([el("code", [HtmlText("a<b")]), el("script", [HtmlText("alert(1)")])]) = "<tt>a&lt;b</tt>"
-    assert toPango([el("span", [HtmlText("x")]), el("font", [HtmlText("y")])]) = "xy"
-    assert toPango([a("javascript:alert(1)", [HtmlText("click")])]) = "click"
-    assert toPango([a(" \tMAILTO:me@x.org", [HtmlText("me")])]) = "<a href=\"MAILTO:me@x.org\">me</a>"
-    assert toPango([a("/relative", [HtmlText("r")]), a("https://a.b", [a("https://c.d", [HtmlText("in")])])]) = "r<a href=\"https://a.b\">in</a>"
-    assert toPango([HtmlElement(
+    assert toPango([el("code", [Text("a<b")]), el("script", [Text("alert(1)")])]) = "<tt>a&lt;b</tt>"
+    assert toPango([el("span", [Text("x")]), el("font", [Text("y")])]) = "xy"
+    assert toPango([a("javascript:alert(1)", [Text("click")])]) = "click"
+    assert toPango([a(" \tMAILTO:me@x.org", [Text("me")])]) = "<a href=\"MAILTO:me@x.org\">me</a>"
+    assert toPango([a("/relative", [Text("r")]), a("https://a.b", [a("https://c.d", [Text("in")])])]) = "r<a href=\"https://a.b\">in</a>"
+    assert toPango([Element(
         tag: "img",
         attributes: ["alt": "a \"map\""],
         children: [],
     )]) = "a &quot;map&quot;"
 
 test "whitespace, paragraphs and lists"
-    assert toPango([HtmlText("  a \n\t b  ")]) = "a b"
+    assert toPango([Text("  a \n\t b  ")]) = "a b"
     assert toPango([
-        el("p", [HtmlText(" one ")]),
-        el("p", [HtmlText("two")]),
-        el("div", [HtmlText("three")]),
+        el("p", [Text(" one ")]),
+        el("p", [Text("two")]),
+        el("div", [Text("three")]),
     ]) = "one\n\ntwo\n\nthree"
-    assert toPango([HtmlText("a"), el("br", []), el("br", []), HtmlText("b")]) = "a\n\nb"
-    let items := el("ul", [el("li", [HtmlText(" x ")]), el("li", [HtmlText("y"), el("ol", [el("li", [HtmlText("z")])])])])
-    assert toPango([HtmlText("Items:"), items, HtmlText("end")]) = "Items:\n\n\u{2022} x\n\u{2022} y\n\u{2003}1. z\n\nend"
+    assert toPango([Text("a"), el("br", []), el("br", []), Text("b")]) = "a\n\nb"
+    let items := el("ul", [el("li", [Text(" x ")]), el("li", [Text("y"), el("ol", [el("li", [Text("z")])])])])
+    assert toPango([Text("Items:"), items, Text("end")]) = "Items:\n\n\u{2022} x\n\u{2022} y\n\u{2003}1. z\n\nend"
     assert toPango([
-        el("pre", [HtmlText("\n  a\n b")]),
-        el("h2", [HtmlText("H")]),
+        el("pre", [Text("\n  a\n b")]),
+        el("h2", [Text("H")]),
     ]) = "<tt>  a\n b</tt>\n\n<b>H</b>"
 
 test "HTML read as browsers read it"
@@ -423,9 +423,9 @@ test "HTML read as browsers read it"
     assert toPango("<script>alert(1)</script><style>p \{}</style><i onclick=x>ok</i>") = "<i>ok</i>"
     assert toPango("<a href=javascript:alert(1)>no</a> <blink>x</blink> &lt;b&gt; caf&eacute;") = "no x &lt;b&gt; café"
     assert toPango("<ul><li>a<li>b</ul>") = "\u{2022} a\n\u{2022} b"
-    if parse("<x-y>z</x-y>")[0] is HtmlElement(html) and html.children[1] is HtmlElement(body) then
+    if parse("<x-y>z</x-y>")[0] is Element(html) and html.children[1] is Element(body) then
         assert body.tag = "body"
-        if body.children[0] is HtmlElement(unknown) then
+        if body.children[0] is Element(unknown) then
             assert unknown.tag = ""
         else
             assert false

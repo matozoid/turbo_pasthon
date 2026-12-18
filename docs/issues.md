@@ -1158,7 +1158,7 @@ with the user.
 
 std · reported 2026-12-18, by me, from #236
 
-The compiler does `C.ofCString`, `ofCBytes`, `toCBytes` and `ofHandle`, and `IO.writeError`
+The compiler does `C.ofCString`, `ofCBytes`, `toBytes` and `ofHandle`, and `IO.writeError`
 and `writelnError` itself, and v0.12, the seed, knows them only by their names before #236.
 So `std/C.pst`, `C.windows.pst` and `IO.pst` declare the old names in `external "pst"`, not
 exported, and the new ones with a body that calls them; `isCompilers` in `Emit` takes the

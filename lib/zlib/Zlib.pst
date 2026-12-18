@@ -30,7 +30,7 @@ type
       Adler-32 check, `Gzip` (RFC 1952) a gzip header and a CRC-32 (as in `.gz` files
       and HTTP bodies), `Raw` (RFC 1951) neither (as inside zip files). `Detect` only
       decompresses: it reads `Zlib` or `Gzip`, whichever the data is. }
-    export ZlibFormat = (Zlib, Gzip, Raw, Detect)
+    export Format = (Zlib, Gzip, Raw, Detect)
 
     { Where an inflater is in its data: in a header, before a block, in a stored block,
       in a Huffman coded block, in the trailer, or past the end. }
@@ -55,7 +55,7 @@ type
     export Deflater = record
         finished: Boolean
         level: Integer
-        format: ZlibFormat
+        format: Format
         { How hard to look for matches: the chain is searched at most `chain` deep, a
           quarter of that once a match of `good` bytes is in hand, and a match of
           `nice` bytes ends the search. With `lazy`, the next position is searched too
@@ -99,7 +99,7 @@ type
 
     { Decompresses data given in parts. }
     export Inflater = record
-        format: ZlibFormat
+        format: Format
         maxSize: Option[Integer]
         { The bytes given so far. }
         produced: Integer
@@ -114,7 +114,7 @@ type
         ignoring: Boolean
         { The format of the member being read: `Zlib`, `Gzip` or `Raw`; `Detect` until
           its header is read. }
-        member: ZlibFormat
+        member: Format
         mode: Mode
         { Whether the block being read is the last of the member. }
         last: Boolean
@@ -527,7 +527,7 @@ function symbol(var r: BitReader, table: List[Integer], root: Integer): Integer
 { Sets up `i` to read a member from its start. }
 procedure startMember(i: ref Inflater)
     i.member := i.format
-    i.mode := if i.format = ZlibFormat.Raw then Mode.Blocks else Mode.Header
+    i.mode := if i.format = Format.Raw then Mode.Blocks else Mode.Header
     i.last := false
     i.left := 0
     i.history := []
@@ -544,11 +544,11 @@ function readHeader(i: ref Inflater): Integer
     let input := i.reader.input
     let p := i.reader.at
     let n := length(input) - p
-    if i.member = ZlibFormat.Detect then
+    if i.member = Format.Detect then
         if n < 2 then
             return NeedInput
-        i.member := if input[p] = $1F and input[p + 1] = $8B then ZlibFormat.Gzip else ZlibFormat.Zlib
-    if i.member = ZlibFormat.Zlib then
+        i.member := if input[p] = $1F and input[p + 1] = $8B then Format.Gzip else Format.Zlib
+    if i.member = Format.Zlib then
         if n < 2 then
             return NeedInput
         let cmf := Integer(input[p])
@@ -778,9 +778,9 @@ function decodeCodes(i: ref Inflater, var out: List[Byte], stop: Integer): Integ
 
 { Adds the bytes `from` to `to - 1` of `out` to the member's check. }
 procedure check(i: ref Inflater, out: List[Byte], from, past: Integer)
-    if i.member = ZlibFormat.Zlib then
+    if i.member = Format.Zlib then
         i.sum := adlerOf(i.sum, out, from, past)
-    else if i.member = ZlibFormat.Gzip then
+    else if i.member = Format.Gzip then
         i.sum := crcOf(i.sum, out, from, past)
     inc(var i.size, past - from)
 
@@ -788,7 +788,7 @@ procedure check(i: ref Inflater, out: List[Byte], from, past: Integer)
 function readTrailer(i: ref Inflater): Integer
     let input := i.reader.input
     let p := i.reader.at
-    if i.member = ZlibFormat.Zlib then
+    if i.member = Format.Zlib then
         if length(input) - p < 4 then
             return NeedInput
         var v := 0
@@ -797,7 +797,7 @@ function readTrailer(i: ref Inflater): Integer
         if v <> i.sum then
             return fail(i, "incorrect data check")
         i.reader.at := p + 4
-    else if i.member = ZlibFormat.Gzip then
+    else if i.member = Format.Gzip then
         if length(input) - p < 8 then
             return NeedInput
         var crc := 0
@@ -846,10 +846,10 @@ function inflateSome(i: ref Inflater, var out: List[Byte], var from: Integer, st
 { A compressor. `level` is 0 (none) to 9 (smallest). }
 export function deflater(
     level: Integer := 6,
-    format: ZlibFormat := ZlibFormat.Zlib,
+    format: Format := Format.Zlib,
 ): ref Deflater
     requires level >= 0 and level <= 9
-    requires format <> ZlibFormat.Detect
+    requires format <> Format.Detect
     var head: List[Integer] := []
     var prev: List[Integer] := []
     var symbols: List[Integer] := []
@@ -882,7 +882,7 @@ export function deflater(
         prevLength: MinMatch - 1,
         prevStart: 0,
         writer: BitWriter(out: [], bits: 0, count: 0),
-        sum: if format = ZlibFormat.Zlib then 1 else Mask32,
+        sum: if format = Format.Zlib then 1 else Mask32,
         size: 0,
     ))
 
@@ -1311,7 +1311,7 @@ procedure gather(d: ref Deflater, final: Boolean)
 procedure accept(d: ref Deflater, data: List[Byte])
     if not d.started then
         d.started := true
-        if d.format = ZlibFormat.Zlib then
+        if d.format = Format.Zlib then
             { RFC 1950 §2.2: deflate with a 32 KiB window, the level in FLEVEL. }
             let flevel := if d.level < 2 then 0 else if d.level < 6 then 1 else if d.level = 6 then 2 else 3
             var flg := flevel shl 6
@@ -1320,16 +1320,16 @@ procedure accept(d: ref Deflater, data: List[Byte])
                 inc(var flg, 31 - r)
             add(var d.writer.out, $78)
             add(var d.writer.out, Byte(flg))
-        else if d.format = ZlibFormat.Gzip then
+        else if d.format = Format.Gzip then
             { RFC 1952 §2.3: no name, no time, the operating system unknown. }
             let xfl := if d.level = 9 then 2 else if d.level = 1 then 4 else 0
             for b in [$1F, $8B, 8, 0, 0, 0, 0, 0, xfl, 255] do
                 add(var d.writer.out, Byte(b))
     if length(data) = 0 then
         return
-    if d.format = ZlibFormat.Zlib then
+    if d.format = Format.Zlib then
         d.sum := adlerOf(d.sum, data, from: 0, past: length(data))
-    else if d.format = ZlibFormat.Gzip then
+    else if d.format = Format.Gzip then
         d.sum := crcOf(d.sum, data, from: 0, past: length(data))
     inc(var d.size, length(data))
     let keep := min(d.pos - WindowSize, d.blockStart) - d.base
@@ -1367,10 +1367,10 @@ export function finish(d: ref Deflater, data: List[Byte] := []): List[Byte]
     else
         writeBlock(d, last: true)
     flushBits(var d.writer)
-    if d.format = ZlibFormat.Zlib then
+    if d.format = Format.Zlib then
         for shift in [24, 16, 8, 0] do
             add(var d.writer.out, Byte(d.sum shr shift and $FF))
-    else if d.format = ZlibFormat.Gzip then
+    else if d.format = Format.Gzip then
         let crc := d.sum xor Mask32
         for shift in [0, 8, 16, 24] do
             add(var d.writer.out, Byte(crc shr shift and $FF))
@@ -1392,7 +1392,7 @@ function tooLarge(most: Integer): String
   with `Gzip` and `Detect`: there it is read as the next member of a gzip file, as
   `gunzip` reads it. }
 export function inflater(
-    format: ZlibFormat := ZlibFormat.Detect,
+    format: Format := Format.Detect,
     maxSize: Option[Integer] := None,
 ): ref Inflater
     requires maxSize.getOr(0) >= 0
@@ -1434,7 +1434,7 @@ export function update(i: ref Inflater, data: List[Byte]): Result[List[Byte], St
     var out: List[Byte] := []
     if length(data) = 0 or i.ignoring then
         return Ok(out)
-    let multiMember := i.format = ZlibFormat.Gzip or i.format = ZlibFormat.Detect
+    let multiMember := i.format = Format.Gzip or i.format = Format.Detect
     if i.ended then
         if not multiMember then
             i.failure := TrailingMessage
@@ -1518,17 +1518,17 @@ export function produced(i: ref Inflater): Integer
 export function compress(
     data: List[Byte],
     level: Integer := 6,
-    format: ZlibFormat := ZlibFormat.Zlib,
+    format: Format := Format.Zlib,
 ): List[Byte]
     requires level >= 0 and level <= 9
-    requires format <> ZlibFormat.Detect
+    requires format <> Format.Detect
     return finish(deflater(level, format), data)
 
 { `data` decompressed: the error says why it can't be, and with `maxSize` the result may
   be at most that many bytes. }
 export function decompress(
     data: List[Byte],
-    format: ZlibFormat := ZlibFormat.Detect,
+    format: Format := Format.Detect,
     maxSize: Option[Integer] := None,
 ): Result[List[Byte], String]
     return finish(inflater(format, maxSize), data)
@@ -1538,10 +1538,10 @@ export function decompress(
 export function deflating[O: OutStream](
     target: O,
     level: Integer := 6,
-    format: ZlibFormat := ZlibFormat.Zlib,
+    format: Format := Format.Zlib,
 ): Deflating[O]
     requires level >= 0 and level <= 9
-    requires format <> ZlibFormat.Detect
+    requires format <> Format.Detect
     return Deflating(deflater: deflater(level, format), target: target)
 
 { Compresses `data` into `d`'s target: what is ready of it, often nothing, as some is
@@ -1562,7 +1562,7 @@ export function finish[O: OutStream](var d: Deflating[O]): Result[Done, String]
   `maxSize` are those of `inflater`. }
 export function inflating[I: InStream](
     source: I,
-    format: ZlibFormat := ZlibFormat.Detect,
+    format: Format := Format.Detect,
     maxSize: Option[Integer] := None,
 ): Inflating[I]
     return Inflating(
@@ -1604,7 +1604,7 @@ procedure destroy(var w: GzWriter)
 
 function openReader(path: Path, maxSize: Option[Integer]): Result[ref GzReader, String]
     let file := try open(path)
-    let i := inflater(ZlibFormat.Gzip, maxSize)
+    let i := inflater(Format.Gzip, maxSize)
     i.garbageEnds := true
     return Ok(new(GzReader(
         file: file,
@@ -1670,7 +1670,7 @@ export function createGzip(path: Path, level: Integer := 6): Result[ref GzWriter
     return Ok(new(GzWriter(
         file: file,
         path: path,
-        deflater: deflater(level, ZlibFormat.Gzip),
+        deflater: deflater(level, Format.Gzip),
         closed: false,
     )))
 
@@ -1722,11 +1722,11 @@ function sample(count: Integer): List[Byte]
 
 test "compress and decompress give the data back, in each format"
     let data := sample(100000)
-    for format in [ZlibFormat.Zlib, ZlibFormat.Gzip, ZlibFormat.Raw] do
+    for format in [Format.Zlib, Format.Gzip, Format.Raw] do
         let packed := compress(data, 9, format)
         assert length(packed) < length(data) div 10
         assert decompress(packed, format) = Ok(data)
-    assert decompress(compress(data, format: ZlibFormat.Gzip)) = Ok(data)
+    assert decompress(compress(data, format: Format.Gzip)) = Ok(data)
     assert decompress(compress(data)) = Ok(data)
     assert decompress(compress([])) = Ok([])
     assert length(compress(data, 0)) > length(data)
@@ -1740,14 +1740,14 @@ test "every level gives the data back, given whole or in pieces"
         add(var data, Byte(x shr 16 and $FF))
     for level := 0 to 9 do
         assert decompress(compress(data, level)) = Ok(data)
-        let d := deflater(level, ZlibFormat.Raw)
+        let d := deflater(level, Format.Raw)
         var packed: List[Byte] := []
         var at := 0
         while at < length(data) do
             append(var packed, update(d, cut(data, at, min(at + 3333, length(data)))))
             inc(var at, 3333)
         append(var packed, finish(d))
-        assert decompress(packed, ZlibFormat.Raw) = Ok(data)
+        assert decompress(packed, Format.Raw) = Ok(data)
     assert decompress(compress([Byte(7)], 9)) = Ok([Byte(7)])
 
 test "code lengths stay within their limit, and the code complete"
@@ -1766,22 +1766,22 @@ test "code lengths stay within their limit, and the code complete"
 test "fixed and stored blocks, and a code of one symbol, decompress"
     { "abc" in a fixed block, then "de" in a stored one, by RFC 1951 §3.2.4 and §3.2.6. }
     let raw: List[Byte] := [$4A, $4C, $4A, $06, $04, $02, $00, $FD, $FF, $64, $65]
-    assert decompress(raw, ZlibFormat.Raw) = Ok(textBytes("abcde"))
-    let one := compress(textBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), format: ZlibFormat.Raw)
-    assert decompress(one, ZlibFormat.Raw) = Ok(textBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    assert decompress(raw, Format.Raw) = Ok(textBytes("abcde"))
+    let one := compress(textBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), format: Format.Raw)
+    assert decompress(one, Format.Raw) = Ok(textBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
 
 test "gzip data starts with its magic number"
-    let packed := compress(textBytes("hello"), format: ZlibFormat.Gzip)
+    let packed := compress(textBytes("hello"), format: Format.Gzip)
     assert packed[0] = $1F and packed[1] = $8B
 
 test "invalid, truncated and trailing data are errors"
     let packed := compress(sample(5000))
     assert decompress(textBytes("not compressed")) is Err(_)
     assert decompress(cut(packed, 0, length(packed) - 3)) = Err("the compressed data ends early")
-    let trailing := decompress(concat(packed, textBytes("abc")), ZlibFormat.Zlib)
+    let trailing := decompress(concat(packed, textBytes("abc")), Format.Zlib)
     assert decompress(concat(packed, textBytes("abc"))) is Err(_)
     assert trailing = Err("there is data after the end of the compressed data")
-    assert decompress(packed, ZlibFormat.Gzip) is Err(_)
+    assert decompress(packed, Format.Gzip) is Err(_)
 
 test "decompression stops at the largest size"
     let bomb := compress(sample(10000000), 9)
@@ -1791,14 +1791,14 @@ test "decompression stops at the largest size"
     assert length(decompress(bomb, maxSize: Some(10000000)).value()) = 10000000
 
 test "concatenated gzip members read as one"
-    let a := compress(textBytes("one "), format: ZlibFormat.Gzip)
-    let b := compress(textBytes("two"), format: ZlibFormat.Gzip)
+    let a := compress(textBytes("one "), format: Format.Gzip)
+    let b := compress(textBytes("two"), format: Format.Gzip)
     assert decompress(concat(a, b)) = Ok(textBytes("one two"))
-    assert decompress(concat(a, b), ZlibFormat.Gzip) = Ok(textBytes("one two"))
+    assert decompress(concat(a, b), Format.Gzip) = Ok(textBytes("one two"))
 
 test "a stream compresses and decompresses in parts"
     let data := sample(300000)
-    let d := deflater(6, ZlibFormat.Gzip)
+    let d := deflater(6, Format.Gzip)
     var packed: List[Byte] := []
     var at := 0
     while at < length(data) do
@@ -1806,7 +1806,7 @@ test "a stream compresses and decompresses in parts"
         inc(var at, 7777)
     packed := concat(packed, finish(d))
     assert decompress(packed) = Ok(data)
-    let i := inflater(ZlibFormat.Gzip)
+    let i := inflater(Format.Gzip)
     var out: List[Byte] := []
     at := 0
     while at < length(packed) do
@@ -1870,7 +1870,7 @@ function read(var t: Trickle, var into: List[Byte], max: Integer): Result[Intege
 
 test "streams compress and decompress in small pieces"
     let data := sample(300000)
-    for format in [ZlibFormat.Zlib, ZlibFormat.Gzip, ZlibFormat.Raw] do
+    for format in [Format.Zlib, Format.Gzip, Format.Raw] do
         var source := Trickle(m: memoryStream(data), most: 777)
         var d := deflating(memoryStream(), 9, format)
         assert copy(var source, var d, pieceSize: 500) = Ok(300000)
@@ -1888,7 +1888,7 @@ test "a file goes through a compressing stream and back"
     let plain := create(resolve(dir, "plain")).value()
     assert write(plain, data) is Ok(_) and close(plain) is Ok(_)
     var source := open(resolve(dir, "plain")).value()
-    var d := deflating(create(resolve(dir, "packed.gz")).value(), format: ZlibFormat.Gzip)
+    var d := deflating(create(resolve(dir, "packed.gz")).value(), format: Format.Gzip)
     assert copy(var source, var d) = Ok(200000)
     assert finish(var d) is Ok(_) and close(d.target) is Ok(_)
     assert readGzip(resolve(dir, "packed.gz")) = Ok(data)

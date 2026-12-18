@@ -85,7 +85,7 @@ type
     { Some text, and how it looks. }
     Span = record
         text: String
-        look: TerminalStyle
+        look: Style
 
     { What a question shows: lines of spans, and the cursor's row and column in them. }
     Frame = record
@@ -119,7 +119,7 @@ const
     { Clears from the cursor to the end of the screen. }
     ClearBelow = "\u{1B}[J"
     { Columns and rows when the terminal doesn't say. }
-    DefaultSize = TerminalSize(columns: 80, rows: 24)
+    DefaultSize = Size(columns: 80, rows: 24)
 
 { Takes every answer. }
 function anything(text: String): Result[Done, String]
@@ -128,7 +128,7 @@ function anything(text: String): Result[Done, String]
 { ------------------------------------------------------------------ line editing }
 
 function lineEdit(text: String): LineEdit
-    return LineEdit(text: text, cursor: length(graphemes(text)))
+    return LineEdit(text: text, cursor: length(toGraphemes(text)))
 
 { The text of clusters `start` up to `stop` of `gs`. }
 function joined(gs: List[String], start, stop: Integer): String
@@ -137,19 +137,19 @@ function joined(gs: List[String], start, stop: Integer): String
 
 { `e` with `inserted` at the cursor, and the cursor after it. }
 function inserted(e: LineEdit, inserted: String): LineEdit
-    let gs := graphemes(e.text)
+    let gs := toGraphemes(e.text)
     let before := "{joined(gs, 0, e.cursor)}{inserted}"
-    return LineEdit(text: "{before}{joined(gs, e.cursor, length(gs))}", cursor: length(graphemes(before)))
+    return LineEdit(text: "{before}{joined(gs, e.cursor, length(gs))}", cursor: length(toGraphemes(before)))
 
 { `e` without clusters `start` up to `stop`, and the cursor at `start`. }
 function without(e: LineEdit, start, stop: Integer): LineEdit
-    let gs := graphemes(e.text)
+    let gs := toGraphemes(e.text)
     return LineEdit(text: "{joined(gs, 0, start)}{joined(gs, stop, length(gs))}", cursor: start)
 
 { The place where the word before the cursor starts: past the spaces before the
   cursor, then up to the space before them, as readline's Ctrl-W. }
 function wordStart(e: LineEdit): Integer
-    let gs := graphemes(e.text)
+    let gs := toGraphemes(e.text)
     var i := e.cursor
     while i > 0 and gs[i - 1] = " " do
         dec(var i)
@@ -158,8 +158,8 @@ function wordStart(e: LineEdit): Integer
     return i
 
 { `e` after the editing key `k`; keys that don't edit leave it as it is. }
-function edited(e: LineEdit, k: TerminalKey): LineEdit
-    let count := length(graphemes(e.text))
+function edited(e: LineEdit, k: Key): LineEdit
+    let count := length(toGraphemes(e.text))
     case k of
         Character(c):
             return inserted(e, "{c}")
@@ -195,7 +195,7 @@ function edited(e: LineEdit, k: TerminalKey): LineEdit
 { What shows of `e` in `width` columns: all of it if it fits, else a part with the
   cursor in it, with a column for the cursor after the text before it. }
 function lineView(e: LineEdit, width: Integer): LineView
-    let gs := graphemes(e.text)
+    let gs := toGraphemes(e.text)
     var start := 0
     var before := displayWidth(joined(gs, 0, e.cursor))
     while start < e.cursor and before + 1 > width do
@@ -226,9 +226,9 @@ function enabled(c: Choices, i: Integer): Boolean
 function filtered(c: Choices, filter: String): Choices
     c.filter := filter
     c.shown := []
-    let wanted := lowerCase(filter)
+    let wanted := toLowerCase(filter)
     for i := 0 to length(c.options) - 1 do
-        if find(lowerCase(c.options[i]), part: wanted) is Some(_) then
+        if find(toLowerCase(c.options[i]), part: wanted) is Some(_) then
             add(var c.shown, i)
     c.current := 0
     c.top := 0
@@ -299,7 +299,7 @@ function pickOne(options: List[String], line: String): Result[Integer, String]
   is named by that text: the most parts that together are an option's text count as
   one. `none` names none, unless an option is called that. }
 function pickSeveral(options: List[String], line: String): Result[List[Integer], String]
-    if trim(line) = "" or (lowerCase(trim(line)) = "none" and pickOne(options, line) is Err(_)) then
+    if trim(line) = "" or (toLowerCase(trim(line)) = "none" and pickOne(options, line) is Err(_)) then
         return Ok([])
     let parts := split(line, separator: ",")
     var out: List[Integer] := []
@@ -350,7 +350,7 @@ function pickTicked(c: Choices, line: String): Result[List[Integer], String]
 
 { The yes or no that `line` says; an empty line is `default` if there is one. }
 function yesNo(line: String, default: Option[Boolean]): Result[Boolean, String]
-    let t := lowerCase(trim(line))
+    let t := toLowerCase(trim(line))
     if t = "y" or t = "yes" then
         return Ok(true)
     if t = "n" or t = "no" then
@@ -361,7 +361,7 @@ function yesNo(line: String, default: Option[Boolean]): Result[Boolean, String]
 
 { -------------------------------------------------------------------- the frames }
 
-function span(text: String, look: TerminalStyle := style()): Span
+function span(text: String, look: Style := style()): Span
     return Span(text: text, look: look)
 
 { The spans that start each line of a question. }
@@ -407,7 +407,7 @@ function yesNoHint(default: Option[Boolean]): String
         None: "(y/n)"
 
 { What `p` shows while it asks, in a terminal of size `screen`. }
-function frame(p: ref Prompt, screen: TerminalSize): Frame
+function frame(p: ref Prompt, screen: Size): Frame
     if p.done then
         return finalFrame(p)
     let width := max(screen.columns - 1, 1)
@@ -469,7 +469,7 @@ function frame(p: ref Prompt, screen: TerminalSize): Frame
 
 { How many options a list shows at once: the screen less the question and the line
   that says where in the list it is. }
-function listHeight(screen: TerminalSize): Integer
+function listHeight(screen: Size): Integer
     return max(screen.rows - 2, 1)
 
 { The spans of `line` that fit in `width` columns, the last one cut, in their looks;
@@ -480,7 +480,7 @@ function rendered(line: List[Span], width: Integer, colored: Boolean): String
         let t := fit(s.text, max(width, 0))
         width := width - displayWidth(t)
         if t <> "" then
-            add(var parts, if colored then styled(t, s.look, stream: TerminalStream.Error) else t)
+            add(var parts, if colored then applyStyle(t, s.look, stream: Stream.Error) else t)
     return join(parts)
 
 { The text of `f`'s lines without looks, for the tests. }
@@ -490,11 +490,11 @@ function plain(f: Frame, width: Integer): List[String]
 { ------------------------------------------------------------------ the terminal }
 
 { The size of the terminal on standard error. }
-function screenSize(): TerminalSize
-    return size(TerminalStream.Error).getOr(DefaultSize)
+function screenSize(): Size
+    return size(Stream.Error).getOr(DefaultSize)
 
 { Draws `f` over the frame drawn before. }
-procedure draw(p: ref Prompt, f: Frame, screen: TerminalSize)
+procedure draw(p: ref Prompt, f: Frame, screen: Size)
     let width := max(screen.columns - 1, 1)
     var out := [hideCursor()]
     if p.drawnRow > 0 then
@@ -551,14 +551,14 @@ procedure offer(p: ref Prompt, answer: String)
             p.problem := e
 
 { Whether `k` brings a line's default into it to edit. }
-function fillsIn(k: TerminalKey): Boolean
+function fillsIn(k: Key): Boolean
     case k of
         Tab, ArrowRight, End: return true
         Control(letter): return letter = 'f' or letter = 'e'
         else: return false
 
 { What key `k` does to a line being asked. }
-procedure lineKey(p: ref Prompt, k: TerminalKey)
+procedure lineKey(p: ref Prompt, k: Key)
     let empty := p.line.text = ""
     case k of
         Enter:
@@ -583,7 +583,7 @@ procedure lineKey(p: ref Prompt, k: TerminalKey)
             p.problem := ""
 
 { What key `k` does to a list being asked. }
-procedure listKey(p: ref Prompt, k: TerminalKey)
+procedure listKey(p: ref Prompt, k: Key)
     let height := listHeight(screenSize())
     let several := p.kind = Kind.Several
     case k of
@@ -609,7 +609,7 @@ procedure listKey(p: ref Prompt, k: TerminalKey)
             if several then
                 p.list := moved(toggled(p.list), by: 1, round: false)
         Backspace:
-            let gs := graphemes(p.list.filter)
+            let gs := toGraphemes(p.list.filter)
             if length(gs) > 0 then
                 p.list := filtered(p.list, joined(gs, 0, length(gs) - 1))
         Character(c):
@@ -631,10 +631,10 @@ procedure listKey(p: ref Prompt, k: TerminalKey)
             pass
 
 { What key `k` does to a yes-or-no question. }
-procedure yesNoKey(p: ref Prompt, k: TerminalKey)
+procedure yesNoKey(p: ref Prompt, k: Key)
     case k of
         Character(c):
-            case lowerCase(c) of
+            case toLowerCase(c) of
                 'y':
                     p.yes := Some(true)
                     finish(p)
@@ -653,7 +653,7 @@ procedure yesNoKey(p: ref Prompt, k: TerminalKey)
         else:
             pass
 
-procedure key(p: ref Prompt, k: TerminalKey)
+procedure key(p: ref Prompt, k: Key)
     case p.kind of
         Line, Secret: lineKey(p, k)
         One, Several: listKey(p, k)
@@ -765,7 +765,7 @@ function started(
         picked: None,
         yes: None,
     ))
-    if isTerminal(TerminalStream.Input) and isTerminal(TerminalStream.Error) and enterRawMode() is Ok(r) then
+    if isTerminal(Stream.Input) and isTerminal(Stream.Error) and enterRawMode() is Ok(r) then
         p.raw := Some(r)
         redraw(p)
     else
@@ -937,14 +937,14 @@ export function confirm(question: String, default: Option[Boolean] := None): Opt
 { ------------------------------------------------------------------------- tests }
 
 { The line after typing `keys` into `start`. }
-function typed(keys: List[TerminalKey], start: LineEdit := lineEdit("")): LineEdit
+function typed(keys: List[Key], start: LineEdit := lineEdit("")): LineEdit
     for k in keys do
         start := edited(start, k)
     return start
 
 { The keys of the characters of `s`. }
-function keysOf(s: String): List[TerminalKey]
-    let keys: List[TerminalKey] := for c in s do Character(c)
+function keysOf(s: String): List[Key]
+    let keys: List[Key] := for c in s do Character(c)
     return keys
 
 { A question not yet asked, for the tests. }
@@ -1082,7 +1082,7 @@ test "answers on a line"
     assert yesNo("", default: None) = Err("answer y or n") and yesNo("maybe", default: Some(false)) is Err(_)
 
 test "a line's frame"
-    let screen := TerminalSize(columns: 20, rows: 10)
+    let screen := Size(columns: 20, rows: 10)
     let p := unasked(Kind.Line)
     p.default := "Bob"
     var f := frame(p, screen)
@@ -1109,13 +1109,13 @@ test "a check refuses an answer, which is kept to edit"
     lineKey(p, Character('7'))
     lineKey(p, Enter)
     assert not finished(p) and p.problem = "give an even number"
-    assert plain(frame(p, TerminalSize(columns: 40, rows: 10)), width: 39) = ["? Q 7", "give an even number"]
+    assert plain(frame(p, Size(columns: 40, rows: 10)), width: 39) = ["? Q 7", "give an even number"]
     lineKey(p, Backspace)
     assert p.problem = ""
     lineKey(p, Character('8'))
     lineKey(p, Enter)
     assert finished(p) and answer(p) = Some("8")
-    assert plain(frame(p, TerminalSize(columns: 40, rows: 10)), width: 39) = ["? Q 8"]
+    assert plain(frame(p, Size(columns: 40, rows: 10)), width: 39) = ["? Q 8"]
 
 test "an empty line takes the default, and Ctrl-D on it gives up"
     let p := unasked(Kind.Line)
@@ -1136,7 +1136,7 @@ test "an empty line takes the default, and Ctrl-D on it gives up"
 
 test "a long list's frame scrolls"
     let p := unasked(Kind.Several, options: numbers(10))
-    let screen := TerminalSize(columns: 30, rows: 6)
+    let screen := Size(columns: 30, rows: 6)
     var f := frame(p, screen)
     assert not f.cursorShown
     assert plain(f, width: 29) = [
@@ -1193,7 +1193,7 @@ test "choosing one, and giving up"
     assert finished(r) and choices(r) is None
 
 test "yes or no"
-    let screen := TerminalSize(columns: 30, rows: 6)
+    let screen := Size(columns: 30, rows: 6)
     let p := unasked(Kind.YesNo)
     assert plain(frame(p, screen), width: 29) = ["? Q (y/n) "] and frame(p, screen).column = 10
     yesNoKey(p, Enter)
@@ -1226,7 +1226,7 @@ test "options ticked at the start, and disabled ones keep their tick"
     assert tickedIndexes(toggledAll(filtered(c, "d"))) = [2]
 
 test "a disabled option's frame, and Enter on it"
-    let screen := TerminalSize(columns: 40, rows: 10)
+    let screen := Size(columns: 40, rows: 10)
     let p := unasked(
         Kind.Several,
         options: ["red", "green", "blue"],

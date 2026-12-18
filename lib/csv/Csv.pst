@@ -1,7 +1,7 @@
 unit Csv
 
 { CSV after RFC 4180, with a chosen separator and quote character: a pull reader that
-  gives one record (a `List[String]`) at a time (`try for fields in csvReader(text) do`,
+  gives one record (a `List[String]`) at a time (`try for fields in reader(text) do`,
   or `next`), `parse` for all of them, and a writer that quotes a field only where it has
   to (`formatRecord`, `toText`). Fields may be quoted, and then hold separators, line ends
   and doubled quotes. Lines end with CRLF, LF or CR. Empty lines are skipped. The text is
@@ -11,7 +11,7 @@ uses Strings, C
 
 type
     { The pull reader: an iterator that can fail, for `try for`. }
-    export CsvReader = record
+    export Reader = record
         text: String
         { The text's length in bytes. }
         size: Integer
@@ -29,10 +29,10 @@ unsafe function byteAt(s: String, i: Integer): Integer
 
 { A reader of the records in `text`, with fields separated by `separator` and quoted
   with `quote`. Both are ASCII characters other than a line end, and not the same. }
-export function csvReader(text: String, separator: Char := ',', quote: Char := '"'): CsvReader
+export function reader(text: String, separator: Char := ',', quote: Char := '"'): Reader
     assert Integer(separator) < $80 and Integer(quote) < $80 and separator <> quote, "a CSV separator and quote are two different ASCII characters"
     assert separator <> '\n' and separator <> '\r' and quote <> '\n' and quote <> '\r', "a CSV separator or quote can't be a line end"
-    return CsvReader(
+    return Reader(
         text: text,
         size: byteLength(text),
         pos: 0,
@@ -43,16 +43,16 @@ export function csvReader(text: String, separator: Char := ',', quote: Char := '
     )
 
 { `what`, with where: line and column, counted in characters from 1. }
-function failure(r: CsvReader, at, line, lineStart: Integer, what: String): String
+function failure(r: Reader, at, line, lineStart: Integer, what: String): String
     return "{what} at line {line}, column {charCount(slice(r.text, lineStart, at)) + 1}"
 
-function peek(r: CsvReader): Integer
+function peek(r: Reader): Integer
     if r.pos < r.size then
         return byteAt(r.text, r.pos)
     return -1
 
 { Moves past the line end at the position (CRLF, LF or CR), if there is one. }
-function skipLineEnd(var r: CsvReader): Boolean
+function skipLineEnd(var r: Reader): Boolean
     let b := peek(r)
     if b = Integer('\r') then
         r.pos := r.pos + 1
@@ -67,7 +67,7 @@ function skipLineEnd(var r: CsvReader): Boolean
     return true
 
 { Reads a quoted field, from its opening quote, up to its closing quote. }
-function quoted(var r: CsvReader): Result[String, String]
+function quoted(var r: Reader): Result[String, String]
     let openLine := r.line
     let openStart := r.lineStart
     let openAt := r.pos
@@ -101,7 +101,7 @@ function quoted(var r: CsvReader): Result[String, String]
 { The next record, or `None` at the end of the text. The error gives the line and column
   where the text breaks the format: a quote inside an unquoted field, text after a
   closing quote, or a quoted field that isn't closed. }
-export function next(var r: CsvReader): Result[Option[List[String]], String]
+export function next(var r: Reader): Result[Option[List[String]], String]
     while skipLineEnd(var r) do
         pass
     if r.pos >= r.size then
@@ -142,13 +142,13 @@ export function next(var r: CsvReader): Result[Option[List[String]], String]
             return Ok(Some(fields))
     return Ok(Some(fields))
 
-{ All the records of `text` (see `csvReader` and `next`). }
+{ All the records of `text` (see `reader` and `next`). }
 export function parse(
     text: String,
     separator: Char := ',',
     quote: Char := '"',
 ): Result[List[List[String]], String]
-    return for fields in csvReader(text, separator, quote: quote) do fields
+    return for fields in reader(text, separator, quote: quote) do fields
 
 { ----------------------------------------------------------------------- writing }
 
@@ -226,7 +226,7 @@ test "errors give line and column"
     assert show("é,\"ü\"!") = "error: expected a separator or a line end after the closing quote at line 1, column 6"
 
 test "pulling records"
-    var r := csvReader("h1,h2\n1,2\n")
+    var r := reader("h1,h2\n1,2\n")
     assert next(var r) = Ok(Some(["h1", "h2"]))
     assert next(var r) = Ok(Some(["1", "2"]))
     assert next(var r) = Ok(None)
@@ -235,7 +235,7 @@ test "pulling records"
 { The sum of the second fields, up to a record whose first is `stop`. }
 function sumUntil(text: String, stop: String): Result[Integer, String]
     var sum := 0
-    try for fields in csvReader(text) do
+    try for fields in reader(text) do
         if fields[0] = stop then
             break
         sum := sum + try parseInteger(fields[1])
@@ -248,7 +248,7 @@ test "a loop over the records"
         "expected a separator or a line end after the closing quote at line 4, column 4",
     )
     assert sumUntil("a,b", stop: "") is Err(_)
-    assert (for fields in csvReader("a,1\nb,2") do if fields[0] > "a" then fields[1]) = Ok(["2"])
+    assert (for fields in reader("a,1\nb,2") do if fields[0] > "a" then fields[1]) = Ok(["2"])
 
 test "writing quotes only where needed"
     assert formatField("plain") = "plain" and formatField("a,b") = "\"a,b\""
@@ -274,5 +274,5 @@ test "RFC 4180 cases and edges"
     let text := toString(records, separator: ';', quote: '\'', lineEnd: "\n")
     assert text = "'a;b';c\n'''';\n"
     assert parse(text, separator: ';', quote: '\'').value() = records
-    var r := csvReader("", separator: ';')
+    var r := reader("", separator: ';')
     assert next(var r) = Ok(None)

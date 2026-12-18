@@ -2,7 +2,7 @@ unit Toml
 
 { TOML 1.0: `parse` reads a document into a tree of values (`TomlValue`), `toString`
   writes one back, and readers that never fail take it apart (`field`, `lookup`, `items`,
-  `entries`, `keys`); `is` reads a value: `if field(t, key: "port") is Some(v) and v is
+  `members`, `keys`); `is` reads a value: `if field(t, key: "port") is Some(v) and v is
   TomlInteger(n) then`. Dates and times are `Time`'s values: an offset date-time is a
   `DateTime` in a fixed zone, the local kinds are `LocalDateTime`, `LocalDate` and
   `LocalTime`; digits of a second's fraction past nanoseconds are cut off. Errors give
@@ -42,13 +42,13 @@ type
         export items: List[TomlValue]
 
     { A key of a table and its value. }
-    export TomlMember = record
+    export Member = record
         export key: String
         export value: TomlValue
 
     { A table, with its keys in the order they were defined. }
     export TomlTable = wrapper
-        export entries: List[TomlMember]
+        export members: List[Member]
 
     export TomlValue = (
         TomlString | TomlInteger | TomlFloat | TomlBoolean | TomlDateTime | TomlLocalDateTime | TomlLocalDate
@@ -117,14 +117,14 @@ export function items(t: TomlValue): List[TomlValue]
     return []
 
 { The entries of a table, in order; empty if `t` isn't one. }
-export function entries(t: TomlValue): List[TomlMember]
+export function members(t: TomlValue): List[Member]
     if t is TomlTable(es) then
         return es
     return []
 
 { The keys of a table, in order; empty if `t` isn't one. }
 export function keys(t: TomlValue): List[String]
-    return for e in entries(t) do e.key
+    return for e in members(t) do e.key
 
 { ----------------------------------------------------------------------- writing }
 
@@ -183,7 +183,7 @@ function floatText(x: Real): String
     return "{x}"
 
 { `t` as a TOML value on one line: arrays in brackets, tables as inline tables. }
-export function valueText(t: TomlValue): String
+export function toInlineString(t: TomlValue): String
     case t of
         TomlString(s):
             return quote(s)
@@ -202,12 +202,12 @@ export function valueText(t: TomlValue): String
         TomlLocalTime(d):
             return "{d}"
         TomlArray(xs):
-            let parts := for x in xs do valueText(x)
+            let parts := for x in xs do toInlineString(x)
             return "[{join(parts, separator: ", ")}]"
         TomlTable(es):
             if length(es) = 0 then
                 return "\{}"
-            let parts := for e in es do "{keyText(e.key)} = {valueText(e.value)}"
+            let parts := for e in es do "{keyText(e.key)} = {toInlineString(e.value)}"
             return "\{ {join(parts, separator: ", ")} }"
 
 { Whether `t` is written as `[[header]]` sections: a non-empty array of tables only. }
@@ -229,10 +229,10 @@ function isTable(t: TomlValue): Boolean
 procedure writeTable(
     var out: List[String],
     path: List[String],
-    es: List[TomlMember],
+    es: List[Member],
     element: Boolean,
 )
-    var values: List[TomlMember] := []
+    var values: List[Member] := []
     var nested := 0
     for e in es do
         if isTable(e.value) or isTableArray(e.value) then
@@ -248,7 +248,7 @@ procedure writeTable(
     else if headed then
         add(var out, "[{name}]\n")
     for e in values do
-        add(var out, "{keyText(e.key)} = {valueText(e.value)}\n")
+        add(var out, "{keyText(e.key)} = {toInlineString(e.value)}\n")
     for e in es do
         if e.value is TomlTable(sub) then
             var p := path
@@ -259,19 +259,19 @@ procedure writeTable(
             var p := path
             add(var p, e.key)
             for x in items(e.value) do
-                writeTable(var out, path: p, es: entries(x), element: true)
+                writeTable(var out, path: p, es: members(x), element: true)
 
 { The table `t` as a TOML document: in each table its plain values first, then its
   tables as `[header]` sections, then its arrays of tables as `[[header]]` sections
   (other arrays and the tables in them are written inline). Reading it back gives the
   same tree, but for the order of keys that this moves. A value that isn't a table is
-  written as `valueText` writes it. Offsets with seconds lose the seconds. }
+  written as `toInlineString` writes it. Offsets with seconds lose the seconds. }
 export function toString(t: TomlValue): String
     if t is TomlTable(es) then
         var out: List[String] := []
         writeTable(var out, path: [], es: es, element: false)
         return join(out)
-    return valueText(t)
+    return toInlineString(t)
 
 { ----------------------------------------------------------------------- parsing }
 
@@ -645,8 +645,8 @@ function build(p: Parser, i: Integer): TomlValue
         TableArray:
             return TomlArray(items: for k in n.items do build(p, k))
         Table:
-            let es := for j := 0 to length(n.keys) - 1 do TomlMember(key: n.keys[j], value: build(p, n.children[j]))
-            return TomlTable(entries: es)
+            let es := for j := 0 to length(n.keys) - 1 do Member(key: n.keys[j], value: build(p, n.children[j]))
+            return TomlTable(members: es)
 
 { ----------------------------------------------------------------- values }
 
@@ -1043,11 +1043,11 @@ test "floats"
 
 test "booleans, dates and times"
     assert one("true") = TomlBoolean(value: true) and one("false") = TomlBoolean(value: false)
-    assert valueText(one("1979-05-27T07:32:00Z")) = "1979-05-27T07:32:00Z"
-    assert valueText(one("1979-05-27T00:32:00.999999-07:00")) = "1979-05-27T00:32:00.999999-07:00"
-    assert valueText(one("1979-05-27 07:32:00z")) = "1979-05-27T07:32:00Z"
+    assert toInlineString(one("1979-05-27T07:32:00Z")) = "1979-05-27T07:32:00Z"
+    assert toInlineString(one("1979-05-27T00:32:00.999999-07:00")) = "1979-05-27T00:32:00.999999-07:00"
+    assert toInlineString(one("1979-05-27 07:32:00z")) = "1979-05-27T07:32:00Z"
     assert one("1979-05-27T07:32:00") = TomlLocalDateTime(value: localDateTime(localDate(1979, 5, 27), localTime(7, 32)))
-    assert valueText(one("1979-05-27t00:32:00.999999")) = "1979-05-27T00:32:00.999999"
+    assert toInlineString(one("1979-05-27t00:32:00.999999")) = "1979-05-27T00:32:00.999999"
     assert one("1979-05-27") = TomlLocalDate(value: localDate(1979, 5, 27))
     assert one("07:32:00") = TomlLocalTime(value: localTime(7, 32))
     assert one("00:32:00.1234567891") = TomlLocalTime(value: localTime(0, 32, nanosecond: 123456789))
@@ -1057,22 +1057,22 @@ test "booleans, dates and times"
     assert field(d, key: "d") = Some(TomlLocalDate(localDate(1979, 5, 27)))
 
 test "arrays and inline tables"
-    assert valueText(one("[ 1, 2, 3 ]")) = "[1, 2, 3]"
-    assert valueText(one(
+    assert toInlineString(one("[ 1, 2, 3 ]")) = "[1, 2, 3]"
+    assert toInlineString(one(
         "[ \"all\", 'strings', \"\"\"are the same\"\"\", '''type''' ]",
     )) = "[\"all\", \"strings\", \"are the same\", \"type\"]"
-    assert valueText(one("[ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]")) = "[[1, 2], [\"a\", \"b\", \"c\"]]"
-    assert valueText(one("[ 0.1, 0.2, 0.5, 1, 2, 5 ]")) = "[0.1, 0.2, 0.5, 1, 2, 5]"
-    assert valueText(one("[\n  1, # one\n  2,\n]")) = "[1, 2]" and valueText(one("[]")) = "[]"
-    assert valueText(one("[ \{ x = 1, y = 2 }, \{ x = 7, y = 8 } ]")) = "[\{ x = 1, y = 2 }, \{ x = 7, y = 8 }]"
-    assert valueText(one("\{ type.name = \"pug\" }")) = "\{ type = \{ name = \"pug\" } }"
-    assert valueText(one("\{}")) = "\{}"
+    assert toInlineString(one("[ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]")) = "[[1, 2], [\"a\", \"b\", \"c\"]]"
+    assert toInlineString(one("[ 0.1, 0.2, 0.5, 1, 2, 5 ]")) = "[0.1, 0.2, 0.5, 1, 2, 5]"
+    assert toInlineString(one("[\n  1, # one\n  2,\n]")) = "[1, 2]" and toInlineString(one("[]")) = "[]"
+    assert toInlineString(one("[ \{ x = 1, y = 2 }, \{ x = 7, y = 8 } ]")) = "[\{ x = 1, y = 2 }, \{ x = 7, y = 8 }]"
+    assert toInlineString(one("\{ type.name = \"pug\" }")) = "\{ type = \{ name = \"pug\" } }"
+    assert toInlineString(one("\{}")) = "\{}"
 
 test "arrays of tables"
     let doc := "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]\n\n[[products]]\nname = \"Nail\"\ncolor = \"gray\""
     let t := parse(doc).value()
     let ps := items(field(t, key: "products").value())
-    assert length(ps) = 3 and entries(ps[1]) = [] and field(ps[2], key: "color") = Some(TomlString("gray"))
+    assert length(ps) = 3 and members(ps[1]) = [] and field(ps[2], key: "color") = Some(TomlString("gray"))
     assert toString(t) = "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]\n\n[[products]]\nname = \"Nail\"\ncolor = \"gray\"\n"
     let fruits := "[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n[[fruits.varieties]]\nname = \"plantain\""
     let f := parse(fruits).value()
@@ -1134,19 +1134,19 @@ test "nesting is limited"
     assert errorOf(deeper) = "arrays and inline tables nested more than 512 deep at line 1, column 517"
 
 test "empty documents and white space"
-    assert parse("").value() = TomlTable(entries: []) and toString(parse("").value()) = ""
-    assert parse("\u{FEFF}# only a comment\r\n\n   \t\n").value() = TomlTable(entries: [])
+    assert parse("").value() = TomlTable(members: []) and toString(parse("").value()) = ""
+    assert parse("\u{FEFF}# only a comment\r\n\n   \t\n").value() = TomlTable(members: [])
     assert field(parse("\ta = 1\r\n").value(), key: "a") = Some(TomlInteger(1))
     assert parse("a = 1\r") is Err(_)
 
 test "writing"
-    let t := TomlTable(entries: [
-        TomlMember(key: "name", value: TomlString(value: "x\"y\\z\n\u{1}")),
-        TomlMember(key: "a b", value: TomlFloat(value: 1.0e16)),
-        TomlMember(key: "n", value: TomlFloat(value: -1.0 / Real(0))),
-        TomlMember(key: "list", value: TomlArray(items: [TomlInteger(value: 1), TomlBoolean(value: false)])),
-        TomlMember(key: "when", value: TomlDateTime(value: inZone(ofEpochSecond(0), fixedZone(5400)))),
-        TomlMember(key: "sub", value: TomlTable(entries: [TomlMember(key: "deep", value: TomlTable(entries: []))])),
+    let t := TomlTable(members: [
+        Member(key: "name", value: TomlString(value: "x\"y\\z\n\u{1}")),
+        Member(key: "a b", value: TomlFloat(value: 1.0e16)),
+        Member(key: "n", value: TomlFloat(value: -1.0 / Real(0))),
+        Member(key: "list", value: TomlArray(items: [TomlInteger(value: 1), TomlBoolean(value: false)])),
+        Member(key: "when", value: TomlDateTime(value: inZone(ofEpochSecond(0), fixedZone(5400)))),
+        Member(key: "sub", value: TomlTable(members: [Member(key: "deep", value: TomlTable(members: []))])),
     ])
     let text := toString(t)
     assert text = "name = \"x\\\"y\\\\z\\n\\u0001\"\n\"a b\" = 1.0e+16\nn = -inf\nlist = [1, false]\nwhen = 1970-01-01T01:30:00+01:30\n\n[sub.deep]\n"
@@ -1163,8 +1163,8 @@ test "readers never fail"
     assert not (s is TomlBoolean(_)) and not (s is TomlDateTime(_)) and not (s is TomlLocalDateTime(_))
     assert not (s is TomlLocalDate(_)) and not (s is TomlLocalTime(_))
     assert field(s, key: "x") is None and field(t, key: "missing") is None
-    assert items(s) = [] and entries(s) = [] and keys(s) = [] and keys(t) = ["s", "i", "sub"]
+    assert items(s) = [] and members(s) = [] and keys(s) = [] and keys(t) = ["s", "i", "sub"]
     assert lookup(t, path: "sub.k") = Some(TomlInteger(value: 2)) and lookup(t, path: "sub.k.x") is None
     assert lookup(t, path: "") is None
-    assert valueText(TomlArray(items: [])) = "[]" and valueText(TomlTable(entries: [])) = "\{}"
+    assert toInlineString(TomlArray(items: [])) = "[]" and toInlineString(TomlTable(members: [])) = "\{}"
     assert quote("") = "\"\"" and quote("a\tb") = "\"a\\tb\""

@@ -74,7 +74,7 @@ function tagName(routine: String): Pair[String, String]
             break
         k := k + 1
     let rest := slice(routine, k, byteLength(routine))
-    let kind := if rest = "" then "" else "{lowerCase(slice(rest, 0, 1))}{slice(rest, 1, byteLength(rest))}"
+    let kind := if rest = "" then "" else "{toLowerCase(slice(rest, 0, 1))}{slice(rest, 1, byteLength(rest))}"
     return Pair(first: slice(routine, 0, k), second: kind)
 
 { Reads the statement `s` of `reflection()` into `src`. }
@@ -111,7 +111,7 @@ procedure mark(var src: Source, s: String)
     let fieldName := trim(slice(lambda, dot + 1, byteLength(lambda)))
     let tn := tagName(callee)
     let value := if length(args) > 1 then literalText(args[1]) else ""
-    let tag := "ReflectTag(format: \"{tn.first}\", kind: \"{tn.second}\", value: \"{value}\")"
+    let tag := "Reflect.Tag(format: \"{tn.first}\", kind: \"{tn.second}\", value: \"{value}\")"
     let key := "{typeName}.{fieldName}"
     var list := getOr(src.tags, key, [])
     add(var list, tag)
@@ -119,7 +119,7 @@ procedure mark(var src: Source, s: String)
 
 unsafe function read(compiler, file: Path): Result[Source, String]
     let declared := try readDeclarations(file, compiler: compiler)
-    let source := lines(try readAll(try open(file)))
+    let source := toLines(try readAll(try open(file)))
     var src := Source(
         unitName: declared.name,
         path: file,
@@ -211,7 +211,7 @@ function decodeExpr(
     if typeNamed(src, t.name) is Some(decl) then
         for k := 0 to length(t.args) - 1 do
             let inner := decodeExpr(var src, t.args[k], d: v, params: params, depth: depth + 1)
-            call := "{call}, decode{decl.params[k]}: ({v}) => {inner}"
+            call := "{call}, decode{decl.parameters[k]}: ({v}) => {inner}"
     return "{call})"
 
 { A statement that writes `x`, a `t`, to `e`. }
@@ -255,12 +255,12 @@ function encodeStmt(
                 params: params,
                 depth: depth + 1,
             )
-            call := "{call}, encode{decl.params[k]}: ({w}, {v}) => {inner}"
+            call := "{call}, encode{decl.parameters[k]}: ({w}, {v}) => {inner}"
     return "{call})"
 
 { `maxZoom` as `MaxZoom`, for the names of the decoder's variables. }
 function capitalized(s: String): String
-    return "{upperCase(slice(s, 0, 1))}{slice(s, 1, byteLength(s))}"
+    return "{toUpperCase(slice(s, 0, 1))}{slice(s, 1, byteLength(s))}"
 
 function tagsOf(src: Source, typeName, fieldName: String): String
     return "[{join(getOr(src.tags, "{typeName}.{fieldName}", []), separator: ", ")}]"
@@ -268,12 +268,12 @@ function tagsOf(src: Source, typeName, fieldName: String): String
 { The type parameters of a generic codec, after `D: Decoder` or `E: Encoder`, and its
   codec parameters. }
 function generics(t: TypeDeclaration): String
-    return join(for p in t.params do ", {p}", separator: "")
+    return join(for p in t.parameters do ", {p}", separator: "")
 
 function selfType(src: Source, t: TypeDeclaration): String
-    if length(t.params) = 0 then
+    if length(t.parameters) = 0 then
         return q(src, t.name)
-    return "{q(src, t.name)}[{join(t.params, separator: ", ")}]"
+    return "{q(src, t.name)}[{join(t.parameters, separator: ", ")}]"
 
 { `name` qualified with the unit if the unit declares it, so that a type named as one of
   `System`'s (`Order`) is still the unit's. }
@@ -293,7 +293,7 @@ procedure recordCodecs(var src: Source, t: TypeDeclaration, var out: List[String
     let self := selfType(src, t)
     var decodeParams := ""
     var encodeParams := ""
-    for p in t.params do
+    for p in t.parameters do
         decodeParams := "{decodeParams}, decode{p}: function(D): Result[{p}, String]"
         encodeParams := "{encodeParams}, encode{p}: procedure(E, {p})"
     for f in t.fields do
@@ -332,18 +332,18 @@ procedure recordCodecs(var src: Source, t: TypeDeclaration, var out: List[String
             add(var out, "                        var items := getOr({var_}, default: [])")
             add(
                 var out,
-                "                        add(var items, try {decodeExpr(var src, ft.args[0], d: "d", params: t.params, depth: 1)})",
+                "                        add(var items, try {decodeExpr(var src, ft.args[0], d: "d", params: t.parameters, depth: 1)})",
             )
             add(var out, "                        {var_} := Some(items)")
             add(var out, "                    else")
             add(
                 var out,
-                "                        {var_} := Some(try {decodeExpr(var src, ft, d: "d", params: t.params, depth: 1)})",
+                "                        {var_} := Some(try {decodeExpr(var src, ft, d: "d", params: t.parameters, depth: 1)})",
             )
         else
             add(
                 var out,
-                "                    {var_} := Some(try {decodeExpr(var src, ft, d: "d", params: t.params, depth: 1)})",
+                "                    {var_} := Some(try {decodeExpr(var src, ft, d: "d", params: t.parameters, depth: 1)})",
             )
     if first then
         add(var out, "                _ := try unknownField(d, k)")
@@ -386,13 +386,13 @@ procedure recordCodecs(var src: Source, t: TypeDeclaration, var out: List[String
             add(var out, "        beginField(e, \"{f.name}\", {tags})")
             add(
                 var out,
-                "        {encodeStmt(var src, ft.args[0], e: "e", x: "v", params: t.params, depth: 1)}",
+                "        {encodeStmt(var src, ft.args[0], e: "e", x: "v", params: t.parameters, depth: 1)}",
             )
         else
             add(var out, "    beginField(e, \"{f.name}\", {tags})")
             add(
                 var out,
-                "    {encodeStmt(var src, ft, e: "e", x: "x.{f.name}", params: t.params, depth: 1)}",
+                "    {encodeStmt(var src, ft, e: "e", x: "x.{f.name}", params: t.parameters, depth: 1)}",
             )
     add(var out, "    endRecord(e)")
 
@@ -502,7 +502,7 @@ procedure descriptions(src: Source, var out: List[String])
             add(var out, "        name: {literal(t.name)},")
             add(var out, "        unitName: {literal(src.unitName)},")
             add(var out, "        doc: {literal(t.doc)},")
-            add(var out, "        kind: ReflectKind.{kind},")
+            add(var out, "        kind: Reflect.Kind.{kind},")
             add(var out, "        fields: [{join(fields, separator: ", ")}],")
             add(
                 var out,
@@ -521,7 +521,7 @@ procedure descriptions(src: Source, var out: List[String])
     for name in src.markedRoutines do
         if routineNamed(src, name) is Some(r) then
             let params := (
-                for p in r.params
+                for p in r.parameters
                 do "ParameterInfo(name: {literal(p.name)}, typeName: {literal(p.typeText)}, isVar: {p.isVar}, default: {literal(p.default)})"
             )
             add(var out, "    add(var out, RoutineInfo(")
@@ -555,7 +555,7 @@ procedure invoker(var src: Source, var out: List[String])
     for name in src.markedRoutines do
         if routineNamed(src, name) is Some(r) then
             add(var out, "        \"{r.name}\":")
-            let n := length(r.params)
+            let n := length(r.parameters)
             add(var out, "            if length(args) <> {n} then")
             add(
                 var out,
@@ -563,7 +563,7 @@ procedure invoker(var src: Source, var out: List[String])
             )
             var call: List[String] := []
             for k := 0 to n - 1 do
-                let p := r.params[k]
+                let p := r.parameters[k]
                 if p.isVar then
                     add(
                         var src.errors,

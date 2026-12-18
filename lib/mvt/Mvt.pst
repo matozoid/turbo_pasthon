@@ -14,28 +14,28 @@ uses Math, Strings, Binary, EcmaScriptNumbers
 
 type
     { A point in the tile's own units, 0 to `extent` across the tile. }
-    export MvtPoint = record
+    export Point = record
         export x: Real
         export y: Real
 
-    export GeomType = (Unknown, Point, LineString, Polygon)
+    export GeometryType = (Unknown, Point, LineString, Polygon)
 
-    export MvtFeature = record
+    export Feature = record
         export id: Integer := 0
-        export kind: GeomType := GeomType.Unknown
+        export kind: GeometryType := GeometryType.Unknown
         export properties: Map[String, String] := [:]
         { the geometry's parts: the points of a point feature (one part), the lines of a
           line, the rings of a polygon }
-        export parts: List[List[MvtPoint]] := []
+        export parts: List[List[Point]] := []
 
-    export MvtLayer = record
+    export Layer = record
         export name: String := ""
         export extent: Integer := 4096
         export version: Integer := 1
-        export features: List[MvtFeature] := []
+        export features: List[Feature] := []
 
-    export MvtTile = record
-        export layers: List[MvtLayer] := []
+    export Tile = record
+        export layers: List[Layer] := []
 
     { A field of a protobuf message: its number and wire type, its varint value or the
       bytes it holds. }
@@ -92,9 +92,9 @@ function readValue(bytes: List[Byte]): Result[String, String]
     return Ok(text)
 
 { The geometry commands (MoveTo 1, LineTo 2, ClosePath 7) as parts. }
-function geometry(commands: List[Integer]): List[List[MvtPoint]]
-    var parts: List[List[MvtPoint]] := []
-    var part: List[MvtPoint] := []
+function geometry(commands: List[Integer]): List[List[Point]]
+    var parts: List[List[Point]] := []
+    var part: List[Point] := []
     var x := 0
     var y := 0
     var i := 0
@@ -113,7 +113,7 @@ function geometry(commands: List[Integer]): List[List[MvtPoint]]
                 if command = 1 and length(part) > 0 then
                     add(var parts, part)
                     part := []
-                add(var part, MvtPoint(x: Real(x), y: Real(y)))
+                add(var part, Point(x: Real(x), y: Real(y)))
                 inc(var k)
         else if command = 7 then
             if length(part) > 0 then
@@ -124,9 +124,9 @@ function geometry(commands: List[Integer]): List[List[MvtPoint]]
         add(var parts, part)
     return parts
 
-function readFeature(bytes: List[Byte], keys, values: List[String]): Result[MvtFeature, String]
+function readFeature(bytes: List[Byte], keys, values: List[String]): Result[Feature, String]
     var r := byteReader(bytes)
-    var feature := MvtFeature()
+    var feature := Feature()
     var tags: List[Integer] := []
     var commands: List[Integer] := []
     while not atEnd(r) do
@@ -137,7 +137,7 @@ function readFeature(bytes: List[Byte], keys, values: List[String]): Result[MvtF
             tags := try packed(f.bytes)
         else if f.number = 3 and f.wire = 0 then
             let t := Integer(f.varint)
-            feature.kind := if t = 1 then GeomType.Point else if t = 2 then GeomType.LineString else if t = 3 then GeomType.Polygon else GeomType.Unknown
+            feature.kind := if t = 1 then GeometryType.Point else if t = 2 then GeometryType.LineString else if t = 3 then GeometryType.Polygon else GeometryType.Unknown
         else if f.number = 4 and f.wire = 2 then
             commands := try packed(f.bytes)
     var i := 0
@@ -150,9 +150,9 @@ function readFeature(bytes: List[Byte], keys, values: List[String]): Result[MvtF
     feature.parts := geometry(commands)
     return Ok(feature)
 
-function readLayer(bytes: List[Byte]): Result[MvtLayer, String]
+function readLayer(bytes: List[Byte]): Result[Layer, String]
     var r := byteReader(bytes)
-    var layer := MvtLayer()
+    var layer := Layer()
     var keys: List[String] := []
     var values: List[String] := []
     var featureBytes: List[List[Byte]] := []
@@ -177,9 +177,9 @@ function readLayer(bytes: List[Byte]): Result[MvtLayer, String]
     return Ok(layer)
 
 { The tile in `data`. }
-export function readTile(data: List[Byte]): Result[MvtTile, String]
+export function readTile(data: List[Byte]): Result[Tile, String]
     var r := byteReader(data)
-    var tile := MvtTile()
+    var tile := Tile()
     while not atEnd(r) do
         let f := try nextField(var r)
         if f.number = 3 and f.wire = 2 then
@@ -187,24 +187,24 @@ export function readTile(data: List[Byte]): Result[MvtTile, String]
     return Ok(tile)
 
 { The layer named `name`, if the tile has it. }
-export function layer(tile: MvtTile, name: String): Option[MvtLayer]
+export function layer(tile: Tile, name: String): Option[Layer]
     for l in tile.layers do
         if l.name = name then
             return Some(l)
     return None
 
 { Where a point of the tile `z`/`x`/`y` is: its longitude and latitude in degrees. }
-export function lonLat(p: MvtPoint, extent, x, y, z: Integer): MvtPoint
+export function lonLat(p: Point, extent, x, y, z: Integer): Point
     let size := Real(extent) * Real(1 shl z)
     let x0 := Real(extent) * Real(x)
     let y0 := Real(extent) * Real(y)
     let y2 := 180.0 - (p.y + y0) * 360.0 / size
-    return MvtPoint(
+    return Point(
         x: (p.x + x0) * 360.0 / size - 180.0,
         y: 360.0 / Pi * atan(exp(y2 * Pi / 180.0)) - 90.0,
     )
 
-function signedArea(ring: List[MvtPoint]): Real
+function signedArea(ring: List[Point]): Real
     var sum := 0.0
     var j := length(ring) - 1
     for i := 0 to length(ring) - 1 do
@@ -214,9 +214,9 @@ function signedArea(ring: List[MvtPoint]): Real
 
 { `classifyRings`: a polygon feature's rings as polygons, each its outer ring first and
   then its holes. The first ring's winding is the outer rings'. }
-export function rings(parts: List[List[MvtPoint]]): List[List[List[MvtPoint]]]
-    var polygons: List[List[List[MvtPoint]]] := []
-    var polygon: List[List[MvtPoint]] := []
+export function rings(parts: List[List[Point]]): List[List[List[Point]]]
+    var polygons: List[List[List[Point]]] := []
+    var polygon: List[List[Point]] := []
     var ccw := 0
     for ring in parts do
         let area := signedArea(ring)
@@ -252,9 +252,9 @@ test "a vector tile's layer, feature, properties and point"
     let issues := layer(tile, "issues").value()
     assert issues.extent = 4096 and issues.version = 2 and length(issues.features) = 1
     let f := issues.features[0]
-    assert f.id = 7 and f.kind = GeomType.Point
+    assert f.id = 7 and f.kind = GeometryType.Point
     assert f.properties["item"] = "8300" and f.properties["class"] = "1" and f.properties["uuid"] = "abc"
-    assert f.parts[0][0] = MvtPoint(x: 2048.0, y: 2048.0)
+    assert f.parts[0][0] = Point(x: 2048.0, y: 2048.0)
     let ll := lonLat(f.parts[0][0], 4096, x: 0, y: 0, z: 0)
     assert abs(ll.x) < 1.0e-9 and abs(ll.y) < 1.0e-9
 
@@ -263,7 +263,7 @@ test "geometry commands: lines, closed rings and their polygons"
       ClosePath, a hole the other way round }
     let parts := geometry([9, 0, 0, 18, 20, 0, 19, 20, 15, 9, 4, 15, 18, 0, 8, 6, 7, 15])
     assert length(parts) = 2 and length(parts[0]) = 4 and parts[0][3] = parts[0][0]
-    assert parts[0][1] = MvtPoint(x: 10.0, y: 0.0) and parts[0][2] = MvtPoint(x: 0.0, y: 10.0)
+    assert parts[0][1] = Point(x: 10.0, y: 0.0) and parts[0][2] = Point(x: 0.0, y: 10.0)
     let polygons := rings(parts)
     assert length(polygons) = 1 and length(polygons[0]) = 2
     assert readTile([$1A]) is Err(_)

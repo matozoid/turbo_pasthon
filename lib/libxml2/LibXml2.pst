@@ -4,7 +4,7 @@ unit LibXml2
   it through lxml: `readXml` reads XML in libxml2's recover mode, which goes on after
   an error, and `readHtml` reads HTML with libxml2's HTML parser, which takes HTML as it
   is written on the web (unclosed elements, attributes without quotes, HTML's
-  entities). Both give `Xml`'s `Document` of `XmlElement`s, so a tree from here is read
+  entities). Both give `Xml`'s `Document` of `Element`s, so a tree from here is read
   as one from `Xml.parse` is, with the errors and warnings libxml2 reported beside it.
   The tree is built from libxml2's as soon as it has read the text, and libxml2's is
   freed at once.
@@ -227,7 +227,7 @@ unsafe function read(text: String, html: Boolean): Result[Soup, String]
     var document := Document(
         doctype: "",
         prolog: [],
-        root: XmlElement(name: name(""), attributes: [], children: []),
+        root: Element(name: name(""), attributes: [], children: []),
         epilog: [],
     )
     var found := false
@@ -242,7 +242,7 @@ unsafe function read(text: String, html: Boolean): Result[Soup, String]
             else if kind = DtdNode then
                 document.doctype := doctype(cast[Ptr[XmlDtd]](p))
             else if kind = CommentNode or kind = PiNode then
-                var nodes: List[XmlNode] := []
+                var nodes: List[Node] := []
                 node(cast[Ptr[XmlNodeRecord]](p), var walk, var nodes, depth: 1)
                 for m in nodes do
                     if found then
@@ -258,7 +258,7 @@ unsafe function read(text: String, html: Boolean): Result[Soup, String]
                 return Err("no root element")
             let messages := for i in issues do describe(i)
             return Err(join(messages, separator: "; "))
-        document.root := XmlElement(name: name("html"), attributes: [], children: [])
+        document.root := Element(name: name("html"), attributes: [], children: [])
     return Ok(Soup(document: document, issues: issues))
 
 { libxml2's tree of `text`, or null. }
@@ -370,41 +370,41 @@ unsafe function qName(local: CString, ns: Pointer): QName
     let s := deref(cast[Ptr[XmlNs]](ns))
     return QName(prefix: text(s.prefix), local: text(local), uri: text(s.href))
 
-unsafe function element(p: Ptr[XmlNodeRecord], var walk: Walk, depth: Integer): XmlElement
+unsafe function element(p: Ptr[XmlNodeRecord], var walk: Walk, depth: Integer): Element
     let n := deref(p)
-    var attributes: List[XmlAttribute] := []
+    var attributes: List[Attribute] := []
     var ns := n.nsDef
     while not isNull(ns) do
         let s := deref(cast[Ptr[XmlNs]](ns))
         var declared := QName(prefix: "xmlns", local: text(s.prefix), uri: XmlnsUri)
         if isNull(s.prefix) then
             declared := QName(prefix: "", local: "xmlns", uri: XmlnsUri)
-        add(var attributes, XmlAttribute(name: declared, value: text(s.href)))
+        add(var attributes, Attribute(name: declared, value: text(s.href)))
         ns := s.next
     var a := n.properties
     while not isNull(a) do
         let attr := deref(cast[Ptr[XmlAttr]](a))
-        var parts: List[XmlNode] := []
+        var parts: List[Node] := []
         children(attr.children, var walk, var parts, depth: depth)
         var value: List[String] := []
         for part in parts do
-            if part is XmlText(t) then
+            if part is Text(t) then
                 add(var value, t.value)
-        add(var attributes, XmlAttribute(name: qName(attr.name, attr.ns), value: join(value)))
+        add(var attributes, Attribute(name: qName(attr.name, attr.ns), value: join(value)))
         a := attr.next
-    var nodes: List[XmlNode] := []
+    var nodes: List[Node] := []
     children(n.children, var walk, var nodes, depth: depth)
-    return XmlElement(name: qName(n.name, n.ns), attributes: attributes, children: nodes)
+    return Element(name: qName(n.name, n.ns), attributes: attributes, children: nodes)
 
 { Adds the nodes of the list that starts at `first` to `out`. }
-unsafe procedure children(first: Pointer, var walk: Walk, var out: List[XmlNode], depth: Integer)
+unsafe procedure children(first: Pointer, var walk: Walk, var out: List[Node], depth: Integer)
     while not isNull(first) do
         node(cast[Ptr[XmlNodeRecord]](first), var walk, var out, depth: depth + 1)
         first := deref(cast[Ptr[XmlNodeRecord]](first)).next
 
 { Adds the node at `p` to `out`: text joins text before it; an entity reference adds
   what its entity holds. }
-unsafe procedure node(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[XmlNode], depth: Integer)
+unsafe procedure node(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[Node], depth: Integer)
     let n := deref(p)
     let kind := Integer(n.nodeType)
     if kind = ElementNode then
@@ -424,13 +424,13 @@ unsafe procedure node(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[XmlNo
     else if kind = TextNode or kind = CdataSectionNode then
         let s := text(n.content)
         if kind = CdataSectionNode and not walk.html then
-            add(var out, XmlText(value: s, cdata: true))
+            add(var out, Text(value: s, cdata: true))
         else
             let last := length(out) - 1
-            if last >= 0 and out[last] is XmlText(t) and not t.cdata then
-                out[last] := XmlText(value: "{t.value}{s}")
+            if last >= 0 and out[last] is Text(t) and not t.cdata then
+                out[last] := Text(value: "{t.value}{s}")
             else
-                add(var out, XmlText(value: s))
+                add(var out, Text(value: s))
     else if kind = CommentNode then
         add(var out, Comment(value: text(n.content)))
     else if kind = PiNode then
@@ -439,7 +439,7 @@ unsafe procedure node(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[XmlNo
         entity(p, var walk, var out, depth: depth)
 
 { Adds what the entity a reference at `p` names holds, while the budget lasts. }
-unsafe procedure entity(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[XmlNode], depth: Integer)
+unsafe procedure entity(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[Node], depth: Integer)
     let n := deref(p)
     if isNull(n.children) then
         return
@@ -471,15 +471,15 @@ unsafe procedure entity(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[Xml
 { The elements in `e`, at any depth, in document order, named `local` (any name if
   "") and with all the attributes in `where` (names without a prefix) at those
   values. }
-export function findAll(e: XmlElement, local: String, where: Map[String, String] := [:]): List[XmlElement]
-    var out: List[XmlElement] := []
+export function findAll(e: Element, local: String, where: Map[String, String] := [:]): List[Element]
+    var out: List[Element] := []
     collect(e, local, var out, where: where)
     return out
 
 { The first element `findAll` would give. }
-export function findFirst(e: XmlElement, local: String, where: Map[String, String] := [:]): Option[XmlElement]
+export function findFirst(e: Element, local: String, where: Map[String, String] := [:]): Option[Element]
     for n in e.children do
-        if n is XmlElement(c) then
+        if n is Element(c) then
             if fits(c, local, where: where) then
                 return Some(c)
             if findFirst(c, local, where: where) is Some(found) then
@@ -487,27 +487,27 @@ export function findFirst(e: XmlElement, local: String, where: Map[String, Strin
     return None
 
 { The elements of `d`, its root included, that `findAll` would give. }
-export function findAll(d: Document, local: String, where: Map[String, String] := [:]): List[XmlElement]
-    var out: List[XmlElement] := []
+export function findAll(d: Document, local: String, where: Map[String, String] := [:]): List[Element]
+    var out: List[Element] := []
     if fits(d.root, local, where: where) then
         add(var out, d.root)
     collect(d.root, local, var out, where: where)
     return out
 
 { The first element of `d`, its root included, that `findAll` would give. }
-export function findFirst(d: Document, local: String, where: Map[String, String] := [:]): Option[XmlElement]
+export function findFirst(d: Document, local: String, where: Map[String, String] := [:]): Option[Element]
     if fits(d.root, local, where: where) then
         return Some(d.root)
     return findFirst(d.root, local, where: where)
 
-procedure collect(e: XmlElement, local: String, var out: List[XmlElement], where: Map[String, String])
+procedure collect(e: Element, local: String, var out: List[Element], where: Map[String, String])
     for n in e.children do
-        if n is XmlElement(c) then
+        if n is Element(c) then
             if fits(c, local, where: where) then
                 add(var out, c)
             collect(c, local, var out, where: where)
 
-function fits(e: XmlElement, local: String, where: Map[String, String]): Boolean
+function fits(e: Element, local: String, where: Map[String, String]): Boolean
     if local <> "" and e.name.local <> local then
         return false
     for k, v in where do
@@ -543,7 +543,7 @@ test "well-formed XML"
     assert attribute(item, "id") = Some("1")
     assert attribute(item, "n", uri: "urn:p") = Some("x")
     assert textContent(item) = "Tea green"
-    assert root.children[1] = XmlText(value: "a<b", cdata: true)
+    assert root.children[1] = Text(value: "a<b", cdata: true)
     assert root.children[2] = Instruction(target: "pi", data: "d")
     assert Xml.parse(Xml.toString(s.document)).value() = s.document
 
@@ -618,7 +618,7 @@ test "HTML fragments and errors"
         "error at line 1, column 35: a control character, U+0001, left out",
     ]
     let empty := readHtml("").value()
-    assert empty.document.root = XmlElement(name: name("html"), attributes: [], children: [])
+    assert empty.document.root = Element(name: name("html"), attributes: [], children: [])
 
 test "UTF-8"
     let x := readXml("<?xml version='1.0' encoding='ISO-8859-1'?><a n='é'>ŝtraße 日本 🎉</a>").value()

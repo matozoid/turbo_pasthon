@@ -1,9 +1,9 @@
 unit Sqlite
 
 { Embedded SQL databases on SQLite (`libsqlite3.so.0`; on Windows `winsqlite3.dll`, which
-  Windows 10 and later have). `openDatabase` opens a file as a
-  `Database`, `memoryDatabase` makes one in memory. `exec` runs a script of statements (a schema,
-  `PRAGMA`s); `execute` runs one statement and `query` reads its rows, each with
+  Windows 10 and later have). `openDatabase` opens a file as a `Database`,
+  `openMemoryDatabase` makes one in memory. `executeScript` runs a script of statements (a
+  schema, `PRAGMA`s); `execute` runs one statement and `query` reads its rows, each with
   parameters bound to the statement's `?`s in order, as `SqlValue`s: values never become
   SQL text. A `Row` holds a value per column, read by number or name (`row[0]`,
   `row["name"]`) and `is` tells its type: `if row["name"] is SqlText(name) then`.
@@ -174,7 +174,7 @@ export function openDatabase(path: Path, mode: OpenMode := OpenMode.Create): Res
     return opened(Some(path), name: toString(path), mode: mode)
 
 { A new database in memory, gone when it is closed. }
-export function memoryDatabase(): Result[ref Database, String]
+export function openMemoryDatabase(): Result[ref Database, String]
     return opened(None, name: ":memory:", mode: OpenMode.Create)
 
 { The database SQLite opens by `name`, from the file `path` if there is one. }
@@ -196,7 +196,7 @@ unsafe function opened(path: Option[Path], name: String, mode: OpenMode): Result
 { Runs `script`, any number of SQL statements separated by `;` (a schema, `PRAGMA`s),
   without parameters; rows they give are left unread. It stops at the first statement
   that fails, with SQLite's message. }
-export unsafe function exec(db: ref Database, script: String): Result[Done, String]
+export unsafe function executeScript(db: ref Database, script: String): Result[Done, String]
     var message := cast[CString](0)
     let rc := sqliteExec(
         db.handle,
@@ -306,16 +306,16 @@ unsafe function bindOne(s: ref Statement, index: Integer, value: SqlValue): CInt
             free(cast[Pointer](p))
             return rc
 
-{ Makes `s` ready to run from its start with `params` bound to its parameters in order:
+{ Makes `s` ready to run from its start with `parameters` bound to its `?`s in order:
   as many as it has. A run that was going is ended. }
-export unsafe function bind(s: ref Statement, params: List[SqlValue]): Result[Done, String]
+export unsafe function bind(s: ref Statement, parameters: List[SqlValue]): Result[Done, String]
     _ := sqliteReset(s.handle)
     _ := sqliteClearBindings(s.handle)
     let count := Integer(sqliteBindParameterCount(s.handle))
-    if length(params) <> count then
-        return Err("{length(params)} parameters for a statement that has {count}: {s.sql}")
+    if length(parameters) <> count then
+        return Err("{length(parameters)} parameters for a statement that has {count}: {s.sql}")
     for i := 0 to count - 1 do
-        if bindOne(s, i + 1, params[i]) <> SqliteOk then
+        if bindOne(s, i + 1, parameters[i]) <> SqliteOk then
             return Err(errorMessage(s.database))
     return Ok(Done)
 
@@ -357,19 +357,19 @@ export unsafe function step(s: ref Statement): Result[Option[Row], String]
     let values := for c := 0 to length(s.columns) - 1 do column(s, c)
     return Ok(Some(Row(columns: s.columns, values: values)))
 
-{ Runs `s` with `params` to its end and gives the number of rows it inserted, updated
+{ Runs `s` with `parameters` to its end and gives the number of rows it inserted, updated
   or deleted, those its triggers and foreign keys changed included. Rows it gives are
   left unread. }
-export unsafe function execute(s: ref Statement, params: List[SqlValue] := []): Result[Integer, String]
-    try bind(s, params)
+export unsafe function execute(s: ref Statement, parameters: List[SqlValue] := []): Result[Integer, String]
+    try bind(s, parameters)
     let before := sqliteTotalChanges64(s.database.handle)
     while (try step(s)) is Some(_) do
         pass
     return Ok(Integer(sqliteTotalChanges64(s.database.handle) - before))
 
-{ The rows `s` gives with `params`. }
-export unsafe function query(s: ref Statement, params: List[SqlValue] := []): Result[List[Row], String]
-    try bind(s, params)
+{ The rows `s` gives with `parameters`. }
+export unsafe function query(s: ref Statement, parameters: List[SqlValue] := []): Result[List[Row], String]
+    try bind(s, parameters)
     var rows: List[Row] := []
     while true do
         case try step(s) of
@@ -379,33 +379,33 @@ export unsafe function query(s: ref Statement, params: List[SqlValue] := []): Re
                 break
     return Ok(rows)
 
-{ Runs `sql`, one statement, with `params` on `db`, as `execute` on a statement. }
+{ Runs `sql`, one statement, with `parameters` on `db`, as `execute` on a statement. }
 export function execute(
     db: ref Database,
     sql: String,
-    params: List[SqlValue] := [],
+    parameters: List[SqlValue] := [],
 ): Result[Integer, String]
     let s := try prepare(db, sql)
-    return execute(s, params)
+    return execute(s, parameters)
 
-{ The rows `sql`, one statement, gives with `params` on `db`. }
+{ The rows `sql`, one statement, gives with `parameters` on `db`. }
 export function query(
     db: ref Database,
     sql: String,
-    params: List[SqlValue] := [],
+    parameters: List[SqlValue] := [],
 ): Result[List[Row], String]
     let s := try prepare(db, sql)
-    return query(s, params)
+    return query(s, parameters)
 
-{ The first row `sql`, one statement, gives with `params` on `db`, or `None` if it
+{ The first row `sql`, one statement, gives with `parameters` on `db`, or `None` if it
   gives none. }
 export function queryRow(
     db: ref Database,
     sql: String,
-    params: List[SqlValue] := [],
+    parameters: List[SqlValue] := [],
 ): Result[Option[Row], String]
     let s := try prepare(db, sql)
-    try bind(s, params)
+    try bind(s, parameters)
     return step(s)
 
 { -------------------------------------------------------------------- rows }
@@ -438,14 +438,14 @@ export function begin(
         Deferred: "BEGIN DEFERRED"
         Immediate: "BEGIN IMMEDIATE"
         Exclusive: "BEGIN EXCLUSIVE"
-    try exec(db, sql)
+    try executeScript(db, sql)
     return Ok(new(Transaction(database: db, going: true)))
 
 { Ends `t` with `sql`, `COMMIT` or `ROLLBACK`. If that fails, `t` is still going. }
 function finish(t: ref Transaction, sql: String): Result[Done, String]
     if not t.going then
         return Err("the transaction has ended")
-    try exec(t.database, sql)
+    try executeScript(t.database, sql)
     t.going := false
     return Ok(Done)
 
@@ -463,7 +463,7 @@ export function rollback(t: ref Transaction): Result[Done, String]
 
 { A database in memory with the schema of the tests. }
 function testDatabase(): ref Database
-    let db := memoryDatabase().value()
+    let db := openMemoryDatabase().value()
     let schema := """
         CREATE TABLE media (
             id INTEGER PRIMARY KEY,
@@ -475,7 +475,7 @@ function testDatabase(): ref Database
         CREATE TABLE downloads (day TEXT PRIMARY KEY, bytes INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX media_size ON media (size);
         """
-    assert exec(db, schema) = Ok(Done)
+    assert executeScript(db, schema) = Ok(Done)
     return db
 
 test "a script makes the schema, and every type goes in and comes out"
@@ -567,7 +567,7 @@ test "errors give SQLite's message"
     assert execute(db, "INSERT INTO media (size) VALUES (1)") = Err("NOT NULL constraint failed: media.sha256")
     assert query(db, "SELEC 1") = Err("near \"SELEC\": syntax error")
     assert query(db, "SELECT nope FROM media") = Err("no such column: nope")
-    assert exec(db, "CREATE TABLE t (a); CREATE TABLE t (b)") = Err("table t already exists")
+    assert executeScript(db, "CREATE TABLE t (a); CREATE TABLE t (b)") = Err("table t already exists")
     let missing := openDatabase(path("/nonexistent/dir/x.db"), mode: OpenMode.ReadOnly)
     assert missing = Err("/nonexistent/dir/x.db: unable to open database file")
 
@@ -618,7 +618,7 @@ function walDatabase(dir: Path): Boolean
     assert db.path = Some(path)
     let mode := queryRow(db, "PRAGMA journal_mode = WAL").value().value()
     assert mode[0] = SqlText("wal")
-    assert exec(db, "PRAGMA busy_timeout = 2500; CREATE TABLE tiles (z INTEGER, data BLOB)") = Ok(Done)
+    assert executeScript(db, "PRAGMA busy_timeout = 2500; CREATE TABLE tiles (z INTEGER, data BLOB)") = Ok(Done)
     assert queryRow(db, "PRAGMA busy_timeout").value().value()[0] = SqlInteger(2500)
     let tile: List[Byte] := [1, 2, 3]
     _ := execute(db, "INSERT INTO tiles VALUES (?, ?)", [SqlInteger(7), SqlBlob(tile)]).value()

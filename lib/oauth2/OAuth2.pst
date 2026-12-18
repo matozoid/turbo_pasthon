@@ -8,7 +8,7 @@ unit OAuth2
   Signing a user in from a desktop program (RFC 8252, with PKCE, RFC 7636):
 
   1. `pkce()` makes the secret verifier, its SHA-256 challenge and a state.
-  2. `loopback(port)` listens on 127.0.0.1; its `redirectUri` is the redirect URI
+  2. `listenLoopback(port)` listens on 127.0.0.1; its `redirectUri` is the redirect URI
      registered with the server (a fixed port: servers compare the URI as written).
   3. `Processes.openUrl(authorizeUrl(…))` opens the browser. The user signs in there and
      the server sends the browser to the redirect URI with a code.
@@ -45,7 +45,7 @@ type
     export Loopback = record
         listener: ref Listener
         export port: Integer
-        connections: List[ref NetConnection]
+        connections: List[ref Connection]
         requests: List[String]
 
     { What a token endpoint gave. }
@@ -124,7 +124,7 @@ export function authorizeUrl(
     return "{endpoint}?{buildQuery(params)}"
 
 { Listens on 127.0.0.1 `port` (0: one the system chooses). }
-export function loopback(port: Integer := 0): Result[ref Loopback, String]
+export function listenLoopback(port: Integer := 0): Result[ref Loopback, String]
     let l := try listen(ipv4(127, 0, 0, 1), port)
     return Ok(new(Loopback(listener: l, port: localPort(l), connections: [], requests: [])))
 
@@ -135,7 +135,7 @@ export function redirectUri(lb: ref Loopback): String
 export function source(lb: ref Loopback): Source
     return readable(concat([fd(lb.listener)], for c in lb.connections do fd(c)))
 
-unsafe procedure answer(c: ref NetConnection, status, page: String)
+unsafe procedure answer(c: ref Connection, status, page: String)
     let body := "<!doctype html><meta charset=utf-8><title>{page}</title><p>{page}</p>"
     let head := "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n"
     let length := "Content-Length: {byteLength(body)}\r\nConnection: close\r\n\r\n"
@@ -177,7 +177,7 @@ export unsafe function poll(
         else
             break
     var result: Result[Option[String], String] := Ok(None)
-    var keep: List[ref NetConnection] := []
+    var keep: List[ref Connection] := []
     var kept: List[String] := []
     for i := 0 to length(lb.connections) - 1 do
         let c := lb.connections[i]
@@ -257,11 +257,11 @@ export function deviceTokenForm(d: DeviceCode, clientId: String): String
 { Starts posting the `form` to `endpoint` on `net`; its response comes from `Curl.poll`,
   with this id. }
 export unsafe function post(net: ref Transfers, endpoint, form: String): Integer
-    return send(net, CurlRequest(
+    return send(net, Request(
         method: "POST",
         url: endpoint,
         httpHeader: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"],
-        postFields: bytes(form),
+        postFields: toBytes(form),
     ))
 
 { The `Authorization` header that sends `t`. }
@@ -466,7 +466,7 @@ test "discovery"
     assert parseProvider(answer, issuer: "https://evil.example.com") is Err(_)
 
 test "the browser's redirect over loopback"
-    let lb := loopback().value()
+    let lb := listenLoopback().value()
     let browser := connect(ipv4(127, 0, 0, 1), lb.port).value()
     _ := write(browser, text: "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n").value()
     var got: Result[Option[String], String] := Ok(None)
