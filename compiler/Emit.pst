@@ -173,6 +173,8 @@ type
         { In a lambda: the ids of the `var` parameters it captured, which it holds as
           copies rather than addresses. }
         copied: Set[Integer]
+        { The ids of the branches' values that a `try` before the conditional unwraps. }
+        tried: Set[Integer]
 
     { A routine instance to compile. }
     Inst = record
@@ -422,6 +424,7 @@ function newFrame(file: String, sym: Option[ref Symbol], exit: String): ref Fram
         depth: 0,
         keep: [:],
         copied: [],
+        tried: [],
     ))
 
 function alloc(g: ref Em): Integer
@@ -2840,7 +2843,7 @@ procedure caseOf(
             if managed(g, bt) then
                 own(g, b)
         if isExpr then
-            coerce(g, exprArms[ai].value, result)
+            branchValue(g, exprArms[ai].value, result)
             if g.bad then
                 return
         else
@@ -3583,7 +3586,7 @@ procedure exprHere(g: ref Em, e: Expr)
                 if g.bad then
                     return
                 if x.hasElse then
-                    coerce(g, b.value, t)
+                    branchValue(g, b.value, t)
                 else
                     coerce(g, b.value, optionItem(g, t))
                     if g.bad then
@@ -3597,7 +3600,7 @@ procedure exprHere(g: ref Em, e: Expr)
                     jmp(a, fin)
                     label(a, nxt)
             if x.hasElse then
-                coerce(g, x.elseValue, t)
+                branchValue(g, x.elseValue, t)
             else
                 noneOf(g, t, span: x.span)
             if g.bad then
@@ -4300,7 +4303,7 @@ procedure eUnary(g: ref Em, x: Unary, e: Expr)
         else
             fit(g, t, x.span)
     else if x.op = "try" then
-        tryOf(g, x, e)
+        tryOf(g, x)
     else
         unsupported(g, x.span, "'{x.op}'")
 
@@ -4308,23 +4311,43 @@ procedure eUnary(g: ref Em, x: Unary, e: Expr)
   once, put into the routine's result type, after releasing the owned references on the
   stack (pushed by the enclosing expressions) and leaving the open blocks, which runs
   their defers. }
-procedure tryOf(g: ref Em, x: Unary, e: Expr)
-    let a := g.a
+procedure tryOf(g: ref Em, x: Unary)
     if g.f.sym.isNone() then
         unsupported(g, x.span, "'try' outside a function")
         return
-    let t := typeOfExpr(g, x.operand)
-    let ok := newLabel(a, "ok")
-    expr(g, x.operand)
+    if isConditional(x.operand) then  { each branch is tried (`branchValue`) }
+        for v in branchValues(x.operand) do
+            add(var g.f.tried, exprId(v))
+        expr(g, x.operand)
+        return
+    tried(g, x.operand, x.span)
+
+{ rax := the value in the `Ok` or `Some` that `e` gives; see `tryOf`. }
+procedure tried(g: ref Em, e: Expr, span: Span)
+    let t := typeOfExpr(g, e)
+    let ok := newLabel(g.a, "ok")
+    expr(g, e)
     if g.bad then
         return
-    unlessOk(g, t, ok: ok, span: x.span)
+    unlessOk(g, t, ok: ok, span: span)
     if g.bad then
         return
-    returnFailure(g, variants(g.env, t)[1], x.span)
+    returnFailure(g, variants(g.env, t)[1], span)
     if g.bad then
         return
-    okValue(g, t, ok: ok, item: typeOfExpr(g, e), span: x.span)
+    okValue(g, t, ok: ok, item: arg0(t), span: span)
+
+{ rax := the value of `e`, a branch of a conditional of type `want`. }
+procedure branchValue(g: ref Em, e: Expr, want: Type)
+    if not (exprId(e) in g.f.tried) then
+        coerce(g, e, want)
+        return
+    tried(g, e, exprSpan(e))
+    if g.bad then
+        return
+    let have := arg0(typeOfExpr(g, e))
+    if have <> want and kind(g, want) = "union" then
+        wrap(g, have, want: want, span: exprSpan(e))
 
 { Jumps to `ok` if the `Option` or `Result` in rax, of type `t`, holds a value; else goes
   on with its `None` or `Err` in rax, owned. }

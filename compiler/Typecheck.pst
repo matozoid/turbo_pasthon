@@ -331,6 +331,8 @@ type
         open: List[Lambda]
         { The ids of the lambdas that capture variables. }
         capturing: Set[Integer]
+        { The ids of the branches' values that a `try` before the conditional unwraps. }
+        tried: Set[Integer]
         inDefer: Boolean
         { While checking the target of `c[k] := v`: `v`, for a `setElementAt` operator routine. }
         setting: Option[Expr]
@@ -724,6 +726,7 @@ function newTC(env: ref Env, u: ref Unit): ref TC
         lambdas: 0,
         open: [],
         capturing: [],
+        tried: [],
         inDefer: false,
         setting: None,
         setDone: false,
@@ -5242,12 +5245,18 @@ function unary(tc: ref TC, u: Unary, e: Expr, expected: Type): Type
     return errorT()
 
 function tryExpr(tc: ref TC, u: Unary, expected: Type): Type
+    if isConditional(u.operand) then
+        { `try` of the value of the branch chosen: each is tried, so that they can fail
+          with different errors. }
+        for v in branchValues(u.operand) do
+            add(var tc.tried, exprId(v))
+        return value(tc, u.operand, noType())
     let loops := unparen(u.operand) is ForExpr(_)
     { A `for` expression takes the type of its list from what `try` gives. }
     let t := value(tc, u.operand, if loops then expected else noType())
     if hasError(t) then
         return errorT()
-    if not isSysType(tc.env, t, "Option") and not isSysType(tc.env, t, "Result") then
+    if not canFail(tc, t) then
         if loops then
             needlessTry(tc, Span(
                 start: u.span.start,
@@ -5261,6 +5270,25 @@ function tryExpr(tc: ref TC, u: Unary, expected: Type): Type
             fail(tc, u.span, "E0505", "'try' needs an Option or a Result, not {show(t)}")
         return errorT()
     tryReturns(tc, u.span, t)
+    return argsOf(t)[0]
+
+function canFail(tc: ref TC, t: Type): Boolean
+    return isSysType(tc.env, t, "Option") or isSysType(tc.env, t, "Result")
+
+{ The type of a branch's value `v`, which a `try` before the whole conditional unwraps. }
+function triedValue(tc: ref TC, v: Expr): Type
+    let t := value(tc, v, noType())
+    if hasError(t) then
+        return errorT()
+    if not canFail(tc, t) then
+        fail(
+            tc,
+            exprSpan(v),
+            "E0505",
+            "'try' needs an Option or a Result from each branch, and this one gives {show(t)}; put 'try' in the branches that can fail instead",
+        )
+        return errorT()
+    tryReturns(tc, exprSpan(v), t)
     return argsOf(t)[0]
 
 { Checks that the function returns what a `try` at `span` on a `t` may: its `None`, or its
@@ -5534,11 +5562,16 @@ function optionOfBranches(tc: ref TC, x: IfExpr, values: List[Expr], expected: T
 function branches(tc: ref TC, values: List[Expr], expected: Type): Type
     if known(expected) and not hasError(expected) then
         for v in values do
-            _ := check(tc, v, expected)
+            if exprId(v) in tc.tried then
+                let t := triedValue(tc, v)
+                if not assignable(tc, t, expected) then
+                    mismatch(tc, exprSpan(v), t, expected)
+            else
+                _ := check(tc, v, expected)
         return expected
     var first := noType()
     for v in values do
-        let t := value(tc, v, first)
+        let t := if exprId(v) in tc.tried then triedValue(tc, v) else value(tc, v, first)
         if not known(first) or hasError(first) then
             first := t
         else if not hasError(t) and not (t = first) then

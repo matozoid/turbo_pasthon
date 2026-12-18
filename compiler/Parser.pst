@@ -1730,6 +1730,15 @@ function stmt(p: ref State): Parsed[Stmt]
         return Ok(Repeat(span: finish(p, start), body: body, cond: cond))
     if k = TokenKind.KwFor or tryForAhead(p) then
         return forStmt(p)
+    if tryAhead(p, TokenKind.KwIf) or tryAhead(p, TokenKind.KwCase) then
+        let isIf := tryAhead(p, TokenKind.KwIf)
+        let what := if isIf then "an 'if'" else "a 'case'"
+        let message := "'try' can't stand before {what} statement, which has no value; put it before the calls in its branches"
+        if isIf and not blockAhead(p) then
+            return fail(p, "E0047", start, message: message)
+        report(p, "E0047", start, message: message)
+        step(p)
+        return stmt(p)
     if k = TokenKind.KwCase then
         step(p)
         let subject := try expr(p)
@@ -1844,8 +1853,18 @@ function equalsSign(e: Expr): Option[Span]
 
 { The right side of `:=` / `var` / `let`, or the operand of `return`. Ends the line.
   The right side of `:=`, `var`, `let`, or `return`: an expression on the rest of the
-  line, or a `case` expression, also as the body of a lambda: `s => case s of`. }
+  line, or a `case` expression, also as the body of a lambda: `s => case s of`. Only
+  here, `try` needs no parentheses around its `if` or `case` expression (SPEC §9.2). }
 function rhs(p: ref State): Parsed[Expr]
+    if tryAhead(p, TokenKind.KwIf) or tryAhead(p, TokenKind.KwCase) then
+        let start := advance(p).span
+        let operand := try rhs(p)
+        return Ok(Unary(
+            span: join(start, b: exprSpan(operand)),
+            id: newId(p),
+            op: "try",
+            operand: operand,
+        ))
     if at(p, TokenKind.KwCase) then
         let c := try caseExpr(p)
         return Ok(c)
@@ -1919,9 +1938,20 @@ function loopVar(p: ref State): Parsed[Ident]
         return Ok(Ident(span: tok.span, name: tok.text))
     return fail(p, "E0040", tok.span, message: "expected a loop variable, found {describe(tok)}")
 
+{ Whether the rest of the line ends with `then`, so that a block follows. }
+function blockAhead(p: ref State): Boolean
+    var i := 0
+    while peek(p, i).kind <> TokenKind.Newline and peek(p, i).kind <> TokenKind.Eof do
+        i := i + 1
+    return i > 0 and peek(p, i - 1).kind = TokenKind.KwThen
+
+{ Whether `try` is next, and then a `k`. }
+function tryAhead(p: ref State, k: TokenKind): Boolean
+    return at(p, TokenKind.KwTry) and peek(p, 1).kind = k
+
 { Whether `try for` is next. }
 function tryForAhead(p: ref State): Boolean
-    return at(p, TokenKind.KwTry) and peek(p, 1).kind = TokenKind.KwFor
+    return tryAhead(p, TokenKind.KwFor)
 
 { A `for` statement, or `try for`. }
 function forStmt(p: ref State): Parsed[Stmt]

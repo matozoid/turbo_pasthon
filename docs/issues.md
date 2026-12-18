@@ -1476,31 +1476,6 @@ Asked for: where a type is expected, a unit's name that is also a type the unit 
 means that type. Or, if that's a bad idea, an `E0304` with a hint to write
 `Session.Session`.
 
-### #273 `try if` and `try case`
-
-language · design · requested 2026-12-18, by the user, while deciding #261
-
-With `try for` (#269) the question came what `try` before an `if` or `case` would do.
-`try (if c then f(a) else g(a))` works; without the parentheses it is E0803, and `try
-case` is E0804 in any form, so each arm needs its own `try`.
-
-Decided with the user, 2026-12-18:
-
-```pascal
-let x := try if n < 5 then half(n) else third(n)
-let y := try case kind of
-    Kind.Half: half(n)
-    Kind.Third: third(n)
-```
-
-- `try` is the ordinary `try` (§9.2), over the value of the branch or arm chosen; no
-  parentheses are needed where the `try` is the whole right side of `let`, `var` or `:=`,
-  or of a `return`, as for a `case` expression.
-- Only before the expression forms: a block of statements has no value, and `try` before
-  one is an error. `try` in single arms stays.
-- The arms' types follow §9.3's rule, and #261's `return`, `continue` and `break` arms may
-  stand beside them.
-
 ### #275 After the next release: `continue` in a `for` expression goes
 
 language · cleanup · filed 2026-12-18, from #256
@@ -1536,6 +1511,36 @@ To decide: whether a member's name also finds the visible routines when the argu
 the bound type, and whether the operators use a bound's routines.
 
 ## Closed
+
+### #273 `try if` and `try case`
+
+language · design · requested 2026-12-18, by the user, while deciding #261
+
+With `try for` (#269) the question came what `try` before an `if` or `case` would do.
+`try (if c then f(a) else g(a))` works; without the parentheses it is E0803, and `try
+case` is E0804 in any form, so each arm needs its own `try`.
+
+Decided with the user, 2026-12-18:
+
+```pascal
+let x := try if n < 5 then half(n) else third(n)
+let y := try case kind of
+    Kind.Half: half(n)
+    Kind.Third: third(n)
+```
+
+- `try` is the ordinary `try` (§9.2), over the value of the branch or arm chosen; no
+  parentheses are needed where the `try` is the whole right side of `let`, `var` or `:=`,
+  or of a `return`, as for a `case` expression.
+- Only before the expression forms: a block of statements has no value, and `try` before
+  one is an error. `try` in single arms stays.
+- The arms' types follow §9.3's rule, and #261's `return`, `continue` and `break` arms may
+  stand beside them.
+Done 2026-12-18: `try if` and `try case` as the right side of `:=`, `var`, `let` and
+`return` (SPEC §9.2). Each branch is tried by itself, so they can fail with different
+errors (#274), also in `try (if ...)`. Before a statement `try` is E0047. Every branch
+must give an Option or a Result: `Same: Ok(n)` gives an `Ok`, and is E0505. Cases
+build.try-if, check.try-if, fmt.try-if and ast.try-if.
 
 ### #274 `try` doesn't convert an error to the function's union of errors
 

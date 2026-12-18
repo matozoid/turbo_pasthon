@@ -145,6 +145,9 @@ reference; `pst query explain CODE` explains an error code.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.
+- When every branch can fail, one `try` goes before the whole conditional:
+  `let x := try if n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only
+  some can, put `try` in those branches.
 - A routine that can fail but has nothing to give returns `Result[Done, E]` and ends with
   `return Ok(Done)`; `try save(x)` alone calls it. `try` alone on any other value is
   `E0502`, as an ignored call is: `_ := try f()`.

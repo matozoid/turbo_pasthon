@@ -1811,6 +1811,21 @@ function largest[T: Ordered](xs: List[T]): Option[T]
       return Ok(try open(at))     { Result[String, Broken] }
   ```
   An error that the union doesn't have is `E0505`: no union is made for it.
+- `try` before an `if` or `case` expression (§9.3) is the `try` of the value of the branch
+  or arm chosen:
+  ```pascal
+  let x := try if n < 5 then half(n) else third(n)
+  let y := try case kind of
+      Half:  half(n)
+      Third: third(n)
+  ```
+  It needs no parentheses where it is the whole right side of `:=` / `var` / `let`, or the
+  whole operand of `return`; elsewhere the `if` expression has them, `f(try (if c then a
+  else b))`. Each branch gives an `Option` or a `Result` (`E0505`), and the values in them
+  have one type (`E0802`), but their errors may be different variants of the function's
+  union. An `if` without `else` gives an `Option`, so `try` gives its value or returns
+  `None`. An `if` or `case` statement has no value, and `try` before one is an error
+  (`E0047`).
 - If `e: Option[T]`: on `Some(v)` the value is `v`. On `None` the function returns `None`, so it must return an `Option`.
 - `try e` may stand alone as a statement when its value is a record without fields, such
   as `Done` (§4.8). Any other value it would drop is an error, as a call's is (`E0502`):
@@ -1861,7 +1876,8 @@ Rules:
 - **`case` expression layout:** as the statement, with an expression after each arm's
   colon. Because its arms form an indented block, a `case` expression may only appear as
   the whole right-hand side of `:=` / `var` / `let`, or as the whole operand of `return`,
-  or as the body of a lambda that is (§4.11; `E0804`).
+  or as the body of a lambda that is (§4.11; `E0804`). As the
+  right-hand side or the operand of `return` it may have `try` before it (§9.2).
 - **Prefer the expression.** A statement `if`/`case` whose every branch only assigns the
   same variable gets warning `W0801` from `pst check`, with a fix that rewrites it to the
   expression form.
@@ -2621,7 +2637,7 @@ directory or checks, and saying why when the file is named. Editors' formatting 
   breaks before its `then`, and a condition that still doesn't before its `and`s and
   `or`s. A `for` or `if` expression that is a whole `return` value, `let` or `var` value
   or call argument and still doesn't fit its line gets the parentheses, so it breaks so
-  too. A parenthesized union (§4.7) breaks before
+  too; those of `try if` come after the `try`. A parenthesized union (§4.7) breaks before
   `|`, with as many variants on each line as fit. A parenthesized `uses` clause (§3.2)
   has its units after `(`, as many on each line as fit, and `)` on a line of its own,
   without a trailing comma; one that fits on its line without comments loses the
@@ -3085,7 +3101,7 @@ forClause   = "for" IDENT ":=" expr ("to" | "downto") expr
 isTest      = addExpr "is" ([IDENT "."] IDENT "(" (IDENT | DISCARD) ")" | IDENT { "." IDENT }) ;  (* level 4 *)
 caseExpr    = "case" expr "of" NEWLINE INDENT { exprArm } DEDENT ;
 exprArm     = (label { "," label } | "else") ":" expr NEWLINE ;
-rhs         = caseExpr | rhsLambda | expr NEWLINE ;  (* right side of := / var / let, and return operand *)
+rhs         = ["try"] caseExpr | "try" ifExpr NEWLINE | rhsLambda | expr NEWLINE ;  (* right side of := / var / let, and return operand *)
 rhsLambda   = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" (caseExpr | rhsLambda) ;
 ```
 
@@ -3105,7 +3121,7 @@ The codes are in groups, each a table below, and in order within it.
 | `E0044` | `uses` not directly after the header, or repeated |
 | `E0045` | missing or repeated `program` / `unit` header |
 | `E0046` | invalid assignment target |
-| `E0047` | expression is not a statement (fix for `x = 1`: `:=`) |
+| `E0047` | expression is not a statement (fix for `x = 1`: `:=`), or `try` before an `if` or `case` statement (§9.2) |
 | `E0048` | declaration not allowed here (types, routines, externs, tests are top level only) |
 | `E0049` | block doesn't start on a new line (`if a then f()`) |
 | `E0050` | `pst fmt` would turn a file that parses into one that doesn't, so it leaves it alone: a bug of the formatter (§15.3) |
