@@ -1154,6 +1154,11 @@ the lambda's own result type decides, or `try` in a lambda is an error of the ch
 returns from the enclosing function as "no function values are involved". To be decided
 with the user.
 
+Decided with the user, 2026-12-18: `try` in a lambda leaves the lambda, as it leaves a
+function, with a `Result` or an `Option` alike. A lambda whose value is neither gives an
+error at `check`, whose text points to a `for` expression with `try` for stopping the
+whole function. SPEC §9.2 says it.
+
 ### #281 After the next release: std's builtins under the names before #236 go
 
 std · reported 2026-12-18, by me, from #236
