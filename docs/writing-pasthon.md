@@ -239,13 +239,13 @@ that gets hard to read, write the statement.
   `m[k].add(x)`. Each statement searches the map once.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a
   `String`.
-- With the position: `for i, x in xs.enumerate() do`; two lists side by side:
+- With the position: `for i, x in xs.indexed() do`; two lists side by side:
   `for a, b in zip(xs, b: ys) do`; a map: `for k, v in m do`. Two or more
   loop variables are the fields of the item record, in order and all of them (`_` skips
   one).
 - `xs.first()` and `xs.last()` give an `Option`; `m.keys()`, `m.values()`
   (of a `Map`) and `s.toList()` a `List`.
-- `any`, `all`, `find`, `sum`, `collect`, `take`, `skip`, `enumerate` and `zip` take
+- `any`, `all`, `find`, `sum`, `collect`, `take`, `skip`, `indexed` and `zip` take
   whatever `for` goes over: `people.any(p => p.age > 70)`, `prices.sum()`,
   `lines.skip(1).take(10)`. No `.iter()` before them. (`it.count()` is for
   an iterator only; a collection has `length()`.) A type of your own joins in with a

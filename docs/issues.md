@@ -998,36 +998,6 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 `resource record`: it says what memory looks like to C. It goes in a field of a resource
 record. So `W0813` becomes an error for it too.
 
-### #317 `Iterable`: what `for` can go over, and `any`, `sum` and the others take
-
-library · language · decided with the user, 2026-12-18, from #267
-
-`System` gets a trait for what has an iterator, as Java's `Iterable` and Free Pascal's
-`IEnumerable`:
-
-```pascal
-type
-    Iterable[J] = trait
-        function iter(this): J
-
-export function any[T, J: Iterator[T], C: Iterable[J]](this: C, predicate: function(T): Boolean): Boolean
-```
-
-- `any`, `all`, `find`, `count`, `sum`, `collect`, `take`, `skip`, `zip` and `enumerate` take an
-  `Iterable`, so `people.any(p => p.age > 70)` and `numbers.sum()` need no `.iter()`.
-- An iterator is an `Iterable` too: its `iter` gives itself. So `xs.skip(1).any(...)` goes on
-  working, and `xs.take(3)` still gives an iterator.
-- `for x in e do` goes over any `Iterable`: one rule in place of "an iterator" and "a type
-  with a routine `iter`". An enum type (`for c in Color do`) stays apart, as it is no value,
-  and so does `try for`. Loops over std's collections stay as fast as they are.
-- `String` gets an `iter`, which gives its `Char`s.
-
-(Rejected: the compiler putting in `iter()` by itself where an `Iterator` is expected.) To be
-measured before and after: the speed of these routines and of `for`, and compile time.
-
-Decided with the user, 2026-12-18: `enumerate` is renamed to `indexed`, as what it gives is an
-`Indexed[T]` and it changes nothing: `for i, name in names.indexed() do`.
-
 ### #318 `indexOf`: at which place something is
 
 library · decided with the user, 2026-12-18, from #267
@@ -1067,7 +1037,55 @@ There is none for leaving out repeats in a list: `xs.toSet().toList()` does it. 
 write `if not (x in out) then out.add(x)`, a set written by hand, which looks through the
 whole list for each item; docs/writing-pasthon.md should show the set for it.
 
+### #322 After the next release: `System` loops over an `Iterable` without `iter()`
+
+library · filed 2026-12-18, from #317
+
+v0.14 compiles `System`, and can't go over a `C: Iterable[J]` with a `for`. So `sum`, `any`,
+`all`, `find` and `collect` there say `for x in this.iter() do`. Once the seed is v0.15 they can
+say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop over a list is
+then the compiler's own also in a debug build.
+
 ## Closed
+
+### #317 `Iterable`: what `for` can go over, and `any`, `sum` and the others take
+
+library · language · decided with the user, 2026-12-18, from #267
+
+`System` gets a trait for what has an iterator, as Java's `Iterable` and Free Pascal's
+`IEnumerable`:
+
+```pascal
+type
+    Iterable[J] = trait
+        function iter(this): J
+
+export function any[T, J: Iterator[T], C: Iterable[J]](this: C, predicate: function(T): Boolean): Boolean
+```
+
+- `any`, `all`, `find`, `count`, `sum`, `collect`, `take`, `skip`, `zip` and `enumerate` take an
+  `Iterable`, so `people.any(p => p.age > 70)` and `numbers.sum()` need no `.iter()`.
+- An iterator is an `Iterable` too: its `iter` gives itself. So `xs.skip(1).any(...)` goes on
+  working, and `xs.take(3)` still gives an iterator.
+- `for x in e do` goes over any `Iterable`: one rule in place of "an iterator" and "a type
+  with a routine `iter`". An enum type (`for c in Color do`) stays apart, as it is no value,
+  and so does `try for`. Loops over std's collections stay as fast as they are.
+- `String` gets an `iter`, which gives its `Char`s.
+
+(Rejected: the compiler putting in `iter()` by itself where an `Iterator` is expected.) To be
+measured before and after: the speed of these routines and of `for`, and compile time.
+
+Decided with the user, 2026-12-18: `enumerate` is renamed to `indexed`, as what it gives is an
+`Indexed[T]` and it changes nothing: `for i, name in names.indexed() do`.
+
+Done 2026-12-18: `Iterable` is in `System` (it was in `Collections`), with an `iter` for every
+iterator, which gives itself. `for` goes by it, also over a `C: Iterable[J]` in generic code, and
+`E0350` and `E0700` say what makes a type one. `any`, `all`, `find`, `sum`, `collect`, `take`,
+`skip`, `zip` and `indexed` take one; `count` takes an iterator (#319). Of two generic routines that
+fit, the one whose first parameter names a type goes before one that takes any (SPEC §6.7), so a
+type's own `any` goes before that of `System`. In a release build the `iter` of an iterator costs
+nothing, and all routines are as fast as before with `.iter()`. `String` had an `iter` already, of
+the same type as `toChars`. Cases `build.iterable` and `check.iterable`.
 
 ### #321 A list is broken where the first lambda shares its block with the empty list
 

@@ -14,11 +14,13 @@ program on an older release first goes to v0.14 (docs/renames-v0.14.md).
    be read and undone.
 2. Change the texts of a generator that writes Pasthon, and generate its files again at the
    end: a fix doesn't look in a string, such as `"    add(var xs, {x})"`.
-3. Apply the fixes: `NEW run TP/tools/ApplyFixes.pst -- --pst NEW .` It prints what is left to
+3. Rename what has another name in std: `NEW run TP/tools/Rename.pst -- --pst OLD
+   TP/docs/renames-v0.15.md .`, with `OLD` the `pst` of v0.14. Run it once.
+4. Apply the fixes: `NEW run TP/tools/ApplyFixes.pst -- --pst NEW .` It prints what is left to
    do by hand; `NEW query explain CODE` tells what a code means.
-4. `NEW fmt -r .`, as many calls fit on a line again, then `NEW check -r .` and the program's
+5. `NEW fmt -r .`, as many calls fit on a line again, then `NEW check -r .` and the program's
    tests.
-5. Give the program's own routines a `this` (below). It can be done later, unit by unit.
+6. Give the program's own routines a `this` (below). It can be done later, unit by unit.
 
 ## The language, std and lib
 
@@ -31,7 +33,7 @@ program on an older release first goes to v0.14 (docs/renames-v0.14.md).
 | `Name = wrapper` with a field `text: String` under it | `Name = distinct String`, and `n.value` for `n.text` | the fixes of `W0812`, and of `E0320` in other files |
 | `e.error` of an `Err`, `Err(error: x)` | `e.value`, `Err(x)` | the fix of `E0320` |
 | `File = record` with a `destroy` | `File = resource record` | the fix of `W0813` |
-| `any(iter(xs), x => x > 0)`, `for i, x in enumerate(iter(xs)) do` | `xs.any(x => x > 0)`, `for i, x in xs.enumerate() do` | the fix of `W0809` writes `xs.iter().any(...)`, which is right too; the `.iter()` isn't needed |
+| `any(iter(xs), x => x > 0)`, `for i, x in enumerate(iter(xs)) do` | `xs.any(x => x > 0)`, `for i, x in xs.indexed() do` | the fix of `W0809` writes `xs.iter().any(...)`, which is right too; the `.iter()` isn't needed |
 
 A routine is called with the dot always, unless it has no clear single object or is
 mathematics (SPEC §2.5). Its declaration says which: the first parameter is named `this`
@@ -58,10 +60,17 @@ The fix leaves a function alone in which a `return f()` stands inside an express
 a warning in this release, and is an error in the next.
 
 What a distinct type holds is always called `value`, and is never private (SPEC §4.4): `W0812`
-says so where the field of a `wrapper` is, and `NEW check -r .` before step 3 shows which. Make
+says so where the field of a `wrapper` is, and `NEW check -r .` before step 4 shows which. Make
 such a type a `record` if other units shouldn't see the field. A `wrapper` whose field has a
 default or a directive isn't changed: make it a `record` too. `W0812` and `W0813` are warnings
 in this release, and the old forms are errors in the next.
+
+## Renamed
+
+| Unit | Old | New | Kind | Rule |
+|---|---|---|---|---|
+| System | enumerate | indexed | routine | it gives `Indexed[T]` values, and changes nothing |
+| System | EnumerateIterator | IndexedIterator | type | the iterator of `indexed` |
 
 ## Changes to do by hand
 
@@ -117,7 +126,7 @@ caller uses, becomes a procedure as well. No warning finds those.
 
 Where one is about its first parameter, call that `this`, in the declaration and the body:
 `function name(this: Person): String`. `NEW check` then warns at each call that is still
-plain, and step 3 changes them. `W0809` is a warning in this release, and is meant to be an
+plain, and step 4 changes them. `W0809` is a warning in this release, and is meant to be an
 error in the next.
 
 - The first parameter is about the object if the call reads as a question to it, a part of

@@ -1888,7 +1888,7 @@ declares them. `_` skips one:
 
 ```pascal
 for key, value in stock do                    { Entry[K, V] }
-for i, line in lines.enumerate() do           { Indexed[T] }
+for i, line in lines.indexed() do             { Indexed[T] }
 for name, _, age in people do                 { the second field isn't needed }
 ```
 
@@ -1904,7 +1904,7 @@ let total := numbers.sum()
 | Gives an iterator | Of |
 |---|---|
 | `xs.take(n)`, `xs.skip(n)` | the first `n` items, or all but those |
-| `xs.enumerate()` | an `Indexed[T]` for each, with fields `index` and `value` |
+| `xs.indexed()` | an `Indexed[T]` for each, with fields `index` and `value` |
 | `zip(a, b: b)` | a `Pair[A, B]` for each two, with fields `first` and `second`, until one ends |
 | `xs.iter()` | the items of `xs`; the `Char`s of a string, as `s.toChars()` |
 
@@ -4177,7 +4177,7 @@ can declare what the compiler itself implements (`external "pst"`, §3.6).
 |---|---|
 | types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
 | collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `concat(xs, ys)`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
-| iterators (§4.14) | `iter`, `take`, `skip`, `enumerate`, `zip`, `toChars`, `collect`, `count`, `sum`, `any`, `all`, `find` |
+| iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `zip`, `toChars`, `collect`, `count`, `sum`, `any`, `all`, `find` |
 | numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `popCount` |
 | references (§4.9) | `new`, `weak` |
 | text | `toString`, and `justify`, which pads to a width (§2.8) |
