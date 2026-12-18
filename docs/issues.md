@@ -886,6 +886,13 @@ Asked for: a constructor call outside the unit may leave private fields to their
 defaults (E0330 only when the record has a private field without a default). Or a field
 that other units can read but not set, if that is wanted elsewhere too.
 
+Decided with the user, 2026-12-18: a constructor call outside the unit leaves private
+fields that have a default to it. Naming a private field there stays an error, as does
+reading one, and a private field without a default keeps the record to its own unit
+(E0330, whose text names that field). SPEC §4.4 says that leaving out a default is how a
+unit keeps the making of a record to itself. To check when building it: the records of std
+and lib that count on E0330 today and have defaults for all their private fields.
+
 ### #223 Lists and records as constants of enum fields and directive arguments
 
 language · request · reported 2026-12-17, by the user, while deciding #217
