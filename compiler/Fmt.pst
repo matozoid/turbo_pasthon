@@ -945,6 +945,27 @@ function conditionalAt(this: List[Atom], k: Integer): Integer
     let tries := k + 1 < this.length() and this[k].kind = TokenKind.KwTry and this[k + 1].kind = TokenKind.KwIf
     return if tries then k + 1 else k
 
+{ Where the value that starts at atom `k` may get parentheses: that place, or if it is a
+  lambda, the place in its body. }
+function wrapAt(this: List[Atom], k: Integer): Integer
+    let last := if k < this.length() and this[k].close >= 0 then this[k].close else k
+    let arrow := last + 1
+    if arrow < this.length() and this[arrow].kind = TokenKind.Arrow then return this.wrapAt(arrow + 1)
+    return this.conditionalAt(k)
+
+{ Where the value of an arm of a `case` expression that is an `if` expression starts, if
+  `this` is such an arm: a statement after the colon has no `else` on its line. }
+function armValue(this: List[Atom]): Option[Integer]
+    var value := -1
+    var k := 0
+    while k < this.length() do
+        if value < 0 and this[k].kind = TokenKind.Colon then
+            value := k + 1
+        else if value >= 0 and this[k].kind = TokenKind.KwElse then
+            return if this[this.conditionalAt(value)].kind = TokenKind.KwIf then Some(value) else None
+        k := if this[k].close >= 0 then this[k].close + 1 else k + 1
+    return None
+
 { Whether atom `k` is `for`, or the `try` of `try for`. }
 function startsFor(this: List[Atom], k: Integer): Boolean
     if k < this.length() and this[k].kind = TokenKind.KwTry then
@@ -956,21 +977,23 @@ function afterTry(this: List[Atom], k: Integer): Boolean
     return k > 0 and this[k].kind = TokenKind.KwFor and this[k - 1].kind = TokenKind.KwTry
 
 { `this` with parentheses around each `for` or `if` expression that is a whole `return`
-  value, `let` or `var` value, or call argument (named or not), so it can be broken at
-  its clauses (SPEC §15.3). }
+  value, `let` or `var` value, call argument (named or not) or value of a `case` arm, or the
+  body of a lambda that is one, so it can be broken at its clauses (SPEC §15.3). }
 function withParentheses(this: List[Atom], depth: Integer): List[Atom]
     let n := this.length()
     { Where each wrapped expression starts and ends (exclusive). }
     var spans: List[Integer] := []
-    if n > 1 and this[0].kind = TokenKind.KwReturn and this.startsConditional(this.conditionalAt(1)) then
-        spans := [this.conditionalAt(1), n]
+    if n > 1 and this[0].kind = TokenKind.KwReturn and this.startsConditional(this.wrapAt(1)) then
+        spans := [this.wrapAt(1), n]
     else if n > 2 and (this[0].kind = TokenKind.KwLet or this[0].kind = TokenKind.KwVar) then
         var k := 1
         while k < n and this[k].kind <> TokenKind.Assign do
             k := if this[k].close >= 0 then this[k].close + 1 else k + 1
-        let value := this.conditionalAt(k + 1)
+        let value := this.wrapAt(k + 1)
         if this.startsConditional(value) then
             spans := [value, n]
+    else if this.armValue() is Some(k) then
+        spans := [this.conditionalAt(k), n]
     for o := 0 to n - 1 do
         if this[o].close >= 0 and this[o].kind = TokenKind.Lparen and not this.isParenExpr(o) then
             let bounds := this.itemBounds(o)
@@ -980,6 +1003,7 @@ function withParentheses(this: List[Atom], depth: Integer): List[Atom]
                     s := s + 2
                 { only one too wide for a line of its own in the broken call }
                 let wide := this.flatWidth(from: bounds[2 * i], stop: bounds[2 * i + 1]) + 1 > Width - 4 * (depth + 1)
+                s := this.wrapAt(s)
                 if wide and this.startsConditional(s) and s < bounds[2 * i + 1] then
                     spans.add(s)
                     spans.add(bounds[2 * i + 1])

@@ -986,6 +986,8 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 `resource record`: it says what memory looks like to C. It goes in a field of a resource
 record. So `W0813` becomes an error for it too.
 
+## Closed
+
 ### #316 `if` and `case` with procedure calls in a lambda for a plain procedure
 
 language · decided with the user, 2026-12-18, from #314
@@ -1000,7 +1002,12 @@ visit(xs, x => if x > 0 then writeln(x) else writeln(-x))     { E0306 now }
 The `else` is required (a `case` covers everything): an `if` without one in an expression
 gives an `Option` (§9.3), and shouldn't mean something else here.
 
-## Closed
+Done 2026-12-18: the body of a lambda for a plain procedure, and each branch of an `if` or `case`
+that is the body, is a call that gives nothing, nested too; SPEC §4.11 has one rule for it and
+#314. An error that comes from an `if` without `else` there says to write the `else`. `pst fmt`
+puts a long `if` that is a lambda's body, or the value of an arm of a `case` expression, in
+parentheses and breaks it at its clauses. Cases `build.branching-lambdas`,
+`check.branching-lambdas` and `fmt.branching-lambdas`.
 
 ### #299 Investigate: `Option` and `Result` without rules of their own
 

@@ -1,0 +1,119 @@
+program Main
+
+uses C, IO, Env, JsonCodec, Reflect, Strings
+
+{ A lambda for a plain procedure may be an `if` or a `case` with calls of procedures (SPEC
+  §4.11, #316). }
+
+external "libc.so.6"
+    { What C calls when the program ends. }
+    symbol("on_exit") function onExit(f: procedure(CInt, Pointer), arg: Pointer): CInt
+
+type
+    Shape = Circle | Square | Dot
+    Circle = record
+        r: Integer
+    Square = record
+        side: Integer
+    Dot = record
+    Button = record
+        export clicked: procedure(String)
+    Counter = record
+        export count: Integer
+
+procedure show(s: String)
+    writeln("shown {s}")
+
+procedure save(s: String): Err[String]
+    if s = "" then return Err("empty")
+    writeln("saved {s}")
+
+procedure visit[T](xs: List[T], f: procedure(T))
+    for x in xs do f(x)
+
+procedure visitAll[T, I: Iterator[T]](this: I, f: procedure(T))
+    for x in this do f(x)
+
+{ The type of the second parameter follows from what `make` gives. }
+procedure made[A, B](xs: List[A], make: function(A): B, f: procedure(A, B))
+    for x in xs do f(x, make(x))
+
+{ Placed where it is called, in a release build. }
+procedure twice(f: procedure())
+    f()
+    f()
+
+{ Which of the two is told by the type of the parameter. }
+procedure pick(f: procedure(Integer), n: Integer)
+    f(n)
+
+procedure pick(f: procedure(String), s: String)
+    f(s)
+
+procedure add(c: ref Counter, n: Integer)
+    c.count := c.count + n
+
+procedure reset(c: ref Counter)
+    c.count := 0
+
+let names := ["a", "", "bb"]
+visit([1, -2], x => if x > 0 then writeln(x) else writeln(-x))
+visit(names, x => if x = "" then show("nothing") else show("{x}{x}"))
+visit(names, x => (if x = "a" then (show(x)) else if x = "" then show("-") else writeln(x)))
+names.iter().visitAll(x => if x.find("b") is Some(i) then show("{x} at {i}") else writeln("none in '{x}'"))
+made(names, make: x => x.byteLength(), f: (x, n) => if n = 0 then writeln("empty") else show("{x} {n}"))
+pick(s => if s > 0 then writeln(s + 1) else writeln("no"), 1)
+pick(s => if s = "" then writeln("no") else show(s.trim()), s: " s ")
+
+{ A `case`, with conditionals in it and values that are kept. }
+let prefix := "{names.length()}:"
+let draw: procedure(Shape) := s => case s of
+    Circle(c): show("{prefix}circle {c.r}")
+    Square(q): if q.side > 2 then show("{prefix}large {q.side}") else writeln("{prefix}small")
+    Dot: point(prefix)
+visit([Circle(r: 1), Square(side: 2), Square(side: 3), Dot], draw)
+
+procedure point(s: String)
+    writeln("{s}point")
+
+let log: procedure(Option[String]) := o => case o of
+    Some(s): if s = "" then (if prefix = "" then show("") else writeln("{prefix}none")) else show(s)
+    None: writeln("{prefix}nil")
+for o in [Some("x{prefix}"), Some(""), None] do log(o)
+
+{ One that isn't called at once, one in another, and one that changes what it refers to. }
+let total := new(Counter(count: 0))
+let buttons := [
+    Button(clicked: s => if s = "" then total.reset() else total.add(s.byteLength())),
+    Button(clicked: s => if s = "" then visit(names, n => if n = "" then total.add(10) else total.add(1)) else show(s)),
+]
+for s in ["four", "", "xy"] do
+    for b in buttons do b.clicked(s)
+    writeln("{total.count}")
+twice(() => if total.count > 2 then total.reset() else total.add(5))
+writeln("{total.count}")
+
+{ A procedure that can fail takes the same, nested too. }
+let tried: procedure(Shape): Err[String] := s => case s of
+    Circle(c): if c.r > 1 then save("{prefix}{c.r}") else show("{prefix}small")
+    Square(q): if q.side > 2 then (if q.side > 3 then save("") else writeln("three")) else show("two")
+    Dot: Err("dot")
+for s in [Circle(r: 1), Circle(r: 2), Square(side: 2), Square(side: 3), Square(side: 4), Dot] do
+    writeln(if tried(s) is Err(e) then "err {e}" else "ok")
+
+{ Given to a library, and to C. }
+writeln(encode([1, -2, 3], with: (e, xs) => e.encodeList(
+    xs,
+    item: (f, x) => if x > 0 then f.writeInteger(x) else f.writeNull(),
+)))
+unsafe procedure atEnd()
+    _ := onExit((status, _) => if status = 0 then writeln("the end") else writeln("status {status}"), cast[Pointer](0))
+
+atEnd()
+
+procedure refuse(s: String)
+    assert false, "no {s}"
+
+{ A branch that ends the program. }
+for a in args() do
+    visit([1, 2], n => if n = 1 then show(a) else if a = "halt" then halt(3) else refuse(a))

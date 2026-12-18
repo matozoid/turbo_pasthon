@@ -376,6 +376,9 @@ type
         { The ids of the calls that count as success if they give nothing: the body of the
           lambda being checked, or its branches, where a procedure that can fail is expected. }
         succeeding: Set[Integer] := []
+        { The ids of each `if` without `else` that is the body of the lambda being checked, or a
+          branch of it, where a procedure is expected, and of the branches of that `if`. }
+        elseless: Set[Integer] := []
         { The list literal, an argument, whose items are variants of a union that isn't known. }
         undecided: Option[Expr] := None
         { The unions that can be named here (`visibleUnions`), once asked for. }
@@ -1941,7 +1944,14 @@ function assignable(this: ref TC, actual, expected: Type): Boolean
         return true
     return this.env.variants(expected).containsType(actual)
 
-procedure mismatch(this: ref TC, span: Span, actual, expected: Type, fixes: List[Fix] := [])
+procedure mismatch(
+    this: ref TC,
+    span: Span,
+    actual,
+    expected: Type,
+    fixes: List[Fix] := [],
+    advice: String := "",
+)
     var msg := "expected {expected.show()}, found {actual.show()}"
     if actual.isInteger() and expected.isReal() then
         msg := "{msg}; convert with Real(...)"
@@ -1949,7 +1959,7 @@ procedure mismatch(this: ref TC, span: Span, actual, expected: Type, fixes: List
         msg := "{msg}; say how to round: trunc(x), round(x), floor(x) or ceil(x)"
     else if actual.isInteger() and expected.isInteger() then
         msg := "{msg}; convert with {expected.show()}(...)"
-    this.fail(span, "E0300", msg, fixes: fixes)
+    this.fail(span, "E0300", "{msg}{advice}", fixes: fixes)
 
 { ------------------------------------------------------------------------ units }
 
@@ -3789,24 +3799,21 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
             t := params[i]
         this.setType(this.symAt(x.params[i].span), t)
     let outer := this.succeeding
+    let elseless := this.elseless
     this.succeeding := x.mayOnlyDo(result)
+    this.elseless := x.lacksElse(result)
     this.open.add(x)
     if not ok then
         _ := this.lambdaBody(x, errorT(), expected: noType())
     else if result.hasError() then
         _ := this.lambdaGives(x)
     else if result = voidT() then
-        let t := this.lambdaBody(x, result, expected: noType())
-        if not (t = voidT()) and not t.hasError() then
-            this.fail(
-                x.body.exprSpan(),
-                "E0300",
-                "expected no value (the lambda is a procedure), found {t.show()}",
-            )
+        _ := this.lambdaBody(x, result, expected: noType())
     else
         _ := this.lambdaBody(x, result, expected: result)
     this.open.removeLast()
     this.succeeding := outer
+    this.elseless := elseless
     if not ok then return errorT()
     return expected
 
@@ -3820,6 +3827,48 @@ function mayOnlyDo(this: Lambda, result: Type): Set[Integer]
                 out.add(v.exprId())
     return out
 
+{ The ids of each `if` without `else` that is the body of `this`, or a branch of it, and of the
+  branches of that `if`, if `result` is that of a procedure. Such an `if` gives an `Option`
+  there too (SPEC §4.11). }
+function lacksElse(this: Lambda, result: Type): Set[Integer]
+    var out: Set[Integer] := []
+    if result = voidT() or result.failure() is Some(_) then
+        out.addElseless(this.body)
+    return out
+
+procedure addElseless(var this: Set[Integer], body: Expr)
+    for v in body.branchValues() do
+        if v.unparen() is IfExpr(x) then
+            this.add(v.exprId())
+            for b in x.branches do
+                for w in b.value.branchValues() do
+                    this.add(w.exprId())
+                this.addElseless(b.value)
+
+{ Checks `e`, the body of a lambda for a procedure that can't fail, or a branch of it: a call
+  that gives nothing, or a conditional with such branches (SPEC §4.11). }
+procedure does(this: ref TC, e: Expr)
+    let t := this.expr(e, if e.isConditional() then voidT() else noType())
+    if not (t = voidT()) and not t.hasError() then
+        this.fail(
+            e.exprSpan(),
+            "E0300",
+            "expected no value (the lambda is a procedure), found {t.show()}{this.elseAdvice(e)}",
+        )
+
+const
+    NoElse = "; an 'if' without 'else' gives an Option: write the 'else'"
+
+{ What an error about the value of `e` adds if it comes from an `if` without `else` in a
+  lambda for a procedure. }
+function elseAdvice(this: ref TC, e: Expr): String
+    return if e.exprId() in this.elseless then NoElse else ""
+
+{ The same for `this`, an argument that doesn't fit the parameter type `want`. }
+function unfitElse(this: Expr, want: Type): String
+    if want is FuncT(f) and this.unparen() is Lambda(l) and l.lacksElse(f.result).length() > 0 then return NoElse
+    return ""
+
 { The type of lambda `x`'s body, which gives `result`: a `try` in it leaves the lambda
   (SPEC §9.2). With an unknown `result`, any `try` is fine. }
 function lambdaBody(this: ref TC, x: Lambda, result: Type, expected: Type): Type
@@ -3830,7 +3879,11 @@ function lambdaBody(this: ref TC, x: Lambda, result: Type, expected: Type): Type
     this.isFunction := not (result = voidT())
     this.inDefer := false
     this.lambdas := this.lambdas + 1
-    let t := if expected.known() then this.check(x.body, expected) else this.expr(x.body, noType())
+    var t := result
+    if result = voidT() then
+        this.does(x.body)
+    else
+        t := if expected.known() then this.check(x.body, expected) else this.expr(x.body, noType())
     this.lambdas := this.lambdas - 1
     this.result := outer
     this.isFunction := isFunction
@@ -5350,7 +5403,7 @@ function asValue(this: ref TC, t: Type, e: Expr): Type
                 this.fail(
                     e.exprSpan(),
                     "E0306",
-                    "'{this.text(e.exprSpan())}' is a procedure call and has no value",
+                    "'{this.text(e.exprSpan())}' is a procedure call and has no value{this.elseAdvice(e)}",
                 )
                 return errorT()
     return t
@@ -5359,7 +5412,7 @@ function asValue(this: ref TC, t: Type, e: Expr): Type
 function check(this: ref TC, e: Expr, expected: Type): Type
     let t := this.value(e, expected)
     if expected.known() and not this.assignable(t, expected) then
-        this.mismatch(e.exprSpan(), t, expected)
+        this.mismatch(e.exprSpan(), t, expected, advice: this.elseAdvice(e))
     return t
 
 { An index or type argument: type expressions have no value. }
@@ -6298,7 +6351,8 @@ function byRank(this: ref TC, values: List[Expr]): List[Expr]
     return out
 
 { The type of a conditional at `span` with the branches `values`: what is expected, or with
-  `hint` or nothing expected the type that they share (SPEC §4.7). }
+  `hint` or nothing expected the type that they share (SPEC §4.7). Where no value is
+  expected, in a lambda for a procedure, each branch is a call that gives none. }
 function branches(this: ref TC, values: List[Expr], expected: Type, span: Span, hint: Boolean := false): Type
     var left := values.length() > 0
     for v in values do
@@ -6306,6 +6360,9 @@ function branches(this: ref TC, values: List[Expr], expected: Type, span: Span, 
     if left then  { every branch leaves, as a branch of another conditional }
         for v in values do
             _ := this.expr(v, noType())
+        return voidT()
+    if expected = voidT() then
+        for v in values do this.does(v)
         return voidT()
     let given := expected.known() and not expected.hasError()
     if given and not hint then
@@ -7576,7 +7633,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             return failure(
                 a.span,
                 "E0300",
-                "{g.what(p.name)}: expected {want.show()}, found {a.argDesc()}",
+                "{g.what(p.name)}: expected {want.show()}, found {a.argDesc()}{a.expr.unfitElse(want)}",
                 true,
             )
         tier := maxInt(tier, t)

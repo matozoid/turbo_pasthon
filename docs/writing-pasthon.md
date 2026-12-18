@@ -217,9 +217,11 @@ that gets hard to read, write the statement.
   `Result` it has it writes `try r`, not `return r`. `try c.save()` alone calls it; a call is a
   `Result[Done, String]`. A function that gives `Result[Done, E]` is `W0811`. `try` alone on any other value is
   `E0502`, as an ignored call is: `_ := try f()`.
-- Where a `procedure(T): Err[E]` is expected, a lambda may also call a procedure that can't fail:
-  `each(xs, x => writeln(x))`, or `x => if x = "" then writeln("empty") else save(x)`. Not its
-  name: for `show` write `x => show(x)`.
+- A lambda for a procedure is one call, or an `if` or `case` with a call in each branch:
+  `visit(xs, x => if x > 0 then writeln(x) else writeln(-x))`. Always write the `else`. Where a
+  `procedure(T): Err[E]` is expected, the calls may be of procedures that can fail and of ones
+  that can't: `each(xs, x => if x = "" then writeln("empty") else save(x))`. Not the name of one
+  that can't: for `show` write `x => show(x)`.
 - An iterator that can fail (its `next` gives `Result[Option[T], E]`: LibArchive's
   `entries`, Csv's `reader`) is looped over with `try for e in r.entries() do`; `e` is the
   item, and an `Err` is returned. `let names := try for e in r.entries() do e.path` gives

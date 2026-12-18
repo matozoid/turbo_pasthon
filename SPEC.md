@@ -1722,17 +1722,19 @@ turn.
       Circle(c): Pi * c.r * c.r
       Rect(r): r.w * r.h
   ```
-- For a procedure type the body is a call that gives nothing.
-- For a procedure that can fail it is a `Result[Done, E]`, as a call of such a procedure is, or a
-  call of a procedure that can't fail: when that is done, it counts as success. The same goes for
-  each branch of an `if` or `case` expression that is the body:
+- For a procedure type the body is a call of a procedure, or an `if` or `case` expression with
+  such a body in each branch. Where the procedure can fail, it may also be a `Result[Done, E]`,
+  as a call of such a procedure is. A call of one that can't fail counts as success there, when
+  it is done:
   ```pascal
-  let a: procedure(String): Err[String] := s => save(s)
-  let b: procedure(String): Err[String] := s => writeln(s)
-  let c: procedure(String): Err[String] := s => if s = "" then writeln("empty") else save(s)
+  let show: procedure(Integer) := n => if n > 0 then writeln(n) else writeln(-n)
+  let keep: procedure(String): Err[String] := s => if s = "" then writeln("empty") else save(s)
   ```
-  This holds for lambdas only. The name of a procedure that can't fail has another type, and is
-  `E0300` there.
+  - The `if` needs its `else`. Without one it gives an `Option` here too (§9.3), so it is `E0306`
+    with a call that gives nothing in it, and otherwise `E0300`.
+  - Where the procedure can't fail, a call that gives something is `E0300`, also as a branch.
+  - This holds for lambdas only. The name of a procedure that can't fail has another type than
+    that of one that can, and is `E0300` there.
 - The types of the parameters come from the function type that is expected, so a lambda can
   only stand where one is (`E0806`), with as many parameters (`E0807`).
 - If the result of that type is a type parameter that isn't known yet, as the `K` of
@@ -3305,6 +3307,8 @@ expression is laid out as the statement, so it stands only where a line can end 
 |---|---|
 | `if` | anywhere a value may; as an operand in parentheses: `1 + (if a then 2 else 3)` |
 | `case` | as the whole right side of `:=`, `var` or `let`, the whole operand of `return`, or the body of a lambda that is one of those (§4.11) |
+
+In a lambda for a procedure, the branches are calls that give nothing (§4.11).
 
 **Prefer the expression.** An `if` or `case` statement whose every branch only assigns the
 same variable gets warning `W0801` from `pst check`, with a fix that writes the expression:
@@ -5741,8 +5745,9 @@ bracket, or have a space before them, as in `f((x))` and `a * (b)`:
   last `else`. One that doesn't fit is broken before its `then`, and a condition that still
   doesn't before its `and`s and `or`s.
 - A `for` or `if` expression that is all of a `return`, of the value of a `let` or `var`, or
-  of an argument, and doesn't fit on its line, gets parentheses to be broken in. Those of
-  `try if` come after the `try`.
+  of an argument, or of the body of a lambda that is one of these, and doesn't fit on its line,
+  gets parentheses to be broken in. So does an `if` expression that is the value of an arm of a
+  `case` expression. Those of `try if` come after the `try`.
 - A union (§4.7) is broken before `|`, with as many variants to a line as fit.
 - A long `uses` (§3.2) gets parentheses, with as many units to a line as fit, no comma at the
   end, and `)` on a line of its own. One that fits on its line and has no comments loses them.
