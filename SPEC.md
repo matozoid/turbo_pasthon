@@ -1151,7 +1151,7 @@ them compile to direct calls with no allocation:
 `find(it, pred): Option[T]`.
 
 There is no `map` or `filter`: a `for` expression (§9.4) is the one way to map and filter,
-`for x in xs do if x > 0 then double(x) else continue`. A `pred` is a named function
+`for x in xs do if x > 0 then double(x)`. A `pred` is a named function
 or a lambda (§4.11): `any(iter(xs), x => x < 0)`.
 
 ---
@@ -1781,8 +1781,8 @@ Rules:
   `Some(value)` when a condition holds, else `None`. `let big := if x > 9 then x` is an
   `Option[Integer]`, and with `is` it gives the "map" of an `Option`:
   `let name := if found is Some(e) then e.name`. A branch that is itself an
-  `Option` needs `else None` (`E0810`): there are no nested options by accident. In a
-  `for` expression an `if` needs `else` (`E0801`, §9.4).
+  `Option` needs `else None` (`E0810`): there are no nested options by accident. As
+  the value of a `for` expression such an `if` leaves the item out instead (§9.4).
 - `case` expressions must be exhaustive, or over non-enum, non-union types have `else`
   (`E0602`, as for statements).
 - All branches must have the same type (`E0802`). No implicit conversion, except union
@@ -1810,11 +1810,11 @@ and the value is a list of its results:
 let names := for p in people do p.name
 let squares := for i := 1 to 10 do i * i
 let labels := for key, value in stock do "{key}: {value}"
-let adults := for p in people do if p.age >= 18 then p.name else continue
+let adults := for p in people do if p.age >= 18 then p.name
 let pairs := (
     for a in xs
     for b in neighbours(a)
-    do if a < b then Pair(first: a, second: b) else continue
+    do if a < b then Pair(first: a, second: b)
 )
 let total := sum(iter(for item in items do item.qty * item.price))
 ```
@@ -1832,21 +1832,29 @@ let total := sum(iter(for item in items do item.qty * item.price))
           add(var r, e)
   ```
   So loop variables are fresh `let` bindings and sources are snapshots (§4.14).
-- **Skipping and stopping.** When `e` is an `if` expression, a branch may be `continue` or
-  `break` instead of a value. `continue` adds nothing for this item and goes on with the
-  next one. `break` adds nothing and ends the whole `for` expression, whatever the number
-  of clauses. At least one branch must be a value, and the branches that are values give
-  `T` (`E0805` otherwise; `E0802` if they differ). Nowhere else are `continue` and `break`
-  expressions. Here an `if` needs `else` (`E0801`): `else continue` leaves the item out.
+- **Leaving items out.** When `e` is an `if` expression without `else`, an item for which
+  no condition holds is left out of the list: `for x in xs do if x > 0 then x`. The value
+  of a branch is the value of the `for` expression too, so the same goes for an `if` there,
+  and for one in parentheses:
+  ```pascal
+  for x in xs do if x > 0 then if x < 9 then x       { those from 1 to 8 }
+  for x in xs do if x > 0 then if x < 9 then x else 9  { the `else` is the inner `if`'s }
+  ```
+  Everywhere else such an `if` gives an `Option` (§9.3), also inside `e`, as an argument
+  say; a list of `Option`s has `else None`. The branches have one type, `T` (`E0802`).
+- An `if` there may have the branch `continue`, which leaves the item out as well:
+  `if x > 0 then x else continue`. It says nothing that the `if` without it doesn't, and
+  gets warning `W0807`, with a fix. At least one branch must be a value (`E0805`).
+  `continue` is an expression nowhere else, and `break` nowhere.
 - No function values are involved. `try` in a clause or in `e` returns from the enclosing
   function, as in a loop: `for s in parts do try parseInteger(s)`.
-- **Eager.** The loops run to the end before the value exists. An endless iterator needs a
-  `break`, or is cut off first:
+- **Eager.** The loops run to the end before the value exists. An endless iterator is cut
+  off first:
   ```pascal
-  let small := for n in naturals() do if n * n < 1000 then n * n else break
   let first := for n in take(naturals(), 10) do n * n
   ```
-  A loop that stops on what it has collected so far ("the first ten primes") is written as
+  A loop that stops at an item ("the squares below 1000"), or on what it has collected so
+  far ("the first ten primes") is written as
   a statement.
 - **Layout and precedence** are those of the `if` expression: a single line, or wrapped in
   parentheses, and parenthesized when it is an operand (`E0803`). `e` extends as far as it
@@ -2996,7 +3004,7 @@ expr        = lambda | ifExpr | forExpr | orExpr ;     (* orExpr: precedence lev
 lambda      = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" expr ;
 lambdaParam = IDENT | DISCARD ;
 ifExpr      = "if" expr "then" expr { "else" "if" expr "then" expr } ["else" expr] ;
-forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr's branch may be "continue" or "break", §9.4 *)
+forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr's branch may be "continue", §9.4 *)
 forClause   = "for" IDENT ":=" expr ("to" | "downto") expr
             | "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr ;
 isTest      = addExpr "is" ([IDENT "."] IDENT "(" (IDENT | DISCARD) ")" | IDENT { "." IDENT }) ;  (* level 4 *)
@@ -3028,7 +3036,7 @@ The codes are in groups, each a table below, and in order within it.
 | `E0050` | `pst fmt` would turn a file that parses into one that doesn't, so it leaves it alone: a bug of the formatter (§15.3) |
 | `E0051` | `operator` before `function` or `procedure`, which once marked an operator routine: a routine is one by its name and the record it takes (fix: remove the word; §4.4) |
 
-The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0801`, `E0803`, `E0804`,
+The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0803`, `E0804`,
 `E0805`, `E0822`, `E0823` and `E0903` where they are purely syntactic.
 
 Recovery: an error skips the rest of its line and any block indented under it, leaving an
@@ -3113,11 +3121,10 @@ already has a lexical error are not reported.
 | `E0710` | operation on a type parameter that its bounds don't provide |
 | `E0720` | generic instances nest more than 64 deep (§8) |
 | `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape, a record's second `equals`, `compare` or `hash`, an `elementAt` and a `setElementAt` of different element types (§4.4) |
-| `E0801` | `if` without `else` in a `for` expression (§9.4) |
 | `E0802` | `if` / `case` expression branches of different types |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |
 | `E0804` | `case` expression that isn't the whole right side of `:=`, `var`, `let`, or `return`, or the body of a lambda that is |
-| `E0805` | `for` expression whose `if` gives no value in any branch, only `continue` or `break` |
+| `E0805` | `for` expression whose `if` gives no value in any branch, only `continue` |
 | `E0806` | lambda where no function type is expected |
 | `E0807` | lambda with a different number of parameters than the function type expected |
 | `E0808` | lambda that captures variables passed to C, or set to a C record's field (§10.3) |
@@ -3195,6 +3202,7 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
 | `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
+| `W0807` | `continue` in the `if` of a `for` expression, where having no `else` leaves the item out (§9.4), with a fix |
 
 ---
 

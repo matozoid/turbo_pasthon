@@ -1994,13 +1994,12 @@ function forExpr(p: ref State): Parsed[ForExpr]
         loop := withBody(heads[i], inner, span: join(stmtSpan(heads[i]), b: span))
     return Ok(ForExpr(span: span, id: newId(p), loop: loop))
 
-{ The body of a `for` expression: `e`, or an `if` expression with `continue` or `break`
-  branches, which becomes an `if` statement. }
+{ The body of a `for` expression: a value, or an `if` expression. One that leaves items
+  out, in a branch `continue` or by having no `else`, becomes an `if` statement. }
 function forBody(p: ref State): Parsed[Stmt]
     let start := peek(p).span
     if not at(p, TokenKind.KwIf) then
-        let e := try expr(p)
-        return Ok(ForValue(span: exprSpan(e), value: Some(e)))
+        return Ok(forValue(try expr(p)))
     step(p)
     var conds: List[Expr] := []
     var items: List[Stmt] := []
@@ -2013,25 +2012,18 @@ function forBody(p: ref State): Parsed[Stmt]
             step(p)
             continue
         break
-    if accept(p, TokenKind.KwElse) then
+    let hasElse := accept(p, TokenKind.KwElse)
+    if hasElse then
         add(var items, try forItem(p))
-    else
-        let here := point(p.last.span, atEnd: true)
-        report(
-            p,
-            "E0801",
-            here,
-            message: "an 'if' in a 'for' expression needs 'else': 'else continue' to leave the item out",
-        )
-        let missing: Expr := ErrorExpr(span: here, id: newId(p))
-        add(var items, ForValue(span: here, value: Some(missing)))
+    let span := finish(p, start)
     var values: List[Expr] := []
+    var skips := 0
     for it in items do
         if it is ForValue(v) then
-            if v.value.isSome() then
-                add(var values, v.value.get())
-    let span := finish(p, start)
-    if length(values) = length(items) then  { no `continue` or `break`: an `if` expression }
+            add(var values, v.value)
+        if it is Continue(_) then
+            skips := skips + 1
+    if hasElse and length(values) = length(items) then
         var branches: List[CondExpr] := []
         for i := 0 to length(conds) - 1 do
             let bs := join(exprSpan(conds[i]), b: exprSpan(values[i]))
@@ -2043,34 +2035,67 @@ function forBody(p: ref State): Parsed[Stmt]
             elseValue: values[length(values) - 1],
             hasElse: true,
         )
-        return Ok(ForValue(span: span, value: Some(e)))
-    if length(values) = 0 then
+        return Ok(ForValue(span: span, value: e))
+    if skips = length(items) then
         report(p, "E0805", span, message: "a 'for' expression needs a value in some branch")
-    var branches: List[CondBlock] := []
-    for i := 0 to length(conds) - 1 do
-        let item := items[i]
-        let bs := join(exprSpan(conds[i]), b: stmtSpan(item))
-        add(var branches, CondBlock(
-            span: bs,
-            cond: conds[i],
-            body: Block(span: stmtSpan(item), stmts: [item]),
-        ))
-    let last := items[length(items) - 1]
-    return Ok(If(
-        span: span,
-        branches: branches,
-        elseBody: Some(Block(span: stmtSpan(last), stmts: [last])),
-    ))
+    return Ok(itemIf(span, conds, items, hasElse: hasElse))
 
-{ A branch of a `for` expression's `if`: a value, `continue` or `break`. }
+{ A branch of a `for` expression's `if`: a value, `continue`, or another `if`. }
 function forItem(p: ref State): Parsed[Stmt]
     let tok := peek(p)
     if accept(p, TokenKind.KwContinue) then
         return Ok(Continue(span: tok.span))
-    if accept(p, TokenKind.KwBreak) then
-        return Ok(ForValue(span: tok.span, value: None))
-    let e := try expr(p)
-    return Ok(ForValue(span: exprSpan(e), value: Some(e)))
+    if at(p, TokenKind.KwBreak) then
+        return fail(
+            p,
+            "E0040",
+            tok.span,
+            message: "expected a value, found 'break': a 'for' expression doesn't stop early; loop over 'take(iter(xs), n: ...)', or write a 'for' statement that adds to a list",
+        )
+    return forBody(p)
+
+{ What adds `e`, the value of a `for` expression: an `if` in parentheses that has no
+  `else` leaves items out too. }
+function forValue(e: Expr): Stmt
+    if leavesOut(e) and unparen(e) is IfExpr(x) then
+        var conds: List[Expr] := []
+        var items: List[Stmt] := []
+        for b in x.branches do
+            add(var conds, b.cond)
+            add(var items, forValue(b.value))
+        if x.hasElse then
+            add(var items, forValue(x.elseValue))
+        return itemIf(x.span, conds, items, hasElse: x.hasElse)
+    return ForValue(span: exprSpan(e), value: e)
+
+{ Whether `e` is an `if` expression that has no value for every case: it, or an `if` that
+  is one of its branches, has no `else`. }
+function leavesOut(e: Expr): Boolean
+    if unparen(e) is IfExpr(x) then
+        if not x.hasElse or leavesOut(x.elseValue) then
+            return true
+        for b in x.branches do
+            if leavesOut(b.value) then
+                return true
+    return false
+
+{ The `if` statement that does `items[i]` where `conds[i]` holds, the last of `items`
+  being its `else` if it has one. }
+function itemIf(span: Span, conds: List[Expr], items: List[Stmt], hasElse: Boolean): Stmt
+    var branches: List[CondBlock] := []
+    for i := 0 to length(conds) - 1 do
+        let item := items[i]
+        add(var branches, CondBlock(
+            span: join(exprSpan(conds[i]), b: stmtSpan(item)),
+            cond: conds[i],
+            body: Block(span: stmtSpan(item), stmts: [item]),
+        ))
+    let last := items[length(items) - 1]
+    return If(
+        span: span,
+        branches: branches,
+        elseBody: if hasElse then Some(Block(span: stmtSpan(last), stmts: [last])) else None,
+    )
 
 { -------------------------------------------------------------------------- case }
 

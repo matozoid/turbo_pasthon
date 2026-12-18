@@ -65,7 +65,8 @@ reference; `pst query explain CODE` explains an error code.
   used or not (`for i := 1 to 3 do`). An ignored function result is an error too (`E0502`):
   `_ := f()`.
 - A `function` has a result type and returns on every path (`E0501`); a routine without a
-  result is a `procedure`. `if` and `case` used as values need an `else` (`E0602`).
+  result is a `procedure`. A `case` used as a value
+  covers every case, or has an `else` (`E0602`).
 - `case x of` takes labels like `Red:`, `1..3:`, `'a'..'z':`, `"one":`, and union variants
   with a binding: `Some(v):`, `Ok(v):` and `Err(e):` name the value itself. They are the
   variants of the matched type, so they need no `uses` and are ambiguous only if it has two
@@ -123,12 +124,16 @@ reference; `pst query explain CODE` explains an error code.
   `Integer(Color.Green)` and `Color(i)` for an enum member's place. From `Real` to
   `Integer`, say how to round: `trunc(r)`, `round(r)`, `floor(r)` or `ceil(r)`; there is
   no `Integer(r)`. Not `ord`, `chr`, `toInt` or `toReal`.
+- A list made from another is a `for` expression: `for x in xs do x * 2`. An `if` without
+  `else` in it leaves items out: `for p in people do if p.age >= 18 then p.name`. There is
+  no `map` or `filter`.
 - An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
   `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch
   only, and `and` can add more (`if a is Some(x) and b is Some(y) then`). Or use
   `try f()` (in a routine that returns an `Option` or `Result`), `getOr(r, default)`,
   `case`, or `.get()` (which panics on `None`/`Err`). An `if` expression without `else`
-  gives an `Option`: `let name := if found is Some(e) then e.name` is an
+  gives an `Option` (but leaves the item out as the value of a `for`
+  expression): `let name := if found is Some(e) then e.name` is an
   `Option[String]`, and `if r is Ok(v) then v * 2` one without the error.
 - A routine that can fail but has nothing to give returns `Result[Done, E]` and ends with
   `return Ok(Done)`; `try save(x)` alone calls it. `try` alone on any other value is

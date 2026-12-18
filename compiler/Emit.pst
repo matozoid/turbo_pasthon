@@ -137,8 +137,6 @@ type
         stackAt: Integer
         add: String
         elem: Type
-        brk: String
-        depth: Integer
 
     { What a scope releases when it ends: a reference-counted slot, or a `defer` to run. }
     Entry = record
@@ -506,13 +504,6 @@ function head(t: Type): String
             return p
         else:
             return ""
-
-function unparen(e: Expr): Expr
-    case e of
-        Paren(p):
-            return unparen(p.inner)
-        else:
-            return e
 
 { The span naming what a callee refers to: `f`, or the `f` of `Unit.f` or `f[T]`. }
 function calleeSpan(c: Expr): Span
@@ -2335,38 +2326,27 @@ procedure forExpr(g: ref Em, x: ForExpr, t: Type)
     movImm(a, Rsi, value: 0)
     callRuntime(g, "rt_list_new")
     save(g, t)
-    let fin := newLabel(a, "fend")
     add(var g.f.fors, ForT(
         stackAt: length(a.stack),
         add: adder,
         elem: arg0(t),
-        brk: fin,
-        depth: length(g.f.scopes),
     ))
     stmt(g, x.loop)
     if g.bad then
         return
     removeLast(var g.f.fors)
-    label(a, fin)
     pop(a, Rax)
 
-{ Adds a value to the list of the innermost `for` expression, or ends it (`break`). }
+{ Adds a value to the list of the innermost `for` expression. }
 procedure forValue(g: ref Em, x: ForValue)
     let a := g.a
     let ft := g.f.fors[length(g.f.fors) - 1]
-    case x.value of
-        Some(v):
-            coerce(g, v, ft.elem)
-            if g.bad then
-                return
-            mov(a, Rsi, Rax)
-            lea(a, Rdi, Rsp, disp: 8 * (length(a.stack) - ft.stackAt))
-            callOwned(g, ft.add, owned(g, [Rsi], [ft.elem]))
-        None:
-            releaseScopes(g, ft.depth)
-            if g.bad then
-                return
-            jmp(a, ft.brk)
+    coerce(g, x.value, ft.elem)
+    if g.bad then
+        return
+    mov(a, Rsi, Rax)
+    lea(a, Rdi, Rsp, disp: 8 * (length(a.stack) - ft.stackAt))
+    callOwned(g, ft.add, owned(g, [Rsi], [ft.elem]))
 
 procedure loop(g: ref Em, body: Block, brk, cont: String)
     add(var g.f.loops, LoopT(brk: brk, cont: cont, depth: length(g.f.scopes)))

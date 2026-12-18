@@ -161,6 +161,12 @@ type
         lo: LVal
         hi: LVal
 
+    { A `for` expression: its list's element type, unknown until its first value unless
+      it is `given` by the expected type. }
+    ForInfo = record
+        elem: Type
+        given: Boolean
+
     CaseInfo = record
         ty: Type
         { union, enum, bool, value, error. }
@@ -304,9 +310,8 @@ type
         inUnsafe: Boolean
         tparams: List[ref Symbol]
         loops: List[LoopInfo]
-        { The element types of the `for` expressions being checked, innermost last;
-          unknown until the first value. }
-        fors: List[Type]
+        { The `for` expressions being checked, innermost last. }
+        fors: List[ForInfo]
         { How many lambdas the expression being checked is inside. }
         lambdas: Integer
         { The lambdas whose bodies are being checked, innermost last. }
@@ -410,13 +415,6 @@ function isSignatureNode(s: ref Symbol): Boolean
             return true
         else:
             return false
-
-function unparen(e: Expr): Expr
-    case e of
-        Paren(p):
-            return unparen(p.inner)
-        else:
-            return e
 
 function noLit(): Lit
     return Lit(kind: 0, neg: false, mag: 0)
@@ -3210,7 +3208,7 @@ procedure walkStmt(tc: ref TC, s: Stmt)
             walkExpr(tc, a.cond, noParent())
             walkOptExpr(tc, a.message)
         ForValue(v):
-            walkOptExpr(tc, v.value)
+            walkExpr(tc, v.value, noParent())
         else:
             pass
 
@@ -3622,24 +3620,127 @@ function lambda(tc: ref TC, x: Lambda, expected: Type): Type
     return expected
 
 function forExpr(tc: ref TC, x: ForExpr, expected: Type): Type
-    var elem := noType()
+    var info := ForInfo(elem: noType(), given: false)
     if isBuiltin(expected, "List") then
-        elem := argsOf(expected)[0]
-    add(var tc.fors, elem)
+        info.elem := argsOf(expected)[0]
+        info.given := known(info.elem)
+    add(var tc.fors, info)
     _ := stmt(tc, x.loop)
-    elem := tc.fors[length(tc.fors) - 1]
+    info := tc.fors[length(tc.fors) - 1]
     removeLast(var tc.fors)
-    if not known(elem) or hasError(elem) then
+    leftOut(tc, x.loop)
+    if not known(info.elem) or hasError(info.elem) then
         return errorT()
-    return builtin("List", [elem])
+    return builtin("List", [info.elem])
 
+{ The value of a `for` expression, which gives its list the element type if the expected
+  type doesn't; its other values, in the branches of an `if`, then have that type. }
 procedure forValue(tc: ref TC, v: ForValue)
-    if v.value is Some(e) then
-        let n := length(tc.fors)
-        if known(tc.fors[n - 1]) then
-            _ := check(tc, e, tc.fors[n - 1])
-        else
-            tc.fors[n - 1] := value(tc, e, noType())
+    let n := length(tc.fors) - 1
+    let info := tc.fors[n]
+    if info.given then
+        _ := check(tc, v.value, info.elem)
+        return
+    let t := value(tc, v.value, info.elem)
+    if not known(info.elem) or hasError(info.elem) then
+        tc.fors[n].elem := t
+    else if not hasError(t) and not (t = info.elem) then
+        fail(
+            tc,
+            exprSpan(v.value),
+            "E0802",
+            "this branch is {show(t)}, but the first is {show(info.elem)}; all branches must have the same type",
+        )
+
+{ W0807 for each `continue` in the `if` of a `for` expression: an `if` without it, and so
+  without an `else`, leaves the item out too (SPEC §9.4). }
+procedure leftOut(tc: ref TC, s: Stmt)
+    case s of
+        ForRange(f):
+            leftOut(tc, f.body.stmts[0])
+        ForIn(f):
+            leftOut(tc, f.body.stmts[0])
+        If(i):
+            var items: List[Stmt] := []
+            for b in i.branches do
+                add(var items, b.body.stmts[0])
+            if i.elseBody is Some(e) then
+                add(var items, e.stmts[0])
+            var skips := 0
+            for item in items do
+                leftOut(tc, item)
+                if item is Continue(_) then
+                    skips := skips + 1
+            let last := length(items) - 1
+            if skips > last then
+                return  { E0805 }
+            for k := 0 to last do
+                if items[k] is Continue(c) then
+                    var fixes: List[Fix] := []
+                    if elseAfter(tc, i.span.end) then
+                        pass  { it would then belong to this `if` }
+                    else if k = last and i.elseBody.isSome() then
+                        fixes := withoutElse(tc, stmtSpan(items[k - 1]).end, c)
+                    else if k = 0 and last > 0 then
+                        fixes := turnedRound(tc, i, c)
+                    warn(
+                        tc,
+                        c.span,
+                        "W0807",
+                        "'continue' isn't needed: in a 'for' expression, an 'if' without 'else' leaves the item out",
+                        fixes: fixes,
+                    )
+        else:
+            pass
+
+{ Whether the next word after `offset` is `else`. }
+function elseAfter(tc: ref TC, offset: Integer): Boolean
+    while offset < length(tc.src.chars) and tc.src.chars[offset] in [' ', '\n'] do
+        offset := offset + 1
+    return sub(tc.src, offset, end: minInt(offset + 4, b: length(tc.src.chars))) = "else"
+
+{ The fix that drops `else continue` after `from`, if nothing else is there. }
+function withoutElse(tc: ref TC, from: Integer, c: Continue): List[Fix]
+    if trim(sub(tc.src, from, end: c.span.start)) <> "else" then
+        return []
+    return [Fix(
+        description: "drop 'else continue'",
+        edits: [Edit(span: span(tc.src, from, end: c.span.end), text: "")],
+    )]
+
+{ The fix that writes `if c then continue else e` as `if not c then e`. }
+function turnedRound(tc: ref TC, i: If, c: Continue): List[Fix]
+    let cond := i.branches[0].cond
+    var rest := c.span.end
+    if length(i.branches) > 1 then
+        rest := exprSpan(i.branches[1].cond).start
+    else if i.elseBody is Some(e) then
+        rest := stmtSpan(e.stmts[0]).start
+    let between := sub(tc.src, c.span.end, end: rest)
+    let word := trim(between)
+    if not startsWith(word, prefix: "else") or find(word, sub: "\{").isSome() then
+        return []
+    if trim(sub(tc.src, exprSpan(cond).end, end: c.span.start)) <> "then" then
+        return []
+    let shown := text(tc, exprSpan(cond))
+    var turned := "not ({shown})"
+    case cond of
+        Unary(u):
+            if u.op = "not" then
+                turned := text(tc, exprSpan(u.operand))
+        Name(_), Call(_), FieldAccess(_), Paren(_):
+            turned := "not {shown}"
+        Binary(b):
+            if b.op = "=" or b.op = "<>" then
+                let op := if b.op = "=" then "<>" else "="
+                turned := "{text(tc, exprSpan(b.left))} {op} {text(tc, exprSpan(b.right))}"
+        else:
+            pass
+    let stop := c.span.end + find(between, sub: "else").get() + byteLength("else")
+    return [Fix(
+        description: "turn the condition round",
+        edits: [Edit(span: span(tc.src, exprSpan(cond).start, end: stop), text: "{turned} then")],
+    )]
 
 procedure leave(tc: ref TC, span: Span, word: String)
     let n := length(tc.loops)

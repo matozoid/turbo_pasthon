@@ -1397,30 +1397,6 @@ where the currency data comes from (ISO 4217's list, as `Time` takes its zones f
 system) and how it is kept current; what of Joda-Money's API to keep and what to name in
 Pasthon's way (§2.5).
 
-### #256 Re-evaluate: `if` inside a `for` expression
-
-language · design · reported 2026-12-17, by the user, while deciding #243
-
-Inside a `for` expression an `if` needs `else` (E0801), and `else continue` leaves the
-item out: `for p in people do if p.age >= 18 then p.name else continue` (§9.4). Elsewhere
-an `if` without `else` gives an `Option` (§9.3, kept by #243). So the same form is an
-error in one place and a value in another, and leaving an item out is spelt with a
-statement word inside an expression. To look at: whether an `if` without `else` there
-should leave the item out (the filter it reads as), whether `else continue` then goes,
-how `break` there fits (#244 found it unused), and how other languages filter in their
-comprehensions (Haskell's guards, Scala's `for … if …`, Kotlin's `filter`).
-
-Decided with the user, 2026-12-18: an `if` without `else` as the value of a `for`
-expression leaves the item out when its condition is false (E0801 today):
-`for p in people do if p.age >= 18 then p.name`. Elsewhere such an `if` still gives an
-`Option` (#243); a list of `Option`s writes `else None`. `else continue` gets a warning
-with a fix now, and goes after a release. #260's W0806 can then rewrite loops that leave
-items out too.
-
-And `break` goes there too (decided with the user, 2026-12-18), at once, as nothing uses
-it: a list that stops early is written as a loop, or takes a known number of items with
-`take`. `break` and `continue` in loops stay.
-
 ### #258 Consider: what of ThreeTen-Extra to port
 
 library · request · reported 2026-12-18, by the user
@@ -1673,7 +1649,50 @@ elsewhere; so with `try if` and `try case` (#273), arms may fail with different 
 - Without `try`, arms of different `Result` types stay an error (E0802), and an error that
   isn't in the union stays E0505, naming the variant that is missing.
 
+### #275 After the next release: `continue` in a `for` expression goes
+
+language · cleanup · filed 2026-12-18, from #256
+
+Since #256 an `if` without `else` as the value of a `for` expression leaves the item out,
+and the branch `continue`, which did that, has warning W0807 with a fix. v0.12, which
+builds the compiler, needs the `else`. Once a release knows the short form:
+
+- make `continue` there an error like `break` (E0040, with W0807's fix and wording), and
+  take out W0807, E0805 (an `if` then always has a value), `leftOut` in `Typecheck`, the
+  `Continue`s in `Ast.ForExpr`'s loops, and what SPEC §9.4, §16 and §16.8 say of it; the
+  cases check.for-continue, fmt.for_expr, fmt.long-conditionals, ForExpressions.test_errors
+  and ast.parser.Expressions.test_for_expr still use it;
+- the compiler and the standard units it uses may then leave items out in a `for`
+  expression: none did with `else continue`, so nothing has to move (#260's W0806 can
+  rewrite their loops). One test in `System` gave its items an `else` to stay without the
+  warning: `if isEven(x) then x else 0`.
+
 ## Closed
+
+### #256 Re-evaluate: `if` inside a `for` expression
+
+language · design · reported 2026-12-17, by the user, while deciding #243
+
+Inside a `for` expression an `if` needs `else` (E0801), and `else continue` leaves the
+item out: `for p in people do if p.age >= 18 then p.name else continue` (§9.4). Elsewhere
+an `if` without `else` gives an `Option` (§9.3, kept by #243). So the same form is an
+error in one place and a value in another, and leaving an item out is spelt with a
+statement word inside an expression. To look at: whether an `if` without `else` there
+should leave the item out (the filter it reads as), whether `else continue` then goes,
+how `break` there fits (#244 found it unused), and how other languages filter in their
+comprehensions (Haskell's guards, Scala's `for … if …`, Kotlin's `filter`).
+
+Decided with the user, 2026-12-18: an `if` without `else` as the value of a `for`
+expression leaves the item out when its condition is false (E0801 today):
+`for p in people do if p.age >= 18 then p.name`. Elsewhere such an `if` still gives an
+`Option` (#243); a list of `Option`s writes `else None`. `else continue` gets a warning
+with a fix now, and goes after a release. #260's W0806 can then rewrite loops that leave
+items out too.
+
+And `break` goes there too (decided with the user, 2026-12-18), at once, as nothing uses
+it: a list that stops early is written as a loop, or takes a known number of items with
+`take`. `break` and `continue` in loops stay.
+Done 2026-12-18: an `if` without `else` as the value of a `for` expression leaves the item out, and so does one in a branch of it (`if a then if b then x`), an `else if` chain without a last `else`, and one in parentheses there; E0801 is gone. `continue` there has warning W0807, with a fix that drops `else continue` or turns the condition round (`then continue else e`). `break` there is E0040. The compiler, std, lib, tools and examples had one `else continue`, in a test of `System`, which gives those items an `else` value now, so nothing in the repository warns. The end of `continue` there is #275. Cases build.for-left-out, check.for-continue.
 
 ### #263 A union's `case` labels are ambiguous between units
 
