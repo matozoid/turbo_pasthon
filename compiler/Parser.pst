@@ -24,6 +24,8 @@ type
         export diagnostics: List[Diagnostic]
         { The decoded source. }
         export src: Text
+        { The function types written anywhere in the file that give something. }
+        export funcTypes: List[FuncType]
 
     { A syntax error that unwinds to the nearest line list; it is already reported. }
     Failed = record
@@ -76,6 +78,8 @@ type
           (`placeLeaves`). }
         leaves: List[Leave] := []
         placed: Set[Integer] := []
+        { The function types so far that give something. }
+        funcTypes: List[FuncType] := []
 
 { Parses `text`, the contents of `file`. }
 export function parse(text: String, file: String := "<input>"): ParseResult
@@ -127,6 +131,7 @@ export function parse(text: String, file: String := "<input>"): ParseResult
         comments: lexed.comments,
         diagnostics: concat(lexed.diagnostics, p.diags).sorted().nestingNoted(comments: lexed.comments),
         src: lexed.src,
+        funcTypes: p.funcTypes,
     )
 
 { `this`, with a note on the first error that follows a comment over several lines with a
@@ -1252,12 +1257,17 @@ function typeExpr(this: ref State): Parsed[TypeExpr]
         if isFunction then
             _ := try this.expect(TokenKind.Colon, what: "':' and the result type")
             result := Some(try this.typeExpr())
-        return Ok(FuncType(
+        else if this.accept(TokenKind.Colon) then
+            result := Some(try this.typeExpr())
+        let made := FuncType(
             span: this.finish(start),
             isFunction: isFunction,
             params: params,
             result: result,
-        ))
+        )
+        if result is Some(_) then
+            this.funcTypes.add(made)
+        return Ok(made)
     if this.accept(TokenKind.KwThisType) then
         return Ok(TypeName(span: start, parts: ["This"], args: [], partSpans: [start]))
     if not this.at(TokenKind.Ident) then
@@ -1467,12 +1477,6 @@ function signature(this: ref State, inTrait: Boolean := false): Parsed[Signature
             "E0040",
             this.last.span.point(atEnd: true),
             message: "function '{name.name}' needs a result type ': T'; a routine without a result is a 'procedure'",
-        )
-    else if not isFunction and result is Some(_) then
-        this.report(
-            "E0040",
-            result.value().typeSpan(),
-            message: "procedure '{name.name}' can't have a result type; use 'function'",
         )
     return Ok(Signature(
         span: this.finish(start),

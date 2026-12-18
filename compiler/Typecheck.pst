@@ -56,6 +56,9 @@ type
         export kind: String
         { Records: only with a single field. }
         export positional: Boolean
+        { A procedure that can fail (SPEC §6.1): a function that gives `Result[Done, E]`, but
+          for its body and how it is shown. }
+        export fails: Boolean := false
 
     export FieldInfo = record
         export sym: Option[ref Symbol]
@@ -343,6 +346,10 @@ type
         { The routine being checked: }
         result: Type
         isFunction: Boolean
+        { It is a procedure that can fail. }
+        fails: Boolean := false
+        { The `return`s of a routine that can fail with nothing to give. }
+        exits: List[Exit] := []
         inRoutine: Boolean
         inUnsafe: Boolean
         tparams: List[ref Symbol]
@@ -392,6 +399,18 @@ type
         hookRecord: Integer := -1
         { The depth of the trait check in progress, for provider(). }
         depth: Integer
+
+    { A `return` of the routine being checked. }
+    Exit = record
+        stmt: Return
+        { What follows it, if it is the last statement of a block, is the routine's end. }
+        tail: Boolean
+        { The last statement of the routine's body itself. }
+        last: Boolean
+        { The only statement of its block. }
+        alone: Boolean
+        { A branch of an expression (SPEC §9.3). }
+        inExpr: Boolean
 
     { A question which variant `subject` holds, asked with `=` or `<>` (E0608). }
     VariantTest = record
@@ -1320,6 +1339,13 @@ function optTypeOf(this: ref Env, t: Option[TypeExpr], file: String, thisOk: Boo
         None:
             return errorT()
 
+{ What a call gives of a procedure with the type `t` after its colon (SPEC §6.1): for
+  `Err[E]` a `Result[Done, E]`. Anything else is E0509. }
+function failing(this: ref Env, t: Type): Type
+    if this.isSysType(t, "Err") then
+        return this.sys("Result").value().named([this.sys("Done").value().named([]), t.argsOf()[0]])
+    return if t.failure() is Some(_) then t else errorT()
+
 { The type a type expression denotes. Traits are only allowed when `value` is false
   (bounds). }
 function typeOfFull(this: ref Env, t: TypeExpr, file: String, thisOk, value: Boolean): Type
@@ -1331,7 +1357,9 @@ function typeOfFull(this: ref Env, t: TypeExpr, file: String, thisOk, value: Boo
             var res := voidT()
             if f.result is Some(x) then
                 res := this.typeOfFull(x, file, thisOk, true)
-            return FuncT(isFunction: f.isFunction, params: ps, result: res)
+                if not f.isFunction then
+                    res := this.failing(res)
+            return FuncT(isFunction: f.isFunction or f.result is Some(_), params: ps, result: res)
         TypeName(n):
             return this.typeName(n, file, thisOk, value)
 
@@ -1760,17 +1788,20 @@ export function sig(this: ref Env, sym: ref Symbol): Sig
     var result := voidT()
     if g.result is Some(_) then
         result := this.optTypeOf(g.result, file, inTrait)
+        if not g.isFunction then
+            result := this.failing(result)
     else if g.isFunction then
         result := errorT()  { the result type is missing (E0040) }
     let s := Sig(
         sym: Some(sym),
         name: sym.name,
-        isFunction: g.isFunction,
+        isFunction: g.isFunction or g.result is Some(_),
         tparams: tparams,
         params: params,
         result: result,
         kind: "routine",
         positional: true,
+        fails: not g.isFunction and g.result is Some(_),
     )
     this.sigCache[sym.id] := s
     return s
@@ -1928,6 +1959,8 @@ procedure run(this: ref TC)
             Stmt(s):
                 rest.add(s)
     this.body(rest)
+    for f in this.home.parsed.funcTypes do
+        this.failForm(f.isFunction, f.span, f.result.value())
     for _, t in this.tests do
         this.variantTest(t)
     if this.env.hooks().length() > 0 then
@@ -1965,7 +1998,13 @@ procedure runDecl(this: ref TC, d: Decl)
                     ExternDecl(x):
                         if this.symAt(x.sig.name.span) is Some(s) then
                             _ := this.signature(s)
-                            if b.library <> "pst" then
+                            if not x.sig.isFunction and x.sig.result is Some(t) then
+                                this.fail(
+                                    t.typeSpan(),
+                                    "E0901",
+                                    "a routine of C can't give an Err: write a 'function' with what C gives, such as ': CInt', and a routine of your own that makes an Err of it",
+                                )
+                            else if b.library <> "pst" then
                                 this.cSignature(s, x.sig)
                             this.constPointers(s, x.sig)
         TestBlock(t):
@@ -2836,6 +2875,8 @@ procedure deprecations(this: ref Env)
 procedure body(this: ref TC, ss: List[Stmt])
     this.result := voidT()
     this.isFunction := false
+    this.fails := false
+    this.exits := []
     this.inRoutine := false
     this.tparams := []
     _ := this.stmts(ss)
@@ -2881,6 +2922,8 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
         if d.body is TraitType(tt) then
             for g in tt.routines do
                 this.noConst(g)
+                if g.result is Some(t) then
+                    this.failForm(g.isFunction, g.span, t)
     else if info.kind = "union" then
         if d.body is UnionType(ut) then
             var seen: List[Type] := []
@@ -3042,6 +3085,10 @@ procedure routine(this: ref TC, r: Routine)
     if g.isFunction then
         this.result := g.result
     this.isFunction := g.isFunction
+    this.fails := g.fails
+    this.exits := []
+    if g.result.failure() is Some(_) then
+        this.exits.returnsIn(r.body.stmts, tail: true, own: true)
     this.inRoutine := true
     this.loops := []
     this.inUnsafe := r.isUnsafe
@@ -3050,12 +3097,16 @@ procedure routine(this: ref TC, r: Routine)
     let before := this.c.diagnostics.length()
     let returns := this.stmts(r.body.stmts)
     { An error in the body (a `case` missing arms, say) would make this one noise. }
-    if not returns and g.isFunction and not this.failedSince(before) then
+    if not returns and g.isFunction and not g.fails and not this.failedSince(before) then
         this.fail(
             r.sig.name.span,
             "E0501",
             "function '{sym.name}' doesn't return a value on every path; end it with a 'return'",
         )
+    if r.sig.result is Some(t) then
+        let exits := if this.failedSince(before) then None else this.exitEdits()
+        this.failForm(r.sig.isFunction, r.sig.span, t, exits: exits)
+    this.fails := false
     for st in r.body.stmts do
         if st is VarDecl(v) then
             this.paramCopy(r, v)
@@ -3751,17 +3802,224 @@ procedure returnStmt(this: ref TC, s: Return)
         this.fail(s.span, "E0507", "'return' can't leave a deferred statement")
     case s.value of
         None:
-            if this.isFunction then
+            if this.isFunction and not this.fails then
                 this.fail(s.span, "E0503", "missing return value of type {this.result.show()}")
         Some(v):
             if not this.isFunction then
-                var where := "the program body or a test"
-                if this.inRoutine then
-                    where := "a procedure"
-                this.fail(v.exprSpan(), "E0503", "{where} can't return a value")
-                _ := this.value(v, noType())
+                let t := this.value(v, noType())
+                let why := (
+                    if not this.inRoutine then "the program body or a test can't return a value"
+                    else if this.env.isSysType(t, "Err")
+                    then "a procedure can't return a value; one that can fail says so after its parameters, ': {t.show()}'"
+                    else "a procedure can't return a value"
+                )
+                this.fail(v.exprSpan(), "E0503", why)
                 return
-            _ := this.check(v, this.result)
+            if this.fails then
+                this.returnErr(s, v)
+            else
+                _ := this.check(v, this.result)
+
+{ `return v` in a procedure that can fail, which gives nothing but an `Err` (SPEC §6.1). }
+procedure returnErr(this: ref TC, s: Return, v: Expr)
+    if this.result.failure() is None then  { E0509 }
+        _ := this.value(v, noType())
+        return
+    let errs := this.env.sys("Err").value().named([this.result.failure().value()])
+    let ok := this.onlyVariant(v) = Some("Ok")
+    let t := this.value(v, if this.onlyErrs(v) then errs else this.result)
+    if t.hasError() or this.assignable(t, errs) then return
+    if not ok and t.failure() is None and not this.env.isSysType(t, "Ok") then
+        this.mismatch(v.exprSpan(), t, errs)
+        return
+    var fixes: List[Fix] := []
+    for x in this.exits do
+        if x.stmt.span = s.span and this.exitEdit(x) is Some(edits) then
+            fixes.add(Fix(
+                description: if ok then "take the value out" else "write 'try' for 'return'",
+                edits: edits,
+            ))
+    this.fail(
+        v.exprSpan(),
+        "E0503",
+        (
+            if ok then "a procedure that can fail returns only an Err: it succeeds at its end, or with 'return' alone"
+            else "a procedure that can fail returns only an Err, not a whole {t.show()}: 'try' returns the Err in it"
+        ),
+        fixes: fixes,
+    )
+
+{ Whether `v`, or each branch of it that doesn't leave, makes an `Err` in so many words. }
+function onlyErrs(this: ref TC, v: Expr): Boolean
+    for b in v.branchValues() do
+        if not b.leaves() and this.onlyVariant(b) <> Some("Err") then return false
+    return true
+
+{ -------------------------------------------- procedures that can fail (SPEC §6.1) }
+
+{ The type after the colon of a routine or function type that starts at `span`: after that of
+  a procedure only `Err[E]` (E0509), and a function doesn't give `Result[Done, E]` (W0811).
+  `exits` are the edits that the body needs to be a procedure's, None if they can't be made. }
+procedure failForm(
+    this: ref TC,
+    isFunction: Boolean,
+    span: Span,
+    result: TypeExpr,
+    exits: Option[List[Edit]] := Some([]),
+)
+    let t := this.env.typeOfFull(result, this.file, true, true)
+    if t.hasError() then return
+    let word := this.src.span(span.start, end: span.start + (if isFunction then 8 else 9))
+    if not isFunction then
+        if this.env.isSysType(t, "Err") then return
+        var fixes: List[Fix] := []
+        if t.failure() is None then
+            fixes.add(Fix(description: "write 'function'", edits: [Edit(span: word, text: "function")]))
+        else if this.errorText(result, t.failure().value()) is Some(e) then
+            fixes.add(Fix(
+                description: "write 'Err[{e}]'",
+                edits: [Edit(span: result.typeSpan(), text: "Err[{e}]")],
+            ))
+        let advice := (
+            if t.failure() is Some(e) then "write 'Err[{e.show()}]', as it gives nothing else"
+            else "what gives a value is a 'function'"
+        )
+        this.fail(
+            result.typeSpan(),
+            "E0509",
+            "a procedure can only have an Err after its parameters, for how it can fail, not {t.show()}; {advice}",
+            fixes: fixes,
+        )
+        return
+    if t.failure() is Some(e) and this.c.isAsked(this.home) then
+        var fixes: List[Fix] := []
+        if exits is Some(edits) and this.errorText(result, e) is Some(text) then
+            let head := [
+                Edit(span: word, text: "procedure"),
+                Edit(span: result.typeSpan(), text: "Err[{text}]"),
+            ]
+            fixes.add(Fix(description: "make it a procedure", edits: concat(head, edits)))
+        this.warn(
+            result.typeSpan(),
+            "W0811",
+            "what can fail but gives nothing is a procedure: 'procedure ...: Err[{e.show()}]'",
+            fixes: fixes,
+        )
+
+{ How to write the error type `e` of `t`, `Result[Done, E]` or an alias of it; None if it
+  isn't written in this file, and may have no name here. }
+function errorText(this: ref TC, t: TypeExpr, e: Type): Option[String]
+    if t is TypeName(n) and this.typeSym(n) is Some(s) then
+        if this.env.isSys(s, "Result") and n.args.length() = 2 then
+            return case n.args[1] of
+                TypeExpr(x): Some(this.text(x.typeSpan()))
+                Expr(x): Some(this.text(x.exprSpan()))
+        if s.file = this.file and n.args.length() = 0 and s.node is TypeDecl(d) then
+            if d.body is TypeExpr(x) then return this.errorText(x, e)
+    return case e of
+        PrimT(_): Some(e.show())
+        else: None
+
+{ Adds the `return`s in the statements `ss`. With `tail`, the end of `ss` is the end of the
+  routine; with `own`, they are its body. }
+procedure returnsIn(var this: List[Exit], ss: List[Stmt], tail: Boolean, own: Boolean := false)
+    for i := 0 to ss.length() - 1 do
+        let last := tail and i = ss.length() - 1
+        case ss[i] of
+            Return(r):
+                this.add(Exit(
+                    stmt: r,
+                    tail: last,
+                    last: last and own,
+                    alone: ss.length() = 1,
+                    inExpr: false,
+                ))
+                if r.value is Some(v) then
+                    this.returnsInside(v)
+            If(x):
+                for b in x.branches do
+                    this.returnsIn(b.body.stmts, last)
+                if x.elseBody is Some(b) then
+                    this.returnsIn(b.stmts, last)
+            Case(x):
+                for arm in x.arms do
+                    case arm.body of
+                        Block(b): this.returnsIn(b.stmts, last)
+                        Stmt(s): this.returnsIn([s], last)
+            While(x): this.returnsIn(x.body.stmts, tail: false)
+            Repeat(x): this.returnsIn(x.body.stmts, tail: false)
+            ForRange(x): this.returnsIn(x.body.stmts, tail: false)
+            ForIn(x): this.returnsIn(x.body.stmts, tail: false)
+            VarDecl(x): this.returnsInside(x.value)
+            Assign(x): this.returnsInside(x.value)
+            else: pass
+
+{ Adds the `return`s that are branches of `e`, a whole right side. }
+procedure returnsInside(var this: List[Exit], e: Expr)
+    if e.unparen() is Unary(u) and u.op = "try" then
+        this.returnsInside(u.operand)
+        return
+    for b in e.branchValues() do
+        if b is Leave(l) and l.stmt is Return(r) then
+            this.add(Exit(stmt: r, tail: false, last: false, alone: false, inExpr: true))
+
+{ The edits that make the `return`s of the function being checked those of a procedure that
+  can fail; None if one of them can't be changed so. }
+function exitEdits(this: ref TC): Option[List[Edit]]
+    var all: List[Edit] := []
+    for x in this.exits do
+        all := concat(all, try this.exitEdit(x))
+    return Some(all)
+
+{ The edits for `x`: the `return Ok(Done)` at the end goes, and any other becomes `return`;
+  `return f()` is `try f()`, and then a `return` if it isn't at the end. An `Err` stays. }
+function exitEdit(this: ref TC, x: Exit): Option[List[Edit]]
+    let r := x.stmt
+    if r.value is None then return Some([])
+    let v := r.value.value().unparen()
+    let t := this.types.getOr(v.exprId(), default: noType())
+    if this.env.isSysType(t, "Err") or this.onlyErrs(v) then return Some([])
+    var tried := v
+    if this.onlyVariant(v) = Some("Ok") and v is Call(c) and c.args.length() = 1 then
+        let given := c.args[0].value.unparen()
+        if given is Name(_) then return Some([this.successEdit(x)])
+        tried := if given is Unary(u) and u.op = "try" then u.operand.unparen() else return None
+    else if t.failure() is None then
+        return None
+    if x.inExpr then return None
+    { Only a call can stand alone after `try`. }
+    let called := "{if tried is Call(_) then "" else "_ := "}try {this.text(tried.exprSpan())}"
+    if x.tail then return Some([Edit(span: r.span, text: called)])
+    { Two statements: on lines of their own. }
+    let cs := this.src.chars
+    var start := r.span.start
+    while start > 0 and cs[start - 1] = ' ' do
+        start := start - 1
+    if start = 0 or cs[start - 1] = '\n' then
+        let indent := this.src.sub(start, end: r.span.start)
+        return Some([Edit(span: r.span, text: "{called}\n{indent}return")])
+    var line := start
+    while line > 0 and cs[line - 1] <> '\n' do
+        line := line - 1
+    var first := line
+    while cs[first] = ' ' do
+        first := first + 1
+    let indent := "{this.src.sub(line, end: first)}    "
+    return Some([Edit(
+        span: this.src.span(start, end: r.span.end),
+        text: "\n{indent}{called}\n{indent}return",
+    )])
+
+{ The edit of `x`, a `return Ok(Done)`. }
+function successEdit(this: ref TC, x: Exit): Edit
+    let span := x.stmt.span
+    if not x.last or this.commentIn(span.end, end: this.lineEnd(span.end)) then
+        return Edit(span: span, text: "return")
+    if x.alone then return Edit(span: span, text: "pass")
+    var start := span.start
+    while start > 0 and (this.src.chars[start - 1] = ' ' or this.src.chars[start - 1] = '\n') do
+        start := start - 1
+    return Edit(span: this.src.span(start, end: span.end), text: "")
 
 procedure forRange(this: ref TC, s: ForRange)
     if s.tries is Some(t) then
@@ -5588,7 +5846,7 @@ procedure tryReturns(this: ref TC, span: Span, t: Type)
             this.ways.add(this.env.sys("None").value().named([]))
         else if not args[1].hasError() then
             this.ways.add(this.env.sys("Err").value().named([args[1]]))
-    let around := if this.lambdas > 0 then "lambda" else "function"
+    let around := if this.lambdas > 0 then "lambda" else if this.fails then "procedure" else "function"
     let want := (
         if not failing then "an Option"
         else if args[1].hasError() then "a Result"
@@ -5603,7 +5861,12 @@ procedure tryReturns(this: ref TC, span: Span, t: Type)
         )
         this.fail(span, "E0508", "'try' leaves the lambda it is in, which {given}, not {want}; {advice}")
     else if not this.isFunction then
-        this.fail(span, "E0508", "'try' can only be used in a function that returns {want}")
+        let orElse := (
+            if failing and not args[1].hasError()
+            then ", or in a procedure that says ': Err[{args[1].show()}]' after its parameters"
+            else ""
+        )
+        this.fail(span, "E0508", "'try' can only be used in a function that returns {want}{orElse}")
     else if not this.result.hasError() then
         let r := this.result
         let rs := r.namedSym()
@@ -5611,7 +5874,11 @@ procedure tryReturns(this: ref TC, span: Span, t: Type)
             this.fail(
                 span,
                 "E0508",
-                "'try' here needs the {around} to return {want}, not {r.show()}",
+                (
+                    if this.fails and this.lambdas = 0
+                    then "'try' here needs a function that returns {want}; this procedure returns only an Err"
+                    else "'try' here needs the {around} to return {want}, not {r.show()}"
+                ),
             )
         else if failing and not this.assignable(args[1], r.argsOf()[1]) then
             let given := r.argsOf()[1]

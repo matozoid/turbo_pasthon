@@ -237,7 +237,9 @@ compiler doesn't check:
   routines (§4.4), not routines of other names: `a < b`, `i + d`, `x in c`, `m[k] := v`.
   `compare` is always the operator routine and gives an `Order`.
 - **Failing.** A routine that can fail gives a `Result[T, String]`, the error saying what went
-  wrong. It gives an `Option[T]` only when "there is none" is the one other answer (`find`,
+  wrong, and one that has nothing to give is a `procedure ...: Err[String]` (§6.1). It doesn't
+  give a number that tells the caller nothing, such as 0, or the count that it was given. It
+  gives an `Option[T]` only when "there is none" is the one other answer (`find`,
   `get`, `env`), and never a `Boolean` for success. A `parse` that can't fail gives its value.
 - **Measures.** Times are `Integer` milliseconds, or a `Time::Duration`. Positions in text are
   byte offsets, as `slice` takes them, in error messages too. Counts are named for what they
@@ -1495,9 +1497,9 @@ case half(7) of
 
 - `Some`, `Ok` and `Err` are wrappers (§4.4): they are made from what they hold, `Some(3)`,
   `Err("no")`, and a `case` arm or an `is` gives what they hold.
-- `Done` is what the `Result` holds of a routine that can fail but has nothing to give:
-  `function save(...): Result[Done, String]` ends with `return Ok(Done)`, and is called as a
-  statement with `try` (§9.2).
+- `Done` is what the `Result` holds when there is nothing to give. A call of a procedure that
+  can fail, `procedure save(...): Err[String]` (§6.1), is a `Result[Done, String]`, and such a
+  type also comes about where the `T` of a generic function becomes `Done`.
 
 ### 4.9 References
 
@@ -1582,6 +1584,8 @@ trait asks for. There is nothing to declare: with `function area(this: Circle): 
 | `Iterator[T]`, `FallibleIterator[T, E]` | it has `next` (§4.14) | `for` |
 | `Sendable` | it can go to another thread (§11.2) | threads |
 
+A procedure in a trait can be one that can fail (§6.1): `procedure save(this): Err[String]`.
+
 A bound can ask for more than one, `[T: Measurable + Named]`. A trait can have type parameters,
 and is then written as a type is: `[T, I: Iterator[T]]`.
 
@@ -1660,7 +1664,10 @@ A value can be a function. Its type says what goes in and what comes out:
 type
     BinOp = function(Integer, Integer): Integer
     Callback = procedure(String)
+    Check = procedure(String): Err[String]
 ```
+
+The last is a procedure that can fail (§6.1).
 
 Such a value is a routine of the top level, given by its name, or a **lambda**, which is
 written where it is needed: parameters, `=>` and one expression.
@@ -1679,8 +1686,10 @@ turn.
 **Details**
 
 - The body is one expression and never a block. For a procedure type it is a call that gives
-  nothing. Where the lambda is the whole right side of `:=` (also of `var` and `let`) or of
-  `return`, the body can be a `case` expression:
+  nothing. For a procedure that can fail it is a `Result[Done, E]`, as a call of such a
+  procedure is: `s => save(s)`, or `s => if s = "" then Err("empty") else save(s)`. Where the
+  lambda is the whole right side of `:=` (also of `var` and `let`) or of `return`, the body can
+  be a `case` expression:
   ```pascal
   let area: function(Shape): Real := s => case s of
       Circle(c): Pi * c.r * c.r
@@ -2109,15 +2118,47 @@ procedure greet(name: String, greeting: String := "hello")
     writeln("{greeting}, {name}")
 ```
 
+**A procedure that can fail** says so after its parameters, with an `Err` of the type of its
+error:
+
+```pascal
+procedure save(this: Doc): Err[String]
+    if this.locked then return Err("{this.path} is locked")
+    let f := try create(this.path)
+    try f.write(this.text.toBytes())
+
+try doc.save()
+```
+
+It has succeeded when it gets to its end, or to a `return` alone, and has failed with
+`return Err(x)` or a `try` that returns (§9.2). What a call gives is a `Result[Done, String]`
+(§4.8), which the caller handles as that of any routine that can fail.
+
 After the name come, in this order: type parameters in brackets (§8), the parameters in
-parentheses, and for a function `: ` and the type of its result. The body is an indented block,
+parentheses, for a function `: ` and the type of its result, and for a procedure that can fail
+`: ` and its `Err`. The body is an indented block,
 which may start with `requires` conditions (§6.5).
 
 **Details**
 
 - A function returns a value on every path (`E0501`).
-- The result of a function can't be ignored (`E0502`). `_ := f(x)` says that it isn't needed
-  (§7.9).
+- The result of a function can't be ignored, nor that of a procedure that can fail (`E0502`).
+  `_ := f(x)` says that it isn't needed (§7.9).
+
+A procedure that can fail:
+
+- Its type is `Err[E]`, or an alias of one, and nothing else (`E0509`). `E` can be any type,
+  also a union of errors (§9.2).
+- It returns only an `Err`, and not `Ok(Done)` or a whole `Result` (`E0503`): for a
+  `Result[Done, E]` that it has, `try r` returns the `Err` in it.
+- `procedure(T): Err[E]` and `function(T): Result[Done, E]` are one type (§4.11), and the two
+  forms meet the same routine of a trait (§4.10).
+- A function whose result is written as `Result[Done, E]`, or as an alias of one, is better
+  such a procedure (`W0811`, with a fix), and so is the routine of a trait and a function type.
+  A function that gives a `Result[T, E]` stays one where its `T` becomes `Done`.
+- The warning is about the files that are checked, and not about the units of `std` and `lib`
+  that they use.
+- A routine of C can't have the form (`E0901`, §10.1).
 
 ### 6.2 Parameters
 
@@ -2246,7 +2287,7 @@ function replace(this: String, target: String, replacement: String): String
 let other := word.replace("o", replacement: "0")
 let wrong := word.replace("o", "0")   { E0530: 'replacement' has the same type as 'target' }
 
-function copyFile(this: Path, newPath: Path): Result[Done, String]
+procedure copyFile(this: Path, newPath: Path): Err[String]
 _ := a.copyFile(b)               { one argument in the parentheses: no name }
 
 function max[T: Ordered](a, b: T): T
@@ -2688,7 +2729,7 @@ Which type a label belongs to:
 |---|---|
 | `break` | ends the loop it is in |
 | `continue` | goes on with the next time around of the loop it is in |
-| `return`, `return e` | leaves the routine, a function with the value `e` |
+| `return`, `return e` | leaves the routine, a function with the value `e`, and a procedure that can fail (§6.1) with success or with the `Err` `e` |
 | `pass` | nothing; it fills a block or an arm that has nothing to do |
 
 ```pascal
@@ -2726,8 +2767,8 @@ defer _ := f.close()
 
 ### 7.9 Discarding results
 
-The result of a function can't be ignored silently (`E0502`). `_ := e` evaluates `e` and drops
-the value.
+The result of a function, or of a procedure that can fail (§6.1), can't be ignored silently
+(`E0502`). `_ := e` evaluates `e` and drops the value.
 
 ```pascal
 _ := f.close()
@@ -3095,8 +3136,8 @@ function load(path: Path): Result[Config, String]
 
 Deferred statements (§7.8) run before the function returns.
 
-So a function with a `try` of a `Result` gives a `Result` itself, and one with a `try` of an
-`Option` gives an `Option`.
+So a function with a `try` of a `Result` gives a `Result` itself, or is a procedure that can
+fail (§6.1), and one with a `try` of an `Option` gives an `Option`.
 
 **Different errors.** The error must be one that the function can return: of the same type, or
 a variant of the function's error type, to which it then converts (§4.7). So a function that
@@ -3134,8 +3175,8 @@ let quarter: function(Integer): Option[Integer] := n => half(try half(n))
 To stop the whole function at the first failure, write a `for` expression instead of a lambda:
 `for n in ns do try half(n)` (§9.4).
 
-**As a statement.** `try save(x)` stands alone when there is no value to use, that is, when
-the value is a record without fields, such as `Done` (§4.8).
+**As a statement.** `try save(x)` stands alone when there is no value to use: for a procedure
+that can fail, and for any other value that is a record without fields, as `Done` is (§4.8).
 
 **In a loop.** `try for x in e do` is a loop over items that can fail to be read (§7.5). Where
 a value is expected, it is the `try` of a whole `for` expression (§9.4).
@@ -3145,7 +3186,8 @@ a value is expected, it is the `try` of a whole `for` expression (§9.4).
 What fits:
 
 - A `try` in a function or lambda that gives no `Option` or no `Result` to match, or whose
-  error is another and no variant of the function's, is `E0508`. No union is made for it.
+  error is another and no variant of the function's, is `E0508`, and so is one in a procedure
+  that can't fail. No union is made for it.
 - `try` on something that can't fail is `E0505`.
 
 Before `if` and `case`:
@@ -3457,7 +3499,8 @@ Declaring routines:
 
 - `symbol` goes only on a routine of an `external` block (`E0816`).
 - `...`, for C's varargs, is only for external routines.
-- A type that C doesn't have is `E0901`.
+- A type that C doesn't have is `E0901`, and so is an `Err` after a procedure: what C gives to
+  say that it failed is a number or a pointer, of which a routine in Pasthon makes the `Err`.
 - A parameter of type `Pointer` or `Ptr[T]` can be `const`, where the C header has
   `const T *`: `function pcre2Match(const code: Pointer, ...)`. C then leaves alone what it
   points to, which `const record` (§11.1) relies on. Elsewhere, or with another type, `const`
@@ -4006,7 +4049,8 @@ comment on each routine, and the editor and `pst query` show them (§15).
 `PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData` and `UnicodeWidths` are parts of other
 units, which programs don't use themselves.
 
-Where something can fail, the routine gives a `Result[_, String]`. Where nothing else is said,
+Where something can fail, the routine gives a `Result[_, String]`, or is a procedure that can
+fail (§6.1) if there is nothing to give. Where nothing else is said,
 a unit is written in Pasthon, on the C library where it needs the system. Only a standard unit
 can declare what the compiler itself implements (`external "pst"`, §3.6).
 
@@ -4050,7 +4094,7 @@ if try readln() is Some(name) then
 let f := try open(path("notes.txt"))
 let text := try f.readAll()
 let out := try create(path("copy.txt"))
-_ := try out.writeAll(text)
+try out.writeAll(text)
 for name in try path("photos").listDirectory() do
     writeln(name)
 ```
@@ -4174,7 +4218,7 @@ writeln(hash.digest().toHex())
 - There are two traits. An `InStream` has `read(var this, var into: List[Byte], max: Integer):
   Result[Integer, String]`, which puts the next bytes in `into`, at most `max`, and gives their
   number: 0 only at the end. An `OutStream` has `write(var this, data: List[Byte]):
-  Result[Done, String]`, which writes all of `data`.
+  Err[String]`, which writes all of `data`.
 - Streams are a `ref File`, a `ref Connection` of `Net`, the hashes of `Hashes` (out),
   `Deflating` (out) and `Inflating` (in) of `Zlib`, and a `MemoryStream`. `Curl` can write a
   download to one.
@@ -4675,7 +4719,7 @@ writeln("{monotonicMilliseconds() - begun} ms")
 
 ```pascal
 let c := try connect("example.org", 80, timeout: Some(5000))
-_ := try c.write("GET / HTTP/1.0\r\n\r\n")
+try c.write("GET / HTTP/1.0\r\n\r\n")
 writeln(try c.readAll())
 ```
 
@@ -4781,6 +4825,8 @@ let order := try decode(text, with: decodeOrder[ref JsonCodec::Decoder])
   read and replace a field.
 - `types()` and `routines()` describe what is marked, with `TypeInfo`, `FieldInfo`,
   `RoutineInfo` and `ParameterInfo`.
+- `invoke` gives what the routine gives as a `ReflectValue`: `ReflectNone` for a procedure. One
+  that can fail (§6.1) has to be an `Err[String]`, which `invoke` passes on.
 
 **`C` and `LibC`** are for calling C (§10).
 
@@ -5208,7 +5254,7 @@ s.paint($FFFFFF)
 s.setColor($CC0000)
 s.circle(50.0, y: 50.0, r: 20.0)
 s.fill()
-_ := try s.writePng(path("dot.png"))
+try s.writePng(path("dot.png"))
 ```
 
 - A `Surface` comes from `surface` or `sprite`, and an `Image` from `image`. Both are resource
@@ -5858,7 +5904,7 @@ The index:
 |---|---|
 | type, constant, routine, field, enum member, directive | `"exported"`: its own `export`, or for an enum member and the fields and routines of a trait, that of the type |
 | type | `"typeKind"`, and `"typeParams"`, each with `"name"` and the `"bounds"` after it |
-| routine | `"isUnsafe"`, `"isOperator"`, `"operator"` if it is one, `"isExternal"`, `"typeParams"`, `"params"`, and `"result"` of a function |
+| routine | `"isUnsafe"`, `"isOperator"`, `"operator"` if it is one, `"isExternal"`, `"typeParams"`, `"params"`, and `"result"` of a function, or of a procedure that can fail, whose `Err` it is |
 | routine that isn't external | `"requires"`, its conditions (§6.5); not for one of a trait |
 | external routine | `"cName"` if it has another name in C, and `"libraries"`, the library for each target (`{"linux": "libc.so.6", "windows": "ucrtbase.dll"}`, §10.1) |
 | parameter | `"name"`, `"type"`, `"isVar"`, `"isConst"` (§10.1), `"isThis"`, `"isVarargs"`, `"default"` if it has one, `"directives"` |
@@ -6093,7 +6139,7 @@ typeExpr     = [IDENT "::"] IDENT ["[" typeArg { "," typeArg } "]"]
              | "This"                                                     (* in a trait only *)
              | "ref" typeExpr                                                        (* §4.9 *)
              | "function" "(" [typeExpr { "," typeExpr }] ")" ":" typeExpr          (* §4.11 *)
-             | "procedure" "(" [typeExpr { "," typeExpr }] ")" ;
+             | "procedure" "(" [typeExpr { "," typeExpr }] ")" [":" typeExpr] ;     (* §6.1 *)
 typeArg      = typeExpr | expr ;                     (* an expr for a constant number, §4.12 *)
 typeParams   = "[" typeParam { "," typeParam } "]" ;                                   (* §8 *)
 typeParam    = IDENT [":" typeExpr { "+" typeExpr }] ;
@@ -6105,7 +6151,7 @@ typeParam    = IDENT [":" typeExpr { "+" typeExpr }] ;
 routine      = ["export"] ["unsafe"] signature NEWLINE
                INDENT { "requires" expr NEWLINE } stmt { stmt } DEDENT ;
 signature    = "function" IDENT [typeParams] "(" [params] ")" ":" typeExpr
-             | "procedure" IDENT [typeParams] "(" [params] ")" ;
+             | "procedure" IDENT [typeParams] "(" [params] ")" [":" typeExpr] ;     (* §6.1 *)
 params       = param { "," param } ;
 param        = { directive } ["var"] "this" [":" typeExpr]                    (* first; §6.6 *)
              | { directive } ["var" | "const"] IDENT { "," IDENT } ":" typeExpr [":=" expr]
@@ -6206,6 +6252,7 @@ What the parser can't know:
 
 - `name[...]` can be an index or type arguments. Both are one node in the tree, and the checker
   decides by what `name` is.
+- After a procedure stands an `Err[E]` or an alias of one, which the checker sees (`E0509`).
 - In front of a declaration a lowerCamel name is a directive; that needs no lookup (§5.3).
 
 **The codes** stand below in groups, by what is wrong, and in order within each. A code starts
@@ -6315,12 +6362,13 @@ CODE` gives the same line.
 | `E0423` | zeros in front, `{x:02}`, for a value that isn't an integer (§2.8) |
 | `E0501` | a function that can end without a `return` (§6.1) |
 | `E0502` | the result of a function or of a `try` is ignored, or the `Err` of a loop that can fail (§7.9, §7.5); fix: `_ := `, or `try for` |
-| `E0503` | `return` without a value in a function, or with one elsewhere (§7.7) |
+| `E0503` | `return` without a value in a function, or with one where none is returned: in a procedure, or anything but an `Err` in one that can fail (§7.7, §6.1) |
 | `E0504` | `break` or `continue` outside a loop (§7.7) |
 | `E0505` | `try` on something that can't fail: a value that is no `Option` or `Result`, or a loop (§9.2, §7.5) |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
 | `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8) |
 | `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error (§9.2) |
+| `E0509` | a procedure with another type after its parameters than `Err[E]` (§6.1); fix: `Err[E]` for `Result[Done, E]`, and else `function` |
 | `E0510` | a call that fits two overloads equally well (§6.7) |
 | `E0511` | a call that fits none of the overloads; the message lists them (§6.7) |
 | `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, one given twice, or a name that is no parameter (§6.4, §4.4); also a conversion without exactly one value |
@@ -6439,6 +6487,7 @@ run` or `pst test`.
 | `W0805` | a unit in `uses` that names no C library for this target, so that nothing of it can be called (§10.1) |
 | `W0806` | a loop that only fills a list made empty just before it (§9.4); fix: a `for` expression |
 | `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another one called with the dot (`x.sqrt()`) (§6.6); fix: the other form |
+| `W0811` | a function that gives `Result[Done, E]`, also in a trait or as a function type: it is a procedure that can fail (§6.1); fix: `procedure ...: Err[E]` |
 
 ---
 

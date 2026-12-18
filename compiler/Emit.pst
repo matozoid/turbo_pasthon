@@ -2190,9 +2190,29 @@ procedure routineBody(this: ref Em, node: Routine, sg: Sig)
                 "requires violated: {this.text(e.exprSpan())}",
                 span: e.exprSpan(),
             ))
-    this.block(node.body)
+    this.wholeBody(node)
     a.label(f.exit)
     this.releaseScopes(0)
+
+{ The body of `node`, the routine being compiled, up to its end; that of a procedure that
+  can fail is its success (SPEC §6.1). }
+procedure wholeBody(this: ref Em, node: Routine)
+    this.block(node.body)
+    let n := node.body.stmts.length()
+    if not this.bad and this.canFail() and not (node.body.stmts[n - 1] is Return(_)) then
+        this.success(node.sig.name.span)
+
+{ Whether the routine being compiled is a procedure that can fail. }
+function canFail(this: ref Em): Boolean
+    return if this.f.sym is Some(s) then this.env.sig(s).fails else false
+
+{ rax := the `Ok(Done)` of the procedure being compiled. }
+procedure success(this: ref Em, span: Span)
+    let t := this.resultOf()
+    let ok := this.env.variants(t)[0]
+    this.a.leaData(Rax, label: this.staticRecord(ok.arg0(), span))
+    if not this.bad then
+        this.variantOf(t, ok, span)
 
 { ---------------------------------------------------------------------- walkers }
 
@@ -2444,6 +2464,9 @@ procedure stmtHere(this: ref Em, s: Stmt)
                 return
             if x.value is Some(v) then
                 this.coerce(v, this.resultOf())
+                if this.bad then return
+            else if this.canFail() then
+                this.success(x.span)
                 if this.bad then return
             this.releaseStack(this.f.base)
             this.releaseScopes(1)  { the epilogue releases the parameters }
@@ -3653,7 +3676,7 @@ procedure inPlace(this: ref Em, callee: Callee, node: Routine, args: List[IntoAr
             if this.managed(this.subT(params[i].ty)) then
                 this.retain()
                 this.ownParam(slot)
-    this.block(node.body)
+    this.wholeBody(node)
     if into is None and not this.bad then
         a.label(f.exit)
         this.releaseScopes(0)

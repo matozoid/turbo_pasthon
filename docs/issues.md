@@ -1066,6 +1066,23 @@ such calls, also in their tests. When the seed is a release that has #306:
   the case check.repo stops leaving these warnings out.
 - tools/Rename.pst keeps the names as long as a program may have to run it with v0.14 or older.
 
+### #311 After the next release: the compiler's procedures that can fail, and `W0811` becomes an error
+
+language · filed 2026-12-18, from #184
+
+v0.14, which builds the compiler, can't read `procedure save(...): Err[String]` (SPEC §6.1). So
+compiler/ and the standard units that it loads still write functions that give
+`Result[Done, String]`: seven in `Resolve`, `Link`, `Mcp` and `Query`, and 49 in `Binary`,
+`Files`, `Processes` and `Time`, with their Windows files. When the seed is a release that has
+#184:
+
+- `pst run tools/ApplyFixes.pst` on those files makes them procedures. A call of one gives the
+  same type, so no caller changes. The case check.repo then stops leaving out their `W0811`,
+  and check.done-functions counts them in `Files` (19 now).
+- `W0811` becomes an error with a code of its own in chapter 16, as the user decided in #184,
+  and the docs/renames file of that release says so. To look at then: the function that the
+  fix leaves alone, with a `return f()` inside an expression.
+
 ## Closed
 
 ### #243 `if` without `else` as an `Option`

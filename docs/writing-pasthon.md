@@ -205,8 +205,11 @@ that gets hard to read, write the statement.
 - When every branch can fail, one `try` goes before the whole conditional: `let x := try if
   n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only some can, put
   `try` in those branches, or write `Ok(x)` in the others.
-- A routine that can fail but has nothing to give returns `Result[Done, E]` and ends with
-  `return Ok(Done)`; `try c.save()` alone calls it. `try` alone on any other value is
+- A routine that can fail but has nothing to give is a procedure with an `Err` after its
+  parameters: `procedure save(this: Config): Err[String]`. Its end and a bare `return` are
+  success, `return Err("...")` and `try` failure; it never returns `Ok(Done)`, and for a
+  `Result` it has it writes `try r`, not `return r`. `try c.save()` alone calls it; a call is a
+  `Result[Done, String]`. A function that gives `Result[Done, E]` is `W0811`. `try` alone on any other value is
   `E0502`, as an ignored call is: `_ := try f()`.
 - An iterator that can fail (its `next` gives `Result[Option[T], E]`: LibArchive's
   `entries`, Csv's `reader`) is looped over with `try for e in r.entries() do`; `e` is the
