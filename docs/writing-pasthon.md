@@ -17,7 +17,7 @@ reference; `pst query explain CODE` explains an error code.
   programs from `Processes`. Only `System` is used implicitly.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
 - A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
-  `dir.resolve(rest: "a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
+  `dir.resolve("a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
   `"{p}"` or `p.toString()` to write one. Text from outside (an argument, an environment
   variable, a config file) becomes a `Path` where it comes in: `path(args()[0])`.
   `listDirectory` gives names, not paths. The optional files of `Processes::run` are
@@ -112,8 +112,10 @@ that gets hard to read, write the statement.
   `procedure push[T](var this: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
   or a place in one (`E0341` for a `let`). A changed copy has another name than the change
   in place, `sorted` beside `sort` (`E0835`).
-- A parameter with the same type as an earlier, separately declared one must be passed by
-  name (`E0530`): `parts.join(separator: ", ")`, `p.copyFile(newPath: q)`.
+- An argument needs its name (`E0530`) if a parameter before it in the parentheses, declared
+  separately, has the same type: `s.replace("o", replacement: "0")`. What is before the dot
+  doesn't count: `s.find("x")`, `p.copyFile(q)`. A name may always be written, where it
+  helps the reader: `parts.join(separator: ", ")`.
 - Other `var` parameters are marked at the call: `g.shuffle(var cards)`, `inc(var n)`. What
   is before a dot has no mark.
 - A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
@@ -131,7 +133,7 @@ that gets hard to read, write the statement.
 
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
   literal brace). `length` doesn't take a String: use `charCount` (characters) or
-  `byteLength`. To search, use `s.find(part: "x")` from `Strings`, not `in`. Pad with zeros
+  `byteLength`. To search, use `s.find("x")` from `Strings`, not `in`. Pad with zeros
   as `{cents:02}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
   lines: `"""` ends its line, and the closing `"""` on its own line says how much
   indentation the lines lose (SPEC §2.8).

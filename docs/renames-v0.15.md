@@ -36,6 +36,11 @@ mathematics (SPEC §2.5). Its declaration says which: the first parameter is nam
 - memory and C: `new(x)`, `deref(p)`, `addr(var x)`, `isNull(p)`;
 - `keys(m)` and `values(m)` of a `Map`, until its fields have other names.
 
+An argument no longer needs its name because it has the type of `this` (SPEC §6.4):
+`s.find(part: "x")` can be `s.find("x")`, and `a.copyFile(newPath: b)` `a.copyFile(b)`. The
+names may stay, and no fix takes them out. `s.replace("o", replacement: "0")` still needs its
+second one, as `target` in the parentheses has the same type.
+
 ## Changes to do by hand
 
 | Where | Old | New | Why |

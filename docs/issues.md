@@ -1005,21 +1005,6 @@ routine fits, the message still says that the field is private. Then `keys` and 
 `Map` take `this`, and `Xml`'s `elements(local, uri)`, renamed in #286 only for the field
 `children`, is `children` again.
 
-### #306 A name is asked for an argument that has the type of `this`
-
-language · question for the user · filed 2026-12-18, by the agent of #286
-
-`E0530` asks for the name of an argument with the same type as an earlier parameter, so that
-two can't be swapped. It counts `this` too: `s.find(part: "x")`, `s.startsWith(prefix: "he")`,
-`parts.join(separator: ", ")`, `p.copyFile(newPath: q)`. What stands before the dot can hardly
-be swapped with what is in the parentheses, and these calls are many. Should `this` not count,
-so that `s.find("x")` is right? The names could stay where they are written.
-
-Decided with the user, 2026-12-18: `this` doesn't count. An argument needs its name only if
-another parameter in the parentheses before it has the same type: `s.find("x")` and
-`name.startsWith("Dr.")` are right, and `s.replace("o", replacement: "0")` keeps the second
-name.
-
 ### #308 `uses X from "https://..."` can't fetch on Windows
 
 tooling · filed 2026-12-18, by the agent of #205, from reading the code
@@ -1053,7 +1038,38 @@ To look at:
 
 The findings and a proposal go to the user before anything is built.
 
+### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
+
+language · filed 2026-12-18, from #306 and #305
+
+`this` no longer counts for `E0530` (#306), but v0.14, which builds the compiler, still asks
+for the name in `s.find(part: "x")`, `s.startsWith(prefix: "he")`, `s.split(separator: ",")`,
+`p.relativeTo(base: dir)` and the like. They keep it in compiler/ and in the standard units that
+the compiler loads: `Clock`, `Encoding`, `Files`, `Paths`, `Processes`, `Strings` and `Time` have
+such calls, also in their tests. When the seed is a release that has #306:
+
+- Take these names out there, where nothing else needs them: about 280 calls. `percentEncode(keep:
+  "/")`, `toHex(digits: 4)` and `join(separator: ", ")` keep theirs, as they tell something.
+  `p.resolve(rest: "a")` goes with them, though `rest` was never asked for with a text.
+- tools/Rename.pst keeps them as long as a program may have to run it with v0.14 or older.
+
 ## Closed
+
+### #306 A name is asked for an argument that has the type of `this`
+
+language · question for the user · filed 2026-12-18, by the agent of #286
+
+`E0530` asks for the name of an argument with the same type as an earlier parameter, so that
+two can't be swapped. It counts `this` too: `s.find(part: "x")`, `s.startsWith(prefix: "he")`,
+`parts.join(separator: ", ")`, `p.copyFile(newPath: q)`. What stands before the dot can hardly
+be swapped with what is in the parentheses, and these calls are many. Should `this` not count,
+so that `s.find("x")` is right? The names could stay where they are written.
+
+Decided with the user, 2026-12-18: `this` doesn't count. An argument needs its name only if
+another parameter in the parentheses before it has the same type: `s.find("x")` and
+`name.startsWith("Dr.")` are right, and `s.replace("o", replacement: "0")` keeps the second
+name.
+Done 2026-12-18: the parameter `this`, also `var this`, doesn't count for `E0530`, in a call with the dot or without, also of a routine of a trait (SPEC §6.4). No fix takes out a name that isn't needed. Std, lib, the tools, tests and docs lost these names, but for a few that help the reader (`percentEncode(keep: "/")`, `toHex(digits: 4)`); the compiler's calls follow with #310.
 
 ### #307 Constants that are defined by each other overflow the compiler's stack in a directive
 

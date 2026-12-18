@@ -1307,7 +1307,7 @@ couldn't go to one at once, as `xs[i]` does in a list.
 for c in "héllo" do                          { c is a Char }
     writeln(c)
 let s := "name=value"
-if s.find(part: "=") is Some(at) then
+if s.find("=") is Some(at) then
     writeln("{s.slice(0, at)} is {s.slice(at + 1, s.byteLength())}")
 ```
 
@@ -1316,7 +1316,7 @@ if s.find(part: "=") is Some(at) then
 | `s.charCount()` | how many `Char`s there are |
 | `s.byteLength()` | how many bytes there are |
 | `s.slice(start, stop)` | the text from one byte offset up to, not including, another |
-| `s.find(part: "=")` | the byte offset where `part` starts, as an `Option[Integer]` |
+| `s.find("=")` | the byte offset where `part` starts, as an `Option[Integer]` |
 | `s.toChars()` | the `Char`s, as an iterator (§4.14) |
 | `s.toBytes()` | a copy of the bytes, a `List[Byte]`, which a parser can index |
 
@@ -2237,13 +2237,16 @@ Reading what a later argument changes (`E0525`):
 
 ### 6.4 Named arguments
 
-An argument can be given by the name of its parameter. Where two parameters have the same type,
-it has to be, so that they can't be mixed up.
+An argument can be given by the name of its parameter. Where two arguments in the parentheses
+have the same type, it has to be, so that they can't be mixed up.
 
 ```pascal
+function replace(this: String, target: String, replacement: String): String
+let other := word.replace("o", replacement: "0")
+let wrong := word.replace("o", "0")   { E0530: 'replacement' has the same type as 'target' }
+
 function copyFile(this: Path, newPath: Path): Result[Done, String]
-_ := a.copyFile(newPath: b)
-_ := a.copyFile(b)               { E0530: 'newPath' has the same type as 'this' }
+_ := a.copyFile(b)               { one argument in the parentheses: no name }
 
 function max[T: Ordered](a, b: T): T
 writeln(max(x, y))               { declared as a, b: interchangeable, so no names }
@@ -2261,10 +2264,12 @@ When a name is needed (`E0530`, with a fix):
 
 - Of the parameters with one type that are declared **separately**, every one but the first
   needs its name. Those that are declared together, `a, b: T`, don't.
-- What is before the dot (§6.6) counts as given without a name.
+- `this` (§6.6) doesn't count, also a `var this`: its argument is before the dot, where it can't
+  be mixed up with those in the parentheses. So `line.find("=")` needs no name, for
+  `find(this: String, part: String)`. It is the same for a routine of a trait, and for a
+  call without the dot.
 - A `var` parameter and one that isn't need no names between them, as the call shows `var` for
-  one of them, or has it before the dot: `parts.append(chunk)`, for
-  `append[T](var this: List[T], ys: List[T])`.
+  one of them: `copyInto(var all, some)`.
 - A variable with the name of the parameter needs no name: with `vec2(x: Real, y: Real)`,
   `vec2(x, y)` is right, and `vec2(y, x)` is `E0530`.
 - The types are compared as they are declared, before type parameters are filled in.
@@ -2323,7 +2328,7 @@ the call has the dot, and if it isn't, the call hasn't:
 | `function name(this: Path): String` | `p.name()` |
 | `procedure push[T](var this: Stack[T], x: T)` | `s.push(3)` |
 | `function pop[T](var this: Stack[T]): Option[T]` | `let x := s.pop()` |
-| `procedure relink(this: ref Node, other: ref Node)` | `n.relink(other: m)` |
+| `procedure relink(this: ref Node, other: ref Node)` | `n.relink(m)` |
 | `function common(a, b: Path): Option[Path]` | `common(a, b)` |
 | `function deque[T](): Deque[T]` | `deque()` |
 
@@ -2852,7 +2857,7 @@ an operator routine (§4.4), it is that operator on values of `T`:
 |---|---|---|
 | `S: Sequence[T]`, which requires `elementAt(this, index: Integer): T` | `s[i]` | `s.elementAt(i)` |
 | `S: Distinct[T]`, which requires `contains(this, x: T): Boolean` | `x in s` | `s.contains(x)` |
-| one that requires `compare(this, other: This): Order` | `a < b` | `a.compare(other: b) = Order.Less` |
+| one that requires `compare(this, other: This): Order` | `a < b` | `a.compare(b) = Order.Less` |
 
 **Details**
 
@@ -2907,7 +2912,7 @@ The operators are a fixed set. One that stands lower in this table binds tighter
 let inside := x >= 0 and x < width         { (x >= 0) and (x < width) }
 let isEven := (flags and 1) = 0            { `=` binds tighter than `and` }
 let average := Real(total) / Real(count)   { both operands of one type }
-let blank := line.find(part: "x") is None
+let blank := line.find("x") is None
 ```
 
 Both operands of an arithmetic operator have the same type; there is no conversion between
@@ -4048,7 +4053,7 @@ for name in try path("photos").listDirectory() do
 | `p.fileInfo()` | a `FileInfo`: `kind`, `size` in bytes, `modified` (an `Instant`), `permissions` |
 | `p.realPath()` | the absolute path, without symbolic links, `.` and `..` |
 | `p.listDirectory()` | the names in it, in no particular order |
-| `p.copyFile(newPath: q)`, `p.rename(newPath: q)` | copies it with its permissions, or gives it another name |
+| `p.copyFile(q)`, `p.rename(q)` | copies it with its permissions, or gives it another name |
 | `p.setPermissions(mode)` | changes the permission bits |
 | `p.removeFile()`, `p.removeDirectory()`, `p.removeTree()` | removes a file, an empty directory, or a directory with all that is in it |
 | `makeDirectory(p, mode := $1ED)`, `makeDirectories(p)` | makes it, or makes it with each parent that isn't there |
@@ -4060,7 +4065,7 @@ for name in try path("photos").listDirectory() do
 - The modes are those of POSIX: `$1A4` is octal 644 and `$1ED` octal 755.
 - Writing to a file that is open for reading, or the other way round, is the `Err` that C
   gives. The error texts are those of the system, after the path.
-- `listDirectory` gives names and not paths: the path of one is `p.resolve(rest: name)`. `.`
+- `listDirectory` gives names and not paths: the path of one is `p.resolve(name)`. `.`
   and `..` aren't among them.
 - The `kind` in a `FileInfo` is `RegularFile`, `Directory`, `SymbolicLink` or `Other`, of the
   link itself and not of what it points to.
@@ -4092,7 +4097,7 @@ text again where it goes out.
 ```pascal
 let file := path("/home/ann/notes.txt")
 writeln(file.name())                            { notes.txt }
-writeln(file.parent().resolve(rest: "old"))     { /home/ann/old }
+writeln(file.parent().resolve("old"))           { /home/ann/old }
 writeln(file.withExtension(".bak"))             { /home/ann/notes.bak }
 ```
 
@@ -4104,10 +4109,10 @@ writeln(file.withExtension(".bak"))             { /home/ann/notes.bak }
 | `p.parent()` | the path without the last name; a root is its own parent |
 | `p.root()`, `p.names()`, `p.style()` | the parts it is made of: root, names, `Posix` or `Windows` |
 | `p.withName(newName)`, `p.withExtension(extension)` | the path with another last name or extension |
-| `p.resolve(rest: r)` | `r` (a `Path` or a `String`) seen from `p`, and `r` itself if it is absolute |
-| `p.relativeTo(base: b)` | the way from `b` to `p`, an `Option[Path]` |
+| `p.resolve(r)` | `r` (a `Path` or a `String`) seen from `p`, and `r` itself if it is absolute |
+| `p.relativeTo(b)` | the way from `b` to `p`, an `Option[Path]` |
 | `p.normalize()` | the path without `.` and without each `..` and the name before it |
-| `p.isAbsolute()`, `p.startsWith(prefix: q)` | whether it starts at a root, and whether it starts with the names of `q` |
+| `p.isAbsolute()`, `p.startsWith(q)` | whether it starts at a root, and whether it starts with the names of `q` |
 
 - Only the text is looked at, never the file system. So symbolic links aren't followed;
   `realPath` in `Files` does that.
@@ -4281,7 +4286,7 @@ while running do
 **`Strings`** works on text. Positions are byte offsets (§4.5.1).
 
 ```pascal
-let fields := line.split(separator: ",")
+let fields := line.split(",")
 let name := fields[0].trim().toUpperCase()
 let count := try parseInteger(fields[1])
 writeln([name, "{count}"].join(separator: ": "))
@@ -4290,19 +4295,19 @@ writeln([name, "{count}"].join(separator: ": "))
 | Call | Gives |
 |---|---|
 | `s.charCount()`, `s.byteLength()`, `s.slice(start, stop)` | see §4.5.1 |
-| `s.find(part: p, start := 0)` | where `p` starts, an `Option[Integer]` |
-| `s.startsWith(prefix: p)`, `s.endsWith(suffix: p)` | whether it does |
-| `s.split(separator: p)`, `parts.join(separator: p)` | the parts as a list, and one text from a list |
+| `s.find(p, start := 0)` | where `p` starts, an `Option[Integer]` |
+| `s.startsWith(p)`, `s.endsWith(p)` | whether it does |
+| `s.split(p)`, `parts.join(separator: p)` | the parts as a list, and one text from a list |
 | `s.toLines()` | the lines, split at `\n` or `\r\n`; a line end at the very end starts no line |
 | `s.trim()` | the text without white space around it |
-| `s.replace(target: a, replacement: b)`, `s.replaceFirst(...)` | with each `a`, or the first one, replaced |
+| `s.replace(a, replacement: b)`, `s.replaceFirst(...)` | with each `a`, or the first one, replaced |
 | `s.repeated(count)` | the text so many times |
 | `s.toUpperCase()`, `s.toLowerCase()` | for every language; of a `Char` too |
 | `s.toBytes()`, `ofBytes(data)` | the UTF-8 bytes, and the text of them |
 | `parseInteger(s, base := 10)`, `parseReal(s)` | the number, a `Result` |
 | `n.toHex(digits := 1)`, `n.toBinary(digits := 1)` | the digits of an `Integer`, with zeros in front up to that number |
 | `x.toString(maxDecimals: 2)` | a `Real` with at most so many decimals, without zeros at the end: `2.5` |
-| `s.globMatch(pattern: p)` | whether all of `s` fits a pattern with `*`, `?`, `[a-z]` and `[!...]` |
+| `s.globMatch(p)` | whether all of `s` fits a pattern with `*`, `?`, `[a-z]` and `[!...]` |
 | `c.isLetter()`, `c.isDigit()`, ... | what kind of `Char` it is |
 
 - The questions on a `Char` are `isLetter` (of any script), `isDigit` (`0` to `9`),
@@ -4359,13 +4364,13 @@ writeln("{name.pad(20)}{price.padStart(8)}")          { columns, also with "日�
 ```pascal
 let u := try parse("https://example.org/search?q=tea&page=2")
 writeln("{u.host.getOr("")} {u.queryValue("q").getOr("")}")    { example.org tea }
-let next := try u.resolve(reference: "../about")
+let next := try u.resolve("../about")
 ```
 
 - A `Url` has `scheme`, `userInfo`, `host`, `port`, `path`, `query` and `fragment`, as they are
   written, so percent-encoded, and the host of IPv6 in brackets. `u.toString()` is the text
   again, and `u.isAbsolute()` says whether it has a scheme.
-- `u.resolve(reference: r)` is what the link `r` (a `Url` or text) means on the page `u` (§5.2
+- `u.resolve(r)` is what the link `r` (a `Url` or text) means on the page `u` (§5.2
   of the RFC).
 - The query is a list of pairs, `Entry[String, String]`, in order: `u.queryParameters()`,
   `u.queryValue(key)`, `u.withQuery(parameters)`, and for the text alone `parseQuery(query)`
@@ -5299,7 +5304,7 @@ have to give the same answers.
   and `1.5e-7`. `x.toFixed(digits: 2)` rounds the value that the `Real` holds, so that `2.675`
   gives `2.67`, where `{2.675:0:2}` gives `2.68`. `mathRound(x)` rounds a half up:
   `mathRound(-2.5)` is -2.
-- `EcmaScriptStrings`: `s.stringReplace(target: a, replacement: b)` replaces the first, with
+- `EcmaScriptStrings`: `s.stringReplace(a, replacement: b)` replaces the first, with
   `$$`, `$&`, `` $` `` and `$'` in `b`. `s.encodeUriComponent()` and `s.encodeUri()` are those
   of JavaScript, and `compareCodeUnits(a, b)` the order in which it sorts text.
 
@@ -6299,7 +6304,7 @@ CODE` gives the same line.
 | `E0523` | two `var` arguments of one call that are, or may be, the same place (§6.3) |
 | `E0524` | `try` inside a `var` argument (§6.3) |
 | `E0525` | an argument reads what a later argument of the same call changes (§6.3) |
-| `E0530` | an argument of the same type as an earlier parameter, given without its name (§6.4); fix: write the name |
+| `E0530` | an argument of the same type as an earlier parameter other than `this`, given without its name (§6.4); fix: write the name |
 | `E0601` | two `case` labels that fit the same value (§7.6) |
 | `E0602` | a `case` that doesn't cover every value: an arm or the `else` is missing (§7.6) |
 | `E0603` | a `case` label, or a variant after `is`, that the type of the value doesn't have (§7.6, §9.1) |
