@@ -16,20 +16,21 @@ program Rename
   TABLE is a Markdown file. Each row `| unit | old | new | kind | ... |` is a renamed name
   if its kind is `routine`, `type`, `variant`, `parameter`, `field` or `member`; a field
   or member is written with its type (`NormalForm.NFC`), and its new name alone. A
-  parameter is every parameter of that name in the unit. Rows of kind `moved`, `changed`
+  parameter is every parameter of that name in the unit. A routine of kind `moved` went to
+  `System`: a call that names the old unit (`Math.abs(x)`) loses it. Rows of kind `changed`
   and `removed` need an edit by hand, and the places that mean them are printed as
 
       FILE:LINE:COL: by hand: Json.field
 
   In comments, names that can't be ordinary words (`listDir`, `JNull`) are renamed too.
-  An old name that stays in a comment in backquotes, or in a string, is printed as
-  `FILE:LINE:COL: mentions: resolved`. At the end stand the number of places changed for
+  Other old names in a comment in backquotes, and names that can't be ordinary words in a
+  string, stay and are printed as `FILE:LINE:COL: mentions: resolved`. At the end stand the number of places changed for
   each name, and their sum. It doesn't format: run `pst fmt` after it. }
 
 uses IO, Strings, Paths, Files, Env, Processes, Json, Args
 
 type
-    Kind = (Routine, TypeKind, Parameter, Field, Member, ByHand)
+    Kind = (Routine, TypeKind, Parameter, Field, Member, Moved, ByHand)
 
     Rule = record
         unitName: String
@@ -127,7 +128,9 @@ function kindOf(word: String): Option[Kind]
             return Some(Kind.Field)
         "member":
             return Some(Kind.Member)
-        "moved", "changed", "removed":
+        "moved":
+            return Some(Kind.Moved)
+        "changed", "removed":
             return Some(Kind.ByHand)
         else:
             return None
@@ -171,7 +174,7 @@ unsafe function ruleOf(w: Work, symbol: JsonValue): Option[Integer]
     let unitName := split(Paths.name(path(file)), separator: ".")[0]
     let container := textOf(symbol, "container")
     let kinds := case textOf(symbol, "kind") of
-        "function", "procedure": [Kind.Routine, Kind.ByHand]
+        "function", "procedure": [Kind.Routine, Kind.Moved, Kind.ByHand]
         "type", "trait": [Kind.TypeKind]
         "parameter": [Kind.Parameter]
         "field": [Kind.Field]
@@ -275,6 +278,19 @@ unsafe procedure renameIn(var w: Work, file: Path, dir: Path)
                 writeln("{file}:{line}:{start}: by hand: {rule.unitName}.{rule.old}")
                 continue
             let stop := numberOf(r, "endCol")
+            if rule.kind = Kind.Moved then
+                let qualified := start - charCount(rule.unitName) - 1
+                let before := if qualified >= 1 then between(
+                    texts[line - 1],
+                    start: qualified - 1,
+                    stop: start - 1,
+                ) else ""
+                if before = "{rule.unitName}." then
+                    add(var edits, Edit(line: line, start: qualified, stop: stop, new: rule.old))
+                    inc(var w.changed)
+                else
+                    w.rules[k].places := w.rules[k].places - 1
+                continue
             let there := between(texts[line - 1], start: start - 1, stop: stop - 1)
             if there <> rule.old then
                 writeln("{file}:{line}:{start}: by hand: {rule.unitName}.{rule.old}, written '{there}'")
@@ -367,7 +383,7 @@ unsafe procedure main()
     var unclear: Set[String] := []
     for r in w.rules do
         add(var w.olds, r.old)
-        if r.kind <> Kind.ByHand and isDistinctive(r.old) then
+        if r.kind <> Kind.ByHand and r.kind <> Kind.Moved and isDistinctive(r.old) then
             if getOr(w.distinctive, r.old, default: r.new) <> r.new then
                 add(var unclear, r.old)
             w.distinctive[r.old] := r.new
