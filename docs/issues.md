@@ -1220,6 +1220,7 @@ Decided with the user, 2026-12-18, one by one:
   `Unicode.graphemes(s)` → `toChars`, `toLines`, `toGraphemes`. What a writer holds stays
   `bytes(w)` (#236), and so do the parts of a collection or record (`keys(m)`,
   `names(p)`, `children(e)`): those are in it already.
+- `upperCase(s)`, `lowerCase(s)` → `toUpperCase`, `toLowerCase`.
 - General type names get no prefix: the opposite is done, in #292. `Progress`, `Table`,
   `Level`, `Align`, `Event`, `Row`, `Document`, `Link` and the others listed stay.
 
