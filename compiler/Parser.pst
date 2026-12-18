@@ -1728,7 +1728,7 @@ function stmt(p: ref State): Parsed[Stmt]
         let cond := try expr(p)
         _ := try endLine(p)
         return Ok(Repeat(span: finish(p, start), body: body, cond: cond))
-    if k = TokenKind.KwFor then
+    if k = TokenKind.KwFor or tryForAhead(p) then
         return forStmt(p)
     if k = TokenKind.KwCase then
         step(p)
@@ -1919,12 +1919,20 @@ function loopVar(p: ref State): Parsed[Ident]
         return Ok(Ident(span: tok.span, name: tok.text))
     return fail(p, "E0040", tok.span, message: "expected a loop variable, found {describe(tok)}")
 
+{ Whether `try for` is next. }
+function tryForAhead(p: ref State): Boolean
+    return at(p, TokenKind.KwTry) and peek(p, 1).kind = TokenKind.KwFor
+
+{ A `for` statement, or `try for`. }
 function forStmt(p: ref State): Parsed[Stmt]
     let start := peek(p).span
+    var tries: Option[Span] := None
+    if accept(p, TokenKind.KwTry) then
+        tries := Some(start)
     let head := try forClause(p)
     _ := try expect(p, TokenKind.KwDo, what: "'do'")
     let body := try block(p)
-    return Ok(withBody(head, body, span: finish(p, start)))
+    return Ok(withBody(head, body, span: finish(p, start), tries: tries))
 
 { A loop head, `for x in e` or `for i := a to b`, as a `for` statement with an empty body. }
 function forClause(p: ref State): Parsed[Stmt]
@@ -1963,18 +1971,21 @@ function forClause(p: ref State): Parsed[Stmt]
         body: Block(span: point(p.last.span, atEnd: true), stmts: []),
     ))
 
-{ The `for` statement `head` with `body`, spanning `span`. }
-function withBody(head: Stmt, body: Block, span: Span): Stmt
+{ The `for` statement `head` with `body`, spanning `span`, after the word `try` at
+  `tries`. }
+function withBody(head: Stmt, body: Block, span: Span, tries: Option[Span] := None): Stmt
     case head of
         ForRange(x):
             var y := x
             y.body := body
             y.span := span
+            y.tries := tries
             return y
         ForIn(x):
             var y := x
             y.body := body
             y.span := span
+            y.tries := tries
             return y
         else:
             return head
@@ -2183,6 +2194,15 @@ function expr(p: ref State): Parsed[Expr]
     if at(p, TokenKind.KwFor) then
         let e := try forExpr(p)
         return Ok(e)
+    if tryForAhead(p) then  { `try for ... do e`: `try` of the whole `for` expression }
+        let start := advance(p).span
+        let loop: Expr := try forExpr(p)
+        return Ok(Unary(
+            span: join(start, b: exprSpan(loop)),
+            id: newId(p),
+            op: "try",
+            operand: loop,
+        ))
     if lambdaAhead(p) then
         let e := try lambda(p)
         return Ok(e)

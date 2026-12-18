@@ -137,6 +137,11 @@ type
         stackAt: Integer
         add: String
         elem: Type
+        { Where a loop that fails goes, with the `Err` of the expression's type `result`
+          in rax and the list taken off the stack, and the scopes it leaves. }
+        fail: String
+        result: Type
+        depth: Integer
 
     { What a scope releases when it ends: a reference-counted slot, or a `defer` to run. }
     Entry = record
@@ -1166,17 +1171,22 @@ function optionItem(g: ref Em, t: Type): Type
 procedure someOf(g: ref Em, t: Type, span: Span)
     for v in variants(g.env, t) do
         if fieldCount(g, v) = 1 then
-            if not transparent(g, v) then
-                let desc := recordDesc(g, v, span)
-                if g.bad then
-                    return
-                push(g.a, Rax)
-                newBlock(g, desc)
-                pop(g.a, Rcx)
-                store(g.a, Rax, disp: Fields, src: Rcx)
-            wrap(g, v, want: t, span: span)
+            variantOf(g, t, v, span)
             return
     unsupported(g, span, "an 'if' without 'else' of {show(t)}")
+
+{ rax := the variant `v`, a record with one field, as union `t`, for the value of that
+  field in rax (owned). }
+procedure variantOf(g: ref Em, t, v: Type, span: Span)
+    if not transparent(g, v) then
+        let desc := recordDesc(g, v, span)
+        if g.bad then
+            return
+        push(g.a, Rax)
+        newBlock(g, desc)
+        pop(g.a, Rcx)
+        store(g.a, Rax, disp: Fields, src: Rcx)
+    wrap(g, v, want: t, span: span)
 
 { rax := `None` as an `Option` of type `t`. }
 procedure noneOf(g: ref Em, t: Type, span: Span)
@@ -2316,26 +2326,52 @@ procedure stmtHere(g: ref Em, s: Stmt)
             unsupported(g, x.span, "the 'ErrorStmt' statement")
 
 { `for ... do e` of type `t`: a new list on the stack, then the loops, whose `ForValue`s
-  add to it. }
+  add to it. With loops that can fail, `t` is a `Result`, of the list or of the error of
+  the loop that failed (`loopFailed`). }
 procedure forExpr(g: ref Em, x: ForExpr, t: Type)
     let a := g.a
-    let adder := sysLabel(g, x.span, "add", argsOf(t))  { the first `add` is the List one }
+    let list := if isList(t) then t else argsOf(t)[0]
+    let adder := sysLabel(g, x.span, "add", argsOf(list))  { the first `add` is the List one }
     if g.bad then
         return
-    leaData(a, Rdi, label: listDesc(g, t))
+    leaData(a, Rdi, label: listDesc(g, list))
     movImm(a, Rsi, value: 0)
     callRuntime(g, "rt_list_new")
-    save(g, t)
+    save(g, list)
+    let fin := newLabel(a, "fend")
     add(var g.f.fors, ForT(
         stackAt: length(a.stack),
         add: adder,
-        elem: arg0(t),
+        elem: arg0(list),
+        fail: fin,
+        result: t,
+        depth: length(g.f.scopes),
     ))
     stmt(g, x.loop)
     if g.bad then
         return
     removeLast(var g.f.fors)
     pop(a, Rax)
+    if t <> list then
+        variantOf(g, t, variants(g.env, t)[0], span: x.span)
+    label(a, fin)
+
+{ Ends the innermost `for` expression with the error in rax (owned), of type `v`, the
+  `Err` that getting an item gave: releases what its loops hold, and its list. }
+procedure loopFailed(g: ref Em, v: Type, span: Span)
+    let a := g.a
+    let ft := g.f.fors[length(g.f.fors) - 1]
+    wrap(g, v, want: ft.result, span: span)
+    if g.bad then
+        return
+    releaseScopes(g, ft.depth)
+    if g.bad then
+        return
+    let off := 8 * (length(a.stack) - ft.stackAt)
+    load(a, Rdi, Rsp, disp: off)
+    release(g, Rdi)
+    lea(a, Rsp, Rsp, disp: off + 8)  { not `addImm`: the loop goes on with its stack }
+    jmp(a, ft.fail)
 
 { Adds a value to the list of the innermost `for` expression. }
 procedure forValue(g: ref Em, x: ForValue)
@@ -2578,10 +2614,12 @@ function siteOf(g: ref Em, t: Type): String
             return g.f.sites[id]
     return g.f.file
 
-{ `for x in e` by the iterator protocol (SPEC §4.14): `e` itself if it is an Iterator,
-  else `iter(e)`, then `next` until it returns `None`. `iter` and `next` are found where
-  the iterable's type became concrete, as bound members are. `for k, v in m` iterates
-  `entries(m)`, binding the two fields of each entry. }
+{ `for x in e` by the iterator protocol (SPEC §4.14): `e` itself if it is an iterator,
+  else `iter(e)`, then `next` until it returns `None`. The `next` of one that can fail
+  returns `Ok(None)` at the end, and its `Err` is returned (`try for`) or ends the `for`
+  expression. `iter` and `next` are found where the iterable's type became concrete, as
+  bound members are. `for k, v in m` iterates `entries(m)`, binding the two fields of each
+  entry. }
 procedure forIterator(g: ref Em, s: ForIn, t: Type)
     let a := g.a
     let site := siteOf(g, rawType(g, exprId(s.iterable)))
@@ -2591,7 +2629,7 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     let pair := length(s.vars) = 2
     { One loop variable takes the items of `t`'s iterator, or of the one `iter` makes of
       it; two take apart the Entry items of the one `entries` makes, or else those. }
-    var item: Option[Type] := None
+    var item: Option[LoopItem] := None
     var tries := ["direct", "iter"]
     if pair then
         tries := ["entries", "direct", "iter"]
@@ -2616,7 +2654,8 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
                     make := labelOf(g, s.span, fd.f, targs, sites: sites)
                     if g.bad then
                         return
-    let tr := decl(g.env, sys(g.env, "Iterator").get())
+    let error: Option[Type] := if item is Some(it) then it.error else None
+    let tr := decl(g.env, iteratorTrait(g.env, fallible: error.isSome()).get())
     var member := tr.routines[0]
     for i := length(tr.routines) - 1 downto 0 do
         if tr.routines[i].name = "next" then
@@ -2624,7 +2663,9 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     var found: Option[Found] := None
     if item.isSome() then
         var sub: Subst := [:]
-        sub[tr.params[0].id] := item.get()
+        sub[tr.params[0].id] := item.get().item
+        if error is Some(e) then
+            sub[tr.params[1].id] := e
         sub[ThisId] := itT
         var s2: Subst := [:]
         found := provider(chk, itT, m: member, sub: sub, s: var s2, vars: [])
@@ -2641,24 +2682,25 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     let step := labelOf(g, s.span, fd.f, targs, sites: sites)
     if g.bad then
         return
-    let option := subst(fsig.result, fd.sf)
+    let given := subst(fsig.result, fd.sf)
+    let option := if error.isSome() then argsOf(given)[0] else given
     let vs := variants(g.env, option)
     let noneHead := "#{sys(g.env, "None").get().id}"
     var none := 0
     for i := length(vs) - 1 downto 0 do
         if head(vs[i]) = noneHead then
             none := i
-    if pair and entryParts(g.env, item.get()).isNone() then
+    if pair and entryParts(g.env, item.get().item).isNone() then
         unsupported(g, exprSpan(s.iterable), "a loop over {show(t)}")
         return
-    var bound: List[Bound] := [Bound(name: s.vars[0], offset: 0, ty: item.get())]
+    var bound: List[Bound] := [Bound(name: s.vars[0], offset: 0, ty: item.get().item)]
     if pair then
         bound := []
-        let fs := fields(g, item.get())
+        let fs := fields(g, item.get().item)
         var i := 0
         while i < length(s.vars) and i < length(fs) do
             var off := Fields + 8 * i
-            if transparent(g, item.get()) then
+            if transparent(g, item.get().item) then
                 off := 0
             add(var bound, Bound(name: s.vars[i], offset: off, ty: fs[i].ty))
             i := i + 1
@@ -2695,6 +2737,19 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     else
         load(a, Rdi, Rbp, disp: it)  { a plain `ref` (SPEC §4.10): borrowed from the slot }
     call(a, step)
+    if error.isSome() then  { a `Result` of the `Option` (SPEC §4.14) }
+        let ok := newLabel(a, "ok")
+        unlessOk(g, given, ok: ok, span: s.span)
+        if g.bad then
+            return
+        let failed := variants(g.env, given)[1]
+        if s.tries.isSome() then
+            returnFailure(g, failed, s.span)
+        else
+            loopFailed(g, failed, s.span)
+        if g.bad then
+            return
+        okValue(g, given, ok: ok, item: option, span: s.span)
     if noneTag = "" then
         jumpIfVariant(g, vs[none], target: done)
     else
@@ -4259,16 +4314,28 @@ procedure tryOf(g: ref Em, x: Unary, e: Expr)
         unsupported(g, x.span, "'try' outside a function")
         return
     let t := typeOfExpr(g, x.operand)
-    let vs := variants(g.env, t)
     let ok := newLabel(a, "ok")
     expr(g, x.operand)
     if g.bad then
         return
+    unlessOk(g, t, ok: ok, span: x.span)
+    if g.bad then
+        return
+    returnFailure(g, variants(g.env, t)[1], x.span)
+    if g.bad then
+        return
+    okValue(g, t, ok: ok, item: typeOfExpr(g, e), span: x.span)
+
+{ Jumps to `ok` if the `Option` or `Result` in rax, of type `t`, holds a value; else goes
+  on with its `None` or `Err` in rax, owned. }
+procedure unlessOk(g: ref Em, t: Type, ok: String, span: Span)
+    let a := g.a
+    let vs := variants(g.env, t)
     if nullable(g, t) then
         jumpIfVariant(g, vs[0], target: ok)
-        unwrap(g, t, vs[1], span: x.span)  { the None }
+        unwrap(g, t, vs[1], span: span)  { the None }
     else
-        let okTag := variantTag(g, t, 0, v: vs[0], span: x.span)
+        let okTag := variantTag(g, t, 0, v: vs[0], span: span)
         if g.bad then
             return
         leaData(a, Rcx, label: okTag)
@@ -4276,28 +4343,39 @@ procedure tryOf(g: ref Em, x: Unary, e: Expr)
         jcc(a, "e", label: ok)
         if not bare(g, vs[1]) then
             mov(a, Rdi, Rax)
-            unwrap(g, t, vs[1], span: x.span)  { the Err or None }
+            unwrap(g, t, vs[1], span: span)  { the Err or None }
             retain(g)
             release(g, Rdi)
+
+{ At `ok`, where `unlessOk` jumped: rax := the value, of type `item`, that the `Option` or
+  `Result` in rax, of type `t`, holds; owned. }
+procedure okValue(g: ref Em, t: Type, ok: String, item: Type, span: Span)
+    let v := variants(g.env, t)[0]
+    label(g.a, ok)
+    push(g.a, Rax)
+    unwrap(g, t, v, span: span)  { the Ok or Some }
+    onlyField(g, v)  { its value }
+    if managed(g, item) then
+        retain(g)
+    drop(g, 1)
+
+{ Returns the `None` or `Err` of type `v` in rax (owned) from the routine: put into its
+  result type, after releasing the owned references on the stack and leaving the open
+  blocks. }
+procedure returnFailure(g: ref Em, v: Type, span: Span)
+    let a := g.a
     let n := length(a.stack)
     for i := 0 to n - 1 do
         if a.stack[n - 1 - i] then
             load(a, Rdi, Rsp, disp: 8 * i)
             release(g, Rdi)
-    wrap(g, vs[1], want: subT(g, sig(g.env, g.f.sym.get()).result), span: x.span)
+    wrap(g, v, want: subT(g, sig(g.env, g.f.sym.get()).result), span: span)
     if g.bad then
         return
     releaseScopes(g, 1)
     if g.bad then
         return
     jmp(a, g.f.exit)
-    label(a, ok)
-    push(a, Rax)
-    unwrap(g, t, vs[0], span: x.span)  { the Ok or Some }
-    onlyField(g, vs[0])  { its value }
-    if managed(g, typeOfExpr(g, e)) then
-        retain(g)
-    drop(g, 1)
 
 procedure overflow(g: ref Em, span: Span)
     if g.checked then

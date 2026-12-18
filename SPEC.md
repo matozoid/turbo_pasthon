@@ -968,7 +968,7 @@ type
   types: `[T, I: Iterator[T]]`. A type argument used only in a bound (here `T`) is inferred
   from the signatures of the satisfying type (here, from `next`'s return type).
 
-Built-in traits in `System`: `Iterator[T]` (§4.14), `Sendable` (§11.2), `Equatable` (`=`), `Ordered` (`<` etc.), `Hashable`,
+Built-in traits in `System`: `Iterator[T]` and `FallibleIterator[T, E]` (§4.14), `Sendable` (§11.2), `Equatable` (`=`), `Ordered` (`<` etc.), `Hashable`,
 `Ordinal` (integers, `Char`, `Boolean` and enums: Pascal's ordinal types; also
 `Equatable` and `Hashable`), `Printable` (`toString(this): String`).
 
@@ -1076,6 +1076,9 @@ checking.
 type
     Iterator[T] = trait                       { in System }
         function next(var this): Option[T]
+
+    FallibleIterator[T, E] = trait            { in System }
+        function next(var this): Result[Option[T], E]
 ```
 
 - An iterator is an ordinary record holding its state, plus a `next` function. Satisfaction
@@ -1093,6 +1096,13 @@ type
           None:    break
   ```
   Each loop is instantiated for its concrete iterator type, so `next` is a direct call.
+- An iterator whose items can fail to be read, from a file or an archive say, is a
+  `FallibleIterator`: its `next` gives `Ok(Some(x))` for an item, `Ok(None)` at the end and
+  `Err(e)` when reading fails. Everything said here of iterators holds for it, `iter`,
+  `entries` and `for k, v` included, except that the loop can fail: an `Err` ends it, and
+  the loop variable is still the item, a `T`. Such a loop is written `try for` (§7.5), or
+  is a `for` expression that gives a `Result` (§9.4). The adapters and consumers below take
+  an `Iterator` only.
 - `for _ in e do` iterates without binding.
 - `List`, `Array`, `String` (chars) and enum types (`for c in Color do`, all members in
   order) are iterated directly by the compiler, without `iter`. `Map`, `Set` and
@@ -1503,6 +1513,17 @@ for key, value in map do      { entries: a Map's, or items of Entry[K, V] (§4.1
 - The loop variable is a fresh `let` binding scoped to the body. `for ... in` is defined by
   the iterator protocol (§4.14).
 - The bounds of `to`/`downto` are evaluated once.
+- **`try for`** is the loop over an iterator whose items can fail to be read (§4.14):
+  ```pascal
+  try for e in entries(archive) do
+      writeln(e.path)
+  ```
+  When getting the next item gives an `Err(x)`, the enclosing function returns `Err(x)`,
+  by the rules of `try` (§9.2). The `try` covers only that: what can fail in the body
+  needs its own `try`. Without `try` the loop's `Err` would be ignored, which is an error
+  as for a call (`E0502`, with a fix); `try` before a loop that can't fail is `E0505`, with
+  a fix. Where `try` can't be used, as in a program's body, the `for` expression gives
+  the `Result`, or `next` is called in a `while` loop.
 - Where a value is expected, `for` is an expression that builds a list (§9.4).
 
 ### 7.6 case
@@ -1756,6 +1777,9 @@ function largest[T: Ordered](xs: List[T]): Option[T]
 - `try e` may stand alone as a statement when its value is a record without fields, such
   as `Done` (§4.8). Any other value it would drop is an error, as a call's is (`E0502`):
   write `_ := try e`.
+- `try for x in e do` is a loop that returns the `Err` of its iterator (§7.5), and
+  `try for x in e do v`, where a value is expected, the `try` of the whole `for` expression
+  (§9.4).
 
 Deferred statements run before the early return.
 
@@ -1846,6 +1870,15 @@ let total := sum(iter(for item in items do item.qty * item.price))
   `if x > 0 then x else continue`. It says nothing that the `if` without it doesn't, and
   gets warning `W0807`, with a fix. At least one branch must be a value (`E0805`).
   `continue` is an expression nowhere else, and `break` nowhere.
+- **Loops that can fail.** With a clause over an iterator whose items can fail to be read
+  (§4.14), the value is a `Result[List[T], E]`: the list in an `Ok`, or the `Err` of the
+  first item that can't be read, which ends all the loops. `try` before it gives the list,
+  or returns the `Err` (§9.2):
+  ```pascal
+  let names := try for e in entries(archive) do e.path   { List[String] }
+  let result := for e in entries(archive) do e.path      { Result[List[String], String] }
+  ```
+  Several such clauses must fail with the same type (`E0834`).
 - No function values are involved. `try` in a clause or in `e` returns from the enclosing
   function, as in a loop: `for s in parts do try parseInteger(s)`.
 - **Eager.** The loops run to the end before the value exists. An endless iterator is cut
@@ -2291,7 +2324,7 @@ compiler implements (`external "pst"`, §3.6).
 
 | Unit | Contents |
 |---|---|
-| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `append`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
+| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `FallibleIterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `append`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
 | `IO` | the console: `write`, `writeln` (standard output), `writeErr`, `writelnErr` (standard error), `readln(): Result[Option[String], String]`, `read(count): Result[Option[String], String]` (exactly `count` bytes; both `Ok(None)` at the end of the input and an `Err` when it can't be read, `read` also when the input ends inside the `count` bytes). Written in Pasthon on libc's `read` and the runtime's writes, neither buffered: bytes go with `Files.stdin()`, `stdout()` and `stderr()` |
 | `Files` | files and directories, each named by a `Path` (`Paths`). Files: `open(path)` (reading), `create(path, mode := $1A4)` (octal 644) (writing; creates or empties), `openToWrite(path, mode)` (writing, keeping what the file holds; creates it if missing), `openToAppend(path, mode)` (every write at the end), `seek(f, position)`, `position(f)`, `truncate(f, size)`, `sync(f)` (`fsync`), `tryLock(f): Result[Boolean, String]` (an exclusive `flock` without waiting: false if another process has it; it goes with `unlock(f)` or when the file closes), `close`, `readAll`, `readAllBytes`, `writeAll`, `writeBytes`, `writeRaw(f, data, count)` (bytes that C gave), and `read(f, var into, max)` and `write(f, data)`, which make a `ref File` a stream of `Streams` (a `ref` meets the traits' `var this`, §4.10) (writing to a file opened to read, or the reverse, is the `Err` C gives); a `File` closes when its last reference goes away. `stdin()`, `stdout()` and `stderr()` give standard input, output and error as a `ref File` (descriptors 0, 1 and 2), for bytes through a pipe: dropping one doesn't close it, `close` does. Neither `IO` nor `Files` buffers, so `IO`'s text and `Files`' bytes on one stream come out in the order they were written, and `IO.readln` and `Files.read` on standard input take turns. Directories: `currentDir(): Path`, `changeDir(path)`, `realPath(path): Result[Path, String]` (absolute, with symbolic links, `.` and `..` resolved), `isFile(path): Boolean` (a regular file, following symbolic links), `isDir(path): Boolean`, `fileInfo(path): Result[FileInfo, String]` (`kind`: `RegularFile`, `Directory`, `SymbolicLink` or `Other`, of the link itself and not of what it points to; `size` in bytes; `modified`, an `Instant`; `permissions`, the mode's bits), `listDir(path): Result[List[String], String]` (the entry names, without `.` and `..`, in no particular order: names, not paths, so an entry's path is `resolved(path, rest: name)`), `tempDir(): Result[Path, String]` (a new private directory under `TMPDIR`, or `/tmp`), `makeDir(path, mode := $1ED)` (octal 755), `makeDirs(path, mode)` (with every missing parent; one that exists is fine), `removeFile(path)`, `removeDir(path)` (an empty directory), `removeTree(path)` (with all it holds; a symbolic link is removed, not followed), `rename(path, newPath)` (atomic, within one file system: across two it says so), `copyFile(path, newPath)` (with the permissions) and `setPermissions(path, mode)` (`chmod`). What can fail returns `Result[_, String]` with C's error message, after the path as the system writes it where the message names one. Written in Pasthon on libc (`open`, `read`, `write`, `close`, `getcwd`, `chdir`, `realpath`, `stat`, `mkdtemp`, `mkdir`, `unlink`, `rmdir`, `opendir`, `readdir`, `rename`, `lseek`, `ftruncate`, `fsync`, `chmod`, `flock`). On Windows, on `kernel32.dll`'s file functions with UTF-16 paths (`CreateFileW`, `FindFirstFileW`, `MoveFileExW`, ...), files shared for reading, writing and deleting as on POSIX, and Windows' messages (`FormatMessageW`): the permission bits are the read-only attribute, which a mode without the owner's write bit (`$80`) sets (`fileInfo` gives `$124` or `$1A4`, and `$1ED` for a directory, where Windows doesn't honor it); `tryLock` locks one byte far past a file's data with `LockFileEx`, so the lock stays advisory; a file opened to append can't be truncated; a symbolic link is a reparse point that names another file (a link or a junction), of size 0; `tempDir` makes its directory under `GetTempPathW`'s; `copyFile` is `CopyFileW`, which keeps the time of the last change too; `stdin()`, `stdout()` and `stderr()` are `GetStdHandle`'s handles, which `IO` writes to too: bytes pass as they are, except to a console, where what is written is taken for UTF-8 and written as UTF-16 (`WriteConsoleW`), as `IO` writes its text there |
 | `Streams` | reading and writing in pieces (#93), for data bigger than memory or arriving over time: the traits `InStream` (`read(var this, var into: List[Byte], max: Integer): Result[Integer, String]`: makes `into` the next bytes, at most `max`, reusing its block; their count, 0 only at the end) and `OutStream` (`write(var this, data: List[Byte]): Result[Done, String]`: all of `data`, or the error; ending what was written, as `finish` or `close`, is each kind's own routine). `copy(var source, var target, pieceSize := PieceSize)` (65536) reads an `InStream` to its end into an `OutStream` (the count of bytes; the target stays open), `readToEnd(var source): Result[List[Byte], String]`, `MemoryStream` (both: `memoryStream(data := [])`, `contents(m)`, the bytes not read yet, `take(var m)`, those, emptying it), and `fill(var into, data, start, count)` for an `InStream` of one's own. Streams: `ref File` (`Files`), `ref Connection` (`Net`), `MemoryStream`, the hashes of `Hashes` (out), zlib's `Deflating` (out) and `Inflating` (in); `Curl` writes a download to one as it comes. Written in Pasthon |
@@ -2349,9 +2382,9 @@ one an `Option[Path] := None`; a name inside a file, such as an archive entry's,
 | `display` | `Display`: tables, progress bars and log lines on a terminal, in Pasthon on `Terminal`, widths from `Unicode`'s `displayWidth`. A `Table` (`table(title, borders)`, `addColumn(t, header, align, overflow)`, `addRow(t, cells)`) gives its lines with `toText(t, width)` (`width: Option[Integer] := None`, `None` as wide as it needs): the title centred, columns `Align.Left` or `Right` as wide as their widest cell, the wide ones sharing what `width` leaves and their cells wrapped (`Overflow.Wrap`) or cut with `…` (`Cut`), `Borders` `Box`, `Rounded`, `Ascii` or `Spaces` (none); `wrap(s, width)` and `cut(s, width)` by columns. `progress(stream, perSecond)` gives a `ref Progress` that owns the bottom lines of a terminal: `addTask(p, description, total, bytes)` (`total: Option[Integer] := None`, `None` unknown) gives an id, `advance(p, id, amount)`, `setTotal`, `setDescription`, `removeTask(p, id, keep)`; each bar line has the description, the bar, the count (`12.4/80.0 MB`, decimal units), the rate and the time left (from a rate averaged with weights decaying by time, 0.1 after 15 s), redrawn at most `perSecond` times a second (`refresh`, and `source(p)` for `Sources.wait`, draw a change the throttle held back); `render(p, now)` gives the bar lines as text. `log(p, level, message)` (`Level` `Debug`, `Info`, `Warning`, `Error`; `logLine(time, level, message, color)` is the layout), `printLine` and `printTable` write above the bars: clear them, write, draw them again, in one write. When the stream isn't a terminal (or `TERM` is `dumb`): no bars or cursor movement, only the lines; colours only when `colorEnabled`. `formatBytes`, `formatCount`, `formatRate`, `formatDuration` (`m:ss`, `h:mm:ss`). `Progress` is a resource record (§11.1) that clears its bars and shows the cursor again |
 | `prompts` | `Prompts`: questions in a terminal, written in Pasthon on `Terminal` and `Unicode`: `ask(question, default, check): Option[String]` (a line edited as readline edits one, by grapheme cluster; `check: function(String): Result[Done, String]` refuses an answer with why), `askSecret(question, check)` (not shown), `choose(question, options, disabled): Option[Integer]` (arrows and Enter, typing filters; `disabled: Map[Integer, String]` maps an option that can't be chosen to why, shown dim on its line), `chooseSeveral(question, options, ticked, disabled): Option[List[Integer]]` (Space ticks, a filter, a long list scrolls; `ticked` the indexes ticked at the start, a disabled option keeps its tick), `confirm(question, default: Option[Boolean]): Option[Boolean]`. `None` on Ctrl-C, Escape, or the end of the input; the terminal is put back on every way out. Drawn on standard error; off a terminal each reads a line, so a script can answer (an option's text or number, several separated by commas, an empty line keeping those ticked at the start and `none` unticking them, a disabled option refused with its reason; `y`/`n`). Step by step, to wait on other things too: `asking`, `askingSecret`, `choosing`, `choosingSeveral`, `confirming` give a `ref Prompt`, with `source(p)` for `wait`, `step(p)` (takes the keys that came, redraws), `finished(p)`, and `answer`, `choice`, `choices`, `confirmed` |
 | `qrcode` | `QrCode`: QR codes by ISO/IEC 18004, written in Pasthon, with no C library, so on every target: `encode(text, level)` and `encode(bytes, level)` (`Level` `L`, `M`, `Q`, `H`) give `Result[Code, String]`, the smallest version (1 to 40) that holds the data; a text's UTF-8 is split into numeric, alphanumeric and byte segments, whichever take the fewest bits, and bytes are one byte segment (no Kanji mode, ECI or Micro QR). The mask is the one of the 8 with the fewest penalty points, the dark share taken unrounded. A `Code` has its `version`, `width` and `modules[y][x]` (`true` is dark). An `Err` for no data or data too large for any version. `toText(code, invert := false)` draws it for a terminal in Unicode half blocks, two module rows per line, with the quiet zone of 4 modules; the characters are the light modules (for light text on a dark background), or with `invert` the dark ones. Nothing reads QR codes |
-| `libarchive` | `LibArchive`: archives on libarchive (`libarchive.so.13`). Reading zip, tar (plain, gzip, bzip2, xz), 7z and more from a file or memory (`openArchive`, `openArchiveBytes`, then `entries(r)` or `nextEntry`, or `readArchive`), each `ArchiveEntry` with `path`, `kind`, `size`, `mtime`, `mode`, `link` and `data`, with an optional largest entry size (`maxSize: Option[Integer] := None`). Writing zip, tar, tar.gz/bz2/xz and 7z to a file or memory (`createArchive`, `createArchiveBytes`, `addFile`, `addDir`, `addSymlink`, `close`, `written`, or `writeArchive`/`archiveBytes` from a `Map[String, List[Byte]]`). `ArchiveReader` and `ArchiveWriter` are resource records (§11.1) |
+| `libarchive` | `LibArchive`: archives on libarchive (`libarchive.so.13`). Reading zip, tar (plain, gzip, bzip2, xz), 7z and more from a file or memory (`openArchive`, `openArchiveBytes`, then `try for e in entries(r) do` or `nextEntry`, or `readArchive`), each `ArchiveEntry` with `path`, `kind`, `size`, `mtime`, `mode`, `link` and `data`, with an optional largest entry size (`maxSize: Option[Integer] := None`). Writing zip, tar, tar.gz/bz2/xz and 7z to a file or memory (`createArchive`, `createArchiveBytes`, `addFile`, `addDir`, `addSymlink`, `close`, `written`, or `writeArchive`/`archiveBytes` from a `Map[String, List[Byte]]`). `ArchiveReader` and `ArchiveWriter` are resource records (§11.1) |
 | `sqlite` | `Sqlite`: embedded SQL databases on SQLite (`libsqlite3.so.0`; on Windows `winsqlite3.dll`, Windows 10's own): `openDatabase(path, mode)` (a file; `OpenMode` `ReadOnly`, `ReadWrite`, `Create`; a file named `:memory:` is written `./:memory:`, as SQLite takes that name alone for a database in memory) and `memoryDatabase()` (a new one in memory, gone when it is closed) give `Result[ref Database, String]`, whose `path` is the file (`None` in memory); `exec(db, script)` runs several statements without parameters (a schema, `PRAGMA`s), `execute(db, sql, params)` one statement and gives the rows it changed, `query` its rows and `queryRow` the first; parameters are bound to the `?`s in order as `SqlValue` = `SqlNull \| SqlInteger \| SqlReal \| SqlText \| SqlBlob`, never pasted into the SQL. `prepare(db, sql)` keeps a `Statement` to run again (`execute`, `query`, or `bind` then `step`). A `Row` has its `columns` and `values`, read with `row[i]` or `row["name"]` and `asInteger`, `asReal`, `asText`, `asBlob` (`None` for null or another type), `isNull`. `begin(db, mode)` gives a `Transaction` (`Deferred`, `Immediate`, `Exclusive`) that `commit` or `rollback` ends, rolled back if it goes uncommitted; `inTransaction`, `lastInsertRowid`, `changes`. Errors are SQLite's message. `Database`, `Statement` and `Transaction` are resource records (§11.1) |
-| `csv` | `Csv`: RFC 4180 with a chosen separator and quote: a pull reader, `csvReader(text, separator, quote)` and `next(var r): Result[Option[List[String]], String]`, and `parse` for all records (CRLF, LF or CR line ends; empty lines skipped; errors give line and column); a writer that quotes only where needed: `formatField`, `formatRecord`, `toString(records, separator, quote, lineEnd := "\r\n")`. Written in Pasthon |
+| `csv` | `Csv`: RFC 4180 with a chosen separator and quote: a pull reader, `csvReader(text, separator, quote)`, for `try for fields in csvReader(text) do` or `next(var r): Result[Option[List[String]], String]`, and `parse` for all records (CRLF, LF or CR line ends; empty lines skipped; errors give line and column); a writer that quotes only where needed: `formatField`, `formatRecord`, `toString(records, separator, quote, lineEnd := "\r\n")`. Written in Pasthon |
 | `toml` | `Toml`: TOML 1.0 into `TValue = TString \| TInteger \| TFloat \| TBoolean \| TDateTime \| TLocalDateTime \| TLocalDate \| TLocalTime \| TArray \| TTable` (a table keeps its `TEntry`s in order; dates and times are `Time`'s values), `parse(s): Result[TValue, String]` (duplicate keys and redefined tables are errors; nesting at most 512 deep; errors give line and column), readers that never fail: `field`, `lookup(t, "a.b")`, `asString`, `asInteger`, `asReal`, `asBoolean`, `asDateTime`, `asLocalDateTime`, `asLocalDate`, `asLocalTime`, `items`, `entries`, `keys`; a writer, `toString(t)`, `valueText`, `quote`. Written in Pasthon on `Time` |
 | `ecmascript` | `EcmaScriptNumbers`: ECMAScript's (JavaScript's) own rules for numbers, after ECMA-262, for programs ported from JavaScript that must give the same answers: `parseFloat(s)` (the decimal number that starts `s`, after white space; `NaN` if none), `parseInt(s, radix := 0)` (the integer that starts `s`; radix 0 is 10, or 16 after `0x`), `number(s)` (`Number(s)`: the whole text, white space around it allowed, `""` is 0, `0x`/`0o`/`0b`; else `NaN`), `numberToString(x)` (Number::toString: `1`, `2.5`, `1e+21`, `1.5e-7`) and `toFixed(x, digits)` (rounds the value the `Real` holds: `toFixed(2.675, digits: 2)` is `2.67`, where `{2.675:0:2}` is `2.68`), `mathRound(x)` (`Math.round`: a half toward +∞, `mathRound(-2.5)` is -2). `EcmaScriptStrings`: `stringReplace(s, target, replacement)` (`String.prototype.replace` with a string target: the first occurrence, with `$$`, `$&`, `` $` `` and `$'`), `encodeUriComponent` and `encodeUri`, `compareCodeUnits(a, b)` (UTF-16 order, as JavaScript's default sort). Written in Pasthon |
 | `gexiv2` | `Gexiv2`: what a photo says about itself, on gexiv2 over Exiv2 (`libgexiv2.so.2`), from JPEG, PNG, HEIC, TIFF, WebP and raw formats: `openPhoto(path)` and `openPhotoBytes(bytes)` (`Result[ref Photo, String]`), `tag(p, key)` for any Exif, IPTC or XMP tag by its Exiv2 key, and `latitude`, `longitude` (signed decimal degrees), `takenAt` (`LocalDateTime`, the camera's clock), `direction` (degrees from north) and `orientation` (Exif's 1 to 8), each `None` when the photo hasn't it |
@@ -2994,13 +3027,13 @@ ifStmt      = "if" expr "then" block { "else" "if" expr "then" block } ["else" b
 whileStmt   = "while" expr "do" block ;
 repeatStmt  = "repeat" block "until" expr NEWLINE ;
 forStmt     = "for" IDENT ":=" expr ("to" | "downto") expr "do" block
-            | "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr "do" block ;
+            | ["try"] "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr "do" block ;
 caseStmt    = "case" expr "of" NEWLINE INDENT { caseArm } DEDENT ;
 caseArm     = (label { "," label } | "else") ":" (simpleStmt | block) ;
 label       = constExpr [".." constExpr] | [IDENT "."] IDENT ["(" (IDENT | DISCARD) ")"] ;   (* §7.6 *)
 deferStmt   = "defer" (simpleStmt | block) ;
 
-expr        = lambda | ifExpr | forExpr | orExpr ;     (* orExpr: precedence levels of §9.1 *)
+expr        = lambda | ifExpr | ["try"] forExpr | orExpr ;     (* orExpr: precedence levels of §9.1 *)
 lambda      = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" expr ;
 lambdaParam = IDENT | DISCARD ;
 ifExpr      = "if" expr "then" expr { "else" "if" expr "then" expr } ["else" expr] ;
@@ -3097,10 +3130,10 @@ already has a lexical error are not reported.
 | `E0422` | decimals in a placeholder (`{x:0:2}`) on a value that isn't a real |
 | `E0423` | zero padding (`{x:02}`) on a value that isn't an integer |
 | `E0501` | function doesn't return on every path |
-| `E0502` | function result, or the value of a `try` statement, ignored (fix: `_ := `) |
+| `E0502` | function result, or the value of a `try` statement, ignored (fix: `_ := `), or the `Err` of a loop that can fail (fix: `try for`; §7.5) |
 | `E0503` | `return` without a value in a function, or with one elsewhere |
 | `E0504` | `break` / `continue` outside a loop |
-| `E0505` | `try` on a non-Option/Result, or in a function not returning a matching Option/Result |
+| `E0505` | `try` on a non-Option/Result, before a loop that can't fail (§7.5), or in a function not returning a matching Option/Result |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
 | `E0507` | `return`, `try`, or a `break`/`continue` of an outer loop in a deferred statement (§7.8) |
 | `E0510` | ambiguous overloaded call |
@@ -3131,6 +3164,7 @@ already has a lexical error are not reported.
 | `E0809` | `is` that names the variant's value outside the condition of an `if` or an `and` in it (§9.1) |
 | `E0810` | `if` expression without `else` whose branch is itself an `Option` (§9.3) |
 | `E0811` | `wrapper` record without exactly one field (§4.4) |
+| `E0834` | `for` expression whose loops fail with errors of different types (§9.4) |
 
 ### 16.4 Declaration errors
 

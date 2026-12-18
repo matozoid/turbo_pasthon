@@ -1,15 +1,16 @@
 unit Csv
 
 { CSV after RFC 4180, with a chosen separator and quote character: a pull reader that
-  gives one record (a `List[String]`) at a time (`reader`, `next`), `parse` for all of
-  them, and a writer that quotes a field only where it has to (`formatRecord`,
-  `toText`). Fields may be quoted, and then hold separators, line ends and doubled quotes.
-  Lines end with CRLF, LF or CR. Empty lines are skipped. The text is UTF-8. }
+  gives one record (a `List[String]`) at a time (`try for fields in csvReader(text) do`,
+  or `next`), `parse` for all of them, and a writer that quotes a field only where it has
+  to (`formatRecord`, `toText`). Fields may be quoted, and then hold separators, line ends
+  and doubled quotes. Lines end with CRLF, LF or CR. Empty lines are skipped. The text is
+  UTF-8. }
 
 uses Strings, C
 
 type
-    { The pull reader. }
+    { The pull reader: an iterator that can fail, for `try for`. }
     export CsvReader = record
         text: String
         { The text's length in bytes. }
@@ -141,21 +142,13 @@ export function next(var r: CsvReader): Result[Option[List[String]], String]
             return Ok(Some(fields))
     return Ok(Some(fields))
 
-{ All the records of `text` (see `reader` and `next`). }
+{ All the records of `text` (see `csvReader` and `next`). }
 export function parse(
     text: String,
     separator: Char := ',',
     quote: Char := '"',
 ): Result[List[List[String]], String]
-    var r := csvReader(text, separator, quote: quote)
-    var records: List[List[String]] := []
-    while true do
-        case try next(var r) of
-            Some(fields):
-                add(var records, fields)
-            None:
-                break
-    return Ok(records)
+    return for fields in csvReader(text, separator, quote: quote) do fields
 
 { ----------------------------------------------------------------------- writing }
 
@@ -238,6 +231,24 @@ test "pulling records"
     assert next(var r) = Ok(Some(["1", "2"]))
     assert next(var r) = Ok(None)
     assert next(var r) = Ok(None)
+
+{ The sum of the second fields, up to a record whose first is `stop`. }
+function sumUntil(text: String, stop: String): Result[Integer, String]
+    var sum := 0
+    try for fields in csvReader(text) do
+        if fields[0] = stop then
+            break
+        sum := sum + try parseInteger(fields[1])
+    return Ok(sum)
+
+test "a loop over the records"
+    let text := "a,1\nb,2\nc,3\n\"d\"x"
+    assert sumUntil(text, stop: "c") = Ok(3)
+    assert sumUntil(text, stop: "z") = Err(
+        "expected a separator or a line end after the closing quote at line 4, column 4",
+    )
+    assert sumUntil("a,b", stop: "").isErr()
+    assert (for fields in csvReader("a,1\nb,2") do if fields[0] > "a" then fields[1]) = Ok(["2"])
 
 test "writing quotes only where needed"
     assert formatField("plain") = "plain" and formatField("a,b") = "\"a,b\""

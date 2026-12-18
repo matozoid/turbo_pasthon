@@ -1229,41 +1229,6 @@ Decided with the user, 2026-12-17, point by point:
 - §2.5 adds: a routine that acquires a resource (a file, a connection, a compiled pattern)
   is named by the act, as a verb: `open(path)`, `connect(address)`, `compile(pattern)`.
 
-### #239 Failure reported in other ways than §2.5 says
-
-library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
-
-- `Option` where §2.5 asks for `Result`: `IO.readln()` and `IO.read(count)` (end of input
-  and a read error are the same `None`), `Icu.parseNumber`, `Terminal.readKey`.
-- `Boolean` for success: `Curl.cancel`, `pause`, `wsSend`, `setCookieList`.
-- Sentinels: `timeout: Integer := -1` (Net, Terminal), `maxSize := 0` (Zlib, LibArchive),
-  beside `Option` parameters elsewhere.
-- Nesting: `Result[Option[T], String]` (Csv `next`, Sqlite `step`, `nextEntry`; forced by
-  `Iterator`) against `Option[Result[T, String]]` (`LibArchive.next`, `OAuth2.redirected`).
-
-Decided with the user, 2026-12-17: `IO.readln` and `read` give `Result[Option[String],
-String]` (`Ok(None)` at the end, `Err` on an error); `Icu.parseNumber` and
-`Terminal.readKey` a `Result` with the reason; Curl's `cancel`, `pause`, `wsSend`,
-`setCookieList` `Result[Done, String]`; `-1` and `0` meaning "none" become `Option`
-parameters defaulting to `None`; `Option[Result[…]]` becomes `Result[Option[…]]`, as
-iterators have it.
-
-2026-12-18: done but for one part. `IO.readln`, `IO.read`, `Icu.parseNumber`,
-`Terminal.readKey` (`Result[Option[Key], String]`: `Ok(None)` is the timeout) and Curl's
-`cancel`, `pause`, `wsSend`, `setCookieList` (and `feed`, which was alike) give a `Result`;
-"none" is `None` for the timeouts of Net, Terminal, `Processes.run` and Curl's `Request`
-(with its speed limits), Zlib's and LibArchive's `maxSize`, LibArchive's `mtime`, Icu's
-`maxSignificantDigits`, Display's totals and `width`, Cairo's `rgb` and Gtk's `scroller`
-height; `OAuth2.redirected` and `poll` and `GeoClue.result` give `Result[Option[…]]`.
-Left, for the user: `LibArchive.next` still gives `Option[Result[ArchiveEntry, String]]`.
-It is an `Iterator`'s `next`, which must give an `Option` (§4.14), so with the other
-nesting `for e in entries(r)` no longer compiles; `nextEntry` already gives
-`Result[Option[ArchiveEntry], String]`. Either `next` stays, or it and `entries` go.
-
-Decided with the user, 2026-12-18: `LibArchive.next` follows the rule too, and gives
-`Result[Option[ArchiveEntry], String]`; `try for` (#269) loops over it. This closes with
-#269.
-
 ### #242 Two loop variables only for map entries
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1526,37 +1491,6 @@ literals such as regular expressions when compiling. And how: an interpreter ove
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
 
-### #269 `try for`: a loop over something that can fail
-
-language · design · requested 2026-12-18, by the user, while deciding #239
-
-A `for` takes an iterator whose `next` gives an `Option` (§4.14). One whose items can fail
-to be read gives `Result[Option[T], E]` by §2.5's rule, as the CSV reader's `next` does,
-and can't be looped over; `LibArchive.next` turned the two round so that it could.
-
-Decided with the user, 2026-12-18 (`try for` is the user's form):
-
-```pascal
-try for e in entries(r) do
-    writeln(e.name)
-
-let names := try for e in entries(r) do e.name   { List[String] }
-let result := for e in entries(r) do e.name      { Result[List[String], String] }
-```
-
-- A `for` over an iterator whose `next` gives `Result[Option[T], E]` gives a `Result`: the
-  loop variable is a `T`, `Ok(None)` ends the loop, and an `Err` ends it with that `Err`.
-  The expression gives `Result[List[U], E]`; the statement's value is only whether it
-  failed. Other loops stay as they are.
-- `try` before it is the ordinary `try` (§9.2): it returns the `Err` from the function.
-- As a statement such a loop needs `try`; without it, it is an ignored `Result`, an error
-  with a fix that adds `try`. `try` before a loop that can't fail is an error.
-- `try` covers only getting the next item: what can fail in the body needs its own `try`.
-- With several clauses, the `for` can fail if any of its iterators can; their error types
-  must be the same.
-- `LibArchive.next` gives `Result[Option[ArchiveEntry], String]`, and `Csv`'s reader works
-  in a `for`.
-
 ### #270 After the next release: the trailing `name "…"` goes
 
 language · cleanup · filed 2026-12-18, from #250
@@ -1668,6 +1602,80 @@ builds the compiler, needs the `else`. Once a release knows the short form:
   warning: `if isEven(x) then x else 0`.
 
 ## Closed
+
+### #239 Failure reported in other ways than §2.5 says
+
+library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+- `Option` where §2.5 asks for `Result`: `IO.readln()` and `IO.read(count)` (end of input
+  and a read error are the same `None`), `Icu.parseNumber`, `Terminal.readKey`.
+- `Boolean` for success: `Curl.cancel`, `pause`, `wsSend`, `setCookieList`.
+- Sentinels: `timeout: Integer := -1` (Net, Terminal), `maxSize := 0` (Zlib, LibArchive),
+  beside `Option` parameters elsewhere.
+- Nesting: `Result[Option[T], String]` (Csv `next`, Sqlite `step`, `nextEntry`; forced by
+  `Iterator`) against `Option[Result[T, String]]` (`LibArchive.next`, `OAuth2.redirected`).
+
+Decided with the user, 2026-12-17: `IO.readln` and `read` give `Result[Option[String],
+String]` (`Ok(None)` at the end, `Err` on an error); `Icu.parseNumber` and
+`Terminal.readKey` a `Result` with the reason; Curl's `cancel`, `pause`, `wsSend`,
+`setCookieList` `Result[Done, String]`; `-1` and `0` meaning "none" become `Option`
+parameters defaulting to `None`; `Option[Result[…]]` becomes `Result[Option[…]]`, as
+iterators have it.
+
+2026-12-18: done but for one part. `IO.readln`, `IO.read`, `Icu.parseNumber`,
+`Terminal.readKey` (`Result[Option[Key], String]`: `Ok(None)` is the timeout) and Curl's
+`cancel`, `pause`, `wsSend`, `setCookieList` (and `feed`, which was alike) give a `Result`;
+"none" is `None` for the timeouts of Net, Terminal, `Processes.run` and Curl's `Request`
+(with its speed limits), Zlib's and LibArchive's `maxSize`, LibArchive's `mtime`, Icu's
+`maxSignificantDigits`, Display's totals and `width`, Cairo's `rgb` and Gtk's `scroller`
+height; `OAuth2.redirected` and `poll` and `GeoClue.result` give `Result[Option[…]]`.
+Left, for the user: `LibArchive.next` still gives `Option[Result[ArchiveEntry, String]]`.
+It is an `Iterator`'s `next`, which must give an `Option` (§4.14), so with the other
+nesting `for e in entries(r)` no longer compiles; `nextEntry` already gives
+`Result[Option[ArchiveEntry], String]`. Either `next` stays, or it and `entries` go.
+
+Decided with the user, 2026-12-18: `LibArchive.next` follows the rule too, and gives
+`Result[Option[ArchiveEntry], String]`; `try for` (#269) loops over it. This closes with
+#269.
+Done 2026-12-18: `LibArchive.next` gives `Result[Option[ArchiveEntry], String]`, and
+`try for` (#269) goes over `entries(r)` and over Csv's `csvReader(text)`. Case
+build.try-for-libs.
+
+### #269 `try for`: a loop over something that can fail
+
+language · design · requested 2026-12-18, by the user, while deciding #239
+
+A `for` takes an iterator whose `next` gives an `Option` (§4.14). One whose items can fail
+to be read gives `Result[Option[T], E]` by §2.5's rule, as the CSV reader's `next` does,
+and can't be looped over; `LibArchive.next` turned the two round so that it could.
+
+Decided with the user, 2026-12-18 (`try for` is the user's form):
+
+```pascal
+try for e in entries(r) do
+    writeln(e.name)
+
+let names := try for e in entries(r) do e.name   { List[String] }
+let result := for e in entries(r) do e.name      { Result[List[String], String] }
+```
+
+- A `for` over an iterator whose `next` gives `Result[Option[T], E]` gives a `Result`: the
+  loop variable is a `T`, `Ok(None)` ends the loop, and an `Err` ends it with that `Err`.
+  The expression gives `Result[List[U], E]`; the statement's value is only whether it
+  failed. Other loops stay as they are.
+- `try` before it is the ordinary `try` (§9.2): it returns the `Err` from the function.
+- As a statement such a loop needs `try`; without it, it is an ignored `Result`, an error
+  with a fix that adds `try`. `try` before a loop that can't fail is an error.
+- `try` covers only getting the next item: what can fail in the body needs its own `try`.
+- With several clauses, the `for` can fail if any of its iterators can; their error types
+  must be the same.
+- `LibArchive.next` gives `Result[Option[ArchiveEntry], String]`, and `Csv`'s reader works
+  in a `for`.
+Done 2026-12-18: an iterator that can fail is one of System's `FallibleIterator[T, E]`
+(`next(var this): Result[Option[T], E]`), of itself or by `iter` or `entries`. `try for`
+without need is `E0505`, a loop without it `E0502`, both with a fix; clauses that fail with
+different types are `E0834`. In a program's body, where `try` can't be used, the `for`
+expression gives the `Result`. Case build.try-for.
 
 ### #256 Re-evaluate: `if` inside a `for` expression
 

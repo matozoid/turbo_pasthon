@@ -138,6 +138,10 @@ reference; `pst query explain CODE` explains an error code.
 - A routine that can fail but has nothing to give returns `Result[Done, E]` and ends with
   `return Ok(Done)`; `try save(x)` alone calls it. `try` alone on any other value is
   `E0502`, as an ignored call is: `_ := try f()`.
+- An iterator that can fail (its `next` gives `Result[Option[T], E]`: LibArchive's
+  `entries`, Csv's `csvReader`) is looped over with `try for e in entries(r) do`; `e` is the
+  item, and an `Err` is returned. `let names := try for e in entries(r) do e.path` gives the
+  list, and without `try` a `Result` of it. What fails in the body needs its own `try`.
 
 ## Collections
 

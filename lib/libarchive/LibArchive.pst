@@ -2,8 +2,9 @@ unit LibArchive
 
 { Reading and writing archives on libarchive (`libarchive.so.13`). Reading takes zip,
   tar (plain or compressed with gzip, bzip2 or xz), 7z, cpio, ar and ISO 9660, from a
-  file (`openArchive`) or from memory (`openArchiveBytes`): `entries(r)` is an iterator
-  of `ArchiveEntry`s, each with its path, kind, size, time, permissions and contents.
+  file (`openArchive`) or from memory (`openArchiveBytes`): `try for e in
+  entries(r) do` goes over its `ArchiveEntry`s, each with its path, kind, size, time,
+  permissions and contents.
   Writing makes zip, tar, tar.gz, tar.bz2, tar.xz or 7z, into a file (`createArchive`)
   or into memory (`createArchiveBytes`), from files given as names and bytes:
   `addFile`, `addDir`, then `close`. `writeArchive` and `readArchive` do it all in one
@@ -105,8 +106,7 @@ type
         { Whether the last entry was read, or an error ended the reading. }
         finished: Boolean
 
-    { The entries of an archive, as `for e in entries(r)` reads them: each a `Result`,
-      the last an `Err` if reading fails. }
+    { The entries of an archive, as `try for e in entries(r)` reads them. }
     export ArchiveEntries = record
         reader: ref ArchiveReader
 
@@ -290,26 +290,19 @@ export unsafe function nextEntry(r: ref ArchiveReader): Result[Option[ArchiveEnt
         data: data,
     )))
 
-{ The entries of the archive that haven't been read yet, for `for`. }
+{ The entries of the archive that haven't been read yet, for `try for`: the loop fails if
+  reading one does. }
 export function entries(r: ref ArchiveReader): ArchiveEntries
     return ArchiveEntries(reader: r)
 
-export function next(var it: ArchiveEntries): Option[Result[ArchiveEntry, String]]
-    case nextEntry(it.reader) of
-        Ok(o):
-            if o is Some(e) then
-                return Some(Ok(e))
-            return None
-        Err(e):
-            return Some(Err(e))
+{ The next entry, as `nextEntry` gives it. }
+export function next(var it: ArchiveEntries): Result[Option[ArchiveEntry], String]
+    return nextEntry(it.reader)
 
 { All entries of the archive file `path`, as `openArchive` reads them. }
 export function readArchive(path: Path, maxSize: Option[Integer] := None): Result[List[ArchiveEntry], String]
     let r := try openArchive(path, maxSize)
-    var all: List[ArchiveEntry] := []
-    for e in entries(r) do
-        add(var all, try e)
-    return Ok(all)
+    return for e in entries(r) do e
 
 { All entries of the archive in `data`. }
 export function readArchiveBytes(
@@ -317,10 +310,7 @@ export function readArchiveBytes(
     maxSize: Option[Integer] := None,
 ): Result[List[ArchiveEntry], String]
     let r := try openArchiveBytes(data, maxSize)
-    var all: List[ArchiveEntry] := []
-    for e in entries(r) do
-        add(var all, try e)
-    return Ok(all)
+    return for e in entries(r) do e
 
 { A writer of `format`, not yet opened. }
 unsafe function newWriter(format: ArchiveFormat): ref ArchiveWriter
@@ -610,13 +600,16 @@ test "writeArchive writes the files of a map"
     let path := resolved(dir, "m.zip")
     assert writeArchive(path, ArchiveFormat.Zip, ["a": textBytes("1"), "b": textBytes("2")]) = Ok(0)
     let r := openArchive(path).get()
-    var names: List[String] := []
-    for e in entries(r) do
-        add(var names, e.get().path)
-    assert names = ["a", "b"]
+    assert (for e in entries(r) do e.path) = Ok(["a", "b"])
     assert nextEntry(r) = Ok(None)
     _ := removeFile(path)
     _ := removeDir(dir)
+
+function totalSize(archive: List[Byte]): Result[Integer, String]
+    var total := 0
+    try for e in entries(try openArchiveBytes(archive)) do
+        total := total + e.size
+    return Ok(total)
 
 test "what isn't an archive is an error"
     assert openArchive(path("/nonexistent/x.zip")).isErr()
@@ -627,7 +620,8 @@ test "what isn't an archive is an error"
     var cut: List[Byte] := []
     for i := 0 to length(bytes) div 2 do
         add(var cut, bytes[i])
-    assert readArchiveBytes(cut).isErr()
+    assert readArchiveBytes(cut).isErr() and totalSize(cut).isErr()
+    assert totalSize(bytes) = Ok(4)
     let junk := resolved(dir, "junk.zip")
     let f := create(junk).get()
     _ := writeAll(f, text: "PK\u{3}\u{4} this is not really a zip file").get()
