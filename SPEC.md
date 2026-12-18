@@ -1133,10 +1133,18 @@ type
 - `List`, `Array`, `String` (chars) and enum types (`for c in Color do`, all members in
   order) are iterated directly by the compiler, without `iter`. `Map`, `Set` and
   `BitSet` have an `iter` in System: a map's yields its keys, a set's its elements.
-- `for k, v in x do` binds the two fields of `Entry[K, V]` items (`key`, `value`): those
-  of `entries(x)` if an `entries`, visible or brought by `x`, takes it (`Map`,
-  `SortedMap`), else those `x` gives itself (a `List[Entry[K, V]]`, an iterator of
-  entries). Other items are `E0350`.
+- Two or more loop variables bind the fields of the items, which are records, in the order
+  the record declares them:
+  ```pascal
+  for key, value in stock do                { Entry[K, V] }
+  for i, line in enumerate(iter(lines)) do  { Indexed[T] }
+  for name, _, age in people do             { the second field isn't needed }
+  ```
+  There are exactly as many as the record has fields, and `_` skips one. Items that are no
+  record or have another number of fields are `E0350`, and a field that is private to
+  another unit can only be skipped (`E0321`). The items are those of `entries(x)` if an
+  `entries`, visible or brought by `x`, takes it (`Map`, `SortedMap`), else those `x`
+  gives itself.
 - **Snapshot semantics.** An iterator holds its own copy of the collection. With
   copy-on-write (§4.6) this is O(1). Mutating the collection inside the loop copies the
   buffer, and the loop keeps iterating the original contents. Iterators never dangle and
@@ -1546,10 +1554,10 @@ for i := n - 1 downto 0 do    { inclusive bounds, step -1 }
     ...
 for item in items do          { any iterable (§4.14) }
     ...
-for key, value in map do      { entries: a Map's, or items of Entry[K, V] (§4.14) }
+for key, value in map do      { the fields of each item, here a Map's entries (§4.14) }
     ...
 ```
-- The loop variable is a fresh `let` binding scoped to the body. `for ... in` is defined by
+- A loop variable is a fresh `let` binding scoped to the body. `for ... in` is defined by
   the iterator protocol (§4.14).
 - The bounds of `to`/`downto` are evaluated once.
 - **`try for`** is the loop over an iterator whose items can fail to be read (§4.14):
@@ -3122,7 +3130,7 @@ ifStmt      = "if" expr "then" block { "else" "if" expr "then" block } ["else" b
 whileStmt   = "while" expr "do" block ;
 repeatStmt  = "repeat" block "until" expr NEWLINE ;
 forStmt     = "for" IDENT ":=" expr ("to" | "downto") expr "do" block
-            | ["try"] "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr "do" block ;
+            | ["try"] "for" (IDENT | DISCARD) { "," (IDENT | DISCARD) } "in" expr "do" block ;
 caseStmt    = "case" expr "of" NEWLINE INDENT { caseArm } DEDENT ;
 caseArm     = (label { "," label } | "else") ":" (simpleStmt | block) ;
 label       = constExpr [".." constExpr] | [IDENT "."] IDENT ["(" (IDENT | DISCARD) ")"] ;   (* §7.6 *)
@@ -3135,7 +3143,7 @@ ifExpr      = "if" expr "then" branch { "else" "if" expr "then" branch } ["else"
 branch      = expr | "return" [expr] | "continue" | "break" ;   (* the last three only in a rhs, §9.3 *)
 forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr's branch may be "continue", §9.4 *)
 forClause   = "for" IDENT ":=" expr ("to" | "downto") expr
-            | "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr ;
+            | "for" (IDENT | DISCARD) { "," (IDENT | DISCARD) } "in" expr ;
 isTest      = addExpr "is" ([IDENT "."] IDENT "(" (IDENT | DISCARD) ")" | IDENT { "." IDENT }) ;  (* level 4 *)
 caseExpr    = "case" expr "of" NEWLINE INDENT { exprArm } DEDENT ;
 exprArm     = (label { "," label } | "else") ":" (expr NEWLINE | "return" (rhs | NEWLINE) | "continue" NEWLINE | "break" NEWLINE) ;
@@ -3220,7 +3228,7 @@ already has a lexical error are not reported.
 | `E0330` | constructing a record with private fields outside its unit |
 | `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, a constant, or an enum's field (§4.3) |
 | `E0341` | `var` argument that isn't a mutable place, such as an enum's field (§4.3) |
-| `E0350` | `for ... in` over something not iterable |
+| `E0350` | `for ... in` over something not iterable, or with loop variables that its items have no such fields for (§4.14) |
 | `E0420` | trait used as the type of a value |
 | `E0421` | interpolated value isn't `Printable` |
 | `E0422` | decimals in a placeholder (`{x:0:2}`) on a value that isn't a real |

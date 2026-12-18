@@ -3852,7 +3852,7 @@ procedure forRange(tc: ref TC, s: ForRange)
 
 procedure forIn(tc: ref TC, s: ForIn)
     let t := expr(tc, s.iterable, noType())
-    let el := elements(tc, t, length(s.vars), s.iterable)
+    let el := elements(tc, t, s.vars, s.iterable)
     for i := 0 to length(s.vars) - 1 do
         setType(tc, symAt(tc, s.vars[i].span), el.vars[i])
     loopError(tc, s, el)
@@ -3907,11 +3907,11 @@ procedure needlessTry(tc: ref TC, word: Span)
         )],
     )
 
-{ The loop variable types of `for ... in e` (SPEC §4.14). }
-function elements(tc: ref TC, t0: Type, n: Integer, e: Expr): Elements
-    var bad := Elements(vars: [])
-    for i := 1 to n do
-        add(var bad.vars, errorT())
+{ The types of the loop variables `names` of `for ... in e`, with `e` of type `t0`
+  (SPEC §4.14). }
+function elements(tc: ref TC, t0: Type, names: List[Ident], e: Expr): Elements
+    let n := length(names)
+    let bad := Elements(vars: for _ in names do errorT())
     var t := t0
     case t0 of
         TypeValueT(v):
@@ -3925,37 +3925,62 @@ function elements(tc: ref TC, t0: Type, n: Integer, e: Expr): Elements
                 t := asValue(tc, t0, e)
     if hasError(t) then
         return bad
-    if isMap(tc.env, t) then
-        let args := argsOf(t)
-        return Elements(vars: if n = 2 then args else [args[0]])
+    if n = 1 and isMap(tc.env, t) then
+        return Elements(vars: [argsOf(t)[0]])
     var item := oneElement(tc, t)
-    if n = 2 then
+    if n > 1 then
         if madeItem(tc, t, routine: "entries") is Some(x) then
             item := Some(x)
-    if item.isNone() then
-        var why := "it isn't a List, Array, Set, Map, String, enum, or iterator, and no 'iter' function takes it"
-        if ambiguity(tc) then
-            why := tc.why
-        fail(tc, exprSpan(e), "E0350", "can't iterate over {show(t)}: {why}")
+    if item is Some(x) then
+        if n = 1 or hasError(x.item) then
+            return Elements(vars: if n = 1 then [x.item] else bad.vars, error: x.error)
+        if itemFields(tc, t, x.item, names, e) is Some(types) then
+            return Elements(vars: types, error: x.error)
         return bad
-    if n = 2 then
-        if entryParts(tc.env, item.get().item) is Some(kv) then
-            return Elements(vars: kv, error: item.get().error)
+    var why := "it isn't a List, Array, Set, Map, String, enum, or iterator, and no 'iter' function takes it"
+    if ambiguity(tc) then
+        why := tc.why
+    fail(tc, exprSpan(e), "E0350", "can't iterate over {show(t)}: {why}")
+    return bad
+
+{ The types of the fields of `item`, a record that the loop over `e`, of type `t`, gives,
+  which the variables `names` are bound to in order; None, with an error, if they can't
+  be. }
+function itemFields(tc: ref TC, t, item: Type, names: List[Ident], e: Expr): Option[List[Type]]
+    let n := length(names)
+    if kindOf(tc.env, item) <> "record" then
         fail(
             tc,
             exprSpan(e),
             "E0350",
-            "two loop variables ('for k, v in x') need Entry[K, V] items, from 'entries(x)' or x's iterator, and {show(t)} gives {show(item.get().item)}",
+            "{n} loop variables take the fields of a record, and {show(t)} gives {show(item)}",
         )
-        return bad
-    return Elements(vars: [item.get().item], error: item.get().error)
+        return None
+    let owner := namedSym(item).get()
+    let info := decl(tc.env, owner)
+    let count := length(info.fields)
+    if count <> n then
+        var shown: List[String] := []
+        for f in info.fields do
+            add(var shown, f.name)
+        let which := if count = 0 then "" else " ({join(shown, separator: ", ")})"
+        fail(
+            tc,
+            join(names[0].span, b: names[n - 1].span),
+            "E0350",
+            "{n} loop variables, but {show(item)} has {count} field{if count = 1 then "" else "s"}{which}; give each field a variable, or '_'",
+        )
+        return None
+    for i := 0 to n - 1 do
+        if names[i].name <> "_" then
+            ownField(tc, info.fields[i], owner, names[i].span)
+    let s := zipSubst(info.params, argsOf(item))
+    return Some(for f in info.fields do subst(f.ty, s))
 
-{ The key and value types of `t` if it is System's `Entry[K, V]`, which two loop
-  variables take apart. }
-export function entryParts(env: ref Env, t: Type): Option[List[Type]]
-    if namedSym(t) is Some(s) and sys(env, "Entry") is Some(entry) and s = entry then
-        return Some(argsOf(t))
-    return None
+{ E0321 if `f`, a field of record `owner` used at `span`, is private to another unit. }
+procedure ownField(tc: ref TC, f: FieldInfo, owner: ref Symbol, span: Span)
+    if not f.exported and owner.unitName <> tc.home.name then
+        fail(tc, span, "E0321", "field '{f.name}' of {owner.name} is private to unit {owner.unitName}")
 
 { What one loop variable over `t` gets: a list's or array's element, a string's
   characters, or what `t`'s iterator, or the one an `iter` function makes of it, gives. }
@@ -5173,13 +5198,7 @@ function field(tc: ref TC, t: Type, ident: Ident): Type
     if findField(tc, t, ident.name) is Some(x) then
         let ff := x
         if ff.owner is Some(o) then
-            if not ff.f.exported and o.unitName <> tc.home.name then
-                fail(
-                    tc,
-                    ident.span,
-                    "E0321",
-                    "field '{ff.f.name}' of {o.name} is private to unit {o.unitName}",
-                )
+            ownField(tc, ff.f, o, ident.span)
         if ff.f.sym is Some(fs) then
             add(tc.env.index, tc.file, ident.span, [fs])
         return subst(ff.f.ty, ff.s)

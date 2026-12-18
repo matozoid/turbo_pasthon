@@ -1110,22 +1110,6 @@ Decided with the user, 2026-12-17, point by point:
   `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
   `test` and routine bodies keep theirs below. E0049 shrinks to those.
 
-### #242 Two loop variables only for map entries
-
-language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
-
-`for k, v in` takes only `Entry[K, V]`; `for i, x in enumerate(iter(xs))` and `for a, b in
-zip(...)` are E0350, so `zip` has 0 uses, `enumerate` 1, `sum` 1, and `Indexed`, `ZipIter`
-and `EnumerateIter` sit in System's namespace for nothing. Meanwhile 581 loops are
-`for i := 0 to length(xs) - 1`, 476 of them using `xs[i]`. Either one rule (two loop
-variables bind the two fields of a two-field item record), or remove the adapters.
-
-Decided with the user, 2026-12-17: any number of loop variables. One binds the whole
-item, as now; two or more bind the item record's fields in declaration order, their
-count exactly the fields' (`_` skips one), so `Entry[K, V]` is the two-field case and
-`enumerate` and `zip` work. Reordering two fields of one type swaps the variables: the
-cost of binding by order, accepted.
-
 ### #243 `if` without `else` as an `Option`
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
@@ -1473,7 +1457,37 @@ Left as they are, as §2.5 or the decisions of #236 point two ways or don't say:
   `toCString` beside it goes the other way. By the rule it would be `ofCBytes` too, which
   `fromCBytes` has (giving a `String`).
 
+### #283 A loop over `enumerate` or `zip` takes 15 to 30 times an index loop
+
+performance · reported 2026-12-18, by me, measuring #242
+
+`for i, x in enumerate(iter(xs)) do` reads better than `for i := 0 to length(xs) - 1 do`
+with `xs[i]`, and #242 made it possible, but it is much slower. In a release build, adding
+up `i * x` over 100,000 integers (ns an item): index loop 2.6, `enumerate` 43; with a list
+of strings 5 to 8 and 45; `xs[i] * ys[i]` 3, with `zip` 94. `for x in xs` with `inc(var i)` is
+3.4. Each item is put in a record, which the loop takes apart at once, and in an `Option`.
+Until this is better the loops that use `xs[i]` should stay. Two ways: the loop over these
+two adapters on a `List` compiled directly, as a loop over a `List` is, or records that
+don't leave the loop kept off the heap, which helps every iterator.
+
 ## Closed
+
+### #242 Two loop variables only for map entries
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`for k, v in` takes only `Entry[K, V]`; `for i, x in enumerate(iter(xs))` and `for a, b in
+zip(...)` are E0350, so `zip` has 0 uses, `enumerate` 1, `sum` 1, and `Indexed`, `ZipIter`
+and `EnumerateIter` sit in System's namespace for nothing. Meanwhile 581 loops are
+`for i := 0 to length(xs) - 1`, 476 of them using `xs[i]`. Either one rule (two loop
+variables bind the two fields of a two-field item record), or remove the adapters.
+
+Decided with the user, 2026-12-17: any number of loop variables. One binds the whole
+item, as now; two or more bind the item record's fields in declaration order, their
+count exactly the fields' (`_` skips one), so `Entry[K, V]` is the two-field case and
+`enumerate` and `zip` work. Reordering two fields of one type swaps the variables: the
+cost of binding by order, accepted.
+Done 2026-12-18: two or more loop variables bind the fields of the item record in order (SPEC §4.14), in `for`, `try for` and every clause of a `for` expression, over C records too; a wrong number is E0350 with the field names, and a field private to another unit E0321, unless `_` skips it. Cases build.loop-fields and check.loop-fields. `enumerate` and `zip` are much slower than an index loop: #283.
 
 ### #280 `try case` with an arm that only gives `Ok(...)`
 

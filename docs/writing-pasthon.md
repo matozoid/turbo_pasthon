@@ -168,6 +168,9 @@ reference; `pst query explain CODE` explains an error code.
 - Change them through `var`: `add(var xs, x)`, `remove(var m, key)`, `xs[0] := 5`.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a
   `String`.
+- With the position: `for i, x in enumerate(iter(xs)) do`; two lists side by side:
+  `for a, b in zip(iter(xs), b: iter(ys)) do`; a map: `for k, v in m do`. Two or more loop
+  variables are the fields of the item record, in order and all of them (`_` skips one).
 - `first(xs)` and `last(xs)` give an `Option`; `keys(m)`, `values(m)` and `toList(s)` a
   `List`. A routine over an iterator takes `iter(xs)`, not `xs`: `count(iter(xs))`,
   `any(iter(xs), x => x > 0)`.

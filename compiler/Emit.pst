@@ -2643,20 +2643,20 @@ function siteOf(g: ref Em, t: Type): String
   else `iter(e)`, then `next` until it returns `None`. The `next` of one that can fail
   returns `Ok(None)` at the end, and its `Err` is returned (`try for`) or ends the `for`
   expression. `iter` and `next` are found where the iterable's type became concrete, as
-  bound members are. `for k, v in m` iterates `entries(m)`, binding the two fields of each
-  entry. }
+  bound members are. Two or more loop variables bind the fields of the items, which
+  `entries(e)` gives if there is one. }
 procedure forIterator(g: ref Em, s: ForIn, t: Type)
     let a := g.a
     let site := siteOf(g, rawType(g, exprId(s.iterable)))
     let chk := g.env.checkers[site]
     var itT := t
     var make := ""
-    let pair := length(s.vars) = 2
+    let apart := length(s.vars) > 1
     { One loop variable takes the items of `t`'s iterator, or of the one `iter` makes of
-      it; two take apart the Entry items of the one `entries` makes, or else those. }
+      it; more take apart the items of the one `entries` makes, or else those. }
     var item: Option[LoopItem] := None
     var tries := ["direct", "iter"]
-    if pair then
+    if apart then
         tries := ["entries", "direct", "iter"]
     for name in tries do
         if item.isSome() then
@@ -2715,20 +2715,16 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     for i := length(vs) - 1 downto 0 do
         if head(vs[i]) = noneHead then
             none := i
-    if pair and entryParts(g.env, item.get().item).isNone() then
-        unsupported(g, exprSpan(s.iterable), "a loop over {show(t)}")
-        return
-    var bound: List[Bound] := [Bound(name: s.vars[0], offset: 0, ty: item.get().item)]
-    if pair then
+    let itemT := item.get().item
+    let inC := apart and isCRecord(g, itemT)
+    var bound: List[Bound] := [Bound(name: s.vars[0], offset: 0, ty: itemT)]
+    if apart then  { two fields or more, so not `transparent` }
         bound := []
-        let fs := fields(g, item.get().item)
-        var i := 0
-        while i < length(s.vars) and i < length(fs) do
-            var off := Fields + 8 * i
-            if transparent(g, item.get().item) then
-                off := 0
-            add(var bound, Bound(name: s.vars[i], offset: off, ty: fs[i].ty))
-            i := i + 1
+        let fs := fields(g, itemT)
+        for i := 0 to length(s.vars) - 1 do
+            if s.vars[i].name <> "_" then
+                let off := if inC then cOffset(g, itemT, fs[i].name, s.span) else 8 * i
+                add(var bound, Bound(name: s.vars[i], offset: Fields + off, ty: fs[i].ty))
     let depth := length(g.f.scopes)
     add(var g.f.scopes, [])
     expr(g, s.iterable)
@@ -2787,6 +2783,21 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     mov(a, Rcx, Rax)
     for i := 0 to length(bound) - 1 do
         let b := bound[i]
+        if inC then
+            load(a, Rax, Rsp, disp: 0)
+            unwrap(g, option, vs[1 - none], span: s.span)
+            onlyField(g, vs[1 - none])
+            addImm(a, Rax, value: b.offset)
+            loadC(g, b.ty, s.span)
+            if g.bad then
+                return
+            if managed(g, b.ty) then  { a copy of its own }
+                push(a, Rax)
+                load(a, Rdi, Rbp, disp: slots[i])
+                release(g, Rdi)
+                pop(a, Rax)
+            store(a, Rbp, disp: slots[i], src: Rax)
+            continue
         if b.offset <> 0 then
             load(a, Rax, Rcx, disp: b.offset)
         else
