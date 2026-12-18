@@ -5971,238 +5971,355 @@ has to wait, this is the order in which they matter:
 
 ## 16. Grammar (EBNF sketch)
 
-`NEWLINE`, `INDENT`, `DEDENT` come from the lexer. `block = NEWLINE INDENT stmt+ DEDENT`.
-`DISCARD` is `_` (§7.9). `FIELD` is an `IDENT` or a keyword (§2.6).
+The grammar says which text is a Pasthon file: every form that the chapters before this one
+explain, in one place. What a form means, and what must hold besides, is in those chapters. A
+file that breaks the grammar is a syntax error (§16.1). The other tables here list the errors
+that are found later, so together with §2.9 and §12 they hold every code.
+
+Each rule gives a name to a piece of text. This one says that a `while` statement is the word
+`while`, an expression, the word `do` and a body:
 
 ```ebnf
-file        = {directive [NEWLINE]} header [uses] { topDecl | stmt } ;   (* stmt: program only *)
-header      = ("program" | "unit") IDENT NEWLINE ;
-directive  = IDENT ["::" IDENT] [args] ;       (* before a declaration, §5.3 *)
-annotDecl   = ["export"] "directive" ["[" IDENT { "," IDENT } "]"] IDENT
-              ["(" [param { "," param }] ")"] NEWLINE ;
-uses        = "uses" (usedUnits | "(" usedUnits [","] ")") NEWLINE ;   (* §3.2 *)
-usedUnits   = usedUnit { "," usedUnit } ;
-usedUnit    = IDENT ["from" (STRING | IDENT "::" IDENT)] ;   (* §3.5 *)
-topDecl     = typeSect | constSect | annotDecl | { directive } (routine | testBlk) | externBlk ;
-
-typeSect    = "type" NEWLINE INDENT { typeDecl } DEDENT ;
-typeDecl    = { directive } ["export"] IDENT [typeParams] "=" typeBody ;
-typeBody    = typeExpr NEWLINE
-            | "(" {directive} IDENT { "," {directive} IDENT } ")" NEWLINE   (* enum *)
-            | "enum" NEWLINE INDENT field { field } DEDENT                 (* enum with fields, §4.3 *)
-              "of" NEWLINE INDENT enumMember { enumMember } DEDENT
-            | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE           (* union *)
-            | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE   (* union *)
-            | (["const"] "record" | "wrapper") NEWLINE [INDENT { field } DEDENT]
-            | "trait" NEWLINE INDENT { field | signature NEWLINE } DEDENT ;
-field       = { directive } ["export"] FIELD ":" typeExpr [":=" constExpr] NEWLINE ;  (* no export in traits *)
-enumMember  = { directive } IDENT ["(" [arg { "," arg }] ")"] NEWLINE ;   (* arg: [FIELD ":"] constExpr *)
-typeExpr    = [IDENT "::"] IDENT [typeArgs] | "This" | "ref" typeExpr
-            | ("function" | "procedure") "(" [typeExpr {"," typeExpr}] ")" [":" typeExpr] ;
-typeParams  = "[" typeParam { "," typeParam } "]" ;
-typeParam   = IDENT [":" bound { "+" bound }] ;
-bound       = IDENT [typeArgs] ;
-typeArgs    = "[" (typeExpr | constExpr) { "," (typeExpr | constExpr) } "]" ;
-
-constSect   = "const" NEWLINE INDENT { constDecl } DEDENT ;
-constDecl   = { directive } ["export"] IDENT ("=" expr | ":" typeExpr) NEWLINE ;  (* a type with embed only, §5.1 *)
-
-routine     = ["export"] ["unsafe"] signature routineBody ;
-signature   = ("function" | "procedure") IDENT [typeParams]
-              "(" [param { "," param }] ")" [":" typeExpr] ;
-param       = { directive } ["var" | "const"] ( "this" [":" typeExpr] | IDENT { "," IDENT } ":" typeExpr [":=" expr] )
-            | "..." ;   (* this: without a type in a trait, with one in a routine, first *)
-routineBody = NEWLINE INDENT { "requires" expr NEWLINE } stmt { stmt } DEDENT ;
-
-externBlk   = "external" (STRING | "[" STRING ":" STRING { "," STRING ":" STRING } "]")
-              NEWLINE INDENT { externDecl NEWLINE | externTypes } DEDENT ;
-externTypes = "type" NEWLINE INDENT { typeDecl | providedDecl } DEDENT ;
-providedDecl = { directive } ["export"] IDENT [typeParams] NEWLINE ;  (* external "pst" only (§3.6) *)
-externDecl  = { directive } ["export"] signature ;
-testBlk     = "test" STRING block ;
-
-stmt        = varDecl | assign | callStmt | ifStmt | whileStmt | repeatStmt
-            | forStmt | caseStmt | deferStmt | "break" NEWLINE | "continue" NEWLINE | "pass" NEWLINE
-            | "return" (rhs | NEWLINE) | DISCARD ":=" rhs
-            | "assert" expr ["," expr] NEWLINE ;
-varDecl     = ("var" | "let") IDENT [":" typeExpr] ":=" rhs ;
-assign      = lvalue ":=" rhs ;               (* lvalue: name, field, index, deref(r) *)
-callStmt    = ["try"] call NEWLINE ;
-ifStmt      = "if" expr "then" body { "else" "if" expr "then" body } ["else" body] ;
-body        = bodyStmt | block ;   (* bodyStmt: a call, an assignment, return, break or continue *)
 whileStmt   = "while" expr "do" body ;
-repeatStmt  = "repeat" block "until" expr NEWLINE ;
-forStmt     = "for" IDENT ":=" expr ("to" | "downto") expr "do" body
-            | ["try"] "for" (IDENT | DISCARD) { "," (IDENT | DISCARD) } "in" expr "do" body ;
-caseStmt    = "case" expr "of" NEWLINE INDENT { caseArm } DEDENT ;
-caseArm     = (label { "," label } | "else") ":" (simpleStmt | block) ;
-label       = constExpr [".." constExpr] | [IDENT "::"] IDENT ["(" (IDENT | DISCARD) ")"] ;   (* §7.6 *)
-deferStmt   = "defer" (simpleStmt | block) ;
-
-expr        = lambda | ifExpr | ["try"] forExpr | orExpr ;     (* orExpr: precedence levels of §9.1 *)
-lambda      = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" expr ;
-lambdaParam = IDENT | DISCARD ;
-ifExpr      = "if" expr "then" branch { "else" "if" expr "then" branch } ["else" branch] ;
-branch      = expr | "return" [expr] | "continue" | "break" ;   (* the last three only in a rhs, §9.3 *)
-forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr without "else" leaves items out, §9.4 *)
-forClause   = "for" IDENT ":=" expr ("to" | "downto") expr
-            | "for" (IDENT | DISCARD) { "," (IDENT | DISCARD) } "in" expr ;
-isTest      = addExpr "is" ([IDENT "::"] IDENT "(" (IDENT | DISCARD) ")" | [IDENT "::"] IDENT { "." IDENT }) ;  (* level 4 *)
-caseExpr    = "case" expr "of" NEWLINE INDENT { exprArm } DEDENT ;
-exprArm     = (label { "," label } | "else") ":" (expr NEWLINE | "return" (rhs | NEWLINE) | "continue" NEWLINE | "break" NEWLINE) ;
-rhs         = ["try"] caseExpr | "try" ifExpr NEWLINE | rhsLambda | expr NEWLINE ;  (* right side of := / var / let, and return operand *)
-rhsLambda   = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" (caseExpr | rhsLambda) ;
 ```
 
-The parser can't tell `name[...]` (index) from `name[...]` (explicit instantiation)
-syntactically. It produces one `Index` node, resolved in the check pass.
+| Written | Means |
+|---|---|
+| `"while"` | this text, as it is |
+| `expr` | what the rule of that name says |
+| `a b` | `a`, then `b` |
+| `a \| b` | `a` or `b` |
+| `[ a ]` | `a`, or nothing |
+| `{ a }` | `a` any number of times, also none |
+| `( a )` | a group |
+| `(* §5.3 *)` | a remark: where the form is explained |
 
-The codes are in groups, each a table below, and in order within it.
+The names in capitals come from the lexer:
+
+| Name | Is |
+|---|---|
+| `NEWLINE` | the end of a line, outside brackets (§2.2) |
+| `INDENT`, `DEDENT` | the start of deeper lines, and their end (§2.2) |
+| `IDENT` | a name (§2.5) |
+| `FIELD` | a name or a keyword, where a field is meant (§2.6) |
+| `DISCARD` | `_` (§7.9) |
+| `INTEGER`, `REAL`, `CHAR`, `STRING` | a literal (§2.7) |
+
+**Files and declarations** (§3, §5):
+
+```ebnf
+file         = { directive [NEWLINE] } ("program" | "unit") IDENT NEWLINE
+               [uses] { topDecl | stmt } ;                  (* stmt: in a program only, §3.3 *)
+uses         = "uses" (usedUnit { "," usedUnit } | "(" usedUnit { "," usedUnit } ")") NEWLINE ;
+usedUnit     = IDENT ["from" (STRING | IDENT "::" IDENT)] ;                          (* §3.5 *)
+topDecl      = typeSection | constSection | directiveDecl | externBlock
+             | { directive [NEWLINE] } (routine | testBlock) ;
+
+directive    = [IDENT "::"] IDENT [args] ;                (* in front of what it is on, §5.3 *)
+directiveDecl = ["export"] "directive" ["[" kind { "," kind } "]"] IDENT
+               ["(" [params] ")"] NEWLINE ;
+kind         = IDENT | "unit" | "type" | "test" ;
+
+constSection = "const" NEWLINE INDENT constDecl { constDecl } DEDENT ;
+constDecl    = { directive [NEWLINE] } ["export"] IDENT
+               ("=" expr | ":" typeExpr) NEWLINE ;         (* a type alone: with embed, §5.1 *)
+
+testBlock    = "test" STRING block ;                                                  (* §13 *)
+externBlock  = "external" library NEWLINE INDENT externItem { externItem } DEDENT ; (* §10.1 *)
+library      = STRING | "[" STRING ":" STRING { "," STRING ":" STRING } "]" ;
+externItem   = { directive [NEWLINE] } ["export"] signature NEWLINE
+             | "type" NEWLINE INDENT externType { externType } DEDENT ;
+externType   = typeDecl                                                 (* a C record, §10.5 *)
+             | { directive [NEWLINE] } ["export"] IDENT [typeParams] NEWLINE ;       (* §3.6 *)
+```
+
+**Types** (§4):
+
+```ebnf
+typeSection  = "type" NEWLINE INDENT typeDecl { typeDecl } DEDENT ;
+typeDecl     = { directive [NEWLINE] } ["export"] IDENT [typeParams] "=" typeBody ;
+typeBody     = typeExpr NEWLINE                                               (* alias, §4.2 *)
+             | "(" enumName { "," enumName } ")" NEWLINE                       (* enum, §4.3 *)
+             | "enum" NEWLINE fields "of" NEWLINE INDENT enumMember { enumMember } DEDENT
+             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE                 (* union, §4.7 *)
+             | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE
+             | (["const"] "record" | "wrapper") NEWLINE [fields]              (* §4.4, §11.1 *)
+             | "trait" NEWLINE [INDENT traitMember { traitMember } DEDENT] ;        (* §4.10 *)
+enumName     = { directive } IDENT ;
+enumMember   = { directive [NEWLINE] } IDENT [args] NEWLINE ;
+fields       = INDENT field { field } DEDENT ;
+field        = { directive [NEWLINE] } ["export"] FIELD ":" typeExpr [":=" expr] NEWLINE ;
+traitMember  = field | { directive [NEWLINE] } signature NEWLINE ;
+
+typeExpr     = [IDENT "::"] IDENT ["[" typeArg { "," typeArg } "]"]
+             | "This"                                                     (* in a trait only *)
+             | "ref" typeExpr                                                        (* §4.9 *)
+             | "function" "(" [typeExpr { "," typeExpr }] ")" ":" typeExpr          (* §4.11 *)
+             | "procedure" "(" [typeExpr { "," typeExpr }] ")" ;
+typeArg      = typeExpr | expr ;                     (* an expr for a constant number, §4.12 *)
+typeParams   = "[" typeParam { "," typeParam } "]" ;                                   (* §8 *)
+typeParam    = IDENT [":" typeExpr { "+" typeExpr }] ;
+```
+
+**Routines** (§6):
+
+```ebnf
+routine      = ["export"] ["unsafe"] signature NEWLINE
+               INDENT { "requires" expr NEWLINE } stmt { stmt } DEDENT ;
+signature    = "function" IDENT [typeParams] "(" [params] ")" ":" typeExpr
+             | "procedure" IDENT [typeParams] "(" [params] ")" ;
+params       = param { "," param } ;
+param        = { directive } ["var"] "this" [":" typeExpr]                    (* first; §6.6 *)
+             | { directive } ["var" | "const"] IDENT { "," IDENT } ":" typeExpr [":=" expr]
+             | "..." ;                                                              (* §10.1 *)
+```
+
+**Statements** (§7):
+
+```ebnf
+block        = NEWLINE INDENT stmt { stmt } DEDENT ;
+stmt         = simpleStmt | varDecl | ifStmt | whileStmt | repeatStmt | forStmt | caseStmt
+             | "defer" oneOrBlock | "pass" NEWLINE | "assert" expr ["," expr] NEWLINE ;
+simpleStmt   = ["try"] call NEWLINE
+             | place ":=" rhs
+             | DISCARD ":=" rhs
+             | "return" (rhs | NEWLINE)
+             | "break" NEWLINE | "continue" NEWLINE ;
+varDecl      = ("var" | "let") IDENT [":" typeExpr] ":=" rhs ;
+body         = simpleStmt | block ;                         (* after then, else and do, §7.2 *)
+oneOrBlock   = stmt | block ;
+
+ifStmt       = "if" expr "then" body { "else" "if" expr "then" body } ["else" body] ;
+whileStmt    = "while" expr "do" body ;
+repeatStmt   = "repeat" block "until" expr NEWLINE ;
+forStmt      = ["try"] forHead "do" body ;                                  (* try for, §7.5 *)
+forHead      = "for" IDENT ":=" expr ("to" | "downto") expr
+             | "for" loopName { "," loopName } "in" expr ;
+caseStmt     = "case" expr "of" NEWLINE INDENT caseArm { caseArm } DEDENT ;
+caseArm      = labels ":" oneOrBlock ;
+labels       = label { "," label } | "else" ;
+label        = expr [".." expr] | variant ;                                          (* §7.6 *)
+variant      = [IDENT "::"] IDENT "(" loopName ")" ;
+loopName     = IDENT | DISCARD ;
+```
+
+**Expressions** (§9). Of the operators, the rule that comes first binds least (§9.1):
+
+```ebnf
+expr         = lambda | ifExpr | ["try"] forExpr | orExpr ;
+orExpr       = xorExpr { "or" xorExpr } ;
+xorExpr      = andExpr { "xor" andExpr } ;
+andExpr      = notExpr { "and" notExpr } ;
+notExpr      = "not" notExpr | comparison ;
+comparison   = sum [("=" | "<>" | "<" | "<=" | ">" | ">=" | "in") sum | "is" (variant | sum)] ;
+sum          = product { ("+" | "-") product } ;
+product      = unary { ("*" | "/" | "div" | "mod" | "shl" | "shr") unary } ;
+unary        = ("-" | "try" | "not") unary | postfix ;
+postfix      = primary { args | index | "." FIELD | "::" IDENT } ;
+index        = "[" typeArg { "," typeArg } "]" ;               (* a[i], or types: f[Integer] *)
+args         = "(" [arg { "," arg }] ")" ;
+arg          = [FIELD ":"] ["var"] expr ;                                      (* §6.3, §6.4 *)
+call         = postfix ;                                          (* one that ends with args *)
+place        = postfix ;            (* a name, or it ends with a field, an index or deref(r) *)
+primary      = INTEGER | REAL | CHAR | STRING | "true" | "false"
+             | IDENT | "this" | "deref" "(" expr ")" | "(" expr ")" | list | map ;
+list         = "[" [item { "," item }] "]" ;
+item         = expr [".." expr] ;                              (* a range: in a BitSet, §4.5 *)
+map          = "[" ":" "]" | "[" expr ":" expr { "," expr ":" expr } "]" ;
+
+lambda       = lambdaHead expr ;                                                    (* §4.11 *)
+lambdaHead   = (loopName | "(" [loopName { "," loopName }] ")") "=>" ;
+ifExpr       = "if" expr "then" branch { "else" "if" expr "then" branch } ["else" branch] ;
+branch       = expr | "return" [expr] | "continue" | "break" ;    (* leaving: in a rhs, §9.3 *)
+forExpr      = forHead { forHead } "do" expr ;                                       (* §9.4 *)
+```
+
+**Right sides.** After `:=` and `return` more is possible than elsewhere, because the line can
+end in a block there:
+
+```ebnf
+rhs          = expr NEWLINE
+             | ["try"] caseExpr | "try" ifExpr NEWLINE                               (* §9.2 *)
+             | lambdaHead { lambdaHead } caseExpr ;                                 (* §4.11 *)
+caseExpr     = "case" expr "of" NEWLINE INDENT exprArm { exprArm } DEDENT ;
+exprArm      = labels ":" (expr NEWLINE | "return" (rhs | NEWLINE)
+             | "continue" NEWLINE | "break" NEWLINE) ;
+```
+
+**Details**
+
+What the rules leave out:
+
+- In brackets line ends and indentation don't count (§2.2), and a comma may follow the last
+  item, as the formatter writes it (§15.3). Not after the last kind of a `directiveDecl` or
+  the last variant of a union.
+- A placeholder in a `STRING` holds `expr [":" expr [":" expr]]` (§2.8). The strings after
+  `test`, `external` and `from` have none.
+- The directives of a routine or test at the top level of a program stand on its own line
+  (`E0815`, §5.3). Those on an `enumName` or a `param` have no line ends to mind, as they are
+  in brackets.
+- After an `is` without a name in parentheses comes the name of a variant, `None` or
+  `Xml::Nothing`. The parser takes any `sum` there, and the checker says what is wrong with
+  another (`E0603`).
+- An `ifExpr` or `forExpr` is an operand only in parentheses (`E0803`), and a `caseExpr` is
+  nowhere but in a `rhs` (`E0804`).
+
+What the parser can't know:
+
+- `name[...]` can be an index or type arguments. Both are one node in the tree, and the checker
+  decides by what `name` is.
+- In front of a declaration a lowerCamel name is a directive; that needs no lookup (§5.3).
+
+**The codes** stand below in groups, by what is wrong, and in order within each. A code starts
+with `E` for an error and `W` for a warning; those with `P` are panics, in §12. Each line says
+what the mistake is, in some cases what the fix does, and where the rule is. `pst query explain
+CODE` gives the same line.
 
 ### 16.1 Syntax errors
 
 | Code | Meaning |
 |---|---|
-| `E0040` | syntax error: expected X, found Y |
-| `E0041` | unexpected indentation |
-| `E0042` | expected an indented block; bodies can't be empty |
-| `E0043` | chained comparison (`a < b < c`) |
-| `E0044` | `uses` not directly after the header, or repeated |
-| `E0045` | missing or repeated `program` / `unit` header |
-| `E0046` | invalid assignment target |
-| `E0047` | expression is not a statement (fix for `x = 1`: `:=`) |
-| `E0048` | declaration not allowed here (types, routines, externs, tests are top level only) |
-| `E0049` | body on the line of its `then`, `else` or `do` that isn't one call, assignment, `return`, `break` or `continue`, or on the line of `repeat` or `test`: start a block on the next line (§7.2) |
-| `E0050` | `pst fmt` would turn a file that parses into one that doesn't, so it leaves it alone: a bug of the formatter (§15.3) |
-| `E0051` | `operator` before `function` or `procedure`, which once marked an operator routine: a routine is one by its name and the record it takes (fix: remove the word; §4.4) |
-| `E0052` | `this` as a parameter that isn't the first or has no type; in a trait, one with a type (§6.6) |
+| `E0040` | something else stands here than the grammar allows; the message says what was expected (§16) |
+| `E0041` | a line is indented deeper, but the line before starts no block (§2.2) |
+| `E0042` | an indented block is missing; one with nothing to do has a `pass` (§7.7) |
+| `E0043` | comparisons in a chain, `a < b < c`: write `a < b and b < c` (§9.1) |
+| `E0044` | `uses` somewhere else than directly after the header, or a second one (§3.2) |
+| `E0045` | the header `program Name` or `unit Name` is missing, or there are two (§3.1) |
+| `E0046` | the left side of `:=` can't be assigned: it is no variable, field, element or `deref(r)` (§7.1) |
+| `E0047` | an expression stands where a statement should; only a call or an assignment can (§7); fix for `x = 1`: `x := 1` |
+| `E0048` | a declaration inside a routine or a block: types, routines, `external` blocks and tests are at the top level (§3.2) |
+| `E0049` | a body on the line of its `then`, `else` or `do` that is more than one simple statement, or any body on the line of `repeat` or `test`: start a block on the next line (§7.2) |
+| `E0050` | `pst fmt` would make a file that no longer parses, so it leaves the file alone: a bug in the formatter (§15.3) |
+| `E0051` | the word `operator` before a routine: its name and its record already make it an operator routine (§4.4); fix: take the word out |
+| `E0052` | a parameter `this` that isn't the first or has no type, or one in a trait that has a type (§6.6) |
 | `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
-| `E0054` | `export` where nothing can be exported by itself: before a `type` or `const` section instead of on its declarations, or on a trait's member, which is exported with the trait |
+| `E0054` | `export` before a `type` or `const` section instead of on its declarations, or on a member of a trait, which is exported with the trait (§3.5) |
 
-The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0803`, `E0804`,
-`E0805`, `E0822`, `E0823` and `E0903` where they are purely syntactic.
+**Details**
 
-Recovery: an error skips the rest of its line and any block indented under it, leaving an
-error node, so one mistake gives one diagnostic. Syntax errors on a logical line that
-already has a lexical error are not reported.
+- The parser also finds some errors of the tables below: `E0101`, `E0104`, `E0201`, `E0202`,
+  `E0803`, `E0804`, `E0805`, `E0822`, `E0823` and `E0903`.
+- After an error the rest of the line is skipped, with any block indented under it. So one
+  mistake gives one error.
+- A line with a lexical error (§2.9) gets no syntax error on top.
 
 ### 16.2 Name errors
 
 | Code | Meaning |
 |---|---|
-| `E0020` | wrong casing for the kind of name (fix: rename the definition and its uses) |
-| `E0100` | unknown name or unit, or no such member in a unit or enum (fix: similar visible names, or the unit that has the name) |
-| `E0101` | top-level statement in a `unit` (move it into a routine) |
-| `E0102` | unit not found |
-| `E0103` | top-level variable of the program used inside a routine or `const` |
-| `E0104` | a discard `_` read as a value |
-| `E0105` | `program` / `unit` name doesn't match the file name (fix: rename) |
-| `E0106` | `external "pst"` outside the standard units (§3.6) |
-| `E0107` | cyclic `uses` |
-| `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list |
-| `E0109` | name not exported by its unit |
-| `E0110` | unqualified name or directive ambiguous between used units, or a label that two variants of the matched union have (fix: qualify; §7.6) |
-| `E0111` | `This` outside a trait |
-| `E0112` | `uses X from U::C`: `U::C` isn't an exported string constant of a unit in the same clause (§3.5) |
-| `E0113` | a directive declared with the name of one of System's, the compiler's directives (`deprecated`, `linkStatic`, `runPath`, `generated`, `embed`; §5.3) |
-| `E0114` | `uses X` where the directory of the file has `X.pst` or a platform file of `X` and the standard units have `X` too: the standard unit hides that file (fix: rename the unit and its file; §3.5) |
-| `E0115` | a platform file `X.T.pst` of a `program`, or for a `T` that isn't a target (§3.5) |
-| `E0116` | `uses X` where `X` is a program, not a unit |
-| `E0117` | `uses X` where `X` has no file for the target, only platform files `X.T.pst` of other targets (§3.5) |
-| `E0118` | a type or trait without a definition in an `external` block that isn't the compiler's (`"pst"`), or with other type parameters than the compiler gives the type (§3.6) |
-| `E0119` | an `external` block's map of libraries with a key that isn't a target, a target twice, `"pst"` as a library, or no entry (§10.1) |
-| `E0120` | `uses X from "URL"`: not the URL of a repository followed by a tag or commit (§3.5) |
-| `E0121` | `uses X from "URL"`: the repository can't be fetched (§3.5) |
-| `E0122` | `uses X from "directory"`: the directory doesn't exist (§3.5) |
-| `E0123` | `uses X from ...` where `X` is already loaded from elsewhere (fix: the program chooses one; §3.5) |
-| `E0124` | a unit named twice in a `uses` clause |
-| `E0125` | a unit or program named `System` without the types the compiler reads in the standard unit of that name (fix: another name; §3.6) |
-| `E0126` | `::` after something else than a unit: the members of a type or a value follow a dot (fix: write it; §3.5) |
-| `E0127` | a dot between a unit and its name, `Net.Address`: that is `Net::Address` (with a fix; §3.5) |
-| `E0201` | variable declared without a value (`let x := value`) |
-| `E0202` | `const` inside a routine (use `let`) |
-| `E0205` | variable declared again in the same routine |
-| `E0206` | variable never used (fix: discard with `_`); warning `W0206` under `pst run`, `pst test` and in the language server (§5.2) |
+| `E0020` | a name starts with the wrong case for what it names: types have a capital, routines and variables don't (§2.5); fix: rename it everywhere |
+| `E0100` | nothing has this name here, or the unit or enum has no such member (§3.5); fix: a name that looks like it, or the unit that has it |
+| `E0101` | a statement at the top level of a unit: move it into a routine (§3.3) |
+| `E0102` | there is no such unit (§3.5) |
+| `E0103` | a variable of the program's body used in a routine or a constant: pass it as an argument (§3.3) |
+| `E0104` | `_` is read, but it holds nothing (§7.9) |
+| `E0105` | the name after `program` or `unit` isn't that of the file (§3.1); fix: the name of the file |
+| `E0106` | an `external "pst"` block outside the standard units (§3.6) |
+| `E0107` | units that use each other in a circle (§3.5) |
+| `E0108` | two declarations of one name in a unit, record, trait, enum or list of type parameters (§3.5) |
+| `E0109` | the unit has this name, but doesn't export it (§3.5) |
+| `E0110` | two units in `uses` have this name or directive, or a union two variants of it (§3.5, §7.6); fix: write the unit before it |
+| `E0111` | `This` outside a trait (§4.10) |
+| `E0112` | `uses X from U::C`, where `C` isn't an exported string constant of a unit `U` earlier in the clause (§3.5) |
+| `E0113` | a directive of your own with the name of one of the compiler's, such as `deprecated` (§5.3) |
+| `E0114` | `uses X` takes the standard unit `X`, though there is a file for `X` in the directory of this one, which would never be read (§3.5); fix: rename that unit |
+| `E0115` | a platform file `X.T.pst` of a program, or for a target `T` that doesn't exist (§3.5) |
+| `E0116` | `uses X`, where `X` is a program and not a unit (§3.5) |
+| `E0117` | the unit has files for other targets only, and none for this one (§3.5) |
+| `E0118` | a type or trait without a definition in an `external` block that isn't the compiler's own, or with other type parameters than the compiler gives it (§3.6) |
+| `E0119` | a wrong map of libraries for an `external` block: it is empty, has a target that doesn't exist or is there twice, or `"pst"` as a library (§10.1) |
+| `E0120` | `uses X from "URL"`, where the URL isn't that of a repository with a tag or commit after `@` (§3.5) |
+| `E0121` | the repository of a unit can't be fetched (§3.5) |
+| `E0122` | `uses X from "directory"`, where the directory doesn't exist (§3.5) |
+| `E0123` | two units take `X` from different places (§3.5); fix: the program says which one |
+| `E0124` | a unit named twice in one `uses` (§3.2) |
+| `E0125` | a file `System.pst` of your own, without the types that the compiler reads in `System` (§3.6); fix: another name |
+| `E0126` | `::` after something that isn't a unit: what is in a type or a value follows a dot (§3.5); fix: write the dot |
+| `E0127` | a dot after a unit, `Net.Address` (§3.5); fix: `Net::Address` |
+| `E0201` | a variable without a value: write `let x := value` (§5.2) |
+| `E0202` | `const` inside a routine: use `let` (§5.1) |
+| `E0205` | a variable with the name of another one that is visible here (§5.2) |
+| `E0206` | a variable that is never used (§5.2); fix: drop its value with `_`. While code is being written it is warning `W0206` |
 
 ### 16.3 Type errors
 
 | Code | Meaning |
 |---|---|
-| `E0300` | type mismatch (hints: `Real(...)`, `trunc`, `round`, `Int32(...)`) |
-| `E0301` | type of an empty `[]` / `[:]` unknown (declare the variable's type) |
-| `E0302` | type argument can't be inferred |
-| `E0303` | wrong number of type arguments |
-| `E0304` | not a type |
-| `E0305` | operator not defined for the operand types (`/` is Real only; `div`/`mod` integers only) |
-| `E0306` | not a value: a type, a unit, or a procedure call |
-| `E0307` | calling something that isn't a function |
-| `E0308` | a type called to make a value it has no such call for: `List`, `Map`, `Set` and `BitSet` values are literals (`Map(...)` is written in System only), a union's are its variants, an enum's its members |
-| `E0309` | a record without fields written with parentheses, `None()` (fix: `None`; §4.4) |
-| `E0310` | indexing a string |
-| `E0311` | indexing a type that can't be indexed |
-| `E0312` | a constant or a type alias defined by itself |
-| `E0313` | a variant that a union has twice |
-| `E0314` | an overloaded or generic routine used as a value where nothing says which one is meant |
-| `E0315` | an index that isn't one value: `a[i, j]`, where no `elementAt` takes two, or a type |
-| `E0316` | values that must have one type and are variants of more than one visible union, or of one with a type argument that they don't tell, `[None, None]`: give the type (§4.7) |
-| `E0320` | no such field |
-| `E0321` | field private to its unit |
-| `E0322` | an exported declaration that shows a type its unit doesn't export: a union's variant, a routine's parameter or result (§3.5) |
-| `E0323` | `export` on a field of a record or enum that isn't exported (§3.5) |
-| `E0330` | constructing a record outside its unit that has a private field without a default |
-| `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, a constant, or an enum's field (§4.3) |
-| `E0341` | `var` argument, or what is before the dot of a call that changes it (§6.6), that isn't a mutable place, such as an enum's field (§4.3); fix for a `let`: declare it with `var` |
-| `E0350` | `for ... in` over something not iterable |
-| `E0351` | loop variables that the items have no such fields for: the items are no records, or have another number of fields (§4.14) |
-| `E0420` | trait used as the type of a value |
-| `E0421` | interpolated value isn't `Printable` |
-| `E0422` | decimals in a placeholder (`{x:0:2}`) on a value that isn't a real |
-| `E0423` | zero padding (`{x:02}`) on a value that isn't an integer |
-| `E0501` | function doesn't return on every path |
-| `E0502` | function result, or the value of a `try` statement, ignored (fix: `_ := `), or the `Err` of a loop that can fail (fix: `try for`; §7.5) |
-| `E0503` | `return` without a value in a function, or with one elsewhere |
-| `E0504` | `break` / `continue` outside a loop |
-| `E0505` | `try` on something that can't fail: a value that isn't an Option or a Result, or a loop (§7.5) |
+| `E0300` | a value of another type than is needed here (§4.7, §9.1); for numbers the message names the conversion |
+| `E0301` | an empty `[]` or `[:]` where nothing says what is in it: give the variable a type (§2.7) |
+| `E0302` | the arguments don't show what a type parameter is: write it, `f[Integer](x)` (§8) |
+| `E0303` | a type with more or fewer type arguments than it has parameters (§4.12) |
+| `E0304` | something that isn't a type where a type should be (§4) |
+| `E0305` | an operator that these operands don't have, such as `/` on integers (§9.1) |
+| `E0306` | a type, a unit or the call of a procedure where a value should be (§9) |
+| `E0307` | a call of something that isn't a routine (§6) |
+| `E0308` | a type called to make a value it doesn't make that way: a `List`, `Map` or set is written as a literal, a union is one of its variants, an enum one of its members (§4.5) |
+| `E0309` | a record without fields made with parentheses, `None()` (§4.4); fix: `None` |
+| `E0310` | an index on a string: its characters aren't all of one size (§4.5.1) |
+| `E0311` | an index on a value that has none (§4.4, §4.5) |
+| `E0312` | a constant or an alias that is defined by itself (§4.2, §5.1) |
+| `E0313` | a union with the same variant twice (§4.7) |
+| `E0314` | an overloaded or generic routine used as a value, where nothing says which one is meant (§4.11) |
+| `E0315` | an index that isn't one value, `a[i, j]` or a type, where no `elementAt` takes that (§4.4) |
+| `E0316` | several values that must share a type, where more than one union fits, or where they leave a type argument open, `[None, None]`: give the type (§4.7) |
+| `E0320` | a value has no field of this name (§4.4), or the members of an enum give one that it doesn't have (§4.3) |
+| `E0321` | a field that is private to its unit (§4.4) |
+| `E0322` | an exported declaration shows a type that the unit doesn't export (§3.5) |
+| `E0323` | `export` on a field of a record or enum that isn't exported itself (§3.5) |
+| `E0330` | making a record of another unit that has a private field without a default (§4.4) |
+| `E0340` | an assignment to something that can't change: a `let`, a loop variable, the name in a `case` label, a constant, or the field of an enum (§5.2) |
+| `E0341` | something that can't change where a call changes it, as a `var` argument or before the dot (§5.2, §6.6); fix for a `let`: make it a `var` |
+| `E0350` | `for ... in` over something that can't be iterated (§4.14) |
+| `E0351` | two or more loop variables for items that are no records, or have another number of fields (§4.14) |
+| `E0420` | a trait as the type of a value (§4.10) |
+| `E0421` | a value in a string whose type has no `toString` (§4.10) |
+| `E0422` | decimals, `{x:0:2}`, for a value that isn't a real (§2.8) |
+| `E0423` | zeros in front, `{x:02}`, for a value that isn't an integer (§2.8) |
+| `E0501` | a function that can end without a `return` (§6.1) |
+| `E0502` | the result of a function or of a `try` is ignored, or the `Err` of a loop that can fail (§7.9, §7.5); fix: `_ := `, or `try for` |
+| `E0503` | `return` without a value in a function, or with one elsewhere (§7.7) |
+| `E0504` | `break` or `continue` outside a loop (§7.7) |
+| `E0505` | `try` on something that can't fail: a value that is no `Option` or `Result`, or a loop (§9.2, §7.5) |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
-| `E0507` | `return`, `try`, or a `break`/`continue` of an outer loop in a deferred statement (§7.8) |
-| `E0508` | `try` in a routine or lambda that gives no matching Option or Result (§9.2) |
-| `E0510` | ambiguous overloaded call |
-| `E0511` | no overload of a routine takes the arguments (the candidates are listed) |
-| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record or an enum member (§4.3): too many, one missing, a name it doesn't have, one given twice; and `cast[T](x)` or a conversion `T(x)` without exactly one value |
-| `E0513` | a field of a record or an enum member given without its name (fix, if it is the only one: name it; §4.3, §4.4) |
-| `E0520` | dot call of a routine whose first parameter is `var` but not `this` (fix: `f(var a, ...)`; §6.6) |
-| `E0521` | argument for a `var` parameter not marked `var` (fix: add `var`) |
-| `E0522` | `var` on an argument whose parameter isn't `var`, or on an enum member's value (§4.3) |
-| `E0523` | two `var` arguments of one call overlap (§6.3) |
+| `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8) |
+| `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error (§9.2) |
+| `E0510` | a call that fits two overloads equally well (§6.7) |
+| `E0511` | a call that fits none of the overloads; the message lists them (§6.7) |
+| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, one given twice, or a name that isn't one of them (§6.4, §4.4); also a conversion without exactly one value |
+| `E0513` | a field of a record or an enum member given without its name (§4.3, §4.4); fix, if it is the only one: write the name |
+| `E0520` | the dot before a routine that changes its first parameter, but doesn't call it `this` (§6.6); fix: `f(var a, ...)` |
+| `E0521` | an argument that the routine changes, without `var` before it (§6.3); fix: write it |
+| `E0522` | `var` before an argument that the routine doesn't change (§6.3), or before the value of an enum member (§4.3) |
+| `E0523` | two `var` arguments of one call that are, or may be, the same place (§6.3) |
 | `E0524` | `try` inside a `var` argument (§6.3) |
-| `E0525` | value argument reading a place that a later argument changes as a `var` argument of a nested call (§6.3) |
-| `E0530` | positional argument with the same type as an earlier parameter group, unless it is a variable of the parameter's name (fix: name it) |
-| `E0601` | overlapping `case` labels |
-| `E0602` | non-exhaustive `case` (enum or union), or missing `else` (other types) |
-| `E0603` | invalid `case` label, or variant after `is`, for the subject's type |
-| `E0604` | an enum member written with its enum, `Color.Red`, as a `case` label or in a `BitSet` literal, where the enum is known (fix: `Red`; §4.3) |
+| `E0525` | an argument reads what a later argument of the same call changes (§6.3) |
+| `E0530` | an argument of the same type as an earlier parameter, given without its name (§6.4); fix: write the name |
+| `E0601` | two `case` labels that fit the same value (§7.6) |
+| `E0602` | a `case` that doesn't cover every value: an arm or the `else` is missing (§7.6) |
+| `E0603` | a `case` label, or a variant after `is`, that the type of the value doesn't have (§7.6, §9.1) |
+| `E0604` | an enum member written `Color.Red` where the enum is known, as a `case` label or in a `BitSet` (§4.3); fix: `Red` |
 | `E0605` | a `case` label that isn't a constant (§7.6) |
-| `E0606` | a range as a `case` label that is empty: its low end is above its high end |
-| `E0607` | a `case` label that names the variant's value, in an arm with other labels (§7.6) |
-| `E0608` | `=` or `<>` with a variant without fields, `o = None`: `is` asks which variant a value holds (fix: `o is None`; §9.1) |
-| `E0700` | type argument doesn't satisfy a bound |
-| `E0701` | `BitSet` element type that isn't an ordinal type with at most 256 values (§4.5) |
-| `E0710` | operation on a type parameter that its bounds don't provide |
-| `E0720` | generic instances nest more than 64 deep (§8) |
-| `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape (§4.4) |
-| `E0731` | a record's second `equals`, `compare` or `hash` (§4.4) |
-| `E0732` | an `elementAt` and a `setElementAt` of different element types for the same keys (§4.4) |
-| `E0802` | `if` / `case` expression branches of different types that aren't variants of one union (§4.7) |
-| `E0803` | `if` or `for` expression used as an operand without parentheses |
-| `E0804` | `case` expression that isn't the whole right side of `:=`, `var`, `let`, or `return`, or the body of a lambda that is |
-| `E0805` | conditional without a value in any branch: they all leave (§9.3), also as `Err(e)` or `None` after `try` (§9.2) |
-| `E0806` | lambda where no function type is expected |
-| `E0807` | lambda with a different number of parameters than the function type expected |
-| `E0808` | lambda that captures variables passed to C, or set to a C record's field (§10.3) |
-| `E0809` | `is` that names the variant's value outside the condition of an `if` or a `while`, or an `and` in it (§9.1) |
-| `E0810` | `if` expression without `else` whose branch is itself an `Option` (§9.3) |
-| `E0811` | `wrapper` record without exactly one field (§4.4) |
-| `E0834` | `for` expression whose loops fail with errors of different types (§9.4) |
+| `E0606` | a range as a `case` label whose low end is above its high end (§7.6) |
+| `E0607` | a `case` label that names its value, in an arm with other labels (§7.6) |
+| `E0608` | `=` or `<>` with a variant without fields, `o = None` (§9.1); fix: `o is None` |
+| `E0700` | a type argument lacks what the bound asks for (§4.10, §8) |
+| `E0701` | a `BitSet` of a type that has more than 256 values, or isn't `Ordinal` (§4.5) |
+| `E0710` | a generic routine does something with a `T` that its bounds don't promise (§8) |
+| `E0720` | instances of a generic in each other, more than 64 deep (§8.1) |
+| `E0730` | a routine with the name of an operator routine, for a record of its unit, but not in the form that the operator needs (§4.4) |
+| `E0731` | a second `equals`, `compare` or `hash` for one record (§4.4) |
+| `E0732` | an `elementAt` and a `setElementAt` for the same keys, but with different types of element (§4.4) |
+| `E0802` | branches of an `if`, `case` or `for` expression with different types that no union joins (§9.3, §4.7) |
+| `E0803` | an `if` or `for` expression as an operand, without parentheses (§9.3, §9.4) |
+| `E0804` | a `case` expression that isn't a whole right side, a whole `return` value, or the body of a lambda that is one (§9.3) |
+| `E0805` | no branch of an `if` or `case` expression gives a value (§9.3, §9.2) |
+| `E0806` | a lambda where no function is expected (§4.11) |
+| `E0807` | a lambda with more or fewer parameters than the function that is expected (§4.11) |
+| `E0808` | a lambda that uses variables around it, given to C (§10.3) |
+| `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while`, or an `and` in it (§9.1) |
+| `E0810` | an `if` expression without `else` whose value is already an `Option` (§9.3) |
+| `E0811` | a `wrapper` without exactly one field (§4.4) |
+| `E0834` | a `for` expression with loops that fail with different types of error (§9.4) |
 
 ### 16.4 Declaration errors
 
@@ -6210,38 +6327,38 @@ Directives, constants, enums and platform files.
 
 | Code | Meaning |
 |---|---|
-| `E0814` | directive written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
-| `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
-| `E0816` | directive where it can't stand: its kinds (`directive[field]`) don't allow it, it is on a directive's parameter (§5.3), `linkStatic` or `runPath` is on a unit, or `symbol` on a routine that isn't external (§10.1) |
-| `E0817` | a value not known when the program is compiled where one must be: a directive's argument (§5.3) or an enum member's value (§4.3) that isn't a literal, an enum member, such a constant, another enum's field, or arithmetic, comparisons and (for a member's value) conversions on these |
-| `E0818` | a library in `linkStatic` that no used unit declares in an `external` block (§10.1) |
-| `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
-| `E0820` | an `embed` constant whose file can't be read, or isn't UTF-8 for a `String` (§5.1) |
-| `E0821` | the platform files of a unit export something otherwise: a name only one has, a routine with another signature, a type with another exported part, a constant of another type; only an exported external routine or C record may be missing, from a file for targets its block names no library for (§3.5) |
-| `E0822` | an enum written with `enum ... of` (§4.3) without fields (write `(A, B)`) |
-| `E0823` | an enum written with `enum ... of` (§4.3) without members |
-| `E0824` | an enum's field of a type other than a number, `Boolean`, `Char`, `String` or an enum (§4.3) |
-| `E0825` | an enum member's value that reads a field of its own enum (§4.3) |
-| `E0826` | arguments that don't fit a directive's parameters: too many, one missing, a name it doesn't have, one given twice, one with `var` (§5.3); and `linkStatic` or `runPath` without a list of strings (§10.1) |
-| `E0827` | a directive twice on one declaration (§5.3) |
-| `E0828` | a directive declared with a parameter or a kind it can't have (§5.3) |
-| `E0830` | a library in `linkStatic` that nothing the program calls is in (fix: take it out; §10.1) |
-| `E0831` | an `embed` constant of a type other than `String` or `List[Byte]` (§5.1) |
+| `E0814` | a directive with `@` or in brackets, as other languages write it (§5.3); fix: without them |
+| `E0815` | a directive on a line above a routine or test of a program, where it would be a call (§5.3); fix: on the line of the declaration |
+| `E0816` | a directive on something that it isn't for (§5.3), such as `linkStatic` on a unit or `symbol` on a routine that isn't external (§10.1) |
+| `E0817` | the argument of a directive, or the value of an enum member, isn't known when the program is compiled (§5.3, §4.3) |
+| `E0818` | `linkStatic` names a library that no unit in use declares (§10.1) |
+| `E0819` | a constant that holds a `ref`, `Weak`, `Ptr` or `Pointer`, through which every routine could change it (§5.1) |
+| `E0820` | the file of an `embed` constant can't be read, or isn't UTF-8 for a `String` (§5.1) |
+| `E0821` | the platform files of a unit don't export the same (§3.5) |
+| `E0822` | an enum written with `enum` that has no fields: write `(A, B)` (§4.3) |
+| `E0823` | an enum written with `enum` that has no members (§4.3) |
+| `E0824` | a field of an enum with a type other than a number, `Boolean`, `Char`, `String` or an enum (§4.3) |
+| `E0825` | the value of an enum member reads a field of its own enum (§4.3) |
+| `E0826` | arguments that don't fit the parameters of a directive (§5.3); for `linkStatic` and `runPath`, no list of strings (§10.1) |
+| `E0827` | one directive twice on a declaration (§5.3) |
+| `E0828` | a directive declared with a parameter or a kind that it can't have (§5.3) |
+| `E0830` | `linkStatic` names a library of which the program calls nothing (§10.1); fix: take it out |
+| `E0831` | an `embed` constant that is neither a `String` nor a `List[Byte]` (§5.1) |
 | `E0832` | a constant without a value and without `embed` (§5.1) |
-| `E0833` | `embed` on a constant that has a value (fix: write its type instead; §5.1) |
-| `E0835` | a routine that changes its `this` and one that gives a changed copy of it under one name, for the same type (§6.6) |
+| `E0833` | `embed` on a constant that has a value (§5.1); fix: its type instead |
+| `E0835` | a routine that changes its `this`, and one that gives a changed copy, with one name for one type (§6.6): call the copy `sorted` beside `sort` |
 
 ### 16.5 C interop errors
 
 | Code | Meaning |
 |---|---|
-| `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument, `addr` of an `Array` variable of elements C doesn't keep in 8 bytes; §10.1) |
-| `E0902` | unsafe operation outside an `unsafe` routine (§10.4) |
-| `E0903` | invalid declaration in an external block's `type` section (§10.5) |
+| `E0901` | a type that C doesn't have, in a declaration for C or a call to it, or `addr` of an `Array` that C lays out otherwise (§10.1, §4.13) |
+| `E0902` | something unsafe, such as `deref` of a pointer, in a routine that isn't marked `unsafe` (§10.4) |
+| `E0903` | something in the `type` section of an `external` block that is no plain C record, such as a type parameter, a default, a `wrapper`, a trait with members (§10.5, §3.6) |
 | `E0904` | `cast` between types other than pointers and integers (§10.4) |
-| `E0905` | `addr` of something other than a variable or a C record field in one (§4.13) |
-| `E0906` | `const` parameter outside an external block, or of a type other than `Pointer` or `Ptr[T]` (§10.1) |
-| `E0907` | a C record's function field read (§10.5) |
+| `E0905` | `addr` of something other than a variable, or a field of a C record in one (§4.13) |
+| `E0906` | a `const` parameter outside an `external` block, or one that isn't a `Pointer` or `Ptr[T]` (§10.1) |
+| `E0907` | reading a field of a C record that holds a function (§10.5) |
 
 ### 16.6 Build errors
 
@@ -6249,11 +6366,11 @@ Found when the program is built, after it checks: `pst check` doesn't report the
 
 | Code | Meaning |
 |---|---|
-| `E0990` | the program checks, but uses a construct the code generator doesn't support yet |
-| `E0991` | a library in `linkStatic` without its static archive `libX.a` (§10.1) |
-| `E0992` | a static library in `linkStatic` with a member that can't be linked: thread-local data, constructors, or a shared library's address in its data (§10.1) |
-| `E0993` | a call into an `external` block that names no library for the target being built (§10.1) |
-| `E0994` | building a unit: only a program is built |
+| `E0990` | the program is right, but the compiler can't write code yet for something in it (§15.2) |
+| `E0991` | there is no archive `libX.a` of a library in `linkStatic` (§10.1) |
+| `E0992` | a library in `linkStatic` has a part that can't be linked: with thread-local data, constructors, or the address of a shared library's symbol (§10.1) |
+| `E0993` | a call of a C routine whose `external` block names no library for this target (§10.1) |
+| `E0994` | a unit can't be built, only a program (§3.1) |
 
 ### 16.7 Resource errors
 
@@ -6261,28 +6378,28 @@ Destroy hooks and resource records (§11.1).
 
 | Code | Meaning |
 |---|---|
-| `E1101` | calling a destroy hook, or using it as a value (§11.1) |
-| `E1102` | destroy hook declared outside its record's unit |
-| `E1103` | a value of a resource record outside `ref`: its type written elsewhere than in `ref R` or `Weak[R]`, `R(...)` not directly inside `new`, `deref` of a `ref R`, or a copy of one |
-| `E1104` | `const record` that isn't a resource record, has no `Pointer` or `Ptr` field, or has a field that can be changed (§11.1) |
-| `E1105` | field of a `const record` assigned or passed as `var` outside its destroy hook (§11.1) |
-| `E1106` | `Pointer` or `Ptr` field of a `const record` used other than directly as the argument of a `const` parameter, outside its destroy hook (§11.1) |
+| `E1101` | a destroy hook called, or used as a value: it runs by itself (§11.1) |
+| `E1102` | a destroy hook in another unit than its record (§11.1) |
+| `E1103` | a resource record without a `ref` around it: as the type of something, made outside `new`, or copied with `deref` (§11.1) |
+| `E1104` | a `const record` without a destroy hook or a `Pointer` or `Ptr` field, or with a field that can change (§11.1) |
+| `E1105` | a field of a `const record` changed outside its destroy hook (§11.1) |
+| `E1106` | the pointer in a `const record` used otherwise than as the argument of a `const` parameter, outside its destroy hook (§11.1) |
 
 ### 16.8 Warnings
 
-Codes starting with `W` are warnings: they don't stop a build. `W0206` is `E0206` where
-code is being written (§5.2). The lint warnings, `W08..`, are shown by `pst check` and
-the language server, not by `pst build`, `pst run` or `pst test`.
+A warning doesn't stop a build. `W0206` is `E0206` while code is being written (§5.2). The
+others, `W08..`, are shown by `pst check` and the language server, not by `pst build`, `pst
+run` or `pst test`.
 
 | Code | Meaning |
 |---|---|
-| `W0801` | `if` or `case` statement whose every branch only assigns the same variable: an expression (§9.3), with a fix |
-| `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
-| `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
-| `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
-| `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
-| `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
-| `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another one called with the dot (`x.sqrt()`); with a fix (§6.6) |
+| `W0801` | an `if` or `case` statement whose branches all only assign the same variable (§9.3); fix: the expression |
+| `W0802` | a `case` that only does something for one variant (§7.6); fix: `if x is V(v) then` |
+| `W0803` | a `var` that only copies a parameter that isn't read after it (§6.2); fix: change the parameter itself |
+| `W0804` | a use, from another file, of something marked `deprecated` (§5.3) |
+| `W0805` | a unit in `uses` that names no C library for this target, so that nothing of it can be called (§10.1) |
+| `W0806` | a loop that only fills a list made empty just before it (§9.4); fix: a `for` expression |
+| `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another one called with the dot (`x.sqrt()`) (§6.6); fix: the other form |
 
 ---
 
