@@ -1264,19 +1264,6 @@ Decided with the user, 2026-12-18: `LibArchive.next` follows the rule too, and g
 `Result[Option[ArchiveEntry], String]`; `try for` (#269) loops over it. This closes with
 #269.
 
-### #240 `ensures`, `old` and `result`: unused
-
-language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
-
-`ensures` 0 uses, `old(` 0; `requires` 114, nearly all in std and lib. They cost a keyword,
-two contextual words, E0342 (a parameter `ensures` names can't change, which touches #31's
-value parameters) and P0011. `assert` before `return` covers the rare case. Removing them
-changes §1's principle 5, breaks nothing, and costs the seed nothing. See also #231.
-
-Decided with the user, 2026-12-17: `ensures`, `old` and `result` go (with E0342 and
-P0011; `ensures` stops being a keyword), `requires` stays (#231). §1's principle 5 is
-reworded; an `assert` before `return` checks a result where one is wanted.
-
 ### #241 Subranges: unused
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1751,6 +1738,23 @@ Done 2026-12-18: the files of one `pst check` share a checker (`checkNext` in `T
 | `test lib -r` | 39.9 s, 94 MB | 12.6 s, 166 MB |
 
 The output is the same, except that "unit not found" (E0102) always says where was looked; before, the second place that named the unit got a shorter message. Cases cli.check-shared and check.repo, which checks whole directories now.
+
+### #240 `ensures`, `old` and `result`: unused
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`ensures` 0 uses, `old(` 0; `requires` 114, nearly all in std and lib. They cost a keyword,
+two contextual words, E0342 (a parameter `ensures` names can't change, which touches #31's
+value parameters) and P0011. `assert` before `return` covers the rare case. Removing them
+changes §1's principle 5, breaks nothing, and costs the seed nothing. See also #231.
+
+Decided with the user, 2026-12-17: `ensures`, `old` and `result` go (with E0342 and
+P0011; `ensures` stops being a keyword), `requires` stays (#231). §1's principle 5 is
+reworded; an `assert` before `return` checks a result where one is wanted.
+
+Done 2026-12-18: `ensures`, `old(...)`, `result`, `E0342` and `P0011` are gone, with
+`"ensures"` in `pst index`; the three words are ordinary names. A value parameter may
+always be changed. §6.5 describes `requires`, and an `assert` before the `return`.
 
 ### #235 End markers: unused, and a misspelt one passes silently
 

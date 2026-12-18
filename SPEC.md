@@ -21,7 +21,7 @@ The main users are AI coding models; the language should be readable for humans.
 2. **Nothing hidden.** No implicit conversions (one exception: injection into a union, §4.7), no exceptions, no null, no macros. Operators are a fixed set; on a record, some of them stand for routines of a fixed name in its unit, so `a + b` is `plus(a, b)` (§4.4). Errors are values.
 3. **Contracts visible.** Function signatures are always fully typed. Mutation is marked with `var`.
 4. **No surprises at runtime.** Overflow, bounds and contract failures panic in debug builds; a release build (`pst release`) wraps overflow and drops contracts, and still checks bounds. No undefined behaviour outside `unsafe`.
-5. **Machine-checkable.** Built-in contracts (`requires`/`ensures`), built-in tests, JSON diagnostics with stable error codes, and `pst query`, LSP and MCP over one front end (§15).
+5. **Machine-checkable.** Built-in checks (`requires` on a routine's arguments, `assert` anywhere), built-in tests, JSON diagnostics with stable error codes, and `pst query`, LSP and MCP over one front end (§15).
 6. **Good error messages.** A diagnostic says what is wrong and how to fix it, and offers a fix where it can.
 7. **Familiar syntax.** Pascal's vocabulary with Python's significant indentation.
 8. **Memory safety.** No null, no manual free: automatic reference counting and value semantics (§11). Raw pointers only inside `unsafe`.
@@ -134,13 +134,13 @@ by the compiler):
 
 ```
 and        assert     break      case       const      continue   defer
-directive  div        do         downto     else       ensures    enum
-export     external   false      for        function   if         in
-is         let        mod        not        of         or         pass
-procedure  program    record     ref        repeat     requires   return
-shl        shr        test       then       this       This       to
-trait      true       try        type       unit       unsafe     until
-uses       var        while      wrapper    xor        deref      _
+directive  div        do         downto     else       enum       export
+external   false      for        function   if         in         is
+let        mod        not        of         or         pass       procedure
+program    record     ref        repeat     requires   return     shl
+shr        test       then       this       This       to         trait
+true       try        type       unit       unsafe     until      uses
+var        while      wrapper    xor        deref      _
 ```
 
 ### 2.7 Literals
@@ -1314,7 +1314,6 @@ export function order(query("max") limit: Integer): Result[Order, String]
 ```pascal
 function name[TypeParams](params): ReturnType
     requires <bool-expr>          { zero or more, first lines of body }
-    ensures <bool-expr>           { zero or more, after requires }
     <statements>
 
 procedure name[TypeParams](params)
@@ -1334,11 +1333,9 @@ procedure name[TypeParams](params)
       replace(var graph, way)
       return graph
   ```
-  `ensures` means the values passed, so a routine may not change a parameter that its
-  `ensures` names (`E0342`). A lambda's parameters can't be changed (`E0340`): it has no
-  statements. A `var` that only copies a value parameter which isn't read after it gets
-  warning `W0803` from `pst check`, with a fix that drops the copy and changes the
-  parameter itself; a cursor whose start is still read (`var i := start`) doesn't.
+  A lambda's parameters can't be changed (`E0340`): it has no statements. A `var` that only
+  copies a value parameter which isn't read after it gets warning `W0803` from `pst
+  check`, with a fix that drops the copy and changes the parameter itself; a cursor whose start is still read (`var i := start`) doesn't.
 - `var x: T`: by reference, mutable; the caller sees changes.
 - Default values: `sep: String := ", "`. Only trailing parameters may have defaults.
 - **Parameter groups** (Pascal style): `a, b: T` declares several parameters with one type.
@@ -1419,9 +1416,10 @@ Every call that may mutate an argument shows `var` at that argument.
 - A named argument to a `var` parameter is written `name: var expr`.
 
 ### 6.5 Contracts
-- `requires` checks run on entry; `ensures` checks run on every return.
-- In `ensures`, `result` is the return value, and `old(expr)` is `expr` evaluated on entry.
-- A violation panics with `P0010` / `P0011` in debug builds. Contracts are removed in release builds.
+- A `requires` condition says what a routine expects of its arguments. It is checked on
+  entry, in debug builds: a violation panics with `P0010`. Release builds drop it.
+- A condition on the result is an `assert` (§7.10) before the `return`; it is checked in
+  release builds too.
 
 ### 6.6 Uniform function call syntax (UFCS)
 `a.f(b, c)` is exactly `f(a, b, c)`. Resolution for `a.f`:
@@ -2204,7 +2202,7 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
       at System.pst:575:15
       called from Main.pst:7:9
   ```
-  `requires`, `ensures` and `assert` panics quote the failed condition (and the assert's message).
+  `requires` and `assert` panics quote the failed condition (and the assert's message).
 
 | Code | Cause |
 |---|---|
@@ -2218,7 +2216,6 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
 | `P0008` | missing map key (check with `k in m`, or use `get`/`getOr`) |
 | `P0009` | `Char(i)`, or `inc`/`dec` of a `Char`, giving a value that isn't a Unicode scalar value |
 | `P0010` | `requires` violated |
-| `P0011` | `ensures` violated |
 | `P0012` | function value passed to C captures variables (§10.3) |
 | `P0013` | stack overflow (too deep recursion); no place is shown |
 | `P0014` | a retain or release of a freed block, in a debug build (§11): a compiler bug, or `unsafe` code |
@@ -2469,8 +2466,7 @@ There are two builds, after Visual Studio's Debug and Release configurations:
 
 - A **debug build**, made by `pst build`, `pst run` and `pst test`, is the one to work on a
   program with. It panics on overflow (`P0002`), on a subrange or enum value out of range
-  (`P0003`) and on a broken contract (`P0010`, `P0011`), reports leaks at the end
-  (§11) and keeps freed blocks from reuse to catch a use after free (`P0014`). `pst build`
+  (`P0003`) and on a broken contract (`P0010`), reports leaks at the end (§11) and keeps freed blocks from reuse to catch a use after free (`P0014`). `pst build`
   ends by saying that it made a debug build and that `pst release` makes the one to hand
   out.
 - A **release build**, made by `pst release` (and `pst test --release` for its tests), is
@@ -2633,7 +2629,7 @@ as does the end of the input. The table below is the full plan.
 |---|---|
 | Diagnostics (push) | Same codes, messages, and fixes as `pst check` |
 | Code actions | Every diagnostic `fix` becomes a quick fix |
-| Hover | Declared or inferred type, doc comment, contracts (`requires`/`ensures`); for generics, the instance at that position |
+| Hover | Declared or inferred type, doc comment, contracts (`requires`); for generics, the instance at that position |
 | Go to definition | Variables, functions, types, fields, enum members, units; trait-bound calls in a generic jump to the trait member |
 | Go to type definition | From any expression to its type declaration |
 | Go to implementation | From a trait (or trait member) to every type and function that satisfies it in the workspace |
@@ -2698,7 +2694,7 @@ default, a value) is given as written:
   its operator as §4.4's table writes it (`"a = b"`, `"a < b"`, `"hash"`, `"a + b"`,
   `"-a"`, `"x in c"`, `"c[k]"`, `"c[k] := v"`), `"isExternal"`, `"typeParams"`,
   `"params"` and, of a function, `"result"`. One that is not external also has
-  `"requires"` and `"ensures"`, its contracts' expressions (§6.5); an external one has
+  `"requires"`, its contracts' expressions (§6.5); an external one has
   `"cName"`, the C symbol of `symbol("...")` or `name "..."` when it is given, and `"libraries"`, its
   block's library for each target that has one (`{"linux": "libc.so.6", "windows":
   "ucrtbase.dll"}`, §10.1). A trait's routine has the fields of a routine without
@@ -2960,8 +2956,7 @@ routine     = ["export"] ["unsafe"] signature routineBody ;
 signature   = ("function" | "procedure") IDENT [typeParams]
               "(" [param { "," param }] ")" [":" typeExpr] ;
 param       = { directive } ["var" | "const"] ( "this" | IDENT { "," IDENT } ":" typeExpr [":=" expr] ) | "..." ;
-routineBody = NEWLINE INDENT { "requires" expr NEWLINE } { "ensures" expr NEWLINE }
-              stmt { stmt } DEDENT ;
+routineBody = NEWLINE INDENT { "requires" expr NEWLINE } stmt { stmt } DEDENT ;
 
 externBlk   = "external" (STRING | "[" STRING ":" STRING { "," STRING ":" STRING } "]")
               NEWLINE INDENT { externDecl NEWLINE | externTypes } DEDENT ;
@@ -3078,7 +3073,6 @@ already has a lexical error are not reported.
 | `E0330` | constructing a record with private fields outside its unit |
 | `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, a constant, or an enum's field (§4.3) |
 | `E0341` | `var` argument that isn't a mutable place, such as an enum's field (§4.3) |
-| `E0342` | change of a value parameter that the routine's `ensures` names (§6.2) |
 | `E0350` | `for ... in` over something not iterable |
 | `E0420` | trait used as the type of a value |
 | `E0421` | interpolated value isn't `Printable` |
@@ -3233,7 +3227,6 @@ const
 
 function restock(var item: Item, amount: Integer): Result[Integer, String]
     requires amount > 0
-    ensures item.qty <= MaxQty
     if item.qty + amount > MaxQty then
         return Err("{item.name}: over capacity")
     item.qty := item.qty + amount

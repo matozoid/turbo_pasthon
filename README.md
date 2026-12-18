@@ -20,8 +20,8 @@ for both:
 - **Nothing hidden.** There are no exceptions, no null, no macros and no implicit
   conversions. Errors are values, and a change to an argument is marked with `var` at the
   call.
-- **Checked by machine.** Contracts (`requires`/`ensures`) and tests are part of the
-  language, and error messages have stable codes and say how to fix the problem.
+- **Checked by machine.** Contracts (`requires`) and tests are part of the language, and
+  error messages have stable codes and say how to fix the problem.
 - **Tools for agents.** `pst query` for code questions, an MCP server, a language server
   and JSON diagnostics all run on one front end.
 - **Safe by default.** Memory is managed by reference counting with value semantics. A
@@ -61,7 +61,6 @@ function parseSize(text: String): Result[Integer, String]
 { Contracts are checked at run time in checked builds. }
 procedure grow(var r: Rect, by: Real)
     requires by > 0.0
-    ensures r.width > old(r.width)
     r.width := r.width + by
     r.height := r.height + by
 

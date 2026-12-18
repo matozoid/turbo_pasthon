@@ -311,9 +311,6 @@ type
         { The ids of the lambdas that capture variables. }
         capturing: Set[Integer]
         inDefer: Boolean
-        inEnsures: Boolean
-        { The ids of the parameters that the routine's `ensures` names. }
-        ensured: Set[Integer]
         { While checking the target of `c[k] := v`: `v`, for a `setElementAt` operator routine. }
         setting: Option[Expr]
         { Whether the target just checked became a call to `setElementAt`. }
@@ -713,8 +710,6 @@ function newTC(env: ref Env, u: ref Unit): ref TC
         open: [],
         capturing: [],
         inDefer: false,
-        inEnsures: false,
-        ensured: [],
         setting: None,
         setDone: false,
         settingField: None,
@@ -2911,11 +2906,6 @@ procedure routine(tc: ref TC, r: Routine)
     tc.inUnsafe := r.isUnsafe
     for e in r.pre do
         _ := check(tc, e, booleanT())
-    tc.ensured := []
-    tc.inEnsures := true
-    for e in r.post do
-        _ := check(tc, e, booleanT())
-    tc.inEnsures := false
     let before := length(tc.c.diagnostics)
     let returns := stmts(tc, r.body.stmts)
     { An error in the body (a `case` missing arms, say) would make this one noise. }
@@ -2971,8 +2961,6 @@ procedure walkDecl(tc: ref TC, d: Decl)
                         tc.hookRecord := rs.id
             walkSignature(tc, r.sig)
             for e in r.pre do
-                walkExpr(tc, e, noParent())
-            for e in r.post do
                 walkExpr(tc, e, noParent())
             walkStmts(tc, r.body.stmts)
             tc.hookRecord := outer
@@ -3744,7 +3732,7 @@ function caseStmt(tc: ref TC, s: Case): Boolean
 { W0803: `var y := x`, a statement of the routine's body itself, where `x` is a value
   parameter that isn't read after it: the routine can change `x` itself (SPEC §6.2). The
   fix drops the line and renames `y` to `x`. Not in a block, where the copy is made again
-  each time; not for a parameter that `ensures` names. }
+  each time. }
 procedure paramCopy(tc: ref TC, r: Routine, v: VarDecl)
     if not v.mutable or v.declType.isSome() or not (v.value is Name(_)) then
         return
@@ -3754,7 +3742,7 @@ procedure paramCopy(tc: ref TC, r: Routine, v: VarDecl)
         return
     let x := src.get().targets[0]
     let y := own.get()
-    if x.kind <> Kind.ParamSym or x.id in tc.ensured then
+    if x.kind <> Kind.ParamSym then
         return
     let byValue := if x.node is Param(p) then not p.isVar else false
     if not byValue then
@@ -4257,10 +4245,6 @@ type
 { The type of `e`. `expected` is a hint: literals and empty collections take it, and
   calls use it to infer type arguments. It is not checked here. }
 function expr(tc: ref TC, e: Expr, expected: Type): Type
-    if tc.inEnsures and e is Name(n) then
-        if refAt(tc, n.span) is Some(r) and length(r.targets) = 1 then
-            if r.targets[0].kind = Kind.ParamSym then
-                add(var tc.ensured, r.targets[0].id)
     var t := errorT()
     case e of
         IntLit(x):
@@ -4572,8 +4556,6 @@ function symValue(tc: ref TC, syms: List[ref Symbol], span: Span, expected: Type
     if isRoutine(s.kind) then
         return routineValue(tc, syms, span, expected, None)
     let k := s.kind
-    if k = Kind.ResultSym then
-        return tc.result
     if isLocal(k) then
         noteCapture(tc, s)
         return getOr(tc.env.symTypes, s.id, default: errorT())
@@ -5373,10 +5355,6 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
         explicit := typeArgs(tc, ix)
         if explicit.isSome() then
             callee := ix.target
-    if tc.inEnsures and length(e.args) = 1 then
-        if callee is Name(n) then
-            if n.name = "old" and refAt(tc, n.span).isNone() then
-                return value(tc, e.args[0].value, expected)
     var name := ""
     var span := exprSpan(callee)
     case callee of
@@ -6753,8 +6731,7 @@ function throughRef(tc: ref TC, e: Expr): Boolean
 
 { "" if `e` is a place that may be changed; otherwise what it is. }
 { Notes a change of the place `e`: when it changes a value parameter, records it in
-  `changedParams`, or gives E0342 if the routine's `ensures` names it (there it means the
-  value passed). }
+  `changedParams`. }
 procedure paramChange(tc: ref TC, e: Expr)
     case e of
         Paren(p):
@@ -6763,15 +6740,7 @@ procedure paramChange(tc: ref TC, e: Expr)
             if refAt(tc, n.span) is Some(r) and length(r.targets) = 1 then
                 let s := r.targets[0]
                 if s.kind = Kind.ParamSym and s.node is Param(p) and not p.isVar then
-                    if s.id in tc.ensured then
-                        fail(
-                            tc,
-                            n.span,
-                            "E0342",
-                            "can't change parameter '{s.name}': 'ensures' names it, and means the value passed",
-                        )
-                    else
-                        add(var tc.env.changedParams, s.id)
+                    add(var tc.env.changedParams, s.id)
         FieldAccess(f):
             if staticOwner(tc, f.target).isNone() and not throughRef(tc, f.target) then
                 paramChange(tc, f.target)

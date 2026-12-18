@@ -155,14 +155,10 @@ type
         slots: Map[Integer, Integer]
         size: Integer
         { Reference-counted slots per open block, innermost last. The first holds the
-          parameters and `old` values, released in the epilogue. }
+          parameters, released in the epilogue. }
         scopes: List[List[Entry]]
         loops: List[LoopT]
         fors: List[ForT]
-        resultSlot: Option[Integer]
-        posts: List[Expr]
-        { File and id of an `old` call -> its slot. }
-        old: Map[String, Integer]
         { A generic routine's instance: its type parameters' arguments, and per
           parameter the file whose visibility resolves bound members (SPEC §8.2). }
         s: Subst
@@ -418,9 +414,6 @@ function newFrame(file: String, sym: Option[ref Symbol], exit: String): ref Fram
         scopes: [first],
         loops: [],
         fors: [],
-        resultSlot: None,
-        posts: [],
-        old: [:],
         s: [:],
         sites: [:],
         depth: 0,
@@ -638,12 +631,12 @@ function refSym(g: ref Em, span: Span): Option[ref Symbol]
 function hasSlot(g: ref Em, sym: Option[ref Symbol]): Boolean
     return sym.isSome() and sym.get().id in g.f.slots
 
-{ The slot of `e` if it is a variable of this routine that is not a `var` parameter or
-  `result`: its value is in the slot itself. }
+{ The slot of `e` if it is a variable of this routine that is not a `var` parameter:
+  its value is in the slot itself. }
 function slotOf(g: ref Em, e: Expr): Option[Integer]
     if unparen(e) is Name(n) then
         let sym := refSym(g, n.span)
-        if hasSlot(g, sym) and sym.get().kind <> Kind.ResultSym and not isVarParam(g, sym.get()) then
+        if hasSlot(g, sym) and not isVarParam(g, sym.get()) then
             return Some(g.f.slots[sym.get().id])
     return None
 
@@ -1419,7 +1412,7 @@ procedure releaseScopes(g: ref Em, depth: Integer)
                     if entry.slot in keep then  { the scope may be entered again without reaching toCString }
                         storeImm(g.a, Rbp, disp: entry.slot, value: 0)
 
-{ The key of a call or other expression in `Frame.keep` and `Frame.old`. }
+{ The key of a call or other expression in `Frame.keep`. }
 function exprKey(g: ref Em, id: Integer): String
     return "{g.f.file}:{id}"
 
@@ -1450,13 +1443,6 @@ function isRoutineNode(sym: ref Symbol): Boolean
         Routine(_):
             return true
         else:
-            return false
-
-function hasCall(g: ref Em, id: Integer): Boolean
-    case get(g.calls, g.f.file) of
-        Some(m):
-            return id in m
-        None:
             return false
 
 { ----------------------------------------------------------------------- driver }
@@ -2003,8 +1989,6 @@ procedure routineBody(g: ref Em, node: Routine, sg: Sig)
     let f := g.f
     for e in node.pre do
         keepAliveExpr(g, e)
-    for e in node.post do
-        keepAliveExpr(g, e)
     for s in node.body.stmts do
         keepAliveStmt(g, s)
     for i := 0 to length(sg.params) - 1 do
@@ -2049,30 +2033,8 @@ procedure routineBody(g: ref Em, node: Routine, sg: Sig)
                 "requires violated: {text(g, exprSpan(e))}",
                 span: exprSpan(e),
             ))
-        if length(node.post) > 0 then
-            f.posts := node.post
-            f.resultSlot := Some(alloc(g))
-            for e in node.post do
-                saveOld(g, e)
-                if g.bad then
-                    return
     block(g, node.body)
     label(a, f.exit)
-    if length(f.posts) > 0 then
-        let rs := f.resultSlot.get()
-        store(a, Rbp, disp: rs, src: Rax)
-        for e in f.posts do
-            expr(g, e)
-            if g.bad then
-                return
-            testR(a, Rax, Rax)
-            jcc(a, "e", label: panic(
-                g,
-                "P0011",
-                "ensures violated: {text(g, exprSpan(e))}",
-                span: exprSpan(e),
-            ))
-        load(a, Rax, Rbp, disp: rs)
     releaseScopes(g, 0)
 
 { ---------------------------------------------------------------------- walkers }
@@ -2163,31 +2125,6 @@ function isC(g: ref Em, c: Call, name: String): Boolean
         return false
     let s := sym.get()
     return s.unitName = "C" and s.name = name and s.isExtern
-
-function isOld(g: ref Em, c: Call): Boolean
-    case c.callee of
-        Name(n):
-            return n.name = "old" and not hasCall(g, c.id) and lookup(g.index, g.f.file, n.span).isNone()
-        else:
-            return false
-
-{ Evaluates the `old(x)` calls of an `ensures` on entry. }
-procedure saveOld(g: ref Em, e: Expr)
-    if e is Call(c) then
-        if isOld(g, c) then
-            expr(g, c.args[0].value)
-            if g.bad then
-                return
-            let slot := alloc(g)
-            store(g.a, Rbp, disp: slot, src: Rax)
-            g.f.old[exprKey(g, c.id)] := slot
-            if managed(g, typeOfExpr(g, e)) then
-                ownParam(g, slot)
-            return
-    for k in exprKids(e) do
-        saveOld(g, k)
-        if g.bad then
-            return
 
 { ------------------------------------------------------------------- statements }
 
@@ -2357,7 +2294,7 @@ procedure stmtHere(g: ref Em, s: Stmt)
                 coerce(g, v, subT(g, sig(g.env, g.f.sym.get()).result))
                 if g.bad then
                     return
-            releaseScopes(g, 1)  { the parameters are released after `ensures` }
+            releaseScopes(g, 1)  { the epilogue releases the parameters }
             if g.bad then
                 return
             jmp(a, g.f.exit)
@@ -3651,12 +3588,6 @@ procedure exprHere(g: ref Em, e: Expr)
         Lambda(x):
             lambdaValue(g, x, t)
         Call(x):
-            let k := exprKey(g, x.id)
-            if k in g.f.old then
-                load(a, Rax, Rbp, disp: g.f.old[k])
-                if managed(g, t) then
-                    retain(g)
-                return
             callExpr(g, x)
         else:
             unsupported(g, exprSpan(e), "this expression")
@@ -4132,9 +4063,7 @@ procedure loadSym(g: ref Em, sym: ref Symbol, e: Expr)
             return
         routineValue(g, labelOf(g, span, sym, [], sites: [:]), t)
         return
-    if sym.kind = Kind.ResultSym and g.f.resultSlot.isSome() then
-        load(a, Rax, Rbp, disp: g.f.resultSlot.get())
-    else if sym.id in g.f.slots then
+    if sym.id in g.f.slots then
         load(a, Rax, Rbp, disp: g.f.slots[sym.id])
         if isVarParam(g, sym) then
             load(a, Rax, Rax)
@@ -4600,7 +4529,7 @@ function direct(g: ref Em, e: Expr, t: Type): Boolean
             return true
         Name(n):
             let sym := refSym(g, n.span)
-            return hasSlot(g, sym) and sym.get().kind <> Kind.ResultSym
+            return hasSlot(g, sym)
         else:
             return false
 
@@ -4919,7 +4848,7 @@ function appended(g: ref Em, target, value: Expr): Option[List[InterpPart]]
     var sym: Option[ref Symbol] := None
     if unparen(target) is Name(n) then
         sym := refSym(g, n.span)
-    if not hasSlot(g, sym) or sym.get().kind = Kind.ResultSym then
+    if not hasSlot(g, sym) then
         return None
     let id := sym.get().id
     if unparen(value) is InterpString(x) and length(x.parts) >= 2 then
@@ -5407,7 +5336,7 @@ function borrowable(g: ref Em, e: Expr, m: Match): Boolean
             case refSym(g, n.span) of
                 Some(sym):
                     let s := sym
-                    if s.kind = Kind.ResultSym or not (s.id in g.f.slots) then
+                    if not (s.id in g.f.slots) then
                         return false
                     for sl in m.slots do
                         if sl.isSome() then
@@ -5473,7 +5402,7 @@ function isPath(g: ref Em, e: Expr, throughRefs: Boolean): Boolean
         Name(n):
             case refSym(g, n.span) of
                 Some(sym):
-                    return sym.kind <> Kind.ResultSym and sym.id in g.f.slots
+                    return sym.id in g.f.slots
                 None:
                     return false
         FieldAccess(x):

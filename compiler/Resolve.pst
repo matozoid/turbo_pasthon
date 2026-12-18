@@ -7,7 +7,7 @@ unit Resolve
   the symbol index. The type checker runs after every unit is resolved.
 
   What is resolved here: plain names, type names, qualified names (`Strings.split`,
-  `Color.Red`), type parameters, `this`, and `result` / `old` in `ensures`. Names that need
+  `Color.Red`), type parameters and `this`. Names that need
   types are left for the type checker without an error: field access and dot calls
   (`p.x`, `xs.length()`), named arguments, and bare names in `case` labels. }
 
@@ -115,7 +115,6 @@ type
         isMain: Boolean
         scopes: List[Map[String, ref Symbol]]
         locals: List[ref Symbol]
-        inEnsures: Boolean
         { Type parameters and bound members. }
         typeScopes: List[Map[String, ref Symbol]]
         inTrait: Boolean
@@ -1580,7 +1579,6 @@ export function newResolver(c: ref Checker, u: ref Unit): ref Resolver
         isMain: false,
         scopes: [],
         locals: [],
-        inEnsures: false,
         typeScopes: [],
         inTrait: false,
         mainLocals: [:],
@@ -1598,7 +1596,6 @@ procedure startCtx(r: ref Resolver, isMain: Boolean)
     r.isMain := isMain
     r.scopes := [[:]]
     r.locals := []
-    r.inEnsures := false
 
 procedure endCtx(r: ref Resolver)
     finishCtx(r)
@@ -2099,18 +2096,14 @@ procedure define(
     for scope in r.scopes do
         case get(scope, ident.name) of
             Some(found):
-                let prev := found
-                if prev.kind <> Kind.ResultSym then
-                    var where := "routine"
-                    if r.isMain then
-                        where := "program body"
-                    fail(
-                        r,
-                        "E0205",
-                        ident.span,
-                        message: "'{ident.name}' is already declared in this {where} ({name(prev.kind)}, line {prev.span.get().line}); choose another name",
-                    )
-                    break
+                let where := if r.isMain then "program body" else "routine"
+                fail(
+                    r,
+                    "E0205",
+                    ident.span,
+                    message: "'{ident.name}' is already declared in this {where} ({name(found.kind)}, line {found.span.get().line}); choose another name",
+                )
+                break
             None:
                 continue
     r.scopes[length(r.scopes) - 1][ident.name] := sym
@@ -2292,24 +2285,6 @@ procedure routine(r: ref Resolver, rt: Routine)
     resultType(r, sig)
     for e in rt.pre do
         expr(r, e)
-    if length(rt.post) > 0 then
-        push(r)
-        if sig.isFunction then
-            let res := newSymbol(
-                r.c,
-                Kind.ResultSym,
-                "result",
-                span: Some(sig.name.span),
-                file: r.file,
-                unitName: r.cur.name,
-            )
-            res.node := rt
-            r.scopes[length(r.scopes) - 1]["result"] := res
-        r.inEnsures := true
-        for e in rt.post do
-            expr(r, e)
-        r.inEnsures := false
-        pop(r)
     push(r)
     stmts(r, rt.body.stmts)
     pop(r)
@@ -2439,13 +2414,6 @@ procedure name(r: ref Resolver, e: Name, read: Boolean := true)
         return
     _ := resolveName(r, e.name, e.span, read: read)
 
-function isOld(e: Expr): Boolean
-    case e of
-        Name(n):
-            return n.name = "old"
-        else:
-            return false
-
 procedure expr(r: ref Resolver, e: Expr)
     case e of
         Name(n):
@@ -2477,8 +2445,7 @@ procedure expr(r: ref Resolver, e: Expr)
             expr(r, b.left)
             expr(r, b.right)
         Call(c):
-            if not (r.hasCtx and r.inEnsures and isOld(c.callee)) then
-                expr(r, c.callee)
+            expr(r, c.callee)
             for a in c.args do
                 expr(r, a.value)
         Index(i):
@@ -2569,7 +2536,7 @@ procedure checkCasing(r: ref Resolver)
             add(var defs, d)
     for d in defs do
         let sym := d.targets[0]
-        if sym.kind = Kind.ResultSym or sym.name = "this" then
+        if sym.name = "this" then
             continue
         let first := firstChar(sym.name)
         if first.isNone() or not isLetter(first.get()) then
