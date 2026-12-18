@@ -317,6 +317,7 @@ type
         target: String
         params: List[Type]
         result: Type
+        file: String
         span: Span
 
     { A routine used as a value of function type `ty`: its label. }
@@ -329,6 +330,7 @@ type
     Lookup = record
         label: String
         ty: Type
+        file: String
         span: Span
 
     { The drop routine of a box type, and the destroy hook it calls ("" for none). }
@@ -8070,19 +8072,19 @@ procedure callback(g: ref Em, e: Expr, t: Type)
     if sym is Some(_) and isRoutineNode(sym.value()) and length(sig(g.env, sym.value()).tparams) = 0 then
         let target := labelOf(g, exprSpan(e), sym.value(), [], sites: [:])
         if g.bad then return
-        leaCode(g.a, Rax, label: thunkOf(g, target, t, exprSpan(e)))
+        leaCode(g.a, Rax, label: thunkOf(g, target, t, exprSpan(e), file: g.f.file))
         return
     expr(g, e)
     if g.bad then return
     let k := "lookup|{key(t)}|{where(g, exprSpan(e))}"
     if not (k in g.labels) then
         g.labels[k] := newLabel(g.a, "lookup")
-        add(var g.lookups, Lookup(label: g.labels[k], ty: t, span: exprSpan(e)))
+        add(var g.lookups, Lookup(label: g.labels[k], ty: t, file: g.f.file, span: exprSpan(e)))
     call(g.a, g.labels[k])
 
 { The label of the thunk through which C calls the routine at label `target`, of
   function type `t`. }
-function thunkOf(g: ref Em, target: String, t: Type, span: Span): String
+function thunkOf(g: ref Em, target: String, t: Type, span: Span, file: String): String
     let k := "thunk|{target}"
     if k in g.labels then return g.labels[k]
     var params: List[Type] := []
@@ -8092,7 +8094,7 @@ function thunkOf(g: ref Em, target: String, t: Type, span: Span): String
         result := ft.result
     let lbl := newLabel(g.a, "thunk")
     g.labels[k] := lbl
-    add(var g.thunks, Thunk(label: lbl, target: target, params: params, result: result, span: span))
+    add(var g.thunks, Thunk(label: lbl, target: target, params: params, result: result, file: file, span: span))
     return lbl
 
 { rax := the thunk of the routine at address rax, of function type `lk.ty`: one of the
@@ -8100,6 +8102,7 @@ function thunkOf(g: ref Em, target: String, t: Type, span: Span): String
   C can't call; it panics (SPEC §10.3). }
 procedure lookup(g: ref Em, lk: Lookup)
     let a := g.a
+    g.f := newFrame(lk.file, None, exit: "")  { where the panic says it is }
     label(a, lk.label)
     for tk in g.taken do
         if key(tk.ty) = key(lk.ty) then
@@ -8107,7 +8110,7 @@ procedure lookup(g: ref Em, lk: Lookup)
             leaData(a, R11, label: closureOf(g, tk.target))
             cmp(a, Rax, R11)
             jcc(a, "ne", label: next)
-            leaCode(a, Rax, label: thunkOf(g, tk.target, lk.ty, lk.span))
+            leaCode(a, Rax, label: thunkOf(g, tk.target, lk.ty, lk.span, file: lk.file))
             ret(a)
             label(a, next)
     jmp(a, panic(g, "P0012", "a function value passed to C captures variables", span: lk.span))
@@ -8127,6 +8130,7 @@ procedure lookup(g: ref Em, lk: Lookup)
 procedure thunk(g: ref Em, th: Thunk)
     let a := g.a
     g.siteLine := -1
+    g.f := newFrame(th.file, None, exit: "")  { where an error is reported }
     label(a, th.label)
     if g.windows then
         winThunk(g, th)
