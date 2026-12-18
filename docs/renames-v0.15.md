@@ -7,6 +7,9 @@ the compiler's own fixes do.
 v0.15. All commands run in the program's own directory, with absolute paths for the two. A
 program on an older release first goes to v0.14 (docs/renames-v0.14.md).
 
+`TP` has to be that release's own checkout, as a later `tools/` needs a later compiler:
+`git clone --depth 1 --branch v0.15 https://github.com/matozoid/turbo_pasthon TP`.
+
 1. The program checks without errors with v0.14. Commit what it has, so that the changes can
    be read and undone.
 2. Change the texts of a generator that writes Pasthon, and generate its files again at the

@@ -7,6 +7,9 @@ compiler's own fixes do.
 beside it, and `TP` the checkout of v0.14. All commands run in the program's own directory,
 with absolute paths for the three.
 
+`TP` has to be that release's own checkout, as a later `tools/` needs a later compiler:
+`git clone --depth 1 --branch v0.14 https://github.com/matozoid/turbo_pasthon TP`.
+
 1. The program checks without errors with `OLD`. Commit what it has, so that each step's
    changes can be read and undone.
 2. Apply the fixes of `OLD`: `OLD run TP/tools/ApplyFixes.pst -- --pst OLD .` They
