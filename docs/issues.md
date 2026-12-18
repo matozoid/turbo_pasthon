@@ -1003,17 +1003,6 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 `resource record`: it says what memory looks like to C. It goes in a field of a resource
 record. So `W0813` becomes an error for it too.
 
-### #319 `count` with a test
-
-library · decided with the user, 2026-12-18, from #267
-
-```pascal
-let old := people.count(p => p.age > 70)
-```
-
-Beside `any`, `all` and `find`, over any `Iterable` (#317), without making a list. The `count`
-without a test goes on taking an iterator only: a collection has `length()` for that.
-
 ### #320 `toSet`: a set of anything that gives items
 
 library · decided with the user, 2026-12-18, from #267
@@ -1037,6 +1026,23 @@ say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop
 then the compiler's own also in a debug build.
 
 ## Closed
+
+### #319 `count` with a test
+
+library · decided with the user, 2026-12-18, from #267
+
+```pascal
+let old := people.count(p => p.age > 70)
+```
+
+Beside `any`, `all` and `find`, over any `Iterable` (#317), without making a list. The `count`
+without a test goes on taking an iterator only: a collection has `length()` for that.
+
+Done 2026-12-18: `xs.count(f)` is in `System`, and used in the compiler where a loop did just that.
+In a release build it takes about a tenth more time than the loop (3.2 ms for a million numbers,
+against 2.9), and less than making a list of them (4.4). `xs.count()` on a collection still says
+to write `xs.iter()`. An own `count` whose first parameter has a type of its own goes first. Case
+`build.count-with-test`.
 
 ### #318 `indexOf`: at which place something is
 

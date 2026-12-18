@@ -246,10 +246,10 @@ that gets hard to read, write the statement.
 - `xs.first()` and `xs.last()` give an `Option`, and so does `xs.indexOf(x)`:
   `if names.indexOf("fig") is Some(i) then`; `m.keys()`, `m.values()`
   (of a `Map`) and `s.toList()` a `List`.
-- `any`, `all`, `find`, `sum`, `collect`, `take`, `skip`, `indexed` and `zip` take
-  whatever `for` goes over: `people.any(p => p.age > 70)`, `prices.sum()`,
-  `lines.skip(1).take(10)`. No `.iter()` before them. (`it.count()` is for
-  an iterator only; a collection has `length()`.) A type of your own joins in with a
+- `any`, `all`, `find`, `count`, `sum`, `collect`, `take`, `skip`, `indexed` and `zip` take
+  whatever `for` goes over: `people.any(p => p.age > 70)`, `people.count(p => p.age > 70)`,
+  `prices.sum()`, `lines.skip(1).take(10)`. No `.iter()` before them. (`it.count()` without a
+  test is for an iterator only; a collection has `length()`.) A type of your own joins in with a
   `function iter(this: Team): ListIterator[String]` (`Iterable`, SPEC §4.14).
 - A routine of your own for anything with items is
   `function f[T, J: Iterator[T], C: Iterable[J]](this: C)`, with `for x in this do` in it. For a

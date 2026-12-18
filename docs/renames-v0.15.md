@@ -86,7 +86,8 @@ in this release, and the old forms are errors in the next.
 | `TypeKind.Wrapper` of `PasthonSource`, `Kind.Wrapper` of `Reflect` | `Wrapper` | `Distinct` | the word (`E0100`) |
 | `Iterable` of `Collections`, written with its unit | `Collections.Iterable[I]` | `Iterable[I]` | it is in `System` (`E0100`) |
 | type arguments written at a call of a routine over an iterator | `collect[Integer, ListIterator[Integer]](it)` | `it.collect()` | the routines take any `Iterable`, with a type parameter more |
-| an own generic routine like a new one of `System`: `indexOf` | `indexOf[T: Equatable](this: List[T], x: T): Integer` | take it out, and test `is Some(i)` for `>= 0` | both fit equally well (`E0510`); one for a type, such as `List[String]`, goes before that of `System` and may stay |
+| an own `indexOf` for any `List[T]` | `indexOf[T: Equatable](this: List[T], x: T): Integer` | take it out, and write `is Some(i)` for `>= 0` | it fits as well as the one that `System` has now (`E0510`); one for a type, such as `List[String]`, goes first and may stay |
+| an own `count` with a test for anything that gives items | `count[T, J: Iterator[T], C: Iterable[J]](this: C, f: function(T): Boolean): Integer` | take it out | as above; one for any `List[T]` goes first |
 | an own routine that a local variable has the name of | `x.half()`, beside `let half` | `function half(this: Integer)` | without the dot the name is the variable (`W0809` without a fix) |
 
 `_ := try f.close()` may stay, and can be `try f.close()`. These gave a `Result[Integer, String]`

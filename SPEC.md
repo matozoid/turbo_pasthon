@@ -1920,6 +1920,7 @@ let total := numbers.sum()
 | `xs.collect()` | a `List[T]` |
 | `xs.sum()` | their sum, of an `Integer` or a `Real` |
 | `it.count()`, of an iterator only | how many there are; a collection has `length()` for that |
+| `xs.count(f)` | for how many of them `f` holds |
 | `xs.any(f)`, `xs.all(f)` | whether `f` holds for one of them, or for all |
 | `xs.find(f)` | the first for which `f` holds, an `Option[T]` |
 
