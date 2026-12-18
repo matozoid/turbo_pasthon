@@ -1548,6 +1548,16 @@ let runtime := case runtimeOf(request.parameter) of
     Err(e): return CodeGeneratorResponse(error: Some(e))
 ```
 
+Decided with the user, 2026-12-18: an arm of a `case` expression or a branch of an `if`
+expression may be `return ...`, `continue` or `break` instead of a value, with the meaning
+the statement has:
+- only as the whole arm or branch, never as an operand or argument;
+- only where the expression is the whole right side of `let`, `var` or `:=`, or of a
+  `return`; not in a `for` expression's value, where `break` and `continue` go (#256);
+- at least one arm gives a value, and the arms that do give the type.
+Counted in std, lib, the compiler, tools and the ports: 28 times a `var` with a dummy
+value and a `case` whose other arm returns, 2 times one that continues.
+
 ### #263 A union's `case` labels are ambiguous between units
 
 language · design · high priority · reported 2026-12-18, by the DiD session (did #94)
