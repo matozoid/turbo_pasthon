@@ -1294,13 +1294,6 @@ the compiler sees the pair of one key and keeps the place, or std gets a routine
 updates an entry or adds it with a first value. A new routine is to be discussed with the
 user.
 
-### #290 `PasthonSource.compilerPath` can't find the compiler on Windows
-
-library · bug · low priority · reported 2026-12-18, by the agent that did #218
-
-It splits `PATH` at `:` and looks for `pst` without `.exe`. `$PST`, which `pst test` sets
-since #218, does work.
-
 ### #291 An alias that reaches itself isn't reported, or isn't known inside its own record
 
 type checker · bug · reported 2026-12-18, while doing #259
@@ -1324,6 +1317,14 @@ let s: Nodes := [Node(sub: [], n: 2)]   { E0301: the type of '[]' isn't known he
 `sub: List[Node]` works. The fields of `Node` are read while `Nodes` has no type yet.
 
 ## Closed
+
+### #290 `PasthonSource.compilerPath` can't find the compiler on Windows
+
+library · bug · low priority · reported 2026-12-18, by the agent that did #218
+
+It splits `PATH` at `:` and looks for `pst` without `.exe`. `$PST`, which `pst test` sets
+since #218, does work.
+Done 2026-12-18: on Windows `compilerPath` looks for `pst.exe` in the directories of `PATH` between semicolons, where quotes keep a semicolon in a directory (`searchDirectories`, with a test for both systems); tried with Wine.
 
 ### #288 `pst index` panics on a copy of `System.pst`
 
