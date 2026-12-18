@@ -1,0 +1,81 @@
+program Main
+
+uses IO, Strings
+
+{ A lambda for a procedure that can fail may call one that can't (SPEC §4.11, #314). }
+
+type
+    Shape = Circle | Square | Dot
+    Circle = record
+        r: Integer
+    Square = record
+        side: Integer
+    Dot = record
+    Sink = record
+        export write: procedure(String): Err[String]
+
+procedure save(s: String): Err[String]
+    if s = "" then return Err("empty")
+    writeln("saved {s}")
+
+procedure show(s: String)
+    writeln("shown {s}")
+
+procedure each[T](xs: List[T], f: procedure(T): Err[String]): Err[String]
+    for x in xs do try f(x)
+
+{ The type of the error follows from the lambda. }
+procedure eachOf[T, E, I: Iterator[T]](this: I, f: procedure(T): Err[E]): Err[E]
+    for x in this do try f(x)
+
+{ Placed where it is called, in a release build. }
+procedure twice(f: procedure(): Err[String]): Err[String]
+    try f()
+    try f()
+
+procedure report(r: Result[Done, String])
+    writeln(if r is Err(e) then "err {e}" else "ok")
+
+procedure all(): Err[String]
+    try each(["a", "b"], x => show(x))
+    try eachOf[String, String, ListIterator[String]](["c"].iter(), x => writeln(x))
+
+let names := ["a", "", "bb"]
+report(each(names, x => save(x)))
+report(each(names, x => writeln(x)))
+report(each(names, x => (show(x))))
+report(all())
+
+{ Branches: each is success, or may fail. }
+report(each(names, x => if x = "" then show("nothing") else save(x)))
+report(each(names, x => if x = "bb" then Err("no {x}") else writeln("{x}{x}")))
+report(each(names, x => if x = "a" then show(x) else if x = "" then show("-") else save("")))
+let draw: procedure(Shape): Err[String] := s => case s of
+    Circle(c): show("circle {c.r}")
+    Square(q): save("square {q.side}")
+    Dot: Err("a dot")
+report(each([Circle(r: 1), Square(side: 2), Dot], draw))
+report(each(names, x => if x = "" then writeln("empty") else writeln(x)))
+
+{ What fails in an argument leaves the lambda. }
+report(each(["1", "x", "2"], x => writeln("{try parseInteger(x)}")))
+
+report(names.iter().eachOf(x => if x.byteLength() > 1 then save(x) else show(x)))
+report(names.iter().eachOf(x => if x = "bb" then Err("long") else show(x)))
+report(["1", "x"].iter().eachOf(x => writeln("{try parseInteger(x)}")))
+
+{ A copy of a string that it keeps, and a value that isn't called at once. }
+let prefix := "{names.length()}:"
+let sink := Sink(write: s => writeln("{prefix}{s}"))
+report(sink.write("x"))
+let log: procedure(String): Err[String] := s => case s.byteLength() of
+    0: show("{prefix}none")
+    1: save("{prefix}{s}")
+    else: Err("{prefix}{s}")
+for n in names do report(log(n))
+report(twice(() => writeln("{prefix}twice")))
+var count := 0
+let table: List[procedure(String): Err[String]] := [s => show(s), save, s => if s = "" then save(s) else show(s)]
+for f in table do
+    if f("") is Err(_) then inc(var count)
+writeln("{count}")

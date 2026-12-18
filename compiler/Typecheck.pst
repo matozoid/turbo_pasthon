@@ -373,6 +373,9 @@ type
         { What else than its body's value the lambda being checked gives, while what it gives
           isn't known: the `None` or `Err` of a `try`. }
         ways: List[Type] := []
+        { The ids of the calls that count as success if they give nothing: the body of the
+          lambda being checked, or its branches, where a procedure that can fail is expected. }
+        succeeding: Set[Integer] := []
         { The list literal, an argument, whose items are variants of a union that isn't known. }
         undecided: Option[Expr] := None
         { The unions that can be named here (`visibleUnions`), once asked for. }
@@ -1345,6 +1348,10 @@ function failing(this: ref Env, t: Type): Type
     if this.isSysType(t, "Err") then
         return this.sys("Result").value().named([this.sys("Done").value().named([]), t.argsOf()[0]])
     return if t.failure() is Some(_) then t else errorT()
+
+{ The type of `Ok(Done)`, what a procedure that can fail gives when it succeeds. }
+function done(this: ref Env): Type
+    return this.sys("Ok").value().named([this.sys("Done").value().named([])])
 
 { The type a type expression denotes. Traits are only allowed when `value` is false
   (bounds). }
@@ -3781,6 +3788,8 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
         if ok then
             t := params[i]
         this.setType(this.symAt(x.params[i].span), t)
+    let outer := this.succeeding
+    this.succeeding := x.mayOnlyDo(result)
     this.open.add(x)
     if not ok then
         _ := this.lambdaBody(x, errorT(), expected: noType())
@@ -3797,8 +3806,19 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
     else
         _ := this.lambdaBody(x, result, expected: result)
     this.open.removeLast()
+    this.succeeding := outer
     if not ok then return errorT()
     return expected
+
+{ The ids of the calls that are the body of `this`, or a branch of it, if its `result` is that
+  of a procedure that can fail: there a call that gives nothing is success (SPEC §4.11). }
+function mayOnlyDo(this: Lambda, result: Type): Set[Integer]
+    var out: Set[Integer] := []
+    if result.failure() is Some(_) then
+        for v in this.body.branchValues() do
+            if v.unparen() is Call(_) then
+                out.add(v.exprId())
+    return out
 
 { The type of lambda `x`'s body, which gives `result`: a `try` in it leaves the lambda
   (SPEC §9.2). With an unknown `result`, any `try` is fine. }
@@ -3823,7 +3843,9 @@ function lambdaBody(this: ref TC, x: Lambda, result: Type, expected: Type): Type
 function lambdaGives(this: ref TC, x: Lambda): Type
     let outer := this.ways
     this.ways := []
-    let t := this.lambdaBody(x, errorT(), expected: noType())
+    var t := this.lambdaBody(x, errorT(), expected: noType())
+    if t = voidT() and x.body.exprId() in this.succeeding then
+        t := this.env.done()
     let ways := this.ways
     this.ways := outer
     if not t.known() or t = voidT() or t.hasError() or ways.length() = 0 then return t
@@ -5324,6 +5346,7 @@ function asValue(this: ref TC, t: Type, e: Expr): Type
             if e.leaves() then
                 return errorT()  { E0805, reported }
             if t = voidT() then
+                if e.exprId() in this.succeeding then return this.env.done()
                 this.fail(
                     e.exprSpan(),
                     "E0306",
@@ -7707,7 +7730,10 @@ function lambdaFit(this: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars):
     let n := this.c.diagnostics.length()
     for i := 0 to l.params.length() - 1 do
         this.setType(this.symAt(l.params[i].span), f.params[i].subst(s))
+    let outer := this.succeeding
+    this.succeeding := l.mayOnlyDo(f.result)
     let t := this.lambdaGives(l)
+    this.succeeding := outer
     while this.c.diagnostics.length() > n do
         this.c.diagnostics.removeLast()
     if not t.known() then return 0

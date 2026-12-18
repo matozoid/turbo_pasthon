@@ -1711,16 +1711,24 @@ turn.
 
 **Details**
 
-- The body is one expression and never a block. For a procedure type it is a call that gives
-  nothing. For a procedure that can fail it is a `Result[Done, E]`, as a call of such a
-  procedure is: `s => save(s)`, or `s => if s = "" then Err("empty") else save(s)`. Where the
-  lambda is the whole right side of `:=` (also of `var` and `let`) or of `return`, the body can
-  be a `case` expression:
+- The body is one expression and never a block. Where the lambda is the whole right side of `:=`
+  (also of `var` and `let`) or of `return`, it can be a `case` expression:
   ```pascal
   let area: function(Shape): Real := s => case s of
       Circle(c): Pi * c.r * c.r
       Rect(r): r.w * r.h
   ```
+- For a procedure type the body is a call that gives nothing.
+- For a procedure that can fail it is a `Result[Done, E]`, as a call of such a procedure is, or a
+  call of a procedure that can't fail: when that is done, it counts as success. The same goes for
+  each branch of an `if` or `case` expression that is the body:
+  ```pascal
+  let a: procedure(String): Err[String] := s => save(s)
+  let b: procedure(String): Err[String] := s => writeln(s)
+  let c: procedure(String): Err[String] := s => if s = "" then writeln("empty") else save(s)
+  ```
+  This holds for lambdas only. The name of a procedure that can't fail has another type, and is
+  `E0300` there.
 - The types of the parameters come from the function type that is expected, so a lambda can
   only stand where one is (`E0806`), with as many parameters (`E0807`).
 - If the result of that type is a type parameter that isn't known yet, as the `K` of

@@ -989,22 +989,6 @@ compiler/ and the standard units that it loads still write functions that give
   and the docs/renames file of that release says so. To look at then: the function that the
   fix leaves alone, with a `return f()` inside an expression.
 
-### #314 A lambda whose body can't fail, where a procedure that can fail is expected
-
-language · decided with the user, 2026-12-18, from #184
-
-Where a lambda is expected to be a `procedure(...): Err[E]`, its body may also be a call of a
-procedure that can't fail; when that is done, it counts as success:
-
-```pascal
-each(xs, x => save(x))          { save can fail }
-each(xs, x => writeln(x))       { E0306 now; to be allowed }
-```
-
-"Can fail" means that it may, and a named procedure with `Err[E]` may do only a `writeln` too.
-It holds for lambdas only: the name of a procedure that can't fail, `each(xs, show)`, has
-another type and stays an error.
-
 ### #315 After the next release: `wrapper` goes, and a `destroy` needs a `resource record`
 
 language · filed 2026-12-18, from #254 and #175
@@ -1029,6 +1013,27 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 record. So `W0813` becomes an error for it too.
 
 ## Closed
+
+### #314 A lambda whose body can't fail, where a procedure that can fail is expected
+
+language · decided with the user, 2026-12-18, from #184
+
+Where a lambda is expected to be a `procedure(...): Err[E]`, its body may also be a call of a
+procedure that can't fail; when that is done, it counts as success:
+
+```pascal
+each(xs, x => save(x))          { save can fail }
+each(xs, x => writeln(x))       { E0306 now; to be allowed }
+```
+
+"Can fail" means that it may, and a named procedure with `Err[E]` may do only a `writeln` too.
+It holds for lambdas only: the name of a procedure that can't fail, `each(xs, show)`, has
+another type and stays an error.
+
+Done 2026-12-18: in the body of such a lambda, and in each branch of an `if` or `case` expression
+that is the body, also if none of them can fail. The error type has to come from somewhere:
+where only a call that can't fail is there to tell `E`, it is `E0302`. Cases
+`build.succeeding-lambdas` and `check.succeeding-lambdas`.
 
 ### #313 A lambda's result isn't inferred in a generic routine over an iterator
 
