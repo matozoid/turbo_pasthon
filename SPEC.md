@@ -3408,70 +3408,101 @@ library installed: it becomes a `DT_NEEDED` entry of the executable (§10.1).
 
 ## 15. Toolchain
 
+`pst` is the one program for everything: it compiles, runs, tests and formats, and answers
+editors and AI agents.
+
+```
+pst run Main.pst            build and run a program while working on it
+pst check Main.pst          only look for errors
+pst test Shapes.pst         run its tests
+pst fmt Main.pst            lay out its text
+pst release Main.pst        make the executable to hand out
+```
+
 | Command | Purpose |
 |---|---|
-| `pst build Main.pst [-o out] [--target T]` | compile a debug build, an ELF executable (a PE one for Windows), for working on the program (§15.2); without `-o` it is named after the file, `Main` (`Main.exe` for Windows) |
-| `pst release Main.pst [-o out] [--target T] [--profile]` | compile a release build, the one to hand out and to measure (§15.2) |
-| `pst run Main.pst [-- args]` | make a debug build in a temp dir and run it |
-| `pst test PATH [-r] [--filter text] [--timeout seconds] [--release]` | run `test` blocks (§13) |
-| `pst check PATH [-r] [--target T] [--json]` | type-check only, emit diagnostics |
-| `pst fmt PATH [-r] [--check]` | canonical formatter (§15.3) |
-| `pst lsp [--root DIR]` | language server over stdio, for human editors (§15.4) |
-| `pst mcp [--root DIR]` | MCP server over stdio, for AI agents (§15.7) |
-| `pst query <request> [-r] --json` | one-shot semantic queries for scripts and AI agents (§15.5) |
-| `pst index [path] [-r] --json` | dump the whole project's symbol index (§15.5) |
-| `pst tokens FILE` / `pst ast FILE` | debugging dumps of the lexer and parser |
-| `pst --help` / `pst --version` | the usage, or the version, on standard output |
+| `pst build FILE [-o OUT] [--target T] [--json]` | make a debug build, for working on the program (§15.2) |
+| `pst release FILE [-o OUT] [--target T] [--profile] [--json]` | make a release build, to hand out and to measure (§15.2) |
+| `pst run FILE [-- ARGS]` | make a debug build in a temporary directory and run it |
+| `pst test PATH [-r] [--filter TEXT] [--timeout SECONDS] [--release] [--json]` | run the `test` blocks (§13) |
+| `pst check PATH [-r] [--target T] [--json]` | report errors and warnings, and build nothing |
+| `pst fmt PATH [-r] [--check]` | format (§15.3) |
+| `pst query REQUEST ... [-r]` | answer a question about the code, as JSON (§15.5) |
+| `pst index [PATH] [-r]` | give everything known of the code, as JSON (§15.5) |
+| `pst lsp [--root DIR]` | language server, for editors (§15.4) |
+| `pst mcp [--root DIR]` | MCP server, for AI agents (§15.7) |
+| `pst tokens FILE`, `pst ast FILE` | show what the lexer and the parser make of a file |
+| `pst --help`, `pst --version` | the usage, the version |
 
-`compiler/Pst.pst` is the tool, written in Pasthon. It has `check`, `build`, `release`, `run`, `test`,
-`fmt`, `lsp`, `mcp`, `query`, `index`, `tokens` and `ast` so far, and finds the standard units in `units` next to its executable (without them it stops with a message saying so).
-`--target T` (`linux`, `windows` or `macos`; by default the host's) chooses the platform
-files of the units (§3.5). A unit's users can be in other directories (`uses X from`,
-§3.5), so the commands that take a directory work on its `.pst` files, and with `-r` on
-those of its subdirectories too, apart from directories whose names start with `.`.
-`pst check` checks each file on its own, as `pst check FILE` would, and shows a
-diagnostic in a unit that several of them use once; in a directory, with `--target`, it
-leaves out the platform files of other targets. It exits with status 1 if there are
-errors. `tokens` and `ast` print their own text format, one token or node per line, then
-the diagnostics; they exit with status 1 if there are errors. A command line that
-`pst` doesn't take prints the usage and an error, with status 2; `pst --help` prints the
-usage alone, with status 0. `pst --version` prints the text of the file `version` next
-to the executable, which `scripts/bootstrap.sh` writes: a release's tag, or what `git
-describe` says of the checkout it was built from.
+**Details**
 
-Every build has a symbol table naming its routines (not loaded; for debuggers and
-profilers), and every routine of the program keeps an rbp frame, the outermost one ending
-in a return address of 0. `pst release --profile` is for profilers that walk those frames
-(`perf record -g`): it gives each routine of the runtime and each call into C a frame of
-its own, so that their time is put on the routines that called them. It costs a little
-speed (about a tenth more instructions in a program that mostly allocates) and changes
-nothing else. Only a release build takes it: a debug build also spends time on its checks
-and on keeping freed blocks away from reuse (`rt_quarantine`), which would mislead a
-profile. `perf record -g ./prog` then `perf report` show where the time goes and who
-called; valgrind's `callgrind` counts instructions exactly, slower.
+Files and directories:
 
-`scripts/bootstrap.sh` builds the tool into `build/pst` (with `build/units`). The seed is
-`$PST_SEED` if set, else the latest GitHub release. The seed builds stage 1 (a debug
-build), stage 1 builds stage 2 and stage 2 builds stage 3, both with `pst release`, so
-the compiler is a release build; stages 2 and 3 must be identical (stage 1 differs when
-the code generation changed since the seed). A tag `v*` makes the release workflow publish
-`pst-linux-x86_64.tar.gz` (`pst`, `version`, `units/`, `lib/` and `docs/`) and
-`pst-windows-x86_64.zip` (the same with `pst.exe`), the version being the tag. The compiler may only use the features
-that the latest release compiles. `scripts/build-commit.sh COMMIT DIR` builds an older
-commit's compiler into `DIR/pst`, with that commit's units, to compare with it.
+- A command that takes a `PATH` takes a file, or a directory for the `.pst` files in it. With
+  `-r` those in its subdirectories count too, except in directories whose names start with
+  `.`.
+- `pst check` checks each file by itself. An error in a unit that several of them use is shown
+  once. In a directory, with `--target`, it leaves out the platform files of other targets.
+- `--target T` is `linux`, `windows` or `macos`, and chooses the platform files of the units
+  (§3.5). Without it, it is the machine that `pst` runs on.
+- Without `-o` the executable has the name of the file, `Main`, or `Main.exe` for Windows.
+- `pst` finds the standard units in `units` next to its executable, and stops with a message
+  if they aren't there.
 
-`build/pst run tests/Run.pst` runs the cases in `tests/cases`: shell command lines whose
-transcript (exit status, standard output and standard error) must match the case's
-`expected.out`; `-- --update` writes the transcripts instead.
-The standard units and the compiler's units have `test` blocks (§13), which the case
-`unit-tests` runs with `pst test`.
-The code in `std/`, `compiler/`, `lib/`, `examples/` and `tests/Run.pst` is formatted with `pst fmt`;
-the case `fmt.repo` checks it.
+What it prints and gives:
+
+- `pst check`, `pst tokens` and `pst ast` exit with status 1 if there are errors. The last two
+  have a text format of their own, with a token or node per line, and then the errors.
+- A command line that `pst` doesn't take gives the usage and an error, with status 2.
+  `pst --help` gives the usage, with status 0.
+- `pst --version` prints the file `version` next to the executable: the tag of a release, or
+  what `git describe` says of the checkout that it was built from.
+
+Finding where the time goes:
+
+- `pst release --profile`, then `perf record -g ./prog` and `perf report`, show where a
+  program spends its time and who called. `callgrind` of valgrind counts instructions exactly,
+  but slower.
+- `--profile` gives each routine of the runtime and each call into C a frame of its own, so
+  that its time goes to the routine that called it. That costs a little speed (about a tenth
+  more instructions in a program that mostly allocates) and changes nothing else.
+- Only a release build takes it. A debug build also spends time on its checks and on keeping
+  freed blocks (`rt_quarantine`), which would mislead.
+- Every build has a symbol table with the names of its routines, which isn't loaded. Every
+  routine of the program has an rbp frame, and the outermost one ends in a return address of
+  0.
+
+The compiler itself:
+
+- `compiler/Pst.pst` is the tool, written in Pasthon. It uses only what the latest release can
+  compile.
+- `scripts/bootstrap.sh` builds it into `build/pst`, with `build/units` and `build/version`,
+  from a seed: `$PST_SEED`, or else the latest release on GitHub. The seed makes stage 1, a
+  debug build; stage 1 makes stage 2, and stage 2 makes stage 3, both with `pst release`.
+  Stages 2 and 3 must be the same; stage 1 differs if the code generation changed since the
+  seed.
+- `scripts/build-commit.sh COMMIT DIR` builds the compiler of an older commit into `DIR/pst`,
+  with the units of that commit, to compare with it.
+- A tag `v*` makes the release workflow publish `pst-linux-x86_64.tar.gz` (`pst`, `version`,
+  `units/`, `lib/` and `docs/`) and `pst-windows-x86_64.zip` (the same with `pst.exe`). The
+  tag is the version.
+- `build/pst run tests/Run.pst` runs the cases in `tests/cases`. A case is a few shell command
+  lines, whose exit status, standard output and standard error must be those in its
+  `expected.out`; `-- --update` writes them instead. The case `unit-tests` runs the `test`
+  blocks of the standard units, the libraries and the compiler, and `fmt.repo` checks that the
+  code in `std/`, `compiler/`, `lib/`, `examples/`, `tools/` and `tests/Run.pst` is formatted.
 
 ### 15.1 Diagnostics
-Human format: `Main.pst:12:5: error E0502: result of 'restock' is ignored`.
 
-JSON format (`--json`, one object per line):
+An error or a warning says where it is, what is wrong, and often how to repair it:
+
+```
+Main.pst:12:5: error E0502: result of 'restock' is ignored
+```
+
+With `--json` each is an object on a line of its own, with the repair as edits that a tool can
+make:
+
 ```json
 {
   "file": "Main.pst",
@@ -3485,488 +3516,526 @@ JSON format (`--json`, one object per line):
   ]
 }
 ```
-Error codes are stable forever, and each has one meaning: a mistake of another kind gets
-a code of its own. Each has a doc page (`pst query explain E0502`).
 
-Errors that would only follow from an earlier one are left out: in a file with syntax
-errors, unknown names (E0100), unused names (E0206) and missing returns (E0501), as the
-parser may have dropped the declaration, use or `return`; a missing return in a routine
-whose body has other errors; and anything about the result of a function whose result
-type is missing.
+`pst query explain E0502` explains a code.
 
-**Positions** in all `pst` JSON output: `line` and `col` are 1-based, and `col` counts
-Unicode code points. Ranges are half-open (`endCol` is one past the last character).
-Paths are relative to the project root. The language server converts to whatever
-encoding the client negotiates (§15.4).
+**Details**
+
+- A code never changes its meaning, and has only one: a mistake of another kind has another
+  code.
+- Positions are the same in all JSON of `pst`. `line` and `col` count from 1, and `col` counts
+  Unicode code points. `endCol` is one past the last character. Paths are relative to the root
+  of the project. The language server converts to what the editor wants (§15.4).
+- Errors that only follow from another are left out:
+  - in a file with syntax errors, unknown names (`E0100`), unused names (`E0206`) and missing
+    returns (`E0501`), as the parser may have dropped the declaration, the use or the
+    `return`;
+  - a missing return in a routine whose body has other errors;
+  - anything about the result of a function whose result type is missing.
 
 ### 15.2 Compilation model
-1. **Lex + parse** every file into an AST. Indentation becomes tokens.
-2. **Declaration pass**: collect all top-level names per unit (this is why `forward` isn't needed).
-3. **Check pass**: type-check each function and instantiate generics on demand. Produces a
-   typed AST and the **symbol index** (§15.6). This is where the front end ends, and
-   `check`, `lsp`, `query`, `index` stop here.
-4. **Emit pass**: walk the typed AST and emit x86-64 machine code directly with a simple
-   stack-based expression scheme, making simple local improvements as it goes. In a
-   release build, a loop over an iterator (§4.14) takes each item straight from `next`,
-   with no `Option` and, if it only uses the item's fields, no record in memory. Release
-   builds are to run optimization passes on a lowered form of the program before this
-   pass (§1, item 12); that form isn't built yet, so for now neither build has any.
-5. **Link**: the compiler writes the ELF itself (`PT_INTERP` = `/lib64/ld-linux-x86-64.so.2`,
-   dynamic section, a GOT for external symbols, writable words for the runtime after it, the
-   runtime emitted along with the program).
 
-There are two builds, after Visual Studio's Debug and Release configurations:
+There are two builds of a program:
 
-- A **debug build**, made by `pst build`, `pst run` and `pst test`, is the one to work on a
-  program with. It panics on overflow (`P0002`), on `inc` past an enum's last member
-  (`P0003`) and on a broken contract (`P0010`), reports leaks at the end (§11) and keeps freed blocks from reuse to catch a use after free (`P0014`). `pst build`
-  ends by saying that it made a debug build and that `pst release` makes the one to hand
-  out.
-- A **release build**, made by `pst release` (and `pst test --release` for its tests), is
-  the one to hand out and to measure. It drops those checks, the leak report and the
-  quarantine. Bounds (`P0001`), `assert`, division by zero (`P0004`), null pointers
-  (`P0007`) and the other panics stay, so it has no undefined behaviour outside `unsafe`
-  either (§1).
+| | Debug build | Release build |
+|---|---|---|
+| made by | `pst build`, `pst run`, `pst test` | `pst release`, `pst test --release` |
+| is for | working on the program | handing out, installing, measuring |
+| overflow (`P0002`), `inc` past an enum's end (`P0003`) | panics | wraps, goes on |
+| `requires` that fails (`P0010`) | panics | isn't checked |
+| leaks, use of a freed block (`P0014`) | are reported (§11) | aren't |
+| index out of bounds (`P0001`), `assert` (`P0020`), division by zero (`P0004`), null pointers (`P0007`) and the other panics | panic | panic |
 
-A program that is handed out, the compiler's own releases included, is a release build,
-and so is one that is benchmarked. CI runs the unit tests and the examples in both.
+So a release build has no undefined behaviour outside `unsafe` either (§1).
+
+**Details**
+
+The builds:
+
+- `pst build` ends by saying that it made a debug build, and that `pst release` makes the one
+  to hand out.
+- A program that is handed out is a release build, the releases of the compiler included, and
+  so is one that is measured. CI runs the unit tests and the examples in both.
+
+What the compiler does, in order:
+
+1. It reads and parses every file into a tree. Indentation becomes tokens.
+2. It collects the top-level names of each unit, which is why a routine can be used above its
+   declaration (§3.4).
+3. It checks each routine, and makes the instances of generics that are needed. That gives the
+   tree its types, and the symbol index (§15.6). `pst check`, `pst lsp`, `pst query` and
+   `pst index` stop here.
+4. It writes x86-64 machine code straight from the tree, with a simple scheme based on the
+   stack and small local improvements. In a release build, a loop over an iterator (§4.14)
+   takes each item straight from `next`, without an `Option` and, if it uses only the fields
+   of the item, without a record in memory. Neither build has optimization passes; release
+   builds are to get them, on a lowered form of the program before this step (§1, item 12).
+5. It writes the ELF file itself: `/lib64/ld-linux-x86-64.so.2` as `PT_INTERP`, the dynamic
+   section, a GOT for the symbols of C, and after it the words that the runtime writes. The
+   runtime is written along with the program.
 
 ### 15.3 Formatter rules
-`pst fmt PATH` formats a file, or the `.pst` files of a directory (with `-r`, of its
-subdirectories too), in place, and prints the path of each file it changed. With `--check` it writes nothing and
-exits with status 1 if a file would change. A file with lexer errors is left alone: its
-diagnostics go to standard error and the status is 1. The formatter works on the tokens and
-comments, so it formats a file that doesn't parse; it changes only layout, never tokens,
-except for adding a trailing comma to a broken group, rewriting `else` + `if` (below), and
-adding parentheses around a long `for` or `if` expression (below).
-If a file parses and its formatted text wouldn't, which only a bug of the formatter
-causes, the file is left alone and the error is `E0050`.
-A file that starts with the directive `generated` (§5.3) was written by a program, which
-a test may compare it with: `pst fmt` leaves it alone, without a word when it formats a
-directory or checks, and saying why when the file is named. Editors' formatting through
-`pst lsp` and the MCP server's `pst_fmt` leave it alone too.
 
-- 4-space indent, max line length 120, one statement per line (but for a body
-  after `then`, `else` or `do`, below), no semicolons.
-- Spaces: none before `,` `:` `::` `.` `..` `)` `]` `}`, none after `::` `.` `..` `(` `[` `{`, none
-  after a unary `-` or `+`, and none before `(` or `[` after a name, a string literal, `)`,
-  `]`, `deref`, `function`, `procedure` or `This`. One space everywhere else, so around
-  binary operators and `:=`, after `:` and `,`, and between `not` and `(`.
-- The expressions in string placeholders are formatted the same way.
-- Blank lines: a run of blank lines becomes one; none at the start of a block, the start or
-  the end of the file.
-- A body on the line of its `then`, `else` or `do` (§7.2) stays there if the whole fits on
-  one line, and else goes on a line of its own. One written below stays below.
-- An `else` whose block is a single `if` chain (and nothing else) becomes `else if`.
-- Comments stay on their line. A trailing comment gets two spaces before it. A `{ }`
-  comment followed by code on its line stays in front of that code. A comment on
-  its own line is indented like the next line of code, or deeper (up to the previous line's
-  depth) if it was written deeper, so a comment closing a block stays in it.
-- A line longer than 120 columns breaks inside brackets: the widest group, preferring a
-  `(` group, is printed one item per line, one level deeper, each item followed by a comma,
-  and the closer on its own line. If its last item is itself a group taking more than half of
-  it, that group breaks instead and hugs the outer brackets (`writeln(join(` ... `))`),
-  except in a parenthesized expression with an `and` or `or` of its own.
-  This repeats until the line fits or nothing more can break. A group only breaks if the
-  text before and after it on the line each fit and are no wider than its contents, and a
-  group of one item with no groups or `and`/`or` inside only if that item fits on its own
-  line; otherwise the line stays long.
-- A broken group of more than ten items fills its lines instead: as many items to a line
-  as fit, each with its comma and one space after it. Not when an item has a comment, is
-  a named argument or a map's entry (`name: value`, a form read one to a line), or holds
-  a group that breaks.
-- A parenthesized expression, a `(` that isn't a call's (it follows an opening bracket or
-  is spaced from what is before it: `f((x))`, `a * (b)`), gets no trailing comma; without
-  commas, it breaks before each
-  `and` and `or` at its own level instead, and a `for` expression also before each `for`
-  clause after the first and before `do`. An `if` expression takes a line for each `if`
-  or `else if` with its value and one for the last `else`; one of those that doesn't fit
-  breaks before its `then`, and a condition that still doesn't before its `and`s and
-  `or`s. A `for` or `if` expression that is a whole `return` value, `let` or `var` value
-  or call argument and still doesn't fit its line gets the parentheses, so it breaks so
-  too; those of `try if` come after the `try`. A parenthesized union (§4.7) breaks before
-  `|`, with as many variants on each line as fit. A parenthesized `uses` clause (§3.2)
-  has its units after `(`, as many on each line as fit, and `)` on a line of its own,
-  without a trailing comma; one that fits on its line without comments loses the
-  parentheses, and one too long for its line gets them.
-- A group stays broken if it ends with a trailing comma, holds a comment, or holds a broken
-  group that isn't its last item (or any broken group, in a parenthesized expression with
-  its own `and` or `or`). Formatting formatted code changes nothing. To keep a short list one item per line, end it with a
-  comma; to join it, remove the comma.
+`pst fmt` gives a file its one layout: there is nothing to configure. It changes the file
+itself, and prints the name of each file that it changed.
+
+```pascal
+procedure report( xs:List[Integer],title : String )
+
+    if not(title = "")  then   {with a title}
+        writeln("{ title }: { length(xs)+1 :3}")
+    else
+        if length(xs)>1 then
+            writeln( "no title" )
+```
+
+becomes
+
+```pascal
+procedure report(xs: List[Integer], title: String)
+    if not (title = "") then  {with a title}
+        writeln("{title}: {length(xs) + 1:3}")
+    else if length(xs) > 1 then
+        writeln("no title")
+```
+
+| What | Layout |
+|---|---|
+| indentation | 4 spaces |
+| line | at most 120 columns; a longer one is broken in its brackets |
+| statement | one to a line, without semicolons; but see §7.2 for a body after `then`, `else` or `do` |
+| blank lines | never two in a row, nor at the start of a block, or at the start or end of the file |
+| comment | stays where it is, with two spaces in front after code |
+
+**Details**
+
+The command:
+
+- `--check` changes nothing, and exits with status 1 if a file would change.
+- A file that doesn't parse is formatted too, as the formatter works on tokens and comments.
+  One with lexical errors is left alone: its errors go to standard error, and the status is 1.
+- It changes the layout only. The exceptions are a comma after the last item of a broken
+  group, `else` with an `if` below it that becomes `else if`, and the parentheses that a long
+  `for` or `if` expression or a long `uses` gets, or that a short `uses` loses.
+- A file that parses, but whose new text wouldn't, is left alone with `E0050`. Only a bug in
+  the formatter causes it.
+- A file with the directive `generated` (§5.3) is left alone, as a test may compare it with
+  what its program writes. The formatter says so only if the file is named in the command.
+  `pst lsp` and `pst_fmt` of the MCP server leave it alone too.
+- Formatting what is formatted changes nothing.
+
+Spaces:
+
+- None before `,` `:` `::` `.` `..` `)` `]` `}`, none after `::` `.` `..` `(` `[` `{`, and
+  none after a unary `-` or `+`.
+- None before `(` or `[` after a name, a string literal, `)`, `]`, `deref`, `function`,
+  `procedure` or `This`.
+- One everywhere else: around binary operators and `:=`, after `:` and `,`, and between `not`
+  and `(`.
+- Expressions in the placeholders of a string are formatted in the same way.
+
+Statements and comments:
+
+- A body on the line of its `then`, `else` or `do` (§7.2) stays there if the whole fits on one
+  line, and otherwise gets a line of its own. One that is written below stays below.
+- An `else` whose block is one `if` chain and nothing else becomes `else if`.
+- A `{ }` comment with code after it on its line stays in front of that code.
+- A comment on a line of its own is indented as the next line of code. If it was written
+  deeper, it is deeper, up to the depth of the line before, so that a comment that ends a
+  block stays in it.
+
+Breaking a long line:
+
+- The widest group in brackets is broken first, preferably one in `(`: one item to a line, one
+  level deeper, with a comma after each, and the closing bracket on a line of its own. That is
+  repeated until the line fits or nothing more can be broken.
+- If the last item is itself a group that takes more than half of the width, that one is
+  broken instead, and stays against the outer brackets: `writeln(join(` ... `))`. Not in an
+  expression in parentheses with an `and` or `or` of its own.
+- A group is broken only if the text before it and after it on the line each fit, and are no
+  wider than what is in it. A group of one item, without groups or `and` or `or` in it, is
+  broken only if that item fits on a line. Otherwise the line stays long.
+- A group of more than ten items has as many to a line as fit. Not if an item has a comment,
+  is a named argument or an entry of a map (`name: value`, which is read one to a line), or
+  has a broken group in it.
+- A group stays broken if it ends with a comma, has a comment in it, or has a broken group in
+  it that isn't its last item (in parentheses with an `and` or `or` of their own, any broken
+  group). So a comma after the last item keeps a short list at one item a line, and taking it
+  away joins the list.
+
+Breaking an expression in parentheses, which are those of no call: they follow an opening
+bracket, or have a space before them, as in `f((x))` and `a * (b)`:
+
+- It gets no comma after the last item. Without commas in it, it is broken before each `and`
+  and `or` of its own level.
+- A `for` expression is also broken before each `for` after the first, and before `do`.
+- An `if` expression has a line for each `if` or `else if` with its value, and one for the
+  last `else`. One that doesn't fit is broken before its `then`, and a condition that still
+  doesn't before its `and`s and `or`s.
+- A `for` or `if` expression that is all of a `return`, of the value of a `let` or `var`, or
+  of an argument, and doesn't fit on its line, gets parentheses to be broken in. Those of
+  `try if` come after the `try`.
+- A union (§4.7) is broken before `|`, with as many variants to a line as fit.
+- A long `uses` (§3.2) gets parentheses, with as many units to a line as fit, no comma at the
+  end, and `)` on a line of its own. One that fits on its line and has no comments loses them.
 
 ### 15.4 Language server (`pst lsp`)
-Intended for human editors. (AI agents should use `pst mcp` (§15.7) or `pst query` (§15.5).)
-Built into the `pst` executable, so it is always the same version as the compiler and uses
-the same front end. JSON-RPC over stdio, LSP 3.17. It has no dependencies beyond the compiler.
-Editor setup: `docs/lsp4ij.md` (IntelliJ IDEA and other JetBrains IDEs) and `docs/vscode.md`
-(VS Code, with the extension in `editors/vscode`).
 
-A unit's users can be in other directories, so references, rename, implementations,
-incoming calls and workspace symbols search a root: every `.pst` file in it and below it
-(apart from directories whose names start with `.`), next to the open documents. The
-root is found like the MCP server's (§15.7):
+`pst lsp` gives an editor what it needs for Pasthon: errors while typing, completion,
+navigation, renaming. It is part of `pst`, so it always agrees with the compiler. How to set
+it up is in `docs/lsp4ij.md` for IntelliJ IDEA and the other JetBrains editors, and in
+`docs/vscode.md` for VS Code, whose extension is in `editors/vscode`.
 
-1. `--root DIR` of `pst lsp [--root DIR]`;
-2. else the folder the client sends: `workspaceFolders` (or `rootUri`) of `initialize`; a
-   file's root is the deepest of them that holds it;
-3. else (no folders, or a file outside every folder) the directory of the file, without
-   its subdirectories.
-
-The server announces `workspace.workspaceFolders` (`supported`, `changeNotifications`) in
-its capabilities and follows `workspace/didChangeWorkspaceFolders`, unless `--root` was
-given. Workspace symbols, which start from no file, search `--root`, else every folder.
-
-So far it synchronizes whole documents (`textDocumentSync` 1), pushes diagnostics, formats,
-and answers completion, hover, signature help, definition, type definition, implementation, references, rename, code actions, document
-symbols, workspace symbols, call hierarchy, semantic tokens, inlay hints and folding ranges. After each change it checks
-every open document, with the open documents' texts read in place of their files (§15.6),
-and pushes the diagnostics that are in that document; closing a document clears its
-diagnostics. Columns are converted to UTF-16 code units. A request about a position checks
-its document again and looks up the name at the position, or the name just before it:
-
-- Completion after `x.` and `X::` (also triggered by typing `.` or `::`) offers a unit's exports, an enum's
-  members, or the fields of a value's record type followed by the routines whose first
-  parameter takes it (UFCS, §6.6). Elsewhere it offers the locals declared earlier in the
-  same routine (or main body), the document's top-level names, the units it uses and their
-  exports, and keywords. Where a `case` label or the variant after `is` is typed, the
-  variants or members of the matched type come first. Only names starting with the word before the position are
-  offered, each with its hover's first line as detail. Hover on an operator routine
-  (§4.4) says which operator it is. When the text doesn't parse, the
-  receiver is looked up in the text without the `.` or `::` and the word, and then in the text
-  with the receiver alone on its line.
-- Hover shows a routine's signature, the first line of a type, constant or field
-  declaration, a local's type (`let count: Integer`), or the kind and name of anything
-  else, followed by the doc comment.
-- Signature help finds the innermost unclosed `(` before the position whose callee is a
-  name, from the document's tokens, so it works while the call is unfinished. It shows each
-  routine (or record, for construction) the name may mean, with parameter types, `var`
-  markers and defaults, and marks the argument at the position: by name if it is named,
-  else by position, counting the receiver of `a.f(...)` as the first.
-- Definition gives the defining name, one per overload the name may still mean.
-- Type definition gives the declarations of the types in the type of the name at the
-  position: of a local, constant, field or enum member, or what a function returns. The
-  type's arguments and `ref` targets count too, so `List[ref Item]` leads to `Item`.
-- Implementation goes from a trait to the record, enum and union types that
-  satisfy it (§4.10), and from a trait routine to the routines that provide it for those
-  types. It looks at the types declared in the open documents, the files of the root and
-  the units they use, apart from standard units, with the routines visible from each of
-  those files.
-- References searches every open document, the files of the root and the units they use.
-- Rename edits the same places references finds, in files that aren't open too. It
-  refuses (error `-32803`) symbols of standard units, units themselves (rename the file),
-  names that break the naming rules for the symbol's kind (§2.5), and renames after which
-  the searched files would have more errors than before.
-- Code actions are the fixes of the document's diagnostics on the requested lines.
-- Document symbols are the document's types, constants and routines, with enum members,
-  fields and trait routines as children.
-- Workspace symbols are the types, constants, routines, fields and enum members declared
-  in the open documents, the files of the root and the units they use, apart from
-  standard units, whose names contain the letters of the query in order, ignoring case.
-- Call hierarchy starts from the routine at the position. Incoming calls are the uses of
-  the routine in the open documents, the files of the root and the units they use,
-  grouped by the routine they
-  are in, or by the document for uses outside any routine. Outgoing calls are the
-  routines named in the routine's declaration.
-- Semantic tokens (whole documents only) give each name the type of what it means:
-  namespace (units), type, enum, interface (traits), struct (records), typeParameter,
-  parameter, variable, property (fields), enumMember or function; with the modifiers
-  declaration, readonly (constants, `let`, enum members) and defaultLibrary (standard
-  units and builtins). Keywords, numbers, strings (each part of an interpolated string)
-  and comments are tokens too.
-- Inlay hints show the inferred type after the name of each `let`, `var` and loop
-  variable declared without a type in the requested lines, and the inferred type arguments
-  of each generic routine called there without them, after its name: `concat[Integer]`.
-- Folding ranges fold each line followed by more deeply indented lines, up to the last of
-  them; blank lines don't end a fold.
-
-Other requests get the error `-32601`. `exit` ends with status 0 after `shutdown`, else 1,
-as does the end of the input. The table below is the full plan.
-
-| LSP feature | Pasthon behavior |
+| In the editor | Gives |
 |---|---|
-| Diagnostics (push) | Same codes, messages, and fixes as `pst check` |
-| Code actions | Every diagnostic `fix` becomes a quick fix |
-| Hover | Declared or inferred type, doc comment, contracts (`requires`); for generics, the instance at that position |
-| Go to definition | Variables, functions, types, fields, enum members, units; trait-bound calls in a generic jump to the trait member |
-| Go to type definition | From any expression to its type declaration |
-| Go to implementation | From a trait (or trait member) to every type and function that satisfies it in the workspace |
-| Find references | All uses, including UFCS calls (`p.length()` is a reference to `length`) |
-| Document / workspace symbols | Units, types, functions, constants, tests, with export status |
-| Completion | Locals, parameters, unit members, keywords, snippets for block headers. After `X::`: the unit's exports. After `x.`: fields of `x`, plus every visible function whose first parameter accepts `x`'s type by value (UFCS), sorted fields first |
-| Signature help | Parameter names, types, `var` markers, defaults |
-| Rename | Safe across units, respects naming rules (`E0020`) and refuses on conflicts |
-| Formatting | `pst fmt` (whole document only, since the format is canonical) |
-| Inlay hints | Inferred types for `var x :=` / `let x :=`, and inferred generic arguments |
-| Semantic tokens | Distinguishes types, traits, enum members, functions, `var` parameters, constants |
-| Folding ranges | From indentation |
-| Call hierarchy | Incoming and outgoing calls |
+| Diagnostics | the errors and warnings of `pst check`, after every change; unused names are warnings (§5.2) |
+| Code actions | their fixes |
+| Formatting | `pst fmt` of the whole document |
+| Completion | the names that fit at the cursor, and keywords |
+| Hover | the declaration or the type of a name, and its doc comment |
+| Signature help | the parameters of the call being written |
+| Go to definition | where a name is declared |
+| Go to type definition | where the type of a name is declared |
+| Go to implementation | the types that satisfy a trait, or the routines for one of its routines |
+| Find references | every use of a name, with calls by the dot: `p.length()` is a use of `length` |
+| Rename | the name changed in all files |
+| Call hierarchy | who calls a routine, and what it calls |
+| Document and workspace symbols | the declarations of a file, or of all |
+| Semantic tokens | each name coloured by what it means |
+| Inlay hints | the types and type arguments that aren't written |
+| Folding ranges | blocks to fold, by indentation |
+
+**Details**
+
+The protocol:
+
+- It is LSP 3.17, JSON-RPC over standard input and output. AI agents have `pst mcp` (§15.7)
+  and `pst query` (§15.5) instead.
+- The server gets whole documents (`textDocumentSync` 1). After each change it checks every
+  open document, with the text in the editor in place of the file (§15.6), and sends the
+  errors in it. Closing a document clears its errors.
+- Columns are counted in UTF-16 code units.
+- A request about a position is about the name there, or the name that ends just before it.
+- Any other request is answered with the error `-32601`. `exit` ends the server with status 0
+  after `shutdown`, and otherwise with 1, as does the end of the input.
+
+Which files it looks at:
+
+- References, rename, implementations, incoming calls and workspace symbols also concern files
+  that aren't open, as a unit can be used from any directory. They search the open documents,
+  every `.pst` file in the root and below it, and the units that those use. Directories whose
+  names start with `.` are skipped.
+- The root is:
+  1. `--root DIR`;
+  2. or else the folder that the editor sends, `workspaceFolders` or `rootUri` of
+     `initialize`; a file belongs to the deepest folder that holds it;
+  3. or else, without folders or for a file outside them, the directory of the file, without
+     its subdirectories.
+- Without `--root` it follows `workspace/didChangeWorkspaceFolders`, and says so in its
+  capabilities (`workspace.workspaceFolders`, with `supported` and `changeNotifications`).
+- Workspace symbols start from no file. They search `--root`, or else every folder.
+
+Completion:
+
+- After `X::` it offers what the unit exports. After `x.` it offers the members of an enum, or
+  the fields of the value's record and then the routines whose first parameter takes the value
+  (§6.6). Typing the `.` or `::` starts it.
+- Elsewhere it offers the local variables declared above in the routine or the program's body,
+  the top-level names of the document, the units in `uses` and their exports, and keywords.
+- Where a label of a `case` or the variant after `is` is written, the members or variants of
+  the type come first.
+- Only names that start with the word before the cursor are offered, each with the first line
+  of its hover.
+- In text that doesn't parse, what is before the `.` or `::` is looked up in the text without
+  the dot and the word, and then in the text with only itself on the line.
+
+Hover and signature help:
+
+- Hover shows the signature of a routine, the first line of a type, constant or field, the
+  type of a local variable (`let count: Integer`), or the kind and name of anything else, and
+  then the doc comment. On an operator routine (§4.4) it says which operator it is.
+- Signature help is about the innermost open `(` whose callee is a name. It uses the tokens
+  only, so it works while the call is unfinished. It shows each routine or record that the
+  name can mean, with types, `var` and defaults.
+- It marks the argument at the cursor: by its name if it has one, or else by its place, where
+  `a` in `a.f(...)` is the first.
+
+Navigation:
+
+- Definition gives each overload that the name can still mean. In a generic routine, a call
+  that a bound allows leads to the routine in the trait.
+- Type definition also counts type arguments and `ref`: `List[ref Item]` leads to `Item`. For
+  a function it is about the result.
+- Implementation looks at records, enums and unions (§4.10) outside the standard units, with
+  the routines that each file can see.
+- Incoming calls are grouped by the routine that they are in, or by the document where they
+  are in none. Outgoing calls are the routines named in a routine's declaration.
+
+Rename:
+
+- It changes the places that references finds.
+- It refuses, with error `-32803`, a name of a standard unit, a unit (rename its file), a name
+  that its kind can't have (`E0020`, §2.5), and a change that gives the files more errors than
+  they had.
+
+Symbols, colours and hints:
+
+- The symbols of a document are its types, constants and routines, with members, fields and
+  the routines of a trait under them.
+- Workspace symbols are the types, constants, routines, fields and enum members outside the
+  standard units whose names have the letters of the query in that order, whatever their case.
+- Semantic tokens, for whole documents only, have the types namespace (a unit), type, enum,
+  interface (a trait), struct (a record), typeParameter, parameter, variable, property (a
+  field), enumMember and function, and the modifiers declaration, readonly (constants, `let`,
+  enum members) and defaultLibrary (the standard units and what is built in). Keywords,
+  numbers, strings, each part of one with placeholders, and comments are tokens too.
+- Inlay hints are the type after a `let`, `var` or loop variable without one, and the type
+  arguments after a generic routine that is called without them: `concat[Integer]`.
+- A line folds with the deeper lines after it, up to the last of them. Blank lines don't end a
+  fold.
 
 ### 15.5 Query CLI for agents (`pst query`, `pst index`)
-AI agents and scripts often can't hold an LSP session open. The same data is available as
-one-shot commands with JSON output. Each command takes a position as `File.pst:line:col`
-(same convention as §15.1), or, apart from `complete`, a symbol's name: `name`,
-`Unit::name` or `Type.name`.
 
-| Request | Returns |
+`pst query` answers one question about the code, as JSON, for scripts and AI agents that keep
+no language server open. It takes a position, or a name:
+
+```
+pst query def Main.pst:12:5
+pst query callers restock
+```
+
+| Request | Gives |
 |---|---|
-| `pst query def File.pst:12:5` | definition location(s) |
-| `pst query refs File.pst:12:5` | all reference locations |
-| `pst query type File.pst:12:5` | type of the expression, and its declaration location |
-| `pst query hover File.pst:12:5` | everything hover shows, structured |
-| `pst query complete File.pst:12:9` | completion items with kinds and signatures |
-| `pst query symbols [PATH] [-r]` | symbols of one file, or of a directory's files |
-| `pst query directive NAME [PATH] [-r]` | the declarations with directive `NAME`, with their directives' arguments (§5.3) |
-| `pst query impls Measurable` | types and functions satisfying a trait |
-| `pst query callers restock` / `callees restock` | call graph edges |
-| `pst query accepts Item` | what `x.` can call on a value of that type (§6.6) |
-| `pst query instances largest` | every generic instance and where each is created |
-| `pst query explain E0502` | error code documentation |
+| `def WHAT` | where it is declared |
+| `refs WHAT` | every place where it is used |
+| `type WHAT` | the type of its value, and where that is declared |
+| `hover WHAT` | what it is, with its declaration and doc comment |
+| `impls TRAIT` | the types that satisfy a trait, or the routines for a routine of it |
+| `callers ROUTINE`, `callees ROUTINE` | who calls it, what it calls |
+| `accepts TYPE` | the routines that can be called on a value of the type with a dot (§6.6) |
+| `instances GENERIC` | with which type arguments it is used, and where |
+| `complete FILE:LINE:COL` | what can be written there |
+| `symbols [PATH] [-r]` | the declarations in a file or a directory |
+| `directive NAME [PATH] [-r]` | the declarations with a directive (§5.3) |
+| `explain CODE` | what an error code means |
 
-`pst index [PATH] --json` writes the complete symbol index (§15.6) in one document, so an
-agent can load the whole project's structure in one call instead of opening files. It
-checks the file, or the `.pst` files of the directory (by default the current one; with
-`-r`, of its subdirectories too), and prints `"symbols"` and `"references"`:
+**`pst index [PATH]`** gives everything in one document, so that an agent knows a whole
+project after one call. It has `"symbols"`, every declaration, and `"references"`, every name
+in the files and which symbol it means.
 
-- each symbol is like hover's, with an `"id"`: every symbol declared or used in the
-  files, including those of the standard units and built-ins;
-- each reference is a location with the `"symbol"` id it means and `"isDef"`: every name
-  in the files.
+**Details**
 
-A symbol declared in source also has fields for what its declaration says, after hover's,
-so a tool reads them rather than the `"declaration"` text. Source text (a type, a
-default, a value) is given as written:
+What to ask about:
 
-- every type, constant, routine, external routine, field, enum member and directive:
-  `"exported"`, whether it is marked `export`. A record field's is its own mark; an enum
-  member and a trait's field and routine, which have none, take their type's;
-- a type: `"typeKind"`, one of `"alias"` (with `"aliasOf"`), `"enum"` (with
-  `"members"`, and for an enum with fields `"fields"`, their names, §4.3), `"union"` (with
-  `"variants"`), `"record"`, `"wrapper"`, `"trait"` and `"builtin"` (a type or trait the
-  compiler provides, declared without a definition, §3.6); a record or wrapper also
-  `"isConst"` (a `const record`, §11.1) and `"isExternal"` (a C record, declared in an
-  `external` block, §10.5); and `"typeParams"`, each with its `"name"` and the
-  `"bounds"` written after it;
-- a routine (`"kind"` is `"function"` or `"procedure"`): `"isUnsafe"`, `"isOperator"`
-  (whether it is an operator routine, by §4.4's rule) and then, for one, `"operator"`,
-  its operator as §4.4's table writes it (`"a = b"`, `"a < b"`, `"hash"`, `"a + b"`,
-  `"-a"`, `"x in c"`, `"c[k]"`, `"c[k] := v"`), `"isExternal"`, `"typeParams"`,
-  `"params"` and, of a function, `"result"`. One that is not external also has
-  `"requires"`, its contracts' expressions (§6.5); an external one has
-  `"cName"`, the C symbol of `symbol("...")` or `name "..."` when it is given, and `"libraries"`, its
-  block's library for each target that has one (`{"linux": "libc.so.6", "windows":
-  "ucrtbase.dll"}`, §10.1). A trait's routine has the fields of a routine without
-  contracts;
-- a parameter, in `"params"` one per name (`a, b: Integer` gives two): `"name"`
-  (`"this"`, or `"..."` for C varargs), `"type"` (`""` for a trait's `this` and `...`),
-  `"isVar"`, `"isConst"` (§10.1), `"isThis"`, `"isVarargs"`, `"default"` when it has one,
-  and its `"directives"`. A parameter's own symbol has the same fields after hover's;
-- a constant: `"value"`, unless its value is embedded (`Help: String`, §5.1);
-- a field: `"default"` when it has one; an enum's field (§4.3) is a field, its
-  `"container"` the enum;
-- an enum member of an enum with fields: `"values"`, from the name of each field the
-  member gives a value to that value, as written; a field it gives none has its
-  `"default"`, which a reader takes in its place;
-- a directive: `"params"` as a routine's, and `"targets"`, the kinds in its brackets
-  (empty for any, §5.3).
+- `WHAT` is `FILE:LINE:COL` (§15.1) or a name: `restock`, `Geometry::middle` or `Item.count`.
+  `complete` takes only a position.
+- A name is looked up among the types, traits, constants, routines, fields, enum members and
+  units declared in the `.pst` files of the current directory, with `-r` also below it, and in
+  the units that those use. The question is then answered at its declaration.
+- The overloads of one routine are all answered, and the lists joined without repeats. A name
+  that means nothing, or several other things, is an error that lists what it can mean and
+  where.
+- A position without a name gives an empty list.
 
-These fields are an interface that tools such as `PasthonSource` (§14.1) are written
-on: a field is added, never renamed or given another meaning. **Every change to the
-language that adds to what a declaration can say (a keyword, a modifier, a part of a
-declaration) adds it to the index in the same change**, with this list and the test
-case `index.declarations`.
+Which files are searched:
 
-All query output has a stable, versioned schema (`"schema": "pst-query/1"`).
+- `refs`, `impls`, `callers` and `instances` search the `.pst` files in the directory of the
+  file, and the units that they use. With `-r` they search those of the current directory and
+  below instead.
+- `impls` leaves out the standard units.
+- `symbols`, `directive` and `index` are about the file or directory named, or else the
+  current directory.
 
-So far `pst query` has `def`, `refs`, `type`, `hover`, `complete`, `impls`, `callers`,
-`callees`, `accepts`, `instances`, `explain`, `symbols` and `directive`. Each prints one
-JSON object with `"schema"` and one list:
+The answer:
 
-- `def` gives `"locations"`: the defining names, one per overload the name may mean.
-- `refs` gives `"locations"` with `"isDef"`: the definition and uses of the symbol in the
-  `.pst` files of the file's directory and the units they use. With `-r` it searches the
-  files of the current directory and below instead, not the file's, and so do `impls`,
-  `callers` and `instances`.
-- `type` gives `"types"`: for each meaning of the name, the type of its value (or what a
-  function returns) as `"type"`, and the `"declarations"` of the types it is made of.
-- `hover` gives `"symbols"`, each with `"name"`, `"kind"`, the type or routine it belongs
-  to as `"container"`, the `"type"` of a value, the `"declaration"` in short (a routine's
-  signature, a declaration's first line), the `"doc"` comment and the `"location"`.
-- `complete` gives `"items"`: what the editor's completion offers at the position, each
-  with `"label"`, `"kind"` (a symbol kind, or `"keyword"`) and, for a symbol, its
-  `"detail"` (hover's declaration).
-- `impls` on a trait gives `"symbols"`, each with `"name"`, `"kind"` and `"location"`: the
-  types that satisfy it. On a trait routine, it gives the routines that provide it. Both
-  search the `.pst` files of the file's directory and the units they use, apart from the
-  standard units.
-- `callers` on a routine gives `"callers"`: one entry per routine that calls it, as
-  `"caller"` (name, kind, location), or per unit level as `"file"`, each with the
-  `"calls"` locations. It searches like `refs`.
-- `callees` on a routine gives `"callees"`: one entry per routine declared in source that
-  it calls, as `"callee"`, with the `"calls"` locations in its declaration.
-- `accepts` on a type, or on a value, gives `"symbols"`, each with `"name"`, `"kind"`,
-  `"location"` and `"declaration"`: the routines whose first parameter takes a value of
-  that type, so `x.f()` can call them (§6.6), with generic routines whose bounds the
-  type satisfies. A generic type stands for any of its instances. The routines are those
-  the file of the position (or of the name's declaration) sees: its own, and the exports
-  of the units it uses.
-- `instances` on a generic routine or type gives `"instances"`: one per list of type
-  arguments, as `"instance"` (such as `largest[Integer]`) and `"args"`, with the
-  `"locations"` of the calls, constructions and type names that create it, in the `.pst`
-  files of the file's directory and the units they use. A use inside a generic is given in
-  that generic's own parameters (`largest[T]`); the instances it leads to once that
-  generic is itself instantiated aren't followed.
-- `explain CODE` gives `"explanations"`: the error or panic code's `"code"`, its
-  `"meaning"` as the tables of §2.9, §12 and §16 give it, and the `"section"` and its
-  `"title"` that list it. An unknown code is an error.
-- `symbols [PATH]` gives `"symbols"` like hover's: the types, constants, routines, fields
-  and enum members declared in a file, or in the `.pst` files of a directory (by default
-  the current one; with `-r`, of its subdirectories too).
-- `directive NAME [PATH]` gives `"symbols"` as `symbols` does, only those with the
-  directive `NAME`, each with its `"directives"`: their `"name"`, `"unit"` and
-  `"args"`, each argument's parameter `"name"`, `"type"` and `"text"` (§5.3).
+- It is one object, with `"schema": "pst-query/1"` and one list. The schema is stable and has
+  a version. `--json` is accepted, but it is always JSON.
+- A location has `"file"`, `"line"`, `"col"`, `"endLine"` and `"endCol"` (§15.1). A file in
+  the current directory is relative to it, and another, as of a standard unit, is absolute.
+- A file that can't be read, a malformed position and an unknown code are errors (status 1).
 
-A name is looked up among the types, traits, constants, routines, fields, enum members
-and units declared in the `.pst` files of the current directory (with `-r`, and below)
-and the units they use, qualified by the unit, or by the type or trait it belongs to. The query is then answered at
-its definition. The overloads of one routine are answered at each definition, and the
-answers' lists joined without repeats; renaming one (`pst_rename`) needs its position. A
-name that means nothing, or more than one other thing, is an error that lists what it may
-mean, with their positions.
+| Request | List | Each has |
+|---|---|---|
+| `def` | `"locations"` | a location, one for each overload that the name can mean |
+| `refs` | `"locations"` | a location, and `"isDef"` for a declaration |
+| `type` | `"types"` | `"type"`, of the value or of a function's result, and the `"declarations"` of the types in it |
+| `hover`, `symbols` | `"symbols"` | `"name"`, `"kind"`, `"container"` (the type or routine that it belongs to), `"type"` of a value, `"declaration"` in short, `"doc"`, `"location"` |
+| `directive` | `"symbols"` | the same, and `"directives"`: `"name"`, `"unit"` and `"args"`, each with `"name"`, `"type"` and `"text"` |
+| `complete` | `"items"` | `"label"`, `"kind"` (of a symbol, or `"keyword"`), `"detail"` |
+| `impls` | `"symbols"` | `"name"`, `"kind"`, `"location"` |
+| `accepts` | `"symbols"` | `"name"`, `"kind"`, `"location"`, `"declaration"` |
+| `callers` | `"callers"` | `"caller"` (name, kind, location), or `"file"` for calls outside a routine; `"calls"`, the locations |
+| `callees` | `"callees"` | `"callee"`, declared in a file, and `"calls"` |
+| `instances` | `"instances"` | `"instance"` (`largest[Integer]`), `"args"`, `"locations"` |
+| `explain` | `"explanations"` | `"code"`, `"meaning"` as in §2.9, §12 and §16, `"section"` and `"title"` |
 
-A location is an object with `"file"`, `"line"`, `"col"`, `"endLine"` and `"endCol"`
-(§15.1). Files inside the current directory are relative to it; others, such as the
-standard units, are absolute. A position that names nothing gives an empty list. An
-unreadable file or a malformed position is an error (status 1). `--json` is accepted;
-the output is always JSON.
+- `accepts` also takes a value, for its type. It gives the routines that the file of the
+  position, or of the type's declaration, can see: its own, and the exports of the units in
+  `uses`. Generic ones are among them if the type satisfies their bounds. A generic type
+  stands for any of its instances.
+- The locations of `instances` are the calls, constructions and type names that make the
+  instance. One in a generic is given with the parameters of that generic, `largest[T]`; what
+  follows from it when that generic is used isn't followed.
+
+The index:
+
+- A symbol is what `hover` gives, with an `"id"`. All that is declared or used in the files is
+  there, the standard units and what is built in too. A reference is a location with the
+  `"symbol"` that it means, and `"isDef"`.
+- Symbols declared in a file also have fields for all that the declaration says, so that a
+  tool needn't read the text of `"declaration"`. A type, a default or a value is given as it
+  is written.
+
+| Symbol | Fields |
+|---|---|
+| type, constant, routine, field, enum member, directive | `"exported"`: its own `export`, or for an enum member and the fields and routines of a trait, that of the type |
+| type | `"typeKind"`, and `"typeParams"`, each with `"name"` and the `"bounds"` after it |
+| routine | `"isUnsafe"`, `"isOperator"`, `"operator"` if it is one, `"isExternal"`, `"typeParams"`, `"params"`, and `"result"` of a function |
+| routine that isn't external | `"requires"`, its conditions (§6.5); not for one of a trait |
+| external routine | `"cName"` if it has another name in C, and `"libraries"`, the library for each target (`{"linux": "libc.so.6", "windows": "ucrtbase.dll"}`, §10.1) |
+| parameter | `"name"`, `"type"`, `"isVar"`, `"isConst"` (§10.1), `"isThis"`, `"isVarargs"`, `"default"` if it has one, `"directives"` |
+| constant | `"value"`, unless it is embedded (§5.1) |
+| field | `"default"` if it has one; that of an enum has the enum as its `"container"` |
+| member of an enum with fields | `"values"`, by the name of the field; a field that isn't there has its `"default"` |
+| directive | `"params"`, and `"targets"`, the kinds in its brackets, empty for any (§5.3) |
+
+| `"typeKind"` | With |
+|---|---|
+| `"alias"` | `"aliasOf"` |
+| `"enum"` | `"members"`, and `"fields"`, their names, if it has any (§4.3) |
+| `"union"` | `"variants"` |
+| `"record"`, `"wrapper"` | `"isConst"` (§11.1), `"isExternal"` for a C record (§10.5) |
+| `"trait"` | |
+| `"builtin"` | what the compiler provides (§3.6) |
+
+- The `"kind"` of a routine is `"function"` or `"procedure"`. Its `"operator"` is written as
+  in the table of §4.4: `"a = b"`, `"a < b"`, `"hash"`, `"a + b"`, `"-a"`, `"x in c"`,
+  `"c[k]"`, `"c[k] := v"`.
+- There is a parameter for each name: `a, b: Integer` gives two. The name is `"this"` for that
+  one, and `"..."` for C's varargs. The type of `...` and of a trait's `this` is `""`. The
+  symbol of a parameter has the same fields.
+- Tools such as `PasthonSource` (§14.1) are written on these fields. One can be added, but
+  none is renamed or gets another meaning. **Every change to the language that adds to what a
+  declaration can say (a keyword, a modifier, a part of it) adds it to the index in the same
+  change**, and to this list and the case `index.declarations`.
 
 ### 15.6 Front-end requirements
-These follow from serving editors and agents, and constrain the compiler implementation:
 
-- **Error tolerance.** The parser recovers at line and block boundaries (indentation makes
-  this reliable) and always produces a full AST, with error nodes where needed. The checker
-  continues past errors, typing broken expressions as an error type that suppresses
-  follow-on diagnostics. Unlike classic Turbo Pascal, the compiler never stops at the
-  first error.
-- **Full source positions.** Every token and AST node keeps its range. Comments, including
-  doc comments, are retained for hover and formatting.
-- **Symbol index.** The check pass records, for every identifier occurrence: the symbol it
-  resolves to, its kind, its type, and whether it is a definition or a reference. The
-  index also records trait satisfaction and generic instances. LSP and query requests are
-  lookups into this index, not re-analysis.
-- **Incremental by unit.** On an edit, only the changed file is re-parsed. Its unit and the
-  units that `uses` it are re-checked, provided its exported signatures changed (otherwise
-  only the unit itself). The emit pass never runs in the server.
-- **Unsaved buffers.** The front end reads source from an overlay (editor buffers) before
-  the file system, so diagnostics reflect what is on screen.
+The compiler, the language server, `pst query` and `pst mcp` are one front end. So that it can
+serve an editor, it has to do more than a compiler needs:
+
+| Requirement | Means |
+|---|---|
+| It goes on after an error | the parser starts again at the end of the line or block, and always gives a whole tree, with nodes for what is wrong; the checker gives a broken expression a type that causes no further errors |
+| It knows where everything is | every token and every node of the tree has its place; comments are kept, for hover and the formatter |
+| It remembers what it found | for each name in the text: the symbol that it means, its kind and type, and whether it is the declaration; also which types satisfy which traits, and the generic instances. Requests look this up, and analyse nothing again |
+| It reads what is on the screen | the text in an editor goes before the file, so that the errors fit what the user sees |
+
+**Details**
+
+- The server never writes machine code.
+- After a change it checks the open documents from the start; nothing is kept from the check
+  before.
 
 ### 15.7 MCP server (`pst mcp`)
-The primary interface for AI agents. It is a Model Context Protocol server over stdio,
-built into the `pst` executable. Every tool is a thin wrapper over the same front end and
-symbol index as `pst query`, and returns the same JSON schemas (§15.1, §15.5).
 
-Configure it in an agent with the command `pst mcp --root <project-dir>`, or with `pst
-mcp` alone for a client that sends its roots.
+`pst mcp` gives AI agents the same answers as tools, through the Model Context Protocol. An
+agent is configured with the command `pst mcp --root DIR`, or `pst mcp` if it tells the server
+its folders.
 
-**Tools**
-
-| Tool | Input | Returns |
+| Tool | Takes | Gives |
 |---|---|---|
-| `pst_check` | `paths?` | diagnostics with fixes (§15.1) |
-| `pst_apply_fix` | `file`, `line`, `col`, `code` | applies a diagnostic's fix to disk; returns the edits made and new diagnostics |
-| `pst_test` | `paths?`, `filter?`, `timeoutMs?` | per-test pass/fail, with assertion messages and positions |
-| `pst_run` | `file`, `args?`, `stdin?`, `timeoutMs?` | exit code, stdout, stderr, panic code and position if any |
-| `pst_fmt` | `paths?`, `check?` | formatted files, or the list of files that differ |
-| `pst_index` | `paths?` | complete symbol index |
-| `pst_symbols` | `file?`, `query?`, `directive?` | matching declarations with signatures, doc comments and directives |
-| `pst_def` | `file`, `line`, `col` or `symbol` | definition location(s) |
-| `pst_refs` | `file`, `line`, `col` or `symbol` | all references (UFCS calls included) |
-| `pst_type` | `file`, `line`, `col` or `symbol` | expression type and its declaration |
-| `pst_hover` | `file`, `line`, `col` or `symbol` | kind, type, declaration, doc comment and location |
-| `pst_impls` | `trait` | types and functions satisfying it |
-| `pst_callers` / `pst_callees` | `symbol` | call graph edges |
-| `pst_instances` | `symbol` | generic instances and where they are created |
-| `pst_accepts` | `file`, `line`, `col` or `type` | visible functions whose first parameter accepts that type, i.e. what `x.` can call (§6.6) |
-| `pst_rename` | `symbol`, `newName`, `dryRun?` | edits across units, refused on conflicts |
-| `pst_explain` | `code` | documentation for an error code |
-| `pst_guide` | | `docs/writing-pasthon.md`: the mistakes newcomers make most |
+| `pst_guide` | | `docs/writing-pasthon.md`, the mistakes that newcomers make most |
+| `pst_check` | `paths?` | errors and warnings with their fixes (§15.1) |
+| `pst_apply_fix` | `file`, `line`, `col`, `code`, `fix?` | makes a fix in the file |
+| `pst_fmt` | `paths?`, `check?` | formats, and gives the files that changed |
+| `pst_run` | `file`, `args?`, `stdin?`, `timeoutMs?` | builds a program, runs it, and gives its output |
+| `pst_test` | `paths?`, `filter?`, `timeoutMs?` | runs the tests |
+| `pst_rename` | `symbol` or a position, `newName`, `dryRun?` | renames in all files |
+| `pst_symbols` | `file?`, `query?`, `directive?` | declarations, with signature and doc comment |
+| `pst_index` | `paths?` | the whole index |
+| `pst_def`, `pst_refs`, `pst_type`, `pst_hover` | `symbol` or a position | as `pst query` (§15.5) |
+| `pst_impls` | `trait` | as `pst query` |
+| `pst_callers`, `pst_callees`, `pst_instances` | `symbol` | as `pst query` |
+| `pst_accepts` | `type` or a position | as `pst query` |
+| `pst_explain` | `code` | what an error code means |
 
-**Rules**
-- Tools take either a position or a qualified symbol name (`Geometry::totalArea`), because
-  agents usually know names, not columns.
-- Results are compact JSON. Large results are paged with `cursor`.
-- Only `pst_apply_fix`, `pst_fmt` (without `check`), and `pst_rename` (without `dryRun`)
-  write files, and only inside the project root. `pst_run` executes the program and is
-  marked as such in its tool description, so agents can ask for approval.
-- Files that the agent edited through other tools count in the next tool call: the server
-  reads the files from disk on every call.
+A position is `file`, `line` and `col`. A `symbol` is a name such as `Geometry::totalArea`, as
+agents know names rather than columns.
 
-So far `pst mcp [--root DIR]` has `pst_check`, `pst_symbols`, `pst_index`, `pst_def`,
-`pst_refs`, `pst_type`, `pst_hover`, `pst_impls`, `pst_callers`, `pst_callees`,
-`pst_accepts`, `pst_instances`, `pst_explain`, `pst_guide`, `pst_fmt`,
-`pst_apply_fix`, `pst_rename`, `pst_run` and `pst_test`. It reads
-one JSON-RPC message per line and answers `initialize`, `ping`, `tools/list` and
-`tools/call`; other notifications are ignored, and a message that is a response (the
-client's answer to `roots/list`) is never answered. It runs in the root, so paths are
-relative to it.
+**Details**
 
-The root is found like the language server's (§15.4):
+Safety:
 
-1. `--root DIR`;
-2. else the folder the client sends: when the client says in `initialize` that it has
-   `roots`, the server asks for `roots/list` after `notifications/initialized` and takes
-   the first `file://` root that is a directory. Tool calls that come before the answer
-   wait for it, for at most a second;
-3. else (no roots, an empty or unusable list, or no answer in time) the current
-   directory.
+- Only `pst_apply_fix`, `pst_fmt` without `check` and `pst_rename` without `dryRun` write
+  files, and only in the root.
+- `pst_run` runs the program, and its description says so, so that an agent can ask for
+  approval.
 
-The server keeps the first root it gets and ignores `notifications/roots/list_changed`:
-its paths, the files it may write and its paging cursors stay put for the session.
+Results:
 
-A unit's users can be in other directories, so the tools that search for them
-(`pst_refs`, `pst_callers`, `pst_impls`, `pst_instances` and `pst_rename`), the lookup
-of a `symbol` by name, and `pst_symbols` without a `file` work over every `.pst` file in
-the root and below it, as `pst query -r` does there. The tools that take `paths`, and
-`pst_symbols` with a directory, take a directory's own files.
+- A result is one text with the JSON that `pst query` or `pst index` gives (§15.5). A tool
+  that fails, as on a file that can't be read or a name that means nothing, gives its message
+  with `"isError": true`.
+- A list has at most 200 items. If there are more, the result has `"nextCursor"`, and the same
+  call with that as `cursor` gives the next 200 of each list. The results of the tools that
+  write files aren't split.
+- The server reads the files at every call, so what was changed by other means counts.
 
-- Each tool's result is one text item holding the JSON that `pst query` or `pst index`
-  prints for it (§15.5). `pst_hover` is `pst query hover`; `pst_symbols` takes a file or
-  directory as `file`, and its `query` keeps the names that contain its letters in order.
-- A result's lists hold at most 200 items each. When one holds more, the result says
-  where the next page starts as `"nextCursor"`; the call made again with that as its
-  `cursor` gives the next 200 items of each list. Results of the tools that write files
-  (`pst_fmt`, `pst_apply_fix` and `pst_rename`) aren't paged.
-- `pst_check` gives `"errors"`, the number of errors, and `"diagnostics"` as `pst check
-  --json` prints them (§15.1), each once, for the `.pst` files of `paths`.
-- `pst_fmt` gives the `"changed"` files, whether they were `"written"`, and the
-  `"diagnostics"` of files that don't parse.
-- `pst_apply_fix` applies the fix numbered `fix` (by default 0, the first) of the
-  diagnostic with `code` whose range holds the position. It gives the `"file"`, the
-  `"edits"` made (as in §15.1) and the file's new `"errors"` and `"diagnostics"`.
-- `pst_rename` takes `symbol`, or `file`, `line` and `col`. It gives the `"files"` it
-  changes, the `"edits"` (the locations of the old name) and whether they were
-  `"written"`. It searches like `pst query refs -r` in the root, and is refused like the language
-  server's rename (§15.4), or when a file to change is outside the root.
-- `pst_run` builds the program with `pst build --json`. If that fails it gives
-  `"built": false` and the `"diagnostics"`. Else it runs the program with `args`, with
-  `stdin` (by default empty) as its standard input, and ends it after `timeoutMs`
-  (by default 10000, rounded up to whole seconds). It gives `"built": true`, the
-  `"diagnostics"`, the `"exitCode"` (or `"signal"`, or `"timedOut": true`), `"stdout"`,
-  `"stderr"` and, if it panicked, the `"panic"` with `"code"`, `"message"`, `"file"`,
-  `"line"` and `"col"`.
-- `pst_test` runs `pst test --json` on the `.pst` files of `paths`, with `filter`, and
-  `--timeout` from `timeoutMs` (by default 10000, rounded up to whole seconds). It
-  gives the numbers `"passed"` and `"failed"`, the `"tests"` as `pst test --json` prints
-  them, and the other `"diagnostics"`.
-- A tool that fails, such as on an unreadable file or a name that means nothing, gives
-  its message with `"isError": true`.
+| Tool | Result |
+|---|---|
+| `pst_check` | `"errors"`, their number, and `"diagnostics"` as of `pst check --json`, each once |
+| `pst_fmt` | `"changed"`, the files; `"written"`, whether they were; `"diagnostics"` of files that don't parse |
+| `pst_apply_fix` | `"file"`, `"edits"` (§15.1), and the new `"errors"` and `"diagnostics"` of the file |
+| `pst_rename` | `"files"`, `"edits"` (the places of the old name), `"written"` |
+| `pst_run`, not built | `"built": false`, `"diagnostics"` |
+| `pst_run`, built | `"built": true`, `"diagnostics"`, `"exitCode"` (or `"signal"`, or `"timedOut": true`), `"stdout"`, `"stderr"`, and after a panic `"panic"` with `"code"`, `"message"`, `"file"`, `"line"` and `"col"` |
+| `pst_test` | `"passed"` and `"failed"`, their numbers; `"tests"` as of `pst test --json`; the other `"diagnostics"` |
+
+The tools:
+
+- `pst_apply_fix` takes the diagnostic with `code` whose range has the position, and of its
+  fixes the one numbered `fix`, by default 0, the first.
+- `pst_rename` searches as `pst query refs -r` in the root. It refuses what the rename of the
+  language server refuses (§15.4), and a change in a file outside the root.
+- `pst_run` builds as `pst build --json`. The standard input is `stdin`, by default empty.
+- `pst_test` runs `pst test --json` on the files of `paths`.
+- `timeoutMs` is 10000 by default, for a program or for each test, and is rounded up to whole
+  seconds.
+- `pst_symbols` takes a file or a directory as `file`. `query` keeps the names that have its
+  letters in that order.
+
+The root, in which the server runs and to which paths are relative:
+
+1. It is `--root DIR`.
+2. Or else it is the folder that the client sends. If the client says in `initialize` that it
+   has `roots`, the server asks for `roots/list` after `notifications/initialized`, and takes
+   the first `file://` root that is a directory. Calls that come before the answer wait for
+   it, at most a second.
+3. Or else (no roots, none that can be used, no answer in time) it is the current directory.
+
+- The first root stays for the session, whatever `notifications/roots/list_changed` says, and
+  so do the paths, the files that may be written and the cursors.
+- A unit can be used from any directory. So `pst_refs`, `pst_callers`, `pst_impls`,
+  `pst_instances` and `pst_rename`, looking up a `symbol`, and `pst_symbols` without a `file`
+  go over all files in the root and below it, as `pst query -r` does. `paths`, and a directory
+  for `pst_symbols`, stand for the files in that directory itself.
+
+The protocol:
+
+- It is one JSON-RPC message to a line, over standard input and output. The server answers
+  `initialize`, `ping`, `tools/list` and `tools/call`. It ignores other notifications, and
+  never answers a response.
 
 ### 15.8 Implementation priority
-All tooling layers share one front end, so each layer after the first is small:
 
-1. `pst check --json`: diagnostics, the core of the agent feedback loop
-2. `pst index` / `pst query`: symbol index and one-shot queries
-3. `pst mcp`: the agent interface
-4. `pst lsp`: the human editor interface
+All tools stand on the one front end, so each after the first is a thin layer. If something
+has to wait, this is the order in which they matter:
+
+1. `pst check --json`: errors, what an agent works by;
+2. `pst index` and `pst query`: the symbol index, and questions about it;
+3. `pst mcp`: for agents;
+4. `pst lsp`: for editors.
 
 ---
 
