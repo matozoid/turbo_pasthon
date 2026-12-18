@@ -1268,28 +1268,6 @@ the old one, and did it for E0818, E0820, E0105, E0306, E0511, E0510 and E0700 (
   has no tag or commit, that can't be fetched, whose directory doesn't exist, or whose
   `X` is loaded from elsewhere. One feature, but the fixes differ.
 
-### #260 Warnings that point to the expression forms of `if`, `case` and `for`
-
-tooling · request · reported 2026-12-18, by the user
-
-The expression forms of `if`, `case` (§9.3) and `for` (§9.4) are neat, and AI doesn't use
-them without a little motivation. So `pst check` warns where a statement could be one, with
-a fix that rewrites it:
-
-- `W0801`, in SPEC §9.3 since the first draft and never built (found under #238): a
-  statement `if` or `case` whose every branch only assigns the same variable, to
-  `x := if c then a else b`; where the `var` just above is only given its value there, to
-  `let x := ...`.
-- `W0806`, new: a `for` whose body only adds to a list that was made empty just before it
-  (`var xs: List[T] := []`, then `add(var xs, e)`), to `let xs := for ... do e`, or `var` if
-  the list changes later.
-
-No warning where the rewrite would change what the program does (a branch or item that
-reads the variable being built), drop a comment, or not fit in the line length. A loop
-that leaves items out (`if c then add(...)`) waits for #256, which looks at how that is
-written. std, lib, the compiler, tools and examples are rewritten by the fixes, and
-docs/writing-pasthon.md shows the forms first.
-
 ### #267 Compare the expression forms with other languages' functional operations
 
 language · design · requested 2026-12-18, by the user, while deciding #256
@@ -1404,6 +1382,11 @@ function is not supported by the code generator yet". The checker holds the `try
 the result of the function around the lambda, while it would return from the lambda. Either
 the lambda's own result type decides, or `try` in a lambda is an error of the checker.
 
+2026-12-18: the SPEC doesn't settle it. §9.2 says that the enclosing function returns, and
+§4.11 doesn't say whether a lambda is one; §9.4 says of a `for` expression that `try` in it
+returns from the enclosing function as "no function values are involved". To be decided
+with the user.
+
 ### #281 After the next release: std's builtins under the names before #236 go
 
 std · reported 2026-12-18, by me, from #236
@@ -1470,7 +1453,42 @@ Until this is better the loops that use `xs[i]` should stay. Two ways: the loop 
 two adapters on a `List` compiled directly, as a loop over a `List` is, or records that
 don't leave the loop kept off the heap, which helps every iterator.
 
+### #284 After the next release: the compiler's loops that leave items out
+
+language · cleanup · filed 2026-12-18, from #260
+
+W0806 asks for `let out := for x in xs do if c then x` instead of a loop that adds to an
+empty list under an `if`. v0.12, which builds the compiler, doesn't know an `if` without
+`else` there (#256), so 27 such loops in compiler/ are still statements, and the case
+check.repo leaves their warnings out. Once a release knows the form, apply the fixes of
+`pst check compiler`, and take the filter out of check.repo. `present` in `System`, which
+every program's check sees, skips the removed entries with `continue` to stay without the
+warning; it can be a `for` expression too.
+
 ## Closed
+
+### #260 Warnings that point to the expression forms of `if`, `case` and `for`
+
+tooling · request · reported 2026-12-18, by the user
+
+The expression forms of `if`, `case` (§9.3) and `for` (§9.4) are neat, and AI doesn't use
+them without a little motivation. So `pst check` warns where a statement could be one, with
+a fix that rewrites it:
+
+- `W0801`, in SPEC §9.3 since the first draft and never built (found under #238): a
+  statement `if` or `case` whose every branch only assigns the same variable, to
+  `x := if c then a else b`; where the `var` just above is only given its value there, to
+  `let x := ...`.
+- `W0806`, new: a `for` whose body only adds to a list that was made empty just before it
+  (`var xs: List[T] := []`, then `add(var xs, e)`), to `let xs := for ... do e`, or `var` if
+  the list changes later.
+
+No warning where the rewrite would change what the program does (a branch or item that
+reads the variable being built), drop a comment, or not fit in the line length. A loop
+that leaves items out (`if c then add(...)`) waits for #256, which looks at how that is
+written. std, lib, the compiler, tools and examples are rewritten by the fixes, and
+docs/writing-pasthon.md shows the forms first.
+Done 2026-12-18: W0801 (SPEC §9.3) and W0806 (§9.4), both with fixes, and no warning for a line of more than 100 columns, a value over several lines, more than one `else if`, a conditional, `for` expression or lambda as a branch of an `if` or a value of the loop, a filter in a loop in a loop, or a loop with `try` around another. std, lib, the compiler, tools, examples and tests/Run.pst are rewritten by the fixes, 177 places; 27 loops in compiler/ that leave items out wait for a release (#284). docs/writing-pasthon.md has the forms first. Case check.expression-forms.
 
 ### #242 Two loop variables only for map entries
 

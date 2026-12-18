@@ -49,6 +49,24 @@ reference; `pst query explain CODE` explains an error code.
 - No `#ifdef`: a unit that differs per platform is one file per target, `OS.linux.pst`
   and `OS.windows.pst`, each starting with `unit OS`.
 
+## Expressions first
+
+`if`, `case` and `for` give values. Write that where a statement would only fill a
+variable; `pst check` warns about the statement, with a fix (`W0801`, `W0806`):
+
+```pascal
+let kind := if n > 9 then "long" else "short"
+let label := case item.status of
+    Active: "on"
+    Discontinued: "gone"
+let names := for p in people do p.name
+let adults := for p in people do if p.age >= 18 then p.name
+```
+
+Not `var kind := ""` and an `if` that assigns it, nor `var names: List[String] := []` and
+a loop with `add(var names, p.name)`. A branch is one expression; for more than that, or a
+line that gets hard to read, write the statement.
+
 ## Statements
 
 - `if c then`, `while c do`, `for x in xs do`, `for i := 1 to n do` (`downto` to count
@@ -132,8 +150,8 @@ reference; `pst query explain CODE` explains an error code.
   `Integer`, say how to round: `trunc(r)`, `round(r)`, `floor(r)` or `ceil(r)`; there is
   no `Integer(r)`. Not `ord`, `chr`, `toInt` or `toReal`.
 - A list made from another is a `for` expression: `for x in xs do x * 2`. An `if` without
-  `else` in it leaves items out: `for p in people do if p.age >= 18 then p.name`. There is
-  no `map` or `filter`.
+  `else` in it leaves items out (*Expressions first*, above). There is no `map` or
+  `filter`.
 - An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
   `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch
   only, and `and` can add more (`if a is Some(x) and b is Some(y) then`). Or use

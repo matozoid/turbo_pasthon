@@ -20,6 +20,12 @@ unit Typecheck
 
 uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding, Paths, Decimal, Difflib
 
+const
+    { The longest line that W0801 and W0806 suggest, in columns. The formatter allows more
+      (SPEC §15.3), but a condition and its values in a line that long read worse than the
+      statement. }
+    FormWidth = 100
+
 type
     { ----------------------------------------------------------- signatures }
 
@@ -333,6 +339,8 @@ type
         capturing: Set[Integer]
         { The ids of the branches' values that a `try` before the conditional unwraps. }
         tried: Set[Integer]
+        { By the id of a `var`: the last place in the source that changes it. }
+        changed: Map[Integer, Integer]
         inDefer: Boolean
         { While checking the target of `c[k] := v`: `v`, for a `setElementAt` operator routine. }
         setting: Option[Expr]
@@ -350,6 +358,13 @@ type
         hookRecord: Integer := -1
         { The depth of the trait check in progress, for provider(). }
         depth: Integer
+
+    { How a statement that could be an expression would begin: `text`, at offset `start`
+      and column `col`. }
+    FormHead = record
+        start: Integer
+        col: Integer
+        text: String
 
     { What a node is inside, for the resources walk. }
     Parent = record
@@ -727,6 +742,7 @@ function newTC(env: ref Env, u: ref Unit): ref TC
         open: [],
         capturing: [],
         tried: [],
+        changed: [:],
         inDefer: false,
         setting: None,
         setDone: false,
@@ -3470,6 +3486,7 @@ function stmts(tc: ref TC, ss: List[Stmt]): Boolean
     for s in ss do
         if stmt(tc, s) then
             ends := true
+    expressionForms(tc, ss)
     return ends
 
 function block(tc: ref TC, b: ArmBody): Boolean
@@ -4035,6 +4052,358 @@ export function iteratorItem(tc: ref TC, t: Type): Option[LoopItem]
 { System's trait for iterators, whose `next` can fail if `fallible`. }
 export function iteratorTrait(env: ref Env, fallible: Boolean): Option[ref Symbol]
     return sys(env, if fallible then "FallibleIterator" else "Iterator")
+
+{ ---------------------------------------------------------- expression forms }
+
+{ W0801 and W0806 for the statements `ss` of a block, checked just before: an `if` or
+  `case` that only gives a variable its value, and a loop that only fills a list, could be
+  the expression (SPEC §9.3, §9.4). }
+procedure expressionForms(tc: ref TC, ss: List[Stmt])
+    for i := 0 to length(ss) - 1 do
+        let before: Option[VarDecl] := if i > 0 then plainVar(ss[i - 1]) else None
+        case ss[i] of
+            If(x): ifForm(tc, x, before)
+            Case(x): caseForm(tc, x, before)
+            ForRange(_), ForIn(_):
+                if before is Some(v) then
+                    loopForm(tc, ss[i], v)
+            else: pass
+
+function plainVar(s: Stmt): Option[VarDecl]
+    if s is VarDecl(v) and v.mutable then
+        return Some(v)
+    return None
+
+{ The assignment that is all of the body `b`. }
+function onlyAssign(b: ArmBody): Option[Assign]
+    case b of
+        Block(x):
+            if length(x.stmts) = 1 and x.stmts[0] is Assign(a) then
+                return Some(a)
+        Stmt(s):
+            if s is Assign(a) then
+                return Some(a)
+    return None
+
+{ The variable that each of `assigns` gives a value, if it is one and none of the values
+  reads it. }
+function onlyTarget(tc: ref TC, assigns: List[Assign]): Option[ref Symbol]
+    var found: Option[ref Symbol] := None
+    for a in assigns do
+        if not (a.target is Name(_)) then
+            return None
+        let sym := targetAt(tc, exprSpan(a.target))
+        if sym.isNone() or (found.isSome() and found <> sym) then
+            return None
+        found := sym
+    if found is Some(x) then
+        for a in assigns do
+            if readIn(tc, x, exprSpan(a.value)) then
+                return None
+    return found
+
+{ The variable the name at `span` stands for. }
+function targetAt(tc: ref TC, span: Span): Option[ref Symbol]
+    if refAt(tc, span) is Some(r) and length(r.targets) = 1 and r.targets[0].kind = Kind.VarSym then
+        return Some(r.targets[0])
+    return None
+
+{ Whether the source at `span` names `x`, or something else called that. }
+function readIn(tc: ref TC, x: ref Symbol, span: Span): Boolean
+    return timesNamed(tc, x, span) > 0
+
+{ How often the name of `x` is a word of the source at `span`, text in a string included. }
+function timesNamed(tc: ref TC, x: ref Symbol, span: Span): Integer
+    let first := textOf(x.name).chars
+    let cs := tc.src.chars
+    var n := 0
+    for i := span.start to span.end - length(first) do
+        if cs[i] = first[0] and (i = 0 or not wordChar(cs[i - 1])) then
+            let stop := i + length(first)
+            if (stop = length(cs) or not wordChar(cs[stop])) and sub(tc.src, i, end: stop) = x.name then
+                n := n + 1
+    return n
+
+function wordChar(c: Char): Boolean
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c = '_'
+
+{ Whether there is a comment between the offsets `start` and `end`. }
+function commentIn(tc: ref TC, start, end: Integer): Boolean
+    for c in tc.home.parsed.comments do
+        if c.span.start < end and c.span.end > start then
+            return true
+    return false
+
+{ The end of the line that `offset` is on. }
+function lineEnd(tc: ref TC, offset: Integer): Integer
+    while offset < length(tc.src.chars) and tc.src.chars[offset] <> '\n' do
+        offset := offset + 1
+    return offset
+
+{ How the statement at `at` that gives `x` its value begins as an expression:
+  `x := `, or `let x := ` when `before`, the `var` just above, is only a place for that
+  value. None if something would be lost. }
+function formHead(
+    tc: ref TC,
+    x: ref Symbol,
+    before: Option[VarDecl],
+    at: Span,
+    conds: List[Expr],
+    values: List[Expr],
+): Option[FormHead]
+    let plain := FormHead(start: at.start, col: at.col, text: "{x.name} := ")
+    if not (before is Some(_)) then
+        return Some(plain)
+    let v := before.get()
+    if v.name.name <> x.name or not (symAt(tc, v.name.span) = Some(x)) then
+        return Some(plain)
+    for c in conds do
+        if readIn(tc, x, exprSpan(c)) then
+            return Some(plain)
+    if not withoutEffect(tc, v.value) then
+        return Some(plain)
+    if commentIn(tc, v.span.start, end: at.start) then
+        return None
+    let word := if changedAfter(tc, x, at.end) then "var" else "let"
+    let shown := if v.declType is Some(t) then ": {text(tc, typeSpan(t))}" else ""
+    if shown = "" and not typedAlone(tc, values, x) then
+        return None
+    return Some(FormHead(start: v.span.start, col: v.span.col, text: "{word} {x.name}{shown} := "))
+
+{ Whether a `var` may lose its first value `e`: it only makes a value. }
+function withoutEffect(tc: ref TC, e: Expr): Boolean
+    case e of
+        IntLit(_), RealLit(_), CharLit(_), BoolLit(_), StringLit(_): return true
+        ListLit(x): return length(x.items) = 0
+        MapLit(x): return length(x.entries) = 0
+        Unary(x): return x.op = "-" and withoutEffect(tc, x.operand)
+        FieldAccess(x): return staticOwner(tc, x.target).isSome()
+        Name(x): return x.name = "None"
+        Call(x):  { a record without a destroy hook, all its fields given }
+            let made := getOr(tc.types, x.id, default: noType())
+            if made is NamedT(n) and refAt(tc, exprSpan(x.callee)) is Some(r) then
+                let plain := length(r.targets) = 1 and r.targets[0] = n.sym and not isResource(tc.env, made)
+                if plain and length(x.args) = length(decl(tc.env, n.sym).fields) then
+                    return all(iter(x.args), a => withoutEffect(tc, a.value))
+            return false
+        else: return false
+
+function changedAfter(tc: ref TC, x: ref Symbol, offset: Integer): Boolean
+    return getOr(tc.changed, x.id, default: -1) >= offset
+
+{ Whether `values`, as the branches of a conditional or the values of a `for` expression
+  without a type expected of them, have the type of `x`, or with `item` of its items. }
+function typedAlone(tc: ref TC, values: List[Expr], x: ref Symbol, item: Boolean := false): Boolean
+    let have := getOr(tc.env.symTypes, x.id, default: errorT())
+    if hasError(have) then
+        return false
+    let want := if item then argsOf(have)[0] else have
+    let types := tc.types
+    let calls := tc.calls
+    let capturing := tc.capturing
+    let tried := tc.tried
+    var ok := true
+    for i := 0 to length(values) - 1 do
+        ok := ok and quietly(tc, values[i], if i = 0 then noType() else want) = want
+    tc.types := types
+    tc.calls := calls
+    tc.capturing := capturing
+    tc.tried := tried
+    return ok
+
+{ Whether `e`, as a branch, would say something else than as a statement's value, or would
+  be hard to read there: a conditional, a `for` expression or a lambda. }
+function unfitBranch(e: Expr): Boolean
+    case unparen(e) of
+        IfExpr(_), CaseExpr(_), ForExpr(_), Lambda(_): return true
+        Unary(u): return unfitBranch(u.operand)
+        else: return false
+
+function severalLines(span: Span): Boolean
+    return span.line <> span.endLine
+
+{ W0801 for an `if` whose branches all only assign the same variable. }
+procedure ifForm(tc: ref TC, s: If, before: Option[VarDecl])
+    if s.elseBody.isNone() or length(s.branches) > 2 then
+        return
+    var assigns: List[Assign] := []
+    for b in s.branches do
+        if onlyAssign(b.body) is Some(a) then
+            add(var assigns, a)
+    if onlyAssign(s.elseBody.get()) is Some(a) then
+        add(var assigns, a)
+    if length(assigns) <> length(s.branches) + 1 then
+        return
+    let target := onlyTarget(tc, assigns)
+    if target.isNone() or commentIn(tc, s.span.start, end: lineEnd(tc, s.span.end)) then
+        return
+    var conds: List[Expr] := []
+    var values: List[Expr] := []
+    for b in s.branches do
+        add(var conds, b.cond)
+    for a in assigns do
+        add(var values, a.value)
+        if unfitBranch(a.value) then
+            return
+    for e in concat(conds, values) do
+        if severalLines(exprSpan(e)) then
+            return
+    if formHead(tc, target.get(), before, s.span, conds, values: values) is Some(head) then
+        var line := head.text
+        for i := 0 to length(conds) - 1 do
+            line := "{line}if {text(tc, exprSpan(conds[i]))} then {text(tc, exprSpan(values[i]))} else "
+        line := "{line}{text(tc, exprSpan(values[length(conds)]))}"
+        if head.col - 1 + charCount(line) > FormWidth then
+            return
+        warn(
+            tc,
+            s.span,
+            "W0801",
+            "each branch of this 'if' only assigns '{target.get().name}': write '{head.text}if ...'",
+            fixes: [Fix(
+                description: "write it as an 'if' expression",
+                edits: [Edit(span: span(tc.src, head.start, end: s.span.end), text: line)],
+            )],
+        )
+
+{ W0801 for a `case` whose arms all only assign the same variable. The arms keep their
+  lines, and the comments after them. }
+procedure caseForm(tc: ref TC, s: Case, before: Option[VarDecl])
+    var assigns: List[Assign] := []
+    for arm in s.arms do
+        if onlyAssign(arm.body) is Some(a) then
+            add(var assigns, a)
+    if length(assigns) = 0 or length(assigns) <> length(s.arms) then
+        return
+    let target := onlyTarget(tc, assigns)
+    if target.isNone() or severalLines(exprSpan(s.subject)) then
+        return
+    var values: List[Expr] := []
+    for a in assigns do
+        add(var values, a.value)
+        let unfit := unparen(a.value) is CaseExpr(_) or a.value is Unary(_) and unfitBranch(a.value)
+        if unfit or severalLines(exprSpan(a.value)) then
+            return
+    if formHead(tc, target.get(), before, s.span, [s.subject], values: values) is Some(head) then
+        let subject := exprSpan(s.subject)
+        if head.col - 1 + charCount(head.text) + subject.end - s.span.start + 3 > FormWidth then
+            return
+        var edits := [Edit(span: span(tc.src, head.start, end: s.span.start), text: head.text)]
+        for i := 0 to length(s.arms) - 1 do
+            let value := exprSpan(assigns[i].value)
+            let start := assigns[i].span.start
+            var colon := start - 1
+            while tc.src.chars[colon] <> ':' do
+                colon := colon - 1
+                if colon <= s.span.start then
+                    return
+            if commentIn(tc, colon, end: value.start) then
+                return
+            let line := span(tc.src, colon, end: colon)
+            if line.col + 1 + lineEnd(tc, value.end) - value.start > FormWidth then
+                return
+            add(var edits, Edit(span: span(tc.src, colon + 1, end: value.start), text: " "))
+        warn(
+            tc,
+            s.span,
+            "W0801",
+            "each arm of this 'case' only assigns '{target.get().name}': write '{head.text}case ...'",
+            fixes: [Fix(description: "write it as a 'case' expression", edits: edits)],
+        )
+
+{ W0806 for the loop `s`, if it only adds to the list that `before`, the `var` just above
+  it, makes empty. }
+procedure loopForm(tc: ref TC, s: Stmt, before: VarDecl)
+    let own := symAt(tc, before.name.span)
+    if own.isNone() or not (before.value is ListLit(_)) or not withoutEffect(tc, before.value) then
+        return
+    let x := own.get()
+    if not isBuiltin(getOr(tc.env.symTypes, x.id, default: errorT()), "List") then
+        return
+    let whole := stmtSpan(s)
+    if commentIn(tc, before.span.start, end: lineEnd(tc, whole.end)) then
+        return
+    var line := ""
+    var skips := false
+    var clauses := 0
+    while s is ForRange(_) or s is ForIn(_) do
+        let head := stmtSpan(s)
+        var last := head
+        var body: List[Stmt] := []
+        case s of
+            ForRange(f):
+                last := exprSpan(f.stop)
+                body := f.body.stmts
+            ForIn(f):
+                if f.tries.isSome() and (clauses > 0 or length(f.body.stmts) <> 1 or f.body.stmts[0] is ForIn(_)) then
+                    return
+                last := exprSpan(f.iterable)
+                body := f.body.stmts
+            else:
+                pass
+        if length(body) <> 1 or last.endLine <> head.line then
+            return
+        line := "{line}{sub(tc.src, head.start, end: last.end)} "
+        clauses := clauses + 1
+        s := body[0]
+    var values: List[Expr] := []
+    if s is If(c) then
+        if length(c.branches) > 1 or clauses > 1 then
+            return
+        skips := c.elseBody.isNone()
+        let cond := exprSpan(c.branches[0].cond)
+        if severalLines(cond) or length(c.branches[0].body.stmts) <> 1 then
+            return
+        if addedTo(tc, x, c.branches[0].body.stmts[0]) is Some(e) then
+            add(var values, e)
+            line := "{line}do if {text(tc, cond)} then {text(tc, exprSpan(e))}"
+        if c.elseBody is Some(b) then
+            if length(values) = 0 or length(b.stmts) <> 1 then
+                return
+            case addedTo(tc, x, b.stmts[0]) of
+                Some(e):
+                    add(var values, e)
+                    line := "{line} else {text(tc, exprSpan(e))}"
+                None: return
+    else if addedTo(tc, x, s) is Some(e) then
+        add(var values, e)
+        line := "{line}do {text(tc, exprSpan(e))}"
+    if length(values) = 0 then
+        return
+    for v in values do
+        if severalLines(exprSpan(v)) then
+            return
+    if timesNamed(tc, x, whole) > length(values) then  { read, not only added to }
+        return
+    let word := if changedAfter(tc, x, whole.end) then "var" else "let"
+    var shown := ""
+    if not typedAlone(tc, values, x, item: true) then
+        if before.declType is Some(t) then
+            shown := ": {text(tc, typeSpan(t))}"
+    line := "{word} {x.name}{shown} := {line}"
+    if before.span.col - 1 + charCount(line) > FormWidth then
+        return
+    warn(
+        tc,
+        whole,
+        "W0806",
+        "this loop only fills '{x.name}'{if skips then ", leaving items out" else ""}: write '{word} {x.name}{shown} := for ... do {if skips then "if ... then " else ""}...'",
+        fixes: [Fix(
+            description: "write it as a 'for' expression",
+            edits: [Edit(span: span(tc.src, before.span.start, end: whole.end), text: line)],
+        )],
+    )
+
+{ `e` of `add(var xs, e)` with System's `add`, if that is the statement `s` and `e` can be
+  the value of a `for` expression. }
+function addedTo(tc: ref TC, x: ref Symbol, s: Stmt): Option[Expr]
+    if s is ExprStmt(st) and st.expr is Call(c) then
+        if c.callee is Name(n) and n.name = "add" and length(c.args) = 2 and c.args[0].isVar then
+            if refAt(tc, n.span) is Some(r) and length(r.targets) > 0 and r.targets[0].unitName = "System" then
+                let e := c.args[1].value
+                if targetAt(tc, exprSpan(c.args[0].value)) = Some(x) and not unfitBranch(e) then
+                    return Some(e)
+    return None
 
 { ------------------------------------------------------------------------ case }
 
@@ -7452,6 +7821,7 @@ function immutable(tc: ref TC, e: Expr): String
             if tc.lambdas > 0 and not own and (s.kind = Kind.VarSym or s.kind = Kind.ParamSym) then
                 return "captured variable '{s.name}' (a lambda has its own copy)"
             if s.kind = Kind.VarSym then
+                tc.changed[s.id] := max(getOr(tc.changed, s.id, default: 0), n.span.start)
                 return ""
             if s.kind = Kind.ParamSym then
                 if own then  { a lambda's: it has no statements }

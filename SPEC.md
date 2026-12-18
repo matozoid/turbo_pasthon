@@ -1925,7 +1925,19 @@ Rules:
   right-hand side or the operand of `return` it may have `try` before it (§9.2).
 - **Prefer the expression.** A statement `if`/`case` whose every branch only assigns the
   same variable gets warning `W0801` from `pst check`, with a fix that rewrites it to the
-  expression form.
+  expression form. A `var` just above, which only has a value until then, goes: it becomes
+  `let x := if ...`, or `var x := if ...` if `x` changes later.
+  ```pascal
+  var kind := 0
+  if n > 9 then                { W0801: `let kind := if n > 9 then 1 else 2` }
+      kind := 1
+  else
+      kind := 2
+  ```
+  There is no warning where the rewrite would lose a comment, where a branch reads `x`, or
+  where it would read worse: a line of more than 100 columns, a value that takes several
+  lines, more than one `else if`, or a branch of an `if` that is a conditional, a `for`
+  expression or a lambda itself.
 
 ### 9.4 for expressions
 `for` is an expression too, like `if` and `case` (§9.3), and by the same rule: the
@@ -1992,6 +2004,13 @@ let total := sum(iter(for item in items do item.qty * item.price))
   A loop that stops at an item ("the squares below 1000"), or on what it has collected so
   far ("the first ten primes") is written as
   a statement.
+- **Prefer the expression.** A loop whose body only adds to a list that the statement just
+  above it makes empty gets warning `W0806` from `pst check`, with a fix: to `let xs := for
+  ... do e`, or `var` if the list changes later. `e` may be what an `if` around the `add`
+  leaves in, or what its two branches add. A list of a type that its values don't show
+  keeps it, `let xs: List[Byte] := ...`. There is no warning where the rewrite would lose
+  a comment, where the list is read in the loop, or where it would read worse, as for
+  `W0801` (§9.3) and for an `if` in a loop in a loop.
 - **Layout and precedence** are those of the `if` expression: a single line, or wrapped in
   parentheses, and parenthesized when it is an operand (`E0803`). `e` extends as far as it
   can, so an `if` expression there needs no parentheses.
@@ -3336,10 +3355,12 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 
 | Code | Meaning |
 |---|---|
+| `W0801` | `if` or `case` statement whose every branch only assigns the same variable: an expression (§9.3), with a fix |
 | `W0802` | `case` that only acts on one variant of a union: an `if ... is` (§9.1), with a fix |
 | `W0803` | `var` that only copies a value parameter which isn't read after it: change the parameter itself (§6.2), with a fix |
 | `W0804` | use, from another file, of a declaration marked `deprecated` (§5.3) |
 | `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
+| `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
 | `W0807` | `continue` in the `if` of a `for` expression, where having no `else` leaves the item out (§9.4), with a fix |
 
 ---
