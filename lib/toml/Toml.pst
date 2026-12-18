@@ -1,9 +1,15 @@
 unit Toml
 
 { TOML 1.0: `parse` reads a document into a tree of values (`TomlValue`), `toString`
-  writes one back, and readers that never fail take it apart (`field`, `lookup`, `items`,
-  `members`, `keys`); `is` reads a value: `if field(t, key: "port") is Some(v) and v is
-  TomlInteger(n) then`. Dates and times are `Time`'s values: an offset date-time is a
+  writes one back, and readers that never fail take it apart:
+
+  ```pascal
+  let port := t.field("server").field("port").integer().getOr(8080)
+  ```
+
+  Each step gives `None` if there is nothing to read: the value is missing, or is of another
+  kind. Those two can't be told apart this way; `is` asks for the kind, which is also how a
+  date or a time is read: `if t.field("since") is Some(v) and v is TomlLocalDate(d) then`. Dates and times are `Time`'s values: an offset date-time is a
   `DateTime` in a fixed zone, the local kinds are `LocalDateTime`, `LocalDate` and
   `LocalTime`; digits of a second's fraction past nanoseconds are cut off. Errors give
   line and column. }
@@ -95,36 +101,81 @@ const
 
 { ----------------------------------------------------------------------- reading }
 
-{ The value of `key` in table `t`, or `None` if `t` isn't a table or has no such key. }
-export function field(t: TomlValue, key: String): Option[TomlValue]
-    if t is TomlTable(entries) then
+{ The value of `key` in a table, or `None` if `this` isn't a table or has no such key. }
+export function field(this: TomlValue, key: String): Option[TomlValue]
+    if this is TomlTable(entries) then
         for e in entries do
             if e.key = key then
                 return Some(e.value)
     return None
 
+{ The same of a value that may be missing, so that steps follow each other:
+  `t.field("server").field("port")`. }
+export function field(this: Option[TomlValue], key: String): Option[TomlValue]
+    return (try this).field(key)
+
+{ The text of a string; `None` if `this` is of another kind. }
+export function string(this: TomlValue): Option[String]
+    return if this is TomlString(s) then s
+
+{ The same of a value that may be missing. A missing one and one of another kind both give
+  `None`. }
+export function string(this: Option[TomlValue]): Option[String]
+    return (try this).string()
+
+{ An integer; `None` if `this` is of another kind, a float among them. }
+export function integer(this: TomlValue): Option[Integer]
+    return if this is TomlInteger(n) then n
+
+{ The same of a value that may be missing. A missing one and one of another kind both give
+  `None`. }
+export function integer(this: Option[TomlValue]): Option[Integer]
+    return (try this).integer()
+
+{ A float; `None` if `this` is of another kind. In TOML an integer is one: `5` isn't `5.0`. }
+export function real(this: TomlValue): Option[Real]
+    return if this is TomlFloat(x) then x
+
+{ The same of a value that may be missing. A missing one and one of another kind both give
+  `None`. }
+export function real(this: Option[TomlValue]): Option[Real]
+    return (try this).real()
+
+{ `true` or `false`; `None` if `this` is of another kind. }
+export function boolean(this: TomlValue): Option[Boolean]
+    return if this is TomlBoolean(b) then b
+
+{ The same of a value that may be missing. A missing one and one of another kind both give
+  `None`. }
+export function boolean(this: Option[TomlValue]): Option[Boolean]
+    return (try this).boolean()
+
 { The value at the dotted path `path` (`"server.ports"`), through tables only. A key that
   holds a dot can't be named so: use `field`. }
-export function lookup(t: TomlValue, path: String): Option[TomlValue]
+export function lookup(this: TomlValue, path: String): Option[TomlValue]
     for key in split(path, separator: ".") do
-        t := try field(t, key)
-    return Some(t)
+        this := try this.field(key)
+    return Some(this)
 
-{ The items of an array; empty if `t` isn't one. }
-export function items(t: TomlValue): List[TomlValue]
-    if t is TomlArray(xs) then
+{ The items of an array; empty if `this` isn't one. }
+export function items(this: TomlValue): List[TomlValue]
+    if this is TomlArray(xs) then
         return xs
     return []
 
-{ The entries of a table, in order; empty if `t` isn't one. }
-export function members(t: TomlValue): List[Member]
-    if t is TomlTable(es) then
+{ The same of a value that may be missing; empty then too. }
+export function items(this: Option[TomlValue]): List[TomlValue]
+    return if this is Some(t) then t.items() else []
+
+{ The entries of a table, in order; empty if `this` isn't one. }
+export function members(this: TomlValue): List[Member]
+    if this is TomlTable(es) then
         return es
     return []
 
-{ The keys of a table, in order; empty if `t` isn't one. }
-export function keys(t: TomlValue): List[String]
-    return for e in members(t) do e.key
+{ The keys of a table, in order; empty if `this` isn't one. }
+export function keys(this: TomlValue): List[String]
+    return for e in this.members() do e.key
 
 { ----------------------------------------------------------------------- writing }
 
@@ -258,8 +309,8 @@ procedure writeTable(
         if isTableArray(e.value) then
             var p := path
             add(var p, e.key)
-            for x in items(e.value) do
-                writeTable(var out, path: p, es: members(x), element: true)
+            for x in e.value.items() do
+                writeTable(var out, path: p, es: x.members(), element: true)
 
 { The table `t` as a TOML document: in each table its plain values first, then its
   tables as `[header]` sections, then its arrays of tables as `[[header]]` sections
@@ -940,7 +991,7 @@ function errorOf(s: String): String
             return e
 
 function one(s: String): TomlValue
-    return field(parse("v = {s}").value(), key: "v").value()
+    return parse("v = {s}").value().field(key: "v").value()
 
 test "the example of the TOML spec"
     let doc := """
@@ -969,17 +1020,17 @@ test "the example of the TOML spec"
         role = "backend"
         """
     let t := parse(doc).value()
-    assert keys(t) = ["title", "owner", "database", "servers"]
-    assert lookup(t, path: "title") = Some(TomlString("TOML Example"))
-    let dob := (if lookup(t, path: "owner.dob") is Some(v) and v is TomlDateTime(d) then d).value()
+    assert t.keys() = ["title", "owner", "database", "servers"]
+    assert t.lookup(path: "title") = Some(TomlString("TOML Example"))
+    let dob := (if t.lookup(path: "owner.dob") is Some(v) and v is TomlDateTime(d) then d).value()
     assert toString(dob) = "1979-05-27T07:32:00-08:00" and Time::offset(dob) = -8 * 3600
     assert toInstant(dob) = parseInstant("1979-05-27T15:32:00Z").value()
-    assert lookup(t, path: "database.enabled") = Some(TomlBoolean(true))
-    let ports := for x in items(lookup(t, path: "database.ports").value()) do if x is TomlInteger(n) then n
+    assert t.lookup(path: "database.enabled") = Some(TomlBoolean(true))
+    let ports := for x in t.lookup(path: "database.ports").value().items() do if x is TomlInteger(n) then n
     assert ports = [8000, 8001, 8002]
-    assert lookup(t, path: "database.temp_targets.case") = Some(TomlFloat(72.0))
-    assert lookup(t, path: "servers.beta.role") = Some(TomlString("backend"))
-    assert lookup(t, path: "servers.gamma") is None and lookup(t, path: "title.x") is None
+    assert t.lookup(path: "database.temp_targets.case") = Some(TomlFloat(72.0))
+    assert t.lookup(path: "servers.beta.role") = Some(TomlString("backend"))
+    assert t.lookup(path: "servers.gamma") is None and t.lookup(path: "title.x") is None
     let written := toString(t)
     assert parse(written).value() = t
     assert find(written, part: "[servers.alpha]\nip = \"10.0.0.1\"\n") is Some(_)
@@ -992,15 +1043,15 @@ test "keys"
     let t := parse(
         "bare_key-1 = 1\n\"quoted key\" = 2\n'lit.key' = 3\n\"\" = 4\na . b.\"c\" = 5\n1234 = 6",
     ).value()
-    assert keys(t) = ["bare_key-1", "quoted key", "lit.key", "", "a", "1234"]
-    assert lookup(t, path: "a.b.c") = Some(TomlInteger(5))
-    assert field(t, key: "lit.key") = Some(TomlInteger(3))
+    assert t.keys() = ["bare_key-1", "quoted key", "lit.key", "", "a", "1234"]
+    assert t.lookup(path: "a.b.c") = Some(TomlInteger(5))
+    assert t.field(key: "lit.key") = Some(TomlInteger(3))
     assert toString(t) = "bare_key-1 = 1\n\"quoted key\" = 2\n\"lit.key\" = 3\n\"\" = 4\n1234 = 6\n\n[a.b]\nc = 5\n"
     let fruit := parse(
         "fruit.apple.color = \"red\"\nfruit.apple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true",
     ).value()
-    assert lookup(fruit, path: "fruit.apple.texture.smooth") = Some(TomlBoolean(true))
-    assert lookup(fruit, path: "fruit.apple.taste.sweet") = Some(TomlBoolean(true))
+    assert fruit.lookup(path: "fruit.apple.texture.smooth") = Some(TomlBoolean(true))
+    assert fruit.lookup(path: "fruit.apple.taste.sweet") = Some(TomlBoolean(true))
 
 test "strings"
     assert one("\"I'm a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"") = TomlString(value: "I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF.")
@@ -1054,7 +1105,7 @@ test "booleans, dates and times"
     assert one("2024-02-29") is TomlLocalDate(_) and one("23:59:59") is TomlLocalTime(_)
     assert one("2000-01-01T00:00:00") is TomlLocalDateTime(_) and not (one("1") is TomlLocalDate(_))
     let d := parse("d = 1979-05-27 # a date, then a comment").value()
-    assert field(d, key: "d") = Some(TomlLocalDate(localDate(1979, 5, 27)))
+    assert d.field(key: "d") = Some(TomlLocalDate(localDate(1979, 5, 27)))
 
 test "arrays and inline tables"
     assert toInlineString(one("[ 1, 2, 3 ]")) = "[1, 2, 3]"
@@ -1071,15 +1122,28 @@ test "arrays and inline tables"
 test "arrays of tables"
     let doc := "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]\n\n[[products]]\nname = \"Nail\"\ncolor = \"gray\""
     let t := parse(doc).value()
-    let ps := items(field(t, key: "products").value())
-    assert length(ps) = 3 and members(ps[1]) = [] and field(ps[2], key: "color") = Some(TomlString("gray"))
+    let ps := t.field(key: "products").value().items()
+    assert length(ps) = 3 and ps[1].members() = [] and ps[2].field(key: "color") = Some(TomlString("gray"))
     assert toString(t) = "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]\n\n[[products]]\nname = \"Nail\"\ncolor = \"gray\"\n"
     let fruits := "[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n[[fruits.varieties]]\nname = \"plantain\""
     let f := parse(fruits).value()
-    let fs := items(field(f, key: "fruits").value())
-    assert length(fs) = 2 and length(items(field(fs[0], key: "varieties").value())) = 2
-    assert lookup(fs[0], path: "physical.color") = Some(TomlString("red"))
+    let fs := f.field(key: "fruits").value().items()
+    assert length(fs) = 2 and length(fs[0].field(key: "varieties").value().items()) = 2
+    assert fs[0].lookup(path: "physical.color") = Some(TomlString("red"))
     assert parse(toString(f)).value() = f
+
+test "reading values"
+    let t := parse(
+        "title = \"x\"\nn = 5\nr = 2.5\nok = true\nxs = [1, \"2\", 3.0]\n[a.b]\nc = 7\nd = 1979-05-27",
+    ).value()
+    assert t.field("title").string() = Some("x") and t.field("n").integer() = Some(5)
+    assert t.field("r").real() = Some(2.5) and t.field("ok").boolean() = Some(true)
+    assert t.field("a").field("b").field("c").integer() = Some(7)
+    assert t.field("a").field("x").field("c").integer().getOr(-1) = -1
+    assert t.field("n").real() is None and t.field("r").integer() is None and t.field("n").string() is None
+    assert t.lookup("a.b.d") is Some(_) and t.lookup("a.b.d").string() is None and t.boolean() is None
+    let whole := for x in t.field("xs").items() do x.integer().getOr(-1)
+    assert whole = [1, -1, -1] and t.field("ys").items() = [] and t.field("n").items() = []
 
 test "errors give line and column"
     assert errorOf("a = 1\na = 2") = "'a' is defined twice at line 2, column 1"
@@ -1136,7 +1200,7 @@ test "nesting is limited"
 test "empty documents and white space"
     assert parse("").value() = TomlTable(members: []) and toString(parse("").value()) = ""
     assert parse("\u{FEFF}# only a comment\r\n\n   \t\n").value() = TomlTable(members: [])
-    assert field(parse("\ta = 1\r\n").value(), key: "a") = Some(TomlInteger(1))
+    assert parse("\ta = 1\r\n").value().field(key: "a") = Some(TomlInteger(1))
     assert parse("a = 1\r") is Err(_)
 
 test "writing"
@@ -1156,15 +1220,15 @@ test "writing"
 
 test "readers never fail"
     let t := parse("s = \"x\"\ni = 1\n[sub]\nk = 2").value()
-    let s := field(t, key: "s").value()
-    let i := field(t, key: "i").value()
+    let s := t.field(key: "s").value()
+    let i := t.field(key: "i").value()
     assert s = TomlString("x") and not (i is TomlString(_))
     assert i = TomlInteger(1) and not (s is TomlInteger(_)) and not (i is TomlFloat(_))
     assert not (s is TomlBoolean(_)) and not (s is TomlDateTime(_)) and not (s is TomlLocalDateTime(_))
     assert not (s is TomlLocalDate(_)) and not (s is TomlLocalTime(_))
-    assert field(s, key: "x") is None and field(t, key: "missing") is None
-    assert items(s) = [] and members(s) = [] and keys(s) = [] and keys(t) = ["s", "i", "sub"]
-    assert lookup(t, path: "sub.k") = Some(TomlInteger(value: 2)) and lookup(t, path: "sub.k.x") is None
-    assert lookup(t, path: "") is None
+    assert s.field(key: "x") is None and t.field(key: "missing") is None
+    assert s.items() = [] and s.members() = [] and s.keys() = [] and t.keys() = ["s", "i", "sub"]
+    assert t.lookup(path: "sub.k") = Some(TomlInteger(value: 2)) and t.lookup(path: "sub.k.x") is None
+    assert t.lookup(path: "") is None
     assert toInlineString(TomlArray(items: [])) = "[]" and toInlineString(TomlTable(members: [])) = "\{}"
     assert quote("") = "\"\"" and quote("a\tb") = "\"a\\tb\""

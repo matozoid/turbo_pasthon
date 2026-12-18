@@ -1038,23 +1038,6 @@ starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `
 2026-12-18: all chapters are done but 4, 6, 8, 14 and 16, which wait for the work that
 changes them.
 
-### #296 Reading JSON with defaults: every port writes the same helper
-
-library · design · reported 2026-12-18, by me, from the ports' moves to v0.13
-
-Since #236, `Json.field(j, key)` gives an `Option`. Moving to v0.13, beeldvangst wrote
-`part(j, key)` and batchpad `member(j, key)`, both of them the member or `JsonNull`, for 50
-and 67 places; batchpad has `integerOf`, `textOf` and `booleanOf` beside it. did has 379
-such places. To discuss with the user: whether `Json` should have this itself, and in what
-form, or whether such programs are better off with `JsonCodec` and records.
-
-Decided with the user, 2026-12-18: `Json` gets `string()`, `integer()`, `real()` and
-`boolean()`, each an `Option`, `None` if the value is of another kind; those four, `field`
-and `items` are there for an `Option[JsonValue]` too, so that they chain and a missing step
-gives `None`: `j.field("user").field("name").string().getOr("nobody")`. `Toml` gets the
-same. The doc comments say that a missing value and one of another kind can't be told
-apart this way, and point to `JsonCodec` for where that matters.
-
 ### #297 After the next release: the dot after a unit's name goes
 
 language · request · reported 2026-12-18, by me, from #295
@@ -1103,6 +1086,28 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #296 Reading JSON with defaults: every port writes the same helper
+
+library · design · reported 2026-12-18, by me, from the ports' moves to v0.13
+
+Since #236, `Json.field(j, key)` gives an `Option`. Moving to v0.13, beeldvangst wrote
+`part(j, key)` and batchpad `member(j, key)`, both of them the member or `JsonNull`, for 50
+and 67 places; batchpad has `integerOf`, `textOf` and `booleanOf` beside it. did has 379
+such places. To discuss with the user: whether `Json` should have this itself, and in what
+form, or whether such programs are better off with `JsonCodec` and records.
+
+Decided with the user, 2026-12-18: `Json` gets `string()`, `integer()`, `real()` and
+`boolean()`, each an `Option`, `None` if the value is of another kind; those four, `field`
+and `items` are there for an `Option[JsonValue]` too, so that they chain and a missing step
+gives `None`: `j.field("user").field("name").string().getOr("nobody")`. `Toml` gets the
+same. The doc comments say that a missing value and one of another kind can't be told
+apart this way, and point to `JsonCodec` for where that matters.
+Done 2026-12-18: `Json` and `Toml` have `string`, `integer`, `real` and `boolean`, and those, `field`
+and `items` also on an `Option`. Their readers take `this` (`isNull`, and `Toml`'s `lookup`,
+`members` and `keys` too), so W0809 asks for the dot, with a fix; the calls in the repository have
+it. `Toml`'s `real` gives `None` for an integer, a kind of its own there; `Json`'s reads any
+number. Writing (`toString`, `toInlineString`, `quote`) is left to #286.
 
 ### #289 Reading and writing one entry of a `Map` searches twice
 

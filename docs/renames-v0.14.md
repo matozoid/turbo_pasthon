@@ -25,6 +25,10 @@ with absolute paths for the three.
 | `for x in xs do if c then x else continue` | `for x in xs do if c then x` | the fix of `E0040` |
 | `function sdlInit(...): CInt name "SDL_Init"` | `symbol("SDL_Init") function sdlInit(...): CInt` | the fix of `E0040` |
 | `Net.Address`, a name of a unit | `Net::Address` | the fix of `W0810` |
+| `field(j, key)`, `items(j)`, `isNull(j)` of `Json`; `field`, `lookup`, `items`, `members`, `keys` of `Toml` | `j.field(key)`, `j.items()` | the fix of `W0809` |
+
+A program's own helpers around `Json.field` can go, such as one that gives a member or
+`JsonNull`, or a member's text: `j.field("user").field("name").string().getOr("")`.
 
 ## Changes to do by hand
 
