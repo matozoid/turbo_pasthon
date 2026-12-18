@@ -121,6 +121,10 @@ that gets hard to read, write the statement.
   helps the reader: `parts.join(separator: ", ")`.
 - Other `var` parameters are marked at the call: `g.shuffle(var cards)`, `inc(var n)`. What
   is before a dot has no mark.
+- A function that changes its argument has `var` in its type, in the call and in a lambda:
+  `change: procedure(var Integer)`, `change(var xs[i])`, `(var n) => inc(var n)`, always with the
+  parentheses. Each parameter has its own: in `(var a, b) => ...` `b` can't be changed (`E0837` if
+  the type has it otherwise). Not for a callback from C: that takes a `Ptr[T]`.
 - A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
   directive `symbol` before the declaration in the `external` block: `symbol("SDL_Init")
   function sdlInit(flags: CUInt): CInt`.

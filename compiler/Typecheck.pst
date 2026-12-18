@@ -385,6 +385,8 @@ type
         { The ids of the arguments that were tried as other types than their own
           (`fitsWhenExpected`), so that what is in them has to be typed again. }
         retyped: Set[Integer] := []
+        { The ids of lambda parameters written without the `var` of the type expected. }
+        meantVar: Set[Integer]
         { What else than its body's value the lambda being checked gives, while what it gives
           isn't known: the `None` or `Err` of a `try`. }
         ways: List[Type] := []
@@ -807,6 +809,7 @@ function newTC(this: ref Env, u: ref Unit): ref TC
         loops: [],
         fors: [],
         lambdas: 0,
+        meantVar: [],
         open: [],
         capturing: [],
         tried: [],
@@ -1378,13 +1381,18 @@ function typeOfFull(this: ref Env, t: TypeExpr, file: String, thisOk, value: Boo
         RefType(r):
             return RefT(target: this.typeOfFull(r.target, file, thisOk, true))
         FuncType(f):
-            let ps := for p in f.params do this.typeOfFull(p, file, thisOk, true)
+            let ps := for p in f.params do this.typeOfFull(p.ty, file, thisOk, true)
             var res := voidT()
             if f.result is Some(x) then
                 res := this.typeOfFull(x, file, thisOk, true)
                 if not f.isFunction then
                     res := this.failing(res)
-            return FuncT(isFunction: f.isFunction or f.result is Some(_), params: ps, result: res)
+            return FuncT(
+                isFunction: f.isFunction or f.result is Some(_),
+                params: ps,
+                isVar: for p in f.params do p.isVar,
+                result: res,
+            )
         TypeName(n):
             return this.typeName(n, file, thisOk, value)
 
@@ -1861,7 +1869,12 @@ export function recordSig(this: ref Env, sym: ref Symbol): Sig
 
 function functype(this: Sig): Type
     let ps := for p in this.params do p.ty
-    return FuncT(isFunction: this.isFunction, params: ps, result: this.result)
+    return FuncT(
+        isFunction: this.isFunction,
+        params: ps,
+        isVar: for p in this.params do p.isVar,
+        result: this.result,
+    )
 
 function describeSig(this: Sig): String
     let parts := for p in this.params do if p.isVar then "var {p.ty.show()}" else p.ty.show()
@@ -1982,7 +1995,19 @@ procedure mismatch(
         msg := "{msg}; say how to round: trunc(x), round(x), floor(x) or ceil(x)"
     else if actual.isInteger() and expected.isInteger() then
         msg := "{msg}; convert with {expected.show()}(...)"
+    msg := "{msg}{varAdvice(actual, expected: expected)}"
     this.fail(span, "E0300", "{msg}{advice}", fixes: fixes)
+
+{ What an error adds where a function with a `var` parameter is given for one without, or the
+  other way round (SPEC §4.11). }
+function varAdvice(actual, expected: Type): String
+    if actual is FuncT(a) and expected is FuncT(e) and a.params.length() = e.params.length() then
+        for i := 0 to a.isVar.length() - 1 do
+            if a.isVar[i] and not e.isVar[i] then
+                return "; it changes its argument, which a function of the expected type doesn't"
+            if e.isVar[i] and not a.isVar[i] then
+                return "; it has no 'var' there: call it in a lambda, '(var x) => f(x)'"
+    return ""
 
 { ------------------------------------------------------------------------ units }
 
@@ -2261,7 +2286,7 @@ function privateType(this: ref TC, t: TypeExpr): Option[Ident]
             return this.privateType(r.target)
         FuncType(f):
             for p in f.params do
-                if this.privateType(p) is Some(x) then return Some(x)
+                if this.privateType(p.ty) is Some(x) then return Some(x)
             if f.result is Some(res) then return this.privateType(res)
             return None
         TypeName(n):
@@ -3147,6 +3172,13 @@ function cCompatible(
             "a function value goes to C only as a parameter of an external routine or a field of a C record; C can't give one to Pasthon, here as a result or a callback's parameter",
         )
         return false
+    if t is FuncT(f) and (true in f.isVar) then
+        this.fail(
+            span,
+            "E0901",
+            "a callback has no 'var' parameters: what C passes there is a pointer, which may be null or point to several values; write Ptr[T], and read and change it with 'deref'",
+        )
+        return false
     if this.isCType(t, inRecord) then return true
     this.fail(
         span,
@@ -3175,6 +3207,7 @@ function isCType(this: ref TC, t: Type, inRecord: Boolean): Boolean
             return b.name = "Array" and inRecord and this.isCType(b.args[0], true)
         FuncT(f):
             { A callback: what C passes to it or gets from it can't be a function value. }
+            if true in f.isVar then return false
             for p in f.params do
                 if p.isFuncT() or not this.isCType(p, false) then return false
             return not f.result.isFuncT() and this.isCType(f.result, false)
@@ -3445,7 +3478,7 @@ procedure walkType(this: ref TC, t: TypeExpr, parent: Parent)
             this.walkType(r.target, parentOf("RefType"))
         FuncType(f):
             for p in f.params do
-                this.walkType(p, noParent())
+                this.walkType(p.ty, noParent())
             if f.result is Some(x) then
                 this.walkType(x, noParent())
 
@@ -3790,6 +3823,7 @@ function stmt(this: ref TC, s: Stmt): Boolean
   checked against the result type, with what it captures read-only. }
 function lambda(this: ref TC, x: Lambda, expected: Type): Type
     var params: List[Type] := []
+    var wrong: List[Integer] := []  { the `var` ones of `x` or of `expected`, not of both }
     var result := errorT()
     var ok := false
     case expected of
@@ -3798,6 +3832,7 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
                 params := f.params
                 result := f.result
                 ok := true
+                wrong := for i := 0 to params.length() - 1 do if x.params[i].isVar <> f.isVar[i] then i
             else
                 this.fail(
                     x.span,
@@ -3815,7 +3850,9 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
         var t := errorT()
         if ok then
             t := params[i]
-        this.setType(this.symAt(x.params[i].span), t)
+        this.setType(this.symAt(x.params[i].name.span), t)
+    if wrong.length() > 0 then
+        this.lambdaVars(x, expected, wrong)
     let outer := this.succeeding
     let elseless := this.elseless
     this.succeeding := x.mayOnlyDo(result)
@@ -3834,6 +3871,30 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
     this.elseless := elseless
     if not ok then return errorT()
     return expected
+
+{ E0837 for lambda `x`, whose parameters `wrong` are `var` ones and those of the function type
+  `expected` aren't, or the other way round (SPEC §4.11). One fix writes them all. }
+procedure lambdaVars(this: ref TC, x: Lambda, expected: Type, wrong: List[Integer])
+    let p := x.params[wrong[0]]
+    let names := for i, q in x.params.indexed() do if q.isVar <> (i in wrong) then "var {q.name.name}" else q.name.name
+    let list := "({names.join(separator: ", ")})"
+    let whole := this.src.span(x.span.start, end: x.params[x.params.length() - 1].span.end)
+    let closed := this.src.sub(x.span.start, end: x.span.start + 1) = "("
+    for i in wrong do
+        if not x.params[i].isVar and this.symAt(x.params[i].name.span) is Some(s) then
+            this.meantVar.add(s.id)  { no error for changing it as well }
+    this.fail(
+        p.span,
+        "E0837",
+        (
+            if p.isVar then "'{p.name.name}' is no 'var' parameter in {expected.show()}; remove 'var'"
+            else "'{p.name.name}' is a 'var' parameter in {expected.show()}; write '{list} => ...'"
+        ),
+        fixes: [Fix(
+            description: if p.isVar then "remove 'var'" else "add 'var'",
+            edits: [Edit(span: whole, text: if closed then list.slice(0, stop: list.byteLength() - 1) else list)],
+        )],
+    )
 
 { The ids of the calls that are the body of `this`, or a branch of it, if its `result` is that
   of a procedure that can fail: there a call that gives nothing is success (SPEC §4.11). }
@@ -7096,7 +7157,7 @@ function callValue(this: ref TC, e: Call, t: Type, name: String): Type
                 params.add(PInfo(
                     name: "#{i + 1}",
                     ty: f.params[i],
-                    isVar: false,
+                    isVar: f.isVar[i],
                     hasDefault: false,
                     group: i,
                     varargs: false,
@@ -7673,7 +7734,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         return failure(
             a.span,
             "E0300",
-            "{g.what(p.name)}: expected {want.show()}, found {a.ty.show()}",
+            "{g.what(p.name)}: expected {want.show()}, found {a.ty.show()}{varAdvice(a.ty, expected: want)}",
             true,
         )
     if r.expected.known() and not r.expected.hasError() and result.mentionsUnbound(vars, s) then
@@ -7793,7 +7854,9 @@ function flexFit(this: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
         if want is FuncT(f) then
             if a.expr is Lambda(l) then
                 if f.params.length() = l.params.length() then
-                    return this.lambdaFit(l, f, var s, vars)
+                    let fit := this.lambdaFit(l, f, var s, vars)
+                    let same := (for p in l.params do p.isVar) = f.isVar
+                    return if fit = 0 and not same then 1 else fit  { E0837, if nothing else fits }
         return -1
     if want is ParamT(p) then
         if p.id in vars then
@@ -7849,11 +7912,18 @@ function lambdaFit(this: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars):
         if p.mentionsUnbound(vars, s) then return 0
     let n := this.c.diagnostics.length()
     for i := 0 to l.params.length() - 1 do
-        this.setType(this.symAt(l.params[i].span), f.params[i].subst(s))
+        this.setType(this.symAt(l.params[i].name.span), f.params[i].subst(s))
+        if f.isVar[i] and not l.params[i].isVar and this.symAt(l.params[i].name.span) is Some(sym) then
+            this.meantVar.add(sym.id)  { E0837 once the call is chosen }
     let outer := this.succeeding
     this.succeeding := l.mayOnlyDo(f.result)
+    this.open.add(l)
     let t := this.lambdaGives(l)
+    this.open.removeLast()
     this.succeeding := outer
+    for p in l.params do
+        if this.symAt(p.name.span) is Some(sym) then
+            this.meantVar.remove(sym.id)
     while this.c.diagnostics.length() > n do
         this.c.diagnostics.removeLast()
     if not t.known() then return 0
@@ -8125,7 +8195,11 @@ procedure finish(this: ref TC, e: Call, name: String, m: Match, refSpan: Option[
                 this.fail(
                     a.expr.exprSpan(),
                     "E0521",
-                    "'{p.name}' is a var parameter of '{name}': mark the argument 'var'",
+                    (
+                        if g.kind = "value"
+                        then "parameter {i + 1} of '{name}' is a var parameter: mark the argument 'var'"
+                        else "'{p.name}' is a var parameter of '{name}': mark the argument 'var'"
+                    ),
                     fixes: [Fix(description: "add 'var'", edits: [Edit(
                         span: a.expr.exprSpan().point(),
                         text: "var ",
@@ -8154,7 +8228,8 @@ procedure finish(this: ref TC, e: Call, name: String, m: Match, refSpan: Option[
             if a.isVar then
                 varArgs.add(a)
         else if a.isVar then
-            this.fail(a.span, "E0522", "'{p.name}' is not a var parameter of '{name}'; remove 'var'")
+            let shown := if g.kind = "value" then "parameter {i + 1}" else "'{p.name}'"
+            this.fail(a.span, "E0522", "{shown} is not a var parameter of '{name}'; remove 'var'")
     for a in m.extra do
         var t := a.ty
         if a.flex = listLitT() then
@@ -8728,15 +8803,16 @@ function immutable(this: ref TC, e: Expr): String
                 return ""  { already reported }
             let s := r.value().targets[0]
             var own := false
-            if s.node is Ident(_) then
-                own := true
+            if s.node is LambdaParam(p) then
+                own := this.open.length() > 0 and this.open.last().value().params.any(q => q.span = p.span)
+                if own and (p.isVar or s.id in this.meantVar) then return ""
             if this.lambdas > 0 and not own and (s.kind = Kind.VarSym or s.kind = Kind.ParamSym) then
                 return "captured variable '{s.name}' (a lambda has its own copy)"
             if s.kind = Kind.VarSym then
                 this.changed[s.id] := max(this.changed.getOr(s.id, default: 0), n.span.start)
                 return ""
             if s.kind = Kind.ParamSym then
-                if own then  { a lambda's: it has no statements }
+                if own then  { a lambda's, which its type has to say (SPEC §4.11) }
                     return "lambda parameter '{s.name}'"
                 return ""  { a routine's value parameter is one of its variables (SPEC §6.2) }
             if s.kind = Kind.LetSym then

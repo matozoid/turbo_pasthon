@@ -1722,6 +1722,18 @@ A lambda keeps a copy of each variable that it uses, taken when the lambda is ma
 change a variable of the routine around it, and one made in a loop keeps the value of its own
 turn.
 
+What a function may change is a `var` parameter (§6.3) in its type too. The call says `var`, and
+so does a lambda, at its parameter:
+
+```pascal
+procedure updateAll(var xs: List[Integer], change: procedure(var Integer))
+    for i := 0 to xs.length() - 1 do
+        change(var xs[i])
+
+updateAll(var xs, up)                       { procedure up(var n: Integer) }
+updateAll(var xs, (var n) => inc(var n))
+```
+
 **Details**
 
 - The body is one expression and never a block. Where the lambda is the whole right side of `:=`
@@ -1746,6 +1758,16 @@ turn.
     that of one that can, and is `E0300` there.
 - The types of the parameters come from the function type that is expected, so a lambda can
   only stand where one is (`E0806`), with as many parameters (`E0807`).
+- `var` in a function type goes for one parameter, the type after it: `function(var T, U): V`.
+  `procedure(var T)` and `procedure(T)` are different types, and one is `E0300` where the other
+  is expected.
+  - A routine whose first parameter is `var this: T` has the type `procedure(var T)`, and is
+    given by its name as any other.
+  - In a lambda too each parameter has its own `var`: in `(var a, b) => ...` only `a` can be
+    changed. It has `var` where the function type has it, and nowhere else (`E0837`, with a fix).
+  - A `var` parameter always stands in parentheses: `(var n) => ...`. `var n => ...` is `E0040`,
+    with a fix.
+  - The argument in a call of such a value follows the rules of §6.3.
 - If the result of that type is a type parameter that isn't known yet, as the `K` of
   `sort(key: f)`, it follows from the body, and from the `None` or `Err` of each `try` in it
   (§4.7).
@@ -2312,7 +2334,7 @@ function withVertex(this: Graph, way: Way): Graph
 - Names before one type, `a, b: T`, say that they are *interchangeable*, as in
   `function max[T: Ordered](a, b: T): T`. A call then needs no names for them (§6.4). `var`
   goes for all of them: `procedure swap[T](var a, b: T)`.
-- The parameters of a lambda can't be changed (`E0341`).
+- A parameter of a lambda can be changed only if it is a `var` one (`E0341`, §4.11).
 - A `var` that only copies a value parameter which isn't read after it gets warning `W0803`
   from `pst check`, with a fix that removes the copy. One whose start is still read,
   `var i := start`, doesn't.
@@ -2366,8 +2388,9 @@ How a place is passed:
     `var q.b[q.a.length()]` could find `q.a` empty; or
   - the place is in what a `ref` refers to, `r.items` with `r: ref T`, and the routine may
     reach that through an argument: one whose type can hold a `ref` or `Weak` to the type of
-    the place, or a function, since a lambda may have captured one. There are no other ways to
-    it, as there are no global variables.
+    the place, or a function, since a lambda may have captured one. For the same reason the
+    place is copied if what is called is a function value itself. There are no other ways to it,
+    as there are no global variables.
 
 Separate places (`E0523`):
 
@@ -3754,6 +3777,8 @@ unsafe procedure sortNumbers(var this: Array[Integer, 3])
   (§10.5). C can't give one to Pasthon, as its pointer isn't a Pasthon function value. So a
   function type as the result of an external routine, or in the type of a callback, is
   `E0901`, and reading such a field of a C record is `E0907`.
+- A callback has no `var` parameters (`E0901`). C passes a pointer there, which may be null or
+  point to more than one value: the parameter is a `Ptr[T]`, read and changed with `deref`.
 
 ### 10.4 unsafe
 
@@ -6052,6 +6077,7 @@ The index:
 | routine that isn't external | `"requires"`, its conditions (§6.5); not for one of a trait |
 | external routine | `"cName"` if it has another name in C, and `"libraries"`, the library for each target (`{"linux": "libc.so.6", "windows": "ucrtbase.dll"}`, §10.1) |
 | parameter | `"name"`, `"type"`, `"isVar"`, `"isConst"` (§10.1), `"isThis"`, `"isVarargs"`, `"default"` if it has one, `"directives"` |
+| parameter of a lambda | `"name"`, `"type"`, `"isVar"` |
 | constant | `"value"`, unless it is embedded (§5.1) |
 | field | `"default"` if it has one; that of an enum has the enum as its `"container"` |
 | member of an enum with fields | `"values"`, by the name of the field; a field that isn't there has its `"default"` |
@@ -6284,8 +6310,9 @@ traitMember  = field | { directive [NEWLINE] } signature NEWLINE ;
 typeExpr     = [IDENT "::"] IDENT ["[" typeArg { "," typeArg } "]"]
              | "This"                                                     (* in a trait only *)
              | "ref" typeExpr                                                        (* §4.9 *)
-             | "function" "(" [typeExpr { "," typeExpr }] ")" ":" typeExpr          (* §4.11 *)
-             | "procedure" "(" [typeExpr { "," typeExpr }] ")" [":" typeExpr] ;     (* §6.1 *)
+             | "function" "(" [funcParam { "," funcParam }] ")" ":" typeExpr        (* §4.11 *)
+             | "procedure" "(" [funcParam { "," funcParam }] ")" [":" typeExpr] ;   (* §6.1 *)
+funcParam    = ["var"] typeExpr ;
 typeArg      = typeExpr | expr ;                     (* an expr for a constant number, §4.12 *)
 typeParams   = "[" typeParam { "," typeParam } "]" ;                                   (* §8 *)
 typeParam    = IDENT [":" typeExpr { "+" typeExpr }] ;
@@ -6358,7 +6385,8 @@ item         = expr [".." expr] ;                              (* a range: in a 
 map          = "[" ":" "]" | "[" expr ":" expr { "," expr ":" expr } "]" ;
 
 lambda       = lambdaHead expr ;                                                    (* §4.11 *)
-lambdaHead   = (loopName | "(" [loopName { "," loopName }] ")") "=>" ;
+lambdaHead   = (loopName | "(" [lambdaParam { "," lambdaParam }] ")") "=>" ;
+lambdaParam  = ["var"] loopName ;
 ifExpr       = "if" expr "then" branch { "else" "if" expr "then" branch } ["else" branch] ;
 branch       = expr | "return" [expr] | "continue" | "break" ;    (* leaving: in a rhs, §9.3 *)
 forExpr      = forHead { forHead } "do" expr ;                                       (* §9.4 *)
@@ -6547,6 +6575,7 @@ CODE` gives the same line.
 | `E0805` | no branch of an `if` or `case` expression gives a value (§9.3, §9.2) |
 | `E0806` | a lambda where no function is expected (§4.11) |
 | `E0807` | a lambda with more or fewer parameters than the function that is expected (§4.11) |
+| `E0837` | a parameter of a lambda with `var` where the function that is expected has none, or the other way round (§4.11); fix: as that function has it |
 | `E0808` | a lambda that uses variables around it, given to C (§10.3) |
 | `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while`, or an `and` in it (§9.1) |
 | `E0810` | an `if` expression without `else` whose value is already an `Option` (§9.3) |

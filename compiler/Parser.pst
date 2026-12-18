@@ -1309,9 +1309,12 @@ function typeExpr(this: ref State): Parsed[TypeExpr]
     if this.at(TokenKind.KwFunction) or this.at(TokenKind.KwProcedure) then
         let isFunction := this.advance().kind = TokenKind.KwFunction
         _ := try this.expect(TokenKind.Lparen, what: "'(' and the parameter types")
-        var params: List[TypeExpr] := []
+        var params: List[FuncParam] := []
         while not this.at(TokenKind.Rparen) do
-            params.add(try this.typeExpr())
+            let first := this.peek().span
+            let isVar := this.accept(TokenKind.KwVar)
+            let ty := try this.typeExpr()
+            params.add(FuncParam(span: this.finish(first), isVar: isVar, ty: ty))
             if not this.accept(TokenKind.Comma) then break
         _ := try this.expect(TokenKind.Rparen, what: "')'")
         var result: Option[TypeExpr] := None
@@ -2516,13 +2519,17 @@ function expr(this: ref State): Parsed[Expr]
 function isParamName(this: TokenKind): Boolean
     return this = TokenKind.Ident or this = TokenKind.Underscore
 
-{ Whether a lambda starts here: `x =>`, `() =>`, or `(a, b) =>`. }
+{ Whether a lambda starts here: `x =>`, `() =>`, or `(a, var b) =>`. So does `var x =>`, which
+  `lambda` reports. }
 function lambdaAhead(this: ref State): Boolean
-    if this.peek().kind.isParamName() then return this.peek(1).kind = TokenKind.Arrow
+    let bare := if this.at(TokenKind.KwVar) then 1 else 0
+    if this.peek(bare).kind.isParamName() then return this.peek(bare + 1).kind = TokenKind.Arrow
     if not this.at(TokenKind.Lparen) then return false
     var i := 1
     if this.peek(i).kind <> TokenKind.Rparen then
         while true do
+            if this.peek(i).kind = TokenKind.KwVar then
+                inc(var i)
             if not this.peek(i).kind.isParamName() then return false
             i := i + 1
             if this.peek(i).kind <> TokenKind.Comma then break
@@ -2543,19 +2550,34 @@ function endsInCase(this: Expr): Boolean
   may be a `case` expression. }
 function lambda(this: ref State, whole: Boolean := false): Parsed[Lambda]
     let start := this.peek().span
-    var params: List[Ident] := []
+    var params: List[LambdaParam] := []
     if this.accept(TokenKind.Lparen) then
         while not this.at(TokenKind.Rparen) do
-            let t := this.advance()
-            params.add(Ident(span: t.span, name: t.text))
+            params.add(this.lambdaParam())
             if not this.accept(TokenKind.Comma) then break
         this.step()
     else
-        let t := this.advance()
-        params.add(Ident(span: t.span, name: t.text))
+        let p := this.lambdaParam()
+        if p.isVar then
+            this.reportWith(
+                "E0040",
+                p.span,
+                message: "a 'var' parameter of a lambda stands in parentheses: '(var {p.name.name}) => ...'",
+                fixes: [Fix(
+                    description: "put it in parentheses",
+                    edits: [Edit(span: p.span, text: "(var {p.name.name})")],
+                )],
+            )
+        params.add(p)
     this.step()  { => }
     let body := try this.lambdaBody(whole: whole)
     return Ok(Lambda(span: this.finish(start), id: this.newId(), params: params, body: body))
+
+function lambdaParam(this: ref State): LambdaParam
+    let start := this.peek().span
+    let isVar := this.accept(TokenKind.KwVar)
+    let t := this.advance()
+    return LambdaParam(span: this.finish(start), isVar: isVar, name: Ident(span: t.span, name: t.text))
 
 function lambdaBody(this: ref State, whole: Boolean): Parsed[Expr]
     if whole and this.at(TokenKind.KwCase) then
@@ -2772,7 +2794,7 @@ function callArgs(this: ref State): Parsed[List[Arg]]
                 start,
                 message: "positional arguments must come before named arguments",
             )
-        let isVar := this.accept(TokenKind.KwVar)
+        let isVar := not this.lambdaAhead() and this.accept(TokenKind.KwVar)
         let value := try this.expr()
         args.add(Arg(
             span: this.finish(start),

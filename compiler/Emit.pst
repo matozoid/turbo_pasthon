@@ -1602,6 +1602,8 @@ function isVarParam(this: ref Em, sym: ref Symbol): Boolean
     case sym.node of
         Param(p):
             return p.isVar
+        LambdaParam(p):
+            return p.isVar
         else:
             return false
 
@@ -3571,7 +3573,12 @@ function onlyFieldsIn(this: ref Em, c: Call, lam: KnownLambda, name: String, id:
             let p := lam.node.params[i]
             this.f := this.lambdaFrame(lam)
             let only := (
-                if this.refSym(p.span) is Some(sym) then this.onlyFields([lam.node.body], name: p.name, id: sym.id)
+                if this.refSym(p.name.span) is Some(sym)
+                then this.onlyFields(
+                    [lam.node.body],
+                    name: p.name.name,
+                    id: sym.id,
+                )
                 else true
             )
             this.f := outer
@@ -3809,18 +3816,21 @@ function iteratorParts(this: ref Em, t: Type): List[FieldPart]
             return this.partsFor(step.callee, t)
     return []
 
-{ Computes the arguments of the call `m`, none of them a `var` one, in their order, each
-  kept as `kept` says (if it isn't empty). What the caller owns of them is in the
+{ Computes the arguments of the call `m` in their order, each kept as `kept` says (if it isn't
+  empty), but for the `var` ones, which `lambdaHere` does after them. What the caller owns of them is in the
   innermost scope, which releases them in their order too. }
 function arguments(this: ref Em, m: Match, types: List[Type], kept: List[Kept]): List[IntoArg]
     let top := this.f.scopes.length() - 1
     let exprs := for sl in m.slots do sl.slotExpr()
+    let places := for i := 0 to m.params.length() - 1 do if m.params[i].isVar then exprs[i]
     var out: List[IntoArg] := []
     var starts: List[Integer] := []
     for i := 0 to m.params.length() - 1 do
         starts.add(this.f.scopes[top].length())
         let e := m.slots[i].slotExpr().unparen()
-        if kept.length() > 0 and kept[i].lambda and e is Lambda(x) then
+        if m.params[i].isVar then
+            out.add(IntoArg(slot: 0, whole: false))
+        else if kept.length() > 0 and kept[i].lambda and e is Lambda(x) then
             out.add(IntoArg(slot: 0, whole: true, lam: Some(this.knownLambda(x, types[i], exprs))))
         else if kept.length() > 0 and kept[i].parts.length() > 0 then
             let parts := this.placed(kept[i].parts)
@@ -3829,7 +3839,7 @@ function arguments(this: ref Em, m: Match, types: List[Type], kept: List[Kept]):
             this.ownParts(types[i], parts)
             out.add(IntoArg(slot: 0, whole: true, parts: parts))
         else
-            out.add(this.argumentSlot(e, types[i], exprs))
+            out.add(this.argumentSlot(e, types[i], exprs, places))
             if this.bad then return out
     let entries := this.f.scopes[top]
     var ordered: List[Entry] := []
@@ -3842,11 +3852,14 @@ function arguments(this: ref Em, m: Match, types: List[Type], kept: List[Kept]):
 
 { Puts `e`, of type `t`, one of the arguments `args` of a call, in a slot: the variable's own
   if nothing in the call can change it, and else one whose value, if it is counted, the
-  innermost scope owns, or that borrows a place. }
-function argumentSlot(this: ref Em, e: Expr, t: Type, args: List[Expr]): IntoArg
+  innermost scope owns, or that borrows a place. `places`: the `var` arguments of the call. }
+function argumentSlot(this: ref Em, e: Expr, t: Type, args, places: List[Expr]): IntoArg
     var steady := this.typeOfExpr(e) = t
     for arg in args do
         steady := steady and this.steadyPath(e, other: arg)
+    if steady and e.pathRoot() is Name(n) and this.refSym(n.span) is Some(sym) then
+        for p in places do
+            steady := steady and not this.rootIs(p, sym.id)
     if steady then
         if this.partOf(e) is Some(p) then
             return IntoArg(slot: p.slot, whole: true, parts: p.fields)
@@ -3932,16 +3945,34 @@ procedure lambdaHere(this: ref Em, lam: KnownLambda, m: Match, fail: String)
     let a := this.a
     let types := for p in m.params do this.subT(p.ty.subst(m.s))
     this.f.scopes.add([])
-    let args := this.arguments(m, types, [])
+    var args := this.arguments(m, types, [])
     if this.bad then return
+    var copies: List[Copy] := []
+    var temps: List[Integer] := []
+    let held := this.f.held
+    for i := 0 to args.length() - 1 do
+        if not m.params[i].isVar then continue
+        let place := m.slots[i].slotExpr().unparen()
+        if this.partOf(place) is Some(p) then
+            args[i] := IntoArg(slot: p.slot, whole: true, parts: p.fields)
+        else if this.slotOf(place) is Some(slot) then
+            args[i] := IntoArg(slot: slot, whole: true)
+        else
+            this.varPlace(i, m, concat(types, [lam.ty]), var copies, var temps)
+            if this.bad then return
+            let slot := this.alloc()
+            a.store(Rbp, disp: slot, src: Rax)
+            args[i] := IntoArg(slot: slot, whole: false)
     let outer := this.f
     let subjects := this.isSubjects
     this.isSubjects := [:]
     let f := this.lambdaFrame(lam)
     this.f := f
     for i := 0 to args.length() - 1 do
-        if this.refSym(lam.node.params[i].span) is Some(sym) then
+        if this.refSym(lam.node.params[i].name.span) is Some(sym) then
             f.slots[sym.id] := args[i].slot
+            if args[i].whole then
+                f.copied.add(sym.id)
             if args[i].parts.length() > 0 then
                 f.parts[sym.id] := args[i].parts
     this.keepAliveExpr(lam.node.body)
@@ -3952,7 +3983,7 @@ procedure lambdaHere(this: ref Em, lam: KnownLambda, m: Match, fail: String)
     f.placed := true
     f.base := a.stack.length()
     let owns := outer.scopes[outer.scopes.length() - 1].length() > 0
-    let jumps := fail <> "" and not owns and f.keep.length() = 0 and not lam.node.body.binds()
+    let jumps := fail <> "" and not owns and copies.length() = 0 and temps.length() = 0 and f.keep.length() = 0 and not lam.node.body.binds()
     if jumps then
         this.jumpUnless(lam.node.body, fail: fail)
     else if result = voidT() then
@@ -3965,6 +3996,10 @@ procedure lambdaHere(this: ref Em, lam: KnownLambda, m: Match, fail: String)
     this.f := outer
     this.isSubjects := subjects
     if this.bad then return
+    this.copyBack(copies)
+    if this.bad then return
+    this.f.held := held
+    this.releaseTemps(temps)
     this.releaseScopes(this.f.scopes.length() - 1)  { keeps rax }
     if this.bad then return
     this.f.scopes.removeLast()
@@ -4142,7 +4177,7 @@ procedure openedInto(
             this.fieldInto(args[i], pt, parts[direct])
             f.done.add(id)
         else
-            let arg := this.argumentSlot(args[i].unparen(), pt, args)
+            let arg := this.argumentSlot(args[i].unparen(), pt, args, places: [])
             f.slots[id] := arg.slot
             if arg.parts.length() > 0 then
                 f.parts[id] := arg.parts
@@ -6017,9 +6052,10 @@ procedure lambdaRoutine(this: ref Em, lm: Lam)
     this.keepAliveExpr(lm.node.body)
     for i := 0 to lm.node.params.length() - 1 do
         let t := params[i]
-        this.valueType(t, lm.node.params[i].span, what: "parameter '{lm.node.params[i].name}'")
+        let name := lm.node.params[i].name
+        this.valueType(t, name.span, what: "parameter '{name.name}'")
         if this.bad then break
-        let slot := this.local(lm.node.params[i].span)
+        let slot := this.local(name.span)
         if i < 6 then
             a.store(Rbp, disp: slot, src: argReg(i))
         else
@@ -7522,39 +7558,12 @@ procedure callRoutine(this: ref Em, c: Call, m: Match, callee: Callee)
             this.valueArg(i, m, file: callee.sym.file, temps: var temps)
             if this.bad then return
             pushed.add(i)
+    let types := for p in m.params do this.subT(p.ty.subst(m.s))
     for i := 0 to m.params.length() - 1 do
-        let slot := m.slots[i]
-        if not m.params[i].isVar or slot is None then continue
-        let place := slot.slotExpr().unparen()
-        if place.isName() then
-            this.address(place)
-            if this.bad then return
-            a.push(Rax)
-        else
-            var others: List[Expr] := []
-            for j := 0 to m.slots.length() - 1 do
-                if j <> i and m.params[j].isVar and m.slots[j] is Some(_) then
-                    others.add(m.slots[j].slotExpr())
-            let types := for p in m.params do this.subT(p.ty.subst(m.s))
-            if this.partOf(place) is Some(p) and p.fields.length() > 0 then
-                this.gather(types[i], p.fields, c.span)  { taken apart again after the call }
-            else
-                this.holdPlace(place, others, var temps)
-                if this.bad then return
-                this.address(place)
-                if this.bad then return
-                if this.movable(place, others, types) then
-                    a.mov(Rcx, Rax)  { moved out, so the callee's copy isn't shared }
-                    a.load(Rax, Rcx)
-                    a.storeImm(Rcx, disp: 0, value: 0)
-                else
-                    this.loadAt(place, types[i])
-                    if this.bad then return
-            let tmp := this.alloc()
-            a.store(Rbp, disp: tmp, src: Rax)
-            a.lea(Rax, Rbp, disp: tmp)
-            a.push(Rax)
-            copies.add(Copy(place: place, tmp: tmp))
+        if not m.params[i].isVar or m.slots[i] is None then continue
+        this.varPlace(i, m, types, var copies, var temps)
+        if this.bad then return
+        a.push(Rax)
         pushed.add(i)
     let words := this.placeArgs(pushed, m)
     let target := this.labelOf(c.span, callee.sym, callee.targs, sites: callee.sites)
@@ -7567,22 +7576,67 @@ procedure callRoutine(this: ref Em, c: Call, m: Match, callee: Callee)
         a.call(target)
     if words > 0 then
         a.addImm(Rsp, value: 8 * words)
-    if copies.length() > 0 then
-        a.push(Rax)
-        for cp in copies do
-            if this.partOf(cp.place) is Some(p) and p.fields.length() > 0 then
-                a.load(Rax, Rbp, disp: cp.tmp)
-                this.spread(this.typeOfExpr(cp.place), p.fields)
-                this.release()
-                continue
-            this.address(cp.place)
-            if this.bad then return
-            a.load(Rcx, Rbp, disp: cp.tmp)
-            this.storeAt(cp.place, this.typeOfExpr(cp.place))
-            if this.bad then return
-        a.pop(Rax)
+    this.copyBack(copies)
+    if this.bad then return
     this.f.held := held
     this.releaseTemps(temps)
+
+{ rax := the address that a callee takes for the `var` argument `i` of the call `m`: that of a
+  whole variable, or of a copy of any other place, which is added to `copies`. `types`: those of
+  the values that the callee can reach. }
+procedure varPlace(
+    this: ref Em,
+    i: Integer,
+    m: Match,
+    types: List[Type],
+    var copies: List[Copy],
+    var temps: List[Integer],
+)
+    let a := this.a
+    let place := m.slots[i].slotExpr().unparen()
+    if place.isName() then
+        this.address(place)
+        return
+    var others: List[Expr] := []
+    for j := 0 to m.slots.length() - 1 do
+        if j <> i and m.params[j].isVar and m.slots[j] is Some(_) then
+            others.add(m.slots[j].slotExpr())
+    if this.partOf(place) is Some(p) and p.fields.length() > 0 then
+        this.gather(types[i], p.fields, place.exprSpan())  { taken apart again after the call }
+    else
+        this.holdPlace(place, others, var temps)
+        if this.bad then return
+        this.address(place)
+        if this.bad then return
+        if this.movable(place, others, types) then
+            a.mov(Rcx, Rax)  { moved out, so the callee's copy isn't shared }
+            a.load(Rax, Rcx)
+            a.storeImm(Rcx, disp: 0, value: 0)
+        else
+            this.loadAt(place, types[i])
+            if this.bad then return
+    let tmp := this.alloc()
+    a.store(Rbp, disp: tmp, src: Rax)
+    a.lea(Rax, Rbp, disp: tmp)
+    copies.add(Copy(place: place, tmp: tmp))
+
+{ Stores the `copies` that `varPlace` made back in their places, after the call. Keeps rax. }
+procedure copyBack(this: ref Em, copies: List[Copy])
+    let a := this.a
+    if copies.length() = 0 then return
+    a.push(Rax)
+    for cp in copies do
+        if this.partOf(cp.place) is Some(p) and p.fields.length() > 0 then
+            a.load(Rax, Rbp, disp: cp.tmp)
+            this.spread(this.typeOfExpr(cp.place), p.fields)
+            this.release()
+            continue
+        this.address(cp.place)
+        if this.bad then return
+        a.load(Rcx, Rbp, disp: cp.tmp)
+        this.storeAt(cp.place, this.typeOfExpr(cp.place))
+        if this.bad then return
+    a.pop(Rax)
 
 { Computes the indexes, and the `ref`s and pointers on the way, of the `var` argument
   `place` into slots (`Frame.held`), so that copying it back after the call doesn't do what
@@ -7926,12 +7980,23 @@ procedure callValue(this: ref Em, c: Call, m: Match)
     this.expr(c.callee)
     if this.bad then return
     this.save(this.typeOfExpr(c.callee))
+    var copies: List[Copy] := []
     var pushed: List[Integer] := []
     var temps: List[Integer] := []
+    let held := this.f.held
     for i := 0 to m.params.length() - 1 do
-        if this.lateArg(i, m) then continue
+        if m.params[i].isVar or this.lateArg(i, m) then continue
         this.valueArg(i, m, file: this.f.file, temps: var temps)
         if this.bad then return
+        pushed.add(i)
+    { What a lambda has captured can reach a place too, so its type counts with the others. }
+    let types := for p in m.params do this.subT(p.ty.subst(m.s))
+    let reached := concat(types, [this.typeOfExpr(c.callee)])
+    for i := 0 to m.params.length() - 1 do
+        if not m.params[i].isVar then continue
+        this.varPlace(i, m, reached, var copies, var temps)
+        if this.bad then return
+        a.push(Rax)
         pushed.add(i)
     let words := this.placeArgs(pushed, m)
     a.load(R10, Rsp, disp: 8 * words)
@@ -7940,6 +8005,9 @@ procedure callValue(this: ref Em, c: Call, m: Match)
     a.callReg(R11)
     if words > 0 then
         a.addImm(Rsp, value: 8 * words)
+    this.copyBack(copies)
+    if this.bad then return
+    this.f.held := held
     this.releaseTemps(temps)
     this.drop(1)
 

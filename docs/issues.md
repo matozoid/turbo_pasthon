@@ -320,7 +320,7 @@ only by its Pasthon name.
 
 Looked at again, 2026-12-18. Solved by now: inference widens to the union
 (`List[Pair[String, Value]]` takes `Pair(key: "a", value: Num(n: 1))`), and a program's own
-`Order` hides `System`'s. Decided with the user: `var` in function types (#325). Still open:
+`Order` hides `System`'s, and function types have `var` parameters (#325). Still open:
 lambda parameters with types, a trait function without `this`, and what is listed as "still
 to decide".
 
@@ -1009,26 +1009,6 @@ say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop
 then the compiler's own also in a debug build. Until then the case check.repo leaves out their
 warnings `W0814` (#324); take that out of it too.
 
-### #325 `var` parameters in function types and lambdas
-
-language · decided with the user, 2026-12-18, from #89
-
-A routine can have a `var` parameter, but its type can't be written: `procedure(var Integer)`
-is `E0040`. To be allowed:
-
-```pascal
-procedure updateAll(var xs: List[Integer], change: procedure(var Integer))
-    for i := 0 to xs.length() - 1 do
-        change(var xs[i])
-
-updateAll(var xs, up)
-updateAll(var xs, (var n) => inc(var n))
-```
-
-`var` stands before the type of a parameter in `procedure(...)` and `function(...)`; a call says
-`var`, as everywhere; a lambda says it at its parameter. `procedure(var T)` and `procedure(T)`
-are different types.
-
 ### #326 `try r` as a statement, where `r` is a variable
 
 language · low · found under #324, 2026-12-19
@@ -1065,6 +1045,27 @@ resource records (which exist only behind `ref`), and changing `r`'s value while
 works on it through another reference.
 
 ## Closed
+
+### #325 `var` parameters in function types and lambdas
+
+language · decided with the user, 2026-12-18, from #89
+
+A routine can have a `var` parameter, but its type can't be written: `procedure(var Integer)`
+is `E0040`. To be allowed:
+
+```pascal
+procedure updateAll(var xs: List[Integer], change: procedure(var Integer))
+    for i := 0 to xs.length() - 1 do
+        change(var xs[i])
+
+updateAll(var xs, up)
+updateAll(var xs, (var n) => inc(var n))
+```
+
+`var` stands before the type of a parameter in `procedure(...)` and `function(...)`; a call says
+`var`, as everywhere; a lambda says it at its parameter. `procedure(var T)` and `procedure(T)`
+are different types.
+Done 2026-12-19: `var` before the type of a parameter in `procedure(...)` and `function(...)`, in a call of such a value and in a lambda, `(var a, b) => ...`, where it goes for one parameter (SPEC §4.11). `E0837`, with a fix, where a lambda's `var` isn't as the type has it. A callback for C has none (`E0901`, §10.3): it takes a `Ptr[T]`. Before this, a routine with a `var` parameter was taken for a `procedure(T)`, and the program crashed in the call.
 
 ### #324 A warning for an `iter()` that isn't needed
 
