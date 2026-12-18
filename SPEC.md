@@ -4415,6 +4415,9 @@ kind `language · design`. This text has only what is decided.
 
 ## 19. Complete example
 
+A program that keeps a small stock. It has an enum, a record, a trait, errors as values, a
+test, and statements that run from top to bottom:
+
 ```pascal
 program Inventory
 
@@ -4425,53 +4428,68 @@ type
 
     Item = record
         name: String
-        qty: Integer
+        count: Integer
         status: Status
 
     Named = trait
         name: String
 
 const
-    MaxQty = 1000
+    MaxCount = 1000
 
+{ Adds `amount` to the stock of `item`, and gives the new number. }
 function restock(var item: Item, amount: Integer): Result[Integer, String]
     requires amount > 0
-    if item.qty + amount > MaxQty then
-        return Err("{item.name}: over capacity")
-    item.qty := item.qty + amount
-    return Ok(item.qty)
+    if item.count + amount > MaxCount then return Err("{item.name}: over capacity")
+    item.count := item.count + amount
+    return Ok(item.count)
 
-function describe(item: Item): String
-    return case item.status of
-        Active:       "{item.name}: {item.qty}"
-        Discontinued: "{item.name}: gone"
-        Backorder:    "{item.name}: waiting"
-
-function names[T: Named](xs: List[T]): String
-    var parts: List[String] := []
-    for x in xs do
-        add(var parts, x.name)
-    return join(parts, separator: ", ")
-
+{ Restocks every item, and gives the total. Stops at the first that is over capacity. }
 function restockAll(var items: List[Item], amount: Integer): Result[Integer, String]
     var total := 0
     for i := 0 to length(items) - 1 do
-        total := total + try restock(var items[i], amount)
+        total := total + try restock(var items[i], amount: amount)
     return Ok(total)
 
+function describe(this: Item): String
+    return case this.status of
+        Active: "{this.name}: {this.count}"
+        Discontinued: "{this.name}: gone"
+        Backorder: "{this.name}: waiting"
+
+{ The names of anything that has a `name`. }
+function names[T: Named](xs: List[T]): String
+    return Strings::join(for x in xs do x.name, separator: ", ")
+
 test "restock refuses over capacity"
-    var it := Item(name: "bolt", qty: 999, status: Status.Active)
-    assert restock(var it, amount: 5) is Err(_)
-    assert it.qty = 999
+    var item := Item(name: "bolt", count: 999, status: Status.Active)
+    assert restock(var item, amount: 5) is Err(_)
+    assert item.count = 999
 
 var items := [
-    Item(name: "bolt", qty: 10, status: Status.Active),
-    Item(name: "nut", qty: 0, status: Status.Backorder),
+    Item(name: "bolt", count: 10, status: Status.Active),
+    Item(name: "nut", count: 0, status: Status.Backorder),
 ]
 case restockAll(var items, amount: 5) of
-    Ok(n):  writeln("total stock: {n}")
+    Ok(n): writeln("total stock: {n}")
     Err(e): writeln("error: {e}")
 for item in items do
     writeln(item.describe())
 writeln(names(items))
+```
+
+`pst run Inventory.pst` prints:
+
+```
+total stock: 20
+bolt: 15
+nut: waiting
+bolt, nut
+```
+
+and `pst test Inventory.pst`:
+
+```
+ok   Inventory.pst:43: restock refuses over capacity
+1 passed, 0 failed
 ```
