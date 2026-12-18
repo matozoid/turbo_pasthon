@@ -1748,6 +1748,8 @@ called `xs.add(3)`, without a mark (§6.6). Every other argument that a call may
   before `p.items` is bound.
 - A `var` argument that is a whole variable is passed by reference. Any other place (a
   field `p.x`, an element `xs[i]`) is copied in before the call and copied back after it.
+  Its index, and a `ref` on the way, are computed once, for both: `push(var xs[next()], x)`
+  calls `next` once, and the value goes back to the place it came from.
   Where no program can tell the difference, the compiler *moves* the value out instead
   of copying it, also when another `var` place of the call is in the same variable
   (`put2(var q.a, var q.b)`): the places are separate (`E0523`), so neither sees the

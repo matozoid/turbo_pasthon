@@ -1246,6 +1246,17 @@ what it does. Left of the plan:
   checked again, if what it exports changed. `checkAll` in `Lsp` checks every open document
   from the start.
 
+### #303 A default of a generic record's field fails in the build
+
+code generator · bug · reported 2026-12-18, by me, testing #286
+
+`Stack[T] = record` with `items: List[T] := []` passes `pst check`, and `pst build` says
+"E0990: a value of type List[T] is not supported by the code generator yet" at the `[]`, as
+soon as `Stack[Integer]()` is made. v0.13 does the same. The default has to be generated for
+the type arguments of the constructor call.
+
+## Closed
+
 ### #302 The index of a `var` place with a call in it is evaluated twice
 
 compiler · bug · reported 2026-12-18, by me, from #286
@@ -1259,17 +1270,8 @@ before the call and back after it, and `callRoutine` in `Emit` computes the plac
 both times, so what its index does is done twice, and if it gives something else the second
 time, the value goes to another element. v0.13 does so too. The indexes (and a `ref` on the
 way, `f().items`) are to be computed once, into slots, for both.
-
-### #303 A default of a generic record's field fails in the build
-
-code generator · bug · reported 2026-12-18, by me, testing #286
-
-`Stack[T] = record` with `items: List[T] := []` passes `pst check`, and `pst build` says
-"E0990: a value of type List[T] is not supported by the code generator yet" at the `[]`, as
-soon as `Stack[Integer]()` is made. v0.13 does the same. The default has to be generated for
-the type arguments of the constructor call.
-
-## Closed
+Done 2026-12-18: `holdPlace` in `Emit` computes the indexes, and the `ref`s and pointers on
+the way, into slots (`Frame.held`) before the place is bound, and the copy back uses them.
 
 ### #287 After the next release: one-line bodies in the compiler and std
 

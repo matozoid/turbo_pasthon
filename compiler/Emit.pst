@@ -282,6 +282,9 @@ type
           one, and those whose value is known now, by their symbol ids. }
         registers: Map[Integer, Integer] := [:]
         values: Map[Integer, Integer] := [:]
+        { The expressions in the places of the call being compiled whose values are kept in
+          slots, as the places are computed twice (`holdPlace`), by their ids. }
+        held: Map[Integer, Integer] := [:]
 
     { How an instance of a routine gives its result: in rax, or an `Option` taken apart
       into the caller's slots (`intoEnds`), and with `ItemFields` its record too. }
@@ -1437,6 +1440,11 @@ function cText(g: ref Em, t: String): String
 
 { Compiles `e`, with its place recorded for leak reports in a checked build. }
 procedure expr(g: ref Em, e: Expr)
+    if length(g.f.held) > 0 and get(g.f.held, exprId(e)) is Some(slot) then
+        load(g.a, Rax, Rbp, disp: slot)
+        if managed(g, typeOfExpr(g, e)) then
+            retain(g)
+        return
     if not g.checked then
         exprHere(g, e)
         return
@@ -4654,12 +4662,14 @@ function placeRoot(e: Expr, throughDeref: Boolean): Expr
     return r
 
 { rax := the address of the value in the box that ref `e` refers to. The box isn't made
-  unique, as refs share it (SPEC §4.9). When `e` is rooted in a variable, that keeps the
-  box alive, so its reference is dropped at once; otherwise (`make().value := 3`) it is
+  unique, as refs share it (SPEC §4.9). When `e` is rooted in a variable, or held for the
+  call (`holdPlace`), that keeps the box alive, so its reference is dropped at once; otherwise (`make().value := 3`) it is
   held in a hidden variable of the block until the block is left. }
 procedure boxValue(g: ref Em, e: Expr)
     var rooted := false
-    if placeRoot(e, throughDeref: true) is Name(n) then
+    if exprId(e) in g.f.held then
+        rooted := true
+    else if placeRoot(e, throughDeref: true) is Name(n) then
         rooted := hasSlot(g, refSym(g, n.span))
     expr(g, e)
     if g.bad then return
@@ -7176,6 +7186,7 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
     var copies: List[Copy] := []
     var pushed: List[Integer] := []
     var temps: List[Integer] := []
+    let held := g.f.held
     for i := 0 to length(m.params) - 1 do
         let p := m.params[i]
         let slot := m.slots[i]
@@ -7200,15 +7211,18 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
             let types := for p in m.params do subT(g, subst(p.ty, m.s))
             if partOf(g, place) is Some(p) and length(p.fields) > 0 then
                 gather(g, types[i], p.fields, c.span)  { taken apart again after the call }
-            else if movable(g, place, others, types) then
-                address(g, place)  { moved out, so the callee's copy isn't shared }
-                if g.bad then return
-                mov(a, Rcx, Rax)
-                load(a, Rax, Rcx)
-                storeImm(a, Rcx, disp: 0, value: 0)
             else
-                expr(g, place)
+                holdPlace(g, place, others, var temps)
                 if g.bad then return
+                address(g, place)
+                if g.bad then return
+                if movable(g, place, others, types) then
+                    mov(a, Rcx, Rax)  { moved out, so the callee's copy isn't shared }
+                    load(a, Rax, Rcx)
+                    storeImm(a, Rcx, disp: 0, value: 0)
+                else
+                    loadAt(g, place, types[i])
+                    if g.bad then return
             let tmp := alloc(g)
             store(a, Rbp, disp: tmp, src: Rax)
             lea(a, Rax, Rbp, disp: tmp)
@@ -7240,7 +7254,47 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
             storeAt(g, cp.place, typeOfExpr(g, cp.place))
             if g.bad then return
         pop(a, Rax)
+    g.f.held := held
     releaseTemps(g, temps)
+
+{ Computes the indexes, and the `ref`s and pointers on the way, of the `var` argument
+  `place` into slots (`Frame.held`), so that copying it back after the call doesn't do what
+  they do again, nor finds another place (SPEC §6.3). Those that are counted are added to
+  `temps`. `others`: the other `var` places of the call. In the order of `address`. }
+procedure holdPlace(g: ref Em, place: Expr, others: List[Expr], var temps: List[Integer])
+    case place of
+        Paren(p):
+            holdPlace(g, p.inner, others, temps: var temps)
+        FieldAccess(x):
+            if isRef(typeOfExpr(g, x.target)) then
+                holdValue(g, x.target, others, temps: var temps)
+            else
+                holdPlace(g, x.target, others, temps: var temps)
+        Deref(x):
+            holdValue(g, x.target, others, temps: var temps)
+        Index(x):
+            holdValue(g, itemExpr(x.items[0]), others, temps: var temps)
+            if g.bad then return
+            holdPlace(g, x.target, others, temps: var temps)
+        else:
+            pass
+
+{ Computes `e` into a slot for `holdPlace`, unless it is a literal or a variable that the
+  call can't change. }
+procedure holdValue(g: ref Em, e: Expr, others: List[Expr], var temps: List[Integer])
+    if atomValue(e) then
+        var changed := false
+        if unparen(e) is Name(n) and refSym(g, n.span) is Some(sym) then
+            for o in others do
+                changed := changed or rootIs(g, o, sym.id)
+        if not changed then return
+    expr(g, e)
+    if g.bad then return
+    let slot := alloc(g)
+    store(g.a, Rbp, disp: slot, src: Rax)
+    if managed(g, typeOfExpr(g, e)) then
+        add(var temps, slot)
+    g.f.held[exprId(e)] := slot
 
 { Pushes value argument `i` of the call `m`. Callees borrow their arguments: a plain
   variable that nothing in the call can change is passed as it is; any other value is
