@@ -268,8 +268,15 @@ function invalidUtf8(b: List[Byte]): Option[Integer]
         i := i + n
     return None
 
-{ The text of the file at `path`, or why it can't be read. }
-function readSource(file: String): Result[String, String]
+{ Why a source file has no text: the code and message of the error. }
+type
+    Unread = record
+        code: String
+        message: String
+
+{ The text of `file`, or why there is none: E0013 if it can't be read, E0000 if it isn't
+  UTF-8. }
+function readSource(file: String): Result[String, Unread]
     let p := path(file)
     case open(p) of
         Ok(f):
@@ -277,16 +284,18 @@ function readSource(file: String): Result[String, String]
                 Ok(b):
                     case invalidUtf8(b) of
                         Some(i):
-                            return Err("invalid UTF-8 byte 0x{hexByte(b[i])}")
+                            return Err(Unread(
+                                code: "E0000",
+                                message: "invalid UTF-8 byte 0x{hexByte(b[i])}",
+                            ))
                         None:
                             return Ok(ofBytes(b))
                 Err(e):
-                    return Err(e)
+                    return Err(Unread(code: "E0013", message: e))
         Err(e):
             let prefix := "{p}: "
-            if startsWith(e, prefix: prefix) then
-                return Err(slice(e, byteLength(prefix), byteLength(e)))
-            return Err(e)
+            let why := if startsWith(e, prefix: prefix) then slice(e, byteLength(prefix), byteLength(e)) else e
+            return Err(Unread(code: "E0013", message: why))
 
 { ----------------------------------------------------------------------- targets }
 
@@ -574,7 +583,7 @@ function load(
     let real := if c.shared then realName(path) else ""
     path := getOr(c.given, real, default: path)
     var text := ""
-    let read: Result[String, String] := case get(c.overlay, absolute(path)) of
+    let read: Result[String, Unread] := case get(c.overlay, absolute(path)) of
         Some(t): Ok(t)
         None: readSource(path)
     case read of
@@ -586,8 +595,8 @@ function load(
                 file: path,
                 span: span,
                 severity: Severity.Error,
-                code: "E0000",
-                message: e,
+                code: e.code,
+                message: e.message,
                 fixes: [],
             ))
             return None
@@ -678,7 +687,7 @@ function load(
             error(
                 c,
                 path,
-                "E0108",
+                "E0124",
                 ident.span,
                 message: "'{ident.name}' is already in this 'uses' clause; take this one out",
             )
@@ -755,7 +764,7 @@ function findUnit(
             return Some(u)
         None:
             if name in c.programs then
-                report(c, user, span, code: "E0102", message: "'{name}' is a program, not a unit")
+                report(c, user, span, code: "E0116", message: "'{name}' is a program, not a unit")
                 return None
     let at := placeOf(c, name, user: user)
     if at.others <> "" then
@@ -763,7 +772,7 @@ function findUnit(
             c,
             user,
             span,
-            code: "E0102",
+            code: "E0117",
             message: "unit '{name}' has no file for {c.target} in {at.dir}: no '{name}.{c.target}.pst' or '{name}.pst' next to {at.others}",
         )
         return None
@@ -784,7 +793,7 @@ function findUnit(
                     c,
                     user,
                     span,
-                    code: "E0102",
+                    code: "E0116",
                     message: "'{name}' is a program, not a unit",
                 )
                 return None
@@ -1026,7 +1035,7 @@ function remoteUnit(
         Ok(x):
             r := x
         Err(e):
-            error(c, user.path, "E0112", source.span, message: e)
+            error(c, user.path, "E0120", source.span, message: e)
             return None
     if get(c.units, name.name) is Some(u) then
         let had := getOr(c.remote, name.name, u.path)
@@ -1038,7 +1047,7 @@ function remoteUnit(
         error(
             c,
             user.path,
-            "E0112",
+            "E0123",
             source.span,
             message: "unit '{name.name}' is already loaded from {had}, not {url}; the program can choose one with 'uses {name.name} from ...'",
         )
@@ -1048,7 +1057,7 @@ function remoteUnit(
         Ok(d):
             dir := d
         Err(e):
-            error(c, user.path, "E0112", source.span, message: "can't fetch {url}: {e}")
+            error(c, user.path, "E0121", source.span, message: "can't fetch {url}: {e}")
             return None
     var file := ""
     case unitFile(c, dir, name: name.name) of
@@ -1058,7 +1067,7 @@ function remoteUnit(
             error(
                 c,
                 user.path,
-                "E0102",
+                "E0117",
                 name.span,
                 message: "unit '{name.name}' has no file for {c.target} in {url}: no '{name.name}.{c.target}.pst' or '{name.name}.pst' next to {others}",
             )
@@ -1089,7 +1098,7 @@ function loadFrom(
                 error(
                     c,
                     user.path,
-                    "E0102",
+                    "E0116",
                     name.span,
                     message: "'{name.name}' is a program, not a unit",
                 )
@@ -1119,7 +1128,7 @@ function dirUnit(
         error(
             c,
             user.path,
-            "E0112",
+            "E0122",
             source.span,
             message: "the directory '{dir}' doesn't exist{hint}",
         )
@@ -1132,7 +1141,7 @@ function dirUnit(
             error(
                 c,
                 user.path,
-                "E0102",
+                "E0117",
                 name.span,
                 message: "unit '{name.name}' has no file for {c.target} in {dir}: no '{name.name}.{c.target}.pst' or '{name.name}.pst' next to {others}",
             )
@@ -1157,7 +1166,7 @@ function dirUnit(
         error(
             c,
             user.path,
-            "E0112",
+            "E0123",
             source.span,
             message: "unit '{name.name}' is already loaded from {had}, not {file}; the program can choose one with 'uses {name.name} from ...'",
         )
@@ -1216,14 +1225,14 @@ const
     CTypes = ["CString", "Ptr", "Pointer"]
     SystemTraits = ["Equatable", "Ordered", "Hashable", "Ordinal", "Sendable"]
 
-{ E0106 for the map of the external block `b` (SPEC §10.1): a key that isn't a target,
+{ E0119 for the map of the external block `b` (SPEC §10.1): a key that isn't a target,
   one written twice, no key at all, or the runtime `"pst"`. }
 procedure libraryTargets(c: ref Checker, u: ref Unit, b: ExternBlock)
     if length(b.libraries) = 0 then
         error(
             c,
             u.path,
-            "E0106",
+            "E0119",
             b.span,
             message: "an external block names a library for at least one target: 'external [\"linux\": \"libz.so.1\"]'",
         )
@@ -1233,17 +1242,17 @@ procedure libraryTargets(c: ref Checker, u: ref Unit, b: ExternBlock)
             error(
                 c,
                 u.path,
-                "E0106",
+                "E0119",
                 l.span,
                 message: "'{l.target}' is not a target ({Strings.join(Targets, separator: ", ")})",
             )
         else if l.target in seen then
-            error(c, u.path, "E0106", l.span, message: "the library for {l.target} is named already")
+            error(c, u.path, "E0119", l.span, message: "the library for {l.target} is named already")
         else if l.library = "pst" then
             error(
                 c,
                 u.path,
-                "E0106",
+                "E0119",
                 l.span,
                 message: "the runtime 'pst' is every target's: 'external \"pst\"', in the standard units",
             )
@@ -1430,7 +1439,7 @@ procedure providedType(c: ref Checker, u: ref Unit, b: ExternBlock, d: TypeDecl)
         error(
             c,
             u.path,
-            "E0106",
+            "E0118",
             d.name.span,
             message: "a {what} without a definition is one the compiler provides, declared in an 'external \"pst\"' block",
         )
@@ -1441,7 +1450,7 @@ procedure providedType(c: ref Checker, u: ref Unit, b: ExternBlock, d: TypeDecl)
         error(
             c,
             u.path,
-            "E0106",
+            "E0118",
             d.name.span,
             message: "the compiler provides no {what} '{d.name.name}' in '{u.name}'",
         )

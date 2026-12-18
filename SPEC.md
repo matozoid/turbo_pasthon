@@ -241,6 +241,7 @@ let json := "\{\"name\": \"{name}\"}"     { a backslash makes a literal brace }
 | `E0009` | unmatched or unclosed bracket |
 | `E0011` | unclosed `{` comment |
 | `E0012` | text after a text block's opening `"""`, or a line of it left of its closing `"""` |
+| `E0013` | source file can't be read: it doesn't exist, is a directory or may not be read |
 | `E0030` | unclosed or empty string placeholder (fix: `\{`) |
 
 The lexer reports every error and continues; it always produces a complete token stream.
@@ -346,8 +347,8 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
 - Two top-level declarations with the same name in one unit are an error (`E0108`), except
   routines (overloads).
 - `uses X` finds `X.pst` among the standard units first, then in the directory of the file
-  that names it, then in the libraries (§14.1). A missing unit, or one that is a `program`,
-  is `E0102`. Cyclic `uses` is an
+  that names it, then in the libraries (§14.1). A missing unit is `E0102`, one that is a
+  `program` `E0116`. Cyclic `uses` is an
   error (`E0107`). A standard unit can't be replaced: when the standard units have `X`
   and the directory of a file that says `uses X` has `X.pst` or a platform file of `X`,
   that `uses X` is `E0114`, as the file there would never be read; rename it. The
@@ -370,7 +371,7 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   `X.T.pst` for the target, else `X.pst`, else goes on to the next place, so the order of
   places still decides: a program's own `X.pst` hides a library's `X.T.pst`, and a
   standard unit hides a program's own, which is `E0114`. A place that
-  has platform files of `X` but neither `X.T.pst` nor `X.pst` is `E0102` there, so a
+  has platform files of `X` but neither `X.T.pst` nor `X.pst` is `E0117` there, so a
   target never silently gets a unit from another place. A platform file's own directory
   is the one it is in, so code the platform files share goes in a unit of its own next to
   them, which each of them uses.
@@ -424,8 +425,9 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   or with a scheme a git repository.
   - A source without a scheme is a directory, relative (`"gfx"`, `"../gfx"`) or
     absolute. The path is relative to the file the string is written in. A directory
-    that doesn't exist is `E0112`, with a hint to add a scheme when the source has an
-    `@`; a directory without `X.pst` (or `X.T.pst`) is `E0102`.
+    that doesn't exist is `E0122`, with a hint to add a scheme when the source has an
+    `@`; a directory without `X.pst` is `E0102`, and one
+    with only other targets' platform files `E0117`.
     ```pascal
     program Game              { game/Game.pst }
     uses Button from "ui", Sprites from "gfx"
@@ -435,14 +437,16 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
     ```
   - A source with a scheme, `"https://github.com/someone/pasthon-x@v1.0"` or
     `"file:///path/repo@v1"` for a local one, takes `X.pst` from the root of a git
-    repository, at a tag or commit (a commit pins it exactly). `pst` fetches each
+    repository, at a tag or commit (a commit pins it exactly; without one the URL is
+    `E0120`). `pst` fetches each
     repository once with `git` into `$PASTHON_CACHE`, else `pasthon` in `$XDG_CACHE_HOME`
-    or `~/.cache`, and never again, so a tag that moves later isn't followed. The
+    or `~/.cache`, and never again, so a tag that moves later isn't followed; one that
+    can't be fetched is `E0121`. The
     repository's other units are found the usual way, next to `X.pst`, and it can use
     units from elsewhere in turn.
 
   The source can also be `U.C`, an exported string constant of a unit `U` named earlier in
-  the same clause, so that one unit can list the sources of a whole program; its
+  the same clause (`E0112` otherwise), so that one unit can list the sources of a whole program; its
   directories are relative to that unit's file:
   ```pascal
   unit Deps
@@ -460,8 +464,8 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   it. When units disagree on where `X` comes from, the program decides: its own
   `uses X from ...` holds for every unit that uses `X` from somewhere (a relative path the
   program chooses is resolved against the program's file first). Without that, the second
-  source is an error. Two paths to the same file, after resolving symlinks, are one
-  source. All of these problems are `E0112`.
+  source is an error (`E0123`). Two paths to the same file, after resolving symlinks, are one
+  source.
 
 ### 3.6 Standard units
 The standard units (§14) are ordinary `.pst` files shipped with the compiler (`std/` in the repository; installed as `units/` next to the `pst` executable).
@@ -497,7 +501,7 @@ external "pst"
 
 Only `System` declares them, and `C` its C types: each one of the names above, with the
 type parameters the compiler gives it. Another name, other type parameters, or the form
-in another `external` block is `E0106`; a trait with members there is `E0903`. One that
+in another `external` block is `E0118`; a trait with members there is `E0903`. One that
 `System` or `C` doesn't declare is still provided by its name, until they declare them
 all (#253).
 
@@ -610,7 +614,8 @@ type
 - A second name for a member is a constant: `const Obsolete = Status.Error`.
 - An enum written with `enum` has at least one field (`E0822`; one without fields is
   written `(A, B)`) and one member (`E0823`). A field of another type is `E0824`. A
-  missing, repeated or unnamed value is `E0512`, as for a record built (§4.4), and `var`
+  missing or repeated value is `E0512` and one without its name `E0513`, as for a record
+  built (§4.4), and `var`
   on one `E0522`; a value of the wrong type, or that doesn't fit it, is `E0300`,
   a name that is no field `E0320`. A value not known when the program is compiled is
   `E0817`, as a directive's argument is (§5.3), and one that reads its own enum's fields
@@ -725,7 +730,7 @@ procedure setElementAt(var g: Grid, x, y: Integer, value: Integer)
   queue in a circular buffer, or a version with a note that doesn't count. `=` and `<>`
   use `equals` also where the record is a field, a list element, a variant or a map key:
   `=` on a record holding a `Version` uses it for that field. A record has one of each
-  (`E0730` for a second).
+  (`E0731` for a second).
 - `compare` makes the record `Ordered`, so `sort` and `SortedMap` use it. Without an
   `equals`, `compare` is its `=` too; with one, they must agree.
 - A record with its own `=` is `Hashable` only with its own `hash` too, which feeds what
@@ -740,7 +745,7 @@ procedure setElementAt(var g: Grid, x, y: Integer, value: Integer)
   `times` each. An arithmetic operator on a record means only its routine: `-` is
   `minus` and nothing else.
 - `c[k]` is one element, read or written: when a record has an `elementAt` and a
-  `setElementAt` for the same keys, the one gives the type the other takes (`E0730`
+  `setElementAt` for the same keys, the one gives the type the other takes (`E0732`
   otherwise). Without a `setElementAt`, `c[k]` can't be assigned. Unlike a `Map`'s
   `m[k]`, it isn't a `var` argument.
 
@@ -1147,7 +1152,7 @@ type
   for name, _, age in people do             { the second field isn't needed }
   ```
   There are exactly as many as the record has fields, and `_` skips one. Items that are no
-  record or have another number of fields are `E0350`, and a field that is private to
+  record or have another number of fields are `E0351`, and a field that is private to
   another unit can only be skipped (`E0321`). The items are those of `entries(x)` if an
   `entries`, visible or brought by `x`, takes it (`Map`, `SortedMap`), else those `x`
   gives itself.
@@ -1295,13 +1300,13 @@ export function order(query("max") limit: Integer): Result[Order, String]
   without parameters it is written without parentheses (`reflect`). The brackets list
   what it may be put on: `unit`, `type`, `field`, `member` (of an enum), `constant`, `routine`
   (trait routines and external declarations too), `parameter`, `test`; without them,
-  anything. Wrong parameters and kinds are `E0816`.
+  anything. Wrong parameters and kinds are `E0828`.
 - **Use:** `name`, `name(args)` or `Unit.name(args)`, with arguments as in a call
   (positional, then named; defaults may be left out). An argument is known when the
   program is compiled: a literal, an enum member, a constant whose value is one of these
   or arithmetic on them, or a list of these (`E0817`). A wrong number or name of
-  arguments, a directive twice on one declaration, or one where its kinds don't
-  allow it is `E0816`.
+  arguments is `E0826`, a directive twice on one declaration `E0827`, and one where its
+  kinds don't allow it `E0816`.
 - **Names:** directives are a namespace of their own: where a directive stands only
   directives are looked up, in the unit, then those that used units export, `System`'s
   among them. A directive `get` and a function `get` don't clash. When two used units
@@ -1638,7 +1643,7 @@ case expr of
       Rect(r):   return r.w * r.h
   ```
   The binding is optional: `None: return 0`. A label that binds needs an arm of its own
-  (`E0603`): in `X(x), Y(y):` one of the two would hold nothing. The name is the variant
+  (`E0607`): in `X(x), Y(y):` one of the two would hold nothing. The name is the variant
   record, or a wrapper's field value (§4.4).
 - A label is looked up in the type that is matched: an enum's label among its members, a
   union's among its variants, wherever those are declared. So `Node(n):` over a
@@ -1880,7 +1885,7 @@ function largest[T: Ordered](xs: List[T]): Option[T]
       let at := try find(n)       { Result[Integer, NotFound] }
       return Ok(try open(at))     { Result[String, Broken] }
   ```
-  An error that the union doesn't have is `E0505`: no union is made for it.
+  An error that the union doesn't have is `E0508`: no union is made for it.
 - `try` before an `if` or `case` expression (§9.3) is the `try` of the value of the branch
   or arm chosen:
   ```pascal
@@ -2082,7 +2087,7 @@ external ["linux": "libm.so.6", "windows": "ucrtbase.dll"]
 - An `external` block names its library for each target (§3.5) that has it, in a map
   of string literals: the target, then the file the system loads (`"libsqlite3.so.0"`,
   `"winsqlite3.dll"`). A key that isn't a target, a target named twice, or an empty
-  map is `E0106`. The short form, one string, names the library of a platform file's
+  map is `E0119`. The short form, one string, names the library of a platform file's
   own target in `X.T.pst`, and Linux's anywhere else: `external "libz.so.1"` is
   `external ["linux": "libz.so.1"]` outside a platform file. The library's name says
   only how it is loaded, not which system has it (FreeBSD loads `.so` files too), so
@@ -2114,7 +2119,7 @@ external ["linux": "libm.so.6", "windows": "ucrtbase.dll"]
   ```
   It goes on a routine of an `external` block only (`E0816`). `name "_exit"` after the
   declaration, with a string without placeholders, is an older way to write the same; a
-  routine with both is `E0816`. `name` is a keyword only there; elsewhere it's an
+  routine with both is `E0827`. `name` is a keyword only there; elsewhere it's an
   ordinary identifier.
 - `...` (C varargs) is allowed only in external declarations.
 - Calls use the target's calling convention: the System V AMD64 ABI on Linux, Windows'
@@ -2220,7 +2225,7 @@ Function values only go to C, as parameters of external routines and as fields o
 records (§10.5): C can't give one to Pasthon, since a C function pointer is not a Pasthon
 function value. A function type as an external routine's result, or as a parameter or
 result of a callback's type, is an error (`E0901`), and so is reading a C record's
-function field.
+function field (`E0907`).
 
 ### 10.4 unsafe
 Dereferencing `Ptr[T]`/`Pointer`, pointer arithmetic (`p + n`, in units of `T`), `cast[T](x)`
@@ -2267,7 +2272,7 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 - A field of a function type holds a callback (§10.3) for C to call, as a C library's
   struct of function pointers does (md4c's `MD_PARSER`): set by construction or by
   assignment to a top-level function or a lambda that captures nothing (`E0808`
-  otherwise), and never read (`E0901`).
+  otherwise), and never read (`E0907`).
 - Outside `unsafe`, a C record is used like any record: construction, field access, `=`.
   Assignment copies the bytes.
 - Only C records can be passed to C by value or through `Ptr[T]`.
@@ -3244,12 +3249,14 @@ The codes are in groups, each a table below, and in order within it.
 | `E0044` | `uses` not directly after the header, or repeated |
 | `E0045` | missing or repeated `program` / `unit` header |
 | `E0046` | invalid assignment target |
-| `E0047` | expression is not a statement (fix for `x = 1`: `:=`), or `try` before an `if` or `case` statement (§9.2) |
+| `E0047` | expression is not a statement (fix for `x = 1`: `:=`) |
 | `E0048` | declaration not allowed here (types, routines, externs, tests are top level only) |
 | `E0049` | body on the line of its `then`, `else` or `do` that isn't one call, assignment, `return`, `break` or `continue`, or on the line of `repeat` or `test`: start a block on the next line (§7.2) |
 | `E0050` | `pst fmt` would turn a file that parses into one that doesn't, so it leaves it alone: a bug of the formatter (§15.3) |
 | `E0051` | `operator` before `function` or `procedure`, which once marked an operator routine: a routine is one by its name and the record it takes (fix: remove the word; §4.4) |
 | `E0052` | `this` as a parameter that isn't the first, has no type or is `var`; in a trait, one with a type (§6.6) |
+| `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
+| `E0054` | `export` where nothing can be exported by itself: before a `type` or `const` section instead of on its declarations, or on a trait's member, which is exported with the trait |
 
 The parser also reports `E0101`, `E0104`, `E0201`, `E0202`, `E0803`, `E0804`,
 `E0805`, `E0822`, `E0823` and `E0903` where they are purely syntactic.
@@ -3265,20 +3272,29 @@ already has a lexical error are not reported.
 | `E0020` | wrong casing for the kind of name (fix: rename the definition and its uses) |
 | `E0100` | unknown name or unit, or no such member in a unit or enum (fix: similar visible names, or the unit that has the name) |
 | `E0101` | top-level statement in a `unit` (move it into a routine) |
-| `E0102` | unit not found, not a unit, or without a file for the target (only platform files `X.T.pst` of other targets) |
+| `E0102` | unit not found |
 | `E0103` | top-level variable of the program used inside a routine or `const` |
 | `E0104` | a discard `_` read as a value |
 | `E0105` | `program` / `unit` name doesn't match the file name (fix: rename) |
-| `E0106` | `external "pst"` outside the standard units; a type without a definition in another `external` block, or one the compiler doesn't provide or with other type parameters (§3.6); or an `external` block's map of libraries with a key that isn't a target, a target twice, or no entry (§10.1) |
+| `E0106` | `external "pst"` outside the standard units (§3.6) |
 | `E0107` | cyclic `uses` |
-| `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list; or a unit named twice in a `uses` clause |
+| `E0108` | duplicate declaration in one unit, record, trait, enum, or type parameter list |
 | `E0109` | name not exported by its unit |
 | `E0110` | unqualified name or directive ambiguous between used units, or a label that two variants of the matched union have (fix: qualify; §7.6) |
 | `E0111` | `This` outside a trait |
-| `E0112` | `uses X from ...`: the source isn't an exported string constant of a unit in the same clause, the URL has no tag or commit, the repository can't be fetched, the directory doesn't exist, or `X` is already loaded from elsewhere |
+| `E0112` | `uses X from U.C`: `U.C` isn't an exported string constant of a unit in the same clause (§3.5) |
 | `E0113` | a directive declared with the name of one of System's, the compiler's directives (`deprecated`, `linkStatic`, `runPath`, `generated`, `embed`; §5.3) |
 | `E0114` | `uses X` where the directory of the file has `X.pst` or a platform file of `X` and the standard units have `X` too: the standard unit hides that file (fix: rename the unit and its file; §3.5) |
 | `E0115` | a platform file `X.T.pst` of a `program`, or for a `T` that isn't a target (§3.5) |
+| `E0116` | `uses X` where `X` is a program, not a unit |
+| `E0117` | `uses X` where `X` has no file for the target, only platform files `X.T.pst` of other targets (§3.5) |
+| `E0118` | a type or trait without a definition in an `external` block that isn't one the compiler provides there, with the type parameters it has (§3.6) |
+| `E0119` | an `external` block's map of libraries with a key that isn't a target, a target twice, `"pst"` as a library, or no entry (§10.1) |
+| `E0120` | `uses X from "URL"`: not the URL of a repository followed by a tag or commit (§3.5) |
+| `E0121` | `uses X from "URL"`: the repository can't be fetched (§3.5) |
+| `E0122` | `uses X from "directory"`: the directory doesn't exist (§3.5) |
+| `E0123` | `uses X from ...` where `X` is already loaded from elsewhere (fix: the program chooses one; §3.5) |
+| `E0124` | a unit named twice in a `uses` clause |
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |
@@ -3290,7 +3306,7 @@ already has a lexical error are not reported.
 |---|---|
 | `E0300` | type mismatch (hints: `Real(...)`, `trunc`, `round`, `Int32(...)`) |
 | `E0301` | type of an empty `[]` / `[:]` unknown (declare the variable's type) |
-| `E0302` | type argument can't be inferred, or an overloaded/generic routine used as a value |
+| `E0302` | type argument can't be inferred |
 | `E0303` | wrong number of type arguments |
 | `E0304` | not a type |
 | `E0305` | operator not defined for the operand types (`/` is Real only; `div`/`mod` integers only) |
@@ -3300,6 +3316,10 @@ already has a lexical error are not reported.
 | `E0309` | a record without fields written with parentheses, `None()` (fix: `None`; §4.4) |
 | `E0310` | indexing a string |
 | `E0311` | indexing a type that can't be indexed |
+| `E0312` | a constant or a type alias defined by itself |
+| `E0313` | a variant that a union has twice |
+| `E0314` | an overloaded or generic routine used as a value where nothing says which one is meant |
+| `E0315` | an index that isn't one value: `a[i, j]`, where no `elementAt` takes two, or a type |
 | `E0320` | no such field |
 | `E0321` | field private to its unit |
 | `E0322` | an exported declaration that shows a type its unit doesn't export: a union's variant, a routine's parameter or result (§3.5) |
@@ -3307,7 +3327,8 @@ already has a lexical error are not reported.
 | `E0330` | constructing a record with private fields outside its unit |
 | `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, a constant, or an enum's field (§4.3) |
 | `E0341` | `var` argument that isn't a mutable place, such as an enum's field (§4.3) |
-| `E0350` | `for ... in` over something not iterable, or with loop variables that its items have no such fields for (§4.14) |
+| `E0350` | `for ... in` over something not iterable |
+| `E0351` | loop variables that the items have no such fields for: the items are no records, or have another number of fields (§4.14) |
 | `E0420` | trait used as the type of a value |
 | `E0421` | interpolated value isn't `Printable` |
 | `E0422` | decimals in a placeholder (`{x:0:2}`) on a value that isn't a real |
@@ -3316,12 +3337,14 @@ already has a lexical error are not reported.
 | `E0502` | function result, or the value of a `try` statement, ignored (fix: `_ := `), or the `Err` of a loop that can fail (fix: `try for`; §7.5) |
 | `E0503` | `return` without a value in a function, or with one elsewhere |
 | `E0504` | `break` / `continue` outside a loop |
-| `E0505` | `try` on a non-Option/Result, before a loop that can't fail (§7.5), or in a function not returning a matching Option/Result |
+| `E0505` | `try` on something that can't fail: a value that isn't an Option or a Result, or a loop (§7.5) |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
 | `E0507` | `return`, `try`, or a `break`/`continue` of an outer loop in a deferred statement (§7.8) |
+| `E0508` | `try` in a routine that gives no matching Option or Result (§9.2) |
 | `E0510` | ambiguous overloaded call |
 | `E0511` | no overload of a routine takes the arguments (the candidates are listed) |
-| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record or an enum member (§4.3): too many, one missing, a name it doesn't have, one given twice, a field not named (fix, if it is the only one: name it; §4.4); and `cast[T](x)` or a conversion `T(x)` without exactly one value |
+| `E0512` | arguments that don't fit the parameters of a routine or the fields of a record or an enum member (§4.3): too many, one missing, a name it doesn't have, one given twice; and `cast[T](x)` or a conversion `T(x)` without exactly one value |
+| `E0513` | a field of a record or an enum member given without its name (fix, if it is the only one: name it; §4.3, §4.4) |
 | `E0520` | dot call of a routine whose first parameter is `var` (fix: `f(var a, ...)`) |
 | `E0521` | argument for a `var` parameter not marked `var` (fix: add `var`) |
 | `E0522` | `var` on an argument whose parameter isn't `var`, or on an enum member's value (§4.3) |
@@ -3331,13 +3354,18 @@ already has a lexical error are not reported.
 | `E0530` | positional argument with the same type as an earlier parameter group, unless it is a variable of the parameter's name (fix: name it) |
 | `E0601` | overlapping `case` labels |
 | `E0602` | non-exhaustive `case` (enum or union), or missing `else` (other types) |
-| `E0603` | invalid `case` label for the subject's type |
+| `E0603` | invalid `case` label, or variant after `is`, for the subject's type |
 | `E0604` | an enum member written with its enum, `Color.Red`, as a `case` label or in a `BitSet` literal, where the enum is known (fix: `Red`; §4.3) |
+| `E0605` | a `case` label that isn't a constant (§7.6) |
+| `E0606` | a range as a `case` label that is empty: its low end is above its high end |
+| `E0607` | a `case` label that names the variant's value, in an arm with other labels (§7.6) |
 | `E0700` | type argument doesn't satisfy a bound |
 | `E0701` | `BitSet` element type that isn't an ordinal type with at most 256 values (§4.5) |
 | `E0710` | operation on a type parameter that its bounds don't provide |
 | `E0720` | generic instances nest more than 64 deep (§8) |
-| `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape, a record's second `equals`, `compare` or `hash`, an `elementAt` and a `setElementAt` of different element types (§4.4) |
+| `E0730` | an operator routine (named like one, taking a record of its unit where the operator does) of the wrong shape (§4.4) |
+| `E0731` | a record's second `equals`, `compare` or `hash` (§4.4) |
+| `E0732` | an `elementAt` and a `setElementAt` of different element types for the same keys (§4.4) |
 | `E0802` | `if` / `case` expression branches of different types |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |
 | `E0804` | `case` expression that isn't the whole right side of `:=`, `var`, `let`, or `return`, or the body of a lambda that is |
@@ -3358,7 +3386,7 @@ Directives, constants, enums and platform files.
 |---|---|
 | `E0814` | directive written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
 | `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
-| `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3); `symbol` on a routine that isn't external or beside `name "..."` (§10.1) |
+| `E0816` | directive where it can't stand: its kinds (`directive[field]`) don't allow it, it is on a directive's parameter (§5.3), `linkStatic` or `runPath` is on a unit, or `symbol` on a routine that isn't external (§10.1) |
 | `E0817` | a value not known when the program is compiled where one must be: a directive's argument (§5.3) or an enum member's value (§4.3) that isn't a literal, an enum member, such a constant, another enum's field, or arithmetic, comparisons and (for a member's value) conversions on these |
 | `E0818` | a library in `linkStatic` that no used unit declares in an `external` block (§10.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
@@ -3368,6 +3396,9 @@ Directives, constants, enums and platform files.
 | `E0823` | an enum written with `enum ... of` (§4.3) without members |
 | `E0824` | an enum's field of a type other than a number, `Boolean`, `Char`, `String` or an enum (§4.3) |
 | `E0825` | an enum member's value that reads a field of its own enum (§4.3) |
+| `E0826` | arguments that don't fit a directive's parameters: too many, one missing, a name it doesn't have, one given twice, one with `var` (§5.3); and `linkStatic` or `runPath` without a list of strings (§10.1) |
+| `E0827` | a directive twice on one declaration (§5.3), or `symbol` beside `name "..."`, which says the same (§10.1) |
+| `E0828` | a directive declared with a parameter or a kind it can't have (§5.3) |
 | `E0830` | a library in `linkStatic` that nothing the program calls is in (fix: take it out; §10.1) |
 | `E0831` | an `embed` constant of a type other than `String` or `List[Byte]` (§5.1) |
 | `E0832` | a constant without a value and without `embed` (§5.1) |
@@ -3377,12 +3408,13 @@ Directives, constants, enums and platform files.
 
 | Code | Meaning |
 |---|---|
-| `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument, `addr` of an `Array` variable of elements C doesn't keep in 8 bytes; §10.1), or a C record's function field read (§10.5) |
+| `E0901` | type isn't C-compatible (external signature, C record field, C varargs argument, `addr` of an `Array` variable of elements C doesn't keep in 8 bytes; §10.1) |
 | `E0902` | unsafe operation outside an `unsafe` routine (§10.4) |
 | `E0903` | invalid declaration in an external block's `type` section (§10.5) |
 | `E0904` | `cast` between types other than pointers and integers (§10.4) |
 | `E0905` | `addr` of something other than a variable or a C record field in one (§4.13) |
 | `E0906` | `const` parameter outside an external block, or of a type other than `Pointer` or `Ptr[T]` (§10.1) |
+| `E0907` | a C record's function field read (§10.5) |
 
 ### 16.6 Build errors
 
@@ -3394,6 +3426,7 @@ Found when the program is built, after it checks: `pst check` doesn't report the
 | `E0991` | a library in `linkStatic` without its static archive `libX.a` (§10.1) |
 | `E0992` | a static library in `linkStatic` with a member that can't be linked: thread-local data, constructors, or a shared library's address in its data (§10.1) |
 | `E0993` | a call into an `external` block that names no library for the target being built (§10.1) |
+| `E0994` | building a unit: only a program is built |
 
 ### 16.7 Resource errors
 

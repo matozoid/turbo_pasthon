@@ -1042,30 +1042,6 @@ decide: which of these are worth having; in `Time` or a lib of its own; what `Ti
 are kept current, as `Time` takes its zones from the system.
 
 
-### #259 Codes with several meanings, after #237's seven
-
-tooling · request · reported 2026-12-18, while doing #237
-
-#237 decided that each meaning of a code gets its own code, the oldest meaning keeping
-the old one, and did it for E0818, E0820, E0105, E0306, E0511, E0510 and E0700 (E0822 is
-#257's). These have several meanings too, by SPEC §16's own tables:
-
-- E0106: `external "pst"` outside the standard units; a type without a definition in an
-  `external` block; an external block's map of libraries with a key that isn't a target,
-  a target twice, or no entry.
-- E0302: a type argument that can't be inferred; an overloaded or generic routine used as
-  a value.
-- E0505: `try` on something that isn't an `Option` or `Result`; `try` in a function that
-  doesn't give a matching one.
-- E0730: an operator routine of the wrong shape; a record's second `equals`, `compare` or
-  `hash`; an `elementAt` and a `setElementAt` of different element types.
-- E0816: a directive where its kinds don't allow it; with wrong arguments; twice on one
-  declaration; declared with a parameter type or kind it can't have.
-- E0901: a type that isn't C-compatible; reading a C record's function field.
-- E0112, perhaps: `uses X from` whose source isn't an exported string constant, whose URL
-  has no tag or commit, that can't be fetched, whose directory doesn't exist, or whose
-  `X` is loaded from elsewhere. One feature, but the fixes differ.
-
 ### #267 Compare the expression forms with other languages' functional operations
 
 language · design · requested 2026-12-18, by the user, while deciding #256
@@ -1334,7 +1310,54 @@ library · bug · low priority · reported 2026-12-18, by the agent that did #21
 It splits `PATH` at `:` and looks for `pst` without `.exe`. `$PST`, which `pst test` sets
 since #218, does work.
 
+### #291 An alias that reaches itself isn't reported, or isn't known inside its own record
+
+type checker · bug · reported 2026-12-18, while doing #259
+
+`Loop = Other` with `Other = Loop` gets no error: `pst check` accepts a program using
+`Loop`, and the build ends in E0990 "converting <error> to a string is not supported by the
+code generator yet". The message for it (E0312, "refers to itself") is in `decl` of
+Typecheck.pst, but can't be reached: the declaration is in `declCache` before its alias is
+read. A check must leave alone an alias that comes back to itself through a record, which is
+fine but fails now too:
+
+```pascal
+type
+    Nodes = List[Node]
+    Node = record
+        sub: Nodes
+        n: Integer
+let s: Nodes := [Node(sub: [], n: 2)]   { E0301: the type of '[]' isn't known here }
+```
+
+`sub: List[Node]` works. The fields of `Node` are read while `Nodes` has no type yet.
+
 ## Closed
+
+### #259 Codes with several meanings, after #237's seven
+
+tooling · request · reported 2026-12-18, while doing #237
+
+#237 decided that each meaning of a code gets its own code, the oldest meaning keeping
+the old one, and did it for E0818, E0820, E0105, E0306, E0511, E0510 and E0700 (E0822 is
+#257's). These have several meanings too, by SPEC §16's own tables:
+
+- E0106: `external "pst"` outside the standard units; a type without a definition in an
+  `external` block; an external block's map of libraries with a key that isn't a target,
+  a target twice, or no entry.
+- E0302: a type argument that can't be inferred; an overloaded or generic routine used as
+  a value.
+- E0505: `try` on something that isn't an `Option` or `Result`; `try` in a function that
+  doesn't give a matching one.
+- E0730: an operator routine of the wrong shape; a record's second `equals`, `compare` or
+  `hash`; an `elementAt` and a `setElementAt` of different element types.
+- E0816: a directive where its kinds don't allow it; with wrong arguments; twice on one
+  declaration; declared with a parameter type or kind it can't have.
+- E0901: a type that isn't C-compatible; reading a C record's function field.
+- E0112, perhaps: `uses X from` whose source isn't an exported string constant, whose URL
+  has no tag or commit, that can't be fetched, whose directory doesn't exist, or whose
+  `X` is loaded from elsewhere. One feature, but the fixes differ.
+Done 2026-12-18: each of these meanings has a code of its own, the oldest keeping the old one, and so have the ones that going through §2.9, §16 and the calls for each code found. New: E0013 (a file that cannot be read; was E0000), E0053 (`try` before a statement; E0047), E0054 (`export` where it cannot stand; E0048), E0116 and E0117 (a program in `uses`, no file for the target; E0102), E0118 and E0119 (a type the compiler does not provide, the map of libraries; E0106), E0120 to E0123 (the URL, the fetch, the directory, a unit loaded from elsewhere; E0112), E0124 (a unit twice in `uses`; E0108), E0312 (a constant or alias defined by itself; E0300, E0304), E0313 (a variant twice; E0300), E0314 (a routine as a value; E0302), E0315 (an index that is not one value; E0311), E0351 (loop variables; E0350), E0508 (`try` in a routine without a matching result; E0505), E0513 (a field without its name; E0512), E0605, E0606 and E0607 (a label that is no constant, an empty range, a binding label that shares its arm; E0603), E0731 and E0732 (a second `equals`, different element types; E0730), E0826, E0827 and E0828 (a directive's arguments, twice, its declaration; E0816), E0907 (a C record's function field read; E0901), E0994 (building a unit; E0990). Judged to be one meaning: E0110, E0115, E0300 for a value that does not fit its type (§4.3), E0305 for a range outside a `BitSet`, E0309, E0502, E0604, E0805, E0820 and E0906. Case check.definition-errors for those no case had.
 
 ### #234 Two spellings of one thing
 

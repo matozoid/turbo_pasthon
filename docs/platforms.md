@@ -12,7 +12,7 @@ when that target is started.
 - **A unit keeps one API on every target that has it.** What differs per platform
   goes in the unit's platform files (`X.T.pst`, SPEC §3.5).
 - **A target that can't do all of a unit doesn't have it.** `uses Net` on bare metal
-  is `E0102` when the program is compiled, never a failure when it runs.
+  is `E0117` when the program is compiled, never a failure when it runs.
 - **So units are cut along what platforms can do**, so that what every platform has
   isn't lost with what some lack. Date arithmetic must not be missing on a target
   because it has no clock.
