@@ -1312,6 +1312,16 @@ others. In two steps: the next release (v0.14) takes both, with a warning and a 
 dot after a unit's name, which tools/ApplyFixes.pst applies; the release after it drops
 the dot. compiler/ and the std units it uses keep the dot until v0.14 is the seed.
 
+### #296 Reading JSON with defaults: every port writes the same helper
+
+library · design · reported 2026-12-18, by me, from the ports' moves to v0.13
+
+Since #236, `Json.field(j, key)` gives an `Option`. Moving to v0.13, beeldvangst wrote
+`part(j, key)` and batchpad `member(j, key)`, both of them the member or `JsonNull`, for 50
+and 67 places; batchpad has `integerOf`, `textOf` and `booleanOf` beside it. did has 379
+such places. To discuss with the user: whether `Json` should have this itself, and in what
+form, or whether such programs are better off with `JsonCodec` and records.
+
 ## Closed
 
 ### #282 Names that #236 didn't decide
