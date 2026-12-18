@@ -580,10 +580,12 @@ type
   field may give it without its name, `North(Direction.South)`, as a record with one
   field is built (§4.4).
 - A value (and a default) is known when the program is compiled: a literal, an enum
-  member, a constant with such a value, a field of another enum's member, or arithmetic
-  and comparisons on these, reals included (`2.0 * Pi`), which give what they give in a
-  constant (§5.1). It can name a member of its own enum, but not read its own enum's
-  fields.
+  member, a constant with such a value, a field of another enum's member, or arithmetic,
+  comparisons and conversions (§9.1) on these, reals included (`2.0 * Pi`, `Int32(5)`,
+  `Byte(100 + 100)`), which give what they give when the program runs. A value that
+  doesn't fit its type, in the field or on the way there (`Byte(300)`,
+  `Int32(2000000000) * 4`), is an error. It can name a member of its own enum, but not
+  read its own enum's fields. A call, and text with placeholders, has no such value.
 - There is no lookup from a value to a member, nor by name: a loop over the members does
   it, `for s in Status do if s.code = n then return Some(s)`.
 - A trait that requires a field (§4.10) is satisfied by an enum that has it, where the
@@ -592,9 +594,10 @@ type
 - An enum written with `enum` has at least one field (`E0822`; one without fields is
   written `(A, B)`) and one member (`E0823`). A field of another type is `E0824`. A
   missing, repeated or unnamed value is `E0512`, as for a record built (§4.4), and `var`
-  on one `E0522`; a value of the wrong type is `E0300`, a name that is no field `E0320`.
-  A value not known when the program is compiled is `E0817`, as a directive's argument
-  is (§5.3), and one that reads its own enum's fields `E0825`.
+  on one `E0522`; a value of the wrong type, or that doesn't fit it, is `E0300`,
+  a name that is no field `E0320`. A value not known when the program is compiled is
+  `E0817`, as a directive's argument is (§5.3), and one that reads its own enum's fields
+  `E0825`.
 
 ### 4.4 Records
 
@@ -3118,7 +3121,7 @@ Directives, constants, enums and platform files.
 | `E0814` | directive written with `@` or in brackets, as Java, Python, C# and Delphi write them (§5.3), with a fix |
 | `E0815` | directive on a line above a routine or test at a program's top level, where it would be a call (§5.3), with a fix |
 | `E0816` | directive where its kinds (`directive[field]`) don't allow it, with wrong arguments, twice on one declaration, or declared with a parameter type or kind it can't have (§5.3); `symbol` on a routine that isn't external or beside `name "..."` (§10.1) |
-| `E0817` | a value not known when the program is compiled where one must be: a directive's argument (§5.3) or an enum member's value (§4.3) that isn't a literal, an enum member, such a constant, another enum's field, or arithmetic and comparisons on these |
+| `E0817` | a value not known when the program is compiled where one must be: a directive's argument (§5.3) or an enum member's value (§4.3) that isn't a literal, an enum member, such a constant, another enum's field, or arithmetic, comparisons and (for a member's value) conversions on these |
 | `E0818` | a library in `linkStatic` that no used unit declares in an `external` block (§10.1) |
 | `E0819` | a constant whose type isn't unchangeable: it holds a `ref`, `Weak`, `Ptr` or `Pointer` through which every routine would share and change what it reaches, other than a `ref` to a `const record` (§5.1) |
 | `E0820` | an `embed` constant whose file can't be read, or isn't UTF-8 for a `String` (§5.1) |

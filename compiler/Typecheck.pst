@@ -205,9 +205,12 @@ type
       with `why` saying why. }
     export Fixed = record
         export kind: String
-        { An integer; a Boolean as 0 or 1; a Char's code point; a member's place; the bits
-          of a computed real, a `Real32`'s if `single`. }
+        { An integer's 64 bits; a Boolean as 0 or 1; a Char's code point; a member's
+          place; the bits of a computed real, a `Real32`'s if `single`. }
         export i: Integer := 0
+        { An integer's type, `Int32`; "" for a literal, or arithmetic on literals alone,
+          that takes the type of what it is used with. }
+        whole: String := ""
         export single: Boolean := false
         { A real's literal, without its sign; "" for a computed one. }
         export digits: String := ""
@@ -218,6 +221,8 @@ type
         why: String := ""
         { Not known because it reads a field of the enum it is a value of. }
         own: Boolean := false
+        { Not known because it doesn't fit its type. }
+        misfit: Boolean := false
 
     { Everything shared between the units: declared types, signatures, constants. }
     export Env = record
@@ -2140,8 +2145,10 @@ procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumTy
                 "an enum's field is a number, Boolean, Char, String or an enum, not {show(f.ty)}",
             )
         else if f.default is Some(x) then
-            if not hasError(check(tc, x, f.ty)) then
-                fixedOrFail(tc, x, sym)
+            let before := length(tc.c.diagnostics)
+            let bad := hasError(check(tc, x, f.ty))
+            if not bad and length(tc.c.diagnostics) = before then
+                fixedOrFail(tc, x, sym, f.ty)
         i := i + 1
     if not et.isLong then
         return
@@ -2179,8 +2186,10 @@ procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumTy
             given[k] := true
             if a.isVar then
                 fail(tc, a.span, "E0522", "a member's values are values, not 'var'; remove 'var'")
-            if not hasError(check(tc, a.value, info.fields[k].ty)) and enumFieldType(tc, info.fields[k].ty) then
-                fixedOrFail(tc, a.value, sym)
+            let before := length(tc.c.diagnostics)
+            let bad := hasError(check(tc, a.value, info.fields[k].ty))
+            if not bad and length(tc.c.diagnostics) = before and enumFieldType(tc, info.fields[k].ty) then
+                fixedOrFail(tc, a.value, sym, info.fields[k].ty)
         for j := 0 to length(info.fields) - 1 do
             if not given[j] and not info.fields[j].hasDefault then
                 fail(
@@ -2190,12 +2199,14 @@ procedure enumFields(tc: ref TC, sym: ref Symbol, info: ref TypeInfo, et: EnumTy
                     "'{member.name}' needs a value for '{info.fields[j].name}', which has no default: '{member.name}({info.fields[j].name}: ...)'",
                 )
 
-{ E0817 if `e`, a value of a field of enum `home`, isn't known when the program is
-  compiled, E0825 if it reads a field of `home`. }
-procedure fixedOrFail(tc: ref TC, e: Expr, home: ref Symbol)
-    let v := fixedOf(tc.env, e, tc.file, home: home.id)
+{ E0817 if `e`, a value of a field of type `t` of enum `home`, isn't known when the
+  program is compiled, E0825 if it reads a field of `home`, E0300 if it, or a part of it,
+  doesn't fit its type. }
+procedure fixedOrFail(tc: ref TC, e: Expr, home: ref Symbol, t: Type)
+    let v := fixedOf(tc.env, e, tc.file, home: home.id, want: numberName(t))
     if v.kind = "" then
-        fail(tc, exprSpan(e), if v.own then "E0825" else "E0817", v.why)
+        let code := if v.own then "E0825" else if v.misfit then "E0300" else "E0817"
+        fail(tc, exprSpan(e), code, v.why)
 
 { The field of an enum that the name at `span` in `file` reads, if it reads one. }
 export function enumField(env: ref Env, file: String, span: Span): Option[ref Symbol]
@@ -2209,17 +2220,194 @@ function unknownFixed(why: String): Fixed
     return Fixed(kind: "", why: why)
 
 function notFixed(): Fixed
-    return unknownFixed("a field's value must be known when the program is compiled: a literal, an enum member, a constant with such a value, another enum's field, or arithmetic and comparisons on these")
+    return unknownFixed("a field's value must be known when the program is compiled: a literal, an enum member, a constant with such a value, another enum's field, or arithmetic, comparisons and conversions ('Int32(5)') on these")
+
+function misfit(why: String): Fixed
+    return Fixed(kind: "", why: why, misfit: true)
+
+{ The name of the number type `t`, "" if it isn't one. }
+function numberName(t: Type): String
+    if t = real32T() then
+        return "Real32"
+    return integerName(t)
+
+const
+    { The bit of a 64-bit integer that is its sign: the lowest Integer. }
+    TopBit = 1 shl 63
+
+{ The 64 bits of the integer `l`. }
+function wholeBits(l: Lit): Integer
+    let limit := signedLimit(64)
+    if l.neg then
+        return if l.mag >= limit then TopBit else -Integer(l.mag)
+    if l.mag >= limit then
+        return Integer(l.mag - limit) or TopBit
+    return Integer(l.mag)
+
+{ The integer that the 64 bits `i` hold, as a `UInt64` if `unsigned`. }
+function wholeOf(i: Integer, unsigned: Boolean): Lit
+    let limit := signedLimit(64)
+    if i >= 0 then
+        return Lit(kind: 1, neg: false, mag: UInt64(i))
+    if unsigned then
+        return Lit(kind: 1, neg: false, mag: UInt64(i xor TopBit) + limit)
+    if i = TopBit then
+        return Lit(kind: 1, neg: true, mag: limit)
+    return Lit(kind: 1, neg: true, mag: UInt64(-i))
+
+function wholeOf(v: Fixed): Lit
+    return wholeOf(v.i, unsigned: v.whole = "UInt64")
+
+{ `l` as a value of the integer type `name`. }
+function inType(l: Lit, name: String): Fixed
+    if not fits(l, name) then
+        return misfit("{litText(l)} doesn't fit in {show(prim(name))}")
+    return Fixed(kind: "int", i: wholeBits(l), whole: name)
+
+{ The low bits of `bits`, as many as the integer type `name` has, as a value of it. }
+function narrowed(bits: Integer, name: String): Fixed
+    let width := intBits(name)
+    if width < 64 then
+        bits := bits and ((1 shl width) - 1)
+        if not startsWith(name, prefix: "U") and bits >= 1 shl (width - 1) then
+            bits := bits - (1 shl width)
+    return Fixed(kind: "int", i: bits, whole: name)
+
+{ `l + r`, unless it is beyond 64 bits. }
+function wholeSum(l, r: Lit): Option[Lit]
+    if l.neg = r.neg then
+        if l.mag > unsignedMax(64) - r.mag then
+            return None
+        return Some(Lit(kind: 1, neg: l.neg, mag: l.mag + r.mag))
+    if l.mag >= r.mag then
+        return Some(Lit(kind: 1, neg: l.neg and l.mag > r.mag, mag: l.mag - r.mag))
+    return Some(Lit(kind: 1, neg: r.neg, mag: r.mag - l.mag))
+
+{ Whole `l op r` in the integer type `name` (SPEC §9.1); an operator on the bits wraps,
+  another one that leaves the type is a misfit. }
+function fixedWhole(op: String, l, r: Fixed, name: String): Fixed
+    let a := wholeOf(l)
+    var b := wholeOf(r)
+    let zero: UInt64 := 0
+    let differ := a.neg <> b.neg
+    var result: Option[Lit] := None
+    case op of
+        "and": return narrowed(l.i and r.i, name)
+        "or": return narrowed(l.i or r.i, name)
+        "xor": return narrowed(l.i xor r.i, name)
+        "shl", "shr":
+            let width := intBits(name)
+            if r.i < 0 or r.i >= width then
+                return narrowed(0, name)
+            if op = "shl" then
+                return narrowed(l.i shl r.i, name)
+            let bits := if width = 64 then l.i else l.i and ((1 shl width) - 1)
+            return narrowed(bits shr r.i, name)
+        "+":
+            result := wholeSum(a, r: b)
+        "-":
+            b.neg := not b.neg and b.mag > zero
+            result := wholeSum(a, r: b)
+        "*":
+            if a.mag = zero or b.mag <= unsignedMax(64) div a.mag then
+                let m := a.mag * b.mag
+                result := Some(Lit(kind: 1, neg: differ and m > zero, mag: m))
+        "div":
+            if b.mag = zero then
+                return unknownFixed("division by zero")
+            let m := a.mag div b.mag
+            result := Some(Lit(kind: 1, neg: differ and m > zero, mag: m))
+        "mod":
+            if b.mag = zero then
+                return unknownFixed("division by zero")
+            let m := a.mag mod b.mag
+            result := Some(Lit(kind: 1, neg: a.neg and m > zero, mag: m))
+        else:
+            return notFixed()
+    if result is Some(x) then
+        return inType(x, name)
+    return misfit("the result of '{op}' doesn't fit in {show(prim(name))}")
+
+{ The type that the conversion `c` in `file` gives, if it is one. }
+function conversionTarget(env: ref Env, c: Call, file: String): Option[Type]
+    if length(c.args) <> 1 or c.args[0].name.isSome() or c.args[0].isVar then
+        return None
+    var span := exprSpan(c.callee)
+    if c.callee is FieldAccess(f) then
+        span := f.name.span
+    if lookup(env.index, file, span) is Some(found) and length(found.targets) = 1 then
+        let s := found.targets[0]
+        if s.kind = Kind.BuiltinType and arityOf(s.name) = 0 then
+            return Some(prim(s.name))
+        if s.kind = Kind.TypeSym then
+            let d := decl(env, s)
+            if d.kind = "enum" then
+                return Some(named(s, []))
+            if d.kind = "alias" and (isNumeric(d.alias) or d.alias = charT()) then
+                return Some(d.alias)
+    return None
+
+{ The value of the conversion `c` (SPEC §4.1), as `fixedOf`: a misfit if the value has no
+  counterpart in the type. }
+function fixedConversion(env: ref Env, c: Call, file: String, home: Integer): Fixed
+    let target := conversionTarget(env, c, file)
+    if target.isNone() then
+        return notFixed()
+    let t := target.get()
+    let x := c.args[0].value
+    let v := fixedOf(env, x, file, home: home, want: if isLiteral(x) then numberName(t) else "")
+    if v.kind = "" then
+        return v
+    let ordinal := v.kind <> "real" and v.kind <> "string"
+    if isInteger(t) and ordinal then
+        return inType(wholeOf(v), integerName(t))
+    if isReal(t) then
+        let single := t = real32T()
+        if v.kind = "real" then
+            if isLiteral(x) then
+                return Fixed(kind: "real", i: fixedRealBits(v, single: single), single: single)
+            let bits := fixedRealBits(v, single: v.single)
+            return Fixed(
+                kind: "real",
+                i: if single = v.single then bits else resized(bits, toSingle: single),
+                single: single,
+            )
+        if v.kind = "int" then  { by way of a Real, as when it runs }
+            let l := wholeOf(v)
+            let magnitude := realBits("{l.mag}")
+            let bits := if l.neg then negated(magnitude, single: false) else magnitude
+            return Fixed(
+                kind: "real",
+                i: if single then resized(bits, toSingle: true) else bits,
+                single: single,
+            )
+        return notFixed()
+    if t = charT() and (v.kind = "int" or v.kind = "char") then
+        if v.i < 0 or v.i > $10FFFF or (v.i >= $D800 and v.i <= $DFFF) then
+            return misfit("{litText(wholeOf(v))} is no character's code point")
+        return Fixed(kind: "char", i: v.i)
+    if kindOf(env, t) = "enum" and (v.kind = "int" or v.kind = "member") then
+        if v.i < 0 or v.i >= length(decl(env, namedSym(t).get()).members) then
+            return misfit("{show(t)} has no member at place {litText(wholeOf(v))}")
+        return Fixed(kind: "member", i: v.i, enumSym: namedSym(t))
+    if (t = booleanT() and v.kind = "bool") or (t = stringT() and v.kind = "string") then
+        return v
+    return notFixed()
 
 { The value of `e`, in `file`, when the program is compiled: a literal, an enum member, a
-  constant with such a value, a field of another enum's member, or arithmetic and
-  comparisons on these (SPEC §4.3). `home` is the enum whose values `e` gives (-1 for
-  none), whose own fields it can't read. `single` says that `e` is for a `Real32`, so
-  that arithmetic on literals alone rounds as one. }
-export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1, single: Boolean := false): Fixed
+  constant with such a value, a field of another enum's member, or arithmetic,
+  comparisons and conversions on these (SPEC §4.3). `home` is the enum whose values `e`
+  gives (-1 for none), whose own fields it can't read. `want` is the number type `e` is
+  for (`Int32`, `Real32`, "" for none), which arithmetic on literals alone is in. }
+export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1, want: String := ""): Fixed
+    let literal := literalValue(e)
+    if literal.kind = 1 then
+        return Fixed(
+            kind: "int",
+            i: wholeBits(literal),
+            whole: if fits(literal, "Int64") then "" else "UInt64",
+        )
     case e of
-        IntLit(x):
-            return Fixed(kind: "int", i: litInt(Lit(kind: 1, neg: false, mag: x.value)))
         RealLit(x):
             return Fixed(kind: "real", digits: x.digits)
         CharLit(x):
@@ -2229,13 +2417,15 @@ export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1
         StringLit(x):
             return Fixed(kind: "string", s: x.value)
         Paren(x):
-            return fixedOf(env, x.inner, file, home: home, single: single)
+            return fixedOf(env, x.inner, file, home: home, want: want)
+        Call(x):
+            return fixedConversion(env, x, file, home: home)
         Unary(x):
-            let v := fixedOf(env, x.operand, file, home: home, single: single)
+            let v := fixedOf(env, x.operand, file, home: home, want: want)
             if v.kind = "" then
                 return v
             if x.op = "-" and v.kind = "int" then
-                return Fixed(kind: "int", i: 0 - v.i)
+                return fixedWhole("-", Fixed(kind: "int"), r: v, name: wholeType(v, v, want: want))
             if x.op = "-" and v.kind = "real" and v.digits = "" then
                 return Fixed(kind: "real", i: negated(v.i, single: v.single), single: v.single)
             if x.op = "-" and v.kind = "real" then
@@ -2243,10 +2433,10 @@ export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1
             if x.op = "not" and v.kind = "bool" then
                 return Fixed(kind: "bool", i: 1 - v.i)
             if x.op = "not" and v.kind = "int" then
-                return Fixed(kind: "int", i: not v.i)
+                return narrowed(not v.i, wholeType(v, v, want: want))
             return notFixed()
         Binary(x):
-            return fixedBinary(env, x, file, home: home, single: single)
+            return fixedBinary(env, x, file, home: home, want: want)
         Name(x):
             return fixedSym(env, x.span, file, home: home)
         FieldAccess(x):
@@ -2261,6 +2451,15 @@ export function fixedOf(env: ref Env, e: Expr, file: String, home: Integer := -1
             return memberField(env, owner, x.name.name, home: home)
         else:
             return notFixed()
+
+{ The integer type that an operation on `l` and `r` is in: the one of them that isn't a
+  literal's, else `want`, else Integer. }
+function wholeType(l, r: Fixed, want: String): String
+    if l.whole <> "" then
+        return l.whole
+    if r.whole <> "" then
+        return r.whole
+    return if want = "" or want = "Real32" then "Int64" else want
 
 { The value of a constant or enum member named at `span`. }
 function fixedSym(env: ref Env, span: Span, file: String, home: Integer): Fixed
@@ -2313,7 +2512,8 @@ function fixedOrder(l, r: Fixed, op: String): Fixed
         if l.s <> r.s then
             order := if l.s < r.s then -1 else 1
     else if l.i <> r.i then
-        order := if l.i < r.i then -1 else 1
+        let below := if l.whole = "UInt64" or r.whole = "UInt64" then (l.i xor TopBit) < (r.i xor TopBit) else l.i < r.i
+        order := if below then -1 else 1
     var holds := false
     case op of
         "=": holds := order = 0
@@ -2325,11 +2525,11 @@ function fixedOrder(l, r: Fixed, op: String): Fixed
     return Fixed(kind: "bool", i: if holds then 1 else 0)
 
 { Arithmetic or a comparison on values known when the program is compiled. }
-function fixedBinary(env: ref Env, x: Binary, file: String, home: Integer, single: Boolean): Fixed
-    let l := fixedOf(env, x.left, file, home: home, single: single)
+function fixedBinary(env: ref Env, x: Binary, file: String, home: Integer, want: String): Fixed
+    let l := fixedOf(env, x.left, file, home: home, want: want)
     if l.kind = "" then
         return l
-    let r := fixedOf(env, x.right, file, home: home, single: single)
+    let r := fixedOf(env, x.right, file, home: home, want: want)
     if r.kind = "" then
         return r
     if l.kind = "bool" and r.kind = "bool" then
@@ -2343,7 +2543,7 @@ function fixedBinary(env: ref Env, x: Binary, file: String, home: Integer, singl
         return fixedOrder(l, r, op: x.op)
     if l.kind = "real" and r.kind = "real" and x.op in ["+", "-", "*", "/"] then
         { A literal takes the type of the other operand. }
-        var short := single
+        var short := want = "Real32"
         if l.digits = "" then
             short := l.single
         else if r.digits = "" then
@@ -2357,26 +2557,9 @@ function fixedBinary(env: ref Env, x: Binary, file: String, home: Integer, singl
         return Fixed(kind: "real", i: bits, single: short)
     if l.kind <> "int" or r.kind <> "int" then
         return notFixed()
-    let a := l.i
-    let b := r.i
-    case x.op of
-        "+": return Fixed(kind: "int", i: a + b)
-        "-": return Fixed(kind: "int", i: a - b)
-        "*": return Fixed(kind: "int", i: a * b)
-        "and": return Fixed(kind: "int", i: a and b)
-        "or": return Fixed(kind: "int", i: a or b)
-        "xor": return Fixed(kind: "int", i: a xor b)
-        "shl": return Fixed(kind: "int", i: a shl b)
-        "shr": return Fixed(kind: "int", i: a shr b)
-        "div":
-            if b = 0 then
-                return unknownFixed("division by zero")
-            return Fixed(kind: "int", i: a div b)
-        "mod":
-            if b = 0 then
-                return unknownFixed("division by zero")
-            return Fixed(kind: "int", i: a mod b)
-        else: return notFixed()
+    { A shift's count is an Integer of its own. }
+    let shift := x.op = "shl" or x.op = "shr"
+    return fixedWhole(x.op, l, r, name: wholeType(l, if shift then l else r, want: want))
 
 { The values of `field` of enum `sym`, one for each member, worked out once; fewer when
   they read each other in a circle. }
@@ -2393,17 +2576,23 @@ export function fieldValues(env: ref Env, sym: ref Symbol, field: ref Symbol): L
     add(var env.fixing, sym.id)
     for k := 0 to length(d.fields) - 1 do
         let f := d.fields[k]
-        let single := f.ty = real32T()
+        let want := numberName(f.ty)
         var values: List[Fixed] := []
         for m := 0 to length(et.members) - 1 do
             var v := unknownFixed("no value")
             if f.default is Some(x) then
-                v := fixedOf(env, x, sym.file, home: sym.id, single: single)
+                v := fixedOf(env, x, sym.file, home: sym.id, want: want)
             if m < length(et.memberArgs) then
                 for a in et.memberArgs[m] do
                     let mine := if a.name is Some(n) then n.name = f.name else length(d.fields) = 1
                     if mine then
-                        v := fixedOf(env, a.value, sym.file, home: sym.id, single: single)
+                        v := fixedOf(env, a.value, sym.file, home: sym.id, want: want)
+            { What reads the field has a value of its type, not a literal. }
+            if v.kind = "int" and isInteger(f.ty) then
+                v.whole := want
+            else if v.kind = "real" then
+                let single := f.ty = real32T()
+                v := Fixed(kind: "real", i: fixedRealBits(v, single: single), single: single)
             add(var values, v)
         if f.sym is Some(fs) then
             env.fieldValues[fs.id] := values

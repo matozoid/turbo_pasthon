@@ -1421,43 +1421,6 @@ And `break` goes there too (decided with the user, 2026-12-18), at once, as noth
 it: a list that stops early is written as a loop, or takes a known number of items with
 `take`. `break` and `continue` in loops stay.
 
-### #257 Enums with fields: the implementation's own choices, reviewed
-
-language · request · reported 2026-12-17, by the user, reviewing what #217's
-implementation decided without them
-
-Decided one by one:
-1. A field's value is anything a `const` may be, through the same evaluator, real
-   arithmetic included (the implementation took only a literal for a `Real`); anything
-   else is the error a `const` gives.
-2. A field satisfies a trait's field only where it is visible (exported, or inside its
-   own unit), for records and enums alike. Records don't check this today: a private
-   field of `Shapes.Box` is read from another unit through a trait (a bug, found while
-   reviewing; a test program printed the field's value).
-3. E0822's seven meanings each get their own code (#237: one meaning a code), reusing an
-   existing code where the mistake is the same elsewhere (a value not known when
-   compiling is what a `const` gives).
-4. Platform files agree on an enum's members and exported fields (name and type); its
-   private fields may differ, as a record's do.
-5. `pst index` gives a member's `values` as it writes them; a field's `default` stays with
-   the field, and a reader combines the two (the index reports what a declaration says).
-
-Settled by other decisions: a value without its field name goes (#234), and
-`{ end enum T }` with all end markers (#235).
-
-2026-12-18: points 2 to 5 are done. Of point 1, arithmetic on reals and comparisons are:
-a field takes every value that a constant computes where it is used (a literal, a name,
-arithmetic on those). Left to decide: a constant may also be a call, text with
-placeholders or a conversion (`Int32(5)`), which §5.1 builds when it is first used, and a
-`const` gives no error for a value that isn't known when compiling. A field's values are
-a table in read-only data, and `Status.Error.code` is a `case` label and a directive's
-argument (#217), so these are `E0817` for now.
-
-Decided with the user, 2026-12-18, on point 1: a field's value may also be a conversion
-the compiler can work out, such as `Int32(5)` or `Byte(255)`; one that doesn't fit its
-type is an error. Calls and text with placeholders stay E0817, since the value must be
-known when compiling (#268 looks at whether that limit has to be there).
-
 ### #258 Consider: what of ThreeTen-Extra to port
 
 library · request · reported 2026-12-18, by the user
@@ -1725,6 +1688,45 @@ ways can't be combined with `try`; a `case` per call rewraps each error. To be d
 with the user.
 
 ## Closed
+
+### #257 Enums with fields: the implementation's own choices, reviewed
+
+language · request · reported 2026-12-17, by the user, reviewing what #217's
+implementation decided without them
+
+Decided one by one:
+1. A field's value is anything a `const` may be, through the same evaluator, real
+   arithmetic included (the implementation took only a literal for a `Real`); anything
+   else is the error a `const` gives.
+2. A field satisfies a trait's field only where it is visible (exported, or inside its
+   own unit), for records and enums alike. Records don't check this today: a private
+   field of `Shapes.Box` is read from another unit through a trait (a bug, found while
+   reviewing; a test program printed the field's value).
+3. E0822's seven meanings each get their own code (#237: one meaning a code), reusing an
+   existing code where the mistake is the same elsewhere (a value not known when
+   compiling is what a `const` gives).
+4. Platform files agree on an enum's members and exported fields (name and type); its
+   private fields may differ, as a record's do.
+5. `pst index` gives a member's `values` as it writes them; a field's `default` stays with
+   the field, and a reader combines the two (the index reports what a declaration says).
+
+Settled by other decisions: a value without its field name goes (#234), and
+`{ end enum T }` with all end markers (#235).
+
+2026-12-18: points 2 to 5 are done. Of point 1, arithmetic on reals and comparisons are:
+a field takes every value that a constant computes where it is used (a literal, a name,
+arithmetic on those). Left to decide: a constant may also be a call, text with
+placeholders or a conversion (`Int32(5)`), which §5.1 builds when it is first used, and a
+`const` gives no error for a value that isn't known when compiling. A field's values are
+a table in read-only data, and `Status.Error.code` is a `case` label and a directive's
+argument (#217), so these are `E0817` for now.
+
+Decided with the user, 2026-12-18, on point 1: a field's value may also be a conversion
+the compiler can work out, such as `Int32(5)` or `Byte(255)`; one that doesn't fit its
+type is an error. Calls and text with placeholders stay E0817, since the value must be
+known when compiling (#268 looks at whether that limit has to be there).
+
+Done 2026-12-18, the rest of point 1: a field's value may be a conversion, between integer types and reals, to and from a `Char`'s code point and an enum member's place, of any value the compiler knows. A value that doesn't fit its type is `E0300`, also one that arithmetic gives (`Int32(2000000000) * 4`), which was cut to the field's size in silence; whole arithmetic is now done in the operands' type, `UInt64` included. Calls and text with placeholders are `E0817` (#268). Cases build.enum-fields and check.enum-fields.
 
 ### #265 Gtk: `iconLink` with a picture from a file
 
