@@ -1440,6 +1440,40 @@ check.repo leaves their warnings out. Once a release knows the form, apply the f
 every program's check sees, skips the removed entries with `continue` to stay without the
 warning; it can be a `for` expression too.
 
+### #285 After the next release: `isSome`, `isNone`, `isOk` and `isErr` go
+
+language · cleanup · filed 2026-12-18, from #234
+
+`is` asks which variant a value holds; the four routines of `System` and `=` or `<>` with a
+variant without fields (`o = None`) get W0808, with a fix. After a release of warnings the
+routines leave `System`, `docs/renames-v0.13.md`'s successor says so, and the comparison
+becomes an error with the same fix. The compiler and std no longer use them, so the seed
+isn't in the way, only the ports: 27 uses in telegram_downloader, 252 in batchpad, 190 in
+lindeboom, 111 in deflower and 1,062 in did, which the fixes rewrite.
+
+### #286 After the next release: `System`'s `value` and `getOr` take `this`
+
+language · library · filed 2026-12-18, from #234
+
+A routine whose first parameter is `this: T` is called with the dot (W0809, SPEC §6.6). v0.12,
+which builds the compiler, doesn't parse `this: T` in an ordinary routine, so `System`,
+`Strings`, `Paths`, `Files`, `Time` and the other units the compiler uses can't declare any
+yet, also not `value` and `getOr`, the clearest ones (930 of their 981 calls have the dot).
+Once a release knows it: declare those two with `this`, and the others of these units that
+the user picks from the proposal made with #234; apply the fixes of W0809. With that, every
+routine of `System` without `this` is called plainly, and the warning covers dot calls such as
+`xs.length()` in the ports too. A release later both directions become errors, and the
+exception for units without any `this` goes.
+
+### #287 After the next release: one-line bodies in the compiler and std
+
+language · cleanup · filed 2026-12-18, from #234
+
+A body of one simple statement can follow `then`, `else` and `do` on their line (SPEC §7.2),
+which v0.12 doesn't parse, so compiler/ and the units of std it uses have all theirs below.
+Once a release knows the form, use it where it reads better (`if x then return y`); nothing
+warns about the other form, so it is a choice by hand.
+
 ## Closed
 
 ### #283 A loop over `enumerate` or `zip` takes 15 to 30 times an index loop
