@@ -1249,34 +1249,23 @@ or a lambda (§4.11): `any(iter(xs), x => x < 0)`.
 ## 5. Declarations
 
 ### 5.1 Constants
+
+A `const` section gives names to values that never change. The type follows from the value.
+
 ```pascal
 const
-    MaxQty = 1000
-    Pi2 = 2.0 * Pi
+    MaxCount = 1000
+    Tau = 2.0 * Math::Pi
     Origin = Point(x: 0.0, y: 0.0)
+    Weekdays = ["mon", "tue", "wed", "thu", "fri"]
 ```
-The value is any expression that uses only constants and routines. The type is inferred.
-A constant has one value: one that isn't a literal, a name or arithmetic on those (a
-call, a list, map or record, text with placeholders) is built when it is first used and
-kept, so a table that many routines share costs its construction once, and a function
-in its value runs at most once. A copy of it that is changed leaves the constant as it
-is, as for any value (§4.6). A constant's type is unchangeable: nothing in it is a `ref`,
-`Weak`, `Ptr` or `Pointer` through which it could be changed (`E0819`), as what one
-reaches would be a global that every routine shares and changes. A `ref` to a `const
-record` (§11.1) is unchangeable, as its fields stay as they were made. A cache is a value
-its caller makes and passes. When the program ends normally (not by `halt` or a panic),
-the constants built are released, the last built first, so that the destroy hooks of the
-resource records they hold run.
-`const` sections are only allowed at top level, never inside functions (`E0202`). Use `let` there.
 
-A constant can hold a file's contents, read when the program is compiled: the
-directive `embed(path)` (§5.3) on a constant written with its type and no value. A
-`String` holds the text (`E0820` when it isn't UTF-8 or the file can't be read), a
-`List[Byte]` the bytes (another type is `E0831`); the path is relative to the unit's
-file. In the executable it is data, so using it costs nothing, and a copy that is
-changed is copied first. Nothing else takes a type without a value (`E0832`), and a
-constant with a value takes no `embed` (`E0833`); a help text or a built-in sample
-stays a file of its own, edited and tested as such:
+The value is any expression that uses only constants and routines. `const` sections are at top
+level; in a routine, `let` does the same (`E0202`).
+
+**A file as a constant.** With the directive `embed(path)` (§5.3), a constant holds the
+contents of a file, read when the program is compiled. It is written with its type and without
+a value:
 
 ```pascal
 const
@@ -1284,38 +1273,100 @@ const
     embed("logo.png") Logo: List[Byte]
 ```
 
+| Type | Holds |
+|---|---|
+| `String` | the text of the file, which must be UTF-8 |
+| `List[Byte]` | its bytes |
+
+So a help text or a sample stays a file of its own, to edit and test as such. The path is
+relative to the file of the unit.
+
+**Details**
+
+When the value is made:
+
+- A literal, a name and arithmetic on those are known when the program is compiled. Anything
+  else (a call, a list, map or record, text with placeholders) is made when the constant is
+  first used, and kept. So a table costs its construction once, however many routines use it,
+  and a function in the value runs at most once.
+- An embedded file is data in the executable, and using it costs nothing.
+- Changing a copy of a constant leaves the constant as it is, as for any value (§4.6).
+- When the program ends normally, not by `halt` or a panic, the constants that were made are
+  released, the last one first. That runs the destroy hooks of the resource records in them
+  (§11.1).
+
+What a constant can hold:
+
+- Nothing in it may be a `ref`, `Weak`, `Ptr` or `Pointer` through which a value could be
+  changed (`E0819`), because every routine would then share and change it. A `ref` to a
+  `const record` (§11.1) is allowed, as its fields never change.
+- A cache is therefore not a constant, but a value that its caller makes and passes.
+
+Errors with `embed`:
+
+- `E0820`: the file can't be read, or isn't UTF-8 for a `String`.
+- `E0831`: the type is neither `String` nor `List[Byte]`.
+- `E0832`: a constant without a value that has no `embed`.
+- `E0833`: an `embed` on a constant that has a value.
+
 ### 5.2 Local variables
+
+`var` declares a variable that can change, `let` one that can't.
+
 ```pascal
-var count := 0               { mutable, type inferred }
-var total: Real := 0.0       { mutable, explicit type }
-let name := "bob"            { immutable binding }
+var count := 0               { can change; the type follows from the value }
+var total: Real := 0.0       { the type is written }
+let name := "bob"            { can't change }
 ```
-- Every variable **must** be initialized at declaration (`E0201`).
-- `let` bindings can't be reassigned or passed as `var` arguments.
-- Shadowing a variable from an enclosing scope in the same function is an error (`E0205`).
-- Declaring a variable and never using it is an error (`E0206`). Remove it, or discard the
-  value (fix: `var x := f()` becomes `_ := f()`). Assigning to a variable doesn't use it;
-  reading it, or passing it as `var`, does. This covers `for ... in` variables and `case`
-  bindings (fix: `_`), but not the counter of `for i := a to b`. Where code is still
-  being written, it is warning `W0206` instead: under `pst run` and `pst test` and in the
-  language server, so a routine written top-down, a value kept for the next step or a
-  line commented out while looking for a bug doesn't stop a run. `pst check` and `pst
-  build` keep it an error, so a finished program has no unused names.
+
+**Details**
+
+- Every variable gets a value where it is declared (`E0201`).
+- A `let` can't be assigned (`E0340`) or passed as a `var` argument (`E0341`).
+- A variable can't have the name of another one that is visible in the same routine (`E0205`).
+- A variable that is never used is an error (`E0206`). Remove it, or drop the value: the fix
+  turns `var x := f()` into `_ := f()`.
+  - Reading a variable uses it, and so does passing it as `var`. Assigning to it doesn't.
+  - The variables of `for ... in` and the names in `case` labels count too (the fix writes
+    `_`), but not the counter of `for i := a to b`.
+  - Under `pst run` and `pst test` and in the language server it is warning `W0206` instead,
+    so that a program that is being written can run. `pst check` and `pst build` make it an
+    error.
 
 ### 5.3 Directives
-Directives are typed data on a declaration, checked by the compiler and read by tools,
-generators and the compiler itself. They are written as modifiers: lower case, first on
-the declaration's line, before `export` and `unsafe`. The name is
-Pascal's: `forward`, `external` and Free Pascal's hint directives (`deprecated`,
-`platform`) are directives. Java and Kotlin call them annotations; C#, Rust and Delphi
-call them attributes.
+
+A directive is data on a declaration, for tools, generators and the compiler to read: what
+Java calls an annotation, and C# and Delphi an attribute. It is checked like the rest of the
+program, and does nothing by itself. It is written in front of the declaration, as
+`deprecated` is here:
+
+```pascal
+deprecated("use findOrder")
+export function order(id: Integer): Option[Order]
+```
+
+**The compiler's directives** are declared in `System`:
+
+| Directive | On | Does |
+|---|---|---|
+| `deprecated(message: String := "")` | type, field, enum member, constant, routine | a use from another file is warning `W0804`, with the message |
+| `embed(path: String)` | constant | gives it the contents of a file (§5.1) |
+| `symbol(name: String)` | external routine | its name in C (§10.1) |
+| `linkStatic(libraries: List[String])` | program | links these C libraries into the executable (§10.1) |
+| `runPath(paths: List[String])` | program | says where the executable looks first for its C libraries (§10.1) |
+| `generated` | program, unit | says that a program wrote the file, so that the formatter leaves it alone (§15.3) |
+
+**Directives of your own** are declared with `directive`, what they may be put on in brackets,
+and their parameters:
 
 ```pascal
 { The JSON key of a field; tools/Reflect reads it. }
 export directive[field] jsonKey(key: String)
+{ Has tools/Reflect write a codec for the record. }
+export directive[type] reflect
 { A route of the web server; the generator of its routing table reads it. }
 export directive[routine] get(path: String)
-{ The query parameter a routine's parameter comes from; the same generator reads it. }
+{ The query parameter that a routine's parameter comes from; the same generator reads it. }
 export directive[parameter] query(name: String)
 
 type
@@ -1323,77 +1374,84 @@ type
         jsonKey("order_id") export id: Integer
         jsonKey("item_count") export count: Integer := 1
 
-get("/orders/{id}")
+get("/orders/\{id}")
 deprecated("use findOrder")
 export function order(query("max") limit: Integer): Result[Order, String]
 ```
 
-- **Declaration:** `directive[kinds] name(params)`, lowerCamel, exported as any
-  declaration. The parameters are values (no `var`, `this` or `...`) of a number type,
-  `Boolean`, `Char`, `String`, an enum, or a `List` of these, with optional defaults;
-  without parameters it is written without parentheses (`reflect`). The brackets list
-  what it may be put on: `unit`, `type`, `field`, `member` (of an enum), `constant`, `routine`
-  (trait routines and external declarations too), `parameter`, `test`; without them,
-  anything. Wrong parameters and kinds are `E0828`.
-- **Use:** `name`, `name(args)` or `Unit::name(args)`, with arguments as in a call
-  (positional, then named; defaults may be left out). An argument is known when the
-  program is compiled: a literal, an enum member, a constant whose value is one of these
-  or arithmetic on them, or a list of these (`E0817`). A wrong number or name of
-  arguments is `E0826`, a directive twice on one declaration `E0827`, and one where its
-  kinds don't allow it `E0816`.
-- **Names:** directives are a namespace of their own: where a directive stands only
-  directives are looked up, in the unit, then those that used units export, `System`'s
-  among them. A directive `get` and a function `get` don't clash. When two used units
-  export one of the same name, write it with its unit (`E0110`, as for other names). A
-  directive can't have a keyword's name.
-- **Where:** on a unit or program (before `unit` or `program`), a type (and so a union
-  variant, at its record), a field, an enum member (`(Small, deprecated Medium,
-  Large)`), a constant, a routine or operator routine, a trait's routine, a parameter,
-  an external declaration and a test. Not on locals or statements. They go on the
-  declaration's line, or on lines of their own directly above it, at the same
-  indentation, wherever no statement can stand: everywhere in a unit (§3.3), and in a
-  program inside `type` and `const` sections, records, traits and `external` blocks.
-  The parser looks no names up: before a declaration, lowerCamel names with optional
-  arguments are directives (a directive's name is lowerCamel, §2.5, and no
-  declaration starts with one). Directly above a routine or test at a program's top
-  level a line is a call, so there they stay on the declaration's line; a line there
-  that names only directives is `E0815`, with a fix that joins the lines.
-  Inside brackets newlines are free (§2.2), so parameters and enum members take one
-  line each with their directives.
-- **For other languages' habits,** `@get("/x")` (Java, Kotlin, Python) and
-  `[Get("/x")]` (C#, Delphi) are `E0814`, with a fix to `get("/x")`.
-- **The compiler's directives** are declared in `System` (§3.5), as any directive is,
-  each with a doc comment that says what it does: `deprecated(message: String := "")`,
-  `linkStatic(libraries: List[String])`, `runPath(paths: List[String])`, `generated`,
-  `embed(path: String)` and `symbol(name: String)`. The compiler knows each by that declaration, not by its
-  name: no other unit may declare a directive of one of their names (`E0113`), and none
-  is kept in the compiler alone.
-- **Data for tools, not for the program:** a directive is data for tools, which the
-  program sees only when a generator writes it into code (as `tools/Reflect` writes a
-  field's `jsonKey` into `Reflect::Tag` values that a format's `fieldKey` reads); a field of an
-  enum (§4.3) is the program's own data.
-- **Meaning:** a directive does nothing by itself, and nothing runs in the compiler
-  (§17): tools, generators and the program read them. The compiler reads only
-  `System`'s, and what they mean is in its build output, a constant's value and its
-  warnings, never in the types a caller sees. `deprecated` on a type, field, enum
-  member, constant or routine makes a use of it from another file warning `W0804`, with
-  the message; `linkStatic` before `program` links those C libraries into the
-  executable, and `runPath` there names where the executable looks for them first
-  (§10.1); `generated` before `program` or `unit` says a program wrote the file, so the
-  formatter leaves it alone (§15.3): a generator writes it at the top of what it writes
-  (the library `PasthonSource`'s `generatedHeader` does, §14.1); `embed` on a
-  constant gives it a file's contents (§5.1); and `symbol` on an external routine gives
-  its C symbol (§10.1). `pst ast` and `pst index` show each
-  declaration's directives, with their unit and each argument's parameter, type and
-  text, `pst query directive NAME [PATH] [-r]` lists the declarations that have one, and
-  the MCP server's `pst_symbols` takes `directive` for the same. In the editor, hover
-  shows a directive's declaration and doc comment, completion offers the directives
-  outside routine bodies, and go to definition, references and rename include them. A
-  directive's doc comment says what reads it.
-- **Formatting (§15.3):** directives stay on the declaration's line while it fits;
-  in a routine the parameter list is broken first, one per line, and only when the
-  line up to `(` is still too long do the directives go one per line above it, except
-  at a program's top level.
+The doc comment of a directive says what reads it. (`\{` is a literal brace, §2.8.) The
+program itself doesn't see directives, unless a generator writes them into code:
+`tools/Reflect` turns a field's `jsonKey` into a `Reflect::Tag` value, which the `fieldKey` of
+a format reads. Data that belongs to the members of an enum and that the program uses is
+written as fields of the enum (§4.3).
+
+**Details**
+
+Declaring one:
+
+- It is `directive[kinds] name(params)`, with the name in lowerCamel (§2.5). Without
+  parameters it has no parentheses. It is exported as other declarations are.
+- The kinds are `unit`, `type`, `field`, `member` (of an enum), `constant`, `routine` (also a
+  trait's or an external one), `parameter` and `test`. Without brackets it can go on anything.
+- A parameter is a value (no `var`, `this` or `...`) of a number type, `Boolean`, `Char`,
+  `String`, an enum, or a `List` of these. It can have a default.
+- A parameter or a kind that a directive can't have is `E0828`. Its name can't be a keyword.
+- No unit can declare a directive with the name of one of `System`'s (`E0113`). The compiler
+  knows those six by their declarations in `System`, and has no others.
+
+Using one:
+
+- It is `name`, `name(args)` or `Unit::name(args)`. The arguments are written as in a call:
+  first those by position, then those by name, and one with a default can be left out.
+- An argument is known when the program is compiled: a literal, an enum member, a constant
+  whose value is one of these or arithmetic on them, or a list of these (`E0817`).
+- `E0826`: arguments that don't fit the parameters. `E0827`: a directive twice on one
+  declaration. `E0816`: one on a declaration of a kind that it isn't for.
+- `@get("/x")` and `[Get("/x")]`, as other languages write it, are `E0814`, with a fix to
+  `get("/x")`.
+
+Where it stands:
+
+- On a unit or program (before `unit` or `program`), a type, a field, an enum member, a
+  constant, a routine, a routine of a trait, a parameter, an external declaration and a test.
+  A variant of a union has its directives at its record. Local variables and statements have
+  none.
+- First on the line of the declaration, before `export` and `unsafe`:
+  `(Small, deprecated Medium, Large)` for a member.
+- Or on lines of its own directly above, with the same indentation, wherever no statement can
+  stand: everywhere in a unit, and in a program in `type` and `const` sections, records,
+  traits and `external` blocks.
+- At the top level of a program, a line above a routine or test is a call (§3.3). So there the
+  directives stay on the line of the declaration. A line with only directives there is
+  `E0815`, with a fix that joins the lines.
+- In brackets line ends don't count (§2.2), so a parameter or an enum member can have a line
+  of its own with its directives.
+
+Names:
+
+- Directives have names apart from all others: a directive `get` and a function `get` don't
+  clash. Where a directive stands, only directives are looked up: those of the unit itself,
+  then those that `System` and the units in `uses` export (§3.5).
+- If two units in `uses` export one of the same name, it is written with its unit (`E0110`).
+- The parser needs no lookup: in front of a declaration, a lowerCamel name, with or without
+  arguments, is a directive, as no declaration starts with one.
+
+What the tools do with them:
+
+- Nothing runs in the compiler (§17). What `System`'s directives mean shows in the executable,
+  in the value of a constant and in warnings, never in a type.
+- A generator writes `generated` at the top of its files, as `generatedHeader` of the library
+  `PasthonSource` does (§14.1).
+- `pst ast` and `pst index` show the directives of each declaration, with their unit and for
+  each argument its parameter, type and text. `pst query directive NAME [PATH] [-r]` lists the
+  declarations that have one, and so does `pst_symbols` of the MCP server with `directive`.
+- In an editor, hover shows the declaration and the doc comment of a directive, completion
+  offers directives outside the bodies of routines, and go to definition, references and
+  rename know them.
+- The formatter keeps them on the line of the declaration while that fits. In a routine it
+  first breaks the parameter list, one parameter per line. Only if the line up to the `(` is
+  still too long, it puts the directives above it, one per line, except at the top level of a
+  program (§15.3).
 
 ---
 
