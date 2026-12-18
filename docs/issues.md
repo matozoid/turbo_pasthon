@@ -955,60 +955,6 @@ passes its position. No library has asked yet.
 
 2026-12-17, the user: it waits until a library asks for it.
 
-### #253 The types and traits the compiler provides, declared in `System`
-
-language · request · reported 2026-12-17, by the user
-
-`std/System.pst`'s header says that the compiler provides, without a declaration: the
-primitive types `Int8` to `Int64`, `UInt8` to `UInt64`, `Real32`, `Real64`, `Boolean`,
-`Char` and `String`; the generic types `List[T]`, `Array[T, N]` and `Weak[T]`; and the
-traits `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable`. So they have no doc
-comment, hover shows no declaration, go-to-definition finds nothing, and `pst index`
-doesn't list them. As with the compiler's directives (#224), they are to be declared in
-`System`, each with a doc comment saying what it is and what the compiler does with it,
-and the compiler knows them by those declarations, not by a name list. To settle while
-writing: the form of a declaration whose meaning the compiler supplies (a primitive type,
-a list's layout, a built-in trait that the compiler decides for a type, §4.10), as
-`external "pst"` blocks already are for routines; which of these the v0.11 seed can read
-in `System` now, and which wait for the next release.
-
-Also `C`'s `CString`, `Ptr[T]` and `Pointer`, which §3.6 lists as provided too.
-2026-12-17, decided with the user: such a type or trait is declared without a definition
-in an `external "pst"` block, as the compiler's routines are (`export Int64`, `export
-List[T]`, `export Equatable = trait`, each with its doc comment): `external` means the
-compiler supplies it, for types as for routines, and only std may write it (E0106).
-
-Settled with the user, 2026-12-17:
-- In two steps, as v0.11 and v0.12 can't parse a type without a definition (E0903):
-  first the compiler learns the form and knows the built-ins by those declarations, in a
-  release (v0.13); then `System` and `C` declare them, and the compiler's name lists go
-  (`Resolve.pst`'s primitives, `SystemTraits`).
-- The five built-in traits are declared empty (`export Ordered = trait`), the rule by
-  which the compiler decides them (§4.10) in their doc comments; a routine in them would
-  read as the ordinary structural rule and be wrong for `Integer`.
-- `Integer`, `Real` and `Byte` stay aliases. A program's own `String` or `Done` already
-  shadows System's, and still does. SPEC §3.6 points to the declarations.
-
-Step 1 done 2026-12-17: the compiler reads a type or trait declared without a definition
-in the `type` section of an `external "pst"` block (`export Int64`, `export List[T]`,
-`export Array[T, N: Integer]`, `export Equatable = trait`; `TypeSection.provided` in
-`Ast`), and knows a built-in by its declaration in `System` (or `C`, for its C types) when
-there is one, by `Resolve.pst`'s name lists when not. Hover, go to definition and `pst
-index` (`"typeKind": "builtin"`) find the declaration. Another name, other type
-parameters than the compiler gives it, or the form in another external block is E0106;
-a trait with members there is E0903. Tested by `check.provided-types` (a copy of the
-compiler beside a copy of std whose `System` declares four of them), and by building the
-compiler with a std whose `System`, `C` and `C.windows` declare them all: the same
-compiler, but for `System`'s line numbers in panic locations.
-
-Step 2, once a release with step 1 (v0.13) is the seed: `System` declares its primitive
-types, `List`, `Array`, `Weak` and the five traits, and `C` and `C.windows` `CString`,
-`Ptr` and `Pointer`, each with a doc comment; their header comments no longer say the
-compiler provides them undeclared; `Resolve.pst`'s `SystemTypes`, `CTypes` and
-`SystemTraits` go, with `collect`'s fallback, and SPEC §3.6's sentence about it. What
-then tells that a declared name is not one the compiler provides (E0106, now checked
-against those lists) is to settle then.
-
 ### #254 Rethink: wrappers and records with one field
 
 language · design · reported 2026-12-17, by the user, while deciding #234
@@ -1404,6 +1350,61 @@ time, the value goes to another element. v0.13 does so too. The indexes (and a `
 way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
+
+### #253 The types and traits the compiler provides, declared in `System`
+
+language · request · reported 2026-12-17, by the user
+
+`std/System.pst`'s header says that the compiler provides, without a declaration: the
+primitive types `Int8` to `Int64`, `UInt8` to `UInt64`, `Real32`, `Real64`, `Boolean`,
+`Char` and `String`; the generic types `List[T]`, `Array[T, N]` and `Weak[T]`; and the
+traits `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable`. So they have no doc
+comment, hover shows no declaration, go-to-definition finds nothing, and `pst index`
+doesn't list them. As with the compiler's directives (#224), they are to be declared in
+`System`, each with a doc comment saying what it is and what the compiler does with it,
+and the compiler knows them by those declarations, not by a name list. To settle while
+writing: the form of a declaration whose meaning the compiler supplies (a primitive type,
+a list's layout, a built-in trait that the compiler decides for a type, §4.10), as
+`external "pst"` blocks already are for routines; which of these the v0.11 seed can read
+in `System` now, and which wait for the next release.
+
+Also `C`'s `CString`, `Ptr[T]` and `Pointer`, which §3.6 lists as provided too.
+2026-12-17, decided with the user: such a type or trait is declared without a definition
+in an `external "pst"` block, as the compiler's routines are (`export Int64`, `export
+List[T]`, `export Equatable = trait`, each with its doc comment): `external` means the
+compiler supplies it, for types as for routines, and only std may write it (E0106).
+
+Settled with the user, 2026-12-17:
+- In two steps, as v0.11 and v0.12 can't parse a type without a definition (E0903):
+  first the compiler learns the form and knows the built-ins by those declarations, in a
+  release (v0.13); then `System` and `C` declare them, and the compiler's name lists go
+  (`Resolve.pst`'s primitives, `SystemTraits`).
+- The five built-in traits are declared empty (`export Ordered = trait`), the rule by
+  which the compiler decides them (§4.10) in their doc comments; a routine in them would
+  read as the ordinary structural rule and be wrong for `Integer`.
+- `Integer`, `Real` and `Byte` stay aliases. A program's own `String` or `Done` already
+  shadows System's, and still does. SPEC §3.6 points to the declarations.
+
+Step 1 done 2026-12-17: the compiler reads a type or trait declared without a definition
+in the `type` section of an `external "pst"` block (`export Int64`, `export List[T]`,
+`export Array[T, N: Integer]`, `export Equatable = trait`; `TypeSection.provided` in
+`Ast`), and knows a built-in by its declaration in `System` (or `C`, for its C types) when
+there is one, by `Resolve.pst`'s name lists when not. Hover, go to definition and `pst
+index` (`"typeKind": "builtin"`) find the declaration. Another name, other type
+parameters than the compiler gives it, or the form in another external block is E0106;
+a trait with members there is E0903. Tested by `check.provided-types` (a copy of the
+compiler beside a copy of std whose `System` declares four of them), and by building the
+compiler with a std whose `System`, `C` and `C.windows` declare them all: the same
+compiler, but for `System`'s line numbers in panic locations.
+
+Step 2, once a release with step 1 (v0.13) is the seed: `System` declares its primitive
+types, `List`, `Array`, `Weak` and the five traits, and `C` and `C.windows` `CString`,
+`Ptr` and `Pointer`, each with a doc comment; their header comments no longer say the
+compiler provides them undeclared; `Resolve.pst`'s `SystemTypes`, `CTypes` and
+`SystemTraits` go, with `collect`'s fallback, and SPEC §3.6's sentence about it. What
+then tells that a declared name is not one the compiler provides (E0106, now checked
+against those lists) is to settle then.
+Done 2026-12-18: step 2. `System` declares its primitive types, `List`, `Array`, `Weak` and the five traits, and `C` and `C.windows` `CString`, `Ptr` and `Pointer`, each with a doc comment, and the compiler has no list of their names. Nothing then tells that a declared name is not one the compiler provides: only std can write the form (E0106), as with a routine in `external "pst"` that the compiler does not implement. E0118 is for other type parameters, and for the form in another block.
 
 ### #277 What a generic routine over a collection can't write
 

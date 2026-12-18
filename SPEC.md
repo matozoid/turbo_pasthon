@@ -762,7 +762,7 @@ external "pst"
 | Provided | In |
 |---|---|
 | the primitive types (§4.1) | `System` |
-| `List`, `Map`, `Set`, `BitSet`, `Array`, `Weak` | `System` |
+| `List`, `Array`, `Weak` | `System` |
 | the traits `Equatable`, `Ordered`, `Hashable`, `Ordinal`, `Sendable` | `System` |
 | `CString`, `Ptr`, `Pointer` | `C` |
 
@@ -772,14 +772,13 @@ external "pst"
 - A type there is its name and its type parameters, without a definition. A trait is
   `= trait`, without members (with members it is `E0903`); the compiler decides which types
   satisfy it (§4.10).
-- Only the types and traits in the table can be declared this way, with the type parameters
-  that the compiler gives them, and only in `System` and `C`. Another name, other type
-  parameters, or a type without a definition in another `external` block is `E0118`. One that
-  `System` or `C` doesn't declare is provided by its name all the same.
+- The compiler knows them by these declarations only: one that `System` or `C` didn't declare
+  wouldn't be there. Other type parameters than the compiler gives the type, or a type
+  without a definition in another `external` block, is `E0118`.
 - A file `System.pst` somewhere else, as in another checkout of the standard units, takes the
   place of the standard `System` when it is checked, indexed or shown by the language server.
-  One without the types that the compiler reads there (`Option`, `Result`, `Order`, `Hasher`,
-  `Map`, `BitSet`) is `E0125`: the name is taken.
+  One without the types that the compiler reads there (those of literals, `Option`, `Result`,
+  `Order`, `Hasher`, `Map`, `BitSet`) is `E0125`: the name is taken.
 
 ---
 
@@ -4219,7 +4218,7 @@ already has a lexical error are not reported.
 | `E0115` | a platform file `X.T.pst` of a `program`, or for a `T` that isn't a target (§3.5) |
 | `E0116` | `uses X` where `X` is a program, not a unit |
 | `E0117` | `uses X` where `X` has no file for the target, only platform files `X.T.pst` of other targets (§3.5) |
-| `E0118` | a type or trait without a definition in an `external` block that isn't one the compiler provides there, with the type parameters it has (§3.6) |
+| `E0118` | a type or trait without a definition in an `external` block that isn't the compiler's (`"pst"`), or with other type parameters than the compiler gives the type (§3.6) |
 | `E0119` | an `external` block's map of libraries with a key that isn't a target, a target twice, `"pst"` as a library, or no entry (§10.1) |
 | `E0120` | `uses X from "URL"`: not the URL of a repository followed by a tag or commit (§3.5) |
 | `E0121` | `uses X from "URL"`: the repository can't be fetched (§3.5) |
