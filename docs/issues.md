@@ -1069,6 +1069,19 @@ whole list for each item; docs/writing-pasthon.md should show the set for it.
 
 ## Closed
 
+### #321 A list is broken where the first lambda shares its block with the empty list
+
+compiler · filed 2026-12-18, by the agent of #317
+
+Adding to an empty list crashes in a debug build when the type of the first list literal of the
+program has the first descriptor in the data, and a lambda that captures nothing is the first
+function value. The block of the empty list and that of the lambda are then the same bytes
+before their addresses are filled in, so the two share one block, and the length of the empty
+list is the distance to the code of the lambda. v0.14 has it too.
+
+Done 2026-12-18: the block of an empty list, or of a record without fields, differs from that of
+any function value before the addresses are filled in. Case `build.empty-list-and-lambda`.
+
 ### #316 `if` and `case` with procedure calls in a lambda for a plain procedure
 
 language · decided with the user, 2026-12-18, from #314
