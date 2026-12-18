@@ -1,0 +1,388 @@
+program Rename
+
+{ Applies a table of renamed names of std and lib to the `.pst` files of a program, so that
+  it compiles with the version that renamed them:
+
+      pst run tools/Rename.pst -- --pst OLD [--check] [--own] TABLE PATH...
+
+  OLD is a compiler from before the renames, with its std and lib beside it (its `pst
+  index` finds what each name in a file means, so only names that mean a renamed one
+  change). Each PATH is a `.pst` file, or a directory, whose files and those of its
+  subdirectories are taken, hidden directories left out. With `--check` nothing is
+  written. Units declared inside the current directory keep their names, also when they
+  are called as one of std's or lib's, unless `--own` is given, for the repository of std
+  and lib itself.
+
+  TABLE is a Markdown file. Each row `| unit | old | new | kind | ... |` is a renamed name
+  if its kind is `routine`, `type`, `variant`, `parameter`, `field` or `member`; a field
+  or member is written with its type (`NormalForm.NFC`), and its new name alone. A
+  parameter is every parameter of that name in the unit. Rows of kind `moved`, `changed`
+  and `removed` need an edit by hand, and the places that mean them are printed as
+
+      FILE:LINE:COL: by hand: Json.field
+
+  In comments, names that can't be ordinary words (`listDir`, `JNull`) are renamed too.
+  An old name that stays in a comment in backquotes, or in a string, is printed as
+  `FILE:LINE:COL: mentions: resolved`. At the end stand the number of places changed for
+  each name, and their sum. It doesn't format: run `pst fmt` after it. }
+
+uses IO, Strings, Paths, Files, Env, Processes, Json, Args
+
+type
+    Kind = (Routine, TypeKind, Parameter, Field, Member, ByHand)
+
+    Rule = record
+        unitName: String
+        { the enum or record of a member or field, "" for another }
+        container: String
+        old: String
+        new: String
+        kind: Kind
+        places: Integer
+
+    { A name in a file that changes to `new`; columns count characters, from 1. }
+    Edit = record
+        line: Integer
+        start: Integer
+        stop: Integer
+        new: String
+
+    Work = record
+        rules: List[Rule]
+        { the new name of each old one that can't be an ordinary word }
+        distinctive: Map[String, String]
+        { every old name }
+        olds: Set[String]
+        compiler: Path
+        check: Boolean
+        own: Boolean
+        changed: Integer
+        comments: Integer
+        { the changed files' new texts, written once all files are read: a unit among them
+          keeps the names that the index of the others looks up }
+        texts: List[Pair[Path, String]]
+
+    { A piece of a file that is a comment or a string. }
+    Piece = record
+        comment: Boolean
+        line: Integer
+        col: Integer
+        endLine: Integer
+        endCol: Integer
+
+function order(a, b: Edit): Boolean
+    return a.line < b.line or a.line = b.line and a.start < b.start
+
+unsafe function fail(message: String): Integer
+    writelnError("Rename: {message}")
+    halt(1)
+    return 1
+
+unsafe function readText(file: Path): String
+    case open(file) of
+        Ok(f):
+            let text := readAll(f)
+            _ := close(f)
+            case text of
+                Ok(t):
+                    return t
+                Err(e):
+                    _ := fail("{file}: {e}")
+        Err(e):
+            _ := fail("{file}: {e}")
+    return ""
+
+{ What `compiler` prints when run with the command `name` on `file`: "", with a message,
+  when it fails, as `pst tokens` does on a file with lexical errors. }
+unsafe function said(compiler: Path, name: String, file, dir: Path): String
+    let out := resolve(dir, rest: "said.txt")
+    case run(compiler, [name, toString(file)], output: Some(out)) of
+        Ok(status):
+            if status <> 0 then
+                writeln("{file}:1:1: by hand: pst {name} fails")
+                return ""
+        Err(e):
+            _ := fail(e)
+    return readText(out)
+
+{ Whether `name` can't be an ordinary word: it has a capital after a small letter
+  (`listDir`), or is one letter before a capitalized word (`JNull`). }
+function isDistinctive(name: String): Boolean
+    let cs := collect(chars(name))
+    for i := 1 to length(cs) - 1 do
+        if isUpper(cs[i]) and isLower(cs[i - 1]) then
+            return true
+    return length(cs) > 2 and isUpper(cs[0]) and isUpper(cs[1]) and isLower(cs[2])
+
+{ The kind a row of the table names, `None` for a row that is no rename. }
+function kindOf(word: String): Option[Kind]
+    case word of
+        "routine":
+            return Some(Kind.Routine)
+        "type", "variant":
+            return Some(Kind.TypeKind)
+        "parameter":
+            return Some(Kind.Parameter)
+        "field":
+            return Some(Kind.Field)
+        "member":
+            return Some(Kind.Member)
+        "moved", "changed", "removed":
+            return Some(Kind.ByHand)
+        else:
+            return None
+
+unsafe function readRules(table: Path): List[Rule]
+    var rules: List[Rule] := []
+    for line in lines(readText(table)) do
+        let cells := for c in split(line, separator: "|") do trim(c)
+        if length(cells) < 6 then
+            continue
+        if kindOf(cells[4]) is Some(k) then
+            let parts := split(cells[2], separator: ".")
+            add(var rules, Rule(
+                unitName: cells[1],
+                container: if length(parts) > 1 then parts[0] else "",
+                old: parts[length(parts) - 1],
+                new: cells[3],
+                kind: k,
+                places: 0,
+            ))
+    return rules
+
+function textOf(j: JsonValue, key: String): String
+    return getOr(asString(field(j, key)), "")
+
+function numberOf(j: JsonValue, key: String): Integer
+    return getOr(asInteger(field(j, key)), 0)
+
+{ The rule for `symbol`, one of `pst index`'s, by its place in `rules`. }
+unsafe function ruleOf(w: Work, symbol: JsonValue): Option[Integer]
+    let name := textOf(symbol, "name")
+    if not (name in w.olds) then
+        return None
+    let file := textOf(field(symbol, "location"), "file")
+    if file = "" or not w.own and not isAbsolute(path(file)) then
+        return None
+    { `Files.windows.pst` is unit `Files` }
+    let unitName := split(Paths.name(path(file)), separator: ".")[0]
+    let container := textOf(symbol, "container")
+    let kinds := case textOf(symbol, "kind") of
+        "function", "procedure": [Kind.Routine, Kind.ByHand]
+        "type", "trait": [Kind.TypeKind]
+        "parameter": [Kind.Parameter]
+        "field": [Kind.Field]
+        "enum member": [Kind.Member]
+        else: []
+    for i := 0 to length(w.rules) - 1 do
+        let r := w.rules[i]
+        if r.old = name and r.unitName = unitName and r.kind in kinds then
+            if r.container = container then
+                return Some(i)
+    return None
+
+{ The characters of `cs` from `start` up to `stop`, counted from 0. }
+function between(cs: List[Char], start, stop: Integer): String
+    var parts: List[String] := []
+    for i := start to stop - 1 do
+        add(var parts, toString(cs[i]))
+    return join(parts)
+
+function isWordChar(c: Char): Boolean
+    return isLetterOrDigit(c) or c = '_'
+
+{ Where `pst tokens` says the comments and strings of a file are. }
+function piecesOf(tokens: String): List[Piece]
+    var found: List[Piece] := []
+    for line in lines(tokens) do
+        let parts := split(line, separator: " ")
+        if length(parts) < 3 then
+            continue
+        let isString := startsWith(parts[0], prefix: "String")
+        if isString or parts[0] = "comment" then
+            let ends := split(parts[1], separator: "-")
+            let a := split(ends[0], separator: ":")
+            let b := split(ends[1], separator: ":")
+            add(var found, Piece(
+                comment: not isString,
+                line: parseInteger(a[0]).get(),
+                col: parseInteger(a[1]).get(),
+                endLine: parseInteger(b[0]).get(),
+                endCol: parseInteger(b[1]).get(),
+            ))
+    return found
+
+{ The old names in the comments and strings of a file: those of a comment that can only
+  mean a renamed name are added to `edits`, the others printed. }
+procedure mentions(var w: Work, file: Path, texts: List[List[Char]], pieces: List[Piece], var edits: List[Edit])
+    for p in pieces do
+        for n := p.line to p.endLine do
+            let cs := texts[n - 1]
+            let stop := if n = p.endLine then p.endCol - 1 else length(cs)
+            var i := if n = p.line then p.col - 1 else 0
+            while i < stop do
+                if not isWordChar(cs[i]) then
+                    i := i + 1
+                    continue
+                let start := i
+                while i < stop and isWordChar(cs[i]) do
+                    i := i + 1
+                let word := between(cs, start, stop: i)
+                if not (word in w.olds) then
+                    continue
+                if p.comment and get(w.distinctive, word) is Some(new) then
+                    add(var edits, Edit(line: n, start: start + 1, stop: i + 1, new: new))
+                    inc(var w.comments)
+                else if isDistinctive(word) or p.comment and (
+                    start > 0
+                    and cs[start - 1] = '`'
+                    or i < length(cs)
+                    and cs[i] = '`'
+                ) then
+                    writeln("{file}:{n}:{start + 1}: mentions: {word}")
+
+unsafe procedure renameIn(var w: Work, file: Path, dir: Path)
+    let text := readText(file)
+    var hasOld := false
+    for old in w.olds do
+        if find(text, part: old).isSome() then
+            hasOld := true
+            break
+    if not hasOld then
+        return
+    let index := getOr(Json.parse(said(w.compiler, "index", file, dir: dir)), JsonNull())
+    let texts := for line in split(text, separator: "\n") do collect(chars(line))
+    var rules: Map[Integer, Integer] := [:]
+    for s in items(field(index, "symbols")) do
+        if ruleOf(w, s) is Some(r) then
+            rules[numberOf(s, "id")] := r
+    var edits: List[Edit] := []
+    var seen: Set[Integer] := []
+    for r in items(field(index, "references")) do
+        if get(rules, numberOf(r, "symbol")) is Some(k) then
+            let line := numberOf(r, "line")
+            let start := numberOf(r, "col")
+            let place := line * 100_000 + start
+            if place in seen then
+                continue
+            add(var seen, place)
+            let rule := w.rules[k]
+            inc(var w.rules[k].places)
+            if rule.kind = Kind.ByHand then
+                writeln("{file}:{line}:{start}: by hand: {rule.unitName}.{rule.old}")
+                continue
+            let stop := numberOf(r, "endCol")
+            let there := between(texts[line - 1], start: start - 1, stop: stop - 1)
+            if there <> rule.old then
+                writeln("{file}:{line}:{start}: by hand: {rule.unitName}.{rule.old}, written '{there}'")
+                continue
+            add(var edits, Edit(line: line, start: start, stop: stop, new: rule.new))
+            inc(var w.changed)
+    mentions(var w, file, texts, piecesOf(said(w.compiler, "tokens", file, dir: dir)), var edits)
+    if length(edits) = 0 then
+        return
+    sort(var edits, less: order)
+    var out: List[String] := []
+    var e := 0
+    for n := 1 to length(texts) do
+        if n > 1 then
+            add(var out, "\n")
+        var i := 1
+        while i <= length(texts[n - 1]) do
+            if e < length(edits) and edits[e].line = n and edits[e].start = i then
+                add(var out, edits[e].new)
+                i := edits[e].stop
+                e := e + 1
+            else
+                add(var out, toString(texts[n - 1][i - 1]))
+                i := i + 1
+    add(var w.texts, Pair(first: file, second: join(out)))
+
+unsafe procedure writeText(file: Path, text: String)
+    case create(file, mode: $1A4) of
+        Ok(f):
+            let wrote := writeAll(f, text)
+            _ := close(f)
+            if wrote is Err(why) then
+                _ := fail("{file}: {why}")
+        Err(why):
+            _ := fail("{file}: {why}")
+
+{ Adds to `files` the `.pst` files at `at` and below. }
+unsafe procedure collectFiles(var files: List[Path], at: Path)
+    if not isDirectory(at) then
+        add(var files, at)
+        return
+    case listDirectory(at) of
+        Ok(found):
+            var names := found
+            sort(var names)
+            for n in names do
+                if startsWith(n, prefix: ".") then
+                    continue
+                let p := if toString(at) = "." then path(n) else resolve(at, rest: n)
+                let isLink := if fileInfo(p) is Ok(i) then i.kind = FileKind.SymbolicLink else true
+                if not isLink and (isDirectory(p) or endsWith(n, suffix: ".pst")) then
+                    collectFiles(var files, at: p)
+        Err(e):
+            _ := fail(e)
+
+unsafe procedure main()
+    let cli := Command(
+        name: "Rename",
+        about: "Applies a table of renamed names of std and lib to .pst files.",
+        options: [
+            option("pst", value: "OLD", help: "A compiler from before the renames"),
+            flag("check", help: "Write nothing"),
+            flag("own", help: "Rename the units of the current directory too"),
+        ],
+        arguments: [argument("table"), arguments("paths", help: "Files and directories")],
+    )
+    let parsed := parse(cli, args())
+    if parsed is Err(e) then
+        writelnError("Rename: {e}")
+        halt(2)
+    let given := parsed.get()
+    if given.help then
+        write(usage(cli, given.command))
+        return
+    let compiler := given.text("pst")
+    if compiler.isNone() then
+        writelnError("Rename: give a compiler from before the renames with --pst")
+        halt(2)
+    var w := Work(
+        rules: readRules(path(given.text("table").get())),
+        distinctive: [:],
+        olds: [],
+        compiler: path(compiler.get()),
+        check: given.flag("check"),
+        own: given.flag("own"),
+        changed: 0,
+        comments: 0,
+        texts: [],
+    )
+    var unclear: Set[String] := []
+    for r in w.rules do
+        add(var w.olds, r.old)
+        if r.kind <> Kind.ByHand and isDistinctive(r.old) then
+            if getOr(w.distinctive, r.old, default: r.new) <> r.new then
+                add(var unclear, r.old)
+            w.distinctive[r.old] := r.new
+    for name in unclear do
+        remove(var w.distinctive, name)
+    var files: List[Path] := []
+    for p in given.texts("paths") do
+        collectFiles(var files, at: path(p))
+    let dir := tempDirectory().get()
+    for f in files do
+        renameIn(var w, f, dir: dir)
+    _ := removeTree(dir)
+    if not w.check then
+        for t in w.texts do
+            writeText(t.first, text: t.second)
+    for r in w.rules do
+        if r.places > 0 then
+            writeln("{r.places} {r.unitName}.{r.old} -> {r.new}")
+    writeln("{w.changed} names and {w.comments} in comments, in {length(w.texts)} files")
+
+main()

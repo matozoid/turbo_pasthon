@@ -85,7 +85,7 @@ type
     { Some text, and how it looks. }
     Span = record
         text: String
-        look: Style
+        look: TerminalStyle
 
     { What a question shows: lines of spans, and the cursor's row and column in them. }
     Frame = record
@@ -119,7 +119,7 @@ const
     { Clears from the cursor to the end of the screen. }
     ClearBelow = "\u{1B}[J"
     { Columns and rows when the terminal doesn't say. }
-    DefaultSize = Size(columns: 80, rows: 24)
+    DefaultSize = TerminalSize(columns: 80, rows: 24)
 
 { Takes every answer. }
 function anything(text: String): Result[Done, String]
@@ -160,7 +160,7 @@ function wordStart(e: LineEdit): Integer
     return i
 
 { `e` after the editing key `k`; keys that don't edit leave it as it is. }
-function edited(e: LineEdit, k: Key): LineEdit
+function edited(e: LineEdit, k: TerminalKey): LineEdit
     let count := length(graphemes(e.text))
     case k of
         Character(c):
@@ -230,7 +230,7 @@ function filtered(c: Choices, filter: String): Choices
     c.shown := []
     let wanted := lowerCase(filter)
     for i := 0 to length(c.options) - 1 do
-        if find(lowerCase(c.options[i]), sub: wanted).isSome() then
+        if find(lowerCase(c.options[i]), part: wanted).isSome() then
             add(var c.shown, i)
     c.current := 0
     c.top := 0
@@ -366,7 +366,7 @@ function yesNo(line: String, default: Option[Boolean]): Result[Boolean, String]
 
 { -------------------------------------------------------------------- the frames }
 
-function span(text: String, look: Style := style()): Span
+function span(text: String, look: TerminalStyle := style()): Span
     return Span(text: text, look: look)
 
 { The spans that start each line of a question. }
@@ -412,7 +412,7 @@ function yesNoHint(default: Option[Boolean]): String
         None: "(y/n)"
 
 { What `p` shows while it asks, in a terminal of size `screen`. }
-function frame(p: ref Prompt, screen: Size): Frame
+function frame(p: ref Prompt, screen: TerminalSize): Frame
     if p.done then
         return finalFrame(p)
     let width := max(screen.columns - 1, 1)
@@ -474,7 +474,7 @@ function frame(p: ref Prompt, screen: Size): Frame
 
 { How many options a list shows at once: the screen less the question and the line
   that says where in the list it is. }
-function listHeight(screen: Size): Integer
+function listHeight(screen: TerminalSize): Integer
     return max(screen.rows - 2, 1)
 
 { The spans of `line` that fit in `width` columns, the last one cut, in their looks;
@@ -485,7 +485,7 @@ function rendered(line: List[Span], width: Integer, colored: Boolean): String
         let t := fit(s.text, max(width, 0))
         width := width - displayWidth(t)
         if t <> "" then
-            add(var parts, if colored then styled(t, s.look, stream: Stream.Error) else t)
+            add(var parts, if colored then styled(t, s.look, stream: TerminalStream.Error) else t)
     return join(parts)
 
 { The text of `f`'s lines without looks, for the tests. }
@@ -495,11 +495,11 @@ function plain(f: Frame, width: Integer): List[String]
 { ------------------------------------------------------------------ the terminal }
 
 { The size of the terminal on standard error. }
-function screenSize(): Size
-    return size(Stream.Error).getOr(DefaultSize)
+function screenSize(): TerminalSize
+    return size(TerminalStream.Error).getOr(DefaultSize)
 
 { Draws `f` over the frame drawn before. }
-procedure draw(p: ref Prompt, f: Frame, screen: Size)
+procedure draw(p: ref Prompt, f: Frame, screen: TerminalSize)
     let width := max(screen.columns - 1, 1)
     var out := [hideCursor()]
     if p.drawnRow > 0 then
@@ -518,7 +518,7 @@ procedure draw(p: ref Prompt, f: Frame, screen: Size)
         add(var out, cursorRight(f.column))
     if f.cursorShown then
         add(var out, showCursor())
-    writeErr(join(out))
+    writeError(join(out))
     p.drawnRow := f.row
 
 procedure redraw(p: ref Prompt)
@@ -533,11 +533,11 @@ procedure finish(p: ref Prompt)
     p.done := true
     if p.raw is Some(r) then
         draw(p, finalFrame(p), screenSize())
-        writeErr("\n{showCursor()}")
+        writeError("\n{showCursor()}")
         _ := leaveRawMode(r)
         p.raw := None
     else
-        writeErr("\n")
+        writeError("\n")
 
 procedure giveUp(p: ref Prompt)
     p.text := None
@@ -556,14 +556,14 @@ procedure offer(p: ref Prompt, answer: String)
             p.problem := e
 
 { Whether `k` brings a line's default into it to edit. }
-function fillsIn(k: Key): Boolean
+function fillsIn(k: TerminalKey): Boolean
     case k of
         Tab, ArrowRight, End: return true
         Control(letter): return letter = 'f' or letter = 'e'
         else: return false
 
 { What key `k` does to a line being asked. }
-procedure lineKey(p: ref Prompt, k: Key)
+procedure lineKey(p: ref Prompt, k: TerminalKey)
     let empty := p.line.text = ""
     case k of
         Enter:
@@ -588,7 +588,7 @@ procedure lineKey(p: ref Prompt, k: Key)
             p.problem := ""
 
 { What key `k` does to a list being asked. }
-procedure listKey(p: ref Prompt, k: Key)
+procedure listKey(p: ref Prompt, k: TerminalKey)
     let height := listHeight(screenSize())
     let several := p.kind = Kind.Several
     case k of
@@ -636,7 +636,7 @@ procedure listKey(p: ref Prompt, k: Key)
             pass
 
 { What key `k` does to a yes-or-no question. }
-procedure yesNoKey(p: ref Prompt, k: Key)
+procedure yesNoKey(p: ref Prompt, k: TerminalKey)
     case k of
         Character(c):
             case lowerCase(c) of
@@ -658,7 +658,7 @@ procedure yesNoKey(p: ref Prompt, k: Key)
         else:
             pass
 
-procedure key(p: ref Prompt, k: Key)
+procedure key(p: ref Prompt, k: TerminalKey)
     case p.kind of
         Line, Secret: lineKey(p, k)
         One, Several: listKey(p, k)
@@ -669,41 +669,41 @@ procedure key(p: ref Prompt, k: Key)
 { Asks `p`'s question on standard error, for an answer on a line. }
 procedure askLine(p: ref Prompt)
     if p.problem <> "" then
-        writeErr("{p.problem}\n")
+        writeError("{p.problem}\n")
     case p.kind of
         Line:
             if p.default <> "" then
-                writeErr("? {p.question} [{p.default}] ")
+                writeError("? {p.question} [{p.default}] ")
             else
-                writeErr("? {p.question} ")
+                writeError("? {p.question} ")
         Secret:
-            writeErr("? {p.question} ")
+            writeError("? {p.question} ")
         One, Several:
             let c := p.list
             if p.problem = "" then
                 for i := 0 to length(c.options) - 1 do
                     let why := if c.disabled.get(i) is Some(w) then " ({w})" else ""
-                    writeErr("  {i + 1}) {c.options[i]}{why}\n")
+                    writeError("  {i + 1}) {c.options[i]}{why}\n")
             let start := tickedIndexes(c)
             if p.kind = Kind.Several and length(start) > 0 then
-                writeErr("? {p.question} [{join(for i in start do c.options[i], separator: ", ")}] ")
+                writeError("? {p.question} [{join(for i in start do c.options[i], separator: ", ")}] ")
             else
-                writeErr("? {p.question} ")
+                writeError("? {p.question} ")
         YesNo:
-            writeErr("? {p.question} {yesNoHint(p.yesNoDefault)} ")
+            writeError("? {p.question} {yesNoHint(p.yesNoDefault)} ")
 
 { Takes the answer on `line` off a terminal, or asks again. }
 procedure answerLine(p: ref Prompt, line: String)
     if endsWith(line, suffix: "\r") then
         line := slice(line, 0, byteLength(line) - 1)
     if p.kind <> Kind.Secret then
-        writeErr(line)
+        writeError(line)
     case p.kind of
         Line, Secret:
             offer(p, if line = "" then p.default else line)
             if p.done then
                 return
-            writeErr("\n")
+            writeError("\n")
         One:
             case pickEnabled(p.list, line) of
                 Ok(i):
@@ -713,7 +713,7 @@ procedure answerLine(p: ref Prompt, line: String)
                     return
                 Err(e):
                     p.problem := e
-                    writeErr("\n")
+                    writeError("\n")
         Several:
             case pickTicked(p.list, line) of
                 Ok(xs):
@@ -723,7 +723,7 @@ procedure answerLine(p: ref Prompt, line: String)
                     return
                 Err(e):
                     p.problem := e
-                    writeErr("\n")
+                    writeError("\n")
         YesNo:
             case yesNo(line, default: p.yesNoDefault) of
                 Ok(y):
@@ -733,14 +733,14 @@ procedure answerLine(p: ref Prompt, line: String)
                     return
                 Err(e):
                     p.problem := e
-                    writeErr("\n")
+                    writeError("\n")
     askLine(p)
 
 { --------------------------------------------------------------- the questions }
 
 unsafe procedure destroy(var p: Prompt)
     if not p.done and p.raw is Some(r) then
-        writeErr("\n{showCursor()}")
+        writeError("\n{showCursor()}")
         _ := leaveRawMode(r)
 
 { A question of kind `kind`, asked: drawn on the terminal, or written for a line. }
@@ -770,7 +770,7 @@ function started(
         picked: None,
         yes: None,
     ))
-    if isTerminal(Stream.Input) and isTerminal(Stream.Error) and enterRawMode() is Ok(r) then
+    if isTerminal(TerminalStream.Input) and isTerminal(TerminalStream.Error) and enterRawMode() is Ok(r) then
         p.raw := Some(r)
         redraw(p)
     else
@@ -942,14 +942,14 @@ export function confirm(question: String, default: Option[Boolean] := None): Opt
 { ------------------------------------------------------------------------- tests }
 
 { The line after typing `keys` into `start`. }
-function typed(keys: List[Key], start: LineEdit := lineEdit("")): LineEdit
+function typed(keys: List[TerminalKey], start: LineEdit := lineEdit("")): LineEdit
     for k in keys do
         start := edited(start, k)
     return start
 
 { The keys of the characters of `s`. }
-function keysOf(s: String): List[Key]
-    var keys: List[Key] := []
+function keysOf(s: String): List[TerminalKey]
+    var keys: List[TerminalKey] := []
     for c in s do
         add(var keys, Character(c))
     return keys
@@ -1089,7 +1089,7 @@ test "answers on a line"
     assert yesNo("", default: None) = Err("answer y or n") and yesNo("maybe", default: Some(false)).isErr()
 
 test "a line's frame"
-    let screen := Size(columns: 20, rows: 10)
+    let screen := TerminalSize(columns: 20, rows: 10)
     let p := unasked(Kind.Line)
     p.default := "Bob"
     var f := frame(p, screen)
@@ -1116,13 +1116,13 @@ test "a check refuses an answer, which is kept to edit"
     lineKey(p, Character('7'))
     lineKey(p, Enter)
     assert not finished(p) and p.problem = "give an even number"
-    assert plain(frame(p, Size(columns: 40, rows: 10)), width: 39) = ["? Q 7", "give an even number"]
+    assert plain(frame(p, TerminalSize(columns: 40, rows: 10)), width: 39) = ["? Q 7", "give an even number"]
     lineKey(p, Backspace)
     assert p.problem = ""
     lineKey(p, Character('8'))
     lineKey(p, Enter)
     assert finished(p) and answer(p) = Some("8")
-    assert plain(frame(p, Size(columns: 40, rows: 10)), width: 39) = ["? Q 8"]
+    assert plain(frame(p, TerminalSize(columns: 40, rows: 10)), width: 39) = ["? Q 8"]
 
 test "an empty line takes the default, and Ctrl-D on it gives up"
     let p := unasked(Kind.Line)
@@ -1143,7 +1143,7 @@ test "an empty line takes the default, and Ctrl-D on it gives up"
 
 test "a long list's frame scrolls"
     let p := unasked(Kind.Several, options: numbers(10))
-    let screen := Size(columns: 30, rows: 6)
+    let screen := TerminalSize(columns: 30, rows: 6)
     var f := frame(p, screen)
     assert not f.cursorShown
     assert plain(f, width: 29) = [
@@ -1200,7 +1200,7 @@ test "choosing one, and giving up"
     assert finished(r) and choices(r).isNone()
 
 test "yes or no"
-    let screen := Size(columns: 30, rows: 6)
+    let screen := TerminalSize(columns: 30, rows: 6)
     let p := unasked(Kind.YesNo)
     assert plain(frame(p, screen), width: 29) = ["? Q (y/n) "] and frame(p, screen).column = 10
     yesNoKey(p, Enter)
@@ -1233,7 +1233,7 @@ test "options ticked at the start, and disabled ones keep their tick"
     assert tickedIndexes(toggledAll(filtered(c, "d"))) = [2]
 
 test "a disabled option's frame, and Enter on it"
-    let screen := Size(columns: 40, rows: 10)
+    let screen := TerminalSize(columns: 40, rows: 10)
     let p := unasked(
         Kind.Several,
         options: ["red", "green", "blue"],

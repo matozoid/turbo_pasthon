@@ -35,10 +35,10 @@ type
 procedure send(body: String)
     writeln(body)
 
-procedure respond(id: JValue, result: String)
+procedure respond(id: JsonValue, result: String)
     send("\{\"jsonrpc\":\"2.0\",\"id\":{toString(id)},\"result\":{result}}")
 
-procedure respondError(id: JValue, code: Integer, message: String)
+procedure respondError(id: JsonValue, code: Integer, message: String)
     send(
         "\{\"jsonrpc\":\"2.0\",\"id\":{toString(id)},\"error\":\{\"code\":{code},\"message\":{quote(message)}}}",
     )
@@ -77,12 +77,12 @@ function paged(text, cursor: String): Result[String, String]
                 start := -1
         if start < 0 then
             return Err("bad cursor '{cursor}'")
-    var members: List[Member] := []
+    var members: List[JsonMember] := []
     var more := false
     case parse(text) of
         Ok(j):
             case j of
-                JObject(o):
+                JsonObject(o):
                     members := o
                 else:
                     return Ok(text)
@@ -91,26 +91,26 @@ function paged(text, cursor: String): Result[String, String]
     if start = 0 then
         var long := false
         for m in members do
-            if m.value is JArray(a) then
+            if m.value is JsonArray(a) then
                 long := long or length(a) > PageSize
         if not long then
             return Ok(text)
-    var out: List[Member] := []
+    var out: List[JsonMember] := []
     for m in members do
         case m.value of
-            JArray(a):
-                var page: List[JValue] := []
+            JsonArray(a):
+                var page: List[JsonValue] := []
                 var i := start
                 while i < length(a) and i < start + PageSize do
                     add(var page, a[i])
                     i := i + 1
                 more := more or length(a) > start + PageSize
-                add(var out, Member(key: m.key, value: JArray(items: page)))
+                add(var out, JsonMember(key: m.key, value: JsonArray(items: page)))
             else:
                 add(var out, m)
     if more then
-        add(var out, Member(key: "nextCursor", value: JString(value: "{start + PageSize}")))
-    return Ok(toString(JObject(members: out)))
+        add(var out, JsonMember(key: "nextCursor", value: JsonString(value: "{start + PageSize}")))
+    return Ok(toString(JsonObject(members: out)))
 
 function property(name, kind, description: String): String
     return "{quote(name)}:\{\"type\":{quote(kind)},\"description\":{quote(description)}}"
@@ -350,7 +350,7 @@ function tools(): String
     return "\{\"tools\":[{join(list, separator: ",")}]}"
 
 { The paths given as `paths`, or the project root. }
-function pathsOf(arguments: JValue): List[String]
+function pathsOf(arguments: JsonValue): List[String]
     var paths: List[String] := []
     for p in items(field(arguments, key: "paths")) do
         if asString(p) is Some(text) then
@@ -370,7 +370,7 @@ function filesOf(
     var files: List[String] := []
     for path in paths do
         let p := Paths.path(path)
-        if not (isFile(p) or isDir(p)) then
+        if not (isFile(p) or isDirectory(p)) then
             return Err("can't read '{path}'")
         case if units then unitFiles(path, recursive: recursive) else pstFiles(path) of
             Ok(found):
@@ -381,7 +381,7 @@ function filesOf(
     return Ok(files)
 
 { The position the arguments name, as `pst query` takes it: `symbol`, or `file:line:col`. }
-function positionOf(arguments: JValue, key: String): Result[String, String]
+function positionOf(arguments: JsonValue, key: String): Result[String, String]
     if asString(field(arguments, key: key)) is Some(name) then
         return Ok(name)
     let file := asString(field(arguments, key: "file"))
@@ -468,7 +468,7 @@ function holds(s: Span, line, col: Integer): Boolean
     return not (line = s.endLine and col > s.endCol)
 
 { Applies fix `which` of the diagnostic with `code` at the position in `file`. }
-function applyFix(arguments: JValue, stdDir: Path): Result[String, String]
+function applyFix(arguments: JsonValue, stdDir: Path): Result[String, String]
     let file := asString(field(arguments, key: "file"))
     let line := asInteger(field(arguments, key: "line"))
     let col := asInteger(field(arguments, key: "col"))
@@ -512,7 +512,7 @@ function later(a, b: Edit): Boolean
 
 { Renames the symbol the arguments name to `newName`, and writes the files unless
   `dryRun`. }
-function renameSymbol(arguments: JValue, stdDir: Path): Result[String, String]
+function renameSymbol(arguments: JsonValue, stdDir: Path): Result[String, String]
     let newName := asString(field(arguments, key: "newName")).getOr("")
     let dryRun := asBoolean(field(arguments, key: "dryRun")).getOr(false)
     var file := ""
@@ -561,7 +561,7 @@ function renameSymbol(arguments: JValue, stdDir: Path): Result[String, String]
             return Err(e)
 
 { The strings in the array `j`. }
-function strings(j: JValue): List[String]
+function strings(j: JsonValue): List[String]
     var out: List[String] := []
     for x in items(j) do
         if asString(x) is Some(text) then
@@ -591,7 +591,7 @@ function panicOf(stderr: String): String
         if not startsWith(lines[i], prefix: "panic P") then
             continue
         let rest := slice(lines[i], byteLength("panic "), byteLength(lines[i]))
-        let colon := find(rest, sub: ": ").getOr(byteLength(rest))
+        let colon := find(rest, part: ": ").getOr(byteLength(rest))
         var members := "\"code\":{quote(slice(rest, 0, colon))}"
         if colon < byteLength(rest) then
             members := "{members},\"message\":{quote(slice(rest, colon + 2, byteLength(rest)))}"
@@ -608,19 +608,19 @@ function panicOf(stderr: String): String
     return ""
 
 { Builds `file` and runs it with `args` and `stdin`, ended after `timeoutMs`. }
-function runProgram(arguments: JValue): Result[String, String]
+function runProgram(arguments: JsonValue): Result[String, String]
     let file := asString(field(arguments, key: "file"))
     if file.isNone() then
         return Err("expected 'file'")
     let timeoutMs := asInteger(field(arguments, key: "timeoutMs")).getOr(10000)
     var tmp := Paths.path("")
-    case tempDir() of
+    case tempDirectory() of
         Ok(d):
             tmp := d
         Err(e):
             return Err(e)
-    let exe := resolved(tmp, rest: "program")
-    let log := resolved(tmp, rest: "build")
+    let exe := resolve(tmp, rest: "program")
+    let log := resolve(tmp, rest: "build")
     var result: Result[String, String] := Err("")
     case run(
         programPath(),
@@ -646,25 +646,25 @@ function runProgram(arguments: JValue): Result[String, String]
         Err(e):
             result := Err(e)
     for name in ["program", "build", "stdin", "stdout", "stderr"] do
-        _ := removeFile(resolved(tmp, rest: name))
-    _ := removeDir(tmp)
+        _ := removeFile(resolve(tmp, rest: name))
+    _ := removeDirectory(tmp)
     return result
 
 { Runs the built program `exe`: its exit code or signal, output and panic. }
 function runBuilt(
     exe: Path,
-    arguments: JValue,
+    arguments: JsonValue,
     tmp: Path,
     timeoutMs: Integer,
     built: String,
 ): Result[String, String]
     var input := Paths.path("/dev/null")
     if asString(field(arguments, key: "stdin")) is Some(text) then
-        input := resolved(tmp, rest: "stdin")
+        input := resolve(tmp, rest: "stdin")
         if writeText(input, text: text) is Err(e) then
             return Err(e)
-    let out := resolved(tmp, rest: "stdout")
-    let err := resolved(tmp, rest: "stderr")
+    let out := resolve(tmp, rest: "stdout")
+    let err := resolve(tmp, rest: "stderr")
     case run(
         exe,
         strings(field(arguments, key: "args")),
@@ -689,14 +689,14 @@ function runBuilt(
             return Err(e)
 
 { Runs the tests of `paths` whose names contain `filter`. }
-function runTests(arguments: JValue): Result[String, String]
+function runTests(arguments: JsonValue): Result[String, String]
     var tmp := Paths.path("")
-    case tempDir() of
+    case tempDirectory() of
         Ok(d):
             tmp := d
         Err(e):
             return Err(e)
-    let log := resolved(tmp, rest: "test")
+    let log := resolve(tmp, rest: "test")
     var tests: List[String] := []
     var diagnostics: List[String] := []
     var passed := 0
@@ -714,7 +714,7 @@ function runTests(arguments: JValue): Result[String, String]
                     Ok(_):
                         let lines := jsonLines(contents(log))
                         for line in lines.first do
-                            let j := parse(line).getOr(JNull())
+                            let j := parse(line).getOr(JsonNull())
                             if isNull(field(j, key: "test")) then
                                 add(var diagnostics, line)
                             else
@@ -730,7 +730,7 @@ function runTests(arguments: JValue): Result[String, String]
         Err(e):
             problem := e
     _ := removeFile(log)
-    _ := removeDir(tmp)
+    _ := removeDirectory(tmp)
     if problem <> "" then
         return Err(problem)
     let counts := "\"passed\":{passed},\"failed\":{failed}"
@@ -739,7 +739,7 @@ function runTests(arguments: JValue): Result[String, String]
     )
 
 { The answer of tool `name`, or an error for the agent. }
-function call(name: String, arguments: JValue, stdDir: Path): Result[String, String]
+function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, String]
     if name = "pst_check" or name = "pst_index" then
         case filesOf(pathsOf(arguments), units: name = "pst_index") of
             Ok(files):
@@ -773,7 +773,7 @@ function call(name: String, arguments: JValue, stdDir: Path): Result[String, Str
     if name = "pst_explain" then
         return queryExplain(asString(field(arguments, key: "code")).getOr(""))
     if name = "pst_guide" then
-        return readFile(toString(resolved(parent(stdDir), rest: "docs/writing-pasthon.md")))
+        return readFile(toString(resolve(parent(stdDir), rest: "docs/writing-pasthon.md")))
     if name = "pst_run" then
         return runProgram(arguments)
     if name = "pst_test" then
@@ -809,7 +809,7 @@ function call(name: String, arguments: JValue, stdDir: Path): Result[String, Str
             return Err(e)
 
 { The result of `tools/call`: the tool's JSON answer as text, or its error. }
-function callResult(params: JValue, stdDir: Path): String
+function callResult(params: JsonValue, stdDir: Path): String
     let name := asString(field(params, key: "name")).getOr("")
     let arguments := field(params, key: "arguments")
     var result := call(name, arguments: arguments, stdDir: stdDir)
@@ -834,15 +834,15 @@ unsafe function inputWithin(tenths: Integer): Boolean
 
 { Takes the root from the client's answer to `roots/list`: the first `file://` root that
   is a directory. Without one the root stays the current directory. }
-procedure takeRoots(result: JValue)
+procedure takeRoots(result: JsonValue)
     for root in items(field(result, key: "roots")) do
         if asString(field(root, key: "uri")) is Some(uri) then
             if startsWith(uri, prefix: "file://") then
-                if changeDir(Paths.path(pathOf(uri))) is Ok(_) then
+                if changeDirectory(Paths.path(pathOf(uri))) is Ok(_) then
                     return
 
 { Whether `m` is the client's answer to `roots/list`. }
-function isRootsAnswer(m: JValue): Boolean
+function isRootsAnswer(m: JsonValue): Boolean
     let method := asString(field(m, key: "method")).getOr("")
     return method = "" and asString(field(m, key: "id")).getOr("") = RootsId
 
@@ -865,7 +865,7 @@ procedure awaitRoots(var session: Session)
                 break  { the end of the input, or an error that the next read gives again }
     session.asked := false
 
-procedure handle(var session: Session, m: JValue, stdDir: Path)
+procedure handle(var session: Session, m: JsonValue, stdDir: Path)
     let method := asString(field(m, key: "method")).getOr("")
     let id := field(m, key: "id")
     let params := field(m, key: "params")
@@ -921,7 +921,7 @@ export procedure serveMcp(stdDir: Path, rooted: Boolean := true)
                 Ok(line):
                     next := line
                 Err(e):
-                    writelnErr(e)
+                    writelnError(e)
                     return
         case next of
             Some(line):
@@ -931,6 +931,6 @@ export procedure serveMcp(stdDir: Path, rooted: Boolean := true)
                     Ok(m):
                         handle(var session, m: m, stdDir: stdDir)
                     Err(e):
-                        respondError(JNull(), code: -32700, message: e)
+                        respondError(JsonNull(), code: -32700, message: e)
             None:
                 return

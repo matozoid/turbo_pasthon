@@ -1,7 +1,7 @@
 unit Xml
 
 { XML 1.0 with namespaces, in three layers: a pull reader that gives the document as a
-  sequence of events (`reader`, `next`), a tree built from them (`parse`, `Element`), and
+  sequence of events (`reader`, `next`), a tree built from them (`parse`, `XmlElement`), and
   a writer, for trees (`toText`) and as a stream (`XmlWriter`).
   The text is UTF-8. Only the five predefined entities and character references are
   read: a DTD is kept as text, and an entity it declares is an error where it is used,
@@ -31,7 +31,7 @@ type
 
     { Character data, with entities and character references replaced and line ends
       made `\n`. `cdata` if it was a `<![CDATA[ ]]>` section. }
-    export Text = record
+    export XmlText = record
         export value: String
         export cdata: Boolean := false
 
@@ -49,23 +49,23 @@ type
 
     export EndOfDocument = record
 
-    export XmlEvent = StartTag | EndTag | Text | Comment | Instruction | Doctype | EndOfDocument
+    export XmlEvent = StartTag | EndTag | XmlText | Comment | Instruction | Doctype | EndOfDocument
 
-    export Element = record
+    export XmlElement = record
         export name: QName
         { As written, `xmlns` declarations included. }
         export attributes: List[XmlAttribute]
-        export children: List[Node]
+        export children: List[XmlNode]
 
-    export Node = Element | Text | Comment | Instruction
+    export XmlNode = XmlElement | XmlText | Comment | Instruction
 
     { A document: its root element, the comments and instructions around it, and its
       document type declaration (empty if none). }
     export Document = record
         export doctype: String
-        export prolog: List[Node]
-        export root: Element
-        export epilog: List[Node]
+        export prolog: List[XmlNode]
+        export root: XmlElement
+        export epilog: List[XmlNode]
 
     { A writer that builds XML text as it goes, without a tree: `writeStart`, then its
       `writeAttribute`s, then its content, then `writeEnd`. }
@@ -306,7 +306,7 @@ function reference(var r: XmlReader): Result[String, String]
 
 { `s` with `\r\n` and `\r` made `\n`. }
 function lineEnds(s: String): String
-    if find(s, sub: "\r").isNone() then
+    if find(s, part: "\r").isNone() then
         return s
     return replace(replace(s, target: "\r\n", replacement: "\n"), target: "\r", replacement: "\n")
 
@@ -503,7 +503,7 @@ function endTag(var r: XmlReader): Result[XmlEvent, String]
 { The text from the position up to `close`, which the position moves past. It holds no
   control character other than tab and the line ends (XML 1.0 §2.2). }
 function upTo(var r: XmlReader, close: String, what: String): Result[String, String]
-    if find(r.text, sub: close, start: r.pos) is Some(end) then
+    if find(r.text, part: close, start: r.pos) is Some(end) then
         for k := r.pos to end - 1 do
             let b := byteAt(r.text, k)
             if b < $20 and b <> 9 and b <> 10 and b <> 13 then
@@ -518,7 +518,7 @@ function comment(var r: XmlReader): Result[XmlEvent, String]
     r.pos := r.pos + 4
     let at := r.pos
     let s := try upTo(var r, close: "-->", what: "a comment")
-    if find(s, sub: "--").isSome() or endsWith(s, suffix: "-") then
+    if find(s, part: "--").isSome() or endsWith(s, suffix: "-") then
         r.pos := at
         return Err(failure(r, "a comment can't hold '--'"))
     return Ok(Comment(value: lineEnds(s)))
@@ -689,7 +689,7 @@ export function next(var r: XmlReader): Result[XmlEvent, String]
             let at := r.pos
             let s := try textRun(var r)
             if length(r.open) > 0 then
-                return Ok(Text(value: s))
+                return Ok(XmlText(value: s))
             if not isSpaceOnly(s) then
                 r.pos := at
                 _ := skipSpace(var r)
@@ -709,7 +709,7 @@ export function next(var r: XmlReader): Result[XmlEvent, String]
                 return Err(failure(r, "a CDATA section outside the root element"))
             r.pos := r.pos + 9
             let s := try upTo(var r, close: "]]>", what: "a CDATA section")
-            return Ok(Text(value: lineEnds(s), cdata: true))
+            return Ok(XmlText(value: lineEnds(s), cdata: true))
         if looking(r, "<!DOCTYPE") then
             return doctype(var r)
         if looking(r, "<?") then
@@ -730,17 +730,17 @@ export function parse(s: String): Result[Document, String]
     var doc := Document(
         doctype: "",
         prolog: [],
-        root: Element(name: name(""), attributes: [], children: []),
+        root: XmlElement(name: name(""), attributes: [], children: []),
         epilog: [],
     )
-    var stack: List[Element] := []
+    var stack: List[XmlElement] := []
     while true do
         let e := try next(var r)
         case e of
             StartTag(t):
                 if length(stack) = MaxDepth then
                     return Err(failure(r, "elements nested more than {MaxDepth} deep"))
-                add(var stack, Element(name: t.name, attributes: t.attributes, children: []))
+                add(var stack, XmlElement(name: t.name, attributes: t.attributes, children: []))
             EndTag(_):
                 let n := length(stack)
                 let done := stack[n - 1]
@@ -749,7 +749,7 @@ export function parse(s: String): Result[Document, String]
                     doc.root := done
                 else
                     add(var stack[n - 2].children, done)
-            Text(t):
+            XmlText(t):
                 add(var stack[length(stack) - 1].children, t)
             Comment(c):
                 node(var doc, var stack, Comment(c))
@@ -763,7 +763,7 @@ export function parse(s: String): Result[Document, String]
 
 { Adds a comment or instruction where it stands: in the innermost open element, or
   before or after the root. }
-procedure node(var doc: Document, var stack: List[Element], n: Node)
+procedure node(var doc: Document, var stack: List[XmlElement], n: XmlNode)
     let depth := length(stack)
     if depth > 0 then
         add(var stack[depth - 1].children, n)
@@ -776,48 +776,48 @@ function matches(q: QName, local, uri: String): Boolean
     return q.local = local and (uri = "*" or q.uri = uri)
 
 { The child elements of `e`. }
-export function elements(e: Element): List[Element]
-    var out: List[Element] := []
+export function elements(e: XmlElement): List[XmlElement]
+    var out: List[XmlElement] := []
     for n in e.children do
-        if n is Element(c) then
+        if n is XmlElement(c) then
             add(var out, c)
     return out
 
 { The child elements of `e` named `local` in namespace `uri`; `"*"` is any namespace. }
-export function children(e: Element, local: String, uri: String := "*"): List[Element]
-    var out: List[Element] := []
+export function children(e: XmlElement, local: String, uri: String := "*"): List[XmlElement]
+    var out: List[XmlElement] := []
     for n in e.children do
-        if n is Element(c) and matches(c.name, local: local, uri: uri) then
+        if n is XmlElement(c) and matches(c.name, local: local, uri: uri) then
             add(var out, c)
     return out
 
 { The first child element of `e` named `local` in namespace `uri` (`"*"`: any). }
-export function child(e: Element, local: String, uri: String := "*"): Option[Element]
+export function child(e: XmlElement, local: String, uri: String := "*"): Option[XmlElement]
     for n in e.children do
-        if n is Element(c) and matches(c.name, local: local, uri: uri) then
+        if n is XmlElement(c) and matches(c.name, local: local, uri: uri) then
             return Some(c)
     return None
 
 { The value of the attribute `local` in namespace `uri`: an attribute without a prefix
   is in none, so `attribute(e, "id")` finds `id="..."`. }
-export function attribute(e: Element, local: String, uri: String := ""): Option[String]
+export function attribute(e: XmlElement, local: String, uri: String := ""): Option[String]
     for a in e.attributes do
         if a.name.local = local and a.name.uri = uri and qualified(a.name) <> "xmlns" then
             return Some(a.value)
     return None
 
 { The text of `e` and all the elements in it, in order. }
-export function textContent(e: Element): String
+export function textContent(e: XmlElement): String
     var parts: List[String] := []
     collectText(e, var parts)
     return join(parts)
 
-procedure collectText(e: Element, var parts: List[String])
+procedure collectText(e: XmlElement, var parts: List[String])
     for n in e.children do
         case n of
-            Text(t):
+            XmlText(t):
                 add(var parts, t.value)
-            Element(c):
+            XmlElement(c):
                 collectText(c, var parts)
             else:
                 pass
@@ -869,31 +869,31 @@ export function escapeAttribute(s: String): String
 function cdataText(s: String): String
     return "<![CDATA[{replace(s, target: "]]>", replacement: "]]]]><![CDATA[>")}]]>"
 
-function startText(e: Element): String
+function startText(e: XmlElement): String
     var parts: List[String] := ["<{qualified(e.name)}"]
     for a in e.attributes do
         add(var parts, " {qualified(a.name)}=\"{escapeAttribute(a.value)}\"")
     return join(parts)
 
 { Whether `e` holds elements and nothing but white space, so indenting changes no text. }
-function onlyElements(e: Element): Boolean
+function onlyElements(e: XmlElement): Boolean
     var any := false
     for n in e.children do
         case n of
-            Text(t):
+            XmlText(t):
                 if t.cdata or not isSpaceOnly(t.value) then
                     return false
-            Element(_):
+            XmlElement(_):
                 any := true
             else:
                 pass
     return any
 
-procedure nodeText(var parts: List[String], n: Node, indent: String, level: Integer)
+procedure nodeText(var parts: List[String], n: XmlNode, indent: String, level: Integer)
     case n of
-        Element(e):
+        XmlElement(e):
             write(var parts, e, indent: indent, level: level)
-        Text(t):
+        XmlText(t):
             if t.cdata then
                 add(var parts, cdataText(t.value))
             else
@@ -906,7 +906,7 @@ procedure nodeText(var parts: List[String], n: Node, indent: String, level: Inte
             else
                 add(var parts, "<?{i.target} {i.data}?>")
 
-procedure write(var parts: List[String], e: Element, indent: String, level: Integer)
+procedure write(var parts: List[String], e: XmlElement, indent: String, level: Integer)
     add(var parts, startText(e))
     if length(e.children) = 0 then
         add(var parts, "/>")
@@ -914,7 +914,7 @@ procedure write(var parts: List[String], e: Element, indent: String, level: Inte
     add(var parts, ">")
     if indent <> "" and onlyElements(e) then
         for n in e.children do
-            if n is Text(_) then
+            if n is XmlText(_) then
                 continue
             add(var parts, "\n{repeated(indent, count: level + 1)}")
             nodeText(var parts, n, indent: indent, level: level + 1)
@@ -926,7 +926,7 @@ procedure write(var parts: List[String], e: Element, indent: String, level: Inte
 
 { `e` as XML text. With an `indent`, an element that holds only elements (and white
   space) has each on a line of its own, indented; text is written as it is. }
-export function toString(e: Element, indent: String := ""): String
+export function toString(e: XmlElement, indent: String := ""): String
     var parts: List[String] := []
     write(var parts, e, indent: indent, level: 0)
     return join(parts)
@@ -980,7 +980,7 @@ export procedure writeCData(var w: XmlWriter, s: String)
     add(var w.parts, cdataText(s))
 
 export procedure writeComment(var w: XmlWriter, s: String)
-    assert find(s, sub: "--").isNone() and not endsWith(s, suffix: "-"), "writeComment: a comment can't hold '--' or end with '-'"
+    assert find(s, part: "--").isNone() and not endsWith(s, suffix: "-"), "writeComment: a comment can't hold '--' or end with '-'"
     closeTag(var w)
     add(var w.parts, "<!--{s}-->")
 
@@ -996,7 +996,7 @@ export procedure writeEnd(var w: XmlWriter)
         add(var w.parts, "</{name}>")
 
 { The text written, which must have every element ended. }
-export function written(w: XmlWriter): String
+export function text(w: XmlWriter): String
     assert length(w.open) = 0, "written: an element isn't ended"
     return join(w.parts)
 
@@ -1011,7 +1011,7 @@ function describe(e: XmlEvent): String
             return "{join(parts)}>"
         EndTag(t):
             return "</{qualified(t)}>"
-        Text(t):
+        XmlText(t):
             return if t.cdata then "cdata({t.value})" else "text({t.value})"
         Comment(c):
             return "comment({c})"
@@ -1139,6 +1139,6 @@ test "the stream writer"
     writeCData(var w, "x]]>y")
     writeComment(var w, " note ")
     writeEnd(var w)
-    let s := written(w)
+    let s := text(w)
     assert s = "<list kind=\"a&quot;b\"><item>1 &lt; 2</item><empty/><![CDATA[x]]]]><![CDATA[>y]]><!-- note --></list>"
     assert textContent(parse(s).get().root) = "1 < 2x]]>y"

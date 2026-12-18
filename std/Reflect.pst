@@ -11,15 +11,15 @@ unit Reflect
 
   A format implements `Decoder` on its reader and `Encoder` on its writer, both held as a
   `ref`; values go from the reader straight into records, without a tree in between.
-  `Value` is one more format (`toValue`, `fromValue`), for what is only known when the
+  `ReflectValue` is one more format (`toValue`, `ofValue`), for what is only known when the
   program runs: a call by name, a property editor. }
 
 uses Strings
 
 type
-    { A field's tag for one format: `jsonKey(f, "max_zoom")` is `Tag(format: "json", kind:
+    { A field's tag for one format: `jsonKey(f, "max_zoom")` is `ReflectTag(format: "json", kind:
       "key", value: "max_zoom")`. }
-    export Tag = record
+    export ReflectTag = record
         export format: String
         export kind: String
         export value: String := ""
@@ -47,7 +47,7 @@ type
         { What to do with a field no record field has: skip it, or fail. }
         function unknownField(this, key: String): Result[Integer, String]
         { The key the format has for field `name` with tags `tags`. }
-        function fieldKey(this, name: String, tags: List[Tag]): String
+        function fieldKey(this, name: String, tags: List[ReflectTag]): String
         { Whether a list field comes as one field per item (XML's repeated elements)
           instead of one field holding a list. }
         function repeatsLists(this): Boolean
@@ -64,7 +64,7 @@ type
         { Starts a record of type `name` (a map: ""). }
         procedure beginRecord(this, name: String)
         { Starts the field `name`, with tags `tags`; its value is written next. }
-        procedure beginField(this, name: String, tags: List[Tag])
+        procedure beginField(this, name: String, tags: List[ReflectTag])
         procedure endRecord(this)
         procedure beginList(this)
         procedure endList(this)
@@ -72,26 +72,26 @@ type
     { A value of any reflected type, for what is only known at run time. A record is its
       type's name and its fields in order; a map has no name. A union's variant is its
       name and its value. }
-    export Value = VNone | VBoolean | VInteger | VReal | VString | VList | VRecord | VVariant
-    export VNone = record
-    export VBoolean = wrapper
+    export ReflectValue = ReflectNone | ReflectBoolean | ReflectInteger | ReflectReal | ReflectString | ReflectList | ReflectRecord | ReflectVariant
+    export ReflectNone = record
+    export ReflectBoolean = wrapper
         export value: Boolean
-    export VInteger = wrapper
+    export ReflectInteger = wrapper
         export value: Integer
-    export VReal = wrapper
+    export ReflectReal = wrapper
         export value: Real
-    export VString = wrapper
+    export ReflectString = wrapper
         export value: String
-    export VList = wrapper
-        export items: List[Value]
-    export VRecord = record
+    export ReflectList = wrapper
+        export items: List[ReflectValue]
+    export ReflectRecord = record
         export name: String
-        export fields: List[Entry[String, Value]]
-    export VVariant = record
+        export fields: List[Entry[String, ReflectValue]]
+    export ReflectVariant = record
         export name: String
-        export value: Value
+        export value: ReflectValue
 
-    export Kind = (RecordKind, WrapperKind, UnionKind, EnumKind)
+    export ReflectKind = (Record, Wrapper, Union, Enum)
 
     { A reflected field: its name, its type as written, its doc comment, its tags, and its
       default as written ("" if none). }
@@ -99,7 +99,7 @@ type
         export name: String
         export typeName: String
         export doc: String
-        export tags: List[Tag]
+        export tags: List[ReflectTag]
         export default: String
 
     { A reflected type, from the declarations: its fields (records and wrappers), its
@@ -108,7 +108,7 @@ type
         export name: String
         export unitName: String
         export doc: String
-        export kind: Kind
+        export kind: ReflectKind
         export fields: List[FieldInfo]
         export variants: List[String]
         export members: List[String]
@@ -126,14 +126,14 @@ type
         export parameters: List[ParameterInfo]
         export result: String
 
-    { The reader of a `Value`: where it is in the containers it has entered. }
+    { The reader of a `ReflectValue`: where it is in the containers it has entered. }
     Frame = record
         keys: List[String]
-        values: List[Value]
+        values: List[ReflectValue]
         at: Integer
 
     export ValueDecoder = record
-        here: Option[Value]
+        here: Option[ReflectValue]
         frames: List[Frame]
         skipUnknown: Boolean
 
@@ -142,12 +142,12 @@ type
         name: String
         isList: Boolean
         key: String
-        fields: List[Entry[String, Value]]
-        items: List[Value]
+        fields: List[Entry[String, ReflectValue]]
+        items: List[ReflectValue]
 
     export ValueEncoder = record
         frames: List[Building]
-        result: Value
+        result: ReflectValue
 
 { Marks type `T` as reflected, in `reflection()`; does nothing when called. }
 export procedure reflect[T]()
@@ -225,14 +225,14 @@ export procedure encodeMap[E: Encoder, V](e: E, m: Map[String, V], item: procedu
     endRecord(e)
 
 { The key of a field for `format`: its `key` tag's, else its name. }
-export function keyFor(format: String, name: String, tags: List[Tag]): String
+export function keyFor(format: String, name: String, tags: List[ReflectTag]): String
     for t in tags do
         if t.format = format and (t.kind = "key" or t.kind = "name") then
             return t.value
     return name
 
 { Whether the field has the tag `kind` for `format`. }
-export function hasTag(tags: List[Tag], format, kind: String): Boolean
+export function hasTag(tags: List[ReflectTag], format, kind: String): Boolean
     for t in tags do
         if t.format = format and t.kind = kind then
             return true
@@ -240,16 +240,16 @@ export function hasTag(tags: List[Tag], format, kind: String): Boolean
 
 { --------------------------------------------------------------------------- values }
 
-{ `x` as a `Value`, through its encoder: `toValue(order, with: encodeOrder[ref
+{ `x` as a `ReflectValue`, through its encoder: `toValue(order, with: encodeOrder[ref
   ValueEncoder])`. }
-export function toValue[T](x: T, with: procedure(ref ValueEncoder, T)): Value
-    let e := new(ValueEncoder(frames: [], result: VNone))
+export function toValue[T](x: T, with: procedure(ref ValueEncoder, T)): ReflectValue
+    let e := new(ValueEncoder(frames: [], result: ReflectNone))
     with(e, x)
     return e.result
 
 { The `T` that `v` holds, through its decoder. }
-export function fromValue[T](
-    v: Value,
+export function ofValue[T](
+    v: ReflectValue,
     with: function(ref ValueDecoder): Result[T, String],
     skipUnknown: Boolean := false,
 ): Result[T, String]
@@ -257,48 +257,48 @@ export function fromValue[T](
     return with(d)
 
 { The field `name` of a record (or the entry of a map). }
-export function field(v: Value, name: String): Option[Value]
-    if v is VRecord(r) then
+export function field(v: ReflectValue, name: String): Option[ReflectValue]
+    if v is ReflectRecord(r) then
         for f in r.fields do
             if f.key = name then
                 return Some(f.value)
     return None
 
 { `v` with its field `name` set to `x` (added if it is missing). }
-export function withField(v: Value, name: String, x: Value): Result[Value, String]
-    if v is VRecord(r) then
+export function withField(v: ReflectValue, name: String, x: ReflectValue): Result[ReflectValue, String]
+    if v is ReflectRecord(r) then
         var fields := r.fields
         for k := 0 to length(fields) - 1 do
             if fields[k].key = name then
                 fields[k] := Entry(key: name, value: x)
-                return Ok(VRecord(name: r.name, fields: fields))
+                return Ok(ReflectRecord(name: r.name, fields: fields))
         add(var fields, Entry(key: name, value: x))
-        return Ok(VRecord(name: r.name, fields: fields))
+        return Ok(ReflectRecord(name: r.name, fields: fields))
     return Err("not a record")
 
-export function toString(v: Value): String
+export function toString(v: ReflectValue): String
     case v of
-        VNone:
+        ReflectNone:
             return "none"
-        VBoolean(b):
+        ReflectBoolean(b):
             return "{b}"
-        VInteger(i):
+        ReflectInteger(i):
             return "{i}"
-        VReal(r):
+        ReflectReal(r):
             return "{r}"
-        VString(s):
+        ReflectString(s):
             return "\"{s}\""
-        VList(items):
+        ReflectList(items):
             return "[{join(for x in items do toString(x), separator: ", ")}]"
-        VRecord(r):
+        ReflectRecord(r):
             let fields := join(for f in r.fields do "{f.key}: {toString(f.value)}", separator: ", ")
             return "{r.name}({fields})"
-        VVariant(x):
+        ReflectVariant(x):
             return "{x.name}({toString(x.value)})"
 
 { ------------------------------------------------------------------ the reader }
 
-function take(d: ref ValueDecoder): Result[Value, String]
+function take(d: ref ValueDecoder): Result[ReflectValue, String]
     case d.here of
         Some(v):
             d.here := None
@@ -306,59 +306,59 @@ function take(d: ref ValueDecoder): Result[Value, String]
         None:
             return Err("no value here")
 
-function kindOf(v: Value): String
+function kindOf(v: ReflectValue): String
     case v of
-        VNone:
+        ReflectNone:
             return "none"
-        VBoolean(_):
+        ReflectBoolean(_):
             return "a boolean"
-        VInteger(_):
+        ReflectInteger(_):
             return "an integer"
-        VReal(_):
+        ReflectReal(_):
             return "a real"
-        VString(_):
+        ReflectString(_):
             return "a string"
-        VList(_):
+        ReflectList(_):
             return "a list"
-        VRecord(_):
+        ReflectRecord(_):
             return "a record"
-        VVariant(_):
+        ReflectVariant(_):
             return "a variant"
 
 export function readString(d: ref ValueDecoder): Result[String, String]
     let v := try take(d)
-    if v is VString(s) then
+    if v is ReflectString(s) then
         return Ok(s)
     return Err("expected a string, found {kindOf(v)}")
 
 export function readInteger(d: ref ValueDecoder): Result[Integer, String]
     let v := try take(d)
-    if v is VInteger(i) then
+    if v is ReflectInteger(i) then
         return Ok(i)
     return Err("expected an integer, found {kindOf(v)}")
 
 export function readReal(d: ref ValueDecoder): Result[Real, String]
     let v := try take(d)
-    if v is VReal(r) then
+    if v is ReflectReal(r) then
         return Ok(r)
-    if v is VInteger(i) then
+    if v is ReflectInteger(i) then
         return Ok(Real(i))
     return Err("expected a real, found {kindOf(v)}")
 
 export function readBoolean(d: ref ValueDecoder): Result[Boolean, String]
     let v := try take(d)
-    if v is VBoolean(b) then
+    if v is ReflectBoolean(b) then
         return Ok(b)
     return Err("expected a boolean, found {kindOf(v)}")
 
 export function isNull(d: ref ValueDecoder): Boolean
     if d.here is Some(v) then
-        return v is VNone
+        return v is ReflectNone
     return false
 
 export function readNull(d: ref ValueDecoder): Result[Integer, String]
     let v := try take(d)
-    if v is VNone then
+    if v is ReflectNone then
         return Ok(0)
     return Err("expected none, found {kindOf(v)}")
 
@@ -366,15 +366,15 @@ export function readNull(d: ref ValueDecoder): Result[Integer, String]
 export function beginRecord(d: ref ValueDecoder, name: String): Result[Integer, String]
     let v := try take(d)
     case v of
-        VRecord(r):
+        ReflectRecord(r):
             var keys: List[String] := []
-            var values: List[Value] := []
+            var values: List[ReflectValue] := []
             for f in r.fields do
                 add(var keys, f.key)
                 add(var values, f.value)
             add(var d.frames, Frame(keys: keys, values: values, at: 0))
             return Ok(0)
-        VVariant(x):
+        ReflectVariant(x):
             add(var d.frames, Frame(keys: [x.name], values: [x.value], at: 0))
             return Ok(0)
         else:
@@ -394,7 +394,7 @@ export function nextField(d: ref ValueDecoder): Result[Option[String], String]
 
 export function beginList(d: ref ValueDecoder): Result[Integer, String]
     let v := try take(d)
-    if v is VList(items) then
+    if v is ReflectList(items) then
         add(var d.frames, Frame(keys: [], values: items, at: 0))
         return Ok(0)
     return Err("expected a list, found {kindOf(v)}")
@@ -420,7 +420,7 @@ export function unknownField(d: ref ValueDecoder, key: String): Result[Integer, 
         return skip(d)
     return Err("no field '{key}' in this record")
 
-export function fieldKey(d: ref ValueDecoder, name: String, tags: List[Tag]): String
+export function fieldKey(d: ref ValueDecoder, name: String, tags: List[ReflectTag]): String
     return name
 
 export function repeatsLists(d: ref ValueDecoder): Boolean
@@ -431,7 +431,7 @@ export function failure(d: ref ValueDecoder, message: String): String
 
 { ------------------------------------------------------------------ the writer }
 
-procedure put(e: ref ValueEncoder, v: Value)
+procedure put(e: ref ValueEncoder, v: ReflectValue)
     let n := length(e.frames) - 1
     if n < 0 then
         e.result := v
@@ -441,31 +441,31 @@ procedure put(e: ref ValueEncoder, v: Value)
         add(var e.frames[n].fields, Entry(key: e.frames[n].key, value: v))
 
 export procedure writeString(e: ref ValueEncoder, s: String)
-    put(e, VString(s))
+    put(e, ReflectString(s))
 
 export procedure writeInteger(e: ref ValueEncoder, i: Integer)
-    put(e, VInteger(i))
+    put(e, ReflectInteger(i))
 
 export procedure writeReal(e: ref ValueEncoder, r: Real)
-    put(e, VReal(r))
+    put(e, ReflectReal(r))
 
 export procedure writeBoolean(e: ref ValueEncoder, b: Boolean)
-    put(e, VBoolean(b))
+    put(e, ReflectBoolean(b))
 
 export procedure writeNull(e: ref ValueEncoder)
-    put(e, VNone)
+    put(e, ReflectNone)
 
 export procedure beginRecord(e: ref ValueEncoder, name: String)
     add(var e.frames, Building(name: name, isList: false, key: "", fields: [], items: []))
 
-export procedure beginField(e: ref ValueEncoder, name: String, tags: List[Tag])
+export procedure beginField(e: ref ValueEncoder, name: String, tags: List[ReflectTag])
     e.frames[length(e.frames) - 1].key := name
 
-{ A record of a union's type (`variant` its name) with one field becomes a `VVariant`. }
+{ A record of a union's type (`variant` its name) with one field becomes a `ReflectVariant`. }
 export procedure endRecord(e: ref ValueEncoder)
     let b := e.frames[length(e.frames) - 1]
     removeLast(var e.frames)
-    put(e, VRecord(name: b.name, fields: b.fields))
+    put(e, ReflectRecord(name: b.name, fields: b.fields))
 
 export procedure beginList(e: ref ValueEncoder)
     add(var e.frames, Building(name: "", isList: true, key: "", fields: [], items: []))
@@ -473,12 +473,12 @@ export procedure beginList(e: ref ValueEncoder)
 export procedure endList(e: ref ValueEncoder)
     let b := e.frames[length(e.frames) - 1]
     removeLast(var e.frames)
-    put(e, VList(b.items))
+    put(e, ReflectList(b.items))
 
 test "values through codecs"
     let v := toValue(["a", "b"], with: (e, xs) => encodeList(e, xs, item: (w, s) => writeString(w, s)))
     assert toString(v) = "[\"a\", \"b\"]"
-    let back := fromValue(v, with: (d) => decodeList(d, item: (x) => readString(x)))
+    let back := ofValue(v, with: (d) => decodeList(d, item: (x) => readString(x)))
     assert back = Ok(["a", "b"])
     let opts: Map[String, Option[Integer]] := ["x": Some(1), "y": None]
     let m := toValue(opts, with: (e, m) => encodeMap(
@@ -487,21 +487,21 @@ test "values through codecs"
         item: (w, o) => encodeOption(w, o, item: (w2, i) => writeInteger(w2, i)),
     ))
     assert toString(m) = "(x: 1, y: none)"
-    let decoded := fromValue(m, with: (d) => decodeMap(d, item: (x) => decodeOption(x, item: (y) => readInteger(y))))
+    let decoded := ofValue(m, with: (d) => decodeMap(d, item: (x) => decodeOption(x, item: (y) => readInteger(y))))
     assert decoded = Ok(opts)
-    assert fromValue(VString("s"), with: (d) => readInteger(d)) = Err("expected an integer, found a string")
-    var fields: List[Entry[String, Value]] := []
-    let one: Value := VInteger(1)
+    assert ofValue(ReflectString("s"), with: (d) => readInteger(d)) = Err("expected an integer, found a string")
+    var fields: List[Entry[String, ReflectValue]] := []
+    let one: ReflectValue := ReflectInteger(1)
     add(var fields, Entry(key: "a", value: one))
-    let r := VRecord(name: "P", fields: fields)
-    assert field(r, "a") = Some(VInteger(1)) and field(r, "b") = None
-    assert toString(withField(r, "b", x: VBoolean(true)).get()) = "P(a: 1, b: true)"
-    assert keyFor("json", name: "maxZoom", tags: [Tag(
+    let r := ReflectRecord(name: "P", fields: fields)
+    assert field(r, "a") = Some(ReflectInteger(1)) and field(r, "b") = None
+    assert toString(withField(r, "b", x: ReflectBoolean(true)).get()) = "P(a: 1, b: true)"
+    assert keyFor("json", name: "maxZoom", tags: [ReflectTag(
         format: "json",
         kind: "key",
         value: "max_zoom",
     )]) = "max_zoom"
-    assert keyFor("xml", name: "maxZoom", tags: [Tag(
+    assert keyFor("xml", name: "maxZoom", tags: [ReflectTag(
         format: "json",
         kind: "key",
         value: "max_zoom",

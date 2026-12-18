@@ -1,7 +1,7 @@
 unit PasthonSource
 
 { For programs that write Pasthon source, such as tools/Reflect and the generators of
-  tables: the parts of a generated file (`literal`, `wrapped` and `textBlock` for entries
+  tables: the parts of a generated file (`literal`, `wrap` and `textBlock` for entries
   wrapped to a width, `docComment`, `generatedHeader`), names (`isKeyword`,
   `isIdentifier`, `lowerCamel`, `upperCamel`), writing a file through `pst fmt` or only
   checking that it is up to date (`writeSource`), and what a unit declares, read from
@@ -154,13 +154,13 @@ function escaped(c: Char): String
         else:
             let n := Integer(c)
             if n < $20 or (n >= $7F and n <= $9F) or n = $2028 or n = $2029 then
-                return "\\u\{{hexText(n)}}"
+                return "\\u\{{toHex(n)}}"
             return toString(c)
 
 { `entries` as lines indented by `indent` spaces, with a space between two entries on a
   line and as many on a line as fit in `width` columns; an entry wider than that has a
   line of its own. The lines are joined with `\n`, without one at the end. }
-export function wrapped(entries: List[String], indent: Integer, width: Integer): String
+export function wrap(entries: List[String], indent: Integer, width: Integer): String
     let margin := repeated(" ", count: indent)
     var out: List[String] := []
     var line := ""
@@ -174,11 +174,11 @@ export function wrapped(entries: List[String], indent: Integer, width: Integer):
     return join(out, separator: "\n")
 
 { A text block (SPEC §2.8) of `entries`, from its opening `"""` to its closing one, the
-  entries `wrapped` at `indent` and the closing `"""` there too: `export Names = ` and
+  entries wrapped (`wrap`) at `indent` and the closing `"""` there too: `export Names = ` and
   this declares the constant. Each entry is escaped as in a string literal; an entry
   with a space in it can't be told from two. }
 export function textBlock(entries: List[String], indent: Integer, width: Integer): String
-    let lines := wrapped(for e in entries do escapedText(e), indent: indent, width: width)
+    let lines := wrap(for e in entries do escapedText(e), indent: indent, width: width)
     return "\"\"\"\n{lines}\n{repeated(" ", count: indent)}\"\"\""
 
 function escapedText(s: String): String
@@ -354,7 +354,7 @@ export function commaSeparated(s: String): List[String]
 { The type written `text`, such as `Map[String, List[Integer]]`. }
 export function parseTypeName(text: String): TypeName
     let t := trim(text)
-    if find(t, sub: "[") is Some(at) and endsWith(t, suffix: "]") then
+    if find(t, part: "[") is Some(at) and endsWith(t, suffix: "]") then
         let inner := slice(t, at + 1, byteLength(t) - 1)
         return TypeName(name: slice(t, 0, at), args: for a in commaSeparated(inner) do parseTypeName(a))
     return TypeName(name: t, args: [])
@@ -373,8 +373,8 @@ export function compilerPath(): Path
     if env("PST") is Some(p) and p <> "" then
         return path(p)
     for dir in split(getOr(env("PATH"), default: ""), separator: ":") do
-        if dir <> "" and isFile(resolved(path(dir), rest: "pst")) then
-            return resolved(path(dir), rest: "pst")
+        if dir <> "" and isFile(resolve(path(dir), rest: "pst")) then
+            return resolve(path(dir), rest: "pst")
     return path("pst")
 
 { A generator's options from its arguments `arguments`: `--check` and `--pst PATH`
@@ -417,8 +417,8 @@ unsafe function runIn(
     prepare: function(Path): Result[Done, String],
     collect: function(Path): Result[String, String],
 ): Result[String, String]
-    let dir := try tempDir()
-    let said := resolved(dir, rest: "said.txt")
+    let dir := try tempDirectory()
+    let said := resolve(dir, rest: "said.txt")
     var result: Result[String, String] := Err("")
     case prepare(dir) of
         Ok(_):
@@ -440,19 +440,19 @@ unsafe function runIn(
 
 { `text`, a whole file, as `pst fmt` formats it, run as `compiler`. A first line
   `generated` stays out of the formatter's way, which would leave the file alone. }
-export unsafe function formatted(text: String, compiler: Path): Result[String, String]
+export unsafe function format(text: String, compiler: Path): Result[String, String]
     let mark := "generated\n"
     let isGenerated := startsWith(text, prefix: mark)
     let body := if isGenerated then slice(text, byteLength(mark), byteLength(text)) else text
     let ran := try runIn(
         compiler,
-        arguments: (dir) => ["fmt", toString(resolved(dir, rest: "Source.pst"))],
-        prepare: (dir) => writeText(resolved(dir, rest: "Source.pst"), text: body),
-        collect: (dir) => readText(resolved(dir, rest: "Source.pst")),
+        arguments: (dir) => ["fmt", toString(resolve(dir, rest: "Source.pst"))],
+        prepare: (dir) => writeText(resolve(dir, rest: "Source.pst"), text: body),
+        collect: (dir) => readText(resolve(dir, rest: "Source.pst")),
     )
     return Ok(if isGenerated then "{mark}{ran}" else ran)
 
-{ Writes `text`, formatted by `compiler` (`formatted`), to `file` where the file holds
+{ Writes `text`, formatted by `compiler` (`format`), to `file` where the file holds
   something else; with `check`, writes nothing. Whether the file held something else (or
   wasn't there): with `check`, whether it is out of date. }
 export unsafe function writeSource(
@@ -461,7 +461,7 @@ export unsafe function writeSource(
     compiler: Path,
     check: Boolean := false,
 ): Result[Boolean, String]
-    let code := try formatted(text, compiler: compiler)
+    let code := try format(text, compiler: compiler)
     var old: Option[String] := None
     if isFile(file) then
         old := Some(try readText(file))
@@ -473,13 +473,13 @@ export unsafe function writeSource(
 
 { ------------------------------------------------------------ pst index }
 
-function textOf(j: JValue, key: String): String
+function textOf(j: JsonValue, key: String): String
     return getOr(asString(field(j, key)), "")
 
-function flagOf(j: JValue, key: String): Boolean
+function flagOf(j: JsonValue, key: String): Boolean
     return getOr(asBoolean(field(j, key)), false)
 
-function directivesOf(symbol: JValue): List[DirectiveUse]
+function directivesOf(symbol: JsonValue): List[DirectiveUse]
     var out: List[DirectiveUse] := []
     for d in items(field(symbol, "directives")) do
         add(var out, DirectiveUse(
@@ -491,7 +491,7 @@ function directivesOf(symbol: JValue): List[DirectiveUse]
     return out
 
 { The routine of a symbol whose kind is `function` or `procedure`. }
-function routineOf(symbol: JValue, line: Integer): RoutineDeclaration
+function routineOf(symbol: JsonValue, line: Integer): RoutineDeclaration
     return RoutineDeclaration(
         name: textOf(symbol, "name"),
         doc: textOf(symbol, "doc"),
@@ -514,9 +514,9 @@ function routineOf(symbol: JValue, line: Integer): RoutineDeclaration
     )
 
 { The enum member of a symbol whose kind is `enum member`. }
-function memberOf(symbol: JValue): MemberDeclaration
+function memberOf(symbol: JsonValue): MemberDeclaration
     var values: Map[String, String] := [:]
-    if field(symbol, "values") is JObject(members) then
+    if field(symbol, "values") is JsonObject(members) then
         for m in members do
             values[m.key] := getOr(asString(m.value), "")
     return MemberDeclaration(
@@ -527,7 +527,7 @@ function memberOf(symbol: JValue): MemberDeclaration
     )
 
 { The type of a symbol whose kind is `type` or `trait`, without its fields and members. }
-function typeOf(symbol: JValue, line: Integer): TypeDeclaration
+function typeOf(symbol: JsonValue, line: Integer): TypeDeclaration
     let kind := case textOf(symbol, "typeKind") of
         "record": TypeKind.Record
         "wrapper": TypeKind.Wrapper
@@ -550,12 +550,12 @@ function typeOf(symbol: JValue, line: Integer): TypeDeclaration
     )
 
 { What `file` declares, from `index`, the JSON of `pst index` on it. }
-export unsafe function declarationsOf(index: JValue, file: Path): UnitDeclarations
+export unsafe function declarationsOf(index: JsonValue, file: Path): UnitDeclarations
     var found := UnitDeclarations(name: stem(file), file: file, doc: "", types: [], routines: [])
-    let wanted := normalized(resolved(currentDir(), rest: file))
+    let wanted := normalize(resolve(currentDirectory(), rest: file))
     for s in items(field(index, "symbols")) do
         let location := field(s, "location")
-        if normalized(resolved(currentDir(), rest: path(textOf(location, "file")))) <> wanted then
+        if normalize(resolve(currentDirectory(), rest: path(textOf(location, "file")))) <> wanted then
             continue
         let kind := textOf(s, "kind")
         let name := textOf(s, "name")
@@ -592,7 +592,7 @@ export unsafe function readDeclarations(file: Path, compiler: Path): Result[Unit
         compiler,
         arguments: (dir) => ["index", toString(file)],
         prepare: (dir) => Ok(Done),
-        collect: (dir) => readText(resolved(dir, rest: "said.txt")),
+        collect: (dir) => readText(resolve(dir, rest: "said.txt")),
     )
     return Ok(declarationsOf(try Json.parse(ran), file: file))
 
@@ -613,14 +613,14 @@ function trickyTexts(): List[String]
     return [all, "", "\"\"\"", "\\\{\\}", "\u{2028}\u{2029}\u{FEFF}\u{10FFFF}", "trailing  "]
 
 test "a literal reads back as its text, through the compiler"
-    let dir := tempDir().get()
+    let dir := tempDirectory().get()
     let texts := trickyTexts()
     var source := "program Back\n\nuses IO, Strings\n\n"
     for t in texts do
         source := "{source}for b in bytes({literal(t)}) do\n    write(\"\{b} \")\nwriteln(\"\")\n"
-    assert writeText(resolved(dir, rest: "Back.pst"), text: source).isOk()
-    let said := resolved(dir, rest: "said.txt")
-    let status := run(compilerPath(), ["run", toString(resolved(dir, rest: "Back.pst"))], output: Some(said)).get()
+    assert writeText(resolve(dir, rest: "Back.pst"), text: source).isOk()
+    let said := resolve(dir, rest: "said.txt")
+    let status := run(compilerPath(), ["run", toString(resolve(dir, rest: "Back.pst"))], output: Some(said)).get()
     let got := readText(said).get()
     assert status = 0, got
     var expected := ""
@@ -632,9 +632,9 @@ test "a literal reads back as its text, through the compiler"
     assert removeTree(dir).isOk()
 
 test "entries wrap to the width"
-    assert wrapped(["aa", "bb", "cc", "dd"], indent: 2, width: 10) = "  aa bb cc\n  dd"
-    assert wrapped(["toolongforit", "a"], indent: 2, width: 6) = "  toolongforit\n  a"
-    assert wrapped([], indent: 4, width: 10) = ""
+    assert wrap(["aa", "bb", "cc", "dd"], indent: 2, width: 10) = "  aa bb cc\n  dd"
+    assert wrap(["toolongforit", "a"], indent: 2, width: 6) = "  toolongforit\n  a"
+    assert wrap([], indent: 4, width: 10) = ""
     assert textBlock(["a\{", "b"], indent: 4, width: 20) = "\"\"\"\n    a\\\{ b\n    \"\"\""
 
 test "doc comments wrap their paragraphs"
@@ -660,8 +660,8 @@ test "type names"
     assert toString(parseTypeName(" Integer ")) = "Integer"
 
 test "a file is written formatted, or only checked"
-    let dir := tempDir().get()
-    let file := resolved(dir, rest: "Made.pst")
+    let dir := tempDirectory().get()
+    let file := resolve(dir, rest: "Made.pst")
     let text := "generated\nunit Made\n\nexport function  one( ):Integer\n    return 1\n"
     assert writeSource(file, text: text, compiler: compilerPath(), check: true).get()
     assert not isFile(file)
@@ -672,8 +672,8 @@ test "a file is written formatted, or only checked"
     assert removeTree(dir).isOk()
 
 test "an enum's fields and its members' values, from pst index"
-    let dir := tempDir().get()
-    let file := resolved(dir, rest: "Codes.pst")
+    let dir := tempDirectory().get()
+    let file := resolve(dir, rest: "Codes.pst")
     let source := """
         unit Codes
 
@@ -699,8 +699,8 @@ test "an enum's fields and its members' values, from pst index"
     assert removeTree(dir).isOk()
 
 test "what a unit declares, from pst index"
-    let dir := tempDir().get()
-    let file := resolved(dir, rest: "Shop.pst")
+    let dir := tempDirectory().get()
+    let file := resolve(dir, rest: "Shop.pst")
     let source := """
         unit Shop
 

@@ -7,7 +7,7 @@ unit LibArchive
   permissions and contents.
   Writing makes zip, tar, tar.gz, tar.bz2, tar.xz or 7z, into a file (`createArchive`)
   or into memory (`createArchiveBytes`), from files given as names and bytes:
-  `addFile`, `addDir`, then `close`. `writeArchive` and `readArchive` do it all in one
+  `addFile`, `addDirectory`, then `close`. `writeArchive` and `readArchive` do it all in one
   call. A `ArchiveReader` and a `ArchiveWriter` are resource records (SPEC §11.1): what libarchive
   holds for them is freed when the last reference goes. }
 
@@ -81,7 +81,7 @@ type
     { The archives that can be written. }
     export ArchiveFormat = (Zip, Tar, TarGz, TarBz2, TarXz, SevenZip)
 
-    export ArchiveEntryKind = (File, Directory, Symlink, Other)
+    export ArchiveEntryKind = (RegularFile, Directory, SymbolicLink, Other)
 
     { An entry of an archive. `path` uses `/`, as in the archive; `mtime` is in seconds
       since 1970 (UTC); `mode` the permission bits (as `$1A4` for octal 644); `link`
@@ -146,7 +146,7 @@ function failure(a: Pointer): String
     let msg := archiveErrorString(a)
     if isNull(msg) then
         return "libarchive failed"
-    return fromCString(msg)
+    return ofCString(msg)
 
 { `data` in memory from `malloc`, for C to read; at least one byte, so never null. }
 unsafe function buffer(data: List[Byte]): Ptr[Byte]
@@ -216,7 +216,7 @@ unsafe function readData(r: ref ArchiveReader, path: String): Result[List[Byte],
 function textOf(s: CString): String
     if isNull(s) then
         return ""
-    return fromCString(s)
+    return ofCString(s)
 
 { Makes the C library's character type locale "C.UTF-8", in which libarchive can
   convert names of every format to and from UTF-8. The result is the locale it was,
@@ -235,9 +235,9 @@ unsafe procedure restoreLocale(saved: CString)
   and `wchar_t`s. }
 function nameOf(utf8, bytes: CString, wide: Ptr[UInt32]): String
     if not isNull(utf8) then
-        return fromCString(utf8)
+        return ofCString(utf8)
     if not isNull(bytes) then
-        return fromCString(bytes)
+        return ofCString(bytes)
     return fromWide(wide)
 
 { The next entry of the archive with its contents, or `None` after the last one. After
@@ -261,12 +261,12 @@ export unsafe function nextEntry(r: ref ArchiveReader): Result[Option[ArchiveEnt
         wide: archiveEntryPathnameW(r.entry),
     )
     let kind := case Integer(archiveEntryFiletype(r.entry)) and TypeMask of
-        RegularFile: ArchiveEntryKind.File
+        RegularFile: ArchiveEntryKind.RegularFile
         DirectoryType: ArchiveEntryKind.Directory
-        SymlinkType: ArchiveEntryKind.Symlink
+        SymlinkType: ArchiveEntryKind.SymbolicLink
         else: ArchiveEntryKind.Other
     var data: List[Byte] := []
-    if kind = ArchiveEntryKind.File then
+    if kind = ArchiveEntryKind.RegularFile then
         case readData(r, path) of
             Ok(d):
                 data := d
@@ -274,7 +274,7 @@ export unsafe function nextEntry(r: ref ArchiveReader): Result[Option[ArchiveEnt
                 r.finished := true
                 return Err(e)
     var size := Integer(archiveEntrySize(r.entry))
-    if kind = ArchiveEntryKind.File then
+    if kind = ArchiveEntryKind.RegularFile then
         size := length(data)
     return Ok(Some(ArchiveEntry(
         path: path,
@@ -381,7 +381,7 @@ unsafe function collectBytes(a, client, buf: Pointer, size: CSize): CLong
     deref(s) := sink
     return CLong(size)
 
-{ A writer of an archive in `format` into memory; `written` gives its bytes after
+{ A writer of an archive in `format` into memory; `bytes` gives its bytes after
   `close`. }
 export unsafe function createArchiveBytes(format: ArchiveFormat): ref ArchiveWriter
     let w := newWriter(format)
@@ -455,7 +455,7 @@ export unsafe function addFile(
     return Ok(0)
 
 { Adds the directory `path`; `mode` and `mtime` as for `addFile`. }
-export function addDir(
+export function addDirectory(
     w: ref ArchiveWriter,
     path: String,
     mode: Integer := $1ED,
@@ -491,7 +491,7 @@ export function close(w: ref ArchiveWriter): Result[Integer, String]
     return Ok(0)
 
 { The bytes of an archive written into memory, once it is closed. }
-export unsafe function written(w: ref ArchiveWriter): List[Byte]
+export unsafe function bytes(w: ref ArchiveWriter): List[Byte]
     assert w.closed and not isNull(w.sink), "written: the archive isn't closed, or not in memory"
     let sink := deref(w.sink)
     var out: List[Byte] := []
@@ -519,7 +519,7 @@ export function archiveBytes(
     for name, data in files do
         _ := try addFile(w, name, data)
     _ := try close(w)
-    return Ok(written(w))
+    return Ok(bytes(w))
 
 { The bytes of a text, for the tests. }
 function textBytes(s: String): List[Byte]
@@ -530,12 +530,12 @@ function textBytes(s: String): List[Byte]
 
 { Writes an archive with a directory, two files and a link, and reads it back. }
 function roundTrip(format: ArchiveFormat, dir: Path, name: String): Boolean
-    let path := resolved(dir, name)
+    let path := resolve(dir, name)
     var big: List[Byte] := []
     for i := 0 to 199999 do
         add(var big, Byte(i mod 251))
     let w := createArchive(path, format).get()
-    _ := addDir(w, "docs", mtime: Some(1700000000)).get()
+    _ := addDirectory(w, "docs", mtime: Some(1700000000)).get()
     _ := addFile(w, "docs/readme.txt", textBytes("read me\n"), mtime: Some(1700000000)).get()
     _ := addFile(w, "data.bin", big, mode: $1ED, mtime: Some(1700000000)).get()
     _ := addFile(w, "empty", []).get()
@@ -551,38 +551,38 @@ function roundTrip(format: ArchiveFormat, dir: Path, name: String): Boolean
     let d := getOr(all, "docs/", default: getOr(all, "docs", default: list[0]))
     assert d.kind = ArchiveEntryKind.Directory and d.mtime = 1700000000
     let readme := all["docs/readme.txt"]
-    assert readme.kind = ArchiveEntryKind.File
+    assert readme.kind = ArchiveEntryKind.RegularFile
     assert readme.data = textBytes("read me\n") and readme.size = 8 and readme.mtime = 1700000000
     assert all["data.bin"].data = big and all["data.bin"].size = 200000
-    assert all["empty"].data = [] and all["empty"].kind = ArchiveEntryKind.File
+    assert all["empty"].data = [] and all["empty"].kind = ArchiveEntryKind.RegularFile
     if format <> ArchiveFormat.SevenZip then
-        assert all["link"].kind = ArchiveEntryKind.Symlink and all["link"].link = "docs/readme.txt"
+        assert all["link"].kind = ArchiveEntryKind.SymbolicLink and all["link"].link = "docs/readme.txt"
     if format <> ArchiveFormat.SevenZip and format <> ArchiveFormat.Zip then
         assert all["data.bin"].mode = $1ED and readme.mode = $1A4
     assert readArchive(path, maxSize: Some(1000)).isErr()
     return true
 
 test "a zip file is written and read back"
-    let dir := tempDir().get()
+    let dir := tempDirectory().get()
     assert roundTrip(ArchiveFormat.Zip, dir, "a.zip")
-    _ := removeFile(resolved(dir, "a.zip"))
-    _ := removeDir(dir)
+    _ := removeFile(resolve(dir, "a.zip"))
+    _ := removeDirectory(dir)
 
 test "a tar.gz file is written and read back"
-    let dir := tempDir().get()
+    let dir := tempDirectory().get()
     assert roundTrip(ArchiveFormat.TarGz, dir, "a.tar.gz")
-    _ := removeFile(resolved(dir, "a.tar.gz"))
-    _ := removeDir(dir)
+    _ := removeFile(resolve(dir, "a.tar.gz"))
+    _ := removeDirectory(dir)
 
 test "tar, tar.bz2, tar.xz and 7z files are written and read back"
-    let dir := tempDir().get()
+    let dir := tempDirectory().get()
     assert roundTrip(ArchiveFormat.Tar, dir, "a.tar")
     assert roundTrip(ArchiveFormat.TarBz2, dir, "a.tar.bz2")
     assert roundTrip(ArchiveFormat.TarXz, dir, "a.tar.xz")
     assert roundTrip(ArchiveFormat.SevenZip, dir, "a.7z")
     for name in ["a.tar", "a.tar.bz2", "a.tar.xz", "a.7z"] do
-        _ := removeFile(resolved(dir, name))
-    _ := removeDir(dir)
+        _ := removeFile(resolve(dir, name))
+    _ := removeDirectory(dir)
 
 test "archives are written into memory and read from it"
     let files := ["héllo.txt": textBytes("hi"), "sub/two.txt": textBytes("second")]
@@ -596,14 +596,14 @@ test "archives are written into memory and read from it"
     assert zip[0] = 80 and zip[1] = 75
 
 test "writeArchive writes the files of a map"
-    let dir := tempDir().get()
-    let path := resolved(dir, "m.zip")
+    let dir := tempDirectory().get()
+    let path := resolve(dir, "m.zip")
     assert writeArchive(path, ArchiveFormat.Zip, ["a": textBytes("1"), "b": textBytes("2")]) = Ok(0)
     let r := openArchive(path).get()
     assert (for e in entries(r) do e.path) = Ok(["a", "b"])
     assert nextEntry(r) = Ok(None)
     _ := removeFile(path)
-    _ := removeDir(dir)
+    _ := removeDirectory(dir)
 
 function totalSize(archive: List[Byte]): Result[Integer, String]
     var total := 0
@@ -614,21 +614,21 @@ function totalSize(archive: List[Byte]): Result[Integer, String]
 test "what isn't an archive is an error"
     assert openArchive(path("/nonexistent/x.zip")).isErr()
     assert readArchiveBytes(textBytes("this is not an archive at all")).isErr()
-    let dir := tempDir().get()
-    assert createArchive(resolved(dir, "none/x.zip"), ArchiveFormat.Zip).isErr()
+    let dir := tempDirectory().get()
+    assert createArchive(resolve(dir, "none/x.zip"), ArchiveFormat.Zip).isErr()
     let bytes := archiveBytes(ArchiveFormat.TarGz, ["f": textBytes("data")]).get()
     var cut: List[Byte] := []
     for i := 0 to length(bytes) div 2 do
         add(var cut, bytes[i])
     assert readArchiveBytes(cut).isErr() and totalSize(cut).isErr()
     assert totalSize(bytes) = Ok(4)
-    let junk := resolved(dir, "junk.zip")
+    let junk := resolve(dir, "junk.zip")
     let f := create(junk).get()
     _ := writeAll(f, text: "PK\u{3}\u{4} this is not really a zip file").get()
     _ := close(f)
     assert readArchive(junk).isErr()
     _ := removeFile(junk)
-    _ := removeDir(dir)
+    _ := removeDirectory(dir)
 
 test "a writer that isn't closed is freed when dropped"
     let w := createArchiveBytes(ArchiveFormat.Zip)

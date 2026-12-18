@@ -455,7 +455,7 @@ unsafe function writeTo(f: ref File, p: Ptr[Byte], n: Integer): Result[Integer, 
 export unsafe function readAll(f: ref File): Result[String, String]
     var n := 0
     let buf := try readHandle(f.handle, n: var n)
-    let text := fromCBytes(cast[Pointer](buf), n)
+    let text := ofCBytes(cast[Pointer](buf), n)
     free(cast[Pointer](buf))
     return Ok(text)
 
@@ -463,7 +463,7 @@ export unsafe function readAll(f: ref File): Result[String, String]
 export unsafe function readAllBytes(f: ref File): Result[List[Byte], String]
     var n := 0
     let buf := try readHandle(f.handle, n: var n)
-    let bytes := bytesFromC(cast[Pointer](buf), n)
+    let bytes := toCBytes(cast[Pointer](buf), n)
     free(cast[Pointer](buf))
     return Ok(bytes)
 
@@ -529,13 +529,13 @@ export function write(f: ref File, data: List[Byte]): Result[Done, String]
     return Ok(Done)
 
 { The current working directory (`GetCurrentDirectoryW`). }
-export unsafe function currentDir(): Path
+export unsafe function currentDirectory(): Path
     let size := getCurrentDirectoryW(0, buf: cast[Ptr[UInt16]](0))
     if size = 0 then
         return path(".")
     let buf := cast[Ptr[UInt16]](malloc(CSize(2 * size)))
     let n := getCurrentDirectoryW(size, buf: buf)
-    let dir := fromWide(buf, count: Integer(n))
+    let dir := ofWide(buf, count: Integer(n))
     free(cast[Pointer](buf))
     return path(dir)
 
@@ -563,7 +563,7 @@ export unsafe function realPath(path: Path): Result[Path, String]
         buf := cast[Ptr[UInt16]](realloc(cast[Pointer](buf), CSize(2 * size)))
         n := Integer(getFinalPathNameByHandleW(cast[Pointer](h), buf, size: CUInt(size), flags: 0))
     let message := if n = 0 then lastError() else ""
-    let real := fromWide(buf, count: n)
+    let real := ofWide(buf, count: n)
     free(cast[Pointer](buf))
     _ := closeHandle(cast[Pointer](h))
     if n = 0 then
@@ -620,7 +620,7 @@ unsafe function entryOf(path: Path, follow: Boolean): Result[Entry, String]
   disk, such as `NUL` or a pipe, is `Other`, of size 0, modified at 1970-01-01.
   Windows has no permission bits: they are made from the read-only attribute, `$124`
   (octal 444) for a read-only file and `$1A4` (octal 644, `create`'s) for another. A
-  directory's are `$1ED` (octal 755, `makeDir`'s): Windows doesn't honor the attribute on
+  directory's are `$1ED` (octal 755, `makeDirectory`'s): Windows doesn't honor the attribute on
   directories. }
 export unsafe function fileInfo(path: Path): Result[FileInfo, String]
     let e := try entryOf(path, follow: false)
@@ -635,7 +635,7 @@ export unsafe function fileInfo(path: Path): Result[FileInfo, String]
     return Ok(FileInfo(
         kind: kind,
         size: if kind = FileKind.SymbolicLink then 0 else e.size,
-        modified: ofEpochSecond(e.written div 10_000_000 - SecondsTo1970, nanos: e.written mod 10_000_000 * 100),
+        modified: ofEpochSecond(e.written div 10_000_000 - SecondsTo1970, nanoseconds: e.written mod 10_000_000 * 100),
         permissions: permissions,
     ))
 
@@ -646,17 +646,17 @@ export function isFile(path: Path): Boolean
     return false
 
 { Whether `path` names a directory (following symbolic links). }
-export function isDir(path: Path): Boolean
+export function isDirectory(path: Path): Boolean
     if entryOf(path, follow: true) is Ok(e) then
         return e.attributes >= 0 and (e.attributes and AttributeDirectory) <> 0
     return false
 
 { The names of the entries of directory `path`, without `.` and `..`, in no particular
   order (`FindFirstFileW`). }
-export unsafe function listDir(path: Path): Result[List[String], String]
+export unsafe function listDirectory(path: Path): Result[List[String], String]
     let data := malloc(CSize(FindDataSize))
     defer free(data)
-    let w := toWide(toString(resolved(path, rest: "*")))
+    let w := toWide(toString(resolve(path, rest: "*")))
     let find := findFirstFileW(w, data: data)
     release(w)
     var names: List[String] := []
@@ -665,7 +665,7 @@ export unsafe function listDir(path: Path): Result[List[String], String]
             return Ok(names)
         return Err("{path}: {lastError()}")
     while true do
-        let name := fromWide(cast[Ptr[UInt16]](cast[Ptr[Byte]](data) + FindDataName))
+        let name := ofWide(cast[Ptr[UInt16]](cast[Ptr[Byte]](data) + FindDataName))
         if name <> "." and name <> ".." then
             add(var names, name)
         if findNextFileW(find, data: data) = 0 then
@@ -676,11 +676,11 @@ export unsafe function listDir(path: Path): Result[List[String], String]
 { Creates a new directory under the user's directory for temporary files
   (`GetTempPathW`: `TMP`, `TEMP` or the profile's) and returns its path. Windows makes
   that directory readable only by the user, and a new directory gets its access. }
-export unsafe function tempDir(): Result[Path, String]
+export unsafe function tempDirectory(): Result[Path, String]
     let size := getTempPathW(0, buf: cast[Ptr[UInt16]](0))
     let wbuf := cast[Ptr[UInt16]](malloc(CSize(2 * (size + 1))))
     let n := getTempPathW(size + 1, buf: wbuf)
-    let base := path(fromWide(wbuf, count: Integer(n)))
+    let base := path(ofWide(wbuf, count: Integer(n)))
     free(cast[Pointer](wbuf))
     if n = 0 then
         return Err("no directory for temporary files: {lastError()}")
@@ -694,7 +694,7 @@ export unsafe function tempDir(): Result[Path, String]
         for i := 0 to 5 do
             let at := Integer(deref(random + i)) mod 62
             name := "{name}{slice(letters, at, at + 1)}"
-        let dir := resolved(base, rest: name)
+        let dir := resolve(base, rest: name)
         let w := toWide(toString(dir))
         let made := createDirectoryW(w, security: null())
         release(w)
@@ -705,7 +705,7 @@ export unsafe function tempDir(): Result[Path, String]
     return Err("{base}: no free name for a directory")
 
 { Makes `path` the current directory. }
-export unsafe function changeDir(path: Path): Result[Integer, String]
+export unsafe function changeDirectory(path: Path): Result[Integer, String]
     let w := toWide(toString(path))
     let r := setCurrentDirectoryW(w)
     release(w)
@@ -751,7 +751,7 @@ export unsafe function removeFile(path: Path): Result[Integer, String]
     return Err("{path}: {errorMessage(code)}")
 
 { Creates the directory `path`. Windows has no permission bits: `mode` is unused. }
-export unsafe function makeDir(path: Path, mode: Integer := $1ED): Result[Integer, String]
+export unsafe function makeDirectory(path: Path, mode: Integer := $1ED): Result[Integer, String]
     let w := toWide(toString(path))
     let r := createDirectoryW(w, security: null())
     release(w)
@@ -760,19 +760,19 @@ export unsafe function makeDir(path: Path, mode: Integer := $1ED): Result[Intege
     return Ok(0)
 
 { Creates the directory `path` and every missing directory above it. One that exists
-  already is fine. `mode` is unused, as in `makeDir`. }
-export unsafe function makeDirs(path: Path, mode: Integer := $1ED): Result[Done, String]
-    if isDir(path) then
+  already is fine. `mode` is unused, as in `makeDirectory`. }
+export unsafe function makeDirectories(path: Path, mode: Integer := $1ED): Result[Done, String]
+    if isDirectory(path) then
         return Ok(Done)
     let up := parent(path)
     if up <> path and toString(up) <> "." then
-        try makeDirs(up, mode: mode)
+        try makeDirectories(up, mode: mode)
     let w := toWide(toString(path))
     let r := createDirectoryW(w, security: null())
     release(w)
     if r = 0 then
         let code := getLastError()
-        if Integer(code) <> ErrorAlreadyExists or not isDir(path) then
+        if Integer(code) <> ErrorAlreadyExists or not isDirectory(path) then
             return Err("{path}: {errorMessage(code)}")
     return Ok(Done)
 
@@ -827,15 +827,15 @@ export unsafe function copyFile(path: Path, newPath: Path): Result[Done, String]
 export unsafe function removeTree(path: Path): Result[Done, String]
     let info := try fileInfo(path)
     if info.kind = FileKind.Directory then
-        for name in try listDir(path) do
-            _ := try removeTree(resolved(path, rest: name))
-        _ := try removeDir(path)
+        for name in try listDirectory(path) do
+            _ := try removeTree(resolve(path, rest: name))
+        _ := try removeDirectory(path)
     else
         _ := try removeFile(path)
     return Ok(Done)
 
 { Deletes the empty directory at `path`. }
-export unsafe function removeDir(path: Path): Result[Integer, String]
+export unsafe function removeDirectory(path: Path): Result[Integer, String]
     let w := toWide(toString(path))
     let r := removeDirectoryW(w)
     release(w)

@@ -1,6 +1,6 @@
 unit Json
 
-{ JSON (RFC 8259): parse text into a `JValue`, write one back, and read its parts.
+{ JSON (RFC 8259): parse text into a `JsonValue`, write one back, and read its parts.
   A number keeps its text, since `Real` has no code generation yet; `asInteger` reads it. }
 
 uses Strings, C
@@ -11,30 +11,30 @@ unsafe function byteAt(s: String, i: Integer): Integer
     return Integer(deref(cast[Ptr[Byte]](toCString(s)) + i))
 
 type
-    export JNull = record
+    export JsonNull = record
 
-    export JBoolean = wrapper
+    export JsonBoolean = wrapper
         export value: Boolean
 
     { A number, as written: `-12`, `3.5e2`. }
-    export JNumber = wrapper
+    export JsonNumber = wrapper
         export text: String
 
-    export JString = wrapper
+    export JsonString = wrapper
         export value: String
 
-    export JArray = wrapper
-        export items: List[JValue]
+    export JsonArray = wrapper
+        export items: List[JsonValue]
 
-    export Member = record
+    export JsonMember = record
         export key: String
-        export value: JValue
+        export value: JsonValue
 
     { An object's members, in their order. A key may appear more than once. }
-    export JObject = wrapper
-        export members: List[Member]
+    export JsonObject = wrapper
+        export members: List[JsonMember]
 
-    export JValue = JNull | JBoolean | JNumber | JString | JArray | JObject
+    export JsonValue = JsonNull | JsonBoolean | JsonNumber | JsonString | JsonArray | JsonObject
 
     { The parser's state: the text's characters and the position in them. }
     { Reads the UTF-8 bytes of `text`: every byte that JSON gives a meaning is ASCII, so
@@ -55,55 +55,55 @@ const
 
 { ----------------------------------------------------------------------- reading }
 
-{ The value of the member `key` of an object, or `JNull` if `j` isn't an object or has no
+{ The value of the member `key` of an object, or `JsonNull` if `j` isn't an object or has no
   such member. With a key that appears more than once, the last one counts. }
-export function field(j: JValue, key: String): JValue
-    var result: JValue := JNull()
-    if j is JObject(o) then
+export function field(j: JsonValue, key: String): JsonValue
+    var result: JsonValue := JsonNull()
+    if j is JsonObject(o) then
         for m in o do
             if m.key = key then
                 result := m.value
     return result
 
 { Whether `j` is `null` (or a missing member, through `field`). }
-export function isNull(j: JValue): Boolean
+export function isNull(j: JsonValue): Boolean
     case j of
-        JNull(_):
+        JsonNull(_):
             return true
         else:
             return false
 
 { The string, or `None` if `j` isn't one. }
-export function asString(j: JValue): Option[String]
+export function asString(j: JsonValue): Option[String]
     case j of
-        JString(s):
+        JsonString(s):
             return Some(s)
         else:
             return None
 
 { The Boolean, or `None` if `j` isn't one. }
-export function asBoolean(j: JValue): Option[Boolean]
+export function asBoolean(j: JsonValue): Option[Boolean]
     case j of
-        JBoolean(b):
+        JsonBoolean(b):
             return Some(b)
         else:
             return None
 
 { `x` as a JSON number, written as `{x}` writes it: `1.0`, `2.5`, `1.0e+21`, which reads
   back as `x`. JSON has no NaN or infinity: `x` must be finite. To write what JavaScript's
-  `JSON.stringify` writes, make `JNumber(text: EcmaScriptNumbers.numberToString(x))`. }
-export function number(x: Real): JValue
+  `JSON.stringify` writes, make `JsonNumber(text: EcmaScriptNumbers.numberToString(x))`. }
+export function number(x: Real): JsonValue
     assert x = x and x - x = 0.0, "{x} is no JSON number"
-    return JNumber(text: "{x}")
+    return JsonNumber(text: "{x}")
 
 { `n` as a JSON number. }
-export function number(n: Integer): JValue
-    return JNumber(text: "{n}")
+export function number(n: Integer): JsonValue
+    return JsonNumber(text: "{n}")
 
 { The integer, or `None` if `j` isn't a number without fraction or exponent that fits. }
-export function asInteger(j: JValue): Option[Integer]
+export function asInteger(j: JsonValue): Option[Integer]
     case j of
-        JNumber(n):
+        JsonNumber(n):
             case parseInteger(n) of
                 Ok(i):
                     return Some(i)
@@ -113,9 +113,9 @@ export function asInteger(j: JValue): Option[Integer]
             return None
 
 { The items of an array; empty if `j` isn't one. }
-export function items(j: JValue): List[JValue]
+export function items(j: JsonValue): List[JsonValue]
     case j of
-        JArray(a):
+        JsonArray(a):
             return a
         else:
             return []
@@ -165,22 +165,22 @@ procedure quoteInto(var parts: List[String], s: String)
 
 { `j` as JSON text on one line, without spaces. Its pieces go into one list, joined once,
   so each character is copied once whatever its depth (#159). }
-export function toString(j: JValue): String
+export function toString(j: JsonValue): String
     var parts: List[String] := []
     write(var parts, j)
     return join(parts)
 
-procedure write(var parts: List[String], j: JValue)
+procedure write(var parts: List[String], j: JsonValue)
     case j of
-        JNull(_):
+        JsonNull(_):
             add(var parts, "null")
-        JBoolean(b):
+        JsonBoolean(b):
             add(var parts, if b then "true" else "false")
-        JNumber(n):
+        JsonNumber(n):
             add(var parts, n)
-        JString(s):
+        JsonString(s):
             quoteInto(var parts, s)
-        JArray(a):
+        JsonArray(a):
             add(var parts, "[")
             var first := true
             for item in a do
@@ -189,7 +189,7 @@ procedure write(var parts: List[String], j: JValue)
                 first := false
                 write(var parts, item)
             add(var parts, "]")
-        JObject(o):
+        JsonObject(o):
             add(var parts, "\{")
             var first := true
             for m in o do
@@ -244,14 +244,14 @@ function hexValue(b: Integer): Integer
     return -1
 
 { Reads `word` (`true`, `false` or `null`). }
-function literal(var r: Reader, word: String): Result[JValue, String]
+function literal(var r: Reader, word: String): Result[JsonValue, String]
     for c in word do
         if peek(r) <> Integer(c) then
             return Err(failure(r, "expected '{word}'"))
         r.pos := r.pos + 1
     if word = "null" then
-        return Ok(JNull())
-    return Ok(JBoolean(value: word = "true"))
+        return Ok(JsonNull())
+    return Ok(JsonBoolean(value: word = "true"))
 
 { Reads one or more digits; false if there is none. }
 unsafe function digits(var r: Reader): Boolean
@@ -264,7 +264,7 @@ unsafe function digits(var r: Reader): Boolean
     r.pos := i
     return true
 
-function number(var r: Reader): Result[JValue, String]
+function number(var r: Reader): Result[JsonValue, String]
     let start := r.pos
     if peek(r) = Integer('-') then
         r.pos := r.pos + 1
@@ -282,7 +282,7 @@ function number(var r: Reader): Result[JValue, String]
             r.pos := r.pos + 1
         if not digits(var r) then
             return Err(failure(r, "expected a digit"))
-    return Ok(JNumber(text: slice(r.text, start, r.pos)))
+    return Ok(JsonNumber(text: slice(r.text, start, r.pos)))
 
 { Reads the four hex digits of a `\u` escape. }
 function hex4(var r: Reader): Result[Integer, String]
@@ -361,31 +361,31 @@ unsafe function text(var r: Reader): Result[String, String]
         return Ok(parts[0])
     return Ok(join(parts))
 
-function array(var r: Reader): Result[JValue, String]
+function array(var r: Reader): Result[JsonValue, String]
     r.pos := r.pos + 1
-    var result: List[JValue] := []
+    var result: List[JsonValue] := []
     skipSpace(var r)
     if peek(r) = Integer(']') then
         r.pos := r.pos + 1
-        return Ok(JArray(items: result))
+        return Ok(JsonArray(items: result))
     while true do
         add(var result, try value(var r))
         skipSpace(var r)
         if peek(r) = Integer(']') then
             r.pos := r.pos + 1
-            return Ok(JArray(items: result))
+            return Ok(JsonArray(items: result))
         if peek(r) <> Integer(',') then
             return Err(failure(r, "expected ',' or ']'"))
         r.pos := r.pos + 1
-    return Ok(JNull())
+    return Ok(JsonNull())
 
-function object(var r: Reader): Result[JValue, String]
+function object(var r: Reader): Result[JsonValue, String]
     r.pos := r.pos + 1
-    var members: List[Member] := []
+    var members: List[JsonMember] := []
     skipSpace(var r)
     if peek(r) = Integer('}') then
         r.pos := r.pos + 1
-        return Ok(JObject(members: members))
+        return Ok(JsonObject(members: members))
     while true do
         skipSpace(var r)
         if peek(r) <> Integer('"') then
@@ -395,17 +395,17 @@ function object(var r: Reader): Result[JValue, String]
         if peek(r) <> Integer(':') then
             return Err(failure(r, "expected ':'"))
         r.pos := r.pos + 1
-        add(var members, Member(key: key, value: try value(var r)))
+        add(var members, JsonMember(key: key, value: try value(var r)))
         skipSpace(var r)
         if peek(r) = Integer('}') then
             r.pos := r.pos + 1
-            return Ok(JObject(members: members))
+            return Ok(JsonObject(members: members))
         if peek(r) <> Integer(',') then
             return Err(failure(r, "expected ',' or '}'"))
         r.pos := r.pos + 1
-    return Ok(JNull())
+    return Ok(JsonNull())
 
-function value(var r: Reader): Result[JValue, String]
+function value(var r: Reader): Result[JsonValue, String]
     skipSpace(var r)
     let c := peek(r)
     if c = Integer('\{') or c = Integer('[') then
@@ -416,7 +416,7 @@ function value(var r: Reader): Result[JValue, String]
         r.depth := r.depth - 1
         return Ok(j)
     if c = Integer('"') then
-        return Ok(JString(value: try text(var r)))
+        return Ok(JsonString(value: try text(var r)))
     if c = Integer('t') then
         return literal(var r, word: "true")
     if c = Integer('f') then
@@ -430,7 +430,7 @@ function value(var r: Reader): Result[JValue, String]
 { The value in `s`, which must hold one JSON value and nothing else but white space, with
   arrays and objects nested at most `MaxDepth` deep. The error says what was wrong and
   at which byte offset. }
-export function parse(s: String): Result[JValue, String]
+export function parse(s: String): Result[JsonValue, String]
     var r := Reader(text: s, size: byteLength(s), pos: 0, depth: 0)
     let j := try value(var r)
     skipSpace(var r)
@@ -474,12 +474,12 @@ test "reading parts"
     assert length(items(field(j, key: "xs"))) = 2
     assert isNull(field(j, key: "missing"))
     assert asInteger(field(j, key: "name")).isNone()
-    assert asInteger(JNumber(text: "1.5")).isNone()
+    assert asInteger(JsonNumber(text: "1.5")).isNone()
 
 test "numbers from reals and integers"
     assert toString(number(2.0)) = "2.0" and toString(number(-0.5)) = "-0.5"
     assert toString(number(1.0e21)) = "1.0e+21" and toString(number(42)) = "42"
-    assert parse(toString(number(0.1))) = Ok(JNumber(text: "0.1"))
+    assert parse(toString(number(0.1))) = Ok(JsonNumber(text: "0.1"))
 
 test "nesting is limited"
     let deep := "{repeated("[", count: 512)}{repeated("]", count: 512)}"

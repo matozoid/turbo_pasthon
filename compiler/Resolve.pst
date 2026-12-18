@@ -279,7 +279,7 @@ function readSource(file: String): Result[String, String]
                         Some(i):
                             return Err("invalid UTF-8 byte 0x{hexByte(b[i])}")
                         None:
-                            return Ok(fromBytes(b))
+                            return Ok(ofBytes(b))
                 Err(e):
                     return Err(e)
         Err(e):
@@ -348,13 +348,13 @@ function lastDot(stem: String): Option[Integer]
 function unitFile(c: ref Checker, dir: Path, name: String): Result[String, String]
     let base := if toString(dir) = "." then path("") else dir
     for candidate in ["{name}.{c.target}.pst", "{name}.pst"] do
-        let file := resolved(base, rest: candidate)
+        let file := resolve(base, rest: candidate)
         if absolute(file) in c.overlay or isFile(file) then
             return Ok(toString(file))
     var others: List[String] := []
     for t in Targets do
         let other := "{name}.{t}.pst"
-        let file := resolved(base, rest: other)
+        let file := resolve(base, rest: other)
         if t <> c.target and (absolute(file) in c.overlay or isFile(file)) then
             add(var others, other)
     if length(others) > 0 then
@@ -363,7 +363,7 @@ function unitFile(c: ref Checker, dir: Path, name: String): Result[String, Strin
 
 { The absolute, normalized form of `p`. }
 export function absolutePath(p: Path): Path
-    return normalized(resolved(currentDir(), rest: p))
+    return normalize(resolve(currentDirectory(), rest: p))
 
 { The absolute, normalized form of `p`, as the host writes it: the key the compiler knows
   a file by. }
@@ -492,14 +492,14 @@ procedure checkPlatformFiles(c: ref Checker, u: ref Unit)
     for t in Targets do
         let n := "{u.name}.{t}.pst"
         add(var names, n)
-        let file := resolved(base, rest: n)
+        let file := resolve(base, rest: n)
         if t <> own and not (absolute(file) in c.overlay) and not isFile(file) then
             add(var generic, t)
     let mine := PlatformFile(parsed: u.parsed, own: own, targets: if own = "" then generic else [own])
     for n in names do
         if n = Paths.name(path(u.path)) then
             continue
-        let file := resolved(base, rest: n)
+        let file := resolve(base, rest: n)
         var text := ""
         case get(c.overlay, absolute(file)) of
             Some(t):
@@ -553,7 +553,7 @@ function isPlainName(stem: String): Boolean
 { The `libPath` of the file `file` in `dir`, which other files checked after it may use:
   "" if `dir` isn't one of the libraries'. }
 function libPathOf(c: ref Checker, dir: Path, file: String): String
-    let libs := resolved(parent(c.stdDir), rest: "lib")
+    let libs := resolve(parent(c.stdDir), rest: "lib")
     let real := realPath(dir).getOr(dir)
     if not sameFile(parent(real), b: libs) then
         return ""
@@ -823,11 +823,11 @@ function findPlace(c: ref Checker, name: String, dir: Option[Path]): Place
     if dir is Some(d) then
         add(var places, d)
     let local := length(places)
-    let libs := resolved(parent(c.stdDir), rest: "lib")
-    var dirs := listDir(libs).getOr([])
+    let libs := resolve(parent(c.stdDir), rest: "lib")
+    var dirs := listDirectory(libs).getOr([])
     sort(var dirs)
     for d in dirs do
-        add(var places, resolved(libs, rest: d))
+        add(var places, resolve(libs, rest: d))
     for i := 0 to length(places) - 1 do
         let found := toString(places[i])
         case unitFile(c, places[i], name: name) of
@@ -846,14 +846,14 @@ function findPlace(c: ref Checker, name: String, dir: Option[Path]): Place
 
 { Whether `source` names a repository: it has a scheme. Without one it is a directory. }
 function isUrl(source: String): Boolean
-    return find(source, sub: "://").isSome()
+    return find(source, part: "://").isSome()
 
 { The source written as `text` in the file at `file`: a repository's URL as it is, a
   directory relative to that file's. }
 function placed(text: String, file: String): String
     if isUrl(text) then
         return text
-    return toString(normalized(resolved(parent(path(file)), rest: text)))
+    return toString(normalize(resolve(parent(path(file)), rest: text)))
 
 { The source that `source` names, a repository's URL or a directory, or None after
   reporting why there is none. A constant `U.C` must be an exported string literal of a
@@ -917,11 +917,11 @@ function sourceOf(c: ref Checker, source: UnitSource, user: ref Unit): Option[St
 function remoteOf(url: String): Result[Remote, String]
     let parts := split(url, separator: "@")
     let tag := parts[length(parts) - 1]
-    if length(parts) < 2 or tag = "" or find(tag, sub: "/").isSome() then
+    if length(parts) < 2 or tag = "" or find(tag, part: "/").isSome() then
         return Err("'{url}' needs a tag or commit at the end: '{url}@v1.0'")
     var repo := slice(url, 0, byteLength(url) - byteLength(tag) - 1)
     let source := repo
-    if find(repo, sub: "://") is Some(i) then
+    if find(repo, part: "://") is Some(i) then
         repo := slice(repo, i + 3, byteLength(repo))
     while endsWith(repo, suffix: "/") do
         repo := slice(repo, 0, byteLength(repo) - 1)
@@ -942,7 +942,7 @@ function cacheDir(): Path
     if env("PASTHON_CACHE") is Some(d) then
         return path(d)
     if env("XDG_CACHE_HOME") is Some(d) then
-        return resolved(path(d), rest: "pasthon")
+        return resolve(path(d), rest: "pasthon")
     return path("{getOr(env("HOME"), "")}/.cache/pasthon")
 
 { Runs `git` with `args`; its error output, if it fails. }
@@ -967,8 +967,8 @@ function git(args: List[String], log: Path): Result[Integer, String]
 { The directory holding repository `r` at its tag or commit, fetched with git into the
   cache the first time. Once there, it is never fetched again. }
 function fetch(r: Remote): Result[Path, String]
-    let dir := resolved(cacheDir(), rest: r.key)
-    if isDir(dir) then
+    let dir := resolve(cacheDir(), rest: r.key)
+    if isDirectory(dir) then
         return Ok(dir)
     let part := "{dir}.part"
     let log := path("{dir}.log")
@@ -1118,9 +1118,9 @@ function dirUnit(
     user: ref Unit,
 ): Option[ref Unit]
     let place := path(dir)
-    if not isDir(place) then
+    if not isDirectory(place) then
         var hint := ""
-        if find(dir, sub: "@").isSome() then
+        if find(dir, part: "@").isSome() then
             hint := "; a repository needs its scheme, as in 'https://github.com/someone/repo@v1.0'"
         error(
             c,

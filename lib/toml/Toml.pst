@@ -1,6 +1,6 @@
 unit Toml
 
-{ TOML 1.0: `parse` reads a document into a tree of values (`TValue`), `toText` writes
+{ TOML 1.0: `parse` reads a document into a tree of values (`TomlValue`), `toText` writes
   one back, and readers that never fail take it apart (`field`, `lookup`, `asString`,
   ...). Dates and times are `Time`'s values: an offset date-time is a `DateTime` in a
   fixed zone, the local kinds are `LocalDateTime`, `LocalDate` and `LocalTime`; digits of
@@ -9,47 +9,48 @@ unit Toml
 uses Strings, C, Time
 
 type
-    export TString = wrapper
+    export TomlString = wrapper
         export value: String
 
-    export TInteger = wrapper
+    export TomlInteger = wrapper
         export value: Integer
 
-    export TFloat = wrapper
+    export TomlFloat = wrapper
         export value: Real
 
-    export TBoolean = wrapper
+    export TomlBoolean = wrapper
         export value: Boolean
 
     { An offset date-time, such as `1979-05-27T07:32:00-08:00`: a `DateTime` in the fixed
       zone of its offset. }
-    export TDateTime = wrapper
+    export TomlDateTime = wrapper
         export value: DateTime
 
-    export TLocalDateTime = wrapper
+    export TomlLocalDateTime = wrapper
         export value: LocalDateTime
 
-    export TLocalDate = wrapper
+    export TomlLocalDate = wrapper
         export value: LocalDate
 
-    export TLocalTime = wrapper
+    export TomlLocalTime = wrapper
         export value: LocalTime
 
     { An array; also an array of tables. }
-    export TArray = wrapper
-        export items: List[TValue]
+    export TomlArray = wrapper
+        export items: List[TomlValue]
 
     { A key of a table and its value. }
-    export TEntry = record
+    export TomlMember = record
         export key: String
-        export value: TValue
+        export value: TomlValue
 
     { A table, with its keys in the order they were defined. }
-    export TTable = wrapper
-        export entries: List[TEntry]
+    export TomlTable = wrapper
+        export entries: List[TomlMember]
 
-    export TValue = (
-        TString | TInteger | TFloat | TBoolean | TDateTime | TLocalDateTime | TLocalDate | TLocalTime | TArray | TTable
+    export TomlValue = (
+        TomlString | TomlInteger | TomlFloat | TomlBoolean | TomlDateTime | TomlLocalDateTime | TomlLocalDate
+        | TomlLocalTime | TomlArray | TomlTable
     )
 
     NodeKind = (Table, TableArray, Leaf)
@@ -59,7 +60,7 @@ type
     Node = record
         kind: NodeKind
         { A leaf's value. }
-        value: TValue
+        value: TomlValue
         { A table's keys in order, the node of each, and the node by key. }
         keys: List[String]
         children: List[Integer]
@@ -93,8 +94,8 @@ const
 { ----------------------------------------------------------------------- reading }
 
 { The value of `key` in table `t`, or `None` if `t` isn't a table or has no such key. }
-export function field(t: TValue, key: String): Option[TValue]
-    if t is TTable(entries) then
+export function field(t: TomlValue, key: String): Option[TomlValue]
+    if t is TomlTable(entries) then
         for e in entries do
             if e.key = key then
                 return Some(e.value)
@@ -102,50 +103,50 @@ export function field(t: TValue, key: String): Option[TValue]
 
 { The value at the dotted path `path` (`"server.ports"`), through tables only. A key that
   holds a dot can't be named so: use `field`. }
-export function lookup(t: TValue, path: String): Option[TValue]
+export function lookup(t: TomlValue, path: String): Option[TomlValue]
     for key in split(path, separator: ".") do
         t := try field(t, key)
     return Some(t)
 
-export function asString(t: TValue): Option[String]
-    return if t is TString(s) then s
+export function asString(t: TomlValue): Option[String]
+    return if t is TomlString(s) then s
 
-export function asInteger(t: TValue): Option[Integer]
-    return if t is TInteger(i) then i
+export function asInteger(t: TomlValue): Option[Integer]
+    return if t is TomlInteger(i) then i
 
 { The float, or `None` if `t` isn't one (an integer isn't). }
-export function asReal(t: TValue): Option[Real]
-    return if t is TFloat(x) then x
+export function asReal(t: TomlValue): Option[Real]
+    return if t is TomlFloat(x) then x
 
-export function asBoolean(t: TValue): Option[Boolean]
-    return if t is TBoolean(b) then b
+export function asBoolean(t: TomlValue): Option[Boolean]
+    return if t is TomlBoolean(b) then b
 
-export function asDateTime(t: TValue): Option[DateTime]
-    return if t is TDateTime(d) then d
+export function asDateTime(t: TomlValue): Option[DateTime]
+    return if t is TomlDateTime(d) then d
 
-export function asLocalDateTime(t: TValue): Option[LocalDateTime]
-    return if t is TLocalDateTime(d) then d
+export function asLocalDateTime(t: TomlValue): Option[LocalDateTime]
+    return if t is TomlLocalDateTime(d) then d
 
-export function asLocalDate(t: TValue): Option[LocalDate]
-    return if t is TLocalDate(d) then d
+export function asLocalDate(t: TomlValue): Option[LocalDate]
+    return if t is TomlLocalDate(d) then d
 
-export function asLocalTime(t: TValue): Option[LocalTime]
-    return if t is TLocalTime(d) then d
+export function asLocalTime(t: TomlValue): Option[LocalTime]
+    return if t is TomlLocalTime(d) then d
 
 { The items of an array; empty if `t` isn't one. }
-export function items(t: TValue): List[TValue]
-    if t is TArray(xs) then
+export function items(t: TomlValue): List[TomlValue]
+    if t is TomlArray(xs) then
         return xs
     return []
 
 { The entries of a table, in order; empty if `t` isn't one. }
-export function entries(t: TValue): List[TEntry]
-    if t is TTable(es) then
+export function entries(t: TomlValue): List[TomlMember]
+    if t is TomlTable(es) then
         return es
     return []
 
 { The keys of a table, in order; empty if `t` isn't one. }
-export function keys(t: TValue): List[String]
+export function keys(t: TomlValue): List[String]
     return for e in entries(t) do e.key
 
 { ----------------------------------------------------------------------- writing }
@@ -205,56 +206,56 @@ function floatText(x: Real): String
     return "{x}"
 
 { `t` as a TOML value on one line: arrays in brackets, tables as inline tables. }
-export function valueText(t: TValue): String
+export function valueText(t: TomlValue): String
     case t of
-        TString(s):
+        TomlString(s):
             return quote(s)
-        TInteger(i):
+        TomlInteger(i):
             return "{i}"
-        TFloat(x):
+        TomlFloat(x):
             return floatText(x)
-        TBoolean(b):
+        TomlBoolean(b):
             return if b then "true" else "false"
-        TDateTime(d):
+        TomlDateTime(d):
             return "{toLocalDateTime(d)}{offsetText(Time.offset(d))}"
-        TLocalDateTime(d):
+        TomlLocalDateTime(d):
             return "{d}"
-        TLocalDate(d):
+        TomlLocalDate(d):
             return "{d}"
-        TLocalTime(d):
+        TomlLocalTime(d):
             return "{d}"
-        TArray(xs):
+        TomlArray(xs):
             let parts := for x in xs do valueText(x)
             return "[{join(parts, separator: ", ")}]"
-        TTable(es):
+        TomlTable(es):
             if length(es) = 0 then
                 return "\{}"
             let parts := for e in es do "{keyText(e.key)} = {valueText(e.value)}"
             return "\{ {join(parts, separator: ", ")} }"
 
 { Whether `t` is written as `[[header]]` sections: a non-empty array of tables only. }
-function isTableArray(t: TValue): Boolean
-    if t is TArray(xs) then
+function isTableArray(t: TomlValue): Boolean
+    if t is TomlArray(xs) then
         if length(xs) = 0 then
             return false
         for x in xs do
-            if not (x is TTable(_)) then
+            if not (x is TomlTable(_)) then
                 return false
         return true
     return false
 
-function isTable(t: TValue): Boolean
-    return t is TTable(_)
+function isTable(t: TomlValue): Boolean
+    return t is TomlTable(_)
 
 { Writes the table `es` at `path`: its values first, then its tables, then its arrays
   of tables. }
 procedure writeTable(
     var out: List[String],
     path: List[String],
-    es: List[TEntry],
+    es: List[TomlMember],
     element: Boolean,
 )
-    var values: List[TEntry] := []
+    var values: List[TomlMember] := []
     var nested := 0
     for e in es do
         if isTable(e.value) or isTableArray(e.value) then
@@ -272,7 +273,7 @@ procedure writeTable(
     for e in values do
         add(var out, "{keyText(e.key)} = {valueText(e.value)}\n")
     for e in es do
-        if e.value is TTable(sub) then
+        if e.value is TomlTable(sub) then
             var p := path
             add(var p, e.key)
             writeTable(var out, path: p, es: sub, element: false)
@@ -288,8 +289,8 @@ procedure writeTable(
   (other arrays and the tables in them are written inline). Reading it back gives the
   same tree, but for the order of keys that this moves. A value that isn't a table is
   written as `valueText` writes it. Offsets with seconds lose the seconds. }
-export function toString(t: TValue): String
-    if t is TTable(es) then
+export function toString(t: TomlValue): String
+    if t is TomlTable(es) then
         var out: List[String] := []
         writeTable(var out, path: [], es: es, element: false)
         return join(out)
@@ -371,7 +372,7 @@ function skipBlank(var p: Parser): Result[Integer, String]
 function newNode(kind: NodeKind): Node
     return Node(
         kind: kind,
-        value: TBoolean(value: false),
+        value: TomlBoolean(value: false),
         keys: [],
         children: [],
         index: [:],
@@ -659,16 +660,16 @@ function keyValue(var p: Parser, table: Integer): Result[Integer, String]
     return Ok(attach(var p, table, key: last.name, node: leaf))
 
 { The tree of node `i`. }
-function build(p: Parser, i: Integer): TValue
+function build(p: Parser, i: Integer): TomlValue
     let n := p.nodes[i]
     case n.kind of
         Leaf:
             return n.value
         TableArray:
-            return TArray(items: for k in n.items do build(p, k))
+            return TomlArray(items: for k in n.items do build(p, k))
         Table:
-            let es := for j := 0 to length(n.keys) - 1 do TEntry(key: n.keys[j], value: build(p, n.children[j]))
-            return TTable(entries: es)
+            let es := for j := 0 to length(n.keys) - 1 do TomlMember(key: n.keys[j], value: build(p, n.children[j]))
+            return TomlTable(entries: es)
 
 { ----------------------------------------------------------------- values }
 
@@ -679,9 +680,9 @@ function enter(var p: Parser): Result[Integer, String]
     p.pos := p.pos + 1
     return Ok(0)
 
-function array(var p: Parser): Result[TValue, String]
+function array(var p: Parser): Result[TomlValue, String]
     _ := try enter(var p)
-    var xs: List[TValue] := []
+    var xs: List[TomlValue] := []
     while true do
         _ := try skipBlank(var p)
         if peek(p) = Integer(']') then
@@ -695,9 +696,9 @@ function array(var p: Parser): Result[TValue, String]
         p.pos := p.pos + 1
     p.pos := p.pos + 1
     p.depth := p.depth - 1
-    return Ok(TArray(items: xs))
+    return Ok(TomlArray(items: xs))
 
-function inlineTable(var p: Parser): Result[TValue, String]
+function inlineTable(var p: Parser): Result[TomlValue, String]
     _ := try enter(var p)
     let t := length(p.nodes)
     add(var p.nodes, newNode(NodeKind.Table))
@@ -719,11 +720,11 @@ function inlineTable(var p: Parser): Result[TValue, String]
     return Ok(build(p, t))
 
 { Reads `word` (`true` or `false`). }
-function literalWord(var p: Parser, word: String): Result[TValue, String]
+function literalWord(var p: Parser, word: String): Result[TomlValue, String]
     if not looking(p, word) then
         return Err(failure(p, what: "expected a value"))
     p.pos := p.pos + byteLength(word)
-    return Ok(TBoolean(value: word = "true"))
+    return Ok(TomlBoolean(value: word = "true"))
 
 { Reads digits of base `radix` with `_` between them; the digits without the `_`s. }
 function digitRun(var p: Parser, radix: Integer): Result[String, String]
@@ -783,10 +784,10 @@ function timeOfDay(var p: Parser): Result[LocalTime, String]
             p.pos := p.pos + 1
     if not isValidTime(h, mi, s, ns) then
         return Err(failureAt(p, start, what: "not a valid time"))
-    return Ok(localTime(h, mi, second: s, nano: ns))
+    return Ok(localTime(h, mi, second: s, nanosecond: ns))
 
 { Reads a date, and the time and offset after it if there are. }
-function dateValue(var p: Parser): Result[TValue, String]
+function dateValue(var p: Parser): Result[TomlValue, String]
     let start := p.pos
     let y := try fixedDigits(var p, 4)
     _ := try expect(var p, '-')
@@ -799,13 +800,13 @@ function dateValue(var p: Parser): Result[TValue, String]
     let b := peek(p)
     let spaced := b = Integer(' ') and isDigitByte(peek(p, 1)) and isDigitByte(peek(p, 2)) and peek(p, 3) = Integer(':')
     if b <> Integer('T') and b <> Integer('t') and not spaced then
-        return Ok(TLocalDate(value: ld))
+        return Ok(TomlLocalDate(value: ld))
     p.pos := p.pos + 1
     let dt := localDateTime(ld, try timeOfDay(var p))
     let o := peek(p)
     if o = Integer('Z') or o = Integer('z') then
         p.pos := p.pos + 1
-        return Ok(TDateTime(value: inZone(toInstant(dt), utcOffset(0))))
+        return Ok(TomlDateTime(value: inZone(toInstant(dt), utcOffset(0))))
     if o = Integer('+') or o = Integer('-') then
         let at := p.pos
         p.pos := p.pos + 1
@@ -815,13 +816,13 @@ function dateValue(var p: Parser): Result[TValue, String]
         if oh > 23 or om > 59 then
             return Err(failureAt(p, at, what: "not a valid offset"))
         let secs := (if o = Integer('-') then -1 else 1) * (oh * 3600 + om * 60)
-        return Ok(TDateTime(value: inZone(toInstant(dt, offsetSeconds: secs), utcOffset(secs))))
-    return Ok(TLocalDateTime(value: dt))
+        return Ok(TomlDateTime(value: inZone(toInstant(dt, offsetSeconds: secs), utcOffset(secs))))
+    return Ok(TomlLocalDateTime(value: dt))
 
 function utcOffset(seconds: Integer): Zone
     return fixedZone(seconds)
 
-function number(var p: Parser): Result[TValue, String]
+function number(var p: Parser): Result[TomlValue, String]
     let start := p.pos
     var sign := ""
     if peek(p) = Integer('+') or peek(p) = Integer('-') then
@@ -832,8 +833,8 @@ function number(var p: Parser): Result[TValue, String]
         p.pos := p.pos + 3
         let zero := Real(p.pos - p.pos)
         if isNan then
-            return Ok(TFloat(value: zero / zero))
-        return Ok(TFloat(value: (if sign = "-" then -1.0 else 1.0) / zero))
+            return Ok(TomlFloat(value: zero / zero))
+        return Ok(TomlFloat(value: (if sign = "-" then -1.0 else 1.0) / zero))
     let x := peek(p, 1)
     if peek(p) = Integer('0') and (x = Integer('x') or x = Integer('o') or x = Integer('b')) then
         if p.pos > start then
@@ -853,7 +854,7 @@ function number(var p: Parser): Result[TValue, String]
             if v > (9223372036854775807 - d) div radix then
                 return Err(failureAt(p, start, what: "an integer that doesn't fit in 64 bits"))
             v := v * radix + d
-        return Ok(TInteger(value: v))
+        return Ok(TomlInteger(value: v))
     let whole := try digitRun(var p, 10)
     if whole = "" then
         return Err(failure(p, what: "expected a value"))
@@ -882,19 +883,19 @@ function number(var p: Parser): Result[TValue, String]
     if isFloat then
         case parseReal(text) of
             Ok(r):
-                return Ok(TFloat(value: r))
+                return Ok(TomlFloat(value: r))
             Err(_):
                 return Err(failureAt(p, start, what: "a float too large for a Real"))
     case parseInteger(text) of
         Ok(i):
-            return Ok(TInteger(value: i))
+            return Ok(TomlInteger(value: i))
         Err(_):
             return Err(failureAt(p, start, what: "an integer that doesn't fit in 64 bits"))
 
-function value(var p: Parser): Result[TValue, String]
+function value(var p: Parser): Result[TomlValue, String]
     let b := peek(p)
     if b = Integer('"') or b = Integer('\'') then
-        return Ok(TString(value: try stringValue(var p)))
+        return Ok(TomlString(value: try stringValue(var p)))
     if b = Integer('t') then
         return literalWord(var p, word: "true")
     if b = Integer('f') then
@@ -907,15 +908,15 @@ function value(var p: Parser): Result[TValue, String]
     if fourDigits and peek(p, 4) = Integer('-') then
         return dateValue(var p)
     if isDigitByte(b) and isDigitByte(peek(p, 1)) and peek(p, 2) = Integer(':') then
-        return Ok(TLocalTime(value: try timeOfDay(var p)))
+        return Ok(TomlLocalTime(value: try timeOfDay(var p)))
     if b = Integer('+') or b = Integer('-') or b = Integer('i') or b = Integer('n') or isDigitByte(b) then
         return number(var p)
     return Err(failure(p, what: "expected a value"))
 
-{ The TOML document `text`: a `TTable` of what it defines. The error says what was
+{ The TOML document `text`: a `TomlTable` of what it defines. The error says what was
   wrong, at which line and column: bad syntax, a key defined twice, a table defined
   twice, or a value that doesn't fit. A byte order mark at the start is skipped. }
-export function parse(text: String): Result[TValue, String]
+export function parse(text: String): Result[TomlValue, String]
     var p := Parser(
         text: text,
         size: byteLength(text),
@@ -961,7 +962,7 @@ function errorOf(s: String): String
         Err(e):
             return e
 
-function one(s: String): TValue
+function one(s: String): TomlValue
     return field(parse("v = {s}").get(), key: "v").get()
 
 test "the example of the TOML spec"
@@ -1004,10 +1005,10 @@ test "the example of the TOML spec"
     assert lookup(t, path: "servers.gamma").isNone() and lookup(t, path: "title.x").isNone()
     let written := toString(t)
     assert parse(written).get() = t
-    assert find(written, sub: "[servers.alpha]\nip = \"10.0.0.1\"\n").isSome()
+    assert find(written, part: "[servers.alpha]\nip = \"10.0.0.1\"\n").isSome()
     assert find(
         written,
-        sub: "\n\n[database.temp_targets]\ncpu = 79.5\ncase = 72.0\n\n[servers.alpha]\n",
+        part: "\n\n[database.temp_targets]\ncpu = 79.5\ncase = 72.0\n\n[servers.alpha]\n",
     ).isSome()
 
 test "keys"
@@ -1025,54 +1026,54 @@ test "keys"
     assert asBoolean(lookup(fruit, path: "fruit.apple.taste.sweet").get()) = Some(true)
 
 test "strings"
-    assert one("\"I'm a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"") = TString(value: "I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF.")
-    assert one("\"\\b\\f\\r\\\\\\U0001F600\"") = TString(value: "{Char(8)}{Char(12)}\r\\\u{1F600}")
-    assert one("'C:\\Users\\nodejs\\templates'") = TString(value: "C:\\Users\\nodejs\\templates")
-    assert one("\"\"\"\nRoses are red\r\nViolets are blue\"\"\"") = TString(value: "Roses are red\nViolets are blue")
+    assert one("\"I'm a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"") = TomlString(value: "I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF.")
+    assert one("\"\\b\\f\\r\\\\\\U0001F600\"") = TomlString(value: "{Char(8)}{Char(12)}\r\\\u{1F600}")
+    assert one("'C:\\Users\\nodejs\\templates'") = TomlString(value: "C:\\Users\\nodejs\\templates")
+    assert one("\"\"\"\nRoses are red\r\nViolets are blue\"\"\"") = TomlString(value: "Roses are red\nViolets are blue")
     assert one(
         "\"\"\"\nThe quick brown \\\n\n\n  fox jumps \\  \n    over.\"\"\"",
-    ) = TString(value: "The quick brown fox jumps over.")
-    assert one("\"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"") = TString(value: "Here are two quotation marks: \"\". Simple enough.")
+    ) = TomlString(value: "The quick brown fox jumps over.")
+    assert one("\"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"") = TomlString(value: "Here are two quotation marks: \"\". Simple enough.")
     assert one(
         "\"\"\"Here are fifteen quotation marks: \"\"\\\"\"\"\\\"\"\"\\\"\"\"\\\"\"\"\\\".\"\"\"",
-    ) = TString(value: "Here are fifteen quotation marks: {repeated("\"", count: 15)}.")
-    assert one("\"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"") = TString(value: "\"This,\" she said, \"is just a pointless statement.\"")
-    assert one("'''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n'''") = TString(value: "The first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n")
-    assert one("'''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''") = TString(value: "Here are fifteen quotation marks: {repeated("\"", count: 15)}")
-    assert one("''''That,' she said, 'is still pointless.''''") = TString(value: "'That,' she said, 'is still pointless.'")
-    assert one("\"\"") = TString(value: "") and one("''") = TString(value: "") and one("\"\"\"\"\"\"") = TString(value: "")
-    assert one("\"tab\there\"") = TString(value: "tab\there")
+    ) = TomlString(value: "Here are fifteen quotation marks: {repeated("\"", count: 15)}.")
+    assert one("\"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"") = TomlString(value: "\"This,\" she said, \"is just a pointless statement.\"")
+    assert one("'''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n'''") = TomlString(value: "The first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n")
+    assert one("'''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''") = TomlString(value: "Here are fifteen quotation marks: {repeated("\"", count: 15)}")
+    assert one("''''That,' she said, 'is still pointless.''''") = TomlString(value: "'That,' she said, 'is still pointless.'")
+    assert one("\"\"") = TomlString(value: "") and one("''") = TomlString(value: "") and one("\"\"\"\"\"\"") = TomlString(value: "")
+    assert one("\"tab\there\"") = TomlString(value: "tab\there")
 
 test "integers"
-    assert one("+99") = TInteger(value: 99) and one("42") = TInteger(value: 42) and one("0") = TInteger(value: 0)
-    assert one("-17") = TInteger(value: -17) and one("+0") = TInteger(value: 0) and one("-0") = TInteger(value: 0)
-    assert one("1_000") = TInteger(value: 1000) and one("5_349_221") = TInteger(value: 5349221)
-    assert one("0xDEADBEEF") = TInteger(value: $DEADBEEF) and one("0xdead_beef") = TInteger(value: $DEADBEEF)
-    assert one("0o01234567") = TInteger(value: 342391) and one("0o755") = TInteger(value: 493)
-    assert one("0b11010110") = TInteger(value: 214)
-    assert one("9223372036854775807") = TInteger(value: 9223372036854775807)
-    assert one("-9223372036854775808") = TInteger(value: -9223372036854775807 - 1)
-    assert one("0x7FFFFFFFFFFFFFFF") = TInteger(value: 9223372036854775807)
+    assert one("+99") = TomlInteger(value: 99) and one("42") = TomlInteger(value: 42) and one("0") = TomlInteger(value: 0)
+    assert one("-17") = TomlInteger(value: -17) and one("+0") = TomlInteger(value: 0) and one("-0") = TomlInteger(value: 0)
+    assert one("1_000") = TomlInteger(value: 1000) and one("5_349_221") = TomlInteger(value: 5349221)
+    assert one("0xDEADBEEF") = TomlInteger(value: $DEADBEEF) and one("0xdead_beef") = TomlInteger(value: $DEADBEEF)
+    assert one("0o01234567") = TomlInteger(value: 342391) and one("0o755") = TomlInteger(value: 493)
+    assert one("0b11010110") = TomlInteger(value: 214)
+    assert one("9223372036854775807") = TomlInteger(value: 9223372036854775807)
+    assert one("-9223372036854775808") = TomlInteger(value: -9223372036854775807 - 1)
+    assert one("0x7FFFFFFFFFFFFFFF") = TomlInteger(value: 9223372036854775807)
 
 test "floats"
-    assert one("+1.0") = TFloat(value: 1.0) and one("3.1415") = TFloat(value: 3.1415) and one("-0.01") = TFloat(value: -0.01)
-    assert one("5e+22") = TFloat(value: 5.0e22) and one("1e06") = TFloat(value: 1.0e6) and one("-2E-2") = TFloat(value: -0.02)
-    assert one("6.626e-34") = TFloat(value: 6.626e-34) and one("224_617.445_991_228") = TFloat(value: 224617.445991228)
-    assert one("inf") = TFloat(value: 1.0 / Real(0)) and one("+inf") = one("inf")
-    assert one("-inf") = TFloat(value: -1.0 / Real(0))
+    assert one("+1.0") = TomlFloat(value: 1.0) and one("3.1415") = TomlFloat(value: 3.1415) and one("-0.01") = TomlFloat(value: -0.01)
+    assert one("5e+22") = TomlFloat(value: 5.0e22) and one("1e06") = TomlFloat(value: 1.0e6) and one("-2E-2") = TomlFloat(value: -0.02)
+    assert one("6.626e-34") = TomlFloat(value: 6.626e-34) and one("224_617.445_991_228") = TomlFloat(value: 224617.445991228)
+    assert one("inf") = TomlFloat(value: 1.0 / Real(0)) and one("+inf") = one("inf")
+    assert one("-inf") = TomlFloat(value: -1.0 / Real(0))
     assert asReal(one("nan")).get() <> asReal(one("nan")).get() and asReal(one("-nan")).isSome()
     assert asReal(one("+nan")).isSome() and asReal(one("1")).isNone()
 
 test "booleans, dates and times"
-    assert one("true") = TBoolean(value: true) and one("false") = TBoolean(value: false)
+    assert one("true") = TomlBoolean(value: true) and one("false") = TomlBoolean(value: false)
     assert valueText(one("1979-05-27T07:32:00Z")) = "1979-05-27T07:32:00Z"
     assert valueText(one("1979-05-27T00:32:00.999999-07:00")) = "1979-05-27T00:32:00.999999-07:00"
     assert valueText(one("1979-05-27 07:32:00z")) = "1979-05-27T07:32:00Z"
-    assert one("1979-05-27T07:32:00") = TLocalDateTime(value: localDateTime(localDate(1979, 5, 27), localTime(7, 32)))
+    assert one("1979-05-27T07:32:00") = TomlLocalDateTime(value: localDateTime(localDate(1979, 5, 27), localTime(7, 32)))
     assert valueText(one("1979-05-27t00:32:00.999999")) = "1979-05-27T00:32:00.999999"
-    assert one("1979-05-27") = TLocalDate(value: localDate(1979, 5, 27))
-    assert one("07:32:00") = TLocalTime(value: localTime(7, 32))
-    assert one("00:32:00.1234567891") = TLocalTime(value: localTime(0, 32, nano: 123456789))
+    assert one("1979-05-27") = TomlLocalDate(value: localDate(1979, 5, 27))
+    assert one("07:32:00") = TomlLocalTime(value: localTime(7, 32))
+    assert one("00:32:00.1234567891") = TomlLocalTime(value: localTime(0, 32, nanosecond: 123456789))
     assert asLocalDate(one("2024-02-29")).isSome() and asLocalTime(one("23:59:59")).isSome()
     assert asLocalDateTime(one("2000-01-01T00:00:00")).isSome() and asLocalDate(one("1")).isNone()
     let d := parse("d = 1979-05-27 # a date, then a comment").get()
@@ -1156,24 +1157,24 @@ test "nesting is limited"
     assert errorOf(deeper) = "arrays and inline tables nested more than 512 deep at line 1, column 517"
 
 test "empty documents and white space"
-    assert parse("").get() = TTable(entries: []) and toString(parse("").get()) = ""
-    assert parse("\u{FEFF}# only a comment\r\n\n   \t\n").get() = TTable(entries: [])
+    assert parse("").get() = TomlTable(entries: []) and toString(parse("").get()) = ""
+    assert parse("\u{FEFF}# only a comment\r\n\n   \t\n").get() = TomlTable(entries: [])
     assert asInteger(field(parse("\ta = 1\r\n").get(), key: "a").get()) = Some(1)
     assert parse("a = 1\r").isErr()
 
 test "writing"
-    let t := TTable(entries: [
-        TEntry(key: "name", value: TString(value: "x\"y\\z\n\u{1}")),
-        TEntry(key: "a b", value: TFloat(value: 1.0e16)),
-        TEntry(key: "n", value: TFloat(value: -1.0 / Real(0))),
-        TEntry(key: "list", value: TArray(items: [TInteger(value: 1), TBoolean(value: false)])),
-        TEntry(key: "when", value: TDateTime(value: inZone(ofEpochSecond(0), fixedZone(5400)))),
-        TEntry(key: "sub", value: TTable(entries: [TEntry(key: "deep", value: TTable(entries: []))])),
+    let t := TomlTable(entries: [
+        TomlMember(key: "name", value: TomlString(value: "x\"y\\z\n\u{1}")),
+        TomlMember(key: "a b", value: TomlFloat(value: 1.0e16)),
+        TomlMember(key: "n", value: TomlFloat(value: -1.0 / Real(0))),
+        TomlMember(key: "list", value: TomlArray(items: [TomlInteger(value: 1), TomlBoolean(value: false)])),
+        TomlMember(key: "when", value: TomlDateTime(value: inZone(ofEpochSecond(0), fixedZone(5400)))),
+        TomlMember(key: "sub", value: TomlTable(entries: [TomlMember(key: "deep", value: TomlTable(entries: []))])),
     ])
     let text := toString(t)
     assert text = "name = \"x\\\"y\\\\z\\n\\u0001\"\n\"a b\" = 1.0e+16\nn = -inf\nlist = [1, false]\nwhen = 1970-01-01T01:30:00+01:30\n\n[sub.deep]\n"
     assert parse(text).get() = t
-    assert quote("é\u{7F}") = "\"é\\u007F\"" and toString(TInteger(value: 3)) = "3"
+    assert quote("é\u{7F}") = "\"é\\u007F\"" and toString(TomlInteger(value: 3)) = "3"
     assert roundTrip("a.b = 1\n[c]\nd = 2") = "[a]\nb = 1\n\n[c]\nd = 2\n"
 
 test "readers never fail"
@@ -1186,7 +1187,7 @@ test "readers never fail"
     assert asLocalDate(s).isNone() and asLocalTime(s).isNone()
     assert field(s, key: "x").isNone() and field(t, key: "missing").isNone()
     assert items(s) = [] and entries(s) = [] and keys(s) = [] and keys(t) = ["s", "i", "sub"]
-    assert lookup(t, path: "sub.k") = Some(TInteger(value: 2)) and lookup(t, path: "sub.k.x").isNone()
+    assert lookup(t, path: "sub.k") = Some(TomlInteger(value: 2)) and lookup(t, path: "sub.k.x").isNone()
     assert lookup(t, path: "").isNone()
-    assert valueText(TArray(items: [])) = "[]" and valueText(TTable(entries: [])) = "\{}"
+    assert valueText(TomlArray(items: [])) = "[]" and valueText(TomlTable(entries: [])) = "\{}"
     assert quote("") = "\"\"" and quote("a\tb") = "\"a\\tb\""

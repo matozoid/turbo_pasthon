@@ -1,10 +1,10 @@
 unit Pcre2
 
 { Regular expressions on PCRE2 (`libpcre2-8.so.0`), Perl's syntax, always in UTF-8
-  mode: `compile` a pattern into a `Regex`, then `matches` (the whole text), `find`
+  mode: `compile` a pattern into a `Pcre2Regex`, then `matches` (the whole text), `find`
   (the first match from an offset), `findAll`, `replace`, `replaceAll` and `split`. A
-  `Match` gives the whole match and its groups, by number and by name, as byte ranges
-  of the text (as `Strings.slice` takes them) and as text. A `Regex` is an unchangeable
+  `Pcre2Match` gives the whole match and its groups, by number and by name, as byte ranges
+  of the text (as `Strings.slice` takes them) and as text. A `Pcre2Regex` is an unchangeable
   resource record (SPEC §11.1), so it can be a constant: PCRE2's compiled code, which
   matching only reads, is freed when the last reference goes. Each match has its own
   match data. Patterns are compiled to machine code by PCRE2's JIT where it has one. }
@@ -55,10 +55,10 @@ type
       `Ungreedy` `(?U)`, `Anchored` (a match must start where the search starts), and
       `Unicode` makes `\w`, `\d`, `\b` and the POSIX classes take in all of Unicode
       rather than ASCII only. }
-    export Flag = (IgnoreCase, Multiline, DotAll, Extended, Ungreedy, Anchored, Unicode)
+    export Pcre2Flag = (IgnoreCase, Multiline, DotAll, Extended, Ungreedy, Anchored, Unicode)
 
     { A compiled regular expression. }
-    export Regex = const record
+    export Pcre2Regex = const record
         export pattern: String
         code: Pointer
         { The number of capturing groups. }
@@ -66,20 +66,20 @@ type
         names: Map[String, Integer]
 
     { A part of the text: bytes `start` up to `stop`, and that text. }
-    export Group = record
+    export Pcre2Group = record
         export start: Integer
         export stop: Integer
         export text: String
 
     { A match: the whole match from `start` up to `stop` (byte offsets of the text),
       its text, and its groups; `group(m, 0)` is the whole match. }
-    export Match = record
+    export Pcre2Match = record
         export start: Integer
         export stop: Integer
         export text: String
         { By number, 0 being the whole match; `None` for a group that took no part in
           the match. }
-        export groups: List[Option[Group]]
+        export groups: List[Option[Pcre2Group]]
         names: Map[String, Integer]
 
     { A piece of a replacement: text, or the number of a group. }
@@ -101,10 +101,10 @@ const
     InfoNameEntrySize = CUInt(18)
     InfoNameTable = CUInt(19)
 
-unsafe procedure destroy(var r: Regex)
+unsafe procedure destroy(var r: Pcre2Regex)
     pcre2CodeFree(r.code)
 
-function optionBits(flags: BitSet[Flag]): Integer
+function optionBits(flags: BitSet[Pcre2Flag]): Integer
     var bits := Utf
     for f in flags do
         let bit := case f of
@@ -125,7 +125,7 @@ unsafe function errorMessage(code: CInt): String
     let n := pcre2GetErrorMessage(code, buf, size: 256)
     var text := "PCRE2 error {code}"
     if n >= 0 then
-        text := fromCBytes(buf, Integer(n))
+        text := ofCBytes(buf, Integer(n))
     free(buf)
     return text
 
@@ -141,15 +141,15 @@ unsafe function groupNames(code: Pointer): Map[String, Integer]
     for i := 0 to Integer(count) - 1 do
         let entry := table + i * Integer(size)
         let number := Integer(deref(entry)) * 256 + Integer(deref(entry + 1))
-        names[fromCString(cast[CString](entry + 2))] := number
+        names[ofCString(cast[CString](entry + 2))] := number
     return names
 
 { `pattern` compiled, or why it can't be: PCRE2's message and the byte offset in the
   pattern where it found the error, as in "missing closing parenthesis at offset 3". }
 export unsafe function compile(
     pattern: String,
-    flags: BitSet[Flag] := [],
-): Result[ref Regex, String]
+    flags: BitSet[Pcre2Flag] := [],
+): Result[ref Pcre2Regex, String]
     var code: CInt := 0
     var offset: CSize := 0
     let compiled := pcre2Compile(
@@ -166,7 +166,7 @@ export unsafe function compile(
     _ := pcre2JitCompile(compiled, 1)
     var groups: CUInt := 0
     _ := pcre2PatternInfo(compiled, InfoCaptureCount, into: cast[Pointer](addr(var groups)))
-    return Ok(new(Regex(
+    return Ok(new(Pcre2Regex(
         pattern: pattern,
         code: compiled,
         groupCount: Integer(groups),
@@ -175,7 +175,7 @@ export unsafe function compile(
 
 { Runs the regex over `text` from byte `start` with PCRE2's `options`. The match, if
   there is one. }
-unsafe function run(re: ref Regex, text: String, start: Integer, options: Integer): Option[Match]
+unsafe function run(re: ref Pcre2Regex, text: String, start: Integer, options: Integer): Option[Pcre2Match]
     assert start >= 0 and start <= byteLength(text), "find: start is {start}, in {byteLength(text)} bytes"
     let subject := toCString(text)
     let bytes := cast[Ptr[Byte]](subject)
@@ -196,16 +196,16 @@ unsafe function run(re: ref Regex, text: String, start: Integer, options: Intege
         return None
     assert rc > 0, "PCRE2 couldn't finish the match (a limit on backtracking was reached)"
     let ovector := pcre2GetOvectorPointer(data)
-    var groups: List[Option[Group]] := []
+    var groups: List[Option[Pcre2Group]] := []
     for i := 0 to re.groupCount do
         let a := deref(ovector + 2 * i)
         let b := deref(ovector + 2 * i + 1)
         if i >= Integer(rc) or a = -1 then
             add(var groups, None)
         else
-            add(var groups, Some(Group(start: a, stop: b, text: slice(text, a, b))))
+            add(var groups, Some(Pcre2Group(start: a, stop: b, text: slice(text, a, b))))
     let whole := groups[0].get()
-    return Some(Match(
+    return Some(Pcre2Match(
         start: whole.start,
         stop: whole.stop,
         text: whole.text,
@@ -214,18 +214,18 @@ unsafe function run(re: ref Regex, text: String, start: Integer, options: Intege
     ))
 
 { Whether the regex matches all of `text`. }
-export function matches(re: ref Regex, text: String): Boolean
+export function matches(re: ref Pcre2Regex, text: String): Boolean
     return run(re, text, 0, options: AnchoredOption or EndAnchored).isSome()
 
 { The first match in `text` that starts at byte `start` or after it. `start` must be
   at the start of a character. }
-export function find(re: ref Regex, text: String, start: Integer := 0): Option[Match]
+export function find(re: ref Pcre2Regex, text: String, start: Integer := 0): Option[Pcre2Match]
     return run(re, text, start, options: 0)
 
 { The matches in `text`, from left to right, none overlapping. An empty match
   doesn't come right where another one, empty, was found. }
-export function findAll(re: ref Regex, text: String): List[Match]
-    var all: List[Match] := []
+export function findAll(re: ref Pcre2Regex, text: String): List[Pcre2Match]
+    var all: List[Pcre2Match] := []
     var at := 0
     var options := 0
     while at <= byteLength(text) do
@@ -240,32 +240,32 @@ export function findAll(re: ref Regex, text: String): List[Match]
 
 { Group `n` of the match (0 is the whole match). `None` if it took no part in it, or
   if there is no such group. }
-export function group(m: Match, n: Integer): Option[Group]
+export function group(m: Pcre2Match, n: Integer): Option[Pcre2Group]
     if n < 0 or n >= length(m.groups) then
         return None
     return m.groups[n]
 
 { The group named `name` of the match. `None` if it took no part in it, or if there is
   no group of that name. }
-export function group(m: Match, name: String): Option[Group]
+export function group(m: Pcre2Match, name: String): Option[Pcre2Group]
     if get(m.names, name) is Some(n) then
         return m.groups[n]
     return None
 
 { The text of group `n` of the match; "" if it took no part in it. }
-export function groupText(m: Match, n: Integer): String
+export function groupText(m: Pcre2Match, n: Integer): String
     if group(m, n) is Some(g) then
         return g.text
     return ""
 
 { The text of the group named `name`; "" if it took no part in the match. }
-export function groupText(m: Match, name: String): String
+export function groupText(m: Pcre2Match, name: String): String
     if group(m, name) is Some(g) then
         return g.text
     return ""
 
 { The number of the group that `name` (a number or a name) names in `re`. }
-function groupIndex(re: ref Regex, name: String): Result[Integer, String]
+function groupIndex(re: ref Pcre2Regex, name: String): Result[Integer, String]
     if name = "" then
         return Err("an empty group reference")
     if parseInteger(name) is Ok(n) then
@@ -278,7 +278,7 @@ function groupIndex(re: ref Regex, name: String): Result[Integer, String]
 
 { A replacement split into pieces: `$$` is `$`, `$n` and `${n}` group `n`, `${name}`
   the group named `name`. }
-function pieces(re: ref Regex, replacement: String): Result[List[Piece], String]
+function pieces(re: ref Pcre2Regex, replacement: String): Result[List[Piece], String]
     let bs := bytes(replacement)
     var out: List[Piece] := []
     var from := 0
@@ -317,7 +317,7 @@ function pieces(re: ref Regex, replacement: String): Result[List[Piece], String]
     return Ok(out)
 
 { `ms`, matches in `text`, each replaced by `ps`. }
-function replaced(text: String, ms: List[Match], ps: List[Piece]): String
+function replaced(text: String, ms: List[Pcre2Match], ps: List[Piece]): String
     var parts: List[String] := []
     var at := 0
     for m in ms do
@@ -334,7 +334,7 @@ function replaced(text: String, ms: List[Match], ps: List[Piece]): String
   group 1 (`$0` the whole match), `${name}` the group named `name` and `$$` a `$`; a
   group that took no part in the match is empty. The error is about the replacement: a
   group the regex doesn't have, or a `$` that is none of those. }
-export function replace(re: ref Regex, text: String, replacement: String): Result[String, String]
+export function replace(re: ref Pcre2Regex, text: String, replacement: String): Result[String, String]
     let ps := try pieces(re, replacement)
     if find(re, text) is Some(m) then
         return Ok(replaced(text, [m], ps))
@@ -342,13 +342,13 @@ export function replace(re: ref Regex, text: String, replacement: String): Resul
 
 { `text` with every match (as `findAll` finds them) replaced by `replacement`, as for
   `replace`. }
-export function replaceAll(re: ref Regex, text: String, replacement: String): Result[String, String]
+export function replaceAll(re: ref Pcre2Regex, text: String, replacement: String): Result[String, String]
     let ps := try pieces(re, replacement)
     return Ok(replaced(text, findAll(re, text), ps))
 
 { The parts of `text` between the matches. An empty match splits nothing; a match at
   the start or end gives an empty part there. }
-export function split(re: ref Regex, text: String): List[String]
+export function split(re: ref Pcre2Regex, text: String): List[String]
     var parts: List[String] := []
     var at := 0
     for m in findAll(re, text) do
@@ -363,7 +363,7 @@ export function split(re: ref Regex, text: String): List[String]
 export function escape(text: String): String
     var parts: List[String] := []
     for c in text do
-        if find("\\^$.|?*+()[]\{}-#/", sub: "{c}").isSome() then
+        if find("\\^$.|?*+()[]\{}-#/", part: "{c}").isSome() then
             add(var parts, "\\")
         add(var parts, "{c}")
     return join(parts)
@@ -386,10 +386,10 @@ test "find gives the match and its groups as byte ranges"
     let re := compile("(\\w+)@(\\w+)(\\.org)?").get()
     let m := find(re, "mail: bob@example now").get()
     assert m.start = 6 and m.stop = 17 and m.text = "bob@example"
-    assert group(m, 1) = Some(Group(start: 6, stop: 9, text: "bob"))
+    assert group(m, 1) = Some(Pcre2Group(start: 6, stop: 9, text: "bob"))
     assert groupText(m, 2) = "example"
     assert group(m, 3).isNone() and groupText(m, 3) = "" and group(m, 4).isNone()
-    assert group(m, 0) = Some(Group(start: 6, stop: 17, text: "bob@example"))
+    assert group(m, 0) = Some(Pcre2Group(start: 6, stop: 17, text: "bob@example"))
     assert find(re, "nothing here").isNone()
     assert find(re, "a@b c@d", start: 1).get().text = "c@d"
 
@@ -406,17 +406,17 @@ test "UTF-8 is always on: offsets are bytes, a dot is a character"
     assert m.start = 3 and m.stop = 8 and groupText(m, 1) = "€"
     assert matches(compile("^.\{4}$").get(), "ñañá")
     assert not matches(compile("\\w+").get(), "ñu")
-    assert matches(compile("\\w+", [Flag.Unicode]).get(), "ñu")
+    assert matches(compile("\\w+", [Pcre2Flag.Unicode]).get(), "ñu")
 
 test "flags change how a pattern matches"
-    assert matches(compile("abc", [Flag.IgnoreCase]).get(), "AbC")
+    assert matches(compile("abc", [Pcre2Flag.IgnoreCase]).get(), "AbC")
     assert not matches(compile("abc").get(), "AbC")
-    assert length(findAll(compile("^\\w", [Flag.Multiline]).get(), "a\nb\nc")) = 3
+    assert length(findAll(compile("^\\w", [Pcre2Flag.Multiline]).get(), "a\nb\nc")) = 3
     assert length(findAll(compile("^\\w").get(), "a\nb\nc")) = 1
-    assert matches(compile("a.b", [Flag.DotAll]).get(), "a\nb")
-    assert matches(compile("a b # comment", [Flag.Extended]).get(), "ab")
-    assert find(compile("a+", [Flag.Ungreedy]).get(), "aaa").get().text = "a"
-    assert find(compile("b", [Flag.Anchored]).get(), "ab").isNone()
+    assert matches(compile("a.b", [Pcre2Flag.DotAll]).get(), "a\nb")
+    assert matches(compile("a b # comment", [Pcre2Flag.Extended]).get(), "ab")
+    assert find(compile("a+", [Pcre2Flag.Ungreedy]).get(), "aaa").get().text = "a"
+    assert find(compile("b", [Pcre2Flag.Anchored]).get(), "ab").isNone()
 
 test "findAll finds every match, empty ones too"
     let words := for m in findAll(compile("\\w+").get(), "one, two three") do m.text

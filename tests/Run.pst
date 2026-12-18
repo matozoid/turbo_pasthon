@@ -22,7 +22,7 @@ program Run
 uses IO, Strings, Paths, Files, Env, Processes
 
 procedure fatal(message: String)
-    writelnErr("Run: error: {message}")
+    writelnError("Run: error: {message}")
     halt(2)
 
 { `s` in single quotes, for the shell. }
@@ -54,7 +54,7 @@ procedure writeText(file: Path, text: String)
 
 { A new temporary directory. }
 function newTempDir(): Path
-    case tempDir() of
+    case tempDirectory() of
         Ok(d):
             return d
         Err(e):
@@ -70,7 +70,7 @@ function sh(command: String, dir: Option[Path], output: Path, errors: Path): Int
         output: Some(output),
         errors: Some(errors),
         input: Some(path("/dev/null")),
-        dir: dir,
+        directory: dir,
     ) of
         Ok(c):
             return c
@@ -86,8 +86,8 @@ function section(name: String, text: String): String
 { The transcript of running the case `name`, in the directory `tmp`. The compiler's
   standard units, in `units`, show as `units/`, wherever the compiler is. }
 function runCase(name: String, tmp: Path, real: Path, setup: String, units: Path): String
-    let out := resolved(tmp, rest: "stdout")
-    let err := resolved(tmp, rest: "stderr")
+    let out := resolve(tmp, rest: "stdout")
+    let err := resolve(tmp, rest: "stderr")
     if sh(
         "cp -R {quote("tests/cases/{name}")} {quote(toString(tmp))}",
         dir: None,
@@ -95,9 +95,9 @@ function runCase(name: String, tmp: Path, real: Path, setup: String, units: Path
         errors: err,
     ) <> 0 then
         fatal(readText(err))
-    let work := resolved(tmp, rest: name)
+    let work := resolve(tmp, rest: name)
     var transcript: List[String] := []
-    for line in split(readText(resolved(work, rest: "case")), separator: "\n") do
+    for line in split(readText(resolve(work, rest: "case")), separator: "\n") do
         if trim(line) = "" or startsWith(line, prefix: "#") then
             continue
         let code := sh("{setup}{line}", dir: Some(work), output: out, errors: err)
@@ -107,11 +107,11 @@ function runCase(name: String, tmp: Path, real: Path, setup: String, units: Path
     _ := sh("rm -rf {quote(toString(work))}", dir: None, output: out, errors: err)
     var text := replace(join(transcript), target: "{units}/", replacement: "units/")
     for dir in [real, tmp] do
-        let copy := resolved(dir, rest: name)
+        let copy := resolve(dir, rest: name)
         text := replace(text, target: "{copy}/", replacement: "")
         text := replace(text, target: toString(copy), replacement: ".")
-    let root := currentDir()
-    text := replace(text, target: "{resolved(root, rest: "std")}/", replacement: "std/")
+    let root := currentDirectory()
+    text := replace(text, target: "{resolve(root, rest: "std")}/", replacement: "std/")
     return replace(text, target: "{root}/", replacement: "")
 
 { The first line where `actual` and `expected` differ, for the report. }
@@ -158,14 +158,14 @@ function selected(name: String, only: List[String]): Boolean
 
 { The directory of `dir` with symbolic links resolved: how a case's shell sees it. }
 function physical(dir: Path): Path
-    let out := resolved(dir, rest: "stdout")
+    let out := resolve(dir, rest: "stdout")
     _ := sh("cd -P {quote(toString(dir))} && pwd", dir: None, output: out, errors: path("/dev/null"))
     return path(trim(readText(out)))
 
 { The cases to run, in order: those with a `case` file that `only` selects. }
 function caseNames(only: List[String]): List[String]
     var names: List[String] := []
-    case listDir(path("tests/cases")) of
+    case listDirectory(path("tests/cases")) of
         Ok(n):
             names := n
         Err(e):
@@ -185,29 +185,29 @@ function setupLines(root: Path, pst: Path, tools: Path): String
         valgrind := "valgrind -q --leak-check=full --error-exitcode=9"
     { `LC_ALL=C`: tools such as `sort` order and match by bytes, as on CI, not by the
       locale of the machine. }
-    let std := resolved(root, rest: "std")
+    let std := resolve(root, rest: "std")
     return "export LC_ALL=C PST={quote(toString(pst))} VALGRIND={quote(valgrind)} ROOT={quote(toString(root))} STD={quote(toString(std))} TOOLS={quote(toString(tools))}\n"
 
 { Where the compiler `pst` finds the standard units: `units` next to its executable. }
 function unitsOf(pst: Path, tmp: Path): Path
-    let out := resolved(tmp, rest: "stdout")
+    let out := resolve(tmp, rest: "stdout")
     _ := sh("dirname \"$(readlink -f {quote(toString(pst))})\"", dir: None, output: out, errors: path("/dev/null"))
-    return resolved(path(trim(readText(out))), rest: "units")
+    return resolve(path(trim(readText(out))), rest: "units")
 
 { A worker: runs the cases that it claims first, in a temporary directory of its own
   (made as the first process's is: a case may show its path, so the length matters),
   and writes their transcripts to `dir/results`. }
 procedure work(dir: Path, only: List[String], pst: Path)
-    let root := currentDir()
+    let root := currentDirectory()
     let tmp := newTempDir()
-    let setup := setupLines(root, pst: pst, tools: resolved(dir, rest: "tools"))
+    let setup := setupLines(root, pst: pst, tools: resolve(dir, rest: "tools"))
     let units := unitsOf(pst, tmp: tmp)
     let real := physical(tmp)
     let names := caseNames(only)
     for name in names do
-        if makeDir(resolved(dir, rest: "claims/{name}")).isErr() then
+        if makeDirectory(resolve(dir, rest: "claims/{name}")).isErr() then
             continue
-        writeText(resolved(dir, rest: "results/{name}"), text: runCase(
+        writeText(resolve(dir, rest: "results/{name}"), text: runCase(
             name,
             tmp: tmp,
             real: real,
@@ -216,8 +216,8 @@ procedure work(dir: Path, only: List[String], pst: Path)
         ))
     _ := sh("rm -rf {quote(toString(tmp))}", dir: None, output: path("/dev/null"), errors: path("/dev/null"))
 
-let root := currentDir()
-if not isDir(path("tests/cases")) then
+let root := currentDirectory()
+if not isDirectory(path("tests/cases")) then
     fatal("no tests/cases here: run from the repository's root")
 var update := false
 var only: List[String] := []
@@ -234,7 +234,7 @@ while ai < length(given) do
     else
         add(var only, a)
     ai := ai + 1
-let pst := if env("PST") is Some(p) then path(p) else resolved(root, rest: "build/pst")
+let pst := if env("PST") is Some(p) then path(p) else resolve(root, rest: "build/pst")
 if not isFile(pst) then
     fatal("no compiler at {pst}: run scripts/bootstrap.sh")
 if workDir is Some(w) then
@@ -242,15 +242,15 @@ if workDir is Some(w) then
     halt(0)
 
 let tmp := newTempDir()
-let out := resolved(tmp, rest: "stdout")
-let err := resolved(tmp, rest: "stderr")
-let tools := resolved(tmp, rest: "tools")
-_ := makeDir(tools)
-_ := makeDir(resolved(tmp, rest: "results"))
-_ := makeDir(resolved(tmp, rest: "claims"))
+let out := resolve(tmp, rest: "stdout")
+let err := resolve(tmp, rest: "stderr")
+let tools := resolve(tmp, rest: "tools")
+_ := makeDirectory(tools)
+_ := makeDirectory(resolve(tmp, rest: "results"))
+_ := makeDirectory(resolve(tmp, rest: "claims"))
 for tool in ["ResolveDump", "CheckDump", "AsmDump", "ExplainCheck"] do
     if sh(
-        "{quote(toString(pst))} build compiler/{tool}.pst -o {quote(toString(resolved(tools, rest: tool)))}",
+        "{quote(toString(pst))} build compiler/{tool}.pst -o {quote(toString(resolve(tools, rest: tool)))}",
         dir: None,
         output: out,
         errors: err,
@@ -275,7 +275,7 @@ if sh("{join(starts, separator: "\n")}\nwait", dir: Some(root), output: out, err
 var passed := 0
 var failed := 0
 for name in names do
-    let result := resolved(tmp, rest: "results/{name}")
+    let result := resolve(tmp, rest: "results/{name}")
     if not isFile(result) then
         fatal("no result for {name}:\n{readText(err)}")
     let actual := readText(result)

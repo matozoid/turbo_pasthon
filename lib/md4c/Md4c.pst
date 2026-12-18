@@ -12,7 +12,7 @@ type
     export Flavor = (CommonMark, GitHub)
 
     { Inlines }
-    export Text = wrapper
+    export MarkdownText = wrapper
         export text: String
 
     { Code in a line: `code`. }
@@ -50,7 +50,9 @@ type
     { A line's end in a paragraph, shown as a space. }
     export SoftBreak = record
 
-    export Inline = (Text | CodeSpan | Emphasis | Strong | Strikethrough | Link | Image | Html | HardBreak | SoftBreak)
+    export Inline = (
+        MarkdownText | CodeSpan | Emphasis | Strong | Strikethrough | Link | Image | Html | HardBreak | SoftBreak
+    )
 
     { Blocks }
     export Paragraph = wrapper
@@ -269,7 +271,7 @@ procedure flushParagraph(var f: Frame)
         f.inlines := []
 
 unsafe function onEnterBlock(kind: CInt, detail, data: Pointer): CInt
-    let b := fromHandle[Builder](data)
+    let b := ofHandle[Builder](data)
     let k := Integer(kind)
     var f := frame(k)
     if k = BlockUl then
@@ -303,7 +305,7 @@ function alignmentOf(align: Integer): Alignment
         else: Alignment.Default
 
 unsafe function onLeaveBlock(kind: CInt, detail, data: Pointer): CInt
-    let b := fromHandle[Builder](data)
+    let b := ofHandle[Builder](data)
     let k := Integer(kind)
     if k = BlockDoc then
         return 0
@@ -354,7 +356,7 @@ unsafe function onLeaveBlock(kind: CInt, detail, data: Pointer): CInt
     return 0
 
 unsafe function onEnterSpan(kind: CInt, detail, data: Pointer): CInt
-    let b := fromHandle[Builder](data)
+    let b := ofHandle[Builder](data)
     let k := Integer(kind)
     var f := frame(Spans + k)
     if k = SpanA or k = SpanImg then
@@ -365,11 +367,11 @@ unsafe function onEnterSpan(kind: CInt, detail, data: Pointer): CInt
     return 0
 
 unsafe function onLeaveSpan(kind: CInt, detail, data: Pointer): CInt
-    let b := fromHandle[Builder](data)
+    let b := ofHandle[Builder](data)
     let k := Integer(kind)
     let f := b.frames[length(b.frames) - 1]
     removeLast(var b.frames)
-    var x: Inline := Text(text: "")
+    var x: Inline := MarkdownText(text: "")
     if k = SpanEm then
         x := Emphasis(children: f.inlines)
     else if k = SpanStrong then
@@ -379,19 +381,19 @@ unsafe function onLeaveSpan(kind: CInt, detail, data: Pointer): CInt
     else if k = SpanA then
         x := Link(destination: f.destination, title: f.title, children: f.inlines)
     else if k = SpanImg then
-        x := Image(source: f.destination, title: f.title, description: plainText(f.inlines))
+        x := Image(source: f.destination, title: f.title, description: toPlainText(f.inlines))
     else if k = SpanCode then
         x := CodeSpan(text: join(f.text))
     else  { a span md4c reads only with flags not given }
-        x := Text(text: plainText(f.inlines))
+        x := MarkdownText(text: toPlainText(f.inlines))
     addInline(var b.frames[length(b.frames) - 1], x)
     return 0
 
 unsafe function onText(kind: CInt, text: Pointer, size: CUInt, data: Pointer): CInt
-    let b := fromHandle[Builder](data)
+    let b := ofHandle[Builder](data)
     let top := length(b.frames) - 1
     let k := Integer(kind)
-    let s := fromCBytes(text, Integer(size))
+    let s := ofCBytes(text, Integer(size))
     let inside := b.frames[top].kind
     if inside = BlockCode or inside = BlockHtml or inside = Spans + SpanCode then
         add(var b.frames[top].text, s)
@@ -400,11 +402,11 @@ unsafe function onText(kind: CInt, text: Pointer, size: CUInt, data: Pointer): C
     else if k = TextSoftBr then
         addInline(var b.frames[top], SoftBreak())
     else if k = TextNullChar then
-        addInline(var b.frames[top], Text(text: "\u{FFFD}"))
+        addInline(var b.frames[top], MarkdownText(text: "\u{FFFD}"))
     else if k = TextEntity then
-        addInline(var b.frames[top], Text(text: decodeEntity(s)))
+        addInline(var b.frames[top], MarkdownText(text: decodeEntity(s)))
     else if k = TextNormal then
-        addInline(var b.frames[top], Text(text: s))
+        addInline(var b.frames[top], MarkdownText(text: s))
     else  { raw HTML in a line }
         addInline(var b.frames[top], Html(text: s))
     return 0
@@ -412,9 +414,9 @@ unsafe function onText(kind: CInt, text: Pointer, size: CUInt, data: Pointer): C
 { Adds `x` to the inlines of `f`, joining text to text before it. }
 procedure addInline(var f: Frame, x: Inline)
     let n := length(f.inlines)
-    if x is Text(t) and n > 0 then
-        if f.inlines[n - 1] is Text(before) then
-            f.inlines[n - 1] := Text(text: "{before}{t}")
+    if x is MarkdownText(t) and n > 0 then
+        if f.inlines[n - 1] is MarkdownText(before) then
+            f.inlines[n - 1] := MarkdownText(text: "{before}{t}")
             return
     add(var f.inlines, x)
 
@@ -429,7 +431,7 @@ unsafe function attribute(a: MdAttribute): String
         if start >= Integer(a.size) then
             break
         let stop := Integer(deref(a.substrOffsets + i + 1))
-        let piece := fromCBytes(cast[Pointer](a.text + start), stop - start)
+        let piece := ofCBytes(cast[Pointer](a.text + start), stop - start)
         let k := Integer(deref(a.substrTypes + i))
         add(
             var parts,
@@ -466,7 +468,7 @@ export function decodeEntity(entity: String): String
 function entityMap(table: String): Map[String, String]
     var out: Map[String, String] := [:]
     for entry in split(replace(table, target: "\n", replacement: " "), separator: " ") do
-        let eq := find(entry, sub: "=")
+        let eq := find(entry, part: "=")
         if eq is Some(at) then
             var text: List[String] := []
             for code in split(slice(entry, at + 1, stop: byteLength(entry)), separator: ".") do
@@ -477,7 +479,7 @@ function entityMap(table: String): Map[String, String]
 { ----------------------------------------------------------------- plain text }
 
 { The text of `inlines` without their markup, as an image's description is. }
-export function plainText(inlines: List[Inline]): String
+export function toPlainText(inlines: List[Inline]): String
     var parts: List[String] := []
     for x in inlines do
         add(var parts, plainOf(x))
@@ -485,12 +487,12 @@ export function plainText(inlines: List[Inline]): String
 
 function plainOf(x: Inline): String
     return case x of
-        Text(t): t
+        MarkdownText(t): t
         CodeSpan(t): t
-        Emphasis(cs): plainText(cs)
-        Strong(cs): plainText(cs)
-        Strikethrough(cs): plainText(cs)
-        Link(l): plainText(l.children)
+        Emphasis(cs): toPlainText(cs)
+        Strong(cs): toPlainText(cs)
+        Strikethrough(cs): toPlainText(cs)
+        Link(l): toPlainText(l.children)
         Image(i): i.description
         Html(t): t
         HardBreak(_): "\n"
@@ -566,7 +568,7 @@ function pangoInlines(xs: List[Inline]): String
 
 function pangoInline(x: Inline): String
     return case x of
-        Text(t): escape(t)
+        MarkdownText(t): escape(t)
         CodeSpan(t): "<tt>{escape(t)}</tt>"
         Emphasis(cs): "<i>{pangoInlines(cs)}</i>"
         Strong(cs): "<b>{pangoInlines(cs)}</b>"
@@ -580,7 +582,7 @@ function pangoInline(x: Inline): String
 { `text` with the characters that mean something in markup as entities. }
 function escape(text: String): String
     for pair in [["&", "&amp;"], ["<", "&lt;"], [">", "&gt;"], ["\"", "&quot;"]] do
-        if find(text, sub: pair[0]).isSome() then
+        if find(text, part: pair[0]).isSome() then
             text := replace(text, target: pair[0], replacement: pair[1])
     return text
 
@@ -603,11 +605,11 @@ test "blocks and inlines"
         """)
     assert length(doc) = 6
     if doc[0] is Heading(h) then
-        assert h.level = 1 and plainText(h.inlines) = "Title"
+        assert h.level = 1 and toPlainText(h.inlines) = "Title"
     else
         assert false
     if doc[1] is Paragraph(xs) then
-        assert plainText(xs) = "Some emphasis, strong and code, a link."
+        assert toPlainText(xs) = "Some emphasis, strong and code, a link."
         assert xs[1] is Emphasis(_) and xs[3] is Strong(_) and xs[5] is CodeSpan(_)
         if xs[7] is Link(l) then
             assert l.destination = "http://a.b?x=1&y=2" and l.title = "T"
@@ -635,7 +637,7 @@ test "a loose list, an ordered one's start, breaks and entities"
         assert false
     if doc[1] is Paragraph(xs) then
         assert xs[1] is HardBreak(_) and xs[3] is HardBreak(_)
-        assert plainText([xs[4]]) = "last © é 😀 \u{FFFD} &bogus;"
+        assert toPlainText([xs[4]]) = "last © é 😀 \u{FFFD} &bogus;"
     else
         assert false
     assert decodeEntity("&NotEqualTilde;") = "\u{2242}\u{338}" and decodeEntity("&amp") = "&amp"
@@ -654,7 +656,7 @@ test "GitHub's tables, strikethrough, task lists and bare links"
     let doc := parse(text, flavor: Flavor.GitHub)
     if doc[0] is Table(t) then
         assert t.alignments = [Alignment.Left, Alignment.Right]
-        assert length(t.head) = 2 and plainText(t.head[1]) = "b"
+        assert length(t.head) = 2 and toPlainText(t.head[1]) = "b"
         assert length(t.rows) = 1 and t.rows[0][1][0] is Strikethrough(_)
     else
         assert false

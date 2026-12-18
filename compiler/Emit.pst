@@ -2556,7 +2556,7 @@ procedure forIn(g: ref Em, s: ForIn)
     removeLast(var g.f.scopes)
 
 { `for c in s` over a string: its characters decoded in place, from a byte offset into
-  the string, as `next` of its `CharIter` gives them (SPEC §4.14) but without one or an
+  the string, as `next` of its `CharIterator` gives them (SPEC §4.14) but without one or an
   `Option` a character. The loop keeps the string as it was when the loop started in a
   slot of its own block, so the body changing `s` changes nothing for the loop. An ASCII
   character is read here; a longer one by `rt_next_char`. }
@@ -5241,6 +5241,13 @@ function slotExpr(slot: Option[CArg]): Expr
         None:
             return ErrorExpr(span: noSpan(), id: -1)
 
+{ Whether the compiler does the calls of `sym`, though std declares it with a body: the
+  body calls the same routine under the name that the v0.12 compiler knows (#999). }
+function isCompilers(sym: ref Symbol): Boolean
+    if sym.unitName = "C" then
+        return sym.name in ["ofCString", "ofCBytes", "toCBytes", "ofHandle"]
+    return sym.unitName = "IO" and sym.name in ["writeError", "writelnError"]
+
 { Calls a routine; a function's result is left in rax. }
 procedure callExpr(g: ref Em, c: Call)
     let mo := callOf(g, c)
@@ -5267,6 +5274,9 @@ procedure callExpr(g: ref Em, c: Call)
     var m := mo.get()
     let sym := m.sig.sym.get()
     if instruction(g, c, sym, m) then
+        return
+    if isCompilers(sym) then
+        builtin(g, c, sym, m)
         return
     var callee := Callee(sym: sym, targs: [], sites: [:])
     case sym.node of
@@ -6558,7 +6568,7 @@ function inScope(g: ref Em, slot: Integer): Boolean
     return false
 
 { The calls the compiler does with an instruction or two instead (#104):
-  `Math.sqrt`, `abs`, `isNaN` and `isInfinite`, and `System.min` and `max` of two
+  `Math.sqrt`, `abs`, `isNan` and `isInfinite`, and `System.min` and `max` of two
   `Integer`s or two `Real`s. They give what the routines' own code gives: `abs` of
   `Integer.min` overflows, and `min` and `max` give `a` when `b` isn't less, or
   greater, as also when either is a NaN, which `minsd` and `maxsd` do with `b` first.
@@ -6606,9 +6616,9 @@ function instruction(g: ref Em, c: Call, sym: ref Symbol, m: Match): Boolean
             overflow(g, c.span)
             cmovcc(a, "s", Rax, src: Rcx)  { it was positive }
             return true
-        if (n = "isNaN" or n = "isInfinite") and typeOfExpr(g, args[0]) = realT() then
+        if (n = "isNan" or n = "isInfinite") and typeOfExpr(g, args[0]) = realT() then
             coerce(g, args[0], realT())
-            if n = "isNaN" then
+            if n = "isNan" then
                 movqToXmm(a, Xmm0, r: Rax)
                 ucomisd(a, Xmm0, y: Xmm0)
                 setcc(a, "p", Rax)  { unordered }
@@ -6656,7 +6666,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
     let u := sym.unitName
     let n := sym.name
     let sysU := u = "System"
-    if u = "IO" and (n = "write" or n = "writeln" or n = "writeErr" or n = "writelnErr") then
+    if u = "IO" and startsWith(n, prefix: "write") then
         var parts: List[InterpPart] := []
         if length(args) > 0 then
             parts := writeParts(args[0])
@@ -6666,7 +6676,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         if g.bad then
             return
         mov(a, Rdi, Rax)
-        if endsWith(n, suffix: "Err") then
+        if n <> "write" and n <> "writeln" then
             movImm(a, Rsi, value: 2)
         else
             movImm(a, Rsi, value: 1)
@@ -6936,7 +6946,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
             return
         push(a, Rax)
         drop(g, 1)  { the pointer doesn't count as a reference }
-    else if u = "C" and n = "fromHandle" then
+    else if u = "C" and (n = "ofHandle" or n = "fromHandle") then
         expr(g, args[0])
         if g.bad then
             return
@@ -6948,7 +6958,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         testR(a, Rax, Rax)
         setcc(a, "e", Rax)
         movzx8(a, Rax, Rax)
-    else if u = "C" and n = "fromCString" then
+    else if u = "C" and (n = "ofCString" or n = "fromCString") then
         expr(g, args[0])
         if g.bad then
             return
@@ -6956,7 +6966,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         jcc(a, "e", label: panic(g, "P0007", "null C string", span: c.span))
         mov(a, Rdi, Rax)
         callRuntime(g, "rt_from_cstring")
-    else if u = "C" and n = "fromCBytes" then
+    else if u = "C" and (n = "ofCBytes" or n = "fromCBytes") then
         expr(g, args[0])
         if g.bad then
             return
@@ -6967,7 +6977,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         mov(a, Rsi, Rax)
         pop(a, Rdi)
         callRuntime(g, "rt_from_bytes")
-    else if u = "C" and n = "bytesFromC" then
+    else if u = "C" and (n = "toCBytes" or n = "bytesFromC") then
         expr(g, args[0])
         if g.bad then
             return

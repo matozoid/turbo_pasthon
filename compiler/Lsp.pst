@@ -113,10 +113,10 @@ function receive(): Result[Option[String], String]
 procedure send(body: String)
     write("Content-Length: {byteLength(body)}\r\n\r\n{body}")
 
-procedure respond(id: JValue, result: String)
+procedure respond(id: JsonValue, result: String)
     send("\{\"jsonrpc\":\"2.0\",\"id\":{toString(id)},\"result\":{result}}")
 
-procedure respondError(id: JValue, code: Integer, message: String)
+procedure respondError(id: JsonValue, code: Integer, message: String)
     send(
         "\{\"jsonrpc\":\"2.0\",\"id\":{toString(id)},\"error\":\{\"code\":{code},\"message\":{quote(message)}}}",
     )
@@ -155,7 +155,7 @@ export function pathOf(uri: String): String
                 continue
         add(var out, b[i])
         i := i + 1
-    let text := fromBytes(out)
+    let text := ofBytes(out)
     if hostStyle() <> PathStyle.Windows then
         return text
     if not local then
@@ -223,7 +223,7 @@ function uriOf(path: String): String
         path := replace(path, target: "\\", replacement: "/")
         if startsWith(path, prefix: "//") then
             path := slice(path, 2, byteLength(path))
-        else if find(path, sub: ":") = Some(1) then  { a drive, whose `:` stays as it is }
+        else if find(path, part: ":") = Some(1) then  { a drive, whose `:` stays as it is }
             out := "{out}/{slice(path, 0, 2)}"
             path := slice(path, 2, byteLength(path))
         else if not startsWith(path, prefix: "/") then
@@ -304,18 +304,18 @@ function rootOf(s: Server, path: String): String
   than the host's. Each directory's files come first, in the order of their names. }
 function filesIn(dir: Path, recursive: Boolean, var seen: Set[Path]): List[String]
     var out: List[String] := []
-    var names := listDir(dir).getOr([])
+    var names := listDirectory(dir).getOr([])
     sort(var names)
     for name in names do
-        let file := normalized(resolved(dir, rest: name))
+        let file := normalize(resolve(dir, rest: name))
         if endsWith(name, suffix: ".pst") and not isForeign(toString(file)) and isFile(file) then
             add(var out, toString(file))
     if not recursive then
         return out
     add(var seen, realPath(dir).getOr(dir))
     for name in names do
-        let sub := normalized(resolved(dir, rest: name))
-        if startsWith(name, prefix: ".") or not isDir(sub) then
+        let sub := normalize(resolve(dir, rest: name))
+        if startsWith(name, prefix: ".") or not isDirectory(sub) then
             continue
         if realPath(sub).getOr(sub) in seen then
             continue
@@ -381,7 +381,7 @@ function analyzeWith(s: Server, path: String, texts: Map[String, String]): Analy
     return Analysis(checked: checked, texts: srcs)
 
 { The reference at the request's position: on the name, or just after it. }
-function refAt(a: Analysis, path: String, params: JValue): Option[Ref]
+function refAt(a: Analysis, path: String, params: JsonValue): Option[Ref]
     case get(a.texts, path) of
         Some(t):
             let pos := field(params, key: "position")
@@ -468,7 +468,7 @@ function hoverText(a: Analysis, sym: ref Symbol): String
         text := "{text}\n\n{d}"
     return text
 
-function hover(s: Server, path: String, params: JValue): String
+function hover(s: Server, path: String, params: JsonValue): String
     let a := analyze(s, path)
     case refAt(a, path, params: params) of
         Some(r):
@@ -481,7 +481,7 @@ function hover(s: Server, path: String, params: JValue): String
             return "null"
 
 { Where the symbols at the position are defined: several for an overloaded name. }
-function definition(s: Server, path: String, params: JValue): String
+function definition(s: Server, path: String, params: JsonValue): String
     let a := analyze(s, path)
     var parts: List[String] := []
     if refAt(a, path, params: params) is Some(r) then
@@ -532,7 +532,7 @@ export procedure typeSyms(t: Type, var out: List[ref Symbol])
         else:
             pass
 
-function typeDefinition(s: Server, path: String, params: JValue): String
+function typeDefinition(s: Server, path: String, params: JsonValue): String
     let a := analyze(s, path)
     var parts: List[String] := []
     if a.checked.env.isNone() then
@@ -564,7 +564,7 @@ function errorCount(a: Analysis): Integer
 
 { Every definition and use of the symbol at the position, in the open documents and the
   units they use, once each. }
-function occurrences(s: Server, path: String, params: JValue): Occurrences
+function occurrences(s: Server, path: String, params: JsonValue): Occurrences
     let first := analyze(s, path)
     return occurrencesOf(s, first, found: refAt(first, path, params: params))
 
@@ -597,7 +597,7 @@ export function occurrencesOf(s: Server, first: Analysis, found: Option[Ref]): O
                     o.texts[r.file] := a.texts[r.file]
     return o
 
-function referencesTo(s: Server, path: String, params: JValue): String
+function referencesTo(s: Server, path: String, params: JsonValue): String
     let context := field(params, key: "context")
     let withDecl := asBoolean(field(context, key: "includeDeclaration")).getOr(true)
     let o := occurrences(s, path, params: params)
@@ -672,7 +672,7 @@ export function renamingOf(s: Server, o: Occurrences, newName: String): Result[R
     return Ok(Renaming(byFile: byFile, texts: changed))
 
 { The edits that rename the symbol at the position, or why it can't be renamed. }
-function rename(s: Server, path: String, params: JValue): Result[String, String]
+function rename(s: Server, path: String, params: JsonValue): Result[String, String]
     let newName := asString(field(params, key: "newName")).getOr("")
     let o := occurrences(s, path, params: params)
     case renamingOf(s, o, newName: newName) of
@@ -883,7 +883,7 @@ function activeParameter(env: ref Env, sym: ref Symbol, call: CallSite): Integer
                     return i
     return call.index
 
-function signatureHelp(s: Server, path: String, params: JValue): String
+function signatureHelp(s: Server, path: String, params: JsonValue): String
     let a := analyze(s, path)
     let t := get(a.texts, path)
     if t.isNone() or a.checked.env.isNone() then
@@ -1214,7 +1214,7 @@ procedure directiveNames(var c: Completions, a: Analysis, path: String)
             if sym.exported then
                 offer(var c, a, sym: sym, rank: "2")
 
-function completion(s: Server, path: String, params: JValue): String
+function completion(s: Server, path: String, params: JsonValue): String
     let text := get(s.texts, path)
     if text.isNone() then
         return "[]"
@@ -1384,7 +1384,7 @@ function documentSymbols(s: Server, path: String): String
 { The inferred types of the `let` and `var` variables and loop variables declared in the
   requested lines without a type, shown after their names, and the inferred type
   arguments of generic routines called there, shown after the routine's name. }
-function inlayHints(s: Server, path: String, params: JValue): String
+function inlayHints(s: Server, path: String, params: JsonValue): String
     let a := analyze(s, path)
     let text := get(a.texts, path)
     if text.isNone() or a.checked.env.isNone() then
@@ -1429,7 +1429,7 @@ function inlayHints(s: Server, path: String, params: JValue): String
         for x in c.args do
             add(var shown, show(x))
         let label := "[{join(shown, separator: ", ")}]"
-        if find(label, sub: "<").isSome() then
+        if find(label, part: "<").isSome() then
             continue  { an error or an unsolved parameter }
         add(var seen, sp.start)
         let at := position(t, sp.endLine, col: sp.endCol)
@@ -1565,7 +1565,7 @@ function semanticTokens(s: Server, path: String): String
 
 { The types that satisfy the trait at the position, or for a trait routine, the routines
   that provide it; in the open documents and the units they use, apart from standard units. }
-function implementations(s: Server, path: String, params: JValue): String
+function implementations(s: Server, path: String, params: JsonValue): String
     let first := analyze(s, path)
     var parts: List[String] := []
     if refAt(first, path, params: params) is Some(r) then
@@ -1666,7 +1666,7 @@ function fileItem(s: Server, a: Analysis, file: String): String
 export function isCallable(a: Analysis, sym: ref Symbol): Boolean
     return isRoutine(sym.kind) and sym.span.isSome() and sym.file in a.texts
 
-function prepareCallHierarchy(s: Server, path: String, params: JValue): String
+function prepareCallHierarchy(s: Server, path: String, params: JsonValue): String
     let a := analyze(s, path)
     var parts: List[String] := []
     if refAt(a, path, params: params) is Some(r) then
@@ -1678,7 +1678,7 @@ function prepareCallHierarchy(s: Server, path: String, params: JValue): String
     return "[{join(parts, separator: ",")}]"
 
 { The routine an item of `prepareCallHierarchy` names, and the check that found it. }
-function itemSym(s: Server, params: JValue): Option[Pair[Analysis, ref Symbol]]
+function itemSym(s: Server, params: JsonValue): Option[Pair[Analysis, ref Symbol]]
     let item := field(params, key: "item")
     let path := pathOf(asString(field(item, key: "uri")).getOr(""))
     let start := field(field(item, key: "selectionRange"), key: "start")
@@ -1705,7 +1705,7 @@ function callerAt(a: Analysis, file: String, offset: Integer): Option[ref Symbol
 
 { The calls of the item's routine in the open documents and the units they use, grouped by
   the routine (or main body) they are in. }
-function incomingCalls(s: Server, params: JValue): String
+function incomingCalls(s: Server, params: JsonValue): String
     var parts: List[String] := []
     if itemSym(s, params) is Some(found) then
         for c in callersOf(s, target: found.second, from: fileOf(found.first)) do
@@ -1775,7 +1775,7 @@ export function callersOf(s: Server, target: ref Symbol, from: String := ""): Li
     return out
 
 { The routines the item's routine calls, each with the places it calls them. }
-function outgoingCalls(s: Server, params: JValue): String
+function outgoingCalls(s: Server, params: JsonValue): String
     var parts: List[String] := []
     if itemSym(s, params) is Some(found) then
         let a := found.first
@@ -1892,7 +1892,7 @@ function foldingRanges(s: Server, path: String): String
     return "[{join(parts, separator: ",")}]"
 
 { Quick fixes from the diagnostics of the document that touch the request's range. }
-function codeActions(s: Server, path: String, params: JValue): String
+function codeActions(s: Server, path: String, params: JsonValue): String
     let a := analyze(s, path)
     let t := get(a.texts, path)
     if t.isNone() then
@@ -1941,16 +1941,16 @@ function formatting(s: Server, uri: String): String
             return "[]"
 
 { The directories of a list of `WorkspaceFolder`s: those with a `file://` URI. }
-function foldersOf(j: JValue): List[String]
+function foldersOf(j: JsonValue): List[String]
     var out: List[String] := []
     for f in items(j) do
         if asString(field(f, key: "uri")) is Some(uri) then
             if startsWith(uri, prefix: "file://") then
-                add(var out, toString(normalized(path(pathOf(uri)))))
+                add(var out, toString(normalize(path(pathOf(uri)))))
     return out
 
 { Handles one message. }
-procedure handle(var s: Server, m: JValue)
+procedure handle(var s: Server, m: JsonValue)
     let method := asString(field(m, key: "method")).getOr("")
     let id := field(m, key: "id")
     let params := field(m, key: "params")
@@ -1961,7 +1961,7 @@ procedure handle(var s: Server, m: JValue)
             s.folders := foldersOf(field(params, key: "workspaceFolders"))
             if length(s.folders) = 0 then
                 if asString(field(params, key: "rootUri")) is Some(root) then
-                    s.folders := [toString(normalized(path(pathOf(root))))]
+                    s.folders := [toString(normalize(path(pathOf(root))))]
         respond(id, result: capabilities())
     else if method = "workspace/didChangeWorkspaceFolders" then
         if s.root = "" then
@@ -2062,11 +2062,11 @@ export procedure serve(stdDir: Path, root: String := "")
                         Ok(m):
                             handle(var s, m: m)
                         Err(e):
-                            respondError(JNull(), code: -32700, message: e)
+                            respondError(JsonNull(), code: -32700, message: e)
                 else
                     break
             Err(e):
-                writelnErr(e)
+                writelnError(e)
                 break
     if s.down then
         halt(0)
