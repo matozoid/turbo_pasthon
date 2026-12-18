@@ -1110,80 +1110,6 @@ Decided with the user, 2026-12-17, point by point:
   `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
   `test` and routine bodies keep theirs below. E0049 shrinks to those.
 
-### #236 Names that break §2.5
-
-library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
-
-What remains after #79 and #88:
-- Changed copies named as verbs: `Strings.trim`, `replace`, `replaceFirst`;
-  `System.concat`, `justify`; `Unicode.normalize`, `pad`, `fit`; `Url.resolve`;
-  `Icu.maximize`. Next to `Paths.normalized`, `Paths.resolved` and others.
-- Abbreviations: `Dir` (`listDir`, `makeDir`, `isDir`, `homeDir`), `Iter` (`ListIter`,
-  `KeyIter`, beside `Iterator`), `Ptr[T]` beside `Pointer`, `Millis`/`Nanos` beside
-  `milliseconds`, `wsRecv`, `queryParams`, `FileInfo`, `stdin`/`stdout`/`stderr`,
-  `writeErr`; argument names `sub`, `pred`, `ext`.
-- Acronyms not as words: `Math.isNaN`, `NormalForm = (NFC, NFD, NFKC, NFKD)`.
-- Type names too general to stand alone, as the rule itself says (`Terminal.Attribute` is
-  its example): `Color`, `Style`, `Size`, `Stream`, `Key`, `Net.Address`, `Connection`,
-  `Reflect.Value`, `Kind`, `Tag`, `Curl.Request`, `Response`, `Header`, `Pcre2.Match`,
-  `Group`, `Flag`; `Text` in Xml, Gumbo and Md4c; `Element`, `Node` in Xml and Gumbo.
-- Variant prefixes of a letter (`JNull`, `TString`, `VBoolean`) and of a word (`SqlNull`,
-  `XmlEvent`, `MvtPoint`).
-- One concept, several names: `FileKind (RegularFile, Directory, SymbolicLink, Other)`
-  against `ArchiveEntryKind (File, Directory, Symlink, Other)`; `Reflect.Kind (RecordKind,
-  ...)` against `PasthonSource.TypeKind (Record, ...)`; `Math.power` against
-  `Numbers.pow`; a writer's text as `written`, `toBytes`, `contents`, `text`;
-  `Json.field(): JValue` against `Toml.field(): Option[TValue]`; `Json.Member`,
-  `Toml.TEntry`, `System.Entry`.
-- Conversion prefixes `of…`, `from…`, `to…`, `as…`, `…Text`, `…Hex` without a rule;
-  `C.fromCBytes` with `C.bytesFromC`; `Strings.fromBytes` (replaces bad UTF-8) against
-  `Encoding.fromUtf8` (gives `Err`).
-- Homes: `min`, `max` in System, `abs` in Math; `Zone` in Time, `zone(name)` in Clock.
-- §2.5 doesn't say that acquiring a resource is a verb (`open`, `connect`, `compile`).
-
-Decided with the user, 2026-12-17, point by point:
-- The opposite of the first bullet: a routine that gives a changed copy is named as a verb,
-  as a change in place is (`normalize(path)`, `trim(s)`); a function's result can't be
-  ignored (E0502), so the assignment shows where the result goes. §2.5 is rewritten so.
-  Renamed: `Paths.normalized` and `resolved`, `Numbers.normalized` and `rescaled`,
-  `Time.normalized`, `PasthonSource.wrapped` and `formatted` (to `normalize`, `resolve`,
-  `rescale`, `wrap`, `format`). `Strings.repeated` stays (`repeat` is a keyword).
-  Overloads differing only by `var` are E0510 now; should a copy and a change in place ever
-  share a verb, the call's `var` could choose between them (not needed yet).
-- Abbreviations written out: `Dir` → `Directory` (`listDirectory`, `makeDirectory`,
-  `isDirectory`, `homeDirectory`, …), `Iter` → `Iterator` in type names, `Millis`/`Nanos`
-  → `Milliseconds`/`Nanoseconds`, `wsRecv` → `wsReceive`, `queryParams` →
-  `queryParameters`, `writeErr` → `writeError`, argument names `sub`, `pred`, `ext` →
-  `part`, `predicate`, `extension`. Kept: `stdin`/`stdout`/`stderr`, `FileInfo`, `Ptr[T]`.
-- Acronyms stay written as words (§2.5 unchanged; all caps was considered and turned
-  down): `Math.isNaN` → `isNan`, `NormalForm` → `(Nfc, Nfd, Nfkc, Nfkd)`.
-- General type names take their unit's subject, as §2.5 asks: Terminal's `Attribute`,
-  `Color`, `Style`, `Size`, `Stream`, `Key` → `Terminal…`; Net's `Address`, `Connection` →
-  `Net…`; Reflect's `Value`, `Kind`, `Tag` → `Reflect…`; Curl's `Request`, `Response`,
-  `Header` → `Curl…`; Xml's, Gumbo's and Md4c's `Text`, `Element`, `Node` → `Xml…`,
-  `Html…`, `Markdown…`. Pcre2 takes its own name, leaving the plain names to a regex unit
-  in std one day: `Pcre2Regex`, `Pcre2Match`, `Pcre2Group`, `Pcre2Flag`.
-- A union and its variants carry their subject as a word, not a letter: `JValue = JNull |
-  JString | …` → `JsonValue = JsonNull | JsonString | …`; Toml's `TValue`, `TString` →
-  `TomlValue`, `TomlString`; Reflect's `Value`, `VBoolean` → `ReflectValue`,
-  `ReflectBoolean`; and wherever else a letter prefix appears.
-- One concept, one name: `ArchiveEntryKind` takes `FileKind`'s member names
-  (`RegularFile`, `SymbolicLink`); Reflect's kind (`ReflectKind`) drops "Kind" from its
-  members (`Record`, …) as PasthonSource's `TypeKind` has; `Numbers.pow`, `powMod` →
-  `power`, `powerModulo` as `Math.power`; what a writer holds is named after the part,
-  `text(w)` for text and `bytes(w)` for bytes (Xml's `written`, Binary's `toBytes`,
-  Streams' `contents`); `Json.field` gives an `Option` as Toml's does; `Json.Member` and
-  `Toml.TEntry` → `JsonMember`, `TomlMember`.
-- Conversions: `toX(v)` turns `v` into an `X` (`toString`, `toHex`, `toBytes`); `ofX(…)`
-  makes the unit's type from an `X` (`ofSeconds(90)`, `ofUtf8(bytes)`); `parseX(s)` reads
-  text and can fail. `from…` becomes `of…`, `…Text` and `…Hex` become `to…`, and `as…`
-  goes (`is` reads a variant): `C.fromCBytes`/`bytesFromC` → `ofCBytes`/`toCBytes`.
-  §2.5 states the rule.
-- `abs` moves into System beside `min` and `max`. `zone(name)` stays in `Clock`: `Time` is
-  pure computation, `Clock` reads the system (its zone database).
-- §2.5 adds: a routine that acquires a resource (a file, a connection, a compiled pattern)
-  is named by the act, as a verb: `open(path)`, `connect(address)`, `compile(pattern)`.
-
 ### #242 Two loop variables only for map entries
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1512,7 +1438,135 @@ let x := try case kind of
 value, by the type the other branches give (#276 does so for an argument); `Err(e)` and
 `None` likewise leave the function.
 
+### #281 After the next release: std's builtins under the names before #236 go
+
+std · reported 2026-12-18, by me, from #236
+
+The compiler does `C.ofCString`, `ofCBytes`, `toCBytes` and `ofHandle`, and `IO.writeError`
+and `writelnError` itself, and v0.12, the seed, knows them only by their names before #236.
+So `std/C.pst`, `C.windows.pst` and `IO.pst` declare the old names in `external "pst"`, not
+exported, and the new ones with a body that calls them; `isCompilers` in `Emit` takes the
+new ones' calls all the same. When the seed is a release that knows the new names:
+
+- declare the new names in `external "pst"`, and take the old declarations and the bodies out;
+- take `isCompilers`, and the old names in `builtin`, out of `Emit`.
+
+### #282 Names that #236 didn't decide
+
+library · design · reported 2026-12-18, by me, from #236
+
+Left as they are, as §2.5 or the decisions of #236 point two ways or don't say:
+
+- **Abbreviations that the decision doesn't name**: `temp` and `config` in
+  `Files.tempDirectory` and `Env.configDirectory` (only `Dir` was written out);
+  `LibArchive.addSymlink` (its entry's kind is now `SymbolicLink`); `params`
+  (`Url.buildQuery` and `withQuery`, `Sqlite`'s `bind`, `execute`, `query` and `queryRow`,
+  `PasthonSource`'s `TypeDeclaration.params` and `RoutineDeclaration.params`);
+  `Sqlite.exec` beside `execute`; `Mvt.GeomType`; `LibC.ITimerVal.micros` and
+  `intervalMicros`.
+- **libcurl's own option names** as fields of `CurlRequest`: `timeoutMs`, `maxRecvSpeed`,
+  `maxRedirs`. The unit says it keeps libcurl's names; §2.5 wants whole words.
+- **`…Text` routines** whose `to…` name isn't clear: `Strings.realText(x, maxDecimals)`
+  (`toReal` would be wrong; an overload of `toString`?) and `Toml.valueText(t)` (one value
+  on a line, where `toString(t)` writes a document).
+- **`bytes` as a conversion**: `Strings.bytes(s)` and `Net.bytes(a)` turn a value into
+  bytes (`toBytes` by the conversion rule), or read a part (`bytes` by the rule for parts).
+- **General type names that the decision doesn't list**: `Xml.Document`, `Comment`,
+  `Instruction`, `Doctype`, `StartTag`, `EndTag`; Md4c's other variants (`Link`, `Image`,
+  `Html`, `Heading`, `Table`, ...) with `Inline` and `Block`; `TerminalKey`'s variants
+  (`Enter`, `Home`, `Delete`, `Unknown`, ...); `Curl.Progress` beside `Display.Progress`;
+  `Display.Table` beside `Md4c.Table`; `Display.Level` beside `QrCode.Level`;
+  `Display.Align` beside `Gtk.Align`; `Curl.Features`; `OAuth2`'s `Token`, `Provider` and
+  `Pending`; `Gtk.Event`, `Row`, `Bounds` and `Cursor`; `Sqlite.Row`, `Statement` and
+  `Transaction`.
+- **`Toml.entries` and `TomlTable.entries`** give `TomlMember`s now; `JsonObject` has
+  `members`.
+- **Verbs for changed copies**: `Terminal.styled(text, s, stream)` is a participle; its verb,
+  `applyStyle`, is taken by the routine that ignores the stream.
+- **Acquiring a resource**: `Net.udp`, `Signals.signals`, `Curl.transfers`,
+  `OAuth2.loopback` and `Sqlite.memoryDatabase` acquire one, but are named after the value
+  they make, which §2.5 asks of making a value.
+- **`C.toCBytes`** (was `bytesFromC`) is renamed as decided, but reads against the rule: it
+  copies *from* C memory into a Pasthon list, where `toX(v)` turns `v` into an `X`, and
+  `toCString` beside it goes the other way. By the rule it would be `ofCBytes` too, which
+  `fromCBytes` has (giving a `String`).
+
 ## Closed
+
+### #236 Names that break §2.5
+
+library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+What remains after #79 and #88:
+- Changed copies named as verbs: `Strings.trim`, `replace`, `replaceFirst`;
+  `System.concat`, `justify`; `Unicode.normalize`, `pad`, `fit`; `Url.resolve`;
+  `Icu.maximize`. Next to `Paths.normalized`, `Paths.resolved` and others.
+- Abbreviations: `Dir` (`listDir`, `makeDir`, `isDir`, `homeDir`), `Iter` (`ListIter`,
+  `KeyIter`, beside `Iterator`), `Ptr[T]` beside `Pointer`, `Millis`/`Nanos` beside
+  `milliseconds`, `wsRecv`, `queryParams`, `FileInfo`, `stdin`/`stdout`/`stderr`,
+  `writeErr`; argument names `sub`, `pred`, `ext`.
+- Acronyms not as words: `Math.isNaN`, `NormalForm = (NFC, NFD, NFKC, NFKD)`.
+- Type names too general to stand alone, as the rule itself says (`Terminal.Attribute` is
+  its example): `Color`, `Style`, `Size`, `Stream`, `Key`, `Net.Address`, `Connection`,
+  `Reflect.Value`, `Kind`, `Tag`, `Curl.Request`, `Response`, `Header`, `Pcre2.Match`,
+  `Group`, `Flag`; `Text` in Xml, Gumbo and Md4c; `Element`, `Node` in Xml and Gumbo.
+- Variant prefixes of a letter (`JNull`, `TString`, `VBoolean`) and of a word (`SqlNull`,
+  `XmlEvent`, `MvtPoint`).
+- One concept, several names: `FileKind (RegularFile, Directory, SymbolicLink, Other)`
+  against `ArchiveEntryKind (File, Directory, Symlink, Other)`; `Reflect.Kind (RecordKind,
+  ...)` against `PasthonSource.TypeKind (Record, ...)`; `Math.power` against
+  `Numbers.pow`; a writer's text as `written`, `toBytes`, `contents`, `text`;
+  `Json.field(): JValue` against `Toml.field(): Option[TValue]`; `Json.Member`,
+  `Toml.TEntry`, `System.Entry`.
+- Conversion prefixes `of…`, `from…`, `to…`, `as…`, `…Text`, `…Hex` without a rule;
+  `C.fromCBytes` with `C.bytesFromC`; `Strings.fromBytes` (replaces bad UTF-8) against
+  `Encoding.fromUtf8` (gives `Err`).
+- Homes: `min`, `max` in System, `abs` in Math; `Zone` in Time, `zone(name)` in Clock.
+- §2.5 doesn't say that acquiring a resource is a verb (`open`, `connect`, `compile`).
+
+Decided with the user, 2026-12-17, point by point:
+- The opposite of the first bullet: a routine that gives a changed copy is named as a verb,
+  as a change in place is (`normalize(path)`, `trim(s)`); a function's result can't be
+  ignored (E0502), so the assignment shows where the result goes. §2.5 is rewritten so.
+  Renamed: `Paths.normalized` and `resolved`, `Numbers.normalized` and `rescaled`,
+  `Time.normalized`, `PasthonSource.wrapped` and `formatted` (to `normalize`, `resolve`,
+  `rescale`, `wrap`, `format`). `Strings.repeated` stays (`repeat` is a keyword).
+  Overloads differing only by `var` are E0510 now; should a copy and a change in place ever
+  share a verb, the call's `var` could choose between them (not needed yet).
+- Abbreviations written out: `Dir` → `Directory` (`listDirectory`, `makeDirectory`,
+  `isDirectory`, `homeDirectory`, …), `Iter` → `Iterator` in type names, `Millis`/`Nanos`
+  → `Milliseconds`/`Nanoseconds`, `wsRecv` → `wsReceive`, `queryParams` →
+  `queryParameters`, `writeErr` → `writeError`, argument names `sub`, `pred`, `ext` →
+  `part`, `predicate`, `extension`. Kept: `stdin`/`stdout`/`stderr`, `FileInfo`, `Ptr[T]`.
+- Acronyms stay written as words (§2.5 unchanged; all caps was considered and turned
+  down): `Math.isNaN` → `isNan`, `NormalForm` → `(Nfc, Nfd, Nfkc, Nfkd)`.
+- General type names take their unit's subject, as §2.5 asks: Terminal's `Attribute`,
+  `Color`, `Style`, `Size`, `Stream`, `Key` → `Terminal…`; Net's `Address`, `Connection` →
+  `Net…`; Reflect's `Value`, `Kind`, `Tag` → `Reflect…`; Curl's `Request`, `Response`,
+  `Header` → `Curl…`; Xml's, Gumbo's and Md4c's `Text`, `Element`, `Node` → `Xml…`,
+  `Html…`, `Markdown…`. Pcre2 takes its own name, leaving the plain names to a regex unit
+  in std one day: `Pcre2Regex`, `Pcre2Match`, `Pcre2Group`, `Pcre2Flag`.
+- A union and its variants carry their subject as a word, not a letter: `JValue = JNull |
+  JString | …` → `JsonValue = JsonNull | JsonString | …`; Toml's `TValue`, `TString` →
+  `TomlValue`, `TomlString`; Reflect's `Value`, `VBoolean` → `ReflectValue`,
+  `ReflectBoolean`; and wherever else a letter prefix appears.
+- One concept, one name: `ArchiveEntryKind` takes `FileKind`'s member names
+  (`RegularFile`, `SymbolicLink`); Reflect's kind (`ReflectKind`) drops "Kind" from its
+  members (`Record`, …) as PasthonSource's `TypeKind` has; `Numbers.pow`, `powMod` →
+  `power`, `powerModulo` as `Math.power`; what a writer holds is named after the part,
+  `text(w)` for text and `bytes(w)` for bytes (Xml's `written`, Binary's `toBytes`,
+  Streams' `contents`); `Json.field` gives an `Option` as Toml's does; `Json.Member` and
+  `Toml.TEntry` → `JsonMember`, `TomlMember`.
+- Conversions: `toX(v)` turns `v` into an `X` (`toString`, `toHex`, `toBytes`); `ofX(…)`
+  makes the unit's type from an `X` (`ofSeconds(90)`, `ofUtf8(bytes)`); `parseX(s)` reads
+  text and can fail. `from…` becomes `of…`, `…Text` and `…Hex` become `to…`, and `as…`
+  goes (`is` reads a variant): `C.fromCBytes`/`bytesFromC` → `ofCBytes`/`toCBytes`.
+  §2.5 states the rule.
+- `abs` moves into System beside `min` and `max`. `zone(name)` stays in `Clock`: `Time` is
+  pure computation, `Clock` reads the system (its zone database).
+- §2.5 adds: a routine that acquires a resource (a file, a connection, a compiled pattern)
+  is named by the act, as a verb: `open(path)`, `connect(address)`, `compile(pattern)`.
+Done 2026-12-18: 152 names in std and lib renamed by the points above, and §2.5 rewritten; `abs` is in `System`, `Json.field` gives an `Option`, and `Json`'s, `Toml`'s and `Sqlite`'s `as…` are gone. `tools/Rename.pst` applies a table of renames to a program by what `pst index` of the compiler before them says each name means. The names that the compiler knows itself keep their old ones inside std until the next release (#281). What the rules don't decide is #282.
 
 ### #261 `return` in an arm of a `case` expression
 

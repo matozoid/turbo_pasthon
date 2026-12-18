@@ -12,20 +12,20 @@ reference; `pst query explain CODE` explains an error code.
 - `writeln`, `write` and `readln` come from `IO`: write `uses IO`. `readln()` gives a
   `Result[Option[String], String]`: `Ok(None)` at the end of the input, `Err` when it
   can't be read (`let line := try readln()`). Text helpers (`split`,
-  `join`, `trim`, `find`, `parseInteger`) come from `Strings`; `abs` from `Math` (`min` and `max`
-  are in `System`); files and directories from `Files`, `args()` and `env` from
+  `join`, `trim`, `find`, `parseInteger`) come from `Strings`; `sqrt` from `Math` (`abs`,
+  `min` and `max` are in `System`); files and directories from `Files`, `args()` and `env` from
   `Env`, running programs from `Processes`. Only `System` is used implicitly.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
 - A file or directory is a `Path` (`uses Paths`), not a `String`:
-  `open(path("data.txt"))`, `resolved(dir, rest: "a.txt")` to join, `name(p)` and
+  `open(path("data.txt"))`, `resolve(dir, rest: "a.txt")` to join, `name(p)` and
   `parent(p)` for its parts, and `"{p}"` or `toString(p)` to write one. Text from outside
   (an argument, an environment variable, a config file) becomes a `Path` where it comes
-  in: `path(args()[0])`. `listDir` gives names, not paths. The optional files of
+  in: `path(args()[0])`. `listDirectory` gives names, not paths. The optional files of
   `Processes.run` are `Option[Path]`: `output: Some(path("out"))`. A parameter or
   variable named `path` hides the function `path`: name it otherwise, or write
   `Paths.path(...)`.
 - A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and
-  map keys work on a `Path` from `currentDir()` without `uses Paths`. A call by name,
+  map keys work on a `Path` from `currentDirectory()` without `uses Paths`. A call by name,
   `toString(p)` or `name(p)`, needs the unit in `uses`.
 - Declarations go in indented `type` and `const` blocks, one record field per line:
 
@@ -70,7 +70,7 @@ reference; `pst query explain CODE` explains an error code.
 - `case x of` takes labels like `Red:`, `1..3:`, `'a'..'z':`, `"one":`, and union variants
   with a binding: `Some(v):`, `Ok(v):` and `Err(e):` name the value itself. They are the
   variants of the matched type, so they need no `uses` and are ambiguous only if it has two
-  of one name: then write the unit, `Xml.Node(n):`. For one
+  of one name: then write the unit, `Trees.Node(n):`. For one
   variant write `if f() is Some(v) then`; an `if` expression without `else` gives an
   `Option`.
 
@@ -96,7 +96,7 @@ reference; `pst query explain CODE` explains an error code.
 
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
   literal brace). `length` doesn't take a String: use `charCount` (characters) or `byteLength`.
-  To search, use `find(s, sub: "x")` from `Strings`, not `in`. Pad with zeros as
+  To search, use `find(s, part: "x")` from `Strings`, not `in`. Pad with zeros as
   `{cents:02}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
   lines: `"""` ends its line, and the closing `"""` on its own line says how much
   indentation the lines lose (SPEC §2.8).
