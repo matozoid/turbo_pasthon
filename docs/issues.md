@@ -1524,6 +1524,11 @@ placeholders or a conversion (`Int32(5)`), which §5.1 builds when it is first u
 a table in read-only data, and `Status.Error.code` is a `case` label and a directive's
 argument (#217), so these are `E0817` for now.
 
+Decided with the user, 2026-12-18, on point 1: a field's value may also be a conversion
+the compiler can work out, such as `Int32(5)` or `Byte(255)`; one that doesn't fit its
+type is an error. Calls and text with placeholders stay E0817, since the value must be
+known when compiling (#268 looks at whether that limit has to be there).
+
 ### #258 Consider: what of ThreeTen-Extra to port
 
 library · request · reported 2026-12-18, by the user
@@ -1673,6 +1678,22 @@ it is written in Pasthon now, whether that reads well, what it costs (the forms 
 list at once and use no function values), and whether something is missing, in the
 language or in std. Found under #256: stopping early on a condition (`takeWhile`) now takes
 a loop. To be discussed with the user before anything is built.
+
+### #268 Investigate: running more of a program while compiling, as Nim does
+
+language · design · requested 2026-12-18, by the user, while deciding #257
+
+Nim's compiler has an interpreter for its own language, so a `const` may call ordinary
+functions and the result is in the program. In Pasthon the compiler only folds arithmetic
+on constants: a `const` that calls a function is built at first use (§5.1), and an enum
+field's value can't call one at all (#257). To look at: what Nim runs while compiling and
+what it refuses (C calls, files, endless loops), and what it costs in compile time and
+compiler size; how Zig's `comptime`, D's CTFE, C++'s `constexpr` and Rust's `const fn`
+draw the line; and what it would give Pasthon: enum fields and `case` labels from
+functions, tables in the program instead of built at first use (speed is a goal), checks of
+literals such as regular expressions when compiling. And how: an interpreter over the
+checked tree or the IR (#183), or building and running the code on the host, which doesn't
+work when cross-compiling. To be discussed with the user before anything is built.
 
 ## Closed
 
