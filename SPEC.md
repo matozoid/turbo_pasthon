@@ -1429,6 +1429,18 @@ Every call that may mutate an argument shows `var` at that argument.
   entry, in debug builds: a violation panics with `P0010`. Release builds drop it.
 - A condition on the result is an `assert` (§7.10) before the `return`; it is checked in
   release builds too.
+- A condition on the arguments is a `requires` or an `assert`, by what breaks it:
+  - `requires` for a mistake in how the program is written (an option's name that was
+    never declared, a call after `close`). Running the program in a debug build finds it,
+    and the release build loses no time on it.
+  - `assert` for what the data in use brings (a divisor, a size read from input, a date, a
+    width computed from the terminal's). Testing misses it, so the failure tends to show
+    up in the release build only.
+  - `assert` also where `unsafe` code, or a loop that would not end, relies on it. Without
+    its `requires`, a routine may fail later and otherwise in a release build, but as a
+    panic, an error or a wrong result, not as undefined behaviour.
+
+  The standard units and the libraries follow this.
 
 ### 6.6 Uniform function call syntax (UFCS)
 `a.f(b, c)` is exactly `f(a, b, c)`. Resolution for `a.f`:

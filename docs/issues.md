@@ -1088,26 +1088,6 @@ The user, on plural names: a plural name gives more than one thing, in whatever 
 most efficient for it (a `List` or an iterator); no rule ties the name to the type, and
 `chars` and `entries` stay iterators.
 
-### #231 Misuse of std panics differently per build
-
-language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
-
-A built-in check panics the same in every build (`5 div 0` is P0004). Std's preconditions
-are `requires` (58 of them), which release builds drop (§1.4), so a misuse then fails
-somewhere else, by accident: `Numbers.quotient(bigInt(5), bigInt(0))` is P0010 in debug and
-`P0001 index out of bounds at Numbers.pst:187` in release. Also: P0003 is debug-only for
-subranges and `inc`, but `Color(i)` panics with it in every build; `removeLast` on an empty
-list reports P0001. Direction the study gives: `assert` (kept in release) for the
-preconditions of exported std routines.
-
-The user, 2026-12-17: the choice is per check, by whether its failure tends to show up
-only in release builds. The debug build is there to see that a program is well made; the
-release build should run fast. So a check against a mistake in how the program is written
-stays `requires` (debug only: testing finds it); a check against what the data in use
-brings (a divisor, a size read from input) is `assert`, active in every build. Std's 58
-`requires` are gone through one by one with that test; a `requires` that stays may fail
-otherwise in release, which is still a panic (bounds stay checked), never undefined.
-
 ### #234 Two spellings of one thing
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
@@ -1716,6 +1696,32 @@ Decided with the user, 2026-12-18, both:
 - a label may be qualified by its unit, `Xml.Node(n)`, which a union holding two variants
   of one name (`Xml.Node | Shapes.Node`) needs: there the plain name is ambiguous.
 Done 2026-12-18: the type checker looks up a label without a unit among the matched union's variants, then as an alias of one (`bareVariant`); E0110, with fixes that qualify it, where two variants have its name. A label may name the variant's unit, or the own unit's name in the unit that declares it. Completion offers the matched type's variants and members where a label is typed. E0020's fixes are now made after type checking, as that is where labels are resolved. Cases build.union-labels, check.union-labels, query.union-labels, lsp.union-labels.
+
+### #231 Misuse of std panics differently per build
+
+language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+A built-in check panics the same in every build (`5 div 0` is P0004). Std's preconditions
+are `requires` (58 of them), which release builds drop (§1.4), so a misuse then fails
+somewhere else, by accident: `Numbers.quotient(bigInt(5), bigInt(0))` is P0010 in debug and
+`P0001 index out of bounds at Numbers.pst:187` in release. Also: P0003 is debug-only for
+subranges and `inc`, but `Color(i)` panics with it in every build; `removeLast` on an empty
+list reports P0001. Direction the study gives: `assert` (kept in release) for the
+preconditions of exported std routines.
+
+The user, 2026-12-17: the choice is per check, by whether its failure tends to show up
+only in release builds. The debug build is there to see that a program is well made; the
+release build should run fast. So a check against a mistake in how the program is written
+stays `requires` (debug only: testing finds it); a check against what the data in use
+brings (a divisor, a size read from input) is `assert`, active in every build. Std's 58
+`requires` are gone through one by one with that test; a `requires` that stays may fail
+otherwise in release, which is still a panic (bounds stay checked), never undefined.
+Done 2026-12-18: 48 of the 114 `requires` in std and lib are `assert`s now, two of them in
+part, as the data can break them or `unsafe` code relies on them: a divisor, a date, a count or width, a `find`
+start, the most bytes to read. The others, on how the program is written, stay `requires`
+(`Args`, a widget of the wrong kind, a use after `close`). SPEC §6.5 and
+docs/writing-pasthon.md have the rule. A `find` costs 4 ns more in a release build, a
+`localDate` 5 ns.
 
 ### #271 Gtk: what widgetlink's display server misses
 

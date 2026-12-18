@@ -85,6 +85,13 @@ reference; `pst query explain CODE` explains an error code.
   `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`. Older code writes
   `name "SDL_Init"` after the declaration instead.
 
+- Check arguments with `requires cond` (the first lines of the body) or `assert cond,
+  message`. `requires` is for a mistake in how the program is written: only debug builds
+  check it, and testing finds it. `assert` is for what the data in use brings (a divisor,
+  a size read from input, a width that may come out negative), and for what `unsafe` code
+  relies on: release builds check it too. When the caller can do something about it,
+  return a `Result` instead (SPEC §6.5, §12).
+
 ## Values
 
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
