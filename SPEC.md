@@ -43,125 +43,169 @@ Non-goals:
 ## 2. Lexical structure
 
 ### 2.1 Source text
-- UTF-8. Identifiers are ASCII; strings and comments may contain any Unicode.
-- Language is **case-sensitive**.
+
+A source file is UTF-8 text. Upper and lower case are different everywhere: `count` and
+`Count` are two names.
+
+**Details**
+
+- Names are ASCII. Strings and comments can contain any Unicode character.
 
 ### 2.2 Indentation
-- Blocks are delimited by indentation, exactly **4 spaces** per level.
-- Tab characters anywhere outside string literals are an error.
-- An indentation change not a multiple of 4, or an indent of more than one level, is an error.
-- The lexer emits `NEWLINE`, `INDENT`, `DEDENT` tokens (as in Python).
-- Blank lines and comment-only lines do not affect indentation.
-- **Line continuation:** only inside open `(` and `[`. Inside brackets, newlines and indentation are ignored. There is no backslash continuation.
+
+Blocks are made by indentation: each level is 4 spaces deeper. A line ends its statement,
+unless a bracket is still open.
+
+```pascal
+procedure report(names: List[String])
+    for name in names do
+        writeln("name: {name}")
+    draw(
+        "total",
+        width: 20
+    )
+```
+
+**Details**
+
+- Only an open `(` or `[` lets a statement go on on the next line. In brackets, line ends and
+  indentation don't count. There is no sign for it, such as a backslash.
+- Blank lines and lines with only a comment don't count for the indentation.
+- `E0001`: a tab outside a string. `E0002`: an indentation that isn't a multiple of 4.
+  `E0003`: one that is more than one level deeper than the line before.
+- The lexer passes the indentation on as tokens `NEWLINE`, `INDENT` and `DEDENT`.
 
 ### 2.3 Comments
-- `{ ... }`, which may span lines and nest: `{ a { b } c }` is one comment. An unclosed
-  `{` is error `E0011`. As a comment that mentions a lone `{` runs on to a later `}`, the
-  first lexical or syntax error after a comment over several lines with a `{` in it says
-  where that comment starts, where its inner `{` is and where it ends.
-- There is no other comment style: `#` is `E0006`, as is any character outside the
-  language.
-- The compiler never interprets a comment, for any reason: no text in one, in any form,
-  changes what a program means, or which errors and warnings it gives. What the compiler
-  is to know is written in the language, as a directive (§5.3) for instance.
+
+A comment is what stands between `{` and `}`. It can go over several lines, and have comments
+in it.
+
+```pascal
+{ The number of tries before giving up. }
+const
+    MaxTries = 3    { was { 5 } before }
+```
+
+The compiler never interprets a comment: no text in one, in any form, changes what a program
+means or which errors and warnings it gives. What the compiler is to know is written in the
+language, as a directive for instance (§5.3).
+
+**Details**
+
+- There is no other kind of comment. `#` is `E0006`, as is any character that the language
+  doesn't use.
+- A `{` that isn't closed is `E0011`.
+- As comments nest, one that mentions a lone `{` runs on to some later `}`. So the first
+  lexical or syntax error after a comment over several lines with a `{` in it says where that
+  comment starts, where its inner `{` is, and where it ends.
 
 ### 2.4 Doc comments
-A `{ }` comment directly above a declaration is its doc comment. Tools show it (§15); to
-the compiler it is a comment like any other. Its text drops the braces, and each line after
-the first drops up to two leading spaces, so lines can be aligned under the first:
+
+A comment directly above a declaration is its documentation. The tools show it (§15); to the
+compiler it is a comment like any other.
 
 ```pascal
 { Adds one.
   Never fails. }
-function inc(x: Integer): Integer
+function next(x: Integer): Integer
+    return x + 1
 ```
 
+**Details**
+
+- The text is without the braces. Each line after the first loses up to two spaces at its
+  start, so that the lines can stand under the first.
+
 ### 2.5 Identifiers and naming
-`[A-Za-z][A-Za-z0-9_]*`. An identifier starts with a letter.
 
-Underscores inside names are allowed but not recommended: idiomatic Pasthon uses camelCase,
-and examples, the standard units and generated code never use `_` in names. They exist so
-that names from other systems can be kept unchanged. A C symbol that is not a valid
-Pasthon name (`_exit`, `SDL_Init`) is imported under a new name with `symbol` (§10.1).
-
-`_` alone is the **discard** (§7.9). A longer word that starts with `_` is an error
-(`E0006`).
-
-Casing is enforced (error `E0020`), decided by the first letter:
+A name is a letter followed by letters, digits and underscores. Its first letter shows what
+kind of thing it names, and the compiler checks that (`E0020`):
 
 | Kind | Style | Example |
 |---|---|---|
-| Types, traits, enum members, constants, units | UpperCamel | `Point`, `MaxQty` |
-| Functions, procedures, variables, parameters, fields | lowerCamel | `restock`, `itemCount` |
-| Generic type parameters | UpperCamel (usually one letter) | `T`, `K`, `V` |
+| types, traits, enum members, constants, units | UpperCamel | `Point`, `MaxCount` |
+| functions, procedures, variables, parameters, fields, directives | lowerCamel | `restock`, `itemCount` |
+| type parameters | UpperCamel, usually one letter | `T`, `K`, `V` |
 
-The standard units and the bundled libraries also follow these naming rules (not checked
-by the compiler):
+Underscores are there for names that come from another system. Otherwise names are written
+without them, as in the standard units, the examples and generated code.
 
-- **Whole words.** `byteLength`, `listDirectory` and `separator`, not `byteLen`, `listDir`
-  and `sep`. The only shortened words are acronyms, written as words (`Url`, `Json`,
-  `Utf8`, `Crc32`, `isNan`), the names of mathematics and C (`abs`, `sqrt`, `gcd`, `min`,
-  `max`, `cInt`, `stdin`, `Ptr`), and `temp`, `config` and `symlink`, which are the common
-  names of what they mean. A field or constant that only passes on an option of a C library
-  keeps the library's name for it (`maxRedirs` and `timeoutMs` in `Curl`), so that the
-  library's documentation applies; the unit's routines and types follow these rules.
+**Details**
+
+- `_` alone isn't a name but the discard (§7.9). A longer word that starts with `_` is
+  `E0006`.
+- A C symbol that can't be a name (`_exit`, `SDL_Init`) gets another one in Pasthon, and is
+  given with the directive `symbol` (§10.1).
+
+**Naming in the standard units and libraries.** They also follow these rules, which the
+compiler doesn't check:
+
+| For | The name is | Examples |
+|---|---|---|
+| making a value of type `T` | the type, in lowerCamel | `deque()`, `byteReader(data)`, `localDate(2026, 11, 10)` |
+| acquiring a resource | the act, a verb | `open(path)`, `connect(address)`, `compile(pattern)` |
+| turning a value into an `X` | `toX(v)` | `toString(x)`, `toHex(bytes)`, `toUpperCase(s)`, `toLines(s)` |
+| the unit's type made from an `X` | `ofX(x)` | `ofSeconds(90)`, `ofEpochDay(n)`, `ofUtf8(bytes)` |
+| reading a `T` from text | `parseT(s)`, or `parse(s)` in a unit with one main type | `parseInstant(s)` |
+| a part that a value has | the part, a noun, without `get` | `year(d)`, `keys(m)`, `children(e)` |
+| a question | `is` or `has` first | `isDirectory`, `isLeapYear` |
+| a changed copy, or a change in place | the change, a verb | `normalize(path)`, `trim(s)`; `sort(var xs)`, `add(var xs, x)` |
+| a copy with one part replaced | `with` and the part | `withExtension(path, ".c")` |
+| more than one thing | a plural | `keys(m)`, `entries(m)` |
+
+- **Whole words.** `byteLength`, `listDirectory` and `separator`, not `byteLen`, `listDir` and
+  `sep`. Shortened are only:
+  - acronyms, written as words: `Url`, `Json`, `Utf8`, `Crc32`, `isNan`;
+  - the names of mathematics and C: `abs`, `sqrt`, `gcd`, `min`, `max`, `cInt`, `stdin`,
+    `Ptr`;
+  - `temp`, `config` and `symlink`, the common names of what they mean.
+- **Options of a C library.** A field or constant that only passes one on keeps the library's
+  name for it (`maxRedirs` and `timeoutMs` in `Curl`), so that the library's documentation
+  applies. The routines and types of the unit follow the rules here.
 - **Type names** don't repeat the name or the subject of their unit: `Net::Address`,
-  `Xml::Reader`, `Terminal::Key`. A program that uses two units with a type of the same name
-  writes the unit before it (§3.5), and a variant in a `case` label needs none, as the
-  matched value's type says which is meant (§7.6). A word that tells a type from the
-  others of its unit stays (`ByteReader`, `UdpSocket`, `LocalDate`). An exported type
-  doesn't take a name that `System` exports, which would make the plain name ambiguous
-  wherever the unit is used: it is `ArchiveEntry`, as `System` has `Entry`. So a union with
-  variants that would be named as one of Pasthon's own types has its subject before its
-  own name and those of all its variants, as a word: `JsonValue = JsonNull | JsonBoolean |
-  JsonString | ...`.
-- **Making a value.** The routine that makes a value of type `T` is named after it in
-  lowerCamel: `deque()`, `byteReader(data)`, `localDate(2026, 11, 10)`. Other ways of
-  making one say what they start from (**Conversions**, below). Not `newT`: `new` is the
-  built-in that puts a value behind a `ref` (§11.1).
-- **Acquiring a resource.** A routine that acquires a resource (a file, a connection, a
-  compiled pattern) is named by the act, as a verb: `open(path)`, `connect(address)`,
-  `compile(pattern)`, `interceptSignals(which)`.
+  `Xml::Reader`, `Terminal::Key`.
+  - A program that uses two units with a type of one name writes the unit before it (§3.5). A
+    variant in a `case` label needs none, as the type of the value says which is meant (§7.6).
+  - A word that tells a type from the others of its unit stays: `ByteReader`, `UdpSocket`,
+    `LocalDate`.
+  - An exported type doesn't have a name that `System` exports, as the name alone would then
+    be ambiguous wherever the unit is used: it is `ArchiveEntry`, as `System` has `Entry`.
+  - So a union whose variants would be named as Pasthon's own types has its subject, as a
+    word, before its own name and those of all its variants: `JsonValue = JsonNull |
+    JsonBoolean | JsonString | ...`.
+- **Making a value.** A routine that makes one in another way says what it starts from, as
+  `toX` and `ofX` do. Not `newT`: `new` puts a value behind a `ref` (§11.1).
+- **Conversions.** `toX` also takes a text apart: `toBytes(s)`, `toChars(s)`, `toLines(s)`.
+  `toString(x)` is the text that interpolation uses (§2.8). There is no `asX`: `is` asks for a
+  variant of a union (§9.1).
+- **Parts.** What a writer holds is a part too: `text(w)` if it is text, `bytes(w)` if it is
+  bytes. `c[k]` is `elementAt(c, k)` (§4.4).
 - **Words that come in pairs** hint at cleaning up: `open` and `close`, `start` and `stop`,
   `begin` and `end`, `enter` and `leave`, `lock` and `unlock`, `pause` and `resume`. Where
-  something has to be undone or released, the two routines take the two words of a pair, so
-  that the one says to look for the other. The first word alone promises nothing: where the
-  last reference going is all the cleanup there is (§11.1), there is no second routine
-  (`startTransfers`).
-- **Conversions.** `toX(v)` turns `v` into an `X`, and a text into its pieces:
-  `toString(x)`, `toHex(bytes)`, `toMilliseconds(d)`, `toUpperCase(s)`, `toBytes(s)`,
-  `toChars(s)`, `toLines(s)`. `ofX(x)` makes the unit's type from an `X`: `ofSeconds(90)`,
-  `ofEpochDay(n)`, `ofUtf8(bytes)`. `parseT(s)` (or `parse(s)` in a unit with one main
-  type) reads a `T` from text and can fail: `parseInstant(s)`. There is no `asX`: `is`
-  reads a union's variant (§9.1). `toString(x)` is the text that interpolation uses (§2.8).
-- **Reading a part** that a value already has is named after the part, a noun, without
-  `get`: `year(d)`, `keys(m)`, `children(e)`. What a writer holds is such a part:
-  `text(w)` if it is text, `bytes(w)` if it is bytes. A question starts with `is` or `has`
-  (`isDirectory`, `isLeapYear`). `c[k]` is `elementAt(c, k)` (§4.4).
-- **Changed copies and changes in place** are both named by the change, as a verb: a
-  function that returns a changed copy (`normalize(path)`, `trim(s)`) as well as a
-  procedure that changes its `var` argument (`sort(var xs)`, `add(var xs, x)`). The call
-  shows which it is: `var` marks a change in place (§6.3), and a function's result can't be
-  ignored (`E0502`), so the assignment shows where the copy goes. A copy with one part
-  replaced is `with` and the part: `withExtension(path, ".c")`.
-- **Plurals.** A plural name gives more than one thing, in whatever type is most efficient
-  for it: `keys(m)` and `toLines(s)` give a `List`, `entries(m)` and `toChars(s)` an
-  iterator. The name doesn't say which.
-- **Operators.** A value with an order, arithmetic, membership or indexing gets operator
+  something has to be undone or released, the two routines have the two words of a pair, so
+  that the one says to look for the other. The first word alone promises nothing: where it is
+  enough that the last reference goes (§11.1), there is no second routine (`startTransfers`).
+- **Copy or change.** The call shows which of the two it is: `var` marks a change in place
+  (§6.3), and as the result of a function can't be ignored (`E0502`), the assignment shows
+  where the copy goes.
+- **Plurals** don't say what type they give, which is the one that is most efficient:
+  `keys(m)` and `toLines(s)` give a `List`, `entries(m)` and `toChars(s)` an iterator.
+- **Operators.** A value with an order, arithmetic, membership or indexing has operator
   routines (§4.4), not routines of other names: `a < b`, `i + d`, `x in c`, `m[k] := v`.
-  `compare` is always the operator routine and returns `Order`.
-- **Failing.** An operation that can fail returns `Result[T, String]`, the error saying
-  what went wrong; `Option[T]` only when "there is none" is the one answer besides a
-  value (`find`, `get`, `env`). Never a `Boolean` for success. A `parse` that can't fail
-  returns its value.
-- **Measures.** Times are `Integer` milliseconds (or `Time::Duration`); positions in text,
-  in error messages too, are byte offsets, as `slice` takes them; counts are named for
-  what they count (`activeCount`, not `active`).
-- **One concept, one name.** What two units share has one name in both: `power` in `Math`
-  and `Numbers`, `RegularFile` and `SymbolicLink` in `Files::FileKind` and
+  `compare` is always the operator routine and gives an `Order`.
+- **Failing.** A routine that can fail gives a `Result[T, String]`, the error saying what went
+  wrong. It gives an `Option[T]` only when "there is none" is the one other answer (`find`,
+  `get`, `env`), and never a `Boolean` for success. A `parse` that can't fail gives its value.
+- **Measures.** Times are `Integer` milliseconds, or a `Time::Duration`. Positions in text are
+  byte offsets, as `slice` takes them, in error messages too. Counts are named for what they
+  count: `activeCount`, not `active`.
+- **One concept, one name.** What two units share has one name in both: `power` in `Math` and
+  `Numbers`, `RegularFile` and `SymbolicLink` in `Files::FileKind` and
   `LibArchive::EntryKind`.
 
 ### 2.6 Keywords
+
+These words are part of the language and can't be used as names:
 
 ```
 and        assert     break      case       const      continue   defer
@@ -176,73 +220,117 @@ var        while      wrapper    xor        deref      _
 
 ### 2.7 Literals
 
+A literal is a value written out.
+
 | Kind | Examples | Notes |
 |---|---|---|
-| Integer | `42`, `1_000_000`, `$FF` (hexadecimal), `%1010` (binary) | `_` as digit separator only; no octal. `0xFF` and `0b1010` are errors (`E0007`) with the `$` or `%` form as a hint |
-| Real | `3.14`, `1.0e-9`, `2.0` | must contain `.`; `2` is never Real |
+| Integer | `42`, `1_000_000`, `$FF`, `%1010` | `$` is hexadecimal, `%` binary; `_` between digits only |
+| Real | `3.14`, `1.0e-9`, `2.0` | has a `.`: `2` is never a `Real` |
 | Boolean | `true`, `false` | |
 | Char | `'a'`, `'\n'`, `'\u{1F600}'` | one Unicode scalar value |
-| String | `"x = {x}, sum = {a + b}\n"` | always interpolates (§2.8); escapes: `\n \t \r \0 \\ \" \' \{ \u{...}` |
-| List | `[1, 2, 3]` | |
-| Map | `["a": 1, "b": 2]`, `[:]` (empty) | |
-| Set | `["a", "b"]`, `[Red, Green..Blue]` | a list literal where a `Set` or `BitSet` is expected; ranges only in a `BitSet` |
+| String | `"a"`, `"x = {x}\n"` | what is in `{}` is filled in (§2.8) |
+| List | `[1, 2, 3]`, `[]` | |
+| Map | `["a": 1, "b": 2]`, `[:]` | |
+| Set | `["a", "b"]`, `[Red, Green..Blue]` | where a `Set` or `BitSet` is expected; ranges in a `BitSet` only |
 
-`[a, b]` is a list, an array or a set, by the expected type; with no expected type it is a
-`List`. Empty `[]` and `[:]` require the expected type to be known from context (error
-`E0301` otherwise). Braces are comments (§2.3), not sets or maps.
+In a string or a char, a backslash writes what can't stand there itself:
+
+| Escape | Is |
+|---|---|
+| `\n`, `\t`, `\r` | line feed, tab, carriage return |
+| `\0` | the character 0 |
+| `\\`, `\"`, `\'` | a backslash, a double quote, a single quote |
+| `\{` | a brace that starts no placeholder |
+| `\u{1F600}` | the character with that code point, in hexadecimal |
+
+**Details**
+
+- `0xFF` and `0b1010` are `E0007`, with the form with `$` or `%` as a hint. There are no octal
+  numbers.
+- `[a, b]` is a list, an array or a set, whichever is expected, and a `List` where nothing is.
+- Where nothing says what is in it, an empty `[]` or `[:]` is `E0301`.
+- Braces are comments (§2.3), not sets or maps.
 
 ### 2.8 String interpolation
-Every string literal is a template. There is no separate interpolated-string syntax and no
-string concatenation operator: building a string has exactly one form.
+
+In a string, `{e}` is replaced by the text of the value `e`. That is how strings are put
+together: there is no operator for it.
 
 ```pascal
-let msg := "{item.name}: {item.qty} left"
-let json := "\{\"name\": \"{name}\"}"     { a backslash makes a literal brace }
+let line := "{item.name}: {item.count} left"
+let next := "{item.count + 1}"
+let price := "{item.price:8:2}"                    { in 8 places, with 2 decimals }
+let json := "\{\"name\": \"{item.name}\"}"         { a backslash makes a literal brace }
 ```
 
-- `{expr}` inserts any expression whose type satisfies `Printable` (§4.10).
-- `{expr:width}` pads the text with spaces to `width` characters, as Pascal's
-  `write(x:width)`: in front when `width` is positive, after it when negative; longer text
-  stays whole. `{expr:width:decimals}` writes a real (`Real` or `Real32`) with exactly
-  `decimals` digits after the point (no point for 0; clamped to 0..100); `{x:0:2}` is just
-  the decimals. It rounds the number as `{x}` writes it, half away from zero, as a person
-  rounds a decimal: `{2.675:0:2}` is `2.68` (though the nearest `Real` to 2.675 is a
-  little below it) and `{0.125:0:2}` is `0.13`. A result of only zeros has no minus sign.
-  `width` and `decimals` are `Integer` expressions; the padding is
-  `System::justify(text, width)`. A `:` in a placeholder that
-  is not inside brackets starts the format; the formatter writes it without spaces. The
-  `::` after a unit is one symbol, so it starts none: `{Prices::total(o):8:2}`.
-  Decimals on anything but a real are an error (`E0422`). A width written as a literal
-  with a leading zero pads an integer with zeros instead, after its minus sign, as C's
-  `%05d`: `{cents:02}` gives `05`, `{-7:04}` gives `-007`. Only the literal by itself
-  does this (`{x:02 + n}` pads with spaces), and only on an integer (`E0423`).
-- `\{` is a literal `{`. A `}` with no open placeholder is literal and needs no escape.
-- An unterminated `{`, or an empty `{}`, is an error (`E0030`).
-- A string with no placeholders is a plain constant, with no runtime cost.
-- A string literal, including its placeholders, must fit on one line. Use `\n` for newlines,
-  or a text block.
-- **Text blocks** hold text of several lines. `"""` ends its line, the text is on the lines
-  after it, and the closing `"""` comes first on a line of its own; what follows it on
-  that line is code again. The closing `"""`'s column is the indentation every line of
-  the text loses, so the block can be indented with the code around it; a line of text
-  further left is an error (`E0012`), and so is anything but spaces after the opening
-  `"""`. Spaces at the end of a line are dropped (a space that must stay is `\u{20}` or
-  `{" "}`), the lines are joined with `\n`, and the last one has no line break of its
-  own: an empty line before the closing `"""` gives one. Otherwise a text block is a
-  string literal like any other: it interpolates, a placeholder fits on one line, the
-  escapes are the same, and `\{` is a literal brace. A `"` in it needs no escape; a
-  line of the text that would start with `"""` writes `\"""`. This is Delphi 12's
-  multi-line string, with Pasthon's quote.
+After a `:` comes how the value is written:
 
-  ```pascal
-  let page := """
-      <h1>{title}</h1>
-      <p class="note">{count} ads</p>
-      """
-  ```
-- Strings in `external` library names, `name` symbol names and `test` names may not contain placeholders.
+| Placeholder | Writes | Example |
+|---|---|---|
+| `{x}` | the text of `x` | `{42}` gives `42` |
+| `{x:5}` | in at least 5 characters, with spaces in front | `{42:5}` gives `   42` |
+| `{x:-5}` | the same, with the spaces after it | `{42:-5}` gives `42   ` |
+| `{x:05}` | an integer, with zeros in front | `{42:05}` gives `00042`, `{-7:04}` gives `-007` |
+| `{x:8:2}` | a real, with 2 decimals in 8 characters | `{3.14159:8:2}` gives `    3.14` |
+| `{x:0:2}` | a real, with 2 decimals | `{3.14159:0:2}` gives `3.14` |
+
+**Text blocks** hold text of several lines, between `"""` and `"""`. The column of the closing
+`"""` is the indentation that every line loses, so the block can stand with the code around
+it:
+
+```pascal
+let page := """
+    <h1>{title}</h1>
+    <p class="note">{count} ads</p>
+    """
+```
+
+**Details**
+
+Placeholders:
+
+- Any expression can be in one whose type is `Printable` (§4.10).
+- An empty `{}`, or a `{` that isn't closed, is `E0030`. A `}` without a `{` is just that, and
+  needs no backslash.
+- A string without placeholders is a constant, and costs nothing when the program runs.
+- The library of an `external` block, the name of a C symbol (`name`) and the name of a `test`
+  can't have placeholders.
+
+Width and decimals:
+
+- Both are `Integer` expressions. Text that is longer than the width stays whole. The padding
+  is that of `System::justify(text, width)`.
+- Decimals are for a `Real` or `Real32` (`E0422`). There are exactly as many as asked, from 0
+  (no point either) to 100; a number outside that becomes the nearest of the two.
+- The number is rounded as `{x}` writes it, a half away from zero: `{2.675:0:2}` gives `2.68`,
+  though the `Real` nearest 2.675 is a little lower, and `{0.125:0:2}` gives `0.13`. A result
+  of only zeros has no minus sign.
+- Zeros instead of spaces come from a width that is a literal starting with a zero, by itself
+  (`{x:02 + n}` gives spaces). It is for integers only (`E0423`).
+- The first `:` that isn't in brackets starts the width. A `::` is one symbol and doesn't:
+  `{Prices::total(o):8:2}`. The formatter writes the `:` without spaces.
+
+Lines:
+
+- A string is on one line, its placeholders too. For a line end it has `\n`, or it is a text
+  block.
+
+Text blocks:
+
+- The opening `"""` is the last thing on its line. The closing one comes first on its line,
+  and what follows it there is code again.
+- A line of the text that starts left of the closing `"""` is `E0012`, and so is anything but
+  spaces after the opening one.
+- The lines are joined with `\n`. There is none after the last, unless an empty line stands
+  before the closing `"""`.
+- Spaces at the end of a line are dropped. One that must stay is `\u{20}` or `{" "}`.
+- Otherwise it is a string like any other, with the same escapes and placeholders, each
+  placeholder on one line. A `"` needs no backslash, but a line that would start with `"""`
+  writes `\"""`.
 
 ### 2.9 Lexical errors
+
+These are the errors in the text itself, before anything is known of what it means:
 
 | Code | Meaning |
 |---|---|
@@ -261,13 +349,13 @@ let json := "\{\"name\": \"{name}\"}"     { a backslash makes a literal brace }
 | `E0013` | source file can't be read: it doesn't exist, is a directory or may not be read |
 | `E0030` | unclosed or empty string placeholder (fix: `\{`) |
 
-The lexer reports every error and continues; it always produces a complete token stream.
+**Details**
 
-An unclosed bracket doesn't swallow the rest of the file. Inside open brackets, a line
-that is not indented deeper than the line that opened them, and that starts like a new
-statement (a statement or declaration keyword, or `name :=`), closes them:
-`E0009` is reported for each, with a fix inserting the missing closers at the end of the
-previous line.
+- The lexer reports every error and goes on; it always gives all tokens.
+- A bracket that isn't closed doesn't take the rest of the file with it. A line that isn't
+  indented deeper than the line of the bracket, and that starts as a new statement does (with
+  a keyword of a statement or declaration, or `name :=`), closes it. Each such bracket is
+  `E0009`, with a fix that puts what is missing at the end of the line before.
 
 ---
 
