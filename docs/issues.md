@@ -1670,6 +1670,40 @@ knows no `symbol`. Once a release knows it:
   then reads only the directive), the E0816 for both on one routine, and what SPEC §2.8,
   §10.1, §15.5 and §16 and docs/writing-pasthon.md say of it.
 
+### #271 Gtk: what widgetlink's display server misses
+
+library · request · reported 2026-12-18, by the user, while writing widgetlink's display server
+
+Widgetlink's display server (`~/dev/widgetlink-pasthon`, `pasthon/displayserver/`) shows
+an application's buttons and labels on a `board`, each at the bounds the application
+gives. It works, but:
+
+- A button's `Click` has no position: `x` and `y` are 0. Widgetlink's `MouseClicked`
+  gives where in the button the user clicked (the Java test app shows it). `onClicked`
+  already has the event GTK is handling (`gtkGetCurrentEvent`, for `pointerType`); its
+  `x`, `y` are where in the widget's window the button went up.
+- `text(ui, widget)` reads an entry, combo box or text area, and gives "" for a label
+  or a button, though `setText` sets theirs. A test can't check what a label shows.
+- A label's text is always at the left (`gtkLabelSetXalign(l, 0.0)`). Widgetlink centres
+  it in its bounds. Asked for: an alignment, as `label(ui, text, align := Align.Start)`
+  or `setAlignment(ui, label, ...)`, `Start`, `Center`, `End`.
+- No beep: widgetlink's `BeepCommand` (`gdk_display_beep`, or `gtk_widget_error_bell`).
+
+### #272 A type with its unit's name can't be named without the unit
+
+language · request · reported 2026-12-18, by the user, while writing widgetlink's display server
+
+`unit Session` declares `export Session = record`. In a program with `uses Session`,
+`var s: Session` is `E0304` ('Session' is a unit, not a type): it has to be
+`Session.Session`. A unit around one type of the same name is common (Java's class per
+file; widgetlink's Java display server has `Session`, `IdRegistry`, `DsWindow`), and a
+program then has to stutter, or the unit gets another name (`Sessions`) only to avoid the
+clash.
+
+Asked for: where a type is expected, a unit's name that is also a type the unit exports
+means that type. Or, if that's a bad idea, an `E0304` with a hint to write
+`Session.Session`.
+
 ## Closed
 
 ### #250 `name "sym"` as a directive
