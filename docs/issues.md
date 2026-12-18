@@ -1488,7 +1488,7 @@ reads the variable being built), drop a comment, or not fit in the line length. 
 that leaves items out (`if c then add(...)`) waits for #256, which looks at how that is
 written. std, lib, the compiler, tools and examples are rewritten by the fixes, and
 docs/writing-pasthon.md shows the forms first.
-Done 2026-12-18: W0801 (SPEC §9.3) and W0806 (§9.4), both with fixes, and no warning for a line of more than 100 columns, a value over several lines, more than one `else if`, a conditional, `for` expression or lambda as a branch of an `if` or a value of the loop, a filter in a loop in a loop, or a loop with `try` around another. std, lib, the compiler, tools, examples and tests/Run.pst are rewritten by the fixes, 177 places; 27 loops in compiler/ that leave items out wait for a release (#284). docs/writing-pasthon.md has the forms first. Case check.expression-forms.
+Done 2026-12-18: W0801 (SPEC §9.3) and W0806 (§9.4), both with fixes, and no warning for a line of more than 100 columns, a value over several lines, more than one `else if`, a conditional, `for` expression or lambda as a branch of an `if` or a value of the loop, a filter in a loop in a loop, or a loop with `try` around another. std, lib, the compiler, tools, examples and tests/Run.pst are rewritten by the fixes, 178 places; 27 loops in compiler/ that leave items out wait for a release (#284). docs/writing-pasthon.md has the forms first. Case check.expression-forms.
 
 ### #242 Two loop variables only for map entries
 
