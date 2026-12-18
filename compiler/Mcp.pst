@@ -5,8 +5,8 @@ unit Mcp
   the files from disk on every call, so edits made by other tools are always seen. }
 
 uses (
-    C, IO, Strings, Source, Diagnostics, Symbols, Typecheck, Fmt, Json, Paths, Resolve, Lsp, Query, LibC, Files, Env,
-    Processes, Sources
+    C, IO, Strings, Source, Diagnostics, Symbols, Typecheck, Fmt, Json, JsonFields, Paths, Resolve, Lsp, Query, LibC,
+    Files, Env, Processes, Sources
 )
 
 const
@@ -352,8 +352,8 @@ function tools(): String
 { The paths given as `paths`, or the project root. }
 function pathsOf(arguments: JsonValue): List[String]
     var paths: List[String] := []
-    for p in items(field(arguments, key: "paths")) do
-        if asString(p) is Some(text) then
+    for p in items(member(arguments, key: "paths")) do
+        if p is JsonString(text) then
             add(var paths, text)
     if length(paths) = 0 then
         add(var paths, ".")
@@ -382,11 +382,11 @@ function filesOf(
 
 { The position the arguments name, as `pst query` takes it: `symbol`, or `file:line:col`. }
 function positionOf(arguments: JsonValue, key: String): Result[String, String]
-    if asString(field(arguments, key: key)) is Some(name) then
+    if textMember(arguments, key: key) is Some(name) then
         return Ok(name)
-    let file := asString(field(arguments, key: "file"))
-    let line := asInteger(field(arguments, key: "line"))
-    let col := asInteger(field(arguments, key: "col"))
+    let file := textMember(arguments, key: "file")
+    let line := integerMember(arguments, key: "line")
+    let col := integerMember(arguments, key: "col")
     if file.isNone() or line.isNone() or col.isNone() then
         return Err("expected 'file', 'line' and 'col', or '{key}'")
     return Ok("{file.get()}:{line.get()}:{col.get()}")
@@ -469,14 +469,14 @@ function holds(s: Span, line, col: Integer): Boolean
 
 { Applies fix `which` of the diagnostic with `code` at the position in `file`. }
 function applyFix(arguments: JsonValue, stdDir: Path): Result[String, String]
-    let file := asString(field(arguments, key: "file"))
-    let line := asInteger(field(arguments, key: "line"))
-    let col := asInteger(field(arguments, key: "col"))
-    let code := asString(field(arguments, key: "code"))
+    let file := textMember(arguments, key: "file")
+    let line := integerMember(arguments, key: "line")
+    let col := integerMember(arguments, key: "col")
+    let code := textMember(arguments, key: "code")
     if file.isNone() or line.isNone() or col.isNone() or code.isNone() then
         return Err("expected 'file', 'line', 'col' and 'code'")
     let path := file.get()
-    let which := asInteger(field(arguments, key: "fix")).getOr(0)
+    let which := integerMember(arguments, key: "fix").getOr(0)
     var source := ""
     case readFile(path) of
         Ok(text):
@@ -513,8 +513,8 @@ function later(a, b: Edit): Boolean
 { Renames the symbol the arguments name to `newName`, and writes the files unless
   `dryRun`. }
 function renameSymbol(arguments: JsonValue, stdDir: Path): Result[String, String]
-    let newName := asString(field(arguments, key: "newName")).getOr("")
-    let dryRun := asBoolean(field(arguments, key: "dryRun")).getOr(false)
+    let newName := textMember(arguments, key: "newName").getOr("")
+    let dryRun := flagMember(arguments, key: "dryRun").getOr(false)
     var file := ""
     var line := 0
     var col := 0
@@ -564,7 +564,7 @@ function renameSymbol(arguments: JsonValue, stdDir: Path): Result[String, String
 function strings(j: JsonValue): List[String]
     var out: List[String] := []
     for x in items(j) do
-        if asString(x) is Some(text) then
+        if x is JsonString(text) then
             add(var out, text)
     return out
 
@@ -609,10 +609,10 @@ function panicOf(stderr: String): String
 
 { Builds `file` and runs it with `args` and `stdin`, ended after `timeoutMs`. }
 function runProgram(arguments: JsonValue): Result[String, String]
-    let file := asString(field(arguments, key: "file"))
+    let file := textMember(arguments, key: "file")
     if file.isNone() then
         return Err("expected 'file'")
-    let timeoutMs := asInteger(field(arguments, key: "timeoutMs")).getOr(10000)
+    let timeoutMs := integerMember(arguments, key: "timeoutMs").getOr(10000)
     var tmp := Paths.path("")
     case tempDirectory() of
         Ok(d):
@@ -659,7 +659,7 @@ function runBuilt(
     built: String,
 ): Result[String, String]
     var input := Paths.path("/dev/null")
-    if asString(field(arguments, key: "stdin")) is Some(text) then
+    if textMember(arguments, key: "stdin") is Some(text) then
         input := resolve(tmp, rest: "stdin")
         if writeText(input, text: text) is Err(e) then
             return Err(e)
@@ -667,7 +667,7 @@ function runBuilt(
     let err := resolve(tmp, rest: "stderr")
     case run(
         exe,
-        strings(field(arguments, key: "args")),
+        strings(member(arguments, key: "args")),
         timeout: if timeoutMs > 0 then Some(timeoutMs) else None,
         output: Some(out),
         errors: Some(err),
@@ -705,21 +705,21 @@ function runTests(arguments: JsonValue): Result[String, String]
     case filesOf(pathsOf(arguments)) of
         Ok(files):
             for file in files do
-                let timeoutMs := asInteger(field(arguments, key: "timeoutMs")).getOr(10000)
+                let timeoutMs := integerMember(arguments, key: "timeoutMs").getOr(10000)
                 let seconds := if timeoutMs > 0 then (timeoutMs + 999) div 1000 else 1
                 var args := ["test", file, "--json", "--timeout", "{seconds}"]
-                if asString(field(arguments, key: "filter")) is Some(f) then
+                if textMember(arguments, key: "filter") is Some(f) then
                     args := concat(args, ["--filter", f])
                 case run(programPath(), args, output: Some(log), input: Some(Paths.path("/dev/null"))) of
                     Ok(_):
                         let lines := jsonLines(contents(log))
                         for line in lines.first do
                             let j := parse(line).getOr(JsonNull())
-                            if isNull(field(j, key: "test")) then
+                            if isNull(member(j, key: "test")) then
                                 add(var diagnostics, line)
                             else
                                 add(var tests, line)
-                                if asBoolean(field(j, key: "passed")).getOr(false) then
+                                if flagMember(j, key: "passed").getOr(false) then
                                     passed := passed + 1
                                 else
                                     failed := failed + 1
@@ -750,14 +750,14 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
                 return Err(e)
     if name = "pst_symbols" then
         { Without a file, the whole root. }
-        let file := asString(field(arguments, key: "file"))
+        let file := textMember(arguments, key: "file")
         case filesOf([file.getOr(".")], units: true, recursive: file.isNone()) of
             Ok(files):
                 return querySymbols(
                     files,
                     stdDir: stdDir,
-                    query: asString(field(arguments, key: "query")).getOr(""),
-                    withDirective: asString(field(arguments, key: "directive")).getOr(""),
+                    query: textMember(arguments, key: "query").getOr(""),
+                    withDirective: textMember(arguments, key: "directive").getOr(""),
                 )
             Err(e):
                 return Err(e)
@@ -766,12 +766,12 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
             Ok(files):
                 return fmt(
                     files,
-                    check: asBoolean(field(arguments, key: "check")).getOr(false),
+                    check: flagMember(arguments, key: "check").getOr(false),
                 )
             Err(e):
                 return Err(e)
     if name = "pst_explain" then
-        return queryExplain(asString(field(arguments, key: "code")).getOr(""))
+        return queryExplain(textMember(arguments, key: "code").getOr(""))
     if name = "pst_guide" then
         return readFile(toString(resolve(parent(stdDir), rest: "docs/writing-pasthon.md")))
     if name = "pst_run" then
@@ -810,14 +810,14 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
 
 { The result of `tools/call`: the tool's JSON answer as text, or its error. }
 function callResult(params: JsonValue, stdDir: Path): String
-    let name := asString(field(params, key: "name")).getOr("")
-    let arguments := field(params, key: "arguments")
+    let name := textMember(params, key: "name").getOr("")
+    let arguments := member(params, key: "arguments")
     var result := call(name, arguments: arguments, stdDir: stdDir)
     if pages(name) then
         if result is Ok(text) then
             result := paged(
                 text,
-                cursor: asString(field(arguments, key: "cursor")).getOr(""),
+                cursor: textMember(arguments, key: "cursor").getOr(""),
             )
     case result of
         Ok(text):
@@ -835,16 +835,16 @@ unsafe function inputWithin(tenths: Integer): Boolean
 { Takes the root from the client's answer to `roots/list`: the first `file://` root that
   is a directory. Without one the root stays the current directory. }
 procedure takeRoots(result: JsonValue)
-    for root in items(field(result, key: "roots")) do
-        if asString(field(root, key: "uri")) is Some(uri) then
+    for root in items(member(result, key: "roots")) do
+        if textMember(root, key: "uri") is Some(uri) then
             if startsWith(uri, prefix: "file://") then
                 if changeDirectory(Paths.path(pathOf(uri))) is Ok(_) then
                     return
 
 { Whether `m` is the client's answer to `roots/list`. }
 function isRootsAnswer(m: JsonValue): Boolean
-    let method := asString(field(m, key: "method")).getOr("")
-    return method = "" and asString(field(m, key: "id")).getOr("") = RootsId
+    let method := textMember(m, key: "method").getOr("")
+    return method = "" and textMember(m, key: "id").getOr("") = RootsId
 
 { Waits for the answer to `roots/list`, for at most a second, keeping the other messages
   that come first. After that the root is settled: an answer that comes later is ignored. }
@@ -855,7 +855,7 @@ procedure awaitRoots(var session: Session)
                 case parse(line) of
                     Ok(m):
                         if isRootsAnswer(m) then
-                            takeRoots(field(m, key: "result"))
+                            takeRoots(member(m, key: "result"))
                             session.asked := false
                         else
                             add(var session.queue, line)
@@ -866,13 +866,13 @@ procedure awaitRoots(var session: Session)
     session.asked := false
 
 procedure handle(var session: Session, m: JsonValue, stdDir: Path)
-    let method := asString(field(m, key: "method")).getOr("")
-    let id := field(m, key: "id")
-    let params := field(m, key: "params")
-    if method = "" and not (isNull(field(m, key: "result")) and isNull(field(m, key: "error"))) then
+    let method := textMember(m, key: "method").getOr("")
+    let id := member(m, key: "id")
+    let params := member(m, key: "params")
+    if method = "" and not (isNull(member(m, key: "result")) and isNull(member(m, key: "error"))) then
         { A response: the client's answer to `roots/list`. It is never answered. }
         if session.asked and isRootsAnswer(m) then
-            takeRoots(field(m, key: "result"))
+            takeRoots(member(m, key: "result"))
             session.asked := false
         return
     if isNull(id) then
@@ -885,9 +885,9 @@ procedure handle(var session: Session, m: JsonValue, stdDir: Path)
             send("\{\"jsonrpc\":\"2.0\",\"id\":{quote(RootsId)},\"method\":\"roots/list\"}")
         return
     if method = "initialize" then
-        session.hasRoots := not isNull(field(field(params, key: "capabilities"), key: "roots"))
+        session.hasRoots := not isNull(member(member(params, key: "capabilities"), key: "roots"))
         { The client's protocol version if it is one this server speaks, else the latest. }
-        var version := asString(field(params, key: "protocolVersion")).getOr("")
+        var version := textMember(params, key: "protocolVersion").getOr("")
         if not (version in ["2024-11-05", "2025-03-26", ProtocolVersion]) then
             version := ProtocolVersion
         let info := "\"serverInfo\":\{\"name\":\"pst\",\"version\":\"0.2\"}"

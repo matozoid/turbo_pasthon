@@ -1,7 +1,12 @@
 unit Json
 
 { JSON (RFC 8259): parse text into a `JsonValue`, write one back, and read its parts.
-  A number keeps its text, since `Real` has no code generation yet; `asInteger` reads it. }
+  A number keeps its text: `parseInteger` and `parseReal` read it.
+
+  ```pascal
+  if field(j, key: "id") is Some(v) and v is JsonNumber(n) and parseInteger(n) is Ok(id) then
+      ...
+  ``` }
 
 uses Strings, C
 
@@ -55,39 +60,23 @@ const
 
 { ----------------------------------------------------------------------- reading }
 
-{ The value of the member `key` of an object, or `JsonNull` if `j` isn't an object or has no
-  such member. With a key that appears more than once, the last one counts. }
-export function field(j: JsonValue, key: String): JsonValue
-    var result: JsonValue := JsonNull()
+{ The value of the member `key` of an object; `None` if `j` isn't an object or has no such
+  member. With a key that appears more than once, the last one counts. }
+export function field(j: JsonValue, key: String): Option[JsonValue]
+    var result: Option[JsonValue] := None
     if j is JsonObject(o) then
         for m in o do
             if m.key = key then
-                result := m.value
+                result := Some(m.value)
     return result
 
-{ Whether `j` is `null` (or a missing member, through `field`). }
+{ Whether `j` is `null`. }
 export function isNull(j: JsonValue): Boolean
     case j of
         JsonNull(_):
             return true
         else:
             return false
-
-{ The string, or `None` if `j` isn't one. }
-export function asString(j: JsonValue): Option[String]
-    case j of
-        JsonString(s):
-            return Some(s)
-        else:
-            return None
-
-{ The Boolean, or `None` if `j` isn't one. }
-export function asBoolean(j: JsonValue): Option[Boolean]
-    case j of
-        JsonBoolean(b):
-            return Some(b)
-        else:
-            return None
 
 { `x` as a JSON number, written as `{x}` writes it: `1.0`, `2.5`, `1.0e+21`, which reads
   back as `x`. JSON has no NaN or infinity: `x` must be finite. To write what JavaScript's
@@ -99,18 +88,6 @@ export function number(x: Real): JsonValue
 { `n` as a JSON number. }
 export function number(n: Integer): JsonValue
     return JsonNumber(text: "{n}")
-
-{ The integer, or `None` if `j` isn't a number without fraction or exponent that fits. }
-export function asInteger(j: JsonValue): Option[Integer]
-    case j of
-        JsonNumber(n):
-            case parseInteger(n) of
-                Ok(i):
-                    return Some(i)
-                Err(_):
-                    return None
-        else:
-            return None
 
 { The items of an array; empty if `j` isn't one. }
 export function items(j: JsonValue): List[JsonValue]
@@ -468,13 +445,12 @@ test "errors"
 
 test "reading parts"
     let j := parse("\{\"id\": 7, \"name\": \"x\", \"ok\": true, \"xs\": [1, 2], \"id\": 8}").get()
-    assert asInteger(field(j, key: "id")) = Some(8)
-    assert asString(field(j, key: "name")) = Some("x")
-    assert asBoolean(field(j, key: "ok")) = Some(true)
-    assert length(items(field(j, key: "xs"))) = 2
-    assert isNull(field(j, key: "missing"))
-    assert asInteger(field(j, key: "name")).isNone()
-    assert asInteger(JsonNumber(text: "1.5")).isNone()
+    assert field(j, key: "id") = Some(JsonNumber("8"))
+    assert field(j, key: "name") = Some(JsonString("x"))
+    assert field(j, key: "ok") = Some(JsonBoolean(true))
+    assert length(items(field(j, key: "xs").get())) = 2
+    assert field(j, key: "missing").isNone() and field(JsonNull(), key: "id").isNone()
+    assert field(parse("\{\"a\": null}").get(), key: "a") = Some(JsonNull())
 
 test "numbers from reals and integers"
     assert toString(number(2.0)) = "2.0" and toString(number(-0.5)) = "-0.5"

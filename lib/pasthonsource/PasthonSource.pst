@@ -474,19 +474,26 @@ export unsafe function writeSource(
 { ------------------------------------------------------------ pst index }
 
 function textOf(j: JsonValue, key: String): String
-    return getOr(asString(field(j, key)), "")
+    return if field(j, key) is Some(v) and v is JsonString(s) then s else ""
 
 function flagOf(j: JsonValue, key: String): Boolean
-    return getOr(asBoolean(field(j, key)), false)
+    return field(j, key) = Some(JsonBoolean(true))
+
+function integerOf(j: JsonValue, key: String): Option[Integer]
+    return if field(j, key) is Some(v) and v is JsonNumber(n) and parseInteger(n) is Ok(i) then i
+
+{ The items of the array that is the member `key`; empty if there is none. }
+function itemsOf(j: JsonValue, key: String): List[JsonValue]
+    return if field(j, key) is Some(v) then items(v) else []
 
 function directivesOf(symbol: JsonValue): List[DirectiveUse]
     var out: List[DirectiveUse] := []
-    for d in items(field(symbol, "directives")) do
+    for d in itemsOf(symbol, "directives") do
         add(var out, DirectiveUse(
             name: textOf(d, "name"),
             unitName: textOf(d, "unit"),
-            argumentNames: for a in items(field(d, "args")) do textOf(a, "name"),
-            arguments: for a in items(field(d, "args")) do textOf(a, "text"),
+            argumentNames: for a in itemsOf(d, "args") do textOf(a, "name"),
+            arguments: for a in itemsOf(d, "args") do textOf(a, "text"),
         ))
     return out
 
@@ -501,7 +508,7 @@ function routineOf(symbol: JsonValue, line: Integer): RoutineDeclaration
         isOperator: flagOf(symbol, "isOperator"),
         operator: textOf(symbol, "operator"),
         isExternal: flagOf(symbol, "isExternal"),
-        params: for p in items(field(symbol, "params")) do ParameterDeclaration(
+        params: for p in itemsOf(symbol, "params") do ParameterDeclaration(
             name: textOf(p, "name"),
             typeText: textOf(p, "type"),
             isVar: flagOf(p, "isVar"),
@@ -516,9 +523,9 @@ function routineOf(symbol: JsonValue, line: Integer): RoutineDeclaration
 { The enum member of a symbol whose kind is `enum member`. }
 function memberOf(symbol: JsonValue): MemberDeclaration
     var values: Map[String, String] := [:]
-    if field(symbol, "values") is JsonObject(members) then
+    if field(symbol, "values") is Some(v) and v is JsonObject(members) then
         for m in members do
-            values[m.key] := getOr(asString(m.value), "")
+            values[m.key] := if m.value is JsonString(s) then s else ""
     return MemberDeclaration(
         name: textOf(symbol, "name"),
         doc: textOf(symbol, "doc"),
@@ -539,9 +546,9 @@ function typeOf(symbol: JsonValue, line: Integer): TypeDeclaration
         name: textOf(symbol, "name"),
         doc: textOf(symbol, "doc"),
         kind: kind,
-        params: for p in items(field(symbol, "typeParams")) do textOf(p, "name"),
+        params: for p in itemsOf(symbol, "typeParams") do textOf(p, "name"),
         fields: [],
-        variants: for v in items(field(symbol, "variants")) do getOr(asString(v), ""),
+        variants: for v in itemsOf(symbol, "variants") do if v is JsonString(s) then s,
         members: [],
         exported: flagOf(symbol, "exported"),
         directives: directivesOf(symbol),
@@ -553,13 +560,13 @@ function typeOf(symbol: JsonValue, line: Integer): TypeDeclaration
 export unsafe function declarationsOf(index: JsonValue, file: Path): UnitDeclarations
     var found := UnitDeclarations(name: stem(file), file: file, doc: "", types: [], routines: [])
     let wanted := normalize(resolve(currentDirectory(), rest: file))
-    for s in items(field(index, "symbols")) do
-        let location := field(s, "location")
+    for s in itemsOf(index, "symbols") do
+        let location := getOr(field(s, "location"), JsonNull())
         if normalize(resolve(currentDirectory(), rest: path(textOf(location, "file")))) <> wanted then
             continue
         let kind := textOf(s, "kind")
         let name := textOf(s, "name")
-        let line := getOr(asInteger(field(location, "line")), 0)
+        let line := getOr(integerOf(location, "line"), 0)
         if kind = "unit" or kind = "program" then
             found.name := name
             found.doc := textOf(s, "doc")

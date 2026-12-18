@@ -1,10 +1,12 @@
 unit Toml
 
-{ TOML 1.0: `parse` reads a document into a tree of values (`TomlValue`), `toText` writes
-  one back, and readers that never fail take it apart (`field`, `lookup`, `asString`,
-  ...). Dates and times are `Time`'s values: an offset date-time is a `DateTime` in a
-  fixed zone, the local kinds are `LocalDateTime`, `LocalDate` and `LocalTime`; digits of
-  a second's fraction past nanoseconds are cut off. Errors give line and column. }
+{ TOML 1.0: `parse` reads a document into a tree of values (`TomlValue`), `toString`
+  writes one back, and readers that never fail take it apart (`field`, `lookup`, `items`,
+  `entries`, `keys`); `is` reads a value: `if field(t, key: "port") is Some(v) and v is
+  TomlInteger(n) then`. Dates and times are `Time`'s values: an offset date-time is a
+  `DateTime` in a fixed zone, the local kinds are `LocalDateTime`, `LocalDate` and
+  `LocalTime`; digits of a second's fraction past nanoseconds are cut off. Errors give
+  line and column. }
 
 uses Strings, C, Time
 
@@ -107,31 +109,6 @@ export function lookup(t: TomlValue, path: String): Option[TomlValue]
     for key in split(path, separator: ".") do
         t := try field(t, key)
     return Some(t)
-
-export function asString(t: TomlValue): Option[String]
-    return if t is TomlString(s) then s
-
-export function asInteger(t: TomlValue): Option[Integer]
-    return if t is TomlInteger(i) then i
-
-{ The float, or `None` if `t` isn't one (an integer isn't). }
-export function asReal(t: TomlValue): Option[Real]
-    return if t is TomlFloat(x) then x
-
-export function asBoolean(t: TomlValue): Option[Boolean]
-    return if t is TomlBoolean(b) then b
-
-export function asDateTime(t: TomlValue): Option[DateTime]
-    return if t is TomlDateTime(d) then d
-
-export function asLocalDateTime(t: TomlValue): Option[LocalDateTime]
-    return if t is TomlLocalDateTime(d) then d
-
-export function asLocalDate(t: TomlValue): Option[LocalDate]
-    return if t is TomlLocalDate(d) then d
-
-export function asLocalTime(t: TomlValue): Option[LocalTime]
-    return if t is TomlLocalTime(d) then d
 
 { The items of an array; empty if `t` isn't one. }
 export function items(t: TomlValue): List[TomlValue]
@@ -993,15 +970,15 @@ test "the example of the TOML spec"
         """
     let t := parse(doc).get()
     assert keys(t) = ["title", "owner", "database", "servers"]
-    assert asString(lookup(t, path: "title").get()) = Some("TOML Example")
-    let dob := asDateTime(lookup(t, path: "owner.dob").get()).get()
+    assert lookup(t, path: "title") = Some(TomlString("TOML Example"))
+    let dob := (if lookup(t, path: "owner.dob") is Some(v) and v is TomlDateTime(d) then d).get()
     assert toString(dob) = "1979-05-27T07:32:00-08:00" and Time.offset(dob) = -8 * 3600
     assert toInstant(dob) = parseInstant("1979-05-27T15:32:00Z").get()
-    assert asBoolean(lookup(t, path: "database.enabled").get()) = Some(true)
-    let ports := for x in items(lookup(t, path: "database.ports").get()) do asInteger(x).get()
+    assert lookup(t, path: "database.enabled") = Some(TomlBoolean(true))
+    let ports := for x in items(lookup(t, path: "database.ports").get()) do if x is TomlInteger(n) then n
     assert ports = [8000, 8001, 8002]
-    assert asReal(lookup(t, path: "database.temp_targets.case").get()) = Some(72.0)
-    assert asString(lookup(t, path: "servers.beta.role").get()) = Some("backend")
+    assert lookup(t, path: "database.temp_targets.case") = Some(TomlFloat(72.0))
+    assert lookup(t, path: "servers.beta.role") = Some(TomlString("backend"))
     assert lookup(t, path: "servers.gamma").isNone() and lookup(t, path: "title.x").isNone()
     let written := toString(t)
     assert parse(written).get() = t
@@ -1016,14 +993,14 @@ test "keys"
         "bare_key-1 = 1\n\"quoted key\" = 2\n'lit.key' = 3\n\"\" = 4\na . b.\"c\" = 5\n1234 = 6",
     ).get()
     assert keys(t) = ["bare_key-1", "quoted key", "lit.key", "", "a", "1234"]
-    assert asInteger(lookup(t, path: "a.b.c").get()) = Some(5)
-    assert asInteger(field(t, key: "lit.key").get()) = Some(3)
+    assert lookup(t, path: "a.b.c") = Some(TomlInteger(5))
+    assert field(t, key: "lit.key") = Some(TomlInteger(3))
     assert toString(t) = "bare_key-1 = 1\n\"quoted key\" = 2\n\"lit.key\" = 3\n\"\" = 4\n1234 = 6\n\n[a.b]\nc = 5\n"
     let fruit := parse(
         "fruit.apple.color = \"red\"\nfruit.apple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true",
     ).get()
-    assert asBoolean(lookup(fruit, path: "fruit.apple.texture.smooth").get()) = Some(true)
-    assert asBoolean(lookup(fruit, path: "fruit.apple.taste.sweet").get()) = Some(true)
+    assert lookup(fruit, path: "fruit.apple.texture.smooth") = Some(TomlBoolean(true))
+    assert lookup(fruit, path: "fruit.apple.taste.sweet") = Some(TomlBoolean(true))
 
 test "strings"
     assert one("\"I'm a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"") = TomlString(value: "I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF.")
@@ -1061,8 +1038,8 @@ test "floats"
     assert one("6.626e-34") = TomlFloat(value: 6.626e-34) and one("224_617.445_991_228") = TomlFloat(value: 224617.445991228)
     assert one("inf") = TomlFloat(value: 1.0 / Real(0)) and one("+inf") = one("inf")
     assert one("-inf") = TomlFloat(value: -1.0 / Real(0))
-    assert asReal(one("nan")).get() <> asReal(one("nan")).get() and asReal(one("-nan")).isSome()
-    assert asReal(one("+nan")).isSome() and asReal(one("1")).isNone()
+    assert one("nan") <> one("nan") and one("-nan") is TomlFloat(_)
+    assert one("+nan") is TomlFloat(_) and not (one("1") is TomlFloat(_))
 
 test "booleans, dates and times"
     assert one("true") = TomlBoolean(value: true) and one("false") = TomlBoolean(value: false)
@@ -1074,10 +1051,10 @@ test "booleans, dates and times"
     assert one("1979-05-27") = TomlLocalDate(value: localDate(1979, 5, 27))
     assert one("07:32:00") = TomlLocalTime(value: localTime(7, 32))
     assert one("00:32:00.1234567891") = TomlLocalTime(value: localTime(0, 32, nanosecond: 123456789))
-    assert asLocalDate(one("2024-02-29")).isSome() and asLocalTime(one("23:59:59")).isSome()
-    assert asLocalDateTime(one("2000-01-01T00:00:00")).isSome() and asLocalDate(one("1")).isNone()
+    assert one("2024-02-29") is TomlLocalDate(_) and one("23:59:59") is TomlLocalTime(_)
+    assert one("2000-01-01T00:00:00") is TomlLocalDateTime(_) and not (one("1") is TomlLocalDate(_))
     let d := parse("d = 1979-05-27 # a date, then a comment").get()
-    assert asLocalDate(field(d, key: "d").get()) = Some(localDate(1979, 5, 27))
+    assert field(d, key: "d") = Some(TomlLocalDate(localDate(1979, 5, 27)))
 
 test "arrays and inline tables"
     assert valueText(one("[ 1, 2, 3 ]")) = "[1, 2, 3]"
@@ -1095,13 +1072,13 @@ test "arrays of tables"
     let doc := "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]\n\n[[products]]\nname = \"Nail\"\ncolor = \"gray\""
     let t := parse(doc).get()
     let ps := items(field(t, key: "products").get())
-    assert length(ps) = 3 and entries(ps[1]) = [] and asString(field(ps[2], key: "color").get()) = Some("gray")
+    assert length(ps) = 3 and entries(ps[1]) = [] and field(ps[2], key: "color") = Some(TomlString("gray"))
     assert toString(t) = "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]\n\n[[products]]\nname = \"Nail\"\ncolor = \"gray\"\n"
     let fruits := "[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n[[fruits.varieties]]\nname = \"plantain\""
     let f := parse(fruits).get()
     let fs := items(field(f, key: "fruits").get())
     assert length(fs) = 2 and length(items(field(fs[0], key: "varieties").get())) = 2
-    assert asString(lookup(fs[0], path: "physical.color").get()) = Some("red")
+    assert lookup(fs[0], path: "physical.color") = Some(TomlString("red"))
     assert parse(toString(f)).get() = f
 
 test "errors give line and column"
@@ -1159,7 +1136,7 @@ test "nesting is limited"
 test "empty documents and white space"
     assert parse("").get() = TomlTable(entries: []) and toString(parse("").get()) = ""
     assert parse("\u{FEFF}# only a comment\r\n\n   \t\n").get() = TomlTable(entries: [])
-    assert asInteger(field(parse("\ta = 1\r\n").get(), key: "a").get()) = Some(1)
+    assert field(parse("\ta = 1\r\n").get(), key: "a") = Some(TomlInteger(1))
     assert parse("a = 1\r").isErr()
 
 test "writing"
@@ -1181,10 +1158,10 @@ test "readers never fail"
     let t := parse("s = \"x\"\ni = 1\n[sub]\nk = 2").get()
     let s := field(t, key: "s").get()
     let i := field(t, key: "i").get()
-    assert asString(s) = Some("x") and asString(i).isNone()
-    assert asInteger(i) = Some(1) and asInteger(s).isNone() and asReal(i).isNone()
-    assert asBoolean(s).isNone() and asDateTime(s).isNone() and asLocalDateTime(s).isNone()
-    assert asLocalDate(s).isNone() and asLocalTime(s).isNone()
+    assert s = TomlString("x") and not (i is TomlString(_))
+    assert i = TomlInteger(1) and not (s is TomlInteger(_)) and not (i is TomlFloat(_))
+    assert not (s is TomlBoolean(_)) and not (s is TomlDateTime(_)) and not (s is TomlLocalDateTime(_))
+    assert not (s is TomlLocalDate(_)) and not (s is TomlLocalTime(_))
     assert field(s, key: "x").isNone() and field(t, key: "missing").isNone()
     assert items(s) = [] and entries(s) = [] and keys(s) = [] and keys(t) = ["s", "i", "sub"]
     assert lookup(t, path: "sub.k") = Some(TomlInteger(value: 2)) and lookup(t, path: "sub.k.x").isNone()

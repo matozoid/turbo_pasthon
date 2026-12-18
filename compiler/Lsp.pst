@@ -5,7 +5,10 @@ unit Lsp
   with the open documents' texts in place of their files, and its diagnostics pushed.
   Requests about a position check the document again, and answer from its symbol index. }
 
-uses IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, Paths, Files
+uses (
+    IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, JsonFields,
+    Paths, Files
+)
 
 type
     export Server = record
@@ -384,12 +387,12 @@ function analyzeWith(s: Server, path: String, texts: Map[String, String]): Analy
 function refAt(a: Analysis, path: String, params: JsonValue): Option[Ref]
     case get(a.texts, path) of
         Some(t):
-            let pos := field(params, key: "position")
-            let line := asInteger(field(pos, key: "line")).getOr(0) + 1
+            let pos := member(params, key: "position")
+            let line := integerMember(pos, key: "line").getOr(0) + 1
             let col := column(
                 t,
                 line,
-                character: asInteger(field(pos, key: "character")).getOr(0),
+                character: integerMember(pos, key: "character").getOr(0),
             )
             return refAtLine(a, path, line, col: col)
         None:
@@ -598,8 +601,8 @@ export function occurrencesOf(s: Server, first: Analysis, found: Option[Ref]): O
     return o
 
 function referencesTo(s: Server, path: String, params: JsonValue): String
-    let context := field(params, key: "context")
-    let withDecl := asBoolean(field(context, key: "includeDeclaration")).getOr(true)
+    let context := member(params, key: "context")
+    let withDecl := flagMember(context, key: "includeDeclaration").getOr(true)
     let o := occurrences(s, path, params: params)
     var parts: List[String] := []
     for r in o.refs do
@@ -673,7 +676,7 @@ export function renamingOf(s: Server, o: Occurrences, newName: String): Result[R
 
 { The edits that rename the symbol at the position, or why it can't be renamed. }
 function rename(s: Server, path: String, params: JsonValue): Result[String, String]
-    let newName := asString(field(params, key: "newName")).getOr("")
+    let newName := textMember(params, key: "newName").getOr("")
     let o := occurrences(s, path, params: params)
     case renamingOf(s, o, newName: newName) of
         Ok(r):
@@ -890,9 +893,9 @@ function signatureHelp(s: Server, path: String, params: JsonValue): String
         return "null"
     let text := t.get()
     let env := a.checked.env.get()
-    let pos := field(params, key: "position")
-    let line := asInteger(field(pos, key: "line")).getOr(0) + 1
-    let col := column(text, line, character: asInteger(field(pos, key: "character")).getOr(0))
+    let pos := member(params, key: "position")
+    let line := integerMember(pos, key: "line").getOr(0) + 1
+    let col := column(text, line, character: integerMember(pos, key: "character").getOr(0))
     if line > length(text.lineStarts) then
         return "null"
     let offset := text.lineStarts[line - 1] + col - 1
@@ -1219,11 +1222,11 @@ function completion(s: Server, path: String, params: JsonValue): String
     if text.isNone() then
         return "[]"
     let t := textOf(text.get())
-    let pos := field(params, key: "position")
-    let line := asInteger(field(pos, key: "line")).getOr(0) + 1
+    let pos := member(params, key: "position")
+    let line := integerMember(pos, key: "line").getOr(0) + 1
     if line > length(t.lineStarts) then
         return "[]"
-    let col := column(t, line, character: asInteger(field(pos, key: "character")).getOr(0))
+    let col := column(t, line, character: integerMember(pos, key: "character").getOr(0))
     var items: List[String] := []
     for c in completionsAt(s, path, line, col: col) do
         var detail := ""
@@ -1391,12 +1394,12 @@ function inlayHints(s: Server, path: String, params: JsonValue): String
         return "[]"
     let t := text.get()
     let env := a.checked.env.get()
-    let wanted := field(params, key: "range")
-    let first := asInteger(field(field(wanted, key: "start"), key: "line")).getOr(0) + 1
-    let last := asInteger(field(
-        field(wanted, key: "end"),
+    let wanted := member(params, key: "range")
+    let first := integerMember(member(wanted, key: "start"), key: "line").getOr(0) + 1
+    let last := integerMember(
+        member(wanted, key: "end"),
         key: "line",
-    )).getOr(length(t.lineStarts)) + 1
+    ).getOr(length(t.lineStarts)) + 1
     var parts: List[String] := []
     for r in a.checked.resolved.checker.index.refs do
         if not r.isDef or r.file <> path or length(r.targets) <> 1 or r.span.line < first or r.span.line > last then
@@ -1679,9 +1682,9 @@ function prepareCallHierarchy(s: Server, path: String, params: JsonValue): Strin
 
 { The routine an item of `prepareCallHierarchy` names, and the check that found it. }
 function itemSym(s: Server, params: JsonValue): Option[Pair[Analysis, ref Symbol]]
-    let item := field(params, key: "item")
-    let path := pathOf(asString(field(item, key: "uri")).getOr(""))
-    let start := field(field(item, key: "selectionRange"), key: "start")
+    let item := member(params, key: "item")
+    let path := pathOf(textMember(item, key: "uri").getOr(""))
+    let start := member(member(item, key: "selectionRange"), key: "start")
     if parse("\{\"position\":{toString(start)}}") is Ok(position) then
         let a := analyze(s, path)
         if refAt(a, path, params: position) is Some(r) then
@@ -1898,9 +1901,9 @@ function codeActions(s: Server, path: String, params: JsonValue): String
     if t.isNone() then
         return "[]"
     let text := t.get()
-    let r := field(params, key: "range")
-    let first := asInteger(field(field(r, key: "start"), key: "line")).getOr(0) + 1
-    let last := asInteger(field(field(r, key: "end"), key: "line")).getOr(0) + 1
+    let r := member(params, key: "range")
+    let first := integerMember(member(r, key: "start"), key: "line").getOr(0) + 1
+    let last := integerMember(member(r, key: "end"), key: "line").getOr(0) + 1
     let uri := quote(uriFor(s, path))
     var parts: List[String] := []
     for d in relaxed(a.checked.resolved.checker.diagnostics) do
@@ -1944,34 +1947,34 @@ function formatting(s: Server, uri: String): String
 function foldersOf(j: JsonValue): List[String]
     var out: List[String] := []
     for f in items(j) do
-        if asString(field(f, key: "uri")) is Some(uri) then
+        if textMember(f, key: "uri") is Some(uri) then
             if startsWith(uri, prefix: "file://") then
                 add(var out, toString(normalize(path(pathOf(uri)))))
     return out
 
 { Handles one message. }
 procedure handle(var s: Server, m: JsonValue)
-    let method := asString(field(m, key: "method")).getOr("")
-    let id := field(m, key: "id")
-    let params := field(m, key: "params")
-    let doc := field(params, key: "textDocument")
-    let uri := asString(field(doc, key: "uri")).getOr("")
+    let method := textMember(m, key: "method").getOr("")
+    let id := member(m, key: "id")
+    let params := member(m, key: "params")
+    let doc := member(params, key: "textDocument")
+    let uri := textMember(doc, key: "uri").getOr("")
     if method = "initialize" then
         if s.root = "" then
-            s.folders := foldersOf(field(params, key: "workspaceFolders"))
+            s.folders := foldersOf(member(params, key: "workspaceFolders"))
             if length(s.folders) = 0 then
-                if asString(field(params, key: "rootUri")) is Some(root) then
+                if textMember(params, key: "rootUri") is Some(root) then
                     s.folders := [toString(normalize(path(pathOf(root))))]
         respond(id, result: capabilities())
     else if method = "workspace/didChangeWorkspaceFolders" then
         if s.root = "" then
-            let event := field(params, key: "event")
-            let removed := foldersOf(field(event, key: "removed"))
+            let event := member(params, key: "event")
+            let removed := foldersOf(member(event, key: "removed"))
             var folders: List[String] := []
             for f in s.folders do
                 if not (f in removed) then
                     add(var folders, f)
-            for f in foldersOf(field(event, key: "added")) do
+            for f in foldersOf(member(event, key: "added")) do
                 if not (f in folders) then
                     add(var folders, f)
             s.folders := folders
@@ -1984,13 +1987,13 @@ procedure handle(var s: Server, m: JsonValue)
         halt(1)
     else if method = "textDocument/didOpen" then
         let path := pathOf(uri)
-        s.texts[path] := asString(field(doc, key: "text")).getOr("")
+        s.texts[path] := textMember(doc, key: "text").getOr("")
         s.uris[path] := uri
         checkAll(s)
     else if method = "textDocument/didChange" then
         let path := pathOf(uri)
-        for change in items(field(params, key: "contentChanges")) do
-            s.texts[path] := asString(field(change, key: "text")).getOr("")
+        for change in items(member(params, key: "contentChanges")) do
+            s.texts[path] := textMember(change, key: "text").getOr("")
         checkAll(s)
     else if method = "textDocument/didClose" then
         let path := pathOf(uri)
@@ -2022,7 +2025,7 @@ procedure handle(var s: Server, m: JsonValue)
     else if method = "workspace/symbol" then
         respond(id, result: workspaceSymbols(
             s,
-            query: asString(field(params, key: "query")).getOr(""),
+            query: textMember(params, key: "query").getOr(""),
         ))
     else if method = "textDocument/definition" then
         respond(id, result: definition(s, pathOf(uri), params: params))

@@ -6,7 +6,7 @@ unit Sqlite
   `PRAGMA`s); `execute` runs one statement and `query` reads its rows, each with
   parameters bound to the statement's `?`s in order, as `SqlValue`s: values never become
   SQL text. A `Row` holds a value per column, read by number or name (`row[0]`,
-  `row["name"]`) with `asInteger`, `asReal`, `asText` and `asBlob`, `None` for null.
+  `row["name"]`) and `is` tells its type: `if row["name"] is SqlText(name) then`.
   `prepare` keeps a statement to run again. `begin` starts a transaction that `commit`
   ends; one that isn't committed is rolled back. What fails gives SQLite's message.
   `Database`, `Statement` and `Transaction` are resource records (SPEC §11.1): the
@@ -429,31 +429,6 @@ export function elementAt(r: Row, name: String): SqlValue
 export function isNull(v: SqlValue): Boolean
     return v is SqlNull(_)
 
-{ `v` if it is an integer; `None` for null or another type. }
-export function asInteger(v: SqlValue): Option[Integer]
-    if v is SqlInteger(n) then
-        return Some(n)
-    return None
-
-{ `v` if it is a real or an integer; `None` for null or another type. }
-export function asReal(v: SqlValue): Option[Real]
-    return case v of
-        SqlReal(x): Some(x)
-        SqlInteger(n): Some(Real(n))
-        else: None
-
-{ `v` if it is text; `None` for null or another type. }
-export function asText(v: SqlValue): Option[String]
-    if v is SqlText(t) then
-        return Some(t)
-    return None
-
-{ `v` if it is a blob; `None` for null or another type. }
-export function asBlob(v: SqlValue): Option[List[Byte]]
-    if v is SqlBlob(data) then
-        return Some(data)
-    return None
-
 { ------------------------------------------------------------- transactions }
 
 { Starts a transaction on `db`, as `mode` says. }
@@ -521,11 +496,11 @@ test "a script makes the schema, and every type goes in and comes out"
     assert length(rows) = 1
     let row := rows[0]
     assert row.columns = ["id", "sha256", "size", "score", "thumbnail"]
-    assert asInteger(row["id"]) = Some(1) and asInteger(row[0]) = Some(1)
-    assert asText(row["sha256"]) = Some("ab'; DROP TABLE media; --")
-    assert asInteger(row["size"]) = Some(-5) and asReal(row["size"]) = Some(-5.0)
-    assert asReal(row["score"]) = Some(2.5) and asInteger(row["score"]).isNone()
-    assert asBlob(row["thumbnail"]) = Some(bytes) and asText(row["thumbnail"]).isNone()
+    assert row["id"] = SqlInteger(1) and row[0] = SqlInteger(1)
+    assert row["sha256"] = SqlText("ab'; DROP TABLE media; --")
+    assert row["size"] = SqlInteger(-5)
+    assert row["score"] = SqlReal(2.5) and not (row["score"] is SqlInteger(_))
+    assert row["thumbnail"] = SqlBlob(bytes) and not (row["thumbnail"] is SqlText(_))
     assert row["score"] = SqlReal(2.5)
 
 test "text keeps its characters, and an empty blob isn't null"
@@ -534,8 +509,8 @@ test "text keeps its characters, and an empty blob isn't null"
     let empty: List[Byte] := []
     _ := execute(db, "INSERT INTO media (sha256, thumbnail) VALUES (?, ?)", [SqlText(text), SqlBlob(empty)]).get()
     let row := queryRow(db, "SELECT sha256, thumbnail, length(sha256) FROM media").get().get()
-    assert asText(row[0]) = Some(text) and asBlob(row[1]) = Some(empty)
-    assert asInteger(row[2]) = Some(charCount(text))
+    assert row[0] = SqlText(text) and row[1] = SqlBlob(empty)
+    assert row[2] = SqlInteger(charCount(text))
 
 test "null goes in as a parameter and comes out as a column"
     let db := testDatabase()
@@ -546,8 +521,8 @@ test "null goes in as a parameter and comes out as a column"
     ).get()
     let row := queryRow(db, "SELECT size, score, thumbnail FROM media WHERE sha256 = ?", [SqlText("a")]).get().get()
     assert isNull(row["size"]) and isNull(row["score"]) and isNull(row["thumbnail"])
-    assert asInteger(row["size"]).isNone() and asReal(row["score"]).isNone()
-    assert asText(row["thumbnail"]).isNone() and asBlob(row["thumbnail"]).isNone()
+    assert not (row["size"] is SqlInteger(_)) and not (row["score"] is SqlReal(_))
+    assert not (row["thumbnail"] is SqlText(_)) and not (row["thumbnail"] is SqlBlob(_))
     assert not isNull(SqlInteger(0))
     let none := queryRow(db, "SELECT size FROM media WHERE sha256 = ?", [SqlText("b")])
     assert none = Ok(None)
@@ -558,15 +533,16 @@ test "a prepared statement runs again with other parameters"
     for d := 1 to 3 do
         assert execute(insert, [SqlText("2026-12-{d:02}"), SqlInteger(d * 1000)]) = Ok(1)
     let total := prepare(db, "SELECT sum(bytes) AS total, count(*) FROM downloads WHERE day >= ?").get()
-    assert asInteger(query(total, [SqlText("2026-12-02")]).get()[0]["total"]) = Some(5000)
-    assert asInteger(query(total, [SqlText("2026-12-01")]).get()[0][1]) = Some(3)
+    assert query(total, [SqlText("2026-12-02")]).get()[0]["total"] = SqlInteger(5000)
+    assert query(total, [SqlText("2026-12-01")]).get()[0][1] = SqlInteger(3)
     let each := prepare(db, "SELECT day FROM downloads ORDER BY day").get()
     assert bind(each, []) = Ok(Done)
     var days: List[String] := []
     while true do
         case step(each).get() of
             Some(row):
-                add(var days, asText(row[0]).get())
+                if row[0] is SqlText(day) then
+                    add(var days, day)
             None:
                 break
     assert days = ["2026-12-01", "2026-12-02", "2026-12-03"]
@@ -620,7 +596,7 @@ test "a committed transaction stays, a rolled back one and one let go don't"
     assert not inTransaction(db)
     assert insertThenFail(db) = Err("UNIQUE constraint failed: downloads.day")
     assert not inTransaction(db)
-    let days := for row in query(db, "SELECT day FROM downloads").get() do asText(row[0]).get()
+    let days := for row in query(db, "SELECT day FROM downloads").get() do if row[0] is SqlText(day) then day
     assert days = ["a"]
     let v := begin(db).get()
     assert begin(db) = Err("cannot start a transaction within a transaction")
@@ -629,12 +605,12 @@ test "a committed transaction stays, a rolled back one and one let go don't"
 test "PRAGMA table_info is read as rows"
     let db := testDatabase()
     let columns := query(db, "PRAGMA table_info(media)").get()
-    let names := for c in columns do asText(c["name"]).get()
+    let names := for c in columns do if c["name"] is SqlText(name) then name
     assert names = ["id", "sha256", "size", "score", "thumbnail"]
-    assert asText(columns[1]["type"]) = Some("TEXT") and asInteger(columns[1]["notnull"]) = Some(1)
-    assert asInteger(columns[0]["pk"]) = Some(1) and isNull(columns[2]["dflt_value"])
+    assert columns[1]["type"] = SqlText("TEXT") and columns[1]["notnull"] = SqlInteger(1)
+    assert columns[0]["pk"] = SqlInteger(1) and isNull(columns[2]["dflt_value"])
     let downloads := query(db, "SELECT name, dflt_value FROM pragma_table_info(?)", [SqlText("downloads")]).get()
-    assert asText(downloads[1]["dflt_value"]) = Some("0")
+    assert downloads[1]["dflt_value"] = SqlText("0")
 
 { Writes to and reads from a database file in `dir` in WAL mode with a busy timeout,
   through two connections. }
@@ -643,15 +619,15 @@ function walDatabase(dir: Path): Boolean
     let db := openDatabase(path).get()
     assert db.path = Some(path)
     let mode := queryRow(db, "PRAGMA journal_mode = WAL").get().get()
-    assert asText(mode[0]) = Some("wal")
+    assert mode[0] = SqlText("wal")
     assert exec(db, "PRAGMA busy_timeout = 2500; CREATE TABLE tiles (z INTEGER, data BLOB)") = Ok(Done)
-    assert asInteger(queryRow(db, "PRAGMA busy_timeout").get().get()[0]) = Some(2500)
+    assert queryRow(db, "PRAGMA busy_timeout").get().get()[0] = SqlInteger(2500)
     let tile: List[Byte] := [1, 2, 3]
     _ := execute(db, "INSERT INTO tiles VALUES (?, ?)", [SqlInteger(7), SqlBlob(tile)]).get()
     let reader := openDatabase(path, mode: OpenMode.ReadOnly).get()
-    assert asText(queryRow(reader, "PRAGMA journal_mode").get().get()[0]) = Some("wal")
+    assert queryRow(reader, "PRAGMA journal_mode").get().get()[0] = SqlText("wal")
     let row := queryRow(reader, "SELECT z, data FROM tiles").get().get()
-    assert asInteger(row["z"]) = Some(7) and asBlob(row["data"]) = Some(tile)
+    assert row["z"] = SqlInteger(7) and row["data"] = SqlBlob(tile)
     assert execute(reader, "DELETE FROM tiles") = Err("attempt to write a readonly database")
     assert isFile(withName(path, "cache.db-wal"))
     return true
