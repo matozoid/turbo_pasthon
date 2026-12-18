@@ -8,8 +8,10 @@ the rules of SPEC §2.5.
 
 The program starts out checking without errors with the compiler of c551759 (`OLD`), and
 ends checking with that of v0.13 (`NEW`). Both are paths of a `pst` with its `units/` and
-`lib/` beside it; in a checkout of Turbo Pasthon, `scripts/build-commit.sh c551759 DIR`
-makes `OLD` as `DIR/pst`. `TP` is the checkout of v0.13. All commands run in the program's
+`lib/` beside it. In a checkout of Turbo Pasthon,
+`PST=V012/pst scripts/build-commit.sh c551759 DIR` makes `OLD` as `DIR/pst`, where `V012`
+is the unpacked release v0.12 (`pst-linux-x86_64.tar.gz` on GitHub); v0.13 itself can't
+build that commit. `TP` is the checkout of v0.13. All commands run in the program's
 own directory, with absolute paths for `OLD`, `NEW` and `TP`.
 
 1. Commit what the program has, so that each step's changes can be read and undone.

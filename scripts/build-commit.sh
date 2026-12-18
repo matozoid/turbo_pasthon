@@ -5,7 +5,7 @@
 #
 # $PST (else build/pst) builds the commit's compiler, which then builds itself, so
 # DIR/pst has the commit's own code generation. A commit whose compiler uses a feature
-# $PST no longer has needs an older $PST: the release that came after it, say.
+# $PST no longer has needs an older $PST: the release before the commit, its seed.
 
 set -eu
 if [ $# -ne 2 ]; then
