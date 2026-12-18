@@ -1271,6 +1271,20 @@ compiler · bug · reported 2026-12-18, by me, from trying the ports with v0.13'
 a missing type (`known`) from a union; what holds an error's type should say nothing more,
 as other diagnostics do.
 
+### #294 SPEC.md is hard to read
+
+docs · high priority · reported 2026-12-18, by the user, on reading §9.2 (`try`)
+
+A section gives the main rule, rare cases and error codes in one run of long bullets:
+§9.2 has the `try` of an `Option` after the fine print of `try` before `if` and `case`.
+
+Decided with the user, 2026-12-18: the whole SPEC is written anew in one style. Each
+section says first what the thing does, in a sentence or two, then shows an example, then
+a table where there are several cases, and has the fine print (parentheses, error codes,
+rare cases) last, under "Details". No rule is lost. It goes chapter by chapter after v0.13,
+starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
+`E0047`.
+
 ## Closed
 
 ### #282 Names that #236 didn't decide
