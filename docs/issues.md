@@ -1310,6 +1310,23 @@ directory) ends in `panic P0005: value on None`, called from Typecheck.pst:968. 
 index the file, or say that it declares what the compiler's own `System` does. Check
 `pst check` and the language server on such a file too.
 
+### #289 Reading and writing one entry of a `Map` searches twice
+
+performance · design · reported 2026-12-18, by the agent that did #168
+
+`m[k] := getOr(m, k, 0) + 1` finds the entry twice (about 27 ns, against 6.5 for Nim's
+`withValue`); `inc(var m[k])` searches once, but panics on a key that isn't there. Either
+the compiler sees the pair of one key and keeps the place, or std gets a routine that
+updates an entry or adds it with a first value. A new routine is to be discussed with the
+user.
+
+### #290 `PasthonSource.compilerPath` can't find the compiler on Windows
+
+library · bug · low priority · reported 2026-12-18, by the agent that did #218
+
+It splits `PATH` at `:` and looks for `pst` without `.exe`. `$PST`, which `pst test` sets
+since #218, does work.
+
 ## Closed
 
 ### #234 Two spellings of one thing
