@@ -4043,33 +4043,29 @@ procedure exprStmt(this: ref TC, s: ExprStmt)
     let e := s.expr
     if e is Unary(u) then
         if u.op = "try" then
-            { `try f()` alone propagates the error; the value it drops can only be one that
-              says nothing, a record without fields such as `Done` (#177). }
+            { `try r` alone returns the error; the value it drops can only be one that says
+              nothing, a record without fields such as `Done` (#177, #326). }
             let t := this.expr(e, noType())
             if t.known() and not t.hasError() and not this.fieldless(t) then
-                this.fail(
-                    e.exprSpan(),
-                    "E0502",
-                    "the value of 'try' is ignored ({t.show()}); use it, or discard it with '_ := ...'",
-                    fixes: [Fix(
-                        description: "discard the value",
-                        edits: [Edit(span: s.span.point(), text: "_ := ")],
-                    )],
-                )
+                let called := if u.operand is Call(c) then c.callee else u.operand
+                this.ignored(s, "try {this.text(called.exprSpan())}")
             return
     let t := this.expr(e, noType())
     if e is Call(c) then
         if not (t = voidT()) and not t.hasError() and not t.isTypeValue() then
-            let name := this.text(c.callee.exprSpan())
-            this.fail(
-                c.span,
-                "E0502",
-                "result of '{name}' is ignored; use it, or discard it with '_ := ...'",
-                fixes: [Fix(
-                    description: "discard the result",
-                    edits: [Edit(span: s.span.point(), text: "_ := ")],
-                )],
-            )
+            this.ignored(s, this.text(c.callee.exprSpan()))
+
+{ E0502 for the statement `s`, which drops what `name` gives. }
+procedure ignored(this: ref TC, s: ExprStmt, name: String)
+    this.fail(
+        s.expr.exprSpan(),
+        "E0502",
+        "result of '{name}' is ignored; use it, or discard it with '_ := ...'",
+        fixes: [Fix(
+            description: "discard the result",
+            edits: [Edit(span: s.span.point(), text: "_ := ")],
+        )],
+    )
 
 { Whether `t` is a record without fields, which has one value (`Done`, `None`). }
 function fieldless(this: ref TC, t: Type): Boolean
@@ -4268,8 +4264,9 @@ function exitEdit(this: ref TC, x: Exit): Option[List[Edit]]
     else if t.failure() is None then
         return None
     if x.inExpr then return None
-    { Only a call can stand alone after `try`. }
-    let called := "{if tried is Call(_) then "" else "_ := "}try {this.text(tried.exprSpan())}"
+    { Before an `if` or `case`, `try` can't start a statement (E0053). }
+    let whole := tried is IfExpr(_) or tried is CaseExpr(_)
+    let called := "{if whole then "_ := " else ""}try {this.text(tried.exprSpan())}"
     if x.tail then return Some([Edit(span: r.span, text: called)])
     { Two statements: on lines of their own. }
     let cs := this.src.chars

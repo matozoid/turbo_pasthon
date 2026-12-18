@@ -2746,9 +2746,9 @@ another union: `if found is Some(e) then` (§9.1).
 
 **Details**
 
-- The simple statements are a call, an assignment (also `_ := e`), `return`, `break` and
-  `continue`. Any other there is `E0049`, and so is one that goes on in an indented block, as
-  with a `case` expression.
+- The simple statements are a call, an assignment (also `_ := e`), `try e` (§9.2), `return`,
+  `break` and `continue`. Any other there is `E0049`, and so is one that goes on in an
+  indented block, as with a `case` expression.
 - `repeat`, `test` and routines always have their bodies on the lines below.
 - `else` starts a line, because a statement ends with its line. An `else` later on a line
   belongs to an `if` expression there (§9.3).
@@ -2968,7 +2968,7 @@ defer _ := f.close()
 ### 7.9 Discarding results
 
 The result of a function, or of a procedure that can fail (§6.1), can't be ignored silently
-(`E0502`). `_ := e` evaluates `e` and drops the value.
+(`E0502`), nor what a `try` leaves of it (§9.2). `_ := e` evaluates `e` and drops the value.
 
 ```pascal
 _ := f.close()
@@ -3383,8 +3383,17 @@ let quarter: function(Integer): Option[Integer] := n => half(try half(n))
 To stop the whole function at the first failure, write a `for` expression instead of a lambda:
 `for n in ns do try half(n)` (§9.4).
 
-**As a statement.** `try save(x)` stands alone when there is no value to use: for a procedure
-that can fail, and for any other value that is a record without fields, as `Done` is (§4.8).
+**As a statement.** `try e` stands alone when it leaves nothing to use, as with the
+`Result[Done, E]` of a procedure that can fail. `e` can be the call, or any other expression
+that has such a value, such as a variable with the result of an earlier call:
+
+```pascal
+procedure saveTo(text: String, path: Path): Err[String]
+    let f := try create(path)
+    let saved := f.writeAll(text)
+    _ := f.close()
+    try saved
+```
 
 **In a loop.** `try for x in e do` is a loop over items that can fail to be read (§7.5). Where
 a value is expected, it is the `try` of a whole `for` expression (§9.4).
@@ -3413,8 +3422,10 @@ Before `if` and `case`:
 
 As a statement:
 
-- Any other value that a `try` would drop is an error, as the value of a call is (`E0502`).
-  Write `_ := try e`.
+- Nothing to use is `Done` (§4.8), or any other record without fields.
+- Where `try e` leaves something else, such as the `Integer` of an `Option[Integer]`, it is an
+  error to ignore that, as it is for the result of a call (`E0502`, with a fix). Use it, or
+  write `_ := try e`.
 
 ### 9.3 if and case expressions
 
@@ -6388,7 +6399,8 @@ param        = { directive } ["var"] "this" [":" typeExpr]                    (*
 block        = NEWLINE INDENT stmt { stmt } DEDENT ;
 stmt         = simpleStmt | varDecl | ifStmt | whileStmt | repeatStmt | forStmt | caseStmt
              | "defer" oneOrBlock | "pass" NEWLINE | "assert" expr ["," expr] NEWLINE ;
-simpleStmt   = ["try"] call NEWLINE
+simpleStmt   = call NEWLINE
+             | "try" unary NEWLINE                                                  (* §9.2 *)
              | place ":=" rhs
              | DISCARD ":=" rhs
              | "return" (rhs | NEWLINE)
@@ -6496,7 +6508,7 @@ CODE` gives the same line.
 | `E0044` | `uses` somewhere else than directly after the header, or a second one (§3.2) |
 | `E0045` | the header `program Name` or `unit Name` is missing, or there are two (§3.1) |
 | `E0046` | the left side of `:=` can't be assigned: it is no variable, field, element or `deref(r)` (§7.1) |
-| `E0047` | an expression stands where a statement should; only a call or an assignment can (§7); fix for `x = 1`: `x := 1` |
+| `E0047` | an expression stands where a statement should; only a call, an assignment or `try` (§9.2) can (§7); fix for `x = 1`: `x := 1` |
 | `E0048` | a declaration inside a routine or a block: types, routines, `external` blocks and tests are at the top level (§3.2) |
 | `E0049` | a body on the line of its `then`, `else` or `do` that is more than one simple statement, or any body on the line of `repeat` or `test`: start a block on the next line (§7.2) |
 | `E0050` | `pst fmt` would make a file that no longer parses, so it leaves the file alone: a bug in the formatter (§15.3) |

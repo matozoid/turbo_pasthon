@@ -1019,20 +1019,6 @@ say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop
 then the compiler's own also in a debug build. Until then the case check.repo leaves out their
 warnings `W0814` (#324); take that out of it too.
 
-### #326 `try r` as a statement, where `r` is a variable
-
-language · low · found under #324, 2026-12-19
-
-SPEC §6.1 and docs/writing-pasthon.md say that a procedure that can fail returns the `Err` of a
-`Result[Done, E]` that it has with `try r`. The parser refuses that where `r` is a name, as in
-`let wrote := writeFile(file, text)` and later `try wrote`: `E0047`, "this expression is not a
-statement". `_ := try wrote` works. Either the statement is allowed, or the two texts say
-`_ := try r`.
-
-Decided with the user, 2026-12-19: `try saved` is a statement, where `try` leaves nothing to
-use (a `Result[Done, E]`). With something left, such as an `Integer`, it stays an error, which
-says so.
-
 ### #328 Two questions left by #327: `this: R` for a resource record, and a needless `ref`
 
 language · questions for the user · filed 2026-12-19, by the agent of #327
@@ -1079,6 +1065,21 @@ The user: how will an AI know when to use this? docs/writing-pasthon.md has to s
 only how, and std has to show it.
 
 ## Closed
+
+### #326 `try r` as a statement, where `r` is a variable
+
+language · low · found under #324, 2026-12-19
+
+SPEC §6.1 and docs/writing-pasthon.md say that a procedure that can fail returns the `Err` of a
+`Result[Done, E]` that it has with `try r`. The parser refuses that where `r` is a name, as in
+`let wrote := writeFile(file, text)` and later `try wrote`: `E0047`, "this expression is not a
+statement". `_ := try wrote` works. Either the statement is allowed, or the two texts say
+`_ := try r`.
+
+Decided with the user, 2026-12-19: `try saved` is a statement, where `try` leaves nothing to
+use (a `Result[Done, E]`). With something left, such as an `Integer`, it stays an error, which
+says so.
+Done 2026-12-19: `try` before any expression is a statement where it leaves nothing to use (SPEC §9.2): a name, a field, an element, `deref(r)`, parentheses. Where it leaves something, `E0502` says it as for a call, "result of 'try saved' is ignored", with `_ := ` as its fix. The fixes of `W0811` and `E0503` write `try r`, and keep `_ := try` only before an `if` or `case`, where a statement can't start with `try` (`E0053`).
 
 ### #327 A routine after the dot goes through a `ref`, as a field does
 

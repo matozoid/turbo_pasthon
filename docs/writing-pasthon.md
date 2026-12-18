@@ -75,7 +75,7 @@ that gets hard to read, write the statement.
 
 - `if c then`, `while c do`, `for x in xs do`, `for i := 1 to n do` (`downto` to count
   down). Not `elif`: write `else if`. An empty body is `pass`.
-- One call, assignment, `return`, `break` or `continue` can stay on that line:
+- One call, assignment, `try`, `return`, `break` or `continue` can stay on that line:
   `if n = 0 then return 0`, `else f()`, `for x in xs do writeln(x)`. Anything else starts a
   block, and `else` starts a line.
 - `:=` assigns, `=` compares, `<>` is "not equal". `x = 1` on its own line is `E0047`.
@@ -224,8 +224,9 @@ that gets hard to read, write the statement.
   parameters: `procedure save(this: Config): Err[String]`. Its end and a bare `return` are
   success, `return Err("...")` and `try` failure; it never returns `Ok(Done)`, and for a
   `Result` it has it writes `try r`, not `return r`. `try c.save()` alone calls it; a call is a
-  `Result[Done, String]`. A function that gives `Result[Done, E]` is `W0811`. `try` alone on any other value is
-  `E0502`, as an ignored call is: `_ := try f()`.
+  `Result[Done, String]`, which can be kept first: `let saved := c.save()`, later `try saved`.
+  A function that gives `Result[Done, E]` is `W0811`. Where `try` leaves something, such as an
+  `Integer`, ignoring that is `E0502`, as for a call: `_ := try f()`.
 - A lambda for a procedure is one call, or an `if` or `case` with a call in each branch:
   `visit(xs, x => if x > 0 then writeln(x) else writeln(-x))`. Always write the `else`. Where a
   `procedure(T): Err[E]` is expected, the calls may be of procedures that can fail and of ones
