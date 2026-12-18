@@ -1506,25 +1506,6 @@ knows no `symbol`. Once a release knows it:
   then reads only the directive), the E0816 for both on one routine, and what SPEC §2.8,
   §10.1, §15.5 and §16 and docs/writing-pasthon.md say of it.
 
-### #271 Gtk: what widgetlink's display server misses
-
-library · request · reported 2026-12-18, by the user, while writing widgetlink's display server
-
-Widgetlink's display server (`~/dev/widgetlink-pasthon`, `pasthon/displayserver/`) shows
-an application's buttons and labels on a `board`, each at the bounds the application
-gives. It works, but:
-
-- A button's `Click` has no position: `x` and `y` are 0. Widgetlink's `MouseClicked`
-  gives where in the button the user clicked (the Java test app shows it). `onClicked`
-  already has the event GTK is handling (`gtkGetCurrentEvent`, for `pointerType`); its
-  `x`, `y` are where in the widget's window the button went up.
-- `text(ui, widget)` reads an entry, combo box or text area, and gives "" for a label
-  or a button, though `setText` sets theirs. A test can't check what a label shows.
-- A label's text is always at the left (`gtkLabelSetXalign(l, 0.0)`). Widgetlink centres
-  it in its bounds. Asked for: an alignment, as `label(ui, text, align := Align.Start)`
-  or `setAlignment(ui, label, ...)`, `Start`, `Center`, `End`.
-- No beep: widgetlink's `BeepCommand` (`gdk_display_beep`, or `gtk_widget_error_bell`).
-
 ### #272 A type with its unit's name can't be named without the unit
 
 language · request · reported 2026-12-18, by the user, while writing widgetlink's display server
@@ -1735,6 +1716,30 @@ Decided with the user, 2026-12-18, both:
 - a label may be qualified by its unit, `Xml.Node(n)`, which a union holding two variants
   of one name (`Xml.Node | Shapes.Node`) needs: there the plain name is ambiguous.
 Done 2026-12-18: the type checker looks up a label without a unit among the matched union's variants, then as an alias of one (`bareVariant`); E0110, with fixes that qualify it, where two variants have its name. A label may name the variant's unit, or the own unit's name in the unit that declares it. Completion offers the matched type's variants and members where a label is typed. E0020's fixes are now made after type checking, as that is where labels are resolved. Cases build.union-labels, check.union-labels, query.union-labels, lsp.union-labels.
+
+### #271 Gtk: what widgetlink's display server misses
+
+library · request · reported 2026-12-18, by the user, while writing widgetlink's display server
+
+Widgetlink's display server (`~/dev/widgetlink-pasthon`, `pasthon/displayserver/`) shows
+an application's buttons and labels on a `board`, each at the bounds the application
+gives. It works, but:
+
+- A button's `Click` has no position: `x` and `y` are 0. Widgetlink's `MouseClicked`
+  gives where in the button the user clicked (the Java test app shows it). `onClicked`
+  already has the event GTK is handling (`gtkGetCurrentEvent`, for `pointerType`); its
+  `x`, `y` are where in the widget's window the button went up.
+- `text(ui, widget)` reads an entry, combo box or text area, and gives "" for a label
+  or a button, though `setText` sets theirs. A test can't check what a label shows.
+- A label's text is always at the left (`gtkLabelSetXalign(l, 0.0)`). Widgetlink centres
+  it in its bounds. Asked for: an alignment, as `label(ui, text, align := Align.Start)`
+  or `setAlignment(ui, label, ...)`, `Start`, `Center`, `End`.
+- No beep: widgetlink's `BeepCommand` (`gdk_display_beep`, or `gtk_widget_error_bell`).
+Done 2026-12-18: a `Click` has `x` and `y`, from the button's top left corner (0 when a key
+or `simulateClick(ui, widget)` pressed it), and `simulateClick(ui, button, x, y)` clicks
+there in a test. `text` reads what `setText` sets: also labels (without markup), buttons,
+toggles and window titles. `setAlignment(ui, label, Align.Center)` stands a label's text
+at the `Start`, `Center` or `End` of its width, and `beep(ui)` beeps.
 
 ### #257 Enums with fields: the implementation's own choices, reviewed
 

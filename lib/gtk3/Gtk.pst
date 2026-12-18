@@ -128,6 +128,7 @@ external "libgtk-3.so.0"
     procedure gtkButtonSetLabel(w: Pointer, text: CString) name "gtk_button_set_label"
     function gtkButtonGetLabel(w: Pointer): CString name "gtk_button_get_label"
     procedure gtkButtonClicked(w: Pointer) name "gtk_button_clicked"
+    function gtkButtonGetEventWindow(button: Pointer): Pointer name "gtk_button_get_event_window"
     function gtkToggleButtonNewWithLabel(text: CString): Pointer name "gtk_toggle_button_new_with_label"
     function gtkCheckButtonNewWithLabel(text: CString): Pointer name "gtk_check_button_new_with_label"
     function gtkDialogAddButton(
@@ -250,6 +251,8 @@ external "libgtk-3.so.0"
     function gtkLabelGetLabel(w: Pointer): CString name "gtk_label_get_label"
     function gtkLabelGetText(w: Pointer): CString name "gtk_label_get_text"
     procedure gtkLabelSetXalign(w: Pointer, x: CFloat) name "gtk_label_set_xalign"
+    function gtkLabelGetXalign(w: Pointer): CFloat name "gtk_label_get_xalign"
+    procedure gtkLabelSetJustify(w: Pointer, justification: CInt) name "gtk_label_set_justify"
     procedure gtkLabelSetYalign(w: Pointer, y: CFloat) name "gtk_label_set_yalign"
     procedure gtkLabelSetText(w: Pointer, text: CString) name "gtk_label_set_text"
     procedure gtkLabelSetLineWrap(w: Pointer, on: CInt) name "gtk_label_set_line_wrap"
@@ -493,10 +496,16 @@ type
 
     export LabelStyle = (Normal, Heading, Strong, Dim)
 
+    { Where a label's text stands in the label's width (`setAlignment`): where a line of
+      text starts, left in a left-to-right language, in the middle, or where a line
+      ends. }
+    export Align = (Start, Center, End)
+
     export Cursor = (Arrow, Cross, Hand, Grabbing)
 
     { What happened:
-      `Click`: a button was pressed.
+      `Click`: a button was pressed, at (`x`, `y`) from the button's top left corner; both
+      are 0 when no pointer pressed it but a key or `simulateClick`.
       `Change`: the text of an entry changed while typing.
       `Commit`: the user finished a field: Enter, leaving it, or picking an option.
       `Row`: row `index` of a list was chosen.
@@ -838,11 +847,42 @@ unsafe procedure onClicked(widget: Pointer, hook: Pointer)
     { what clicked: the event GTK is handling }
     let current := gtkGetCurrentEvent()
     let pointerType := pointerTypeOf(current)
+    var x := 0.0
+    var y := 0.0
     if not isNull(current) then
+        placeIn(widget, current, x: addr(var x), y: addr(var y))
         gdkEventFree(current)
     let h := hookOf(hook)
     if not h.queue.muted then
-        push(h, EventKind.Click, 0, 0, 0.0, 0.0, 0.0, pointerType: pointerType)
+        push(h, EventKind.Click, 0, 0, x, y, 0.0, pointerType: pointerType)
+
+{ Where in `widget` a press or release of the pointer, `event`, was: its place in its own
+  GDK window, counted on up to the window `widget` is drawn in. Leaves `x` and `y` alone
+  for another kind of event, or one outside that window. }
+unsafe procedure placeIn(widget, event: Pointer, x, y: Ptr[Real])
+    let kind := gdkEventGetEventType(event)
+    { GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE, GDK_TOUCH_BEGIN, GDK_TOUCH_END }
+    if kind <> 4 and kind <> 7 and kind <> 37 and kind <> 39 then
+        return
+    var eventX := 0.0
+    var eventY := 0.0
+    _ := gdkEventGetCoords(event, addr(var eventX), addr(var eventY))
+    let own := gtkWidgetGetWindow(widget)
+    var window := gdkEventGetWindow(event)
+    while not isNull(window) and window <> own do
+        let childX := eventX
+        let childY := eventY
+        gdkWindowCoordsToParent(window, childX, childY, addr(var eventX), addr(var eventY))
+        window := gdkWindowGetEffectiveParent(window)
+    if isNull(window) then
+        return
+    if gtkWidgetGetHasWindow(widget) = 0 then  { drawn in its container's window }
+        var a := GdkRectangle(x: 0, y: 0, width: 0, height: 0)
+        gtkWidgetGetAllocation(widget, addr(var a))
+        eventX := eventX - Real(Integer(a.x))
+        eventY := eventY - Real(Integer(a.y))
+    deref(x) := eventX
+    deref(y) := eventY
 
 unsafe procedure onChanged(widget: Pointer, hook: Pointer)
     pushUnmuted(hookOf(hook), EventKind.Change)
@@ -2848,7 +2888,9 @@ export function canvas(ui: Ui): Integer
 
 { Properties }
 
-{ The text of an entry, combo box or text area. }
+{ The text of a label, button, toggle, entry, combo box or text area, or a window's
+  title: what `setText` sets. A label's is what it shows, without markup. "" for another
+  widget. }
 export unsafe function text(ui: Ui, widget: Integer): String
     let w := ui.widgets.inner[widget]
     if ui.widgets.kinds[widget] = WidgetKind.TextArea then
@@ -2860,9 +2902,9 @@ export unsafe function text(ui: Ui, widget: Integer): String
         let text := fromCString(p)
         gFree(p)
         return text
-    if ui.widgets.kinds[widget] = WidgetKind.Entry or ui.widgets.kinds[widget] = WidgetKind.Combo then
-        return fromCString(gtkEntryGetText(w))
-    return ""
+    if ui.widgets.kinds[widget] = WidgetKind.Label then
+        return orEmpty(gtkLabelGetText(w))
+    return shownText(ui, widget)
 
 function emptyIter(): TextIter
     return TextIter(w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0, w8: 0, w9: 0)
@@ -3124,6 +3166,28 @@ export procedure setText(ui: Ui, widget: Integer, text: String)
                 gtkWindowSetTitle(w, toCString(text))
         else: pass
     mute(ui, false)
+
+{ Stands a label's text at the start, in the middle or at the end of the label's width
+  (a new label's is at the start), its lines alike when it has more than one. It shows
+  where the label is wider than its text, as on a `board`. }
+export procedure setAlignment(ui: Ui, widget: Integer, align: Align)
+    requires ui.widgets.kinds[widget] = WidgetKind.Label
+    let l := ui.widgets.inner[widget]
+    { GTK_JUSTIFY_LEFT 0, RIGHT 1, CENTER 2 }
+    case align of
+        Start:
+            gtkLabelSetXalign(l, 0.0)
+            gtkLabelSetJustify(l, 0)
+        Center:
+            gtkLabelSetXalign(l, 0.5)
+            gtkLabelSetJustify(l, 2)
+        End:
+            gtkLabelSetXalign(l, 1.0)
+            gtkLabelSetJustify(l, 1)
+
+{ Sounds the desktop's beep, if the user's settings have one. }
+export procedure beep(ui: Ui)
+    gdkDisplayBeep(gdkDisplayGetDefault())
 
 { Keeps a label on one line, however long its text: what doesn't fit ends in "…"
   (labels wrap otherwise), so that a bar of labels keeps its height. }
@@ -3631,7 +3695,22 @@ export procedure simulateClick(ui: Ui, widget: Integer)
     else
         gtkButtonClicked(ui.widgets.inner[widget])
 
-{ Types `text` into an entry, combo box or text area and finishes the field. }
+{ Clicks a button with the mouse at (`x`, `y`) from its top left corner. The button must
+  be shown. }
+export unsafe procedure simulateClick(ui: Ui, widget: Integer, x, y: Real)
+    let window := gtkButtonGetEventWindow(ui.widgets.inner[widget])
+    { GDK_ENTER_NOTIFY, GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE, GDK_LEAVE_NOTIFY }
+    for kind in [10, 4, 7, 11] do
+        let event := gdkEventNew(CInt(kind))
+        deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(window)  { the window, which gdk_event_free lets go }
+        if kind = 4 or kind = 7 then
+            deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventButton's x at byte 24, y at 32 }
+            deref(cast[Ptr[Real]](event) + 4) := y
+            deref(cast[Ptr[CUInt]](event) + 13) := 1  { its button, at byte 52 }
+        gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+        gtkMainDoEvent(event)
+        gdkEventFree(event)
+
 { A click on the link to `uri` of a `markupLabel`, as if the user did it: the label's
   "activate-link" signal. }
 export unsafe procedure simulateLink(ui: Ui, widget: Integer, uri: String)
@@ -3662,6 +3741,7 @@ export unsafe procedure simulateTyping(ui: Ui, widget: Integer, text: String)
     gtkEntrySetText(w, toCString(text))
     gtkEditableSetPosition(w, -1)
 
+{ Types `text` into an entry, combo box or text area and finishes the field. }
 export unsafe procedure simulateText(ui: Ui, widget: Integer, text: String)
     let w := ui.widgets.inner[widget]
     if ui.widgets.kinds[widget] = WidgetKind.TextArea then
@@ -4151,6 +4231,63 @@ test "a button's click and an entry's text come as events"
         assert text(ui, name) = "new"
         setText(ui, name, "set")
         assert text(ui, name) = "set"
+
+test "a click says where in the button it was"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 300, height: 200)
+        let b := board(ui)
+        put(ui, win, child: b)
+        let ok := button(ui, "OK")
+        let tick := checkBox(ui, "Tick")
+        place(ui, b, child: ok, bounds: Bounds(x: 10, y: 20, width: 100, height: 40))
+        place(ui, b, child: tick, bounds: Bounds(x: 10, y: 100, width: 100, height: 30))
+        show(ui, win)
+        _ := settle(ui)
+        for widget in [ok, tick] do
+            simulateClick(ui, widget, x: 33.0, y: 12.0)
+            var places: List[String] := []
+            for e in settle(ui) do
+                if e.kind = EventKind.Click and e.widget = widget then
+                    add(var places, "{e.x} {e.y}")
+            assert places = ["33.0 12.0"], "{places}"
+        simulateClick(ui, ok)
+        for e in settle(ui) do
+            assert e.x = 0.0 and e.y = 0.0
+
+test "text reads what setText sets"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let name := label(ui, "Salt & <pepper>", LabelStyle.Strong)
+        assert text(ui, name) = "Salt & <pepper>"
+        setText(ui, name, "a < b")
+        assert text(ui, name) = "a < b"
+        assert text(ui, markupLabel(ui, "<i>so</i> &amp; so")) = "so & so"
+        for widget in [button(ui, "OK"), toggle(ui, "OK"), checkBox(ui, "OK")] do
+            assert text(ui, widget) = "OK"
+            setText(ui, widget, "Stop")
+            assert text(ui, widget) = "Stop"
+        assert text(ui, iconButton(ui, "list-add-symbolic", tooltip: "Add")) = ""
+        let win := window(ui, "", width: 100, height: 50)
+        setTitle(ui, win, title: "Title")  { an offscreen window starts without one }
+        assert text(ui, win) = "Title"
+        assert text(ui, column(ui)) = ""
+
+test "a label's alignment, and a beep"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let name := label(ui, "Name")
+        let l := ui.widgets.inner[name]
+        assert Real(gtkLabelGetXalign(l)) = 0.0
+        setAlignment(ui, name, Align.Center)
+        assert Real(gtkLabelGetXalign(l)) = 0.5
+        setText(ui, name, "Other")
+        assert Real(gtkLabelGetXalign(l)) = 0.5
+        setAlignment(ui, name, Align.End)
+        assert Real(gtkLabelGetXalign(l)) = 1.0
+        setAlignment(ui, name, Align.Start)
+        assert Real(gtkLabelGetXalign(l)) = 0.0
+        beep(ui)
 
 test "a window's keys skip text fields, and setHovered shows the pointer's state"
     if ui(offscreen: true) is Ok(u) then
