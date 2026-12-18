@@ -854,6 +854,28 @@ literals such as regular expressions when compiling. And how: an interpreter ove
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
 
+Findings, 2026-12-19 (an agent; rough counts over our code and the ports, tests included):
+- Four places decide what is known when compiling, and they disagree: `fixedValue` and
+  `fixedOf` in Typecheck.pst, `plainValue` and `fixedText` in Emit.pst. `Int32(5)` is right for
+  an enum's field and `E0817` for a directive. `const Bad = 1 div 0` passes `pst check`.
+- Of about 1,960 constants 929 cost nothing now, 247 are number conversions (a flag is tested
+  at each use), 299 are lists, maps and records without calls, 488 call something. Of those
+  about 29, in std and lib, are tables that an interpreter could make; most others are
+  generated, or use C or files.
+- Building a table once is cheap (a CRC table: 50,000 instructions); the cost is at each use:
+  a constant list in a loop took 38 instructions a round, a local one 15.
+- Nim, Zig, D, C++ and Rust refuse C calls and limit the work or its time in some way; the
+  complaints found are about time and memory. In none of the cases looked at would an
+  interpreter have removed one of our generators.
+
+Designs: (1) one evaluator in place of the four, and an error for a constant that can't be
+computed, as `1 div 0`; (2) with it, fixed lists and records as data in the program, which is
+#223 and runs no code (an estimated 300 to 600 lines); (3) with that, an interpreter for
+functions that only compute, where a value must be known (2,000 to 3,500 lines, and a second
+meaning of the language to keep equal); (4) that for every constant, falling back to first
+use, which is hidden. The agent recommends 1 and 2, and 3 to be looked at again when the IR of
+#183 exists; its work would use that of 2. To be decided by the user.
+
 ### #301 What SPEC planned for editors and isn't built
 
 tooling · request · low priority · filed 2026-12-18, by the agent of #294
