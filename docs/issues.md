@@ -832,41 +832,6 @@ that is in the JDK. So first compare `Time` and `Clock` as they are now with the
 gap. Only then look at what ThreeTen-Extra adds to it. The comparison is discussed with
 the user before any porting starts.
 
-### #267 Compare the expression forms with other languages' functional operations
-
-language · design · requested 2026-12-18, by the user, while deciding #256
-
-Compare the expression forms of `for` and `if` (§9.3, §9.4) with the usual functional
-operations of other languages: `filter`, `map`, `zip`, `take`, `flatMap`, and the like
-(`takeWhile`, `drop`, `fold`, `any`, `all`, `groupBy`, `partition`, `enumerate`, ...), in
-for instance Haskell, Scala, Kotlin, Rust, F#, C#'s LINQ and Java's streams. For each: how
-it is written in Pasthon now, whether that reads well, what it costs (the forms build their
-list at once and use no function values), and whether something is missing, in the
-language or in std. Found under #256: stopping early on a condition (`takeWhile`) now takes
-a loop. To be discussed with the user before anything is built.
-
-Findings, 2026-12-18 (an agent; rough counts over std, lib, compiler, tools and the ports).
-Good as they are: map, filter, flatMap, take, drop, any, all, find, sort by a key, join, and as
-a loop fold, partition and scan. Rare or fine as a loop, so left alone: takeWhile, dropWhile,
-chunks, windows, a sorted copy. The gaps, each to be decided by the user:
-- `for i, name in names.indexed() do`, in place of `.iter().enumerate()` (about 298 loops).
-- A routine over an `Iterator` also takes what `for` takes: `people.any(p => p.age > 70)`
-  without `.iter()`. A change to the language; decide it first, as it changes how the others
-  are written.
-- `names.indexOf("fig")`, giving an `Option` (about 30 loops).
-- `count` with a condition; now it goes through a list, at 22 ms against 8 ms for a loop over
-  2 million records.
-- The largest and the smallest, also by a key, giving an `Option`.
-- `groupBy`, and leaving out repeats (not named `distinct`, #254).
-The last two need #313 first.
-
-2026-12-18, the user: the second gap is solved by a trait `Iterable`, #317.
-
-Decided with the user, 2026-12-18: `indexed` in place of `enumerate` (#317), `indexOf` (#318)
-and `count` with a test (#319) come. No `largest` and `smallest`: about 39 loops in 249,000
-lines look for one, and most of them want the largest value (`width := max(width, ...)`), not
-the item it belongs to.
-
 ### #268 Investigate: running more of a program while compiling, as Nim does
 
 language · design · requested 2026-12-18, by the user, while deciding #257
@@ -1013,6 +978,42 @@ say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop
 then the compiler's own also in a debug build.
 
 ## Closed
+
+### #267 Compare the expression forms with other languages' functional operations
+
+language · design · requested 2026-12-18, by the user, while deciding #256
+
+Compare the expression forms of `for` and `if` (§9.3, §9.4) with the usual functional
+operations of other languages: `filter`, `map`, `zip`, `take`, `flatMap`, and the like
+(`takeWhile`, `drop`, `fold`, `any`, `all`, `groupBy`, `partition`, `enumerate`, ...), in
+for instance Haskell, Scala, Kotlin, Rust, F#, C#'s LINQ and Java's streams. For each: how
+it is written in Pasthon now, whether that reads well, what it costs (the forms build their
+list at once and use no function values), and whether something is missing, in the
+language or in std. Found under #256: stopping early on a condition (`takeWhile`) now takes
+a loop. To be discussed with the user before anything is built.
+
+Findings, 2026-12-18 (an agent; rough counts over std, lib, compiler, tools and the ports).
+Good as they are: map, filter, flatMap, take, drop, any, all, find, sort by a key, join, and as
+a loop fold, partition and scan. Rare or fine as a loop, so left alone: takeWhile, dropWhile,
+chunks, windows, a sorted copy. The gaps, each to be decided by the user:
+- `for i, name in names.indexed() do`, in place of `.iter().enumerate()` (about 298 loops).
+- A routine over an `Iterator` also takes what `for` takes: `people.any(p => p.age > 70)`
+  without `.iter()`. A change to the language; decide it first, as it changes how the others
+  are written.
+- `names.indexOf("fig")`, giving an `Option` (about 30 loops).
+- `count` with a condition; now it goes through a list, at 22 ms against 8 ms for a loop over
+  2 million records.
+- The largest and the smallest, also by a key, giving an `Option`.
+- `groupBy`, and leaving out repeats (not named `distinct`, #254).
+The last two need #313 first.
+
+2026-12-18, the user: the second gap is solved by a trait `Iterable`, #317.
+
+Decided with the user, 2026-12-18: `indexed` in place of `enumerate` (#317), `indexOf` (#318)
+and `count` with a test (#319) come. No `largest` and `smallest`: about 39 loops in 249,000
+lines look for one, and most of them want the largest value (`width := max(width, ...)`), not
+the item it belongs to.
+Done 2026-12-18. What came of it: `Iterable` and `indexed` (#317), `indexOf` (#318), `count` with a test (#319), `toSet` (#320). The user left out `largest` and `smallest`, and `groupBy` (about 14 loops, by a rough count): a loop with `putIfAbsent` does it.
 
 ### #323 `toChars` goes, as a `String` has an `iter`
 
