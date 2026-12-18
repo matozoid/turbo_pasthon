@@ -976,6 +976,92 @@ literals such as regular expressions when compiling. And how: an interpreter ove
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
 
+### #294 SPEC.md is hard to read
+
+docs · high priority · reported 2026-12-18, by the user, on reading §9.2 (`try`)
+
+A section gives the main rule, rare cases and error codes in one run of long bullets:
+§9.2 has the `try` of an `Option` after the fine print of `try` before `if` and `case`.
+
+Decided with the user, 2026-12-18: the whole SPEC is written anew in one style. Each
+section says first what the thing does, in a sentence or two, then shows an example, then
+a table where there are several cases, and has the fine print (parentheses, error codes,
+rare cases) last, under "Details". No rule is lost. It goes chapter by chapter after v0.13,
+starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
+`E0047`.
+
+2026-12-18: all chapters are done but 16. Chapters 4, 6, 8 and 14 came with #286.
+
+### #299 Investigate: `Option` and `Result` without rules of their own
+
+language · design · requested 2026-12-18, by the user, while deciding #298
+
+`Option[T] = Some[T] | None` and `Result[T, E] = Ok[T] | Err[E]` are unions declared in
+`System`, but the language knows them by name in several places: `try` and its forms
+(§9.2), `try for` and a `for` expression that gives a `Result` (§4.14, §9.4), an `if`
+without `else` as an `Option` (§9.3), and whatever else the compiler tests for them. To
+find out: every such place, in SPEC and the compiler; which of them a general rule for
+unions could replace, as #298 did for the type of several values; what a program's own
+union would gain (a `try` on it, say); how a union in `System` would say what it takes
+part in, as directives are declared in std and matched by symbol; and which places should
+stay as they are, and why. The findings go to the user before anything is built.
+
+### #301 What SPEC planned for editors and isn't built
+
+tooling · request · low priority · filed 2026-12-18, by the agent of #294
+
+SPEC §15.4 and §15.6 had a plan beside what the language server does. The new text says only
+what it does. Left of the plan:
+
+- hover shows a routine's `requires`, and of a generic the instance at the position;
+- completion has snippets for the heads of blocks;
+- the symbols of a document and of the workspace include units and tests, and say what is
+  exported;
+- semantic tokens tell `var` parameters from others;
+- after a change only the changed file is read again, and only the units that use it are
+  checked again, if what it exports changed. `checkAll` in `Lsp` checks every open document
+  from the start.
+
+### #304 The release after v0.15: `W0809` becomes an error
+
+language · filed 2026-12-18, by the agent of #286, as decided there
+
+Since #286 the rule of the dot holds for every routine: one whose first parameter is `this` is
+called with the dot, and any other isn't. In v0.15 the other form is a warning with a fix, so
+that programs can apply it (docs/renames-v0.15.md). After that release it becomes an error
+with a code of its own in chapter 16's E05xx, and `W0809` goes. The compiler, std, lib and
+tools have none. To look at then: the calls where both forms stay possible (SPEC §6.6), and
+a local variable with the name of a routine without `this`, which has no fix.
+
+### #305 A private field of another unit hides a routine after the dot
+
+language · question for the user · filed 2026-12-18, by the agent of #286
+
+`m.keys()` on a `Map` is an error: `Map` has a private field `keys`, and the checker takes a
+field before a routine, also a field that the calling unit can't see. So `keys(m)` and
+`values(m)` are the two routines of `System` that should take `this` by the rule of #286 and
+don't; `SortedMap`'s and `Toml`'s do. To decide:
+
+1. After a dot a field that isn't visible doesn't count, so that the routine is found
+   (recommended: a private name then never shows outside its unit, in any library), or
+2. the fields of `Map` get other names. `Emit` reads them by name, so this needs a release in
+   between.
+
+Then `keys` and `values` take `this`, and docs/renames-v0.15.md and SPEC §4.6 lose the
+exception.
+
+### #306 A name is asked for an argument that has the type of `this`
+
+language · question for the user · filed 2026-12-18, by the agent of #286
+
+`E0530` asks for the name of an argument with the same type as an earlier parameter, so that
+two can't be swapped. It counts `this` too: `s.find(part: "x")`, `s.startsWith(prefix: "he")`,
+`parts.join(separator: ", ")`, `p.copyFile(newPath: q)`. What stands before the dot can hardly
+be swapped with what is in the parentheses, and these calls are many. Should `this` not count,
+so that `s.find("x")` is right? The names could stay where they are written.
+
+## Closed
+
 ### #286 After the next release: `System`'s `value` and `getOr` take `this`
 
 language · library · filed 2026-12-18, from #234
@@ -1039,55 +1125,7 @@ changed copy of one name. Left, for the library-wide change:
 - W0809's fixes rewrite the calls in the repository and the ports. W0806 knows `xs.add(x)`.
 - Then SPEC's and docs/writing-pasthon.md's examples, and later both directions of W0809 as
   errors, and `adoptedThis` goes.
-
-### #294 SPEC.md is hard to read
-
-docs · high priority · reported 2026-12-18, by the user, on reading §9.2 (`try`)
-
-A section gives the main rule, rare cases and error codes in one run of long bullets:
-§9.2 has the `try` of an `Option` after the fine print of `try` before `if` and `case`.
-
-Decided with the user, 2026-12-18: the whole SPEC is written anew in one style. Each
-section says first what the thing does, in a sentence or two, then shows an example, then
-a table where there are several cases, and has the fine print (parentheses, error codes,
-rare cases) last, under "Details". No rule is lost. It goes chapter by chapter after v0.13,
-starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
-`E0047`.
-
-2026-12-18: all chapters are done but 4, 6, 8, 14 and 16, which wait for the work that
-changes them.
-
-### #299 Investigate: `Option` and `Result` without rules of their own
-
-language · design · requested 2026-12-18, by the user, while deciding #298
-
-`Option[T] = Some[T] | None` and `Result[T, E] = Ok[T] | Err[E]` are unions declared in
-`System`, but the language knows them by name in several places: `try` and its forms
-(§9.2), `try for` and a `for` expression that gives a `Result` (§4.14, §9.4), an `if`
-without `else` as an `Option` (§9.3), and whatever else the compiler tests for them. To
-find out: every such place, in SPEC and the compiler; which of them a general rule for
-unions could replace, as #298 did for the type of several values; what a program's own
-union would gain (a `try` on it, say); how a union in `System` would say what it takes
-part in, as directives are declared in std and matched by symbol; and which places should
-stay as they are, and why. The findings go to the user before anything is built.
-
-### #301 What SPEC planned for editors and isn't built
-
-tooling · request · low priority · filed 2026-12-18, by the agent of #294
-
-SPEC §15.4 and §15.6 had a plan beside what the language server does. The new text says only
-what it does. Left of the plan:
-
-- hover shows a routine's `requires`, and of a generic the instance at the position;
-- completion has snippets for the heads of blocks;
-- the symbols of a document and of the workspace include units and tests, and say what is
-  exported;
-- semantic tokens tell `var` parameters from others;
-- after a change only the changed file is read again, and only the units that use it are
-  checked again, if what it exports changed. `checkAll` in `Lsp` checks every open document
-  from the start.
-
-## Closed
+Done 2026-12-18: std, lib, the compiler, the tools and the tests follow the rule (SPEC §2.5, §6.6), and `W0809` goes for every routine, also a program's own. No pair needed another name; `Xml`'s `children` with a name is `elements`, as an `Element` has a field `children`. docs/renames-v0.15.md says how a program moves. Left for later: the error (#304), `keys` and `values` of `Map` (#305), and the names that E0530 asks for after `this` (#306).
 
 ### #297 After the next release: the dot after a unit's name goes
 

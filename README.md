@@ -46,32 +46,32 @@ type
     Shape = Circle | Rect
 
 { `case` over a union must cover every variant. }
-function area(s: Shape): Real
-    return case s of
+function area(this: Shape): Real
+    return case this of
         Circle(c): 3.14159 * c.radius * c.radius
         Rect(r): r.width * r.height
 
 { Errors are values; `try` returns an `Err` to the caller. }
 function parseSize(text: String): Result[Integer, String]
-    let n := try parseInt(trim(text))
+    let n := try parseInteger(text.trim())
     if n < 0 then
         return Err("size {n} is negative")
     return Ok(n)
 
 { Contracts are checked at run time in checked builds. }
-procedure grow(var r: Rect, by: Real)
+procedure grow(var this: Rect, by: Real)
     requires by > 0.0
-    r.width := r.width + by
-    r.height := r.height + by
+    this.width := this.width + by
+    this.height := this.height + by
 
 test "a unit square has area 1"
-    assert area(Rect(width: 1.0, height: 1.0)) = 1.0
+    assert Rect(width: 1.0, height: 1.0).area() = 1.0
 
 var box := Rect(width: 2.0, height: 3.0)
-grow(var box, by: 1.0)
+box.grow(1.0)
 let shapes: List[Shape] := [box, Circle(radius: 1.0)]
 for s in shapes do
-    writeln("area {area(s)}")
+    writeln("area {s.area()}")
 case parseSize(" 42 ") of
     Ok(n): writeln("size {n}")
     Err(e): writeln("bad size: {e}")
@@ -89,8 +89,8 @@ $ pst test Shapes.pst
 Mistakes are caught before the program runs:
 
 ```console
-$ pst check Shapes.pst      # with `grow(box, by: 1.0)`
-Shapes.pst:37:6: error E0521: 'r' is a var parameter of 'grow': mark the argument 'var'
+$ pst check Shapes.pst      # with `let box`
+Shapes.pst:36:1: error E0341: 'grow' changes what is before the dot, which can't be let binding 'box' (declare it with 'var')
 $ pst check Shapes.pst      # without the `Rect` arm
 Shapes.pst:15:12: error E0602: 'case' doesn't cover Rect; add arms for them, or 'else'
 ```

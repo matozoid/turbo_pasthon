@@ -10,27 +10,26 @@ reference; `pst query explain CODE` explains an error code.
 - A file starts with `program Name` or `unit Name`, and `Name` is the file name without
   `.pst` (`E0105`).
 - `writeln`, `write` and `readln` come from `IO`: write `uses IO`. `readln()` gives a
-  `Result[Option[String], String]`: `Ok(None)` at the end of the input, `Err` when it
-  can't be read (`let line := try readln()`). Text helpers (`split`,
-  `join`, `trim`, `find`, `parseInteger`) come from `Strings`; `sqrt` from `Math` (`abs`,
-  `min` and `max` are in `System`); files and directories from `Files`, `args()` and `env` from
-  `Env`, running programs from `Processes`. Only `System` is used implicitly.
+  `Result[Option[String], String]`: `Ok(None)` at the end of the input, `Err` when it can't
+  be read (`let line := try readln()`). Text helpers (`split`, `join`, `trim`, `find`,
+  `parseInteger`) come from `Strings`; `sqrt` from `Math` (`abs`, `min` and `max` are in
+  `System`); files and directories from `Files`, `args()` and `env` from `Env`, running
+  programs from `Processes`. Only `System` is used implicitly.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
-- A file or directory is a `Path` (`uses Paths`), not a `String`:
-  `open(path("data.txt"))`, `resolve(dir, rest: "a.txt")` to join, `name(p)` and
-  `parent(p)` for its parts, and `"{p}"` or `toString(p)` to write one. Text from outside
-  (an argument, an environment variable, a config file) becomes a `Path` where it comes
-  in: `path(args()[0])`. `listDirectory` gives names, not paths. The optional files of
-  `Processes::run` are `Option[Path]`: `output: Some(path("out"))`. A parameter or
-  variable named `path` hides the function `path`: name it otherwise, or write
-  `Paths::path(...)`.
+- A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
+  `dir.resolve(rest: "a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
+  `"{p}"` or `p.toString()` to write one. Text from outside (an argument, an environment
+  variable, a config file) becomes a `Path` where it comes in: `path(args()[0])`.
+  `listDirectory` gives names, not paths. The optional files of `Processes::run` are
+  `Option[Path]`: `output: Some(path("out"))`. A parameter or variable named `path` hides
+  the function `path`: name it otherwise, or write `Paths::path(...)`.
 - A name can be written after its unit and `::`: `Paths::path("x")`, `Net::Address`,
-  `Terminal::Stream.Output`. It has to be where two units in `uses` have the name (`E0110`) or
-  something nearer hides it. A dot is for what is in a type or a value (`Color.Red`,
+  `Terminal::Stream.Output`. It has to be where two units in `uses` have the name (`E0110`)
+  or something nearer hides it. A dot is for what is in a type or a value (`Color.Red`,
   `p.x`); after a unit it is an error (`E0127`).
-- A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and
-  map keys work on a `Path` from `currentDirectory()` without `uses Paths`. A call by name,
-  `toString(p)` or `name(p)`, needs the unit in `uses`.
+- A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and map
+  keys work on a `Path` from `currentDirectory()` without `uses Paths`. A call by name,
+  `p.toString()` or `p.name()`, needs the unit in `uses`.
 - Declarations go in indented `type` and `const` blocks, one record field per line:
 
   ```pascal
@@ -43,15 +42,16 @@ reference; `pst query explain CODE` explains an error code.
   ```
 
 - A program's top-level statements are its main code; there is no `main` routine.
-- A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it
-  is written in (`"../gfx"` from a sibling directory). There is no search through
+- A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it is
+  written in (`"../gfx"` from a sibling directory). There is no search through
   subdirectories: every file names where its units are.
-- A unit from a git repository: `uses Yaml from "https://github.com/someone/pasthon-yaml@v1.0"`,
-  always with the scheme (`https://`, `file://`) and a tag or commit after `@`. Its
-  constants unit (the `Deps` of `uses Deps, Yaml from Deps::Yaml`) needs a name of its
-  own: unit names are global in a program.
-- No `#ifdef`: a unit that differs per platform is one file per target, `OS.linux.pst`
-  and `OS.windows.pst`, each starting with `unit OS`.
+- A unit from a git repository: `uses Yaml from
+  "https://github.com/someone/pasthon-yaml@v1.0"`, always with the scheme (`https://`,
+  `file://`) and a tag or commit after `@`. Its constants unit (the `Deps` of
+  `uses Deps, Yaml from Deps::Yaml`) needs a name of its own: unit names are global in a
+  program.
+- No `#ifdef`: a unit that differs per platform is one file per target, `OS.linux.pst` and
+  `OS.windows.pst`, each starting with `unit OS`.
 
 ## Expressions first
 
@@ -67,76 +67,80 @@ let names := for p in people do p.name
 let adults := for p in people do if p.age >= 18 then p.name
 ```
 
-Not `var kind := ""` and an `if` that assigns it, nor `var names: List[String] := []` and
-a loop with `add(var names, p.name)`. A branch is one expression; for more than that, or a
-line that gets hard to read, write the statement.
+Not `var kind := ""` and an `if` that assigns it, nor `var names: List[String] := []` and a
+loop with `names.add(p.name)`. A branch is one expression; for more than that, or a line
+that gets hard to read, write the statement.
 
 ## Statements
 
 - `if c then`, `while c do`, `for x in xs do`, `for i := 1 to n do` (`downto` to count
   down). Not `elif`: write `else if`. An empty body is `pass`.
-- One call, assignment, `return`, `break` or `continue` can stay on that line: `if n = 0 then
-  return 0`, `else f()`, `for x in xs do writeln(x)`. Anything else starts a block, and `else`
-  starts a line.
+- One call, assignment, `return`, `break` or `continue` can stay on that line:
+  `if n = 0 then return 0`, `else f()`, `for x in xs do writeln(x)`. Anything else starts a
+  block, and `else` starts a line.
 - `:=` assigns, `=` compares, `<>` is "not equal". `x = 1` on its own line is `E0047`.
 - No `+=` or `++`: `inc(var x)`, `inc(var x, n)`, `dec(var x)`. They work on any ordinal
   type, so `inc(var color)` moves an enum to its next member.
 - Comments are `{ ... }` only. `#` and `//` are errors. They nest, so a comment that
-  mentions a lone opening brace runs on to some later closing one: write braces in pairs
-  in a comment (`` `{ ... }` ``), or name them in words.
+  mentions a lone opening brace runs on to some later closing one: write braces in pairs in
+  a comment (`` `{ ... }` ``), or name them in words.
 - `let` can't be assigned again; `var` can. `var x := 0` infers the type.
 - An unused `let`, `var` or loop variable is an error (`E0206`): name it `_`, as in
-  `for _ in xs do`. A counting loop is the exception: it always names its variable,
-  used or not (`for i := 1 to 3 do`). An ignored function result is an error too (`E0502`):
+  `for _ in xs do`. A counting loop is the exception: it always names its variable, used or
+  not (`for i := 1 to 3 do`). An ignored function result is an error too (`E0502`):
   `_ := f()`.
 - A `function` has a result type and returns on every path (`E0501`); a routine without a
-  result is a `procedure`. A `case` used as a value
-  covers every case, or has an `else` (`E0602`).
+  result is a `procedure`. A `case` used as a value covers every case, or has an `else`
+  (`E0602`).
 - `case x of` takes labels like `Red:`, `1..3:`, `'a'..'z':`, `"one":`, and union variants
   with a binding: `Some(v):`, `Ok(v):` and `Err(e):` name the value itself. They are the
   variants of the matched type, so they need no `uses` and are ambiguous only if it has two
-  of one name: then write the unit, `Trees::Node(n):`. For one
-  variant write `if f() is Some(v) then`; an `if` expression without `else` gives an
-  `Option`.
+  of one name: then write the unit, `Trees::Node(n):`. For one variant write
+  `if f() is Some(v) then`; an `if` expression without `else` gives an `Option`.
 
 ## Calls
 
+- What a call is about stands before a dot: `xs.add(3)`, `line.trim()`, `file.readAll()`,
+  `words.join(separator: ", ")`. Without a dot are routines that have no single object
+  (SPEC §2.5): what makes something (`open(path("a"))`, `parse(text)`, `deque()`), what
+  takes equals (`max(a, b)`, `swap(var a, var b)`), printing (`writeln(x)`), mathematics
+  (`sqrt(x)`, `abs(n)`, `inc(var n)`) and C. The declaration says which it is: a first
+  parameter named `this` is called with the dot. The other way round is `W0809`, with a
+  fix.
+- Write your own routines so too: `function name(this: Person): String`, called `p.name()`.
+  One that changes its object takes `var this`:
+  `procedure push[T](var this: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
+  or a place in one (`E0341` for a `let`). A changed copy has another name than the change
+  in place, `sorted` beside `sort` (`E0835`).
 - A parameter with the same type as an earlier, separately declared one must be passed by
-  name (`E0530`): `copyFile("a", dst: "b")`, `join(parts, separator: ", ")`.
-- `var` parameters are marked at the call too: `add(var xs, 3)`, `sort(var xs)`. Only what
-  is before a dot has no mark: next item.
-- Routines can be called with a dot: `xs.length()` is `length(xs)`. Name the first parameter
-  `this` for a routine about that value, `function name(this: Path): String`, and call it
-  `p.name()`; a unit with such routines has its others called plainly (`W0809`). One that
-  changes its object takes `var this`: `procedure push[T](var this: Stack[T], x: T)`, called
-  `s.push(3)`, where `s` is a `var` or a place in one (`E0341` for a `let`). `System`'s `add`
-  and the like don't do so yet. A changed copy has another name than the change in place,
-  `sorted` beside `sort` (`E0835`).
+  name (`E0530`): `parts.join(separator: ", ")`, `p.copyFile(newPath: q)`.
+- Other `var` parameters are marked at the call: `g.shuffle(var cards)`, `inc(var n)`. What
+  is before a dot has no mark.
 - A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
-  directive `symbol` before the declaration in the `external` block:
-  `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`.
+  directive `symbol` before the declaration in the `external` block: `symbol("SDL_Init")
+  function sdlInit(flags: CUInt): CInt`.
 
-- Check arguments with `requires cond` (the first lines of the body) or `assert cond,
-  message`. `requires` is for a mistake in how the program is written: only debug builds
-  check it, and testing finds it. `assert` is for what the data in use brings (a divisor,
-  a size read from input, a width that may come out negative), and for what `unsafe` code
-  relies on: release builds check it too. When the caller can do something about it,
-  return a `Result` instead (SPEC §6.5, §12).
+- Check arguments with `requires cond` (the first lines of the body) or
+  `assert cond, message`. `requires` is for a mistake in how the program is written: only
+  debug builds check it, and testing finds it. `assert` is for what the data in use brings
+  (a divisor, a size read from input, a width that may come out negative), and for what
+  `unsafe` code relies on: release builds check it too. When the caller can do something
+  about it, return a `Result` instead (SPEC §6.5, §12).
 
 ## Values
 
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
-  literal brace). `length` doesn't take a String: use `charCount` (characters) or `byteLength`.
-  To search, use `find(s, part: "x")` from `Strings`, not `in`. Pad with zeros as
-  `{cents:02}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
+  literal brace). `length` doesn't take a String: use `charCount` (characters) or
+  `byteLength`. To search, use `s.find(part: "x")` from `Strings`, not `in`. Pad with zeros
+  as `{cents:02}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
   lines: `"""` ends its line, and the closing `"""` on its own line says how much
   indentation the lines lose (SPEC §2.8).
 - Enum members are qualified, `Color.Red`, except where the enum is known: `case` labels
   (`Red:`) and `BitSet` literals (`[Red, Blue]`), where `Color.Red` is an error (`E0604`).
-- Numbers or text that belong to each member (a protocol's codes, a label) are the
-  enum's fields, not a `case` function: write `enum`, the fields, `of`, then a member a
-  line with its values. A member's number (`Integer(m)`) stays its place; `m.code` is
-  the field, and `Status.Error.code` is a constant, usable as a `case` label.
+- Numbers or text that belong to each member (a protocol's codes, a label) are the enum's
+  fields, not a `case` function: write `enum`, the fields, `of`, then a member a line with
+  its values. A member's number (`Integer(m)`) stays its place; `m.code` is the field, and
+  `Status.Error.code` is a constant, usable as a `case` label.
 
   ```pascal
   type
@@ -151,57 +155,58 @@ line that gets hard to read, write the statement.
   Only a `wrapper` takes its value without a name: `Some(5)`. A record without fields is
   its name alone: `None`, `Done`, not `None()` (`E0309`). A field may have a keyword as its
   name: `type: String`, `Shape(type: "circle")`, `s.type`. Nothing else may.
-- `=` on records compares every field. When that's wrong (a cache field, a circular buffer),
-  give the record `function equals(a, b: R): Boolean` in its unit, or `function compare(a,
-  b: R): Order` for `<` too, plus `procedure hash(var h: Hasher, r: R)`. `+ - * /`, unary
-  `-`, `in`, `c[k]` and `c[k] := v` stand for routines `plus`, `minus`, `times`,
-  `divide`, `negate`, `contains`, `elementAt` and `setElementAt`; no other operator can
-  be given a meaning. There is no keyword: a routine of one of these names in the
-  record's unit that takes the record where the operator does is that operator, and
-  another shape is an error (`E0730`), so name a routine that isn't one otherwise
-  (`compareNodes(g: Graph, a, b: Node)`). Don't write `operator` before one: that is
-  `E0051`.
+- `=` on records compares every field. When that's wrong (a cache field, a circular
+  buffer), give the record `function equals(a, b: R): Boolean` in its unit, or
+  `function compare(a, b: R): Order` for `<` too, plus
+  `procedure hash(var h: Hasher, r: R)`. `+ - * /`, unary `-`, `in`, `c[k]` and `c[k] := v`
+  stand for routines `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`
+  and `setElementAt`; no other operator can be given a meaning. There is no keyword: a
+  routine of one of these names in the record's unit that takes the record where the
+  operator does is that operator, and another shape is an error (`E0730`), so name a
+  routine that isn't one otherwise (`compareNodes(g: Graph, a, b: Node)`). Don't write
+  `operator` before one: that is `E0051`.
 - Conversions that keep the value use the type's name, both ways: `Int32(x)` between
   integer types, `Real(i)`, `Integer(c)` and `Char(i)` for code points,
   `Integer(Color.Green)` and `Color(i)` for an enum member's place. From `Real` to
-  `Integer`, say how to round: `trunc(r)`, `round(r)`, `floor(r)` or `ceil(r)`; there is
-  no `Integer(r)`. Not `ord`, `chr`, `toInt` or `toReal`.
+  `Integer`, say how to round: `trunc(r)`, `round(r)`, `floor(r)` or `ceil(r)`; there is no
+  `Integer(r)`. Not `ord`, `chr`, `toInt` or `toReal`.
 - A list made from another is a `for` expression: `for x in xs do x * 2`. An `if` without
   `else` in it leaves items out (*Expressions first*, above). There is no `map` or
   `filter`.
 - An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
-  `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch
-  only, and `and` can add more (`if a is Some(x) and b is Some(y) then`). A `while` does
-  so for its body: `while q.pop() is Some(job) do`, not a `while true` with a `break`.
-  To only test, `o is None`, `o is Some(_)`, `r is Err(_)`: not `o = None` (`E0608`). Or use
-  `try f()` (in a routine that returns an `Option` or `Result`), `getOr(r, default)`,
+  `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch only,
+  and `and` can add more (`if a is Some(x) and b is Some(y) then`). A `while` does so for
+  its body: `while q.pop() is Some(job) do`, not a `while true` with a `break`. To only
+  test, `o is None`, `o is Some(_)`, `r is Err(_)`: not `o = None` (`E0608`). Or use
+  `try f()` (in a routine that returns an `Option` or `Result`), `r.getOr(default)`,
   `case`, or `.value()` (which panics on `None`/`Err`). An `if` expression without `else`
-  gives an `Option` (but leaves the item out as the value of a `for`
-  expression): `let name := if found is Some(e) then e.name` is an
-  `Option[String]`, and `if r is Ok(v) then v * 2` one without the error.
+  gives an `Option` (but leaves the item out as the value of a `for` expression):
+  `let name := if found is Some(e) then e.name` is an `Option[String]`, and
+  `if r is Ok(v) then v * 2` one without the error.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.
 - Values that must have one type, the items of `[...]` or the branches of an `if`, get the
-  union that they are variants of: `[Circle(r: 1.0), Rect(w: 1.0, h: 2.0)]` is a `List[Shape]`
-  and `if n > 0 then Some(n) else None` an `Option[Integer]`. With more than one such union,
-  or only `None`s, give the type (`E0316`). One value alone stays what it is: a variable that
-  gets another variant later is declared `var best: Option[Integer] := Some(3)`.
+  union that they are variants of: `[Circle(r: 1.0), Rect(w: 1.0, h: 2.0)]` is a
+  `List[Shape]` and `if n > 0 then Some(n) else None` an `Option[Integer]`. With more than
+  one such union, or only `None`s, give the type (`E0316`). One value alone stays what it
+  is: a variable that gets another variant later is declared
+  `var best: Option[Integer] := Some(3)`.
 - Where `try` doesn't fit, because the function gives no `Result` or a different error, an
   arm or a branch may leave: `let r := case load(s) of`, then `Ok(x): x` and
   `Err(e): return failure(e)`. `continue` and `break` work so too. Don't declare a `var`
   with a dummy value for a statement `case` to fill. Only where the `case` or `if` is the
   whole right side of `let`, `var`, `:=` or `return`.
-- When every branch can fail, one `try` goes before the whole conditional:
-  `let x := try if n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only
-  some can, put `try` in those branches, or write `Ok(x)` in the others.
+- When every branch can fail, one `try` goes before the whole conditional: `let x := try if
+  n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only some can, put
+  `try` in those branches, or write `Ok(x)` in the others.
 - A routine that can fail but has nothing to give returns `Result[Done, E]` and ends with
-  `return Ok(Done)`; `try save(x)` alone calls it. `try` alone on any other value is
+  `return Ok(Done)`; `try c.save()` alone calls it. `try` alone on any other value is
   `E0502`, as an ignored call is: `_ := try f()`.
 - An iterator that can fail (its `next` gives `Result[Option[T], E]`: LibArchive's
-  `entries`, Csv's `reader`) is looped over with `try for e in entries(r) do`; `e` is the
-  item, and an `Err` is returned. `let names := try for e in entries(r) do e.path` gives the
-  list, and without `try` a `Result` of it. What fails in the body needs its own `try`.
+  `entries`, Csv's `reader`) is looped over with `try for e in r.entries() do`; `e` is the
+  item, and an `Err` is returned. `let names := try for e in r.entries() do e.path` gives
+  the list, and without `try` a `Result` of it. What fails in the body needs its own `try`.
 - `try` in a lambda leaves only the lambda, whose value must then be an `Option` or a
   `Result`. To stop the whole function at the first failure, write
   `let halves := for n in ns do try half(n)`.
@@ -210,17 +215,18 @@ line that gets hard to read, write the statement.
 
 - `List[T]` is `[1, 2]`, `Map[K, V]` is `["a": 1]` (empty: `[:]`), `Set[T]` is `[1, 2]`
   (empty: `[]`). A Set's order is unspecified.
-- Change them through `var`: `add(var xs, x)`, `remove(var m, key)`, `xs[0] := 5`.
-- To count, `m[k] := m.getOr(k, 0) + 1`; to group, `putIfAbsent(var m, k, [])` and then
-  `add(var m[k], x)`. Each statement searches the map once.
+- Change them through `var`: `xs.add(x)`, `m.remove(key)`, `xs[0] := 5`.
+- To count, `m[k] := m.getOr(k, 0) + 1`; to group, `m.putIfAbsent(k, [])` and then
+  `m[k].add(x)`. Each statement searches the map once.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a
   `String`.
-- With the position: `for i, x in enumerate(iter(xs)) do`; two lists side by side:
-  `for a, b in zip(iter(xs), b: iter(ys)) do`; a map: `for k, v in m do`. Two or more loop
-  variables are the fields of the item record, in order and all of them (`_` skips one).
-- `first(xs)` and `last(xs)` give an `Option`; `keys(m)`, `values(m)` and `toList(s)` a
-  `List`. A routine over an iterator takes `iter(xs)`, not `xs`: `count(iter(xs))`,
-  `any(iter(xs), x => x > 0)`.
+- With the position: `for i, x in xs.iter().enumerate() do`; two lists side by side:
+  `for a, b in zip(xs.iter(), b: ys.iter()) do`; a map: `for k, v in m do`. Two or more
+  loop variables are the fields of the item record, in order and all of them (`_` skips
+  one).
+- `xs.first()` and `xs.last()` give an `Option`; `keys(m)`, `values(m)` (of a `Map`,
+  without the dot) and `s.toList()` a `List`. A routine over an iterator takes `xs.iter()`,
+  not `xs`: `xs.iter().count()`, `xs.iter().any(x => x > 0)`.
 - A routine for any kind of list, map or set has a trait of `Collections` as its bound:
   `[T, S: Sequence[T]]`, `[K, V, M: Keyed[K, V]]`, `[T, S: Distinct[T]]`. In it the trait's
   routines are called as any other, and `s[i]` and `x in s` work where the trait has
@@ -239,6 +245,7 @@ line that gets hard to read, write the statement.
 - `pst release FILE [-o OUT]` makes the **release build**: the one to hand out, package,
   install or benchmark. A build script, a release workflow or a Makefile target that makes
   something for others uses `pst release`, never `pst build`.
-- Measure speed only on a release build; to see where the time goes, `pst release
-  --profile` then `perf record -g`. `pst test --release` runs the tests in a release build.
+- Measure speed only on a release build; to see where the time goes,
+  `pst release --profile` then `perf record -g`. `pst test --release` runs the tests in a
+  release build.
 - There is no `--unchecked`: it became `pst release`.
