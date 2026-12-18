@@ -827,6 +827,25 @@ per target), and .NET's `SupportedOSPlatform` (availability declared):
 To design: where a unit names its DLLs and hashes (a directive next to `external`?),
 the cache (as for `uses ... from` git sources), and what `pst build` does offline.
 
+Decided with the user, 2026-12-18: a directive before `unit`, declared in `System` as
+`linkStatic` is, says what a target's library files are and where they come from:
+
+```pascal
+download("windows",
+    url: "https://example.org/curl-8.11-win64.zip",
+    sha256: "...",
+    files: ["bin/libcurl-x64.dll", "bin/zlib1.dll"])
+unit Curl
+```
+
+`pst build` for that target fetches the archive once, into the cache that `uses ... from`
+has, checks the hash (a wrong one is an error, and nothing of it is used), and puts the
+files beside the executable. Nothing is fetched for another target, or for a program that
+doesn't use the unit. Without a network the cache is used; if it isn't there, the error
+gives the address. A program's own units can use the directive too. First for `Curl`,
+`Pcre2`, `LibXml2`, `LibArchive` and `Cairo`: for each an official Windows build is looked
+up, and the user is asked before anything is downloaded.
+
 ### #223 Lists and records as constants of enum fields and directive arguments
 
 language · request · reported 2026-12-17, by the user, while deciding #217
