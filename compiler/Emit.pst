@@ -42,6 +42,13 @@ unit Emit
   and the emitter marks the owned references among them (`save`), so the failure path
   releases exactly those before it returns.
 
+  A release build makes no blocks for the items of an iterator that a loop takes
+  (SPEC §4.14): `next` is compiled so that its `Some(x)` puts `x`, or the fields of the
+  record it makes, straight in slots of the loop and its `None` is a jump (`Into`), and
+  is written in the loop itself if it is small (`inPlace`). The iterator is then kept as
+  its fields too, if `next` uses it only by those (`partsFor`). A checked build calls
+  `next` and takes its `Option` apart.
+
   Anything the code generator can't compile is reported as `E0990`: `unsupported` sets
   `bad`, which makes the emitting routines return at once until the statement being
   compiled ends. }
@@ -53,6 +60,10 @@ const
     { The size of the stack the stack overflow handler runs on, and how close to the
       stack pointer a fault must be to count as running out of stack. }
     GuardSize = 65536
+    { The most statements and expressions in a routine compiled in place (`small`). }
+    InPlaceMax = 80
+    { How many such routines are compiled inside each other at most. }
+    InPlaceDepth = 8
     { Nesting of generic instances (SPEC §8, E0720). }
     MaxDepth = 64
     { Heap block layout: the header, then a string's parts or a record's fields. }
@@ -144,6 +155,38 @@ type
         result: Type
         depth: Integer
 
+    { Where an `Option` goes that a release build takes apart as it is made, without a
+      block for it: to the label `some` with its value in slots, or to `none`. `result`
+      is the type of the expression that gives it: the `Option[item]`, or a `Result` of
+      it, whose `Err` goes to `other` with the whole `Result` in rax (owned). If `apart`,
+      the item is a record that needs no block either: its field `i` is put in the slot
+      `slots - 8 * i`. At the labels the scopes above `depth` have been left, and the
+      stack has `stackAt` words. }
+    Into = record
+        result: Type
+        item: Type
+        apart: Boolean
+        slots: Integer
+        some: String
+        none: String
+        other: String
+        depth: Integer
+        stackAt: Integer
+
+    { Where a field of a record kept as its fields is (`Frame.parts`): in a slot, or if
+      it is such a record itself, in its own `fields`. }
+    FieldPart = record
+        slot: Integer
+        fields: List[FieldPart] := []
+
+    { An argument of a call that gives an `Into` its `Option`: the slot that holds it, or
+      holds the address of the place of a `var` parameter, unless the place is the slot
+      itself (`whole`); or the fields of the record it is, if there are `parts`. }
+    IntoArg = record
+        slot: Integer
+        whole: Boolean
+        parts: List[FieldPart] := []
+
     { What a scope releases when it ends: a reference-counted slot, or a `defer` to run. }
     Entry = record
         slot: Integer
@@ -176,6 +219,18 @@ type
         copied: Set[Integer]
         { The ids of the branches' values that a `try` before the conditional unwraps. }
         tried: Set[Integer]
+        { In a routine whose result is taken apart (`Into`): where its returns go. }
+        into: Option[Into]
+        { The slots of variables whose reference moved into an `Into` that their scopes are
+          being left for (`moves`). }
+        moved: Set[Integer]
+        { A variable or `var` parameter kept as its fields, without a block: its symbol
+          id -> its fields' places. Nothing uses it but by its fields (`onlyFields`). }
+        parts: Map[Integer, List[FieldPart]]
+
+    { How an instance of a routine gives its result: in rax, or an `Option` taken apart
+      into the caller's slots (`intoEnds`), and with `ItemFields` its record too. }
+    Giving = (Whole, Item, ItemFields)
 
     { A routine instance to compile. }
     Inst = record
@@ -183,6 +238,7 @@ type
         targs: List[Type]
         sites: Map[Integer, String]
         depth: Integer
+        giving: Giving
 
     { A lambda to compile as a routine at `label`: its function type `ty`, the variables
       it captures, in its block's order, and the generic context it is written in. }
@@ -331,6 +387,10 @@ type
         { The slot holding the subject of each `is` (by expression id) in the condition
           of the `if` branch being emitted, made before the condition (`isSlots`). }
         isSubjects: Map[Integer, Integer]
+        { Per routine's symbol id: whether it is `small`. }
+        small: Map[Integer, Boolean]
+        { The instances being compiled where they are called (`inPlace`), outermost first. }
+        placing: List[String]
         thunks: List[Thunk]
         taken: List[Taken]
         lookups: List[Lookup]
@@ -426,6 +486,9 @@ function newFrame(file: String, sym: Option[ref Symbol], exit: String): ref Fram
         keep: [:],
         copied: [],
         tried: [],
+        into: None,
+        moved: [],
+        parts: [:],
     ))
 
 function alloc(g: ref Em): Integer
@@ -1095,6 +1158,8 @@ procedure isJump(g: ref Em, x: IsExpr, fail: String)
     let a := g.a
     let t := typeOfExpr(g, x.subject)
     let slot := g.isSubjects[x.id]
+    if g.f.into.isSome() and isInto(g, x, t, fail) then
+        return
     expr(g, x.subject)
     if g.bad then
         return
@@ -1391,6 +1456,8 @@ procedure releaseScopes(g: ref Em, depth: Integer)
                         return
                     pop(g.a, Rax)
                 None:
+                    if entry.slot in g.f.moved then
+                        continue
                     load(g.a, Rdi, Rbp, disp: entry.slot)
                     release(g, Rdi)
                     if entry.slot in keep then  { the scope may be entered again without reaching toCString }
@@ -1492,6 +1559,8 @@ export function build(
         deciding: [],
         loopFrom: -1,
         isSubjects: [:],
+        small: [:],
+        placing: [],
         thunks: [],
         taken: [],
         lookups: [],
@@ -1905,8 +1974,9 @@ function labelOf(
     sym: ref Symbol,
     targs: List[Type],
     sites: Map[Integer, String],
+    giving: Giving := Giving.Whole,
 ): String
-    let k := "{sym.id}|{typesKey(targs)}"
+    let k := instKey(sym, targs, giving)
     if not (k in g.labels) then
         var depth := g.f.depth
         if length(targs) > 0 then
@@ -1926,8 +1996,13 @@ function labelOf(
         if length(targs) > 0 then
             name := "{sym.name}[{showTypes(targs)}]"
         g.labels[k] := "{sym.unitName}.{name}#{length(g.labels)}"
-        add(var g.queue, Inst(sym: sym, targs: targs, sites: sites, depth: depth))
+        add(var g.queue, Inst(sym: sym, targs: targs, sites: sites, depth: depth, giving: giving))
     return g.labels[k]
+
+{ The key of a routine instance in `Em.labels`. }
+function instKey(sym: ref Symbol, targs: List[Type], giving: Giving): String
+    let k := "{sym.id}|{typesKey(targs)}"
+    return if giving = Giving.Whole then k else "{k}|{giving}"
 
 procedure routine(g: ref Em, inst: Inst)
     case inst.sym.node of
@@ -1949,17 +2024,24 @@ procedure routineOf(g: ref Em, inst: Inst, node: Routine)
     f.sites := inst.sites
     f.depth := inst.depth
     g.f := f
-    label(a, g.labels["{sym.id}|{typesKey(inst.targs)}"])
+    label(a, g.labels[instKey(sym, inst.targs, inst.giving)])
     push(a, Rbp)
     mov(a, Rbp, Rsp)
     let sizeAt := subImm32Fixed(a, Rsp)
     a.tracked := true
     a.stack := []
+    var out := 0
+    if inst.giving <> Giving.Whole then
+        out := alloc(g)
+        store(a, Rbp, disp: out, src: R10)
+        f.into := Some(newInto(g, subT(g, sg.result), apart: inst.giving = Giving.ItemFields))
     routineBody(g, node, sg)
     if g.bad then
         if not (f.exit in a.labels) then
             label(a, f.exit)
         g.bad := false
+    if f.into is Some(d) then
+        intoEnds(g, d, out)
     leave(a)
     ret(a)
     patch32(a, sizeAt, value: align(f.size, 16))
@@ -2264,6 +2346,9 @@ procedure stmtHere(g: ref Em, s: Stmt)
             let lp := g.f.loops[length(g.f.loops) - 1]
             leaveLoop(g, lp, target: lp.cont)
         Return(x):
+            if g.f.into is Some(d) and x.value is Some(v) then
+                intoExpr(g, v, d)
+                return
             if x.value is Some(v) then
                 coerce(g, v, subT(g, sig(g.env, g.f.sym.get()).result))
                 if g.bad then
@@ -2690,9 +2775,6 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     for tp in fsig.tparams do
         add(var targs, getOr(fd.sf, tp.id, default: noneT()))
         sites[tp.id] := site
-    let step := labelOf(g, s.span, fd.f, targs, sites: sites)
-    if g.bad then
-        return
     let given := subst(fsig.result, fd.sf)
     let option := if error.isSome() then argsOf(given)[0] else given
     let vs := variants(g.env, option)
@@ -2723,6 +2805,19 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
     store(a, Rbp, disp: it, src: Rax)
     if managed(g, itT) then
         own(g, it)
+    if not g.checked and not inC then
+        let step := Callee(sym: fd.f, targs: targs, sites: sites)
+        forInto(g, s, step, it, itT, given, item: itemT)
+        if g.bad then
+            return
+        releaseScopes(g, depth)
+        if g.bad then
+            return
+        removeLast(var g.f.scopes)
+        return
+    let step := labelOf(g, s.span, fd.f, targs, sites: sites)
+    if g.bad then
+        return
     var slots: List[Integer] := []
     for b in bound do
         let sl := local(g, b.name.span)
@@ -2806,6 +2901,805 @@ procedure forIterator(g: ref Em, s: ForIn, t: Type)
         return
     removeLast(var g.f.scopes)
 
+{ --------------------------------------- an Option taken apart as it is made (Into) }
+
+{ The type of the item in `result`, an `Option` or a `Result` of one. }
+function itemOf(g: ref Em, result: Type): Type
+    return arg0(optionOf(g, result))
+
+{ `result` itself if it is an `Option`, else the one in the `Result` it is. }
+function optionOf(g: ref Em, result: Type): Type
+    return if isSysType(g.env, result, "Option") then result else arg0(result)
+
+{ An `Into` for an expression of type `result`, with slots and labels of its own, at the
+  scope and the stack of here. }
+function newInto(g: ref Em, result: Type, apart: Boolean): Into
+    let item := itemOf(g, result)
+    let first := alloc(g)
+    if apart then
+        g.f.size := g.f.size + 8 * (length(fields(g, item)) - 1)
+    return Into(
+        result: result,
+        item: item,
+        apart: apart,
+        slots: first,
+        some: newLabel(g.a, "some"),
+        none: newLabel(g.a, "none"),
+        other: newLabel(g.a, "err"),
+        depth: length(g.f.scopes),
+        stackAt: length(g.a.stack),
+    )
+
+{ The types of the values that `d`'s slots get. }
+function intoTypes(g: ref Em, d: Into): List[Type]
+    return if d.apart then fieldTypes(g, d.item) else [d.item]
+
+{ Whether a record of type `t` can be given as its fields: it has no `destroy` hook that
+  should see it, and no representation of its own. }
+function comesApart(g: ref Em, t: Type): Boolean
+    if kind(g, t) <> "record" or isCRecord(g, t) or isResource(g.env, t) then
+        return false
+    return not transparent(g, t) and length(fields(g, t)) > 0
+
+{ Goes to `target`, a label of `d`, as `leaveLoop` does. Keeps rax. }
+procedure leaveInto(g: ref Em, d: Into, target: String)
+    let a := g.a
+    releaseStack(g, d.stackAt)
+    releaseScopes(g, d.depth)
+    if g.bad then
+        return
+    if length(a.stack) > d.stackAt then
+        lea(a, Rsp, Rsp, disp: 8 * (length(a.stack) - d.stackAt))
+    jmp(a, target)
+
+{ Whether going to a label of `d` from here is only a jump. }
+function atInto(g: ref Em, d: Into): Boolean
+    if length(g.a.stack) <> d.stackAt then
+        return false
+    for i := d.depth to length(g.f.scopes) - 1 do
+        if length(g.f.scopes[i]) > 0 then
+            return false
+    return true
+
+{ The end of an instance that gives its `Option` to its caller's slots, the first of
+  which was at the address in slot `out`: rax := 0 for `None`, 1 for `Some`, or the
+  `Result` holding the `Err`. }
+procedure intoEnds(g: ref Em, d: Into, out: Integer)
+    let a := g.a
+    label(a, d.none)
+    xor32(a, Rax, Rax)
+    label(a, d.other)
+    leave(a)
+    ret(a)
+    label(a, d.some)
+    load(a, Rcx, Rbp, disp: out)
+    for i := 0 to length(intoTypes(g, d)) - 1 do
+        load(a, Rax, Rbp, disp: d.slots - 8 * i)
+        store(a, Rcx, disp: -8 * i, src: Rax)
+    movImm(a, Rax, value: 1)
+
+{ Computes `e`, of the type `d.result` or a variant of it, and goes to one of the labels
+  of `d`. A conditional's branches go there themselves, and so does a call that can. }
+procedure intoExpr(g: ref Em, e: Expr, d: Into)
+    let a := g.a
+    let x := unparen(e)
+    if x is Leave(l) then
+        stmtHere(g, l.stmt)
+        return
+    if leaves(x) then
+        expr(g, x)
+        return
+    let t := typeOfExpr(g, x)
+    let optional := optionOf(g, d.result) = d.result
+    case x of
+        Name(_):
+            if optional and sumVariant(g.env, t) = "None" then
+                leaveInto(g, d, target: d.none)
+                return
+        IfExpr(y):
+            if t = d.result and (y.hasElse or optional) then
+                intoBranches(g, y, d)
+                return
+        CaseExpr(y):
+            if t = d.result then
+                caseOf(g, y.subject, [], exprArms: y.arms, result: t, isExpr: true, into: Some(d))
+                return
+        Call(c):
+            if madeBy(g, c) is Some(m) then
+                let made := sumVariant(g.env, t)
+                if made = "Some" and optional and arg0(t) = d.item then
+                    someInto(g, slotExpr(m.slots[0]), d)
+                    return
+                if made = "Ok" and not optional then
+                    var inner := d
+                    inner.result := arg0(d.result)
+                    intoExpr(g, slotExpr(m.slots[0]), inner)
+                    return
+                if made = "Err" then
+                    coerce(g, x, d.result)
+                    if g.bad then
+                        return
+                    leaveInto(g, d, target: d.other)
+                    return
+            else if t = d.result and intoCall(g, c, d) then
+                return
+        else:
+            pass
+    coerce(g, x, d.result)
+    if g.bad then
+        return
+    if not optional then  { the `Option` out of the `Result` }
+        let ok := newLabel(a, "ok")
+        let vs := variants(g.env, d.result)
+        let okTag := variantTag(g, d.result, 0, v: vs[0], span: exprSpan(x))
+        if g.bad then
+            return
+        leaData(a, Rcx, label: okTag)
+        cmpMem(a, Rcx, Rax, disp: Desc)
+        jcc(a, "e", label: ok)
+        leaveInto(g, d, target: d.other)
+        okValue(g, d.result, ok: ok, item: arg0(d.result), span: exprSpan(x))
+    optionInto(g, d, exprSpan(x))
+
+{ The match of `c` if it makes a record: `Some(x)`, `Point(x: 1, y: 2)`. }
+function madeBy(g: ref Em, c: Call): Option[Match]
+    let mo := callOf(g, c)
+    return if mo.isSome() and mo.get().sig.kind = "record" then mo else None
+
+{ Takes the `Option` in rax (owned) apart, and goes to a label of `d`. }
+procedure optionInto(g: ref Em, d: Into, span: Span)
+    let a := g.a
+    let option := optionOf(g, d.result)
+    let vs := variants(g.env, option)
+    let some := if sumVariant(g.env, vs[0]) = "Some" then 0 else 1
+    let have := newLabel(a, "have")
+    if nullable(g, option) then
+        jumpIfVariant(g, vs[some], target: have)
+    else
+        let tag := variantTag(g, option, some, v: vs[some], span: span)
+        if g.bad then
+            return
+        leaData(a, Rcx, label: tag)
+        cmpMem(a, Rcx, Rax, disp: Desc)
+        jcc(a, "e", label: have)
+    leaveInto(g, d, target: d.none)  { nothing to release: `None` is in data, or 0 }
+    label(a, have)
+    if not d.apart and transparent(g, vs[some]) and nullable(g, option) then
+        store(a, Rbp, disp: d.slots, src: Rax)
+    else
+        push(a, Rax)
+        unwrap(g, option, vs[some], span: span)
+        onlyField(g, vs[some])
+        if d.apart then
+            fieldsInto(g, d)
+        else
+            if managed(g, d.item) then
+                retain(g)
+            store(a, Rbp, disp: d.slots, src: Rax)
+        drop(g, 1)
+    leaveInto(g, d, target: d.some)
+
+{ Puts the fields of the record in rax (borrowed) in the slots of `d`. }
+procedure fieldsInto(g: ref Em, d: Into)
+    let a := g.a
+    mov(a, Rcx, Rax)
+    let types := intoTypes(g, d)
+    for i := 0 to length(types) - 1 do
+        load(a, Rax, Rcx, disp: Fields + 8 * i)
+        if managed(g, types[i]) then
+            retain(g)
+        store(a, Rbp, disp: d.slots - 8 * i, src: Rax)
+
+{ Computes the item `e` into the slots of `d`. A record made here goes there without
+  being made: its fields are computed in order, and one that is counted waits on the
+  stack if a later one might leave with a failing `try`. }
+procedure itemInto(g: ref Em, e: Expr, d: Into)
+    let a := g.a
+    let x := unparen(e)
+    if not d.apart then
+        moves(g, x, d.item, d, rest: [])
+        if g.bad then
+            return
+        store(a, Rbp, disp: d.slots, src: Rax)
+        return
+    if x is Call(c) and madeBy(g, c) is Some(m) then
+        let types := intoTypes(g, d)
+        var last := -1  { the last field whose value isn't plain }
+        for i := 0 to length(m.params) - 1 do
+            if m.slots[i].isSome() and not plainValue(slotExpr(m.slots[i])) then
+                last := i
+        var waiting: List[Integer] := []
+        for i := 0 to length(m.params) - 1 do
+            if m.slots[i] is Some(sl) then
+                let rest := for k := i + 1 to length(m.params) - 1 do slotExpr(m.slots[k])
+                moves(g, sl.expr, types[i], d, rest)
+            else
+                argument(g, m.params[i], None, m, file: m.sig.sym.get().file)
+            if g.bad then
+                return
+            if i < last and managed(g, types[i]) then
+                save(g, types[i])
+                add(var waiting, i)
+            else
+                store(a, Rbp, disp: d.slots - 8 * i, src: Rax)
+        for k := length(waiting) - 1 downto 0 do
+            pop(a, Rax)
+            store(a, Rbp, disp: d.slots - 8 * waiting[k], src: Rax)
+        return
+    if isPath(g, x, throughRefs: true) then
+        pathLoad(g, x)
+        fieldsInto(g, d)
+        return
+    expr(g, x)
+    if g.bad then
+        return
+    push(a, Rax)
+    fieldsInto(g, d)
+    drop(g, 1)
+
+{ Computes the item `e` into the slots of `d`, and goes to `d.some`. }
+procedure someInto(g: ref Em, e: Expr, d: Into)
+    itemInto(g, e, d)
+    if g.bad then
+        return
+    leaveInto(g, d, target: d.some)
+    g.f.moved := []
+
+{ Computes `e` into rax as a value of type `want`, for the slots of `d`, after which
+  nothing but `rest` is computed before the scopes above `d.depth` are left. A variable
+  of those that `rest` doesn't read gives its own reference, which leaving its scope
+  then doesn't release (`Frame.moved`): no value is released earlier or later for it. }
+procedure moves(g: ref Em, e: Expr, want: Type, d: Into, rest: List[Expr])
+    if slotOf(g, e) is Some(slot) and unparen(e) is Name(n) and typeOfExpr(g, e) = want and managed(g, want) then
+        var held := false
+        for i := d.depth to length(g.f.scopes) - 1 do
+            for en in g.f.scopes[i] do
+                if en.deferred.isSome() then  { it may read the variable }
+                    coerce(g, e, want)
+                    return
+                held := held or en.slot = slot
+        for r in rest do
+            held := held and countUses(g, r, refSym(g, n.span).get().id) = 0
+        if held then
+            load(g.a, Rax, Rbp, disp: slot)
+            add(var g.f.moved, slot)
+            return
+    coerce(g, e, want)
+
+{ An `if` expression whose branches give `d` its `Option`, or without an `else` the
+  item. }
+procedure intoBranches(g: ref Em, x: IfExpr, d: Into)
+    let a := g.a
+    for b in x.branches do
+        let nxt := newLabel(a, "elif")
+        let depth := length(g.f.scopes)
+        if binds(b.cond) then
+            branchCond(g, b.cond, fail: nxt)
+        else
+            jumpUnless(g, b.cond, fail: nxt)
+        if g.bad then
+            return
+        if x.hasElse or leaves(b.value) then
+            intoExpr(g, b.value, d)
+        else
+            someInto(g, b.value, d)
+        if g.bad then
+            return
+        label(a, nxt)
+        if binds(b.cond) then
+            releaseScopes(g, depth)
+            if g.bad then
+                return
+            while length(g.f.scopes) > depth do
+                removeLast(var g.f.scopes)
+    if x.hasElse then
+        intoExpr(g, x.elseValue, d)
+    else
+        leaveInto(g, d, target: d.none)
+
+{ The routine that `c` calls, if it is one with a body and at most six parameters. }
+function calleeOf(g: ref Em, c: Call): Option[Callee]
+    let mo := callOf(g, c)
+    if mo.isNone() or mo.get().sig.kind <> "routine" or mo.get().sig.sym.isNone() then
+        return None
+    let m := mo.get()
+    let sym := m.sig.sym.get()
+    if isCompilers(sym) or length(m.params) > 6 then
+        return None
+    var callee := Callee(sym: sym, targs: [], sites: [:])
+    case sym.node of
+        Routine(_): callee := instance(g, sym, m.sig.tparams, m.s)
+        Signature(_): callee := boundMember(g, c, m)
+        else: return None
+    return if not g.bad and isRoutineNode(callee.sym) then callee
+
+{ The call `c` of type `d.result`, whose routine gives `d` the `Option` itself. Emits
+  nothing and gives false if it can't: if an argument needs more than its place or a
+  variable read (`IntoArg`). }
+function intoCall(g: ref Em, c: Call, d: Into): Boolean
+    let a := g.a
+    let found := calleeOf(g, c)
+    if found.isNone() then
+        return g.bad
+    let callee := found.get()
+    var m := callOf(g, c).get()
+    if subst(sig(g.env, callee.sym).result, substOf(g, callee)) <> d.result then
+        return false
+    let formals := sig(g.env, callee.sym).params
+    if length(m.params) > 0 and m.params[0].isVar and length(formals) > 0 and not formals[0].isVar then
+        m.params[0].isVar := false  { a plain `ref` for `var this`, as in `callExpr` }
+    let types := for p in m.params do subT(g, subst(p.ty, m.s))
+    for i := 0 to length(m.params) - 1 do
+        if not m.params[i].isVar then
+            if not lateArg(g, i, m) then
+                return false
+        else if m.slots[i].isNone() then
+            return false
+        else
+            let place := unparen(slotExpr(m.slots[i]))
+            if partOf(g, place) is Some(p) then
+                if length(p.fields) > 0 and not placeable(g, callee, d) then
+                    return false
+            else if not isName(place) then
+                var others: List[Expr] := []
+                for j := 0 to length(m.slots) - 1 do
+                    if j <> i and m.params[j].isVar and m.slots[j].isSome() then
+                        add(var others, slotExpr(m.slots[j]))
+                { A place that the callee can't reach otherwise stays where it is. }
+                if not movable(g, place, others, types) then
+                    return false
+            else if not hasSlot(g, refSym(g, calleeSpan(place))) then
+                return false
+    var args: List[IntoArg] := []
+    for i := 0 to length(m.params) - 1 do
+        let e := unparen(slotExpr(m.slots[i]))
+        if m.params[i].isVar and partOf(g, e) is Some(p) then
+            add(var args, IntoArg(slot: p.slot, whole: true, parts: p.fields))
+            continue
+        if slotOf(g, e) is Some(slot) then
+            add(var args, IntoArg(slot: slot, whole: true))
+            continue
+        if m.params[i].isVar then
+            address(g, e)
+            if g.bad then
+                return true
+        else
+            loadDirect(g, e, types[i], r: Rax)
+        let slot := alloc(g)
+        store(a, Rbp, disp: slot, src: Rax)
+        add(var args, IntoArg(slot: slot, whole: not m.params[i].isVar))
+    let caller := isStd(g, callee.sym.file) and not isStd(g, g.f.file)
+    if atInto(g, d) and not caller then
+        callInto(g, callee, args, d, c.span)
+        return true
+    var here := d
+    here.some := newLabel(a, "some")
+    here.none := newLabel(a, "none")
+    here.other := newLabel(a, "err")
+    here.depth := length(g.f.scopes)
+    here.stackAt := length(a.stack)
+    var outer := 0
+    if caller then  { as `callRoutine` does }
+        outer := alloc(g)
+        loadGlobal(a, R11, name: "caller")
+        store(a, Rbp, disp: outer, src: R11)
+        leaData(a, R11, label: cText(g, where(g, c.span)))
+        storeGlobal(a, "caller", src: R11)
+    callInto(g, callee, args, here, c.span)
+    if g.bad then
+        return true
+    var ends := [here.some, here.none]
+    var targets := [d.some, d.none]
+    if optionOf(g, d.result) <> d.result then
+        add(var ends, here.other)
+        add(var targets, d.other)
+    for i := 0 to length(ends) - 1 do
+        label(a, ends[i])
+        if caller then
+            load(a, R11, Rbp, disp: outer)
+            storeGlobal(a, "caller", src: R11)
+        leaveInto(g, d, target: targets[i])
+        if g.bad then
+            return true
+    return true
+
+{ The type parameters of `callee` and what they are in this call. }
+function substOf(g: ref Em, callee: Callee): Subst
+    var s: Subst := [:]
+    let tparams := sig(g.env, callee.sym).tparams
+    for i := 0 to length(tparams) - 1 do
+        s[tparams[i].id] := callee.targs[i]
+    return s
+
+{ Has `callee` give `d` its result, at the scope and the stack of `d`: in place if it is
+  small, else by calling its instance that does (`Giving`). }
+procedure callInto(g: ref Em, callee: Callee, args: List[IntoArg], d: Into, span: Span)
+    let a := g.a
+    let giving := givingOf(d)
+    if callee.sym.node is Routine(node) and placeable(g, callee, d) then
+        add(var g.placing, instKey(callee.sym, callee.targs, giving))
+        inPlace(g, callee, node, args, d)
+        removeLast(var g.placing)
+        return
+    let target := labelOf(g, span, callee.sym, callee.targs, sites: callee.sites, giving: giving)
+    if g.bad then
+        return
+    let params := sig(g.env, callee.sym).params
+    for i := 0 to length(args) - 1 do
+        if params[i].isVar and args[i].whole then
+            lea(a, argReg(i), Rbp, disp: args[i].slot)
+        else
+            load(a, argReg(i), Rbp, disp: args[i].slot)
+    lea(a, R10, Rbp, disp: d.slots)
+    call(a, target)
+    cmpImm(a, Rax, value: 1)
+    jcc(a, "e", label: d.some)
+    if optionOf(g, d.result) = d.result then
+        jmp(a, d.none)
+    else
+        jcc(a, "b", label: d.none)
+        jmp(a, d.other)
+
+function givingOf(d: Into): Giving
+    return if d.apart then Giving.ItemFields else Giving.Item
+
+{ Whether `callInto` compiles `callee` in place. }
+function placeable(g: ref Em, callee: Callee, d: Into): Boolean
+    if length(g.placing) >= InPlaceDepth or instKey(callee.sym, callee.targs, givingOf(d)) in g.placing then
+        return false
+    return case callee.sym.node of
+        Routine(node): small(g, callee.sym, node)
+        else: false
+
+{ Whether the routine `sym` is small enough to be compiled at each place that takes its
+  result apart: it has at most `InPlaceMax` expressions. }
+function small(g: ref Em, sym: ref Symbol, node: Routine): Boolean
+    if not (sym.id in g.small) then
+        var left := InPlaceMax
+        for e in bodyExprs(node.body) do
+            weigh(e, var left)
+        g.small[sym.id] := left >= 0
+    return g.small[sym.id]
+
+{ Takes the number of expressions in `e` off `left`, stopping below 0. }
+procedure weigh(e: Expr, var left: Integer)
+    if left >= 0 then
+        dec(var left)
+        for k in exprKids(e) do
+            weigh(k, var left)
+
+{ Whether the expressions `es` only read fields of the record variable `name` with symbol
+  `id`, outside lambdas: then it needs no block (`Frame.parts`). }
+function onlyFields(g: ref Em, es: List[Expr], name: String, id: Integer): Boolean
+    for e in es do
+        case e of
+            Name(n):
+                if n.name = name and countUses(g, e, id) > 0 then
+                    return false
+            FieldAccess(x):
+                if x.target is Name(_) then
+                    continue
+            Call(c):  { `p.f(x)` is `f(p, x)` }
+                if c.callee is FieldAccess(x) and x.target is Name(_) and countUses(g, x.target, id) > 0 then
+                    return false
+            Lambda(x):
+                if countUses(g, x.body, id) > 0 then
+                    return false
+            else:
+                pass
+        if not onlyFields(g, exprKids(e), name, id) then
+            return false
+    return true
+
+{ Whether the expressions `es` use field `f` of the variable with symbol `id` only by its
+  own fields and as a `var` argument of the calls that are added to `calls`. }
+function onlyInside(g: ref Em, es: List[Expr], id: Integer, f: String, var calls: List[Call]): Boolean
+    for e in es do
+        var kids := exprKids(e)
+        case e of
+            FieldAccess(x):
+                if isField(g, e, id, f) then
+                    return false
+                if isField(g, x.target, id, f) then
+                    continue
+            Call(c):
+                if c.callee is FieldAccess(x) and isField(g, x.target, id, f) then
+                    return false
+                kids := [c.callee]
+                for arg in c.args do
+                    if arg.isVar and isField(g, arg.value, id, f) then
+                        add(var calls, c)
+                    else
+                        add(var kids, arg.value)
+            else:
+                pass
+        if not onlyInside(g, kids, id, f, var calls) then
+            return false
+    return true
+
+{ Whether `e` is the field `f` of the variable with symbol `id`. }
+function isField(g: ref Em, e: Expr, id: Integer, f: String): Boolean
+    if e is FieldAccess(x) and x.name.name = f and x.target is Name(n) then
+        return if refSym(g, n.span) is Some(sym) then sym.id = id else false
+    return false
+
+{ Slots for the fields of the record of type `t` that is the first argument of `callee`,
+  a `var` parameter, for compiling it in place without a block for the record; none if
+  it uses the record as a whole, or is too large. A field that is a record itself is
+  kept so too, if `callee` only hands it on to routines for which that can be done. }
+function partsFor(g: ref Em, callee: Callee, t: Type): List[FieldPart]
+    let params := sig(g.env, callee.sym).params
+    if length(params) = 0 or not params[0].isVar or not comesApart(g, t) then
+        return []
+    if callee.sym.node is Routine(node) and small(g, callee.sym, node) then
+        let outer := g.f
+        let f := newFrame(callee.sym.file, Some(callee.sym), exit: outer.exit)
+        f.s := substOf(g, callee)
+        f.sites := callee.sites
+        g.f := f
+        let id := params[0].sym.get().id
+        let es := bodyExprs(node.body)
+        var subs: List[List[FieldPart]] := []
+        let apart := onlyFields(g, es, name: params[0].name, id: id)
+        if apart then
+            for fd in fields(g, t) do
+                var calls: List[Call] := []
+                var sub: List[FieldPart] := []
+                if comesApart(g, fd.ty) and onlyInside(g, es, id, f: fd.name, calls: var calls) then
+                    sub := handedOn(g, calls, fd.ty)
+                add(var subs, sub)
+        g.f := outer
+        return for sub in subs do FieldPart(slot: 0, fields: sub)
+    return []
+
+{ As `partsFor`, for a record of type `t` that is a `var` argument of each of `calls`. }
+function handedOn(g: ref Em, calls: List[Call], t: Type): List[FieldPart]
+    if length(calls) = 0 then
+        return for _ in fields(g, t) do FieldPart(slot: 0)
+    var first: Option[Callee] := None
+    for c in calls do
+        let callee := calleeOf(g, c)
+        if callee.isNone() or length(c.args) > 1 then
+            return []
+        if first is Some(f) and (f.sym <> callee.get().sym or f.targs <> callee.get().targs) then
+            return []
+        first := callee
+    return partsFor(g, first.get(), t)
+
+{ `parts` with slots of this routine. }
+function placed(g: ref Em, parts: List[FieldPart]): List[FieldPart]
+    return for p in parts do (
+        if length(p.fields) > 0 then FieldPart(slot: 0, fields: placed(g, p.fields))
+        else FieldPart(slot: alloc(g))
+    )
+
+{ Has the scope release the fields in `parts`, of a record of type `t`, in their order. }
+procedure ownParts(g: ref Em, t: Type, parts: List[FieldPart])
+    let types := fieldTypes(g, t)
+    for i := length(parts) - 1 downto 0 do
+        if length(parts[i].fields) > 0 then
+            ownParts(g, types[i], parts[i].fields)
+        else if managed(g, types[i]) then
+            own(g, parts[i].slot)
+
+{ Compiles the body of `callee` here, with a frame of its own in this routine's. }
+procedure inPlace(g: ref Em, callee: Callee, node: Routine, args: List[IntoArg], d: Into)
+    let a := g.a
+    let outer := g.f
+    let subjects := g.isSubjects  { by expression id, which another file has too }
+    g.isSubjects := [:]
+    let f := newFrame(callee.sym.file, Some(callee.sym), exit: outer.exit)
+    f.size := outer.size
+    f.s := substOf(g, callee)
+    f.sites := callee.sites
+    f.depth := if length(callee.targs) > 0 then outer.depth + 1 else outer.depth
+    d.depth := 0
+    f.into := Some(d)
+    g.f := f
+    for s in node.body.stmts do
+        keepAliveStmt(g, s)
+    let params := sig(g.env, callee.sym).params
+    for i := 0 to length(args) - 1 do
+        let id := params[i].sym.get().id
+        f.slots[id] := args[i].slot
+        if length(args[i].parts) > 0 then
+            f.parts[id] := args[i].parts
+        if params[i].isVar then
+            if args[i].whole then
+                add(var f.copied, id)
+        else if id in g.env.changedParams then  { a copy of its own, as in `routineBody` }
+            let slot := alloc(g)
+            load(a, Rax, Rbp, disp: args[i].slot)
+            store(a, Rbp, disp: slot, src: Rax)
+            f.slots[id] := slot
+            if managed(g, subT(g, params[i].ty)) then
+                retain(g)
+                ownParam(g, slot)
+    block(g, node.body)
+    outer.size := f.size
+    g.f := outer
+    g.isSubjects := subjects
+
+{ The loop of `forIterator` in a release build: `step`, the iterator's `next`, gives its
+  items (of type `item`, in the `given` it returns) without blocks for them. `it` is the
+  slot of the iterator, of type `itT`. }
+procedure forInto(g: ref Em, s: ForIn, step: Callee, it: Integer, itT, given, item: Type)
+    let a := g.a
+    let one := length(s.vars) = 1
+    var whole: Option[ref Symbol] := None
+    if one then
+        whole := refSym(g, s.vars[0].span)
+    var apart := comesApart(g, item)
+    if apart and whole is Some(v) then  { a variable for the record, read by its fields }
+        apart := onlyFields(g, bodyExprs(s.body), name: s.vars[0].name, id: v.id)
+    let top := newLabel(a, "for")
+    let fin := newLabel(a, "rof")
+    let d := newInto(g, given, apart: apart)
+    let types := intoTypes(g, d)
+    { The slot of each value while the body runs, or 0 for a field that isn't used. A
+      counted value moves to a slot of its own, once the one before is released; any other
+      stays where `step` puts it. }
+    var slots: List[Integer] := []
+    for i := 0 to length(types) - 1 do
+        var slot := 0
+        if one or s.vars[i].name <> "_" then
+            slot := d.slots - 8 * i
+            if managed(g, types[i]) then
+                slot := alloc(g)
+                storeImm(a, Rbp, disp: slot, value: 0)
+            let sym := if one then whole else refSym(g, s.vars[i].span)
+            if sym is Some(v) then
+                g.f.slots[v.id] := slot
+        add(var slots, slot)
+    if apart and whole is Some(v) then
+        g.f.parts[v.id] := for slot in slots do FieldPart(slot: slot)
+    { A record releases its fields in order, and a scope its slots from the last. }
+    for i := 0 to length(types) - 1 do
+        let k := if one then length(types) - 1 - i else i
+        if slots[k] <> 0 and managed(g, types[k]) then
+            own(g, slots[k])
+    { The iterator is kept as its fields too, if that can be done. }
+    var parts: List[FieldPart] := []
+    if placeable(g, step, d) then
+        parts := placed(g, partsFor(g, step, itT))
+    if length(parts) > 0 then
+        load(a, Rax, Rbp, disp: it)
+        storeImm(a, Rbp, disp: it, value: 0)
+        spread(g, itT, parts)
+        release(g)
+        ownParts(g, itT, parts)
+    label(a, top)
+    callInto(g, step, [IntoArg(slot: it, whole: true, parts: parts)], d, s.span)
+    if g.bad then
+        return
+    if optionOf(g, given) <> given then
+        label(a, d.other)
+        failureValue(g, given, s.span)
+        let failed := variants(g.env, given)[1]
+        if s.tries.isSome() then
+            returnFailure(g, failed, s.span)
+        else
+            loopFailed(g, failed, s.span)
+        if g.bad then
+            return
+    label(a, d.some)
+    for i := 0 to length(types) - 1 do
+        if slots[i] <> 0 and managed(g, types[i]) then
+            load(a, Rdi, Rbp, disp: slots[i])
+            release(g, Rdi)  { the previous value }
+            load(a, Rax, Rbp, disp: d.slots - 8 * i)
+            store(a, Rbp, disp: slots[i], src: Rax)
+    for i := 0 to length(types) - 1 do
+        if slots[i] = 0 and managed(g, types[i]) then  { `_` }
+            load(a, Rdi, Rbp, disp: d.slots - 8 * i)
+            release(g, Rdi)
+    loop(g, s.body, fin, cont: top)
+    if g.bad then
+        return
+    jmp(a, top)
+    label(a, d.none)
+    label(a, fin)
+
+{ `c(...) is Some(x)` in the condition of a branch (`isJump`), where `c` gives an `Option`
+  that this can take apart (`intoCall`). Emits nothing and gives false for any other. }
+function isInto(g: ref Em, x: IsExpr, t: Type, fail: String): Boolean
+    if not isSysType(g.env, t, "Option") then
+        return false
+    if x.label is VariantLabel(vl) and unparen(x.subject) is Call(c) then
+        let v := variantIndex(g, t, x.label)
+        if v < 0 or sumVariant(g.env, variants(g.env, t)[v]) <> "Some" then
+            return false
+        var d := newInto(g, t, apart: false)
+        d.none := fail
+        if not intoCall(g, c, d) then
+            return false
+        if g.bad then
+            return true
+        label(g.a, d.some)
+        load(g.a, Rdi, Rbp, disp: d.slots)
+        if refSym(g, vl.binding.span) is Some(sym) then
+            store(g.a, Rbp, disp: g.f.slots[sym.id], src: Rdi)
+        else if managed(g, d.item) then
+            release(g, Rdi)
+        return true
+    return false
+
+{ `case c(...) of` where `c` gives an `Option` that this can take apart (`intoCall`):
+  an arm for `Some`, whose name is the slot, and one for `None`. Emits nothing and
+  gives false for any other. }
+function caseInto(
+    g: ref Em,
+    subject: Expr,
+    t: Type,
+    stmtArms: List[CaseArm],
+    exprArms: List[CaseExprArm],
+    result: Type,
+    isExpr: Boolean,
+    into: Option[Into],
+): Boolean
+    let a := g.a
+    var called: Option[Call] := None
+    if unparen(subject) is Call(c) and isSysType(g.env, t, "Option") then
+        called := Some(c)
+    if called.isNone() then
+        return false
+    let vs := variants(g.env, t)
+    { The arms that take `Some` and `None`, and the name in the first. }
+    var some := -1
+    var none := -1
+    var bound: Option[VariantLabel] := None
+    for i := 0 to length(stmtArms) + length(exprArms) - 1 do
+        let labels := if isExpr then exprArms[i].labels else stmtArms[i].labels
+        if length(labels) = 0 then
+            some := if some < 0 then i else some
+            none := if none < 0 then i else none
+        for lb in labels do
+            let v := variantIndex(g, t, lb)
+            if v < 0 then
+                return false
+            if sumVariant(g.env, vs[v]) = "None" then
+                none := if none < 0 then i else none
+            else if some < 0 then
+                some := i
+                if lb is VariantLabel(vl) then
+                    bound := Some(vl)
+    if some = none then
+        return false
+    let d := newInto(g, t, apart: false)
+    if not intoCall(g, called.get(), d) then
+        return false
+    if g.bad then
+        return true
+    let fin := newLabel(a, "esac")
+    for i in [some, none] do
+        label(a, if i = some then d.some else d.none)
+        add(var g.f.scopes, [])
+        if i = some then
+            if managed(g, d.item) then
+                own(g, d.slots)
+            if bound is Some(vl) then
+                if refSym(g, vl.binding.span) is Some(sym) then
+                    g.f.slots[sym.id] := d.slots
+        if i >= 0 then
+            if into is Some(outer) then
+                intoExpr(g, exprArms[i].value, outer)
+            else if isExpr then
+                branchValue(g, exprArms[i].value, result)
+            else
+                case stmtArms[i].body of
+                    Block(b): stmts(g, b.stmts)
+                    Stmt(st): stmts(g, [st])
+            if g.bad then
+                return true
+        if into.isNone() then
+            releaseScopes(g, length(g.f.scopes) - 1)  { keeps rax }
+            if g.bad then
+                return true
+            jmp(a, fin)
+        removeLast(var g.f.scopes)
+    label(a, fin)
+    return true
+
 { A `case` statement (`stmtArms`), or a `case` expression (`exprArms`) of type `result`,
   each arm's value then ending up in rax. The subject is kept in a slot of its own block. }
 procedure caseOf(
@@ -2815,9 +3709,12 @@ procedure caseOf(
     exprArms: List[CaseExprArm],
     result: Type,
     isExpr: Boolean,
+    into: Option[Into] := None,
 )
     let a := g.a
     let t := typeOfExpr(g, subject)
+    if g.f.into.isSome() and caseInto(g, subject, t, stmtArms, exprArms, result, isExpr, into) then
+        return
     let depth := length(g.f.scopes)
     add(var g.f.scopes, [])
     expr(g, subject)
@@ -2861,6 +3758,13 @@ procedure caseOf(
             store(a, Rbp, disp: b, src: Rax)
             if managed(g, bt) then
                 own(g, b)
+        if into is Some(d) then
+            intoExpr(g, exprArms[ai].value, d)
+            if g.bad then
+                return
+            removeLast(var g.f.scopes)
+            label(a, nxt)
+            continue
         if isExpr then
             branchValue(g, exprArms[ai].value, result)
             if g.bad then
@@ -3050,6 +3954,10 @@ procedure address(g: ref Em, e: Expr, insert: Boolean := false)
             return
         FieldAccess(fa):
             let t := typeOfExpr(g, fa.target)
+            if partOf(g, e) is Some(p) then
+                assert length(p.fields) = 0, "a record kept as its fields, changed as a whole"
+                lea(a, Rax, Rbp, disp: p.slot)
+                return
             if kind(g, unboxed(t)) = "record" then
                 if isRef(t) then
                     boxValue(g, fa.target)
@@ -4400,7 +5308,6 @@ procedure unlessOk(g: ref Em, t: Type, ok: String, span: Span)
     let vs := variants(g.env, t)
     if nullable(g, t) then
         jumpIfVariant(g, vs[0], target: ok)
-        unwrap(g, t, vs[1], span: span)  { the None }
     else
         let okTag := variantTag(g, t, 0, v: vs[0], span: span)
         if g.bad then
@@ -4408,11 +5315,19 @@ procedure unlessOk(g: ref Em, t: Type, ok: String, span: Span)
         leaData(a, Rcx, label: okTag)
         cmpMem(a, Rcx, Rax, disp: Desc)
         jcc(a, "e", label: ok)
-        if not bare(g, vs[1]) then
-            mov(a, Rdi, Rax)
-            unwrap(g, t, vs[1], span: span)  { the Err or None }
-            retain(g)
-            release(g, Rdi)
+    failureValue(g, t, span)
+
+{ rax := the `None` or `Err` that the `Option` or `Result` in rax, of type `t` and owned,
+  holds; owned. }
+procedure failureValue(g: ref Em, t: Type, span: Span)
+    let vs := variants(g.env, t)
+    if nullable(g, t) then
+        unwrap(g, t, vs[1], span: span)  { the None }
+    else if not bare(g, vs[1]) then
+        mov(g.a, Rdi, Rax)
+        unwrap(g, t, vs[1], span: span)  { the Err or None }
+        retain(g)
+        release(g, Rdi)
 
 { At `ok`, where `unlessOk` jumped: rax := the value, of type `item`, that the `Option` or
   `Result` in rax, of type `t`, holds; owned. }
@@ -4432,7 +5347,8 @@ procedure okValue(g: ref Em, t: Type, ok: String, item: Type, span: Span)
   is converted (SPEC §9.2). }
 procedure returnFailure(g: ref Em, v: Type, span: Span)
     let a := g.a
-    releaseStack(g, 0)
+    if g.f.into.isNone() then  { else `leaveInto` does }
+        releaseStack(g, 0)
     let result := subT(g, sig(g.env, g.f.sym.get()).result)
     let ends := variants(g.env, result)
     if v in ends then
@@ -4448,6 +5364,9 @@ procedure returnFailure(g: ref Em, v: Type, span: Span)
             return
         variantOf(g, result, ends[1], span: span)
     if g.bad then
+        return
+    if g.f.into is Some(d) then
+        leaveInto(g, d, target: if sumVariant(g.env, v) = "None" then d.none else d.other)
         return
     releaseScopes(g, 1)
     if g.bad then
@@ -5356,7 +6275,9 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
                 if j <> i and m.params[j].isVar and m.slots[j].isSome() then
                     add(var others, slotExpr(m.slots[j]))
             let types := for p in m.params do subT(g, subst(p.ty, m.s))
-            if movable(g, place, others, types) then
+            if partOf(g, place) is Some(p) and length(p.fields) > 0 then
+                gather(g, types[i], p.fields, c.span)  { taken apart again after the call }
+            else if movable(g, place, others, types) then
                 address(g, place)  { moved out, so the callee's copy isn't shared }
                 if g.bad then
                     return
@@ -5394,6 +6315,11 @@ procedure callRoutine(g: ref Em, c: Call, m: Match, callee: Callee)
     if length(copies) > 0 then
         push(a, Rax)
         for cp in copies do
+            if partOf(g, cp.place) is Some(p) and length(p.fields) > 0 then
+                load(a, Rax, Rbp, disp: cp.tmp)
+                spread(g, typeOfExpr(g, cp.place), p.fields)
+                release(g)
+                continue
             address(g, cp.place)
             if g.bad then
                 return
@@ -5530,6 +6456,52 @@ function changes(g: ref Em, e: Expr, id: Integer): Boolean
             return true
     return false
 
+{ Where the place `e` is, if it is a field of a variable kept as its fields
+  (`Frame.parts`), or such a variable. }
+function partOf(g: ref Em, e: Expr): Option[FieldPart]
+    if length(g.f.parts) = 0 then
+        return None
+    case e of
+        Name(n):
+            if refSym(g, n.span) is Some(sym) and get(g.f.parts, sym.id) is Some(fs) then
+                return Some(FieldPart(slot: 0, fields: fs))
+        FieldAccess(x):
+            if partOf(g, x.target) is Some(p) and length(p.fields) > 0 then
+                return Some(p.fields[fieldIndex(g, typeOfExpr(g, x.target), x.name.name)])
+        else:
+            pass
+    return None
+
+{ Puts the fields of the record in rax (borrowed), of type `t`, in `parts`. }
+procedure spread(g: ref Em, t: Type, parts: List[FieldPart])
+    let a := g.a
+    let types := fieldTypes(g, t)
+    for i := 0 to length(parts) - 1 do
+        push(a, Rax)
+        load(a, Rax, Rax, disp: Fields + 8 * i)
+        if length(parts[i].fields) > 0 then
+            spread(g, types[i], parts[i].fields)
+        else
+            if managed(g, types[i]) then
+                retain(g)
+            store(a, Rbp, disp: parts[i].slot, src: Rax)
+        pop(a, Rax)
+
+{ rax := a record of type `t` with the fields in `parts`, whose references move to it. }
+procedure gather(g: ref Em, t: Type, parts: List[FieldPart], span: Span)
+    let a := g.a
+    let types := fieldTypes(g, t)
+    for i := 0 to length(parts) - 1 do
+        if length(parts[i].fields) > 0 then
+            gather(g, types[i], parts[i].fields, span)
+        else
+            load(a, Rax, Rbp, disp: parts[i].slot)
+        push(a, Rax)
+    newBlock(g, recordDesc(g, t, span))
+    for i := length(parts) - 1 downto 0 do
+        pop(a, Rcx)
+        store(a, Rax, disp: Fields + 8 * i, src: Rcx)
+
 { Whether `e` is a variable with a slot, or a field of a record that is one: `x`,
   `x.a.b`. With `throughRefs`, the records may be in `ref` boxes on the way: `x.r.b`.
   A path's value can be loaded without retaining the blocks on the way (`pathLoad`). }
@@ -5610,8 +6582,26 @@ function pathRoot(e: Expr): Expr
         else:
             return e
 
+{ rax := the word at `disp` in the block that is the value of `e`: a length. A path's
+  block is only borrowed. }
+procedure wordOf(g: ref Em, e: Expr, disp: Integer)
+    if isPath(g, e, throughRefs: true) then
+        pathLoad(g, e)
+        load(g.a, Rax, Rax, disp: disp)
+        return
+    expr(g, e)
+    if g.bad then
+        return
+    push(g.a, Rax)
+    load(g.a, Rax, Rax, disp: disp)
+    drop(g, 1)
+
 { rax := the value of the path `e` (`isPath`), borrowed: not retained. }
 procedure pathLoad(g: ref Em, e: Expr)
+    if partOf(g, e) is Some(p) then
+        assert length(p.fields) = 0, "a record kept as its fields, used as a whole"
+        load(g.a, Rax, Rbp, disp: p.slot)
+        return
     case e of
         Name(n):
             let sym := refSym(g, n.span).get()
@@ -6751,7 +7741,17 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         if not ordinal(g, t) then
             unsupported(g, c.span, "'{n}' of {show(t)}")
             return
-        if length(args) > 1 and m.slots[1].isSome() then
+        let alone := length(args) < 2 or m.slots[1].isNone()
+        if alone and not g.checked and intBits(t) = 64 and not isCPlace(g, args[0]) then
+            address(g, args[0])
+            if g.bad then
+                return
+            if n = "inc" then
+                incMem(a, Rax)
+            else
+                decMem(a, Rax)
+            return
+        if not alone then
             expr(g, args[1])
             if g.bad then
                 return
@@ -6783,13 +7783,17 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         pop(a, Rax)
         storeAt(g, args[0], t)
     else if sysU and n = "length" and isList(typeOfExpr(g, args[0])) then
-        expr(g, args[0])
-        if g.bad then
-            return
-        push(a, Rax)
-        load(a, Rax, Rax, disp: Count)
-        drop(g, 1)
+        wordOf(g, args[0], disp: Count)
     else if sysU and n = "decodeUtf8At" then
+        if steadyPath(g, args[0], other: args[1]) then
+            expr(g, args[1])
+            if g.bad then
+                return
+            mov(a, Rsi, Rax)
+            pathLoad(g, args[0])
+            mov(a, Rdi, Rax)
+            callRuntime(g, "rt_decode_utf8")
+            return
         expr(g, args[0])
         if g.bad then
             return
@@ -7016,15 +8020,7 @@ procedure builtin(g: ref Em, c: Call, sym: ref Symbol, m: Match)
         else
             address(g, place)
     else if (n = "byteLength" or n = "charCount") and (sysU or u = "Strings") then
-        expr(g, args[0])
-        if g.bad then
-            return
-        push(a, Rax)
-        if n = "byteLength" then
-            load(a, Rax, Rax, disp: Len)
-        else
-            load(a, Rax, Rax, disp: Chars)
-        drop(g, 1)
+        wordOf(g, args[0], disp: if n = "byteLength" then Len else Chars)
     else if u = "Strings" and n = "startsWith" then
         expr(g, args[0])
         if g.bad then

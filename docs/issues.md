@@ -769,6 +769,10 @@ Decided 2026-12-15, by the user:
 - **First**: #167 and #151, a pass that drops the retain and release around a read that
   only borrows. SPEC §15's "no IR and no optimization passes" changes when it is built.
 
+2026-12-18: #283 did loops over iterators in the emitter, without the IR: `next` is
+compiled in the loop, and its item and the iterator are kept in slots. `length`,
+`byteLength` and `charCount` of a variable or a field no longer retain it (part of #167).
+
 ### #184 Reconsider: a function giving `Result[Done, E]` as a procedure that can fail
 
 language · design · reported 2026-12-15, from the user, while deciding #177
@@ -1440,19 +1444,6 @@ Left as they are, as §2.5 or the decisions of #236 point two ways or don't say:
   `toCString` beside it goes the other way. By the rule it would be `ofCBytes` too, which
   `fromCBytes` has (giving a `String`).
 
-### #283 A loop over `enumerate` or `zip` takes 15 to 30 times an index loop
-
-performance · reported 2026-12-18, by me, measuring #242
-
-`for i, x in enumerate(iter(xs)) do` reads better than `for i := 0 to length(xs) - 1 do`
-with `xs[i]`, and #242 made it possible, but it is much slower. In a release build, adding
-up `i * x` over 100,000 integers (ns an item): index loop 2.6, `enumerate` 43; with a list
-of strings 5 to 8 and 45; `xs[i] * ys[i]` 3, with `zip` 94. `for x in xs` with `inc(var i)` is
-3.4. Each item is put in a record, which the loop takes apart at once, and in an `Option`.
-Until this is better the loops that use `xs[i]` should stay. Two ways: the loop over these
-two adapters on a `List` compiled directly, as a loop over a `List` is, or records that
-don't leave the loop kept off the heap, which helps every iterator.
-
 ### #284 After the next release: the compiler's loops that leave items out
 
 language · cleanup · filed 2026-12-18, from #260
@@ -1466,6 +1457,20 @@ every program's check sees, skips the removed entries with `continue` to stay wi
 warning; it can be a `for` expression too.
 
 ## Closed
+
+### #283 A loop over `enumerate` or `zip` takes 15 to 30 times an index loop
+
+performance · reported 2026-12-18, by me, measuring #242
+
+`for i, x in enumerate(iter(xs)) do` reads better than `for i := 0 to length(xs) - 1 do`
+with `xs[i]`, and #242 made it possible, but it is much slower. In a release build, adding
+up `i * x` over 100,000 integers (ns an item): index loop 2.6, `enumerate` 43; with a list
+of strings 5 to 8 and 45; `xs[i] * ys[i]` 3, with `zip` 94. `for x in xs` with `inc(var i)` is
+3.4. Each item is put in a record, which the loop takes apart at once, and in an `Option`.
+Until this is better the loops that use `xs[i]` should stay. Two ways: the loop over these
+two adapters on a `List` compiled directly, as a loop over a `List` is, or records that
+don't leave the loop kept off the heap, which helps every iterator.
+Done 2026-12-18: the general way, for every iterator. In a release build `next` gives the loop its item without an `Option`, and without a record if the loop uses only the item's fields (`for i, x in`, or `e.key` of one variable); a small `next` is compiled in the loop itself, and the iterator's fields are kept in slots. ns an item, integers: `enumerate` 42 to 4.1 and `zip` 91 to 7.2, next to 2.4 and 2.7 for the index loops; strings 44 to 6.5 and 90 to 10.7, next to 4.1 for the index loop over one list. A map's entries went from 25 to 5.0, a user's iterator from 20 to 2.8, `try for` from 35 to 3.0. Debug builds still call `next` and make its item. Case build.iterator-items; measurements in docs/compiler-notes.md.
 
 ### #260 Warnings that point to the expression forms of `if`, `case` and `for`
 

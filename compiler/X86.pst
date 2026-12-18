@@ -59,6 +59,9 @@ type
         { Writable words, after the GOT. }
         export globals: List[String]
         n: Integer
+        { The ends of the last `jmp` and of the code before the last label (or `landHere`). }
+        jumped: Integer := -1
+        landed: Integer := -1
         { While `tracked`: a word per value pushed and not yet popped, in code order,
           true for an owned reference (see the emitter's `save`). }
         export tracked: Boolean
@@ -152,7 +155,14 @@ export function newLabel(a: ref Assembler, hint: String := "L"): String
 
 export procedure label(a: ref Assembler, name: String)
     assert not (name in a.labels), "label defined twice"
+    let n := length(a.fixups)
+    if a.jumped = length(a.code) and a.landed < a.jumped and a.fixups[n - 1].label = name then
+        { a jump to here, to which nothing jumps }
+        removeLast(var a.fixups)
+        for _ in [1, 2, 3, 4, 5] do
+            removeLast(var a.code)
     a.labels[name] := length(a.code)
+    a.landed := length(a.code)
 
 { Adds data; returns its label. Equal byte strings are shared. }
 export function data(a: ref Assembler, value: List[Byte], align: Integer := 1): String
@@ -717,6 +727,7 @@ export procedure callImport(a: ref Assembler, name: String)
 export procedure jmp(a: ref Assembler, label: String)
     emit(a, [$E9])
     rel32(a, label)
+    a.jumped := length(a.code)
 
 export procedure jcc(a: ref Assembler, c: String, label: String)
     emit(a, [$0F, $80 + cc(c)])
@@ -732,6 +743,7 @@ export procedure landHere(a: ref Assembler, at: Integer)
     let n := length(a.code) - at
     assert n < 128, "a short jump over more than 127 bytes"
     a.code[at - 1] := Byte(n)
+    a.landed := length(a.code)
 
 export procedure ret(a: ref Assembler)
     emit(a, [$C3])

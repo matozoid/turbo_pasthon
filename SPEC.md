@@ -2628,7 +2628,9 @@ encoding the client negotiates (§15.4).
    typed AST and the **symbol index** (§15.6). This is where the front end ends, and
    `check`, `lsp`, `query`, `index` stop here.
 4. **Emit pass**: walk the typed AST and emit x86-64 machine code directly with a simple
-   stack-based expression scheme, making simple local improvements as it goes. Release
+   stack-based expression scheme, making simple local improvements as it goes. In a
+   release build, a loop over an iterator (§4.14) takes each item straight from `next`,
+   with no `Option` and, if it only uses the item's fields, no record in memory. Release
    builds are to run optimization passes on a lowered form of the program before this
    pass (§1, item 12); that form isn't built yet, so for now neither build has any.
 5. **Link**: the compiler writes the ELF itself (`PT_INTERP` = `/lib64/ld-linux-x86-64.so.2`,

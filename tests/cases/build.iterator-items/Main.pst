@@ -1,0 +1,331 @@
+program Main
+
+uses IO, Strings
+
+type
+    { Says when it goes. }
+    Handle = record
+        name: String
+
+    Held = record
+        label: String
+        handle: ref Handle
+        n: Integer
+
+    { Gives `stop` items; `form` chooses how `next` makes them. }
+    Maker = record
+        form: Integer
+        at: Integer
+        stop: Integer
+        kept: List[Held]
+
+    { Passes on every second item of another iterator. }
+    Evens[I] = record
+        source: I
+
+    { Its `next` is too large to be compiled where it is called. }
+    Large = record
+        at: Integer
+        words: List[String]
+
+    { Iterators that others are in: handed to a procedure, read in a lambda, replaced. }
+    Skipping = record
+        source: Maker
+        log: List[String]
+
+    Gaps = record
+        source: Maker
+        seen: Integer
+
+    Chain = record
+        source: Maker
+        rest: List[Maker]
+
+    Nested = record
+        a: Skipping
+        b: Evens[Skipping]
+
+    Word = record
+        text: String
+
+    Words = record
+        at: Integer
+
+    Maybes = record
+        at: Integer
+
+    Shared = record
+        maker: Maker
+
+    { Fails at item `bad`. }
+    Failing = record
+        at: Integer
+        bad: Integer
+
+unsafe procedure destroy(var h: Handle)
+    writeln("  ~{h.name}")
+
+function handle(name: String): ref Handle
+    return new(Handle(name: name))
+
+function held(label: String, n: Integer): Held
+    return Held(label: label, handle: handle(label), n: n)
+
+function maker(form: Integer, stop: Integer := 3): Maker
+    let kept := for k := 1 to 3 do held("k{k}", n: k)
+    return Maker(form: form, at: 0, stop: stop, kept: kept)
+
+function made(m: Maker): Option[Held]
+    return Some(held("made{m.at}", n: m.at))
+
+function next(var m: Maker): Option[Held]
+    if m.at >= m.stop then
+        return None
+    inc(var m.at)
+    let label := "f{m.form}.{m.at}"
+    let h := handle(label)
+    case m.form of
+        1: return Some(Held(label: label, handle: h, n: m.at))
+        2: return if m.at > 0 then Some(Held(label: label, handle: h, n: charCount(label))) else None
+        3: return Some(m.kept[m.at - 1])
+        4:
+            defer writeln("  deferred {label}")
+            return Some(Held(label: label, handle: h, n: m.at))
+        5: return made(m)
+        6:
+            let whole := Held(label: label, handle: h, n: 60 + m.at)
+            let o: Option[Held] := Some(whole)
+            return o
+        7: return if m.at <> 2 then Held(label: h.name, handle: h, n: 7)
+        8:
+            return case m.at of
+                1: Some(Held(label: label, handle: h, n: 81))
+                2: Some(m.kept[0])
+                else: None
+        else:
+            for k in m.kept do
+                if k.n = m.at then
+                    return Some(k)
+            return None
+
+function next[T, I: Iterator[T]](var e: Evens[I]): Option[T]
+    if next(var e.source) is Some(_) then
+        return next(var e.source)
+    return None
+
+function next(var l: Large): Option[Entry[String, List[Integer]]]
+    var sum := 0
+    for w in l.words do
+        for c in w do
+            if c >= 'a' and c <= 'z' then
+                sum := sum + Integer(c) - Integer('a')
+            else if c >= 'A' and c <= 'Z' then
+                sum := sum + Integer(c) - Integer('A') + 100
+            else if c >= '0' and c <= '9' then
+                sum := sum + Integer(c) - Integer('0') + 1000
+            else
+                sum := sum - 1
+    if l.at >= length(l.words) or sum < 0 then
+        return None
+    inc(var l.at)
+    let word := l.words[l.at - 1]
+    let sizes := [charCount(word), byteLength(word), sum]
+    if sum = 12345 then
+        return Some(Entry(key: "{word}{sum}", value: sizes))
+    return Some(Entry(key: word, value: sizes))
+
+procedure advance(var m: Maker, by: Integer)
+    m.at := m.at + by
+    removeLast(var m.kept)
+
+function next(var s: Skipping): Option[Held]
+    if s.source.at = 1 then
+        advance(var s.source, by: 1)
+        add(var s.log, "skipped to {s.source.at}, {length(s.source.kept)} kept")
+    case next(var s.source) of
+        Some(h):
+            let parts := for x in s.log do "<{x}>"
+            return Some(Held(label: "{h.label}{parts}", handle: h.handle, n: length(s.log)))
+        None: return None
+
+function next(var d: Gaps): Option[Held]
+    inc(var d.seen)
+    let show: function(): String := () => "{d.seen}"
+    if next(var d.source) is Some(h) and h.n <> 2 then
+        return Some(Held(label: show(), handle: h.handle, n: d.seen))
+    return if d.seen < 4 then held("gap{d.seen}", n: 0)
+
+function next(var c: Chain): Option[Held]
+    if next(var c.source) is Some(h) then
+        return Some(h)
+    if length(c.rest) = 0 then
+        return None
+    c.source := c.rest[length(c.rest) - 1]
+    removeLast(var c.rest)
+    return next(var c)
+
+function next(var n: Nested): Option[Pair[Held, String]]
+    let x := next(var n.b)
+    if next(var n.a) is Some(a) then
+        return Some(Pair(first: a, second: if x is Some(h) then h.label else "-"))
+    return None
+
+function next(var w: Words): Option[Word]
+    inc(var w.at)
+    return if w.at < 4 then Word(text: "word {w.at}")
+
+function next(var m: Maybes): Option[Option[Integer]]
+    inc(var m.at)
+    if m.at > 3 then
+        return None
+    return Some(if m.at <> 2 then Some(m.at) else None)
+
+function next(s: ref Shared): Option[Held]
+    return next(var s.maker)
+
+function checked(f: Failing): Result[Integer, String]
+    return if f.at = f.bad then Err("bad {f.at}") else Ok(f.at * 10)
+
+function next(var f: Failing): Result[Option[Held], String]
+    inc(var f.at)
+    let label := "try{f.at}"
+    if f.at > 3 then
+        return Ok(None)
+    if f.bad > 10 and f.at = 2 then
+        return Err(label)
+    let h := handle(label)
+    return Ok(Some(Held(label: label, handle: h, n: try checked(f))))
+
+function tries(f: Failing): Result[Integer, String]
+    var total := 0
+    try for label, _, n in f do
+        writeln("  {label} {n}")
+        total := total + n
+    return Ok(total)
+
+function firstAbove(m: Maker, limit: Integer): Option[ref Handle]
+    for label, h, n in m do
+        if n > limit then
+            writeln("  returns {label}")
+            return Some(h)
+    return None
+
+function doubled(x: Integer): Option[Integer]
+    return if x < 50 then x * 2
+
+{ A `try` that fails in the body. }
+function through(m: Maker): Option[Integer]
+    var total := 0
+    for p in m do
+        total := total + try doubled(p.n * 20)
+    return Some(total)
+
+{ Loops in a routine that calls itself. }
+function tree(depth: Integer): Integer
+    if depth = 0 then
+        return 1
+    var n := 0
+    for i, x in enumerate(iter([1, 2])) do
+        for j, y in enumerate(iter([3, 4])) do
+            n := n + i * x + j * y + tree(depth - 1)
+    return n
+
+procedure show(h: Held)
+    writeln("  shows {h.label} {h.n}")
+
+for form := 1 to 9 do
+    writeln("form {form}")
+    for label, h, n in maker(form) do
+        writeln("  {label} {h.name} {n}")
+writeln("no handle")
+for _, _, n in maker(1) do
+    writeln("  {n}")
+writeln("fields of one variable")
+for p in maker(1) do
+    if p.n = 2 then
+        continue
+    writeln("  {p.label} {p.handle.name} {p.n}")
+writeln("one variable, whole")
+var all: List[Held] := []
+for p in maker(1) do
+    add(var all, p)
+    show(p)
+writeln("captured")
+var fs: List[function(): String] := []
+for p in maker(1, stop: 2) do
+    add(var fs, () => "{p.label} of {p.n}")
+for f in fs do
+    writeln("  {f()}")
+fs := []
+all := []
+writeln("no variable")
+for _ in maker(1, stop: 2) do
+    writeln("  round")
+writeln("break")
+for label, h, n in maker(4) do
+    if n = 2 then
+        break
+    writeln("  {label} {h.name}")
+writeln("return")
+if firstAbove(maker(1), limit: 1) is Some(h) then
+    writeln("  got {h.name}")
+writeln("try in the body")
+writeln("  {through(maker(1))}")
+writeln("every second")
+for label, h, _ in Evens(source: maker(1, stop: 5)) do
+    writeln("  {label} {h.name}")
+for c in Evens(source: chars("a1é2b3")) do
+    writeln("  {c}")
+for i, e in enumerate(Evens(source: iter(["a", "b", "c", "d"]))) do
+    writeln("  {i} {e}")
+writeln("iterators in iterators")
+let skipping := Skipping(source: maker(1, stop: 4), log: ["start"])
+for label, h, n in skipping do
+    writeln("  {label} {h.name} {n}")
+writeln("  still at {skipping.source.at} {skipping.log}")
+for p in Gaps(source: maker(1, stop: 4), seen: 0) do
+    writeln("  {p.label} {p.handle.name}")
+for p in Chain(source: maker(1, stop: 1), rest: [maker(2, stop: 1), maker(3, stop: 2)]) do
+    writeln("  {p.label} {p.handle.name}")
+for a, b in Nested(a: skipping, b: Evens(source: skipping)) do
+    writeln("  {a.label} {a.handle.name} {b}")
+writeln("large")
+for w, sizes in Large(at: 0, words: ["ab", "é", "C3"]) do
+    writeln("  {w} {sizes}")
+for e in Large(at: 0, words: ["x"]) do
+    var copy := e.value
+    add(var copy, 5)
+    writeln("  {e.key} {e.value} {copy}")
+writeln("records of one field, and options")
+for w in Words(at: 0) do
+    writeln("  {w.text}")
+for o in Maybes(at: 0) do
+    writeln("  {o}")
+writeln("by reference")
+let shared := new(Shared(maker: maker(1)))
+for label, _, _ in shared do
+    writeln("  {label}")
+    if label = "f1.2" then
+        break
+writeln("  at {shared.maker.at}")
+writeln("failing")
+writeln(tries(Failing(at: 0, bad: 9)))
+writeln(tries(Failing(at: 0, bad: 2)))
+writeln(tries(Failing(at: 0, bad: 11)))
+let labels := for p in Failing(at: 0, bad: 3) do p.label
+writeln(labels)
+let more := for p in Failing(at: 0, bad: 9) do p.label
+writeln(more)
+writeln("adapters")
+var xs := [10, 20, 30]
+for i, x in enumerate(iter(xs)) do  { the list as it was }
+    add(var xs, x + i)
+writeln("  {xs}")
+for a, b in zip(iter(xs), b: skip(take(iter(["p", "q", "r", "s"]), 3), 1)) do
+    writeln("  {a} {b}")
+for i, p in enumerate(zip(chars("xyz"), b: iter([1.5, 2.5]))) do
+    writeln("  {i} {p.first} {p.second:0:1}")
+for e in entries(["one": ["1"], "two": ["2", "2"]]) do
+    writeln("  {e.key} {length(e.value)}")
+writeln("  {tree(3)}")
+writeln("  {length(collect(enumerate(iter([true, false]))))}")
