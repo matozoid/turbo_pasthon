@@ -35,12 +35,12 @@ unit Prompts
 
   ```pascal
   let p := choosing("Channel", options: names)
-  while not finished(p) do
-      let ready := wait([source(p), source(net)])
+  while not p.finished() do
+      let ready := wait([p.source(), net.source()])
       if 0 in ready then
-          step(p)
+          p.step()
       ...
-  if choice(p) is Some(i) then
+  if p.choice() is Some(i) then
       ...
   ```
 
@@ -128,80 +128,80 @@ function anything(text: String): Result[Done, String]
 { ------------------------------------------------------------------ line editing }
 
 function lineEdit(text: String): LineEdit
-    return LineEdit(text: text, cursor: length(toGraphemes(text)))
+    return LineEdit(text: text, cursor: text.toGraphemes().length())
 
 { The text of clusters `start` up to `stop` of `gs`. }
 function joined(gs: List[String], start, stop: Integer): String
-    let parts := for i := max(start, 0) to min(stop, length(gs)) - 1 do gs[i]
-    return join(parts)
+    let parts := for i := max(start, 0) to min(stop, gs.length()) - 1 do gs[i]
+    return parts.join()
 
-{ `e` with `inserted` at the cursor, and the cursor after it. }
-function inserted(e: LineEdit, inserted: String): LineEdit
-    let gs := toGraphemes(e.text)
-    let before := "{joined(gs, 0, e.cursor)}{inserted}"
-    return LineEdit(text: "{before}{joined(gs, e.cursor, length(gs))}", cursor: length(toGraphemes(before)))
+{ `this` with `inserted` at the cursor, and the cursor after it. }
+function inserted(this: LineEdit, inserted: String): LineEdit
+    let gs := this.text.toGraphemes()
+    let before := "{joined(gs, 0, this.cursor)}{inserted}"
+    return LineEdit(text: "{before}{joined(gs, this.cursor, gs.length())}", cursor: before.toGraphemes().length())
 
-{ `e` without clusters `start` up to `stop`, and the cursor at `start`. }
-function without(e: LineEdit, start, stop: Integer): LineEdit
-    let gs := toGraphemes(e.text)
-    return LineEdit(text: "{joined(gs, 0, start)}{joined(gs, stop, length(gs))}", cursor: start)
+{ `this` without clusters `start` up to `stop`, and the cursor at `start`. }
+function without(this: LineEdit, start, stop: Integer): LineEdit
+    let gs := this.text.toGraphemes()
+    return LineEdit(text: "{joined(gs, 0, start)}{joined(gs, stop, gs.length())}", cursor: start)
 
 { The place where the word before the cursor starts: past the spaces before the
   cursor, then up to the space before them, as readline's Ctrl-W. }
-function wordStart(e: LineEdit): Integer
-    let gs := toGraphemes(e.text)
-    var i := e.cursor
+function wordStart(this: LineEdit): Integer
+    let gs := this.text.toGraphemes()
+    var i := this.cursor
     while i > 0 and gs[i - 1] = " " do
         dec(var i)
     while i > 0 and gs[i - 1] <> " " do
         dec(var i)
     return i
 
-{ `e` after the editing key `k`; keys that don't edit leave it as it is. }
-function edited(e: LineEdit, k: Key): LineEdit
-    let count := length(toGraphemes(e.text))
+{ `this` after the editing key `k`; keys that don't edit leave it as it is. }
+function edited(this: LineEdit, k: Key): LineEdit
+    let count := this.text.toGraphemes().length()
     case k of
         Character(c):
-            return inserted(e, "{c}")
+            return this.inserted("{c}")
         Backspace:
-            if e.cursor > 0 then
-                return without(e, e.cursor - 1, stop: e.cursor)
+            if this.cursor > 0 then
+                return this.without(this.cursor - 1, stop: this.cursor)
         Delete:
-            if e.cursor < count then
-                return without(e, e.cursor, stop: e.cursor + 1)
+            if this.cursor < count then
+                return this.without(this.cursor, stop: this.cursor + 1)
         ArrowLeft:
-            e.cursor := max(e.cursor - 1, 0)
+            this.cursor := max(this.cursor - 1, 0)
         ArrowRight:
-            e.cursor := min(e.cursor + 1, count)
+            this.cursor := min(this.cursor + 1, count)
         Home:
-            e.cursor := 0
+            this.cursor := 0
         End:
-            e.cursor := count
+            this.cursor := count
         Control(letter):
             case letter of
-                'b': return edited(e, ArrowLeft)
-                'f': return edited(e, ArrowRight)
-                'a': return edited(e, Home)
-                'e': return edited(e, End)
-                'd': return edited(e, Delete)
-                'k': return without(e, e.cursor, stop: count)
-                'u': return without(e, 0, stop: e.cursor)
-                'w': return without(e, wordStart(e), stop: e.cursor)
+                'b': return this.edited(ArrowLeft)
+                'f': return this.edited(ArrowRight)
+                'a': return this.edited(Home)
+                'e': return this.edited(End)
+                'd': return this.edited(Delete)
+                'k': return this.without(this.cursor, stop: count)
+                'u': return this.without(0, stop: this.cursor)
+                'w': return this.without(this.wordStart(), stop: this.cursor)
                 else: pass
         else:
             pass
-    return e
+    return this
 
-{ What shows of `e` in `width` columns: all of it if it fits, else a part with the
+{ What shows of `this` in `width` columns: all of it if it fits, else a part with the
   cursor in it, with a column for the cursor after the text before it. }
-function lineView(e: LineEdit, width: Integer): LineView
-    let gs := toGraphemes(e.text)
+function lineView(this: LineEdit, width: Integer): LineView
+    let gs := this.text.toGraphemes()
     var start := 0
-    var before := displayWidth(joined(gs, 0, e.cursor))
-    while start < e.cursor and before + 1 > width do
-        before := before - displayWidth(gs[start])
+    var before := joined(gs, 0, this.cursor).displayWidth()
+    while start < this.cursor and before + 1 > width do
+        before := before - gs[start].displayWidth()
         inc(var start)
-    let shown := fit(joined(gs, start, length(gs)), max(width, 0))
+    let shown := joined(gs, start, gs.length()).fit(max(width, 0))
     return LineView(text: shown, column: before)
 
 { --------------------------------------------------------------------- the lists }
@@ -213,144 +213,144 @@ function choiceList(
     disabled: Map[Integer, String] := [:],
 ): Choices
     var c := Choices(options: options, disabled: disabled, filter: "", shown: [], current: 0, top: 0, ticked: [])
-    for i := 0 to length(options) - 1 do
-        add(var c.ticked, i in ticked)
-    return filtered(c, "")
+    for i := 0 to options.length() - 1 do
+        c.ticked.add(i in ticked)
+    return c.filtered("")
 
 { Whether the option at `i` can be picked, its tick changed. }
-function enabled(c: Choices, i: Integer): Boolean
-    return not (i in c.disabled)
+function enabled(this: Choices, i: Integer): Boolean
+    return not (i in this.disabled)
 
-{ `c` with the filter `filter`: the options that contain it, case ignored, with the
+{ `this` with the filter `filter`: the options that contain it, case ignored, with the
   first of them current. }
-function filtered(c: Choices, filter: String): Choices
-    c.filter := filter
-    c.shown := []
-    let wanted := toLowerCase(filter)
-    for i := 0 to length(c.options) - 1 do
-        if find(toLowerCase(c.options[i]), part: wanted) is Some(_) then
-            add(var c.shown, i)
-    c.current := 0
-    c.top := 0
-    return c
+function filtered(this: Choices, filter: String): Choices
+    this.filter := filter
+    this.shown := []
+    let wanted := filter.toLowerCase()
+    for i := 0 to this.options.length() - 1 do
+        if this.options[i].toLowerCase().find(part: wanted) is Some(_) then
+            this.shown.add(i)
+    this.current := 0
+    this.top := 0
+    return this
 
-{ `c` with the current option moved by `by`, round from the last to the first and
+{ `this` with the current option moved by `by`, round from the last to the first and
   back if `round`, else stopping there. }
-function moved(c: Choices, by: Integer, round: Boolean): Choices
-    let n := length(c.shown)
+function moved(this: Choices, by: Integer, round: Boolean): Choices
+    let n := this.shown.length()
     if n = 0 then
-        return c
-    let target := c.current + by
+        return this
+    let target := this.current + by
     if round then
-        c.current := ((target mod n) + n) mod n
+        this.current := ((target mod n) + n) mod n
     else
-        c.current := max(min(target, n - 1), 0)
-    return c
+        this.current := max(min(target, n - 1), 0)
+    return this
 
-{ `c` with `top` such that the current option is among the `height` on the screen. }
-function scrolled(c: Choices, height: Integer): Choices
+{ `this` with `top` such that the current option is among the `height` on the screen. }
+function scrolled(this: Choices, height: Integer): Choices
     let h := max(height, 1)
-    if c.current < c.top then
-        c.top := c.current
-    else if c.current >= c.top + h then
-        c.top := c.current - h + 1
-    c.top := max(min(c.top, length(c.shown) - h), 0)
-    return c
+    if this.current < this.top then
+        this.top := this.current
+    else if this.current >= this.top + h then
+        this.top := this.current - h + 1
+    this.top := max(min(this.top, this.shown.length() - h), 0)
+    return this
 
-{ `c` with the current option ticked if it wasn't, unticked if it was; a disabled one
+{ `this` with the current option ticked if it wasn't, unticked if it was; a disabled one
   stays as it is. }
-function toggled(c: Choices): Choices
-    if c.current < length(c.shown) then
-        let i := c.shown[c.current]
-        if enabled(c, i) then
-            c.ticked[i] := not c.ticked[i]
-    return c
+function toggled(this: Choices): Choices
+    if this.current < this.shown.length() then
+        let i := this.shown[this.current]
+        if this.enabled(i) then
+            this.ticked[i] := not this.ticked[i]
+    return this
 
-{ `c` with all options shown that aren't disabled ticked, or all unticked if they all
+{ `this` with all options shown that aren't disabled ticked, or all unticked if they all
   were. }
-function toggledAll(c: Choices): Choices
+function toggledAll(this: Choices): Choices
     var all := true
-    for i in c.shown do
-        if enabled(c, i) then
-            all := all and c.ticked[i]
-    for i in c.shown do
-        if enabled(c, i) then
-            c.ticked[i] := not all
-    return c
+    for i in this.shown do
+        if this.enabled(i) then
+            all := all and this.ticked[i]
+    for i in this.shown do
+        if this.enabled(i) then
+            this.ticked[i] := not all
+    return this
 
 { The indexes of the ticked options, in order. }
-function tickedIndexes(c: Choices): List[Integer]
-    let out := for i := 0 to length(c.ticked) - 1 do if c.ticked[i] then i
+function tickedIndexes(this: Choices): List[Integer]
+    let out := for i := 0 to this.ticked.length() - 1 do if this.ticked[i] then i
     return out
 
 { ------------------------------------------------------------ answers off a terminal }
 
 { The option `line` names: its text, or its number from 1. }
 function pickOne(options: List[String], line: String): Result[Integer, String]
-    let t := trim(line)
-    for i := 0 to length(options) - 1 do
-        if options[i] = t or trim(options[i]) = t then
+    let t := line.trim()
+    for i := 0 to options.length() - 1 do
+        if options[i] = t or options[i].trim() = t then
             return Ok(i)
-    if parseInteger(t) is Ok(n) and n >= 1 and n <= length(options) then
+    if parseInteger(t) is Ok(n) and n >= 1 and n <= options.length() then
         return Ok(n - 1)
-    return Err("no option \"{t}\": give its text or its number, 1 to {length(options)}")
+    return Err("no option \"{t}\": give its text or its number, 1 to {options.length()}")
 
 { The options `line` names, separated by commas. An option with commas in its text
   is named by that text: the most parts that together are an option's text count as
   one. `none` names none, unless an option is called that. }
 function pickSeveral(options: List[String], line: String): Result[List[Integer], String]
-    if trim(line) = "" or (toLowerCase(trim(line)) = "none" and pickOne(options, line) is Err(_)) then
+    if line.trim() = "" or (line.trim().toLowerCase() = "none" and pickOne(options, line) is Err(_)) then
         return Ok([])
-    let parts := split(line, separator: ",")
+    let parts := line.split(separator: ",")
     var out: List[Integer] := []
     var i := 0
-    while i < length(parts) do
-        var stop := length(parts)
+    while i < parts.length() do
+        var stop := parts.length()
         var found: Option[Integer] := None
         while stop > i + 1 and found is None do
-            let t := trim(join(for k := i to stop - 1 do parts[k], separator: ","))
-            for o := 0 to length(options) - 1 do
-                if found is None and trim(options[o]) = t then
+            let t := (for k := i to stop - 1 do parts[k]).join(separator: ",").trim()
+            for o := 0 to options.length() - 1 do
+                if found is None and options[o].trim() = t then
                     found := Some(o)
             if found is None then
                 dec(var stop)
         let picked := if found is Some(o) then o else try pickOne(options, parts[i])
         if not (picked in out) then
-            add(var out, picked)
+            out.add(picked)
         i := stop
-    sort(var out)
+    out.sort()
     return Ok(out)
 
 { Why the option at `i` can't be picked. }
-function refusal(c: Choices, i: Integer, why: String): String
-    return "\"{trim(c.options[i])}\" can't be picked: {why}"
+function refusal(this: Choices, i: Integer, why: String): String
+    return "\"{this.options[i].trim()}\" can't be picked: {why}"
 
-{ The option of `c` that `line` names, refused if it is disabled. }
-function pickEnabled(c: Choices, line: String): Result[Integer, String]
-    let i := try pickOne(c.options, line)
-    if c.disabled.get(i) is Some(why) then
-        return Err(refusal(c, i, why))
+{ The option of `this` that `line` names, refused if it is disabled. }
+function pickEnabled(this: Choices, line: String): Result[Integer, String]
+    let i := try pickOne(this.options, line)
+    if this.disabled.get(i) is Some(why) then
+        return Err(this.refusal(i, why))
     return Ok(i)
 
-{ The options of `c` ticked after the answer `line`: an empty line keeps those ticked
+{ The options of `this` ticked after the answer `line`: an empty line keeps those ticked
   now, else the options it names are. A disabled option keeps its tick: naming one that
   isn't ticked is refused, and one that is stays ticked, named or not. }
-function pickTicked(c: Choices, line: String): Result[List[Integer], String]
-    if trim(line) = "" then
-        return Ok(tickedIndexes(c))
-    var out := try pickSeveral(c.options, line)
+function pickTicked(this: Choices, line: String): Result[List[Integer], String]
+    if line.trim() = "" then
+        return Ok(this.tickedIndexes())
+    var out := try pickSeveral(this.options, line)
     for i in out do
-        if c.disabled.get(i) is Some(why) and not c.ticked[i] then
-            return Err(refusal(c, i, why))
-    for i in tickedIndexes(c) do
-        if not enabled(c, i) and not (i in out) then
-            add(var out, i)
-    sort(var out)
+        if this.disabled.get(i) is Some(why) and not this.ticked[i] then
+            return Err(this.refusal(i, why))
+    for i in this.tickedIndexes() do
+        if not this.enabled(i) and not (i in out) then
+            out.add(i)
+    out.sort()
     return Ok(out)
 
 { The yes or no that `line` says; an empty line is `default` if there is one. }
 function yesNo(line: String, default: Option[Boolean]): Result[Boolean, String]
-    let t := toLowerCase(trim(line))
+    let t := line.trim().toLowerCase()
     if t = "y" or t = "yes" then
         return Ok(true)
     if t = "n" or t = "no" then
@@ -373,31 +373,31 @@ function head(question: String): List[Span]
         span(" "),
     ]
 
-function plainWidth(spans: List[Span]): Integer
+function plainWidth(this: List[Span]): Integer
     var w := 0
-    for s in spans do
-        w := w + displayWidth(s.text)
+    for s in this do
+        w := w + s.text.displayWidth()
     return w
 
-{ What answered or given up `p` leaves on the screen: the question and the answer. }
-function finalFrame(p: ref Prompt): Frame
-    var line := head(p.question)
+{ What answered or given up `this` leaves on the screen: the question and the answer. }
+function finalFrame(this: ref Prompt): Frame
+    var line := head(this.question)
     let look := style().foreground(BasicColor.Cyan)
-    case p.kind of
+    case this.kind of
         Line:
-            if p.text is Some(t) then
-                add(var line, span(t, look))
+            if this.text is Some(t) then
+                line.add(span(t, look))
         Secret:
             pass
         One:
-            if p.picked is Some(xs) and length(xs) = 1 then
-                add(var line, span(p.list.options[xs[0]], look))
+            if this.picked is Some(xs) and xs.length() = 1 then
+                line.add(span(this.list.options[xs[0]], look))
         Several:
-            if p.picked is Some(xs) then
-                add(var line, span(join(for i in xs do p.list.options[i], separator: ", "), look))
+            if this.picked is Some(xs) then
+                line.add(span((for i in xs do this.list.options[i]).join(separator: ", "), look))
         YesNo:
-            if p.yes is Some(y) then
-                add(var line, span(if y then "Yes" else "No", look))
+            if this.yes is Some(y) then
+                line.add(span(if y then "Yes" else "No", look))
     return Frame(lines: [line], row: 0, column: 0, cursorShown: false)
 
 { The hint after a yes-or-no question. }
@@ -406,45 +406,45 @@ function yesNoHint(default: Option[Boolean]): String
         Some(d): if d then "(Y/n)" else "(y/N)"
         None: "(y/n)"
 
-{ What `p` shows while it asks, in a terminal of size `screen`. }
-function frame(p: ref Prompt, screen: Size): Frame
-    if p.done then
-        return finalFrame(p)
+{ What `this` shows while it asks, in a terminal of size `screen`. }
+function frame(this: ref Prompt, screen: Size): Frame
+    if this.done then
+        return this.finalFrame()
     let width := max(screen.columns - 1, 1)
-    var first := head(p.question)
-    let at := plainWidth(first)
+    var first := head(this.question)
+    let at := first.plainWidth()
     let dim := style().dim()
     var f := Frame(lines: [], row: 0, column: at, cursorShown: true)
-    case p.kind of
+    case this.kind of
         Line, Secret:
-            if p.kind = Kind.Line then
-                if p.line.text = "" and p.default <> "" then
-                    add(var first, span(p.default, dim))
+            if this.kind = Kind.Line then
+                if this.line.text = "" and this.default <> "" then
+                    first.add(span(this.default, dim))
                 else
-                    let v := lineView(p.line, width: width - at)
-                    add(var first, span(v.text))
+                    let v := this.line.lineView(width: width - at)
+                    first.add(span(v.text))
                     f.column := at + v.column
-            add(var f.lines, first)
-            if p.problem <> "" then
-                add(var f.lines, [span(p.problem, style().foreground(BasicColor.Red))])
+            f.lines.add(first)
+            if this.problem <> "" then
+                f.lines.add([span(this.problem, style().foreground(BasicColor.Red))])
         YesNo:
-            add(var first, span(yesNoHint(p.yesNoDefault), dim))
-            add(var first, span(" "))
-            f.column := plainWidth(first)
-            add(var f.lines, first)
+            first.add(span(yesNoHint(this.yesNoDefault), dim))
+            first.add(span(" "))
+            f.column := first.plainWidth()
+            f.lines.add(first)
         One, Several:
             f.cursorShown := false
             f.column := 0
-            if p.list.filter <> "" then
-                add(var first, span(p.list.filter))
-            else if p.kind = Kind.One then
-                add(var first, span("(arrows and Enter; type to filter)", dim))
+            if this.list.filter <> "" then
+                first.add(span(this.list.filter))
+            else if this.kind = Kind.One then
+                first.add(span("(arrows and Enter; type to filter)", dim))
             else
-                add(var first, span("(Space ticks, Enter ends; type to filter)", dim))
-            add(var f.lines, first)
-            let c := p.list
-            let height := listHeight(screen)
-            let shown := length(c.shown)
+                first.add(span("(Space ticks, Enter ends; type to filter)", dim))
+            f.lines.add(first)
+            let c := this.list
+            let height := screen.listHeight()
+            let shown := c.shown.length()
             for k := c.top to min(c.top + height, shown) - 1 do
                 let i := c.shown[k]
                 let current := k = c.current
@@ -453,39 +453,39 @@ function frame(p: ref Prompt, screen: Size): Frame
                 if why is Some(_) then
                     look := look.dim()
                 var line := [span(if current then "> " else "  ", look)]
-                if p.kind = Kind.Several then
-                    add(var line, span(if c.ticked[i] then "[x] " else "[ ] ", look))
-                add(var line, span(c.options[i], look))
+                if this.kind = Kind.Several then
+                    line.add(span(if c.ticked[i] then "[x] " else "[ ] ", look))
+                line.add(span(c.options[i], look))
                 if why is Some(w) then
-                    add(var line, span(" ({w})", dim))
-                add(var f.lines, line)
+                    line.add(span(" ({w})", dim))
+                f.lines.add(line)
             if shown = 0 then
-                add(var f.lines, [span("  nothing matches", dim)])
+                f.lines.add([span("  nothing matches", dim)])
             else if shown > height then
                 let last := min(c.top + height, shown)
-                add(var f.lines, [span("  {c.top + 1}-{last} of {shown}", dim)])
+                f.lines.add([span("  {c.top + 1}-{last} of {shown}", dim)])
     f.column := min(f.column, width)
     return f
 
 { How many options a list shows at once: the screen less the question and the line
   that says where in the list it is. }
-function listHeight(screen: Size): Integer
-    return max(screen.rows - 2, 1)
+function listHeight(this: Size): Integer
+    return max(this.rows - 2, 1)
 
-{ The spans of `line` that fit in `width` columns, the last one cut, in their looks;
+{ The spans of `this` that fit in `width` columns, the last one cut, in their looks;
   plain unless `colored`. }
-function rendered(line: List[Span], width: Integer, colored: Boolean): String
+function rendered(this: List[Span], width: Integer, colored: Boolean): String
     var parts: List[String] := []
-    for s in line do
-        let t := fit(s.text, max(width, 0))
-        width := width - displayWidth(t)
+    for s in this do
+        let t := s.text.fit(max(width, 0))
+        width := width - t.displayWidth()
         if t <> "" then
-            add(var parts, if colored then applyStyle(t, s.look, stream: Stream.Error) else t)
-    return join(parts)
+            parts.add(if colored then t.applyStyle(s.look, stream: Stream.Error) else t)
+    return parts.join()
 
-{ The text of `f`'s lines without looks, for the tests. }
-function plain(f: Frame, width: Integer): List[String]
-    return for line in f.lines do rendered(line, width, colored: false)
+{ The text of `this`'s lines without looks, for the tests. }
+function plain(this: Frame, width: Integer): List[String]
+    return for line in this.lines do line.rendered(width, colored: false)
 
 { ------------------------------------------------------------------ the terminal }
 
@@ -494,249 +494,249 @@ function screenSize(): Size
     return size(Stream.Error).getOr(DefaultSize)
 
 { Draws `f` over the frame drawn before. }
-procedure draw(p: ref Prompt, f: Frame, screen: Size)
+procedure draw(this: ref Prompt, f: Frame, screen: Size)
     let width := max(screen.columns - 1, 1)
     var out := [hideCursor()]
-    if p.drawnRow > 0 then
-        add(var out, cursorUp(p.drawnRow))
-    add(var out, "\r")
-    add(var out, ClearBelow)
-    for i := 0 to length(f.lines) - 1 do
+    if this.drawnRow > 0 then
+        out.add(cursorUp(this.drawnRow))
+    out.add("\r")
+    out.add(ClearBelow)
+    for i := 0 to f.lines.length() - 1 do
         if i > 0 then
-            add(var out, "\n")
-        add(var out, rendered(f.lines[i], width, colored: true))
-    let last := length(f.lines) - 1
+            out.add("\n")
+        out.add(f.lines[i].rendered(width, colored: true))
+    let last := f.lines.length() - 1
     if last > f.row then
-        add(var out, cursorUp(last - f.row))
-    add(var out, "\r")
+        out.add(cursorUp(last - f.row))
+    out.add("\r")
     if f.column > 0 then
-        add(var out, cursorRight(f.column))
+        out.add(cursorRight(f.column))
     if f.cursorShown then
-        add(var out, showCursor())
-    writeError(join(out))
-    p.drawnRow := f.row
+        out.add(showCursor())
+    writeError(out.join())
+    this.drawnRow := f.row
 
-procedure redraw(p: ref Prompt)
+procedure redraw(this: ref Prompt)
     let screen := screenSize()
-    if p.kind = Kind.One or p.kind = Kind.Several then
-        p.list := scrolled(p.list, listHeight(screen))
-    draw(p, frame(p, screen), screen)
+    if this.kind = Kind.One or this.kind = Kind.Several then
+        this.list := this.list.scrolled(screen.listHeight())
+    this.draw(this.frame(screen), screen)
 
 { Ends asking: draws the answer, leaves raw mode and shows the cursor, or, off a
   terminal, says the answer after the question. }
-procedure finish(p: ref Prompt)
-    p.done := true
-    if p.raw is Some(r) then
-        draw(p, finalFrame(p), screenSize())
+procedure finish(this: ref Prompt)
+    this.done := true
+    if this.raw is Some(r) then
+        this.draw(this.finalFrame(), screenSize())
         writeError("\n{showCursor()}")
-        _ := leaveRawMode(r)
-        p.raw := None
+        _ := r.leaveRawMode()
+        this.raw := None
     else
         writeError("\n")
 
-procedure giveUp(p: ref Prompt)
-    p.text := None
-    p.picked := None
-    p.yes := None
-    finish(p)
+procedure giveUp(this: ref Prompt)
+    this.text := None
+    this.picked := None
+    this.yes := None
+    this.finish()
 
-{ Takes `answer` for a line if `p`'s check does, else keeps the reason. }
-procedure offer(p: ref Prompt, answer: String)
-    case p.check(answer) of
+{ Takes `answer` for a line if `this`'s check does, else keeps the reason. }
+procedure offer(this: ref Prompt, answer: String)
+    case this.check(answer) of
         Ok(_):
-            p.text := Some(answer)
-            p.problem := ""
-            finish(p)
+            this.text := Some(answer)
+            this.problem := ""
+            this.finish()
         Err(e):
-            p.problem := e
+            this.problem := e
 
-{ Whether `k` brings a line's default into it to edit. }
-function fillsIn(k: Key): Boolean
-    case k of
+{ Whether `this` brings a line's default into it to edit. }
+function fillsIn(this: Key): Boolean
+    case this of
         Tab, ArrowRight, End: return true
         Control(letter): return letter = 'f' or letter = 'e'
         else: return false
 
 { What key `k` does to a line being asked. }
-procedure lineKey(p: ref Prompt, k: Key)
-    let empty := p.line.text = ""
+procedure lineKey(this: ref Prompt, k: Key)
+    let empty := this.line.text = ""
     case k of
         Enter:
-            offer(p, if empty then p.default else p.line.text)
+            this.offer(if empty then this.default else this.line.text)
             return
         Escape:
-            giveUp(p)
+            this.giveUp()
             return
         Control(letter):
             if letter = 'c' or (letter = 'd' and empty) then
-                giveUp(p)
+                this.giveUp()
                 return
         else:
             pass
-    if empty and p.kind = Kind.Line and p.default <> "" and fillsIn(k) then
-        p.line := lineEdit(p.default)
-        p.problem := ""
+    if empty and this.kind = Kind.Line and this.default <> "" and k.fillsIn() then
+        this.line := lineEdit(this.default)
+        this.problem := ""
     else
-        let e := edited(p.line, k)
-        if e <> p.line then
-            p.line := e
-            p.problem := ""
+        let e := this.line.edited(k)
+        if e <> this.line then
+            this.line := e
+            this.problem := ""
 
 { What key `k` does to a list being asked. }
-procedure listKey(p: ref Prompt, k: Key)
-    let height := listHeight(screenSize())
-    let several := p.kind = Kind.Several
+procedure listKey(this: ref Prompt, k: Key)
+    let height := screenSize().listHeight()
+    let several := this.kind = Kind.Several
     case k of
         Enter:
             if several then
-                p.picked := Some(tickedIndexes(p.list))
-                finish(p)
-            else if length(p.list.shown) > 0 and enabled(p.list, p.list.shown[p.list.current]) then
-                p.picked := Some([p.list.shown[p.list.current]])
-                finish(p)
+                this.picked := Some(this.list.tickedIndexes())
+                this.finish()
+            else if this.list.shown.length() > 0 and this.list.enabled(this.list.shown[this.list.current]) then
+                this.picked := Some([this.list.shown[this.list.current]])
+                this.finish()
         Escape:
-            if p.list.filter <> "" then
-                p.list := filtered(p.list, "")
+            if this.list.filter <> "" then
+                this.list := this.list.filtered("")
             else
-                giveUp(p)
-        ArrowUp: p.list := moved(p.list, by: -1, round: true)
-        ArrowDown: p.list := moved(p.list, by: 1, round: true)
-        PageUp: p.list := moved(p.list, by: -height, round: false)
-        PageDown: p.list := moved(p.list, by: height, round: false)
-        Home: p.list := moved(p.list, by: -length(p.list.shown), round: false)
-        End: p.list := moved(p.list, by: length(p.list.shown), round: false)
+                this.giveUp()
+        ArrowUp: this.list := this.list.moved(by: -1, round: true)
+        ArrowDown: this.list := this.list.moved(by: 1, round: true)
+        PageUp: this.list := this.list.moved(by: -height, round: false)
+        PageDown: this.list := this.list.moved(by: height, round: false)
+        Home: this.list := this.list.moved(by: -this.list.shown.length(), round: false)
+        End: this.list := this.list.moved(by: this.list.shown.length(), round: false)
         Tab:
             if several then
-                p.list := moved(toggled(p.list), by: 1, round: false)
+                this.list := this.list.toggled().moved(by: 1, round: false)
         Backspace:
-            let gs := toGraphemes(p.list.filter)
-            if length(gs) > 0 then
-                p.list := filtered(p.list, joined(gs, 0, length(gs) - 1))
+            let gs := this.list.filter.toGraphemes()
+            if gs.length() > 0 then
+                this.list := this.list.filtered(joined(gs, 0, gs.length() - 1))
         Character(c):
             if several and c = ' ' then
-                p.list := toggled(p.list)
+                this.list := this.list.toggled()
             else
-                p.list := filtered(p.list, "{p.list.filter}{c}")
+                this.list := this.list.filtered("{this.list.filter}{c}")
         Control(letter):
             case letter of
-                'c', 'd': giveUp(p)
-                'p': listKey(p, ArrowUp)
-                'n': listKey(p, ArrowDown)
-                'u': p.list := filtered(p.list, "")
+                'c', 'd': this.giveUp()
+                'p': this.listKey(ArrowUp)
+                'n': this.listKey(ArrowDown)
+                'u': this.list := this.list.filtered("")
                 'a':
                     if several then
-                        p.list := toggledAll(p.list)
+                        this.list := this.list.toggledAll()
                 else: pass
         else:
             pass
 
 { What key `k` does to a yes-or-no question. }
-procedure yesNoKey(p: ref Prompt, k: Key)
+procedure yesNoKey(this: ref Prompt, k: Key)
     case k of
         Character(c):
-            case toLowerCase(c) of
+            case c.toLowerCase() of
                 'y':
-                    p.yes := Some(true)
-                    finish(p)
+                    this.yes := Some(true)
+                    this.finish()
                 'n':
-                    p.yes := Some(false)
-                    finish(p)
+                    this.yes := Some(false)
+                    this.finish()
                 else: pass
         Enter:
-            if p.yesNoDefault is Some(_) then
-                p.yes := p.yesNoDefault
-                finish(p)
-        Escape: giveUp(p)
+            if this.yesNoDefault is Some(_) then
+                this.yes := this.yesNoDefault
+                this.finish()
+        Escape: this.giveUp()
         Control(letter):
             if letter = 'c' or letter = 'd' then
-                giveUp(p)
+                this.giveUp()
         else:
             pass
 
-procedure key(p: ref Prompt, k: Key)
-    case p.kind of
-        Line, Secret: lineKey(p, k)
-        One, Several: listKey(p, k)
-        YesNo: yesNoKey(p, k)
+procedure key(this: ref Prompt, k: Key)
+    case this.kind of
+        Line, Secret: this.lineKey(k)
+        One, Several: this.listKey(k)
+        YesNo: this.yesNoKey(k)
 
 { ----------------------------------------------------------- off a terminal }
 
-{ Asks `p`'s question on standard error, for an answer on a line. }
-procedure askLine(p: ref Prompt)
-    if p.problem <> "" then
-        writeError("{p.problem}\n")
-    case p.kind of
+{ Asks `this`'s question on standard error, for an answer on a line. }
+procedure askLine(this: ref Prompt)
+    if this.problem <> "" then
+        writeError("{this.problem}\n")
+    case this.kind of
         Line:
-            if p.default <> "" then
-                writeError("? {p.question} [{p.default}] ")
+            if this.default <> "" then
+                writeError("? {this.question} [{this.default}] ")
             else
-                writeError("? {p.question} ")
+                writeError("? {this.question} ")
         Secret:
-            writeError("? {p.question} ")
+            writeError("? {this.question} ")
         One, Several:
-            let c := p.list
-            if p.problem = "" then
-                for i := 0 to length(c.options) - 1 do
+            let c := this.list
+            if this.problem = "" then
+                for i := 0 to c.options.length() - 1 do
                     let why := if c.disabled.get(i) is Some(w) then " ({w})" else ""
                     writeError("  {i + 1}) {c.options[i]}{why}\n")
-            let start := tickedIndexes(c)
-            if p.kind = Kind.Several and length(start) > 0 then
-                writeError("? {p.question} [{join(for i in start do c.options[i], separator: ", ")}] ")
+            let start := c.tickedIndexes()
+            if this.kind = Kind.Several and start.length() > 0 then
+                writeError("? {this.question} [{(for i in start do c.options[i]).join(separator: ", ")}] ")
             else
-                writeError("? {p.question} ")
+                writeError("? {this.question} ")
         YesNo:
-            writeError("? {p.question} {yesNoHint(p.yesNoDefault)} ")
+            writeError("? {this.question} {yesNoHint(this.yesNoDefault)} ")
 
 { Takes the answer on `line` off a terminal, or asks again. }
-procedure answerLine(p: ref Prompt, line: String)
-    if endsWith(line, suffix: "\r") then
-        line := slice(line, 0, byteLength(line) - 1)
-    if p.kind <> Kind.Secret then
+procedure answerLine(this: ref Prompt, line: String)
+    if line.endsWith(suffix: "\r") then
+        line := line.slice(0, line.byteLength() - 1)
+    if this.kind <> Kind.Secret then
         writeError(line)
-    case p.kind of
+    case this.kind of
         Line, Secret:
-            offer(p, if line = "" then p.default else line)
-            if p.done then
+            this.offer(if line = "" then this.default else line)
+            if this.done then
                 return
             writeError("\n")
         One:
-            case pickEnabled(p.list, line) of
+            case this.list.pickEnabled(line) of
                 Ok(i):
-                    p.picked := Some([i])
-                    p.problem := ""
-                    finish(p)
+                    this.picked := Some([i])
+                    this.problem := ""
+                    this.finish()
                     return
                 Err(e):
-                    p.problem := e
+                    this.problem := e
                     writeError("\n")
         Several:
-            case pickTicked(p.list, line) of
+            case this.list.pickTicked(line) of
                 Ok(xs):
-                    p.picked := Some(xs)
-                    p.problem := ""
-                    finish(p)
+                    this.picked := Some(xs)
+                    this.problem := ""
+                    this.finish()
                     return
                 Err(e):
-                    p.problem := e
+                    this.problem := e
                     writeError("\n")
         YesNo:
-            case yesNo(line, default: p.yesNoDefault) of
+            case yesNo(line, default: this.yesNoDefault) of
                 Ok(y):
-                    p.yes := Some(y)
-                    p.problem := ""
-                    finish(p)
+                    this.yes := Some(y)
+                    this.problem := ""
+                    this.finish()
                     return
                 Err(e):
-                    p.problem := e
+                    this.problem := e
                     writeError("\n")
-    askLine(p)
+    this.askLine()
 
 { --------------------------------------------------------------- the questions }
 
-unsafe procedure destroy(var p: Prompt)
-    if not p.done and p.raw is Some(r) then
+unsafe procedure destroy(var this: Prompt)
+    if not this.done and this.raw is Some(r) then
         writeError("\n{showCursor()}")
-        _ := leaveRawMode(r)
+        _ := r.leaveRawMode()
 
 { A question of kind `kind`, asked: drawn on the terminal, or written for a line. }
 function started(
@@ -765,11 +765,11 @@ function started(
         picked: None,
         yes: None,
     ))
-    if isTerminal(Stream.Input) and isTerminal(Stream.Error) and enterRawMode() is Ok(r) then
+    if Stream.Input.isTerminal() and Stream.Error.isTerminal() and enterRawMode() is Ok(r) then
         p.raw := Some(r)
-        redraw(p)
+        p.redraw()
     else
-        askLine(p)
+        p.askLine()
     return p
 
 { Asks for a line of text; an empty one is `default`, and `check` may refuse it. See
@@ -784,16 +784,16 @@ export function askingSecret(question: String, check: Check := anything): ref Pr
 { Whether every index in `indexes` and every key of `disabled` is an index in `options`. }
 function indexesIn(options: List[String], indexes: List[Integer], disabled: Map[Integer, String]): Boolean
     for i in indexes do
-        if i < 0 or i >= length(options) then
+        if i < 0 or i >= options.length() then
             return false
     for i, _ in disabled do
-        if i < 0 or i >= length(options) then
+        if i < 0 or i >= options.length() then
             return false
     return true
 
 { Asks for one of `options`, not one of those in `disabled`. See `choose`. }
 export function choosing(question: String, options: List[String], disabled: Map[Integer, String] := [:]): ref Prompt
-    assert indexesIn(options, indexes: [], disabled: disabled), "a disabled index is no option: there are {length(options)}"
+    assert indexesIn(options, indexes: [], disabled: disabled), "a disabled index is no option: there are {options.length()}"
     return started(
         Kind.One,
         question,
@@ -812,7 +812,7 @@ export function choosingSeveral(
     ticked: List[Integer] := [],
     disabled: Map[Integer, String] := [:],
 ): ref Prompt
-    assert indexesIn(options, indexes: ticked, disabled: disabled), "a ticked or disabled index is no option: there are {length(options)}"
+    assert indexesIn(options, indexes: ticked, disabled: disabled), "a ticked or disabled index is no option: there are {options.length()}"
     return started(
         Kind.Several,
         question,
@@ -829,90 +829,90 @@ export function confirming(question: String, default: Option[Boolean] := None): 
     return started(Kind.YesNo, question, default: "", yesNoDefault: default, check: anything, options: [])
 
 { Ready when `step` has something to take: keys typed, a line, or the end of the
-  input. Nothing once `p` is finished. }
-export function source(p: ref Prompt): Source
-    if p.done then
+  input. Nothing once `this` is finished. }
+export function source(this: ref Prompt): Source
+    if this.done then
         return nothing()
-    if p.raw is Some(r) then
-        return source(r)
+    if this.raw is Some(r) then
+        return r.source()
     return readable([0])
 
-{ Takes what came for `p` without waiting (off a terminal: the next line, which it
+{ Takes what came for `this` without waiting (off a terminal: the next line, which it
   waits for the end of), and redraws it. }
-export unsafe procedure step(p: ref Prompt)
-    if p.done then
+export unsafe procedure step(this: ref Prompt)
+    if this.done then
         return
-    if p.raw is Some(r) then
-        while not p.done do
-            case readKey(r, timeout: Some(0)) of
+    if this.raw is Some(r) then
+        while not this.done do
+            case r.readKey(timeout: Some(0)) of
                 Ok(k):
                     if k is Some(x) then
-                        key(p, x)
+                        this.key(x)
                     else
                         break
                 Err(_):
-                    giveUp(p)  { the input ended }
-        if not p.done then
-            redraw(p)
+                    this.giveUp()  { the input ended }
+        if not this.done then
+            this.redraw()
     else if readln() is Ok(o) and o is Some(line) then
-        answerLine(p, line)
+        this.answerLine(line)
     else
-        giveUp(p)
+        this.giveUp()
 
-{ Whether `p` was answered or given up. }
-export function finished(p: ref Prompt): Boolean
-    return p.done
+{ Whether `this` was answered or given up. }
+export function finished(this: ref Prompt): Boolean
+    return this.done
 
-{ The line `p` (from `asking` or `askingSecret`) was answered with; `None` if it was
+{ The line `this` (from `asking` or `askingSecret`) was answered with; `None` if it was
   given up or isn't finished. }
-export function answer(p: ref Prompt): Option[String]
-    requires p.kind = Kind.Line or p.kind = Kind.Secret
-    return p.text
+export function answer(this: ref Prompt): Option[String]
+    requires this.kind = Kind.Line or this.kind = Kind.Secret
+    return this.text
 
-{ The index in its options of the one `p` (from `choosing`) was answered with. }
-export function choice(p: ref Prompt): Option[Integer]
-    requires p.kind = Kind.One
-    if p.picked is Some(xs) and length(xs) = 1 then
+{ The index in its options of the one `this` (from `choosing`) was answered with. }
+export function choice(this: ref Prompt): Option[Integer]
+    requires this.kind = Kind.One
+    if this.picked is Some(xs) and xs.length() = 1 then
         return Some(xs[0])
     return None
 
-{ The indexes in its options of those `p` (from `choosingSeveral`) was answered with,
+{ The indexes in its options of those `this` (from `choosingSeveral`) was answered with,
   in order. }
-export function choices(p: ref Prompt): Option[List[Integer]]
-    requires p.kind = Kind.Several
-    return p.picked
+export function choices(this: ref Prompt): Option[List[Integer]]
+    requires this.kind = Kind.Several
+    return this.picked
 
-{ The yes (true) or no that `p` (from `confirming`) was answered with. }
-export function confirmed(p: ref Prompt): Option[Boolean]
-    requires p.kind = Kind.YesNo
-    return p.yes
+{ The yes (true) or no that `this` (from `confirming`) was answered with. }
+export function confirmed(this: ref Prompt): Option[Boolean]
+    requires this.kind = Kind.YesNo
+    return this.yes
 
-{ Waits until `p` is finished. }
-procedure await(p: ref Prompt)
-    while not p.done do
-        _ := wait([source(p)])
-        step(p)
+{ Waits until `this` is finished. }
+procedure await(this: ref Prompt)
+    while not this.done do
+        _ := wait([this.source()])
+        this.step()
 
 { A line of text, edited on a terminal; an empty one is `default` if that isn't "".
   `check` may refuse an answer, saying why: the question is asked again. `None` if the
   user gives up. }
 export function ask(question: String, default: String := "", check: Check := anything): Option[String]
     let p := asking(question, default: default, check: check)
-    await(p)
-    return answer(p)
+    p.await()
+    return p.answer()
 
 { A line of text that isn't shown as it is typed, such as a password. }
 export function askSecret(question: String, check: Check := anything): Option[String]
     let p := askingSecret(question, check: check)
-    await(p)
-    return answer(p)
+    p.await()
+    return p.answer()
 
 { The index of the one of `options` chosen. An option whose index is a key of
   `disabled` shows dimmed with the reason it maps to, and can't be chosen. }
 export function choose(question: String, options: List[String], disabled: Map[Integer, String] := [:]): Option[Integer]
     let p := choosing(question, options: options, disabled: disabled)
-    await(p)
-    return choice(p)
+    p.await()
+    return p.choice()
 
 { The indexes of those of `options` ticked, in order; possibly none. Those at `ticked`
   are ticked at the start: off a terminal an empty line keeps them, and `none` unticks
@@ -925,21 +925,21 @@ export function chooseSeveral(
     disabled: Map[Integer, String] := [:],
 ): Option[List[Integer]]
     let p := choosingSeveral(question, options: options, ticked: ticked, disabled: disabled)
-    await(p)
-    return choices(p)
+    p.await()
+    return p.choices()
 
 { Yes (true) or no; Enter alone is `default` if there is one. }
 export function confirm(question: String, default: Option[Boolean] := None): Option[Boolean]
     let p := confirming(question, default: default)
-    await(p)
-    return confirmed(p)
+    p.await()
+    return p.confirmed()
 
 { ------------------------------------------------------------------------- tests }
 
 { The line after typing `keys` into `start`. }
 function typed(keys: List[Key], start: LineEdit := lineEdit("")): LineEdit
     for k in keys do
-        start := edited(start, k)
+        start := start.edited(k)
     return start
 
 { The keys of the characters of `s`. }
@@ -995,71 +995,71 @@ test "typing and moving over a line"
 
 test "deleting to the ends and the word before"
     let e := typed([ArrowLeft, ArrowLeft], start: lineEdit("one two"))
-    assert edited(e, Control('k')) = LineEdit(text: "one t", cursor: 5)
-    assert edited(e, Control('u')) = LineEdit(text: "wo", cursor: 0)
-    assert edited(e, Control('w')) = LineEdit(text: "one wo", cursor: 4)
-    assert edited(lineEdit("one two  "), Control('w')) = LineEdit(text: "one ", cursor: 4)
-    assert edited(lineEdit("word"), Control('w')) = lineEdit("")
+    assert e.edited(Control('k')) = LineEdit(text: "one t", cursor: 5)
+    assert e.edited(Control('u')) = LineEdit(text: "wo", cursor: 0)
+    assert e.edited(Control('w')) = LineEdit(text: "one wo", cursor: 4)
+    assert lineEdit("one two  ").edited(Control('w')) = LineEdit(text: "one ", cursor: 4)
+    assert lineEdit("word").edited(Control('w')) = lineEdit("")
 
 test "the cursor moves over grapheme clusters"
     { `e` and a combining acute accent, a flag, and a wide character. }
     let e := lineEdit("e\u{301}🇳🇱日")
     assert e.cursor = 3
-    assert edited(e, Backspace) = LineEdit(text: "e\u{301}🇳🇱", cursor: 2)
+    assert e.edited(Backspace) = LineEdit(text: "e\u{301}🇳🇱", cursor: 2)
     assert typed([ArrowLeft, Backspace], start: e) = LineEdit(text: "e\u{301}日", cursor: 1)
     assert typed([Home, Delete], start: e) = LineEdit(text: "🇳🇱日", cursor: 0)
     { A combining mark typed joins the cluster before it. }
     assert typed([Character('a'), Character('\u{308}'), Character('b')]) = LineEdit(text: "a\u{308}b", cursor: 2)
 
 test "a long line shows the part around the cursor"
-    assert lineView(lineEdit("abc"), width: 10) = LineView(text: "abc", column: 3)
+    assert lineEdit("abc").lineView(width: 10) = LineView(text: "abc", column: 3)
     let long := lineEdit("abcdefghij")
-    assert lineView(long, width: 5) = LineView(text: "ghij", column: 4)
-    assert lineView(typed([Home], start: long), width: 5) = LineView(text: "abcde", column: 0)
-    assert lineView(typed([Home, ArrowRight, ArrowRight], start: long), width: 5) = LineView(text: "abcde", column: 2)
+    assert long.lineView(width: 5) = LineView(text: "ghij", column: 4)
+    assert typed([Home], start: long).lineView(width: 5) = LineView(text: "abcde", column: 0)
+    assert typed([Home, ArrowRight, ArrowRight], start: long).lineView(width: 5) = LineView(text: "abcde", column: 2)
     let fifth := typed([Home, ArrowRight, ArrowRight, ArrowRight, ArrowRight, ArrowRight], start: long)
-    assert lineView(fifth, width: 5) = LineView(text: "bcdef", column: 4)
+    assert fifth.lineView(width: 5) = LineView(text: "bcdef", column: 4)
     { Wide characters count two columns. }
-    assert lineView(lineEdit("日本語"), width: 10) = LineView(text: "日本語", column: 6)
-    assert lineView(lineEdit("日本語"), width: 4) = LineView(text: "語", column: 2)
+    assert lineEdit("日本語").lineView(width: 10) = LineView(text: "日本語", column: 6)
+    assert lineEdit("日本語").lineView(width: 4) = LineView(text: "語", column: 2)
 
 test "filtering, moving and scrolling a list"
     var c := choiceList(["Apple", "banana", "Cherry", "grape"])
     assert c.shown = [0, 1, 2, 3] and c.current = 0
-    c := filtered(c, "AP")
+    c := c.filtered("AP")
     assert c.shown = [0, 3]
-    c := moved(c, by: 1, round: true)
+    c := c.moved(by: 1, round: true)
     assert c.shown[c.current] = 3
-    c := moved(c, by: 1, round: true)
+    c := c.moved(by: 1, round: true)
     assert c.current = 0
-    c := moved(c, by: -1, round: true)
+    c := c.moved(by: -1, round: true)
     assert c.current = 1
-    c := moved(c, by: 10, round: false)
+    c := c.moved(by: 10, round: false)
     assert c.current = 1
-    assert filtered(c, "x").shown = [] and moved(filtered(c, "x"), by: 1, round: true).current = 0
+    assert c.filtered("x").shown = [] and c.filtered("x").moved(by: 1, round: true).current = 0
     var long := choiceList(numbers(20))
-    long := scrolled(moved(long, by: 7, round: false), height: 5)
+    long := long.moved(by: 7, round: false).scrolled(height: 5)
     assert long.top = 3 and long.current = 7
-    long := scrolled(moved(long, by: -6, round: false), height: 5)
+    long := long.moved(by: -6, round: false).scrolled(height: 5)
     assert long.top = 1
-    long := scrolled(moved(long, by: -1, round: true), height: 5)
+    long := long.moved(by: -1, round: true).scrolled(height: 5)
     assert long.top = 0 and long.current = 0
-    long := scrolled(moved(long, by: -1, round: true), height: 5)
+    long := long.moved(by: -1, round: true).scrolled(height: 5)
     assert long.current = 19 and long.top = 15
     { A screen grown taller shows more above. }
-    assert scrolled(long, height: 30).top = 0
+    assert long.scrolled(height: 30).top = 0
 
 test "ticking options"
     var c := choiceList(["a", "b", "c", "ab"])
-    c := toggled(c)
-    assert tickedIndexes(c) = [0]
-    c := filtered(c, "b")
-    c := toggledAll(c)
-    assert tickedIndexes(c) = [0, 1, 3]
-    c := toggledAll(c)
-    assert tickedIndexes(c) = [0]
-    c := toggled(filtered(c, "zz"))
-    assert tickedIndexes(c) = [0]
+    c := c.toggled()
+    assert c.tickedIndexes() = [0]
+    c := c.filtered("b")
+    c := c.toggledAll()
+    assert c.tickedIndexes() = [0, 1, 3]
+    c := c.toggledAll()
+    assert c.tickedIndexes() = [0]
+    c := c.filtered("zz").toggled()
+    assert c.tickedIndexes() = [0]
 
 test "answers on a line"
     let fruit := ["apple", "pear", "fig, dried"]
@@ -1085,61 +1085,61 @@ test "a line's frame"
     let screen := Size(columns: 20, rows: 10)
     let p := unasked(Kind.Line)
     p.default := "Bob"
-    var f := frame(p, screen)
-    assert plain(f, width: 19) = ["? Q Bob"] and f.column = 4 and f.row = 0 and f.cursorShown
+    var f := p.frame(screen)
+    assert f.plain(width: 19) = ["? Q Bob"] and f.column = 4 and f.row = 0 and f.cursorShown
     { Right brings the default in to edit. }
-    lineKey(p, ArrowRight)
-    lineKey(p, Character('!'))
-    f := frame(p, screen)
-    assert plain(f, width: 19) = ["? Q Bob!"] and f.column = 8
-    lineKey(p, Control('u'))
+    p.lineKey(ArrowRight)
+    p.lineKey(Character('!'))
+    f := p.frame(screen)
+    assert f.plain(width: 19) = ["? Q Bob!"] and f.column = 8
+    p.lineKey(Control('u'))
     for k in keysOf("a long name that won't fit") do
-        lineKey(p, k)
-    f := frame(p, screen)
-    assert plain(f, width: 19) = ["? Q that won't fit"] and f.column = 18
+        p.lineKey(k)
+    f := p.frame(screen)
+    assert f.plain(width: 19) = ["? Q that won't fit"] and f.column = 18
     let secret := unasked(Kind.Secret)
     for k in keysOf("hunter2") do
-        lineKey(secret, k)
-    f := frame(secret, screen)
-    assert plain(f, width: 19) = ["? Q "] and f.column = 4 and secret.line.text = "hunter2"
+        secret.lineKey(k)
+    f := secret.frame(screen)
+    assert f.plain(width: 19) = ["? Q "] and f.column = 4 and secret.line.text = "hunter2"
 
 test "a check refuses an answer, which is kept to edit"
     let p := unasked(Kind.Line)
     p.check := evenOnly
-    lineKey(p, Character('7'))
-    lineKey(p, Enter)
-    assert not finished(p) and p.problem = "give an even number"
-    assert plain(frame(p, Size(columns: 40, rows: 10)), width: 39) = ["? Q 7", "give an even number"]
-    lineKey(p, Backspace)
+    p.lineKey(Character('7'))
+    p.lineKey(Enter)
+    assert not p.finished() and p.problem = "give an even number"
+    assert p.frame(Size(columns: 40, rows: 10)).plain(width: 39) = ["? Q 7", "give an even number"]
+    p.lineKey(Backspace)
     assert p.problem = ""
-    lineKey(p, Character('8'))
-    lineKey(p, Enter)
-    assert finished(p) and answer(p) = Some("8")
-    assert plain(frame(p, Size(columns: 40, rows: 10)), width: 39) = ["? Q 8"]
+    p.lineKey(Character('8'))
+    p.lineKey(Enter)
+    assert p.finished() and p.answer() = Some("8")
+    assert p.frame(Size(columns: 40, rows: 10)).plain(width: 39) = ["? Q 8"]
 
 test "an empty line takes the default, and Ctrl-D on it gives up"
     let p := unasked(Kind.Line)
     p.default := "x"
-    lineKey(p, Enter)
-    assert answer(p) = Some("x")
+    p.lineKey(Enter)
+    assert p.answer() = Some("x")
     let q := unasked(Kind.Line)
-    lineKey(q, Character('a'))
-    lineKey(q, Control('d'))
-    assert not finished(q)
-    lineKey(q, Backspace)
-    lineKey(q, Control('d'))
-    assert finished(q) and answer(q) is None
+    q.lineKey(Character('a'))
+    q.lineKey(Control('d'))
+    assert not q.finished()
+    q.lineKey(Backspace)
+    q.lineKey(Control('d'))
+    assert q.finished() and q.answer() is None
     let r := unasked(Kind.Secret)
-    lineKey(r, Character('a'))
-    lineKey(r, Escape)
-    assert finished(r) and answer(r) is None
+    r.lineKey(Character('a'))
+    r.lineKey(Escape)
+    assert r.finished() and r.answer() is None
 
 test "a long list's frame scrolls"
     let p := unasked(Kind.Several, options: numbers(10))
     let screen := Size(columns: 30, rows: 6)
-    var f := frame(p, screen)
+    var f := p.frame(screen)
     assert not f.cursorShown
-    assert plain(f, width: 29) = [
+    assert f.plain(width: 29) = [
         "? Q (Space ticks, Enter ends;",
         "> [ ] option 1",
         "  [ ] option 2",
@@ -1147,12 +1147,12 @@ test "a long list's frame scrolls"
         "  [ ] option 4",
         "  1-4 of 10",
     ]
-    listKey(p, Character(' '))
-    listKey(p, ArrowUp)
-    listKey(p, Tab)
-    p.list := scrolled(p.list, listHeight(screen))
-    f := frame(p, screen)
-    assert plain(f, width: 29) = [
+    p.listKey(Character(' '))
+    p.listKey(ArrowUp)
+    p.listKey(Tab)
+    p.list := p.list.scrolled(screen.listHeight())
+    f := p.frame(screen)
+    assert f.plain(width: 29) = [
         "? Q (Space ticks, Enter ends;",
         "  [ ] option 7",
         "  [ ] option 8",
@@ -1160,70 +1160,70 @@ test "a long list's frame scrolls"
         "> [x] option 10",
         "  7-10 of 10",
     ]
-    listKey(p, Character('1'))
-    p.list := scrolled(p.list, listHeight(screen))
-    assert plain(frame(p, screen), width: 29) = ["? Q 1", "> [x] option 1", "  [x] option 10"]
-    listKey(p, Character('x'))
-    assert plain(frame(p, screen), width: 29) = ["? Q 1x", "  nothing matches"]
-    listKey(p, Escape)
-    assert not finished(p) and p.list.filter = ""
-    listKey(p, Enter)
-    assert choices(p) = Some([0, 9])
-    assert plain(frame(p, screen), width: 29) = ["? Q option 1, option 10"]
+    p.listKey(Character('1'))
+    p.list := p.list.scrolled(screen.listHeight())
+    assert p.frame(screen).plain(width: 29) = ["? Q 1", "> [x] option 1", "  [x] option 10"]
+    p.listKey(Character('x'))
+    assert p.frame(screen).plain(width: 29) = ["? Q 1x", "  nothing matches"]
+    p.listKey(Escape)
+    assert not p.finished() and p.list.filter = ""
+    p.listKey(Enter)
+    assert p.choices() = Some([0, 9])
+    assert p.frame(screen).plain(width: 29) = ["? Q option 1, option 10"]
 
 test "choosing one, and giving up"
     let p := unasked(Kind.One, options: ["red", "green", "blue"])
-    listKey(p, Character('e'))
-    listKey(p, ArrowDown)
-    listKey(p, Character('e'))
+    p.listKey(Character('e'))
+    p.listKey(ArrowDown)
+    p.listKey(Character('e'))
     assert p.list.shown = [1]
-    listKey(p, Backspace)
-    listKey(p, End)
-    listKey(p, Enter)
-    assert choice(p) = Some(2)
+    p.listKey(Backspace)
+    p.listKey(End)
+    p.listKey(Enter)
+    assert p.choice() = Some(2)
     let q := unasked(Kind.One, options: ["red"])
-    listKey(q, Character('x'))
-    listKey(q, Enter)
-    assert not finished(q)
-    listKey(q, Escape)
-    listKey(q, Escape)
-    assert finished(q) and choice(q) is None
+    q.listKey(Character('x'))
+    q.listKey(Enter)
+    assert not q.finished()
+    q.listKey(Escape)
+    q.listKey(Escape)
+    assert q.finished() and q.choice() is None
     let r := unasked(Kind.Several, options: ["red"])
-    listKey(r, Control('c'))
-    assert finished(r) and choices(r) is None
+    r.listKey(Control('c'))
+    assert r.finished() and r.choices() is None
 
 test "yes or no"
     let screen := Size(columns: 30, rows: 6)
     let p := unasked(Kind.YesNo)
-    assert plain(frame(p, screen), width: 29) = ["? Q (y/n) "] and frame(p, screen).column = 10
-    yesNoKey(p, Enter)
-    assert not finished(p)
-    yesNoKey(p, Character('Y'))
-    assert confirmed(p) = Some(true)
-    assert plain(frame(p, screen), width: 29) = ["? Q Yes"]
+    assert p.frame(screen).plain(width: 29) = ["? Q (y/n) "] and p.frame(screen).column = 10
+    p.yesNoKey(Enter)
+    assert not p.finished()
+    p.yesNoKey(Character('Y'))
+    assert p.confirmed() = Some(true)
+    assert p.frame(screen).plain(width: 29) = ["? Q Yes"]
     let q := unasked(Kind.YesNo)
     q.yesNoDefault := Some(false)
-    assert plain(frame(q, screen), width: 29) = ["? Q (y/N) "]
-    yesNoKey(q, Enter)
-    assert confirmed(q) = Some(false)
+    assert q.frame(screen).plain(width: 29) = ["? Q (y/N) "]
+    q.yesNoKey(Enter)
+    assert q.confirmed() = Some(false)
     let r := unasked(Kind.YesNo)
-    yesNoKey(r, Control('c'))
-    assert finished(r) and confirmed(r) is None
+    r.yesNoKey(Control('c'))
+    assert r.finished() and r.confirmed() is None
 
 test "options ticked at the start, and disabled ones keep their tick"
     var c := choiceList(["a", "b", "c", "d"], ticked: [0, 2], disabled: [2: "locked", 3: "read only"])
-    assert tickedIndexes(c) = [0, 2]
-    c := toggled(moved(c, by: 2, round: false))
-    assert tickedIndexes(c) = [0, 2]
-    c := toggled(moved(c, by: 1, round: false))
-    assert tickedIndexes(c) = [0, 2]
+    assert c.tickedIndexes() = [0, 2]
+    c := c.moved(by: 2, round: false).toggled()
+    assert c.tickedIndexes() = [0, 2]
+    c := c.moved(by: 1, round: false).toggled()
+    assert c.tickedIndexes() = [0, 2]
     { Ctrl-A ticks the enabled ones, then unticks them; the disabled keep theirs. }
-    c := toggledAll(c)
-    assert tickedIndexes(c) = [0, 1, 2]
-    c := toggledAll(c)
-    assert tickedIndexes(c) = [2]
+    c := c.toggledAll()
+    assert c.tickedIndexes() = [0, 1, 2]
+    c := c.toggledAll()
+    assert c.tickedIndexes() = [2]
     { Only disabled options shown: nothing to tick. }
-    assert tickedIndexes(toggledAll(filtered(c, "d"))) = [2]
+    assert c.filtered("d").toggledAll().tickedIndexes() = [2]
 
 test "a disabled option's frame, and Enter on it"
     let screen := Size(columns: 40, rows: 10)
@@ -1233,24 +1233,24 @@ test "a disabled option's frame, and Enter on it"
         ticked: [1],
         disabled: [1: "always on", 2: "no ink"],
     )
-    assert plain(frame(p, screen), width: 39) = [
+    assert p.frame(screen).plain(width: 39) = [
         "? Q (Space ticks, Enter ends; type to f",
         "> [ ] red",
         "  [x] green (always on)",
         "  [ ] blue (no ink)",
     ]
-    listKey(p, End)
-    listKey(p, Character(' '))
-    listKey(p, Control('a'))
-    listKey(p, Enter)
-    assert choices(p) = Some([0, 1])
+    p.listKey(End)
+    p.listKey(Character(' '))
+    p.listKey(Control('a'))
+    p.listKey(Enter)
+    assert p.choices() = Some([0, 1])
     let q := unasked(Kind.One, options: ["red", "green"], disabled: [0: "sold out"])
-    assert plain(frame(q, screen), width: 39)[1] = "> red (sold out)"
-    listKey(q, Enter)
-    assert not finished(q)
-    listKey(q, ArrowDown)
-    listKey(q, Enter)
-    assert choice(q) = Some(1)
+    assert q.frame(screen).plain(width: 39)[1] = "> red (sold out)"
+    q.listKey(Enter)
+    assert not q.finished()
+    q.listKey(ArrowDown)
+    q.listKey(Enter)
+    assert q.choice() = Some(1)
 
 test "answers on a line with ticked and disabled options"
     let c := choiceList(
@@ -1258,14 +1258,14 @@ test "answers on a line with ticked and disabled options"
         ticked: [0, 1],
         disabled: [1: "always on", 2: "no ink"],
     )
-    assert pickTicked(c, "") = Ok([0, 1])
-    assert pickTicked(c, "none") = Ok([1])
-    assert pickTicked(c, "none, really") = Ok([1, 3])
-    assert pickTicked(c, "4") = Ok([1, 3])
-    assert pickTicked(c, "green, red") = Ok([0, 1])
-    assert pickTicked(c, "red, blue") = Err("\"blue\" can't be picked: no ink")
-    assert pickTicked(c, "plum") is Err(_)
-    assert pickEnabled(c, "green") = Err("\"green\" can't be picked: always on")
-    assert pickEnabled(c, "1") = Ok(0)
+    assert c.pickTicked("") = Ok([0, 1])
+    assert c.pickTicked("none") = Ok([1])
+    assert c.pickTicked("none, really") = Ok([1, 3])
+    assert c.pickTicked("4") = Ok([1, 3])
+    assert c.pickTicked("green, red") = Ok([0, 1])
+    assert c.pickTicked("red, blue") = Err("\"blue\" can't be picked: no ink")
+    assert c.pickTicked("plum") is Err(_)
+    assert c.pickEnabled("green") = Err("\"green\" can't be picked: always on")
+    assert c.pickEnabled("1") = Ok(0)
     { `none` names an option called that. }
     assert pickSeveral(["none", "some"], "none") = Ok([0]) and pickSeveral(["some"], " None ") = Ok([])

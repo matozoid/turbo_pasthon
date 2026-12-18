@@ -39,64 +39,64 @@ export procedure jsonKey[R, F](field: function(R): F, key: String)
 { Reads the JSON `text` with the decoder `with` (`decodeOrder[ref JsonCodec::Decoder]`). A
   key the record hasn't is an error, as a typo in a configuration should be; with
   `skipUnknown`, as a web API's answers need, it is skipped. A top-level array is read
-  with `(d) => decodeList(d, decodeOrder[ref JsonCodec::Decoder])`. }
+  with `(d) => d.decodeList(decodeOrder[ref JsonCodec::Decoder])`. }
 export function decode[T](
     text: String,
     with: function(ref Decoder): Result[T, String],
     skipUnknown: Boolean := false,
 ): Result[T, String]
     let d := new(Decoder(
-        bs: toBytes(text),
+        bs: text.toBytes(),
         pos: 0,
         firsts: [],
         skipUnknown: skipUnknown,
         depth: 0,
     ))
     let x := try with(d)
-    space(d)
-    if d.pos < length(d.bs) then
-        return Err(failure(d, "text after the value"))
+    d.space()
+    if d.pos < d.bs.length() then
+        return Err(d.failure("text after the value"))
     return Ok(x)
 
 { `x` as JSON text on one line, written by `with` (`encodeOrder[ref JsonCodec::Encoder]`). }
 export function encode[T](x: T, with: procedure(ref Encoder, T)): String
     let e := new(Encoder(parts: [], counts: []))
     with(e, x)
-    return join(e.parts)
+    return e.parts.join()
 
 { ------------------------------------------------------------------ the reader }
 
-procedure space(d: ref Decoder)
-    while d.pos < length(d.bs) do
-        let b := Integer(d.bs[d.pos])
+procedure space(this: ref Decoder)
+    while this.pos < this.bs.length() do
+        let b := Integer(this.bs[this.pos])
         if b <> 32 and b <> 9 and b <> 10 and b <> 13 then
             return
-        d.pos := d.pos + 1
+        this.pos := this.pos + 1
 
 { The next byte after spaces, or -1 at the end. }
-function peek(d: ref Decoder): Integer
-    space(d)
-    return if d.pos < length(d.bs) then Integer(d.bs[d.pos]) else -1
+function peek(this: ref Decoder): Integer
+    this.space()
+    return if this.pos < this.bs.length() then Integer(this.bs[this.pos]) else -1
 
-function expect(d: ref Decoder, c: Char): Result[Integer, String]
-    if peek(d) <> Integer(c) then
-        return Err(failure(d, "expected '{c}'"))
-    d.pos := d.pos + 1
+function expect(this: ref Decoder, c: Char): Result[Integer, String]
+    if this.peek() <> Integer(c) then
+        return Err(this.failure("expected '{c}'"))
+    this.pos := this.pos + 1
     return Ok(0)
 
 { Reads `word` (`true`, `false`, `null`). }
-function literal(d: ref Decoder, word: String): Boolean
-    let w := toBytes(word)
-    if d.pos + length(w) > length(d.bs) then
+function literal(this: ref Decoder, word: String): Boolean
+    let w := word.toBytes()
+    if this.pos + w.length() > this.bs.length() then
         return false
-    for k := 0 to length(w) - 1 do
-        if d.bs[d.pos + k] <> w[k] then
+    for k := 0 to w.length() - 1 do
+        if this.bs[this.pos + k] <> w[k] then
             return false
-    d.pos := d.pos + length(w)
+    this.pos := this.pos + w.length()
     return true
 
-export function failure(d: ref Decoder, message: String): String
-    return "{message} at offset {d.pos}"
+export function failure(this: ref Decoder, message: String): String
+    return "{message} at offset {this.pos}"
 
 function hexValue(b: Integer): Integer
     if b >= 48 and b <= 57 then
@@ -108,280 +108,280 @@ function hexValue(b: Integer): Integer
     return -1
 
 { Four hex digits after `\u`. }
-function hex4(d: ref Decoder): Result[Integer, String]
+function hex4(this: ref Decoder): Result[Integer, String]
     var n := 0
     for k := 0 to 3 do
-        let v := if d.pos < length(d.bs) then hexValue(Integer(d.bs[d.pos])) else -1
+        let v := if this.pos < this.bs.length() then hexValue(Integer(this.bs[this.pos])) else -1
         if v < 0 then
-            return Err(failure(d, "expected four hex digits"))
+            return Err(this.failure("expected four hex digits"))
         n := n * 16 + v
-        d.pos := d.pos + 1
+        this.pos := this.pos + 1
     return Ok(n)
 
-export function readString(d: ref Decoder): Result[String, String]
-    _ := try expect(d, c: '"')
+export function readString(this: ref Decoder): Result[String, String]
+    _ := try this.expect(c: '"')
     var out: List[Byte] := []
     while true do
-        if d.pos >= length(d.bs) then
-            return Err(failure(d, "the string isn't closed"))
-        let b := Integer(d.bs[d.pos])
-        d.pos := d.pos + 1
+        if this.pos >= this.bs.length() then
+            return Err(this.failure("the string isn't closed"))
+        let b := Integer(this.bs[this.pos])
+        this.pos := this.pos + 1
         if b = 34 then
             break
         if b < 32 then
-            return Err(failure(d, "a control character in a string"))
+            return Err(this.failure("a control character in a string"))
         if b <> 92 then
-            add(var out, Byte(b))
+            out.add(Byte(b))
             continue
-        if d.pos >= length(d.bs) then
-            return Err(failure(d, "the string isn't closed"))
-        let e := Char(Integer(d.bs[d.pos]))
-        d.pos := d.pos + 1
+        if this.pos >= this.bs.length() then
+            return Err(this.failure("the string isn't closed"))
+        let e := Char(Integer(this.bs[this.pos]))
+        this.pos := this.pos + 1
         case e of
             '"', '\\', '/':
-                add(var out, Byte(Integer(e)))
+                out.add(Byte(Integer(e)))
             'b':
-                add(var out, Byte(8))
+                out.add(Byte(8))
             'f':
-                add(var out, Byte(12))
+                out.add(Byte(12))
             'n':
-                add(var out, Byte(10))
+                out.add(Byte(10))
             'r':
-                add(var out, Byte(13))
+                out.add(Byte(13))
             't':
-                add(var out, Byte(9))
+                out.add(Byte(9))
             'u':
-                var c := try hex4(d)
+                var c := try this.hex4()
                 if c >= $D800 and c < $DC00 then
-                    if not literal(d, "\\u") then
-                        return Err(failure(d, "a lone surrogate"))
-                    let low := try hex4(d)
+                    if not this.literal("\\u") then
+                        return Err(this.failure("a lone surrogate"))
+                    let low := try this.hex4()
                     if low < $DC00 or low >= $E000 then
-                        return Err(failure(d, "a lone surrogate"))
+                        return Err(this.failure("a lone surrogate"))
                     c := $10000 + (c - $D800) * $400 + (low - $DC00)
                 else if c >= $DC00 and c < $E000 then
-                    return Err(failure(d, "a lone surrogate"))
-                for x in toBytes(toString(Char(c))) do
-                    add(var out, x)
+                    return Err(this.failure("a lone surrogate"))
+                for x in Char(c).toString().toBytes() do
+                    out.add(x)
             else:
-                return Err(failure(d, "an unknown escape '\\{e}'"))
+                return Err(this.failure("an unknown escape '\\{e}'"))
     return Ok(ofBytes(out))
 
 { The text of the number here. }
-function number(d: ref Decoder): Result[String, String]
-    space(d)
-    let start := d.pos
-    while d.pos < length(d.bs) do
-        let b := Integer(d.bs[d.pos])
+function number(this: ref Decoder): Result[String, String]
+    this.space()
+    let start := this.pos
+    while this.pos < this.bs.length() do
+        let b := Integer(this.bs[this.pos])
         if not ((b >= 48 and b <= 57) or b = 45 or b = 43 or b = 46 or b = 101 or b = 69) then
             break
-        d.pos := d.pos + 1
-    if d.pos = start then
-        return Err(failure(d, "expected a number"))
-    let text := for k := start to d.pos - 1 do d.bs[k]
+        this.pos := this.pos + 1
+    if this.pos = start then
+        return Err(this.failure("expected a number"))
+    let text := for k := start to this.pos - 1 do this.bs[k]
     return Ok(ofBytes(text))
 
-export function readInteger(d: ref Decoder): Result[Integer, String]
-    let at := d.pos
-    let text := try number(d)
+export function readInteger(this: ref Decoder): Result[Integer, String]
+    let at := this.pos
+    let text := try this.number()
     case parseInteger(text) of
         Ok(i):
             return Ok(i)
         Err(_):
-            d.pos := at
-            return Err(failure(d, "expected an integer, found '{text}'"))
+            this.pos := at
+            return Err(this.failure("expected an integer, found '{text}'"))
 
-export function readReal(d: ref Decoder): Result[Real, String]
-    let at := d.pos
-    let text := try number(d)
+export function readReal(this: ref Decoder): Result[Real, String]
+    let at := this.pos
+    let text := try this.number()
     case parseReal(text) of
         Ok(r):
             return Ok(r)
         Err(_):
-            d.pos := at
-            return Err(failure(d, "expected a number, found '{text}'"))
+            this.pos := at
+            return Err(this.failure("expected a number, found '{text}'"))
 
-export function readBoolean(d: ref Decoder): Result[Boolean, String]
-    space(d)
-    if literal(d, "true") then
+export function readBoolean(this: ref Decoder): Result[Boolean, String]
+    this.space()
+    if this.literal("true") then
         return Ok(true)
-    if literal(d, "false") then
+    if this.literal("false") then
         return Ok(false)
-    return Err(failure(d, "expected true or false"))
+    return Err(this.failure("expected true or false"))
 
-export function isNull(d: ref Decoder): Boolean
-    return peek(d) = Integer('n')
+export function isNull(this: ref Decoder): Boolean
+    return this.peek() = Integer('n')
 
-export function readNull(d: ref Decoder): Result[Integer, String]
-    space(d)
-    if literal(d, "null") then
+export function readNull(this: ref Decoder): Result[Integer, String]
+    this.space()
+    if this.literal("null") then
         return Ok(0)
-    return Err(failure(d, "expected null"))
+    return Err(this.failure("expected null"))
 
-function enter(d: ref Decoder, open: Char): Result[Integer, String]
-    if d.depth >= MaxDepth then
-        return Err(failure(d, "nested more than {MaxDepth} deep"))
-    _ := try expect(d, c: open)
-    add(var d.firsts, true)
-    d.depth := d.depth + 1
+function enter(this: ref Decoder, open: Char): Result[Integer, String]
+    if this.depth >= MaxDepth then
+        return Err(this.failure("nested more than {MaxDepth} deep"))
+    _ := try this.expect(c: open)
+    this.firsts.add(true)
+    this.depth := this.depth + 1
     return Ok(0)
 
 { Whether the container ends here (`close`); if not, reads the `,` before a member
   that isn't the first. }
-function more(d: ref Decoder, close: Char): Result[Boolean, String]
-    let n := length(d.firsts) - 1
-    if peek(d) = Integer(close) then
-        d.pos := d.pos + 1
-        removeLast(var d.firsts)
-        d.depth := d.depth - 1
+function more(this: ref Decoder, close: Char): Result[Boolean, String]
+    let n := this.firsts.length() - 1
+    if this.peek() = Integer(close) then
+        this.pos := this.pos + 1
+        this.firsts.removeLast()
+        this.depth := this.depth - 1
         return Ok(false)
-    if not d.firsts[n] then
-        _ := try expect(d, c: ',')
-    d.firsts[n] := false
+    if not this.firsts[n] then
+        _ := try this.expect(c: ',')
+    this.firsts[n] := false
     return Ok(true)
 
-export function beginRecord(d: ref Decoder, name: String): Result[Integer, String]
-    return enter(d, open: '{')
+export function beginRecord(this: ref Decoder, name: String): Result[Integer, String]
+    return this.enter(open: '{')
 
-export function nextField(d: ref Decoder): Result[Option[String], String]
-    if not (try more(d, close: '}')) then
+export function nextField(this: ref Decoder): Result[Option[String], String]
+    if not (try this.more(close: '}')) then
         return Ok(None)
-    let key := try readString(d)
-    _ := try expect(d, c: ':')
+    let key := try this.readString()
+    _ := try this.expect(c: ':')
     return Ok(Some(key))
 
-export function beginList(d: ref Decoder): Result[Integer, String]
-    return enter(d, open: '[')
+export function beginList(this: ref Decoder): Result[Integer, String]
+    return this.enter(open: '[')
 
-export function nextItem(d: ref Decoder): Result[Boolean, String]
-    return more(d, close: ']')
+export function nextItem(this: ref Decoder): Result[Boolean, String]
+    return this.more(close: ']')
 
-export function skip(d: ref Decoder): Result[Integer, String]
-    case peek(d) of
+export function skip(this: ref Decoder): Result[Integer, String]
+    case this.peek() of
         34:
-            _ := try readString(d)
+            _ := try this.readString()
         123:
-            _ := try beginRecord(d, "")
-            while (try nextField(d)) is Some(_) do
-                _ := try skip(d)
+            _ := try this.beginRecord("")
+            while (try this.nextField()) is Some(_) do
+                _ := try this.skip()
         91:
-            _ := try beginList(d)
-            while try nextItem(d) do
-                _ := try skip(d)
+            _ := try this.beginList()
+            while try this.nextItem() do
+                _ := try this.skip()
         116, 102:
-            _ := try readBoolean(d)
+            _ := try this.readBoolean()
         110:
-            _ := try readNull(d)
+            _ := try this.readNull()
         else:
-            _ := try number(d)
+            _ := try this.number()
     return Ok(0)
 
-export function unknownField(d: ref Decoder, key: String): Result[Integer, String]
-    if d.skipUnknown then
-        return skip(d)
-    return Err(failure(d, "no field '{key}' in this record"))
+export function unknownField(this: ref Decoder, key: String): Result[Integer, String]
+    if this.skipUnknown then
+        return this.skip()
+    return Err(this.failure("no field '{key}' in this record"))
 
-export function fieldKey(d: ref Decoder, name: String, tags: List[Tag]): String
+export function fieldKey(this: ref Decoder, name: String, tags: List[Tag]): String
     return keyFor("json", name: name, tags: tags)
 
-export function repeatsLists(d: ref Decoder): Boolean
+export function repeatsLists(this: ref Decoder): Boolean
     return false
 
 { ------------------------------------------------------------------ the writer }
 
 { Before a value: the `,` that separates it from the one before, in an array. }
-procedure item(e: ref Encoder)
-    let n := length(e.counts) - 1
-    if n >= 0 and e.counts[n] >= 0 then
-        if e.counts[n] > 0 then
-            add(var e.parts, ",")
-        e.counts[n] := e.counts[n] + 1
+procedure item(this: ref Encoder)
+    let n := this.counts.length() - 1
+    if n >= 0 and this.counts[n] >= 0 then
+        if this.counts[n] > 0 then
+            this.parts.add(",")
+        this.counts[n] := this.counts[n] + 1
 
-export procedure writeString(e: ref Encoder, s: String)
-    item(e)
-    add(var e.parts, quote(s))
+export procedure writeString(this: ref Encoder, s: String)
+    this.item()
+    this.parts.add(s.quote())
 
-export procedure writeInteger(e: ref Encoder, i: Integer)
-    item(e)
-    add(var e.parts, "{i}")
+export procedure writeInteger(this: ref Encoder, i: Integer)
+    this.item()
+    this.parts.add("{i}")
 
 { JSON has no infinities and no NaN: they are written as `null`. }
-export procedure writeReal(e: ref Encoder, r: Real)
-    item(e)
-    add(var e.parts, if r = r and r - r = 0.0 then "{r}" else "null")
+export procedure writeReal(this: ref Encoder, r: Real)
+    this.item()
+    this.parts.add(if r = r and r - r = 0.0 then "{r}" else "null")
 
-export procedure writeBoolean(e: ref Encoder, b: Boolean)
-    item(e)
-    add(var e.parts, "{b}")
+export procedure writeBoolean(this: ref Encoder, b: Boolean)
+    this.item()
+    this.parts.add("{b}")
 
-export procedure writeNull(e: ref Encoder)
-    item(e)
-    add(var e.parts, "null")
+export procedure writeNull(this: ref Encoder)
+    this.item()
+    this.parts.add("null")
 
 { An object counts its fields as minus one more each, so that `item` leaves its values
   alone: `beginField` writes the `,`. }
-export procedure beginRecord(e: ref Encoder, name: String)
-    item(e)
-    add(var e.parts, "\{")
-    add(var e.counts, -1)
+export procedure beginRecord(this: ref Encoder, name: String)
+    this.item()
+    this.parts.add("\{")
+    this.counts.add(-1)
 
-export procedure beginField(e: ref Encoder, name: String, tags: List[Tag])
-    let n := length(e.counts) - 1
-    if e.counts[n] < -1 then
-        add(var e.parts, ",")
-    e.counts[n] := e.counts[n] - 1
-    add(var e.parts, "{quote(keyFor("json", name: name, tags: tags))}:")
+export procedure beginField(this: ref Encoder, name: String, tags: List[Tag])
+    let n := this.counts.length() - 1
+    if this.counts[n] < -1 then
+        this.parts.add(",")
+    this.counts[n] := this.counts[n] - 1
+    this.parts.add("{keyFor("json", name: name, tags: tags).quote()}:")
 
-export procedure endRecord(e: ref Encoder)
-    removeLast(var e.counts)
-    add(var e.parts, "}")
+export procedure endRecord(this: ref Encoder)
+    this.counts.removeLast()
+    this.parts.add("}")
 
-export procedure beginList(e: ref Encoder)
-    item(e)
-    add(var e.parts, "[")
-    add(var e.counts, 0)
+export procedure beginList(this: ref Encoder)
+    this.item()
+    this.parts.add("[")
+    this.counts.add(0)
 
-export procedure endList(e: ref Encoder)
-    removeLast(var e.counts)
-    add(var e.parts, "]")
+export procedure endList(this: ref Encoder)
+    this.counts.removeLast()
+    this.parts.add("]")
 
-function optionalIntegers(d: ref Decoder): Result[Option[List[Integer]], String]
-    return decodeOption(d, item: (y) => decodeList(y, item: (z) => readInteger(z)))
+function optionalIntegers(this: ref Decoder): Result[Option[List[Integer]], String]
+    return this.decodeOption(item: (y) => y.decodeList(item: (z) => z.readInteger()))
 
 test "reading JSON into values"
     let text := "\{ \"a\": [1, 2, 3], \"b\": null, \"c\": \{\"x\": \"\\u00e9\\ud83d\\ude00\\n\"} }"
-    let m := decode(text, with: (d) => decodeMap(d, item: (x) => skip(x)))
+    let m := decode(text, with: (d) => d.decodeMap(item: (x) => x.skip()))
     assert m is Ok(_)
     let lists := decode(
         "\{\"a\": [1, 2], \"b\": null}",
-        with: (d) => decodeMap(d, item: (x) => optionalIntegers(x)),
+        with: (d) => d.decodeMap(item: (x) => x.optionalIntegers()),
     )
     let wanted: Map[String, Option[List[Integer]]] := ["a": Some([1, 2]), "b": None]
     assert lists = Ok(wanted)
     let s := decode(
         "\{\"x\": \"\\u00e9\\ud83d\\ude00\\n\"}",
-        with: (d) => decodeMap(d, item: (x) => readString(x)),
+        with: (d) => d.decodeMap(item: (x) => x.readString()),
     )
     assert s.value()["x"] = "é😀\n"
     assert decode(
         "[1, 2,]",
-        with: (d) => decodeList(d, item: (x) => readInteger(x)),
+        with: (d) => d.decodeList(item: (x) => x.readInteger()),
     ) = Err("expected a number at offset 6")
     assert decode(
         "[1] x",
-        with: (d) => decodeList(d, item: (x) => readInteger(x)),
+        with: (d) => d.decodeList(item: (x) => x.readInteger()),
     ) = Err("text after the value at offset 4")
-    assert decode("1.5", with: (d) => readInteger(d)) = Err("expected an integer, found '1.5' at offset 0")
-    assert decode("\"\\ud800\"", with: (d) => readString(d)) is Err(_)
+    assert decode("1.5", with: (d) => d.readInteger()) = Err("expected an integer, found '1.5' at offset 0")
+    assert decode("\"\\ud800\"", with: (d) => d.readString()) is Err(_)
 
 test "writing JSON"
     let m: Map[String, Option[List[Integer]]] := ["b": None, "a": Some([1, 2])]
-    let text := encode(m, with: (e, x) => encodeMap(e, x, item: (w, o) => encodeOption(w, o, item: (w2, xs) => encodeList(w2, xs, item: (w3, i) => writeInteger(w3, i)))))
+    let text := encode(m, with: (e, x) => e.encodeMap(x, item: (w, o) => w.encodeOption(o, item: (w2, xs) => w2.encodeList(xs, item: (w3, i) => w3.writeInteger(i)))))
     assert text = "\{\"a\":[1,2],\"b\":null}"
-    assert encode("é\"\n", with: (e, s) => writeString(e, s)) = "\"é\\\"\\n\""
+    assert encode("é\"\n", with: (e, s) => e.writeString(s)) = "\"é\\\"\\n\""
     assert encode(
         [1.5, 1.0 / 0.0],
-        with: (e, xs) => encodeList(e, xs, item: (w, r) => writeReal(w, r)),
+        with: (e, xs) => e.encodeList(xs, item: (w, r) => w.writeReal(r)),
     ) = "[1.5,null]"
-    let back := decode(text, with: (d) => decodeMap(d, item: (x) => decodeOption(x, item: (y) => decodeList(y, item: (z) => readInteger(z)))))
+    let back := decode(text, with: (d) => d.decodeMap(item: (x) => x.decodeOption(item: (y) => y.decodeList(item: (z) => z.readInteger()))))
     assert back = Ok(m)

@@ -25,17 +25,17 @@ procedure fatal(message: String)
     writelnError("Run: error: {message}")
     halt(2)
 
-{ `s` in single quotes, for the shell. }
-function quote(s: String): String
-    return "'{replace(s, target: "'", replacement: "'\\''")}'"
+{ `this` in single quotes, for the shell. }
+function quote(this: String): String
+    return "'{this.replace(target: "'", replacement: "'\\''")}'"
 
 { The text of `file`; invalid UTF-8 is replaced with U+FFFD. }
 function readText(file: Path): String
     case open(file) of
         Ok(f):
-            case readAll(f) of
+            case f.readAll() of
                 Ok(t):
-                    _ := close(f)
+                    _ := f.close()
                     return t
                 Err(e):
                     fatal(e)
@@ -46,9 +46,9 @@ function readText(file: Path): String
 procedure writeText(file: Path, text: String)
     case create(file) of
         Ok(f):
-            if writeAll(f, text: text) is Err(e) then
+            if f.writeAll(text: text) is Err(e) then
                 fatal(e)
-            _ := close(f)
+            _ := f.close()
         Err(e):
             fatal("{file}: {e}")
 
@@ -79,102 +79,102 @@ function sh(command: String, dir: Option[Path], output: Path, errors: Path): Int
     return 0
 
 function section(name: String, text: String): String
-    if text <> "" and not endsWith(text, suffix: "\n") then
+    if text <> "" and not text.endsWith(suffix: "\n") then
         return "--- {name}\n{text}\n(no newline at the end)\n"
     return "--- {name}\n{text}"
 
 { The transcript of running the case `name`, in the directory `tmp`. The compiler's
   standard units, in `units`, show as `units/`, wherever the compiler is. }
 function runCase(name: String, tmp: Path, real: Path, setup: String, units: Path): String
-    let out := resolve(tmp, rest: "stdout")
-    let err := resolve(tmp, rest: "stderr")
+    let out := tmp.resolve(rest: "stdout")
+    let err := tmp.resolve(rest: "stderr")
     if sh(
-        "cp -R {quote("tests/cases/{name}")} {quote(toString(tmp))}",
+        "cp -R {"tests/cases/{name}".quote()} {tmp.toString().quote()}",
         dir: None,
         output: out,
         errors: err,
     ) <> 0 then
         fatal(readText(err))
-    let work := resolve(tmp, rest: name)
+    let work := tmp.resolve(rest: name)
     var transcript: List[String] := []
-    for line in split(readText(resolve(work, rest: "case")), separator: "\n") do
-        if trim(line) = "" or startsWith(line, prefix: "#") then
+    for line in readText(work.resolve(rest: "case")).split(separator: "\n") do
+        if line.trim() = "" or line.startsWith(prefix: "#") then
             continue
         let code := sh("{setup}{line}", dir: Some(work), output: out, errors: err)
-        add(var transcript, "$ {line}\nexit {code}\n")
-        add(var transcript, section("stdout", text: readText(out)))
-        add(var transcript, section("stderr", text: readText(err)))
-    _ := sh("rm -rf {quote(toString(work))}", dir: None, output: out, errors: err)
-    var text := replace(join(transcript), target: "{units}/", replacement: "units/")
+        transcript.add("$ {line}\nexit {code}\n")
+        transcript.add(section("stdout", text: readText(out)))
+        transcript.add(section("stderr", text: readText(err)))
+    _ := sh("rm -rf {work.toString().quote()}", dir: None, output: out, errors: err)
+    var text := transcript.join().replace(target: "{units}/", replacement: "units/")
     for dir in [real, tmp] do
-        let copy := resolve(dir, rest: name)
-        text := replace(text, target: "{copy}/", replacement: "")
-        text := replace(text, target: toString(copy), replacement: ".")
+        let copy := dir.resolve(rest: name)
+        text := text.replace(target: "{copy}/", replacement: "")
+        text := text.replace(target: copy.toString(), replacement: ".")
     let root := currentDirectory()
-    text := replace(text, target: "{resolve(root, rest: "std")}/", replacement: "std/")
-    return replace(text, target: "{root}/", replacement: "")
+    text := text.replace(target: "{root.resolve(rest: "std")}/", replacement: "std/")
+    return text.replace(target: "{root}/", replacement: "")
 
 { The first line where `actual` and `expected` differ, for the report. }
 function firstDifference(actual: String, expected: String): String
-    let a := split(actual, separator: "\n")
-    let e := split(expected, separator: "\n")
+    let a := actual.split(separator: "\n")
+    let e := expected.split(separator: "\n")
     var i := 0
-    while i < length(a) and i < length(e) and a[i] = e[i] do
+    while i < a.length() and i < e.length() and a[i] = e[i] do
         i := i + 1
     var got := "(end)"
-    if i < length(a) then
+    if i < a.length() then
         got := a[i]
     var want := "(end)"
-    if i < length(e) then
+    if i < e.length() then
         want := e[i]
     return "line {i + 1}:\n        actual:   {got}\n        expected: {want}"
 
 { The lines that only `actual` has (`+`) and that only `expected` has (`-`), at most 20,
   so that a failure on CI, whose files can't be looked at, says what went wrong. }
 function changedLines(actual: String, expected: String): String
-    let a := split(actual, separator: "\n")
-    let e := split(expected, separator: "\n")
+    let a := actual.split(separator: "\n")
+    let e := expected.split(separator: "\n")
     var inA: Set[String] := []
     for l in a do
-        add(var inA, l)
+        inA.add(l)
     var inE: Set[String] := []
     for l in e do
-        add(var inE, l)
+        inE.add(l)
     var out: List[String] := []
     for l in a do
-        if not (l in inE) and length(out) < 20 then
-            add(var out, "        + {l}")
+        if not (l in inE) and out.length() < 20 then
+            out.add("        + {l}")
     for l in e do
-        if not (l in inA) and length(out) < 20 then
-            add(var out, "        - {l}")
-    return join(out, separator: "\n")
+        if not (l in inA) and out.length() < 20 then
+            out.add("        - {l}")
+    return out.join(separator: "\n")
 
 { Whether the case `name` runs: `only` is empty, or `name` starts with one of them. }
 function selected(name: String, only: List[String]): Boolean
     for o in only do
-        if startsWith(name, prefix: o) then
+        if name.startsWith(prefix: o) then
             return true
-    return length(only) = 0
+    return only.length() = 0
 
 { The directory of `dir` with symbolic links resolved: how a case's shell sees it. }
 function physical(dir: Path): Path
-    let out := resolve(dir, rest: "stdout")
-    _ := sh("cd -P {quote(toString(dir))} && pwd", dir: None, output: out, errors: path("/dev/null"))
-    return path(trim(readText(out)))
+    let out := dir.resolve(rest: "stdout")
+    _ := sh("cd -P {dir.toString().quote()} && pwd", dir: None, output: out, errors: path("/dev/null"))
+    return path(readText(out).trim())
 
 { The cases to run, in order: those with a `case` file that `only` selects. }
 function caseNames(only: List[String]): List[String]
     var names: List[String] := []
-    case listDirectory(path("tests/cases")) of
+    case path("tests/cases").listDirectory() of
         Ok(n):
             names := n
         Err(e):
             fatal(e)
-    sort(var names)
+    names.sort()
     var out: List[String] := []
     for name in names do
-        if isFile(path("tests/cases/{name}/case")) and selected(name, only: only) then
-            add(var out, name)
+        if path("tests/cases/{name}/case").isFile() and selected(name, only: only) then
+            out.add(name)
     return out
 
 { The shell lines that set a case's environment, with the dump programs in `tools`. }
@@ -185,14 +185,14 @@ function setupLines(root: Path, pst: Path, tools: Path): String
         valgrind := "valgrind -q --leak-check=full --error-exitcode=9"
     { `LC_ALL=C`: tools such as `sort` order and match by bytes, as on CI, not by the
       locale of the machine. }
-    let std := resolve(root, rest: "std")
-    return "export LC_ALL=C PST={quote(toString(pst))} VALGRIND={quote(valgrind)} ROOT={quote(toString(root))} STD={quote(toString(std))} TOOLS={quote(toString(tools))}\n"
+    let std := root.resolve(rest: "std")
+    return "export LC_ALL=C PST={pst.toString().quote()} VALGRIND={valgrind.quote()} ROOT={root.toString().quote()} STD={std.toString().quote()} TOOLS={tools.toString().quote()}\n"
 
 { Where the compiler `pst` finds the standard units: `units` next to its executable. }
 function unitsOf(pst: Path, tmp: Path): Path
-    let out := resolve(tmp, rest: "stdout")
-    _ := sh("dirname \"$(readlink -f {quote(toString(pst))})\"", dir: None, output: out, errors: path("/dev/null"))
-    return resolve(path(trim(readText(out))), rest: "units")
+    let out := tmp.resolve(rest: "stdout")
+    _ := sh("dirname \"$(readlink -f {pst.toString().quote()})\"", dir: None, output: out, errors: path("/dev/null"))
+    return path(readText(out).trim()).resolve(rest: "units")
 
 { A worker: runs the cases that it claims first, in a temporary directory of its own
   (made as the first process's is: a case may show its path, so the length matters),
@@ -200,57 +200,57 @@ function unitsOf(pst: Path, tmp: Path): Path
 procedure work(dir: Path, only: List[String], pst: Path)
     let root := currentDirectory()
     let tmp := newTempDir()
-    let setup := setupLines(root, pst: pst, tools: resolve(dir, rest: "tools"))
+    let setup := setupLines(root, pst: pst, tools: dir.resolve(rest: "tools"))
     let units := unitsOf(pst, tmp: tmp)
     let real := physical(tmp)
     let names := caseNames(only)
     for name in names do
-        if makeDirectory(resolve(dir, rest: "claims/{name}")) is Err(_) then
+        if makeDirectory(dir.resolve(rest: "claims/{name}")) is Err(_) then
             continue
-        writeText(resolve(dir, rest: "results/{name}"), text: runCase(
+        writeText(dir.resolve(rest: "results/{name}"), text: runCase(
             name,
             tmp: tmp,
             real: real,
             setup: setup,
             units: units,
         ))
-    _ := sh("rm -rf {quote(toString(tmp))}", dir: None, output: path("/dev/null"), errors: path("/dev/null"))
+    _ := sh("rm -rf {tmp.toString().quote()}", dir: None, output: path("/dev/null"), errors: path("/dev/null"))
 
 let root := currentDirectory()
-if not isDirectory(path("tests/cases")) then
+if not path("tests/cases").isDirectory() then
     fatal("no tests/cases here: run from the repository's root")
 var update := false
 var only: List[String] := []
 var workDir: Option[Path] := None
 let given := args()
 var ai := 0
-while ai < length(given) do
+while ai < given.length() do
     let a := given[ai]
     if a = "--update" then
         update := true
-    else if a = "--worker" and ai + 1 < length(given) then
+    else if a = "--worker" and ai + 1 < given.length() then
         workDir := Some(path(given[ai + 1]))
         ai := ai + 1
     else
-        add(var only, a)
+        only.add(a)
     ai := ai + 1
-let pst := if env("PST") is Some(p) then path(p) else resolve(root, rest: "build/pst")
-if not isFile(pst) then
+let pst := if env("PST") is Some(p) then path(p) else root.resolve(rest: "build/pst")
+if not pst.isFile() then
     fatal("no compiler at {pst}: run scripts/bootstrap.sh")
 if workDir is Some(w) then
     work(w, only: only, pst: pst)
     halt(0)
 
 let tmp := newTempDir()
-let out := resolve(tmp, rest: "stdout")
-let err := resolve(tmp, rest: "stderr")
-let tools := resolve(tmp, rest: "tools")
+let out := tmp.resolve(rest: "stdout")
+let err := tmp.resolve(rest: "stderr")
+let tools := tmp.resolve(rest: "tools")
 _ := makeDirectory(tools)
-_ := makeDirectory(resolve(tmp, rest: "results"))
-_ := makeDirectory(resolve(tmp, rest: "claims"))
+_ := makeDirectory(tmp.resolve(rest: "results"))
+_ := makeDirectory(tmp.resolve(rest: "claims"))
 for tool in ["ResolveDump", "CheckDump", "AsmDump", "ExplainCheck"] do
     if sh(
-        "{quote(toString(pst))} build compiler/{tool}.pst -o {quote(toString(resolve(tools, rest: tool)))}",
+        "{pst.toString().quote()} build compiler/{tool}.pst -o {tools.resolve(rest: tool).toString().quote()}",
         dir: None,
         output: out,
         errors: err,
@@ -259,22 +259,21 @@ for tool in ["ResolveDump", "CheckDump", "AsmDump", "ExplainCheck"] do
 var jobs := parseInteger(env("JOBS").getOr("")).getOr(0)
 if jobs < 1 then
     _ := sh("nproc", dir: None, output: out, errors: err)
-    jobs := max(parseInteger(trim(readText(out))).getOr(1), 1)
+    jobs := max(parseInteger(readText(out).trim()).getOr(1), 1)
 let names := caseNames(only)
-let onlyArgs := for o in only do quote(o)
+let onlyArgs := for o in only do o.quote()
 var starts: List[String] := []
 for k := 1 to jobs do
-    add(
-        var starts,
-        "{quote(toString(programPath()))} --worker {quote(toString(tmp))} {join(onlyArgs, separator: " ")} &",
+    starts.add(
+        "{programPath().toString().quote()} --worker {tmp.toString().quote()} {onlyArgs.join(separator: " ")} &",
     )
-if sh("{join(starts, separator: "\n")}\nwait", dir: Some(root), output: out, errors: err) <> 0 then
+if sh("{starts.join(separator: "\n")}\nwait", dir: Some(root), output: out, errors: err) <> 0 then
     fatal(readText(err))
 var passed := 0
 var failed := 0
 for name in names do
-    let result := resolve(tmp, rest: "results/{name}")
-    if not isFile(result) then
+    let result := tmp.resolve(rest: "results/{name}")
+    if not result.isFile() then
         fatal("no result for {name}:\n{readText(err)}")
     let actual := readText(result)
     let golden := path("tests/cases/{name}/expected.out")
@@ -283,18 +282,18 @@ for name in names do
         passed := passed + 1
         continue
     var expected := ""
-    if isFile(golden) then
+    if golden.isFile() then
         expected := readText(golden)
     if actual = expected then
         writeln("ok   {name}")
         passed := passed + 1
-        _ := removeFile(path("tests/cases/{name}/actual.out"))
+        _ := path("tests/cases/{name}/actual.out").removeFile()
     else
         writeln("FAIL {name}: {firstDifference(actual, expected: expected)}")
         writeln(changedLines(actual, expected: expected))
         writeText(path("tests/cases/{name}/actual.out"), text: actual)
         failed := failed + 1
-_ := sh("rm -rf {quote(toString(tmp))}", dir: None, output: path("/dev/null"), errors: path("/dev/null"))
+_ := sh("rm -rf {tmp.toString().quote()}", dir: None, output: path("/dev/null"), errors: path("/dev/null"))
 if update then
     writeln("{passed} written")
 else

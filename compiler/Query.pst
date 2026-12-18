@@ -12,8 +12,8 @@ const
 
 { A position on the command line, `File.pst:12:5`: the absolute path, line and column. }
 export function parsePosition(text: String): Result[Pair[String, List[Integer]], String]
-    let parts := split(text, separator: ":")
-    let n := length(parts)
+    let parts := text.split(separator: ":")
+    let n := parts.length()
     if n < 3 then return Err("expected FILE:LINE:COL, got '{text}'")
     var nums: List[Integer] := []
     for part in [parts[n - 2], parts[n - 1]] do
@@ -21,7 +21,7 @@ export function parsePosition(text: String): Result[Pair[String, List[Integer]],
             Ok(v):
                 if v < 1 then
                     return Err("line and column start at 1, got '{text}'")
-                add(var nums, v)
+                nums.add(v)
             Err(_):
                 return Err("expected FILE:LINE:COL, got '{text}'")
     var file := parts[0]
@@ -34,7 +34,7 @@ export function parsePosition(text: String): Result[Pair[String, List[Integer]],
   with `.` are left out, and so is one that was already listed (a link back up the tree). }
 export function pstFiles(path: String, recursive: Boolean := false): Result[List[String], String]
     let dir := Paths::path(path)
-    if not isDirectory(dir) then return Ok([path])
+    if not dir.isDirectory() then return Ok([path])
     var files: List[String] := []
     var seen: Set[Path] := []
     case walk(dir, recursive: recursive, files: var files, seen: var seen) of
@@ -51,17 +51,17 @@ function walk(
     var files: List[String],
     var seen: Set[Path],
 ): Result[Integer, String]
-    var names := try listDirectory(dir)
-    sort(var names)
+    var names := try dir.listDirectory()
+    names.sort()
     for name in names do
-        if endsWith(name, suffix: ".pst") then
-            add(var files, toString(normalize(resolve(dir, rest: name))))
+        if name.endsWith(suffix: ".pst") then
+            files.add(dir.resolve(rest: name).normalize().toString())
     if not recursive then return Ok(0)
-    add(var seen, realPath(dir).getOr(absolutePath(dir)))
+    seen.add(dir.realPath().getOr(absolutePath(dir)))
     for name in names do
-        let sub := resolve(dir, rest: name)
-        if startsWith(name, prefix: ".") or not isDirectory(sub) then continue
-        if realPath(sub).getOr(absolutePath(sub)) in seen then continue
+        let sub := dir.resolve(rest: name)
+        if name.startsWith(prefix: ".") or not sub.isDirectory() then continue
+        if sub.realPath().getOr(absolutePath(sub)) in seen then continue
         { A subdirectory that can't be read is left out. }
         _ := walk(sub, recursive: recursive, files: var files, seen: var seen)
     return Ok(0)
@@ -72,8 +72,8 @@ function walk(
 export function unitFiles(path: String, recursive: Boolean := false): Result[List[String], String]
     case pstFiles(path, recursive: recursive) of
         Ok(found):
-            if not isDirectory(Paths::path(path)) then return Ok(found)
-            return Ok(for f in found do if not isForeign(f) then f)
+            if not Paths::path(path).isDirectory() then return Ok(found)
+            return Ok(for f in found do if not f.isForeign() then f)
         Err(e):
             return Err(e)
 
@@ -90,11 +90,11 @@ export function serverFor(stdDir: Path, files: List[String]): Result[Server, Str
 
 export function readFile(path: String): Result[String, String]
     let p := Paths::path(path)
-    if not isFile(p) then return Err("can't read '{shown(path)}'")
+    if not p.isFile() then return Err("can't read '{shown(path)}'")
     case open(p) of
         Ok(f):
-            let text := readAll(f)
-            _ := close(f)
+            let text := f.readAll()
+            _ := f.close()
             return text
         Err(e):
             return Err(e)
@@ -103,56 +103,56 @@ export function readFile(path: String): Result[String, String]
 export function shown(path: String): String
     let p := Paths::path(path)
     let here := absolutePath(Paths::path("."))
-    if isAbsolute(p) and length(names(p)) > length(names(here)) and startsWith(p, prefix: here) then
-        if relativeTo(p, base: here) is Some(r) then return toString(r)
+    if p.isAbsolute() and p.names().length() > here.names().length() and p.startsWith(prefix: here) then
+        if p.relativeTo(base: here) is Some(r) then return r.toString()
     return path
 
 export function location(file: String, span: Span): String
-    let where := "\"file\":{quote(shown(file))},\"line\":{span.line},\"col\":{span.col}"
+    let where := "\"file\":{shown(file).quote()},\"line\":{span.line},\"col\":{span.col}"
     return "\{{where},\"endLine\":{span.endLine},\"endCol\":{span.endCol}}"
 
 { A symbol as hover and the symbol list show it: its name, kind, the type or routine it
   belongs to, its type (of a value), its declaration in short, its documentation and
   where it is defined. }
-function symbolInfo(a: Analysis, sym: ref Symbol): String
-    var out := "\{\"name\":{quote(sym.name)},\"kind\":{quote(name(sym.kind))}"
-    if a.checked.env is Some(env) then
-        if get(env.owner, sym.id) is Some(o) then
-            out := "{out},\"container\":{quote(o.name)}"
-        if not isRoutine(sym.kind) then
-            if typeOfSym(env, sym) is Some(t) then
-                out := "{out},\"type\":{quote(show(t))}"
-    out := "{out},\"declaration\":{quote(headOf(a, sym))}"
-    if docOf(a, sym) is Some(d) then
-        out := "{out},\"doc\":{quote(d)}"
+function symbolInfo(this: Analysis, sym: ref Symbol): String
+    var out := "\{\"name\":{sym.name.quote()},\"kind\":{sym.kind.name().quote()}"
+    if this.checked.env is Some(env) then
+        if env.owner.get(sym.id) is Some(o) then
+            out := "{out},\"container\":{o.name.quote()}"
+        if not sym.kind.isRoutine() then
+            if env.typeOfSym(sym) is Some(t) then
+                out := "{out},\"type\":{t.show().quote()}"
+    out := "{out},\"declaration\":{this.headOf(sym).quote()}"
+    if this.docOf(sym) is Some(d) then
+        out := "{out},\"doc\":{d.quote()}"
     if sym.span is Some(_) and sym.file <> "" then
         out := "{out},\"location\":{location(sym.file, sym.span.value())}"
-    let marks := directivesOf(a, sym)
-    if length(marks) > 0 then
-        let shown := for m in marks do directiveInfo(a, sym.file, m)
-        out := "{out},\"directives\":[{join(shown, separator: ",")}]"
+    let marks := this.directivesOf(sym)
+    if marks.length() > 0 then
+        let shown := for m in marks do this.directiveInfo(sym.file, m)
+        out := "{out},\"directives\":[{shown.join(separator: ",")}]"
     return "{out}}"
 
 { A directive in `file` as JSON: its name, the unit that declares it, and each argument
   with the parameter it is for, that parameter's type, and the argument's source text. }
-function directiveInfo(a: Analysis, file: String, m: Directive): String
+function directiveInfo(this: Analysis, file: String, m: Directive): String
     var unitName := ""
     var names: List[String] := []
     var types: List[String] := []
-    let ix := a.checked.resolved.checker.index
-    if lookup(ix, file, m.name.span) is Some(r) and length(r.targets) = 1 then
+    let ix := this.checked.resolved.checker.index
+    if ix.lookup(file, m.name.span) is Some(r) and r.targets.length() = 1 then
         let s := r.targets[0]
         unitName := s.unitName
         case s.node of
             DirectiveDecl(d):
                 for p in d.params do
                     for n in p.names do
-                        add(var names, n.name)
+                        names.add(n.name)
                         if p.declType is Some(t) then
-                            let sp := typeSpan(t)
-                            add(var types, sub(a.texts[s.file], sp.start, end: sp.end))
+                            let sp := t.typeSpan()
+                            types.add(this.texts[s.file].sub(sp.start, end: sp.end))
                         else
-                            add(var types, "")
+                            types.add("")
             else:
                 names := ["message"]
                 types := ["String"]
@@ -162,60 +162,60 @@ function directiveInfo(a: Analysis, file: String, m: Directive): String
         var k := next
         if arg.name is Some(n) then
             k := -1
-            for i := 0 to length(names) - 1 do
+            for i := 0 to names.length() - 1 do
                 if names[i] = n.name then
                     k := i
         else
             next := next + 1
         var item := ""
-        if k >= 0 and k < length(names) then
-            item := "\"name\":{quote(names[k])},\"type\":{quote(types[k])},"
-        let sp := exprSpan(arg.value)
-        add(var args, "\{{item}\"text\":{quote(sub(a.texts[file], sp.start, end: sp.end))}}")
-    return "\{\"name\":{quote(m.name.name)},\"unit\":{quote(unitName)},\"args\":[{join(args, separator: ",")}]}"
+        if k >= 0 and k < names.length() then
+            item := "\"name\":{names[k].quote()},\"type\":{types[k].quote()},"
+        let sp := arg.value.exprSpan()
+        args.add("\{{item}\"text\":{this.texts[file].sub(sp.start, end: sp.end).quote()}}")
+    return "\{\"name\":{m.name.name.quote()},\"unit\":{unitName.quote()},\"args\":[{args.join(separator: ",")}]}"
 
 { ---------------------------------------------------------- what a declaration says }
 
 { The source text at `sp` in `file`. }
-function textAt(a: Analysis, file: String, sp: Span): String
-    return sub(a.texts[file], sp.start, end: sp.end)
+function textAt(this: Analysis, file: String, sp: Span): String
+    return this.texts[file].sub(sp.start, end: sp.end)
 
 function quotedList(texts: List[String]): String
-    return "[{join(for t in texts do quote(t), separator: ",")}]"
+    return "[{(for t in texts do t.quote()).join(separator: ",")}]"
 
 { Type parameters as JSON: each one's name and the source text of its bounds. }
-function typeParamsInfo(a: Analysis, file: String, params: List[TypeParam]): String
+function typeParamsInfo(this: Analysis, file: String, params: List[TypeParam]): String
     var out: List[String] := []
     for p in params do
-        let bounds := for b in p.bounds do textAt(a, file, typeSpan(b))
-        add(var out, "\{\"name\":{quote(p.name.name)},\"bounds\":{quotedList(bounds)}}")
-    return "[{join(out, separator: ",")}]"
+        let bounds := for b in p.bounds do this.textAt(file, b.typeSpan())
+        out.add("\{\"name\":{p.name.name.quote()},\"bounds\":{quotedList(bounds)}}")
+    return "[{out.join(separator: ",")}]"
 
 { A parameter group's own words as JSON fields, without its name, type and directives. }
-function paramWords(a: Analysis, file: String, p: Param): String
+function paramWords(this: Analysis, file: String, p: Param): String
     var out := "\"isVar\":{p.isVar},\"isConst\":{p.isConst},\"isThis\":{p.isThis},\"isVarargs\":{p.isVarargs}"
     if p.default is Some(d) then
-        out := "{out},\"default\":{quote(textAt(a, file, exprSpan(d)))}"
+        out := "{out},\"default\":{this.textAt(file, d.exprSpan()).quote()}"
     return out
 
 { Parameters as JSON, one per name: `a, b: Integer` gives two. `...` is one named
   `...`. }
-function paramsInfo(a: Analysis, file: String, params: List[Param]): String
+function paramsInfo(this: Analysis, file: String, params: List[Param]): String
     var out: List[String] := []
     for p in params do
-        let typeText := if p.declType is Some(t) then textAt(a, file, typeSpan(t)) else ""
+        let typeText := if p.declType is Some(t) then this.textAt(file, t.typeSpan()) else ""
         let names := if p.isVarargs then ["..."] else for n in p.names do n.name
         for n in names do
-            var item := "\{\"name\":{quote(n)},\"type\":{quote(typeText)},{paramWords(a, file, p)}"
-            if length(p.directives) > 0 then
-                let shown := for m in p.directives do directiveInfo(a, file, m)
-                item := "{item},\"directives\":[{join(shown, separator: ",")}]"
-            add(var out, "{item}}")
-    return "[{join(out, separator: ",")}]"
+            var item := "\{\"name\":{n.quote()},\"type\":{typeText.quote()},{this.paramWords(file, p)}"
+            if p.directives.length() > 0 then
+                let shown := for m in p.directives do this.directiveInfo(file, m)
+                item := "{item},\"directives\":[{shown.join(separator: ",")}]"
+            out.add("{item}}")
+    return "[{out.join(separator: ",")}]"
 
 { A signature as JSON fields: its keywords, type parameters, parameters and result. }
 function signatureInfo(
-    a: Analysis,
+    this: Analysis,
     file: String,
     g: Signature,
     isUnsafe: Boolean,
@@ -224,24 +224,24 @@ function signatureInfo(
 ): String
     var out := ",\"isUnsafe\":{isUnsafe},\"isOperator\":{operator <> ""}"
     if operator <> "" then
-        out := "{out},\"operator\":{quote(operator)}"
+        out := "{out},\"operator\":{operator.quote()}"
     out := "{out},\"isExternal\":{isExternal}"
-    out := "{out},\"typeParams\":{typeParamsInfo(a, file, g.typeParams)}"
-    out := "{out},\"params\":{paramsInfo(a, file, g.params)}"
+    out := "{out},\"typeParams\":{this.typeParamsInfo(file, g.typeParams)}"
+    out := "{out},\"params\":{this.paramsInfo(file, g.params)}"
     if g.result is Some(t) then
-        out := "{out},\"result\":{quote(textAt(a, file, typeSpan(t)))}"
+        out := "{out},\"result\":{this.textAt(file, t.typeSpan()).quote()}"
     return out
 
 { The operator routine `sym` is, as `operatorOf` writes it, or "". }
-function queryOperator(a: Analysis, sym: ref Symbol): String
-    if a.checked.env is Some(env) then return operatorOf(env, sym)
+function queryOperator(this: Analysis, sym: ref Symbol): String
+    if this.checked.env is Some(env) then return operatorOf(env, sym)
     return ""
 
 { The libraries of the external block that declares `e` in `file`, as a JSON object
   from each target that has one to its library (SPEC §10.1). }
-function librariesInfo(a: Analysis, file: String, e: ExternDecl): String
+function librariesInfo(this: Analysis, file: String, e: ExternDecl): String
     let own := ownTarget(file)
-    for u in a.checked.resolved.units do
+    for u in this.checked.resolved.units do
         if u.path <> file then continue
         for item in u.parsed.file.items do
             if item is Decl(d) and d is ExternBlock(b) then
@@ -249,23 +249,23 @@ function librariesInfo(a: Analysis, file: String, e: ExternDecl): String
                     if x is ExternDecl(xd) and xd.id = e.id then
                         var out: List[String] := []
                         for t in Targets do
-                            let lib := libraryFor(b, target: t, own: own)
+                            let lib := b.libraryFor(target: t, own: own)
                             if lib <> "" then
-                                add(var out, "{quote(t)}:{quote(lib)}")
-                        return "\{{join(out, separator: ",")}}"
+                                out.add("{t.quote()}:{lib.quote()}")
+                        return "\{{out.join(separator: ",")}}"
     return "\{}"
 
 { What the declaration of `sym` says beyond `symbolInfo`, as JSON fields each starting
   with a comma (SPEC §15.5): whether it is exported, a type's kind and parts, a routine's
   keywords and parameters, a constant's value, a field's default. "" for a symbol with no
   declaration of its own. }
-function declaredInfo(a: Analysis, sym: ref Symbol): String
-    if sym.file = "" or not (sym.file in a.texts) then return ""
+function declaredInfo(this: Analysis, sym: ref Symbol): String
+    if sym.file = "" or not (sym.file in this.texts) then return ""
     let file := sym.file
     case sym.node of
         TypeDecl(d):
             var out := ",\"exported\":{d.exported}"
-            out := "{out},\"typeParams\":{typeParamsInfo(a, file, d.params)}"
+            out := "{out},\"typeParams\":{this.typeParamsInfo(file, d.params)}"
             if d.provided then return "{out},\"typeKind\":\"builtin\""
             case d.body of
                 EnumType(e):
@@ -273,73 +273,73 @@ function declaredInfo(a: Analysis, sym: ref Symbol): String
                     if e.isLong then
                         out := "{out},\"fields\":{quotedList(for f in e.fields do f.name.name)}"
                 UnionType(u):
-                    let variants := for v in u.variants do textAt(a, file, typeSpan(v))
+                    let variants := for v in u.variants do this.textAt(file, v.typeSpan())
                     out := "{out},\"typeKind\":\"union\",\"variants\":{quotedList(variants)}"
                 RecordType(r):
                     let kind := if r.isWrapper then "wrapper" else "record"
-                    out := "{out},\"typeKind\":{quote(kind)},\"isConst\":{r.isConst},\"isExternal\":{r.c}"
+                    out := "{out},\"typeKind\":{kind.quote()},\"isConst\":{r.isConst},\"isExternal\":{r.c}"
                 TraitType(_):
                     out := "{out},\"typeKind\":\"trait\""
                 TypeExpr(t):
-                    out := "{out},\"typeKind\":\"alias\",\"aliasOf\":{quote(textAt(a, file, typeSpan(t)))}"
+                    out := "{out},\"typeKind\":\"alias\",\"aliasOf\":{this.textAt(file, t.typeSpan()).quote()}"
             return out
         Routine(r):
             var out := ",\"exported\":{r.exported}"
-            out := "{out}{signatureInfo(a, file, r.sig, r.isUnsafe, operator: queryOperator(a, sym), isExternal: false)}"
-            out := "{out},\"requires\":{quotedList(for e in r.pre do textAt(a, file, exprSpan(e)))}"
+            out := "{out}{this.signatureInfo(file, r.sig, r.isUnsafe, operator: this.queryOperator(sym), isExternal: false)}"
+            out := "{out},\"requires\":{quotedList(for e in r.pre do this.textAt(file, e.exprSpan()))}"
             return out
         ExternDecl(e):
             var out := ",\"exported\":{e.exported}"
-            out := "{out}{signatureInfo(a, file, e.sig, false, operator: "", isExternal: true)}"
-            if a.checked.env is Some(env) and cSymbol(env, file, e) is Some(s) then
-                out := "{out},\"cName\":{quote(s)}"
-            return "{out},\"libraries\":{librariesInfo(a, file, e)}"
+            out := "{out}{this.signatureInfo(file, e.sig, false, operator: "", isExternal: true)}"
+            if this.checked.env is Some(env) and env.cSymbol(file, e) is Some(s) then
+                out := "{out},\"cName\":{s.quote()}"
+            return "{out},\"libraries\":{this.librariesInfo(file, e)}"
         Signature(g):
             { A trait's routine: exported with its trait. }
             let out := ",\"exported\":{sym.exported}"
-            return "{out}{signatureInfo(a, file, g, false, operator: "", isExternal: false)}"
+            return "{out}{this.signatureInfo(file, g, false, operator: "", isExternal: false)}"
         ConstDecl(d):
             var out := ",\"exported\":{d.exported}"
             if d.declType is None then
-                out := "{out},\"value\":{quote(textAt(a, file, exprSpan(d.value)))}"
+                out := "{out},\"value\":{this.textAt(file, d.value.exprSpan()).quote()}"
             return out
         FieldDecl(f):
             { A trait's field has no `export` of its own: it is exported with its trait. }
             var exported := f.exported
-            if a.checked.env is Some(env) and get(env.owner, sym.id) is Some(o) and o.kind = Kind.TraitSym then
+            if this.checked.env is Some(env) and env.owner.get(sym.id) is Some(o) and o.kind = Kind.TraitSym then
                 exported := sym.exported
             var out := ",\"exported\":{exported}"
             if f.default is Some(v) then
-                out := "{out},\"default\":{quote(textAt(a, file, exprSpan(v)))}"
+                out := "{out},\"default\":{this.textAt(file, v.exprSpan()).quote()}"
             return out
         DirectiveDecl(d):
-            var out := ",\"exported\":{d.exported},\"params\":{paramsInfo(a, file, d.params)}"
+            var out := ",\"exported\":{d.exported},\"params\":{this.paramsInfo(file, d.params)}"
             return "{out},\"targets\":{quotedList(for t in d.targets do t.name)}"
         Param(p):
-            return ",{paramWords(a, file, p)}"
+            return ",{this.paramWords(file, p)}"
         else:
             if sym.kind = Kind.EnumMember then
                 var out := ",\"exported\":{sym.exported}"
-                if memberEnum(a, sym) is Some(e) and e.isLong then
-                    let values := for v in memberValues(a, sym, defaults: false) do "{quote(v[0])}:{quote(v[1])}"
-                    out := "{out},\"values\":\{{join(values, separator: ",")}}"
+                if this.memberEnum(sym) is Some(e) and e.isLong then
+                    let values := for v in this.memberValues(sym, defaults: false) do "{v[0].quote()}:{v[1].quote()}"
+                    out := "{out},\"values\":\{{values.join(separator: ",")}}"
                 return out
             return ""
 
-{ Whether `marks` has a directive named `name`. }
-function hasDirective(marks: List[Directive], name: String): Boolean
-    for m in marks do
+{ Whether `this` has a directive named `name`. }
+function hasDirective(this: List[Directive], name: String): Boolean
+    for m in this do
         if m.name.name = name then return true
     return false
 
 function answer(key: String, items: List[String]): String
-    return "\{\"schema\":{quote(Schema)},{quote(key)}:[{join(items, separator: ",")}]}"
+    return "\{\"schema\":{Schema.quote()},{key.quote()}:[{items.join(separator: ",")}]}"
 
 { A symbol in short, where it is defined: its name, kind and location. }
-function brief(sym: ref Symbol): String
-    var out := "\{\"name\":{quote(sym.name)},\"kind\":{quote(name(sym.kind))}"
-    if sym.span is Some(_) and sym.file <> "" then
-        out := "{out},\"location\":{location(sym.file, sym.span.value())}"
+function brief(this: ref Symbol): String
+    var out := "\{\"name\":{this.name.quote()},\"kind\":{this.kind.name().quote()}"
+    if this.span is Some(_) and this.file <> "" then
+        out := "{out},\"location\":{location(this.file, this.span.value())}"
     return "{out}}"
 
 { Calls grouped by routine: `key` names the routine (`caller` or `callee`), or the unit
@@ -347,23 +347,23 @@ function brief(sym: ref Symbol): String
 function callsOf(key: String, groups: List[Calls]): List[String]
     var items: List[String] := []
     for c in groups do
-        var who := "\"file\":{quote(shown(c.file))}"
+        var who := "\"file\":{shown(c.file).quote()}"
         if c.sym is Some(_) then
-            who := "{quote(key)}:{brief(c.sym.value())}"
+            who := "{key.quote()}:{c.sym.value().brief()}"
         let at := for sp in c.spans do location(c.file, sp)
-        add(var items, "\{{who},\"calls\":[{join(at, separator: ",")}]}")
+        items.add("\{{who},\"calls\":[{at.join(separator: ",")}]}")
     return items
 
-{ Whether a symbol of kind `k` can be found by name: what `symbols` lists, and units. }
-function named(k: Kind): Boolean
-    return k in [
+{ Whether a symbol of kind `this` can be found by name: what `symbols` lists, and units. }
+function named(this: Kind): Boolean
+    return this in [
         Kind.UnitSym,
         Kind.TypeSym,
         Kind.TraitSym,
         Kind.ConstSym,
         Kind.FieldSym,
         Kind.EnumMember,
-    ] or isRoutine(k)
+    ] or this.isRoutine()
 
 { The position of the definition that `name` means, `name`, `Unit::name` or `Type.name`,
   searched in the `.pst` files of the current directory (with `recursive`, of its
@@ -386,19 +386,19 @@ function findNames(
     overloads: Boolean,
     recursive: Boolean := false,
 ): Result[List[String], String]
-    let ofUnit := find(name, part: "::") is Some(_)
-    let parts := split(name, separator: if ofUnit then "::" else ".")
-    if length(parts) > 2 or ofUnit and find(name, part: ".") is Some(_) then
+    let ofUnit := name.find(part: "::") is Some(_)
+    let parts := name.split(separator: if ofUnit then "::" else ".")
+    if parts.length() > 2 or ofUnit and name.find(part: ".") is Some(_) then
         return Err("expected NAME, Unit::NAME or Type.NAME, got '{name}'")
-    let last := parts[length(parts) - 1]
+    let last := parts[parts.length() - 1]
     var qualifier := ""
-    if length(parts) = 2 then
+    if parts.length() = 2 then
         qualifier := parts[0]
     var paths: List[String] := []
     case unitFiles(".", recursive: recursive) of
         Ok(f):
             for x in f do
-                add(var paths, absolute(x))
+                paths.add(absolute(x))
         Err(e):
             return Err(e)
     var s := try serverFor(stdDir, paths)
@@ -410,21 +410,21 @@ function findNames(
     var routines := true
     for path in paths do
         if path in covered then continue
-        let a := analyze(s, path)
+        let a := s.analyze(path)
         var unitOf: Map[String, String] := [:]
         for u in a.checked.resolved.units do
             unitOf[u.path] := u.name
-            add(var covered, u.path)
+            covered.add(u.path)
         for r in a.checked.resolved.checker.index.refs do
-            if not r.isDef or length(r.targets) <> 1 then continue
+            if not r.isDef or r.targets.length() <> 1 then continue
             let sym := r.targets[0]
-            if sym.name <> last or sym.file <> r.file or not named(sym.kind) then
+            if sym.name <> last or sym.file <> r.file or not sym.kind.named() then
                 continue
-            var outer := get(unitOf, r.file).getOr("")
+            var outer := unitOf.get(r.file).getOr("")
             var shownOuter := "{outer}::"
             var inUnit := true
             if a.checked.env is Some(_) then
-                if get(a.checked.env.value().owner, sym.id) is Some(o) then
+                if a.checked.env.value().owner.get(sym.id) is Some(o) then
                     outer := o.name
                     shownOuter := "{outer}."
                     inUnit := false
@@ -432,20 +432,20 @@ function findNames(
                 continue
             let at := "{r.file}:{r.span.line}:{r.span.col}"
             if not (at in seen) then
-                add(var seen, at)
-                add(var found, at)
-                add(var owners, outer)
-                routines := routines and isRoutine(sym.kind)
-                add(var shownAs, "{shownOuter}{last} ({shown(r.file)}:{r.span.line}:{r.span.col})")
-    if length(found) = 0 then
+                seen.add(at)
+                found.add(at)
+                owners.add(outer)
+                routines := routines and sym.kind.isRoutine()
+                shownAs.add("{shownOuter}{last} ({shown(r.file)}:{r.span.line}:{r.span.col})")
+    if found.length() = 0 then
         return Err("no symbol named '{name}' in the current directory or the units it uses")
-    if length(found) > 1 and not (overloads and routines and length(owners) = 1) then
-        return Err("'{name}' is ambiguous: {join(shownAs, separator: ", ")}")
+    if found.length() > 1 and not (overloads and routines and owners.length() = 1) then
+        return Err("'{name}' is ambiguous: {shownAs.join(separator: ", ")}")
     return Ok(found)
 
-{ Whether `position` is a symbol's name, maybe after its unit's and `::`. }
-function isName(position: String): Boolean
-    return find(replace(position, target: "::", replacement: "."), part: ":") is None
+{ Whether `this` is a symbol's name, maybe after its unit's and `::`. }
+function isName(this: String): Boolean
+    return this.replace(target: "::", replacement: ".").find(part: ":") is None
 
 { The file, line and column of `position`: `file:line:col`, or a symbol's name. }
 export function locate(
@@ -453,7 +453,7 @@ export function locate(
     stdDir: Path,
     recursive: Boolean := false,
 ): Result[Pair[String, List[Integer]], String]
-    if isName(position) then
+    if position.isName() then
         case findName(position, stdDir: stdDir, recursive: recursive) of
             Ok(at):
                 return parsePosition(at)
@@ -466,12 +466,12 @@ export function locate(
   and its subdirectories. A platform file of another target than the host's is searched
   alone, for its own target (SPEC §3.5). }
 export function neighbours(file: String, recursive: Boolean := false): Result[List[String], String]
-    if isForeign(file) then return Ok([file])
-    case unitFiles(if recursive then "." else toString(parent(path(file))), recursive: recursive) of
+    if file.isForeign() then return Ok([file])
+    case unitFiles(if recursive then "." else path(file).parent().toString(), recursive: recursive) of
         Ok(f):
             var files := for x in f do absolute(x)
             if not (file in files) then
-                add(var files, file)
+                files.add(file)
             return Ok(files)
         Err(e):
             return Err(e)
@@ -484,7 +484,7 @@ export function queryAt(
     stdDir: Path,
     recursive: Boolean := false,
 ): Result[String, String]
-    let named := request <> "complete" and isName(position)
+    let named := request <> "complete" and position.isName()
     let positions := (
         if named then try findNames(position, stdDir: stdDir, overloads: true, recursive: recursive)
         else [position]
@@ -498,8 +498,8 @@ export function queryAt(
                 key := r.first
                 for item in r.second do
                     if not (item in seen) then
-                        add(var seen, item)
-                        add(var items, item)
+                        seen.add(item)
+                        items.add(item)
             Err(e):
                 return Err(e)
     return Ok(answer(key, items))
@@ -531,14 +531,14 @@ function queryItems(
     var s := try serverFor(stdDir, files)
     if request = "complete" then
         var items: List[String] := []
-        for c in completionsAt(s, file, line, col: col) do
-            var item := "\{\"label\":{quote(c.label)},\"kind\":{quote(c.kind)}"
+        for c in s.completionsAt(file, line, col: col) do
+            var item := "\{\"label\":{c.label.quote()},\"kind\":{c.kind.quote()}"
             if c.detail <> "" then
-                item := "{item},\"detail\":{quote(c.detail)}"
-            add(var items, "{item}}")
+                item := "{item},\"detail\":{c.detail.quote()}"
+            items.add("{item}}")
         return Ok(Pair(first: "items", second: items))
-    let a := analyze(s, file)
-    let found := refAtLine(a, file, line, col: col)
+    let a := s.analyze(file)
+    let found := a.refAtLine(file, line, col: col)
     var targets: List[ref Symbol] := []
     if found is Some(r) then
         targets := r.targets
@@ -546,53 +546,53 @@ function queryItems(
     if request = "def" then
         for sym in targets do
             if sym.span is Some(_) and sym.file <> "" then
-                add(var items, location(sym.file, sym.span.value()))
+                items.add(location(sym.file, sym.span.value()))
         return Ok(Pair(first: "locations", second: items))
     if request = "refs" then
-        let o := occurrencesOf(s, a, found: found)
+        let o := s.occurrencesOf(a, found: found)
         for r in o.refs do
             let where := location(r.file, r.span)
-            add(var items, "{slice(where, 0, byteLength(where) - 1)},\"isDef\":{r.isDef}}")
+            items.add("{where.slice(0, where.byteLength() - 1)},\"isDef\":{r.isDef}}")
         return Ok(Pair(first: "locations", second: items))
     if request = "impls" then
-        if length(targets) > 0 then
-            let places := implementationsOf(s, a, sym: targets[0])
+        if targets.length() > 0 then
+            let places := s.implementationsOf(a, sym: targets[0])
             for sym in places.syms do
-                add(var items, brief(sym))
+                items.add(sym.brief())
         return Ok(Pair(first: "symbols", second: items))
     if request = "callers" or request = "callees" then
         for sym in targets do
-            if isCallable(a, sym) then
+            if a.isCallable(sym) then
                 if request = "callers" then
                     return Ok(Pair(first: "callers", second: callsOf(
                         "caller",
-                        groups: callersOf(s, target: sym),
+                        groups: s.callersOf(target: sym),
                     )))
-                return Ok(Pair(first: "callees", second: callsOf("callee", groups: calleesOf(a, caller: sym))))
+                return Ok(Pair(first: "callees", second: callsOf("callee", groups: a.calleesOf(caller: sym))))
         return Ok(Pair(first: request, second: items))
     if request = "instances" then
-        if length(targets) > 0 then
+        if targets.length() > 0 then
             var slot: Map[String, Integer] := [:]
             var names: List[String] := []
             var args: List[List[String]] := []
             var places: List[List[String]] := []
-            for i in instancesOf(s, target: targets[0]) do
-                let shownArgs := for t in i.args do show(t)
-                let key := join(shownArgs, separator: ", ")
+            for i in s.instancesOf(target: targets[0]) do
+                let shownArgs := for t in i.args do t.show()
+                let key := shownArgs.join(separator: ", ")
                 if not (key in slot) then
-                    slot[key] := length(names)
-                    add(var names, "{i.sym.name}[{key}]")
-                    add(var args, shownArgs)
-                    add(var places, [])
-                add(var places[slot[key]], location(i.file, i.span))
-            for k := 0 to length(names) - 1 do
-                let quoted := for x in args[k] do quote(x)
-                let head := "\"instance\":{quote(names[k])},\"args\":[{join(quoted, separator: ",")}]"
-                add(var items, "\{{head},\"locations\":[{join(places[k], separator: ",")}]}")
+                    slot[key] := names.length()
+                    names.add("{i.sym.name}[{key}]")
+                    args.add(shownArgs)
+                    places.add([])
+                places[slot[key]].add(location(i.file, i.span))
+            for k := 0 to names.length() - 1 do
+                let quoted := for x in args[k] do x.quote()
+                let head := "\"instance\":{names[k].quote()},\"args\":[{quoted.join(separator: ",")}]"
+                items.add("\{{head},\"locations\":[{places[k].join(separator: ",")}]}")
         return Ok(Pair(first: "instances", second: items))
     if request = "hover" then
         for sym in targets do
-            add(var items, symbolInfo(a, sym))
+            items.add(a.symbolInfo(sym))
         return Ok(Pair(first: "symbols", second: items))
     if a.checked.env is None then
         return Ok(Pair(first: if request = "accepts" then "symbols" else "types", second: items))
@@ -600,34 +600,34 @@ function queryItems(
     if request = "accepts" then
         var seen: Set[Integer] := []
         for sym in targets do
-            if valueTypeOf(env, sym) is Some(t) then
-                for f in acceptorsOf(a, file, ty: t) do
+            if env.valueTypeOf(sym) is Some(t) then
+                for f in a.acceptorsOf(file, ty: t) do
                     if not (f.id in seen) then
-                        add(var seen, f.id)
-                        let b := brief(f)
-                        let head := quote(headOf(a, f))
-                        add(var items, "{slice(b, 0, byteLength(b) - 1)},\"declaration\":{head}}")
+                        seen.add(f.id)
+                        let b := f.brief()
+                        let head := a.headOf(f).quote()
+                        items.add("{b.slice(0, b.byteLength() - 1)},\"declaration\":{head}}")
         return Ok(Pair(first: "symbols", second: items))
     for sym in targets do
-        if typeOfSym(env, sym) is Some(t) then
+        if env.typeOfSym(sym) is Some(t) then
             var syms: List[ref Symbol] := []
-            typeSyms(t, var syms)
+            t.typeSyms(var syms)
             var decls: List[String] := []
             var seen: Set[Integer] := []
             for d in syms do
                 if d.span is Some(_) and d.file <> "" and not (d.id in seen) then
-                    add(var seen, d.id)
-                    add(var decls, location(d.file, d.span.value()))
-            let declared := "\"declarations\":[{join(decls, separator: ",")}]"
-            add(var items, "\{\"type\":{quote(show(t))},{declared}}")
+                    seen.add(d.id)
+                    decls.add(location(d.file, d.span.value()))
+            let declared := "\"declarations\":[{decls.join(separator: ",")}]"
+            items.add("\{\"type\":{t.show().quote()},{declared}}")
     return Ok(Pair(first: "types", second: items))
 
 { What an error or panic code means (SPEC §16), and the section that lists it. }
 export function queryExplain(code: String): Result[String, String]
     case explain(code) of
         Some(e):
-            let where := "\"section\":{quote(e.section)},\"title\":{quote(e.title)}"
-            let item := "\{\"code\":{quote(code)},\"meaning\":{quote(e.meaning)},{where}}"
+            let where := "\"section\":{e.section.quote()},\"title\":{e.title.quote()}"
+            let item := "\{\"code\":{code.quote()},\"meaning\":{e.meaning.quote()},{where}}"
             return Ok(answer("explanations", [item]))
         None:
             return Err("unknown code '{code}'")
@@ -643,15 +643,15 @@ export function querySymbols(
     var paths: List[String] := []
     var wantFile: Set[String] := []
     for f in files do
-        add(var paths, absolute(f))
-        add(var wantFile, absolute(f))
+        paths.add(absolute(f))
+        wantFile.add(absolute(f))
     var s := try serverFor(stdDir, paths)
     var items: List[String] := []
     var seen: Set[String] := []
     for path in paths do
-        let a := analyze(s, path)
+        let a := s.analyze(path)
         for r in a.checked.resolved.checker.index.refs do
-            if not r.isDef or length(r.targets) <> 1 or not (r.file in wantFile) then
+            if not r.isDef or r.targets.length() <> 1 or not (r.file in wantFile) then
                 continue
             let sym := r.targets[0]
             var wanted := sym.kind in [
@@ -660,25 +660,25 @@ export function querySymbols(
                 Kind.ConstSym,
                 Kind.FieldSym,
                 Kind.EnumMember,
-            ] or isRoutine(sym.kind)
+            ] or sym.kind.isRoutine()
             if withDirective <> "" then
                 wanted := (
                     (wanted or sym.kind = Kind.ParamSym or sym.kind = Kind.UnitSym)
-                    and hasDirective(directivesOf(a, sym), withDirective)
+                    and a.directivesOf(sym).hasDirective(withDirective)
                 )
             wanted := wanted and (query = "" or matches(sym.name, query: query))
             let key := "{r.file}:{r.span.start}"
             if wanted and sym.file = r.file and not (key in seen) then
-                add(var seen, key)
-                add(var items, symbolInfo(a, sym))
+                seen.add(key)
+                items.add(a.symbolInfo(sym))
     return Ok(answer("symbols", items))
 
-{ The key that names `sym` across checks: where it is defined, or its name and kind for a
+{ The key that names `this` across checks: where it is defined, or its name and kind for a
   built-in. }
-function symbolKey(sym: ref Symbol): String
-    if sym.span is Some(_) and sym.file <> "" then
-        return "{sym.file}:{sym.span.value().start}"
-    return ":{sym.name}:{name(sym.kind)}"
+function symbolKey(this: ref Symbol): String
+    if this.span is Some(_) and this.file <> "" then
+        return "{this.file}:{this.span.value().start}"
+    return ":{this.name}:{this.kind.name()}"
 
 { The symbol index of `files` (SPEC §15.5): every symbol defined or used in them, with an
   `"id"`, and every name in them, with the `"symbol"` it means. }
@@ -686,8 +686,8 @@ export function queryIndex(files: List[String], stdDir: Path): Result[String, St
     var paths: List[String] := []
     var wantFile: Set[String] := []
     for f in files do
-        add(var paths, absolute(f))
-        add(var wantFile, absolute(f))
+        paths.add(absolute(f))
+        wantFile.add(absolute(f))
     var s := try serverFor(stdDir, paths)
     var symbols: List[String] := []
     var ids: Map[String, Integer] := [:]
@@ -697,31 +697,30 @@ export function queryIndex(files: List[String], stdDir: Path): Result[String, St
     var covered: Set[String] := []
     for path in paths do
         if path in covered then continue
-        let a := analyze(s, path)
+        let a := s.analyze(path)
         var here: Set[String] := []
         for r in a.checked.resolved.checker.index.refs do
             if r.file in covered or not (r.file in wantFile) then continue
-            add(var here, r.file)
+            here.add(r.file)
             for sym in r.targets do
-                let key := symbolKey(sym)
+                let key := sym.symbolKey()
                 if not (key in ids) then
-                    ids[key] := length(symbols)
-                    let info := symbolInfo(a, sym)
-                    let more := declaredInfo(a, sym)
-                    add(
-                        var symbols,
-                        "\{\"id\":{length(symbols)},{slice(info, 1, byteLength(info) - 1)}{more}}",
+                    ids[key] := symbols.length()
+                    let info := a.symbolInfo(sym)
+                    let more := a.declaredInfo(sym)
+                    symbols.add(
+                        "\{\"id\":{symbols.length()},{info.slice(1, info.byteLength() - 1)}{more}}",
                     )
                 let at := "{r.file}:{r.span.start}:{ids[key]}"
                 if at in seen then continue
-                add(var seen, at)
+                seen.add(at)
                 let where := location(r.file, r.span)
                 let tail := "\"symbol\":{ids[key]},\"isDef\":{r.isDef}}"
-                add(var refs, "{slice(where, 0, byteLength(where) - 1)},{tail}")
-        add(var covered, path)
+                refs.add("{where.slice(0, where.byteLength() - 1)},{tail}")
+        covered.add(path)
         for f in here do
-            add(var covered, f)
-    let listed := "\"symbols\":[{join(symbols, separator: ",")}]"
+            covered.add(f)
+    let listed := "\"symbols\":[{symbols.join(separator: ",")}]"
     return Ok(
-        "\{\"schema\":{quote(Schema)},{listed},\"references\":[{join(refs, separator: ",")}]}",
+        "\{\"schema\":{Schema.quote()},{listed},\"references\":[{refs.join(separator: ",")}]}",
     )

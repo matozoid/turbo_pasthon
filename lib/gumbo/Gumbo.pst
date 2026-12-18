@@ -3,7 +3,7 @@ unit Gumbo
 { HTML, read by gumbo (`libgumbo.so.2`) as browsers read it (the HTML Standard's parsing,
   errors included): `parse(html)` gives the elements and text of a document or a
   fragment. HTML fragments as Pango markup that is safe to show in a `Gtk::markupLabel`, for text
-  from elsewhere such as a comment's HTML: `toPango(nodes)` keeps the text, links to
+  from elsewhere such as a comment's HTML: `nodes.toPango()` keeps the text, links to
   http, https and mailto, bold, italics, code, struck and underlined text, line breaks,
   paragraphs, headings and lists, and drops everything else: other elements by their
   text, scripts, styles and attributes entirely. Whitespace is collapsed as HTML does
@@ -162,11 +162,11 @@ export unsafe function parse(html: String): List[Node]
         fragmentContext: CInt(TagLast),
         fragmentNamespace: 0,
     )
-    let output := gumboParseWithOptions(addr(var options), toCString(html), CSize(byteLength(html)))
+    let output := gumboParseWithOptions(addr(var options), html.toCString(), CSize(html.byteLength()))
     var nodes: List[Node] := []
     if not isNull(output) then
         if node(deref(output).root) is Some(root) then
-            add(var nodes, root)
+            nodes.add(root)
         gumboDestroyOutput(addr(var options), output)
     return nodes
 
@@ -185,187 +185,187 @@ unsafe function node(p: Pointer): Option[Node]
         var children: List[Node] := []
         for i := 0 to Integer(e.children.length) - 1 do
             if node(deref(e.children.data + i)) is Some(child) then
-                add(var children, child)
+                children.add(child)
         return Some(Element(tag: tag, attributes: attributes, children: children))
     if kind = NodeText or kind = NodeCdata or kind = NodeWhitespace then
         return Some(Text(ofCString(deref(cast[Ptr[GumboText]](body)).text)))
     return None
 
-{ `html` as Pango markup, read by `parse`. }
-export unsafe function toPango(html: String): String
-    return toPango(parse(html))
+{ `this` as Pango markup, read by `parse`. }
+export unsafe function toPango(this: String): String
+    return parse(this).toPango()
 
-{ `nodes` as Pango markup; see the unit's description. }
-export function toPango(nodes: List[Node]): String
+{ `this` as Pango markup; see the unit's description. }
+export function toPango(this: List[Node]): String
     var w := Writer(parts: [], breaks: 0, space: false, lineStart: true, pre: false, inLink: false)
-    write(var w, nodes, depth: 0)
-    return join(w.parts)
+    w.write(this, depth: 0)
+    return w.parts.join()
 
-procedure write(var w: Writer, nodes: List[Node], depth: Integer)
+procedure write(var this: Writer, nodes: List[Node], depth: Integer)
     for n in nodes do
         case n of
-            Text(t): text(var w, t)
-            Element(e): element(var w, e, depth: depth)
+            Text(t): this.text(t)
+            Element(e): this.element(e, depth: depth)
 
-procedure element(var w: Writer, e: Element, depth: Integer)
+procedure element(var this: Writer, e: Element, depth: Integer)
     let tag := e.tag
     if tag in Dropped then
         return
     if tag = "br" then
-        lineEnd(var w)
+        this.lineEnd()
     else if tag = "hr" then
-        owe(var w, 2)
-        put(var w, repeated("\u{2500}", count: 20))
-        owe(var w, 2)
+        this.owe(2)
+        this.put("\u{2500}".repeated(count: 20))
+        this.owe(2)
     else if tag = "img" then
-        text(var w, getOr(e.attributes, "alt", default: ""))
+        this.text(e.attributes.getOr("alt", default: ""))
     else if tag = "ul" or tag = "ol" then
-        list(var w, e, depth: depth)
+        this.list(e, depth: depth)
     else if tag = "a" then
-        link(var w, e, depth: depth)
+        this.link(e, depth: depth)
     else if tag = "pre" then
-        owe(var w, 2)
-        let outer := w.pre
-        w.pre := true
-        put(var w, "<tt>")
+        this.owe(2)
+        let outer := this.pre
+        this.pre := true
+        this.put("<tt>")
         var children := e.children
         { a line end just after `<pre>` isn't part of its text }
-        if length(children) > 0 and children[0] is Text(first) and startsWith(first, prefix: "\n") then
-            children[0] := Text(slice(first, 1, stop: byteLength(first)))
-        write(var w, children, depth: depth)
-        add(var w.parts, "</tt>")
-        w.pre := outer
-        owe(var w, 2)
+        if children.length() > 0 and children[0] is Text(first) and first.startsWith(prefix: "\n") then
+            children[0] := Text(first.slice(1, stop: first.byteLength()))
+        this.write(children, depth: depth)
+        this.parts.add("</tt>")
+        this.pre := outer
+        this.owe(2)
     else if tag in ["h1", "h2", "h3", "h4", "h5", "h6"] then
-        owe(var w, 2)
-        put(var w, "<b>")
-        write(var w, e.children, depth: depth)
-        add(var w.parts, "</b>")
-        owe(var w, 2)
+        this.owe(2)
+        this.put("<b>")
+        this.write(e.children, depth: depth)
+        this.parts.add("</b>")
+        this.owe(2)
     else if tag = "blockquote" then
-        owe(var w, 2)
-        put(var w, "<i>")
-        write(var w, e.children, depth: depth)
-        add(var w.parts, "</i>")
-        owe(var w, 2)
+        this.owe(2)
+        this.put("<i>")
+        this.write(e.children, depth: depth)
+        this.parts.add("</i>")
+        this.owe(2)
     else if tag in Kept then
-        put(var w, "<{Kept[tag]}>")
-        write(var w, e.children, depth: depth)
-        add(var w.parts, "</{Kept[tag]}>")
+        this.put("<{Kept[tag]}>")
+        this.write(e.children, depth: depth)
+        this.parts.add("</{Kept[tag]}>")
     else
         let breaks := if tag in Paragraphs then 2 else if tag in Lines then 1 else 0
-        owe(var w, breaks)
-        write(var w, e.children, depth: depth)
-        owe(var w, breaks)
+        this.owe(breaks)
+        this.write(e.children, depth: depth)
+        this.owe(breaks)
 
 { A list's items, each on a line of its own after a bullet or its number, indented by
   the depth of the list. }
-procedure list(var w: Writer, e: Element, depth: Integer)
-    owe(var w, if depth = 0 then 2 else 1)
+procedure list(var this: Writer, e: Element, depth: Integer)
+    this.owe(if depth = 0 then 2 else 1)
     var number := 1
     if e.tag = "ol" and e.attributes.get("start") is Some(s) and parseInteger(s) is Ok(n) then
         number := n
     for child in e.children do
         if child is Element(item) and item.tag = "li" then
-            owe(var w, 1)
+            this.owe(1)
             let marker := if e.tag = "ol" then "{number}." else "\u{2022}"
-            put(var w, "{repeated("\u{2003}", count: depth)}{marker} ")
-            w.lineStart := true
-            write(var w, item.children, depth: depth + 1)
+            this.put("{"\u{2003}".repeated(count: depth)}{marker} ")
+            this.lineStart := true
+            this.write(item.children, depth: depth + 1)
             number := number + 1
         else
-            write(var w, [child], depth: depth + 1)
-    owe(var w, if depth = 0 then 2 else 1)
+            this.write([child], depth: depth + 1)
+    this.owe(if depth = 0 then 2 else 1)
 
 { A link to http, https or mailto as a link; any other, or one inside a link, as its
   text. }
-procedure link(var w: Writer, e: Element, depth: Integer)
-    let href := trimmed(getOr(e.attributes, "href", default: ""))
-    if w.inLink or not safeHref(href) then
-        write(var w, e.children, depth: depth)
+procedure link(var this: Writer, e: Element, depth: Integer)
+    let href := trimmed(e.attributes.getOr("href", default: ""))
+    if this.inLink or not safeHref(href) then
+        this.write(e.children, depth: depth)
         return
-    put(var w, "<a href=\"{escape(href)}\">")
-    w.inLink := true
-    write(var w, e.children, depth: depth)
-    w.inLink := false
-    add(var w.parts, "</a>")
+    this.put("<a href=\"{escape(href)}\">")
+    this.inLink := true
+    this.write(e.children, depth: depth)
+    this.inLink := false
+    this.parts.add("</a>")
 
 { Whether `href` is a URL a label may open: http, https or mailto, in any case. }
 function safeHref(href: String): Boolean
-    let lower := toLowerCase(href)
+    let lower := href.toLowerCase()
     for scheme in ["http://", "https://", "mailto:"] do
-        if startsWith(lower, prefix: scheme) and byteLength(lower) > byteLength(scheme) then
+        if lower.startsWith(prefix: scheme) and lower.byteLength() > scheme.byteLength() then
             return true
     return false
 
 { `s` without the ASCII whitespace and control characters at its ends, as a browser
   reads an `href`. }
 function trimmed(s: String): String
-    let cs := for c in toChars(s) do c
+    let cs := for c in s.toChars() do c
     var start := 0
-    var stop := length(cs)
+    var stop := cs.length()
     while start < stop and Integer(cs[start]) <= 32 do
         start := start + 1
     while stop > start and Integer(cs[stop - 1]) <= 32 do
         stop := stop - 1
     let out := for i := start to stop - 1 do "{cs[i]}"
-    return join(out)
+    return out.join()
 
 { Text, escaped, with its whitespace collapsed outside `pre`. }
-procedure text(var w: Writer, t: String)
-    if w.pre then
+procedure text(var this: Writer, t: String)
+    if this.pre then
         if t <> "" then
-            put(var w, "")
-            add(var w.parts, escape(t))
-            w.lineStart := endsWith(t, suffix: "\n")
+            this.put("")
+            this.parts.add(escape(t))
+            this.lineStart := t.endsWith(suffix: "\n")
         return
     var word: List[String] := []
-    for c in toChars(t) do
-        if isWhiteSpace(c) then
-            if length(word) > 0 then
-                put(var w, escape(join(word)))
+    for c in t.toChars() do
+        if c.isWhiteSpace() then
+            if word.length() > 0 then
+                this.put(escape(word.join()))
                 word := []
-            if not w.lineStart then
-                w.space := true
+            if not this.lineStart then
+                this.space := true
         else
-            add(var word, "{c}")
-    if length(word) > 0 then
-        put(var w, escape(join(word)))
+            word.add("{c}")
+    if word.length() > 0 then
+        this.put(escape(word.join()))
 
 { Appends `markup`, after the line ends or the space owed. `markup` "" pays them only. }
-procedure put(var w: Writer, markup: String)
-    if w.breaks > 0 then
-        if length(w.parts) > 0 then
-            add(var w.parts, repeated("\n", count: w.breaks))
-        w.breaks := 0
-        w.space := false
-        w.lineStart := true
-    else if w.space and not w.lineStart then
-        add(var w.parts, " ")
-    w.space := false
+procedure put(var this: Writer, markup: String)
+    if this.breaks > 0 then
+        if this.parts.length() > 0 then
+            this.parts.add("\n".repeated(count: this.breaks))
+        this.breaks := 0
+        this.space := false
+        this.lineStart := true
+    else if this.space and not this.lineStart then
+        this.parts.add(" ")
+    this.space := false
     if markup <> "" then
-        add(var w.parts, markup)
-        w.lineStart := false
+        this.parts.add(markup)
+        this.lineStart := false
 
 { Owes at least `count` line ends before what comes next; a space owed is dropped. }
-procedure owe(var w: Writer, count: Integer)
-    if count > w.breaks then
-        w.breaks := count
+procedure owe(var this: Writer, count: Integer)
+    if count > this.breaks then
+        this.breaks := count
     if count > 0 then
-        w.space := false
+        this.space := false
 
 { A line end (`<br>`), written at once, so that several of them make empty lines. }
-procedure lineEnd(var w: Writer)
-    put(var w, "")
-    add(var w.parts, "\n")
-    w.space := false
-    w.lineStart := true
+procedure lineEnd(var this: Writer)
+    this.put("")
+    this.parts.add("\n")
+    this.space := false
+    this.lineStart := true
 
 { `text` with the characters that mean something in markup as entities. }
 function escape(text: String): String
     for pair in [["&", "&amp;"], ["<", "&lt;"], [">", "&gt;"], ["\"", "&quot;"], ["'", "&#39;"]] do
-        if find(text, part: pair[0]) is Some(_) then
-            text := replace(text, target: pair[0], replacement: pair[1])
+        if text.find(part: pair[0]) is Some(_) then
+            text := text.replace(target: pair[0], replacement: pair[1])
     return text
 
 { Shorthand for building trees in tests. }
@@ -382,7 +382,7 @@ test "an OSM note comment"
         el("br", []),
         Text("and more"),
     ])]
-    assert toPango(html) = "See <a href=\"https://osm.org/n/1?a=1&amp;b=2\">this</a>\nand more"
+    assert html.toPango() = "See <a href=\"https://osm.org/n/1?a=1&amp;b=2\">this</a>\nand more"
 
 test "kept and dropped"
     assert toPango([el("p", [
@@ -418,11 +418,11 @@ test "whitespace, paragraphs and lists"
 
 test "HTML read as browsers read it"
     let note := "<p>See <a href=\"https://www.openstreetmap.org/node/1\" rel=\"nofollow\">this</a><br/>and more</p>"
-    assert toPango(note) = "See <a href=\"https://www.openstreetmap.org/node/1\">this</a>\nand more"
-    assert toPango("<p>one<p>two &amp; <b>three</p>four") = "one\n\ntwo &amp; <b>three</b>\n\n<b>four</b>"
-    assert toPango("<script>alert(1)</script><style>p \{}</style><i onclick=x>ok</i>") = "<i>ok</i>"
-    assert toPango("<a href=javascript:alert(1)>no</a> <blink>x</blink> &lt;b&gt; caf&eacute;") = "no x &lt;b&gt; café"
-    assert toPango("<ul><li>a<li>b</ul>") = "\u{2022} a\n\u{2022} b"
+    assert note.toPango() = "See <a href=\"https://www.openstreetmap.org/node/1\">this</a>\nand more"
+    assert "<p>one<p>two &amp; <b>three</p>four".toPango() = "one\n\ntwo &amp; <b>three</b>\n\n<b>four</b>"
+    assert "<script>alert(1)</script><style>p \{}</style><i onclick=x>ok</i>".toPango() = "<i>ok</i>"
+    assert "<a href=javascript:alert(1)>no</a> <blink>x</blink> &lt;b&gt; caf&eacute;".toPango() = "no x &lt;b&gt; café"
+    assert "<ul><li>a<li>b</ul>".toPango() = "\u{2022} a\n\u{2022} b"
     if parse("<x-y>z</x-y>")[0] is Element(html) and html.children[1] is Element(body) then
         assert body.tag = "body"
         if body.children[0] is Element(unknown) then

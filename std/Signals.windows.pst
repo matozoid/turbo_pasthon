@@ -8,9 +8,9 @@ unit Signals
   ```pascal
   let stop := interceptSignals([Signal.Terminate, Signal.Interrupt]).value()
   while running do
-      let ready := wait([source(stop), source(net)])
+      let ready := wait([stop.source(), net.source()])
       if 0 in ready then
-          if Signal.Terminate in poll(stop) or ... then
+          if Signal.Terminate in stop.poll() or ... then
               running := false
   ```
 
@@ -180,20 +180,20 @@ unsafe function onControl(kind: CUInt): CInt
 unsafe function waitOn(e: Integer): Integer
     return handleWait(cast[Pointer](e))
 
-{ Whether event `e` is set. }
-unsafe function isSet(e: Integer): Boolean
-    return waitForSingleObject(cast[Pointer](e), milliseconds: 0) = 0
+{ Whether event `this` is set. }
+unsafe function isSet(this: Integer): Boolean
+    return waitForSingleObject(cast[Pointer](this), milliseconds: 0) = 0
 
-unsafe procedure destroy(var s: Signals)
+unsafe procedure destroy(var this: Signals)
     _ := setConsoleCtrlHandler(onControl, add: 0)
-    if s.inputMode >= 0 then
-        _ := setConsoleMode(getStdHandle(StdInputHandle), mode: CUInt(s.inputMode))
+    if this.inputMode >= 0 then
+        _ := setConsoleMode(getStdHandle(StdInputHandle), mode: CUInt(this.inputMode))
     var came: List[Signal] := []
     for k in [Signal.Hangup, Signal.Interrupt, Signal.Terminate, Signal.WindowChanged] do
-        let e := s.events[Integer(k)]
+        let e := this.events[Integer(k)]
         if e <> 0 then
-            if isSet(e) then
-                add(var came, k)
+            if e.isSet() then
+                came.add(k)
             _ := closeHandle(cast[Pointer](e))
     for k in came do
         raise(k)
@@ -228,28 +228,28 @@ export unsafe function interceptSignals(which: List[Signal]): Result[ref Signals
         return Err(lastErrorMessage())
     return Ok(s)
 
-{ Ready when a signal of `s` has come. }
-export function source(s: ref Signals): Source
-    var fds := for e in s.events do if e <> 0 then waitOn(e)
-    if s.size >= 0 then
-        add(var fds, s.size)
+{ Ready when a signal of `this` has come. }
+export function source(this: ref Signals): Source
+    var fds := for e in this.events do if e <> 0 then waitOn(e)
+    if this.size >= 0 then
+        fds.add(this.size)
     return readable(fds)
 
 { The signals that came since the last `poll`; each once, as a signal that comes again
   before it is read is counted once. Doesn't block. }
-export unsafe function poll(s: ref Signals): List[Signal]
+export unsafe function poll(this: ref Signals): List[Signal]
     var out: List[Signal] := []
     for k in [Signal.Hangup, Signal.Interrupt, Signal.Terminate, Signal.WindowChanged] do
-        let e := s.events[Integer(k)]
-        if e <> 0 and isSet(e) then
+        let e := this.events[Integer(k)]
+        if e <> 0 and e.isSet() then
             _ := resetEvent(cast[Pointer](e))
-            add(var out, k)
-    if s.size >= 0 and consoleWindowSize() is Some(w) then
+            out.add(k)
+    if this.size >= 0 and consoleWindowSize() is Some(w) then
         let now := windowSizeWait(w.columns, rows: w.rows)
-        if now <> s.size then
-            s.size := now
+        if now <> this.size then
+            this.size := now
             if not (Signal.WindowChanged in out) then
-                add(var out, Signal.WindowChanged)
+                out.add(Signal.WindowChanged)
     return out
 
 { Sends `s` to this process, as Windows would: for tests. With a `Signals` that waits on
@@ -261,12 +261,12 @@ export unsafe procedure raise(s: Signal)
 
 test "a signal waited on is read, not acted on"
     let s := interceptSignals([Signal.Terminate, Signal.Hangup]).value()
-    assert length(poll(s)) = 0
+    assert s.poll().length() = 0
     raise(Signal.Terminate)
-    assert wait([source(s), after(1000)]) = [0]
-    assert poll(s) = [Signal.Terminate]
-    assert length(poll(s)) = 0
+    assert wait([s.source(), after(1000)]) = [0]
+    assert s.poll() = [Signal.Terminate]
+    assert s.poll().length() = 0
     raise(Signal.Hangup)
     raise(Signal.Terminate)
-    let both := poll(s)
-    assert length(both) = 2 and Signal.Hangup in both and Signal.Terminate in both
+    let both := s.poll()
+    assert both.length() = 2 and Signal.Hangup in both and Signal.Terminate in both

@@ -12,8 +12,7 @@ unit OAuth2
      registered with the server (a fixed port: servers compare the URI as written).
   3. `Processes::openUrl(authorizeUrl(…))` opens the browser. The user signs in there and
      the server sends the browser to the redirect URI with a code.
-  4. The program waits on `source(lb)` with its other sources and calls `poll(lb,
-     state)`, which answers the browser with a page and gives the code once it came
+  4. The program waits on `lb.source()` with its other sources and calls `lb.poll(state)`, which answers the browser with a page and gives the code once it came
      (or the server's error).
   5. It posts `codeForm(…)` to the token endpoint and reads the answer with
      `parseToken`.
@@ -23,8 +22,8 @@ unit OAuth2
   post `deviceTokenForm` every `interval` milliseconds until `parseDevicePoll` gives a
   token. A service signs in as itself with `clientCredentialsForm`.
 
-  The program sends the token as `Authorization: Bearer <token>` (`authorization(t)`).
-  Before `needsRefresh(t, now)` it posts `refreshForm(t, …)`; a request answered with
+  The program sends the token as `Authorization: Bearer <token>` (`t.authorization()`).
+  Before `t.needsRefresh(now)` it posts `t.refreshForm(…)`; a request answered with
   status 401 is sent once more after a refresh. A provider's endpoints come from its
   issuer: fetch `discoveryUrl(issuer)` and read it with `parseProvider`. A `Token` is the
   program's to keep (a file of its own, or the desktop's keyring with `LibSecret`);
@@ -90,11 +89,11 @@ type
 
 { `count` random bytes from the system, as base64url without padding. }
 export unsafe function randomToken(count: Integer := 32): String
-    return toBase64Url(randomBytes(count), padded: false)
+    return randomBytes(count).toBase64Url(padded: false)
 
 { The PKCE challenge of `verifier` (method S256). }
 export function challengeOf(verifier: String): String
-    return toBase64Url(sha256(verifier), padded: false)
+    return sha256(verifier).toBase64Url(padded: false)
 
 export function pkce(): Pkce
     let verifier := randomToken(32)
@@ -120,43 +119,43 @@ export function authorizeUrl(
         Entry(key: "code_challenge_method", value: "S256"),
     ]
     for q in extra do
-        add(var params, q)
+        params.add(q)
     return "{endpoint}?{buildQuery(params)}"
 
 { Listens on 127.0.0.1 `port` (0: one the system chooses). }
 export function listenLoopback(port: Integer := 0): Result[ref Loopback, String]
     let l := try listen(ipv4(127, 0, 0, 1), port)
-    return Ok(new(Loopback(listener: l, port: localPort(l), connections: [], requests: [])))
+    return Ok(new(Loopback(listener: l, port: l.localPort(), connections: [], requests: [])))
 
-export function redirectUri(lb: ref Loopback): String
-    return "http://127.0.0.1:{lb.port}/"
+export function redirectUri(this: ref Loopback): String
+    return "http://127.0.0.1:{this.port}/"
 
 { Ready when the browser connects or sends. }
-export function source(lb: ref Loopback): Source
-    return readable(concat([fd(lb.listener)], for c in lb.connections do fd(c)))
+export function source(this: ref Loopback): Source
+    return readable(concat([fd(this.listener)], for c in this.connections do fd(c)))
 
-unsafe procedure answer(c: ref Connection, status, page: String)
+unsafe procedure answer(this: ref Connection, status, page: String)
     let body := "<!doctype html><meta charset=utf-8><title>{page}</title><p>{page}</p>"
     let head := "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n"
-    let length := "Content-Length: {byteLength(body)}\r\nConnection: close\r\n\r\n"
-    _ := write(c, text: "{head}{length}{body}", timeout: Some(1000))
-    _ := close(c)
+    let length := "Content-Length: {body.byteLength()}\r\nConnection: close\r\n\r\n"
+    _ := this.write(text: "{head}{length}{body}", timeout: Some(1000))
+    _ := this.close()
 
 { What the redirect `target` (`/?code=…&state=…`) says: the code if its state is `state`,
   else an error (the server's, or that the state differs); `None` if it is something else
   (`/favicon.ico`). }
 export function redirected(target: String, state: String): Result[Option[String], String]
     var query := ""
-    if find(target, part: "?") is Some(at) then
-        query := slice(target, at + 1, byteLength(target))
+    if target.find(part: "?") is Some(at) then
+        query := target.slice(at + 1, target.byteLength())
     var found: Map[String, String] := [:]
     for q in parseQuery(query) do
         found[q.key] := q.value
     if "error" in found then
-        let description := getOr(found, "error_description", "")
+        let description := found.getOr("error_description", "")
         return Err(if description <> "" then description else found["error"])
     if "code" in found then
-        if getOr(found, "state", "") <> state then
+        if found.getOr("state", "") <> state then
             return Err("the answer's state isn't the one sent")
         return Ok(Some(found["code"]))
     return Ok(None)
@@ -165,46 +164,46 @@ export function redirected(target: String, state: String): Result[Option[String]
   answered with a page (`done` when the code came, `failed` when it didn't); the result
   is the code, the server's error, or `None` while neither came. }
 export unsafe function poll(
-    lb: ref Loopback,
+    this: ref Loopback,
     state: String,
     done: String := "Signed in. You can close this window.",
     failed: String := "Signing in failed. You can close this window.",
 ): Result[Option[String], String]
     while true do
-        if accept(lb.listener, timeout: Some(0)) is Ok(c) then
-            add(var lb.connections, c)
-            add(var lb.requests, "")
+        if this.listener.accept(timeout: Some(0)) is Ok(c) then
+            this.connections.add(c)
+            this.requests.add("")
         else
             break
     var result: Result[Option[String], String] := Ok(None)
     var keep: List[ref Connection] := []
     var kept: List[String] := []
-    for i := 0 to length(lb.connections) - 1 do
-        let c := lb.connections[i]
-        let text := "{lb.requests[i]}{getOr(readText(c, timeout: Some(0)), "")}"
-        if find(text, part: "\r\n\r\n") is None then
-            add(var keep, c)
-            add(var kept, text)
+    for i := 0 to this.connections.length() - 1 do
+        let c := this.connections[i]
+        let text := "{this.requests[i]}{c.readText(timeout: Some(0)).getOr("")}"
+        if text.find(part: "\r\n\r\n") is None then
+            keep.add(c)
+            kept.add(text)
             continue
-        let words := split(split(text, separator: "\r\n")[0], separator: " ")
+        let words := text.split(separator: "\r\n")[0].split(separator: " ")
         var found: Result[Option[String], String] := Ok(None)
-        if length(words) >= 2 and words[0] = "GET" then
+        if words.length() >= 2 and words[0] = "GET" then
             found := redirected(words[1], state: state)
         if found = Ok(None) then
-            answer(c, "404 Not Found", "Not found")
+            c.answer("404 Not Found", "Not found")
         else
-            answer(c, "200 OK", if found is Ok(_) then done else failed)
+            c.answer("200 OK", if found is Ok(_) then done else failed)
             if result = Ok(None) then
                 result := found
-    lb.connections := keep
-    lb.requests := kept
+    this.connections := keep
+    this.requests := kept
     return result
 
-export unsafe procedure close(lb: ref Loopback)
-    for c in lb.connections do
-        _ := close(c)
-    lb.connections := []
-    _ := close(lb.listener)
+export unsafe procedure close(this: ref Loopback)
+    for c in this.connections do
+        _ := c.close()
+    this.connections := []
+    _ := this.listener.close()
 
 { ------------------------------------------------------------------ the requests }
 
@@ -223,12 +222,12 @@ export function codeForm(code, redirectUri, clientId, verifier: String): String
         Entry(key: "code_verifier", value: verifier),
     ])
 
-{ The form that renews `t` with its refresh token; `scope` "" keeps the scopes. }
-export function refreshForm(t: Token, clientId: String, scope: String := ""): String
-    assert t.refreshToken <> "", "refreshForm: the token has no refresh token"
+{ The form that renews `this` with its refresh token; `scope` "" keeps the scopes. }
+export function refreshForm(this: Token, clientId: String, scope: String := ""): String
+    assert this.refreshToken <> "", "refreshForm: the token has no refresh token"
     return form([
         Entry(key: "grant_type", value: "refresh_token"),
-        Entry(key: "refresh_token", value: t.refreshToken),
+        Entry(key: "refresh_token", value: this.refreshToken),
         Entry(key: "client_id", value: clientId),
         Entry(key: "scope", value: scope),
     ])
@@ -247,57 +246,57 @@ export function deviceForm(clientId: String, scope: String := ""): String
     return form([Entry(key: "client_id", value: clientId), Entry(key: "scope", value: scope)])
 
 { The form to post to the token endpoint while the user is signing in elsewhere. }
-export function deviceTokenForm(d: DeviceCode, clientId: String): String
+export function deviceTokenForm(this: DeviceCode, clientId: String): String
     return form([
         Entry(key: "grant_type", value: "urn:ietf:params:oauth:grant-type:device_code"),
-        Entry(key: "device_code", value: d.deviceCode),
+        Entry(key: "device_code", value: this.deviceCode),
         Entry(key: "client_id", value: clientId),
     ])
 
-{ Starts posting the `form` to `endpoint` on `net`; its response comes from `Curl::poll`,
+{ Starts posting the `form` to `endpoint` on `this`; its response comes from `Curl::poll`,
   with this id. }
-export unsafe function post(net: ref Transfers, endpoint, form: String): Integer
-    return send(net, Request(
+export unsafe function post(this: ref Transfers, endpoint, form: String): Integer
+    return this.send(Request(
         method: "POST",
         url: endpoint,
         httpHeader: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"],
-        postFields: toBytes(form),
+        postFields: form.toBytes(),
     ))
 
-{ The `Authorization` header that sends `t`. }
-export function authorization(t: Token): String
-    return "Authorization: Bearer {t.accessToken}"
+{ The `Authorization` header that sends `this`. }
+export function authorization(this: Token): String
+    return "Authorization: Bearer {this.accessToken}"
 
-{ Whether `t` runs out within a minute of `now`: then it is renewed before it is used. }
-export function needsRefresh(t: Token, now: Instant): Boolean
-    case t.expiresAt of
+{ Whether `this` runs out within a minute of `now`: then it is renewed before it is used. }
+export function needsRefresh(this: Token, now: Instant): Boolean
+    case this.expiresAt of
         Some(at):
             return now + ofSeconds(60) >= at
         None:
             return false
 
-{ `t` without its secrets: the type, the scopes and when it runs out. }
-export function toString(t: Token): String
-    let ending := if t.expiresAt is Some(at) then ", until {at}" else ""
-    let refresh := if t.refreshToken <> "" then ", renewable" else ""
-    return "{t.tokenType} token for '{t.scope}'{ending}{refresh}"
+{ `this` without its secrets: the type, the scopes and when it runs out. }
+export function toString(this: Token): String
+    let ending := if this.expiresAt is Some(at) then ", until {at}" else ""
+    let refresh := if this.refreshToken <> "" then ", renewable" else ""
+    return "{this.tokenType} token for '{this.scope}'{ending}{refresh}"
 
 { ------------------------------------------------------------------- the answers }
 
-{ The text of the `key` of `j`, or "". }
-function text(j: JsonValue, key: String): String
-    return j.field(key).string().getOr("")
+{ The text of the `key` of `this`, or "". }
+function text(this: JsonValue, key: String): String
+    return this.field(key).string().getOr("")
 
-{ The whole number `key` of `j`. }
-function integer(j: JsonValue, key: String): Option[Integer]
-    return j.field(key).integer()
+{ The whole number `key` of `this`. }
+function integer(this: JsonValue, key: String): Option[Integer]
+    return this.field(key).integer()
 
-{ The error an endpoint answered with, if `j` is one. }
-function failure(j: JsonValue): Option[String]
-    let e := text(j, "error")
+{ The error an endpoint answered with, if `this` is one. }
+function failure(this: JsonValue): Option[String]
+    let e := this.text("error")
     if e = "" then
         return None
-    let d := text(j, "error_description")
+    let d := this.text("error_description")
     return Some(if d <> "" then "{e}: {d}" else e)
 
 { Reads a token endpoint's answer (`body`), got at `now`. A refreshed token's answer
@@ -308,41 +307,41 @@ export function parseToken(
     previous: String := "",
 ): Result[Token, String]
     let j := try Json::parse(body)
-    if failure(j) is Some(e) then
+    if j.failure() is Some(e) then
         return Err(e)
-    let access := text(j, "access_token")
+    let access := j.text("access_token")
     if access = "" then
         return Err("no access token in the answer")
     var expires: Option[Instant] := None
-    if integer(j, "expires_in") is Some(seconds) then
+    if j.integer("expires_in") is Some(seconds) then
         expires := Some(now + ofSeconds(seconds))
-    let refresh := text(j, "refresh_token")
+    let refresh := j.text("refresh_token")
     return Ok(Token(
         accessToken: access,
-        tokenType: text(j, "token_type"),
+        tokenType: j.text("token_type"),
         refreshToken: if refresh <> "" then refresh else previous,
-        scope: text(j, "scope"),
+        scope: j.text("scope"),
         expiresAt: expires,
     ))
 
 { Reads a device authorization endpoint's answer, got at `now`. }
 export function parseDeviceCode(body: String, now: Instant): Result[DeviceCode, String]
     let j := try Json::parse(body)
-    if failure(j) is Some(e) then
+    if j.failure() is Some(e) then
         return Err(e)
-    let code := text(j, "device_code")
-    let user := text(j, "user_code")
-    let uri := text(j, "verification_uri")
+    let code := j.text("device_code")
+    let user := j.text("user_code")
+    let uri := j.text("verification_uri")
     if code = "" or user = "" or uri = "" then
         return Err("the answer lacks the device code, the user code or the address")
-    let seconds := getOr(integer(j, "expires_in"), 1800)
+    let seconds := j.integer("expires_in").getOr(1800)
     return Ok(DeviceCode(
         deviceCode: code,
         userCode: user,
         verificationUri: uri,
-        verificationUriComplete: text(j, "verification_uri_complete"),
+        verificationUriComplete: j.text("verification_uri_complete"),
         expiresAt: now + ofSeconds(seconds),
-        interval: 1000 * getOr(integer(j, "interval"), 5),
+        interval: 1000 * j.integer("interval").getOr(5),
     ))
 
 { Reads the token endpoint's answer to a device flow's poll, got at `now`: still
@@ -354,7 +353,7 @@ export function parseDevicePoll(
     now: Instant,
 ): Result[DevicePoll, String]
     let j := try Json::parse(body)
-    case text(j, "error") of
+    case j.text("error") of
         "authorization_pending":
             return Ok(Pending)
         "slow_down":
@@ -368,33 +367,33 @@ export function parseDevicePoll(
 { Where an issuer's description is: its `.well-known` address (RFC 8414; OpenID
   Connect providers serve the same at `/.well-known/openid-configuration`). }
 export function discoveryUrl(issuer: String): String
-    var stop := byteLength(issuer)
-    while stop > 0 and slice(issuer, stop - 1, stop) = "/" do
+    var stop := issuer.byteLength()
+    while stop > 0 and issuer.slice(stop - 1, stop) = "/" do
         stop := stop - 1
-    return "{slice(issuer, 0, stop)}/.well-known/oauth-authorization-server"
+    return "{issuer.slice(0, stop)}/.well-known/oauth-authorization-server"
 
 { Reads an issuer's description; it must name `issuer` as its own (RFC 8414 §3.3). }
 export function parseProvider(body: String, issuer: String): Result[Provider, String]
     let j := try Json::parse(body)
-    let named := text(j, "issuer")
+    let named := j.text("issuer")
     if named <> issuer then
         return Err("the description is of issuer '{named}', not '{issuer}'")
-    let token := text(j, "token_endpoint")
+    let token := j.text("token_endpoint")
     if token = "" then
         return Err("the description has no token endpoint")
     return Ok(Provider(
         issuer: named,
-        authorizationEndpoint: text(j, "authorization_endpoint"),
+        authorizationEndpoint: j.text("authorization_endpoint"),
         tokenEndpoint: token,
-        deviceEndpoint: text(j, "device_authorization_endpoint"),
-        revocationEndpoint: text(j, "revocation_endpoint"),
+        deviceEndpoint: j.text("device_authorization_endpoint"),
+        revocationEndpoint: j.text("revocation_endpoint"),
     ))
 
 test "the PKCE challenge of RFC 7636's example"
     let verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
     assert challengeOf(verifier) = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     let p := pkce()
-    assert byteLength(p.verifier) = 43 and p.verifier <> pkce().verifier
+    assert p.verifier.byteLength() = 43 and p.verifier <> pkce().verifier
     assert challengeOf(p.verifier) = p.challenge
 
 test "the authorization address and the redirect's answers"
@@ -423,14 +422,14 @@ test "forms and tokens"
     let answer := "{given}\"refresh_token\":\"r\",\"scope\":\"read\"}"
     let t := parseToken(answer, now: now).value()
     assert t.accessToken = "t" and t.refreshToken = "r" and t.expiresAt = Some(now + ofHours(1))
-    assert authorization(t) = "Authorization: Bearer t"
+    assert t.authorization() = "Authorization: Bearer t"
     assert "{t}" = "Bearer token for 'read', until 1970-01-12T14:46:40Z, renewable"
-    assert not needsRefresh(t, now: now) and needsRefresh(t, now: now + ofMinutes(59))
+    assert not t.needsRefresh(now: now) and t.needsRefresh(now: now + ofMinutes(59))
     assert parseToken("\{\"error\":\"invalid_grant\"}", now: now) = Err("invalid_grant")
     assert parseToken("\{\"token_type\":\"Bearer\"}", now: now) is Err(_)
     let renewed := parseToken("\{\"access_token\":\"u\"}", now: now, previous: "r").value()
-    assert renewed.refreshToken = "r" and renewed.expiresAt is None and not needsRefresh(renewed, now: now)
-    assert refreshForm(t, "id") = "grant_type=refresh_token&refresh_token=r&client_id=id"
+    assert renewed.refreshToken = "r" and renewed.expiresAt is None and not renewed.needsRefresh(now: now)
+    assert t.refreshForm("id") = "grant_type=refresh_token&refresh_token=r&client_id=id"
     assert codeForm("c", "http://127.0.0.1:1/", "id", verifier: "v") = "grant_type=authorization_code&code=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2F&client_id=id&code_verifier=v"
     assert clientCredentialsForm("id", "s e", scope: "a b") = "grant_type=client_credentials&client_id=id&client_secret=s+e&scope=a+b"
 
@@ -441,7 +440,7 @@ test "the device flow"
     var d := parseDeviceCode(answer, now: now).value()
     assert d.userCode = "WDJB-MJHT" and d.interval = 5000 and d.expiresAt = now + ofMinutes(30)
     assert deviceForm("id", scope: "read") = "client_id=id&scope=read"
-    assert deviceTokenForm(d, "id") = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=D&client_id=id"
+    assert d.deviceTokenForm("id") = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=D&client_id=id"
     assert parseDevicePoll("\{\"error\":\"authorization_pending\"}", var d, now: now) = Ok(Pending)
     assert parseDevicePoll(
         "\{\"error\":\"slow_down\"}",
@@ -468,14 +467,14 @@ test "discovery"
 test "the browser's redirect over loopback"
     let lb := listenLoopback().value()
     let browser := connect(ipv4(127, 0, 0, 1), lb.port).value()
-    _ := write(browser, text: "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n").value()
+    _ := browser.write(text: "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n").value()
     var got: Result[Option[String], String] := Ok(None)
     let limit := after(5000)
     while got = Ok(None) do
-        assert wait([source(lb), limit]) <> [1]
-        got := poll(lb, "s")
-        if got = Ok(None) and length(lb.connections) = 0 then
+        assert wait([lb.source(), limit]) <> [1]
+        got := lb.poll("s")
+        if got = Ok(None) and lb.connections.length() = 0 then
             let again := connect(ipv4(127, 0, 0, 1), lb.port).value()
-            _ := write(again, text: "GET /?code=abc&state=s HTTP/1.1\r\nHost: x\r\n\r\n").value()
+            _ := again.write(text: "GET /?code=abc&state=s HTTP/1.1\r\nHost: x\r\n\r\n").value()
     assert got = Ok(Some("abc"))
-    close(lb)
+    lb.close()

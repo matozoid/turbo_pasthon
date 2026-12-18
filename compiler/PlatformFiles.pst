@@ -47,18 +47,18 @@ type
         { Its name in the file. }
         span: Span
 
-{ `text` on one line: comments out, white space one space, none inside brackets or
+{ `this` on one line: comments out, white space one space, none inside brackets or
   before a comma, and no comma before a closing bracket. }
-function squash(text: String): String
+function squash(this: String): String
     var out: List[String] := []
     var depth := 0
     var quote := ' '
     var quoted := false
     var escaped := false
     var space := false
-    for ch in text do
+    for ch in this do
         if quoted then
-            add(var out, "{ch}")
+            out.add("{ch}")
             if escaped then
                 escaped := false
             else if ch = '\\' then
@@ -79,38 +79,38 @@ function squash(text: String): String
         if ch = ' ' or ch = '\n' or ch = '\t' or ch = '\r' then
             space := true
             continue
-        let n := length(out)
+        let n := out.length()
         if (ch = ')' or ch = ']') and n > 0 and out[n - 1] = "," then
-            remove(var out, n - 1)
+            out.remove(n - 1)
         else if space and n > 0 and not (out[n - 1] in ["(", "["]) and not (ch in [')', ']', ',']) then
-            add(var out, " ")
+            out.add(" ")
         space := false
-        add(var out, "{ch}")
+        out.add("{ch}")
         if ch = '"' or ch = '\'' then
             quoted := true
             quote := ch
-    return join(out, separator: "")
+    return out.join(separator: "")
 
-{ The text of `s` in `src`, squashed. }
-function textAt(src: Text, s: Span): String
-    return squash(sub(src, s.start, end: s.end))
+{ The text of `s` in `this`, squashed. }
+function textAt(this: Text, s: Span): String
+    return this.sub(s.start, end: s.end).squash()
 
 { `name: T`, or `name: T := d`, for each field, as written. }
-function fieldsOf(src: Text, fields: List[FieldDecl], all: Boolean): List[String]
+function fieldsOf(this: Text, fields: List[FieldDecl], all: Boolean): List[String]
     var out: List[String] := []
     for f in fields do
         if all or f.exported then
-            var t := "{f.name.name}: {textAt(src, typeSpan(f.declType))}"
+            var t := "{f.name.name}: {this.textAt(f.declType.typeSpan())}"
             if f.default is Some(d) then
-                t := "{t} := {textAt(src, exprSpan(d))}"
-            add(var out, t)
+                t := "{t} := {this.textAt(d.exprSpan())}"
+            out.add(t)
     return out
 
-function typeShape(src: Text, d: TypeDecl): String
+function typeShape(this: Text, d: TypeDecl): String
     var head := "type {d.name.name}"
-    if length(d.params) > 0 then
-        let ps := for p in d.params do textAt(src, p.span)
-        head := "{head}[{join(ps, separator: ", ")}]"
+    if d.params.length() > 0 then
+        let ps := for p in d.params do this.textAt(p.span)
+        head := "{head}[{ps.join(separator: ", ")}]"
     case d.body of
         TypeExpr(_):
             return "{head} = (an alias)"
@@ -120,12 +120,12 @@ function typeShape(src: Text, d: TypeDecl): String
                 var fs: List[String] := []
                 for f in e.fields do
                     if f.exported then
-                        add(var fs, "{f.name.name}: {textAt(src, typeSpan(f.declType))}")
-                return "{head} = enum({join(fs, separator: ", ")}) of ({join(ms, separator: ", ")})"
-            return "{head} = ({join(ms, separator: ", ")})"
+                        fs.add("{f.name.name}: {this.textAt(f.declType.typeSpan())}")
+                return "{head} = enum({fs.join(separator: ", ")}) of ({ms.join(separator: ", ")})"
+            return "{head} = ({ms.join(separator: ", ")})"
         UnionType(u):
-            let vs := for v in u.variants do textAt(src, typeSpan(v))
-            return "{head} = {join(vs, separator: " | ")}"
+            let vs := for v in u.variants do this.textAt(v.typeSpan())
+            return "{head} = {vs.join(separator: " | ")}"
         RecordType(r):
             var kind := "record"
             if r.isWrapper then
@@ -134,22 +134,22 @@ function typeShape(src: Text, d: TypeDecl): String
                 kind := "const record"
             if r.c then
                 kind := "C {kind}"
-            var fs := fieldsOf(src, r.fields, all: false)
-            if length(fs) < length(r.fields) then
+            var fs := this.fieldsOf(r.fields, all: false)
+            if fs.length() < r.fields.length() then
                 { One without a default keeps the making of the record to the unit (SPEC §4.4). }
                 var kept := false
                 for f in r.fields do
                     kept := kept or (not f.exported and f.default is None)
-                add(var fs, if kept then "private fields" else "private fields with defaults")
-            return "{head} = {kind}({join(fs, separator: ", ")})"
+                fs.add(if kept then "private fields" else "private fields with defaults")
+            return "{head} = {kind}({fs.join(separator: ", ")})"
         TraitType(t):
-            var ms := fieldsOf(src, t.fields, all: true)
+            var ms := this.fieldsOf(t.fields, all: true)
             for g in t.routines do
-                add(var ms, textAt(src, g.span))
-            return "{head} = trait({join(ms, separator: ", ")})"
+                ms.add(this.textAt(g.span))
+            return "{head} = trait({ms.join(separator: ", ")})"
 
 { The type a constant's value shows by its form, or "" when it doesn't. }
-function typeOfForm(src: Text, e: Expr): String
+function typeOfForm(this: Text, e: Expr): String
     case e of
         IntLit(_):
             return "Integer"
@@ -164,39 +164,39 @@ function typeOfForm(src: Text, e: Expr): String
         InterpString(_):
             return "String"
         Paren(p):
-            return typeOfForm(src, p.inner)
+            return this.typeOfForm(p.inner)
         Unary(u):
             if u.op = "not" then return "Boolean"
-            if u.op = "-" then return typeOfForm(src, u.operand)
+            if u.op = "-" then return this.typeOfForm(u.operand)
             return ""
         Binary(b):
             if b.op in ["=", "<>", "<", "<=", ">", ">=", "and", "or", "xor", "in"] then
                 return "Boolean"
             if b.op = "/" then return "Real"
-            return typeOfForm(src, b.left)
+            return this.typeOfForm(b.left)
         Call(c):
             { A conversion or a record: `CUInt(1)`, `C::CUInt(1)`, `Point(x: 1, y: 2)`. }
-            let name := textAt(src, exprSpan(c.callee))
-            let parts := split(name, separator: "::")
-            let last := parts[length(parts) - 1]
-            if byteLength(last) > 0 and isAsciiUpper(charAt(last)) then
+            let name := this.textAt(c.callee.exprSpan())
+            let parts := name.split(separator: "::")
+            let last := parts[parts.length() - 1]
+            if last.byteLength() > 0 and last.charAt().isAsciiUpper() then
                 return name
             return ""
         IfExpr(x):
-            if length(x.branches) > 0 then
-                return typeOfForm(src, x.branches[0].value)
+            if x.branches.length() > 0 then
+                return this.typeOfForm(x.branches[0].value)
             return ""
         else:
             return ""
 
-{ The first character of `s`, which isn't empty. }
-function charAt(s: String): Char
-    for ch in s do
+{ The first character of `this`, which isn't empty. }
+function charAt(this: String): Char
+    for ch in this do
         return ch
     return ' '
 
-function isAsciiUpper(ch: Char): Boolean
-    return ch >= 'A' and ch <= 'Z'
+function isAsciiUpper(this: Char): Boolean
+    return this >= 'A' and this <= 'Z'
 
 function exportOf(key: String, shape: String, kind: String, span: Span): Export
     return Export(
@@ -212,38 +212,38 @@ function exportOf(key: String, shape: String, kind: String, span: Span): Export
 
 { A type declaration's export; a C record's comes from C, from a block that names
   libraries for the targets `named`. }
-function typeExport(src: Text, td: TypeDecl, named: List[String]): Export
-    var x := exportOf(td.name.name, shape: typeShape(src, td), kind: "type", span: td.name.span)
+function typeExport(this: Text, td: TypeDecl, named: List[String]): Export
+    var x := exportOf(td.name.name, shape: this.typeShape(td), kind: "type", span: td.name.span)
     if td.body is RecordType(r) then
         x.fromC := r.c
         x.named := named
     return x
 
-{ The targets of `all` that the external block `b`, in a file whose platform part is
+{ The targets of `all` that the external block `this`, in a file whose platform part is
   `own`, names a library for. }
-function namedTargets(b: ExternBlock, own: String, all: List[String]): List[String]
-    return for t in all do if libraryFor(b, target: t, own: own) <> "" then t
+function namedTargets(this: ExternBlock, own: String, all: List[String]): List[String]
+    return for t in all do if this.libraryFor(target: t, own: own) <> "" then t
 
 { The exported declarations of a parsed file, in order. Its platform part is `own`, and
   `all` are the targets. }
-function exportsOf(p: ParseResult, own: String, all: List[String]): List[Export]
-    let src := p.src
+function exportsOf(this: ParseResult, own: String, all: List[String]): List[Export]
+    let src := this.src
     var out: List[Export] := []
-    for item in p.file.items do
+    for item in this.file.items do
         if item is Decl(d) then
             case d of
                 TypeSection(ts):
                     for td in ts.decls do
                         if td.exported then
-                            add(var out, typeExport(src, td, named: []))
+                            out.add(src.typeExport(td, named: []))
                 ConstSection(cs):
                     for cd in cs.decls do
                         if cd.exported then
                             var t := ""
                             if cd.declType is Some(dt) then
-                                t := textAt(src, typeSpan(dt))
+                                t := src.textAt(dt.typeSpan())
                             else
-                                t := typeOfForm(src, cd.value)
+                                t := src.typeOfForm(cd.value)
                             var x := exportOf(
                                 cd.name.name,
                                 shape: "const {cd.name.name}: {t}",
@@ -253,18 +253,18 @@ function exportsOf(p: ParseResult, own: String, all: List[String]): List[Export]
                             if t = "" then
                                 x.shape := "const {cd.name.name}"
                                 x.loose := true
-                            add(var out, x)
+                            out.add(x)
                 Routine(r):
-                    if routineExported(p.file, r) then
-                        let shape := textAt(src, r.sig.span)
-                        add(var out, exportOf(r.sig.name.name, shape: shape, kind: "routine", span: r.sig.name.span))
+                    if this.file.routineExported(r) then
+                        let shape := src.textAt(r.sig.span)
+                        out.add(exportOf(r.sig.name.name, shape: shape, kind: "routine", span: r.sig.name.span))
                 ExternBlock(b):
-                    let named := namedTargets(b, own: own, all: all)
+                    let named := b.namedTargets(own: own, all: all)
                     for x in b.decls do
                         case x of
                             ExternDecl(e):
                                 if e.exported then
-                                    let shape := textAt(src, e.sig.span)
+                                    let shape := src.textAt(e.sig.span)
                                     var r := exportOf(
                                         e.sig.name.name,
                                         shape: shape,
@@ -273,21 +273,21 @@ function exportsOf(p: ParseResult, own: String, all: List[String]): List[Export]
                                     )
                                     r.fromC := true
                                     r.named := named
-                                    add(var out, r)
+                                    out.add(r)
                             TypeSection(ts):
                                 for td in ts.decls do
                                     if td.exported then
-                                        add(var out, typeExport(src, td, named: named))
+                                        out.add(src.typeExport(td, named: named))
                 DirectiveDecl(a):
                     if a.exported then
                         var x := exportOf(
                             "directive {a.name.name}",
-                            shape: textAt(src, a.span),
+                            shape: src.textAt(a.span),
                             kind: "directive",
                             span: a.name.span,
                         )
                         x.name := a.name.name
-                        add(var out, x)
+                        out.add(x)
                 else:
                     pass
     return out
@@ -298,33 +298,33 @@ function agree(a, b: Export): Boolean
     if a.loose or b.loose then return a.kind = b.kind
     return a.shape = b.shape
 
-{ Whether a file for `targets` need not have `x`: an external routine or C record
+{ Whether a file for `targets` need not have `this`: an external routine or C record
   whose block names no library for any of them. }
-function optional(x: Export, targets: List[String]): Boolean
-    if not x.fromC then return false
-    for t in x.named do
+function optional(this: Export, targets: List[String]): Boolean
+    if not this.fromC then return false
+    for t in this.named do
         if t in targets then return false
     return true
 
-{ Whether a file for `targets` need not have any of `xs`. }
-function optional(xs: List[Export], targets: List[String]): Boolean
-    for x in xs do
-        if not optional(x, targets: targets) then return false
+{ Whether a file for `targets` need not have any of `this`. }
+function optional(this: List[Export], targets: List[String]): Boolean
+    for x in this do
+        if not x.optional(targets: targets) then return false
     return true
 
 { The exports by key, and the keys in order. }
-function grouped(xs: List[Export], var keys: List[String]): Map[String, List[Export]]
+function grouped(this: List[Export], var keys: List[String]): Map[String, List[Export]]
     var m: Map[String, List[Export]] := [:]
-    for x in xs do
+    for x in this do
         if not (x.key in m) then
-            add(var keys, x.key)
+            keys.add(x.key)
             m[x.key] := []
-        add(var m[x.key], x)
+        m[x.key].add(x)
     return m
 
-function shapes(xs: List[Export]): String
-    let out := for x in xs do "`{x.shape}`"
-    return join(out, separator: ", ")
+function shapes(this: List[Export]): String
+    let out := for x in this do "`{x.shape}`"
+    return out.join(separator: ", ")
 
 { The errors (E0821) for what the platform file `mine` of `file` exports otherwise than
   `other`, another platform file of its unit, named `otherName`: each at the declaration
@@ -340,16 +340,16 @@ export function compareExports(
     var ds: List[Diagnostic] := []
     var keys: List[String] := []
     var otherKeys: List[String] := []
-    let ours := grouped(exportsOf(parsed, own: mine.own, all: all), keys: var keys)
-    let theirs := grouped(exportsOf(other.parsed, own: other.own, all: all), keys: var otherKeys)
+    let ours := parsed.exportsOf(own: mine.own, all: all).grouped(keys: var keys)
+    let theirs := other.parsed.exportsOf(own: other.own, all: all).grouped(keys: var otherKeys)
     let unitName := parsed.file.name.name
     for key in keys do
         let here := ours[key]
         let name := here[0].name
-        case get(theirs, key) of
+        case theirs.get(key) of
             None:
-                if optional(here, targets: other.targets) then continue
-                add(var ds, diagnostic(
+                if here.optional(targets: other.targets) then continue
+                ds.add(diagnostic(
                     file,
                     here[0].span,
                     message: "'{name}' isn't exported by {otherName}: the platform files of unit '{unitName}' must export the same",
@@ -360,38 +360,38 @@ export function compareExports(
                 var right := there
                 for x in here do
                     var found := -1
-                    for i := 0 to length(right) - 1 do
+                    for i := 0 to right.length() - 1 do
                         if found < 0 and agree(x, right[i]) then
                             found := i
                     if found >= 0 then
-                        remove(var right, found)
+                        right.remove(found)
                     else
-                        add(var left, x)
+                        left.add(x)
                 for x in left do
-                    if length(right) = 0 and optional(x, targets: other.targets) then
+                    if right.length() = 0 and x.optional(targets: other.targets) then
                         continue
-                    if length(right) = 0 then
-                        add(var ds, diagnostic(
+                    if right.length() = 0 then
+                        ds.add(diagnostic(
                             file,
                             x.span,
                             message: "{otherName} has no '{name}' like this one, `{x.shape}`: the platform files of unit '{unitName}' must export the same",
                         ))
                     else
-                        add(var ds, diagnostic(
+                        ds.add(diagnostic(
                             file,
                             x.span,
-                            message: "'{name}' is `{x.shape}` here, but {shapes(right)} in {otherName}: the platform files of unit '{unitName}' must export the same",
+                            message: "'{name}' is `{x.shape}` here, but {right.shapes()} in {otherName}: the platform files of unit '{unitName}' must export the same",
                         ))
-                if length(left) = 0 and length(right) > 0 and not optional(right, targets: mine.targets) then
-                    add(var ds, diagnostic(
+                if left.length() = 0 and right.length() > 0 and not right.optional(targets: mine.targets) then
+                    ds.add(diagnostic(
                         file,
                         here[0].span,
-                        message: "{otherName} also exports {shapes(right)}, which this file doesn't: the platform files of unit '{unitName}' must export the same",
+                        message: "{otherName} also exports {right.shapes()}, which this file doesn't: the platform files of unit '{unitName}' must export the same",
                     ))
     for key in otherKeys do
-        if not (key in ours) and not optional(theirs[key], targets: mine.targets) then
+        if not (key in ours) and not theirs[key].optional(targets: mine.targets) then
             let x := theirs[key][0]
-            add(var ds, diagnostic(
+            ds.add(diagnostic(
                 file,
                 parsed.file.name.span,
                 message: "{otherName} exports '{x.name}', which this file doesn't: the platform files of unit '{unitName}' must export the same",

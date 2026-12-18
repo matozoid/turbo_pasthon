@@ -81,10 +81,13 @@ type
         export fresh: Integer := 0
         { The position in `refs` of the latest reference for each span. }
         bySpan: Map[SpanKey, Integer]
+        { The names after a dot that are those of a local there too, which hides a routine
+          called without the dot. }
+        hidden: Set[SpanKey]
 
 { The name of a kind, as messages show it. }
-export function name(k: Kind): String
-    case k of
+export function name(this: Kind): String
+    case this of
         UnitSym:
             return "unit"
         TypeSym:
@@ -120,99 +123,107 @@ export function name(k: Kind): String
         DirectiveSym:
             return "directive"
 
-export function isRoutine(k: Kind): Boolean
-    return k = Kind.FunctionSym or k = Kind.ProcedureSym
+export function isRoutine(this: Kind): Boolean
+    return this = Kind.FunctionSym or this = Kind.ProcedureSym
 
-export function isType(k: Kind): Boolean
-    return k = Kind.TypeSym or k = Kind.TraitSym or k = Kind.BuiltinType or k = Kind.BuiltinTrait or k = Kind.TypeParamSym
+export function isType(this: Kind): Boolean
+    return this = Kind.TypeSym or this = Kind.TraitSym or this = Kind.BuiltinType or this = Kind.BuiltinTrait or this = Kind.TypeParamSym
 
-export function isLocal(k: Kind): Boolean
-    return k = Kind.ParamSym or k = Kind.VarSym or k = Kind.LetSym or k = Kind.LoopVar or k = Kind.Binding
+export function isLocal(this: Kind): Boolean
+    return this = Kind.ParamSym or this = Kind.VarSym or this = Kind.LetSym or this = Kind.LoopVar or this = Kind.Binding
 
 { Names of these kinds are UpperCamel (SPEC §2.5). }
-export function isUpperCamel(k: Kind): Boolean
-    return k = Kind.UnitSym or k = Kind.TypeSym or k = Kind.TraitSym or k = Kind.EnumMember or k = Kind.ConstSym or k = Kind.TypeParamSym
+export function isUpperCamel(this: Kind): Boolean
+    return this = Kind.UnitSym or this = Kind.TypeSym or this = Kind.TraitSym or this = Kind.EnumMember or this = Kind.ConstSym or this = Kind.TypeParamSym
 
 { Names of these kinds are lowerCamel (SPEC §2.5). }
-export function isLowerCamel(k: Kind): Boolean
-    return isRoutine(k) or k = Kind.ParamSym or k = Kind.VarSym or k = Kind.LetSym or k = Kind.LoopVar or k = Kind.Binding or k = Kind.FieldSym or k = Kind.DirectiveSym
+export function isLowerCamel(this: Kind): Boolean
+    return this.isRoutine() or this = Kind.ParamSym or this = Kind.VarSym or this = Kind.LetSym or this = Kind.LoopVar or this = Kind.Binding or this = Kind.FieldSym or this = Kind.DirectiveSym
 
 { `function 'area'`. }
-export function describe(s: ref Symbol): String
-    return "{name(s.kind)} '{s.name}'"
+export function describe(this: ref Symbol): String
+    return "{this.kind.name()} '{this.name}'"
 
 { `Main.pst:3:10`, or `built into unit System`. }
-export function location(s: ref Symbol): String
-    if s.span is None then return "built into unit {s.unitName}"
-    let sp := s.span.value()
-    return "{s.file}:{sp.line}:{sp.col}"
+export function location(this: ref Symbol): String
+    if this.span is None then return "built into unit {this.unitName}"
+    let sp := this.span.value()
+    return "{this.file}:{sp.line}:{sp.col}"
 
 export function newIndex(): ref SymbolIndex
-    return new(SymbolIndex(refs: [], bySpan: [:]))
+    return new(SymbolIndex(refs: [], bySpan: [:], hidden: []))
 
 export procedure add(
-    ix: ref SymbolIndex,
+    this: ref SymbolIndex,
     file: String,
     span: Span,
     targets: List[ref Symbol],
     isDef: Boolean := false,
 )
-    ix.bySpan[SpanKey(file: file, start: span.start, end: span.end)] := length(ix.refs)
-    add(var ix.refs, Ref(file: file, span: span, targets: targets, isDef: isDef))
+    this.bySpan[SpanKey(file: file, start: span.start, end: span.end)] := this.refs.length()
+    this.refs.add(Ref(file: file, span: span, targets: targets, isDef: isDef))
+
+{ Records that a local has the name at `span`, which stands after a dot. }
+export procedure addHidden(this: ref SymbolIndex, file: String, span: Span)
+    this.hidden.add(SpanKey(file: file, start: span.start, end: span.end))
+
+{ Whether a local has the name at `span`, which stands after a dot. }
+export function isHidden(this: ref SymbolIndex, file: String, span: Span): Boolean
+    return SpanKey(file: file, start: span.start, end: span.end) in this.hidden
 
 { Drops the references recorded from `n` on, by a check that is undone, and points their
   spans back at the references recorded before them, if any. }
-export procedure truncate(ix: ref SymbolIndex, n: Integer)
-    while length(ix.refs) > n do
-        let r := ix.refs[length(ix.refs) - 1]
-        removeLast(var ix.refs)
+export procedure truncate(this: ref SymbolIndex, n: Integer)
+    while this.refs.length() > n do
+        let r := this.refs[this.refs.length() - 1]
+        this.refs.removeLast()
         let key := SpanKey(file: r.file, start: r.span.start, end: r.span.end)
-        if get(ix.bySpan, key) is Some(i) then
-            if i >= length(ix.refs) then
-                remove(var ix.bySpan, key)
-                var j := length(ix.refs) - 1
+        if this.bySpan.get(key) is Some(i) then
+            if i >= this.refs.length() then
+                this.bySpan.remove(key)
+                var j := this.refs.length() - 1
                 while j >= 0 do
-                    let q := ix.refs[j]
+                    let q := this.refs[j]
                     if q.file = r.file and q.span.start = r.span.start and q.span.end = r.span.end then
-                        ix.bySpan[key] := j
+                        this.bySpan[key] := j
                         break
                     j := j - 1
 
 { The reference recorded for exactly this span (the latest, if several). }
-export function lookup(ix: ref SymbolIndex, file: String, span: Span): Option[Ref]
-    case get(ix.bySpan, SpanKey(file: file, start: span.start, end: span.end)) of
+export function lookup(this: ref SymbolIndex, file: String, span: Span): Option[Ref]
+    case this.bySpan.get(SpanKey(file: file, start: span.start, end: span.end)) of
         Some(i):
-            return Some(ix.refs[i])
+            return Some(this.refs[i])
         None:
             return None
 
 { Replaces the targets of the reference at `span`: an overloaded name, once the type
   checker has picked the routine it calls. }
-export procedure narrow(ix: ref SymbolIndex, file: String, span: Span, targets: List[ref Symbol])
-    let found := get(ix.bySpan, SpanKey(file: file, start: span.start, end: span.end))
+export procedure narrow(this: ref SymbolIndex, file: String, span: Span, targets: List[ref Symbol])
+    let found := this.bySpan.get(SpanKey(file: file, start: span.start, end: span.end))
     if found is Some(_) then
         let i := found.value()
-        let r := ix.refs[i]
-        ix.refs[i] := Ref(file: r.file, span: r.span, targets: targets, isDef: r.isDef)
+        let r := this.refs[i]
+        this.refs[i] := Ref(file: r.file, span: r.span, targets: targets, isDef: r.isDef)
 
-{ Whether position `line:col` is in `s`. }
-function covers(s: Span, line, col: Integer): Boolean
-    let afterStart := s.line < line or (s.line = line and s.col <= col)
-    let beforeEnd := line < s.endLine or (line = s.endLine and col < s.endCol)
+{ Whether position `line:col` is in `this`. }
+function covers(this: Span, line, col: Integer): Boolean
+    let afterStart := this.line < line or (this.line = line and this.col <= col)
+    let beforeEnd := line < this.endLine or (line = this.endLine and col < this.endCol)
     return afterStart and beforeEnd
 
 { The reference covering a position, if any. }
-export function at(ix: ref SymbolIndex, file: String, line, col: Integer): Option[Ref]
-    for r in ix.refs do
-        if r.file = file and covers(r.span, line, col: col) then return Some(r)
+export function at(this: ref SymbolIndex, file: String, line, col: Integer): Option[Ref]
+    for r in this.refs do
+        if r.file = file and r.span.covers(line, col: col) then return Some(r)
     return None
 
 { Every definition and use of `sym`. }
-export function references(ix: ref SymbolIndex, sym: ref Symbol): List[Ref]
+export function references(this: ref SymbolIndex, sym: ref Symbol): List[Ref]
     var out: List[Ref] := []
-    for r in ix.refs do
+    for r in this.refs do
         for t in r.targets do
             if t = sym then
-                add(var out, r)
+                out.add(r)
                 break
     return out

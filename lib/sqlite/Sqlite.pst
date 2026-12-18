@@ -145,25 +145,25 @@ const
     { `SQLITE_TRANSIENT`: SQLite copies a bound text or blob before the call returns. }
     Transient = -1
 
-unsafe procedure destroy(var db: Database)
-    _ := sqliteClose(db.handle)
+unsafe procedure destroy(var this: Database)
+    _ := sqliteClose(this.handle)
 
-unsafe procedure destroy(var s: Statement)
-    _ := sqliteFinalize(s.handle)
+unsafe procedure destroy(var this: Statement)
+    _ := sqliteFinalize(this.handle)
 
-unsafe procedure destroy(var t: Transaction)
-    if t.going and sqliteGetAutocommit(t.database.handle) = 0 then
+unsafe procedure destroy(var this: Transaction)
+    if this.going and sqliteGetAutocommit(this.database.handle) = 0 then
         _ := sqliteExec(
-            t.database.handle,
-            toCString("ROLLBACK"),
+            this.database.handle,
+            "ROLLBACK".toCString(),
             callback: cast[Pointer](0),
             argument: cast[Pointer](0),
             errmsg: cast[Ptr[CString]](0),
         )
 
-{ SQLite's message for the last error on `db`. }
-unsafe function errorMessage(db: ref Database): String
-    return ofCString(sqliteErrmsg(db.handle))
+{ SQLite's message for the last error on `this`. }
+unsafe function errorMessage(this: ref Database): String
+    return ofCString(sqliteErrmsg(this.handle))
 
 { ----------------------------------------------------------------- the database }
 
@@ -171,7 +171,7 @@ unsafe function errorMessage(db: ref Database): String
   `:memory:` is written `./:memory:` (`path("./:memory:")`), as that name alone is
   SQLite's for a database in memory. }
 export function openDatabase(path: Path, mode: OpenMode := OpenMode.Create): Result[ref Database, String]
-    return opened(Some(path), name: toString(path), mode: mode)
+    return opened(Some(path), name: path.toString(), mode: mode)
 
 { A new database in memory, gone when it is closed. }
 export function openMemoryDatabase(): Result[ref Database, String]
@@ -184,7 +184,7 @@ unsafe function opened(path: Option[Path], name: String, mode: OpenMode): Result
         ReadWrite: OpenReadWrite
         Create: OpenReadWrite or OpenCreate
     var handle := cast[Pointer](0)
-    let rc := sqliteOpen(toCString(name), addr(var handle), CInt(flags), vfs: cast[Pointer](0))
+    let rc := sqliteOpen(name.toCString(), addr(var handle), CInt(flags), vfs: cast[Pointer](0))
     if rc <> SqliteOk then
         var message := ofCString(sqliteErrstr(rc))
         if not isNull(handle) then
@@ -196,11 +196,11 @@ unsafe function opened(path: Option[Path], name: String, mode: OpenMode): Result
 { Runs `script`, any number of SQL statements separated by `;` (a schema, `PRAGMA`s),
   without parameters; rows they give are left unread. It stops at the first statement
   that fails, with SQLite's message. }
-export unsafe function executeScript(db: ref Database, script: String): Result[Done, String]
+export unsafe function executeScript(this: ref Database, script: String): Result[Done, String]
     var message := cast[CString](0)
     let rc := sqliteExec(
-        db.handle,
-        toCString(script),
+        this.handle,
+        script.toCString(),
         callback: cast[Pointer](0),
         argument: cast[Pointer](0),
         errmsg: addr(var message),
@@ -213,18 +213,18 @@ export unsafe function executeScript(db: ref Database, script: String): Result[D
         sqliteFree(cast[Pointer](message))
     return Err(text)
 
-{ The rowid of the row the last successful `INSERT` on `db` added (0 if none has). }
-export unsafe function lastInsertRowid(db: ref Database): Integer
-    return Integer(sqliteLastInsertRowid(db.handle))
+{ The rowid of the row the last successful `INSERT` on `this` added (0 if none has). }
+export unsafe function lastInsertRowid(this: ref Database): Integer
+    return Integer(sqliteLastInsertRowid(this.handle))
 
-{ The number of rows the last `INSERT`, `UPDATE` or `DELETE` on `db` changed, as
+{ The number of rows the last `INSERT`, `UPDATE` or `DELETE` on `this` changed, as
   SQLite counts them (not those of triggers). }
-export unsafe function changes(db: ref Database): Integer
-    return Integer(sqliteChanges64(db.handle))
+export unsafe function changes(this: ref Database): Integer
+    return Integer(sqliteChanges64(this.handle))
 
-{ Whether a transaction is going on `db`. }
-export unsafe function inTransaction(db: ref Database): Boolean
-    return sqliteGetAutocommit(db.handle) = 0
+{ Whether a transaction is going on `this`. }
+export unsafe function inTransaction(this: ref Database): Boolean
+    return sqliteGetAutocommit(this.handle) = 0
 
 { ---------------------------------------------------------------- statements }
 
@@ -233,71 +233,71 @@ unsafe function columnNames(handle: Pointer): List[String]
     let count := Integer(sqliteColumnCount(handle))
     return for c := 0 to count - 1 do ofCString(sqliteColumnName(handle, CInt(c)))
 
-{ `sql`, one statement, prepared for `db`. Text after it other than white space and
+{ `sql`, one statement, prepared for `this`. Text after it other than white space and
   comments is an error, so that a second statement isn't left out unnoticed. }
-export unsafe function prepare(db: ref Database, sql: String): Result[ref Statement, String]
-    let text := toCString(sql)
+export unsafe function prepare(this: ref Database, sql: String): Result[ref Statement, String]
+    let text := sql.toCString()
     let start := cast[Pointer](text)
     var handle := cast[Pointer](0)
     var tail := cast[Pointer](0)
-    let size := CInt(byteLength(sql))
+    let size := CInt(sql.byteLength())
     if sqlitePrepare(
-        db.handle,
+        this.handle,
         sql: start,
         bytes: size,
         statement: addr(var handle),
         tail: addr(var tail),
     ) <> SqliteOk then
-        return Err(errorMessage(db))
+        return Err(this.errorMessage())
     if isNull(handle) then
         return Err("no SQL statement in \"{sql}\"")
-    let s := new(Statement(sql: sql, database: db, handle: handle, columns: columnNames(handle)))
+    let s := new(Statement(sql: sql, database: this, handle: handle, columns: columnNames(handle)))
     let used := Integer(cast[CSize](tail)) - Integer(cast[CSize](start))
-    if used < byteLength(sql) then
+    if used < sql.byteLength() then
         var next := cast[Pointer](0)
         var rest := cast[Pointer](0)
-        let restSize := CInt(byteLength(sql) - used)
+        let restSize := CInt(sql.byteLength() - used)
         if sqlitePrepare(
-            db.handle,
+            this.handle,
             sql: tail,
             bytes: restSize,
             statement: addr(var next),
             tail: addr(var rest),
         ) <> SqliteOk then
-            return Err(errorMessage(db))
+            return Err(this.errorMessage())
         if not isNull(next) then
             _ := sqliteFinalize(next)
             return Err("more than one statement in \"{sql}\"; exec runs a script")
     return Ok(s)
 
-{ Binds `value` to parameter `index` (from 1) of `s`. }
-unsafe function bindOne(s: ref Statement, index: Integer, value: SqlValue): CInt
+{ Binds `value` to parameter `index` (from 1) of `this`. }
+unsafe function bindOne(this: ref Statement, index: Integer, value: SqlValue): CInt
     let i := CInt(index)
     case value of
         SqlNull(_):
-            return sqliteBindNull(s.handle, i)
+            return sqliteBindNull(this.handle, i)
         SqlInteger(n):
-            return sqliteBindInt64(s.handle, i, Int64(n))
+            return sqliteBindInt64(this.handle, i, Int64(n))
         SqlReal(x):
-            return sqliteBindDouble(s.handle, i, x)
+            return sqliteBindDouble(this.handle, i, x)
         SqlText(t):
             return sqliteBindText64(
-                s.handle,
+                this.handle,
                 i,
-                toCString(t),
-                bytes: UInt64(byteLength(t)),
+                t.toCString(),
+                bytes: UInt64(t.byteLength()),
                 destructor: cast[Pointer](Transient),
                 encoding: Utf8,
             )
         SqlBlob(data):
             { At least one byte, so that an empty blob isn't null. }
-            let n := length(data)
+            let n := data.length()
             let p := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
             assert not isNull(p), "out of memory"
             for k := 0 to n - 1 do
                 deref(p + k) := data[k]
             let rc := sqliteBindBlob64(
-                s.handle,
+                this.handle,
                 i,
                 data: cast[Pointer](p),
                 bytes: UInt64(n),
@@ -306,34 +306,34 @@ unsafe function bindOne(s: ref Statement, index: Integer, value: SqlValue): CInt
             free(cast[Pointer](p))
             return rc
 
-{ Makes `s` ready to run from its start with `parameters` bound to its `?`s in order:
+{ Makes `this` ready to run from its start with `parameters` bound to its `?`this in order:
   as many as it has. A run that was going is ended. }
-export unsafe function bind(s: ref Statement, parameters: List[SqlValue]): Result[Done, String]
-    _ := sqliteReset(s.handle)
-    _ := sqliteClearBindings(s.handle)
-    let count := Integer(sqliteBindParameterCount(s.handle))
-    if length(parameters) <> count then
-        return Err("{length(parameters)} parameters for a statement that has {count}: {s.sql}")
+export unsafe function bind(this: ref Statement, parameters: List[SqlValue]): Result[Done, String]
+    _ := sqliteReset(this.handle)
+    _ := sqliteClearBindings(this.handle)
+    let count := Integer(sqliteBindParameterCount(this.handle))
+    if parameters.length() <> count then
+        return Err("{parameters.length()} parameters for a statement that has {count}: {this.sql}")
     for i := 0 to count - 1 do
-        if bindOne(s, i + 1, parameters[i]) <> SqliteOk then
-            return Err(errorMessage(s.database))
+        if this.bindOne(i + 1, parameters[i]) <> SqliteOk then
+            return Err(this.database.errorMessage())
     return Ok(Done)
 
-{ The value of column `c` of the row `s` is on. }
-unsafe function column(s: ref Statement, c: Integer): SqlValue
+{ The value of column `c` of the row `this` is on. }
+unsafe function column(this: ref Statement, c: Integer): SqlValue
     let i := CInt(c)
-    let kind := sqliteColumnType(s.handle, i)
+    let kind := sqliteColumnType(this.handle, i)
     if kind = TypeInteger then
-        return SqlInteger(Integer(sqliteColumnInt64(s.handle, i)))
+        return SqlInteger(Integer(sqliteColumnInt64(this.handle, i)))
     if kind = TypeFloat then
-        return SqlReal(sqliteColumnDouble(s.handle, i))
+        return SqlReal(sqliteColumnDouble(this.handle, i))
     if kind = TypeText then
-        let p := sqliteColumnText(s.handle, i)
-        let n := Integer(sqliteColumnBytes(s.handle, i))
+        let p := sqliteColumnText(this.handle, i)
+        let n := Integer(sqliteColumnBytes(this.handle, i))
         return SqlText(if isNull(p) then "" else ofCBytes(p, n))
     if kind = TypeBlob then
-        let p := cast[Ptr[Byte]](sqliteColumnBlob(s.handle, i))
-        let n := Integer(sqliteColumnBytes(s.handle, i))
+        let p := cast[Ptr[Byte]](sqliteColumnBlob(this.handle, i))
+        let n := Integer(sqliteColumnBytes(this.handle, i))
         let data := for k := 0 to n - 1 do deref(p + k)
         return SqlBlob(data)
     return SqlNull
@@ -342,122 +342,122 @@ unsafe function column(s: ref Statement, c: Integer): SqlValue
   statement gives none). After the last one a step starts the run again with the same
   parameters. A run left before its end keeps its read transaction open until `bind`
   starts another or the statement goes. }
-export unsafe function step(s: ref Statement): Result[Option[Row], String]
-    let rc := sqliteStep(s.handle)
+export unsafe function step(this: ref Statement): Result[Option[Row], String]
+    let rc := sqliteStep(this.handle)
     if rc = SqliteDone then
         return Ok(None)
     if rc <> SqliteRow then
-        let message := errorMessage(s.database)
-        _ := sqliteReset(s.handle)
+        let message := this.database.errorMessage()
+        _ := sqliteReset(this.handle)
         return Err(message)
     { After a schema change SQLite prepares the statement again, and `*` may stand for
       other columns. }
-    if Integer(sqliteColumnCount(s.handle)) <> length(s.columns) then
-        s.columns := columnNames(s.handle)
-    let values := for c := 0 to length(s.columns) - 1 do column(s, c)
-    return Ok(Some(Row(columns: s.columns, values: values)))
+    if Integer(sqliteColumnCount(this.handle)) <> this.columns.length() then
+        this.columns := columnNames(this.handle)
+    let values := for c := 0 to this.columns.length() - 1 do this.column(c)
+    return Ok(Some(Row(columns: this.columns, values: values)))
 
-{ Runs `s` with `parameters` to its end and gives the number of rows it inserted, updated
+{ Runs `this` with `parameters` to its end and gives the number of rows it inserted, updated
   or deleted, those its triggers and foreign keys changed included. Rows it gives are
   left unread. }
-export unsafe function execute(s: ref Statement, parameters: List[SqlValue] := []): Result[Integer, String]
-    try bind(s, parameters)
-    let before := sqliteTotalChanges64(s.database.handle)
-    while (try step(s)) is Some(_) do
+export unsafe function execute(this: ref Statement, parameters: List[SqlValue] := []): Result[Integer, String]
+    try this.bind(parameters)
+    let before := sqliteTotalChanges64(this.database.handle)
+    while (try this.step()) is Some(_) do
         pass
-    return Ok(Integer(sqliteTotalChanges64(s.database.handle) - before))
+    return Ok(Integer(sqliteTotalChanges64(this.database.handle) - before))
 
-{ The rows `s` gives with `parameters`. }
-export unsafe function query(s: ref Statement, parameters: List[SqlValue] := []): Result[List[Row], String]
-    try bind(s, parameters)
+{ The rows `this` gives with `parameters`. }
+export unsafe function query(this: ref Statement, parameters: List[SqlValue] := []): Result[List[Row], String]
+    try this.bind(parameters)
     var rows: List[Row] := []
     while true do
-        case try step(s) of
+        case try this.step() of
             Some(row):
-                add(var rows, row)
+                rows.add(row)
             None:
                 break
     return Ok(rows)
 
-{ Runs `sql`, one statement, with `parameters` on `db`, as `execute` on a statement. }
+{ Runs `sql`, one statement, with `parameters` on `this`, as `execute` on a statement. }
 export function execute(
-    db: ref Database,
+    this: ref Database,
     sql: String,
     parameters: List[SqlValue] := [],
 ): Result[Integer, String]
-    let s := try prepare(db, sql)
-    return execute(s, parameters)
+    let s := try this.prepare(sql)
+    return s.execute(parameters)
 
-{ The rows `sql`, one statement, gives with `parameters` on `db`. }
+{ The rows `sql`, one statement, gives with `parameters` on `this`. }
 export function query(
-    db: ref Database,
+    this: ref Database,
     sql: String,
     parameters: List[SqlValue] := [],
 ): Result[List[Row], String]
-    let s := try prepare(db, sql)
-    return query(s, parameters)
+    let s := try this.prepare(sql)
+    return s.query(parameters)
 
-{ The first row `sql`, one statement, gives with `parameters` on `db`, or `None` if it
+{ The first row `sql`, one statement, gives with `parameters` on `this`, or `None` if it
   gives none. }
 export function queryRow(
-    db: ref Database,
+    this: ref Database,
     sql: String,
     parameters: List[SqlValue] := [],
 ): Result[Option[Row], String]
-    let s := try prepare(db, sql)
-    try bind(s, parameters)
-    return step(s)
+    let s := try this.prepare(sql)
+    try s.bind(parameters)
+    return s.step()
 
 { -------------------------------------------------------------------- rows }
 
-{ The value of column `i` (from 0) of `r`. }
-export function elementAt(r: Row, i: Integer): SqlValue
-    requires i >= 0 and i < length(r.values)
-    return r.values[i]
+{ The value of column `i` (from 0) of `this`. }
+export function elementAt(this: Row, i: Integer): SqlValue
+    requires i >= 0 and i < this.values.length()
+    return this.values[i]
 
-{ The value of the column named `name` of `r`, the first if more have that name. }
-export function elementAt(r: Row, name: String): SqlValue
-    for i := 0 to length(r.columns) - 1 do
-        if r.columns[i] = name then
-            return r.values[i]
-    assert false, "the row has no column '{name}': it has {join(r.columns, separator: ", ")}"
+{ The value of the column named `name` of `this`, the first if more have that name. }
+export function elementAt(this: Row, name: String): SqlValue
+    for i := 0 to this.columns.length() - 1 do
+        if this.columns[i] = name then
+            return this.values[i]
+    assert false, "the row has no column '{name}': it has {this.columns.join(separator: ", ")}"
     return SqlNull
 
-{ Whether `v` is null. }
-export function isNull(v: SqlValue): Boolean
-    return v is SqlNull(_)
+{ Whether `this` is null. }
+export function isNull(this: SqlValue): Boolean
+    return this is SqlNull(_)
 
 { ------------------------------------------------------------- transactions }
 
-{ Starts a transaction on `db`, as `mode` says. }
+{ Starts a transaction on `this`, as `mode` says. }
 export function begin(
-    db: ref Database,
+    this: ref Database,
     mode: TransactionMode := TransactionMode.Deferred,
 ): Result[ref Transaction, String]
     let sql := case mode of
         Deferred: "BEGIN DEFERRED"
         Immediate: "BEGIN IMMEDIATE"
         Exclusive: "BEGIN EXCLUSIVE"
-    try executeScript(db, sql)
-    return Ok(new(Transaction(database: db, going: true)))
+    try this.executeScript(sql)
+    return Ok(new(Transaction(database: this, going: true)))
 
-{ Ends `t` with `sql`, `COMMIT` or `ROLLBACK`. If that fails, `t` is still going. }
-function finish(t: ref Transaction, sql: String): Result[Done, String]
-    if not t.going then
+{ Ends `this` with `sql`, `COMMIT` or `ROLLBACK`. If that fails, `this` is still going. }
+function finish(this: ref Transaction, sql: String): Result[Done, String]
+    if not this.going then
         return Err("the transaction has ended")
-    try executeScript(t.database, sql)
-    t.going := false
+    try this.database.executeScript(sql)
+    this.going := false
     return Ok(Done)
 
-{ Makes the changes of `t` last. If SQLite can't (another connection holds a lock, past
-  its busy timeout) `t` is still going: commit again later, or let it go to roll it
+{ Makes the changes of `this` last. If SQLite can't (another connection holds a lock, past
+  its busy timeout) `this` is still going: commit again later, or let it go to roll it
   back. }
-export function commit(t: ref Transaction): Result[Done, String]
-    return finish(t, "COMMIT")
+export function commit(this: ref Transaction): Result[Done, String]
+    return this.finish("COMMIT")
 
-{ Undoes the changes of `t`. }
-export function rollback(t: ref Transaction): Result[Done, String]
-    return finish(t, "ROLLBACK")
+{ Undoes the changes of `this`. }
+export function rollback(this: ref Transaction): Result[Done, String]
+    return this.finish("ROLLBACK")
 
 { ------------------------------------------------------------------- tests }
 
@@ -475,23 +475,23 @@ function testDatabase(): ref Database
         CREATE TABLE downloads (day TEXT PRIMARY KEY, bytes INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX media_size ON media (size);
         """
-    assert executeScript(db, schema) = Ok(Done)
+    assert db.executeScript(schema) = Ok(Done)
     return db
 
 test "a script makes the schema, and every type goes in and comes out"
     let db := testDatabase()
     let insert := "INSERT INTO media (sha256, size, score, thumbnail) VALUES (?, ?, ?, ?)"
     let bytes: List[Byte] := [0, 1, 255, 0]
-    let added := execute(db, insert, [
+    let added := db.execute(insert, [
         SqlText("ab'; DROP TABLE media; --"),
         SqlInteger(-5),
         SqlReal(2.5),
         SqlBlob(bytes),
     ])
     assert added = Ok(1)
-    assert lastInsertRowid(db) = 1 and changes(db) = 1
-    let rows := query(db, "SELECT id, sha256, size, score, thumbnail FROM media").value()
-    assert length(rows) = 1
+    assert db.lastInsertRowid() = 1 and db.changes() = 1
+    let rows := db.query("SELECT id, sha256, size, score, thumbnail FROM media").value()
+    assert rows.length() = 1
     let row := rows[0]
     assert row.columns = ["id", "sha256", "size", "score", "thumbnail"]
     assert row["id"] = SqlInteger(1) and row[0] = SqlInteger(1)
@@ -505,136 +505,135 @@ test "text keeps its characters, and an empty blob isn't null"
     let db := testDatabase()
     let text := "naïve ☃ 𝄞 \"quoted\""
     let empty: List[Byte] := []
-    _ := execute(db, "INSERT INTO media (sha256, thumbnail) VALUES (?, ?)", [SqlText(text), SqlBlob(empty)]).value()
-    let row := queryRow(db, "SELECT sha256, thumbnail, length(sha256) FROM media").value().value()
+    _ := db.execute("INSERT INTO media (sha256, thumbnail) VALUES (?, ?)", [SqlText(text), SqlBlob(empty)]).value()
+    let row := db.queryRow("SELECT sha256, thumbnail, length(sha256) FROM media").value().value()
     assert row[0] = SqlText(text) and row[1] = SqlBlob(empty)
-    assert row[2] = SqlInteger(charCount(text))
+    assert row[2] = SqlInteger(text.charCount())
 
 test "null goes in as a parameter and comes out as a column"
     let db := testDatabase()
-    _ := execute(
-        db,
+    _ := db.execute(
         "INSERT INTO media (sha256, size, score) VALUES (?, ?, ?)",
         [SqlText("a"), SqlNull, SqlNull],
     ).value()
-    let row := queryRow(db, "SELECT size, score, thumbnail FROM media WHERE sha256 = ?", [SqlText("a")]).value().value()
-    assert isNull(row["size"]) and isNull(row["score"]) and isNull(row["thumbnail"])
+    let row := db.queryRow("SELECT size, score, thumbnail FROM media WHERE sha256 = ?", [SqlText("a")]).value().value()
+    assert row["size"].isNull() and row["score"].isNull() and row["thumbnail"].isNull()
     assert not (row["size"] is SqlInteger(_)) and not (row["score"] is SqlReal(_))
     assert not (row["thumbnail"] is SqlText(_)) and not (row["thumbnail"] is SqlBlob(_))
-    assert not isNull(SqlInteger(0))
-    let none := queryRow(db, "SELECT size FROM media WHERE sha256 = ?", [SqlText("b")])
+    assert not SqlInteger(0).isNull()
+    let none := db.queryRow("SELECT size FROM media WHERE sha256 = ?", [SqlText("b")])
     assert none = Ok(None)
 
 test "a prepared statement runs again with other parameters"
     let db := testDatabase()
-    let insert := prepare(db, "INSERT INTO downloads (day, bytes) VALUES (?, ?)").value()
+    let insert := db.prepare("INSERT INTO downloads (day, bytes) VALUES (?, ?)").value()
     for d := 1 to 3 do
-        assert execute(insert, [SqlText("2026-12-{d:02}"), SqlInteger(d * 1000)]) = Ok(1)
-    let total := prepare(db, "SELECT sum(bytes) AS total, count(*) FROM downloads WHERE day >= ?").value()
-    assert query(total, [SqlText("2026-12-02")]).value()[0]["total"] = SqlInteger(5000)
-    assert query(total, [SqlText("2026-12-01")]).value()[0][1] = SqlInteger(3)
-    let each := prepare(db, "SELECT day FROM downloads ORDER BY day").value()
-    assert bind(each, []) = Ok(Done)
+        assert insert.execute([SqlText("2026-12-{d:02}"), SqlInteger(d * 1000)]) = Ok(1)
+    let total := db.prepare("SELECT sum(bytes) AS total, count(*) FROM downloads WHERE day >= ?").value()
+    assert total.query([SqlText("2026-12-02")]).value()[0]["total"] = SqlInteger(5000)
+    assert total.query([SqlText("2026-12-01")]).value()[0][1] = SqlInteger(3)
+    let each := db.prepare("SELECT day FROM downloads ORDER BY day").value()
+    assert each.bind([]) = Ok(Done)
     var days: List[String] := []
     while true do
-        case step(each).value() of
+        case each.step().value() of
             Some(row):
                 if row[0] is SqlText(day) then
-                    add(var days, day)
+                    days.add(day)
             None:
                 break
     assert days = ["2026-12-01", "2026-12-02", "2026-12-03"]
-    assert execute(db, "UPDATE downloads SET bytes = bytes + 1") = Ok(3)
-    assert changes(db) = 3
-    assert execute(db, "DELETE FROM downloads WHERE day = ?", [SqlText("none")]) = Ok(0)
-    assert execute(db, "SELECT * FROM downloads") = Ok(0)
+    assert db.execute("UPDATE downloads SET bytes = bytes + 1") = Ok(3)
+    assert db.changes() = 3
+    assert db.execute("DELETE FROM downloads WHERE day = ?", [SqlText("none")]) = Ok(0)
+    assert db.execute("SELECT * FROM downloads") = Ok(0)
 
 test "parameters are counted, and SQL is one statement"
     let db := testDatabase()
-    let wrong := execute(db, "INSERT INTO downloads (day) VALUES (?)", [SqlText("a"), SqlInteger(1)])
+    let wrong := db.execute("INSERT INTO downloads (day) VALUES (?)", [SqlText("a"), SqlInteger(1)])
     assert wrong = Err("2 parameters for a statement that has 1: INSERT INTO downloads (day) VALUES (?)")
-    assert execute(db, "INSERT INTO downloads (day) VALUES (?)") is Err(_)
-    let two := execute(db, "DELETE FROM downloads; DELETE FROM media")
+    assert db.execute("INSERT INTO downloads (day) VALUES (?)") is Err(_)
+    let two := db.execute("DELETE FROM downloads; DELETE FROM media")
     assert two = Err("more than one statement in \"DELETE FROM downloads; DELETE FROM media\"; exec runs a script")
-    assert execute(db, "DELETE FROM downloads; -- done\n") = Ok(0)
-    assert execute(db, " -- nothing") is Err(_)
+    assert db.execute("DELETE FROM downloads; -- done\n") = Ok(0)
+    assert db.execute(" -- nothing") is Err(_)
 
 test "errors give SQLite's message"
     let db := testDatabase()
-    _ := execute(db, "INSERT INTO media (sha256) VALUES (?)", [SqlText("x")]).value()
-    let again := execute(db, "INSERT INTO media (sha256) VALUES (?)", [SqlText("x")])
+    _ := db.execute("INSERT INTO media (sha256) VALUES (?)", [SqlText("x")]).value()
+    let again := db.execute("INSERT INTO media (sha256) VALUES (?)", [SqlText("x")])
     assert again = Err("UNIQUE constraint failed: media.sha256")
-    assert execute(db, "INSERT INTO media (size) VALUES (1)") = Err("NOT NULL constraint failed: media.sha256")
-    assert query(db, "SELEC 1") = Err("near \"SELEC\": syntax error")
-    assert query(db, "SELECT nope FROM media") = Err("no such column: nope")
-    assert executeScript(db, "CREATE TABLE t (a); CREATE TABLE t (b)") = Err("table t already exists")
+    assert db.execute("INSERT INTO media (size) VALUES (1)") = Err("NOT NULL constraint failed: media.sha256")
+    assert db.query("SELEC 1") = Err("near \"SELEC\": syntax error")
+    assert db.query("SELECT nope FROM media") = Err("no such column: nope")
+    assert db.executeScript("CREATE TABLE t (a); CREATE TABLE t (b)") = Err("table t already exists")
     let missing := openDatabase(path("/nonexistent/dir/x.db"), mode: OpenMode.ReadOnly)
     assert missing = Err("/nonexistent/dir/x.db: unable to open database file")
 
 { Inserts a row in a transaction, then fails before committing it. }
-function insertThenFail(db: ref Database): Result[Done, String]
-    let t := try begin(db, mode: TransactionMode.Exclusive)
-    _ := try execute(db, "INSERT INTO downloads (day, bytes) VALUES ('c', 3)")
-    _ := try execute(db, "INSERT INTO downloads (day, bytes) VALUES ('a', 3)")
-    try commit(t)
+function insertThenFail(this: ref Database): Result[Done, String]
+    let t := try this.begin(mode: TransactionMode.Exclusive)
+    _ := try this.execute("INSERT INTO downloads (day, bytes) VALUES ('c', 3)")
+    _ := try this.execute("INSERT INTO downloads (day, bytes) VALUES ('a', 3)")
+    try t.commit()
     return Ok(Done)
 
 test "a committed transaction stays, a rolled back one and one let go don't"
     let db := testDatabase()
-    let t := begin(db).value()
-    assert inTransaction(db)
-    _ := execute(db, "INSERT INTO downloads (day, bytes) VALUES ('a', 1)").value()
-    assert commit(t) = Ok(Done)
-    assert not inTransaction(db)
-    assert commit(t) = Err("the transaction has ended")
-    let u := begin(db, mode: TransactionMode.Immediate).value()
-    _ := execute(db, "INSERT INTO downloads (day, bytes) VALUES ('b', 2)").value()
-    assert rollback(u) = Ok(Done)
-    assert begin(db) is Ok(_)
-    assert not inTransaction(db)
-    assert insertThenFail(db) = Err("UNIQUE constraint failed: downloads.day")
-    assert not inTransaction(db)
-    let days := for row in query(db, "SELECT day FROM downloads").value() do if row[0] is SqlText(day) then day
+    let t := db.begin().value()
+    assert db.inTransaction()
+    _ := db.execute("INSERT INTO downloads (day, bytes) VALUES ('a', 1)").value()
+    assert t.commit() = Ok(Done)
+    assert not db.inTransaction()
+    assert t.commit() = Err("the transaction has ended")
+    let u := db.begin(mode: TransactionMode.Immediate).value()
+    _ := db.execute("INSERT INTO downloads (day, bytes) VALUES ('b', 2)").value()
+    assert u.rollback() = Ok(Done)
+    assert db.begin() is Ok(_)
+    assert not db.inTransaction()
+    assert db.insertThenFail() = Err("UNIQUE constraint failed: downloads.day")
+    assert not db.inTransaction()
+    let days := for row in db.query("SELECT day FROM downloads").value() do if row[0] is SqlText(day) then day
     assert days = ["a"]
-    let v := begin(db).value()
-    assert begin(db) = Err("cannot start a transaction within a transaction")
-    assert rollback(v) = Ok(Done)
+    let v := db.begin().value()
+    assert db.begin() = Err("cannot start a transaction within a transaction")
+    assert v.rollback() = Ok(Done)
 
 test "PRAGMA table_info is read as rows"
     let db := testDatabase()
-    let columns := query(db, "PRAGMA table_info(media)").value()
+    let columns := db.query("PRAGMA table_info(media)").value()
     let names := for c in columns do if c["name"] is SqlText(name) then name
     assert names = ["id", "sha256", "size", "score", "thumbnail"]
     assert columns[1]["type"] = SqlText("TEXT") and columns[1]["notnull"] = SqlInteger(1)
-    assert columns[0]["pk"] = SqlInteger(1) and isNull(columns[2]["dflt_value"])
-    let downloads := query(db, "SELECT name, dflt_value FROM pragma_table_info(?)", [SqlText("downloads")]).value()
+    assert columns[0]["pk"] = SqlInteger(1) and columns[2]["dflt_value"].isNull()
+    let downloads := db.query("SELECT name, dflt_value FROM pragma_table_info(?)", [SqlText("downloads")]).value()
     assert downloads[1]["dflt_value"] = SqlText("0")
 
 { Writes to and reads from a database file in `dir` in WAL mode with a busy timeout,
   through two connections. }
 function walDatabase(dir: Path): Boolean
-    let path := resolve(dir, "cache.db")
+    let path := dir.resolve("cache.db")
     let db := openDatabase(path).value()
     assert db.path = Some(path)
-    let mode := queryRow(db, "PRAGMA journal_mode = WAL").value().value()
+    let mode := db.queryRow("PRAGMA journal_mode = WAL").value().value()
     assert mode[0] = SqlText("wal")
-    assert executeScript(db, "PRAGMA busy_timeout = 2500; CREATE TABLE tiles (z INTEGER, data BLOB)") = Ok(Done)
-    assert queryRow(db, "PRAGMA busy_timeout").value().value()[0] = SqlInteger(2500)
+    assert db.executeScript("PRAGMA busy_timeout = 2500; CREATE TABLE tiles (z INTEGER, data BLOB)") = Ok(Done)
+    assert db.queryRow("PRAGMA busy_timeout").value().value()[0] = SqlInteger(2500)
     let tile: List[Byte] := [1, 2, 3]
-    _ := execute(db, "INSERT INTO tiles VALUES (?, ?)", [SqlInteger(7), SqlBlob(tile)]).value()
+    _ := db.execute("INSERT INTO tiles VALUES (?, ?)", [SqlInteger(7), SqlBlob(tile)]).value()
     let reader := openDatabase(path, mode: OpenMode.ReadOnly).value()
-    assert queryRow(reader, "PRAGMA journal_mode").value().value()[0] = SqlText("wal")
-    let row := queryRow(reader, "SELECT z, data FROM tiles").value().value()
+    assert reader.queryRow("PRAGMA journal_mode").value().value()[0] = SqlText("wal")
+    let row := reader.queryRow("SELECT z, data FROM tiles").value().value()
     assert row["z"] = SqlInteger(7) and row["data"] = SqlBlob(tile)
-    assert execute(reader, "DELETE FROM tiles") = Err("attempt to write a readonly database")
-    assert isFile(withName(path, "cache.db-wal"))
+    assert reader.execute("DELETE FROM tiles") = Err("attempt to write a readonly database")
+    assert path.withName("cache.db-wal").isFile()
     return true
 
 test "a file database in WAL mode with a busy timeout"
     let dir := tempDirectory().value()
     assert walDatabase(dir)
     { The last connection to close removes the WAL files. }
-    assert not isFile(resolve(dir, "cache.db-wal"))
-    _ := removeFile(resolve(dir, "cache.db"))
-    _ := removeDirectory(dir)
-    assert openDatabase(resolve(dir, "cache.db"), mode: OpenMode.ReadWrite) is Err(_)
+    assert not dir.resolve("cache.db-wal").isFile()
+    _ := dir.resolve("cache.db").removeFile()
+    _ := dir.removeDirectory()
+    assert openDatabase(dir.resolve("cache.db"), mode: OpenMode.ReadWrite) is Err(_)

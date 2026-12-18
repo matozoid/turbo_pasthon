@@ -311,7 +311,7 @@ export unsafe function parseNumber(locale: String, text: String): Result[Real, S
     let f := numberFormat(locale, 0, maxFractionDigits: 20, grouping: true)
     if isNull(f) then
         return Err("no number format for '{locale}'")
-    let u := toUtf16(text)
+    let u := text.toUtf16()
     var position: CInt := 0
     var status: CInt := 0
     let x := unumParseDouble(
@@ -339,7 +339,7 @@ unsafe function numberFormat(
         CInt(Decimal),
         nil(),
         patternLength: 0,
-        locale: toCString(icuId(locale)),
+        locale: icuId(locale).toCString(),
         parseError: nil(),
         status: addr(var status),
     )
@@ -354,7 +354,7 @@ unsafe function numberFormat(
   `two`, `few`, `many` or `other`, as JavaScript's `PluralRules.select` (cardinal). }
 export unsafe function pluralCategory(locale: String, x: Real): String
     var status: CInt := 0
-    let rules := uplrulesOpen(toCString(icuId(locale)), addr(var status))
+    let rules := uplrulesOpen(icuId(locale).toCString(), addr(var status))
     if Integer(status) > 0 then
         return "other"
     let text := utf16Result(
@@ -373,21 +373,21 @@ export unsafe function pluralCategory(locale: String, x: Real): String
 
 { `locale` with the script and region CLDR finds likeliest added: `sr` is `sr-Cyrl-RS`,
   `zh-TW` is `zh-Hant-TW`, as JavaScript's `Locale.maximize`. }
-export unsafe function maximize(tag: String): String
-    if locale(tag) is Some(l) then
-        return maximize(l: l).baseName
-    return tag
+export unsafe function maximize(this: String): String
+    if locale(this) is Some(l) then
+        return l.maximize().baseName
+    return this
 
-{ `l` with the script and region CLDR finds likeliest added, as JavaScript's
+{ `this` with the script and region CLDR finds likeliest added, as JavaScript's
   `Locale.maximize`: `cnr` (`sr-ME`) is `sr-Latn-ME`. }
-export unsafe function maximize(l: Locale): Locale
-    let id := icuId(l.baseName)
+export unsafe function maximize(this: Locale): Locale
+    let id := icuId(this.baseName)
     let full := cBuffer(
-        (buffer, capacity, status) => ulocAddLikelySubtags(toCString(id), buffer, capacity, status),
+        (buffer, capacity, status) => ulocAddLikelySubtags(id.toCString(), buffer, capacity, status),
     )
     if full = "" then
-        return l
-    return made(partsOf(full))
+        return this
+    return partsOf(full).made()
 
 { The parts of BCP 47 tag `tag`, canonical by Unicode TR 35: its subtags in their case,
   its variants sorted, and the aliases of CLDR replaced (`tl` is `fil`, `cmn-SG` is
@@ -402,7 +402,7 @@ export unsafe function locale(tag: String): Option[Locale]
         var status: CInt := 0
         var parsed: CInt := 0
         let n := Integer(ulocForLanguageTag(
-            toCString(tag),
+            tag.toCString(),
             buffer,
             CInt(capacity),
             parsed: addr(var parsed),
@@ -414,9 +414,9 @@ export unsafe function locale(tag: String): Option[Locale]
             continue
         let id := if Integer(status) <= 0 then ofCBytes(buffer, n) else ""
         free(buffer)
-        if Integer(parsed) <> byteLength(tag) or Integer(status) > 0 then
+        if Integer(parsed) <> tag.byteLength() or Integer(status) > 0 then
             return None
-        return Some(made(canonical(partsOf(id))))
+        return Some(partsOf(id).canonical().made())
     return None
 
 { ------------------------------------------------------------- locale aliases }
@@ -431,15 +431,15 @@ type
         variants: List[String]
 
 unsafe function partsOf(id: String): Parts
-    let language := cBuffer((buffer, capacity, status) => ulocGetLanguage(toCString(id), buffer, capacity, status))
-    let script := cBuffer((buffer, capacity, status) => ulocGetScript(toCString(id), buffer, capacity, status))
-    let region := cBuffer((buffer, capacity, status) => ulocGetCountry(toCString(id), buffer, capacity, status))
-    let variant := cBuffer((buffer, capacity, status) => ulocGetVariant(toCString(id), buffer, capacity, status))
+    let language := cBuffer((buffer, capacity, status) => ulocGetLanguage(id.toCString(), buffer, capacity, status))
+    let script := cBuffer((buffer, capacity, status) => ulocGetScript(id.toCString(), buffer, capacity, status))
+    let region := cBuffer((buffer, capacity, status) => ulocGetCountry(id.toCString(), buffer, capacity, status))
+    let variant := cBuffer((buffer, capacity, status) => ulocGetVariant(id.toCString(), buffer, capacity, status))
     var variants: List[String] := []
-    for v in split(toLowerCase(variant), separator: "_") do
+    for v in variant.toLowerCase().split(separator: "_") do
         if v <> "" and not (v in variants) then
-            add(var variants, v)
-    sort(var variants)
+            variants.add(v)
+    variants.sort()
     return Parts(
         language: if language = "" then "und" else language,
         script: script,
@@ -447,19 +447,19 @@ unsafe function partsOf(id: String): Parts
         variants: variants,
     )
 
-function made(p: Parts): Locale
-    var tag := p.language
-    if p.script <> "" then
-        tag := "{tag}-{p.script}"
-    if p.region <> "" then
-        tag := "{tag}-{p.region}"
-    for v in p.variants do
+function made(this: Parts): Locale
+    var tag := this.language
+    if this.script <> "" then
+        tag := "{tag}-{this.script}"
+    if this.region <> "" then
+        tag := "{tag}-{this.region}"
+    for v in this.variants do
         tag := "{tag}-{v}"
     return Locale(
-        language: p.language,
-        script: p.script,
-        region: p.region,
-        variants: join(p.variants, separator: "-"),
+        language: this.language,
+        script: this.script,
+        region: this.region,
+        variants: this.variants.join(separator: "-"),
         baseName: tag,
     )
 
@@ -467,12 +467,12 @@ function made(p: Parts): Locale
   or `variant`), from ICU's `metadata` data, or "". }
 unsafe function alias(kind: String, key: String): String
     var status: CInt := 0
-    let meta := uresOpenDirect(cast[Pointer](0), toCString("metadata"), addr(var status))
-    let all := uresGetByKey(meta, toCString("alias"), fillIn: cast[Pointer](0), status: addr(var status))
-    let ofKind := uresGetByKey(all, toCString(kind), fillIn: cast[Pointer](0), status: addr(var status))
-    let entry := uresGetByKey(ofKind, toCString(key), fillIn: cast[Pointer](0), status: addr(var status))
+    let meta := uresOpenDirect(cast[Pointer](0), "metadata".toCString(), addr(var status))
+    let all := uresGetByKey(meta, "alias".toCString(), fillIn: cast[Pointer](0), status: addr(var status))
+    let ofKind := uresGetByKey(all, kind.toCString(), fillIn: cast[Pointer](0), status: addr(var status))
+    let entry := uresGetByKey(ofKind, key.toCString(), fillIn: cast[Pointer](0), status: addr(var status))
     var length: CInt := 0
-    let text := uresGetStringByKey(entry, toCString("replacement"), addr(var length), status: addr(var status))
+    let text := uresGetStringByKey(entry, "replacement".toCString(), addr(var length), status: addr(var status))
     let found := if Integer(status) <= 0 then fromUtf16(text, Integer(length)) else ""
     uresClose(entry)
     uresClose(ofKind)
@@ -480,86 +480,86 @@ unsafe function alias(kind: String, key: String): String
     uresClose(meta)
     return found
 
-{ `p` with CLDR's aliases replaced, by Unicode TR 35's rules (Annex C, "LocaleId
+{ `this` with CLDR's aliases replaced, by Unicode TR 35's rules (Annex C, "LocaleId
   Canonicalization"): the language with the region or a variant it is keyed with, if
   there is such a rule, then the region, the script and each variant; again until none
   applies. }
-unsafe function canonical(p: Parts): Parts
+unsafe function canonical(this: Parts): Parts
     for round := 1 to 8 do
-        let before := made(p).baseName
-        p := languageAliased(p)
-        if p.region <> "" then
-            let repl := alias("territory", key: p.region)
+        let before := this.made().baseName
+        this := this.languageAliased()
+        if this.region <> "" then
+            let repl := alias("territory", key: this.region)
             if repl <> "" then
-                p.region := regionOf(p, split(repl, separator: " "))
-        if p.script <> "" then
-            let repl := alias("script", key: p.script)
+                this.region := this.regionOf(repl.split(separator: " "))
+        if this.script <> "" then
+            let repl := alias("script", key: this.script)
             if repl <> "" then
-                p.script := repl
+                this.script := repl
         var variants: List[String] := []
-        for v in p.variants do
-            let repl := toLowerCase(alias("variant", key: toUpperCase(v)))
+        for v in this.variants do
+            let repl := alias("variant", key: v.toUpperCase()).toLowerCase()
             let w := if repl = "" then v else repl
             if not (w in variants) then
-                add(var variants, w)
-        sort(var variants)
-        p.variants := variants
-        if made(p).baseName = before or round = 8 then
-            return p
-    return p
+                variants.add(w)
+        variants.sort()
+        this.variants := variants
+        if this.made().baseName = before or round = 8 then
+            return this
+    return this
 
-{ `p` with its language replaced by the most specific rule that matches it: the language
+{ `this` with its language replaced by the most specific rule that matches it: the language
   with its region and a variant (`en_GB_oed`), with a variant (`art_lojban`), with its
   region (`sgn_BR`), alone (`cnr`). What the rule matched is replaced by its
   replacement's parts; what it didn't keeps its own, or takes the replacement's if it has
   none. }
-unsafe function languageAliased(p: Parts): Parts
+unsafe function languageAliased(this: Parts): Parts
     var keys: List[String] := []
     var matched: List[String] := []
-    if p.region <> "" then
-        for v in p.variants do
-            add(var keys, "{p.language}_{p.region}_{toUpperCase(v)}")
-            add(var matched, v)
-    for v in p.variants do
-        add(var keys, "{p.language}_{toUpperCase(v)}")
-        add(var matched, v)
-    if p.region <> "" then
-        add(var keys, "{p.language}_{p.region}")
-        add(var matched, "")
-    add(var keys, p.language)
-    add(var matched, "")
-    for i := 0 to length(keys) - 1 do
+    if this.region <> "" then
+        for v in this.variants do
+            keys.add("{this.language}_{this.region}_{v.toUpperCase()}")
+            matched.add(v)
+    for v in this.variants do
+        keys.add("{this.language}_{v.toUpperCase()}")
+        matched.add(v)
+    if this.region <> "" then
+        keys.add("{this.language}_{this.region}")
+        matched.add("")
+    keys.add(this.language)
+    matched.add("")
+    for i := 0 to keys.length() - 1 do
         let repl := alias("language", key: keys[i])
         if repl = "" then
             continue
         let r := partsOf(repl)
-        var out := p
+        var out := this
         out.language := r.language
         if out.script = "" then
             out.script := r.script
-        let withRegion := length(split(keys[i], separator: "_")) - (if matched[i] = "" then 0 else 1) > 1
+        let withRegion := keys[i].split(separator: "_").length() - (if matched[i] = "" then 0 else 1) > 1
         if withRegion or out.region = "" then
             out.region := r.region
         var variants: List[String] := []
-        for v in p.variants do
+        for v in this.variants do
             if v <> matched[i] then
-                add(var variants, v)
+                variants.add(v)
         for v in r.variants do
             if not (v in variants) then
-                add(var variants, v)
-        sort(var variants)
+                variants.add(v)
+        variants.sort()
         out.variants := variants
         return out
-    return p
+    return this
 
 { Of the regions a region that is no more (`SU`) became, the one CLDR finds likeliest for
-  `p`'s language and script, or else the first. }
-unsafe function regionOf(p: Parts, regions: List[String]): String
-    var id := p.language
-    if p.script <> "" then
-        id := "{id}_{p.script}"
+  `this`'s language and script, or else the first. }
+unsafe function regionOf(this: Parts, regions: List[String]): String
+    var id := this.language
+    if this.script <> "" then
+        id := "{id}_{this.script}"
     let full := cBuffer(
-        (buffer, capacity, status) => ulocAddLikelySubtags(toCString(id), buffer, capacity, status),
+        (buffer, capacity, status) => ulocAddLikelySubtags(id.toCString(), buffer, capacity, status),
     )
     let likely := if full = "" then "" else partsOf(full).region
     if likely in regions then
@@ -571,14 +571,14 @@ unsafe function regionOf(p: Parts, regions: List[String]): String
   JavaScript's `DisplayNames` of type `language`. `code` itself if ICU has no name. }
 export unsafe function languageName(locale: String, code: String): String
     var status: CInt := 0
-    let names := uldnOpen(toCString(icuId(locale)), 0, addr(var status))
+    let names := uldnOpen(icuId(locale).toCString(), 0, addr(var status))
     if Integer(status) > 0 then
         return code
     let id := icuId(code)
     let text := utf16Result(
         (buffer, capacity, st) => uldnLocaleDisplayName(
             names,
-            toCString(id),
+            id.toCString(),
             result: buffer,
             capacity: capacity,
             status: st,
@@ -590,7 +590,7 @@ export unsafe function languageName(locale: String, code: String): String
 { ICU's locale ID for BCP 47 tag `tag` (`pt-BR` is `pt_BR`). }
 unsafe function icuId(tag: String): String
     let id := cBuffer((buffer, capacity, status) => ulocForLanguageTag(
-        toCString(tag),
+        tag.toCString(),
         buffer,
         capacity,
         parsed: cast[Ptr[CInt]](0),
@@ -613,8 +613,8 @@ export unsafe function formatDate(
 ): String
     return formatMillis(
         locale,
-        Real(toEpochMillisecond(instant)),
-        zone: icuZone(zone),
+        Real(instant.toEpochMillisecond()),
+        zone: zone.icuZone(),
         skeleton: skeleton,
     )
 
@@ -622,25 +622,25 @@ export unsafe function formatDate(
 export unsafe function formatDate(locale: String, date: LocalDate, skeleton: String): String
     return formatMillis(
         locale,
-        Real(toEpochDay(date)) * 86400000.0,
+        Real(date.toEpochDay()) * 86400000.0,
         zone: "UTC",
         skeleton: skeleton,
     )
 
-{ ICU's ID of `zone`: its name, or for a fixed offset `GMT` and the offset. }
-function icuZone(zone: Zone): String
-    if name(zone) <> "" then
-        return name(zone)
-    let offset := toString(zone)
-    return if offset = "Z" or startsWith(offset, prefix: "+00:00") then "GMT" else "GMT{offset}"
+{ ICU's ID of `this`: its name, or for a fixed offset `GMT` and the offset. }
+function icuZone(this: Zone): String
+    if this.name() <> "" then
+        return this.name()
+    let offset := this.toString()
+    return if offset = "Z" or offset.startsWith(prefix: "+00:00") then "GMT" else "GMT{offset}"
 
 unsafe function formatMillis(locale: String, millis: Real, zone: String, skeleton: String): String
-    let id := toCString(icuId(locale))
+    let id := icuId(locale).toCString()
     var status: CInt := 0
     let generator := udatpgOpen(id, addr(var status))
     if Integer(status) > 0 then
         return ""
-    let s := toUtf16(skeleton)
+    let s := skeleton.toUtf16()
     let pattern := utf16Result((buffer, capacity, st) => udatpgGetBestPattern(
         generator,
         skeleton: s.text,
@@ -651,8 +651,8 @@ unsafe function formatMillis(locale: String, millis: Real, zone: String, skeleto
     ))
     free(s.text)
     udatpgClose(generator)
-    let p := toUtf16(pattern)
-    let z := toUtf16(zone)
+    let p := pattern.toUtf16()
+    let z := zone.toUtf16()
     let format := udatOpen(
         CInt(PatternStyle),
         dateStyle: CInt(PatternStyle),
@@ -690,7 +690,7 @@ export unsafe function formatRelative(
 ): String
     var status: CInt := 0
     let f := ureldatefmtOpen(
-        toCString(icuId(locale)),
+        icuId(locale).toCString(),
         nil(),
         CInt(Integer(style)),
         capitalization: CInt(NoCapitalization),
@@ -758,10 +758,10 @@ unsafe function cBuffer(write: function(Pointer, CInt, Ptr[CInt]): CInt): String
         return text
     return ""
 
-{ `text` as UTF-16 in a block from `malloc`, which the caller frees. }
-unsafe function toUtf16(text: String): Utf16
-    let source := cast[Pointer](toCString(text))
-    let bytes := CInt(byteLength(text))
+{ `this` as UTF-16 in a block from `malloc`, which the caller frees. }
+unsafe function toUtf16(this: String): Utf16
+    let source := cast[Pointer](this.toCString())
+    let bytes := CInt(this.byteLength())
     var length: CInt := 0
     var status: CInt := 0
     _ := uStrFromUtf8(
@@ -828,7 +828,7 @@ test "numbers, as locales write them"
     assert formatInteger("en-IN", 12345678) = "1,23,45,678"
     assert formatInteger("fr", 1234, grouping: false) = "1234"
     { longer than the first buffer }
-    assert byteLength(formatNumber("en", 1.0e200)) = 267
+    assert formatNumber("en", 1.0e200).byteLength() = 267
     assert parseNumber("de", text: "1.234,5") = Ok(1234.5)
     assert parseNumber("en", text: "12 apples") = Err("'12 apples' isn't a number as 'en' writes them")
 
@@ -840,11 +840,11 @@ test "plural categories"
     assert pluralCategory("fr", 1.5) = "one"
 
 test "likely subtags and language names"
-    assert maximize("sr") = "sr-Cyrl-RS"
-    assert maximize("zh-TW") = "zh-Hant-TW"
-    assert maximize("pt-BR") = "pt-Latn-BR"
-    assert maximize("cnr") = "sr-Latn-ME"
-    assert maximize("tl") = "fil-Latn-PH"
+    assert "sr".maximize() = "sr-Cyrl-RS"
+    assert "zh-TW".maximize() = "zh-Hant-TW"
+    assert "pt-BR".maximize() = "pt-Latn-BR"
+    assert "cnr".maximize() = "sr-Latn-ME"
+    assert "tl".maximize() = "fil-Latn-PH"
     assert languageName("fr", code: "de") = "allemand"
     assert languageName("en", code: "pt-BR") = "Portuguese (Brazil)"
 
@@ -863,7 +863,7 @@ test "locale tags' parts, canonical"
     assert locale("de-1901-1996").value().variants = "1901-1996"
     assert locale("und-Qaai").value().baseName = "und-Zinh"
     assert locale("") is None and locale("123invalid") is None and locale("en_US") is None
-    let m := maximize(locale("cmn-SG").value())
+    let m := locale("cmn-SG").value().maximize()
     assert m.script = "Hans" and m.region = "SG" and m.baseName = "zh-Hans-SG"
 
 test "dates and relative times"

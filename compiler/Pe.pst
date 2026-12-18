@@ -77,22 +77,22 @@ function align(n, a: Integer): Integer
 
 { The size of one hint/name entry: a 2-byte hint, the name and its NUL, made even. }
 function hintSize(name: String): Integer
-    return align(2 + length(toBytes(name)) + 1, 2)
+    return align(2 + name.toBytes().length() + 1, 2)
 
 function layout(codeLen, rodataLen: Integer, imports, dlls: List[String], globals: Integer): Layout
     let data := align(CodeRva + codeLen, SectionAlignment)
     let descriptors := data
-    let lookups := align(descriptors + ImportDescriptor * (length(dlls) + 1), 8)
-    var hints := lookups + 8 * length(imports)
+    let lookups := align(descriptors + ImportDescriptor * (dlls.length() + 1), 8)
+    var hints := lookups + 8 * imports.length()
     var dllNames := hints
     for name in imports do
         if name <> "" then
             dllNames := dllNames + hintSize(name)
     var iat := dllNames
     for dll in dlls do
-        iat := iat + length(toBytes(dll)) + 1
+        iat := iat + dll.toBytes().length() + 1
     iat := align(iat, 16)
-    let rodata := align(iat + 8 * (length(imports) + globals), 16)
+    let rodata := align(iat + 8 * (imports.length() + globals), 16)
     return Layout(
         codeLen: codeLen,
         data: data,
@@ -113,23 +113,23 @@ export function rodataOffset(codeLen: Integer, imports, dlls: List[String], glob
 export function gotOffset(codeLen: Integer, imports, dlls: List[String]): Integer
     return layout(codeLen, 0, imports, dlls: dlls, globals: 0).iat - CodeRva
 
-procedure put(var out: List[Byte], offset: Integer, data: List[Byte])
-    for i := 0 to length(data) - 1 do
-        out[offset + i] := data[i]
+procedure put(var this: List[Byte], offset: Integer, data: List[Byte])
+    for i := 0 to data.length() - 1 do
+        this[offset + i] := data[i]
 
-procedure putName(var out: List[Byte], offset: Integer, s: String)
-    put(var out, offset, data: toBytes(s))
+procedure putName(var this: List[Byte], offset: Integer, s: String)
+    this.put(offset, data: s.toBytes())
 
 { A section header: its name, size in memory, RVA, size and offset in the file, and
   characteristics. }
-procedure sectionHeader(var out: List[Byte], i: Integer, name: String, h: List[Integer])
+procedure sectionHeader(var this: List[Byte], i: Integer, name: String, h: List[Integer])
     let at := PeAt + 4 + FileHeader + OptionalHeader + SectionHeader * i
-    putName(var out, at, name)
-    setLE(var out, at + 8, h[0], n: 4)
-    setLE(var out, at + 12, h[1], n: 4)
-    setLE(var out, at + 16, h[2], n: 4)
-    setLE(var out, at + 20, h[3], n: 4)
-    setLE(var out, at + 36, h[4], n: 4)
+    this.putName(at, name)
+    this.setLE(at + 8, h[0], n: 4)
+    this.setLE(at + 12, h[1], n: 4)
+    this.setLE(at + 16, h[2], n: 4)
+    this.setLE(at + 20, h[3], n: 4)
+    this.setLE(at + 36, h[4], n: 4)
 
 { An executable whose code is at `CodeRva`; `entry` is an offset into `code`. `imports`
   are the functions the code calls through the import address table, a run of names
@@ -147,63 +147,63 @@ export function executable(
     for name in imports do
         if name = "" then
             inc(var runs)
-    assert runs = length(dlls), "one run of imports per DLL, each ended by \"\""
-    let lay := layout(length(code), length(rodata), imports, dlls: dlls, globals: globals)
+    assert runs = dlls.length(), "one run of imports per DLL, each ended by \"\""
+    let lay := layout(code.length(), rodata.length(), imports, dlls: dlls, globals: globals)
     let codeFile := Headers
-    let codeSize := align(length(code), FileAlignment)
+    let codeSize := align(code.length(), FileAlignment)
     let dataFile := codeFile + codeSize
     let dataLen := lay.end - lay.data
     let dataSize := align(dataLen, FileAlignment)
     var out := for i := 1 to dataFile + dataSize do Byte(0)
 
     { The DOS header: only its signature and where the PE header is matter. }
-    putName(var out, 0, "MZ")
-    setLE(var out, 60, PeAt, n: 4)
-    putName(var out, PeAt, "PE")
+    out.putName(0, "MZ")
+    out.setLE(60, PeAt, n: 4)
+    out.putName(PeAt, "PE")
     let fh := PeAt + 4
-    setLE(var out, fh, MachineAmd64, n: 2)
-    setLE(var out, fh + 2, Sections, n: 2)
-    setLE(var out, fh + 16, OptionalHeader, n: 2)
-    setLE(var out, fh + 18, FileFlags, n: 2)
+    out.setLE(fh, MachineAmd64, n: 2)
+    out.setLE(fh + 2, Sections, n: 2)
+    out.setLE(fh + 16, OptionalHeader, n: 2)
+    out.setLE(fh + 18, FileFlags, n: 2)
     let oh := fh + FileHeader
-    setLE(var out, oh, Pe32Plus, n: 2)
-    setLE(var out, oh + 4, codeSize, n: 4)
-    setLE(var out, oh + 8, dataSize, n: 4)
-    setLE(var out, oh + 16, CodeRva + entry, n: 4)
-    setLE(var out, oh + 20, CodeRva, n: 4)
-    setLE(var out, oh + 24, ImageBase, n: 8)
-    setLE(var out, oh + 32, SectionAlignment, n: 4)
-    setLE(var out, oh + 36, FileAlignment, n: 4)
-    setLE(var out, oh + 40, 6, n: 2)  { Windows Vista and later }
-    setLE(var out, oh + 48, 6, n: 2)
-    setLE(var out, oh + 56, align(lay.end, SectionAlignment), n: 4)
-    setLE(var out, oh + 60, Headers, n: 4)
-    setLE(var out, oh + 68, SubsystemConsole, n: 2)
-    setLE(var out, oh + 70, DllFlags, n: 2)
-    setLE(var out, oh + 72, StackReserve, n: 8)
-    setLE(var out, oh + 80, StackCommit, n: 8)
-    setLE(var out, oh + 88, $100000, n: 8)  { the heap: reserve and commit }
-    setLE(var out, oh + 96, $1000, n: 8)
-    setLE(var out, oh + 108, 16, n: 4)
+    out.setLE(oh, Pe32Plus, n: 2)
+    out.setLE(oh + 4, codeSize, n: 4)
+    out.setLE(oh + 8, dataSize, n: 4)
+    out.setLE(oh + 16, CodeRva + entry, n: 4)
+    out.setLE(oh + 20, CodeRva, n: 4)
+    out.setLE(oh + 24, ImageBase, n: 8)
+    out.setLE(oh + 32, SectionAlignment, n: 4)
+    out.setLE(oh + 36, FileAlignment, n: 4)
+    out.setLE(oh + 40, 6, n: 2)  { Windows Vista and later }
+    out.setLE(oh + 48, 6, n: 2)
+    out.setLE(oh + 56, align(lay.end, SectionAlignment), n: 4)
+    out.setLE(oh + 60, Headers, n: 4)
+    out.setLE(oh + 68, SubsystemConsole, n: 2)
+    out.setLE(oh + 70, DllFlags, n: 2)
+    out.setLE(oh + 72, StackReserve, n: 8)
+    out.setLE(oh + 80, StackCommit, n: 8)
+    out.setLE(oh + 88, $100000, n: 8)  { the heap: reserve and commit }
+    out.setLE(oh + 96, $1000, n: 8)
+    out.setLE(oh + 108, 16, n: 4)
     let dirs := oh + 112
-    setLE(var out, dirs + 8 * DirImport, lay.descriptors, n: 4)
-    setLE(var out, dirs + 8 * DirImport + 4, ImportDescriptor * (length(dlls) + 1), n: 4)
-    setLE(var out, dirs + 8 * DirIat, lay.iat, n: 4)
-    setLE(var out, dirs + 8 * DirIat + 4, 8 * length(imports), n: 4)
-    sectionHeader(var out, 0, ".text", h: [
-        length(code),
+    out.setLE(dirs + 8 * DirImport, lay.descriptors, n: 4)
+    out.setLE(dirs + 8 * DirImport + 4, ImportDescriptor * (dlls.length() + 1), n: 4)
+    out.setLE(dirs + 8 * DirIat, lay.iat, n: 4)
+    out.setLE(dirs + 8 * DirIat + 4, 8 * imports.length(), n: 4)
+    out.sectionHeader(0, ".text", h: [
+        code.length(),
         CodeRva,
         codeSize,
         codeFile,
         ScnCode + ScnExecute + ScnRead,
     ])
-    sectionHeader(var out, 1, ".data", h: [dataLen, lay.data, dataSize, dataFile, ScnData + ScnRead + ScnWrite])
+    out.sectionHeader(1, ".data", h: [dataLen, lay.data, dataSize, dataFile, ScnData + ScnRead + ScnWrite])
 
-    put(var out, codeFile, data: code)
-    for i := codeFile + length(code) to dataFile - 1 do  { int3 padding }
+    out.put(codeFile, data: code)
+    for i := codeFile + code.length() to dataFile - 1 do  { int3 padding }
         out[i] := Byte($CC)
     let shift := dataFile - lay.data  { from an RVA in .data to its file offset }
-    put(var out, lay.rodata + shift, data: rodata)
+    out.put(lay.rodata + shift, data: rodata)
     { Per DLL a descriptor naming its lookup table, its name and its run of the import
       address table; the lookup table and the address table both start out holding the
       RVA of each function's hint/name entry, which the loader replaces in the latter. }
@@ -211,33 +211,33 @@ export function executable(
     var dllName := lay.dllNames
     var dll := 0
     var first := 0
-    for slot := 0 to length(imports) - 1 do
+    for slot := 0 to imports.length() - 1 do
         let name := imports[slot]
         if name = "" then
             let d := lay.descriptors + ImportDescriptor * dll + shift
-            setLE(var out, d, lay.lookups + 8 * first, n: 4)
-            setLE(var out, d + 12, dllName, n: 4)
-            setLE(var out, d + 16, lay.iat + 8 * first, n: 4)
-            putName(var out, dllName + shift, dlls[dll])
-            dllName := dllName + length(toBytes(dlls[dll])) + 1
+            out.setLE(d, lay.lookups + 8 * first, n: 4)
+            out.setLE(d + 12, dllName, n: 4)
+            out.setLE(d + 16, lay.iat + 8 * first, n: 4)
+            out.putName(dllName + shift, dlls[dll])
+            dllName := dllName + dlls[dll].toBytes().length() + 1
             inc(var dll)
             first := slot + 1
             continue
-        putName(var out, hint + shift + 2, name)
-        setLE(var out, lay.lookups + 8 * slot + shift, hint, n: 8)
-        setLE(var out, lay.iat + 8 * slot + shift, hint, n: 8)
+        out.putName(hint + shift + 2, name)
+        out.setLE(lay.lookups + 8 * slot + shift, hint, n: 8)
+        out.setLE(lay.iat + 8 * slot + shift, hint, n: 8)
         hint := hint + hintSize(name)
     return out
 
-{ The little-endian number of `n` bytes at `at` in `bs`. }
-function getLE(bs: List[Byte], at, n: Integer): Integer
+{ The little-endian number of `n` bytes at `at` in `this`. }
+function getLE(this: List[Byte], at, n: Integer): Integer
     var v := 0
     for i := n - 1 downto 0 do
-        v := v * 256 + Integer(bs[at + i])
+        v := v * 256 + Integer(this[at + i])
     return v
 
-function part(bs: List[Byte], at, n: Integer): List[Byte]
-    return for i := at to at + n - 1 do bs[i]
+function part(this: List[Byte], at, n: Integer): List[Byte]
+    return for i := at to at + n - 1 do this[i]
 
 test "a PE header that Windows' loader accepts"
     let exe := executable(
@@ -248,34 +248,34 @@ test "a PE header that Windows' loader accepts"
         dlls: ["kernel32.dll", "ucrtbase.dll"],
         globals: 1,
     )
-    assert getLE(exe, 0, n: 2) = $5A4D
-    assert getLE(exe, PeAt, n: 4) = $4550
+    assert exe.getLE(0, n: 2) = $5A4D
+    assert exe.getLE(PeAt, n: 4) = $4550
     let oh := PeAt + 4 + FileHeader
-    assert getLE(exe, oh, n: 2) = Pe32Plus
-    assert getLE(exe, oh + 16, n: 4) = CodeRva
-    assert length(exe) mod FileAlignment = 0
+    assert exe.getLE(oh, n: 2) = Pe32Plus
+    assert exe.getLE(oh + 16, n: 4) = CodeRva
+    assert exe.length() mod FileAlignment = 0
     { The data section's file offset and RVA, from its header. }
     let sh := oh + OptionalHeader + SectionHeader
-    let rva := getLE(exe, sh + 12, n: 4)
-    let file := getLE(exe, sh + 20, n: 4)
+    let rva := exe.getLE(sh + 12, n: 4)
+    let file := exe.getLE(sh + 20, n: 4)
     assert rva = SectionAlignment * 2 and file = Headers + FileAlignment
     { kernel32's descriptor names its DLL and its run of the address table, whose slot
       names ExitProcess and is followed by an empty one. }
     let d := file
-    let name := getLE(exe, d + 12, n: 4) - rva + file
-    assert part(exe, name, 12) = toBytes("kernel32.dll")
-    let iat := getLE(exe, d + 16, n: 4)
+    let name := exe.getLE(d + 12, n: 4) - rva + file
+    assert exe.part(name, 12) = "kernel32.dll".toBytes()
+    let iat := exe.getLE(d + 16, n: 4)
     assert iat = gotOffset(
         1,
         ["ExitProcess", "", "puts", "malloc", ""],
         dlls: ["kernel32.dll", "ucrtbase.dll"],
     ) + CodeRva
-    let hint := getLE(exe, iat - rva + file, n: 8) - rva + file
-    assert part(exe, hint + 2, 11) = toBytes("ExitProcess")
-    assert getLE(exe, iat - rva + file + 8, n: 8) = 0
+    let hint := exe.getLE(iat - rva + file, n: 8) - rva + file
+    assert exe.part(hint + 2, 11) = "ExitProcess".toBytes()
+    assert exe.getLE(iat - rva + file + 8, n: 8) = 0
     { ucrtbase's run starts after it, at slot 2. }
-    assert getLE(exe, d + 20 + 16, n: 4) = iat + 16
-    assert getLE(exe, d + 40, n: 4) = 0  { the last descriptor is empty }
+    assert exe.getLE(d + 20 + 16, n: 4) = iat + 16
+    assert exe.getLE(d + 40, n: 4) = 0  { the last descriptor is empty }
     let ro := rodataOffset(
         1,
         ["ExitProcess", "", "puts", "malloc", ""],

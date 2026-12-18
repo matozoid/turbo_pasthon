@@ -45,16 +45,16 @@ const
     EXDev = 18
     CloseOnExec = $80000
 
-procedure destroy(var f: File)
-    if f.fd >= 0 and not f.standard then
-        _ := cClose(CInt(f.fd))
+procedure destroy(var this: File)
+    if this.fd >= 0 and not this.standard then
+        _ := cClose(CInt(this.fd))
 
 { The message for C's `errno`. }
 unsafe function lastError(): String
     return ofCString(strerror(deref(errnoLocation())))
 
 unsafe function openWith(path: Path, flags: Integer, mode: Integer): Result[ref File, String]
-    let fd := cOpen(toCString(toString(path)), CInt(flags + CloseOnExec), CInt(mode))
+    let fd := cOpen(path.toString().toCString(), CInt(flags + CloseOnExec), CInt(mode))
     if fd < 0 then return Err("{path}: {lastError()}")
     return Ok(new(File(fd: Integer(fd), standard: false)))
 
@@ -94,49 +94,49 @@ export function openToAppend(path: Path, mode: Integer := $1A4): Result[ref File
 export function openToWrite(path: Path, mode: Integer := $1A4): Result[ref File, String]
     return openWith(path, WriteOnly + Create, mode: mode)
 
-{ Moves the position in `f`, where the next read or write starts, to `position` bytes
+{ Moves the position in `this`, where the next read or write starts, to `position` bytes
   from the start. Past the end is allowed: writing there leaves a gap of zero bytes. }
-export unsafe function seek(f: ref File, position: Integer): Result[Done, String]
-    if lseek(CInt(f.fd), CLong(position), whence: CInt(SeekSet)) < 0 then
+export unsafe function seek(this: ref File, position: Integer): Result[Done, String]
+    if lseek(CInt(this.fd), CLong(position), whence: CInt(SeekSet)) < 0 then
         return Err(lastError())
     return Ok(Done)
 
-{ The position in `f`, in bytes from the start. }
-export unsafe function position(f: ref File): Result[Integer, String]
-    let p := lseek(CInt(f.fd), 0, whence: CInt(SeekCur))
+{ The position in `this`, in bytes from the start. }
+export unsafe function position(this: ref File): Result[Integer, String]
+    let p := lseek(CInt(this.fd), 0, whence: CInt(SeekCur))
     if p < 0 then return Err(lastError())
     return Ok(Integer(p))
 
-{ Makes `f` `size` bytes long, cutting it or adding zero bytes. The position stays. }
-export unsafe function truncate(f: ref File, size: Integer): Result[Done, String]
-    if ftruncate(CInt(f.fd), CLong(size)) <> 0 then return Err(lastError())
+{ Makes `this` `size` bytes long, cutting it or adding zero bytes. The position stays. }
+export unsafe function truncate(this: ref File, size: Integer): Result[Done, String]
+    if ftruncate(CInt(this.fd), CLong(size)) <> 0 then return Err(lastError())
     return Ok(Done)
 
-{ Waits until what was written to `f` is on the disk (`fsync`). }
-export unsafe function sync(f: ref File): Result[Done, String]
-    if fsync(CInt(f.fd)) <> 0 then return Err(lastError())
+{ Waits until what was written to `this` is on the disk (`fsync`). }
+export unsafe function sync(this: ref File): Result[Done, String]
+    if fsync(CInt(this.fd)) <> 0 then return Err(lastError())
     return Ok(Done)
 
-{ Locks `f` for this process, if no other process has it locked: true if it got the
+{ Locks `this` for this process, if no other process has it locked: true if it got the
   lock, false if another has it. Doesn't wait. The lock goes when the file is closed or
   with `unlock`; it is advisory, keeping out only processes that lock too (`flock`). }
-export unsafe function tryLock(f: ref File): Result[Boolean, String]
-    if flock(CInt(f.fd), operation: CInt(LockEx + LockNb)) = 0 then
+export unsafe function tryLock(this: ref File): Result[Boolean, String]
+    if flock(CInt(this.fd), operation: CInt(LockEx + LockNb)) = 0 then
         return Ok(true)
     if Integer(deref(errnoLocation())) = EAgain then return Ok(false)
     return Err(lastError())
 
 { Gives up the lock `tryLock` took. }
-export unsafe function unlock(f: ref File): Result[Done, String]
-    if flock(CInt(f.fd), operation: CInt(LockUn)) <> 0 then
+export unsafe function unlock(this: ref File): Result[Done, String]
+    if flock(CInt(this.fd), operation: CInt(LockUn)) <> 0 then
         return Err(lastError())
     return Ok(Done)
 
 { Closes the file now, instead of when the last reference goes away. }
-export unsafe function close(f: ref File): Result[Integer, String]
-    if f.fd < 0 then return Err("the file is already closed")
-    let r := cClose(CInt(f.fd))
-    f.fd := -1
+export unsafe function close(this: ref File): Result[Integer, String]
+    if this.fd < 0 then return Err("the file is already closed")
+    let r := cClose(CInt(this.fd))
+    this.fd := -1
     if r < 0 then return Err(lastError())
     return Ok(0)
 
@@ -168,83 +168,83 @@ unsafe function writeFd(fd: Integer, p: Ptr[Byte], n: Integer): Result[Integer, 
     return Ok(n)
 
 { The rest of the file as text. Invalid UTF-8 is replaced with U+FFFD. }
-export unsafe function readAll(f: ref File): Result[String, String]
+export unsafe function readAll(this: ref File): Result[String, String]
     var n := 0
-    let buf := try readFd(f.fd, n: var n)
+    let buf := try readFd(this.fd, n: var n)
     let text := ofCBytes(cast[Pointer](buf), n)
     free(cast[Pointer](buf))
     return Ok(text)
 
 { The rest of the file as bytes. }
-export unsafe function readAllBytes(f: ref File): Result[List[Byte], String]
+export unsafe function readAllBytes(this: ref File): Result[List[Byte], String]
     var n := 0
-    let buf := try readFd(f.fd, n: var n)
+    let buf := try readFd(this.fd, n: var n)
     var bytes: List[Byte] := []
     var i := 0
     while i < n do
-        add(var bytes, deref(buf + i))
+        bytes.add(deref(buf + i))
         i := i + 1
     free(cast[Pointer](buf))
     return Ok(bytes)
 
 { Writes `text` to the file. The result is the number of bytes written. }
-export unsafe function writeAll(f: ref File, text: String): Result[Integer, String]
-    return writeFd(f.fd, cast[Ptr[Byte]](toCString(text)), n: byteLength(text))
+export unsafe function writeAll(this: ref File, text: String): Result[Integer, String]
+    return writeFd(this.fd, cast[Ptr[Byte]](text.toCString()), n: text.byteLength())
 
 { Writes the `count` bytes at `data`, memory that C gave, to the file. The result is the
   number of bytes written. }
-export unsafe function writeRaw(f: ref File, data: Pointer, count: Integer): Result[Integer, String]
-    return writeFd(f.fd, cast[Ptr[Byte]](data), n: count)
+export unsafe function writeRaw(this: ref File, data: Pointer, count: Integer): Result[Integer, String]
+    return writeFd(this.fd, cast[Ptr[Byte]](data), n: count)
 
 { Reads at most `count` bytes of the file into `data`, memory that C gave. The result is
   the number read: 0 at the end of the file. }
-export unsafe function readRaw(f: ref File, data: Pointer, count: Integer): Result[Integer, String]
-    let got := cRead(CInt(f.fd), data, CSize(count))
+export unsafe function readRaw(this: ref File, data: Pointer, count: Integer): Result[Integer, String]
+    let got := cRead(CInt(this.fd), data, CSize(count))
     if got < 0 then return Err(lastError())
     return Ok(Integer(got))
 
 { Writes `data` to the file. The result is the number of bytes written. }
-export unsafe function writeBytes(f: ref File, data: List[Byte]): Result[Integer, String]
-    let n := length(data)
+export unsafe function writeBytes(this: ref File, data: List[Byte]): Result[Integer, String]
+    let n := data.length()
     let buf := cast[Ptr[Byte]](malloc(CSize(n + 1)))
     var i := 0
     while i < n do
         deref(buf + i) := data[i]
         i := i + 1
-    let r := writeFd(f.fd, buf, n: n)
+    let r := writeFd(this.fd, buf, n: n)
     free(cast[Pointer](buf))
     return r
 
-{ Makes `into` the `count` bytes at `p`, in the block `into` has. }
-unsafe procedure fillFrom(var into: List[Byte], p: Ptr[Byte], count: Integer)
-    let had := length(into)
+{ Makes `this` the `count` bytes at `p`, in the block `this` has. }
+unsafe procedure fillFrom(var this: List[Byte], p: Ptr[Byte], count: Integer)
+    let had := this.length()
     for i := 0 to count - 1 do
         if i < had then
-            into[i] := deref(p + i)
+            this[i] := deref(p + i)
         else
-            add(var into, deref(p + i))
-    while length(into) > count do
-        removeLast(var into)
+            this.add(deref(p + i))
+    while this.length() > count do
+        this.removeLast()
 
 { Reads the next bytes of the file, at most `max`, into `into`, reusing its block: the
   result is their number, 0 at the end of the file. With `write`, this makes a file a
   stream of `Streams` (its `InStream` and `OutStream`). }
-export unsafe function read(f: ref File, var into: List[Byte], max: Integer): Result[Integer, String]
+export unsafe function read(this: ref File, var into: List[Byte], max: Integer): Result[Integer, String]
     assert max > 0, "read: max is {max}"
     let buf := malloc(CSize(max))
     assert not isNull(buf), "out of memory"
-    let got := cRead(CInt(f.fd), buf, CSize(max))
+    let got := cRead(CInt(this.fd), buf, CSize(max))
     if got < 0 then
         let message := lastError()
         free(buf)
         return Err(message)
-    fillFrom(var into, cast[Ptr[Byte]](buf), Integer(got))
+    into.fillFrom(cast[Ptr[Byte]](buf), Integer(got))
     free(buf)
     return Ok(Integer(got))
 
 { Writes all of `data` to the file: `writeBytes` as `Streams` wants it. }
-export function write(f: ref File, data: List[Byte]): Result[Done, String]
-    _ := try writeBytes(f, data)
+export function write(this: ref File, data: List[Byte]): Result[Done, String]
+    _ := try this.writeBytes(data)
     return Ok(Done)
 
 { The current working directory. }
@@ -255,13 +255,13 @@ export unsafe function currentDirectory(): Path
     free(cast[Pointer](p))
     return path(dir)
 
-{ The absolute path of `path`, with symbolic links, `.` and `..` resolved. }
-export unsafe function realPath(path: Path): Result[Path, String]
+{ The absolute path of `this`, with symbolic links, `.` and `..` resolved. }
+export unsafe function realPath(this: Path): Result[Path, String]
     { A buffer of PATH_MAX bytes: the unversioned symbol is glibc's first `realpath`,
       which doesn't allocate one. }
     let buf := malloc(CSize(4096))
-    if isNull(realpath(toCString(toString(path)), buf)) then
-        let message := "{path}: {lastError()}"
+    if isNull(realpath(this.toString().toCString(), buf)) then
+        let message := "{this}: {lastError()}"
         free(buf)
         return Err(message)
     let real := ofCString(cast[CString](buf))
@@ -294,15 +294,15 @@ function emptyStat(): Stat
 { The file type bits of `path` (following symbolic links), or -1 if it doesn't exist. }
 unsafe function fileType(path: Path): Integer
     var st := emptyStat()
-    if cStat(toCString(toString(path)), addr(var st)) <> 0 then return -1
+    if cStat(path.toString().toCString(), addr(var st)) <> 0 then return -1
     return Integer(st.w3 and $F000)
 
 { What `fileInfo` gives: what the entry is, its size in bytes, and when its contents last
   changed. }
-export unsafe function fileInfo(path: Path): Result[FileInfo, String]
+export unsafe function fileInfo(this: Path): Result[FileInfo, String]
     var st := emptyStat()
-    if cLstat(toCString(toString(path)), addr(var st)) <> 0 then
-        return Err("{path}: {lastError()}")
+    if cLstat(this.toString().toCString(), addr(var st)) <> 0 then
+        return Err("{this}: {lastError()}")
     let kind := case Integer(st.w3 and $F000) of
         $8000: FileKind.RegularFile
         $4000: FileKind.Directory
@@ -315,26 +315,26 @@ export unsafe function fileInfo(path: Path): Result[FileInfo, String]
         permissions: Integer(st.w3 and $FFF),
     ))
 
-{ Whether `path` names a regular file (following symbolic links). }
-export function isFile(path: Path): Boolean
-    return fileType(path) = $8000
+{ Whether `this` names a regular file (following symbolic links). }
+export function isFile(this: Path): Boolean
+    return fileType(this) = $8000
 
-{ Whether `path` names a directory (following symbolic links). }
-export function isDirectory(path: Path): Boolean
-    return fileType(path) = $4000
+{ Whether `this` names a directory (following symbolic links). }
+export function isDirectory(this: Path): Boolean
+    return fileType(this) = $4000
 
-{ The names of the entries of directory `path`, without `.` and `..`, in no particular
+{ The names of the entries of directory `this`, without `.` and `..`, in no particular
   order. }
-export unsafe function listDirectory(path: Path): Result[List[String], String]
-    let dir := opendir(toCString(toString(path)))
-    if isNull(dir) then return Err("{path}: {lastError()}")
+export unsafe function listDirectory(this: Path): Result[List[String], String]
+    let dir := opendir(this.toString().toCString())
+    if isNull(dir) then return Err("{this}: {lastError()}")
     var names: List[String] := []
     while true do
         let entry := readdir(dir)
         if isNull(entry) then break
         let name := ofCString(cast[CString](entry + 19))  { glibc's `d_name` }
         if name <> "." and name <> ".." then
-            add(var names, name)
+            names.add(name)
     _ := closedir(dir)
     return Ok(names)
 
@@ -342,10 +342,10 @@ export unsafe function listDirectory(path: Path): Result[List[String], String]
   returns its path. }
 export unsafe function tempDirectory(): Result[Path, String]
     var base := path("/tmp")
-    let p := getenv(toCString("TMPDIR"))
+    let p := getenv("TMPDIR".toCString())
     if not isNull(p) and ofCString(p) <> "" then
         base := path(ofCString(p))
-    let template := strdup(toCString(toString(resolve(base, rest: "pst-XXXXXX"))))
+    let template := strdup(base.resolve(rest: "pst-XXXXXX").toString().toCString())
     if isNull(mkdtemp(template)) then
         let message := "{base}: {lastError()}"
         free(cast[Pointer](template))
@@ -356,193 +356,193 @@ export unsafe function tempDirectory(): Result[Path, String]
 
 { Makes `path` the current directory. }
 export unsafe function changeDirectory(path: Path): Result[Integer, String]
-    if chdir(toCString(toString(path))) <> 0 then
+    if chdir(path.toString().toCString()) <> 0 then
         return Err("{path}: {lastError()}")
     return Ok(0)
 
-{ Deletes the file at `path`. }
-export unsafe function removeFile(path: Path): Result[Integer, String]
-    if unlink(toCString(toString(path))) <> 0 then
-        return Err("{path}: {lastError()}")
+{ Deletes the file at `this`. }
+export unsafe function removeFile(this: Path): Result[Integer, String]
+    if unlink(this.toString().toCString()) <> 0 then
+        return Err("{this}: {lastError()}")
     return Ok(0)
 
 { Creates the directory `path`, with permissions `mode` less the umask. }
 export unsafe function makeDirectory(path: Path, mode: Integer := $1ED): Result[Integer, String]
-    if mkdir(toCString(toString(path)), CInt(mode)) <> 0 then
+    if mkdir(path.toString().toCString(), CInt(mode)) <> 0 then
         return Err("{path}: {lastError()}")
     return Ok(0)
 
 { Creates the directory `path` and every missing directory above it, each with
   permissions `mode` less the umask. One that exists already is fine. }
 export unsafe function makeDirectories(path: Path, mode: Integer := $1ED): Result[Done, String]
-    var at := Paths::path(root(path))
-    for name in names(path) do
-        at := resolve(at, rest: name)
-        if mkdir(toCString(toString(at)), CInt(mode)) <> 0 then
-            if Integer(deref(errnoLocation())) <> EExist or not isDirectory(at) then
+    var at := Paths::path(path.root())
+    for name in path.names() do
+        at := at.resolve(rest: name)
+        if mkdir(at.toString().toCString(), CInt(mode)) <> 0 then
+            if Integer(deref(errnoLocation())) <> EExist or not at.isDirectory() then
                 return Err("{at}: {lastError()}")
     return Ok(Done)
 
-{ Gives the file or directory at `path` the name `newPath`, replacing a file there. The
+{ Gives the file or directory at `this` the name `newPath`, replacing a file there. The
   change is atomic: another process sees either name, never neither. Both must be on one
   file system. }
-export unsafe function rename(path: Path, newPath: Path): Result[Done, String]
-    if cRename(toCString(toString(path)), new: toCString(toString(newPath))) <> 0 then
+export unsafe function rename(this: Path, newPath: Path): Result[Done, String]
+    if cRename(this.toString().toCString(), new: newPath.toString().toCString()) <> 0 then
         if Integer(deref(errnoLocation())) = EXDev then
-            return Err("{path}: not on the same file system as {newPath}")
-        return Err("{path}: {lastError()}")
+            return Err("{this}: not on the same file system as {newPath}")
+        return Err("{this}: {lastError()}")
     return Ok(Done)
 
-{ Sets the permission bits of `path` (`chmod`): `$180` (octal 600) for a file only its
+{ Sets the permission bits of `this` (`chmod`): `$180` (octal 600) for a file only its
   owner may read and write, `$1C0` (octal 700) for such a directory. }
-export unsafe function setPermissions(path: Path, mode: Integer): Result[Done, String]
-    if chmod(toCString(toString(path)), CUInt(mode)) <> 0 then
-        return Err("{path}: {lastError()}")
+export unsafe function setPermissions(this: Path, mode: Integer): Result[Done, String]
+    if chmod(this.toString().toCString(), CUInt(mode)) <> 0 then
+        return Err("{this}: {lastError()}")
     return Ok(Done)
 
-{ Copies the file at `path` to `newPath`, replacing a file there, with the same
+{ Copies the file at `this` to `newPath`, replacing a file there, with the same
   permissions. }
-export unsafe function copyFile(path: Path, newPath: Path): Result[Done, String]
-    let source := try open(path)
-    let info := try fileInfo(path)
+export unsafe function copyFile(this: Path, newPath: Path): Result[Done, String]
+    let source := try open(this)
+    let info := try this.fileInfo()
     let target := try create(newPath, mode: info.permissions)
     let size := 65536
     let buf := malloc(CSize(size))
     defer free(buf)
     while true do
         let n := cRead(CInt(source.fd), buf, count: CSize(size))
-        if n < 0 then return Err("{path}: {lastError()}")
+        if n < 0 then return Err("{this}: {lastError()}")
         if n = 0 then break
         if writeFd(target.fd, p: cast[Ptr[Byte]](buf), n: Integer(n)) is Err(e) then
             return Err("{newPath}: {e}")
-    _ := try setPermissions(newPath, mode: info.permissions)
+    _ := try newPath.setPermissions(mode: info.permissions)
     return Ok(Done)
 
-{ Deletes `path` and, if it is a directory, all it holds. A symbolic link is deleted, not
+{ Deletes `this` and, if it is a directory, all it holds. A symbolic link is deleted, not
   what it points to. }
-export unsafe function removeTree(path: Path): Result[Done, String]
-    let info := try fileInfo(path)
+export unsafe function removeTree(this: Path): Result[Done, String]
+    let info := try this.fileInfo()
     if info.kind = FileKind.Directory then
-        for name in try listDirectory(path) do
-            _ := try removeTree(resolve(path, rest: name))
-        _ := try removeDirectory(path)
+        for name in try this.listDirectory() do
+            _ := try this.resolve(rest: name).removeTree()
+        _ := try this.removeDirectory()
     else
-        _ := try removeFile(path)
+        _ := try this.removeFile()
     return Ok(Done)
 
-{ Deletes the empty directory at `path`. }
-export unsafe function removeDirectory(path: Path): Result[Integer, String]
-    if rmdir(toCString(toString(path))) <> 0 then
-        return Err("{path}: {lastError()}")
+{ Deletes the empty directory at `this`. }
+export unsafe function removeDirectory(this: Path): Result[Integer, String]
+    if rmdir(this.toString().toCString()) <> 0 then
+        return Err("{this}: {lastError()}")
     return Ok(0)
 
 test "directories"
     let dir := tempDirectory().value()
-    assert isDirectory(dir) and not isFile(dir)
-    let sub := resolve(dir, rest: "sub")
+    assert dir.isDirectory() and not dir.isFile()
+    let sub := dir.resolve(rest: "sub")
     assert makeDirectory(sub) is Ok(_)
-    assert realPath(resolve(sub, rest: "..")).value() = realPath(dir).value()
+    assert sub.resolve(rest: "..").realPath().value() = dir.realPath().value()
     assert makeDirectory(sub) is Err(_)
-    assert listDirectory(dir).value() = ["sub"]
-    assert removeDirectory(sub) is Ok(_)
-    assert length(listDirectory(dir).value()) = 0
-    assert removeDirectory(dir) is Ok(_)
-    assert not isDirectory(dir)
-    assert realPath(dir) is Err(_)
+    assert dir.listDirectory().value() = ["sub"]
+    assert sub.removeDirectory() is Ok(_)
+    assert dir.listDirectory().value().length() = 0
+    assert dir.removeDirectory() is Ok(_)
+    assert not dir.isDirectory()
+    assert dir.realPath() is Err(_)
 
-{ The counts `readRaw` gives, reading `f` to its end four bytes at a time, and the
+{ The counts `readRaw` gives, reading `this` to its end four bytes at a time, and the
   bytes. }
-unsafe function inFours(f: ref File): Pair[List[Integer], List[Byte]]
+unsafe function inFours(this: ref File): Pair[List[Integer], List[Byte]]
     let buf := cast[Ptr[Byte]](malloc(CSize(4)))
     var counts: List[Integer] := []
     var all: List[Byte] := []
     while true do
-        let n := readRaw(f, data: cast[Pointer](buf), count: 4).value()
-        add(var counts, n)
+        let n := this.readRaw(data: cast[Pointer](buf), count: 4).value()
+        counts.add(n)
         if n = 0 then break
         for i := 0 to n - 1 do
-            add(var all, deref(buf + i))
+            all.add(deref(buf + i))
     free(cast[Pointer](buf))
     return Pair(first: counts, second: all)
 
 test "file info"
     let dir := tempDirectory().value()
-    let five := resolve(dir, rest: "five")
+    let five := dir.resolve(rest: "five")
     let f := create(five).value()
-    assert writeAll(f, text: "hello") is Ok(_) and close(f) is Ok(_)
-    let info := fileInfo(five).value()
+    assert f.writeAll(text: "hello") is Ok(_) and f.close() is Ok(_)
+    let info := five.fileInfo().value()
     assert info.kind = FileKind.RegularFile and info.size = 5
-    assert epochSecond(info.modified) > 1_700_000_000
-    assert fileInfo(dir).value().kind = FileKind.Directory
-    assert fileInfo(path("/proc/self")).value().kind = FileKind.SymbolicLink
-    assert fileInfo(path("/dev/null")).value().kind = FileKind.Other
-    assert inFours(open(five).value()) = Pair(first: [4, 1, 0], second: toBytes("hello"))
-    assert removeFile(five) is Ok(_) and removeDirectory(dir) is Ok(_)
-    case fileInfo(five) of
+    assert info.modified.epochSecond() > 1_700_000_000
+    assert dir.fileInfo().value().kind = FileKind.Directory
+    assert path("/proc/self").fileInfo().value().kind = FileKind.SymbolicLink
+    assert path("/dev/null").fileInfo().value().kind = FileKind.Other
+    assert open(five).value().inFours() = Pair(first: [4, 1, 0], second: "hello".toBytes())
+    assert five.removeFile() is Ok(_) and dir.removeDirectory() is Ok(_)
+    case five.fileInfo() of
         Ok(_): assert false
         Err(e): assert e = "{five}: No such file or directory"
 
 test "the current directory"
-    assert isAbsolute(currentDirectory())
+    assert currentDirectory().isAbsolute()
 
 test "renaming, permissions and trees"
     let dir := tempDirectory().value()
-    let a := resolve(dir, rest: "a")
-    let c := resolve(dir, rest: "a/b/c")
-    assert makeDirectories(c, mode: $1C0) is Ok(_) and isDirectory(c)
-    assert makeDirectories(resolve(dir, rest: "a/b")) is Ok(_)
-    assert fileInfo(a).value().permissions = $1C0
-    let part := resolve(c, rest: "x.part")
+    let a := dir.resolve(rest: "a")
+    let c := dir.resolve(rest: "a/b/c")
+    assert makeDirectories(c, mode: $1C0) is Ok(_) and c.isDirectory()
+    assert makeDirectories(dir.resolve(rest: "a/b")) is Ok(_)
+    assert a.fileInfo().value().permissions = $1C0
+    let part := c.resolve(rest: "x.part")
     let f := create(part).value()
-    assert writeAll(f, text: "hello") is Ok(_) and close(f) is Ok(_)
-    assert makeDirectories(resolve(part, rest: "d")) is Err(_)
-    assert setPermissions(part, mode: $180) is Ok(_)
-    assert fileInfo(part).value().permissions = $180
-    let copy := resolve(dir, rest: "copy")
-    assert copyFile(part, newPath: copy) is Ok(_)
-    assert fileInfo(copy).value().permissions = $180
-    assert readAll(open(copy).value()).value() = "hello"
-    let x := resolve(dir, rest: "x")
-    assert rename(part, newPath: x) is Ok(_) and not isFile(part)
-    assert readAll(open(x).value()).value() = "hello"
-    assert rename(part, newPath: resolve(dir, rest: "y")) is Err(_)
-    assert removeTree(a) is Ok(_) and not isDirectory(a)
-    assert removeTree(dir) is Ok(_) and not isDirectory(dir)
+    assert f.writeAll(text: "hello") is Ok(_) and f.close() is Ok(_)
+    assert makeDirectories(part.resolve(rest: "d")) is Err(_)
+    assert part.setPermissions(mode: $180) is Ok(_)
+    assert part.fileInfo().value().permissions = $180
+    let copy := dir.resolve(rest: "copy")
+    assert part.copyFile(newPath: copy) is Ok(_)
+    assert copy.fileInfo().value().permissions = $180
+    assert open(copy).value().readAll().value() = "hello"
+    let x := dir.resolve(rest: "x")
+    assert part.rename(newPath: x) is Ok(_) and not part.isFile()
+    assert open(x).value().readAll().value() = "hello"
+    assert part.rename(newPath: dir.resolve(rest: "y")) is Err(_)
+    assert a.removeTree() is Ok(_) and not a.isDirectory()
+    assert dir.removeTree() is Ok(_) and not dir.isDirectory()
 
 test "writing at a place, and locks"
     let dir := tempDirectory().value()
-    let file := resolve(dir, rest: "f")
+    let file := dir.resolve(rest: "f")
     let w := openToWrite(file).value()
-    assert writeAll(w, text: "hello world") is Ok(_)
-    assert position(w).value() = 11
-    assert seek(w, position: 6) is Ok(_) and writeAll(w, text: "there") is Ok(_)
-    assert truncate(w, size: 8) is Ok(_) and sync(w) is Ok(_) and close(w) is Ok(_)
-    assert readAll(open(file).value()).value() = "hello th"
+    assert w.writeAll(text: "hello world") is Ok(_)
+    assert w.position().value() = 11
+    assert w.seek(position: 6) is Ok(_) and w.writeAll(text: "there") is Ok(_)
+    assert w.truncate(size: 8) is Ok(_) and w.sync() is Ok(_) and w.close() is Ok(_)
+    assert open(file).value().readAll().value() = "hello th"
     let a := openToAppend(file).value()
-    assert seek(a, position: 0) is Ok(_) and writeAll(a, text: "!") is Ok(_) and close(a) is Ok(_)
-    assert readAll(open(file).value()).value() = "hello th!"
+    assert a.seek(position: 0) is Ok(_) and a.writeAll(text: "!") is Ok(_) and a.close() is Ok(_)
+    assert open(file).value().readAll().value() = "hello th!"
     let w2 := openToWrite(file).value()
-    assert readAll(open(file).value()).value() = "hello th!"
+    assert open(file).value().readAll().value() = "hello th!"
     let one := open(file).value()
     let two := open(file).value()
-    assert tryLock(one).value() and not tryLock(two).value()
-    assert unlock(one) is Ok(_) and tryLock(two).value()
-    assert close(two) is Ok(_) and tryLock(one).value()
-    assert close(w2) is Ok(_) and close(one) is Ok(_)
-    assert removeTree(dir) is Ok(_)
+    assert one.tryLock().value() and not two.tryLock().value()
+    assert one.unlock() is Ok(_) and two.tryLock().value()
+    assert two.close() is Ok(_) and one.tryLock().value()
+    assert w2.close() is Ok(_) and one.close() is Ok(_)
+    assert dir.removeTree() is Ok(_)
 
 test "a file read and written in pieces"
     let dir := tempDirectory().value()
-    let file := resolve(dir, rest: "f")
+    let file := dir.resolve(rest: "f")
     let out := create(file).value()
-    assert write(out, toBytes("hello ")) is Ok(_) and write(out, toBytes("world")) is Ok(_)
-    assert write(out, []) is Ok(_) and close(out) is Ok(_)
+    assert out.write("hello ".toBytes()) is Ok(_) and out.write("world".toBytes()) is Ok(_)
+    assert out.write([]) is Ok(_) and out.close() is Ok(_)
     let f := open(file).value()
     var piece: List[Byte] := [9, 9, 9, 9, 9, 9, 9, 9]
-    assert read(f, var piece, max: 4) = Ok(4) and piece = toBytes("hell")
-    assert read(f, var piece, max: 100) = Ok(7) and piece = toBytes("o world")
-    assert read(f, var piece, max: 100) = Ok(0) and piece = []
-    assert write(f, [1]) is Err(_)
+    assert f.read(var piece, max: 4) = Ok(4) and piece = "hell".toBytes()
+    assert f.read(var piece, max: 100) = Ok(7) and piece = "o world".toBytes()
+    assert f.read(var piece, max: 100) = Ok(0) and piece = []
+    assert f.write([1]) is Err(_)
     let w := openToAppend(file).value()
-    assert read(w, var piece, max: 1) is Err(_)
-    assert removeTree(dir) is Ok(_)
+    assert w.read(var piece, max: 1) is Err(_)
+    assert dir.removeTree() is Ok(_)

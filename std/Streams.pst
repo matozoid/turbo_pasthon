@@ -14,7 +14,7 @@ unit Streams
   var file := try open(path)
   var hash := sha256()
   _ := try copy(var file, var hash)
-  writeln(toHex(digest(hash)))
+  writeln(hash.digest().toHex())
   ```
 
   A writer that has to end what it wrote (a compressor, a file) has its own routine for
@@ -42,17 +42,17 @@ const
     { The size of a piece when the caller gives none. }
     export PieceSize = 65536
 
-{ Makes `into` the `count` bytes of `data` from `start`, in the block `into` has. }
-export procedure fill(var into: List[Byte], data: List[Byte], start: Integer, count: Integer)
-    requires start >= 0 and count >= 0 and start + count <= length(data)
-    let had := length(into)
+{ Makes `this` the `count` bytes of `data` from `start`, in the block `this` has. }
+export procedure fill(var this: List[Byte], data: List[Byte], start: Integer, count: Integer)
+    requires start >= 0 and count >= 0 and start + count <= data.length()
+    let had := this.length()
     for i := 0 to count - 1 do
         if i < had then
-            into[i] := data[start + i]
+            this[i] := data[start + i]
         else
-            add(var into, data[start + i])
-    while length(into) > count do
-        removeLast(var into)
+            this.add(data[start + i])
+    while this.length() > count do
+        this.removeLast()
 
 { Reads `source` to its end into `target`, in pieces of at most `pieceSize` bytes. The
   result is the number of bytes copied. `target` isn't ended: more can be written to it. }
@@ -65,52 +65,52 @@ export function copy[I: InStream, O: OutStream](
     var piece: List[Byte] := []
     var total := 0
     while true do
-        let n := try read(var source, into: var piece, max: pieceSize)
+        let n := try source.read(into: var piece, max: pieceSize)
         if n = 0 then return Ok(total)
-        try write(var target, piece)
+        try target.write(piece)
         inc(var total, n)
 
-{ The rest of `source`, read to its end. }
-export function readToEnd[I: InStream](var source: I): Result[List[Byte], String]
+{ The rest of `this`, read to its end. }
+export function readToEnd[I: InStream](var this: I): Result[List[Byte], String]
     var all: List[Byte] := []
     var piece: List[Byte] := []
     while true do
-        let n := try read(var source, into: var piece, max: PieceSize)
+        let n := try this.read(into: var piece, max: PieceSize)
         if n = 0 then return Ok(all)
-        append(var all, piece)
+        all.append(piece)
 
 { A memory stream holding `data`, to be read; an empty one to write into. }
 export function memoryStream(data: List[Byte] := []): MemoryStream
     return MemoryStream(data: data, at: 0)
 
-{ Gives the next bytes of `b`, at most `max`. }
-export function read(var b: MemoryStream, var into: List[Byte], max: Integer): Result[Integer, String]
+{ Gives the next bytes of `this`, at most `max`. }
+export function read(var this: MemoryStream, var into: List[Byte], max: Integer): Result[Integer, String]
     assert max > 0, "read: max is {max}"
-    let n := min(max, length(b.data) - b.at)
-    fill(var into, b.data, start: b.at, count: n)
-    inc(var b.at, n)
-    if b.at = length(b.data) then
-        b.data := []
-        b.at := 0
+    let n := min(max, this.data.length() - this.at)
+    into.fill(this.data, start: this.at, count: n)
+    inc(var this.at, n)
+    if this.at = this.data.length() then
+        this.data := []
+        this.at := 0
     return Ok(n)
 
-{ Adds `data` at the end of `b`. }
-export function write(var b: MemoryStream, data: List[Byte]): Result[Done, String]
-    append(var b.data, data)
+{ Adds `data` at the end of `this`. }
+export function write(var this: MemoryStream, data: List[Byte]): Result[Done, String]
+    this.data.append(data)
     return Ok(Done)
 
-{ The bytes of `b` not read yet. }
-export function bytes(b: MemoryStream): List[Byte]
-    if b.at = 0 then return b.data
+{ The bytes of `this` not read yet. }
+export function bytes(this: MemoryStream): List[Byte]
+    if this.at = 0 then return this.data
     var out: List[Byte] := []
-    fill(var out, b.data, start: b.at, count: length(b.data) - b.at)
+    out.fill(this.data, start: this.at, count: this.data.length() - this.at)
     return out
 
-{ The bytes of `b` not read yet, leaving it empty. }
-export function take(var b: MemoryStream): List[Byte]
-    let out := bytes(b)
-    b.data := []
-    b.at := 0
+{ The bytes of `this` not read yet, leaving it empty. }
+export function take(var this: MemoryStream): List[Byte]
+    let out := this.bytes()
+    this.data := []
+    this.at := 0
     return out
 
 { A stream that gives `max` bytes at most per read, for the tests: those in `b`. }
@@ -119,28 +119,28 @@ type
         b: MemoryStream
         most: Integer
 
-function read(var t: Trickle, var into: List[Byte], max: Integer): Result[Integer, String]
-    return read(var t.b, var into, max: min(max, t.most))
+function read(var this: Trickle, var into: List[Byte], max: Integer): Result[Integer, String]
+    return this.b.read(var into, max: min(max, this.most))
 
 test "a memory stream reads what it holds, in pieces"
     var b := memoryStream([1, 2, 3, 4, 5])
     var piece: List[Byte] := [9, 9, 9, 9, 9, 9, 9]
-    assert read(var b, var piece, max: 2) = Ok(2) and piece = [1, 2]
-    assert bytes(b) = [3, 4, 5]
-    assert read(var b, var piece, max: 10) = Ok(3) and piece = [3, 4, 5]
-    assert read(var b, var piece, max: 10) = Ok(0) and piece = []
-    assert write(var b, [6, 7]) is Ok(_) and write(var b, [8]) is Ok(_)
-    assert read(var b, var piece, max: 1) = Ok(1) and piece = [6]
-    assert take(var b) = [7, 8] and bytes(b) = []
+    assert b.read(var piece, max: 2) = Ok(2) and piece = [1, 2]
+    assert b.bytes() = [3, 4, 5]
+    assert b.read(var piece, max: 10) = Ok(3) and piece = [3, 4, 5]
+    assert b.read(var piece, max: 10) = Ok(0) and piece = []
+    assert b.write([6, 7]) is Ok(_) and b.write([8]) is Ok(_)
+    assert b.read(var piece, max: 1) = Ok(1) and piece = [6]
+    assert b.take() = [7, 8] and b.bytes() = []
 
 test "copy and readToEnd go through every piece"
     let data := for i := 0 to 99999 do Byte(i * 7 mod 256)
     var source := Trickle(b: memoryStream(data), most: 1000)
     var target := memoryStream()
     assert copy(var source, var target, pieceSize: 333) = Ok(100000)
-    assert bytes(target) = data
+    assert target.bytes() = data
     var again := memoryStream(data)
-    assert readToEnd(var again) = Ok(data)
+    assert again.readToEnd() = Ok(data)
     var none := memoryStream()
     assert copy(var none, var target) = Ok(0)
-    assert readToEnd(var none) = Ok([])
+    assert none.readToEnd() = Ok([])

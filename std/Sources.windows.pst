@@ -6,9 +6,9 @@ unit Sources
 
   ```pascal
   while running do
-      let ready := wait([source(ui), source(net), after(500)])
+      let ready := wait([ui.source(), net.source(), after(500)])
       if 0 in ready then
-          for e in poll(ui) do
+          for e in ui.poll() do
               handle(var app, e)
       ...
   ```
@@ -186,28 +186,28 @@ function watching(fds: List[Integer], events: Integer): Source
 export function nothing(): Source
     return Source(fds: [], events: [], deadline: -1)
 
-{ `s`, ready `milliseconds` from now at the latest; a negative time leaves it as it is. }
-export function within(s: Source, milliseconds: Integer): Source
-    if milliseconds < 0 then return s
+{ `this`, ready `milliseconds` from now at the latest; a negative time leaves it as it is. }
+export function within(this: Source, milliseconds: Integer): Source
+    if milliseconds < 0 then return this
     let due := monotonicMilliseconds() + milliseconds
-    if s.deadline < 0 or due < s.deadline then
-        s.deadline := due
-    return s
+    if this.deadline < 0 or due < this.deadline then
+        this.deadline := due
+    return this
 
 { Ready when one of `sources` is: for a library that waits on several things. }
 export function anyOf(sources: List[Source]): Source
     var out := nothing()
     for s in sources do
-        for i := 0 to length(s.fds) - 1 do
-            add(var out.fds, s.fds[i])
-            add(var out.events, s.events[i])
+        for i := 0 to s.fds.length() - 1 do
+            out.fds.add(s.fds[i])
+            out.events.add(s.events[i])
         if s.deadline >= 0 and (out.deadline < 0 or s.deadline < out.deadline) then
             out.deadline := s.deadline
     return out
 
-{ Whether `s` waits for anything: a source that doesn't is never ready. }
-export function isNothing(s: Source): Boolean
-    return length(s.fds) = 0 and s.deadline < 0
+{ Whether `this` waits for anything: a source that doesn't is never ready. }
+export function isNothing(this: Source): Boolean
+    return this.fds.length() = 0 and this.deadline < 0
 
 { ---------------------------------------------------------------------- what is ready }
 
@@ -244,46 +244,53 @@ unsafe function entryOf(n: Integer, events: Integer): Entry
         return Entry(kind: Kind.Pipe, value: h, events: events)
     return always
 
-{ Whether the key record at `r` is a key press that a read of the console gives bytes for. }
-unsafe function givesText(r: Ptr[Byte]): Boolean
-    if Integer(deref(cast[Ptr[UInt16]](r))) <> KeyEvent or deref(cast[Ptr[Int32]](r + 4)) = 0 then
+{ Whether the key record at `this` is a key press that a read of the console gives bytes for. }
+unsafe function givesText(this: Ptr[Byte]): Boolean
+    if Integer(deref(cast[Ptr[UInt16]](this))) <> KeyEvent or deref(cast[Ptr[Int32]](this + 4)) = 0 then
         return false
-    if deref(cast[Ptr[UInt16]](r + 14)) <> 0 then return true
+    if deref(cast[Ptr[UInt16]](this + 14)) <> 0 then return true
     { `VK_PRIOR` to `VK_DOWN`, `VK_INSERT`, `VK_DELETE`, `VK_F1` to `VK_F12` (`winuser.h`). }
-    let key := Integer(deref(cast[Ptr[UInt16]](r + 10)))
+    let key := Integer(deref(cast[Ptr[UInt16]](this + 10)))
     return (key >= $21 and key <= $28) or key = $2D or key = $2E or (key >= $70 and key <= $7B)
 
-{ Whether console input `h` holds a key press to read. The records before it that a read
+{ Whether console input `this` holds a key press to read. The records before it that a read
   would pass over are taken out, so that the wait goes on until one comes. }
-unsafe function consoleHasText(h: Pointer): Boolean
+unsafe function consoleHasText(this: Pointer): Boolean
     let buf := cast[Ptr[Byte]](malloc(CSize(Records * RecordBytes)))
     var result := false
     while true do
         var count := CUInt(0)
-        if peekConsoleInputW(h, records: cast[Pointer](buf), size: CUInt(Records), count: addr(var count)) = 0 then
+        if peekConsoleInputW(this, records: cast[Pointer](buf), size: CUInt(Records), count: addr(var count)) = 0 then
             result := true  { for the read to report }
             break
         if count = 0 then break
         for i := 0 to Integer(count) - 1 do
-            if givesText(buf + i * RecordBytes) then
+            if (buf + i * RecordBytes).givesText() then
                 result := true
         if result then break
         var taken := CUInt(0)
-        _ := readConsoleInputW(h, records: cast[Pointer](buf), size: count, count: addr(var taken))
+        _ := readConsoleInputW(this, records: cast[Pointer](buf), size: count, count: addr(var taken))
     free(cast[Pointer](buf))
     return result
 
-{ Whether pipe `h` holds bytes, or has ended. }
-unsafe function pipeReady(h: Pointer): Boolean
+{ Whether pipe `this` holds bytes, or has ended. }
+unsafe function pipeReady(this: Pointer): Boolean
     var available := CUInt(0)
     let none := cast[Ptr[CUInt]](0)
-    if peekNamedPipe(h, buf: cast[Pointer](0), size: 0, read: none, available: addr(var available), left: none) = 0 then
+    if peekNamedPipe(
+        this,
+        buf: cast[Pointer](0),
+        size: 0,
+        read: none,
+        available: addr(var available),
+        left: none,
+    ) = 0 then
         return true  { its end, or an error for the read to report }
     return available > 0
 
-{ Whether handle `h` is signaled, or no handle to wait on. }
-unsafe function signaled(h: Integer): Boolean
-    let r := waitForSingleObject(cast[Pointer](h), milliseconds: 0)
+{ Whether handle `this` is signaled, or no handle to wait on. }
+unsafe function signaled(this: Integer): Boolean
+    let r := waitForSingleObject(cast[Pointer](this), milliseconds: 0)
     return r <> WaitTimeout
 
 { Whether the console's window isn't the size that `windowSizeWait` put in `n`. }
@@ -312,45 +319,45 @@ type
         { What `WSAPoll` and `WSAEnumNetworkEvents` found ready: `PollIn`, `PollOut`. }
         ready: List[Integer]
 
-{ The sockets of `entries`, each with an event that `WSAEventSelect` sets. }
-unsafe function selectSockets(entries: List[Entry]): Sockets
+{ The sockets of `this`, each with an event that `WSAEventSelect` sets. }
+unsafe function selectSockets(this: List[Entry]): Sockets
     var s := Sockets(sockets: [], wanted: [], events: [], ready: [])
-    for e in entries do
+    for e in this do
         if e.kind = Kind.Socket then
             var found := false
-            for i := 0 to length(s.sockets) - 1 do
+            for i := 0 to s.sockets.length() - 1 do
                 if s.sockets[i] = e.value then
                     s.wanted[i] := s.wanted[i] or e.events
                     found := true
             if not found then
-                add(var s.sockets, e.value)
-                add(var s.wanted, e.events)
-                add(var s.ready, 0)
-    for i := 0 to length(s.sockets) - 1 do
+                s.sockets.add(e.value)
+                s.wanted.add(e.events)
+                s.ready.add(0)
+    for i := 0 to s.sockets.length() - 1 do
         let event := createEventW(cast[Pointer](0), manualReset: 0, initial: 0, name: cast[Pointer](0))
-        add(var s.events, cast[Integer](event))
+        s.events.add(cast[Integer](event))
         _ := wsaEventSelect(UInt64(s.sockets[i]), event: event, events: CLong(networkEvents(s.wanted[i])))
     return s
 
 { Ends what `selectSockets` began: the sockets stay non-blocking. }
-unsafe procedure unselectSockets(s: Sockets)
-    for i := 0 to length(s.sockets) - 1 do
-        _ := wsaEventSelect(UInt64(s.sockets[i]), event: cast[Pointer](0), events: 0)
-        _ := closeHandle(cast[Pointer](s.events[i]))
+unsafe procedure unselectSockets(this: Sockets)
+    for i := 0 to this.sockets.length() - 1 do
+        _ := wsaEventSelect(UInt64(this.sockets[i]), event: cast[Pointer](0), events: 0)
+        _ := closeHandle(cast[Pointer](this.events[i]))
 
-{ Asks which of the sockets are ready, into `s.ready`. }
-unsafe procedure pollSockets(var s: Sockets)
-    let n := length(s.sockets)
+{ Asks which of the sockets are ready, into `this.ready`. }
+unsafe procedure pollSockets(var this: Sockets)
+    let n := this.sockets.length()
     if n = 0 then return
     let fds := cast[Ptr[Byte]](calloc(CSize(n), size: CSize(PollFdBytes)))
     let happenings := calloc(1, size: CSize(NetworkEventsBytes))
     for i := 0 to n - 1 do
         let p := fds + i * PollFdBytes
-        deref(cast[Ptr[UInt64]](p)) := UInt64(s.sockets[i])
+        deref(cast[Ptr[UInt64]](p)) := UInt64(this.sockets[i])
         var e := 0
-        if (s.wanted[i] and PollIn) <> 0 then
+        if (this.wanted[i] and PollIn) <> 0 then
             e := e or PollReadNormal
-        if (s.wanted[i] and PollOut) <> 0 then
+        if (this.wanted[i] and PollOut) <> 0 then
             e := e or PollWriteNormal
         deref(cast[Ptr[Int16]](p + 8)) := Int16(e)
     let r := wsaPoll(cast[Pointer](fds), count: CUInt(n), timeout: 0)
@@ -363,28 +370,32 @@ unsafe procedure pollSockets(var s: Sockets)
             ready := ready or PollOut
         { What happened since the last call, as a failed connection, which `WSAPoll`
           doesn't report on every Windows. Resets the event. }
-        if wsaEnumNetworkEvents(UInt64(s.sockets[i]), event: cast[Pointer](s.events[i]), events: happenings) = 0 then
+        if wsaEnumNetworkEvents(
+            UInt64(this.sockets[i]),
+            event: cast[Pointer](this.events[i]),
+            events: happenings,
+        ) = 0 then
             let happened := Integer(deref(cast[Ptr[Int32]](happenings)))
             if (happened and networkEvents(PollIn)) <> 0 then
                 ready := ready or PollIn
             if (happened and networkEvents(PollOut)) <> 0 then
                 ready := ready or PollOut
-        s.ready[i] := ready and s.wanted[i]
+        this.ready[i] := ready and this.wanted[i]
     free(happenings)
     free(cast[Pointer](fds))
 
-{ Whether `e` is ready; `sockets` says for sockets. }
-unsafe function isReady(e: Entry, sockets: Sockets): Boolean
-    case e.kind of
+{ Whether `this` is ready; `sockets` says for sockets. }
+unsafe function isReady(this: Entry, sockets: Sockets): Boolean
+    case this.kind of
         Always: return true
-        ConsoleInput: return consoleHasText(cast[Pointer](e.value))
-        Pipe: return pipeReady(cast[Pointer](e.value))
-        Handle: return signaled(e.value)
-        WindowSize: return windowChanged(e.value)
+        ConsoleInput: return cast[Pointer](this.value).consoleHasText()
+        Pipe: return cast[Pointer](this.value).pipeReady()
+        Handle: return this.value.signaled()
+        WindowSize: return windowChanged(this.value)
         Socket:
-            for i := 0 to length(sockets.sockets) - 1 do
-                if sockets.sockets[i] = e.value then
-                    return (sockets.ready[i] and e.events) <> 0
+            for i := 0 to sockets.sockets.length() - 1 do
+                if sockets.sockets[i] = this.value then
+                    return (sockets.ready[i] and this.events) <> 0
             return false
 
 { Waits until at least one of `sources` is ready, and gives the positions of those that
@@ -393,13 +404,13 @@ unsafe function isReady(e: Entry, sockets: Sockets): Boolean
 export unsafe function wait(sources: List[Source]): List[Integer]
     var waits := false
     for s in sources do
-        waits := waits or not isNothing(s)
+        waits := waits or not s.isNothing()
     if not waits then return []
     var entries: List[Entry] := []
     for s in sources do
-        for i := 0 to length(s.fds) - 1 do
-            add(var entries, entryOf(s.fds[i], events: s.events[i]))
-    var sockets := selectSockets(entries)
+        for i := 0 to s.fds.length() - 1 do
+            entries.add(entryOf(s.fds[i], events: s.events[i]))
+    var sockets := entries.selectSockets()
     { The handles to wait on, and how long at most between two looks. }
     var handles: List[Integer] := []
     var slice := -1
@@ -407,7 +418,7 @@ export unsafe function wait(sources: List[Source]): List[Integer]
         case e.kind of
             ConsoleInput, Handle:
                 if not (e.value in handles) then
-                    add(var handles, e.value)
+                    handles.add(e.value)
             Pipe:
                 slice := PipeSlice
             WindowSize:
@@ -415,26 +426,26 @@ export unsafe function wait(sources: List[Source]): List[Integer]
                     slice := WindowSlice
             else: pass
     for event in sockets.events do
-        add(var handles, event)
-    assert length(handles) <= MaximumWaitObjects, "more than 64 handles to wait on"
-    let block := cast[Ptr[Pointer]](malloc(CSize(max(length(handles), 1) * 8)))
-    for i := 0 to length(handles) - 1 do
+        handles.add(event)
+    assert handles.length() <= MaximumWaitObjects, "more than 64 handles to wait on"
+    let block := cast[Ptr[Pointer]](malloc(CSize(max(handles.length(), 1) * 8)))
+    for i := 0 to handles.length() - 1 do
         deref(block + i) := cast[Pointer](handles[i])
     var ready: List[Integer] := []
     while true do
-        pollSockets(var sockets)
+        sockets.pollSockets()
         let now := monotonicMilliseconds()
         var k := 0
-        for j := 0 to length(sources) - 1 do
+        for j := 0 to sources.length() - 1 do
             let s := sources[j]
             var on := s.deadline >= 0 and s.deadline <= now
             for _ in s.fds do
-                if isReady(entries[k], sockets) then
+                if entries[k].isReady(sockets) then
                     on := true
                 inc(var k)
             if on then
-                add(var ready, j)
-        if length(ready) > 0 then break
+                ready.add(j)
+        if ready.length() > 0 then break
         var timeout := slice
         for s in sources do
             if s.deadline >= 0 then
@@ -442,14 +453,14 @@ export unsafe function wait(sources: List[Source]): List[Integer]
                 if timeout < 0 or left < timeout then
                     timeout := left
         let limit := if timeout < 0 then Infinite else CUInt(timeout)
-        if length(handles) = 0 then
+        if handles.length() = 0 then
             assert timeout >= 0, "nothing to wait on"
             sleep(limit)
         else
-            let r := waitForMultipleObjects(CUInt(length(handles)), handles: block, all: 0, milliseconds: limit)
+            let r := waitForMultipleObjects(CUInt(handles.length()), handles: block, all: 0, milliseconds: limit)
             assert r <> WaitFailed, "WaitForMultipleObjects failed: {lastErrorMessage()}"
     free(cast[Pointer](block))
-    unselectSockets(sockets)
+    sockets.unselectSockets()
     return ready
 
 test "a time is ready when it has come"
@@ -464,14 +475,14 @@ test "the earliest time wins, and later ones aren't ready"
 
 test "nothing to wait for gives nothing"
     assert wait([]) = [] and wait([nothing(), readable([])]) = []
-    assert isNothing(nothing()) and not isNothing(after(5)) and not isNothing(readable([0]))
+    assert nothing().isNothing() and not after(5).isNothing() and not readable([0]).isNothing()
 
 test "within puts a time on a source"
-    let s := within(nothing(), milliseconds: 5)
+    let s := nothing().within(milliseconds: 5)
     assert wait([s]) = [0]
-    let t := within(after(10000), milliseconds: 5)
+    let t := after(10000).within(milliseconds: 5)
     assert wait([t]) = [0]
-    assert isNothing(within(nothing(), milliseconds: -1))
+    assert nothing().within(milliseconds: -1).isNothing()
 
 test "anyOf takes the earliest time and every descriptor"
     let s := anyOf([after(5000), after(20), readable([3, 4])])

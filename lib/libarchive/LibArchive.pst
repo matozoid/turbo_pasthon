@@ -3,7 +3,7 @@ unit LibArchive
 { Reading and writing archives on libarchive (`libarchive.so.13`). Reading takes zip,
   tar (plain or compressed with gzip, bzip2 or xz), 7z, cpio, ar and ISO 9660, from a
   file (`openArchive`) or from memory (`openArchiveBytes`): `try for e in
-  entries(r) do` goes over its `ArchiveEntry`s, each with its path, kind, size, time,
+  r.entries() do` goes over its `ArchiveEntry`s, each with its path, kind, size, time,
   permissions and contents.
   Writing makes zip, tar, tar.gz, tar.bz2, tar.xz or 7z, into a file (`createArchive`)
   or into memory (`createArchiveBytes`), from files given as names and bytes:
@@ -107,7 +107,7 @@ type
         { Whether the last entry was read, or an error ended the reading. }
         finished: Boolean
 
-    { The entries of an archive, as `try for e in entries(r)` reads them. }
+    { The entries of an archive, as `try for e in r.entries()` reads them. }
     export Entries = record
         reader: ref Reader
 
@@ -130,17 +130,17 @@ const
     ChunkSize = 65536
     LcCtype = CInt(0)
 
-unsafe procedure destroy(var r: Reader)
-    _ := archiveReadFree(r.handle)
-    archiveEntryFree(r.entry)
-    free(r.memory)
+unsafe procedure destroy(var this: Reader)
+    _ := archiveReadFree(this.handle)
+    archiveEntryFree(this.entry)
+    free(this.memory)
 
-unsafe procedure destroy(var w: Writer)
-    _ := archiveWriteFree(w.handle)
-    archiveEntryFree(w.entry)
-    if not isNull(w.sink) then
-        free(cast[Pointer](deref(w.sink).data))
-        free(cast[Pointer](w.sink))
+unsafe procedure destroy(var this: Writer)
+    _ := archiveWriteFree(this.handle)
+    archiveEntryFree(this.entry)
+    if not isNull(this.sink) then
+        free(cast[Pointer](deref(this.sink).data))
+        free(cast[Pointer](this.sink))
 
 { libarchive's message for the last error of `a`. }
 function failure(a: Pointer): String
@@ -151,7 +151,7 @@ function failure(a: Pointer): String
 
 { `data` in memory from `malloc`, for C to read; at least one byte, so never null. }
 unsafe function buffer(data: List[Byte]): Ptr[Byte]
-    let n := length(data)
+    let n := data.length()
     let p := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
     assert not isNull(p), "out of memory"
     for i := 0 to n - 1 do
@@ -177,7 +177,7 @@ unsafe function newReader(maxSize: Option[Integer]): ref Reader
   gigabytes (a "zip bomb") can't use up the memory. }
 export function openArchive(path: Path, maxSize: Option[Integer] := None): Result[ref Reader, String]
     let r := newReader(maxSize)
-    if archiveReadOpenFilename(r.handle, toCString(toString(path)), blockSize: 65536) <> Ok0 then
+    if archiveReadOpenFilename(r.handle, path.toString().toCString(), blockSize: 65536) <> Ok0 then
         return Err("{path}: {failure(r.handle)}")
     return Ok(r)
 
@@ -188,26 +188,26 @@ export unsafe function openArchiveBytes(
 ): Result[ref Reader, String]
     let r := newReader(maxSize)
     r.memory := cast[Pointer](buffer(data))
-    if archiveReadOpenMemory(r.handle, r.memory, size: CSize(length(data))) <> Ok0 then
+    if archiveReadOpenMemory(r.handle, r.memory, size: CSize(data.length())) <> Ok0 then
         return Err(failure(r.handle))
     return Ok(r)
 
 { The contents of the entry just read. }
-unsafe function readData(r: ref Reader, path: String): Result[List[Byte], String]
+unsafe function readData(this: ref Reader, path: String): Result[List[Byte], String]
     let chunk := malloc(CSize(ChunkSize))
     assert not isNull(chunk), "out of memory"
     var out: List[Byte] := []
     while true do
-        let n := archiveReadData(r.handle, chunk, size: CSize(ChunkSize))
+        let n := archiveReadData(this.handle, chunk, size: CSize(ChunkSize))
         if n = 0 then
             break
         if n < 0 then
             free(chunk)
-            return Err("{path}: {failure(r.handle)}")
+            return Err("{path}: {failure(this.handle)}")
         let bytes := cast[Ptr[Byte]](chunk)
         for i := 0 to Integer(n) - 1 do
-            add(var out, deref(bytes + i))
-        if r.maxSize is Some(most) and length(out) > most then
+            out.add(deref(bytes + i))
+        if this.maxSize is Some(most) and out.length() > most then
             free(chunk)
             return Err("{path}: the entry is larger than {most} bytes")
     free(chunk)
@@ -224,7 +224,7 @@ function textOf(s: CString): String
   for `restoreLocale`. }
 unsafe function utf8Locale(): CString
     let saved := strdup(setlocale(LcCtype, cast[CString](0)))
-    _ := setlocale(LcCtype, toCString("C.UTF-8"))
+    _ := setlocale(LcCtype, "C.UTF-8".toCString())
     return saved
 
 unsafe procedure restoreLocale(saved: CString)
@@ -243,67 +243,67 @@ function nameOf(utf8, bytes: CString, wide: Ptr[UInt32]): String
 
 { The next entry of the archive with its contents, or `None` after the last one. After
   an error, the reader gives `None`. }
-export unsafe function nextEntry(r: ref Reader): Result[Option[ArchiveEntry], String]
-    if r.finished then
+export unsafe function nextEntry(this: ref Reader): Result[Option[ArchiveEntry], String]
+    if this.finished then
         return Ok(None)
     { 7z names are UTF-16, which libarchive converts through the locale. }
     let saved := utf8Locale()
     defer restoreLocale(saved)
-    let rc := archiveReadNextHeader2(r.handle, r.entry)
+    let rc := archiveReadNextHeader2(this.handle, this.entry)
     if rc = Eof then
-        r.finished := true
+        this.finished := true
         return Ok(None)
     if rc <> Ok0 and rc <> Warn then
-        r.finished := true
-        return Err(failure(r.handle))
+        this.finished := true
+        return Err(failure(this.handle))
     let path := nameOf(
-        archiveEntryPathnameUtf8(r.entry),
-        bytes: archiveEntryPathname(r.entry),
-        wide: archiveEntryPathnameW(r.entry),
+        archiveEntryPathnameUtf8(this.entry),
+        bytes: archiveEntryPathname(this.entry),
+        wide: archiveEntryPathnameW(this.entry),
     )
-    let kind := case Integer(archiveEntryFiletype(r.entry)) and TypeMask of
+    let kind := case Integer(archiveEntryFiletype(this.entry)) and TypeMask of
         RegularFile: EntryKind.RegularFile
         DirectoryType: EntryKind.Directory
         SymlinkType: EntryKind.SymbolicLink
         else: EntryKind.Other
     var data: List[Byte] := []
     if kind = EntryKind.RegularFile then
-        case readData(r, path) of
+        case this.readData(path) of
             Ok(d):
                 data := d
             Err(e):
-                r.finished := true
+                this.finished := true
                 return Err(e)
-    var size := Integer(archiveEntrySize(r.entry))
+    var size := Integer(archiveEntrySize(this.entry))
     if kind = EntryKind.RegularFile then
-        size := length(data)
+        size := data.length()
     return Ok(Some(ArchiveEntry(
         path: path,
         kind: kind,
         size: size,
-        mtime: Integer(archiveEntryMtime(r.entry)),
-        mode: Integer(archiveEntryPerm(r.entry)),
+        mtime: Integer(archiveEntryMtime(this.entry)),
+        mode: Integer(archiveEntryPerm(this.entry)),
         link: nameOf(
-            archiveEntrySymlinkUtf8(r.entry),
-            bytes: archiveEntrySymlink(r.entry),
-            wide: archiveEntrySymlinkW(r.entry),
+            archiveEntrySymlinkUtf8(this.entry),
+            bytes: archiveEntrySymlink(this.entry),
+            wide: archiveEntrySymlinkW(this.entry),
         ),
         data: data,
     )))
 
 { The entries of the archive that haven't been read yet, for `try for`: the loop fails if
   reading one does. }
-export function entries(r: ref Reader): Entries
-    return Entries(reader: r)
+export function entries(this: ref Reader): Entries
+    return Entries(reader: this)
 
 { The next entry, as `nextEntry` gives it. }
-export function next(var it: Entries): Result[Option[ArchiveEntry], String]
-    return nextEntry(it.reader)
+export function next(var this: Entries): Result[Option[ArchiveEntry], String]
+    return this.reader.nextEntry()
 
 { All entries of the archive file `path`, as `openArchive` reads them. }
 export function readArchive(path: Path, maxSize: Option[Integer] := None): Result[List[ArchiveEntry], String]
     let r := try openArchive(path, maxSize)
-    return for e in entries(r) do e
+    return for e in r.entries() do e
 
 { All entries of the archive in `data`. }
 export function readArchiveBytes(
@@ -311,7 +311,7 @@ export function readArchiveBytes(
     maxSize: Option[Integer] := None,
 ): Result[List[ArchiveEntry], String]
     let r := try openArchiveBytes(data, maxSize)
-    return for e in entries(r) do e
+    return for e in r.entries() do e
 
 { A writer of `format`, not yet opened. }
 unsafe function newWriter(format: Format): ref Writer
@@ -342,22 +342,22 @@ unsafe function fromWide(p: Ptr[UInt32]): String
     var parts: List[String] := []
     var i := 0
     while deref(p + i) <> 0 do
-        add(var parts, "{Char(Integer(deref(p + i)))}")
+        parts.add("{Char(Integer(deref(p + i)))}")
         inc(var i)
-    return join(parts)
+    return parts.join()
 
 { Starts the next entry: clears it and gives it its path, and a symbolic link its
   target. }
-procedure startEntry(w: ref Writer, path: String, target: String := "")
-    _ := archiveEntryClear(w.entry)
-    archiveEntrySetPathnameUtf8(w.entry, toCString(path))
+procedure startEntry(this: ref Writer, path: String, target: String := "")
+    _ := archiveEntryClear(this.entry)
+    archiveEntrySetPathnameUtf8(this.entry, path.toCString())
     if target <> "" then
-        archiveEntrySetSymlinkUtf8(w.entry, toCString(target))
+        archiveEntrySetSymlinkUtf8(this.entry, target.toCString())
 
 { Creates (or empties) the archive file `path` for writing, in `format`. }
 export function createArchive(path: Path, format: Format): Result[ref Writer, String]
     let w := newWriter(format)
-    if archiveWriteOpenFilename(w.handle, toCString(toString(path))) <> Ok0 then
+    if archiveWriteOpenFilename(w.handle, path.toString().toCString()) <> Ok0 then
         w.closed := true
         return Err("{path}: {failure(w.handle)}")
     return Ok(w)
@@ -404,97 +404,97 @@ export unsafe function createArchiveBytes(format: Format): ref Writer
   through the C library's locale, which in a program is "C", where nothing but ASCII
   converts: its pax writer then crashes on a name given as UTF-8 (it reads a null
   name) and its 7z writer drops it. So the locale is "C.UTF-8" while it writes. }
-unsafe function writeHeaderNow(w: ref Writer): CInt
+unsafe function writeHeaderNow(this: ref Writer): CInt
     let saved := utf8Locale()
-    let rc := archiveWriteHeader(w.handle, w.entry)
+    let rc := archiveWriteHeader(this.handle, this.entry)
     restoreLocale(saved)
     return rc
 
 { Writes the header of an entry. }
 function writeHeader(
-    w: ref Writer,
+    this: ref Writer,
     path: String,
     kind: Integer,
     mode: Integer,
     mtime: Integer,
     size: Integer,
 ): Result[Integer, String]
-    startEntry(w, path)
-    archiveEntrySetFiletype(w.entry, CUInt(kind))
-    archiveEntrySetPerm(w.entry, CUInt(mode))
-    archiveEntrySetMtime(w.entry, mtime, nanos: 0)
-    archiveEntrySetSize(w.entry, size)
-    let rc := writeHeaderNow(w)
+    this.startEntry(path)
+    archiveEntrySetFiletype(this.entry, CUInt(kind))
+    archiveEntrySetPerm(this.entry, CUInt(mode))
+    archiveEntrySetMtime(this.entry, mtime, nanos: 0)
+    archiveEntrySetSize(this.entry, size)
+    let rc := this.writeHeaderNow()
     if rc <> Ok0 and rc <> Warn then
-        return Err("{path}: {failure(w.handle)}")
+        return Err("{path}: {failure(this.handle)}")
     return Ok(0)
 
 { The time to give an entry: `mtime`, or now without one. }
 function timeOf(mtime: Option[Integer]): Integer
     if mtime is Some(t) then
         return t
-    return epochSecond(now())
+    return now().epochSecond()
 
 { Adds the file `path` (with `/` between directories) with the contents `data`.
   `mode` is its permission bits (`$1A4` is octal 644); `mtime` its time in seconds
   since 1970, now without one. }
 export unsafe function addFile(
-    w: ref Writer,
+    this: ref Writer,
     path: String,
     data: List[Byte],
     mode: Integer := $1A4,
     mtime: Option[Integer] := None,
 ): Result[Integer, String]
-    requires not w.closed
-    _ := try writeHeader(w, path, RegularFile, mode, mtime: timeOf(mtime), size: length(data))
-    if length(data) > 0 then
+    requires not this.closed
+    _ := try this.writeHeader(path, RegularFile, mode, mtime: timeOf(mtime), size: data.length())
+    if data.length() > 0 then
         let buf := buffer(data)
-        let n := archiveWriteData(w.handle, cast[Pointer](buf), size: CSize(length(data)))
+        let n := archiveWriteData(this.handle, cast[Pointer](buf), size: CSize(data.length()))
         free(cast[Pointer](buf))
         if n < 0 then
-            return Err("{path}: {failure(w.handle)}")
+            return Err("{path}: {failure(this.handle)}")
     return Ok(0)
 
 { Adds the directory `path`; `mode` and `mtime` as for `addFile`. }
 export function addDirectory(
-    w: ref Writer,
+    this: ref Writer,
     path: String,
     mode: Integer := $1ED,
     mtime: Option[Integer] := None,
 ): Result[Integer, String]
-    requires not w.closed
-    return writeHeader(w, path, DirectoryType, mode, mtime: timeOf(mtime), size: 0)
+    requires not this.closed
+    return this.writeHeader(path, DirectoryType, mode, mtime: timeOf(mtime), size: 0)
 
 { Adds a symbolic link `path` to `target`; zip and 7z keep it too. }
 export function addSymlink(
-    w: ref Writer,
+    this: ref Writer,
     path: String,
     target: String,
     mtime: Option[Integer] := None,
 ): Result[Integer, String]
-    requires not w.closed
-    startEntry(w, path, target)
-    archiveEntrySetFiletype(w.entry, CUInt(SymlinkType))
-    archiveEntrySetPerm(w.entry, CUInt($1FF))
-    archiveEntrySetMtime(w.entry, timeOf(mtime), nanos: 0)
-    let rc := writeHeaderNow(w)
+    requires not this.closed
+    this.startEntry(path, target)
+    archiveEntrySetFiletype(this.entry, CUInt(SymlinkType))
+    archiveEntrySetPerm(this.entry, CUInt($1FF))
+    archiveEntrySetMtime(this.entry, timeOf(mtime), nanos: 0)
+    let rc := this.writeHeaderNow()
     if rc <> Ok0 and rc <> Warn then
-        return Err("{path}: {failure(w.handle)}")
+        return Err("{path}: {failure(this.handle)}")
     return Ok(0)
 
 { Ends the archive. Only then is all of it written. }
-export function close(w: ref Writer): Result[Integer, String]
-    requires not w.closed
-    w.closed := true
-    let rc := archiveWriteClose(w.handle)
+export function close(this: ref Writer): Result[Integer, String]
+    requires not this.closed
+    this.closed := true
+    let rc := archiveWriteClose(this.handle)
     if rc <> Ok0 and rc <> Warn then
-        return Err(failure(w.handle))
+        return Err(failure(this.handle))
     return Ok(0)
 
 { The bytes of an archive written into memory, once it is closed. }
-export unsafe function bytes(w: ref Writer): List[Byte]
-    assert w.closed and not isNull(w.sink), "written: the archive isn't closed, or not in memory"
-    let sink := deref(w.sink)
+export unsafe function bytes(this: ref Writer): List[Byte]
+    assert this.closed and not isNull(this.sink), "written: the archive isn't closed, or not in memory"
+    let sink := deref(this.sink)
     let out := for i := 0 to Integer(sink.size) - 1 do deref(sink.data + i)
     return out
 
@@ -506,8 +506,8 @@ export function writeArchive(
 ): Result[Integer, String]
     let w := try createArchive(path, format)
     for name, data in files do
-        _ := try addFile(w, name, data)
-    return close(w)
+        _ := try w.addFile(name, data)
+    return w.close()
 
 { The files `files`, by path, as an archive in `format`. }
 export function archiveBytes(
@@ -516,9 +516,9 @@ export function archiveBytes(
 ): Result[List[Byte], String]
     let w := createArchiveBytes(format)
     for name, data in files do
-        _ := try addFile(w, name, data)
-    _ := try close(w)
-    return Ok(bytes(w))
+        _ := try w.addFile(name, data)
+    _ := try w.close()
+    return Ok(w.bytes())
 
 { The bytes of a text, for the tests. }
 function textBytes(s: String): List[Byte]
@@ -527,23 +527,23 @@ function textBytes(s: String): List[Byte]
 
 { Writes an archive with a directory, two files and a link, and reads it back. }
 function roundTrip(format: Format, dir: Path, name: String): Boolean
-    let path := resolve(dir, name)
+    let path := dir.resolve(name)
     let big := for i := 0 to 199999 do Byte(i mod 251)
     let w := createArchive(path, format).value()
-    _ := addDirectory(w, "docs", mtime: Some(1700000000)).value()
-    _ := addFile(w, "docs/readme.txt", textBytes("read me\n"), mtime: Some(1700000000)).value()
-    _ := addFile(w, "data.bin", big, mode: $1ED, mtime: Some(1700000000)).value()
-    _ := addFile(w, "empty", []).value()
+    _ := w.addDirectory("docs", mtime: Some(1700000000)).value()
+    _ := w.addFile("docs/readme.txt", textBytes("read me\n"), mtime: Some(1700000000)).value()
+    _ := w.addFile("data.bin", big, mode: $1ED, mtime: Some(1700000000)).value()
+    _ := w.addFile("empty", []).value()
     if format <> Format.SevenZip then
-        _ := addSymlink(w, "link", target: "docs/readme.txt").value()
-    _ := close(w).value()
+        _ := w.addSymlink("link", target: "docs/readme.txt").value()
+    _ := w.close().value()
     let list := readArchive(path).value()
-    assert length(list) = (if format = Format.SevenZip then 4 else 5)
+    assert list.length() = (if format = Format.SevenZip then 4 else 5)
     var all: Map[String, ArchiveEntry] := [:]
     for e in list do
         all[e.path] := e
     assert list[0].path = "docs/" or list[0].path = "docs" or format = Format.SevenZip
-    let d := getOr(all, "docs/", default: getOr(all, "docs", default: list[0]))
+    let d := all.getOr("docs/", default: all.getOr("docs", default: list[0]))
     assert d.kind = EntryKind.Directory and d.mtime = 1700000000
     let readme := all["docs/readme.txt"]
     assert readme.kind = EntryKind.RegularFile
@@ -560,14 +560,14 @@ function roundTrip(format: Format, dir: Path, name: String): Boolean
 test "a zip file is written and read back"
     let dir := tempDirectory().value()
     assert roundTrip(Format.Zip, dir, "a.zip")
-    _ := removeFile(resolve(dir, "a.zip"))
-    _ := removeDirectory(dir)
+    _ := dir.resolve("a.zip").removeFile()
+    _ := dir.removeDirectory()
 
 test "a tar.gz file is written and read back"
     let dir := tempDirectory().value()
     assert roundTrip(Format.TarGz, dir, "a.tar.gz")
-    _ := removeFile(resolve(dir, "a.tar.gz"))
-    _ := removeDirectory(dir)
+    _ := dir.resolve("a.tar.gz").removeFile()
+    _ := dir.removeDirectory()
 
 test "tar, tar.bz2, tar.xz and 7z files are written and read back"
     let dir := tempDirectory().value()
@@ -576,15 +576,15 @@ test "tar, tar.bz2, tar.xz and 7z files are written and read back"
     assert roundTrip(Format.TarXz, dir, "a.tar.xz")
     assert roundTrip(Format.SevenZip, dir, "a.7z")
     for name in ["a.tar", "a.tar.bz2", "a.tar.xz", "a.7z"] do
-        _ := removeFile(resolve(dir, name))
-    _ := removeDirectory(dir)
+        _ := dir.resolve(name).removeFile()
+    _ := dir.removeDirectory()
 
 test "archives are written into memory and read from it"
     let files := ["héllo.txt": textBytes("hi"), "sub/two.txt": textBytes("second")]
     for format in Format do
         let bytes := archiveBytes(format, files).value()
         let all := readArchiveBytes(bytes).value()
-        assert length(all) = 2
+        assert all.length() = 2
         assert all[0].path = "héllo.txt" and all[0].data = textBytes("hi")
         assert all[1].path = "sub/two.txt" and all[1].data = textBytes("second")
     let zip := archiveBytes(Format.Zip, files).value()
@@ -592,17 +592,17 @@ test "archives are written into memory and read from it"
 
 test "writeArchive writes the files of a map"
     let dir := tempDirectory().value()
-    let path := resolve(dir, "m.zip")
+    let path := dir.resolve("m.zip")
     assert writeArchive(path, Format.Zip, ["a": textBytes("1"), "b": textBytes("2")]) = Ok(0)
     let r := openArchive(path).value()
-    assert (for e in entries(r) do e.path) = Ok(["a", "b"])
-    assert nextEntry(r) = Ok(None)
-    _ := removeFile(path)
-    _ := removeDirectory(dir)
+    assert (for e in r.entries() do e.path) = Ok(["a", "b"])
+    assert r.nextEntry() = Ok(None)
+    _ := path.removeFile()
+    _ := dir.removeDirectory()
 
 function totalSize(archive: List[Byte]): Result[Integer, String]
     var total := 0
-    try for e in entries(try openArchiveBytes(archive)) do
+    try for e in (try openArchiveBytes(archive)).entries() do
         total := total + e.size
     return Ok(total)
 
@@ -610,19 +610,19 @@ test "what isn't an archive is an error"
     assert openArchive(path("/nonexistent/x.zip")) is Err(_)
     assert readArchiveBytes(textBytes("this is not an archive at all")) is Err(_)
     let dir := tempDirectory().value()
-    assert createArchive(resolve(dir, "none/x.zip"), Format.Zip) is Err(_)
+    assert createArchive(dir.resolve("none/x.zip"), Format.Zip) is Err(_)
     let bytes := archiveBytes(Format.TarGz, ["f": textBytes("data")]).value()
-    let cut := for i := 0 to length(bytes) div 2 do bytes[i]
+    let cut := for i := 0 to bytes.length() div 2 do bytes[i]
     assert readArchiveBytes(cut) is Err(_) and totalSize(cut) is Err(_)
     assert totalSize(bytes) = Ok(4)
-    let junk := resolve(dir, "junk.zip")
+    let junk := dir.resolve("junk.zip")
     let f := create(junk).value()
-    _ := writeAll(f, text: "PK\u{3}\u{4} this is not really a zip file").value()
-    _ := close(f)
+    _ := f.writeAll(text: "PK\u{3}\u{4} this is not really a zip file").value()
+    _ := f.close()
     assert readArchive(junk) is Err(_)
-    _ := removeFile(junk)
-    _ := removeDirectory(dir)
+    _ := junk.removeFile()
+    _ := dir.removeDirectory()
 
 test "a writer that isn't closed is freed when dropped"
     let w := createArchiveBytes(Format.Zip)
-    _ := addFile(w, "x", textBytes("unfinished")).value()
+    _ := w.addFile("x", textBytes("unfinished")).value()

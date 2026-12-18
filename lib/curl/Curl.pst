@@ -8,13 +8,13 @@ unit Curl
   it, and `get` is the shortest form. `poll` moves them all along and gives the ones
   that finished, as a `Response`: curl's result, the status, the headers and the body,
   and what curl knows about the transfer, named after libcurl's `CURLINFO_*` items. It
-  never blocks: a program waits with `Sources::wait` on `source(net)`, with its other
+  never blocks: a program waits with `Sources::wait` on `net.source()`, with its other
   sources:
 
   ```pascal
-  let ready := wait([source(ui), source(net)])
+  let ready := wait([ui.source(), net.source()])
   if 1 in ready then
-      for r in poll(net) do
+      for r in net.poll() do
           arrived(var app, r)
   ```
 
@@ -657,20 +657,20 @@ const
 unsafe procedure discard(multi: Pointer, t: Transfer)
     _ := curlMultiRemoveHandle(multi, t.handle)
     curlEasyCleanup(t.handle)
-    release(t.held)
+    t.held.release()
 
 { Frees what a transfer held, once its handle is gone. }
-unsafe procedure release(held: Held)
-    for list in held.slists do
+unsafe procedure release(this: Held)
+    for list in this.slists do
         curlSlistFreeAll(list)
-    if not isNull(held.mime) then
-        curlMimeFree(held.mime)
+    if not isNull(this.mime) then
+        curlMimeFree(this.mime)
 
-procedure destroy(var net: Transfers)
-    for _, t in net.transfers do
-        discard(net.multi, t)
-    _ := curlMultiCleanup(net.multi)
-    _ := curlShareCleanup(net.share)
+procedure destroy(var this: Transfers)
+    for _, t in this.transfers do
+        discard(this.multi, t)
+    _ := curlMultiCleanup(this.multi)
+    _ := curlShareCleanup(this.share)
 
 { curl's message for its result `code`; "" for 0. }
 function message(code: Integer): String
@@ -684,44 +684,44 @@ unsafe function onWrite(data: Ptr[Byte], size, count: CSize, body: Pointer): CSi
     let b := ofHandle[Body](body)
     let n := Integer(size) * Integer(count)
     if b.file is Some(f) then
-        return CSize(writeRaw(f, data: cast[Pointer](data), count: n).getOr(0))
+        return CSize(f.writeRaw(data: cast[Pointer](data), count: n).getOr(0))
     for i := 0 to n - 1 do
-        add(var b.bytes, deref(data + i))
+        b.bytes.add(deref(data + i))
     return CSize(n)
 
 { curl's header callback: one line of a response's head at a time. }
 unsafe function onHeader(data: Ptr[Byte], size, count: CSize, body: Pointer): CSize
     let b := ofHandle[Body](body)
     let n := Integer(size) * Integer(count)
-    addHeaderLine(var b.headers, line: ofCBytes(cast[Pointer](data), n))
+    b.headers.addHeaderLine(line: ofCBytes(cast[Pointer](data), n))
     return CSize(n)
 
 { Adds a line of a response's head, as curl gives it (with its line break), to
-  `headers`. A status line (`HTTP/1.1 301 ...`) starts a response, which replaces the
+  `this`. A status line (`HTTP/1.1 301 ...`) starts a response, which replaces the
   headers of the one before it (a redirect, or `100 Continue`); a line that starts
   with a space or a tab continues the value before it (RFC 9112 §5.2's obsolete line
   folding); the empty line that ends the head adds nothing. }
-procedure addHeaderLine(var headers: List[Header], line: String)
-    while endsWith(line, suffix: "\n") or endsWith(line, suffix: "\r") do
-        line := slice(line, 0, stop: byteLength(line) - 1)
-    if startsWith(line, prefix: "HTTP/") then
-        headers := []
-    else if startsWith(line, prefix: " ") or startsWith(line, prefix: "\t") then
-        let last := length(headers) - 1
+procedure addHeaderLine(var this: List[Header], line: String)
+    while line.endsWith(suffix: "\n") or line.endsWith(suffix: "\r") do
+        line := line.slice(0, stop: line.byteLength() - 1)
+    if line.startsWith(prefix: "HTTP/") then
+        this := []
+    else if line.startsWith(prefix: " ") or line.startsWith(prefix: "\t") then
+        let last := this.length() - 1
         if last >= 0 then
-            headers[last].value := "{headers[last].value} {trim(line)}"
-    else if find(line, part: ":") is Some(colon) then
-        add(var headers, Header(
-            name: slice(line, 0, stop: colon),
-            value: trim(slice(line, colon + 1, stop: byteLength(line))),
+            this[last].value := "{this[last].value} {line.trim()}"
+    else if line.find(part: ":") is Some(colon) then
+        this.add(Header(
+            name: line.slice(0, stop: colon),
+            value: line.slice(colon + 1, stop: line.byteLength()).trim(),
         ))
 
 { The value of the first header named `name`, ignoring case, as HTTP header names are
   (RFC 9110 §5.1). }
-export function header(r: Response, name: String): Option[String]
-    let wanted := toLowerCase(name)
-    for h in r.headers do
-        if toLowerCase(h.name) = wanted then
+export function header(this: Response, name: String): Option[String]
+    let wanted := name.toLowerCase()
+    for h in this.headers do
+        if h.name.toLowerCase() = wanted then
             return Some(h.value)
     return None
 
@@ -732,15 +732,15 @@ unsafe function onRead(buffer: Ptr[Byte], size, count: CSize, outgoing: Pointer)
     let o := ofHandle[Outgoing](outgoing)
     let room := Integer(size) * Integer(count)
     if o.file is Some(f) then
-        return CSize(readRaw(f, data: cast[Pointer](buffer), count: room).getOr(ReadAbort))
-    let n := min(room, length(o.bytes) - o.sent)
+        return CSize(f.readRaw(data: cast[Pointer](buffer), count: room).getOr(ReadAbort))
+    let n := min(room, o.bytes.length() - o.sent)
     if n = 0 and o.pieces and not o.ended then
         o.waiting := true
         return CSize(ReadPause)
     for i := 0 to n - 1 do
         deref(buffer + i) := o.bytes[o.sent + i]
     o.sent := o.sent + n
-    if o.pieces and o.sent = length(o.bytes) then
+    if o.pieces and o.sent = o.bytes.length() then
         o.bytes := []
         o.sent := 0
     return CSize(n)
@@ -757,7 +757,7 @@ unsafe function onSocket(
     let w := ofHandle[Watch](watch)
     let fd := Integer(s)
     if Integer(what) = PollRemove then
-        remove(var w.sockets, fd)
+        w.sockets.remove(fd)
     else
         w.sockets[fd] := Integer(what)
     return 0
@@ -815,8 +815,8 @@ export unsafe function startTransfers(
 { Starts downloading `url`, following redirects, with the encodings curl knows, at most
   15 seconds to connect and 120 in all. The result identifies the response that `poll`
   gives later; a download that can't start gives a response with its `code` there too. }
-export unsafe function get(net: ref Transfers, url: String): Integer
-    return send(net, Request(
+export unsafe function get(this: ref Transfers, url: String): Integer
+    return this.send(Request(
         url: url,
         followLocation: true,
         acceptEncoding: Some(""),
@@ -827,9 +827,9 @@ export unsafe function get(net: ref Transfers, url: String): Integer
 { Starts the request `r`. The result identifies the response that `poll` gives later;
   a request that can't start, as when the installed libcurl lacks one of its options,
   gives a response with curl's `code` there too. }
-export unsafe function send(net: ref Transfers, r: Request): Integer
-    let id := net.nextId
-    net.nextId := id + 1
+export unsafe function send(this: ref Transfers, r: Request): Integer
+    let id := this.nextId
+    this.nextId := id + 1
     let received := new(Body(bytes: [], headers: [], file: None))
     let outgoing := new(Outgoing(
         bytes: [],
@@ -846,27 +846,27 @@ export unsafe function send(net: ref Transfers, r: Request): Integer
     if isNull(h) then
         code := OutOfMemory
     else
-        let limit: Option[Integer] := if r.outputFile is None and not r.outputPieces then Some(net.maxBytes) else None
-        code := configure(h, r, net.agent, limit, received, outgoing, var held, var why)
+        let limit: Option[Integer] := if r.outputFile is None and not r.outputPieces then Some(this.maxBytes) else None
+        code := configure(h, r, this.agent, limit, received, outgoing, var held, var why)
         if code = 0 then
-            code := Integer(curlEasySetopt(h, OptShare, net.share))
+            code := Integer(curlEasySetopt(h, OptShare, this.share))
         { "" turns the cookie engine on without reading a file. }
-        if code = 0 and net.cookies and r.cookieFile is None then
-            code := Integer(curlEasySetopt(h, OptCookieFile, toCString("")))
+        if code = 0 and this.cookies and r.cookieFile is None then
+            code := Integer(curlEasySetopt(h, OptCookieFile, "".toCString()))
         { A multi handle's own errors (`CURLMcode`) have no message of their own here. }
-        if code = 0 and curlMultiAddHandle(net.multi, h) <> 0 then
+        if code = 0 and curlMultiAddHandle(this.multi, h) <> 0 then
             code := OutOfMemory
     if code <> 0 then
         if not isNull(h) then
             curlEasyCleanup(h)
-        release(held)
-        add(var net.failed, Response(
+        held.release()
+        this.failed.add(Response(
             id: id,
             code: code,
             error: if why <> "" then why else message(code),
         ))
         return id
-    net.transfers[cast[Integer](h)] := Transfer(
+    this.transfers[cast[Integer](h)] := Transfer(
         id: id,
         handle: h,
         body: received,
@@ -874,7 +874,7 @@ export unsafe function send(net: ref Transfers, r: Request): Integer
         held: held,
         paused: false,
         socket: new(WebSocket(
-            isWebSocket: isWebSocket(r.url),
+            isWebSocket: r.url.isWebSocket(),
             open: false,
             fd: -1,
             queue: [],
@@ -886,10 +886,10 @@ export unsafe function send(net: ref Transfers, r: Request): Integer
     )
     return id
 
-{ Whether `url` is a WebSocket's, `ws://` or `wss://`. }
-function isWebSocket(url: String): Boolean
-    let u := toLowerCase(url)
-    return startsWith(u, prefix: "ws://") or startsWith(u, prefix: "wss://")
+{ Whether `this` is a WebSocket's, `ws://` or `wss://`. }
+function isWebSocket(this: String): Boolean
+    let u := this.toLowerCase()
+    return u.startsWith(prefix: "ws://") or u.startsWith(prefix: "wss://")
 
 { An easy handle being set up, and the result of the first option that failed. }
 type
@@ -898,37 +898,37 @@ type
         code: Integer
 
 { Sets text option `opt` unless `value` is "". }
-unsafe procedure setText(var s: Setter, opt: CInt, value: String)
-    if s.code = 0 and value <> "" then
-        s.code := Integer(curlEasySetopt(s.h, opt, toCString(value)))
+unsafe procedure setText(var this: Setter, opt: CInt, value: String)
+    if this.code = 0 and value <> "" then
+        this.code := Integer(curlEasySetopt(this.h, opt, value.toCString()))
 
 { Sets text option `opt` to the path `value` unless it is `None`. }
-unsafe procedure setPath(var s: Setter, opt: CInt, value: Option[Path])
+unsafe procedure setPath(var this: Setter, opt: CInt, value: Option[Path])
     if value is Some(p) then
-        setText(var s, opt, toString(p))
+        this.setText(opt, p.toString())
 
 { Sets `long` option `opt` unless `value` is `otherwise`, libcurl's default. }
-unsafe procedure setLong(var s: Setter, opt: CInt, value: Integer, otherwise: Integer)
-    if s.code = 0 and value <> otherwise then
-        s.code := Integer(curlEasySetopt(s.h, opt, CLong(value)))
+unsafe procedure setLong(var this: Setter, opt: CInt, value: Integer, otherwise: Integer)
+    if this.code = 0 and value <> otherwise then
+        this.code := Integer(curlEasySetopt(this.h, opt, CLong(value)))
 
-unsafe procedure setFlag(var s: Setter, opt: CInt, value: Boolean, otherwise: Boolean)
-    setLong(var s, opt, if value then 1 else 0, otherwise: if otherwise then 1 else 0)
+unsafe procedure setFlag(var this: Setter, opt: CInt, value: Boolean, otherwise: Boolean)
+    this.setLong(opt, if value then 1 else 0, otherwise: if otherwise then 1 else 0)
 
 { Sets `curl_off_t` option `opt` unless `value` is 0. }
-unsafe procedure setLarge(var s: Setter, opt: CInt, value: Integer)
-    if s.code = 0 and value <> 0 then
-        s.code := Integer(curlEasySetopt(s.h, opt, value))
+unsafe procedure setLarge(var this: Setter, opt: CInt, value: Integer)
+    if this.code = 0 and value <> 0 then
+        this.code := Integer(curlEasySetopt(this.h, opt, value))
 
 { Sets list option `opt` unless `lines` is empty, keeping the list in `held`. }
-unsafe procedure setList(var s: Setter, opt: CInt, lines: List[String], var held: Held)
-    if s.code <> 0 or length(lines) = 0 then
+unsafe procedure setList(var this: Setter, opt: CInt, lines: List[String], var held: Held)
+    if this.code <> 0 or lines.length() = 0 then
         return
     var list := cast[Pointer](0)
     for line in lines do
-        list := curlSlistAppend(list, toCString(line))
-    add(var held.slists, list)
-    s.code := Integer(curlEasySetopt(s.h, opt, list))
+        list := curlSlistAppend(list, line.toCString())
+    held.slists.add(list)
+    this.code := Integer(curlEasySetopt(this.h, opt, list))
 
 function versionOf(n: Integer): HttpVersion
     for v in [HttpVersion.Http10, HttpVersion.Http11, HttpVersion.Http2, HttpVersion.Http3] do
@@ -951,7 +951,7 @@ unsafe function configure(
 ): Integer
     var s := Setter(h: h, code: 0)
     for result in [
-        curlEasySetopt(h, OptUrl, toCString(r.url)),
+        curlEasySetopt(h, OptUrl, r.url.toCString()),
         curlEasySetWriteFunction(h, OptWriteFunction, onWrite),
         curlEasySetopt(h, OptWriteData, handle(received)),
         curlEasySetHeaderFunction(h, OptHeaderFunction, onHeader),
@@ -960,81 +960,81 @@ unsafe function configure(
     ] do
         if s.code = 0 then
             s.code := Integer(result)
-    setText(var s, OptUserAgent, value: if r.userAgent <> "" then r.userAgent else agent)
-    setList(var s, OptHttpHeader, r.httpHeader, var held)
-    setText(var s, OptReferer, r.referer)
-    setFlag(var s, OptAutoReferer, r.autoReferer, otherwise: false)
-    setText(var s, OptCookie, r.cookie)
-    setPath(var s, OptCookieFile, r.cookieFile)
-    setPath(var s, OptCookieJar, r.cookieJar)
-    setFlag(var s, OptFollowLocation, r.followLocation, otherwise: false)
+    s.setText(OptUserAgent, value: if r.userAgent <> "" then r.userAgent else agent)
+    s.setList(OptHttpHeader, r.httpHeader, var held)
+    s.setText(OptReferer, r.referer)
+    s.setFlag(OptAutoReferer, r.autoReferer, otherwise: false)
+    s.setText(OptCookie, r.cookie)
+    s.setPath(OptCookieFile, r.cookieFile)
+    s.setPath(OptCookieJar, r.cookieJar)
+    s.setFlag(OptFollowLocation, r.followLocation, otherwise: false)
     if s.code = 0 and r.maxRedirs is Some(n) then
         s.code := Integer(curlEasySetopt(h, OptMaxRedirs, CLong(n)))
-    setLong(var s, OptPostRedir, r.postRedir, otherwise: 0)
-    setFlag(var s, OptUnrestrictedAuth, r.unrestrictedAuth, otherwise: false)
-    setText(var s, OptProtocolsStr, r.protocolsStr)
-    setText(var s, OptRedirProtocolsStr, r.redirProtocolsStr)
+    s.setLong(OptPostRedir, r.postRedir, otherwise: 0)
+    s.setFlag(OptUnrestrictedAuth, r.unrestrictedAuth, otherwise: false)
+    s.setText(OptProtocolsStr, r.protocolsStr)
+    s.setText(OptRedirProtocolsStr, r.redirProtocolsStr)
     if s.code = 0 and r.acceptEncoding is Some(encodings) then
-        s.code := Integer(curlEasySetopt(h, OptAcceptEncoding, toCString(encodings)))
-    setLong(var s, OptHttpVersion, r.httpVersion.number, otherwise: 0)
-    setText(var s, OptRange, r.range)
-    setLarge(var s, OptResumeFromLarge, r.resumeFrom)
-    setLong(var s, OptTimeoutMs, r.timeoutMs.getOr(0), otherwise: 0)
+        s.code := Integer(curlEasySetopt(h, OptAcceptEncoding, encodings.toCString()))
+    s.setLong(OptHttpVersion, r.httpVersion.number, otherwise: 0)
+    s.setText(OptRange, r.range)
+    s.setLarge(OptResumeFromLarge, r.resumeFrom)
+    s.setLong(OptTimeoutMs, r.timeoutMs.getOr(0), otherwise: 0)
     if s.code = 0 and r.connectTimeoutMs is Some(ms) then
         s.code := Integer(curlEasySetopt(h, OptConnectTimeoutMs, CLong(ms)))
-    setLong(var s, OptLowSpeedLimit, r.lowSpeedLimit.getOr(0), otherwise: 0)
-    setLong(var s, OptLowSpeedTime, r.lowSpeedTime.getOr(0), otherwise: 0)
-    setLarge(var s, OptMaxSendSpeedLarge, r.maxSendSpeed.getOr(0))
-    setLarge(var s, OptMaxRecvSpeedLarge, r.maxRecvSpeed.getOr(0))
+    s.setLong(OptLowSpeedLimit, r.lowSpeedLimit.getOr(0), otherwise: 0)
+    s.setLong(OptLowSpeedTime, r.lowSpeedTime.getOr(0), otherwise: 0)
+    s.setLarge(OptMaxSendSpeedLarge, r.maxSendSpeed.getOr(0))
+    s.setLarge(OptMaxRecvSpeedLarge, r.maxRecvSpeed.getOr(0))
     if r.maxFileSize is Some(n) then
-        setLarge(var s, OptMaxFileSizeLarge, n)
+        s.setLarge(OptMaxFileSizeLarge, n)
     else if maxBytes is Some(n) then
-        setLarge(var s, OptMaxFileSizeLarge, n)
-    setFlag(var s, OptFailOnError, r.failOnError, otherwise: false)
-    setFlag(var s, OptVerbose, r.verbose, otherwise: false)
-    setText(var s, OptUserName, r.userName)
-    setText(var s, OptPassword, r.password)
-    setLong(var s, OptHttpAuth, r.httpAuth, otherwise: 0)
-    setText(var s, OptXoauth2Bearer, r.xoauth2Bearer)
-    setLong(var s, OptNetrc, r.netrc, otherwise: 0)
-    setPath(var s, OptNetrcFile, r.netrcFile)
-    setPath(var s, OptCaInfo, r.caInfo)
-    setPath(var s, OptCaPath, r.caPath)
-    setFlag(var s, OptSslVerifyPeer, r.sslVerifyPeer, otherwise: true)
+        s.setLarge(OptMaxFileSizeLarge, n)
+    s.setFlag(OptFailOnError, r.failOnError, otherwise: false)
+    s.setFlag(OptVerbose, r.verbose, otherwise: false)
+    s.setText(OptUserName, r.userName)
+    s.setText(OptPassword, r.password)
+    s.setLong(OptHttpAuth, r.httpAuth, otherwise: 0)
+    s.setText(OptXoauth2Bearer, r.xoauth2Bearer)
+    s.setLong(OptNetrc, r.netrc, otherwise: 0)
+    s.setPath(OptNetrcFile, r.netrcFile)
+    s.setPath(OptCaInfo, r.caInfo)
+    s.setPath(OptCaPath, r.caPath)
+    s.setFlag(OptSslVerifyPeer, r.sslVerifyPeer, otherwise: true)
     { 2 is on: the name in the certificate must match the host's. }
-    setLong(var s, OptSslVerifyHost, if r.sslVerifyHost then 2 else 0, otherwise: 2)
-    setPath(var s, OptSslCert, r.sslCert)
-    setText(var s, OptSslCertType, r.sslCertType)
-    setPath(var s, OptSslKey, r.sslKey)
-    setText(var s, OptSslKeyType, r.sslKeyType)
-    setText(var s, OptKeyPasswd, r.keyPasswd)
-    setText(var s, OptPinnedPublicKey, r.pinnedPublicKey)
-    setLong(var s, OptSslVersion, r.sslVersion, otherwise: 0)
-    setText(var s, OptSslCipherList, r.sslCipherList)
-    setText(var s, OptTls13Ciphers, r.tls13Ciphers)
-    setLong(var s, OptSslOptions, r.sslOptions, otherwise: 0)
-    setFlag(var s, OptCertInfo, r.certInfo, otherwise: false)
-    setText(var s, OptProxy, r.proxy)
-    setText(var s, OptNoProxy, r.noProxy)
-    setText(var s, OptProxyUserName, r.proxyUserName)
-    setText(var s, OptProxyPassword, r.proxyPassword)
-    setLong(var s, OptProxyAuth, r.proxyAuth, otherwise: 0)
-    setPath(var s, OptProxyCaInfo, r.proxyCaInfo)
-    setFlag(var s, OptProxySslVerifyPeer, r.proxySslVerifyPeer, otherwise: true)
-    setLong(var s, OptProxySslVerifyHost, if r.proxySslVerifyHost then 2 else 0, otherwise: 2)
-    setList(var s, OptResolve, r.resolve, var held)
-    setList(var s, OptConnectTo, r.connectTo, var held)
-    setText(var s, OptDnsServers, r.dnsServers)
-    setLong(var s, OptIpResolve, r.ipResolve, otherwise: 0)
-    setText(var s, OptDohUrl, r.dohUrl)
-    setText(var s, OptInterface, r.interface)
-    setLong(var s, OptLocalPort, r.localPort, otherwise: 0)
-    setPath(var s, OptUnixSocketPath, r.unixSocketPath)
-    setFlag(var s, OptTcpKeepAlive, r.tcpKeepAlive, otherwise: false)
-    setFlag(var s, OptForbidReuse, r.forbidReuse, otherwise: false)
-    setFlag(var s, OptFreshConnect, r.freshConnect, otherwise: false)
+    s.setLong(OptSslVerifyHost, if r.sslVerifyHost then 2 else 0, otherwise: 2)
+    s.setPath(OptSslCert, r.sslCert)
+    s.setText(OptSslCertType, r.sslCertType)
+    s.setPath(OptSslKey, r.sslKey)
+    s.setText(OptSslKeyType, r.sslKeyType)
+    s.setText(OptKeyPasswd, r.keyPasswd)
+    s.setText(OptPinnedPublicKey, r.pinnedPublicKey)
+    s.setLong(OptSslVersion, r.sslVersion, otherwise: 0)
+    s.setText(OptSslCipherList, r.sslCipherList)
+    s.setText(OptTls13Ciphers, r.tls13Ciphers)
+    s.setLong(OptSslOptions, r.sslOptions, otherwise: 0)
+    s.setFlag(OptCertInfo, r.certInfo, otherwise: false)
+    s.setText(OptProxy, r.proxy)
+    s.setText(OptNoProxy, r.noProxy)
+    s.setText(OptProxyUserName, r.proxyUserName)
+    s.setText(OptProxyPassword, r.proxyPassword)
+    s.setLong(OptProxyAuth, r.proxyAuth, otherwise: 0)
+    s.setPath(OptProxyCaInfo, r.proxyCaInfo)
+    s.setFlag(OptProxySslVerifyPeer, r.proxySslVerifyPeer, otherwise: true)
+    s.setLong(OptProxySslVerifyHost, if r.proxySslVerifyHost then 2 else 0, otherwise: 2)
+    s.setList(OptResolve, r.resolve, var held)
+    s.setList(OptConnectTo, r.connectTo, var held)
+    s.setText(OptDnsServers, r.dnsServers)
+    s.setLong(OptIpResolve, r.ipResolve, otherwise: 0)
+    s.setText(OptDohUrl, r.dohUrl)
+    s.setText(OptInterface, r.interface)
+    s.setLong(OptLocalPort, r.localPort, otherwise: 0)
+    s.setPath(OptUnixSocketPath, r.unixSocketPath)
+    s.setFlag(OptTcpKeepAlive, r.tcpKeepAlive, otherwise: false)
+    s.setFlag(OptForbidReuse, r.forbidReuse, otherwise: false)
+    s.setFlag(OptFreshConnect, r.freshConnect, otherwise: false)
     { 2: the WebSocket's handshake, then the connection is the program's. }
-    setLong(var s, OptConnectOnly, if isWebSocket(r.url) then 2 else 0, otherwise: 0)
+    s.setLong(OptConnectOnly, if r.url.isWebSocket() then 2 else 0, otherwise: 0)
     if s.code = 0 and r.outputFile is Some(output) then
         case create(output) of
             Ok(f): received.file := Some(f)
@@ -1055,7 +1055,7 @@ unsafe function configureBody(
 ): Integer
     var s := Setter(h: h, code: 0)
     let uploads := r.uploadFile is Some(_) or r.uploadPieces
-    let sends := uploads or length(r.postFields) > 0 or length(r.mimePost) > 0
+    let sends := uploads or r.postFields.length() > 0 or r.mimePost.length() > 0
     { The method curl uses for the body, which another replaces. }
     var verb := r.method
     if uploads then
@@ -1063,38 +1063,38 @@ unsafe function configureBody(
     else if sends or (r.method <> "GET" and r.method <> "HEAD") then
         verb := "POST"
     if r.method = "HEAD" then
-        setFlag(var s, OptNoBody, true, otherwise: false)
+        s.setFlag(OptNoBody, true, otherwise: false)
     if r.method <> verb then
-        setText(var s, OptCustomRequest, r.method)
+        s.setText(OptCustomRequest, r.method)
     var code := s.code
     if code <> 0 or not sends and (r.method = "GET" or r.method = "HEAD") then
         return code
-    if length(r.mimePost) > 0 then
+    if r.mimePost.length() > 0 then
         held.mime := curlMimeInit(h)
         for p in r.mimePost do
             let part := curlMimeAddpart(held.mime)
             if code = 0 then
-                code := Integer(curlMimeName(part, toCString(p.name)))
+                code := Integer(curlMimeName(part, p.name.toCString()))
             if code = 0 and p.fileData is Some(file) then
-                code := Integer(curlMimeFiledata(part, toCString(toString(file))))
+                code := Integer(curlMimeFiledata(part, file.toString().toCString()))
             else if code = 0 then
-                let n := length(p.data)
+                let n := p.data.length()
                 let buf := cast[Ptr[Byte]](malloc(CSize(n + 1)))
                 for i := 0 to n - 1 do
                     deref(buf + i) := p.data[i]
                 code := Integer(curlMimeData(part, data: cast[Pointer](buf), size: CSize(n)))
                 free(cast[Pointer](buf))
             if code = 0 and p.fileName <> "" then
-                code := Integer(curlMimeFilename(part, toCString(p.fileName)))
+                code := Integer(curlMimeFilename(part, p.fileName.toCString()))
             if code = 0 and p.mimeType <> "" then
-                code := Integer(curlMimeType(part, toCString(p.mimeType)))
+                code := Integer(curlMimeType(part, p.mimeType.toCString()))
         if code = 0 then
             code := Integer(curlEasySetopt(h, OptMimePost, held.mime))
         return code
-    var size := length(r.postFields)
+    var size := r.postFields.length()
     outgoing.bytes := r.postFields
     if r.uploadFile is Some(upload) then
-        case fileInfo(upload) of
+        case upload.fileInfo() of
             Ok(info): size := info.size
             Err(e):
                 why := e
@@ -1120,11 +1120,11 @@ unsafe function configureBody(
 
 { Ends the request `id` if it hasn't finished: `poll` then gives no response for it. An
   error if there is no such request. }
-export unsafe function cancel(net: ref Transfers, id: Integer): Result[Done, String]
-    for key, t in net.transfers do
+export unsafe function cancel(this: ref Transfers, id: Integer): Result[Done, String]
+    for key, t in this.transfers do
         if t.id = id then
-            discard(net.multi, t)
-            remove(var net.transfers, key)
+            discard(this.multi, t)
+            this.transfers.remove(key)
             return Ok(Done)
     return Err(noRequest(id))
 
@@ -1132,18 +1132,18 @@ export unsafe function cancel(net: ref Transfers, id: Integer): Result[Done, Str
 function noRequest(id: Integer): String
     return "no request {id} is running"
 
-{ The running request `id`, by its key in `net.transfers`. }
-function keyOf(net: ref Transfers, id: Integer): Option[Integer]
-    for key, t in net.transfers do
+{ The running request `id`, by its key in `this.transfers`. }
+function keyOf(this: ref Transfers, id: Integer): Option[Integer]
+    for key, t in this.transfers do
         if t.id = id then
             return Some(key)
     return None
 
 { The bytes of the body of the request `id`, sent with `outputPieces`, that came since
   the last `take`. What comes after the last `take` is in its response's `body`. }
-export function take(net: ref Transfers, id: Integer): List[Byte]
-    if keyOf(net, id) is Some(key) then
-        let body := net.transfers[key].body
+export function take(this: ref Transfers, id: Integer): List[Byte]
+    if this.keyOf(id) is Some(key) then
+        let body := this.transfers[key].body
         let bytes := body.bytes
         body.bytes := []
         return bytes
@@ -1153,31 +1153,31 @@ export function take(net: ref Transfers, id: Integer): List[Byte]
   since the last `take`, to `into`, an `OutStream` of `Streams`: a download hashed,
   decompressed or saved as it comes. The result is their number. What comes after the
   last `take` is in its response's `body`, for one more `write`. }
-export function take[O: OutStream](net: ref Transfers, id: Integer, var into: O): Result[Integer, String]
-    let bytes := take(net, id)
-    if length(bytes) > 0 then
-        try write(var into, bytes)
-    return Ok(length(bytes))
+export function take[O: OutStream](this: ref Transfers, id: Integer, var into: O): Result[Integer, String]
+    let bytes := this.take(id)
+    if bytes.length() > 0 then
+        try into.write(bytes)
+    return Ok(bytes.length())
 
 { Gives the request `id`, sent with `uploadPieces`, the next bytes of its body; `last`
   says they end it. curl sends what it has and waits for more, so a program gives the
   body in pieces as it has them, the last with `last`. An error if there is no such
   request still taking pieces. }
 export unsafe function feed(
-    net: ref Transfers,
+    this: ref Transfers,
     id: Integer,
     bytes: List[Byte],
     last: Boolean := false,
 ): Result[Done, String]
-    if keyOf(net, id) is Some(key) then
-        let t := net.transfers[key]
+    if this.keyOf(id) is Some(key) then
+        let t := this.transfers[key]
         let o := t.outgoing
         if not o.pieces then
             return Err("request {id} wasn't sent with 'uploadPieces'")
         if o.ended then
             return Err("request {id} had its last piece")
         for b in bytes do
-            add(var o.bytes, b)
+            o.bytes.add(b)
         o.ended := last
         if o.waiting and not t.paused then
             o.waiting := false
@@ -1187,22 +1187,22 @@ export unsafe function feed(
 
 { Pauses the request `id` in both directions, or lets it go on (`curl_easy_pause`). An
   error if there is no such request, or curl's. }
-export unsafe function pause(net: ref Transfers, id: Integer, paused: Boolean): Result[Done, String]
-    if keyOf(net, id) is Some(key) then
-        net.transfers[key].paused := paused
-        let o := net.transfers[key].outgoing
+export unsafe function pause(this: ref Transfers, id: Integer, paused: Boolean): Result[Done, String]
+    if this.keyOf(id) is Some(key) then
+        this.transfers[key].paused := paused
+        let o := this.transfers[key].outgoing
         if not paused then
             o.waiting := false
-        let code := curlEasyPause(net.transfers[key].handle, if paused then PauseAll else PauseContinue)
+        let code := curlEasyPause(this.transfers[key].handle, if paused then PauseAll else PauseContinue)
         if Integer(code) <> 0 then
             return Err(message(Integer(code)))
         return Ok(Done)
     return Err(noRequest(id))
 
 { How far the running request `id` has come. }
-export unsafe function progress(net: ref Transfers, id: Integer): Option[Progress]
-    if keyOf(net, id) is Some(key) then
-        let h := net.transfers[key].handle
+export unsafe function progress(this: ref Transfers, id: Integer): Option[Progress]
+    if this.keyOf(id) is Some(key) then
+        let h := this.transfers[key].handle
         return Some(Progress(
             sizeDownload: large(h, InfoSizeDownload),
             contentLengthDownload: large(h, InfoContentLengthDownload),
@@ -1212,52 +1212,52 @@ export unsafe function progress(net: ref Transfers, id: Integer): Option[Progres
     return None
 
 { The number of requests that haven't finished. }
-export function activeCount(net: ref Transfers): Integer
-    return length(net.transfers)
+export function activeCount(this: ref Transfers): Integer
+    return this.transfers.length()
 
 { What the requests wait on, for `Sources::wait`: ready when `poll` has something to
   do. Never ready without requests, except for one that couldn't start. }
-export function source(net: ref Transfers): Source
-    if length(net.failed) > 0 then
+export function source(this: ref Transfers): Source
+    if this.failed.length() > 0 then
         return after(0)
-    if length(net.transfers) = 0 then
+    if this.transfers.length() = 0 then
         return nothing()
     var reading: List[Integer] := []
     var writing: List[Integer] := []
-    for fd, what in net.watch.sockets do
+    for fd, what in this.watch.sockets do
         if (what and 1) <> 0 then
-            add(var reading, fd)
+            reading.add(fd)
         if (what and 2) <> 0 then
-            add(var writing, fd)
-    for _, t in net.transfers do
+            writing.add(fd)
+    for _, t in this.transfers do
         if t.socket.open and t.socket.fd >= 0 then
-            add(var reading, t.socket.fd)
-            if length(t.socket.queue) > 0 then
-                add(var writing, t.socket.fd)
-    return anyOf([readable(reading), writable(writing), net.watch.timer])
+            reading.add(t.socket.fd)
+            if t.socket.queue.length() > 0 then
+                writing.add(t.socket.fd)
+    return anyOf([readable(reading), writable(writing), this.watch.timer])
 
 { Moves the requests along, without waiting. The result is the ones that finished, or
   couldn't start. }
-export unsafe function poll(net: ref Transfers): List[Response]
-    var done := net.failed
-    net.failed := []
-    if length(net.transfers) = 0 then
+export unsafe function poll(this: ref Transfers): List[Response]
+    var done := this.failed
+    this.failed := []
+    if this.transfers.length() = 0 then
         return done
     var running: CInt := 0
-    let fds := for fd, _ in net.watch.sockets do fd
+    let fds := for fd, _ in this.watch.sockets do fd
     for fd in fds do
-        _ := curlMultiSocketAction(net.multi, CInt(fd), mask: 0, running: addr(var running))
-    _ := curlMultiSocketAction(net.multi, SocketTimeout, mask: 0, running: addr(var running))
+        _ := curlMultiSocketAction(this.multi, CInt(fd), mask: 0, running: addr(var running))
+    _ := curlMultiSocketAction(this.multi, SocketTimeout, mask: 0, running: addr(var running))
     while true do
         var left: CInt := 0
-        let m := curlMultiInfoRead(net.multi, addr(var left))
+        let m := curlMultiInfoRead(this.multi, addr(var left))
         if isNull(m) then
             break
         let msg := deref(m)
         if msg.msg <> 1 then
             continue
         let key := cast[Integer](msg.handle)
-        let o := get(net.transfers, key)
+        let o := this.transfers.get(key)
         if o is None then
             continue
         let t := o.value()
@@ -1270,29 +1270,29 @@ export unsafe function poll(net: ref Transfers): List[Response]
             t.socket.open := true
             t.socket.fd := Integer(fd)
             continue
-        add(var done, finished(t.handle, t.id, code: code, body: t.body))
-        discard(net.multi, t)
-        remove(var net.transfers, key)
+        done.add(finished(t.handle, t.id, code: code, body: t.body))
+        discard(this.multi, t)
+        this.transfers.remove(key)
     var ended: List[Integer] := []
-    for key, t in net.transfers do
+    for key, t in this.transfers do
         if t.socket.open then
             if exchange(t.handle, t.socket) is Some(code) then
-                add(var done, finished(t.handle, t.id, code: code, body: t.body))
-                if length(t.socket.inbox) > 0 then
-                    net.leftover[t.id] := t.socket.inbox
-                add(var ended, key)
+                done.add(finished(t.handle, t.id, code: code, body: t.body))
+                if t.socket.inbox.length() > 0 then
+                    this.leftover[t.id] := t.socket.inbox
+                ended.add(key)
     for key in ended do
-        discard(net.multi, net.transfers[key])
-        remove(var net.transfers, key)
+        discard(this.multi, this.transfers[key])
+        this.transfers.remove(key)
     return done
 
 { Sends what the WebSocket `w` on handle `h` has queued and receives what came, as
   far as its socket lets it without waiting. `Some` of curl's code once it has ended:
   0 when the other side closed it. }
 unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
-    while length(w.queue) > 0 do
+    while w.queue.length() > 0 do
         let m := w.queue[0]
-        let n := length(m.data) - w.sent
+        let n := m.data.length() - w.sent
         let out := cast[Ptr[Byte]](malloc(CSize(n + 1)))
         for i := 0 to n - 1 do
             deref(out + i) := m.data[w.sent + i]
@@ -1311,8 +1311,8 @@ unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
         if code <> 0 then
             return Some(code)
         w.sent := w.sent + Integer(sent)
-        if w.sent >= length(m.data) then
-            remove(var w.queue, index: 0)
+        if w.sent >= m.data.length() then
+            w.queue.remove(index: 0)
             w.sent := 0
     let size := 65536
     let buf := cast[Ptr[Byte]](malloc(CSize(size)))
@@ -1333,12 +1333,12 @@ unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
             ended := Some(code)
             break
         let frame := deref(cast[Ptr[WsFrame]](meta))
-        if length(w.partial) = 0 then
+        if w.partial.length() = 0 then
             w.partialFlags := Integer(frame.flags) and not WsCont
         for i := 0 to Integer(got) - 1 do
-            add(var w.partial, deref(buf + i))
+            w.partial.add(deref(buf + i))
         if frame.bytesLeft = 0 and (Integer(frame.flags) and WsCont) = 0 then
-            add(var w.inbox, WsMessage(data: w.partial, flags: w.partialFlags))
+            w.inbox.add(WsMessage(data: w.partial, flags: w.partialFlags))
             w.partial := []
             if (w.partialFlags and WsClose) <> 0 then
                 ended := Some(0)
@@ -1351,42 +1351,42 @@ unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
   It goes once the connection is made and its socket takes it, as `poll` moves it
   along. An error if there is no such WebSocket. }
 export function wsSend(
-    net: ref Transfers,
+    this: ref Transfers,
     id: Integer,
     data: List[Byte],
     flags: Integer := WsBinary,
 ): Result[Done, String]
-    if keyOf(net, id) is Some(key) then
-        let w := net.transfers[key].socket
+    if this.keyOf(id) is Some(key) then
+        let w := this.transfers[key].socket
         if not w.isWebSocket then
             return Err("request {id} isn't a WebSocket")
-        add(var w.queue, WsMessage(data: data, flags: flags))
+        w.queue.add(WsMessage(data: data, flags: flags))
         return Ok(Done)
     return Err(noRequest(id))
 
 { The same with a text message, sent as its UTF-8 bytes. }
-export function wsSend(net: ref Transfers, id: Integer, text: String): Result[Done, String]
-    return wsSend(net, id, toBytes(text), flags: WsText)
+export function wsSend(this: ref Transfers, id: Integer, text: String): Result[Done, String]
+    return this.wsSend(id, text.toBytes(), flags: WsText)
 
 { The messages that came on the WebSocket `id` since the last `wsReceive`, each whole:
   curl puts a message's fragments together, and answers a ping itself (it still comes
   here). After the WebSocket has ended, and `poll` gave its response, those that came
   before it did. }
-export function wsReceive(net: ref Transfers, id: Integer): List[WsMessage]
-    if keyOf(net, id) is Some(key) then
-        let w := net.transfers[key].socket
+export function wsReceive(this: ref Transfers, id: Integer): List[WsMessage]
+    if this.keyOf(id) is Some(key) then
+        let w := this.transfers[key].socket
         let messages := w.inbox
         w.inbox := []
         return messages
-    if get(net.leftover, id) is Some(messages) then
-        remove(var net.leftover, id)
+    if this.leftover.get(id) is Some(messages) then
+        this.leftover.remove(id)
         return messages
     return []
 
 { The response of the transfer on handle `h`, which ended with `code`. }
 unsafe function finished(h: Pointer, id: Integer, code: Integer, body: ref Body): Response
     if body.file is Some(f) then
-        let closed := close(f)
+        let closed := f.close()
         body.file := None
         if code = 0 and closed is Err(_) then
             code := WriteError
@@ -1398,7 +1398,7 @@ unsafe function finished(h: Pointer, id: Integer, code: Integer, body: ref Body)
         headers: body.headers,
         body: body.bytes,
         effectiveUrl: string(h, InfoEffectiveUrl),
-        scheme: toLowerCase(string(h, InfoScheme)),
+        scheme: string(h, InfoScheme).toLowerCase(),
         httpVersion: versionOf(long(h, InfoHttpVersion)),
         contentType: string(h, InfoContentType),
         contentLengthDownload: large(h, InfoContentLengthDownload),
@@ -1451,7 +1451,7 @@ unsafe function strings(list: Pointer): List[String]
     var all: List[String] := []
     while not isNull(list) do
         let node := deref(cast[Ptr[Slist]](list))
-        add(var all, ofCString(cast[CString](node.data)))
+        all.add(ofCString(cast[CString](node.data)))
         list := node.next
     return all
 
@@ -1464,7 +1464,7 @@ unsafe function certificates(h: Pointer): List[List[String]]
         return chain
     let info := deref(cast[Ptr[CertInfo]](p))
     for i := 0 to Integer(info.count) - 1 do
-        add(var chain, strings(deref(cast[Ptr[Pointer]](info.certinfo) + i)))
+        chain.add(strings(deref(cast[Ptr[Pointer]](info.certinfo) + i)))
     return chain
 
 { Sends the request `r` and waits for its response (`curl_easy_perform`), for a
@@ -1476,7 +1476,7 @@ export unsafe function fetch(r: Request): Response
             code: BadFunctionArgument,
             error: "a fetch has no feed: uploadPieces needs send",
         )
-    if isWebSocket(r.url) then
+    if r.url.isWebSocket() then
         return Response(
             code: BadFunctionArgument,
             error: "a fetch ends with its response: a WebSocket needs send",
@@ -1502,19 +1502,19 @@ export unsafe function fetch(r: Request): Response
     if why <> "" then
         response.error := why
     curlEasyCleanup(h)
-    release(held)
+    held.release()
     return response
 
-{ The cookies the requests of `net` keep, as libcurl's lines in the Netscape cookie
-  file's format (`CURLINFO_COOKIELIST`); none unless `net` was made with `cookies`. }
-export unsafe function cookieList(net: ref Transfers): List[String]
-    if not net.cookies then
+{ The cookies the requests of `this` keep, as libcurl's lines in the Netscape cookie
+  file's format (`CURLINFO_COOKIELIST`); none unless `this` was made with `cookies`. }
+export unsafe function cookieList(this: ref Transfers): List[String]
+    if not this.cookies then
         return []
     let h := curlEasyInit()
     if isNull(h) then
         return []
-    _ := curlEasySetopt(h, OptShare, net.share)
-    _ := curlEasySetopt(h, OptCookieFile, toCString(""))
+    _ := curlEasySetopt(h, OptShare, this.share)
+    _ := curlEasySetopt(h, OptCookieFile, "".toCString())
     var list := cast[Pointer](0)
     _ := curlEasyGetinfo(h, InfoCookieList, addr(var list))
     let all := strings(list)
@@ -1522,19 +1522,19 @@ export unsafe function cookieList(net: ref Transfers): List[String]
     curlEasyCleanup(h)
     return all
 
-{ Changes the cookies of `net` as `CURLOPT_COOKIELIST` does: a `Set-Cookie:` line or a
+{ Changes the cookies of `this` as `CURLOPT_COOKIELIST` does: a `Set-Cookie:` line or a
   Netscape cookie file's line adds one, "ALL" forgets them all, "SESS" those that end
-  with the session, "RELOAD" reads the request's `cookieFile`s again. An error if `net`
+  with the session, "RELOAD" reads the request's `cookieFile`s again. An error if `this`
   keeps no cookies, or curl's if it doesn't take the line. }
-export unsafe function setCookieList(net: ref Transfers, line: String): Result[Done, String]
-    if not net.cookies then
+export unsafe function setCookieList(this: ref Transfers, line: String): Result[Done, String]
+    if not this.cookies then
         return Err("the transfers keep no cookies")
     let h := curlEasyInit()
     if isNull(h) then
         return Err("curl can't make a handle")
-    _ := curlEasySetopt(h, OptShare, net.share)
-    _ := curlEasySetopt(h, OptCookieFile, toCString(""))
-    let code := curlEasySetopt(h, OptCookieList, toCString(line))
+    _ := curlEasySetopt(h, OptShare, this.share)
+    _ := curlEasySetopt(h, OptCookieFile, "".toCString())
+    let code := curlEasySetopt(h, OptCookieList, line.toCString())
     curlEasyCleanup(h)
     if Integer(code) <> 0 then
         return Err(message(Integer(code)))
@@ -1561,123 +1561,123 @@ unsafe function texts(array: Pointer): List[String]
     let p := cast[Ptr[CString]](array)
     var i := 0
     while not isNull(cast[Pointer](deref(p + i))) do
-        add(var all, ofCString(deref(p + i)))
+        all.add(ofCString(deref(p + i)))
         i := i + 1
     return all
 
 { The body as text. Invalid UTF-8 is replaced with U+FFFD. }
-export unsafe function text(r: Response): String
-    return ofBytes(r.body)
+export unsafe function text(this: Response): String
+    return ofBytes(this.body)
 
 { Writes the body to a file: the number of bytes written, or why it couldn't. }
-export unsafe function saveTo(r: Response, path: Path): Result[Integer, String]
+export unsafe function saveTo(this: Response, path: Path): Result[Integer, String]
     let f := try create(path)
-    let written := writeBytes(f, r.body)
-    let closed := close(f)
+    let written := f.writeBytes(this.body)
+    let closed := f.close()
     let n := try written
     _ := try closed
     return Ok(n)
 
-{ Runs the requests of `net` to their ends, waiting on its source, for at most ten
+{ Runs the requests of `this` to their ends, waiting on its source, for at most ten
   seconds. }
-function finish(net: ref Transfers): List[Response]
-    var all := poll(net)
+function finish(this: ref Transfers): List[Response]
+    var all := this.poll()
     let limit := after(10000)
-    while activeCount(net) > 0 and wait([source(net), limit]) <> [1] do
-        for r in poll(net) do
-            add(var all, r)
+    while this.activeCount() > 0 and wait([this.source(), limit]) <> [1] do
+        for r in this.poll() do
+            all.add(r)
     return all
 
 { Whether `request` is a whole HTTP request: its head, and the body its head announces
   (`Content-Length`, or chunks up to the last). }
 unsafe function complete(request: String): Boolean
-    let found := find(request, part: "\r\n\r\n")
+    let found := request.find(part: "\r\n\r\n")
     if found is None then
         return false
     let headEnd := found.value()
-    let head := toLowerCase(slice(request, 0, stop: headEnd))
-    if find(head, part: "transfer-encoding: chunked") is Some(_) then
-        return endsWith(request, suffix: "\r\n0\r\n\r\n")
-    for line in split(head, separator: "\r\n") do
-        if startsWith(line, prefix: "content-length:") then
-            let n := parseInteger(trim(slice(line, 15, stop: byteLength(line)))).getOr(0)
-            return byteLength(request) - headEnd - 4 >= n
+    let head := request.slice(0, stop: headEnd).toLowerCase()
+    if head.find(part: "transfer-encoding: chunked") is Some(_) then
+        return request.endsWith(suffix: "\r\n0\r\n\r\n")
+    for line in head.split(separator: "\r\n") do
+        if line.startsWith(prefix: "content-length:") then
+            let n := parseInteger(line.slice(15, stop: line.byteLength()).trim()).getOr(0)
+            return request.byteLength() - headEnd - 4 >= n
     return true
 
-{ Serves HTTP requests on `l` while `net` runs them, all in one wait, as a program with
+{ Serves HTTP requests on `l` while `this` runs them, all in one wait, as a program with
   a window and downloads does: the first connection gets `replies[0]`, the next
   `replies[1]`, and so on, each closed after its reply. An `Expect: 100-continue` gets
   its `100 Continue`. The responses, and the requests as they came. }
 unsafe function serve(
-    net: ref Transfers,
+    this: ref Transfers,
     l: ref Listener,
     replies: List[String],
 ): Pair[List[Response], List[String]]
-    var all := poll(net)
+    var all := this.poll()
     let limit := after(10000)
     var conns: List[ref Connection] := []
     var requests: List[String] := []
     var continued := false
     var answered := 0
-    while activeCount(net) > 0 do
-        let current := length(requests) - 1
-        var sources := [source(net), limit, readable([fd(l)])]
-        let reading := current >= 0 and current = answered and current < length(replies)
+    while this.activeCount() > 0 do
+        let current := requests.length() - 1
+        var sources := [this.source(), limit, readable([fd(l)])]
+        let reading := current >= 0 and current = answered and current < replies.length()
         if reading then
-            add(var sources, readable([fd(conns[current])]))
+            sources.add(readable([fd(conns[current])]))
         let ready := wait(sources)
         if 1 in ready then
             break
         if 2 in ready then
-            add(var conns, accept(l).value())
-            add(var requests, "")
+            conns.add(l.accept().value())
+            requests.add("")
             continued := false
         if 3 in ready and reading then
-            requests[current] := "{requests[current]}{readText(conns[current], timeout: Some(0)).getOr("")}"
+            requests[current] := "{requests[current]}{conns[current].readText(timeout: Some(0)).getOr("")}"
             let r := requests[current]
             if complete(r) then
-                _ := write(conns[current], text: replies[current]).value()
-                _ := close(conns[current])
+                _ := conns[current].write(text: replies[current]).value()
+                _ := conns[current].close()
                 answered := answered + 1
-            else if not continued and find(toLowerCase(r), part: "expect: 100-continue") is Some(_) and find(r, part: "\r\n\r\n") is Some(_) then
-                _ := write(conns[current], text: "HTTP/1.1 100 Continue\r\n\r\n").value()
+            else if not continued and r.toLowerCase().find(part: "expect: 100-continue") is Some(_) and r.find(part: "\r\n\r\n") is Some(_) then
+                _ := conns[current].write(text: "HTTP/1.1 100 Continue\r\n\r\n").value()
                 continued := true
         if 0 in ready then
-            for r in poll(net) do
-                add(var all, r)
+            for r in this.poll() do
+                all.add(r)
     return Pair(first: all, second: requests)
 
 { A reply of status 200 with a body of `size` bytes, each 'x'. }
 function reply(size: Integer, extraHeaders: String := ""): String
-    return "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n{extraHeaders}Connection: close\r\n\r\n{repeated("x", count: size)}"
+    return "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n{extraHeaders}Connection: close\r\n\r\n{"x".repeated(count: size)}"
 
 { Serves one request with `reply(size, extraHeaders)`: the responses, and the request. }
 unsafe function serveOne(
-    net: ref Transfers,
+    this: ref Transfers,
     l: ref Listener,
     size: Integer,
     extraHeaders: String := "",
 ): Pair[List[Response], String]
-    let got := serve(net, l, [reply(size, extraHeaders: extraHeaders)])
-    return Pair(first: got.first, second: if length(got.second) > 0 then got.second[0] else "")
+    let got := this.serve(l, [reply(size, extraHeaders: extraHeaders)])
+    return Pair(first: got.first, second: if got.second.length() > 0 then got.second[0] else "")
 
-{ The connection `net` makes to `l`, moving its requests along until it comes. }
-unsafe function connection(net: ref Transfers, l: ref Listener): ref Connection
+{ The connection `this` makes to `l`, moving its requests along until it comes. }
+unsafe function connection(this: ref Transfers, l: ref Listener): ref Connection
     let limit := after(10000)
     while true do
-        let ready := wait([source(net), readable([fd(l)]), limit])
+        let ready := wait([this.source(), readable([fd(l)]), limit])
         assert not (2 in ready), "no connection came"
         if 1 in ready then
-            return accept(l).value()
-        assert length(poll(net)) = 0
+            return l.accept().value()
+        assert this.poll().length() = 0
 
-{ The URL of `path` on the listener `l`. }
-function urlOf(l: ref Listener, path: String): String
-    return "http://127.0.0.1:{localPort(l)}{path}"
+{ The URL of `path` on the listener `this`. }
+function urlOf(this: ref Listener, path: String): String
+    return "http://127.0.0.1:{this.localPort()}{path}"
 
 { The number libcurl has for its option `CURLOPT_<name>`. }
 unsafe function optionId(name: String): Option[Integer]
-    let found := curlEasyOptionByName(toCString(name))
+    let found := curlEasyOptionByName(name.toCString())
     if isNull(cast[Pointer](found)) then
         return None
     return Some(Integer(deref(found).id))
@@ -1773,71 +1773,71 @@ test "every option's number is libcurl's"
 
 test "what the installed libcurl has"
     let f := features()
-    assert startsWith(f.version, prefix: "7.") or startsWith(f.version, prefix: "8.")
+    assert f.version.startsWith(prefix: "7.") or f.version.startsWith(prefix: "8.")
     assert "http" in f.protocols and "file" in f.protocols
-    assert length(f.features) > 0
+    assert f.features.length() > 0
 
 test "a file:// URL gives the file's bytes"
     let dir := tempDirectory().value()
-    let path := resolve(dir, "body.txt")
+    let path := dir.resolve("body.txt")
     let f := create(path).value()
-    _ := writeAll(f, text: "héllo\n").value()
-    _ := close(f)
+    _ := f.writeAll(text: "héllo\n").value()
+    _ := f.close()
     let net := startTransfers("pst-test")
-    let id := get(net, "file://{path}")
-    assert activeCount(net) = 1
-    let done := finish(net)
-    assert length(done) = 1 and activeCount(net) = 0
+    let id := net.get("file://{path}")
+    assert net.activeCount() = 1
+    let done := net.finish()
+    assert done.length() = 1 and net.activeCount() = 0
     let r := done[0]
     assert r.id = id and r.code = 0 and r.error = "" and r.status = 0
-    assert text(r) = "héllo\n" and length(r.body) = 7 and r.scheme = "file"
-    assert saveTo(r, resolve(dir, "copy.txt")) = Ok(7) and saveTo(r, resolve(dir, "none/copy.txt")) is Err(_)
-    _ := removeFile(resolve(dir, "copy.txt"))
-    _ := removeFile(path)
-    _ := removeDirectory(dir)
+    assert r.text() = "héllo\n" and r.body.length() = 7 and r.scheme = "file"
+    assert r.saveTo(dir.resolve("copy.txt")) = Ok(7) and r.saveTo(dir.resolve("none/copy.txt")) is Err(_)
+    _ := dir.resolve("copy.txt").removeFile()
+    _ := path.removeFile()
+    _ := dir.removeDirectory()
 
 test "a request that fails says why"
     let net := startTransfers("pst-test")
-    let missing := get(net, "file:///nonexistent-directory/nothing")
-    let odd := get(net, "nosuchscheme://example")
-    let done := finish(net)
-    assert length(done) = 2
+    let missing := net.get("file:///nonexistent-directory/nothing")
+    let odd := net.get("nosuchscheme://example")
+    let done := net.finish()
+    assert done.length() = 2
     for r in done do
         assert r.id = missing or r.id = odd
-        assert r.code <> 0 and r.error <> "" and r.status = 0 and text(r) = ""
+        assert r.code <> 0 and r.error <> "" and r.status = 0 and r.text() = ""
 
 test "a cancelled request gives no response"
     let net := startTransfers("pst-test")
-    let id := get(net, "file:///dev/zero")
-    assert cancel(net, id) is Ok(_) and cancel(net, id) = Err("no request {id} is running") and activeCount(net) = 0
-    assert length(finish(net)) = 0
+    let id := net.get("file:///dev/zero")
+    assert net.cancel(id) is Ok(_) and net.cancel(id) = Err("no request {id} is running") and net.activeCount() = 0
+    assert net.finish().length() = 0
 
 test "a net with requests still running can be dropped"
     let net := startTransfers("pst-test")
-    _ := get(net, "file:///dev/zero")
-    assert activeCount(net) = 1
+    _ := net.get("file:///dev/zero")
+    assert net.activeCount() = 1
 
 test "a body larger than the limit ends the request"
     let net := startTransfers("pst-test", maxBytes: 100000)
-    let id := get(net, "file:///dev/zero")
-    let done := finish(net)
-    assert length(done) = 1 and done[0].id = id
-    assert done[0].code = 63 and length(done[0].body) <= 200000
+    let id := net.get("file:///dev/zero")
+    let done := net.finish()
+    assert done.length() = 1 and done[0].id = id
+    assert done[0].code = 63 and done[0].body.length() <= 200000
 
 test "an HTTP download over loopback, waited for with the program's other sources"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
-    let id := get(net, urlOf(l, "/x"))
-    let got := serveOne(net, l, size: 300_000, extraHeaders: "Content-Type: text/plain\r\n")
-    let lines := split(got.second, separator: "\r\n")
+    let id := net.get(l.urlOf("/x"))
+    let got := net.serveOne(l, size: 300_000, extraHeaders: "Content-Type: text/plain\r\n")
+    let lines := got.second.split(separator: "\r\n")
     assert lines[0] = "GET /x HTTP/1.1" and "User-Agent: pst-test" in lines
-    assert length(got.first) = 1 and activeCount(net) = 0
+    assert got.first.length() = 1 and net.activeCount() = 0
     let r := got.first[0]
-    assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 300_000
+    assert r.id = id and r.code = 0 and r.status = 200 and r.body.length() = 300_000
     assert r.body[0] = Byte(Integer('x')) and r.body[299_999] = Byte(Integer('x'))
-    assert r.effectiveUrl = urlOf(l, "/x") and r.scheme = "http" and r.httpVersion = HttpVersion.Http11
+    assert r.effectiveUrl = l.urlOf("/x") and r.scheme = "http" and r.httpVersion = HttpVersion.Http11
     assert r.contentType = "text/plain" and r.contentLengthDownload = 300_000
-    assert r.primaryIp = "127.0.0.1" and r.primaryPort = localPort(l) and r.localIp = "127.0.0.1"
+    assert r.primaryIp = "127.0.0.1" and r.primaryPort = l.localPort() and r.localIp = "127.0.0.1"
     assert r.sizeDownload = 300_000 and r.sizeUpload = 0 and r.redirectCount = 0 and r.numConnects = 1
     assert r.totalTime >= r.startTransferTime and r.startTransferTime >= r.connectTime and r.totalTime > 0
     assert r.headerSize > 0 and r.requestSize > 0 and r.retryAfter = 0
@@ -1845,19 +1845,18 @@ test "an HTTP download over loopback, waited for with the program's other source
 test "the response's headers, in order, found by name in any case"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
-    _ := get(net, urlOf(l, "/h"))
-    let got := serveOne(
-        net,
+    _ := net.get(l.urlOf("/h"))
+    let got := net.serveOne(
         l,
         size: 1,
         extraHeaders: "Retry-After: 120\r\nSet-Cookie: a=1\r\nSet-Cookie:  b=2 \r\n",
     )
     let r := got.first[0]
-    assert r.status = 200 and length(r.headers) = 5 and r.retryAfter = 120
+    assert r.status = 200 and r.headers.length() = 5 and r.retryAfter = 120
     assert r.headers[0].name = "Content-Length" and r.headers[0].value = "1"
     assert r.headers[3].name = "Set-Cookie" and r.headers[3].value = "b=2"
-    assert header(r, "retry-after") = Some("120") and header(r, "SET-COOKIE") = Some("a=1")
-    assert header(r, "ETag") is None
+    assert r.header("retry-after") = Some("120") and r.header("SET-COOKIE") = Some("a=1")
+    assert r.header("ETag") is None
 
 test "a status line starts the headers anew, and a folded line continues a value"
     var headers: List[Header] := []
@@ -1872,45 +1871,45 @@ test "a status line starts the headers anew, and a folded line continues a value
         "no colon\r\n",
         "\r\n",
     ] do
-        addHeaderLine(var headers, line: line)
-    assert length(headers) = 1 and headers[0].name = "X-A" and headers[0].value = "one two three"
+        headers.addHeaderLine(line: line)
+    assert headers.length() = 1 and headers[0].name = "X-A" and headers[0].value = "one two three"
 
 test "a PUT with headers and a body, and a POST with an empty one"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
-    let id := send(net, Request(
+    let id := net.send(Request(
         method: "PUT",
-        url: urlOf(l, "/c"),
+        url: l.urlOf("/c"),
         httpHeader: ["Content-Type: text/xml", "Authorization: Bearer t"],
-        postFields: toBytes("<osm/>"),
+        postFields: "<osm/>".toBytes(),
         userAgent: "other",
     ))
-    let got := serveOne(net, l, size: 2)
-    let lines := split(got.second, separator: "\r\n")
+    let got := net.serveOne(l, size: 2)
+    let lines := got.second.split(separator: "\r\n")
     assert lines[0] = "PUT /c HTTP/1.1" and "User-Agent: other" in lines
     assert "Content-Type: text/xml" in lines and "Authorization: Bearer t" in lines and "Content-Length: 6" in lines
-    assert endsWith(got.second, suffix: "\r\n\r\n<osm/>")
+    assert got.second.endsWith(suffix: "\r\n\r\n<osm/>")
     assert got.first[0].id = id and got.first[0].status = 200 and got.first[0].sizeUpload = 6
-    let empty := send(net, Request(method: "POST", url: urlOf(l, "/e")))
-    let posted := serveOne(net, l, size: 0)
-    let postedLines := split(posted.second, separator: "\r\n")
+    let empty := net.send(Request(method: "POST", url: l.urlOf("/e")))
+    let posted := net.serveOne(l, size: 0)
+    let postedLines := posted.second.split(separator: "\r\n")
     assert postedLines[0] = "POST /e HTTP/1.1" and "Content-Length: 0" in postedLines
     assert posted.first[0].id = empty
 
 test "HEAD, a range, a user's name, and cookies sent as given"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
-    _ := send(net, Request(
+    _ := net.send(Request(
         method: "HEAD",
-        url: urlOf(l, "/r"),
+        url: l.urlOf("/r"),
         range: "0-9",
         userName: "ann",
         password: "secret",
         cookie: "a=1; b=2",
         referer: "http://example.org/",
     ))
-    let got := serveOne(net, l, size: 0)
-    let lines := split(got.second, separator: "\r\n")
+    let got := net.serveOne(l, size: 0)
+    let lines := got.second.split(separator: "\r\n")
     assert lines[0] = "HEAD /r HTTP/1.1" and "Range: bytes=0-9" in lines
     assert "Authorization: Basic YW5uOnNlY3JldA==" in lines and "Cookie: a=1; b=2" in lines
     assert "Referer: http://example.org/" in lines
@@ -1920,132 +1919,130 @@ test "a redirect, followed or not"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
     let moved := "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    _ := send(net, Request(url: urlOf(l, "/a"), followLocation: true))
-    let followed := serve(net, l, [moved, reply(3)])
-    assert length(followed.second) = 2 and startsWith(followed.second[1], prefix: "GET /b HTTP/1.1")
+    _ := net.send(Request(url: l.urlOf("/a"), followLocation: true))
+    let followed := net.serve(l, [moved, reply(3)])
+    assert followed.second.length() = 2 and followed.second[1].startsWith(prefix: "GET /b HTTP/1.1")
     let r := followed.first[0]
-    assert r.status = 200 and r.redirectCount = 1 and r.effectiveUrl = urlOf(l, "/b")
-    assert text(r) = "xxx" and r.redirectUrl = "" and r.numConnects = 2
-    _ := send(net, Request(url: urlOf(l, "/a")))
-    let stayed := serve(net, l, [moved])
+    assert r.status = 200 and r.redirectCount = 1 and r.effectiveUrl = l.urlOf("/b")
+    assert r.text() = "xxx" and r.redirectUrl = "" and r.numConnects = 2
+    _ := net.send(Request(url: l.urlOf("/a")))
+    let stayed := net.serve(l, [moved])
     let s := stayed.first[0]
-    assert s.status = 302 and s.redirectCount = 0 and s.redirectUrl = urlOf(l, "/b")
-    _ := send(net, Request(url: urlOf(l, "/a"), followLocation: true, maxRedirs: Some(0)))
-    let limited := serve(net, l, [moved])
+    assert s.status = 302 and s.redirectCount = 0 and s.redirectUrl = l.urlOf("/b")
+    _ := net.send(Request(url: l.urlOf("/a"), followLocation: true, maxRedirs: Some(0)))
+    let limited := net.serve(l, [moved])
     assert limited.first[0].code = 47
 
 test "a body from a file and to a file"
     let dir := tempDirectory().value()
-    let f := create(resolve(dir, "up")).value()
-    _ := writeAll(f, text: "uploaded").value()
-    _ := close(f)
+    let f := create(dir.resolve("up")).value()
+    _ := f.writeAll(text: "uploaded").value()
+    _ := f.close()
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test", maxBytes: 10)
-    let id := send(net, Request(
+    let id := net.send(Request(
         method: "PUT",
-        url: urlOf(l, "/f"),
-        uploadFile: Some(resolve(dir, "up")),
-        outputFile: Some(resolve(dir, "down")),
+        url: l.urlOf("/f"),
+        uploadFile: Some(dir.resolve("up")),
+        outputFile: Some(dir.resolve("down")),
     ))
-    let got := serveOne(net, l, size: 1000)
-    let lines := split(got.second, separator: "\r\n")
-    assert lines[0] = "PUT /f HTTP/1.1" and "Content-Length: 8" in lines and endsWith(got.second, suffix: "\r\n\r\nuploaded")
-    assert find(got.second, part: "Content-Type") is None
+    let got := net.serveOne(l, size: 1000)
+    let lines := got.second.split(separator: "\r\n")
+    assert lines[0] = "PUT /f HTTP/1.1" and "Content-Length: 8" in lines and got.second.endsWith(suffix: "\r\n\r\nuploaded")
+    assert got.second.find(part: "Content-Type") is None
     let r := got.first[0]
-    assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 0 and r.sizeDownload = 1000
-    assert fileInfo(resolve(dir, "down")).value().size = 1000
-    let missing := send(net, Request(method: "PUT", url: urlOf(l, "/f"), uploadFile: Some(resolve(dir, "none"))))
-    let unwritable := send(net, Request(url: urlOf(l, "/f"), outputFile: Some(resolve(dir, "none/down"))))
-    let failed := poll(net)
-    assert length(failed) = 2 and failed[0].id = missing and failed[0].code = 26
+    assert r.id = id and r.code = 0 and r.status = 200 and r.body.length() = 0 and r.sizeDownload = 1000
+    assert dir.resolve("down").fileInfo().value().size = 1000
+    let missing := net.send(Request(method: "PUT", url: l.urlOf("/f"), uploadFile: Some(dir.resolve("none"))))
+    let unwritable := net.send(Request(url: l.urlOf("/f"), outputFile: Some(dir.resolve("none/down"))))
+    let failed := net.poll()
+    assert failed.length() = 2 and failed[0].id = missing and failed[0].code = 26
     assert failed[0].error = "{dir}/none: No such file or directory"
     assert failed[1].id = unwritable and failed[1].code = 23 and failed[1].error = "{dir}/none/down: No such file or directory"
-    _ := removeFile(resolve(dir, "up"))
-    _ := removeFile(resolve(dir, "down"))
-    _ := removeDirectory(dir)
+    _ := dir.resolve("up").removeFile()
+    _ := dir.resolve("down").removeFile()
+    _ := dir.removeDirectory()
 
 test "a body sent in pieces as the program has them"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
-    let id := send(net, Request(method: "POST", url: urlOf(l, "/p"), uploadPieces: true))
-    let c := connection(net, l)
+    let id := net.send(Request(method: "POST", url: l.urlOf("/p"), uploadPieces: true))
+    let c := net.connection(l)
     var request := ""
     var fed := 0
     let limit := after(10000)
     while not complete(request) do
-        let ready := wait([source(net), readable([fd(c)]), limit])
+        let ready := wait([net.source(), readable([fd(c)]), limit])
         assert not (2 in ready)
         if 1 in ready then
-            request := "{request}{readText(c, timeout: Some(0)).getOr("")}"
-            if find(request, part: "\r\n\r\n") is Some(_) and fed = 0 then
-                if find(toLowerCase(request), part: "expect: 100-continue") is Some(_) then
-                    _ := write(c, text: "HTTP/1.1 100 Continue\r\n\r\n").value()
-                assert feed(net, id, toBytes("abc")) is Ok(_)
+            request := "{request}{c.readText(timeout: Some(0)).getOr("")}"
+            if request.find(part: "\r\n\r\n") is Some(_) and fed = 0 then
+                if request.toLowerCase().find(part: "expect: 100-continue") is Some(_) then
+                    _ := c.write(text: "HTTP/1.1 100 Continue\r\n\r\n").value()
+                assert net.feed(id, "abc".toBytes()) is Ok(_)
                 fed := 1
-            else if fed = 1 and endsWith(request, suffix: "abc\r\n") then
+            else if fed = 1 and request.endsWith(suffix: "abc\r\n") then
                 { What went, with the chunk's framing: "3\r\nabc\r\n". }
-                assert progress(net, id).value().sizeUpload = 8
-                assert feed(net, id, toBytes("de"), last: true) is Ok(_)
+                assert net.progress(id).value().sizeUpload = 8
+                assert net.feed(id, "de".toBytes(), last: true) is Ok(_)
                 fed := 2
         if 0 in ready then
-            assert length(poll(net)) = 0
-    assert feed(net, id, toBytes("f")) is Err(_)
-    assert find(toLowerCase(request), part: "transfer-encoding: chunked") is Some(_)
-    assert endsWith(request, suffix: "\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")
-    _ := write(c, text: reply(0)).value()
-    _ := close(c)
-    let done := finish(net)
-    assert length(done) = 1 and done[0].id = id and done[0].status = 200 and done[0].sizeUpload = 20
+            assert net.poll().length() = 0
+    assert net.feed(id, "f".toBytes()) is Err(_)
+    assert request.toLowerCase().find(part: "transfer-encoding: chunked") is Some(_)
+    assert request.endsWith(suffix: "\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")
+    _ := c.write(text: reply(0)).value()
+    _ := c.close()
+    let done := net.finish()
+    assert done.length() = 1 and done[0].id = id and done[0].status = 200 and done[0].sizeUpload = 20
 
 test "a body taken in pieces as it comes"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
-    let id := send(net, Request(url: urlOf(l, "/t"), outputPieces: true))
-    let c := connection(net, l)
+    let id := net.send(Request(url: l.urlOf("/t"), outputPieces: true))
+    let c := net.connection(l)
     var request := ""
     while not complete(request) do
-        let ready := wait([source(net), readable([fd(c)])])
+        let ready := wait([net.source(), readable([fd(c)])])
         if 1 in ready then
-            request := "{request}{readText(c, timeout: Some(0)).getOr("")}"
+            request := "{request}{c.readText(timeout: Some(0)).getOr("")}"
         if 0 in ready then
-            assert length(poll(net)) = 0
-    _ := write(
-        c,
+            assert net.poll().length() = 0
+    _ := c.write(
         text: "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc",
     ).value()
     var taken := memoryStream()
     let limit := after(10000)
-    while length(bytes(taken)) < 3 do
-        assert wait([source(net), limit]) = [0]
-        assert length(poll(net)) = 0
-        _ := take(net, id, into: var taken).value()
-    assert bytes(taken) = toBytes("abc") and progress(net, id).value().contentLengthDownload = 6
-    assert pause(net, id, paused: true) is Ok(_) and pause(net, id, paused: false) is Ok(_)
-    _ := write(c, text: "def").value()
-    _ := close(c)
-    let done := finish(net)
-    assert length(done) = 1 and text(done[0]) = "def" and take(net, id) = []
-    assert write(var taken, done[0].body) is Ok(_) and bytes(taken) = toBytes("abcdef")
-    assert pause(net, id, paused: true) is Err(_) and progress(net, id) is None
+    while taken.bytes().length() < 3 do
+        assert wait([net.source(), limit]) = [0]
+        assert net.poll().length() = 0
+        _ := net.take(id, into: var taken).value()
+    assert taken.bytes() = "abc".toBytes() and net.progress(id).value().contentLengthDownload = 6
+    assert net.pause(id, paused: true) is Ok(_) and net.pause(id, paused: false) is Ok(_)
+    _ := c.write(text: "def").value()
+    _ := c.close()
+    let done := net.finish()
+    assert done.length() = 1 and done[0].text() = "def" and net.take(id) = []
+    assert taken.write(done[0].body) is Ok(_) and taken.bytes() = "abcdef".toBytes()
+    assert net.pause(id, paused: true) is Err(_) and net.progress(id) is None
 
 test "a multipart form"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
-    _ := send(net, Request(
+    _ := net.send(Request(
         method: "POST",
-        url: urlOf(l, "/m"),
+        url: l.urlOf("/m"),
         mimePost: [
-            MimePart(name: "title", data: toBytes("Hi")),
-            MimePart(name: "file", data: toBytes("<a/>"), fileName: "a.xml", mimeType: "text/xml"),
+            MimePart(name: "title", data: "Hi".toBytes()),
+            MimePart(name: "file", data: "<a/>".toBytes(), fileName: "a.xml", mimeType: "text/xml"),
         ],
     ))
-    let got := serveOne(net, l, size: 0)
+    let got := net.serveOne(l, size: 0)
     let r := got.second
-    assert startsWith(r, prefix: "POST /m HTTP/1.1")
-    assert find(r, part: "Content-Type: multipart/form-data; boundary=") is Some(_)
-    assert find(r, part: "Content-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n") is Some(_)
-    assert find(
-        r,
+    assert r.startsWith(prefix: "POST /m HTTP/1.1")
+    assert r.find(part: "Content-Type: multipart/form-data; boundary=") is Some(_)
+    assert r.find(part: "Content-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n") is Some(_)
+    assert r.find(
         part: "Content-Disposition: form-data; name=\"file\"; filename=\"a.xml\"\r\nContent-Type: text/xml\r\n\r\n<a/>\r\n",
     ) is Some(_)
     assert got.first[0].status = 200
@@ -2053,81 +2050,81 @@ test "a multipart form"
 test "cookies kept and sent back, shared by the requests of a net"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test", cookies: true)
-    _ := get(net, urlOf(l, "/set"))
-    _ := serveOne(net, l, size: 0, extraHeaders: "Set-Cookie: session=42; Path=/\r\n")
-    let kept := cookieList(net)
-    assert length(kept) = 1 and endsWith(kept[0], suffix: "\tsession\t42")
-    _ := get(net, urlOf(l, "/again"))
-    let again := serveOne(net, l, size: 0)
-    assert "Cookie: session=42" in split(again.second, separator: "\r\n")
-    assert setCookieList(net, "ALL") is Ok(_) and length(cookieList(net)) = 0
+    _ := net.get(l.urlOf("/set"))
+    _ := net.serveOne(l, size: 0, extraHeaders: "Set-Cookie: session=42; Path=/\r\n")
+    let kept := net.cookieList()
+    assert kept.length() = 1 and kept[0].endsWith(suffix: "\tsession\t42")
+    _ := net.get(l.urlOf("/again"))
+    let again := net.serveOne(l, size: 0)
+    assert "Cookie: session=42" in again.second.split(separator: "\r\n")
+    assert net.setCookieList("ALL") is Ok(_) and net.cookieList().length() = 0
     let plain := startTransfers("pst-test")
-    assert length(cookieList(plain)) = 0 and setCookieList(plain, "ALL") is Err(_)
+    assert plain.cookieList().length() = 0 and plain.setCookieList("ALL") is Err(_)
 
 test "fetch waits for one request"
     let dir := tempDirectory().value()
-    let f := create(resolve(dir, "b")).value()
-    _ := writeAll(f, text: "fetched").value()
-    _ := close(f)
+    let f := create(dir.resolve("b")).value()
+    _ := f.writeAll(text: "fetched").value()
+    _ := f.close()
     let r := fetch(Request(url: "file://{dir}/b"))
-    assert r.code = 0 and text(r) = "fetched" and r.sizeDownload = 7
+    assert r.code = 0 and r.text() = "fetched" and r.sizeDownload = 7
     assert fetch(Request(url: "file://{dir}/none")).code = 37
     assert fetch(Request(method: "POST", url: "file://{dir}/b", uploadPieces: true)).code = 43
-    _ := removeFile(resolve(dir, "b"))
-    _ := removeDirectory(dir)
+    _ := dir.resolve("b").removeFile()
+    _ := dir.removeDirectory()
 
 test "what the installed libcurl lacks ends the request with curl's code"
     let net := startTransfers("pst-test")
-    let unknown := send(net, Request(url: "http://127.0.0.1:1/", protocolsStr: "nosuchprotocol"))
-    let done := poll(net)
-    assert length(done) = 1 and done[0].id = unknown and done[0].code <> 0 and done[0].error <> ""
+    let unknown := net.send(Request(url: "http://127.0.0.1:1/", protocolsStr: "nosuchprotocol"))
+    let done := net.poll()
+    assert done.length() = 1 and done[0].id = unknown and done[0].code <> 0 and done[0].error <> ""
     if not ("HTTP3" in features().features) then
-        _ := send(net, Request(url: "https://127.0.0.1:1/", httpVersion: HttpVersion.Http3Only))
-        let r := finish(net)
-        assert length(r) = 1 and r[0].code <> 0
+        _ := net.send(Request(url: "https://127.0.0.1:1/", httpVersion: HttpVersion.Http3Only))
+        let r := net.finish()
+        assert r.length() = 1 and r[0].code <> 0
 
 test "a source without requests is never ready, and one that couldn't start is"
     let net := startTransfers("pst-test")
-    assert isNothing(source(net))
-    _ := get(net, "nosuchscheme://example")
-    assert wait([source(net)]) = [0]
-    assert length(poll(net)) = 1 and isNothing(source(net))
+    assert net.source().isNothing()
+    _ := net.get("nosuchscheme://example")
+    assert wait([net.source()]) = [0]
+    assert net.poll().length() = 1 and net.source().isNothing()
 
 test "a refused connection ends the request with curl's error"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
-    let port := localPort(l)
-    _ := close(l)
+    let port := l.localPort()
+    _ := l.close()
     let net := startTransfers("pst-test")
-    _ := get(net, "http://127.0.0.1:{port}/")
-    let done := finish(net)
-    assert length(done) = 1 and done[0].code = 7 and done[0].status = 0 and done[0].osErrno = 111
+    _ := net.get("http://127.0.0.1:{port}/")
+    let done := net.finish()
+    assert done.length() = 1 and done[0].code = 7 and done[0].status = 0 and done[0].osErrno = 111
 
 test "a WebSocket where libcurl has none"
     if "ws" in features().protocols then
         return
     let net := startTransfers("pst-test")
-    let id := send(net, Request(url: "ws://127.0.0.1:1/"))
-    let done := finish(net)
-    assert length(done) = 1 and done[0].id = id and done[0].code = 1
-    assert wsSend(net, id, text: "hi") is Err(_) and wsReceive(net, id) = []
+    let id := net.send(Request(url: "ws://127.0.0.1:1/"))
+    let done := net.finish()
+    assert done.length() = 1 and done[0].id = id and done[0].code = 1
+    assert net.wsSend(id, text: "hi") is Err(_) and net.wsReceive(id) = []
     assert fetch(Request(url: "wss://127.0.0.1:1/")).code = 43
-    let plain := get(net, "file:///dev/null")
-    assert wsSend(net, plain, text: "hi") = Err("request {plain} isn't a WebSocket")
+    let plain := net.get("file:///dev/null")
+    assert net.wsSend(plain, text: "hi") = Err("request {plain} isn't a WebSocket")
 
-{ The bytes that come on `c` until there are `n`, while `net` moves along. }
-unsafe function readBytes(net: ref Transfers, c: ref Connection, n: Integer): List[Byte]
+{ The bytes that come on `c` until there are `n`, while `this` moves along. }
+unsafe function readBytes(this: ref Transfers, c: ref Connection, n: Integer): List[Byte]
     var got: List[Byte] := []
     let limit := after(10000)
-    while length(got) < n do
-        let ready := wait([source(net), readable([fd(c)]), limit])
+    while got.length() < n do
+        let ready := wait([this.source(), readable([fd(c)]), limit])
         assert not (2 in ready), "the bytes didn't come"
         if 1 in ready then
             var piece: List[Byte] := []
-            _ := read(c, var piece, max: n - length(got), timeout: 0).value()
+            _ := c.read(var piece, max: n - got.length(), timeout: 0).value()
             for b in piece do
-                add(var got, b)
+                got.add(b)
         if 0 in ready then
-            assert length(poll(net)) = 0
+            assert this.poll().length() = 0
     return got
 
 test "a WebSocket's messages both ways, and its end"
@@ -2135,27 +2132,26 @@ test "a WebSocket's messages both ways, and its end"
         return
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := startTransfers("pst-test")
-    let id := send(net, Request(url: "ws://127.0.0.1:{localPort(l)}/echo"))
-    assert wsSend(net, id, text: "hi") is Ok(_)
-    let c := connection(net, l)
+    let id := net.send(Request(url: "ws://127.0.0.1:{l.localPort()}/echo"))
+    assert net.wsSend(id, text: "hi") is Ok(_)
+    let c := net.connection(l)
     var request := ""
     while not complete(request) do
-        request := "{request}{ofBytes(readBytes(net, c, 1))}"
+        request := "{request}{ofBytes(net.readBytes(c, 1))}"
     var key := ""
-    for line in split(request, separator: "\r\n") do
-        if startsWith(toLowerCase(line), prefix: "sec-websocket-key:") then
-            key := trim(slice(line, 18, stop: byteLength(line)))
-    let accepted := toBase64(sha1("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-    _ := write(
-        c,
+    for line in request.split(separator: "\r\n") do
+        if line.toLowerCase().startsWith(prefix: "sec-websocket-key:") then
+            key := line.slice(18, stop: line.byteLength()).trim()
+    let accepted := sha1("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toBase64()
+    _ := c.write(
         text: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accepted}\r\n\r\n",
     ).value()
     { "hi" as a client sends it: final text frame, masked, 2 bytes. }
-    let frame := readBytes(net, c, 8)
+    let frame := net.readBytes(c, 8)
     assert frame[0] = Byte($81) and frame[1] = Byte($82)
     let text := for i := 0 to 1 do Byte(Integer(frame[6 + i]) xor Integer(frame[2 + i]))
-    assert text = toBytes("hi")
-    _ := write(c, data: [
+    assert text = "hi".toBytes()
+    _ := c.write(data: [
         Byte($81),
         Byte(2),
         Byte(Integer('o')),
@@ -2163,8 +2159,8 @@ test "a WebSocket's messages both ways, and its end"
         Byte($88),
         Byte(0),
     ]).value()
-    let done := finish(net)
-    assert length(done) = 1 and done[0].id = id and done[0].code = 0 and done[0].status = 101
-    let got := wsReceive(net, id)
-    assert length(got) = 2 and got[0] = WsMessage(data: toBytes("ok"), flags: WsText)
-    assert (got[1].flags and WsClose) <> 0 and wsReceive(net, id) = []
+    let done := net.finish()
+    assert done.length() = 1 and done[0].id = id and done[0].code = 0 and done[0].status = 101
+    let got := net.wsReceive(id)
+    assert got.length() = 2 and got[0] = WsMessage(data: "ok".toBytes(), flags: WsText)
+    assert (got[1].flags and WsClose) <> 0 and net.wsReceive(id) = []

@@ -120,7 +120,7 @@ export unsafe function monotonicNanoseconds(): Integer
   database: its offsets over time, and after its last transition before 2038 its rule
   for every year, where ICU's transitions follow one (else its transitions up to 2200). }
 export unsafe function zone(name: String): Result[Zone, String]
-    if byteLength(name) = 0 or byteLength(name) >= NameSize then
+    if name.byteLength() = 0 or name.byteLength() >= NameSize then
         return Err("invalid time zone name '{name}'")
     let id := toWide(name)
     defer freeWide(id)
@@ -137,13 +137,13 @@ export unsafe function zone(name: String): Result[Zone, String]
         status: addr(var status),
     )
     if status > 0 or system = 0 then return Err("unknown time zone '{name}'")
-    let cal := ucalOpen(id, len: -1, locale: toCString("en"), kind: CInt(Gregorian), status: addr(var status))
+    let cal := ucalOpen(id, len: -1, locale: "en".toCString(), kind: CInt(Gregorian), status: addr(var status))
     if status > 0 then
         return Err("ICU can't open time zone '{name}' (error {status})")
     defer ucalClose(cal)
     let horizon := startOfYear(2200)
     let shifts := transitions(cal, limit: horizon)
-    ucalSetMillis(cal, millis: Real(epochSecond(now())) * 1000.0, status: addr(var status))
+    ucalSetMillis(cal, millis: Real(now().epochSecond()) * 1000.0, status: addr(var status))
     let stdOffset := Integer(ucalGet(cal, field: CInt(ZoneOffsetField), status: addr(var status))) div 1000
     let savings := Integer(ucalGetDstSavings(id, status: addr(var status))) div 1000
     let names := Names(
@@ -154,11 +154,11 @@ export unsafe function zone(name: String): Result[Zone, String]
     )
     if status > 0 then
         return Err("ICU can't read time zone '{name}' (error {status})")
-    return tzif(name, data: tzifData(shifts, names: names))
+    return tzif(name, data: shifts.tzifData(names: names))
 
 { The first day of `year`, 00:00 UTC, in seconds since 1970. }
 function startOfYear(year: Integer): Integer
-    return epochSecond(toInstant(localDateTime(localDate(year, 1, 1), time: midnight())))
+    return localDateTime(localDate(year, 1, 1), time: midnight()).toInstant().epochSecond()
 
 { The zone's time before its first transition, then at each transition up to `limit`. }
 unsafe function transitions(cal: Pointer, limit: Integer): List[Shift]
@@ -173,10 +173,10 @@ unsafe function transitions(cal: Pointer, limit: Integer): List[Shift]
         status: addr(var status),
     ) <> 0 do
         let at := floor(date / 1000.0)
-        if status > 0 or at >= limit or at <= shifts[length(shifts) - 1].at then
+        if status > 0 or at >= limit or at <= shifts[shifts.length() - 1].at then
             break
         ucalSetMillis(cal, millis: date, status: addr(var status))
-        add(var shifts, shiftAt(cal, at: at))
+        shifts.add(shiftAt(cal, at: at))
     return shifts
 
 { The zone's time at the calendar's instant, which is `at`. }
@@ -192,7 +192,7 @@ unsafe function displayName(cal: Pointer, kind: Integer, buf: Ptr[UInt16]): Stri
     let n := ucalGetTimeZoneDisplayName(
         cal,
         kind: CInt(kind),
-        locale: toCString("en"),
+        locale: "en".toCString(),
         result: buf,
         capacity: CInt(NameSize),
         status: addr(var status),
@@ -205,7 +205,7 @@ unsafe function displayName(cal: Pointer, kind: Integer, buf: Ptr[UInt16]): Stri
 function abbreviation(offset: Integer, dst: Boolean, names: Names): String
     let name := if dst then names.dst else names.std
     let current := if dst then names.dstOffset else names.stdOffset
-    if offset = current and byteLength(name) >= 3 and all(toChars(name), (c) => c >= 'A' and c <= 'Z') then
+    if offset = current and name.byteLength() >= 3 and name.toChars().all((c) => c >= 'A' and c <= 'Z') then
         return name
     let sign := if offset < 0 then "-" else "+"
     let a := if offset < 0 then -offset else offset
@@ -219,105 +219,105 @@ function abbreviation(offset: Integer, dst: Boolean, names: Names): String
 { TZif data (RFC 8536, version 2) of a zone with these transitions: up to 2038 and a POSIX
   TZ rule for the years after, where one gives the transitions of 2038 and the 27 years
   after it; else all of them. }
-function tzifData(shifts: List[Shift], names: Names): List[Byte]
-    let rule := posixRule(shifts, names: names)
+function tzifData(this: List[Shift], names: Names): List[Byte]
+    let rule := this.posixRule(names: names)
     let stop := if rule is Some(_) then startOfYear(2038) else startOfYear(2200)
     var types: List[Shift] := []
     var abbrevs: List[String] := []
     var kinds: List[Integer] := []
     var times: List[Integer] := []
-    for k := 0 to length(shifts) - 1 do
-        let s := shifts[k]
+    for k := 0 to this.length() - 1 do
+        let s := this[k]
         if k > 0 and s.at >= stop then break
         let abbr := abbreviation(s.offset, dst: s.dst, names: names)
         var kind := -1
-        for t := 0 to length(types) - 1 do
+        for t := 0 to types.length() - 1 do
             if types[t].offset = s.offset and types[t].dst = s.dst and abbrevs[t] = abbr then
                 kind := t
         if kind < 0 then
-            kind := length(types)
-            add(var types, s)
-            add(var abbrevs, abbr)
+            kind := types.length()
+            types.add(s)
+            abbrevs.add(abbr)
         if k > 0 then
-            add(var times, s.at)
-            add(var kinds, kind)
+            times.add(s.at)
+            kinds.add(kind)
     var chars: List[Byte] := []
     var at: List[Integer] := []
     for a in abbrevs do
-        add(var at, length(chars))
-        append(var chars, toBytes(a))
-        add(var chars, 0)
+        at.add(chars.length())
+        chars.append(a.toBytes())
+        chars.add(0)
     var w := byteWriter()
     { Version 1's data: one time type, as RFC 8536 has a reader that wants only version 2
       skip it. }
-    header(var w, times: 0, types: 1, chars: 1)
-    writeInt32Be(var w, 0)
-    writeByte(var w, 0)
-    writeByte(var w, 0)
-    writeByte(var w, 0)
-    header(var w, times: length(times), types: length(types), chars: length(chars))
+    w.header(times: 0, types: 1, chars: 1)
+    w.writeInt32Be(0)
+    w.writeByte(0)
+    w.writeByte(0)
+    w.writeByte(0)
+    w.header(times: times.length(), types: types.length(), chars: chars.length())
     for t in times do
-        writeInt64Be(var w, t)
+        w.writeInt64Be(t)
     for k in kinds do
-        writeByte(var w, Byte(k))
-    for t := 0 to length(types) - 1 do
-        writeInt32Be(var w, Int32(types[t].offset))
-        writeByte(var w, if types[t].dst then 1 else 0)
-        writeByte(var w, Byte(at[t]))
+        w.writeByte(Byte(k))
+    for t := 0 to types.length() - 1 do
+        w.writeInt32Be(Int32(types[t].offset))
+        w.writeByte(if types[t].dst then 1 else 0)
+        w.writeByte(Byte(at[t]))
     for c in chars do
-        writeByte(var w, c)
-    writeByte(var w, 10)
+        w.writeByte(c)
+    w.writeByte(10)
     if rule is Some(r) then
-        for b in toBytes(r) do
-            writeByte(var w, b)
-    writeByte(var w, 10)
-    return bytes(w)
+        for b in r.toBytes() do
+            w.writeByte(b)
+    w.writeByte(10)
+    return w.bytes()
 
 { A TZif header (RFC 8536 section 3.1), version 2, without leap seconds or indicators. }
-procedure header(var w: ByteWriter, times, types, chars: Integer)
-    for b in toBytes("TZif2") do
-        writeByte(var w, b)
+procedure header(var this: ByteWriter, times, types, chars: Integer)
+    for b in "TZif2".toBytes() do
+        this.writeByte(b)
     for i := 1 to 15 do
-        writeByte(var w, 0)
+        this.writeByte(0)
     for n in [0, 0, 0, times, types, chars] do
-        writeInt32Be(var w, Int32(n))
+        this.writeInt32Be(Int32(n))
 
 { The POSIX TZ rule that gives the zone's transitions from 2038 on, as one daylight
   saving time a year: read from those of 2038, and only if it gives the same as ICU for
   `RuleYears` years. }
-function posixRule(shifts: List[Shift], names: Names): Option[String]
+function posixRule(this: List[Shift], names: Names): Option[String]
     var from := 0
-    while from < length(shifts) and shifts[from].at < startOfYear(2038) do
+    while from < this.length() and this[from].at < startOfYear(2038) do
         inc(var from)
-    if from = 0 or from + 1 >= length(shifts) or shifts[from].dst = shifts[from + 1].dst then
+    if from = 0 or from + 1 >= this.length() or this[from].dst = this[from + 1].dst then
         return None
-    let begins := if shifts[from].dst then from else from + 1
-    let ends := if shifts[from].dst then from + 1 else from
-    let std := shifts[ends]
-    let dst := shifts[begins]
+    let begins := if this[from].dst then from else from + 1
+    let ends := if this[from].dst then from + 1 else from
+    let std := this[ends]
+    let dst := this[begins]
     let stdAbbr := abbreviation(std.offset, dst: false, names: names)
     let dstAbbr := abbreviation(dst.offset, dst: true, names: names)
     let times := "<{stdAbbr}>{posixTime(-std.offset)}<{dstAbbr}>{posixTime(-dst.offset)}"
-    for b in dayRules(dst.at, before: shifts[begins - 1].offset) do
-        for e in dayRules(std.at, before: shifts[ends - 1].offset) do
+    for b in dayRules(dst.at, before: this[begins - 1].offset) do
+        for e in dayRules(std.at, before: this[ends - 1].offset) do
             let rule := "{times},{b},{e}"
-            if posixZone(rule) is Ok(z) and follows(z, shifts: shifts, from: from) then
+            if posixZone(rule) is Ok(z) and z.follows(shifts: this, from: from) then
                 return Some(rule)
     return None
 
-{ Whether `z` gives the last of `shifts` before `from`, then each one from `from` on for
+{ Whether `this` gives the last of `shifts` before `from`, then each one from `from` on for
   `RuleYears` years, and nothing between them. }
-function follows(z: Zone, shifts: List[Shift], from: Integer): Boolean
+function follows(this: Zone, shifts: List[Shift], from: Integer): Boolean
     let last := startOfYear(2038 + RuleYears)
     var k := from - 1
     var count := 0
-    while k < length(shifts) and shifts[k].at < last do
+    while k < shifts.length() and shifts[k].at < last do
         let s := shifts[k]
         let i := ofEpochSecond(s.at)
-        if offsetAt(z, i: i) <> s.offset or isDstAt(z, i: i) <> s.dst then
+        if this.offsetAt(i: i) <> s.offset or this.isDstAt(i: i) <> s.dst then
             return false
         if k >= from then
-            if offsetAt(z, i: ofEpochSecond(s.at - 1)) <> shifts[k - 1].offset then
+            if this.offsetAt(i: ofEpochSecond(s.at - 1)) <> shifts[k - 1].offset then
                 return false
             inc(var count)
         inc(var k)
@@ -328,17 +328,17 @@ function follows(z: Zone, shifts: List[Shift], from: Integer): Boolean
   of a week of its month (week 5 being the month's last), or the day before at 24:00 and
   later, or the day after before 0:00, as some of tzdata's rules have it (`M10.5.4/24`). }
 function dayRules(at: Integer, before: Integer): List[String]
-    let t := toLocalDateTime(ofEpochSecond(at), offsetSeconds: before)
-    let seconds := hour(t) * 3600 + minute(t) * 60 + second(t)
+    let t := ofEpochSecond(at).toLocalDateTime(offsetSeconds: before)
+    let seconds := t.hour() * 3600 + t.minute() * 60 + t.second()
     var rules: List[String] := []
     for days in [0, -1, 1] do
-        let d := plusDays(date(t), days: days)
-        let wd := (Integer(weekday(d)) + 1) mod 7
+        let d := t.date().plusDays(days: days)
+        let wd := (Integer(d.weekday()) + 1) mod 7
         let time := posixTime(seconds - days * 86_400)
-        if day(d) <= 28 then
-            add(var rules, "M{month(d)}.{(day(d) - 1) div 7 + 1}.{wd}/{time}")
-        if day(d) + 7 > monthLength(year(d), month: month(d)) then
-            add(var rules, "M{month(d)}.5.{wd}/{time}")
+        if d.day() <= 28 then
+            rules.add("M{d.month()}.{(d.day() - 1) div 7 + 1}.{wd}/{time}")
+        if d.day() + 7 > monthLength(d.year(), month: d.month()) then
+            rules.add("M{d.month()}.5.{wd}/{time}")
     return rules
 
 { A time or offset as a POSIX TZ rule writes it: `[-]h[:mm[:ss]]`. }
@@ -356,10 +356,10 @@ function posixTime(seconds: Integer): String
   runtime's `_tzset` reads, such as `PST8PDT`), or else Windows' own time zone, under the
   IANA name ICU gives it. }
 export unsafe function systemZone(): Result[Zone, String]
-    var tz := getOr(env("TZ"), default: "")
-    if startsWith(tz, prefix: ":") then
-        tz := slice(tz, 1, stop: byteLength(tz))
-    if byteLength(tz) > 0 then
+    var tz := env("TZ").getOr(default: "")
+    if tz.startsWith(prefix: ":") then
+        tz := tz.slice(1, stop: tz.byteLength())
+    if tz.byteLength() > 0 then
         if zone(tz) is Ok(z) then return Ok(z)
         return posixZone(tz)
     var status := CInt(0)
@@ -367,13 +367,13 @@ export unsafe function systemZone(): Result[Zone, String]
     let n := ucalGetDefaultTimeZone(buf, capacity: CInt(NameSize), status: addr(var status))
     let name := if status > 0 then "" else ofWide(buf, count: Integer(n))
     free(cast[Pointer](buf))
-    if byteLength(name) = 0 or name = "Etc/Unknown" then
+    if name.byteLength() = 0 or name = "Etc/Unknown" then
         return Err("Windows' time zone has no IANA name")
     return zone(name)
 
 { The current time in zone `z`. }
 export unsafe function now(z: Zone): DateTime
-    return inZone(now(), z: z)
+    return now().inZone(z: z)
 
 { Reads ISO-8601 text with an offset and an optional zone name in brackets, such as
   `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`, the name's zone read with `zone`

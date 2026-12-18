@@ -23,9 +23,9 @@ type
         line: Integer
         lineStart: Integer
 
-{ The byte at offset `i` of `s`, which must be less than `byteLength(s)`. }
-unsafe function byteAt(s: String, i: Integer): Integer
-    return Integer(deref(cast[Ptr[Byte]](toCString(s)) + i))
+{ The byte at offset `i` of `this`, which must be less than `s.byteLength()`. }
+unsafe function byteAt(this: String, i: Integer): Integer
+    return Integer(deref(cast[Ptr[Byte]](this.toCString()) + i))
 
 { A reader of the records in `text`, with fields separated by `separator` and quoted
   with `quote`. Both are ASCII characters other than a line end, and not the same. }
@@ -34,7 +34,7 @@ export function reader(text: String, separator: Char := ',', quote: Char := '"')
     assert separator <> '\n' and separator <> '\r' and quote <> '\n' and quote <> '\r', "a CSV separator or quote can't be a line end"
     return Reader(
         text: text,
-        size: byteLength(text),
+        size: text.byteLength(),
         pos: 0,
         separator: Integer(separator),
         quote: Integer(quote),
@@ -43,102 +43,99 @@ export function reader(text: String, separator: Char := ',', quote: Char := '"')
     )
 
 { `what`, with where: line and column, counted in characters from 1. }
-function failure(r: Reader, at, line, lineStart: Integer, what: String): String
-    return "{what} at line {line}, column {charCount(slice(r.text, lineStart, at)) + 1}"
+function failure(this: Reader, at, line, lineStart: Integer, what: String): String
+    return "{what} at line {line}, column {this.text.slice(lineStart, at).charCount() + 1}"
 
-function peek(r: Reader): Integer
-    if r.pos < r.size then
-        return byteAt(r.text, r.pos)
+function peek(this: Reader): Integer
+    if this.pos < this.size then
+        return this.text.byteAt(this.pos)
     return -1
 
 { Moves past the line end at the position (CRLF, LF or CR), if there is one. }
-function skipLineEnd(var r: Reader): Boolean
-    let b := peek(r)
+function skipLineEnd(var this: Reader): Boolean
+    let b := this.peek()
     if b = Integer('\r') then
-        r.pos := r.pos + 1
-        if peek(r) = Integer('\n') then
-            r.pos := r.pos + 1
+        this.pos := this.pos + 1
+        if this.peek() = Integer('\n') then
+            this.pos := this.pos + 1
     else if b = Integer('\n') then
-        r.pos := r.pos + 1
+        this.pos := this.pos + 1
     else
         return false
-    r.line := r.line + 1
-    r.lineStart := r.pos
+    this.line := this.line + 1
+    this.lineStart := this.pos
     return true
 
 { Reads a quoted field, from its opening quote, up to its closing quote. }
-function quoted(var r: Reader): Result[String, String]
-    let openLine := r.line
-    let openStart := r.lineStart
-    let openAt := r.pos
-    r.pos := r.pos + 1
+function quoted(var this: Reader): Result[String, String]
+    let openLine := this.line
+    let openStart := this.lineStart
+    let openAt := this.pos
+    this.pos := this.pos + 1
     var parts: List[String] := []
-    var start := r.pos
+    var start := this.pos
     while true do
-        let b := peek(r)
+        let b := this.peek()
         if b < 0 then
-            return Err(failure(
-                r,
+            return Err(this.failure(
                 at: openAt,
                 line: openLine,
                 lineStart: openStart,
                 what: "a quoted field without its closing quote",
             ))
-        if b = r.quote then
-            add(var parts, slice(r.text, start, r.pos))
-            r.pos := r.pos + 1
-            if peek(r) <> r.quote then
+        if b = this.quote then
+            parts.add(this.text.slice(start, this.pos))
+            this.pos := this.pos + 1
+            if this.peek() <> this.quote then
                 break
             { A doubled quote stands for one. }
-            start := r.pos
-            r.pos := r.pos + 1
+            start := this.pos
+            this.pos := this.pos + 1
         else if b = Integer('\r') or b = Integer('\n') then
-            _ := skipLineEnd(var r)
+            _ := this.skipLineEnd()
         else
-            r.pos := r.pos + 1
-    return Ok(if length(parts) = 1 then parts[0] else join(parts))
+            this.pos := this.pos + 1
+    return Ok(if parts.length() = 1 then parts[0] else parts.join())
 
 { The next record, or `None` at the end of the text. The error gives the line and column
   where the text breaks the format: a quote inside an unquoted field, text after a
   closing quote, or a quoted field that isn't closed. }
-export function next(var r: Reader): Result[Option[List[String]], String]
-    while skipLineEnd(var r) do
+export function next(var this: Reader): Result[Option[List[String]], String]
+    while this.skipLineEnd() do
         pass
-    if r.pos >= r.size then
+    if this.pos >= this.size then
         return Ok(None)
     var fields: List[String] := []
     while true do
-        if peek(r) = r.quote then
-            add(var fields, try quoted(var r))
-            let b := peek(r)
-            if b >= 0 and b <> r.separator and b <> Integer('\r') and b <> Integer('\n') then
-                return Err(failure(
-                    r,
-                    at: r.pos,
-                    line: r.line,
-                    lineStart: r.lineStart,
+        if this.peek() = this.quote then
+            fields.add(try this.quoted())
+            let b := this.peek()
+            if b >= 0 and b <> this.separator and b <> Integer('\r') and b <> Integer('\n') then
+                return Err(this.failure(
+                    at: this.pos,
+                    line: this.line,
+                    lineStart: this.lineStart,
                     what: "expected a separator or a line end after the closing quote",
                 ))
         else
-            let start := r.pos
-            while r.pos < r.size do
-                let b := byteAt(r.text, r.pos)
-                if b = r.separator or b = Integer('\r') or b = Integer('\n') then
+            let start := this.pos
+            while this.pos < this.size do
+                let b := this.text.byteAt(this.pos)
+                if b = this.separator or b = Integer('\r') or b = Integer('\n') then
                     break
-                if b = r.quote then
-                    return Err(failure(
-                        r,
-                        at: r.pos,
-                        line: r.line,
-                        lineStart: r.lineStart,
+                if b = this.quote then
+                    return Err(this.failure(
+                        at: this.pos,
+                        line: this.line,
+                        lineStart: this.lineStart,
                         what: "a quote inside a field that isn't quoted",
                     ))
-                r.pos := r.pos + 1
-            add(var fields, slice(r.text, start, r.pos))
-        if peek(r) = r.separator then
-            r.pos := r.pos + 1
+                this.pos := this.pos + 1
+            fields.add(this.text.slice(start, this.pos))
+        if this.peek() = this.separator then
+            this.pos := this.pos + 1
         else
-            _ := skipLineEnd(var r)
+            _ := this.skipLineEnd()
             return Ok(Some(fields))
     return Ok(Some(fields))
 
@@ -152,52 +149,52 @@ export function parse(
 
 { ----------------------------------------------------------------------- writing }
 
-{ `field` as written in a record: in quotes, with its quotes doubled, if it holds the
+{ `this` as written in a record: in quotes, with its quotes doubled, if it holds the
   separator, the quote or a line end; else as it is. }
-export function formatField(field: String, separator: Char := ',', quote: Char := '"'): String
+export function formatField(this: String, separator: Char := ',', quote: Char := '"'): String
     var needs := false
-    for c in field do
+    for c in this do
         if c = separator or c = quote or c = '\n' or c = '\r' then
             needs := true
             break
     if not needs then
-        return field
-    let q := toString(quote)
-    return "{q}{replace(field, target: q, replacement: "{q}{q}")}{q}"
+        return this
+    let q := quote.toString()
+    return "{q}{this.replace(target: q, replacement: "{q}{q}")}{q}"
 
 { The fields as one record, without a line end. A record of one empty field is written
   as two quotes, since an empty line is no record. }
 export function formatRecord(
-    fields: List[String],
+    this: List[String],
     separator: Char := ',',
     quote: Char := '"',
 ): String
-    if length(fields) = 1 and fields[0] = "" then
+    if this.length() = 1 and this[0] = "" then
         return "{quote}{quote}"
-    let parts := for f in fields do formatField(f, separator, quote: quote)
-    return join(parts, separator: toString(separator))
+    let parts := for f in this do f.formatField(separator, quote: quote)
+    return parts.join(separator: separator.toString())
 
 { The records as CSV text, each ending with `lineEnd` (CRLF, as RFC 4180 has it, unless
   given). }
 export function toString(
-    records: List[List[String]],
+    this: List[List[String]],
     separator: Char := ',',
     quote: Char := '"',
     lineEnd: String := "\r\n",
 ): String
     var out: List[String] := []
-    for fields in records do
-        add(var out, formatRecord(fields, separator, quote: quote))
-        add(var out, lineEnd)
-    return join(out)
+    for fields in this do
+        out.add(fields.formatRecord(separator, quote: quote))
+        out.add(lineEnd)
+    return out.join()
 
 { ----------------------------------------------------------------------- tests }
 
 function show(text: String, separator: Char := ','): String
     case parse(text, separator) of
         Ok(records):
-            let rs := for fields in records do "[{join(fields, separator: "|")}]"
-            return join(rs)
+            let rs := for fields in records do "[{fields.join(separator: "|")}]"
+            return rs.join()
         Err(e):
             return "error: {e}"
 
@@ -227,10 +224,10 @@ test "errors give line and column"
 
 test "pulling records"
     var r := reader("h1,h2\n1,2\n")
-    assert next(var r) = Ok(Some(["h1", "h2"]))
-    assert next(var r) = Ok(Some(["1", "2"]))
-    assert next(var r) = Ok(None)
-    assert next(var r) = Ok(None)
+    assert r.next() = Ok(Some(["h1", "h2"]))
+    assert r.next() = Ok(Some(["1", "2"]))
+    assert r.next() = Ok(None)
+    assert r.next() = Ok(None)
 
 { The sum of the second fields, up to a record whose first is `stop`. }
 function sumUntil(text: String, stop: String): Result[Integer, String]
@@ -251,12 +248,12 @@ test "a loop over the records"
     assert (for fields in reader("a,1\nb,2") do if fields[0] > "a" then fields[1]) = Ok(["2"])
 
 test "writing quotes only where needed"
-    assert formatField("plain") = "plain" and formatField("a,b") = "\"a,b\""
-    assert formatField("say \"hi\"") = "\"say \"\"hi\"\"\"" and formatField("x\ny") = "\"x\ny\""
-    assert formatField("a,b", separator: ';') = "a,b" and formatField("it's", quote: '\'') = "'it''s'"
+    assert "plain".formatField() = "plain" and "a,b".formatField() = "\"a,b\""
+    assert "say \"hi\"".formatField() = "\"say \"\"hi\"\"\"" and "x\ny".formatField() = "\"x\ny\""
+    assert "a,b".formatField(separator: ';') = "a,b" and "it's".formatField(quote: '\'') = "'it''s'"
     assert formatRecord([""]) = "\"\"" and formatRecord(["", ""]) = ","
     let records := [["a", "b,c", "d\"e"], [""], ["multi\r\nline", " sp "]]
-    let text := toString(records)
+    let text := records.toString()
     assert text = "a,\"b,c\",\"d\"\"e\"\r\n\"\"\r\n\"multi\r\nline\", sp \r\n"
     assert parse(text).value() = records
     assert toString([["a", "b"]], separator: '\t', lineEnd: "\n") = "a\tb\n"
@@ -268,11 +265,11 @@ test "RFC 4180 cases and edges"
     assert show(",") = "[|]" and show("a,") = "[a|]" and show("\"a\"") = "[a]"
     assert show("a\"") = "error: a quote inside a field that isn't quoted at line 1, column 2"
     assert show("\"") = "error: a quoted field without its closing quote at line 1, column 1"
-    assert toString([]) = "" and formatRecord([]) = "" and formatField("") = ""
-    assert formatField(" lead") = " lead" and formatField("cr\r") = "\"cr\r\""
+    assert toString([]) = "" and formatRecord([]) = "" and "".formatField() = ""
+    assert " lead".formatField() = " lead" and "cr\r".formatField() = "\"cr\r\""
     let records := [["a;b", "c"], ["'", ""]]
-    let text := toString(records, separator: ';', quote: '\'', lineEnd: "\n")
+    let text := records.toString(separator: ';', quote: '\'', lineEnd: "\n")
     assert text = "'a;b';c\n'''';\n"
     assert parse(text, separator: ';', quote: '\'').value() = records
     var r := reader("", separator: ';')
-    assert next(var r) = Ok(None)
+    assert r.next() = Ok(None)

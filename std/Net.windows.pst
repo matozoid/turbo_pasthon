@@ -153,17 +153,17 @@ external "ucrtbase.dll"
     procedure free(p: Pointer)
     function memcpy(dst: Pointer, src: Pointer, n: CSize): Pointer
 
-procedure destroy(var c: Connection)
-    if c.fd >= 0 then
-        _ := closesocket(UInt64(c.fd))
+procedure destroy(var this: Connection)
+    if this.fd >= 0 then
+        _ := closesocket(UInt64(this.fd))
 
-procedure destroy(var l: Listener)
-    if l.fd >= 0 then
-        _ := closesocket(UInt64(l.fd))
+procedure destroy(var this: Listener)
+    if this.fd >= 0 then
+        _ := closesocket(UInt64(this.fd))
 
-procedure destroy(var u: UdpSocket)
-    if u.fd >= 0 then
-        _ := closesocket(UInt64(u.fd))
+procedure destroy(var this: UdpSocket)
+    if this.fd >= 0 then
+        _ := closesocket(UInt64(this.fd))
 
 { ------------------------------------------------------------------- addresses }
 
@@ -178,42 +178,42 @@ export function ipv4(a, b, c, d: Integer): Address
 export unsafe function parseAddress(text: String): Result[Address, String]
     let buf := cast[Ptr[Byte]](calloc(16, 1))
     var result: Result[Address, String] := Err("'{text}' is no IPv4 or IPv6 address")
-    if inetPton(CInt(AfInet), toCString(text), cast[Pointer](buf)) = 1 then
+    if inetPton(CInt(AfInet), text.toCString(), cast[Pointer](buf)) = 1 then
         result := Ok(Address(bytes: copyBytes(buf, 4), scope: 0))
-    else if inetPton(CInt(AfInet6), toCString(text), cast[Pointer](buf)) = 1 then
+    else if inetPton(CInt(AfInet6), text.toCString(), cast[Pointer](buf)) = 1 then
         result := Ok(Address(bytes: copyBytes(buf, 16), scope: 0))
     free(cast[Pointer](buf))
     return result
 
-{ Whether `a` is an IPv6 address. }
-export function isIpv6(a: Address): Boolean
-    return length(a.bytes) = 16
+{ Whether `this` is an IPv6 address. }
+export function isIpv6(this: Address): Boolean
+    return this.bytes.length() = 16
 
 { The address's bytes in network order: 4 for IPv4, 16 for IPv6. }
-export function toBytes(a: Address): List[Byte]
-    return a.bytes
+export function toBytes(this: Address): List[Byte]
+    return this.bytes
 
-{ `a` written the usual way: `127.0.0.1`, `::1`, `fe80::1%2` (with its interface). }
-export unsafe function toString(a: Address): String
+{ `this` written the usual way: `127.0.0.1`, `::1`, `fe80::1%2` (with its interface). }
+export unsafe function toString(this: Address): String
     let src := cast[Ptr[Byte]](malloc(16))
-    for i := 0 to length(a.bytes) - 1 do
-        deref(src + i) := a.bytes[i]
+    for i := 0 to this.bytes.length() - 1 do
+        deref(src + i) := this.bytes[i]
     let dst := malloc(64)
     var family := AfInet
-    if isIpv6(a) then
+    if this.isIpv6() then
         family := AfInet6
     _ := inetNtop(CInt(family), cast[Pointer](src), dst, size: 64)
     var text := ofCString(cast[CString](dst))
     free(cast[Pointer](src))
     free(dst)
-    if a.scope <> 0 then
-        text := "{text}%{a.scope}"
+    if this.scope <> 0 then
+        text := "{text}%{this.scope}"
     return text
 
 { `address:port`, with the address in brackets if it is IPv6: `[::1]:80`. }
-export function toString(e: Endpoint): String
-    if isIpv6(e.address) then return "[{toString(e.address)}]:{e.port}"
-    return "{toString(e.address)}:{e.port}"
+export function toString(this: Endpoint): String
+    if this.address.isIpv6() then return "[{this.address.toString()}]:{this.port}"
+    return "{this.address.toString()}:{this.port}"
 
 { The addresses of `host`, a name or an address, as the system finds them (the `hosts`
   file, DNS), IPv6 and IPv4, in the order to try them: `GetAddrInfoW`, so names beyond
@@ -247,10 +247,10 @@ export unsafe function lookup(host: String): Result[List[Address], String]
         if info.family = CInt(AfInet) or info.family = CInt(AfInet6) then
             let a := endpointAt(cast[Ptr[Byte]](info.addr)).address
             if not (a in found) then
-                add(var found, a)
+                found.add(a)
         p := cast[Ptr[AddrInfoW]](info.next)
     freeAddrInfoW(results)
-    if length(found) = 0 then return Err("{host}: no address")
+    if found.length() = 0 then return Err("{host}: no address")
     return Ok(found)
 
 { ------------------------------------------------------------ socket addresses }
@@ -270,11 +270,11 @@ unsafe function writeEndpoint(buf: Ptr[Byte], family: Integer, a: Address, port:
     deref(buf + 2) := Byte((port shr 8) and $FF)
     deref(buf + 3) := Byte(port and $FF)
     if family = AfInet then
-        if isIpv6(a) then return 0
+        if a.isIpv6() then return 0
         for i := 0 to 3 do
             deref(buf + (4 + i)) := a.bytes[i]
         return 16
-    if isIpv6(a) then
+    if a.isIpv6() then
         for i := 0 to 15 do
             deref(buf + (8 + i)) := a.bytes[i]
     else
@@ -354,7 +354,7 @@ unsafe function waitFor(s: Integer, forWriting: Boolean, limit: Integer): String
     let w := socketWait(UInt64(s))
     var sources := [if forWriting then writable([w]) else readable([w])]
     if limit >= 0 then
-        add(var sources, after(max(limit - monotonicMilliseconds(), 0)))
+        sources.add(after(max(limit - monotonicMilliseconds(), 0)))
     if 0 in wait(sources) then return ""
     return TimedOut
 
@@ -398,7 +398,7 @@ unsafe function setOption(s: Integer, level: CInt, option: CInt, value: Integer)
 unsafe function boundSocket(a: Address, port: Integer, kind: CInt): Result[Integer, String]
     _ := try checkPort(port)
     var family := AfInet
-    if isIpv6(a) then
+    if a.isIpv6() then
         family := AfInet6
     let s := newSocket(family, kind)
     if s < 0 then return Err(lastError())
@@ -411,12 +411,12 @@ unsafe function boundSocket(a: Address, port: Integer, kind: CInt): Result[Integ
     if r <> 0 then
         let message := lastError()
         _ := closesocket(UInt64(s))
-        return Err("{toString(Endpoint(address: a, port: port))}: {message}")
+        return Err("{Endpoint(address: a, port: port).toString()}: {message}")
     return Ok(s)
 
 { The family of the address that socket `s` is bound to. }
 unsafe function familyOf(s: Integer): Integer
-    if endOf(s, peer: false) is Ok(e) and isIpv6(e.address) then return AfInet6
+    if endOf(s, peer: false) is Ok(e) and e.address.isIpv6() then return AfInet6
     return AfInet
 
 { The address every interface has: `::` if this system has IPv6, else `0.0.0.0`. }
@@ -452,15 +452,15 @@ export function connect(
         case connectBy(a, port, limit: limit) of
             Ok(c): return Ok(c)
             Err(e): message := e
-        if message = "{toString(Endpoint(address: a, port: port))}: {TimedOut}" then
+        if message = "{Endpoint(address: a, port: port).toString()}: {TimedOut}" then
             break
     return Err(message)
 
 unsafe function connectBy(a: Address, port: Integer, limit: Integer): Result[ref Connection, String]
     _ := try checkPort(port)
-    let where := toString(Endpoint(address: a, port: port))
+    let where := Endpoint(address: a, port: port).toString()
     var family := AfInet
-    if isIpv6(a) then
+    if a.isIpv6() then
         family := AfInet6
     let s := newSocket(family, SockStream)
     if s < 0 then return Err("{where}: {lastError()}")
@@ -508,16 +508,16 @@ export unsafe function listen(
         return Err(lastError())
     return Ok(l)
 
-{ The next connection to `l`, waiting up to `timeout` milliseconds for one. A connection
+{ The next connection to `this`, waiting up to `timeout` milliseconds for one. A connection
   that its other end gave up before it was taken (`WSAECONNRESET`) is passed over. }
 export unsafe function accept(
-    l: ref Listener,
+    this: ref Listener,
     timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
-    if l.fd < 0 then return Err(Closed)
+    if this.fd < 0 then return Err(Closed)
     let limit := deadline(timeout)
     while true do
-        let s := wsAccept(UInt64(l.fd), cast[Pointer](0), cast[Ptr[CInt]](0))
+        let s := wsAccept(UInt64(this.fd), cast[Pointer](0), cast[Ptr[CInt]](0))
         if cast[Integer](s) <> -1 then
             let c := new(Connection(fd: Integer(s)))
             _ := setHandleInformation(cast[Pointer](s), mask: HandleFlagInherit, flags: 0)
@@ -525,7 +525,7 @@ export unsafe function accept(
             return Ok(c)
         let e := errno()
         if e = WsaEWouldBlock then
-            let waited := waitFor(l.fd, forWriting: false, limit: limit)
+            let waited := waitFor(this.fd, forWriting: false, limit: limit)
             if waited <> "" then return Err(waited)
         else if e <> WsaEIntr and e <> WsaEConnReset then
             return Err(lastError())
@@ -574,51 +574,51 @@ unsafe function receiveFrom(
             free(cast[Pointer](buf))
             return Err(message)
 
-{ Makes `into` the bytes that have come over `c`, at most `max`, waiting as long as it
+{ Makes `into` the bytes that have come over `this`, at most `max`, waiting as long as it
   takes for some, and gives their number: 0 when the other end has closed the
   connection. It reuses the block of `into`. With `write`, this makes a connection a
   stream of `Streams` (its `InStream` and `OutStream`). }
-export function read(c: ref Connection, var into: List[Byte], max: Integer): Result[Integer, String]
-    return receiveInto(c, var into, max: max, limit: -1)
+export function read(this: ref Connection, var into: List[Byte], max: Integer): Result[Integer, String]
+    return this.receiveInto(var into, max: max, limit: -1)
 
 { `read`, waiting up to `timeout` milliseconds for some bytes. }
 export function read(
-    c: ref Connection,
+    this: ref Connection,
     var into: List[Byte],
     max: Integer,
     timeout: Integer,
 ): Result[Integer, String]
-    return receiveInto(c, var into, max: max, limit: deadline(Some(timeout)))
+    return this.receiveInto(var into, max: max, limit: deadline(Some(timeout)))
 
 unsafe function receiveInto(
-    c: ref Connection,
+    this: ref Connection,
     var into: List[Byte],
     max: Integer,
     limit: Integer,
 ): Result[Integer, String]
     var n := 0
-    let buf := try receiveFrom(c.fd, max: max, limit: limit, n: var n, peer: cast[Ptr[Byte]](0))
-    let had := length(into)
+    let buf := try receiveFrom(this.fd, max: max, limit: limit, n: var n, peer: cast[Ptr[Byte]](0))
+    let had := into.length()
     for i := 0 to n - 1 do
         if i < had then
             into[i] := deref(buf + i)
         else
-            add(var into, deref(buf + i))
-    while length(into) > n do
-        removeLast(var into)
+            into.add(deref(buf + i))
+    while into.length() > n do
+        into.removeLast()
     free(cast[Pointer](buf))
     return Ok(n)
 
 { `read` as text: invalid UTF-8 becomes U+FFFD, and so does a character that the
   bytes cut in two, so text with characters beyond ASCII is best read whole (`readAll`). }
 export unsafe function readText(
-    c: ref Connection,
+    this: ref Connection,
     max: Integer := DefaultMax,
     timeout: Option[Integer] := None,
 ): Result[String, String]
     var n := 0
     let buf := try receiveFrom(
-        c.fd,
+        this.fd,
         max: max,
         limit: deadline(timeout),
         n: var n,
@@ -628,9 +628,9 @@ export unsafe function readText(
     free(cast[Pointer](buf))
     return Ok(text)
 
-{ Everything `c` sends until the other end closes the connection, as text (invalid
+{ Everything `this` sends until the other end closes the connection, as text (invalid
   UTF-8 becomes U+FFFD), all within `timeout` milliseconds. }
-export unsafe function readAll(c: ref Connection, timeout: Option[Integer] := None): Result[String, String]
+export unsafe function readAll(this: ref Connection, timeout: Option[Integer] := None): Result[String, String]
     let limit := deadline(timeout)
     var size := 4096
     var buf := cast[Ptr[Byte]](malloc(CSize(size)))
@@ -638,7 +638,7 @@ export unsafe function readAll(c: ref Connection, timeout: Option[Integer] := No
     while true do
         var got := 0
         let part := receiveFrom(
-            c.fd,
+            this.fd,
             max: DefaultMax,
             limit: limit,
             n: var got,
@@ -688,45 +688,45 @@ unsafe function sendAll(
 
 { A buffer from `malloc` holding `data`, for the caller to free. }
 unsafe function bufferOf(data: List[Byte]): Ptr[Byte]
-    let buf := cast[Ptr[Byte]](malloc(CSize(length(data) + 1)))
-    for i := 0 to length(data) - 1 do
+    let buf := cast[Ptr[Byte]](malloc(CSize(data.length() + 1)))
+    for i := 0 to data.length() - 1 do
         deref(buf + i) := data[i]
     return buf
 
-{ Sends all of `data` over `c`, waiting as long as it takes: `Streams` wants it so. }
-export function write(c: ref Connection, data: List[Byte]): Result[Done, String]
-    return sendBytes(c, data, limit: -1)
+{ Sends all of `data` over `this`, waiting as long as it takes: `Streams` wants it so. }
+export function write(this: ref Connection, data: List[Byte]): Result[Done, String]
+    return this.sendBytes(data, limit: -1)
 
-{ Sends all of `data` over `c`, within `timeout` milliseconds. }
-export function write(c: ref Connection, data: List[Byte], timeout: Integer): Result[Done, String]
-    return sendBytes(c, data, limit: deadline(Some(timeout)))
+{ Sends all of `data` over `this`, within `timeout` milliseconds. }
+export function write(this: ref Connection, data: List[Byte], timeout: Integer): Result[Done, String]
+    return this.sendBytes(data, limit: deadline(Some(timeout)))
 
-unsafe function sendBytes(c: ref Connection, data: List[Byte], limit: Integer): Result[Done, String]
+unsafe function sendBytes(this: ref Connection, data: List[Byte], limit: Integer): Result[Done, String]
     let buf := bufferOf(data)
-    let r := sendAll(c.fd, buf, n: length(data), limit: limit)
+    let r := sendAll(this.fd, buf, n: data.length(), limit: limit)
     free(cast[Pointer](buf))
     _ := try r
     return Ok(Done)
 
-{ Sends `text`, UTF-8, over `c`, within `timeout` milliseconds. }
+{ Sends `text`, UTF-8, over `this`, within `timeout` milliseconds. }
 export unsafe function write(
-    c: ref Connection,
+    this: ref Connection,
     text: String,
     timeout: Option[Integer] := None,
 ): Result[Done, String]
     _ := try sendAll(
-        c.fd,
-        cast[Ptr[Byte]](toCString(text)),
-        n: byteLength(text),
+        this.fd,
+        cast[Ptr[Byte]](text.toCString()),
+        n: text.byteLength(),
         limit: deadline(timeout),
     )
     return Ok(Done)
 
 { Tells the other end that nothing more will be sent: its reads come to the end, while
   this end can still read. }
-export function closeWrite(c: ref Connection): Result[Integer, String]
-    if c.fd < 0 then return Err(Closed)
-    if wsShutdown(UInt64(c.fd), how: SdSend) <> 0 then return Err(lastError())
+export function closeWrite(this: ref Connection): Result[Integer, String]
+    if this.fd < 0 then return Err(Closed)
+    if wsShutdown(UInt64(this.fd), how: SdSend) <> 0 then return Err(lastError())
     return Ok(0)
 
 { -------------------------------------------------------------------------- UDP }
@@ -742,22 +742,22 @@ export function openUdp(a: Address, port: Integer := 0): Result[ref UdpSocket, S
     return Ok(new(UdpSocket(fd: s, family: familyOf(s))))
 
 unsafe function sendTo(
-    u: ref UdpSocket,
+    this: ref UdpSocket,
     p: Ptr[Byte],
     n: Integer,
     target: Endpoint,
 ): Result[Integer, String]
-    if u.fd < 0 then return Err(Closed)
+    if this.fd < 0 then return Err(Closed)
     _ := try checkPort(target.port)
     let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
-    let size := writeEndpoint(buf, u.family, a: target.address, port: target.port)
+    let size := writeEndpoint(buf, this.family, a: target.address, port: target.port)
     if size = 0 then
         free(cast[Pointer](buf))
-        return Err("{toString(target)}: an IPv6 address for an IPv4 socket")
+        return Err("{target.toString()}: an IPv6 address for an IPv4 socket")
     var message := ""
     while true do
         let w := wsSendto(
-            UInt64(u.fd),
+            UInt64(this.fd),
             cast[Pointer](p),
             length: CInt(min(n, MostAtOnce)),
             flags: 0,
@@ -767,46 +767,46 @@ unsafe function sendTo(
         if w >= 0 then break
         let e := errno()
         if e = WsaEWouldBlock then
-            message := waitFor(u.fd, forWriting: true, limit: -1)
+            message := waitFor(this.fd, forWriting: true, limit: -1)
         else if e <> WsaEIntr then
             message := lastError()
         if message <> "" then break
     free(cast[Pointer](buf))
-    if message <> "" then return Err("{toString(target)}: {message}")
+    if message <> "" then return Err("{target.toString()}: {message}")
     return Ok(n)
 
 { Sends `data` as one datagram to `a` at `port`. }
 export unsafe function send(
-    u: ref UdpSocket,
+    this: ref UdpSocket,
     data: List[Byte],
     a: Address,
     port: Integer,
 ): Result[Integer, String]
     let buf := bufferOf(data)
-    let r := sendTo(u, buf, n: length(data), target: Endpoint(address: a, port: port))
+    let r := this.sendTo(buf, n: data.length(), target: Endpoint(address: a, port: port))
     free(cast[Pointer](buf))
     return r
 
 { Sends `text`, UTF-8, as one datagram to `a` at `port`. }
 export unsafe function send(
-    u: ref UdpSocket,
+    this: ref UdpSocket,
     text: String,
     a: Address,
     port: Integer,
 ): Result[Integer, String]
-    let p := cast[Ptr[Byte]](toCString(text))
-    return sendTo(u, p, n: byteLength(text), target: Endpoint(address: a, port: port))
+    let p := cast[Ptr[Byte]](text.toCString())
+    return this.sendTo(p, n: text.byteLength(), target: Endpoint(address: a, port: port))
 
-{ The next datagram that comes to `u`, waiting up to `timeout` milliseconds for one. A
+{ The next datagram that comes to `this`, waiting up to `timeout` milliseconds for one. A
   datagram longer than `max` bytes is cut to that length. }
 export unsafe function receive(
-    u: ref UdpSocket,
+    this: ref UdpSocket,
     max: Integer := DefaultMax,
     timeout: Option[Integer] := None,
 ): Result[Datagram, String]
     let peer := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
     var n := 0
-    let r := receiveFrom(u.fd, max: max, limit: deadline(timeout), n: var n, peer: peer)
+    let r := receiveFrom(this.fd, max: max, limit: deadline(timeout), n: var n, peer: peer)
     if r is Err(e) then
         free(cast[Pointer](peer))
         return Err(e)
@@ -818,54 +818,54 @@ export unsafe function receive(
 
 { ------------------------------------------------------------ common to sockets }
 
-{ Closes the socket in `s` now and sets it to -1. }
-unsafe function closeFd(var s: Integer): Result[Integer, String]
-    if s < 0 then return Err(Closed)
-    let r := closesocket(UInt64(s))
-    s := -1
+{ Closes the socket in `this` now and sets it to -1. }
+unsafe function closeFd(var this: Integer): Result[Integer, String]
+    if this < 0 then return Err(Closed)
+    let r := closesocket(UInt64(this))
+    this := -1
     if r <> 0 then return Err(lastError())
     return Ok(0)
 
 { Closes the connection now, instead of when the last reference goes away. }
-export function close(c: ref Connection): Result[Integer, String]
-    return closeFd(var c.fd)
+export function close(this: ref Connection): Result[Integer, String]
+    return this.fd.closeFd()
 
-export function close(l: ref Listener): Result[Integer, String]
-    return closeFd(var l.fd)
+export function close(this: ref Listener): Result[Integer, String]
+    return this.fd.closeFd()
 
-export function close(u: ref UdpSocket): Result[Integer, String]
-    return closeFd(var u.fd)
+export function close(this: ref UdpSocket): Result[Integer, String]
+    return this.fd.closeFd()
 
 { The socket as an integer to wait on with others: `Win32::socketWait` of the socket,
   which `Sources::readable` and `writable` take; -1 once it is closed. Reading, writing
   or closing the socket other than through this unit breaks it. }
-export function fd(c: ref Connection): Integer
-    return waitOf(c.fd)
+export function fd(this: ref Connection): Integer
+    return waitOf(this.fd)
 
-export function fd(l: ref Listener): Integer
-    return waitOf(l.fd)
+export function fd(this: ref Listener): Integer
+    return waitOf(this.fd)
 
-export function fd(u: ref UdpSocket): Integer
-    return waitOf(u.fd)
+export function fd(this: ref UdpSocket): Integer
+    return waitOf(this.fd)
 
 function waitOf(s: Integer): Integer
     if s < 0 then return -1
     return socketWait(UInt64(s))
 
 { This end of the connection. }
-export function local(c: ref Connection): Result[Endpoint, String]
-    return endOf(c.fd, peer: false)
+export function local(this: ref Connection): Result[Endpoint, String]
+    return endOf(this.fd, peer: false)
 
 { The other end of the connection. }
-export function peer(c: ref Connection): Result[Endpoint, String]
-    return endOf(c.fd, peer: true)
+export function peer(this: ref Connection): Result[Endpoint, String]
+    return endOf(this.fd, peer: true)
 
-{ The port that `l` takes connections on. }
-export function localPort(l: ref Listener): Integer
-    if endOf(l.fd, peer: false) is Ok(e) then return e.port
+{ The port that `this` takes connections on. }
+export function localPort(this: ref Listener): Integer
+    if endOf(this.fd, peer: false) is Ok(e) then return e.port
     return 0
 
-{ The port that `u` is bound to. }
-export function localPort(u: ref UdpSocket): Integer
-    if endOf(u.fd, peer: false) is Ok(e) then return e.port
+{ The port that `this` is bound to. }
+export function localPort(this: ref UdpSocket): Integer
+    if endOf(this.fd, peer: false) is Ok(e) then return e.port
     return 0

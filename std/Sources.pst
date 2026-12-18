@@ -6,9 +6,9 @@ unit Sources
 
   ```pascal
   while running do
-      let ready := wait([source(ui), source(net), after(500)])
+      let ready := wait([ui.source(), net.source(), after(500)])
       if 0 in ready then
-          for e in poll(ui) do
+          for e in ui.poll() do
               handle(var app, e)
       ...
   ```
@@ -57,28 +57,28 @@ function watching(fds: List[Integer], events: Integer): Source
 export function nothing(): Source
     return Source(fds: [], events: [], deadline: -1)
 
-{ `s`, ready `milliseconds` from now at the latest; a negative time leaves it as it is. }
-export function within(s: Source, milliseconds: Integer): Source
-    if milliseconds < 0 then return s
+{ `this`, ready `milliseconds` from now at the latest; a negative time leaves it as it is. }
+export function within(this: Source, milliseconds: Integer): Source
+    if milliseconds < 0 then return this
     let due := monotonicMilliseconds() + milliseconds
-    if s.deadline < 0 or due < s.deadline then
-        s.deadline := due
-    return s
+    if this.deadline < 0 or due < this.deadline then
+        this.deadline := due
+    return this
 
 { Ready when one of `sources` is: for a library that waits on several things. }
 export function anyOf(sources: List[Source]): Source
     var out := nothing()
     for s in sources do
-        for i := 0 to length(s.fds) - 1 do
-            add(var out.fds, s.fds[i])
-            add(var out.events, s.events[i])
+        for i := 0 to s.fds.length() - 1 do
+            out.fds.add(s.fds[i])
+            out.events.add(s.events[i])
         if s.deadline >= 0 and (out.deadline < 0 or s.deadline < out.deadline) then
             out.deadline := s.deadline
     return out
 
-{ Whether `s` waits for anything: a source that doesn't is never ready. }
-export function isNothing(s: Source): Boolean
-    return length(s.fds) = 0 and s.deadline < 0
+{ Whether `this` waits for anything: a source that doesn't is never ready. }
+export function isNothing(this: Source): Boolean
+    return this.fds.length() = 0 and this.deadline < 0
 
 { Waits until at least one of `sources` is ready, and gives the positions of those that
   are, in order. A signal that interrupts the wait doesn't end it. Gives [] at once if
@@ -87,19 +87,19 @@ export unsafe function wait(sources: List[Source]): List[Integer]
     var count := 0
     var waits := false
     for s in sources do
-        count := count + length(s.fds)
-        waits := waits or not isNothing(s)
+        count := count + s.fds.length()
+        waits := waits or not s.isNothing()
     if not waits then return []
     let block := malloc(CSize(max(count, 1) * 8))
     assert not isNull(block), "out of memory"
     let fds := cast[Ptr[UInt64]](block)
     var k := 0
     for s in sources do
-        for i := 0 to length(s.fds) - 1 do
+        for i := 0 to s.fds.length() - 1 do
             deref(fds + k) := UInt64(s.fds[i]) or (UInt64(s.events[i]) shl 32)
             k := k + 1
     var ready: List[Integer] := []
-    while length(ready) = 0 do
+    while ready.length() = 0 do
         var timeout := -1
         let now := monotonicMilliseconds()
         for s in sources do
@@ -113,16 +113,16 @@ export unsafe function wait(sources: List[Source]): List[Integer]
             assert false, "poll failed"
         let after := monotonicMilliseconds()
         k := 0
-        for j := 0 to length(sources) - 1 do
+        for j := 0 to sources.length() - 1 do
             let s := sources[j]
             var on := s.deadline >= 0 and s.deadline <= after
-            for i := 0 to length(s.fds) - 1 do
+            for i := 0 to s.fds.length() - 1 do
                 let revents := Integer(deref(fds + k) shr 48)
                 if r > 0 and (revents and (s.events[i] or PollTrouble)) <> 0 then
                     on := true
                 k := k + 1
             if on then
-                add(var ready, j)
+                ready.add(j)
     free(block)
     return ready
 
@@ -138,14 +138,14 @@ test "the earliest time wins, and later ones aren't ready"
 
 test "nothing to wait for gives nothing"
     assert wait([]) = [] and wait([nothing(), readable([])]) = []
-    assert isNothing(nothing()) and not isNothing(after(5)) and not isNothing(readable([0]))
+    assert nothing().isNothing() and not after(5).isNothing() and not readable([0]).isNothing()
 
 test "within puts a time on a source"
-    let s := within(nothing(), milliseconds: 5)
+    let s := nothing().within(milliseconds: 5)
     assert wait([s]) = [0]
-    let t := within(after(10000), milliseconds: 5)
+    let t := after(10000).within(milliseconds: 5)
     assert wait([t]) = [0]
-    assert isNothing(within(nothing(), milliseconds: -1))
+    assert nothing().within(milliseconds: -1).isNothing()
 
 { A pipe's reading and writing ends. }
 unsafe function newPipe(): List[Integer]
@@ -155,7 +155,7 @@ unsafe function newPipe(): List[Integer]
 
 { Writes one byte to `fd`. }
 unsafe procedure poke(fd: Integer)
-    _ := cWrite(CInt(fd), cast[Pointer](toCString("A")), 1)
+    _ := cWrite(CInt(fd), cast[Pointer]("A".toCString()), 1)
 
 test "descriptors are ready to read or write"
     let ends := newPipe()

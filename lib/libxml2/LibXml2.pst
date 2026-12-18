@@ -213,8 +213,8 @@ export function readHtml(text: String): Result[Soup, String]
 
 unsafe function read(text: String, html: Boolean): Result[Soup, String]
     var removed: List[Issue] := []
-    let clean := withoutControls(text, var removed, html: html)
-    let size := byteLength(clean)
+    let clean := text.withoutControls(var removed, html: html)
+    let size := clean.byteLength()
     if size > 2147483647 then
         return Err("a text of 2 GB or more")
     let collector := new(Collector(issues: []))
@@ -246,35 +246,35 @@ unsafe function read(text: String, html: Boolean): Result[Soup, String]
                 node(cast[Ptr[XmlNodeRecord]](p), var walk, var nodes, depth: 1)
                 for m in nodes do
                     if found then
-                        add(var document.epilog, m)
+                        document.epilog.add(m)
                     else
-                        add(var document.prolog, m)
+                        document.prolog.add(m)
             p := n.next
         xmlFreeDoc(doc)
     let issues := merged(removed, merged(collector.issues, walk.issues))
     if not found then
         if not html then
-            if length(issues) = 0 then
+            if issues.length() = 0 then
                 return Err("no root element")
-            let messages := for i in issues do describe(i)
-            return Err(join(messages, separator: "; "))
+            let messages := for i in issues do i.describe()
+            return Err(messages.join(separator: "; "))
         document.root := Element(name: name("html"), attributes: [], children: [])
     return Ok(Soup(document: document, issues: issues))
 
 { libxml2's tree of `text`, or null. }
 unsafe function readMemory(text: String, html: Boolean): Pointer
-    let encoding := toCString("UTF-8")
+    let encoding := "UTF-8".toCString()
     if html then
         return htmlReadMemory(
-            toCString(text),
-            CInt(byteLength(text)),
+            text.toCString(),
+            CInt(text.byteLength()),
             url: cast[CString](0),
             encoding: encoding,
             options: CInt(HtmlParseRecover or HtmlParseNodefdtd or HtmlParseNonet),
         )
     return xmlReadMemory(
-        toCString(text),
-        CInt(byteLength(text)),
+        text.toCString(),
+        CInt(text.byteLength()),
         url: cast[CString](0),
         encoding: encoding,
         options: CInt(XmlParseRecover or XmlParseNonet),
@@ -286,19 +286,19 @@ unsafe procedure onError(data: Pointer, error: Ptr[XmlError])
     let c := ofHandle[Collector](data)
     let e := deref(error)
     var message := if isNull(e.message) then "error {e.code}" else ofCString(e.message)
-    while endsWith(message, suffix: "\n") do
-        message := slice(message, 0, byteLength(message) - 1)
+    while message.endsWith(suffix: "\n") do
+        message := message.slice(0, message.byteLength() - 1)
     let severity := case Integer(e.level) of
         ErrWarning: Severity.Warning
         ErrError: Severity.Error
         else: Severity.Fatal
-    add(var c.issues, Issue(line: Integer(e.line), column: Integer(e.int2), severity: severity, message: message))
+    c.issues.add(Issue(line: Integer(e.line), column: Integer(e.int2), severity: severity, message: message))
 
-{ `text` without the control characters XML doesn't allow (HTML: form feed too, as
-  white space), each added to `removed`. `text` itself if it has none. }
-unsafe function withoutControls(text: String, var removed: List[Issue], html: Boolean): String
-    let p := cast[Ptr[Byte]](toCString(text))
-    let n := byteLength(text)
+{ `this` without the control characters XML doesn't allow (HTML: form feed too, as
+  white space), each added to `removed`. `this` itself if it has none. }
+unsafe function withoutControls(this: String, var removed: List[Issue], html: Boolean): String
+    let p := cast[Ptr[Byte]](this.toCString())
+    let n := this.byteLength()
     var parts: List[String] := []
     var start := 0
     var line := 1
@@ -309,40 +309,40 @@ unsafe function withoutControls(text: String, var removed: List[Issue], html: Bo
             line := line + 1
             column := 1
         else if b < 32 and b <> 9 and b <> 13 and not (html and b = 12) then
-            add(var parts, slice(text, start, i))
+            parts.add(this.slice(start, i))
             start := i + 1
-            add(var removed, Issue(
+            removed.add(Issue(
                 line: line,
                 column: column,
                 severity: Severity.Error,
-                message: "a control character, U+{toHex(b, digits: 4)}, left out",
+                message: "a control character, U+{b.toHex(digits: 4)}, left out",
             ))
             column := column + 1
         else if b < $80 or b >= $C0 then
             column := column + 1
     if start = 0 then
-        return text
-    add(var parts, slice(text, start, n))
-    return join(parts)
+        return this
+    parts.add(this.slice(start, n))
+    return parts.join()
 
 { `a` and `b`, each in order of place, as one list in order of place. }
 function merged(a, b: List[Issue]): List[Issue]
-    if length(a) = 0 then
+    if a.length() = 0 then
         return b
-    if length(b) = 0 then
+    if b.length() = 0 then
         return a
     var out: List[Issue] := []
     var i := 0
     var j := 0
-    while i < length(a) or j < length(b) do
-        if j = length(b) or (
-            i < length(a)
+    while i < a.length() or j < b.length() do
+        if j = b.length() or (
+            i < a.length()
             and (a[i].line < b[j].line or a[i].line = b[j].line and a[i].column <= b[j].column)
         ) then
-            add(var out, a[i])
+            out.add(a[i])
             i := i + 1
         else
-            add(var out, b[j])
+            out.add(b[j])
             j := j + 1
     return out
 
@@ -379,7 +379,7 @@ unsafe function element(p: Ptr[XmlNodeRecord], var walk: Walk, depth: Integer): 
         var declared := QName(prefix: "xmlns", local: text(s.prefix), uri: XmlnsUri)
         if isNull(s.prefix) then
             declared := QName(prefix: "", local: "xmlns", uri: XmlnsUri)
-        add(var attributes, Attribute(name: declared, value: text(s.href)))
+        attributes.add(Attribute(name: declared, value: text(s.href)))
         ns := s.next
     var a := n.properties
     while not isNull(a) do
@@ -389,8 +389,8 @@ unsafe function element(p: Ptr[XmlNodeRecord], var walk: Walk, depth: Integer): 
         var value: List[String] := []
         for part in parts do
             if part is Text(t) then
-                add(var value, t.value)
-        add(var attributes, Attribute(name: qName(attr.name, attr.ns), value: join(value)))
+                value.add(t.value)
+        attributes.add(Attribute(name: qName(attr.name, attr.ns), value: value.join()))
         a := attr.next
     var nodes: List[Node] := []
     children(n.children, var walk, var nodes, depth: depth)
@@ -413,28 +413,28 @@ unsafe procedure node(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[Node]
         if depth > MaxDepth then
             if not walk.deep then
                 walk.deep := true
-                add(var walk.issues, Issue(
+                walk.issues.add(Issue(
                     line: walk.line,
                     column: 0,
                     severity: Severity.Error,
                     message: "elements nested more than {MaxDepth} deep are left out",
                 ))
             return
-        add(var out, element(p, var walk, depth: depth))
+        out.add(element(p, var walk, depth: depth))
     else if kind = TextNode or kind = CdataSectionNode then
         let s := text(n.content)
         if kind = CdataSectionNode and not walk.html then
-            add(var out, Text(value: s, cdata: true))
+            out.add(Text(value: s, cdata: true))
         else
-            let last := length(out) - 1
+            let last := out.length() - 1
             if last >= 0 and out[last] is Text(t) and not t.cdata then
                 out[last] := Text(value: "{t.value}{s}")
             else
-                add(var out, Text(value: s))
+                out.add(Text(value: s))
     else if kind = CommentNode then
-        add(var out, Comment(value: text(n.content)))
+        out.add(Comment(value: text(n.content)))
     else if kind = PiNode then
-        add(var out, Instruction(target: text(n.name), data: text(n.content)))
+        out.add(Instruction(target: text(n.name), data: text(n.content)))
     else if kind = EntityRefNode then
         entity(p, var walk, var out, depth: depth)
 
@@ -446,7 +446,7 @@ unsafe procedure entity(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[Nod
     let e := deref(cast[Ptr[XmlEntity]](n.children))
     let kind := Integer(e.etype)
     if kind = ExternalGeneralParsedEntity or kind = ExternalGeneralUnparsedEntity then
-        add(var walk.issues, Issue(
+        walk.issues.add(Issue(
             line: walk.line,
             column: 0,
             severity: Severity.Warning,
@@ -457,7 +457,7 @@ unsafe procedure entity(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[Nod
     if walk.budget < 0 then
         if not walk.expansionCut then
             walk.expansionCut := true
-            add(var walk.issues, Issue(
+            walk.issues.add(Issue(
                 line: walk.line,
                 column: 0,
                 severity: Severity.Error,
@@ -468,108 +468,108 @@ unsafe procedure entity(p: Ptr[XmlNodeRecord], var walk: Walk, var out: List[Nod
 
 { ----------------------------------------------------------------------- searching }
 
-{ The elements in `e`, at any depth, in document order, named `local` (any name if
+{ The elements in `this`, at any depth, in document order, named `local` (any name if
   "") and with all the attributes in `where` (names without a prefix) at those
   values. }
-export function findAll(e: Element, local: String, where: Map[String, String] := [:]): List[Element]
+export function findAll(this: Element, local: String, where: Map[String, String] := [:]): List[Element]
     var out: List[Element] := []
-    collect(e, local, var out, where: where)
+    this.collect(local, var out, where: where)
     return out
 
 { The first element `findAll` would give. }
-export function findFirst(e: Element, local: String, where: Map[String, String] := [:]): Option[Element]
-    for n in e.children do
+export function findFirst(this: Element, local: String, where: Map[String, String] := [:]): Option[Element]
+    for n in this.children do
         if n is Element(c) then
-            if fits(c, local, where: where) then
+            if c.fits(local, where: where) then
                 return Some(c)
-            if findFirst(c, local, where: where) is Some(found) then
+            if c.findFirst(local, where: where) is Some(found) then
                 return Some(found)
     return None
 
-{ The elements of `d`, its root included, that `findAll` would give. }
-export function findAll(d: Document, local: String, where: Map[String, String] := [:]): List[Element]
+{ The elements of `this`, its root included, that `findAll` would give. }
+export function findAll(this: Document, local: String, where: Map[String, String] := [:]): List[Element]
     var out: List[Element] := []
-    if fits(d.root, local, where: where) then
-        add(var out, d.root)
-    collect(d.root, local, var out, where: where)
+    if this.root.fits(local, where: where) then
+        out.add(this.root)
+    this.root.collect(local, var out, where: where)
     return out
 
-{ The first element of `d`, its root included, that `findAll` would give. }
-export function findFirst(d: Document, local: String, where: Map[String, String] := [:]): Option[Element]
-    if fits(d.root, local, where: where) then
-        return Some(d.root)
-    return findFirst(d.root, local, where: where)
+{ The first element of `this`, its root included, that `findAll` would give. }
+export function findFirst(this: Document, local: String, where: Map[String, String] := [:]): Option[Element]
+    if this.root.fits(local, where: where) then
+        return Some(this.root)
+    return this.root.findFirst(local, where: where)
 
-procedure collect(e: Element, local: String, var out: List[Element], where: Map[String, String])
-    for n in e.children do
+procedure collect(this: Element, local: String, var out: List[Element], where: Map[String, String])
+    for n in this.children do
         if n is Element(c) then
-            if fits(c, local, where: where) then
-                add(var out, c)
-            collect(c, local, var out, where: where)
+            if c.fits(local, where: where) then
+                out.add(c)
+            c.collect(local, var out, where: where)
 
-function fits(e: Element, local: String, where: Map[String, String]): Boolean
-    if local <> "" and e.name.local <> local then
+function fits(this: Element, local: String, where: Map[String, String]): Boolean
+    if local <> "" and this.name.local <> local then
         return false
     for k, v in where do
-        if attribute(e, k) <> Some(v) then
+        if this.attribute(k) <> Some(v) then
             return false
     return true
 
-{ `i` as text: "line 3, column 7: message", "warning at line 3: ...". }
-export function describe(i: Issue): String
-    let kind := case i.severity of
+{ `this` as text: "line 3, column 7: message", "warning at line 3: ...". }
+export function describe(this: Issue): String
+    let kind := case this.severity of
         Warning: "warning"
         Error: "error"
         Fatal: "fatal error"
-    let at := if i.column > 0 then "line {i.line}, column {i.column}" else "line {i.line}"
-    return "{kind} at {at}: {i.message}"
+    let at := if this.column > 0 then "line {this.line}, column {this.column}" else "line {this.line}"
+    return "{kind} at {at}: {this.message}"
 
 { ----------------------------------------------------------------------- tests }
 
-function messages(s: Soup): List[String]
-    let out := for i in s.issues do describe(i)
+function messages(this: Soup): List[String]
+    let out := for i in this.issues do i.describe()
     return out
 
 test "well-formed XML"
     let s := readXml(
         "<?xml version='1.0'?><!--top--><shop xmlns:p='urn:p'><item id='1' p:n='x'>Tea <b>green</b></item><![CDATA[a<b]]><?pi d?></shop>",
     ).value()
-    assert length(s.issues) = 0
-    assert length(s.document.prolog) = 1
+    assert s.issues.length() = 0
+    assert s.document.prolog.length() = 1
     let root := s.document.root
     assert root.name = name("shop")
     assert root.attributes[0].name = QName(prefix: "xmlns", local: "p", uri: XmlnsUri)
-    let item := child(root, "item").value()
-    assert attribute(item, "id") = Some("1")
-    assert attribute(item, "n", uri: "urn:p") = Some("x")
-    assert textContent(item) = "Tea green"
+    let item := root.child("item").value()
+    assert item.attribute("id") = Some("1")
+    assert item.attribute("n", uri: "urn:p") = Some("x")
+    assert item.textContent() = "Tea green"
     assert root.children[1] = Text(value: "a<b", cdata: true)
     assert root.children[2] = Instruction(target: "pi", data: "d")
-    assert Xml::parse(Xml::toString(s.document)).value() = s.document
+    assert Xml::parse(s.document.toString()).value() = s.document
 
 test "a control character in text and in an attribute"
     let s := readXml("<map>\n<layer name='gr\u{1}ound' w='3'>1\u{2},2</layer><layer name='top'/></map>").value()
-    let layers := children(s.document.root, "layer")
-    assert length(layers) = 2
-    assert attribute(layers[0], "name") = Some("ground")
-    assert attribute(layers[0], "w") = Some("3")
-    assert textContent(layers[0]) = "1,2"
-    assert messages(s) = [
+    let layers := s.document.root.elements("layer")
+    assert layers.length() = 2
+    assert layers[0].attribute("name") = Some("ground")
+    assert layers[0].attribute("w") = Some("3")
+    assert layers[0].textContent() = "1,2"
+    assert s.messages() = [
         "error at line 2, column 16: a control character, U+0001, left out",
         "error at line 2, column 30: a control character, U+0002, left out",
     ]
 
 test "a missing end tag and other errors"
     let s := readXml("<a><b>text</a>").value()
-    assert textContent(s.document.root) = "text"
-    assert child(s.document.root, "b") is Some(_)
-    assert length(s.issues) > 0
+    assert s.document.root.textContent() = "text"
+    assert s.document.root.child("b") is Some(_)
+    assert s.issues.length() > 0
     assert s.issues[0].severity = Severity.Fatal
     assert s.issues[0].line = 1
-    assert find(s.issues[0].message, part: "mismatch") is Some(_)
+    assert s.issues[0].message.find(part: "mismatch") is Some(_)
     let two := readXml("<a/><b/>").value()
     assert two.document.root.name.local = "a"
-    assert length(two.issues) = 1
+    assert two.issues.length() = 1
     assert readXml("") is Err(_)
     assert readXml("no markup") is Err(_)
 
@@ -577,19 +577,19 @@ test "entities"
     let s := readXml("<!DOCTYPE a [<!ENTITY e \"x<i>y</i>\"><!ENTITY f \"1\">]><a v='&f;s'>&e;&amp;&#65;</a>").value()
     assert s.document.doctype = "a"
     let root := s.document.root
-    assert textContent(root) = "xy&A"
-    assert length(elements(root)) = 1
-    assert attribute(root, "v") = Some("1s")
-    assert length(s.issues) = 0
+    assert root.textContent() = "xy&A"
+    assert root.elements().length() = 1
+    assert root.attribute("v") = Some("1s")
+    assert s.issues.length() = 0
     let outside := readXml("<!DOCTYPE a [<!ENTITY f SYSTEM \"/etc/hostname\">]><a>&f;</a>").value()
-    assert textContent(outside.document.root) = ""
-    assert messages(outside) = ["warning at line 1: the external entity 'f' isn't read"]
+    assert outside.document.root.textContent() = ""
+    assert outside.messages() = ["warning at line 1: the external entity 'f' isn't read"]
     var laughs := "<!DOCTYPE l [<!ENTITY l0 \"lol\">"
     for i := 1 to 9 do
-        laughs := "{laughs}<!ENTITY l{i} \"{repeated("&l{i - 1};", count: 10)}\">"
+        laughs := "{laughs}<!ENTITY l{i} \"{"&l{i - 1};".repeated(count: 10)}\">"
     let bomb := readXml("{laughs}]><a>&l9;</a>").value()
-    assert byteLength(textContent(bomb.document.root)) < 100000
-    assert length(bomb.issues) > 0
+    assert bomb.document.root.textContent().byteLength() < 100000
+    assert bomb.issues.length() > 0
 
 test "HTML as it is written"
     let s := readHtml(
@@ -598,22 +598,22 @@ test "HTML as it is written"
     assert s.document.doctype = "html"
     let root := s.document.root
     assert root.name.local = "html"
-    let ps := findAll(root, "p")
-    assert length(ps) = 2
-    assert attribute(ps[0], "class") = Some("intro")
-    assert textContent(ps[0]) = "one"
-    assert textContent(ps[1]) = "two & caféthreeif (a<b) x()"
-    assert length(findAll(ps[1], "br")) = 1
-    assert attribute(findFirst(root, "img").value(), "alt") = Some("hi")
-    assert textContent(findFirst(root, "script").value()) = "if (a<b) x()"
-    assert textContent(findFirst(root, "title").value()) = "T"
+    let ps := root.findAll("p")
+    assert ps.length() = 2
+    assert ps[0].attribute("class") = Some("intro")
+    assert ps[0].textContent() = "one"
+    assert ps[1].textContent() = "two & caféthreeif (a<b) x()"
+    assert ps[1].findAll("br").length() = 1
+    assert root.findFirst("img").value().attribute("alt") = Some("hi")
+    assert root.findFirst("script").value().textContent() = "if (a<b) x()"
+    assert root.findFirst("title").value().textContent() = "T"
 
 test "HTML fragments and errors"
     let s := readHtml("<div id=x><unknown>z</unknown><p>a\u{1}b").value()
-    let body := findFirst(s.document, "body").value()
-    assert textContent(body) = "zab"
+    let body := s.document.findFirst("body").value()
+    assert body.textContent() = "zab"
     assert s.document.doctype = ""
-    assert messages(s) = [
+    assert s.messages() = [
         "error at line 1, column 19: Tag unknown invalid",
         "error at line 1, column 35: a control character, U+0001, left out",
     ]
@@ -622,20 +622,20 @@ test "HTML fragments and errors"
 
 test "UTF-8"
     let x := readXml("<?xml version='1.0' encoding='ISO-8859-1'?><a n='é'>ŝtraße 日本 🎉</a>").value()
-    assert textContent(x.document.root) = "ŝtraße 日本 🎉"
-    assert attribute(x.document.root, "n") = Some("é")
+    assert x.document.root.textContent() = "ŝtraße 日本 🎉"
+    assert x.document.root.attribute("n") = Some("é")
     let h := readHtml("<p>ŝtraße &#x65E5; &euro;</p>").value()
-    assert textContent(findFirst(h.document, "p").value()) = "ŝtraße 日 €"
+    assert h.document.findFirst("p").value().textContent() = "ŝtraße 日 €"
 
 test "finding elements"
     let s := readHtml(
         "<ul><li class=a id=1>x<li class=b>y<li class=a id=3><span class=a>z</span></ul>",
     ).value()
     let d := s.document
-    assert length(findAll(d, "li")) = 3
-    assert length(findAll(d, "li", where: ["class": "a"])) = 2
-    assert length(findAll(d, "", where: ["class": "a"])) = 3
-    assert textContent(findFirst(d, "li", where: ["class": "a", "id": "3"]).value()) = "z"
-    assert findFirst(d, "li", where: ["class": "c"]) is None
-    assert findAll(d, "html")[0] = d.root
-    assert length(findAll(d.root, "html")) = 0
+    assert d.findAll("li").length() = 3
+    assert d.findAll("li", where: ["class": "a"]).length() = 2
+    assert d.findAll("", where: ["class": "a"]).length() = 3
+    assert d.findFirst("li", where: ["class": "a", "id": "3"]).value().textContent() = "z"
+    assert d.findFirst("li", where: ["class": "c"]) is None
+    assert d.findAll("html")[0] = d.root
+    assert d.root.findAll("html").length() = 0

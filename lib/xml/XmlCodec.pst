@@ -68,21 +68,21 @@ export function decode[T](
 export function encode[T](x: T, with: procedure(ref Encoder, T)): String
     let e := new(Encoder(frames: [], result: []))
     with(e, x)
-    return join(e.result)
+    return e.result.join()
 
 { ------------------------------------------------------------------ the reader }
 
-export function failure(d: ref Decoder, message: String): String
+export function failure(this: ref Decoder, message: String): String
     return message
 
 { The next event that matters: text that is only spaces, comments, instructions and
   the doctype are passed over. }
-function event(d: ref Decoder): Result[Event, String]
+function event(this: ref Decoder): Result[Event, String]
     while true do
-        let e := try next(var d.r)
+        let e := try this.r.next()
         case e of
             Text(t):
-                if trim(t.value) <> "" then
+                if t.value.trim() <> "" then
                     return Ok(e)
             Comment(_), Instruction(_), Doctype(_):
                 pass
@@ -91,34 +91,34 @@ function event(d: ref Decoder): Result[Event, String]
     return Err("unreachable")
 
 { Moves to the root element, if the reader hasn't yet. }
-function root(d: ref Decoder): Result[Integer, String]
-    if not d.atRoot then
+function root(this: ref Decoder): Result[Integer, String]
+    if not this.atRoot then
         return Ok(0)
-    d.atRoot := false
-    case try event(d) of
+    this.atRoot := false
+    case try this.event() of
         StartTag(t):
-            d.attributes := plain(t.attributes)
+            this.attributes := t.attributes.plain()
             return Ok(0)
         else:
             return Err("expected an element")
 
 { The attributes that are fields: not namespace declarations. }
-function plain(attributes: List[Attribute]): List[Attribute]
-    let out := for a in attributes do if a.name.local <> "xmlns" and a.name.prefix <> "xmlns" then a
+function plain(this: List[Attribute]): List[Attribute]
+    let out := for a in this do if a.name.local <> "xmlns" and a.name.prefix <> "xmlns" then a
     return out
 
 { The text here: an attribute's value, or an element's text up to its end. }
-export function readString(d: ref Decoder): Result[String, String]
-    _ := try root(d)
-    if d.attributeValue is Some(v) then
-        d.attributeValue := None
+export function readString(this: ref Decoder): Result[String, String]
+    _ := try this.root()
+    if this.attributeValue is Some(v) then
+        this.attributeValue := None
         return Ok(v)
     var parts: List[String] := []
     while true do
-        let e := try next(var d.r)
+        let e := try this.r.next()
         case e of
             Text(t):
-                add(var parts, t.value)
+                parts.add(t.value)
             EndTag(_):
                 break
             StartTag(t):
@@ -127,26 +127,26 @@ export function readString(d: ref Decoder): Result[String, String]
                 return Err("the document ends in an element")
             else:
                 pass
-    return Ok(join(parts))
+    return Ok(parts.join())
 
-export function readInteger(d: ref Decoder): Result[Integer, String]
-    let s := trim(try readString(d))
+export function readInteger(this: ref Decoder): Result[Integer, String]
+    let s := (try this.readString()).trim()
     case parseInteger(s) of
         Ok(i):
             return Ok(i)
         Err(_):
             return Err("expected an integer, found '{s}'")
 
-export function readReal(d: ref Decoder): Result[Real, String]
-    let s := trim(try readString(d))
+export function readReal(this: ref Decoder): Result[Real, String]
+    let s := (try this.readString()).trim()
     case parseReal(s) of
         Ok(r):
             return Ok(r)
         Err(_):
             return Err("expected a number, found '{s}'")
 
-export function readBoolean(d: ref Decoder): Result[Boolean, String]
-    let s := trim(try readString(d))
+export function readBoolean(this: ref Decoder): Result[Boolean, String]
+    let s := (try this.readString()).trim()
     if s = "true" then
         return Ok(true)
     if s = "false" then
@@ -154,52 +154,52 @@ export function readBoolean(d: ref Decoder): Result[Boolean, String]
     return Err("expected true or false, found '{s}'")
 
 { A field that is there is never a null: `None` is a field left out. }
-export function isNull(d: ref Decoder): Boolean
+export function isNull(this: ref Decoder): Boolean
     return false
 
-export function readNull(d: ref Decoder): Result[Integer, String]
+export function readNull(this: ref Decoder): Result[Integer, String]
     return Err("XML has no null")
 
 { Enters the element here: its attributes are its first fields. }
-export function beginRecord(d: ref Decoder, name: String): Result[Integer, String]
-    _ := try root(d)
-    if d.attributeValue is Some(_) then
+export function beginRecord(this: ref Decoder, name: String): Result[Integer, String]
+    _ := try this.root()
+    if this.attributeValue is Some(_) then
         return Err("expected an element, found an attribute")
     return Ok(0)
 
-export function nextField(d: ref Decoder): Result[Option[String], String]
-    if length(d.attributes) > 0 then
-        let a := d.attributes[0]
-        remove(var d.attributes, 0)
-        d.attributeValue := Some(a.value)
+export function nextField(this: ref Decoder): Result[Option[String], String]
+    if this.attributes.length() > 0 then
+        let a := this.attributes[0]
+        this.attributes.remove(0)
+        this.attributeValue := Some(a.value)
         return Ok(Some(a.name.local))
-    case try event(d) of
+    case try this.event() of
         StartTag(t):
-            d.attributes := plain(t.attributes)
+            this.attributes := t.attributes.plain()
             return Ok(Some(t.name.local))
         EndTag(_):
             return Ok(None)
         Text(t):
-            return Err("text '{trim(t.value)}' among the fields")
+            return Err("text '{t.value.trim()}' among the fields")
         else:
             return Err("the document ends in an element")
 
-export function beginList(d: ref Decoder): Result[Integer, String]
+export function beginList(this: ref Decoder): Result[Integer, String]
     return Err("XML has lists only as repeated fields")
 
-export function nextItem(d: ref Decoder): Result[Boolean, String]
+export function nextItem(this: ref Decoder): Result[Boolean, String]
     return Err("XML has lists only as repeated fields")
 
 { Passes over the value here: an attribute, or the element and all it holds. }
-export function skip(d: ref Decoder): Result[Integer, String]
-    _ := try root(d)
-    if d.attributeValue is Some(_) then
-        d.attributeValue := None
+export function skip(this: ref Decoder): Result[Integer, String]
+    _ := try this.root()
+    if this.attributeValue is Some(_) then
+        this.attributeValue := None
         return Ok(0)
-    d.attributes := []
+    this.attributes := []
     var depth := 1
     while depth > 0 do
-        case try next(var d.r) of
+        case try this.r.next() of
             StartTag(_):
                 depth := depth + 1
             EndTag(_):
@@ -210,63 +210,63 @@ export function skip(d: ref Decoder): Result[Integer, String]
                 pass
     return Ok(0)
 
-export function unknownField(d: ref Decoder, key: String): Result[Integer, String]
-    if d.skipUnknown then
-        return skip(d)
+export function unknownField(this: ref Decoder, key: String): Result[Integer, String]
+    if this.skipUnknown then
+        return this.skip()
     return Err("no field '{key}' in this record")
 
-export function fieldKey(d: ref Decoder, name: String, tags: List[Tag]): String
+export function fieldKey(this: ref Decoder, name: String, tags: List[Tag]): String
     return keyFor("xml", name: name, tags: tags)
 
-export function repeatsLists(d: ref Decoder): Boolean
+export function repeatsLists(this: ref Decoder): Boolean
     return true
 
 { ------------------------------------------------------------------ the writer }
 
 { The name of the element a value written now goes in. }
-function elementName(e: ref Encoder, otherwise: String): String
-    let n := length(e.frames) - 1
+function elementName(this: ref Encoder, otherwise: String): String
+    let n := this.frames.length() - 1
     if n < 0 then
         return otherwise
-    return e.frames[n].key
+    return this.frames[n].key
 
 { Puts the rendered element `text` where the value goes. }
-procedure emit(e: ref Encoder, text: String)
-    let n := length(e.frames) - 1
+procedure emit(this: ref Encoder, text: String)
+    let n := this.frames.length() - 1
     if n < 0 then
-        add(var e.result, text)
+        this.result.add(text)
     else
-        add(var e.frames[n].body, text)
+        this.frames[n].body.add(text)
 
-procedure leaf(e: ref Encoder, text: String)
-    let n := length(e.frames) - 1
-    if n >= 0 and e.frames[n].isAttribute then
-        add(var e.frames[n].attributes, " {e.frames[n].key}=\"{escapeAttribute(text)}\"")
+procedure leaf(this: ref Encoder, text: String)
+    let n := this.frames.length() - 1
+    if n >= 0 and this.frames[n].isAttribute then
+        this.frames[n].attributes.add(" {this.frames[n].key}=\"{text.escapeAttribute()}\"")
         return
-    let name := elementName(e, otherwise: "value")
-    emit(e, "<{name}>{escapeText(text)}</{name}>")
+    let name := this.elementName(otherwise: "value")
+    this.emit("<{name}>{text.escapeText()}</{name}>")
 
-export procedure writeString(e: ref Encoder, s: String)
-    leaf(e, s)
+export procedure writeString(this: ref Encoder, s: String)
+    this.leaf(s)
 
-export procedure writeInteger(e: ref Encoder, i: Integer)
-    leaf(e, "{i}")
+export procedure writeInteger(this: ref Encoder, i: Integer)
+    this.leaf("{i}")
 
-export procedure writeReal(e: ref Encoder, r: Real)
-    leaf(e, "{r}")
+export procedure writeReal(this: ref Encoder, r: Real)
+    this.leaf("{r}")
 
-export procedure writeBoolean(e: ref Encoder, b: Boolean)
-    leaf(e, "{b}")
+export procedure writeBoolean(this: ref Encoder, b: Boolean)
+    this.leaf("{b}")
 
 { A null in a list is an empty element; elsewhere nothing. }
-export procedure writeNull(e: ref Encoder)
-    let n := length(e.frames) - 1
-    if n >= 0 and e.frames[n].isList then
-        emit(e, "<{e.frames[n].key}/>")
+export procedure writeNull(this: ref Encoder)
+    let n := this.frames.length() - 1
+    if n >= 0 and this.frames[n].isList then
+        this.emit("<{this.frames[n].key}/>")
 
-export procedure beginRecord(e: ref Encoder, name: String)
-    let element := elementName(e, otherwise: if name = "" then "map" else name)
-    add(var e.frames, Building(
+export procedure beginRecord(this: ref Encoder, name: String)
+    let element := this.elementName(otherwise: if name = "" then "map" else name)
+    this.frames.add(Building(
         name: element,
         attributes: [],
         body: [],
@@ -275,21 +275,21 @@ export procedure beginRecord(e: ref Encoder, name: String)
         isAttribute: false,
     ))
 
-export procedure beginField(e: ref Encoder, name: String, tags: List[Tag])
-    let n := length(e.frames) - 1
-    e.frames[n].key := keyFor("xml", name: name, tags: tags)
-    e.frames[n].isAttribute := hasTag(tags, format: "xml", kind: "attribute")
+export procedure beginField(this: ref Encoder, name: String, tags: List[Tag])
+    let n := this.frames.length() - 1
+    this.frames[n].key := keyFor("xml", name: name, tags: tags)
+    this.frames[n].isAttribute := tags.hasTag(format: "xml", kind: "attribute")
 
-export procedure endRecord(e: ref Encoder)
-    let b := e.frames[length(e.frames) - 1]
-    removeLast(var e.frames)
-    let head := "<{b.name}{join(b.attributes)}"
-    emit(e, if length(b.body) = 0 then "{head}/>" else "{head}>{join(b.body)}</{b.name}>")
+export procedure endRecord(this: ref Encoder)
+    let b := this.frames[this.frames.length() - 1]
+    this.frames.removeLast()
+    let head := "<{b.name}{b.attributes.join()}"
+    this.emit(if b.body.length() = 0 then "{head}/>" else "{head}>{b.body.join()}</{b.name}>")
 
 { The items of a list are elements named as the list's field, one after the other. }
-export procedure beginList(e: ref Encoder)
-    let name := elementName(e, otherwise: "item")
-    add(var e.frames, Building(
+export procedure beginList(this: ref Encoder)
+    let name := this.elementName(otherwise: "item")
+    this.frames.add(Building(
         name: name,
         attributes: [],
         body: [],
@@ -298,11 +298,11 @@ export procedure beginList(e: ref Encoder)
         isAttribute: false,
     ))
 
-export procedure endList(e: ref Encoder)
-    let b := e.frames[length(e.frames) - 1]
-    removeLast(var e.frames)
+export procedure endList(this: ref Encoder)
+    let b := this.frames[this.frames.length() - 1]
+    this.frames.removeLast()
     for x in b.body do
-        emit(e, x)
+        this.emit(x)
 
 { A record of two fields, by hand as `tools/Reflect` would write it. }
 type
@@ -311,33 +311,33 @@ type
         tags: List[String]
 
 function decodePoint[D: Reflect::Decoder](d: D): Result[Point, String]
-    let keys := [fieldKey(d, "x", [Tag(format: "xml", kind: "attribute")]), fieldKey(d, "tags", [])]
+    let keys := [d.fieldKey("x", [Tag(format: "xml", kind: "attribute")]), d.fieldKey("tags", [])]
     var x: Option[Integer] := None
     var tags: List[String] := []
-    _ := try beginRecord(d, "Point")
+    _ := try d.beginRecord("Point")
     while true do
-        case try nextField(d) of
+        case try d.nextField() of
             Some(k):
                 if k = keys[0] then
-                    x := Some(try readInteger(d))
+                    x := Some(try d.readInteger())
                 else if k = keys[1] then
-                    if repeatsLists(d) then
-                        add(var tags, try readString(d))
+                    if d.repeatsLists() then
+                        tags.add(try d.readString())
                     else
-                        tags := try decodeList(d, item: (y) => readString(y))
+                        tags := try d.decodeList(item: (y) => y.readString())
                 else
-                    _ := try unknownField(d, k)
+                    _ := try d.unknownField(k)
             None:
                 break
-    return Ok(Point(x: try required(d, x: x, name: "x"), tags: tags))
+    return Ok(Point(x: try d.required(x: x, name: "x"), tags: tags))
 
 procedure encodePoint[E: Reflect::Encoder](e: E, p: Point)
-    beginRecord(e, "Point")
-    beginField(e, "x", [Tag(format: "xml", kind: "attribute")])
-    writeInteger(e, p.x)
-    beginField(e, "tags", [])
-    encodeList(e, p.tags, item: (w, s) => writeString(w, s))
-    endRecord(e)
+    e.beginRecord("Point")
+    e.beginField("x", [Tag(format: "xml", kind: "attribute")])
+    e.writeInteger(p.x)
+    e.beginField("tags", [])
+    e.encodeList(p.tags, item: (w, s) => w.writeString(s))
+    e.endRecord()
 
 test "a record in XML"
     let p := Point(x: 3, tags: ["a", "b & c"])

@@ -85,8 +85,8 @@ type
         handle: Pointer
 
 { Frees the photo's tags, when the last reference to it goes. }
-procedure destroy(var p: Photo)
-    gObjectUnref(p.handle)
+procedure destroy(var this: Photo)
+    gObjectUnref(this.handle)
 
 { The tags of the photo in the file at `path`; an error if it can't be read or isn't
   an image Exiv2 knows. }
@@ -94,7 +94,7 @@ export unsafe function openPhoto(path: Path): Result[ref Photo, String]
     _ := gexiv2Initialize()
     let m := gexiv2MetadataNew()
     var error := cast[Pointer](0)
-    if gexiv2MetadataOpenPath(m, toCString(toString(path)), addr(var error)) = 0 then
+    if gexiv2MetadataOpenPath(m, path.toString().toCString(), addr(var error)) = 0 then
         gObjectUnref(m)
         return Err("can't read the tags of {path}: {errorMessage(error, otherwise: "gexiv2 gave no reason")}")
     return Ok(new(Photo(handle: m)))
@@ -103,7 +103,7 @@ export unsafe function openPhoto(path: Path): Result[ref Photo, String]
 export unsafe function openPhotoBytes(bytes: List[Byte]): Result[ref Photo, String]
     _ := gexiv2Initialize()
     let m := gexiv2MetadataNew()
-    let n := length(bytes)
+    let n := bytes.length()
     let buf := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
     for i := 0 to n - 1 do
         deref(buf + i) := bytes[i]
@@ -124,13 +124,13 @@ export unsafe function openPhotoBytes(bytes: List[Byte]): Result[ref Photo, Stri
   `Exif.Image.Make`, `Iptc.Application2.Keywords`, `Xmp.dc.title`. A number is written
   as Exiv2 writes it (a rational as `123/10`). `None` if the photo hasn't the tag, or
   `key` isn't one Exiv2 knows. }
-export unsafe function tag(p: ref Photo, key: String): Option[String]
+export unsafe function tag(this: ref Photo, key: String): Option[String]
     var error := cast[Pointer](0)
-    if gexiv2MetadataTryHasTag(p.handle, toCString(key), addr(var error)) = 0 then
+    if gexiv2MetadataTryHasTag(this.handle, key.toCString(), addr(var error)) = 0 then
         if not isNull(error) then
             gErrorFree(error)
         return None
-    let s := gexiv2MetadataTryGetTagString(p.handle, toCString(key), addr(var error))
+    let s := gexiv2MetadataTryGetTagString(this.handle, key.toCString(), addr(var error))
     if isNull(s) then
         if not isNull(error) then
             gErrorFree(error)
@@ -141,10 +141,10 @@ export unsafe function tag(p: ref Photo, key: String): Option[String]
 
 { Where the photo was taken, in decimal degrees: north positive, south negative
   (`Exif.GPSInfo.GPSLatitude` and its reference). }
-export unsafe function latitude(p: ref Photo): Option[Real]
+export unsafe function latitude(this: ref Photo): Option[Real]
     var value := 0.0
     var error := cast[Pointer](0)
-    if gexiv2MetadataTryGetGpsLatitude(p.handle, addr(var value), addr(var error)) = 0 then
+    if gexiv2MetadataTryGetGpsLatitude(this.handle, addr(var value), addr(var error)) = 0 then
         if not isNull(error) then
             gErrorFree(error)
         return None
@@ -152,10 +152,10 @@ export unsafe function latitude(p: ref Photo): Option[Real]
 
 { Where the photo was taken, in decimal degrees: east positive, west negative
   (`Exif.GPSInfo.GPSLongitude` and its reference). }
-export unsafe function longitude(p: ref Photo): Option[Real]
+export unsafe function longitude(this: ref Photo): Option[Real]
     var value := 0.0
     var error := cast[Pointer](0)
-    if gexiv2MetadataTryGetGpsLongitude(p.handle, addr(var value), addr(var error)) = 0 then
+    if gexiv2MetadataTryGetGpsLongitude(this.handle, addr(var value), addr(var error)) = 0 then
         if not isNull(error) then
             gErrorFree(error)
         return None
@@ -163,8 +163,8 @@ export unsafe function longitude(p: ref Photo): Option[Real]
 
 { When the photo was taken (`Exif.Photo.DateTimeOriginal`), on the camera's clock,
   which Exif gives without a time zone. }
-export unsafe function takenAt(p: ref Photo): Option[LocalDateTime]
-    case tag(p, "Exif.Photo.DateTimeOriginal") of
+export unsafe function takenAt(this: ref Photo): Option[LocalDateTime]
+    case this.tag("Exif.Photo.DateTimeOriginal") of
         Some(text):
             case parseLocalDateTime(text, pattern: "yyyy:MM:dd HH:mm:ss") of
                 Ok(t):
@@ -175,15 +175,15 @@ export unsafe function takenAt(p: ref Photo): Option[LocalDateTime]
             return None
 
 { The direction the camera faced, in degrees clockwise from north
-  (`Exif.GPSInfo.GPSImgDirection`); `tag(p, "Exif.GPSInfo.GPSImgDirectionRef")` says
+  (`Exif.GPSInfo.GPSImgDirection`); `p.tag("Exif.GPSInfo.GPSImgDirectionRef")` says
   whether from true (`T`) or magnetic (`M`) north. }
-export unsafe function direction(p: ref Photo): Option[Real]
+export unsafe function direction(this: ref Photo): Option[Real]
     var nom: CInt := 0
     var den: CInt := 0
     var error := cast[Pointer](0)
-    let key := toCString("Exif.GPSInfo.GPSImgDirection")
+    let key := "Exif.GPSInfo.GPSImgDirection".toCString()
     if gexiv2MetadataTryGetExifTagRational(
-        p.handle,
+        this.handle,
         key,
         nom: addr(var nom),
         den: addr(var den),
@@ -199,9 +199,9 @@ export unsafe function direction(p: ref Photo): Option[Real]
 { How to turn the picture to show it the right way up, as Exif numbers it
   (`Exif.Image.Orientation`): 1 as it is, 3 turned half round, 6 a quarter clockwise, 8
   a quarter anticlockwise, and 2, 4, 5 and 7 those mirrored. `None` if not given. }
-export unsafe function orientation(p: ref Photo): Option[Integer]
+export unsafe function orientation(this: ref Photo): Option[Integer]
     var error := cast[Pointer](0)
-    let o := Integer(gexiv2MetadataTryGetOrientation(p.handle, addr(var error)))
+    let o := Integer(gexiv2MetadataTryGetOrientation(this.handle, addr(var error)))
     if not isNull(error) then
         gErrorFree(error)
         return None
@@ -214,12 +214,12 @@ export unsafe function orientation(p: ref Photo): Option[Integer]
 unsafe procedure writeSample(path: Path)
     case create(path) of
         Ok(f):
-            _ := writeBytes(f, [Byte($FF), Byte($D8), Byte($FF), Byte($D9)])
+            _ := f.writeBytes([Byte($FF), Byte($D8), Byte($FF), Byte($D9)])
         Err(e):
             assert false, e
     let m := gexiv2MetadataNew()
     var error := cast[Pointer](0)
-    assert gexiv2MetadataOpenPath(m, toCString(toString(path)), addr(var error)) <> 0
+    assert gexiv2MetadataOpenPath(m, path.toString().toCString(), addr(var error)) <> 0
     _ := gexiv2MetadataTrySetGpsInfo(
         m,
         4.35,
@@ -227,14 +227,14 @@ unsafe procedure writeSample(path: Path)
         altitude: 10.0,
         error: addr(var error),
     )
-    let taken := toCString("2024:05:17 14:03:09")
+    let taken := "2024:05:17 14:03:09".toCString()
     _ := gexiv2MetadataTrySetTagString(
         m,
-        toCString("Exif.Photo.DateTimeOriginal"),
+        "Exif.Photo.DateTimeOriginal".toCString(),
         value: taken,
         error: addr(var error),
     )
-    let facing := toCString("Exif.GPSInfo.GPSImgDirection")
+    let facing := "Exif.GPSInfo.GPSImgDirection".toCString()
     _ := gexiv2MetadataTrySetExifTagRational(
         m,
         facing,
@@ -244,48 +244,48 @@ unsafe procedure writeSample(path: Path)
     )
     _ := gexiv2MetadataTrySetTagString(
         m,
-        toCString("Exif.Image.Orientation"),
-        value: toCString("6"),
+        "Exif.Image.Orientation".toCString(),
+        value: "6".toCString(),
         error: addr(var error),
     )
     _ := gexiv2MetadataTrySetTagString(
         m,
-        toCString("Exif.Image.Make"),
-        value: toCString("Pasthon"),
+        "Exif.Image.Make".toCString(),
+        value: "Pasthon".toCString(),
         error: addr(var error),
     )
-    assert gexiv2MetadataSaveFile(m, toCString(toString(path)), addr(var error)) <> 0
+    assert gexiv2MetadataSaveFile(m, path.toString().toCString(), addr(var error)) <> 0
     gObjectUnref(m)
 
 test "a photo's place, time, direction and orientation, and any tag"
-    let path := resolve(tempDirectory().value(), "sample.jpg")
+    let path := tempDirectory().value().resolve("sample.jpg")
     writeSample(path)
     case openPhoto(path) of
         Ok(p):
-            assert abs(latitude(p).value() + 50.85) < 1.0e-6 and abs(longitude(p).value() - 4.35) < 1.0e-6
-            assert takenAt(p) = Some(parseLocalDateTime("2024-05-17T14:03:09").value())
-            assert direction(p) = Some(270.5) and orientation(p) = Some(6)
-            assert tag(p, "Exif.Image.Make") = Some("Pasthon") and tag(p, "Exif.Image.Model") is None
-            assert tag(p, "Not.A.Key") is None
+            assert abs(p.latitude().value() + 50.85) < 1.0e-6 and abs(p.longitude().value() - 4.35) < 1.0e-6
+            assert p.takenAt() = Some(parseLocalDateTime("2024-05-17T14:03:09").value())
+            assert p.direction() = Some(270.5) and p.orientation() = Some(6)
+            assert p.tag("Exif.Image.Make") = Some("Pasthon") and p.tag("Exif.Image.Model") is None
+            assert p.tag("Not.A.Key") is None
         Err(e):
             assert false, e
     case open(path) of
         Ok(f):
-            case openPhotoBytes(readAllBytes(f).value()) of
+            case openPhotoBytes(f.readAllBytes().value()) of
                 Ok(p):
-                    assert orientation(p) = Some(6)
+                    assert p.orientation() = Some(6)
                 Err(e):
                     assert false, e
         Err(e):
             assert false, e
-    _ := removeFile(path)
+    _ := path.removeFile()
     assert openPhoto(path) is Err(_)
 
 test "a photo without tags has none"
     case openPhotoBytes([Byte($FF), Byte($D8), Byte($FF), Byte($D9)]) of
         Ok(p):
-            assert latitude(p) is None and takenAt(p) is None and direction(p) is None
-            assert orientation(p) is None and tag(p, "Exif.Image.Make") is None
+            assert p.latitude() is None and p.takenAt() is None and p.direction() is None
+            assert p.orientation() is None and p.tag("Exif.Image.Make") is None
         Err(e):
             assert false, e
     assert openPhotoBytes([Byte(1), Byte(2)]) is Err(_)

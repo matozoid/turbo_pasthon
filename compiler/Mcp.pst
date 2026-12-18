@@ -36,11 +36,11 @@ procedure send(body: String)
     writeln(body)
 
 procedure respond(id: JsonValue, result: String)
-    send("\{\"jsonrpc\":\"2.0\",\"id\":{toString(id)},\"result\":{result}}")
+    send("\{\"jsonrpc\":\"2.0\",\"id\":{id.toString()},\"result\":{result}}")
 
 procedure respondError(id: JsonValue, code: Integer, message: String)
     send(
-        "\{\"jsonrpc\":\"2.0\",\"id\":{toString(id)},\"error\":\{\"code\":{code},\"message\":{quote(message)}}}",
+        "\{\"jsonrpc\":\"2.0\",\"id\":{id.toString()},\"error\":\{\"code\":{code},\"message\":{message.quote()}}}",
     )
 
 { ----------------------------------------------------------------------- tools }
@@ -48,15 +48,15 @@ procedure respondError(id: JsonValue, code: Integer, message: String)
 { A tool's description for `tools/list`: its input's properties, as JSON members, and the
   names of those that are required. }
 function tool(name, description: String, properties: List[String], required: List[String]): String
-    let names := for r in required do quote(r)
+    let names := for r in required do r.quote()
     if pages(name) then
-        add(var properties, property(
+        properties.add(property(
             "cursor",
             kind: "string",
             description: "The `nextCursor` of the previous page, to get the next one.",
         ))
-    let schema := "\{\"type\":\"object\",\"properties\":\{{join(properties, separator: ",")}},\"required\":[{join(names, separator: ",")}]}"
-    return "\{\"name\":{quote(name)},\"description\":{quote(description)},\"inputSchema\":{schema}}"
+    let schema := "\{\"type\":\"object\",\"properties\":\{{properties.join(separator: ",")}},\"required\":[{names.join(separator: ",")}]}"
+    return "\{\"name\":{name.quote()},\"description\":{description.quote()},\"inputSchema\":{schema}}"
 
 { Whether a tool's result is paged: all but those that write files, which must not be
   called again for the rest. }
@@ -66,7 +66,7 @@ function pages(name: String): Boolean
 { The page of a tool's JSON result that `cursor` asks for: each list of the object cut to
   `PageSize` items from the cursor's offset, with `"nextCursor"` if any list goes on. }
 function paged(text, cursor: String): Result[String, String]
-    let start := if cursor = "" then 0 else getOr(parseInteger(cursor), -1)
+    let start := if cursor = "" then 0 else parseInteger(cursor).getOr(-1)
     if start < 0 then return Err("bad cursor '{cursor}'")
     var members: List[Member] := []
     var more := false
@@ -83,7 +83,7 @@ function paged(text, cursor: String): Result[String, String]
         var long := false
         for m in members do
             if m.value is JsonArray(a) then
-                long := long or length(a) > PageSize
+                long := long or a.length() > PageSize
         if not long then return Ok(text)
     var out: List[Member] := []
     for m in members do
@@ -91,22 +91,22 @@ function paged(text, cursor: String): Result[String, String]
             JsonArray(a):
                 var page: List[JsonValue] := []
                 var i := start
-                while i < length(a) and i < start + PageSize do
-                    add(var page, a[i])
+                while i < a.length() and i < start + PageSize do
+                    page.add(a[i])
                     i := i + 1
-                more := more or length(a) > start + PageSize
-                add(var out, Member(key: m.key, value: JsonArray(items: page)))
+                more := more or a.length() > start + PageSize
+                out.add(Member(key: m.key, value: JsonArray(items: page)))
             else:
-                add(var out, m)
+                out.add(m)
     if more then
-        add(var out, Member(key: "nextCursor", value: JsonString(value: "{start + PageSize}")))
-    return Ok(toString(JsonObject(members: out)))
+        out.add(Member(key: "nextCursor", value: JsonString(value: "{start + PageSize}")))
+    return Ok(JsonObject(members: out).toString())
 
 function property(name, kind, description: String): String
-    return "{quote(name)}:\{\"type\":{quote(kind)},\"description\":{quote(description)}}"
+    return "{name.quote()}:\{\"type\":{kind.quote()},\"description\":{description.quote()}}"
 
 function pathsProperty(description: String): String
-    return "\"paths\":\{\"type\":\"array\",\"items\":\{\"type\":\"string\"},\"description\":{quote(description)}}"
+    return "\"paths\":\{\"type\":\"array\",\"items\":\{\"type\":\"string\"},\"description\":{description.quote()}}"
 
 { The properties of a tool that takes a position or a symbol's name. }
 function positionProperties(): List[String]
@@ -337,16 +337,16 @@ function tools(): String
             required: ["newName"],
         ),
     ]
-    return "\{\"tools\":[{join(list, separator: ",")}]}"
+    return "\{\"tools\":[{list.join(separator: ",")}]}"
 
 { The paths given as `paths`, or the project root. }
-function pathsOf(arguments: JsonValue): List[String]
+function pathsOf(this: JsonValue): List[String]
     var paths: List[String] := []
-    for p in member(arguments, key: "paths").items() do
+    for p in this.member(key: "paths").items() do
         if p is JsonString(text) then
-            add(var paths, text)
-    if length(paths) = 0 then
-        add(var paths, ".")
+            paths.add(text)
+    if paths.length() = 0 then
+        paths.add(".")
     return paths
 
 { The `.pst` files of `paths`. With `units`, the platform files of other targets than the
@@ -360,22 +360,22 @@ function filesOf(
     var files: List[String] := []
     for path in paths do
         let p := Paths::path(path)
-        if not (isFile(p) or isDirectory(p)) then
+        if not (p.isFile() or p.isDirectory()) then
             return Err("can't read '{path}'")
         case if units then unitFiles(path, recursive: recursive) else pstFiles(path) of
             Ok(found):
                 for f in found do
-                    add(var files, f)
+                    files.add(f)
             Err(e):
                 return Err(e)
     return Ok(files)
 
 { The position the arguments name, as `pst query` takes it: `symbol`, or `file:line:col`. }
-function positionOf(arguments: JsonValue, key: String): Result[String, String]
-    if textMember(arguments, key: key) is Some(name) then return Ok(name)
-    let file := textMember(arguments, key: "file")
-    let line := integerMember(arguments, key: "line")
-    let col := integerMember(arguments, key: "col")
+function positionOf(this: JsonValue, key: String): Result[String, String]
+    if this.textMember(key: key) is Some(name) then return Ok(name)
+    let file := this.textMember(key: "file")
+    let line := this.integerMember(key: "line")
+    let col := this.integerMember(key: "col")
     if file is None or line is None or col is None then
         return Err("expected 'file', 'line' and 'col', or '{key}'")
     return Ok("{file.value()}:{line.value()}:{col.value()}")
@@ -387,20 +387,20 @@ function check(files: List[String], stdDir: Path): String
     var errors := 0
     var session := newSession(files, stdDir: stdDir)
     for file in files do
-        for d in checkNext(var session, file).resolved.checker.diagnostics do
-            let text := json(d)
+        for d in session.checkNext(file).resolved.checker.diagnostics do
+            let text := d.json()
             if not (text in seen) then
-                add(var seen, text)
-                add(var items, text)
+                seen.add(text)
+                items.add(text)
                 if d.severity = Severity.Error then
                     errors := errors + 1
-    return "\{\"errors\":{errors},\"diagnostics\":[{join(items, separator: ",")}]}"
+    return "\{\"errors\":{errors},\"diagnostics\":[{items.join(separator: ",")}]}"
 
 { Whether `path` is inside the project root, the only place tools may write. }
 function inside(path: String): Boolean
     let p := absolutePath(Paths::path(path))
     let root := absolutePath(Paths::path("."))
-    return length(names(p)) > length(names(root)) and startsWith(p, prefix: root)
+    return p.names().length() > root.names().length() and p.startsWith(prefix: root)
 
 { Replaces the file at `path` with `text`, if it is inside the project root. }
 function save(path, text: String): Result[Integer, String]
@@ -412,8 +412,8 @@ function save(path, text: String): Result[Integer, String]
 function writeText(path: Path, text: String): Result[Integer, String]
     case create(path) of
         Ok(out):
-            let written := writeAll(out, text: text)
-            _ := close(out)
+            let written := out.writeAll(text: text)
+            _ := out.close()
             case written of
                 Ok(_):
                     return Ok(0)
@@ -429,61 +429,61 @@ function fmt(files: List[String], check: Boolean): Result[String, String]
     for file in files do
         case readFile(file) of
             Ok(text):
-                if isGenerated(text, file: file) then  { left alone (#178) }
+                if text.isGenerated(file: file) then  { left alone (#178) }
                     continue
                 case format(text, file: file) of
                     Ok(f):
                         if f <> text then
-                            add(var changed, quote(file))
+                            changed.add(file.quote())
                             if not check then
                                 if save(file, text: f) is Err(e) then
                                     return Err(e)
                     Err(ds):
                         for d in ds do
-                            add(var problems, json(d))
+                            problems.add(d.json())
             Err(e):
                 return Err(e)
-    let listed := "\"changed\":[{join(changed, separator: ",")}]"
+    let listed := "\"changed\":[{changed.join(separator: ",")}]"
     return Ok(
-        "\{{listed},\"written\":{not check},\"diagnostics\":[{join(problems, separator: ",")}]}",
+        "\{{listed},\"written\":{not check},\"diagnostics\":[{problems.join(separator: ",")}]}",
     )
 
-{ Whether line `line`, column `col` is in `s`, its ends included. }
-function holds(s: Span, line, col: Integer): Boolean
-    if line < s.line or line > s.endLine then return false
-    if line = s.line and col < s.col then return false
-    return not (line = s.endLine and col > s.endCol)
+{ Whether line `line`, column `col` is in `this`, its ends included. }
+function holds(this: Span, line, col: Integer): Boolean
+    if line < this.line or line > this.endLine then return false
+    if line = this.line and col < this.col then return false
+    return not (line = this.endLine and col > this.endCol)
 
 { Applies fix `which` of the diagnostic with `code` at the position in `file`. }
 function applyFix(arguments: JsonValue, stdDir: Path): Result[String, String]
-    let file := textMember(arguments, key: "file")
-    let line := integerMember(arguments, key: "line")
-    let col := integerMember(arguments, key: "col")
-    let code := textMember(arguments, key: "code")
+    let file := arguments.textMember(key: "file")
+    let line := arguments.integerMember(key: "line")
+    let col := arguments.integerMember(key: "col")
+    let code := arguments.textMember(key: "code")
     if file is None or line is None or col is None or code is None then
         return Err("expected 'file', 'line', 'col' and 'code'")
     let path := file.value()
-    let which := integerMember(arguments, key: "fix").getOr(0)
+    let which := arguments.integerMember(key: "fix").getOr(0)
     let source := try readFile(path)
     for d in typecheck(path, stdDir: stdDir).resolved.checker.diagnostics do
         if absolute(d.file) <> absolute(path) or d.code <> code.value() then
             continue
-        if not holds(d.span, line.value(), col: col.value()) then continue
-        if which < 0 or which >= length(d.fixes) then
+        if not d.span.holds(line.value(), col: col.value()) then continue
+        if which < 0 or which >= d.fixes.length() then
             return Err("{code.value()} at {path}:{line.value()}:{col.value()} has no fix {which}")
         { The edits, applied from the last so that the earlier offsets still hold. }
         var edits := d.fixes[which].edits
-        sort(var edits, less: later)
+        edits.sort(less: later)
         let t := textOf(source)
         var out := t.str
         var shown: List[String] := []
         for e in edits do
-            out := "{slice(out, 0, t.offsets[e.span.start])}{e.text}{slice(out, t.offsets[e.span.end], byteLength(out))}"
-            insert(var shown, 0, x: "\{{jsonSpan(e.span)}, \"text\": {jsonString(e.text)}}")
+            out := "{out.slice(0, t.offsets[e.span.start])}{e.text}{out.slice(t.offsets[e.span.end], out.byteLength())}"
+            shown.insert(0, x: "\{{e.span.jsonSpan()}, \"text\": {jsonString(e.text)}}")
         if save(path, text: out) is Err(e) then return Err(e)
         let result := check([path], stdDir: stdDir)
-        let after := slice(result, 1, byteLength(result))
-        return Ok("\{\"file\":{quote(path)},\"edits\":[{join(shown, separator: ",")}],{after}")
+        let after := result.slice(1, result.byteLength())
+        return Ok("\{\"file\":{path.quote()},\"edits\":[{shown.join(separator: ",")}],{after}")
     return Err("no {code.value()} diagnostic at {path}:{line.value()}:{col.value()}")
 
 { Whether edit `a` starts after `b`. }
@@ -493,99 +493,99 @@ function later(a, b: Edit): Boolean
 { Renames the symbol the arguments name to `newName`, and writes the files unless
   `dryRun`. }
 function renameSymbol(arguments: JsonValue, stdDir: Path): Result[String, String]
-    let newName := textMember(arguments, key: "newName").getOr("")
-    let dryRun := flagMember(arguments, key: "dryRun").getOr(false)
-    let position := try positionOf(arguments, key: "symbol")
+    let newName := arguments.textMember(key: "newName").getOr("")
+    let dryRun := arguments.flagMember(key: "dryRun").getOr(false)
+    let position := try arguments.positionOf(key: "symbol")
     let at := try locate(position, stdDir: stdDir, recursive: true)
     let file := at.first
     let files := try neighbours(file, recursive: true)
     case serverFor(stdDir, files) of
         Ok(s):
-            let a := analyze(s, file)
-            let found := refAtLine(a, file, at.second[0], col: at.second[1])
-            case renamingOf(s, occurrencesOf(s, a, found: found), newName: newName) of
+            let a := s.analyze(file)
+            let found := a.refAtLine(file, at.second[0], col: at.second[1])
+            case s.renamingOf(s.occurrencesOf(a, found: found), newName: newName) of
                 Ok(r):
                     var edits: List[String] := []
                     var changed: List[String] := []
                     for path, refs in r.byFile do
                         if not inside(path) then
                             return Err("'{shown(path)}' is outside the project root")
-                        add(var changed, quote(shown(path)))
+                        changed.add(shown(path).quote())
                         for u in refs do
-                            add(var edits, location(u.file, span: u.span))
+                            edits.add(location(u.file, span: u.span))
                     if not dryRun then
                         for path, text in r.texts do
                             if save(path, text: text) is Err(e) then
                                 return Err(e)
-                    let listed := "\"files\":[{join(changed, separator: ",")}],\"edits\":[{join(edits, separator: ",")}]"
+                    let listed := "\"files\":[{changed.join(separator: ",")}],\"edits\":[{edits.join(separator: ",")}]"
                     return Ok("\{{listed},\"written\":{not dryRun}}")
                 Err(e):
                     return Err(e)
         Err(e):
             return Err(e)
 
-{ The strings in the array `j`. }
-function strings(j: JsonValue): List[String]
-    return for x in j.items() do if x is JsonString(text) then text
+{ The strings in the array `this`. }
+function strings(this: JsonValue): List[String]
+    return for x in this.items() do if x is JsonString(text) then text
 
 { The text of the file at `path`, or "" if it can't be read. }
 function contents(path: Path): String
-    return readFile(toString(path)).getOr("")
+    return readFile(path.toString()).getOr("")
 
 { The JSON lines of a `pst` command's output, and its other lines. }
 function jsonLines(text: String): Pair[List[String], List[String]]
     var json: List[String] := []
     var other: List[String] := []
-    for line in split(text, separator: "\n") do
-        if startsWith(line, prefix: "\{") then
-            add(var json, line)
+    for line in text.split(separator: "\n") do
+        if line.startsWith(prefix: "\{") then
+            json.add(line)
         else if line <> "" then
-            add(var other, line)
+            other.add(line)
     return Pair(first: json, second: other)
 
 { The panic that `stderr` reports, as JSON members, or "": `panic P0001: message` then
   `    at File.pst:3:5`. }
 function panicOf(stderr: String): String
-    let lines := split(stderr, separator: "\n")
-    for i := 0 to length(lines) - 1 do
-        if not startsWith(lines[i], prefix: "panic P") then continue
-        let rest := slice(lines[i], byteLength("panic "), byteLength(lines[i]))
-        let colon := find(rest, part: ": ").getOr(byteLength(rest))
-        var members := "\"code\":{quote(slice(rest, 0, colon))}"
-        if colon < byteLength(rest) then
-            members := "{members},\"message\":{quote(slice(rest, colon + 2, byteLength(rest)))}"
-        if i + 1 < length(lines) and startsWith(trim(lines[i + 1]), prefix: "at ") then
-            let at := slice(trim(lines[i + 1]), 3, byteLength(trim(lines[i + 1])))
-            let parts := split(at, separator: ":")
-            let n := length(parts)
+    let lines := stderr.split(separator: "\n")
+    for i := 0 to lines.length() - 1 do
+        if not lines[i].startsWith(prefix: "panic P") then continue
+        let rest := lines[i].slice("panic ".byteLength(), lines[i].byteLength())
+        let colon := rest.find(part: ": ").getOr(rest.byteLength())
+        var members := "\"code\":{rest.slice(0, colon).quote()}"
+        if colon < rest.byteLength() then
+            members := "{members},\"message\":{rest.slice(colon + 2, rest.byteLength()).quote()}"
+        if i + 1 < lines.length() and lines[i + 1].trim().startsWith(prefix: "at ") then
+            let at := lines[i + 1].trim().slice(3, lines[i + 1].trim().byteLength())
+            let parts := at.split(separator: ":")
+            let n := parts.length()
             if n >= 3 then
                 var file := parts[0]
                 for k := 1 to n - 3 do
                     file := "{file}:{parts[k]}"
-                members := "{members},\"file\":{quote(file)},\"line\":{parts[n - 2]},\"col\":{parts[n - 1]}"
+                members := "{members},\"file\":{file.quote()},\"line\":{parts[n - 2]},\"col\":{parts[n - 1]}"
         return members
     return ""
 
 { Builds `file` and runs it with `args` and `stdin`, ended after `timeoutMs`. }
 function runProgram(arguments: JsonValue): Result[String, String]
-    let file := textMember(arguments, key: "file")
+    let file := arguments.textMember(key: "file")
     if file is None then return Err("expected 'file'")
-    let timeoutMs := integerMember(arguments, key: "timeoutMs").getOr(10000)
+    let timeoutMs := arguments.integerMember(key: "timeoutMs").getOr(10000)
     let tmp := try tempDirectory()
-    let exe := resolve(tmp, rest: "program")
-    let log := resolve(tmp, rest: "build")
+    let exe := tmp.resolve(rest: "program")
+    let log := tmp.resolve(rest: "build")
     var result: Result[String, String] := Err("")
     case run(
         programPath(),
-        ["build", file.value(), "-o", toString(exe), "--json"],
+        ["build", file.value(), "-o", exe.toString(), "--json"],
         output: Some(log),
         input: Some(Paths::path("/dev/null")),
     ) of
         Ok(code):
             let built := jsonLines(contents(log))
-            let diagnostics := "\"diagnostics\":[{join(built.first, separator: ",")}]"
-            if length(built.second) > 0 then
-                result := Err(join(built.second, separator: "\n"))
+            let diagnostics := "\"diagnostics\":[{built.first.join(separator: ",")}]"
+            if built.second.length() > 0 then
+                result := Err(built.second.join(separator: "\n"))
             else if code <> 0 then
                 result := Ok("\{\"built\":false,{diagnostics}}")
             else
@@ -599,8 +599,8 @@ function runProgram(arguments: JsonValue): Result[String, String]
         Err(e):
             result := Err(e)
     for name in ["program", "build", "stdin", "stdout", "stderr"] do
-        _ := removeFile(resolve(tmp, rest: name))
-    _ := removeDirectory(tmp)
+        _ := tmp.resolve(rest: name).removeFile()
+    _ := tmp.removeDirectory()
     return result
 
 { Runs the built program `exe`: its exit code or signal, output and panic. }
@@ -612,14 +612,14 @@ function runBuilt(
     built: String,
 ): Result[String, String]
     var input := Paths::path("/dev/null")
-    if textMember(arguments, key: "stdin") is Some(text) then
-        input := resolve(tmp, rest: "stdin")
+    if arguments.textMember(key: "stdin") is Some(text) then
+        input := tmp.resolve(rest: "stdin")
         if writeText(input, text: text) is Err(e) then return Err(e)
-    let out := resolve(tmp, rest: "stdout")
-    let err := resolve(tmp, rest: "stderr")
+    let out := tmp.resolve(rest: "stdout")
+    let err := tmp.resolve(rest: "stderr")
     case run(
         exe,
-        strings(member(arguments, key: "args")),
+        arguments.member(key: "args").strings(),
         timeout: if timeoutMs > 0 then Some(timeoutMs) else None,
         output: Some(out),
         errors: Some(err),
@@ -632,7 +632,7 @@ function runBuilt(
             else if code < 0 then
                 status := "\"signal\":{-code}"
             let stderr := contents(err)
-            var members := "\"built\":true,{built},{status},\"stdout\":{quote(contents(out))},\"stderr\":{quote(stderr)}"
+            var members := "\"built\":true,{built},{status},\"stdout\":{contents(out).quote()},\"stderr\":{stderr.quote()}"
             let panic := panicOf(stderr)
             if panic <> "" then
                 members := "{members},\"panic\":\{{panic}}"
@@ -643,51 +643,51 @@ function runBuilt(
 { Runs the tests of `paths` whose names contain `filter`. }
 function runTests(arguments: JsonValue): Result[String, String]
     let tmp := try tempDirectory()
-    let log := resolve(tmp, rest: "test")
+    let log := tmp.resolve(rest: "test")
     var tests: List[String] := []
     var diagnostics: List[String] := []
     var passed := 0
     var failed := 0
     var problem := ""
-    case filesOf(pathsOf(arguments)) of
+    case filesOf(arguments.pathsOf()) of
         Ok(files):
             for file in files do
-                let timeoutMs := integerMember(arguments, key: "timeoutMs").getOr(10000)
+                let timeoutMs := arguments.integerMember(key: "timeoutMs").getOr(10000)
                 let seconds := if timeoutMs > 0 then (timeoutMs + 999) div 1000 else 1
                 var args := ["test", file, "--json", "--timeout", "{seconds}"]
-                if textMember(arguments, key: "filter") is Some(f) then
+                if arguments.textMember(key: "filter") is Some(f) then
                     args := concat(args, ["--filter", f])
                 case run(programPath(), args, output: Some(log), input: Some(Paths::path("/dev/null"))) of
                     Ok(_):
                         let lines := jsonLines(contents(log))
                         for line in lines.first do
                             let j := parse(line).getOr(JsonNull)
-                            if member(j, key: "test").isNull() then
-                                add(var diagnostics, line)
+                            if j.member(key: "test").isNull() then
+                                diagnostics.add(line)
                             else
-                                add(var tests, line)
-                                if flagMember(j, key: "passed").getOr(false) then
+                                tests.add(line)
+                                if j.flagMember(key: "passed").getOr(false) then
                                     passed := passed + 1
                                 else
                                     failed := failed + 1
-                        if length(lines.second) > 0 and problem = "" then
-                            problem := join(lines.second, separator: "\n")
+                        if lines.second.length() > 0 and problem = "" then
+                            problem := lines.second.join(separator: "\n")
                     Err(e):
                         problem := e
         Err(e):
             problem := e
-    _ := removeFile(log)
-    _ := removeDirectory(tmp)
+    _ := log.removeFile()
+    _ := tmp.removeDirectory()
     if problem <> "" then return Err(problem)
     let counts := "\"passed\":{passed},\"failed\":{failed}"
     return Ok(
-        "\{{counts},\"tests\":[{join(tests, separator: ",")}],\"diagnostics\":[{join(diagnostics, separator: ",")}]}",
+        "\{{counts},\"tests\":[{tests.join(separator: ",")}],\"diagnostics\":[{diagnostics.join(separator: ",")}]}",
     )
 
 { The answer of tool `name`, or an error for the agent. }
 function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, String]
     if name = "pst_check" or name = "pst_index" then
-        case filesOf(pathsOf(arguments), units: name = "pst_index") of
+        case filesOf(arguments.pathsOf(), units: name = "pst_index") of
             Ok(files):
                 if name = "pst_check" then
                     return Ok(check(files, stdDir: stdDir))
@@ -696,30 +696,30 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
                 return Err(e)
     if name = "pst_symbols" then
         { Without a file, the whole root. }
-        let file := textMember(arguments, key: "file")
+        let file := arguments.textMember(key: "file")
         case filesOf([file.getOr(".")], units: true, recursive: file is None) of
             Ok(files):
                 return querySymbols(
                     files,
                     stdDir: stdDir,
-                    query: textMember(arguments, key: "query").getOr(""),
-                    withDirective: textMember(arguments, key: "directive").getOr(""),
+                    query: arguments.textMember(key: "query").getOr(""),
+                    withDirective: arguments.textMember(key: "directive").getOr(""),
                 )
             Err(e):
                 return Err(e)
     if name = "pst_fmt" then
-        case filesOf(pathsOf(arguments)) of
+        case filesOf(arguments.pathsOf()) of
             Ok(files):
                 return fmt(
                     files,
-                    check: flagMember(arguments, key: "check").getOr(false),
+                    check: arguments.flagMember(key: "check").getOr(false),
                 )
             Err(e):
                 return Err(e)
     if name = "pst_explain" then
-        return queryExplain(textMember(arguments, key: "code").getOr(""))
+        return queryExplain(arguments.textMember(key: "code").getOr(""))
     if name = "pst_guide" then
-        return readFile(toString(resolve(parent(stdDir), rest: "docs/writing-pasthon.md")))
+        return readFile(stdDir.parent().resolve(rest: "docs/writing-pasthon.md").toString())
     if name = "pst_run" then return runProgram(arguments)
     if name = "pst_test" then return runTests(arguments)
     if name = "pst_apply_fix" then return applyFix(arguments, stdDir: stdDir)
@@ -735,7 +735,7 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
         "pst_callees",
         "pst_instances",
     ] then
-        request := slice(name, 4, byteLength(name))
+        request := name.slice(4, name.byteLength())
     else if name = "pst_impls" then
         request := "impls"
         key := "trait"
@@ -744,7 +744,7 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
         key := "type"
     else
         return Err("unknown tool '{name}'")
-    case positionOf(arguments, key: key) of
+    case arguments.positionOf(key: key) of
         Ok(position):
             return queryAt(request, position: position, stdDir: stdDir, recursive: true)
         Err(e):
@@ -752,20 +752,20 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
 
 { The result of `tools/call`: the tool's JSON answer as text, or its error. }
 function callResult(params: JsonValue, stdDir: Path): String
-    let name := textMember(params, key: "name").getOr("")
-    let arguments := member(params, key: "arguments")
+    let name := params.textMember(key: "name").getOr("")
+    let arguments := params.member(key: "arguments")
     var result := call(name, arguments: arguments, stdDir: stdDir)
     if pages(name) then
         if result is Ok(text) then
             result := paged(
                 text,
-                cursor: textMember(arguments, key: "cursor").getOr(""),
+                cursor: arguments.textMember(key: "cursor").getOr(""),
             )
     case result of
         Ok(text):
-            return "\{\"content\":[\{\"type\":\"text\",\"text\":{quote(text)}}]}"
+            return "\{\"content\":[\{\"type\":\"text\",\"text\":{text.quote()}}]}"
         Err(e):
-            return "\{\"content\":[\{\"type\":\"text\",\"text\":{quote(e)}}],\"isError\":true}"
+            return "\{\"content\":[\{\"type\":\"text\",\"text\":{e.quote()}}],\"isError\":true}"
 
 { ----------------------------------------------------------------------- the server }
 
@@ -777,73 +777,73 @@ unsafe function inputWithin(tenths: Integer): Boolean
 { Takes the root from the client's answer to `roots/list`: the first `file://` root that
   is a directory. Without one the root stays the current directory. }
 procedure takeRoots(result: JsonValue)
-    for root in member(result, key: "roots").items() do
-        if textMember(root, key: "uri") is Some(uri) then
-            if startsWith(uri, prefix: "file://") then
+    for root in result.member(key: "roots").items() do
+        if root.textMember(key: "uri") is Some(uri) then
+            if uri.startsWith(prefix: "file://") then
                 if changeDirectory(Paths::path(pathOf(uri))) is Ok(_) then return
 
-{ Whether `m` is the client's answer to `roots/list`. }
-function isRootsAnswer(m: JsonValue): Boolean
-    let method := textMember(m, key: "method").getOr("")
-    return method = "" and textMember(m, key: "id").getOr("") = RootsId
+{ Whether `this` is the client's answer to `roots/list`. }
+function isRootsAnswer(this: JsonValue): Boolean
+    let method := this.textMember(key: "method").getOr("")
+    return method = "" and this.textMember(key: "id").getOr("") = RootsId
 
 { Waits for the answer to `roots/list`, for at most a second, keeping the other messages
   that come first. After that the root is settled: an answer that comes later is ignored. }
-procedure awaitRoots(var session: Session)
-    while session.asked and length(session.queue) < 100 and inputWithin(RootsWait) do
+procedure awaitRoots(var this: Session)
+    while this.asked and this.queue.length() < 100 and inputWithin(RootsWait) do
         case readln().getOr(None) of
             Some(line):
                 case parse(line) of
                     Ok(m):
-                        if isRootsAnswer(m) then
-                            takeRoots(member(m, key: "result"))
-                            session.asked := false
+                        if m.isRootsAnswer() then
+                            takeRoots(m.member(key: "result"))
+                            this.asked := false
                         else
-                            add(var session.queue, line)
+                            this.queue.add(line)
                     Err(_):
-                        add(var session.queue, line)
+                        this.queue.add(line)
             None:
                 break  { the end of the input, or an error that the next read gives again }
-    session.asked := false
+    this.asked := false
 
-procedure handle(var session: Session, m: JsonValue, stdDir: Path)
-    let method := textMember(m, key: "method").getOr("")
-    let id := member(m, key: "id")
-    let params := member(m, key: "params")
-    if method = "" and not (member(m, key: "result").isNull() and member(m, key: "error").isNull()) then
+procedure handle(var this: Session, m: JsonValue, stdDir: Path)
+    let method := m.textMember(key: "method").getOr("")
+    let id := m.member(key: "id")
+    let params := m.member(key: "params")
+    if method = "" and not (m.member(key: "result").isNull() and m.member(key: "error").isNull()) then
         { A response: the client's answer to `roots/list`. It is never answered. }
-        if session.asked and isRootsAnswer(m) then
-            takeRoots(member(m, key: "result"))
-            session.asked := false
+        if this.asked and m.isRootsAnswer() then
+            takeRoots(m.member(key: "result"))
+            this.asked := false
         return
     if id.isNull() then
         { A notification: nothing to answer. After `notifications/initialized` the client's
           roots are asked for, once; `notifications/roots/list_changed` is ignored, so the
           root stays put for the session. }
-        if method = "notifications/initialized" and session.hasRoots and not session.rooted then
-            session.hasRoots := false
-            session.asked := true
-            send("\{\"jsonrpc\":\"2.0\",\"id\":{quote(RootsId)},\"method\":\"roots/list\"}")
+        if method = "notifications/initialized" and this.hasRoots and not this.rooted then
+            this.hasRoots := false
+            this.asked := true
+            send("\{\"jsonrpc\":\"2.0\",\"id\":{RootsId.quote()},\"method\":\"roots/list\"}")
         return
     if method = "initialize" then
-        session.hasRoots := not member(member(params, key: "capabilities"), key: "roots").isNull()
+        this.hasRoots := not params.member(key: "capabilities").member(key: "roots").isNull()
         { The client's protocol version if it is one this server speaks, else the latest. }
-        var version := textMember(params, key: "protocolVersion").getOr("")
+        var version := params.textMember(key: "protocolVersion").getOr("")
         if not (version in ["2024-11-05", "2025-03-26", ProtocolVersion]) then
             version := ProtocolVersion
         let info := "\"serverInfo\":\{\"name\":\"pst\",\"version\":\"0.2\"}"
         let instructions := "Tools for Turbo Pasthon (.pst) code. Positions are 1-based lines and columns in code points; paths are relative to the project root. Before writing Pasthon code, read the guide from pst_guide."
         respond(
             id,
-            result: "\{\"protocolVersion\":{quote(version)},\"capabilities\":\{\"tools\":\{}},{info},\"instructions\":{quote(instructions)}}",
+            result: "\{\"protocolVersion\":{version.quote()},\"capabilities\":\{\"tools\":\{}},{info},\"instructions\":{instructions.quote()}}",
         )
     else if method = "ping" then
         respond(id, result: "\{}")
     else if method = "tools/list" then
         respond(id, result: tools())
     else if method = "tools/call" then
-        if session.asked then
-            awaitRoots(var session)
+        if this.asked then
+            this.awaitRoots()
         respond(id, result: callResult(params, stdDir: stdDir))
     else
         respondError(id, code: -32601, message: "unknown method '{method}'")
@@ -854,9 +854,9 @@ export procedure serveMcp(stdDir: Path, rooted: Boolean := true)
     var session := Session(rooted: rooted, hasRoots: false, asked: false, queue: [])
     while true do
         var next: Option[String] := None
-        if length(session.queue) > 0 then
+        if session.queue.length() > 0 then
             next := Some(session.queue[0])
-            remove(var session.queue, 0)
+            session.queue.remove(0)
         else
             case readln() of
                 Ok(line):
@@ -866,10 +866,10 @@ export procedure serveMcp(stdDir: Path, rooted: Boolean := true)
                     return
         case next of
             Some(line):
-                if trim(line) = "" then continue
+                if line.trim() = "" then continue
                 case parse(line) of
                     Ok(m):
-                        handle(var session, m: m, stdDir: stdDir)
+                        session.handle(m: m, stdDir: stdDir)
                     Err(e):
                         respondError(JsonNull, code: -32700, message: e)
             None:

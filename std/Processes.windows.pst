@@ -156,43 +156,43 @@ export function run(
 ): Result[Integer, String]
     assert timeout.getOr(1) > 0, "run: timeout is {timeout.getOr(0)}"
     if environmentError(environment) is Some(e) then return Err("{path}: {e}")
-    let files := for f in [output, errors, input, directory] do fileName(f)
-    return launch(toString(path), args, files: files, timeout: timeout.getOr(0), environment: environment)
+    let files := for f in [output, errors, input, directory] do f.fileName()
+    return launch(path.toString(), args, files: files, timeout: timeout.getOr(0), environment: environment)
 
-{ The text of `file` for `launch`: `NUL` for `/dev/null` (`\dev\null` on Windows), and
+{ The text of `this` for `launch`: `NUL` for `/dev/null` (`\dev\null` on Windows), and
   empty without a file. }
-function fileName(file: Option[Path]): String
-    if file is Some(p) then
-        return if p = path("/dev/null") then "NUL" else toString(p)
+function fileName(this: Option[Path]): String
+    if this is Some(p) then
+        return if p = path("/dev/null") then "NUL" else p.toString()
     return ""
 
-{ `arg` as Microsoft's rules for C command lines read it back ("Parsing C command-line
+{ `this` as Microsoft's rules for C command lines read it back ("Parsing C command-line
   arguments"): as it is, if it is not empty and holds no space, tab, newline, vertical tab
   or double quote; else in double quotes, with a backslash before each double quote, and
   the backslashes just before a double quote or the closing one doubled. Other
   backslashes are taken literally by those rules, so they stay single. }
-function quoted(arg: String): String
-    var plain := arg <> ""
-    for c in arg do
+function quoted(this: String): String
+    var plain := this <> ""
+    for c in this do
         if c in [' ', '\t', '\n', Char(11), '"'] then
             plain := false
-    if plain then return arg
+    if plain then return this
     var parts: List[String] := ["\""]
     var backslashes := 0
-    for c in arg do
+    for c in this do
         if c = '\\' then
             inc(var backslashes)
         else if c = '"' then
-            add(var parts, repeated("\\", count: 2 * backslashes + 1))
-            add(var parts, "\"")
+            parts.add("\\".repeated(count: 2 * backslashes + 1))
+            parts.add("\"")
             backslashes := 0
         else
-            add(var parts, repeated("\\", count: backslashes))
-            add(var parts, "{c}")
+            parts.add("\\".repeated(count: backslashes))
+            parts.add("{c}")
             backslashes := 0
-    add(var parts, repeated("\\", count: 2 * backslashes))
-    add(var parts, "\"")
-    return join(parts)
+    parts.add("\\".repeated(count: 2 * backslashes))
+    parts.add("\"")
+    return parts.join()
 
 { The command line for `path` with `args`. The program's name is read by other rules: up
   to the next double quote when it starts with one, with no escapes; a file name holds no
@@ -200,8 +200,8 @@ function quoted(arg: String): String
 function commandLine(path: String, args: List[String]): String
     var parts := ["\"{path}\""]
     for a in args do
-        add(var parts, quoted(a))
-    return join(parts, separator: " ")
+        parts.add(a.quoted())
+    return parts.join(separator: " ")
 
 { `name` opened as a handle the child inherits, for reading or for writing (created or
   emptied), or null if it can't be. }
@@ -223,9 +223,9 @@ unsafe function openInherited(name: String, writing: Boolean): Pointer
     if cast[Int64](h) = -1 then return cast[Pointer](0)
     return h
 
-{ An inheritable copy of this program's standard handle `which`, added to `owned`, or the
+{ An inheritable copy of this program's standard handle `which`, added to `this`, or the
   handle as it is (null, or invalid) when it can't be copied. }
-unsafe function inheritedStd(var owned: List[Pointer], which: CUInt): Pointer
+unsafe function inheritedStd(var this: List[Pointer], which: CUInt): Pointer
     let h := getStdHandle(which)
     var copy := cast[Pointer](0)
     if isNull(h) or cast[Int64](h) = -1 then return h
@@ -240,14 +240,14 @@ unsafe function inheritedStd(var owned: List[Pointer], which: CUInt): Pointer
         options: DuplicateSameAccess,
     ) = 0 then
         return h
-    add(var owned, copy)
+    this.add(copy)
     return copy
 
-{ The file `name` opened by `openInherited`, added to `owned`, or null if it can't be. }
-unsafe function openOwned(var owned: List[Pointer], name: String, writing: Boolean): Pointer
+{ The file `name` opened by `openInherited`, added to `this`, or null if it can't be. }
+unsafe function openOwned(var this: List[Pointer], name: String, writing: Boolean): Pointer
     let h := openInherited(name, writing: writing)
     if not isNull(h) then
-        add(var owned, h)
+        this.add(h)
     return h
 
 { Waits for `process` to end, at most `timeout` milliseconds unless it is 0, and gives its
@@ -309,7 +309,7 @@ unsafe function environmentBlock(added: Map[String, String]): Ptr[UInt16]
     let inherited := getEnvironmentStringsW()
     var p := inherited
     while deref(p) <> 0 do
-        add(var entries, ofWide(p))
+        entries.add(ofWide(p))
         while deref(p) <> 0 do
             p := p + 1
         p := p + 1
@@ -317,13 +317,13 @@ unsafe function environmentBlock(added: Map[String, String]): Ptr[UInt16]
     for k, v in added do
         let entry := "{k}={v}"
         var at := 0
-        while at < length(entries) and compareNames(entries[at], b: entry) <> 0 do
+        while at < entries.length() and compareNames(entries[at], b: entry) <> 0 do
             inc(var at)
-        if at < length(entries) then
+        if at < entries.length() then
             entries[at] := entry
         else
-            add(var entries, entry)
-    sort(var entries, (a, b) => compareNames(a, b: b) < 0)
+            entries.add(entry)
+    entries.sort((a, b) => compareNames(a, b: b) < 0)
     let wide := for e in entries do toWide(e)
     var size := 1
     for w in wide do
@@ -384,14 +384,14 @@ unsafe function launch(
     var owned: List[Pointer] := []
     if redirected then
         info.flags := StartfUseStdHandles
-        info.stdInput := if input <> "" then openOwned(var owned, input, writing: false) else inheritedStd(var owned, StdInputHandle)
-        info.stdOutput := if output <> "" then openOwned(var owned, output, writing: true) else inheritedStd(var owned, StdOutputHandle)
+        info.stdInput := if input <> "" then owned.openOwned(input, writing: false) else owned.inheritedStd(StdInputHandle)
+        info.stdOutput := if output <> "" then owned.openOwned(output, writing: true) else owned.inheritedStd(StdOutputHandle)
         if errors <> "" then
-            info.stdError := openOwned(var owned, errors, writing: true)
+            info.stdError := owned.openOwned(errors, writing: true)
         else if output <> "" then
             info.stdError := info.stdOutput
         else
-            info.stdError := inheritedStd(var owned, StdErrorHandle)
+            info.stdError := owned.inheritedStd(StdErrorHandle)
     var failed := input <> "" and isNull(info.stdInput)
     if output <> "" and isNull(info.stdOutput) or errors <> "" and isNull(info.stdError) then
         failed := true
@@ -400,7 +400,7 @@ unsafe function launch(
     if not failed then
         let line := toWide(commandLine(path, args))
         let cwd := if dir <> "" then toWide(dir) else cast[Ptr[UInt16]](0)
-        let block := if length(environment) > 0 then environmentBlock(environment) else cast[Ptr[UInt16]](0)
+        let block := if environment.length() > 0 then environmentBlock(environment) else cast[Ptr[UInt16]](0)
         started := createProcessW(
             cast[Ptr[UInt16]](0),
             commandLine: line,
