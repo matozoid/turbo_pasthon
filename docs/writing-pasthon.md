@@ -27,7 +27,7 @@ reference; `pst query explain CODE` explains an error code.
 - A name can be written after its unit and `::`: `Paths::path("x")`, `Net::Address`,
   `Terminal::Stream.Output`. It has to be where two units in `uses` have the name (`E0110`) or
   something nearer hides it. A dot is for what is in a type or a value (`Color.Red`,
-  `p.x`); after a unit it is the old form (`W0810`).
+  `p.x`); after a unit it is an error (`E0127`).
 - A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and
   map keys work on a `Path` from `currentDirectory()` without `uses Paths`. A call by name,
   `toString(p)` or `name(p)`, needs the unit in `uses`.

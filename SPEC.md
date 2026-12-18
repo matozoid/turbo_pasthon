@@ -655,9 +655,8 @@ Finding a name:
 - A unit's name is only looked up before `::`. Elsewhere it is whatever else has that name. If
   the unit `Session` exports a type `Session`, then `var s: Session` has that type, which is
   `Session::Session` in full, and `Session.Open` is a member of it.
-- A dot after a unit, `Net.Address`, is the older form, which works with warning `W0810`.
-  Where a unit and a type have one name, `Session.x` is the unit's `x` if it exports one, and
-  else the type's.
+- `E0127`: a dot after a unit, `Net.Address`, where nothing else has the unit's name, or only
+  a type that has no such member. The fix writes `::`.
 
 Finding a unit:
 
@@ -4313,6 +4312,7 @@ already has a lexical error are not reported.
 | `E0124` | a unit named twice in a `uses` clause |
 | `E0125` | a unit or program named `System` without the types the compiler reads in the standard unit of that name (fix: another name; §3.6) |
 | `E0126` | `::` after something else than a unit: the members of a type or a value follow a dot (fix: write it; §3.5) |
+| `E0127` | a dot between a unit and its name, `Net.Address`: that is `Net::Address` (with a fix; §3.5) |
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |
@@ -4477,7 +4477,6 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
 | `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
 | `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another routine of a unit that has such routines called with the dot; with a fix (§6.6) |
-| `W0810` | a dot between a unit and its name, `Net.Address`: `Net::Address` (§3.5), with a fix |
 
 ---
 

@@ -1057,23 +1057,6 @@ starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `
 2026-12-18: all chapters are done but 4, 6, 8, 14 and 16, which wait for the work that
 changes them.
 
-### #297 After the next release: the dot after a unit's name goes
-
-language · request · reported 2026-12-18, by me, from #295
-
-`Net.Address` works next to `Net::Address`, with warning `W0810`, as the seed v0.13 can't
-read `::`. When the seed is v0.14, without waiting for the ports:
-
-- `tools/ApplyFixes.pst` moves compiler/ and the standard units it uses, where `Clock` and
-  `Files` have such a dot. The case check.repo stops leaving their warnings out.
-- The dot after a unit's name becomes an error with the same fix, and SPEC §3.5 loses it.
-  In `Resolve` `lookup` needs no `member`, `Unit` no `quiet`, and a unit's name that stands
-  alone is never the unit.
-- What reads both stops doing so: `PlatformFiles` (`agree`, `typeOfForm`), `pst query`'s
-  names, tools/Reflect's tags.
-- tools/Rename.pst and tools/ApplyFixes.pst avoid naming anything by its unit, so that
-  v0.13's compiler runs them. That can go when no program moves to v0.13 any more.
-
 ### #299 Investigate: `Option` and `Result` without rules of their own
 
 language · design · requested 2026-12-18, by the user, while deciding #298
@@ -1105,6 +1088,24 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #297 After the next release: the dot after a unit's name goes
+
+language · request · reported 2026-12-18, by me, from #295
+
+`Net.Address` works next to `Net::Address`, with warning `W0810`, as the seed v0.13 can't
+read `::`. When the seed is v0.14, without waiting for the ports:
+
+- `tools/ApplyFixes.pst` moves compiler/ and the standard units it uses, where `Clock` and
+  `Files` have such a dot. The case check.repo stops leaving their warnings out.
+- The dot after a unit's name becomes an error with the same fix, and SPEC §3.5 loses it.
+  In `Resolve` `lookup` needs no `member`, `Unit` no `quiet`, and a unit's name that stands
+  alone is never the unit.
+- What reads both stops doing so: `PlatformFiles` (`agree`, `typeOfForm`), `pst query`'s
+  names, tools/Reflect's tags.
+- tools/Rename.pst and tools/ApplyFixes.pst avoid naming anything by its unit, so that
+  v0.13's compiler runs them. That can go when no program moves to v0.13 any more.
+Done 2026-12-18: compiler/ and std write `::`, and the dot after a unit's name is the error `E0127` with the fix of the former `W0810` (SPEC §3.5). A unit's name is only looked up before `::`. tools/Rename.pst and tools/ApplyFixes.pst still name nothing by its unit, as their comments say, so that an older compiler runs them.
 
 ### #296 Reading JSON with defaults: every port writes the same helper
 
