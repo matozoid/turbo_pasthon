@@ -1167,79 +1167,6 @@ new ones' calls all the same. When the seed is a release that knows the new name
 - declare the new names in `external "pst"`, and take the old declarations and the bodies out;
 - take `isCompilers`, and the old names in `builtin`, out of `Emit`.
 
-### #282 Names that #236 didn't decide
-
-library · design · reported 2026-12-18, by me, from #236
-
-Left as they are, as §2.5 or the decisions of #236 point two ways or don't say:
-
-- **Abbreviations that the decision doesn't name**: `temp` and `config` in
-  `Files.tempDirectory` and `Env.configDirectory` (only `Dir` was written out);
-  `LibArchive.addSymlink` (its entry's kind is now `SymbolicLink`); `params`
-  (`Url.buildQuery` and `withQuery`, `Sqlite`'s `bind`, `execute`, `query` and `queryRow`,
-  `PasthonSource`'s `TypeDeclaration.params` and `RoutineDeclaration.params`);
-  `Sqlite.exec` beside `execute`; `Mvt.GeomType`; `LibC.ITimerVal.micros` and
-  `intervalMicros`.
-- **libcurl's own option names** as fields of `CurlRequest`: `timeoutMs`, `maxRecvSpeed`,
-  `maxRedirs`. The unit says it keeps libcurl's names; §2.5 wants whole words.
-- **`…Text` routines** whose `to…` name isn't clear: `Strings.realText(x, maxDecimals)`
-  (`toReal` would be wrong; an overload of `toString`?) and `Toml.valueText(t)` (one value
-  on a line, where `toString(t)` writes a document).
-- **`bytes` as a conversion**: `Strings.bytes(s)` and `Net.bytes(a)` turn a value into
-  bytes (`toBytes` by the conversion rule), or read a part (`bytes` by the rule for parts).
-- **General type names that the decision doesn't list**: `Xml.Document`, `Comment`,
-  `Instruction`, `Doctype`, `StartTag`, `EndTag`; Md4c's other variants (`Link`, `Image`,
-  `Html`, `Heading`, `Table`, ...) with `Inline` and `Block`; `TerminalKey`'s variants
-  (`Enter`, `Home`, `Delete`, `Unknown`, ...); `Curl.Progress` beside `Display.Progress`;
-  `Display.Table` beside `Md4c.Table`; `Display.Level` beside `QrCode.Level`;
-  `Display.Align` beside `Gtk.Align`; `Curl.Features`; `OAuth2`'s `Token`, `Provider` and
-  `Pending`; `Gtk.Event`, `Row`, `Bounds` and `Cursor`; `Sqlite.Row`, `Statement` and
-  `Transaction`.
-- **`Toml.entries` and `TomlTable.entries`** give `TomlMember`s now; `JsonObject` has
-  `members`.
-- **Verbs for changed copies**: `Terminal.styled(text, s, stream)` is a participle; its verb,
-  `applyStyle`, is taken by the routine that ignores the stream.
-- **Acquiring a resource**: `Net.udp`, `Signals.signals`, `Curl.transfers`,
-  `OAuth2.loopback` and `Sqlite.memoryDatabase` acquire one, but are named after the value
-  they make, which §2.5 asks of making a value.
-- **`C.toCBytes`** (was `bytesFromC`) is renamed as decided, but reads against the rule: it
-  copies *from* C memory into a Pasthon list, where `toX(v)` turns `v` into an `X`, and
-  `toCString` beside it goes the other way. By the rule it would be `ofCBytes` too, which
-  `fromCBytes` has (giving a `String`).
-
-Decided with the user, 2026-12-18, one by one:
-- `C.toCBytes(p, count)` → `toBytes(p, count)`: it makes a `List[Byte]`, and `toCString`
-  beside it goes the other way.
-- `params` → `parameters` (`Url`, `Sqlite`, `PasthonSource`), `Mvt.GeomType` →
-  `GeometryType`, `LibC`'s `micros` → `microseconds`. Kept: `temp` and `config`
-  (`tempDirectory`, `configDirectory`), and `addSymlink`: "symlink" is a common name.
-- `Sqlite.exec` → `executeScript`: it runs many statements without parameters, where
-  `execute` runs one with them.
-- `Curl`'s options keep libcurl's names (`maxRedirs`, `timeoutMs`). SPEC §2.5 gets the
-  rule: a field or constant that only passes on a C library's option keeps the library's
-  name; routines and types follow §2.5.
-- `Strings.realText(x, maxDecimals)` → `toString(x, maxDecimals)`, an overload;
-  `Toml.valueText(v)` → `toInlineString(v)`.
-- `Strings.bytes(s)` and `Net.bytes(a)` → `toBytes`: a conversion, with `ofBytes` the other
-  way. Likewise the others that turn a text into its pieces: `chars(s)`, `lines(s)` and
-  `Unicode.graphemes(s)` → `toChars`, `toLines`, `toGraphemes`. What a writer holds stays
-  `bytes(w)` (#236), and so do the parts of a collection or record (`keys(m)`,
-  `names(p)`, `children(e)`): those are in it already.
-- `upperCase(s)`, `lowerCase(s)` → `toUpperCase`, `toLowerCase`.
-- Acquiring: `Net.udp` → `openUdp`, `Sqlite.memoryDatabase` → `openMemoryDatabase`,
-  `OAuth2.loopback` → `listenLoopback`, `Curl.transfers` → `startTransfers`,
-  `Signals.signals` → `interceptSignals`. And for §2.5 (the user): what needs cleaning up can
-  be shown by words that come in pairs (open/close, start/stop, begin/end, enter/leave,
-  lock/unlock, pause/resume), so that the one is a hint to look for the other. It isn't a rule that every such word
-  has its partner, where nothing needs cleaning up: no `stop` or `release` is added for
-  transfers and signals, which end with their last reference.
-- `Terminal.styled(text, s, stream)` becomes an overload of `applyStyle`, with `stream`
-  required: with a stream it checks whether that shows color, without one it always
-  applies the style. Calls of `styled` without a stream write `stream: …Output`.
-- `Toml.entries(t)` → `members(t)`, as `Json` has it.
-- General type names get no prefix: the opposite is done, in #292. `Progress`, `Table`,
-  `Level`, `Align`, `Event`, `Row`, `Document`, `Link` and the others listed stay.
-
 ### #284 After the next release: the compiler's loops that leave items out
 
 language · cleanup · filed 2026-12-18, from #260
@@ -1335,6 +1262,91 @@ let s: Nodes := [Node(sub: [], n: 2)]   { E0301: the type of '[]' isn't known he
 
 `sub: List[Node]` works. The fields of `Node` are read while `Nodes` has no type yet.
 
+### #293 W0808 about a value that couldn't be typed
+
+compiler · bug · reported 2026-12-18, by me, from trying the ports with v0.13's names (#282)
+
+`if isNone(asInteger(j)) then`, where `asInteger` is unknown (`E0100`), also gives `W0808`:
+"there is nothing to ask: this is always <error>". `variantTest` in `Typecheck` tells only
+a missing type (`known`) from a union; what holds an error's type should say nothing more,
+as other diagnostics do.
+
+## Closed
+
+### #282 Names that #236 didn't decide
+
+library · design · reported 2026-12-18, by me, from #236
+
+Left as they are, as §2.5 or the decisions of #236 point two ways or don't say:
+
+- **Abbreviations that the decision doesn't name**: `temp` and `config` in
+  `Files.tempDirectory` and `Env.configDirectory` (only `Dir` was written out);
+  `LibArchive.addSymlink` (its entry's kind is now `SymbolicLink`); `params`
+  (`Url.buildQuery` and `withQuery`, `Sqlite`'s `bind`, `execute`, `query` and `queryRow`,
+  `PasthonSource`'s `TypeDeclaration.params` and `RoutineDeclaration.params`);
+  `Sqlite.exec` beside `execute`; `Mvt.GeomType`; `LibC.ITimerVal.micros` and
+  `intervalMicros`.
+- **libcurl's own option names** as fields of `CurlRequest`: `timeoutMs`, `maxRecvSpeed`,
+  `maxRedirs`. The unit says it keeps libcurl's names; §2.5 wants whole words.
+- **`…Text` routines** whose `to…` name isn't clear: `Strings.realText(x, maxDecimals)`
+  (`toReal` would be wrong; an overload of `toString`?) and `Toml.valueText(t)` (one value
+  on a line, where `toString(t)` writes a document).
+- **`bytes` as a conversion**: `Strings.bytes(s)` and `Net.bytes(a)` turn a value into
+  bytes (`toBytes` by the conversion rule), or read a part (`bytes` by the rule for parts).
+- **General type names that the decision doesn't list**: `Xml.Document`, `Comment`,
+  `Instruction`, `Doctype`, `StartTag`, `EndTag`; Md4c's other variants (`Link`, `Image`,
+  `Html`, `Heading`, `Table`, ...) with `Inline` and `Block`; `TerminalKey`'s variants
+  (`Enter`, `Home`, `Delete`, `Unknown`, ...); `Curl.Progress` beside `Display.Progress`;
+  `Display.Table` beside `Md4c.Table`; `Display.Level` beside `QrCode.Level`;
+  `Display.Align` beside `Gtk.Align`; `Curl.Features`; `OAuth2`'s `Token`, `Provider` and
+  `Pending`; `Gtk.Event`, `Row`, `Bounds` and `Cursor`; `Sqlite.Row`, `Statement` and
+  `Transaction`.
+- **`Toml.entries` and `TomlTable.entries`** give `TomlMember`s now; `JsonObject` has
+  `members`.
+- **Verbs for changed copies**: `Terminal.styled(text, s, stream)` is a participle; its verb,
+  `applyStyle`, is taken by the routine that ignores the stream.
+- **Acquiring a resource**: `Net.udp`, `Signals.signals`, `Curl.transfers`,
+  `OAuth2.loopback` and `Sqlite.memoryDatabase` acquire one, but are named after the value
+  they make, which §2.5 asks of making a value.
+- **`C.toCBytes`** (was `bytesFromC`) is renamed as decided, but reads against the rule: it
+  copies *from* C memory into a Pasthon list, where `toX(v)` turns `v` into an `X`, and
+  `toCString` beside it goes the other way. By the rule it would be `ofCBytes` too, which
+  `fromCBytes` has (giving a `String`).
+
+Decided with the user, 2026-12-18, one by one:
+- `C.toCBytes(p, count)` → `toBytes(p, count)`: it makes a `List[Byte]`, and `toCString`
+  beside it goes the other way.
+- `params` → `parameters` (`Url`, `Sqlite`, `PasthonSource`), `Mvt.GeomType` →
+  `GeometryType`, `LibC`'s `micros` → `microseconds`. Kept: `temp` and `config`
+  (`tempDirectory`, `configDirectory`), and `addSymlink`: "symlink" is a common name.
+- `Sqlite.exec` → `executeScript`: it runs many statements without parameters, where
+  `execute` runs one with them.
+- `Curl`'s options keep libcurl's names (`maxRedirs`, `timeoutMs`). SPEC §2.5 gets the
+  rule: a field or constant that only passes on a C library's option keeps the library's
+  name; routines and types follow §2.5.
+- `Strings.realText(x, maxDecimals)` → `toString(x, maxDecimals)`, an overload;
+  `Toml.valueText(v)` → `toInlineString(v)`.
+- `Strings.bytes(s)` and `Net.bytes(a)` → `toBytes`: a conversion, with `ofBytes` the other
+  way. Likewise the others that turn a text into its pieces: `chars(s)`, `lines(s)` and
+  `Unicode.graphemes(s)` → `toChars`, `toLines`, `toGraphemes`. What a writer holds stays
+  `bytes(w)` (#236), and so do the parts of a collection or record (`keys(m)`,
+  `names(p)`, `children(e)`): those are in it already.
+- `upperCase(s)`, `lowerCase(s)` → `toUpperCase`, `toLowerCase`.
+- Acquiring: `Net.udp` → `openUdp`, `Sqlite.memoryDatabase` → `openMemoryDatabase`,
+  `OAuth2.loopback` → `listenLoopback`, `Curl.transfers` → `startTransfers`,
+  `Signals.signals` → `interceptSignals`. And for §2.5 (the user): what needs cleaning up can
+  be shown by words that come in pairs (open/close, start/stop, begin/end, enter/leave,
+  lock/unlock, pause/resume), so that the one is a hint to look for the other. It isn't a rule that every such word
+  has its partner, where nothing needs cleaning up: no `stop` or `release` is added for
+  transfers and signals, which end with their last reference.
+- `Terminal.styled(text, s, stream)` becomes an overload of `applyStyle`, with `stream`
+  required: with a stream it checks whether that shows color, without one it always
+  applies the style. Calls of `styled` without a stream write `stream: …Output`.
+- `Toml.entries(t)` → `members(t)`, as `Json` has it.
+- General type names get no prefix: the opposite is done, in #292. `Progress`, `Table`,
+  `Level`, `Align`, `Event`, `Row`, `Document`, `Link` and the others listed stay.
+Done 2026-12-18: the names decided are in std, lib, the compiler, tools and examples, and SPEC §2.5 has the rules. `LibC`'s `intervalMicros` is `intervalMicroseconds` with `microseconds`, and `TomlTable.entries` is `members` as the routine. docs/renames-v0.13.md is the one table from c551759, with the steps a port takes; `tools/ApplyFixes.pst` applies the compiler's fixes. `C.toBytes` has its old name inside std until the next release (#281).
+
 ### #292 Type names repeat their unit's name
 
 library · design · high priority · reported 2026-12-18, by the user, while deciding #282
@@ -1360,8 +1372,7 @@ exception: a union with variants that would be named as a type Pasthon has keeps
 prefix, on itself and all its variants: `JsonValue = JsonNull | JsonString | …`,
 `TomlValue`, `SqlValue`, `ReflectValue`. SPEC §2.5 follows, and docs/renames-v0.13.md is
 changed so that the ports, which haven't moved yet, rename once.
-
-## Closed
+Done 2026-12-18: in std and lib a type name no longer repeats its unit's name or subject: #236's prefixes are gone, and the older ones too (`XmlReader`, `CsvReader`, `ArchiveWriter`, `MvtTile`, `ZlibFormat`, `JsonDecoder`, ...), with the routines named after such a type (`xmlReader`, `xmlWriter`, `csvReader` → `reader`, `writer`). `JsonValue`, `TomlValue`, `SqlValue` and `ReflectValue` keep theirs, and `ArchiveEntry`, as `System` exports `Entry`. Kept, as the prefix tells something within the unit: `UdpSocket`, `WsMessage`, `GzReader`/`GzWriter`, `ByteReader`/`ByteWriter`, C's `CInt` and the like. SPEC §2.5 has the rule; docs/renames-v0.13.md lists the names two units now share. Left, as the rule doesn't decide: names made of another type of the unit (`FileKind`, `FileInfo`, `PathStyle`, `SnippetFormat`, `SnippetTest`) and GLib's `GError`.
 
 ### #189 SHA-256 is 25 times slower than `sha256sum`: calls to small functions
 
