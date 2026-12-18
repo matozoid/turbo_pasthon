@@ -857,6 +857,11 @@ The last two need #313 first.
 
 2026-12-18, the user: the second gap is solved by a trait `Iterable`, #317.
 
+Decided with the user, 2026-12-18: `indexed` in place of `enumerate` (#317), `indexOf` (#318)
+and `count` with a test (#319) come. No `largest` and `smallest`: about 39 loops in 249,000
+lines look for one, and most of them want the largest value (`width := max(width, ...)`), not
+the item it belongs to.
+
 ### #268 Investigate: running more of a program while compiling, as Nim does
 
 language · design · requested 2026-12-18, by the user, while deciding #257
