@@ -1582,6 +1582,28 @@ the old one, and did it for E0818, E0820, E0105, E0306, E0511, E0510 and E0700 (
   has no tag or commit, that can't be fetched, whose directory doesn't exist, or whose
   `X` is loaded from elsewhere. One feature, but the fixes differ.
 
+### #260 Warnings that point to the expression forms of `if`, `case` and `for`
+
+tooling · request · reported 2026-12-18, by the user
+
+The expression forms of `if`, `case` (§9.3) and `for` (§9.4) are neat, and AI doesn't use
+them without a little motivation. So `pst check` warns where a statement could be one, with
+a fix that rewrites it:
+
+- `W0801`, in SPEC §9.3 since the first draft and never built (found under #238): a
+  statement `if` or `case` whose every branch only assigns the same variable, to
+  `x := if c then a else b`; where the `var` just above is only given its value there, to
+  `let x := ...`.
+- `W0806`, new: a `for` whose body only adds to a list that was made empty just before it
+  (`var xs: List[T] := []`, then `add(var xs, e)`), to `let xs := for ... do e`, or `var` if
+  the list changes later.
+
+No warning where the rewrite would change what the program does (a branch or item that
+reads the variable being built), drop a comment, or not fit in the line length. A loop
+that leaves items out (`if c then add(...)`) waits for #256, which looks at how that is
+written. std, lib, the compiler, tools and examples are rewritten by the fixes, and
+docs/writing-pasthon.md shows the forms first.
+
 ## Closed
 
 ### #238 Stale passages in SPEC and the compiler
