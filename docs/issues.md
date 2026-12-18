@@ -794,6 +794,8 @@ of a user.
 The user, 2026-12-18: this waits for #268, the investigation of what Nim runs while
 compiling, as that may change how it is built.
 
+2026-12-19: #268 is set aside for later, and this with it.
+
 ### #249 "called from" in panics for libraries too
 
 language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
@@ -878,6 +880,14 @@ functions that only compute, where a value must be known (2,000 to 3,500 lines, 
 meaning of the language to keep equal); (4) that for every constant, falling back to first
 use, which is hidden. The agent recommends 1 and 2, and 3 to be looked at again when the IR of
 #183 exists; its work would use that of 2. To be decided by the user.
+
+2026-12-19, the user: set aside for later. The reason to look at Nim: people will find
+expressions for constants that need evaluating, and will be frustrated if the rules are this
+simple. So counts of present code, which was written around the limits, say little here. The
+proposal put to the user, to start from when it comes up again: where a value must be known
+while compiling (an enum's field, a directive's argument, a `case` label), any routine that
+only computes may be called, without a mark on it; not files, C, `unsafe` or output; with a
+limit on the steps; first fixed lists and records as data (#223), then an evaluator.
 
 ### #301 What SPEC planned for editors and isn't built
 
