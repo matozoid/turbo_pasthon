@@ -1015,6 +1015,9 @@ export function any[T, J: Iterator[T], C: Iterable[J]](this: C, predicate: funct
 (Rejected: the compiler putting in `iter()` by itself where an `Iterator` is expected.) To be
 measured before and after: the speed of these routines and of `for`, and compile time.
 
+Decided with the user, 2026-12-18: `enumerate` is renamed to `indexed`, as what it gives is an
+`Indexed[T]` and it changes nothing: `for i, name in names.indexed() do`.
+
 ## Closed
 
 ### #316 `if` and `case` with procedure calls in a lambda for a plain procedure
