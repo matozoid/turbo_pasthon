@@ -1220,6 +1220,8 @@ Decided with the user, 2026-12-18, one by one:
   `Unicode.graphemes(s)` → `toChars`, `toLines`, `toGraphemes`. What a writer holds stays
   `bytes(w)` (#236), and so do the parts of a collection or record (`keys(m)`,
   `names(p)`, `children(e)`): those are in it already.
+- General type names get no prefix: the opposite is done, in #292. `Progress`, `Table`,
+  `Level`, `Align`, `Event`, `Row`, `Document`, `Link` and the others listed stay.
 
 ### #284 After the next release: the compiler's loops that leave items out
 
@@ -1332,8 +1334,15 @@ A limit, tested: a type named as a built-in one (`String`, `Integer`, `Boolean`,
 makes the plain name ambiguous in every file that uses the unit (E0110 on `String`). That
 is what the variants of `JsonValue`, `TomlValue`, `SqlValue` and `ReflectValue` would have.
 
-To settle with the user: the exact rule and the exceptions. Then SPEC §2.5 follows, and
-docs/renames-v0.13.md is changed so that the ports, which haven't moved yet, rename once.
+Decided with the user, 2026-12-18: a type name doesn't repeat its unit's name or subject;
+where two used units share a name, the program writes `Net.Address`. So `NetAddress` →
+`Address`, `TerminalKey` → `Key`, `CurlRequest` → `Request`, `Pcre2Regex` → `Regex`,
+`XmlElement`, `XmlText`, `XmlReader` → `Element`, `Text`, `Reader`, `MarkdownText` →
+`Text`, and so on through std and lib, also where the prefix is older than #236. One
+exception: a union with variants that would be named as a type Pasthon has keeps the
+prefix, on itself and all its variants: `JsonValue = JsonNull | JsonString | …`,
+`TomlValue`, `SqlValue`, `ReflectValue`. SPEC §2.5 follows, and docs/renames-v0.13.md is
+changed so that the ports, which haven't moved yet, rename once.
 
 ## Closed
 
