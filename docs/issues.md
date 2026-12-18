@@ -861,31 +861,6 @@ of a user.
 The user, 2026-12-18: this waits for #268, the investigation of what Nim runs while
 compiling, as that may change how it is built.
 
-### #243 `if` without `else` as an `Option`
-
-language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
-
-§9.3's `if` expression without `else` gives an `Option` (about 22 uses), while in a `for`
-expression the same form is an error (E0801), and it is a second implicit wrap beside the
-union injection §4.7 calls "the only implicit conversion". It brings E0810. Removing it:
-those 22 write `else None`.
-
-The user, 2026-12-17: the `if` without `else` giving an `Option` stays; what is to be
-looked at again is the form inside a `for` expression (#256).
-
-### #246 Unwrap or leave: an early exit that binds
-
-language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
-
-`is` binds only inside its `then`, so "take the value or leave" is a test and then a
-panicking `.get()`: `if isNone(x) then return/continue/break` followed by `x.get()` 145 times
-(39 in the compiler); 1,104 `.get()` outside tests; 370 two-arm `case`s over Some/None or
-Ok/Err. The `.get()` is a second proof the compiler doesn't check. To design with #221, as
-one answer to where `is` may bind.
-
-2026-12-17, the user: delayed. (The form put to the user: `let Some(x) := o else return`,
-the `else` part bound to leave, as Swift's `guard let` and Rust's `let … else`.)
-
 ### #249 "called from" in panics for libraries too
 
 language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
@@ -1092,6 +1067,33 @@ such calls, also in their tests. When the seed is a release that has #306:
 - tools/Rename.pst keeps the names as long as a program may have to run it with v0.14 or older.
 
 ## Closed
+
+### #243 `if` without `else` as an `Option`
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
+
+§9.3's `if` expression without `else` gives an `Option` (about 22 uses), while in a `for`
+expression the same form is an error (E0801), and it is a second implicit wrap beside the
+union injection §4.7 calls "the only implicit conversion". It brings E0810. Removing it:
+those 22 write `else None`.
+
+The user, 2026-12-17: the `if` without `else` giving an `Option` stays; what is to be
+looked at again is the form inside a `for` expression (#256).
+Closed 2026-12-18 by the user: an `if` without `else` keeps giving an `Option`; the form inside a `for` expression was settled in #256.
+
+### #246 Unwrap or leave: an early exit that binds
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+`is` binds only inside its `then`, so "take the value or leave" is a test and then a
+panicking `.get()`: `if isNone(x) then return/continue/break` followed by `x.get()` 145 times
+(39 in the compiler); 1,104 `.get()` outside tests; 370 two-arm `case`s over Some/None or
+Ok/Err. The `.get()` is a second proof the compiler doesn't check. To design with #221, as
+one answer to where `is` may bind.
+
+2026-12-17, the user: delayed. (The form put to the user: `let Some(x) := o else return`,
+the `else` part bound to leave, as Swift's `guard let` and Rust's `let … else`.)
+Done 2026-12-18, closed by the user: `let user := if find(id) is Some(u) then u else return` binds or leaves, with `continue` in a loop too (§9.3). A shorter form, `let Some(u) := o else return`, is not added: it would be a second way to say the same.
 
 ### #305 A private field of another unit hides a routine after the dot
 
