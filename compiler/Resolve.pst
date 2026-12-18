@@ -457,8 +457,10 @@ export function resolveInto(c: ref Checker, file: String): Resolved
         main := get(c.files, realName(file))
     if main is None then
         let dir := parent(absolutePath(path(file)))
-        let std := realPath(dir).getOr(dir) = realPath(c.stdDir).getOr(absolutePath(c.stdDir))
-        main := load(c, file, std: std, libPath: if c.shared then libPathOf(c, dir, file: file) else "")
+        let own := realPath(dir).getOr(dir) = realPath(c.stdDir).getOr(absolutePath(c.stdDir))
+        { Another `System.pst` is checked in the place of the standard one, alone. }
+        let copied := not own and unitNameOf(file) = "System"
+        main := load(c, file, std: own or copied, libPath: if c.shared then libPathOf(c, dir, file: file) else "")
     var order: List[ref Unit] := []
     if main is Some(_) then
         let m := main.value()
@@ -466,6 +468,13 @@ export function resolveInto(c: ref Checker, file: String): Resolved
             c.mixed := true
         if c.mixed and before > 0 then
             return Resolved(main: main, units: [], checker: c)
+        if m.name = "System" then
+            if c.shared and not sameFile(parent(path(m.path)), b: c.stdDir) then
+                c.mixed := true  { not for the files after it }
+            if incompleteSystem(c, m) then
+                c.mixed := c.shared
+                { With its text, but without a main unit, whose types would be checked. }
+                return Resolved(main: None, units: [m], checker: c)
         checkCycles(c, m)
         checkPlatformFiles(c, m)
         if m.id > before then
@@ -476,6 +485,30 @@ export function resolveInto(c: ref Checker, file: String): Resolved
         for u in order do
             runResolver(c, u)
     return Resolved(main: main, units: order, checker: c)
+
+{ Whether `u`, a file `System.pst`, lacks a type the compiler reads in `System`, which is
+  E0125 unless a syntax error may have dropped it: then it can't be checked. }
+function incompleteSystem(c: ref Checker, u: ref Unit): Boolean
+    var missing: List[String] := []
+    for name in ["Option", "Result", "Order", "Hasher", "Map", "BitSet"] do
+        if not declaresType(u, name) then
+            add(var missing, "'{name}'")
+    if length(missing) = 0 then
+        return false
+    if not broken(u.parsed) then
+        error(
+            c,
+            u.path,
+            "E0125",
+            u.parsed.file.name.span,
+            message: "'System' is the standard unit with the types the compiler needs, and this one has no {Strings.join(missing, separator: ", ")}; this file needs another name, after '{u.parsed.file.kind}' too",
+        )
+    return true
+
+function declaresType(u: ref Unit, name: String): Boolean
+    if first(getOr(u.top, name, default: [])) is Some(s) then
+        return s.kind = Kind.TypeSym or s.kind = Kind.BuiltinType
+    return false
 
 { Whether a parse found syntax errors. }
 function broken(p: ParseResult): Boolean
@@ -704,10 +737,7 @@ function load(
             None:
                 continue
     if name <> "System" or not std then
-        var system: Option[ref Unit] := get(c.units, "System")
-        if system is None then
-            system := findUnit(c, "System", user: un, span: None)
-        case system of
+        case findUnit(c, "System", user: un, span: None) of
             Some(s):
                 if not containsUnit(usedUnits(un), s) then
                     add(var un.used, weak(s))

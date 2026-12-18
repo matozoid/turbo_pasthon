@@ -505,6 +505,11 @@ in another `external` block is `E0118`; a trait with members there is `E0903`. O
 `System` or `C` doesn't declare is still provided by its name, until they declare them
 all (#253).
 
+A file `System.pst` elsewhere, as in another checkout of the standard units, is checked,
+indexed and shown by the language server in the place of the standard `System`. One
+without the types the compiler reads there (`Option`, `Result`, `Order`, `Hasher`, `Map`,
+`BitSet`) is `E0125`: the name is taken.
+
 ---
 
 ## 4. Types
@@ -3295,6 +3300,7 @@ already has a lexical error are not reported.
 | `E0122` | `uses X from "directory"`: the directory doesn't exist (§3.5) |
 | `E0123` | `uses X from ...` where `X` is already loaded from elsewhere (fix: the program chooses one; §3.5) |
 | `E0124` | a unit named twice in a `uses` clause |
+| `E0125` | a unit or program named `System` without the types the compiler reads in the standard unit of that name (fix: another name; §3.6) |
 | `E0201` | variable declared without a value (`let x := value`) |
 | `E0202` | `const` inside a routine (use `let`) |
 | `E0205` | variable declared again in the same routine |
