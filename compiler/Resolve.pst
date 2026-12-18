@@ -6,7 +6,7 @@ unit Resolve
   declarations of each unit (the declaration pass), then resolves every name and builds
   the symbol index. The type checker runs after every unit is resolved.
 
-  What is resolved here: plain names, type names, qualified names (`Strings.split`,
+  What is resolved here: plain names, type names, qualified names (`Strings::split`,
   `Color.Red`), type parameters and `this`. Names that need
   types are left for the type checker without an error: field access and dot calls
   (`p.x`, `xs.length()`), named arguments, and bare names in `case` labels. }
@@ -37,6 +37,8 @@ type
         export text: String
         { The same, decoded. }
         export src: Text
+        { A standard unit that a program uses: W0810 is for who checks the unit itself. }
+        quiet: Boolean := false
 
     export Checker = record
         export stdDir: Path
@@ -483,6 +485,7 @@ export function resolveInto(c: ref Checker, file: String): Resolved
             if u.id > before and not (u = m) then
                 add(var order, u)
         for u in order do
+            u.quiet := u.std and not (u = m) and get(c.given, realName(u.path)) is None
             runResolver(c, u)
     return Resolved(main: main, units: order, checker: c)
 
@@ -889,7 +892,7 @@ function placed(text: String, file: String): String
     return toString(normalize(resolve(parent(path(file)), rest: text)))
 
 { The source that `source` names, a repository's URL or a directory, or None after
-  reporting why there is none. A constant `U.C` must be an exported string literal of a
+  reporting why there is none. A constant `U::C` must be an exported string literal of a
   unit `U` in the same `uses` clause. A directory is relative to the file the string is
   written in. }
 function sourceOf(c: ref Checker, source: UnitSource, user: ref Unit): Option[String]
@@ -909,7 +912,9 @@ function sourceOf(c: ref Checker, source: UnitSource, user: ref Unit): Option[St
             message: "'{u.name}' must be in this 'uses' clause too",
         )
         return None
-    let what := "'{u.name}.{source.constName.name}'"
+    if source.separator is Some(sep) then
+        dotAfterUnit(c, user, sep, unitName: u.name, name: source.constName.name)
+    let what := "'{u.name}::{source.constName.name}'"
     case findUnit(c, u.name, user: user, span: None) of
         Some(found):
             for item in found.parsed.file.items do
@@ -1699,7 +1704,7 @@ procedure resolveDecl(r: ref Resolver, d: Decl)
 { ------------------------------------------------------------------ directives }
 
 { The unit (or "") and the name of `e` if it has a directive's shape: `slow`,
-  `range(1, 2)`, `Json.key("x")`. }
+  `range(1, 2)`, `Json::key("x")`. }
 function directiveShape(e: Expr): Option[Pair[String, Ident]]
     var callee := e
     if e is Call(c) then
@@ -1812,7 +1817,7 @@ procedure systemName(r: ref Resolver, a: DirectiveDecl)
         )
 
 { Resolves directives in their own namespace: the unit's, then those its used units
-  export (System's among them); `Unit.name` in that unit only. Their arguments resolve
+  export (System's among them); `Unit::name` in that unit only. Their arguments resolve
   as expressions. }
 procedure directives(r: ref Resolver, list: List[Directive], owner: Option[Ident] := None)
     for a in list do
@@ -1821,10 +1826,12 @@ procedure directives(r: ref Resolver, list: List[Directive], owner: Option[Ident
             Some(un):
                 if get(r.unitNames, un.name) is Some(u) then
                     note(r, un.span, [u.symbol])
+                    if a.separator is Some(sep) then
+                        dotAfterUnit(r.c, r.cur, sep, unitName: un.name, name: a.name.name)
                     if directiveIn(r, u, a.name.name) is Some(s) then
                         add(var found, s)
                 else
-                    unknownUnit(r, un, name: a.name.name, isDirective: true)
+                    unknownUnit(r, un, a.separator, name: a.name.name, isDirective: true)
                     continue
             None:
                 if directiveIn(r, r.cur, a.name.name) is Some(s) then
@@ -1836,7 +1843,7 @@ procedure directives(r: ref Resolver, list: List[Directive], owner: Option[Ident
         if length(found) = 0 then
             fail(r, "E0100", a.name.span, message: "unknown directive '{a.name.name}'")
         else if length(found) > 1 then
-            let names := for s in found do "{s.unitName}.{s.name}"
+            let names := for s in found do "{s.unitName}::{s.name}"
             fail(
                 r,
                 "E0110",
@@ -1862,7 +1869,49 @@ procedure deprecate(r: ref Resolver, owner: Ident, a: Directive)
 
 { ----------------------------------------------------------------------- lookup }
 
-function lookup(r: ref Resolver, name: String): Lookup
+{ W0810 for a `.` as the separator `sep` of unit `unitName` and its `name` in `user`. }
+procedure dotAfterUnit(c: ref Checker, user: ref Unit, sep: Separator, unitName: String, name: String)
+    if sep.isUnit or user.quiet then
+        return
+    error(
+        c,
+        user.path,
+        "W0810",
+        sep.span,
+        message: "a unit's names follow '::': write '{unitName}::{name}'",
+        fixes: [replaceFix(sep.span, text: "::")],
+    )
+    let n := length(c.diagnostics)
+    if c.diagnostics[n - 1].code = "W0810" and c.diagnostics[n - 1].span = sep.span then
+        c.diagnostics[n - 1].severity := Severity.Warning
+
+{ E0126 for the separator `sep`, a `::` after something else than a unit: `what`. }
+procedure notUnit(r: ref Resolver, sep: Separator, what: String)
+    fail(
+        r,
+        "E0126",
+        sep.span,
+        message: "'::' stands between a unit and its names, but {what} is not a unit: write '.'",
+        fixes: [replaceFix(sep.span, text: ".")],
+    )
+
+{ The unit `q` in `q::name`, whatever else is called `q`; or in `q.name`, as the dot still
+  works, if `q` means the unit there (see `lookup`). }
+function unitBefore(r: ref Resolver, q: Ident, sep: Separator, name: String): Option[ref Unit]
+    if not sep.isUnit then
+        let found := lookup(r, q.name, member: name)
+        if length(found.symbols) <> 1 or found.symbols[0].kind <> Kind.UnitSym then
+            return None
+    if get(r.unitNames, q.name) is Some(u) then
+        note(r, q.span, [u.symbol])
+        dotAfterUnit(r.c, r.cur, sep, unitName: q.name, name: name)
+        return Some(u)
+    return None
+
+{ What `name` refers to here. A unit in use is behind anything else of its name, as what
+  stands before `::` isn't looked up here; but before the `.` of `name.member`, the old
+  way to write that, the unit is ahead of other units' names if it has `member`. }
+function lookup(r: ref Resolver, name: String, member: String := ""): Lookup
     if r.hasCtx then
         for i := length(r.scopes) - 1 downto 0 do
             case get(r.scopes[i], name) of
@@ -1879,9 +1928,9 @@ function lookup(r: ref Resolver, name: String): Lookup
     let own := getOr(r.cur.top, name, default: [])
     if length(own) > 0 and not isRoutine(own[0].kind) then
         return Lookup(symbols: own, ambiguous: [])
-    if length(own) = 0 then
-        if get(r.unitNames, name) is Some(u) then
-            return Lookup(symbols: [u.symbol], ambiguous: [])
+    let itself: List[ref Symbol] := if length(own) = 0 and get(r.unitNames, name) is Some(u) then [u.symbol] else []
+    if member <> "" and length(itself) > 0 and length(exports(r.unitNames[name], member)) > 0 then
+        return Lookup(symbols: itself, ambiguous: [])
     var routines := own
     var others: List[ref Symbol] := []
     var otherUnits: List[ref Unit] := []
@@ -1893,6 +1942,8 @@ function lookup(r: ref Resolver, name: String): Lookup
             else if not contains(others, s) then
                 add(var others, s)
                 add(var otherUnits, u)
+    if length(routines) = 0 and length(others) = 0 then
+        return Lookup(symbols: itself, ambiguous: [])
     if length(own) > 0 or length(others) = 0 then
         return Lookup(symbols: routines, ambiguous: [])
     if length(others) = 1 and length(routines) = 0 then
@@ -1989,12 +2040,14 @@ function unitNamesText(units: List[ref Unit]): String
     let names := for u in units do u.name
     return "unit{if length(names) = 1 then "" else "s"} {join(names, separator: " and ")}"
 
-{ What `qualifier.name` may have meant, where no unit `qualifier` is in use: the hint for
-  the end of a message ("" if there is none), and fixes that replace the qualifier. }
+{ What `qualifier::name` may have meant, with the separator `sep`, where no unit
+  `qualifier` is in use: the hint for the end of a message ("" if there is none), and fixes
+  that replace the qualifier. }
 export function qualifierHint(
     c: ref Checker,
     user: ref Unit,
     qualifier: Ident,
+    sep: Option[Separator],
     name: String,
     types: Boolean,
 ): Pair[String, List[Fix]]
@@ -2007,8 +2060,11 @@ export function qualifierHint(
     if length(holders) > 0 then
         for u in holders do
             add(var fixes, Fix(
-                description: "qualify as '{u.name}.{name}'",
-                edits: [Edit(span: qualifier.span, text: u.name)],
+                description: "qualify as '{u.name}::{name}'",
+                edits: [Edit(
+                    span: if sep is Some(s) then join(qualifier.span, b: s.span) else qualifier.span,
+                    text: "{u.name}::",
+                )],
             ))
         return Pair(first: "; '{name}' is in {unitNamesText(holders)}", second: fixes)
     var others: List[ref Unit] := []
@@ -2022,12 +2078,19 @@ export function qualifierHint(
         )
     return Pair(first: "", second: fixes)
 
-{ E0100 for `qualifier`, which stands where only a unit can, before the type or directive
-  `name`, and is none in use. }
-procedure unknownUnit(r: ref Resolver, qualifier: Ident, name: String, isDirective: Boolean := false)
+{ E0100 for `qualifier`, which stands where only a unit can, before the separator `sep`
+  and `name`, a directive, a type with `types`, or anything, and is none in use. }
+procedure unknownUnit(
+    r: ref Resolver,
+    qualifier: Ident,
+    sep: Option[Separator],
+    name: String,
+    isDirective: Boolean := false,
+    types: Boolean := true,
+)
     var hint: Pair[String, List[Fix]] := Pair(first: "", second: [])
     if not isDirective then
-        hint := qualifierHint(r.c, r.cur, qualifier, name, types: true)
+        hint := qualifierHint(r.c, r.cur, qualifier, sep, name, types: types)
     if hint.first = "" then
         var names := for n, _ in r.unitNames do n
         sort(var names)
@@ -2041,6 +2104,17 @@ procedure unknownUnit(r: ref Resolver, qualifier: Ident, name: String, isDirecti
         fixes: hint.second,
     )
 
+{ Whether `q` in `q::name`, which is no unit in use, is taken for one that is missing: it
+  means nothing else, or it is a type without a `name` and there is a unit to point to. }
+function meansUnit(r: ref Resolver, q: Ident, sep: Separator, name: String, types: Boolean): Boolean
+    let found := lookup(r, q.name)
+    if length(found.symbols) = 0 then
+        return length(found.ambiguous) = 0
+    let s := found.symbols[0]
+    if not isType(s.kind) or name in s.members then
+        return false
+    return qualifierHint(r.c, r.cur, q, Some(sep), name, types: types).first <> ""
+
 function resolveName(
     r: ref Resolver,
     name: String,
@@ -2053,8 +2127,8 @@ function resolveName(
         var units: List[String] := []
         for u in found.ambiguous do
             add(var fixes, Fix(
-                description: "qualify as '{u.name}.{name}'",
-                edits: [Edit(span: span, text: "{u.name}.{name}")],
+                description: "qualify as '{u.name}::{name}'",
+                edits: [Edit(span: span, text: "{u.name}::{name}")],
             ))
             add(var units, u.name)
         fail(
@@ -2150,14 +2224,21 @@ function isStatic(s: ref Symbol): Boolean
 
 { Whether `q`, the left side of `q.name`, is an unknown name written as a unit's and
   there is a hint for what it may have meant, which its E0100 then gives. }
-function unknownQualifier(r: ref Resolver, q: Name, name: String): Boolean
+function unknownQualifier(r: ref Resolver, q: Name, sep: Separator, name: String): Boolean
     let first := firstChar(q.name)
     if first is None or not isUpper(first.value()) or q.name = "This" then
         return false
     let found := lookup(r, q.name)
     if length(found.symbols) > 0 or length(found.ambiguous) > 0 then
         return false
-    let hint := qualifierHint(r.c, r.cur, Ident(span: q.span, name: q.name), name, types: false)
+    let hint := qualifierHint(
+        r.c,
+        r.cur,
+        Ident(span: q.span, name: q.name),
+        Some(sep),
+        name,
+        types: false,
+    )
     if hint.first = "" then
         return false
     fail(
@@ -2169,8 +2250,15 @@ function unknownQualifier(r: ref Resolver, q: Name, name: String): Boolean
     )
     return true
 
-{ Resolves `e` as the left side of a dot. Returns the unit or enum it names, if it names
-  one; otherwise resolves it as an ordinary expression and returns None. }
+{ How a message names `e`, which stands before a `::` in the resolver's unit. }
+function shownTarget(r: ref Resolver, e: Expr): String
+    let sp := exprSpan(e)
+    let text := sub(r.cur.src, sp.start, end: sp.end)
+    return if sp.line = sp.endLine and charCount(text) <= 40 then "'{text}'" else "what is before it"
+
+{ Resolves `e`, which stands before a `.`, or is a whole expression `a.b` or `A::b`.
+  Returns the unit's or the enum's symbol if it names one; otherwise resolves it as an
+  ordinary expression and returns None. }
 function staticTarget(r: ref Resolver, e: Expr): Option[ref Symbol]
     case e of
         Name(n):
@@ -2180,17 +2268,31 @@ function staticTarget(r: ref Resolver, e: Expr): Option[ref Symbol]
                     note(r, n.span, targets: found.symbols)
                     return Some(found.symbols[0])
         FieldAccess(f):
-            if f.target is Name(q) and unknownQualifier(r, q, name: f.name.name) then
-                return None
-            case staticTarget(r, f.target) of
-                Some(o):
-                    let owner := o
-                    if owner.kind = Kind.UnitSym then
-                        let syms := unitMember(r, owner, f.name)
-                        if length(syms) = 1 and isStatic(syms[0]) then
-                            return Some(syms[0])
+            if f.target is Name(q) then
+                let before := Ident(span: q.span, name: q.name)
+                if unitBefore(r, before, f.separator, name: f.name.name) is Some(u) then
+                    let syms := unitMember(r, u.symbol, f.name)
+                    return if length(syms) = 1 and isStatic(syms[0]) then Some(syms[0]) else None
+                if f.separator.isUnit then
+                    if meansUnit(r, before, f.separator, name: f.name.name, types: false) then
+                        unknownUnit(
+                            r,
+                            before,
+                            Some(f.separator),
+                            name: f.name.name,
+                            types: false,
+                        )
                         return None
-                    enumMember(r, owner, f.name)
+                else if unknownQualifier(r, q, f.separator, name: f.name.name) then
+                    return None
+            if f.separator.isUnit then  { and from here on as if it were the dot }
+                notUnit(r, f.separator, what: shownTarget(r, f.target))
+            case staticTarget(r, f.target) of
+                Some(owner):
+                    if owner.kind <> Kind.UnitSym then
+                        enumMember(r, owner, f.name)
+                    else
+                        _ := unitMember(r, owner, f.name)
                     return None
                 None:
                     return None
@@ -2339,9 +2441,13 @@ function typeName(r: ref Resolver, t: TypeName): List[ref Symbol]
     if length(t.parts) = 1 then
         syms := resolveName(r, t.parts[0], spans[0])
     else
+        let sep := t.separators[0]
+        let qualifier := Ident(span: spans[0], name: t.parts[0])
         let found := lookup(r, t.parts[0])
-        if length(found.symbols) = 1 and found.symbols[0].kind = Kind.UnitSym then
-            syms := resolveName(r, t.parts[0], spans[0])
+        if unitBefore(r, qualifier, sep, name: t.parts[1]) is Some(u) then
+            syms := [u.symbol]
+        else if sep.isUnit and not meansUnit(r, qualifier, sep, name: t.parts[1], types: true) then
+            notUnit(r, sep, what: "'{t.parts[0]}'")
         else if length(found.symbols) = 1 and t.parts[1] in found.symbols[0].members and isEnum(found.symbols[0]) then
             fail(
                 r,
@@ -2350,7 +2456,7 @@ function typeName(r: ref Resolver, t: TypeName): List[ref Symbol]
                 message: "'{join(t.parts, separator: ".")}' is a member of an enum, not a type",
             )
         else
-            unknownUnit(r, Ident(span: spans[0], name: t.parts[0]), name: t.parts[1])
+            unknownUnit(r, qualifier, Some(sep), name: t.parts[1])
     var i := 1
     while i < length(t.parts) and i < length(spans) do
         if length(syms) = 0 then
@@ -2546,8 +2652,8 @@ procedure labels(r: ref Resolver, ls: List[Label])
             ValueLabel(v):
                 if isName(v.value) then  { bare names need the subject's type }
                     continue
-                if v.value is FieldAccess(f) and f.target is Name(u) and u.name = r.cur.name then
-                    ownMember(r, Ident(span: u.span, name: u.name), member: f.name)
+                if v.value is FieldAccess(f) and f.target is Name(u) and isOwn(r, u.name, f.separator, name: f.name.name) then
+                    ownMember(r, Ident(span: u.span, name: u.name), f.separator, member: f.name)
                 else
                     expr(r, v.value)
             RangeLabel(rl):
@@ -2560,7 +2666,12 @@ procedure labels(r: ref Resolver, ls: List[Label])
                     qualifiedVariant(r, vl.variant)
                 define(r, Kind.Binding, vl.binding, node: vl, unusedFix: Some(vl.binding.span))
 
-{ The label `unit.variant`, whose unit can also be this one, as a union may hold a type of
+{ Whether `qualifier`, before the separator `sep` and `name` in a label, is the
+  resolver's own unit: after a dot it may also be a type of the unit's name. }
+function isOwn(r: ref Resolver, qualifier: String, sep: Separator, name: String): Boolean
+    return qualifier = r.cur.name and (sep.isUnit or name in r.cur.top or not (qualifier in r.cur.top))
+
+{ The label `unit::variant`, whose unit can also be this one, as a union may hold a type of
   it and another unit's of the same name (SPEC §7.6). A label without a unit is left to
   the type checker, which looks it up in the matched type. }
 procedure qualifiedVariant(r: ref Resolver, v: TypeName)
@@ -2568,14 +2679,16 @@ procedure qualifiedVariant(r: ref Resolver, v: TypeName)
         ownMember(
             r,
             Ident(span: v.partSpans[0], name: v.parts[0]),
+            v.separators[0],
             member: Ident(span: v.partSpans[1], name: v.parts[1]),
         )
     else
         _ := typeName(r, v)
 
-{ `unit.member`, with `unit` the resolver's own. }
-procedure ownMember(r: ref Resolver, owner: Ident, member: Ident)
+{ `unit::member`, with `unit` the resolver's own. }
+procedure ownMember(r: ref Resolver, owner: Ident, sep: Separator, member: Ident)
     note(r, owner.span, [r.cur.symbol])
+    dotAfterUnit(r.c, r.cur, sep, unitName: owner.name, name: member.name)
     let syms := getOr(r.cur.top, member.name, default: [])
     if length(syms) = 0 then
         fail(r, "E0100", member.span, message: "unit {owner.name} has no '{member.name}'")
@@ -2701,7 +2814,7 @@ procedure isLabel(r: ref Resolver, x: IsExpr, bind: Boolean)
                     r,
                     "E0809",
                     vl.binding.span,
-                    message: "'is' names the variant's value only as the condition of an 'if', or an operand of 'and' in it; write 'is {join(vl.variant.parts, separator: ".")}(_)' to only test it",
+                    message: "'is' names the variant's value only as the condition of an 'if', or an operand of 'and' in it; write 'is {join(vl.variant.parts, separator: "::")}(_)' to only test it",
                 )
         else:
             labels(r, [x.label])

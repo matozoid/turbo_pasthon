@@ -387,7 +387,7 @@ function named(k: Kind): Boolean
         Kind.EnumMember,
     ] or isRoutine(k)
 
-{ The position of the definition that `name` means, `name`, `Unit.name` or `Type.name`,
+{ The position of the definition that `name` means, `name`, `Unit::name` or `Type.name`,
   searched in the `.pst` files of the current directory (with `recursive`, of its
   subdirectories too) and the units they use. }
 export function findName(
@@ -408,9 +408,9 @@ function findNames(
     overloads: Boolean,
     recursive: Boolean := false,
 ): Result[List[String], String]
-    let parts := split(name, separator: ".")
+    let parts := split(replace(name, target: "::", replacement: "."), separator: ".")
     if length(parts) > 2 then
-        return Err("expected NAME, Unit.NAME or Type.NAME, got '{name}'")
+        return Err("expected NAME, Unit::NAME or Type.NAME, got '{name}'")
     let last := parts[length(parts) - 1]
     var qualifier := ""
     if length(parts) = 2 then
@@ -449,10 +449,12 @@ function findNames(
             if sym.name <> last or sym.file <> r.file or not named(sym.kind) then
                 continue
             var outer := get(unitOf, r.file).getOr("")
+            var shownOuter := "{outer}::"
             if a.checked.env is Some(_) then
                 if get(a.checked.env.value().owner, sym.id) is Some(o) then
                     outer := o.name
-            if qualifier <> "" and qualifier <> outer then
+                    shownOuter := "{outer}."
+            if qualifier <> "" and (qualifier <> outer or sym.kind = Kind.UnitSym) then
                 continue
             let at := "{r.file}:{r.span.line}:{r.span.col}"
             if not (at in seen) then
@@ -460,12 +462,16 @@ function findNames(
                 add(var found, at)
                 add(var owners, outer)
                 routines := routines and isRoutine(sym.kind)
-                add(var shownAs, "{outer}.{last} ({shown(r.file)}:{r.span.line}:{r.span.col})")
+                add(var shownAs, "{shownOuter}{last} ({shown(r.file)}:{r.span.line}:{r.span.col})")
     if length(found) = 0 then
         return Err("no symbol named '{name}' in the current directory or the units it uses")
     if length(found) > 1 and not (overloads and routines and length(owners) = 1) then
         return Err("'{name}' is ambiguous: {join(shownAs, separator: ", ")}")
     return Ok(found)
+
+{ Whether `position` is a symbol's name, maybe after its unit's and `::`. }
+function isName(position: String): Boolean
+    return find(replace(position, target: "::", replacement: "."), part: ":") is None
 
 { The file, line and column of `position`: `file:line:col`, or a symbol's name. }
 export function locate(
@@ -473,7 +479,7 @@ export function locate(
     stdDir: Path,
     recursive: Boolean := false,
 ): Result[Pair[String, List[Integer]], String]
-    if length(split(position, separator: ":")) = 1 then
+    if isName(position) then
         case findName(position, stdDir: stdDir, recursive: recursive) of
             Ok(at):
                 return parsePosition(at)
@@ -506,7 +512,7 @@ export function queryAt(
     recursive: Boolean := false,
 ): Result[String, String]
     var positions := [position]
-    if request <> "complete" and length(split(position, separator: ":")) = 1 then
+    if request <> "complete" and isName(position) then
         case findNames(position, stdDir: stdDir, overloads: true, recursive: recursive) of
             Ok(found):
                 positions := found

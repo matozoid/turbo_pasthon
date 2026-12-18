@@ -21,9 +21,13 @@ reference; `pst query explain CODE` explains an error code.
   `parent(p)` for its parts, and `"{p}"` or `toString(p)` to write one. Text from outside
   (an argument, an environment variable, a config file) becomes a `Path` where it comes
   in: `path(args()[0])`. `listDirectory` gives names, not paths. The optional files of
-  `Processes.run` are `Option[Path]`: `output: Some(path("out"))`. A parameter or
+  `Processes::run` are `Option[Path]`: `output: Some(path("out"))`. A parameter or
   variable named `path` hides the function `path`: name it otherwise, or write
-  `Paths.path(...)`.
+  `Paths::path(...)`.
+- A name can be written after its unit and `::`: `Paths::path("x")`, `Net::Address`,
+  `Terminal::Key.Enter`. It has to be where two units in `uses` have the name (`E0110`) or
+  something nearer hides it. A dot is for what is in a type or a value (`Color.Red`,
+  `p.x`); after a unit it is the old form (`W0810`).
 - A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and
   map keys work on a `Path` from `currentDirectory()` without `uses Paths`. A call by name,
   `toString(p)` or `name(p)`, needs the unit in `uses`.
@@ -44,7 +48,7 @@ reference; `pst query explain CODE` explains an error code.
   subdirectories: every file names where its units are.
 - A unit from a git repository: `uses Yaml from "https://github.com/someone/pasthon-yaml@v1.0"`,
   always with the scheme (`https://`, `file://`) and a tag or commit after `@`. Its
-  constants unit (the `Deps` of `uses Deps, Yaml from Deps.Yaml`) needs a name of its
+  constants unit (the `Deps` of `uses Deps, Yaml from Deps::Yaml`) needs a name of its
   own: unit names are global in a program.
 - No `#ifdef`: a unit that differs per platform is one file per target, `OS.linux.pst`
   and `OS.windows.pst`, each starting with `unit OS`.
@@ -91,7 +95,7 @@ line that gets hard to read, write the statement.
 - `case x of` takes labels like `Red:`, `1..3:`, `'a'..'z':`, `"one":`, and union variants
   with a binding: `Some(v):`, `Ok(v):` and `Err(e):` name the value itself. They are the
   variants of the matched type, so they need no `uses` and are ambiguous only if it has two
-  of one name: then write the unit, `Trees.Node(n):`. For one
+  of one name: then write the unit, `Trees::Node(n):`. For one
   variant write `if f() is Some(v) then`; an `if` expression without `else` gives an
   `Option`.
 

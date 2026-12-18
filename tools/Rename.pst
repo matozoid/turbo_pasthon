@@ -19,7 +19,7 @@ program Rename
   that has overloads with another meaning is written with the type of its first parameter
   (`Option.get`): only the overloads that take that type first change. A
   parameter is every parameter of that name in the unit. A routine of kind `moved` went to
-  `System`: a call that names the old unit (`Math.abs(x)`) loses it. Rows of kind `changed`
+  `System`: a call that names the old unit (`Math.abs(x)` or `Math::abs(x)`) loses it. Rows of kind `changed`
   and `removed` need an edit by hand, and the places that mean them are printed as
 
       FILE:LINE:COL: by hand: Json.field
@@ -28,7 +28,9 @@ program Rename
   Other old names that are called (`lines(s)`) or, in a comment, in backquotes, and names
   that can't be ordinary words in a string, stay and are printed as
   `FILE:LINE:COL: mentions: lines`. At the end stand the number of places changed for each
-  name, and their sum. It doesn't format: run `pst fmt` after it. }
+  name, and their sum. It doesn't format: run `pst fmt` after it.
+
+  A compiler of v0.13 runs it too, so it names nothing with the `::` of later ones. }
 
 uses IO, Strings, Paths, Files, Env, Processes, Json, Args
 
@@ -181,7 +183,7 @@ unsafe function ruleOf(w: Work, symbol: JsonValue): Option[Integer]
     if file = "" or not w.own and not isAbsolute(path(file)) then
         return None
     { `Files.windows.pst` is unit `Files` }
-    let unitName := split(Paths.name(path(file)), separator: ".")[0]
+    let unitName := split(path(file).name(), separator: ".")[0]
     let isRoutine := textOf(symbol, "kind") in ["function", "procedure"]
     let container := if isRoutine then firstType(symbol) else textOf(symbol, "container")
     let kinds := case textOf(symbol, "kind") of
@@ -263,7 +265,7 @@ unsafe procedure renameIn(var w: Work, file: Path, dir: Path)
             break
     if not hasOld then
         return
-    let index := getOr(Json.parse(said(w.compiler, "index", file, dir: dir)), JsonNull)
+    let index := getOr(parse(said(w.compiler, "index", file, dir: dir)), JsonNull)
     let texts := for line in split(text, separator: "\n") do collect(toChars(line))
     var rules: Map[Integer, Integer] := [:]
     for s in itemsOf(index, "symbols") do
@@ -286,13 +288,10 @@ unsafe procedure renameIn(var w: Work, file: Path, dir: Path)
                 continue
             let stop := numberOf(r, "endCol")
             if rule.kind = Kind.Moved then
-                let qualified := start - charCount(rule.unitName) - 1
-                let before := if qualified >= 1 then between(
-                    texts[line - 1],
-                    start: qualified - 1,
-                    stop: start - 1,
-                ) else ""
-                if before = "{rule.unitName}." then
+                let before := between(texts[line - 1], start: 0, stop: start - 1)
+                let unitPart := if endsWith(before, suffix: "::") then "{rule.unitName}::" else "{rule.unitName}."
+                let qualified := start - charCount(unitPart)
+                if endsWith(before, suffix: unitPart) then
                     add(var edits, Edit(line: line, start: qualified, stop: stop, new: rule.old))
                     inc(var w.changed)
                 else

@@ -1079,25 +1079,6 @@ knows no `symbol`. Once a release knows it:
   then reads only the directive), the E0816 for both on one routine, and what SPEC §2.8,
   §10.1, §15.5 and §16 and docs/writing-pasthon.md say of it.
 
-### #272 A type with its unit's name can't be named without the unit
-
-language · request · reported 2026-12-18, by the user, while writing widgetlink's display server
-
-`unit Session` declares `export Session = record`. In a program with `uses Session`,
-`var s: Session` is `E0304` ('Session' is a unit, not a type): it has to be
-`Session.Session`. A unit around one type of the same name is common (Java's class per
-file; widgetlink's Java display server has `Session`, `IdRegistry`, `DsWindow`), and a
-program then has to stutter, or the unit gets another name (`Sessions`) only to avoid the
-clash.
-
-Asked for: where a type is expected, a unit's name that is also a type the unit exports
-means that type. Or, if that's a bad idea, an `E0304` with a hint to write
-`Session.Session`.
-
-Decided with the user, 2026-12-18, by #295: a unit's name is followed by `::`, so a plain
-`Session` is the type, and `Session.Open` is looked up in the type. While the dot after a
-unit still works, `Session.x` is first the unit's `x`, then the type's.
-
 ### #275 After the next release: `continue` in a `for` expression goes
 
 language · cleanup · filed 2026-12-18, from #256
@@ -1316,6 +1297,55 @@ rare cases) last, under "Details". No rule is lost. It goes chapter by chapter a
 starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
 `E0047`.
 
+### #296 Reading JSON with defaults: every port writes the same helper
+
+library · design · reported 2026-12-18, by me, from the ports' moves to v0.13
+
+Since #236, `Json.field(j, key)` gives an `Option`. Moving to v0.13, beeldvangst wrote
+`part(j, key)` and batchpad `member(j, key)`, both of them the member or `JsonNull`, for 50
+and 67 places; batchpad has `integerOf`, `textOf` and `booleanOf` beside it. did has 379
+such places. To discuss with the user: whether `Json` should have this itself, and in what
+form, or whether such programs are better off with `JsonCodec` and records.
+
+### #297 After the next release: the dot after a unit's name goes
+
+language · request · reported 2026-12-18, by me, from #295
+
+`Net.Address` works next to `Net::Address`, with warning `W0810`, as the seed v0.13 can't
+read `::`. When the seed is v0.14, without waiting for the ports:
+
+- `tools/ApplyFixes.pst` moves compiler/ and the standard units it uses, where `Clock` and
+  `Files` have such a dot. The case check.repo stops leaving their warnings out.
+- The dot after a unit's name becomes an error with the same fix, and SPEC §3.5 loses it.
+  In `Resolve` `lookup` needs no `member`, `Unit` no `quiet`, and a unit's name that stands
+  alone is never the unit.
+- What reads both stops doing so: `PlatformFiles` (`agree`, `typeOfForm`), `pst query`'s
+  names, tools/Reflect's tags.
+- tools/Rename.pst and tools/ApplyFixes.pst avoid naming anything by its unit, so that
+  v0.13's compiler runs them. That can go when no program moves to v0.13 any more.
+
+## Closed
+
+### #272 A type with its unit's name can't be named without the unit
+
+language · request · reported 2026-12-18, by the user, while writing widgetlink's display server
+
+`unit Session` declares `export Session = record`. In a program with `uses Session`,
+`var s: Session` is `E0304` ('Session' is a unit, not a type): it has to be
+`Session.Session`. A unit around one type of the same name is common (Java's class per
+file; widgetlink's Java display server has `Session`, `IdRegistry`, `DsWindow`), and a
+program then has to stutter, or the unit gets another name (`Sessions`) only to avoid the
+clash.
+
+Asked for: where a type is expected, a unit's name that is also a type the unit exports
+means that type. Or, if that's a bad idea, an `E0304` with a hint to write
+`Session.Session`.
+
+Decided with the user, 2026-12-18, by #295: a unit's name is followed by `::`, so a plain
+`Session` is the type, and `Session.Open` is looked up in the type. While the dot after a
+unit still works, `Session.x` is first the unit's `x`, then the type's.
+Done 2026-12-18: by #295, a unit's name is only looked up before `::`, so `Session` alone is the type (SPEC §3.5).
+
 ### #295 A separator of its own between a unit and its names
 
 language · request · reported 2026-12-18, by the user, while deciding #272
@@ -1336,18 +1366,7 @@ the dot. compiler/ and the std units it uses keep the dot until v0.14 is the see
 
 The two steps are only for the seed, as v0.13 can't parse `::`: the dot is dropped in the
 release right after v0.14, without waiting for the ports.
-
-### #296 Reading JSON with defaults: every port writes the same helper
-
-library · design · reported 2026-12-18, by me, from the ports' moves to v0.13
-
-Since #236, `Json.field(j, key)` gives an `Option`. Moving to v0.13, beeldvangst wrote
-`part(j, key)` and batchpad `member(j, key)`, both of them the member or `JsonNull`, for 50
-and 67 places; batchpad has `integerOf`, `textOf` and `booleanOf` beside it. did has 379
-such places. To discuss with the user: whether `Json` should have this itself, and in what
-form, or whether such programs are better off with `JsonCodec` and records.
-
-## Closed
+Done 2026-12-18: `::` stands between a unit and its names wherever the dot did (SPEC §3.5). The dot still works, with lint warning `W0810` and a fix; after anything but a unit, `::` is `E0126` with a fix to the dot. Lint warnings don't show when something is built, and a program's check doesn't show those of the standard units, so compiler/ and `Clock` and `Files` in std keep the dot for the seed, and the case check.repo leaves them out. The rest of the repository has `::`. The dot goes after the next release (#297).
 
 ### #282 Names that #236 didn't decide
 

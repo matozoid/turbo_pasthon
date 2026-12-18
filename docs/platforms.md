@@ -59,7 +59,7 @@ library has `malloc`, `free`, `realloc`, `memcpy`, `memmove`, `memset`, `memcmp`
 |---|---|---|---|
 | `System`, `Collections`, `Strings`, `Numbers`, `Binary`, `Encoding`, `Hashes`, `Streams`, `Url` | memory | yes | nothing |
 | `Math` | libm | yes (newlib has libm) | nothing |
-| `Args` | nothing: it parses a list | yes | nothing; only `Env.args()` is per platform |
+| `Args` | nothing: it parses a list | yes | nothing; only `Env::args()` is per platform |
 | `Random` | entropy for `generator()` | the generator, yes; the seed per platform | platform files for the seed; on bare metal from the board's RNG, else no `generator()` without a seed (see below) |
 | `Paths` | nothing, but the system's rules for paths | Windows paths differ | one `Path` type of either style, POSIX's or Windows' (drive letters, `\` and UNC paths), on every target; the host's style from `PathSystem`, `PathSystem.windows.pst` on Windows (done, #77 and #203: `Files`, `Env`, `Processes` and the libraries take and give `Path`) |
 | `Time` | a clock (`now`), zone data (`zone`, `systemZone`) | the arithmetic, yes; the clock and zones, not on bare metal or WASI | split: `Time` keeps values, arithmetic, parsing, `utc` and fixed offsets; a new `Clock` has `now`, `zone`, `systemZone` (done, #75; `Time` makes zones from TZif data with `tzif` and from POSIX rules with `posixZone`, for a platform's `Clock` file) |

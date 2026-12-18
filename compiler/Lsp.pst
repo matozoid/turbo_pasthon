@@ -1019,7 +1019,7 @@ function enclosingRoutine(a: Analysis, path: String, offset: Integer): Option[Sp
                 return Some(sp)
     return None
 
-{ Names after `receiver.`: a unit's exports, an enum's members, or the fields of a value's
+{ Names after `receiver.` or `receiver::`: a unit's exports, an enum's members, or the fields of a value's
   record type and the routines that take it first and may be called with the dot (SPEC
   §6.6), fields first. }
 procedure members(var c: Completions, a: Analysis, path: String, receiver: ref Symbol)
@@ -1127,7 +1127,7 @@ procedure labelNames(var c: Completions, a: Analysis, path: String, t: Text, sta
         if same = 1 then
             offer(var c, a, sym: s, rank: "0")
         else if startsWith(s.name, prefix: c.prefix) then
-            let label := "{s.unitName}.{s.name}"
+            let label := "{s.unitName}::{s.name}"
             add(var c.seen, s.name)
             add(var c.items, Candidate(
                 label: label,
@@ -1225,6 +1225,11 @@ function completion(s: Server, path: String, params: JsonValue): String
     if line > length(t.lineStarts) then
         return "[]"
     let col := column(t, line, character: integerMember(pos, key: "character").getOr(0))
+    { The first `:` of a `::`, or one before a type: not a place that asks for names. }
+    let typed := textMember(member(params, key: "context"), key: "triggerCharacter").getOr("")
+    let before := t.lineStarts[line - 1] + col - 2
+    if typed = ":" and not (before > 0 and before < length(t.chars) and t.chars[before - 1] = ':') then
+        return "\{\"isIncomplete\":false,\"items\":[]}"
     var items: List[String] := []
     for c in completionsAt(s, path, line, col: col) do
         var detail := ""
@@ -1243,7 +1248,7 @@ export function completionsAt(s: Server, path: String, line, col: Integer): List
     let offset := t.lineStarts[line - 1] + col - 1
     if offset > length(t.chars) then
         return []
-    { The word being typed, and the `.` before it. }
+    { The word being typed, and the `.` or `::` before it. }
     var start := offset
     while start > 0 and isWordChar(t.chars[start - 1]) do
         start := start - 1
@@ -1251,8 +1256,10 @@ export function completionsAt(s: Server, path: String, line, col: Integer): List
     var dot := start
     while dot > 0 and t.chars[dot - 1] = ' ' do
         dot := dot - 1
-    if dot > 0 and t.chars[dot - 1] = '.' then
-        var end := dot - 1
+    let afterUnit := dot > 1 and t.chars[dot - 1] = ':' and t.chars[dot - 2] = ':'
+    if dot > 0 and t.chars[dot - 1] = '.' or afterUnit then
+        let receiverEnd := if afterUnit then dot - 2 else dot - 1
+        var end := receiverEnd
         while end > 0 and t.chars[end - 1] = ' ' do
             end := end - 1
         var begin := end
@@ -1260,14 +1267,19 @@ export function completionsAt(s: Server, path: String, line, col: Integer): List
             begin := begin - 1
         if begin = end then
             return []
-        { Check the text without the `.` and the word, which the parser may not take. }
+        { Check the text without the `.` or `::` and the word, which the parser may not take. }
         var stop := offset
         while stop < length(t.chars) and isWordChar(t.chars[stop]) do
             stop := stop + 1
         var texts := s.texts
-        texts[path] := "{sub(t, 0, end: dot - 1)}{sub(t, stop, end: length(t.chars))}"
+        texts[path] := "{sub(t, 0, end: receiverEnd)}{sub(t, stop, end: length(t.chars))}"
         let receiverSpan := span(t, begin, end: end)
         var a := analyzeWith(s, path, texts: texts)
+        if afterUnit then  { whatever else has the unit's name }
+            for u in usedUnits(a, path) do
+                if u.name = sub(t, begin, end: end) then
+                    members(var c, a, path: path, receiver: u.symbol)
+            return c.items
         var r := at(
             a.checked.resolved.checker.index,
             path,
@@ -1910,7 +1922,7 @@ function codeActions(s: Server, path: String, params: JsonValue): String
 { ----------------------------------------------------------------------- requests }
 
 function capabilities(): String
-    return "\{\"capabilities\":\{\"textDocumentSync\":1,\"documentFormattingProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"referencesProvider\":true,\"codeActionProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"callHierarchyProvider\":true,\"inlayHintProvider\":true,\"semanticTokensProvider\":\{\"legend\":{legend()},\"full\":true},\"foldingRangeProvider\":true,\"renameProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]},\"workspace\":\{\"workspaceFolders\":\{\"supported\":true,\"changeNotifications\":true}}},\"serverInfo\":\{\"name\":\"pst\"}}"
+    return "\{\"capabilities\":\{\"textDocumentSync\":1,\"documentFormattingProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"referencesProvider\":true,\"codeActionProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"callHierarchyProvider\":true,\"inlayHintProvider\":true,\"semanticTokensProvider\":\{\"legend\":{legend()},\"full\":true},\"foldingRangeProvider\":true,\"renameProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\",\":\"]},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]},\"workspace\":\{\"workspaceFolders\":\{\"supported\":true,\"changeNotifications\":true}}},\"serverInfo\":\{\"name\":\"pst\"}}"
 
 { The edits that format the document at `uri`: none if it is formatted, or can't be. }
 function formatting(s: Server, uri: String): String

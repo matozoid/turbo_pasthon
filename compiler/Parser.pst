@@ -659,7 +659,7 @@ function unitNames(p: ref State): Parsed[Boolean]
     _ := try endLine(p)
     return Ok(true)
 
-{ One unit of a `uses` clause: its name, then maybe `from "url"` or `from U.C`. }
+{ One unit of a `uses` clause: its name, then maybe `from "url"` or `from U::C`. }
 function usedUnit(p: ref State): Parsed[Boolean]
     let name := try ident(p, "unit name")
     add(var p.units, name)
@@ -685,16 +685,17 @@ function unitSource(p: ref State): Parsed[Option[UnitSource]]
             constUnit: none,
             constName: none,
         )))
-    let u := try ident(p, "a URL (a string) or a string constant `Unit.Name`")
-    if not accept(p, TokenKind.Dot) then
+    let u := try ident(p, "a URL (a string) or a string constant `Unit::Name`")
+    let sep := separator(p)
+    if sep is None then
         return fail(
             p,
             "E0040",
             peek(p).span,
-            message: "expected '.' and a constant of '{u.name}', found {describe(peek(p))}",
+            message: "expected '::' and a constant of '{u.name}', found {describe(peek(p))}",
         )
     let c := try ident(p, "constant name")
-    return Ok(Some(UnitSource(span: finish(p, start), url: "", constUnit: u, constName: c)))
+    return Ok(Some(UnitSource(span: finish(p, start), url: "", constUnit: u, constName: c, separator: sep)))
 
 function topItem(p: ref State): Parsed[Option[TopItem]]
     let tok := peek(p)
@@ -779,6 +780,18 @@ function decl(p: ref State, directives: List[Directive] := []): Parsed[Decl]
 function kindAt(p: ref State, k: Integer): TokenKind
     return p.toks[if k < length(p.toks) then k else length(p.toks) - 1].kind
 
+{ Whether token `k` is followed by a name that it separates from the one before it:
+  `::` after a unit, or `.`. }
+function separatorAt(p: ref State, k: Integer): Boolean
+    return kindAt(p, k) in [TokenKind.DoubleColon, TokenKind.Dot] and kindAt(p, k + 1) = TokenKind.Ident
+
+{ The `::` or `.` here, stepped over, if there is one. }
+function separator(p: ref State): Option[Separator]
+    if not (at(p, TokenKind.DoubleColon) or at(p, TokenKind.Dot)) then
+        return None
+    let tok := advance(p)
+    return Some(Separator(span: tok.span, isUnit: tok.kind = TokenKind.DoubleColon))
+
 { Whether the name of token `k` starts with a lower-case letter. }
 function lowerAt(p: ref State, k: Integer): Boolean
     if kindAt(p, k) <> TokenKind.Ident then
@@ -788,14 +801,14 @@ function lowerAt(p: ref State, k: Integer): Boolean
     return false
 
 { Where the directive starting at token `k` ends (`slow`, `range(1, 2)`,
-  `Json.key("x")`), or -1 if none starts there. Names aren't looked up (SPEC §5.3), but
+  `Json::key("x")`), or -1 if none starts there. Names aren't looked up (SPEC §5.3), but
   a directive's name is lowerCamel, as no declaration's that follows one is; with
   `anyCase`, inside brackets, any name. }
 function directiveEnd(p: ref State, k: Integer, anyCase: Boolean := false): Integer
     if kindAt(p, k) <> TokenKind.Ident then
         return -1
     var j := k + 1
-    if kindAt(p, j) = TokenKind.Dot and kindAt(p, j + 1) = TokenKind.Ident then
+    if separatorAt(p, j) then
         j := j + 2
     if not anyCase and not lowerAt(p, j - 1) then
         return -1
@@ -836,13 +849,20 @@ function directiveUse(p: ref State): Parsed[Directive]
     let start := peek(p).span
     var unitName: Option[Ident] := None
     var name := try ident(p, "directive name")
-    if accept(p, TokenKind.Dot) then
+    let sep := separator(p)
+    if sep is Some(_) then
         unitName := Some(name)
         name := try ident(p, "directive name")
     var args: List[Arg] := []
     if at(p, TokenKind.Lparen) then
         args := try callArgs(p)
-    return Ok(Directive(span: finish(p, start), unitName: unitName, name: name, args: args))
+    return Ok(Directive(
+        span: finish(p, start),
+        unitName: unitName,
+        separator: sep,
+        name: name,
+        args: args,
+    ))
 
 { The directives before a declaration, which `isItem` says starts at a token: none if
   the tokens here don't lead to one. With `lines` they may stand on lines above it
@@ -1164,13 +1184,13 @@ function enumLines(): Lines[EnumLine]
     return Lines(one: enumLine, onError: None)
 
 { Whether the `(` here opens a union over several lines (`(A | B ...)`) rather than an
-  enum (`(A, B)`): a type, `Unit.Name` with optional `[...]`, followed by `|`. }
+  enum (`(A, B)`): a type, `Unit::Name` with optional `[...]`, followed by `|`. }
 function parenUnion(p: ref State): Boolean
     var k := p.i + 1
     if kindAt(p, k) <> TokenKind.Ident then
         return false
     k := k + 1
-    if kindAt(p, k) = TokenKind.Dot and kindAt(p, k + 1) = TokenKind.Ident then
+    if separatorAt(p, k) then
         k := k + 2
     if kindAt(p, k) = TokenKind.Lbracket then
         var depth := 0
@@ -1277,15 +1297,17 @@ function typeExpr(p: ref State): Parsed[TypeExpr]
     let first := advance(p)
     var parts: List[String] := [first.text]
     var spans: List[Span] := [first.span]
-    while at(p, TokenKind.Dot) and peek(p, 1).kind = TokenKind.Ident do
-        step(p)
+    var seps: List[Separator] := []
+    while separatorAt(p, p.i) do
+        if separator(p) is Some(s) then
+            add(var seps, s)
         let tok := advance(p)
         add(var parts, tok.text)
         add(var spans, tok.span)
     var args: List[TypeOrExpr] := []
     if at(p, TokenKind.Lbracket) then
         args := try bracketItems(p, asTypes: true)
-    return Ok(TypeName(span: finish(p, start), parts: parts, args: args, partSpans: spans))
+    return Ok(TypeName(span: finish(p, start), parts: parts, args: args, partSpans: spans, separators: seps))
 
 { `[a, b]` after a name: type arguments, or (in expressions) index items.
 
@@ -1315,7 +1337,7 @@ function asType(x: TypeOrExpr): TypeOrExpr
                 Some(t): return typeItem(nameType(t))
                 None: return x
 
-{ Reinterprets a name expression (`List[T]`, `Geometry.Shape`) as a type. }
+{ Reinterprets a name expression (`List[T]`, `Geometry::Shape`) as a type. }
 function exprToType(e: Expr): Option[TypeName]
     case e of
         Name(n):
@@ -1329,6 +1351,7 @@ function exprToType(e: Expr): Option[TypeName]
                             parts: concat(inner.parts, [f.name.name]),
                             args: [],
                             partSpans: concat(inner.partSpans, [f.name.span]),
+                            separators: concat(inner.separators, [f.separator]),
                         ))
                     return None
                 None: return None
@@ -1342,6 +1365,7 @@ function exprToType(e: Expr): Option[TypeName]
                             parts: inner.parts,
                             args: args,
                             partSpans: inner.partSpans,
+                            separators: inner.separators,
                         ))
                     return None
                 None: return None
@@ -2319,18 +2343,18 @@ function labels(p: ref State): Parsed[List[Label]]
     return Ok(out)
 
 { Whether a label that binds its variant starts here: `Node(n)`, or with the variant's
-  unit, `Xml.Node(n)`. }
+  unit, `Xml::Node(n)`. }
 function bindingAhead(p: ref State): Boolean
     if not at(p, TokenKind.Ident) then
         return false
-    let qualified := peek(p, 1).kind = TokenKind.Dot and peek(p, 2).kind = TokenKind.Ident
-    return peek(p, if qualified then 3 else 1).kind = TokenKind.Lparen
+    return peek(p, if separatorAt(p, p.i + 1) then 3 else 1).kind = TokenKind.Lparen
 
 function label(p: ref State): Parsed[Label]
     let start := peek(p).span
     if bindingAhead(p) then
         var names := [advance(p)]
-        if accept(p, TokenKind.Dot) then
+        let sep := separator(p)
+        if sep is Some(_) then
             add(var names, advance(p))
         step(p)
         if not (at(p, TokenKind.Ident) or at(p, TokenKind.Underscore)) then
@@ -2347,6 +2371,7 @@ function label(p: ref State): Parsed[Label]
             parts: for n in names do n.text,
             args: [],
             partSpans: for n in names do n.span,
+            separators: if sep is Some(s) then [s] else [],
         )
         return Ok(VariantLabel(span: finish(p, start), variant: variant, binding: binding))
     let low := try expr(p)
@@ -2578,7 +2603,7 @@ function comparison(p: ref State): Parsed[Expr]
         chained := true
     return Ok(left)
 
-{ The right side of `is`: `Some(e)`, `Circle(_)`, `Xml.Node(n)`, or a variant without a value: `None`,
+{ The right side of `is`: `Some(e)`, `Circle(_)`, `Xml::Node(n)`, or a variant without a value: `None`,
   `Color.Red` (SPEC §9.1). }
 function variantPattern(p: ref State): Parsed[Label]
     if bindingAhead(p) then
@@ -2643,13 +2668,16 @@ function postfix(p: ref State, start: Expr): Parsed[Expr]
                 target: start,
                 items: items,
             )
-        else if at(p, TokenKind.Dot) then
-            step(p)
-            let name := try ident(p, "field or function name after '.'")
+        else if separator(p) is Some(sep) then
+            let name := try ident(
+                p,
+                if sep.isUnit then "name of the unit after '::'" else "field or function name after '.'",
+            )
             start := FieldAccess(
                 span: join(exprSpan(start), b: name.span),
                 id: newId(p),
                 target: start,
+                separator: sep,
                 name: name,
             )
         else

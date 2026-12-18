@@ -1321,7 +1321,7 @@ function typeName(env: ref Env, t: TypeName, file: String, thisOk, value: Boolea
     if found is None or length(found.value().targets) <> 1 then
         return errorT()  { unknown or ambiguous: already reported }
     let sym := found.value().targets[0]
-    let name := join(t.parts, separator: ".")
+    let name := join(t.parts, separator: "::")
     var args: List[Type] := []
     for a in t.args do
         add(var args, typeArg(env, a, file, thisOk))
@@ -4623,7 +4623,7 @@ function variantShown(info: CaseInfo, i: Integer): String
     for j := 0 to length(info.variants) - 1 do
         if j <> i and show(info.variants[j]) = shown then
             if namedSym(info.variants[i]) is Some(s) then
-                return "{s.unitName}.{shown}"
+                return "{s.unitName}::{shown}"
     return shown
 
 function caseEnd(tc: ref TC, info: CaseInfo, hasElse: Boolean, span: Span): Boolean
@@ -4810,7 +4810,7 @@ function bareVariant(tc: ref TC, info: CaseInfo, name: String, span: Span): Opti
         var names: List[String] := []
         var fixes: List[Fix] := []
         for s in found do
-            let full := "{s.unitName}.{name}"
+            let full := "{s.unitName}::{name}"
             add(var names, full)
             add(var fixes, Fix(description: "qualify as '{full}'", edits: [Edit(span: span, text: full)]))
         fail(
@@ -4845,7 +4845,7 @@ procedure variantLabel(tc: ref TC, var info: CaseInfo, label: VariantLabel)
     let tn := label.variant
     let binding := symAt(tc, label.binding.span)
     var vt := errorT()
-    let name := join(tn.parts, separator: ".")
+    let name := join(tn.parts, separator: "::")
     if info.kind = "union" then
         var sym: Option[ref Symbol] := None
         if length(tn.parts) = 1 then
@@ -4880,12 +4880,14 @@ function namedLabel(tc: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean): 
     var name := ""
     var member := ""
     case e of
-        FieldAccess(f):  { `Color.Red`, `System.None` }
+        FieldAccess(f):  { `Color.Red`, `System::None` }
             let r := refAt(tc, f.name.span)
             if r is None or length(r.value().targets) <> 1 then
                 return None
             sym := Some(r.value().targets[0])
             name := text(tc, f.span)
+            if staticOwner(tc, f.target) is Some(owner) and owner.kind = Kind.UnitSym then
+                name := "{owner.name}::{f.name.name}"
             member := f.name.name
         Name(n):
             name := n.name
@@ -5448,7 +5450,7 @@ function routineValue(
     let os := for g in sigs do g.sym.value()
     return OverloadsT(syms: os)
 
-{ The unit or enum that `e` names, if it names one (the left of `Unit.x`). }
+{ The unit or enum that `e` names, if it names one (the left of `Unit::x`). }
 function staticOwner(tc: ref TC, e: Expr): Option[ref Symbol]
     var span := exprSpan(e)
     case e of
@@ -5472,9 +5474,10 @@ function staticOwner(tc: ref TC, e: Expr): Option[ref Symbol]
                 return Some(sym)
     return None
 
-{ The type of `e`, the left side of `e.name`. A type there is E0306, with the unit that
-  has `name` as a hint: `Regex.compile(...)` for `Pcre2.compile(...)`. }
-function dotTarget(tc: ref TC, e: Expr, name: String): Type
+{ The type of `e`, the left side of `e.name`, whose dot is `sep`. A type there is E0306,
+  with the unit that has `name` as a hint: `Regex.compile(...)` for
+  `Pcre2::compile(...)`. }
+function dotTarget(tc: ref TC, e: Expr, sep: Separator, name: String): Type
     let t := expr(tc, e, noType())
     if t is TypeValueT(_) and e is Name(n) then
         let holders := unitsWith(tc.home, name, types: false)
@@ -5483,6 +5486,7 @@ function dotTarget(tc: ref TC, e: Expr, name: String): Type
                 tc.c,
                 tc.home,
                 Ident(span: n.span, name: n.name),
+                Some(sep),
                 name,
                 types: false,
             )
@@ -5507,7 +5511,7 @@ function fieldAccess(tc: ref TC, x: FieldAccess, expected: Type): Type
                 return errorT()
     let target := tc.settingField
     tc.settingField := None
-    let t := dotTarget(tc, x.target, name: x.name.name)
+    let t := dotTarget(tc, x.target, x.separator, name: x.name.name)
     let ft := field(tc, t, x.name)
     if isFuncT(ft) and isCRecordT(tc, t) and target <> Some(x.name.span) then
         fail(
@@ -6101,7 +6105,7 @@ function branches(tc: ref TC, values: List[Expr], expected: Type): Type
 
 { indexing }
 
-{ The span of the name an instantiation `f[T]` / `Unit.f[T]` names. }
+{ The span of the name an instantiation `f[T]` / `Unit::f[T]` names. }
 function instSpan(tc: ref TC, target: Expr): Option[Span]
     case target of
         Name(n):
@@ -6308,7 +6312,7 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
             name := f.name.name
             span := f.name.span
             if staticOwner(tc, f.target) is None then
-                let rt := dotTarget(tc, f.target, name: name)
+                let rt := dotTarget(tc, f.target, f.separator, name: name)
                 testOperand(tc, f.target)
                 if hasError(rt) then
                     _ := prepare(tc, e.args)
@@ -7780,7 +7784,7 @@ procedure callForm(tc: ref TC, e: Call, m: Match)
             edits: [
                 Edit(
                     span: upTo(first.span, nameSpan),
-                    text: if local then "{sym.unitName}." else "",
+                    text: if local then "{sym.unitName}::" else "",
                 ),
                 inside,
             ],
