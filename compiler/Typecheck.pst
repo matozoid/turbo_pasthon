@@ -294,7 +294,7 @@ type
         { The values of the enums' fields, by the field's id: one for each member, in
           order (SPEC §4.3). }
         export fieldValues: Map[Integer, List[Fixed]] := [:]
-        { The enums whose values are being worked out, against a cycle through fields. }
+        { The enums and constants whose values are being worked out, against a circle. }
         fixing: Set[Integer] := []
         { Generic types written in type expressions, by file and span: their bounds are
           checked once every declaration is known (checkBounds). }
@@ -2264,7 +2264,7 @@ procedure enumFields(this: ref TC, sym: ref Symbol, info: ref TypeInfo, et: Enum
   doesn't fit its type. }
 procedure fixedOrFail(this: ref TC, e: Expr, home: ref Symbol, t: Type)
     let v := this.env.fixedOf(e, this.file, home: home.id, want: t.numberName())
-    if v.kind = "" then
+    if v.kind = "" and v.why <> "" then
         let code := if v.own then "E0825" else if v.misfit then "E0300" else "E0817"
         this.fail(e.exprSpan(), code, v.why)
 
@@ -2512,7 +2512,11 @@ function fixedSym(this: ref Env, span: Span, file: String, home: Integer): Fixed
                         return Fixed(kind: "member", i: i, enumSym: Some(o))
         if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
             if cd.declType is None then
-                return this.fixedOf(cd.value, s.file, home: home)
+                if s.id in this.fixing then return unknownFixed("")  { E0312 already }
+                this.fixing.add(s.id)
+                let v := this.fixedOf(cd.value, s.file, home: home)
+                this.fixing.remove(s.id)
+                return v
     return notFixed()
 
 { The value of field `name` of the member `m` (a "member" value). }
@@ -2649,33 +2653,41 @@ function directiveType(this: ref TC, t: Type): Boolean
 { Whether `e`, in `file`, has a value known when the program is compiled: a literal,
   an enum member, a constant with such a value, arithmetic on these, or a list of them. }
 function fixedValue(this: ref TC, e: Expr, file: String): Boolean
+    var seen: Set[Integer] := []
+    return this.fixedIn(e, file, var seen)
+
+{ `fixedValue`, where `seen` are the constants that were looked at: one that comes back
+  adds nothing, and constants defined by each other are E0312 already. }
+function fixedIn(this: ref TC, e: Expr, file: String, var seen: Set[Integer]): Boolean
     case e of
         IntLit(_): return true
         RealLit(_): return true
         CharLit(_): return true
         BoolLit(_): return true
         StringLit(_): return true
-        Paren(x): return this.fixedValue(x.inner, file)
-        Unary(x): return x.op <> "try" and this.fixedValue(x.operand, file)
-        Binary(x): return this.fixedValue(x.left, file) and this.fixedValue(x.right, file)
+        Paren(x): return this.fixedIn(x.inner, file, var seen)
+        Unary(x): return x.op <> "try" and this.fixedIn(x.operand, file, var seen)
+        Binary(x): return this.fixedIn(x.left, file, var seen) and this.fixedIn(x.right, file, var seen)
         ListLit(x):
             for item in x.items do
-                if not this.fixedValue(item, file) then return false
+                if not this.fixedIn(item, file, var seen) then return false
             return true
-        Name(x): return this.fixedName(x.span, file)
+        Name(x): return this.fixedName(x.span, file, var seen)
         FieldAccess(x):
             if this.env.enumField(file, x.name.span) is Some(_) then
-                return this.fixedValue(x.target, file)
-            return this.fixedName(x.name.span, file)
+                return this.fixedIn(x.target, file, var seen)
+            return this.fixedName(x.name.span, file, var seen)
         else: return false
 
-function fixedName(this: ref TC, span: Span, file: String): Boolean
+function fixedName(this: ref TC, span: Span, file: String, var seen: Set[Integer]): Boolean
     let targets := if this.env.index.lookup(file, span) is Some(found) then found.targets else []
     if targets.length() <> 1 then return false
     let s := targets[0]
     if s.kind = Kind.EnumMember then return true
     if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
-        return this.fixedValue(cd.value, s.file)
+        if s.id in seen then return true
+        seen.add(s.id)
+        return this.fixedIn(cd.value, s.file, var seen)
     return false
 
 { Checks an `directive` declaration: its parameters, their defaults and its `on`. }

@@ -1020,15 +1020,6 @@ another parameter in the parentheses before it has the same type: `s.find("x")` 
 `name.startsWith("Dr.")` are right, and `s.replace("o", replacement: "0")` keeps the second
 name.
 
-### #307 Constants that are defined by each other overflow the compiler's stack in a directive
-
-compiler · filed 2026-12-18, by the agent of #205
-
-`runPath([A])` before a program with `A = B` and `B = A` in its `const` section ends
-`pst check` with `panic P0013: stack overflow`, as `fixedValue` in `Typecheck.pst` follows
-the names of constants without end. So does any directive with such an argument. Without the
-directive the constants are `E0312`, which is all that should be said here too.
-
 ### #308 `uses X from "https://..."` can't fetch on Windows
 
 tooling · filed 2026-12-18, by the agent of #205, from reading the code
@@ -1063,6 +1054,16 @@ To look at:
 The findings and a proposal go to the user before anything is built.
 
 ## Closed
+
+### #307 Constants that are defined by each other overflow the compiler's stack in a directive
+
+compiler · filed 2026-12-18, by the agent of #205
+
+`runPath([A])` before a program with `A = B` and `B = A` in its `const` section ends
+`pst check` with `panic P0013: stack overflow`, as `fixedValue` in `Typecheck.pst` follows
+the names of constants without end. So does any directive with such an argument. Without the
+directive the constants are `E0312`, which is all that should be said here too.
+Done 2026-12-18: each constant is looked at once where a directive's argument or default needs its value, and `E0312` is all that is said (case check.const-circle). The same overflow was there for a constant that gives the C name in `symbol(A)`, and for a value of an enum's field; both are covered too.
 
 ### #205 C libraries Windows doesn't have: downloaded, with pinned hashes
 
