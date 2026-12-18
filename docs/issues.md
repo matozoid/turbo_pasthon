@@ -655,51 +655,6 @@ Decided 2026-12-15, by the user:
 compiled in the loop, and its item and the iterator are kept in slots. `length`,
 `byteLength` and `charCount` of a variable or a field no longer retain it (part of #167).
 
-### #184 Reconsider: a function giving `Result[Done, E]` as a procedure that can fail
-
-language · design · reported 2026-12-15, from the user, while deciding #177
-
-With #177, a routine that can fail but gives nothing on success is a `function` giving
-`Result[Done, E]`, and its body ends with `return Ok(Done)` (decided: written, not
-implied). But such a routine does what a `procedure` does, and only its failure is a
-value: it feels like it should have been a procedure of some kind, not a function whose
-result carries nothing.
-
-To reconsider: whether Pasthon gets a form for a procedure that can fail, what its
-signature says (its error type), how a call to it reads (with `try`, and where its error
-is handled instead), and how it relates to `Result[Done, E]` values that are stored or
-passed on. Pascal has no precedent: its procedures fail by raising exceptions, which
-Pasthon doesn't have (SPEC §1, item 2).
-
-2026-12-17, counts from the studies: 124 `return Ok(Done)`, 119 `Result[Done, E]`
-signatures, 945 bare `try f()` statements; and 71 exported std/lib routines still give
-`Result[Integer, String]`, often a meaningless 0 (`Files.close`, `removeFile`, `makeDir`,
-Reflect's `readNull`, `beginRecord`, `skip`, `Net.close`), against 33 giving `Done`.
-Deciding this first spares those 71 two moves.
-
-Decided with the user, 2026-12-18: a procedure that can fail says so after a colon:
-
-```pascal
-procedure save(this: Doc): Err[String]
-    if this.locked then
-        return Err("locked")
-    try this.file.write(this.text)
-```
-
-Reaching the end, or a bare `return`, is success; `return Err(x)` is failure, and `try` in it
-returns the `Err`. A call gives a `Result[Done, String]`, so callers are as they were:
-`try doc.save()`, `if doc.save() is Err(e) then`, and a call whose result is ignored is
-E0502. `Err[...]` is the only type a procedure may have there. (Rejected: a word of its own,
-`fails String`; `or Err[String]`; the whole `Result[Done, String]`.)
-
-Decided with the user, 2026-12-18: the old way goes. A function that writes `Result[Done, E]`
-as its own result gets a warning with a fix that makes it a procedure (the `return Ok(Done)`
-at the end goes, any other becomes `return`), and an error in the release after. A generic
-function whose `T` becomes `Done` stays right. Traits' signatures and function types have the
-form too: `procedure(String): Err[String]`. The routines of std and lib that give a
-`Result[Integer, String]` whose number means nothing (`close`, `removeFile`, ...) become such
-procedures; where the number means something they stay functions.
-
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
@@ -1111,6 +1066,52 @@ one answer to where `is` may bind.
 2026-12-17, the user: delayed. (The form put to the user: `let Some(x) := o else return`,
 the `else` part bound to leave, as Swift's `guard let` and Rust's `let … else`.)
 Done 2026-12-18, closed by the user: `let user := if find(id) is Some(u) then u else return` binds or leaves, with `continue` in a loop too (§9.3). A shorter form, `let Some(u) := o else return`, is not added: it would be a second way to say the same.
+
+### #184 Reconsider: a function giving `Result[Done, E]` as a procedure that can fail
+
+language · design · reported 2026-12-15, from the user, while deciding #177
+
+With #177, a routine that can fail but gives nothing on success is a `function` giving
+`Result[Done, E]`, and its body ends with `return Ok(Done)` (decided: written, not
+implied). But such a routine does what a `procedure` does, and only its failure is a
+value: it feels like it should have been a procedure of some kind, not a function whose
+result carries nothing.
+
+To reconsider: whether Pasthon gets a form for a procedure that can fail, what its
+signature says (its error type), how a call to it reads (with `try`, and where its error
+is handled instead), and how it relates to `Result[Done, E]` values that are stored or
+passed on. Pascal has no precedent: its procedures fail by raising exceptions, which
+Pasthon doesn't have (SPEC §1, item 2).
+
+2026-12-17, counts from the studies: 124 `return Ok(Done)`, 119 `Result[Done, E]`
+signatures, 945 bare `try f()` statements; and 71 exported std/lib routines still give
+`Result[Integer, String]`, often a meaningless 0 (`Files.close`, `removeFile`, `makeDir`,
+Reflect's `readNull`, `beginRecord`, `skip`, `Net.close`), against 33 giving `Done`.
+Deciding this first spares those 71 two moves.
+
+Decided with the user, 2026-12-18: a procedure that can fail says so after a colon:
+
+```pascal
+procedure save(this: Doc): Err[String]
+    if this.locked then
+        return Err("locked")
+    try this.file.write(this.text)
+```
+
+Reaching the end, or a bare `return`, is success; `return Err(x)` is failure, and `try` in it
+returns the `Err`. A call gives a `Result[Done, String]`, so callers are as they were:
+`try doc.save()`, `if doc.save() is Err(e) then`, and a call whose result is ignored is
+E0502. `Err[...]` is the only type a procedure may have there. (Rejected: a word of its own,
+`fails String`; `or Err[String]`; the whole `Result[Done, String]`.)
+
+Decided with the user, 2026-12-18: the old way goes. A function that writes `Result[Done, E]`
+as its own result gets a warning with a fix that makes it a procedure (the `return Ok(Done)`
+at the end goes, any other becomes `return`), and an error in the release after. A generic
+function whose `T` becomes `Done` stays right. Traits' signatures and function types have the
+form too: `procedure(String): Err[String]`. The routines of std and lib that give a
+`Result[Integer, String]` whose number means nothing (`close`, `removeFile`, ...) become such
+procedures; where the number means something they stay functions.
+Done 2026-12-18: `procedure save(...): Err[String]` (SPEC §6.1), also in traits and as a function type, is one type with the function that gives a `Result[Done, E]`. Another type there is `E0509`, a `return` of anything but an `Err` in it `E0503`, and the function form `W0811`, with a fix. In std and lib 46 exported routines whose `Integer` meant nothing changed (docs/renames-v0.15.md lists them), and the reading ones, `copy`, `run`, `parseInteger` and `Sqlite.execute` stay functions. What v0.14 has to build waits for #311 (cases build.failing-procedures, check.failing-procedures, check.done-functions, lsp.failing-procedures).
 
 ### #305 A private field of another unit hides a routine after the dot
 

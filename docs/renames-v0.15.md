@@ -1,4 +1,4 @@
-# From v0.14 to v0.15: calls with the dot
+# From v0.14 to v0.15: calls with the dot, procedures that can fail
 
 What a program has to change to go from release v0.14 to v0.15, and how. Nearly all of it
 the compiler's own fixes do.
@@ -27,6 +27,7 @@ program on an older release first goes to v0.14 (docs/renames-v0.14.md).
 | `Net.connect(host, 80)`, a name of a unit | `Net::connect(host, 80)` | the fix of `E0127` |
 | `add(var xs, 3)`, `length(xs)`, `name(p)`, `readAll(f)`, `iter(xs)` | `xs.add(3)`, `xs.length()`, `p.name()`, `f.readAll()`, `xs.iter()` | the fix of `W0809` |
 | `x.sqrt()`, `n.half()`, where the routine has no `this` | `sqrt(x)`, `half(n)` | the fix of `W0809` |
+| `function save(d: Doc): Result[Done, String]`, also in a trait and as a function type | `procedure save(d: Doc): Err[String]` | the fix of `W0811` |
 
 A routine is called with the dot always, unless it has no clear single object or is
 mathematics (SPEC §2.5). Its declaration says which: the first parameter is named `this`
@@ -46,13 +47,43 @@ An argument no longer needs its name because it has the type of `this` (SPEC §6
 names may stay, and no fix takes them out. `s.replace("o", replacement: "0")` still needs its
 second one, as `target` in the parentheses has the same type.
 
+A routine that can fail and gives nothing is a procedure with an `Err` (SPEC §6.1). The fix of
+`W0811` also takes the `return Ok(Done)` at the end away, makes any other a `return` and writes
+`try f()` for `return f()`. A call still gives a `Result[Done, String]`, so no caller changes.
+The fix leaves a function alone in which a `return f()` stands inside an expression. `W0811` is
+a warning in this release, and is an error in the next.
+
 ## Changes to do by hand
 
 | Where | Old | New | Why |
 |---|---|---|---|
 | a call that names the first parameter | `maximize(l: x)` | `x.maximize()` | it is `this` now (`E0511`, `E0512`) |
 | a routine of the program like one of std | `sort(this: List[T]): List[T]` | `sorted(this: List[T]): List[T]` | `System` has a `sort` that changes the list (`E0835`) |
+| what uses the number of a routine in the list below: `f.writeAll(s) = Ok(5)`, `let n := try f.writeAll(s)`, `.getOr(0)` | `Result[Integer, String]` | `Result[Done, String]` | the number said nothing: it was always 0, or the count that the caller gave (`E0300`, `E0305`, `E0511`) |
+| a function that passes such a result on, `return f.writeAll(s)` | `function writeFile(...): Result[Integer, String]` | `procedure writeFile(...): Err[String]` with `try f.writeAll(s)` | the types differ (`E0300`) |
+| a result that is printed, `writeln(f.close())` | `Ok(0)` | `f.close() is Ok(_)` | `Done` has no text (`E0700`, `E0421`) |
+| an own `Decoder` of which `readNull`, `beginRecord`, `beginList`, `skip` or `unknownField` gives a number | `function skip(this: ref D): Result[Integer, String]` | `procedure skip(this: ref D): Err[String]` | the trait of `Reflect` says so (`E0700`) |
 | an own routine that a local variable has the name of | `x.half()`, beside `let half` | `function half(this: Integer)` | without the dot the name is the variable (`W0809` without a fix) |
+
+`_ := try f.close()` may stay, and can be `try f.close()`. These gave a `Result[Integer, String]`
+and now give a `Result[Done, String]`:
+
+| Unit | Routines |
+|---|---|
+| `Files` | `close`, `writeAll`, `writeBytes`, `writeRaw`, `changeDirectory`, `removeFile`, `makeDirectory`, `removeDirectory` |
+| `Processes` | `openUrl` |
+| `Binary` | `skip`, `seek` (`r.position()` says where it is) |
+| `Net` | `closeWrite`, `close`, `send` |
+| `Terminal` | `leaveRawMode` |
+| `Reflect`, `JsonCodec`, `XmlCodec` | `readNull`, `beginRecord`, `beginList`, `skip`, `unknownField` |
+| `Cairo`, `Curl`, `Gtk`, `LibSecret` | `writePng`; `saveTo`; `snapshot`; `store` |
+| `LibArchive` | `addFile`, `addDirectory`, `addSymlink`, `close`, `writeArchive` |
+| `Zlib` | `write` and `close` of a `GzWriter`, `writeGzip` |
+
+A unit that tools/Reflect wrote is made again with the one of v0.15.
+
+A program has such functions of its own too: one that ends with `return Ok(0)`, whose number no
+caller uses, becomes a procedure as well. No warning finds those.
 
 ## The program's own routines
 
