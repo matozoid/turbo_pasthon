@@ -39,7 +39,8 @@ else
    operators are a fixed set; on a record some of them stand for routines with a fixed name in
    its unit, so that `a + b` is `plus(a, b)` (§4.4).
 3. **Contracts can be seen.** The signature of a routine has all its types, and `var` marks
-   what it changes.
+   what it changes, there and at the call, where only the object before a dot goes without it
+   (§6.6).
 4. **No surprises when it runs.** Overflow, an index out of bounds and a broken contract panic
    in a debug build. A release build (`pst release`) wraps overflow and leaves the contracts
    out, but still checks every index. Outside `unsafe` there is no undefined behaviour.
@@ -215,9 +216,11 @@ compiler doesn't check:
   something has to be undone or released, the two routines have the two words of a pair, so
   that the one says to look for the other. The first word alone promises nothing: where it is
   enough that the last reference goes (§11.1), there is no second routine (`startTransfers`).
-- **Copy or change.** The call shows which of the two it is: `var` marks a change in place
-  (§6.3), and as the result of a function can't be ignored (`E0502`), the assignment shows
-  where the copy goes.
+- **Copy or change.** A change in place has the verb, `sort`, and a changed copy of the same
+  type beside it the participle, `sorted`: called with the dot, one name for both wouldn't
+  show which it is (`E0835`, §6.6). Where there is only a copy it has the verb,
+  `normalize(path)`; as the result of a function can't be ignored (`E0502`), the assignment
+  shows where it goes.
 - **Plurals** don't say what type they give, which is the one that is most efficient:
   `keys(m)` and `toLines(s)` give a `List`, `entries(m)` and `toChars(s)` an iterator.
 - **Operators.** A value with an order, arithmetic, membership or indexing has operator
@@ -1738,9 +1741,9 @@ An argument passed to a `var` parameter must be marked `var` at the call site:
 swap(var a, var b)
 ```
 
-There are no exceptions to this rule. Because dot syntax can't carry a `var` marker,
-functions whose first parameter is `var` can't be called with dot syntax (§6.6).
-Every call that may mutate an argument shows `var` at that argument.
+The one exception is what stands before the dot: a routine declared with `var this: T` is
+called `xs.add(3)`, without a mark (§6.6). Every other argument that a call may change shows
+`var`. What follows holds for what is before such a dot as it does for a `var` argument.
 
 - Arguments are evaluated in two rounds: first the value arguments, then the `var`
   places, each in the order of the parameters, also when named arguments are written in
@@ -1823,39 +1826,51 @@ Every call that may mutate an argument shows `var` at that argument.
   The standard units and the libraries follow this.
 
 ### 6.6 Uniform function call syntax (UFCS)
-`a.f(b, c)` is exactly `f(a, b, c)`. Resolution for `a.f`:
+`a.f(b, c)` is `f(a, b, c)`, or `f(var a, b, c)` if `f` changes its `this` (below).
+Resolution for `a.f`:
 1. If `a` has a field named `f`, it is field access (calling it if `f` has a function type).
 2. Otherwise it is a call to function `f` with `a` as the first argument.
-
-Dot syntax is **read-only**: if `f`'s first parameter is `var`, `a.f(...)` is an error
-(`E0520`, with a fix rewriting it to `f(var a, ...)`). So `p.length()` never changes `p`,
-and mutation is always written `shift(var p, 1.0)`.
-
-Mutating through a `ref` doesn't need `var`: `n.relink(other)` with `relink(n: ref Node, ...)`
-is allowed, since the reference itself isn't changed. The type `ref` in the signature shows
-that the pointee is shared.
 
 **Which of the two a call is written as, the declaration decides.** A routine whose first
 parameter is named `this` is called with the dot, and any other one plainly:
 
 ```pascal
-export function name(this: Path): String             { p.name() }
-export function common(a, b: Path): Option[Path]     { common(a, b: c) }
+export function name(this: Path): String                  { p.name() }
+export procedure push[T](var this: Stack[T], x: T)        { s.push(3) }
+export function pop[T](var this: Stack[T]): Option[T]     { let x := s.pop() }
+export function common(a, b: Path): Option[Path]          { common(a, b: c) }
 ```
 
 - `this: T` names the value the routine is about, as `this` does in a trait (§4.10). It is
-  the first parameter, has a type and isn't `var`, as a dot never changes what is before it;
-  a `this` elsewhere is `E0052`. In the routine `this` is a name as any other. The name
-  changes nothing else: such a routine meets a trait's as one with another name would.
+  the first parameter and has a type; a `this` elsewhere is `E0052`. In the routine `this` is
+  a name as any other. The name changes nothing else: such a routine meets a trait's as one
+  with another name would.
+- `var this: T` is for a routine that changes its object. The call doesn't mark it: the name
+  of the routine says that it changes something (§2.5). What is before the dot has to be a
+  place that can be changed, a variable or a field or an element of one, else it is `E0341`
+  (with a fix for a `let`: declare it with `var`). It is bound and evaluated as a `var`
+  argument is (§6.3): `p.items.push(p.items.size())` reads the size first, and moves the list
+  out of `p` instead of copying it.
+- A routine whose first parameter is `var` but not `this` can't be called with the dot
+  (`E0520`, with a fix rewriting it to `f(var a, ...)`).
+- Changing what a `ref` refers to needs no `var`: `n.relink(other)` with
+  `relink(this: ref Node, ...)` leaves the reference itself as it is. The type `ref` in the
+  signature shows that the pointee is shared.
+- For one type, a routine that changes its `this` and one that gives a changed copy of it (a
+  function of `this: T` that returns a `T`) can't have one name, as `xs.sort()` wouldn't say
+  which it is: `E0835` at the declaration. The copy has another name, `sorted` (§2.5).
 - The other form means the same and gets warning `W0809`, with a fix that rewrites the
   call. Calling a routine without `this` with the dot gets it only if the unit that
   declares the routine has at least one routine of `this`: a unit without any hasn't been
   written by this rule yet.
 - A call that has only one form gets no warning: `f[Integer](xs)`, with type arguments; one
   whose value has a field of the routine's name; one of a literal whose type the parameter
-  gives; one through a trait's signature, in a generic routine (§8.2).
-- Completion after a dot offers the fields, the routines of `this`, and the routines of
-  the units that have none.
+  gives.
+- In a generic routine a call through a trait's signature (§8.2), whose `this` or `var this`
+  is the value of the type parameter, takes the dot too: `it.next()`. Called plainly it gets
+  `W0809` if the unit that declares the trait has a routine of `this`.
+- Completion after a dot offers the fields, the routines of `this` (those of `var this` not
+  for a `let`, a loop variable or a binding), and the routines of the units that have none.
 
 ### 6.7 Overloading
 Functions may share a name if their parameter types differ. A call takes the candidate
@@ -3764,7 +3779,7 @@ Completion:
 
 - After `X::` it offers what the unit exports. After `x.` it offers the members of an enum, or
   the fields of the value's record and then the routines whose first parameter takes the value
-  (§6.6). Typing the `.` or `::` starts it.
+  (§6.6), without those of `var this` where the value can't be changed. Typing the `.` or `::` starts it.
 - Elsewhere it offers the local variables declared above in the routine or the program's body,
   the top-level names of the document, the units in `uses` and their exports, and keywords.
 - Where a label of a `case` or the variant after `is` is written, the members or variants of
@@ -4170,7 +4185,7 @@ The codes are in groups, each a table below, and in order within it.
 | `E0049` | body on the line of its `then`, `else` or `do` that isn't one call, assignment, `return`, `break` or `continue`, or on the line of `repeat` or `test`: start a block on the next line (§7.2) |
 | `E0050` | `pst fmt` would turn a file that parses into one that doesn't, so it leaves it alone: a bug of the formatter (§15.3) |
 | `E0051` | `operator` before `function` or `procedure`, which once marked an operator routine: a routine is one by its name and the record it takes (fix: remove the word; §4.4) |
-| `E0052` | `this` as a parameter that isn't the first, has no type or is `var`; in a trait, one with a type (§6.6) |
+| `E0052` | `this` as a parameter that isn't the first or has no type; in a trait, one with a type (§6.6) |
 | `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
 | `E0054` | `export` where nothing can be exported by itself: before a `type` or `const` section instead of on its declarations, or on a trait's member, which is exported with the trait |
 
@@ -4244,7 +4259,7 @@ already has a lexical error are not reported.
 | `E0323` | `export` on a field of a record or enum that isn't exported (§3.5) |
 | `E0330` | constructing a record with private fields outside its unit |
 | `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, a constant, or an enum's field (§4.3) |
-| `E0341` | `var` argument that isn't a mutable place, such as an enum's field (§4.3) |
+| `E0341` | `var` argument, or what is before the dot of a call that changes it (§6.6), that isn't a mutable place, such as an enum's field (§4.3); fix for a `let`: declare it with `var` |
 | `E0350` | `for ... in` over something not iterable |
 | `E0351` | loop variables that the items have no such fields for: the items are no records, or have another number of fields (§4.14) |
 | `E0420` | trait used as the type of a value |
@@ -4263,7 +4278,7 @@ already has a lexical error are not reported.
 | `E0511` | no overload of a routine takes the arguments (the candidates are listed) |
 | `E0512` | arguments that don't fit the parameters of a routine or the fields of a record or an enum member (§4.3): too many, one missing, a name it doesn't have, one given twice; and `cast[T](x)` or a conversion `T(x)` without exactly one value |
 | `E0513` | a field of a record or an enum member given without its name (fix, if it is the only one: name it; §4.3, §4.4) |
-| `E0520` | dot call of a routine whose first parameter is `var` (fix: `f(var a, ...)`) |
+| `E0520` | dot call of a routine whose first parameter is `var` but not `this` (fix: `f(var a, ...)`; §6.6) |
 | `E0521` | argument for a `var` parameter not marked `var` (fix: add `var`) |
 | `E0522` | `var` on an argument whose parameter isn't `var`, or on an enum member's value (§4.3) |
 | `E0523` | two `var` arguments of one call overlap (§6.3) |
@@ -4321,6 +4336,7 @@ Directives, constants, enums and platform files.
 | `E0831` | an `embed` constant of a type other than `String` or `List[Byte]` (§5.1) |
 | `E0832` | a constant without a value and without `embed` (§5.1) |
 | `E0833` | `embed` on a constant that has a value (fix: write its type instead; §5.1) |
+| `E0835` | a routine that changes its `this` and one that gives a changed copy of it under one name, for the same type (§6.6) |
 
 ### 16.5 C interop errors
 
@@ -4375,7 +4391,7 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
 | `W0807` | `continue` in the `if` of a `for` expression, where having no `else` leaves the item out (§9.4), with a fix |
 | `W0808` | `isSome`, `isNone`, `isOk` or `isErr`, or `=` or `<>` with a variant without fields (`o = None`): `is` asks which variant a value holds (§9.1), with a fix |
-| `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`), or another routine of a unit that has such routines called with the dot; with a fix (§6.6) |
+| `W0809` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another routine of a unit that has such routines called with the dot; with a fix (§6.6) |
 | `W0810` | a dot between a unit and its name, `Net.Address`: `Net::Address` (§3.5), with a fix |
 
 ---

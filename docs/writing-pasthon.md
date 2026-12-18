@@ -103,10 +103,15 @@ line that gets hard to read, write the statement.
 
 - A parameter with the same type as an earlier, separately declared one must be passed by
   name (`E0530`): `copyFile("a", dst: "b")`, `join(parts, separator: ", ")`.
-- `var` parameters are marked at the call too: `add(var xs, 3)`, `sort(var xs)`.
+- `var` parameters are marked at the call too: `add(var xs, 3)`, `sort(var xs)`. Only what
+  is before a dot has no mark: next item.
 - Routines can be called with a dot: `xs.length()` is `length(xs)`. Name the first parameter
   `this` for a routine about that value, `function name(this: Path): String`, and call it
-  `p.name()`; a unit with such routines has its others called plainly (`W0809`).
+  `p.name()`; a unit with such routines has its others called plainly (`W0809`). One that
+  changes its object takes `var this`: `procedure push[T](var this: Stack[T], x: T)`, called
+  `s.push(3)`, where `s` is a `var` or a place in one (`E0341` for a `let`). `System`'s `add`
+  and the like don't do so yet. A changed copy has another name than the change in place,
+  `sorted` beside `sort` (`E0835`).
 - A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
   directive `symbol` before the declaration in the `external` block:
   `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`. Older code writes

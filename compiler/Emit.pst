@@ -707,6 +707,10 @@ function callOf(g: ref Em, e: Call): Option[Match]
         None:
             return None
 
+{ The arguments of `c`, with the object before the dot if the call changes it (`passed`). }
+function passedTo(g: ref Em, c: Call): List[Arg]
+    return if get(g.calls, g.f.file) is Some(m) then passed(m, c) else c.args
+
 { The call an operator stands for (SPEC §4.4), checked under the operator's id. }
 function opCall(g: ref Em, e: Expr): Option[Call]
     var id := -1
@@ -3682,10 +3686,14 @@ function onlyInside(g: ref Em, es: List[Expr], id: Integer, f: String, var calls
                 if isField(g, x.target, id, f) then
                     continue
             Call(c):
-                if c.callee is FieldAccess(x) and isField(g, x.target, id, f) then
-                    return false
-                kids := [c.callee]
-                for arg in c.args do
+                let args := passedTo(g, c)
+                if length(args) = length(c.args) then
+                    if c.callee is FieldAccess(x) and isField(g, x.target, id, f) then
+                        return false
+                    kids := [c.callee]
+                else
+                    kids := []
+                for arg in args do
                     if arg.isVar and isField(g, arg.value, id, f) then
                         add(var calls, c)
                     else
@@ -3735,7 +3743,7 @@ function handedOn(g: ref Em, calls: List[Call], t: Type): List[FieldPart]
     var first: Option[Callee] := None
     for c in calls do
         let callee := calleeOf(g, c)
-        if callee is None or length(c.args) > 1 then
+        if callee is None or length(passedTo(g, c)) > 1 then
             return []
         if first is Some(f) and (f.sym <> callee.value().sym or f.targs <> callee.value().targs) then
             return []
@@ -4218,7 +4226,7 @@ function isQuiet(g: ref Em, e: Expr): Boolean
                 let callee := calleeOf(g, c)
                 if callee is None or opened(g, callee.value()) is None then
                     return false
-            for arg in c.args do
+            for arg in passedTo(g, c) do
                 if arg.isVar or not isQuiet(g, arg.value) then
                     return false
             return true
@@ -7755,7 +7763,7 @@ function changes(g: ref Em, e: Expr, id: Integer): Boolean
         ForExpr(_):
             return true
         Call(c):
-            for arg in c.args do
+            for arg in passedTo(g, c) do
                 if arg.isVar and rootIs(g, arg.value, id) then
                     return true
         else:

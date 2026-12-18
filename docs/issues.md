@@ -1213,6 +1213,21 @@ declaration; a copy then has another name, such as `sorted`, and §2.5 follows.
 v0.13 takes `this: T` but not `var this: T` (E0052): that goes into v0.14, and the std units
 that the compiler uses declare it once v0.14 is the seed.
 
+The language part is done, 2026-12-18 (SPEC §6.3, §6.6): `var this: T` is called `xs.add(3)`,
+with the rules of a `var` argument for what is before the dot (E0341 has a fix for a `let`);
+W0809 both ways, also for calls through a trait's `this`; E0835 for a change in place and a
+changed copy of one name. Left, for the library-wide change:
+- The routines of std and lib get `this` by the rule above. The units that the compiler uses
+  can have `this: T` now (v0.13 reads it) but `var this: T`, and the dot calls of those, only
+  with v0.14 as the seed. The other units of std, and lib, can have both now.
+- A unit's first routine of `this` makes W0809 ask for the plain form of its other routines
+  (`adoptedThis`), and for the dot at the calls through its traits, so a unit is best changed as
+  a whole. `Iterator`'s `next` and `Printable`'s `toString` follow when `System` has one.
+- Pairs of one name that E0835 will refuse then: a copy becomes `sorted` and the like.
+- W0809's fixes rewrite the calls in the repository and the ports. W0806 knows `xs.add(x)`.
+- Then SPEC's and docs/writing-pasthon.md's examples, and later both directions of W0809 as
+  errors, and `adoptedThis` goes.
+
 ### #287 After the next release: one-line bodies in the compiler and std
 
 language · cleanup · filed 2026-12-18, from #234
@@ -1373,6 +1388,20 @@ what it does. Left of the plan:
 - after a change only the changed file is read again, and only the units that use it are
   checked again, if what it exports changed. `checkAll` in `Lsp` checks every open document
   from the start.
+
+### #302 The index of a `var` place with a call in it is evaluated twice
+
+compiler · bug · reported 2026-12-18, by me, from #286
+
+```pascal
+push(var stacks[say(0)], "x")      { `say` writes its argument: writes `say 0` twice }
+```
+
+A `var` argument that is a field or an element, and isn't moved out (`movable`), is copied in
+before the call and back after it, and `callRoutine` in `Emit` computes the place's address
+both times, so what its index does is done twice, and if it gives something else the second
+time, the value goes to another element. v0.13 does so too. The indexes (and a `ref` on the
+way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
 

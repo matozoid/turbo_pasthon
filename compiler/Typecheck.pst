@@ -1958,6 +1958,8 @@ procedure runDecl(tc: ref TC, d: Decl)
                         )
         Routine(r):
             routine(tc, r)
+            if symAt(tc, r.sig.name.span) is Some(s) then
+                oneMeaning(tc, s)
         ExternBlock(b):
             for item in b.decls do
                 case item of
@@ -1976,6 +1978,34 @@ procedure runDecl(tc: ref TC, d: Decl)
             body(tc, t.body.stmts)
         DirectiveDecl(a):
             directiveDecl(tc, a)
+
+{ E0835 if routine `s` of `this` changes it and another of that name, for the same type,
+  gives a changed copy, or the other way round: `xs.sort()` wouldn't say which it is (SPEC
+  §6.6). Of two in this unit the second one gets it. }
+procedure oneMeaning(tc: ref TC, s: ref Symbol)
+    if not takesThis(s) then
+        return
+    let g := sig(tc.env, s)
+    let t := g.params[0].ty
+    if hasError(t) or not (g.params[0].isVar or g.result = t) then
+        return
+    for o in visibleRoutines(tc, s.name) do
+        if o = s or not takesThis(o) or (o.file = s.file and o.span.value().start > s.span.value().start) then
+            continue
+        let h := sig(tc.env, o)
+        let u := h.params[0].ty
+        if h.params[0].isVar = g.params[0].isVar or not (h.params[0].isVar or h.result = u) then
+            continue
+        var sb: Subst := [:]
+        var sc: Subst := [:]
+        if unify(u, t, var sb, setOf(h.tparams)) or unify(t, u, var sc, setOf(g.tparams)) then
+            fail(
+                tc,
+                s.span.value(),
+                "E0835",
+                "'{s.name}' {if g.params[0].isVar then "changes" else "gives a changed copy of"} a {show(t)}, and the one at {location(o)} {if g.params[0].isVar then "gives a changed copy" else "changes it"}: a call with the dot wouldn't say which; give the copy another name, such as 'sorted' next to 'sort'",
+            )
+            return
 
 { A type the compiler provides (SPEC §3.6) declared with as many type parameters as it
   takes. }
@@ -3366,7 +3396,7 @@ procedure walkExpr(tc: ref TC, e: Expr, parent: Parent)
                     if i < length(m.params) and m.params[i].isConst then
                         if m.slots[i] is Some(arg) then
                             add(var tc.pointerOk, exprId(arg.expr))
-            for a in c.args do
+            for a in passed(tc.calls, c) do
                 if a.isVar then
                     if fixedField(tc, a.value, how: "passed as 'var'") then
                         add(var tc.pointerOk, exprId(a.value))
@@ -4442,10 +4472,11 @@ procedure loopForm(tc: ref TC, s: Stmt, before: VarDecl)
   the value of a `for` expression. }
 function addedTo(tc: ref TC, x: ref Symbol, s: Stmt): Option[Expr]
     if s is ExprStmt(st) and st.expr is Call(c) then
-        if c.callee is Name(n) and n.name = "add" and length(c.args) = 2 and c.args[0].isVar then
-            if refAt(tc, n.span) is Some(r) and length(r.targets) > 0 and r.targets[0].unitName = "System" then
-                let e := c.args[1].value
-                if targetAt(tc, exprSpan(c.args[0].value)) = Some(x) and not unfitBranch(e) then
+        let args := passed(tc.calls, c)
+        if length(args) = 2 and args[0].isVar and get(tc.calls, c.id) is Some(m) and m.sig.sym is Some(sym) then
+            if sym.name = "add" and sym.unitName = "System" then
+                let e := args[1].value
+                if targetAt(tc, exprSpan(args[0].value)) = Some(x) and not unfitBranch(e) then
                     return Some(e)
     return None
 
@@ -7211,7 +7242,10 @@ function matchWith(tc: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchResul
                         fixes: if length(params) = 1 and not a.isVar then [nameIt(a.span, name: pn)] else [],
                     )
                 if pos < length(params) and not params[pos].varargs then
-                    slots[pos] := Some(a)
+                    var given := a
+                    if a.receiver and params[pos].isVar and g.sym is Some(gs) then
+                        given.isVar := takesThis(gs)  { the dot is what marks it (SPEC §6.6) }
+                    slots[pos] := Some(given)
                     pos := pos + 1
                 else if rest >= 0 then
                     add(var extra, a)
@@ -7700,7 +7734,7 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
             if p.sym is Some(ps) then
                 add(tc.env.index, tc.file, nm.span, [ps])
         if p.isVar then
-            if a.receiver then
+            if a.receiver and not a.isVar then
                 let rest := for x in e.args do text(tc, x.span)
                 var fixed := "{name}(var {text(tc, a.span)}"
                 if length(rest) > 0 then
@@ -7730,7 +7764,16 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
             else
                 let why := immutable(tc, a.expr)
                 if why <> "" then
-                    fail(tc, exprSpan(a.expr), "E0341", "can't pass {why} as 'var'")
+                    fail(
+                        tc,
+                        exprSpan(a.expr),
+                        "E0341",
+                        (
+                            if a.receiver then "'{name}' changes what is before the dot, which can't be {why}"
+                            else "can't pass {why} as 'var'"
+                        ),
+                        fixes: asVar(tc, a.expr),
+                    )
                 else
                     paramChange(tc, a.expr)
                 if tryIn(a.expr) is Some(ts) then
@@ -7738,7 +7781,7 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
                         tc,
                         ts,
                         "E0524",
-                        "'try' can't be inside a 'var' argument; put its value in a variable first",
+                        "'try' can't be inside {if a.receiver then "what '{name}' changes" else "a 'var' argument"}; put its value in a variable first",
                     )
             if a.isVar then
                 add(var varArgs, a)
@@ -7784,14 +7827,42 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
                 fixes: [nameIt(a.span, name: p.name)],
             )
 
-{ Whether `sym` is a routine of `this` (SPEC §6.6): its first parameter, with a type of
-  its own, is named `this`, so it is called with the dot. }
+{ The fix for changing place `e` where the variable it is in is a `let`: to declare it with
+  `var`. }
+function asVar(tc: ref TC, e: Expr): List[Fix]
+    case e of
+        Paren(p): return asVar(tc, p.inner)
+        FieldAccess(f): return if staticOwner(tc, f.target) is None then asVar(tc, f.target) else []
+        Index(ix): return asVar(tc, ix.target)
+        Name(n):
+            if refAt(tc, n.span) is Some(r) and length(r.targets) = 1 and r.targets[0].kind = Kind.LetSym then
+                if r.targets[0].node is VarDecl(v) and tc.lambdas = 0 then
+                    let word := span(tc.src, v.span.start, end: v.span.start + 3)
+                    return [Fix(
+                        description: "declare '{v.name.name}' with 'var'",
+                        edits: [Edit(span: word, text: "var")],
+                    )]
+            return []
+        else: return []
+
+{ The arguments of call `c`, with before them what stands before the dot if the call changes
+  it: `xs` of `xs.add(3)`, as `var xs` (SPEC §6.6). `calls` are its file's. }
+export function passed(calls: Map[Integer, Match], c: Call): List[Arg]
+    if c.callee is FieldAccess(_) and get(calls, c.id) is Some(m) and length(m.slots) > 0 then
+        if m.slots[0] is Some(a) and a.receiver and a.isVar then
+            let first := Arg(span: a.span, id: exprId(a.expr), name: None, isVar: true, value: a.expr)
+            return concat([first], c.args)
+    return c.args
+
+{ Whether `sym` is a routine of `this` (SPEC §6.6), also one that a trait asks for: its
+  first parameter is `this`, so it is called with the dot. }
 export function takesThis(sym: ref Symbol): Boolean
     let params := case sym.node of
         Routine(r): r.sig.params
         ExternDecl(x): x.sig.params
+        Signature(s): s.params
         else: []
-    return length(params) > 0 and params[0].isThis and params[0].declType is Some(_)
+    return length(params) > 0 and params[0].isThis
 
 { Whether the unit that declares `sym` has a routine of `this`: then its other routines
   are called without the dot. A unit without any has not chosen yet, and a call of its
@@ -7815,12 +7886,16 @@ procedure callForm(tc: ref TC, e: Call, m: Match)
         return
     let sym := m.sig.sym.value()
     let first := m.slots[0].value()
-    if isSignatureNode(sym) or m.params[0].isVar or takesThis(sym) = first.receiver then
+    if takesThis(sym) = first.receiver then
         return
+    if isSignatureNode(sym) and (first.receiver or not adoptedThis(tc.env, sym)) then
+        return  { the trait's unit hasn't chosen yet }
+    if first.receiver and m.params[0].isVar then
+        return  { E0520 }
     let callee := exprSpan(e.callee)
     let nameSpan := if e.callee is FieldAccess(f) then f.name.span else callee
     let given := for x in e.args do x.span
-    let target := text(tc, first.span)
+    let target := text(tc, exprSpan(first.expr))
     if first.receiver then
         if not adoptedThis(tc.env, sym) then
             return
@@ -7972,7 +8047,7 @@ procedure staleReads(tc: ref TC, m: Match)
         return
     for j := 1 to length(args) - 1 do
         var changed: List[Expr] := []
-        nestedVarArgs(args[j].expr, var changed)
+        nestedVarArgs(tc, args[j].expr, var changed)
         for w in changed do
             let place := placePath(tc, w)
             if place is None then
@@ -7999,22 +8074,24 @@ function overlap(a, b: List[String]): Boolean
     return true
 
 { The places passed as `var` to the calls in `e`, outside lambdas. }
-procedure nestedVarArgs(e: Expr, var out: List[Expr])
+procedure nestedVarArgs(tc: ref TC, e: Expr, var out: List[Expr])
     case e of
         Lambda(_):
             return
         Call(c):
-            nestedVarArgs(c.callee, var out)
-            for a in c.args do
+            let args := passed(tc.calls, c)
+            if length(args) = length(c.args) then
+                nestedVarArgs(tc, c.callee, var out)
+            for a in args do
                 if a.isVar then
                     add(var out, a.value)
                 else
-                    nestedVarArgs(a.value, var out)
+                    nestedVarArgs(tc, a.value, var out)
             return
         else:
             pass
     for k in exprKids(e) do
-        nestedVarArgs(k, var out)
+        nestedVarArgs(tc, k, var out)
 
 { The places that `e` reads, as long as `placePath` knows them (`p.x`, not just `p`),
   outside the places it passes as `var`. }
@@ -8038,8 +8115,13 @@ procedure placesRead(tc: ref TC, e: Expr, var out: List[Expr])
                     placesRead(tc, kids[k], var out)
                 return
         Call(c):
-            placesRead(tc, c.callee, var out)
-            for a in c.args do
+            let args := passed(tc.calls, c)
+            if c.callee is FieldAccess(f) and get(tc.calls, c.id) is Some(m) and m.sig.kind = "routine" then
+                if length(args) = length(c.args) and staticOwner(tc, f.target) is None then
+                    placesRead(tc, f.target, var out)  { the whole of what is before the dot }
+            else
+                placesRead(tc, c.callee, var out)
+            for a in args do
                 if not a.isVar then
                     placesRead(tc, a.value, var out)
             return
