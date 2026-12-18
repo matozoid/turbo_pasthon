@@ -1094,15 +1094,6 @@ changed copy of one name. Left, for the library-wide change:
 - Then SPEC's and docs/writing-pasthon.md's examples, and later both directions of W0809 as
   errors, and `adoptedThis` goes.
 
-### #287 After the next release: one-line bodies in the compiler and std
-
-language · cleanup · filed 2026-12-18, from #234
-
-A body of one simple statement can follow `then`, `else` and `do` on their line (SPEC §7.2),
-which v0.12 doesn't parse, so compiler/ and the units of std it uses have all theirs below.
-Once a release knows the form, use it where it reads better (`if x then return y`); nothing
-warns about the other form, so it is a choice by hand.
-
 ### #289 Reading and writing one entry of a `Map` searches twice
 
 performance · design · reported 2026-12-18, by the agent that did #168
@@ -1270,6 +1261,16 @@ time, the value goes to another element. v0.13 does so too. The indexes (and a `
 way, `f().items`) are to be computed once, into slots, for both.
 
 ## Closed
+
+### #287 After the next release: one-line bodies in the compiler and std
+
+language · cleanup · filed 2026-12-18, from #234
+
+A body of one simple statement can follow `then`, `else` and `do` on their line (SPEC §7.2),
+which v0.12 doesn't parse, so compiler/ and the units of std it uses have all theirs below.
+Once a release knows the form, use it where it reads better (`if x then return y`); nothing
+warns about the other form, so it is a choice by hand.
+Done 2026-12-18: a guard, an `if` without `else` whose body is only a `return`, `continue` or `break`, is on one line where it takes at most 80 columns: 1,540 places in compiler/ and std. Other bodies stay below.
 
 ### #278 After the next release: the compiler and std use branches that leave
 
