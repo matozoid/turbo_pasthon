@@ -1076,6 +1076,16 @@ trait in the same way. It shows in std when a maker is right, which an AI copies
 #329, whose agent tries it on a copy; how a program calls it outside a generic routine
 depends on the question that #329 reports.
 
+### #331 Try what is new in v0.15 on an AI that doesn't know it
+
+documentation · decided with the user, 2026-12-19: docs/language-changes.md goes for every change
+
+Rule 4 of docs/language-changes.md for what came before the rule was there, before v0.15 is
+tagged: procedures that can fail (`: Err[E]`), `distinct`, `resource record`, `Iterable` and no
+needless `iter()`, `indexed`, `indexOf`, `count`, `toSet`, `var` in function types, routines
+through a `ref` (when `this: T`, when `ref T`), `try` before a kept result, and makers (#329).
+Rules 1 to 3 are to be checked for each as well.
+
 ## Closed
 
 ### #326 `try r` as a statement, where `r` is a variable
