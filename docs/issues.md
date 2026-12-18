@@ -480,6 +480,12 @@ needs. The first version is in the worktree `~/dev/turbo_pasthon-protobuf`, bran
 Next: generating `ProtocPlugin` from `descriptor.proto` and `plugin.proto`, and Mvt on
 `Protobuf`. SPEC §14.1 needs its row.
 
+2026-12-18: the user moved this work to widgetlink: it lives in widgetlink's worktree
+`~/dev/widgetlink-pasthon`, branch `pasthon`, `pasthon/protobuf/`, not in Pasthon's
+`lib/`. Programs reach it with `uses Protobuf from "DIR"`, and the plugin's
+`--pasthon_opt=runtime=DIR` writes that into the generated units. So nothing for
+`lib/` or SPEC §14.1 for now; Pasthon's part stays the gaps (#217, #220, #221, #222).
+
 Found while porting widgetlink (2026-12-17): `Binary`'s `readVarInt`/`writeVarInt` are
 zigzag (`sint64`), while `int32`, `int64` and enum fields are plain two's-complement
 varints (a negative `int32` takes 10 bytes), and `Binary`'s `signed()`/`unsigned()` aren't
@@ -1569,6 +1575,33 @@ reads the variable being built), drop a comment, or not fit in the line length. 
 that leaves items out (`if c then add(...)`) waits for #256, which looks at how that is
 written. std, lib, the compiler, tools and examples are rewritten by the fixes, and
 docs/writing-pasthon.md shows the forms first.
+
+### #261 `return` in an arm of a `case` expression
+
+language · request · reported 2026-12-18, by the user, while writing widgetlink's protoc plugin (#142)
+
+A `case` expression's arm is an expression, so it can't `return`: `E0040` (expected an
+expression, found 'return'), and without that arm `E0602`. Taking the value out of a
+`Result` whose error isn't the routine's own type then needs a `var` and a statement
+`case`:
+
+```pascal
+var runtime: Option[String] := None
+case runtimeOf(request.parameter) of
+    Ok(r): runtime := r
+    Err(e): return CodeGeneratorResponse(error: Some(e))
+```
+
+`try` doesn't help: the routine gives a `CodeGeneratorResponse`, not a `Result`. Asked
+for: `return` (and `break`, `continue`, `panic`) as an arm of a `case` or a branch of an
+`if` expression, of a type that fits any other, as Rust's `let r = match ... { Err(e) =>
+return ... }`:
+
+```pascal
+let runtime := case runtimeOf(request.parameter) of
+    Ok(r): r
+    Err(e): return CodeGeneratorResponse(error: Some(e))
+```
 
 ## Closed
 
