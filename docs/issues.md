@@ -1579,6 +1579,22 @@ Decided one by one:
 Settled by other decisions: a value without its field name goes (#234), and
 `{ end enum T }` with all end markers (#235).
 
+### #258 Consider: what of ThreeTen-Extra to port
+
+library · request · reported 2026-12-18, by the user
+
+To consider porting ThreeTen-Extra (https://www.threeten.org/threeten-extra/), the
+library of what Java's `java.time` left out, as `Time` follows Joda-Time: a range of
+dates (`LocalDateRange`), a year's week and quarter (`YearWeek`, `YearQuarter`,
+`Quarter`), a day of the month or year on its own (`DayOfMonth`, `DayOfYear`), amounts in
+one unit (`Days`, `Weeks`, `Months`, `Years`, `Hours`, `Minutes`, `Seconds`), a period
+and a duration together (`PeriodDuration`), working days and other adjusters
+(`Temporals`), the UTC and TAI time scales with leap seconds (`UtcInstant`, `TaiInstant`),
+and other calendars (Julian, Coptic, Ethiopic, accounting, International Fixed, ...). To
+decide: which of these are worth having; in `Time` or a lib of its own; what `Time`'s own
+`Interval` and `Period` already cover; and where the leap seconds come from, and how they
+are kept current, as `Time` takes its zones from the system.
+
 
 ## Closed
 
