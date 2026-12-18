@@ -2683,174 +2683,250 @@ Layout:
 ## 10. C interoperability
 
 ### 10.1 external blocks
+
+An `external` block declares routines of a C library, which can then be called as any other.
+It names the library and gives each routine its types:
+
 ```pascal
 external "libc.so.6"
     function strlen(s: CString): CSize
     function printf(fmt: CString, ...): CInt
     procedure free(p: Pointer)
 
+writeln("{strlen(toCString("four"))}")
+```
+
+**The library** is named as the system loads it. One that differs per target (§3.5) is a map;
+one string is the library for Linux:
+
+```pascal
 external ["linux": "libm.so.6", "windows": "ucrtbase.dll"]
     function cos(x: CDouble): CDouble
 ```
-- An `external` block names its library for each target (§3.5) that has it, in a map
-  of string literals: the target, then the file the system loads (`"libsqlite3.so.0"`,
-  `"winsqlite3.dll"`). A key that isn't a target, a target named twice, or an empty
-  map is `E0119`. The short form, one string, names the library of a platform file's
-  own target in `X.T.pst`, and Linux's anywhere else: `external "libz.so.1"` is
-  `external ["linux": "libz.so.1"]` outside a platform file. The library's name says
-  only how it is loaded, not which system has it (FreeBSD loads `.so` files too), so
-  the targets are always the ones the block names.
-- A target the block names no library for can't use it. Building for that target, a
-  call into the block is `E0993`, which names the libraries the block has. Checking
-  for it, a `uses` of a unit that wraps only such libraries (it has external blocks,
-  besides `external "pst"`, and none names one for the target) is warning `W0805`,
-  naming them, so that the program learns it where it uses the unit, not at a call
-  deep inside it. A unit with a block for the target is partly usable and isn't
-  warned about: a call into one of its other blocks is the `E0993`. The `uses` in such
-  a wrapper itself isn't warned about either, as its own users are, and neither are
-  the standard units', whose ports are the compiler's.
-- One file serves every target whose library differs only by its name (SQLite's,
-  libm's functions in UCRT); a unit has platform files (§3.5) where its declarations
-  differ: another API, or C's `long`, which is 32 bits on Windows.
-- Every library becomes a `DT_NEEDED` entry in the output ELF. Symbols are bound at load time through the GOT (no PLT, no lazy binding).
-- The compiler's directive `symbol("...")` (§5.3) binds a routine to a C symbol with a
-  different name. Without it, the Pasthon name is the symbol name. Use it for symbols that
-  aren't valid Pasthon names (leading `_`, or casing that breaks `E0020`):
 
-  ```pascal
-  external "libc.so.6"
-      symbol("_exit") procedure exitNow(code: CInt)
-      symbol("__errno_location") function errnoLocation(): Ptr[CInt]
+**A routine under another name.** The name in Pasthon is the name in C, unless the directive
+`symbol` (§5.3) gives another. That is for C names that can't be Pasthon's, because they start
+with `_` or with a capital (`E0020`):
 
-  external "libSDL2-2.0.so.0"
-      symbol("SDL_Init") function sdlInit(flags: CUInt): CInt
-  ```
-  It goes on a routine of an `external` block only (`E0816`). `name "_exit"` after the
-  declaration, with a string without placeholders, is an older way to write the same; a
-  routine with both is `E0827`. `name` is a keyword only there; elsewhere it's an
-  ordinary identifier.
-- `...` (C varargs) is allowed only in external declarations.
-- Calls use the target's calling convention: the System V AMD64 ABI on Linux, Windows'
-  x64 convention on Windows.
-- Parameter and return types must be C-compatible: primitive numerics, `Boolean`, C types,
-  `Ptr[T]`, `Pointer`, C records (§10.5), `Array[T, N]` (inside C records), and non-generic
-  function types (as callbacks).
-- Bindings are written by hand (or by an AI). The compiler doesn't read C headers.
-- A `Pointer` or `Ptr[T]` parameter may be `const` (`function pcre2Match(const code:
-  Pointer, ...)`) where the C header has `const T *`: C leaves what it points to alone.
-  As the rest of a binding, that is the binding's claim, which nothing checks against
-  C. Only an external routine takes a `const` parameter, and only of those types
-  (`E0906`). `const record`s (§11.1) rely on it.
-- In std and `lib/`, each shared library has one unit that declares what is used of it,
-  and every other unit uses that one instead of declaring its own: `LibC` for
-  `libc.so.6`, `Math` for `libm.so.6`, `Cairo` for `libcairo.so.2`, `Curl`,
-  `Pcre2`, `LibArchive`, `Sqlite`, and `Glib`, `GObject`, `GdkPixbuf`, `Gdk` and `Gtk` for GTK's.
-  Libraries that are used together share a directory, one unit each: GTK's in
-  `lib/gtk3/`.
-- Such a unit keeps its C declarations private and exports a safe API on them (no C
-  types, no `unsafe` needed); a unit that needs more of the library grows that API.
-  Units that exist to give other units C export theirs raw: `LibC` for std, and
-  `Glib`, `GObject`, `GdkPixbuf` and `Gdk` for `Gtk`. A program declares what else it
-  needs itself.
-- Only Pasthon calling C, and C calling back (§10.3), are supported. pst doesn't build
-  libraries for C to call.
-- **Static linking:** an executable loads the libraries its `external` blocks name when
-  it starts, unless the program links them in. A program says which, with the compiler's
-  directive `linkStatic` before `program` (never a unit's: how a program is linked is
-  the program's choice, so a wrapper unit can't make it):
+```pascal
+external "libc.so.6"
+    symbol("_exit") procedure exitNow(code: CInt)
+    symbol("__errno_location") function errnoLocation(): Ptr[CInt]
 
-  ```pascal
-  linkStatic(["pcre2-8", "sqlite3"])
-  program Main
+external "libSDL2-2.0.so.0"
+    symbol("SDL_Init") function sdlInit(flags: CUInt): CInt
+```
 
-  uses Pcre2, Sqlite
-  ```
+**Types.** The types of parameters and results are those that C has too:
 
-  A name is the library an `external` block names for the target being built, without
-  `lib` and `.so`: `"pcre2-8"` for `"libpcre2-8.so.0"`. pst reads `libNAME.a` from `/usr/lib/x86_64-linux-gnu`, `/usr/lib64`,
-  `/usr/lib` or `/usr/local/lib`, takes the members that define what the program
-  calls in it, and what those need in turn, and links them in; what they take from
-  other libraries, libc above all, still comes from those when the program starts.
-  Building the program is `E0818` for a name no `external` block of the units it uses
-  declares, `E0830` for a library nothing it calls is in, `E0991` for one without an
-  archive, and `E0992` for an archive member pst can't link: one with thread-local
-  data, with constructors (`.init_array`), or that needs the address of a shared library's symbol in its data.
-- **Run path:** the libraries an executable loads come from the system's places, unless
-  the program names its own with the compiler's directive `runPath` before `program`,
-  for a library no distribution packages that ships with the program. Those directories
-  are searched first, in order; `$ORIGIN` is the directory the executable is in, so
-  the program finds its libraries wherever it is installed or started from. Each
-  directory is a string, or a constant holding one. On a unit it is `E0816`, as
-  `linkStatic` is.
+| Type | See |
+|---|---|
+| numbers, `Boolean`, and the C types, `CInt` and so on | §4.1, §4.13 |
+| `Pointer`, `Ptr[T]` | §4.13, §10.4 |
+| `CString` | §10.2 |
+| C records | §10.5 |
+| function types, as callbacks (parameters only) | §10.3 |
+| `Array[T, N]`, in a C record only | §10.5 |
 
-  ```pascal
-  runPath(["$ORIGIN/../lib"])
-  program Telegram
+**How the library is linked.** An executable loads its libraries when it starts, from where
+the system has them. A program can choose otherwise with two directives before `program`:
 
-  uses TdJson
-  ```
+```pascal
+linkStatic(["pcre2-8", "sqlite3"])
+runPath(["$ORIGIN/../lib"])
+program Main
 
-  It is the ELF file's `DT_RUNPATH` (the dynamic loader's rules: `LD_LIBRARY_PATH`
-  still comes first). Windows has no run path: it looks for a DLL in the executable's
-  own directory first, and a Windows build leaves `runPath` out.
-- **On Windows** the library an `external` block names for `windows` is a DLL
-  (`"winsqlite3.dll"`), called with Windows' calling convention.
+uses Pcre2, Sqlite
+```
+
+| Directive | Does |
+|---|---|
+| `linkStatic(["sqlite3"])` | puts what the program needs of `libsqlite3.a` into the executable |
+| `runPath(["$ORIGIN/../lib"])` | looks for libraries in these directories first, for one that comes with the program; `$ORIGIN` is the directory of the executable |
+
+**Details**
+
+The library's name:
+
+- The map has string literals: a target, and the file that the system loads there
+  (`"libsqlite3.so.0"`, `"winsqlite3.dll"`). A key that isn't a target, a target that is there
+  twice, `"pst"` as a library, and an empty map are `E0119`.
+- One string stands for the target of the file in a platform file `X.T.pst`, and for Linux
+  anywhere else. The name only says how a library is loaded, not which system has it.
+- A library that differs per target only by its name is one block with a map. If the
+  declarations differ, because the API is another or C's `long` has 32 bits on Windows, the
+  unit has platform files (§3.5).
+
+A target without a library:
+
+- A call into a block that names no library for the target is `E0993` when the program is
+  built, with the libraries that the block does name.
+- `pst check` gives warning `W0805` at the `uses` of a unit that can't be used for the target
+  at all: it has external blocks, and none of them names a library for it. So the program
+  learns it there, and not at a call deep inside the unit.
+- There is no warning for a unit with one block for the target, for the `uses` in another such
+  unit (its own users get it), or for the standard units.
+
+Declaring routines:
+
+- `symbol` goes only on a routine of an `external` block (`E0816`). Older code writes
+  `name "_exit"` after the declaration instead, a string without placeholders; a routine with
+  both is `E0827`. `name` is a keyword only there.
+- `...`, for C's varargs, is only for external routines.
+- A type that C doesn't have is `E0901`.
+- A parameter of type `Pointer` or `Ptr[T]` can be `const`, where the C header has
+  `const T *`: `function pcre2Match(const code: Pointer, ...)`. C then leaves alone what it
+  points to, which `const record` (§11.1) relies on. Elsewhere, or with another type, `const`
+  is `E0906`.
+- Nothing is checked against C: a declaration is right only if it says what the header says.
+  They are written by hand; the compiler doesn't read headers.
+- Pasthon calls C, and C calls back (§10.3). A library that C programs call can't be built.
+
+Calls and loading:
+
+- Calls follow the convention of the target: the System V AMD64 ABI on Linux, the x64
+  convention of Windows there. How C records are passed is in §10.5.
+- On Linux each library is a `DT_NEEDED` entry of the executable. The symbols are bound when
+  it is loaded, through the GOT, without a PLT or lazy binding.
+- On Windows each library is a DLL.
+
+`linkStatic`:
+
+- A name is the one in the `external` block for the target, without `lib` and from `.so` on:
+  `"pcre2-8"` for `"libpcre2-8.so.0"`.
+- `libNAME.a` is looked for in `/usr/lib/x86_64-linux-gnu`, `/usr/lib64`, `/usr/lib` and
+  `/usr/local/lib`. The parts with what the program calls are linked in, and the parts that
+  those need. What they use of other libraries, libc above all, is still loaded at the start.
+- The errors come when the program is built:
+  - `E0818`: no `external` block of the units in use names the library;
+  - `E0830`: nothing that the program calls is in it;
+  - `E0991`: there is no archive;
+  - `E0992`: a part can't be linked, because it has thread-local data or constructors
+    (`.init_array`), or needs the address of a shared library's symbol in its data.
+
+`runPath`:
+
+- The directories are searched in order. Each is a string, or a constant that holds one.
+- It becomes the `DT_RUNPATH` of the ELF file, so the rules of the dynamic loader hold:
+  `LD_LIBRARY_PATH` still comes first.
+- Windows has no such thing. It looks for a DLL in the directory of the executable first, and
+  a build for Windows leaves `runPath` out.
+
+Both are the choice of the program, as they say how it is linked: on a unit they are `E0816`.
+
+Units around a library, in `std/` and `lib/`:
+
+- Every library has one unit that declares what is used of it, and other units use that one:
+  `LibC` for `libc.so.6`, `Math` for `libm.so.6`, `Cairo` for `libcairo.so.2`, and so `Curl`,
+  `Pcre2`, `LibArchive` and `Sqlite`. Libraries that go together share a directory, one unit
+  each: `Glib`, `GObject`, `GdkPixbuf`, `Gdk` and `Gtk` in `lib/gtk3/`.
+- The unit keeps the C declarations to itself, and exports a safe API: no C types, and nothing
+  for which a caller needs `unsafe`. If more of the library is needed, that API grows.
+- Units that are there to give C to other units export it as it is: `LibC` for the standard
+  units, and `Glib`, `GObject`, `GdkPixbuf` and `Gdk` for `Gtk`. A program declares what else
+  it needs itself.
 
 ### 10.2 Strings
-- A `String` is never converted to a `CString` implicitly: write `strlen(toCString(s))`.
-- `toCString(s: String): CString` doesn't copy: it returns a pointer to the string's bytes,
-  which always end with a NUL, and keeps the string alive until the end of the enclosing
-  block. A NUL inside the string ends it early for C.
-- `ofCString(p: CString): String` copies the C string. Bytes that aren't valid UTF-8 each
-  become U+FFFD. A null pointer panics (`P0007`), in release builds too: where C may
-  return null, check with `isNull` first.
-- `isNull(p)` takes a `CString`, `Pointer` or `Ptr[T]`. It is safe (no `unsafe` needed),
-  since it doesn't read through the pointer:
 
-  ```pascal
-  function env(name: String): Option[String]
-      let p := getenv(toCString(name))
-      if p.isNull() then
-          return None
-      return Some(ofCString(p))
-  ```
-- `ofCBytes(p: Pointer, count: Integer): String` copies `count` bytes, which may include
-  NULs, decoding them the same way. `toBytes(p: Pointer, count: Integer): List[Byte]`
-  copies them into a list as they are.
-  Planned, not in v0.1: decoding other encodings (Latin-1 and other 8-bit code pages,
-  where bytes 0x80–0xFF are characters), as a parameter or a separate function.
-- A program ends through libc's `exit`, so output C buffered with `stdio` is written. It is
-  buffered separately from `IO`'s: their order is only kept when C flushes (`fflush`).
+A string goes to C with `toCString`, and comes back with `ofCString`. Neither happens by
+itself.
+
+```pascal
+function env(name: String): Option[String]
+    let p := getenv(toCString(name))
+    if p.isNull() then
+        return None
+    return Some(ofCString(p))
+```
+
+| Routine | Gives |
+|---|---|
+| `toCString(s: String): CString` | a pointer to the bytes of `s`, without a copy |
+| `ofCString(p: CString): String` | a copy of C's string, up to its NUL |
+| `isNull(p)`, of a `CString`, `Pointer` or `Ptr[T]` | whether `p` is null |
+| `ofCBytes(p: Pointer, count: Integer): String` | a copy of `count` bytes as text, NULs included |
+| `toBytes(p: Pointer, count: Integer): List[Byte]` | a copy of `count` bytes as they are |
+
+**Details**
+
+- What `toCString` gives ends with a NUL. The string is kept alive until the end of the block
+  that the call is in. If the string has a NUL in it, it ends there for C.
+- `ofCString` of a null pointer panics (`P0007`), in release builds too. Where C can give
+  null, ask `isNull` first. That reads nothing through the pointer, so it needs no `unsafe`.
+- `ofCString` and `ofCBytes` read UTF-8. Each byte that isn't valid becomes U+FFFD. There is
+  no routine for other encodings, such as Latin-1.
+- A program ends with libc's `exit`, so what C buffered with `stdio` is still written. C and
+  the unit `IO` have buffers of their own, so their output is only in order if C flushes
+  (`fflush`).
 
 ### 10.3 Callbacks
-A top-level, non-generic Pasthon function whose signature is C-compatible can be passed
-where C expects a function pointer, by name or as any value of its function type (§4.11).
-C may call it any number of times while the program runs. So can a lambda that captures no
-variables. A lambda that captures some can't be: C calls it without them. Passed directly
-to an external routine it is an error (`E0808`); passed as a value it panics (`P0012`).
 
-Function values only go to C, as parameters of external routines and as fields of C
-records (§10.5): C can't give one to Pasthon, since a C function pointer is not a Pasthon
-function value. A function type as an external routine's result, or as a parameter or
-result of a callback's type, is an error (`E0901`), and so is reading a C record's
-function field (`E0907`).
+Where C expects a pointer to a function, a Pasthon function is passed by its name:
+
+```pascal
+external "libc.so.6"
+    procedure qsort(base: Pointer, count, size: CSize, compare: function(Pointer, Pointer): CInt)
+
+unsafe function byValue(a, b: Pointer): CInt
+    let x := deref(cast[Ptr[Integer]](a))
+    let y := deref(cast[Ptr[Integer]](b))
+    return if x < y then -1 else if x > y then 1 else 0
+
+unsafe procedure sortNumbers(var numbers: Array[Integer, 3])
+    qsort(cast[Pointer](addr(var numbers)), count: 3, size: 8, compare: byValue)
+```
+
+| Value | Goes to C |
+|---|---|
+| a top-level function that isn't generic, with types that C has (§10.1) | yes |
+| a lambda that captures nothing | yes |
+| a lambda that captures variables | no, as C calls it without them |
+
+**Details**
+
+- C may call the function any number of times, as long as the program runs.
+- A lambda with captures is `E0808` where it is passed directly. In a variable of a function
+  type, where the compiler can't see it, it panics (`P0012`).
+- Functions only go to C: as a parameter of an external routine, or as a field of a C record
+  (§10.5). C can't give one to Pasthon, as its pointer isn't a Pasthon function value. So a
+  function type as the result of an external routine, or in the type of a callback, is
+  `E0901`, and reading such a field of a C record is `E0907`.
 
 ### 10.4 unsafe
-Dereferencing `Ptr[T]`/`Pointer`, pointer arithmetic (`p + n`, in units of `T`), `cast[T](x)`
-and `addr(var x)` are allowed only inside functions declared `unsafe function` /
-`unsafe procedure`. Calling an unsafe
-function requires no marker. Unsafe code is greppable, not contagious. So `unsafe` is
-written on the declaration, where readers and tools see it (`pst index` reports it,
-§15.5), but is no part of the routine's exported signature: the platform files of a
-unit (§3.5) needn't agree on it, as one may reach the platform through C where another
-doesn't.
 
+What can break the safety of memory is allowed only in a routine marked `unsafe`:
+
+```pascal
+unsafe function sumOf(p: Ptr[CInt], count: Integer): Integer
+    var total := 0
+    for i := 0 to count - 1 do
+        total := total + Integer(deref(p + i))
+    return total
+```
+
+| Unsafe | Does |
+|---|---|
+| `deref(p)` of a `Ptr[T]` | reads or changes what it points to |
+| `p + n` | the pointer `n` values of type `T` further |
+| `cast[T](x)` | takes a pointer or an integer for another type of these |
+| `addr(var x)` | gives the address of a variable |
+
+**Details**
+
+- Any of these in another routine is `E0902`.
+- `cast` between other types is `E0904`. `addr` takes a variable, or a field of a C record in
+  one (`E0905`, §4.13).
+- An `Array` variable keeps each element in 8 bytes, so `addr` of one is only for elements
+  that C keeps in 8 bytes too (`E0901`). Another array is put in a C record (§10.5).
+- Calling an `unsafe` routine needs no mark, also from one that isn't `unsafe`: the routine
+  answers for what it does.
+- So `unsafe` says something to readers and tools (`pst index` reports it, §15.5), but isn't
+  part of what a routine exports. The platform files of a unit needn't agree on it (§3.5).
 
 ### 10.5 C records
-A record declared in a `type` section inside an `external` block is a **C record**: it has
-exactly the layout of the C struct (fields in declaration order, C alignment rules). A
-C record value holds those bytes; like other records, it is a value: assignment copies it
-(copy-on-write, §4.6).
+
+A record in the `type` section of an `external` block is a **C record**: it is laid out in
+memory as the struct in C is. Otherwise it is used as any record.
 
 ```pascal
 external "libSDL2-2.0.so.0"
@@ -2860,7 +2936,11 @@ external "libSDL2-2.0.so.0"
             y: CInt
             w: CInt
             h: CInt
-    symbol("SDL_FillRect") function sdlFillRect(s: Ptr[SdlSurface], r: Ptr[SdlRect], color: CUInt): CInt
+    symbol("SDL_FillRect") function sdlFillRect(
+        s: Ptr[SdlSurface],
+        r: Ptr[SdlRect],
+        color: CUInt
+    ): CInt
 
 unsafe procedure fill(s: Ptr[SdlSurface])
     var r := SdlRect(x: 0, y: 0, w: 8, h: 8)
@@ -2868,28 +2948,47 @@ unsafe procedure fill(s: Ptr[SdlSurface])
     _ := sdlFillRect(s, addr(var r), color: 0)
 ```
 
-- Fields must be C-compatible (§10.1): no `String`, unions, `ref`, `List`, or Pasthon
-  records. Fields have no defaults and are all exported: a C struct's fields are all
-  its layout, and C code reads them all, so there is no private part to keep. A unit
-  hides a C record by not exporting it (§10.1's safe API on its declarations).
-- An `Array[T, N]` field is `N` elements one after another, as a C array is: `c_cc` of
-  `struct termios` is `cc: Array[UInt8, 32]`. Its elements are read and changed in place
-  (`t.cc[VMin] := 1`, panicking `P0001` outside it); read whole, it is an `Array` value.
-  `filled(x)` makes an `Array` of copies of `x`, its length from the expected type
-  (`Termios(..., cc: filled(0), ...)`).
-- A field of a function type holds a callback (§10.3) for C to call, as a C library's
-  struct of function pointers does (md4c's `MD_PARSER`): set by construction or by
-  assignment to a top-level function or a lambda that captures nothing (`E0808`
-  otherwise), and never read (`E0907`).
-- Outside `unsafe`, a C record is used like any record: construction, field access, `=`.
-  Assignment copies the bytes.
-- Only C records can be passed to C by value or through `Ptr[T]`.
-- On Linux, C calls and callbacks (§10.3) follow System V: integer arguments go in 6 registers and
-  reals in 8 xmm ones, the rest on the stack (a `Real32` passed to `...` is promoted to
-  `double`, as in C). A C record of up to 16 bytes passed or returned by value goes word
-  by word: a word holding only reals in the next xmm register, any other in the next
-  integer one, or the whole record on the stack when the registers run out. A bigger one
-  goes on the stack, and one returned is written to memory the caller passes.
+It goes to C by value, or as a `Ptr[T]` with its address. Other records can't go to C.
+
+| Field of type | Is in C |
+|---|---|
+| a number, `Boolean`, a C type, a pointer, another C record | the same |
+| `Array[T, N]` | an array of `N` elements in the struct |
+| a function type | a pointer to a function, for C to call (§10.3) |
+
+**Details**
+
+The record:
+
+- The fields are in the order in which they are declared, aligned by the rules of C.
+- It is a value: assigning it copies it, when one of the two is changed (§4.6). `=`, making
+  one and reading its fields need no `unsafe`.
+- Fields have no defaults. No `String`, union, `ref`, `List` or Pasthon record can be one.
+- All fields are exported, as C reads them all. A unit hides a C record by not exporting it.
+
+Array fields:
+
+- `cc: Array[UInt8, 32]` is the `c_cc` of `struct termios`. Its elements are read and changed
+  in place, `t.cc[VMin] := 1`, and an index outside it panics (`P0001`). Read whole, it is an
+  `Array`.
+- `filled(x)` makes an `Array` of copies of `x`, as long as is expected:
+  `Termios(..., cc: filled(0), ...)`.
+
+Function fields:
+
+- They are for C libraries with a struct of callbacks, such as `MD_PARSER` of md4c. They are
+  set when the record is made, or by an assignment, to a top-level function or a lambda that
+  captures nothing (`E0808`), and are never read (`E0907`).
+
+How calls and callbacks pass values on Linux (System V):
+
+- Integers go in 6 registers and reals in 8 xmm registers, and the rest on the stack. A
+  `Real32` passed to `...` becomes a `double`, as in C.
+- A C record of up to 16 bytes, passed or returned by value, goes word by word: a word with
+  only reals in the next xmm register, any other in the next integer register. If there are
+  too few registers, the whole record goes on the stack.
+- A larger one goes on the stack. One that is returned is written to memory that the caller
+  passes.
 
 ---
 
