@@ -813,7 +813,17 @@ external "pst"
 
 ## 4. Types
 
-All type declarations live in `type` sections and have the form `Name = <type-expr>`.
+A type is declared in a `type` section, as `Name = ` and what it is:
+
+```pascal
+type
+    Meters = Real
+    Color = (Red, Green, Blue)
+    Point = record
+        x: Real
+        y: Real
+    Shape = Circle | Rect
+```
 
 ### 4.1 Primitive types
 
@@ -824,56 +834,84 @@ All type declarations live in `type` sections and have the form `Name = <type-ex
 | `UInt8` (`Byte`), `UInt16`, `UInt32`, `UInt64` | unsigned integers |
 | `Real` | IEEE-754 64-bit (alias of `Real64`) |
 | `Real32` | IEEE-754 32-bit |
-| `Boolean` | `true` / `false`, 1 byte |
-| `Char` | Unicode scalar value, 32-bit |
-| `String` | immutable UTF-8 text, refcounted; iterated, not indexed (§4.5.1) |
+| `Boolean` | `true` or `false` |
+| `Char` | one Unicode scalar value |
+| `String` | UTF-8 text, which is iterated and not indexed (§4.5.1) |
 
-A value is stored at its type's size: 1 byte for a `Boolean`, an `Int8`, a `UInt8` or an
-enum of at most 256 members; 2 for an `Int16` or a `UInt16`; 4 for an `Int32`, a
-`UInt32`, a `Char` or a `Real32`; 8 for the other numbers. A value held by reference (a
-`String`, record, list, array, map, set, `ref` or union) takes 8 bytes, the address of its
-block. An alias is stored as its type. The elements of a list are stored
-this way, so a `List[Byte]` of a million bytes takes a megabyte; a record's fields and
-a routine's variables still take 8 bytes each.
+A whole number in the source is an `Integer`, unless another integer type is expected there and
+the number fits in it:
 
-An integer literal's type is `Integer` unless the expected type is another integer type
-and the value fits. An argument's expected type is its parameter's, once the other
-arguments have fixed any type parameters, and that reaches into a list literal:
-`total([1, 2])` for `total(xs: List[Byte])`, and `both([1, 2], y: b)` with `b: Byte`
-for `both[T](xs: List[T], y: T)`. Without an expected type (`let xs := [1, 2]`) it is
-`Integer`.
+```pascal
+let n := 5                 { Integer }
+let b: Byte := 5           { Byte }
+let xs: List[Byte] := [1, 2]
+```
+
+**Details**
+
+What is expected of a number:
+
+- For an argument it is the type of its parameter, once the other arguments have fixed the type
+  parameters. It reaches into a list literal: `total([1, 2])` for `total(xs: List[Byte])`, and
+  `both([1, 2], y: b)` with `b: Byte` for `both[T](xs: List[T], y: T)`.
+- Where nothing is expected, as in `let xs := [1, 2]`, it is `Integer`.
+
+What a value takes in memory:
+
+| Bytes | Types |
+|---|---|
+| 1 | `Boolean`, `Int8`, `UInt8`, an enum of at most 256 members |
+| 2 | `Int16`, `UInt16` |
+| 4 | `Int32`, `UInt32`, `Char`, `Real32` |
+| 8 | the other numbers |
+| 8, the address of its block | what is held by reference: a `String`, record, list, array, map, set, `ref` or union |
+
+- An alias is stored as its type.
+- The elements of a list are stored this way, so a `List[Byte]` of a million bytes takes a
+  megabyte. The fields of a record and the variables of a routine take 8 bytes each.
 
 ### 4.2 Aliases
 
+An alias is another name for a type. The two can be used for each other everywhere.
+
 ```pascal
 type
-    Meters = Real                 { alias: fully interchangeable with Real }
+    Meters = Real
 ```
 
-An alias may name a type that has the alias in a field: `Nodes = List[Node]`, where `Node` is a
-record with `sub: Nodes`. One that comes back to itself without a record or a union between,
-`Loop = List[Loop]`, is no type (`E0312`).
+**Details**
+
+- An alias may name a type that has the alias in a field: `Nodes = List[Node]`, where `Node` is
+  a record with `sub: Nodes`. One that comes back to itself without a record or a union
+  between, `Loop = List[Loop]`, is no type (`E0312`).
 
 ### 4.3 Enums
+
+An enum is a type with a fixed set of values, its members, in order.
 
 ```pascal
 type
     Color = (Red, Green, Blue)
+
+let c := Color.Green
+for each in Color do
+    writeln(each)              { Red, Green, Blue }
 ```
 
-- A member is written with its enum, `Color.Red`, but bare where the enum is known from
-  what it is matched with or an element of: as a `case` label (`Red:`, `Red..Blue:`, §7.6)
-  and in a `BitSet` literal (`[Red, Blue]`, §4.5). `Color.Red` there is `E0604`, with a fix.
-- Enums are ordinal: a member has a place, `Integer(Color.Green) = 1`, and `Color(1)` is the
-  member at a place (it panics, `P0003`, in every build, if there is none). Enums are
-  comparable with `<`, usable in `for` and as `BitSet` elements.
-- Enums are `Printable`: a member prints as its name.
+| Written | Is |
+|---|---|
+| `Color.Red` | the member `Red` |
+| `Red:`, `Red..Blue:` | in a `case` on a `Color` (§7.6), labels |
+| `[Red, Blue]` | where a `BitSet[Color]` is expected (§4.5), the set of the two |
+| `Integer(Color.Green)` | its place, 1 |
+| `Color(1)` | the member at a place |
+| `a < b` | whether `a` comes before `b` |
+| `"{c}"` | the name, `Green` |
 
-**Enums with fields.** The members of an enum can carry values of their own: the
-numbers a protocol or a C library gives them, a label, the opposite direction. Such an
-enum is written with the keyword `enum`: its fields first, as a record's are (§4.4:
-a type, an optional default, `export`, directives, a doc comment), then `of` and the
-members, one a line, each giving its values by name:
+**Enums with fields.** The members of an enum can carry values of their own: the numbers that a
+protocol or a C library gives them, a label, the opposite direction. Such an enum is written
+with the word `enum`: first its fields, then `of` and the members, one on a line, each with its
+values by name.
 
 ```pascal
 type
@@ -892,303 +930,450 @@ type
         East(opposite: Direction.West)
         South(opposite: Direction.North)
         West(opposite: Direction.East)
+
+const
+    ErrorCode = Status.Error.code
+
+let back := d.opposite
 ```
 
-- A member is still its place and nothing else: `Integer(m)`, `Status(n)`, `<`, `for`,
-  `inc` and `dec`, `BitSet`, `=`, `hash` and `case` go by place, a member takes a byte,
-  and `toString(m)` is its name. Each field is a table in the executable's read-only
-  data, indexed by place.
-- `m.code` reads a field of the member `m`. `Status.Error.code` is a constant: it can be
-  a constant's value (`const ErrorCode = Status.Error.code`), a `case` label and a
-  directive's argument. A field can't be assigned or passed as `var` (`E0340`, `E0341`).
-  `Status.code` names no member (`E0100`): a field is read on a member.
-- Fields are private to the unit unless marked `export`, as a record's are; a private
-  field can't be read from another unit (`E0321`).
-- A field's type is a number, `Boolean`, `Char`, `String` or an enum (its own too), the
-  types a directive's arguments take (§5.3).
-- A member gives a value for every field without a default, each once and by name, also
-  when the enum has one field, as a record is built (§4.4).
-- A value (and a default) is known when the program is compiled: a literal, an enum
-  member, a constant with such a value, a field of another enum's member, or arithmetic,
-  comparisons and conversions (§9.1) on these, reals included (`2.0 * Pi`, `Int32(5)`,
-  `Byte(100 + 100)`), which give what they give when the program runs. A value that
-  doesn't fit its type, in the field or on the way there (`Byte(300)`,
-  `Int32(2000000000) * 4`), is an error. It can name a member of its own enum, but not
-  read its own enum's fields. A call, and text with placeholders, has no such value.
-- There is no lookup from a value to a member, nor by name: a loop over the members does
-  it, `for s in Status do if s.code = n then return Some(s)`.
-- A trait that requires a field (§4.10) is satisfied by an enum that has it, where the
-  field is visible, as by a record.
+There is no lookup from a value to a member, nor from a name. A loop over the members does it:
+`for s in Status do if s.code = n then return Some(s)`.
+
+**Details**
+
+Every enum:
+
+- As a label and in a `BitSet` literal a member is written bare, and `Color.Red` there is
+  `E0604`, with a fix.
+- `Color(n)` panics (`P0003`) in every build if there is no member at the place.
+- An enum is `Ordinal`, `Ordered` and `Printable` (§4.10).
 - A second name for a member is a constant: `const Obsolete = Status.Error`.
-- An enum written with `enum` has at least one field (`E0822`; one without fields is
-  written `(A, B)`) and one member (`E0823`). A field of another type is `E0824`. A
-  missing or repeated value is `E0512` and one without its name `E0513`, as for a record
-  built (§4.4), and `var`
-  on one `E0522`; a value of the wrong type, or that doesn't fit it, is `E0300`,
-  a name that is no field `E0320`. A value not known when the program is compiled is
-  `E0817`, as a directive's argument is (§5.3), and one that reads its own enum's fields
-  `E0825`.
+
+The fields of an enum:
+
+- A field is declared as that of a record is (§4.4), with a type and, if it has them, a
+  default, `export`, directives and a doc comment. Without `export` it is private to the unit
+  (`E0321`).
+- Its type is a number, `Boolean`, `Char`, `String` or an enum, which can be the enum itself
+  (`E0824`). Those are the types that the arguments of a directive can have (§5.3).
+- A field is read on a member: `m.code`. `Status.code` names no member (`E0100`). It can't be
+  assigned (`E0340`) or passed as `var` (`E0341`).
+- `Status.Error.code` is a constant, so it can be the value of a constant, a `case` label and
+  the argument of a directive.
+- An enum that has a field meets a trait that requires it (§4.10), where the field is visible,
+  as a record does.
+- A member is still its place and nothing else. `Integer(m)`, `Status(n)`, `<`, `=`, `for`,
+  `inc`, `dec`, `BitSet`, hashing and `case` go by place, and a member takes a byte. Each field
+  is a table in the read-only data of the executable, indexed by place.
+
+The values of the members:
+
+- A member gives each field without a default a value, once (`E0512`) and by name (`E0513`),
+  also when there is only one field. `var` on a value is `E0522`, and a name that is no field
+  `E0320`.
+- A value, and a default, is known when the program is compiled (`E0817`). It is a literal, a
+  member of an enum, a constant with such a value, a field of a member of another enum, or
+  arithmetic, comparisons and conversions (§9.1) on those: `2.0 * Pi`, `Int32(5)`,
+  `Byte(100 + 100)`. They give what they give when the program runs. A call and text with
+  placeholders aren't known then.
+- A value of the wrong type, or that doesn't fit its type in the field or on the way there
+  (`Byte(300)`, `Int32(2000000000) * 4`), is `E0300`.
+- It can name a member of its own enum, but can't read the fields of its own enum (`E0825`).
+
+An enum written with `enum` has at least one field (`E0822`), as one without is written
+`(A, B)`, and at least one member (`E0823`).
 
 ### 4.4 Records
+
+A record is a value with named fields. It is made with a value for each field that has no
+default, and copied when it is assigned or passed.
 
 ```pascal
 type
     Point = record
         x: Real
         y: Real
-        label: String := ""      { field default }
+        label: String := ""
+
+var p := Point(x: 1.0, y: 2.0)
+let q := p
+p.x := 5.0                       { q.x is still 1.0 }
 ```
 
-- **Value type.** Assignment copies.
-- Construction names every field without a default: `Point(x: 1.0, y: 2.0)`.
-  A record with one field names it too, `Circle(r: 1.5)` (`E0512` otherwise, with a fix);
-  only a wrapper (below) is built from its value alone: `Some(5)`.
-- A record without fields is a value, written by its name alone: `None`. `None()` is
-  `E0309`, with a fix. A routine without parameters keeps its parentheses (`deque()`).
-- Records are stored like strings (§11), so C can't use them. Records declared in an
-  `external` block are C structs instead (§10.5).
-- Routines aren't declared in a record: behavior is provided by free functions (§6.6). A
-  field can hold a function value (§4.11).
-- A **wrapper** is declared with `wrapper` instead of `record` and has exactly one field
-  (`E0811` otherwise). It is a record in every way (field access, `=`, layout), except
-  that it is built from its value, `Name("x")`, and that a `case` arm (§7.6) or an `is` (§9.1) that names it as a union
-  variant names its field's value, not the record: for `Name = wrapper text: String` in
-  `Token = Name | Count`, `Name(s):` makes `s` the `String`. That the binding unwraps is
-  written in the type's declaration; adding a field to a record variant changes no
-  binding. A variant that only carries one value is a wrapper; one with fields that mean
-  something on their own (`Circle` with `r`) stays a record.
+A record has no routines inside it. What it can do is written as routines that take it, which
+are called with the dot (§6.6):
 
-**Field visibility.** Fields are private to the declaring unit unless marked `export`:
+```pascal
+function length(this: Point): Real
+    return sqrt(this.x * this.x + this.y * this.y)
+
+writeln(p.length())
+```
+
+**Wrappers.** A `wrapper` is a record with exactly one field, made from its value alone:
+
+```pascal
+type
+    Name = wrapper
+        text: String
+    Count = wrapper
+        number: Integer
+    Token = Name | Count
+
+let t: Token := Name("x")
+case t of
+    Name(s): writeln(s)              { s is the String }
+    Count(n): writeln(n)
+```
+
+It is for a variant of a union (§4.7) that only carries a value: a `case` arm (§7.6) or an `is`
+(§9.1) that names it gives the value, not the record. A variant with fields that mean something
+on their own, as a `Circle` with its `r`, stays a record.
+
+**Who can see a field.** A field is private to its unit, unless it is marked `export`:
 
 ```pascal
 type
     export SortedList = record
-        export count: Integer        { readable and writable from other units }
-        items: List[Integer]         { only this unit's functions can touch it }
+        export count: Integer        { other units can read and write it }
+        items: List[Integer]         { only the routines of this unit can }
 ```
 
-- Outside the unit, private fields can't be read, written, or named.
-- Another unit can construct the record if every private field has a default, and the call
-  leaves those to it: `Drawing(title: "x")` for a `Drawing` with a private
-  `unknown: List[Byte] := []`. Naming a private field there is `E0321`, as reading it is.
-- A private field without a default keeps the making of the record to its unit (`E0330`
-  elsewhere): other units go through a function that it exports, such as `sortedList()`, so
-  that it can protect what must hold. So leave the default out where that is meant, as
-  `items` does above.
-- `=` still compares all fields, private ones included.
+Here `items` has no default, so only this unit can make a `SortedList`. Other units go through
+a function that it exports, such as `sortedList()`, and what must hold for the list can't be
+broken from outside.
 
-**Resource records.** A record whose unit declares `procedure destroy(var r: R)` for it is a
-*resource record*. It exists only behind `ref` (§11.1).
+**Operators on records.** Some operators work on a record through a routine with a fixed name
+in the unit of the record:
 
-**Operator routines.** Some operators work on a record through a routine of a fixed name
-in the record's unit. Nothing else can give an operator a meaning:
+```pascal
+function plus(a, b: Money): Money
+    return Money(cents: a.cents + b.cents)
 
-| Operator | Stands for |
-|---|---|
-| `a = b`, `a <> b` | `equals(a, b)`, or `compare(a, b) = Order.Equal` |
-| `a < b`, `a <= b`, `a > b`, `a >= b` | `compare(a, b)` against `Order.Equal` |
-| `a + b`, `a - b`, `a * b`, `a / b` | `plus(a, b)`, `minus(a, b)`, `times(a, b)`, `divide(a, b)` |
-| `-a` | `negate(a)` |
-| `x in c` | `contains(c, x)` |
-| `c[k]`, `c[i, j]` | `elementAt(c, k)`, `elementAt(c, i, j)` |
-| `c[k] := v` | `setElementAt(var c, k, v)` |
-| a `Map` key's or `Set` element's hash | `hash(var h, x)` |
+let total := price + shipping            { plus(price, shipping) }
+```
 
-No keyword marks them, as none marks `destroy`, `toString` or `iter` (the word `operator`
-that once did is `E0051`). A routine is an operator routine when it has one of these
-names, is declared in the unit (or program) that declares a record, and takes one of that
-unit's records, or a `ref` to one, where the operator takes its record:
+| Operator | Stands for | Declared as |
+|---|---|---|
+| `a = b`, `a <> b` | `equals(a, b)`, or else `compare(a, b) = Order.Equal` | `function equals(a, b: R): Boolean` |
+| `a < b`, `a <= b`, `a > b`, `a >= b` | `compare(a, b)` against `Order.Equal` | `function compare(a, b: R): Order` |
+| `a + b`, `a - b`, `a * b`, `a / b` | `plus(a, b)`, `minus(a, b)`, `times(a, b)`, `divide(a, b)` | `function plus(a: A, b: B): C`, with `A` or `B` an `R` |
+| `-a` | `negate(a)` | `function negate(a: R): T` |
+| `x in c` | `c.contains(x)` | `function contains(this: R, x: T): Boolean` |
+| `c[k]`, `c[i, j]` | `c.elementAt(k)`, `c.elementAt(i, j)` | `function elementAt(this: R, k: K): T`, with one key or more |
+| `c[k] := v` | `c.setElementAt(k, v)` | `procedure setElementAt(var this: R, k: K, value: T)`, with one key or more |
+| the hash of a `Map` key or a `Set` element | `hash(var h, x)` | `procedure hash(var h: Hasher, x: R)` |
 
-- `equals`, `compare`, `plus`, `minus`, `times` and `divide` as their first or second
-  parameter;
-- `hash` as its second parameter, or as its first when that isn't a `Hasher`;
-- `negate`, `contains`, `elementAt` and `setElementAt` as their first parameter.
-
-An operator routine has its operator's shape, `R` being a record of its unit itself,
-not a `ref`:
-
-| Routine | Shape |
-|---|---|
-| `equals` | `function equals(a, b: R): Boolean` |
-| `compare` | `function compare(a, b: R): Order` |
-| `hash` | `procedure hash(var h: Hasher, x: R)` |
-| `plus`, `minus`, `times`, `divide` | `function plus(a: A, b: B): C`, with `A` or `B` an `R` |
-| `negate` | `function negate(a: R): T` |
-| `contains` | `function contains(c: R, x: T): Boolean` |
-| `elementAt` | `function elementAt(c: R, k: K): T`, with one key or more |
-| `setElementAt` | `procedure setElementAt(var c: R, k: K, value: T)`, with one key or more |
-
-No other parameter is `var` and none has a default. A routine of another shape is an
-error at its declaration that gives the shape (`E0730`): in a unit declaring `Graph`,
-`compare(g: Graph, a, b: Node): Order` takes a `Graph` first, where `compare` takes
-its record, so it is `Graph`'s `<` with three parameters; it needs another name, such
-as `compareNodes`. So is `divide(g: ref Em, ...)` in the unit of `Em`. A routine that
-takes the unit's records only elsewhere is ordinary: `contains(xs: List[Node], n:
-Node)`, or `hash(var h: Hasher, n: Integer)` in System, whose record `Hasher` comes
-first. Outside a record's unit the names are free: another unit's `equals(a, b: Path)`
-is an ordinary function, and `=` on a `Path` doesn't call it.
+Nothing else can give an operator a meaning, so a reader who sees `a + b` on a record knows
+which name to look for. With `equals`, `compare` and `hash` a record gets its own equality,
+order and hash, such as a version with a note that doesn't count:
 
 ```pascal
 function equals(a, b: Version): Boolean
-function compare(a, b: Version): Order       { Order = (Less, Equal, Greater) }
-procedure hash(var h: Hasher, v: Version)     { combine(var h, v.major) ... }
-function plus(a, b: Money): Money
-function times(a: Money, n: Integer): Money
-function elementAt(g: Grid, x, y: Integer): Integer
-procedure setElementAt(var g: Grid, x, y: Integer, value: Integer)
+    return a.major = b.major and a.minor = b.minor
+
+procedure hash(var h: Hasher, v: Version)
+    h.combine(v.major)
+    h.combine(v.minor)
 ```
 
-- `equals`, `compare` and `hash` give a record its own equality, order and hash: for a
-  queue in a circular buffer, or a version with a note that doesn't count. `=` and `<>`
-  use `equals` also where the record is a field, a list element, a variant or a map key:
-  `=` on a record holding a `Version` uses it for that field. A record has one of each
-  (`E0731` for a second).
-- `compare` makes the record `Ordered`, so `sort` and `SortedMap` use it. Without an
-  `equals`, `compare` is its `=` too; with one, they must agree.
-- A record with its own `=` is `Hashable` only with its own `hash` too, which feeds what
-  makes values equal to System's `combine(var h, x)`, for any `Hashable` `x`. Equal
-  values must hash alike.
-- A generic record's `equals`, `compare` and `hash` take the record's type parameters,
-  in order, with any bounds they need: `function equals[T: Equatable](a, b: Ring[T]):
-  Boolean`. `Ring[F]` is `Equatable` only if `F` satisfies them.
-- The others are routines that an operator calls, and that can be called by name too.
-  An operator chooses among the overloads of the name in the operands' units, which the
-  operands bring, visible or not (§4.10), as for a call: `2 * m` and `m * 2` need a
-  `times` each. An arithmetic operator on a record means only its routine: `-` is
-  `minus` and nothing else.
-- In a generic routine, the operators on a value of a type parameter use the operator
-  routines that its bounds require (§8.2).
-- `c[k]` is one element, read or written: when a record has an `elementAt` and a
-  `setElementAt` for the same keys, the one gives the type the other takes (`E0732`
-  otherwise). Without a `setElementAt`, `c[k]` can't be assigned. Unlike a `Map`'s
-  `m[k]`, it isn't a `var` argument.
+**Details**
+
+Making a record:
+
+- Every field is given by its name, also if there is only one: `Circle(r: 1.5)` (`E0512`
+  otherwise, with a fix). Only a wrapper is made from its value alone.
+- A record without fields is a value, written by its name: `None`. `None()` is `E0309`, with a
+  fix. A routine without parameters keeps its parentheses: `deque()`.
+- A `wrapper` with no field or more than one is `E0811`. Apart from how it is made and what a
+  pattern gives, it is a record in every way.
+- A field can hold a function (§4.11).
+
+Private fields:
+
+- Another unit can't read, write or name them (`E0321`).
+- It can make the record if every private field has a default, and then leaves those out:
+  `Drawing(title: "x")` for a `Drawing` with a private `unknown: List[Byte] := []`. If one has
+  no default, making the record is `E0330` there.
+- `=` still compares all fields, the private ones too.
+
+Other kinds of records:
+
+- A record whose unit declares `procedure destroy(var this: R)` for it is a *resource record*. It
+  exists only behind a `ref` (§11.1).
+- Records are stored as strings are (§11), so C can't use them. Those declared in an `external`
+  block are C structs (§10.5).
+
+Which routines are operator routines:
+
+- A routine is one when it has one of these names, is declared in the unit (or program) that
+  declares a record, and takes one of the records of that unit, or a `ref` to one, where the
+  operator takes its record:
+  - `equals`, `compare`, `plus`, `minus`, `times` and `divide` as their first or second
+    parameter;
+  - `hash` as its second parameter, or as its first when that isn't a `Hasher`;
+  - `negate`, `contains`, `elementAt` and `setElementAt` as their first parameter.
+- It must then be declared as in the table, `R` being the record itself and not a `ref`. No
+  other parameter is `var`, and none has a default. Another form is an error at the
+  declaration, which says what the form is (`E0730`): `compare(g: Graph, a, b: Node): Order` in
+  the unit of `Graph` would be the `<` of `Graph` with three parameters, so it needs another
+  name, such as `compareNodes`.
+- A routine that has the record elsewhere is an ordinary one:
+  `contains(this: List[Node], n: Node)`, or `hash(var h: Hasher, n: Integer)` in `System`,
+  where the record `Hasher` comes first.
+- Outside the unit of the record the names are free: `equals(a, b: Path)` in another unit is an
+  ordinary function, and `=` on a `Path` doesn't call it.
+- No keyword marks them, as none marks `destroy`, `toString` or `iter`. (The word `operator`,
+  which once did, is `E0051`.)
+
+Equality, order and hash:
+
+- `=` and `<>` use `equals` also where the record is a field, an element of a list, a variant
+  or the key of a map.
+- A record has one `equals`, one `compare` and one `hash` (`E0731`).
+- `compare` gives a member of `Order = (Less, Equal, Greater)`. It makes the record `Ordered`,
+  so that `sort` and `SortedMap` use it. Without an `equals` it is `=` too, and with one the
+  two must agree.
+- A record with its own `=` is `Hashable` only with its own `hash`, which gives what makes
+  values equal to `h.combine(x)`, for any `Hashable` `x`. Equal values must have the same hash.
+- Those of a generic record take its type parameters, in order, with the bounds they need:
+  `function equals[T: Equatable](a, b: Ring[T]): Boolean`. `Ring[F]` is then `Equatable` only
+  if `F` meets them.
+
+The other operators:
+
+- The operator chooses among the overloads of the name in the units of the operands, whether
+  they are visible or not (§4.10), as a call does: `2 * m` and `m * 2` need a `times` each. The
+  routines can be called by their names too.
+- An arithmetic operator on a record means only its own routine: `a - b` isn't `a + (-b)`.
+- `c[k]` is one element, to read and to write: if there are an `elementAt` and a `setElementAt`
+  for the same keys, what the one gives is what the other takes (`E0732`). Without a
+  `setElementAt`, `c[k]` can't be assigned. Unlike `m[k]` of a `Map`, it can't be a `var`
+  argument.
+- In a generic routine, the operators on a value of a type parameter use the operator routines
+  that its bounds require (§8.2).
 
 ### 4.5 Arrays, lists, maps, sets
 
-| Type | Semantics |
+| Type | Holds | A literal |
+|---|---|---|
+| `List[T]` | elements in order, as many as there are | `[1, 2, 3]`, `[]` |
+| `Map[K, V]` | a value for each key, in the order in which the keys came | `["a": 1]`, `[:]` |
+| `Set[T]` | each element once | `["a", "b"]`, `[]` |
+| `BitSet[T]` | each element once, of a small ordinal type, in a few bits | `[1..9, 32]`, `[Red, Blue]` |
+| `Array[T, N]` | exactly `N` elements, `N` being a constant | `[1, 2, 3]`, or `filled(0)` for equal ones |
+
+They are values like any other: a copy has nothing to do with the original (§4.6).
+
+```pascal
+var xs := [5, 3, 8]
+xs.add(1)
+xs.sort()
+xs[0] := 9
+writeln("{xs} {xs.length()}")              { [9, 3, 5, 8] 4 }
+
+var ages := ["ann": 34, "bob": 27]
+ages["cas"] := 51
+for name, age in ages do
+    writeln("{name} is {age}")
+if "bob" in ages then
+    ages.remove("bob")
+```
+
+What does the same has the same name on each of them, and on the collections of `Collections`
+(§14):
+
+| Call | Gives or does | On |
+|---|---|---|
+| `c.length()` | how many there are | all |
+| `c.add(x)` | adds an element | `List`, `Set`, `BitSet` |
+| `c.remove(x)` | removes an element (`List`: the one at a position; `Map`: the key) | all but `Array` |
+| `c.first()`, `c.last()` | an `Option[T]` | `List`, `Array` |
+| `m.get(k)`, `m.getOr(k, default)` | the value of a key as an `Option[V]`, or `default` without one | `Map` |
+| `keys(m)`, `values(m)` | a `List` | `Map` |
+| `s.toList()` | a `List` of the elements | `Set`, `BitSet` |
+
+**Lists.**
+
+| Call | Does |
 |---|---|
-| `Array[T, N]` | fixed length `N` (compile-time constant), a value, C-compatible inside C records (§10.5); `filled(x)` makes one |
-| `List[T]` | growable, 0-based |
-| `Map[K, V]` | hash map in insertion order; `K` must satisfy `Hashable` |
-| `Set[T]` | hash set; `T` must satisfy `Hashable` |
-| `BitSet[T]` | `T` must be an ordinal type with at most 256 values (`E0701`); stored as a bitset |
+| `xs.add(x)` | puts `x` at the end |
+| `xs.append(ys)` | puts the elements of `ys` at the end |
+| `xs.insert(i, x)` | puts `x` at position `i`, and moves those from there up |
+| `xs.remove(i)`, `xs.removeLast()` | takes the element at `i`, or the last one, out |
+| `xs.sort()` | sorts from low to high |
+| `xs.sort(key: p => p.name)` | sorts by what the function gives for each element |
+| `xs.sort(less: (a, b) => a.size > b.size)` | sorts by a function that says whether `a` goes before `b` |
+| `concat(xs, ys)` | gives a new list with the elements of both |
 
-All indexing is 0-based and bounds-checked, in release builds too (panic `P0001`).
+**Maps.** `m[k]` is the value of a key that is there, `m[k] := v` adds or replaces one. To
+count, and to group by a key:
 
-Collections that do the same thing call it the same: `first(xs)` and `last(xs)` (an
-`Option[T]`) on a `List` and an `Array` as on a `Deque`, `keys(m)` and `values(m)` (a
-`List`) on a `Map` as on a `SortedMap`, `toList(s)` on a `Set` and a `BitSet` as on a
-`SortedSet`. The traits in `Collections` (§14) say what each kind has. `elementAt(xs, i)`
-and `contains(s, x)` are `xs[i]` and `x in s` for code generic over a collection, where
-the operators aren't known.
+```pascal
+for word in words do
+    counts[word] := counts.getOr(word, 0) + 1
+for p in people do
+    byCity.putIfAbsent(p.city, [])
+    byCity[p.city].add(p.name)
+```
+
+`putIfAbsent` adds an entry only if the key isn't there.
+
+**Sets.** Both kinds have Pascal's operators:
+
+| Written | Is |
+|---|---|
+| `x in s` | whether `x` is an element |
+| `a + b`, `a - b`, `a * b` | union, what is in `a` and not in `b`, intersection |
+| `a <= b`, `a >= b` | whether `a` is a subset of `b`, or a superset |
+| `a = b`, `a <> b` | whether they have the same elements |
+
+A `BitSet` literal can have ranges, as in Pascal. One with a range is a `BitSet` also where
+nothing is expected:
+
+```pascal
+let vowels: Set[Char] := ['a', 'e', 'i', 'o', 'u']
+let warm: BitSet[Color] := [Red, Green..Blue]
+if b in [1..9, 32] then                      { b: Byte }
+    writeln("a space or a low control character")
+```
+
+**Details**
+
+Indexes:
+
+- They start at 0 and are checked in every build (`P0001`). `insert` takes one from 0 up to and
+  including `xs.length()`.
+- For code that is generic over a collection, where the operators aren't known, `xs[i]` is
+  `xs.elementAt(i)` and `x in s` is `s.contains(x)`. The traits in `Collections` (§14) say what
+  each kind of collection has.
+- An `Array` has the layout of a C array inside a C record (§10.5).
+
+Lists:
+
+- `add` takes amortized O(1) (§4.6). `append` copies each element of `ys` once, where
+  `xs := concat(xs, ys)` copies all of `xs` each time too.
+- The sorts are stable merge sorts, O(n log n). `sort()` and the result of `key` need an
+  `Ordered` type (§4.10). `key` is called once for each element.
+
+Maps:
+
+- A key is `Hashable` (§4.10).
+- `m[k]` for a key that isn't there panics (`P0008`). As a `var` argument, `inc(var m[k])`, it
+  does so too.
+- `remove` of a key that isn't there does nothing.
+- A loop gives the keys, `for k in m`, or the entries, `for k, v in m`, in the order in which
+  the keys came. Replacing a value keeps the place of the key, removing and adding it again
+  moves it to the end.
+- `keys(m)` and `values(m)` are in that order too. They are the own lists of the map, without a
+  copy, unless an entry that was removed is still in them; then they take O(n).
+- `=` compares the contents, whatever their order. A map whose values are `Hashable` is
+  `Hashable` too, and equal maps have the same hash.
+- What works on one key takes O(1) on average. A statement that reads the entry it writes,
+  `m[k] := m.getOr(k, 0) + 1` or `m[k] := m[k] + n`, searches the map once.
+
+Sets:
+
+- The elements of a `Set` are `Hashable`. Those of a `BitSet` are `Boolean`, `Byte`, `Int8` or
+  an enum with at most 256 members (`E0701`); for a `Char` or an `Integer` there is `Set`.
+- Adding what is there, and removing what isn't, does nothing.
+- The two sides of an operator have one set type. `<`, `>`, `/`, `div` and `mod` on sets are
+  `E0305`, and so is a range `a..b` in a literal that isn't a `BitSet`. `[5..3]` is empty.
+- In the literal of a `BitSet` of an enum, the members are written bare (§4.3). They are looked
+  up in the enum first, as labels are (§7.6).
+- A loop over a `Set` goes in no order that is promised (it is that of adding, for now), one
+  over a `BitSet` in the order of the places, `Integer(x)`.
+- What works on one element takes O(1) on average, the operators and `toList` O(n).
+
+How they are made:
+
+- A `Map` is a record in `System` with lists of its keys, values and hashes, in order, and a
+  table of slots that points into them. A removed entry stays as a mark, and the table is built
+  again without those when it is three quarters full.
+- A `Set` is a record with a `Map` from its elements to `true`, a `BitSet` one with 256 bits,
+  one for each possible element: element `x` is bit `Integer(x)`, less that of the first value
+  of the type.
+- The compiler provides the literals, `m[k]`, `in`, the set operators, the hash and the place
+  of an element in the bits. Everything else is Pasthon in `System`.
+- `Map(...)`, `Set(...)` and `BitSet(...)` can't be written outside `System` (`E0308`).
 
 #### 4.5.1 Strings are iterated, not indexed
-Indexing syntax promises O(1) access, which UTF-8 text can't provide, so `s[i]` doesn't
-exist on `String` (`E0310`, with a fix suggesting `for c in s`, `toBytes` or `slice`).
 
-- `for c in s do` / `toChars(s)` iterate over `Char`s (§4.14).
-- `charCount(s)` is the number of `Char`s, computed once when the string is created (O(1)).
-  `byteLength(s)` is the UTF-8 size. There is no `length(s)` for strings: `length`
-  counts the elements of a collection, and a string has two sizes to choose from.
-- `toBytes(s)` returns a copy of the UTF-8 bytes as a `List[Byte]`, with real O(1) indexing
-  for parsers.
-- **Positions are byte offsets.** `find(s, sub, start := 0): Option[Integer]` returns one, and
-  `slice(s, from, to)` takes them. An offset that isn't on a `Char` boundary panics (`P0006`).
+A `String` has no `s[i]`. Its characters take one to four bytes each in UTF-8, so an index
+couldn't go to one at once, as `xs[i]` does in a list.
+
+```pascal
+for c in "héllo" do                          { c is a Char }
+    writeln(c)
+let s := "name=value"
+if s.find(part: "=") is Some(at) then
+    writeln("{s.slice(0, at)} is {s.slice(at + 1, s.byteLength())}")
+```
+
+| Call | Gives |
+|---|---|
+| `s.charCount()` | how many `Char`s there are |
+| `s.byteLength()` | how many bytes there are |
+| `s.slice(start, stop)` | the text from one byte offset up to, not including, another |
+| `s.find(part: "=")` | the byte offset where `part` starts, as an `Option[Integer]` |
+| `s.toChars()` | the `Char`s, as an iterator (§4.14) |
+| `s.toBytes()` | a copy of the bytes, a `List[Byte]`, which a parser can index |
+
+**Details**
+
+- `s[i]` is `E0310`, with a fix.
+- Positions in a text are byte offsets everywhere. One that isn't at the start of a `Char`
+  panics (`P0006`).
+- There is no `s.length()`: `length` counts the elements of a collection, and a string has two
+  sizes to choose from. Both take O(1): they are counted when the string is made.
 
 ### 4.6 Value semantics everywhere (except `ref`)
-`String`, records, unions, `List`, `Map`, `Set` and `BitSet` behave as **values**: assignment and parameter
-passing produce logically independent copies. They are implemented as refcounted buffers
-with **copy-on-write**, so copies are O(1) until mutated.
 
-A `List` is one block holding its length, its capacity and its elements; the compiler
-provides only that block, indexing, `length` and an internal `resize`; an `Array` is the
-same block. `add`, `append`,
-`insert`, `remove`, `removeLast`, `concat`, `sort` and `in` are ordinary Pasthon routines in
-System, built on those; the compiler writes `add` and `append` in place where they are
-called, so adding to a list that is its variable's own and has room is a store, not a
-call. Growing at least doubles the capacity, so `add` is amortized O(1). (Growing by
-half instead measured the same, in time and in memory: on Linux, `realloc` grows a large
-block in place.)
+Everything is a value: strings, records, unions, lists, maps and sets too. To assign one or to
+pass it gives a copy that has nothing more to do with the original.
 
-- `append(var xs, ys)` adds the elements of `ys` after those of `xs`, in place, copying
-  each once: building a list from parts, where `xs := concat(xs, ys)` copies `xs` each
-  time.
+```pascal
+var a := [1, 2]
+var b := a
+b.add(3)
+writeln("{a} {b}")                          { [1, 2] [1, 2, 3] }
+```
 
-- `insert(var xs, index, x)` puts `x` at `index` (`0 <= index <= length(xs)`, else `P0001`),
-  moving the elements from there up.
-- `sort(var xs)` sorts a list of an `Ordered` type ascending; `sort(var xs, less: f)` sorts
-  by a function `f(a, b): Boolean` that says whether `a` goes before `b`;
-  `sort(var xs, key: f)` sorts by an `Ordered` key `f(x)`, computed once per element. All
-  are stable merge sorts, O(n log n).
+Only a `ref` (§4.9) lets two names stand for the same thing.
 
-A `String` is one block holding its length in bytes and in characters, its UTF-8 bytes
-and a NUL. Text built by appending, `s := "{s}{x}"` or `s := "{s}, "`, where `s` is a
-variable or `var` parameter that no other part of the text names, is appended in place
-when `s` holds the only reference to its text: building a text this way costs amortized
-O(1) per byte, as `add` does on a list. When the block is full it grows to at least
-twice its size, so most appends only write the new bytes. A string whose block is at most
-256 bytes is copied into a new one, and so is one that another variable, a list or a
-`toCString` (§10.2) still holds, which keeps its text. Any other form builds a new string,
-copying all of its parts: `s := "{x}{s}"`, `s := "{s}{s}"`, `t := "{s}x"`, and appending
-to a field or an element, `r.text := "{r.text}x"`.
+A copy costs nothing at first: both share one block of memory, and it is copied when one of the
+two changes and the other still needs it (*copy-on-write*). So values can be passed and kept
+freely, and what is changed in place, as by `b.add(4)`, is copied at most once.
 
-A `Map` is a record in System holding lists of keys, values and hashes, in insertion
-order, plus an open-addressing slot table that points into them. The compiler provides
-only the `[k: v]` and `[:]` literals, `m[k]`, `k in m`, and an internal `hash`; everything
-else is Pasthon in System. `Map(...)` can't be written outside System (`E0308`).
+**Details**
 
-- `m[k]` reads a value and panics `P0008` if the key is missing; `m[k] := v` inserts or
-  overwrites; `m[k]` is also a `var` argument (`inc(var m[k])`), which panics `P0008`
-  for a missing key.
-- `k in m`, `length(m)`, `remove(var m, k)` (no-op for a missing key), `get(m, k): Option[V]`,
-  `getOr(m, k, default)`, and `putIfAbsent(var m, k, x)`, which adds an entry only if the key
-  isn't there. All are O(1) on average. To group things by a key:
-  ```pascal
-  for p in people do
-      putIfAbsent(var byCity, p.city, [])
-      add(var byCity[p.city], p.name)
-  ```
-- A statement that reads the entry it writes, `m[k] := getOr(m, k, 0) + 1` or `m[k] := m[k] + n`,
-  searches the map once.
-- `keys(m)` and `values(m)` are `List`s in insertion order. They are the map's own lists,
-  without a copy, unless a removed entry is still in them; then they are O(n).
-- Iterating gives keys (`for k in m`) or entries (`for k, v in m`) in insertion order;
-  overwriting keeps a key's place, removing and re-adding moves it to the end.
-- `=` compares contents regardless of order: System gives `Map` its own `equals` and `hash`
-  (§4.4), so a map with `Hashable` values is `Hashable`, and equal maps hash the same.
-- `remove` leaves a tombstone; the table is rebuilt (and compacted) when it is 3/4 full.
+Lists:
 
-A `Set` is a record in System holding a `Map` from its elements to `true`; everything but
-the literals, `x in s` and the operators is Pasthon in System.
+- A `List` is one block with its length, its capacity and its elements, and so is an `Array`.
+- A block that is full grows to at least twice its size, so `add` takes amortized O(1). Where a
+  list belongs to its variable alone and has room, `add` is a store and not a call: the
+  compiler writes `add` and `append` in place. (To grow by half instead measured the same, in
+  time and in memory: on Linux, `realloc` grows a large block in place.)
+- The compiler provides the block, the indexing, `length` and the growing. The other routines
+  are Pasthon in `System`.
 
-- A literal lists elements: `[]`, `["a", "b"]`. A range `a..b` is `E0305` in it.
-- `a + b` (union), `a - b` (in `a`, not in `b`), `a * b` (intersection), `a <= b` (`a` is a
-  subset of `b`), `a >= b` (superset), `=`, `<>` (regardless of order); both sides of one
-  set type. `<`, `>`, `/`, `div` and `mod` on sets are `E0305`.
-- `add(var s, x)` (no-op if present), `remove(var s, x)` (no-op if absent), `length(s)`,
-  `x in s`. All are O(1) on average; the operators are O(n). `toList(s)` gives the
-  elements in iteration order.
-- The order of iteration is unspecified (insertion order, for now). `Set(...)` can't be
-  written outside System (`E0308`).
+Strings:
 
-A `BitSet` is the Pascal set: a record in System holding 256 bits, one per possible
-element: Boolean, Byte, Int8 or an enum with at most 256 members (`BitSet[Char]` and
-`BitSet[Integer]` are `E0701`; use a `Set`). Element `x` is bit `Integer(x)` minus that of
-the type's first value. The compiler provides the literals, `x in s`, the operators and
-the element-to-bit mapping; the rest is Pasthon in System.
-
-- A literal lists elements and ranges, as in Pascal: `[]`, `[1..9, 32]`; `[5..3]` is
-  empty. Where a `BitSet[Color]` is expected, the members of `Color` are written bare,
-  `[Red, Green..Blue]` (§4.3), and looked up in `Color` first, as labels are (§7.6). A
-  literal with a range is a `BitSet` even with nothing expected: `b in [1..9, 32]` is `BitSet[Byte]` for
-  a `b: Byte`; elsewhere, `a..b` is `E0305`.
-- The operators, `add`, `remove`, `length`, `toList` and `in` are those of `Set`.
-- Iterating gives the elements in order of their place (`Integer(x)`). `BitSet(...)` can't be written outside
-  System (`E0308`).
-
-The only aliasing in the language comes from `ref T` (§4.9).
+- A `String` is one block with its length in bytes and in characters, its UTF-8 bytes and a
+  NUL.
+- Text that is built by adding to its end, `s := "{s}{x}"` or `s := "{s}, "`, is changed in
+  place, which takes amortized O(1) for a byte, as `add` on a list does. That needs a variable
+  or `var` parameter `s` that no other part of the text names, and that holds the only
+  reference to its text. A full block grows to at least twice its size.
+- A string whose block is at most 256 bytes is copied, and so is one that another variable, a
+  list or a `toCString` (§10.2) still holds, which keeps its text.
+- Any other form makes a new string of all its parts: `s := "{x}{s}"`, `s := "{s}{s}"`,
+  `t := "{s}x"`, and adding to a field or an element, `r.text := "{r.text}x"`.
 
 ### 4.7 Unions (tagged)
+
+A union holds a value of one of several types, its variants, and knows which.
 
 ```pascal
 type
@@ -1198,29 +1383,21 @@ type
         w: Real
         h: Real
     Shape = Circle | Rect
+
+function area(this: Shape): Real
+    return case this of
+        Circle(c): Pi * c.r * c.r
+        Rect(r): r.w * r.h
+
+let shapes: List[Shape] := [Circle(r: 1.0), Rect(w: 1.0, h: 2.0)]
 ```
 
-- Each variant is an existing type. Variant types in one union must be distinct.
-- A long union is parenthesized, so it can go over several lines (§2: lines continue
-  only inside brackets); `(A | B)` is a union, `(A, B)` an enum. The formatter breaks
-  it before `|`, each line as full as fits:
-  ```pascal
-  export Key = (
-      Character | Control | FunctionKey | Unknown | Enter | Escape | Backspace | Tab
-      | ArrowUp | ArrowDown | ArrowLeft | ArrowRight | Home | End | Delete
-  )
-  ```
-- A value of variant type converts implicitly to the union (`var s: Shape := Circle(r: 1.0)`).
-  This is the only implicit conversion in the language.
-- The conversion reaches into list and map literals wherever a `List[Shape]` or a
-  `Map[K, Shape]` is expected, including arguments, also of an overloaded routine (§6.7):
-  `total([Circle(r: 1.0), Rect(w: 1.0, h: 2.0)])`. A number literal converts to a union
-  that has `Integer` or `Real` as a variant.
-- A variant comes out with `case ... of` (§7.6), which must be exhaustive, or with
-  `if x is V(v) then` (§9.1) for one variant.
+A `Circle` is converted to a `Shape` wherever a `Shape` is expected. This is the only
+conversion that isn't written. It comes out again with `case` (§7.6), which has to treat every
+variant, or with `is` for one of them (§9.1): `if x is Circle(c) then`.
 
-**Several values that must have one type** get the union, if they are different variants of
-it and nothing else says their type:
+**Several values that must have one type** get the union, if they are different variants of it
+and nothing else says their type:
 
 ```pascal
 let shapes := [Circle(r: 2.0), Rect(w: 1.0, h: 3.0)]                  { List[Shape] }
@@ -1241,6 +1418,28 @@ and `best := None` is `E0300`. The fix writes the union as the type of the varia
 
 **Details**
 
+Declaring a union:
+
+- Each variant is a type that is declared elsewhere, and no two are the same.
+- A long one is put in parentheses, so that it can go over several lines (§2.2). `(A | B)` is a
+  union, `(A, B)` an enum. The formatter breaks it before `|`, each line as full as fits:
+  ```pascal
+  export Key = (
+      Character | Control | FunctionKey | Unknown | Enter | Escape | Backspace | Tab
+      | ArrowUp | ArrowDown | ArrowLeft | ArrowRight | Home | End | Delete
+  )
+  ```
+
+Where a union is expected:
+
+- The conversion reaches into the literals of lists and maps where a `List[Shape]` or a
+  `Map[K, Shape]` is expected, also for an argument, and of an overloaded routine too (§6.7).
+- A number in the source is converted to a union that has `Integer` or `Real` as a variant.
+- Type arguments are never converted: `[Some(1), Some("a")]` is `E0300`.
+- Where a type is expected, that is the type, and each value must fit it.
+
+Several values without an expected type:
+
 - The unions that count are those that the unit can name: its own, and those exported by the
   units it uses. If the values are variants of more than one of them, the type has to be given
   (`E0316`): `let shapes: List[Shape] := [...]`.
@@ -1248,12 +1447,12 @@ and `best := None` is `E0300`. The fix writes the union as the type of the varia
   `[None, None]` does (`E0316`). Values of one variant that has fields keep its type:
   `[Some(1), Some(2)]` is a `List[Some[Integer]]`.
 - If one of the values has the union itself as its type, that is the type of all:
-  `[first(xs), None]`, where `first` gives an `Option`.
-- Type arguments are never converted: `[Some(1), Some("a")]` is `E0300`.
-- Where a type is expected, that is the type, and each value must fit it.
+  `[xs.first(), None]`, where `first` gives an `Option`.
 
 ### 4.8 Option and Result
-Defined in `System` as ordinary unions:
+
+An `Option[T]` is a `T` or nothing, and a `Result[T, E]` a `T` or an error. They are ordinary
+unions, declared in `System`:
 
 ```pascal
 type
@@ -1271,44 +1470,79 @@ type
     Done = record
 ```
 
-`Done` is what a `Result` holds when its routine has nothing to give but can fail:
-`function save(...): Result[Done, String]` ends with `return Ok(Done)`, and is called as a
-statement with `try save(...)` (§9.2).
+A routine that can fail gives one of them, and its caller chooses what to do:
 
-`Some`, `Ok` and `Err` are wrappers (§4.4): a `case` arm or an `is` names what they hold,
-`Some(v): use(v)`, `Err(e): writeln(e)`; they are built from it, `Some(3)`, `Err("no")`.
+```pascal
+function half(n: Integer): Result[Integer, String]
+    if n mod 2 <> 0 then return Err("{n} is odd")
+    return Ok(n div 2)
 
-`is` asks which one a value holds: `o is None`, `r is Ok(_)` (§9.1). `value(o)` gives what
-a `Some` or an `Ok` holds and panics on `None` and `Err` (`P0005`), and `getOr(o, default)`
-gives `default` then.
+case half(7) of
+    Ok(n): writeln(n)
+    Err(e): writelnError(e)
+```
+
+| Written | Is |
+|---|---|
+| `try r` | what an `Ok` or a `Some` holds; `Err` and `None` leave the function (§9.2) |
+| `r.getOr(0)` | what it holds, or else the value given |
+| `r.value()` | what it holds, or else a panic (`P0005`) |
+| `o is None`, `r is Ok(_)` | which of the two it is (§9.1) |
+| `if o is Some(v) then` | which it is, with the value as `v` |
+
+**Details**
+
+- `Some`, `Ok` and `Err` are wrappers (§4.4): they are made from what they hold, `Some(3)`,
+  `Err("no")`, and a `case` arm or an `is` gives what they hold.
+- `Done` is what the `Result` holds of a routine that can fail but has nothing to give:
+  `function save(...): Result[Done, String]` ends with `return Ok(Done)`, and is called as a
+  statement with `try` (§9.2).
 
 ### 4.9 References
+
+A `ref T` refers to a `T` that several places can share and change.
 
 ```pascal
 type
     Node = record
         value: Integer
         next: Option[ref Node]
+
+let a := new(Node(value: 1, next: None))
+let b := a
+b.value := 2
+writeln(a.value)                { 2: a and b are the same node }
 ```
 
-- `ref T` is a non-null, refcounted pointer to a heap-allocated `T`.
-- Create with `new(value)`: `let n := new(Node(value: 1, next: None))`.
-- Field access auto-dereferences: `n.value`.
-- Whole-value access uses the built-in `deref`: `deref(n)` reads (copies the pointee out),
-  `deref(n) := other` replaces the pointee. `deref` is a keyword, and the only call form
-  allowed on the left of `:=`.
-- `=` on two refs compares **identity**. Compare contents with `deref(a) = deref(b)`.
-- A `let` binding of a ref can't be rebound, but the pointee can still be mutated.
-- `Weak[T]` holds a non-owning reference: `weak(r)` creates it, `w.get(): Option[ref T]`.
-  Use it to break cycles; strong reference cycles leak. Once the last strong reference
-  goes away, `get` gives `None` (the pointee is freed even while weak references remain).
-  `=` on two weak references is true if they refer to the same pointee, or both to none.
+| Written | Is |
+|---|---|
+| `new(x)` | a reference to a new place that holds `x` |
+| `r.field` | a field of what `r` refers to |
+| `deref(r)` | a copy of all of it |
+| `deref(r) := x` | puts another value there |
+| `a = b` | whether the two refer to the same place; `deref(a) = deref(b)` compares what is there |
+
+There is no null: a place that may have no reference is an `Option[ref T]`. What nothing refers
+to any more is released at once (§11), but references that go round in a circle keep each
+other. A `Weak[T]` breaks the circle: it refers to something without keeping it.
+
+```pascal
+let w := weak(a)
+if w.get() is Some(node) then        { None once the last ref is gone }
+    writeln(node.value)
+```
+
+**Details**
+
+- A `let` with a reference can't get another one, but what it refers to can be changed.
+- `deref` is a keyword, and the only call that can stand on the left of `:=`.
+- The value that a `Weak` refers to is released with the last `ref`, also while weak references
+  remain. `=` on two of those is true if they refer to the same place, or both to none.
 
 ### 4.10 Traits
 
-Traits are **compile-time constraints only**. They have no runtime representation
-and cannot be used as the type of a value, field, or list element (error `E0420`).
-Use a union for runtime polymorphism.
+A trait says what a type must have: routines, and fields. It is what a generic routine asks of
+its type parameters (§8).
 
 ```pascal
 type
@@ -1323,65 +1557,103 @@ type
 
     Mergeable = trait
         function merged(this, other: This): This
+
+function largestArea[T: Measurable](this: List[T]): Real
+    var best := 0.0
+    for x in this do
+        best := max(best, x.area())
+    return best
 ```
 
-- `this` stands for the first parameter of the required function. `var this` means the
-  implementation takes its first parameter as `var`, or as a plain `ref` type: changing
-  through a `ref` needs no `var` (§6.6), so `read(f: ref File, ...)` meets `read(var this,
-  ...)` for `ref File`.
-- `This` is the type being checked.
-- A trait can require **fields** and **functions**. A record's or an enum's field (§4.3)
-  satisfies a required field where it is visible: exported, or inside its own unit. A
-  private field stays private through a trait as through a name.
-- **Structural satisfaction:** type `X` satisfies trait `Tr` if `X` has every required field
-  (same name and type) and, for every required function, a function with that name
-  exists, visible or brought by `X` (below), whose first parameter is `X` (or `var X`)
-  and whose remaining signature matches after substituting `This := X`. No `implements`
-  declaration exists.
-- **A type brings its own unit.** Where Pasthon looks for a routine because of a value's
-  type, and not because the code names it, it looks among the routines visible there and
-  also among those that the unit declaring the type exports. That is a function a trait
-  requires when a type is checked against the trait (`Printable`'s `toString`,
-  `Iterator`'s `next`, the members of a bound, §8.2); what the language calls for a value
-  (interpolation and so `write`, §2.8; `iter` and `entries` for `for`, §4.14); and the
-  operator routines (§4.4), which are those of the operands' units only. So a unit that
-  gets a `Path` from `Files::currentDirectory()` writes `"{p}"` without `uses Paths`. The unit is
-  the one of the type's declaration, behind a `ref` its target's: `List[Path]` brings
-  System, whose `toString` for lists then checks `Path` against `Printable`, which brings
-  Paths. A call by name doesn't change: `toString(p)` needs `toString` visible. The
-  routines found both ways are one set, ranked as a call ranks overloads (§6.7): one
-  without type parameters before a generic one. Two left that fit equally (a visible one
-  and the type's own, as two visible ones) are an error where the trait is checked
-  (`E0421` in a string, `E0700` for a bound, `E0350` for a loop), so a routine in sight
-  never silently differs from the one the type brings.
-- Combined bounds: `[T: Measurable + Named]`.
-- **Generic traits** take type parameters: `Iterator[T]`. In a bound they are applied like
-  types: `[T, I: Iterator[T]]`. A type argument used only in a bound (here `T`) is inferred
-  from the signatures of the satisfying type (here, from `next`'s return type).
+`this` is the value itself, and `This` its type. A type has a trait as soon as it has what the
+trait asks for. There is nothing to declare: with `function area(this: Circle): Real` in sight,
+`Circle` is `Measurable`.
 
-Built-in traits in `System`: `Iterator[T]` and `FallibleIterator[T, E]` (§4.14), `Sendable` (§11.2), `Equatable` (`=`), `Ordered` (`<` etc.), `Hashable`,
-`Ordinal` (integers, `Char`, `Boolean` and enums: Pascal's ordinal types; also
-`Equatable` and `Hashable`), `Printable` (`toString(this): String`).
+`System` has these:
 
-`Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable` are decided by the compiler from the
-type's structure (e.g. a record is `Equatable` if all its fields are; a record, a union
-and a `List` are `Hashable` if their fields, variants or elements are, so `Option[String]`,
-`Pair[Integer, String]` and `List[List[Char]]` can be map keys), or by a record's own
-operator routines `equals`, `compare` and `hash` (§4.4). `Printable` is
-satisfied built-in by primitives (except C types) and enums, and structurally
-(a `toString`, visible or brought by the type) by everything else.
-System declares `toString` for `List`, `Map`, `Set` and `BitSet` with Printable items, so
-they print as `[1, 2]`, `[a: 1, b: 2]` (insertion order; `[:]` when empty), `[b, a]`
-(unspecified order) and `[Red, Blue]` (in order of place); items show by their own `toString`, so strings appear without quotes. It
-declares one for `Option` and `Result` with Printable contents too: `Some(1)`, `None`,
-`Ok(12)`, `Err(no digits)`.
-A `Real` prints with the fewest significant digits that read back as the same value,
-always as a real literal would be written: `2.0`, `0.1`, `1500.0`, in full below 10^16
-and with an exponent from there or below 0.0001 (`1.0e+16`, `1.5e-07`); and `inf`, `-inf`
-or `nan`. A `Real32` prints the same way with up to 9 digits, in full below 10^7
-(`0.1`, `9999999.0`, `1.0e+07`).
+| Trait | A type has it if | Asked by |
+|---|---|---|
+| `Equatable` | it has `=` | `x in xs` |
+| `Ordered` | it has `<` | `xs.sort()`, `max(a, b)` |
+| `Hashable` | it can be a key | `Map`, `Set` |
+| `Ordinal` | it is an integer type, `Char`, `Boolean` or an enum | `inc(var x)` |
+| `Printable` | it has `toString(this): String` | `"{x}"`, `writeln(x)` |
+| `Iterator[T]`, `FallibleIterator[T, E]` | it has `next` (§4.14) | `for` |
+| `Sendable` | it can go to another thread (§11.2) | threads |
+
+A bound can ask for more than one, `[T: Measurable + Named]`. A trait can have type parameters,
+and is then written as a type is: `[T, I: Iterator[T]]`.
+
+**A trait isn't a type.** It only exists while the program is compiled, and can't be the type
+of a value, a field or an element of a list (`E0420`). For a list of different things there are
+unions (§4.7).
+
+**Details**
+
+What has a trait:
+
+- A type `X` has it if it has each field that the trait requires, with that name and type, and
+  for each routine there is one of that name whose first parameter is `X` (or `var X`) and
+  whose other parameters and result are those of the trait, with `X` for `This`.
+- For `var this` in the trait the routine takes its first parameter as `var`, or it is a `ref`,
+  which is changed without `var` (§6.6): `read(this: ref File, ...)` meets
+  `read(var this, ...)` for `ref File`.
+- The name of the first parameter doesn't count for this, only for how the routine is called
+  (§6.6).
+- A field counts where it can be seen: if it is exported, or in its own unit. That goes for the
+  fields of an enum (§4.3) too.
+- A type argument that is only used in a bound, as the `T` of `[T, I: Iterator[T]]`, follows
+  from the routines of the type: here from what its `next` gives.
+
+A type brings its own unit:
+
+- Where a routine is looked for because of the type of a value, and not because the code names
+  it, those that the unit of the type exports count as well as those in sight. That is the case
+  for:
+  - the routines that a trait requires, such as `toString` for `Printable`, `next` for
+    `Iterator`, and the members of a bound (§8.2);
+  - what the language calls for a value: interpolation, and so `write` (§2.8), and `iter` and
+    `entries` in a `for` (§4.14);
+  - the operator routines (§4.4), which are only those of the units of the operands.
+- So a unit that gets a `Path` from `Files::currentDirectory()` can write `"{p}"` without
+  `uses Paths`.
+- The unit is that of the declaration of the type, and for a `ref` that of what it refers to.
+  For a `List[Path]` it is `System`, whose `toString` for lists asks whether `Path` is
+  `Printable`, which brings `Paths`.
+- A call by name doesn't change by this: `p.toString()` needs `toString` in sight.
+- The routines found in both ways are one set, in which a choice is made as between overloads
+  (§6.7). Two that fit equally well are an error where the trait is checked: `E0421` in a
+  string, `E0700` for a bound, `E0350` for a loop. So a routine in sight never silently differs
+  from that of the type.
+
+The traits of `System`:
+
+- `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable` follow from what the type is
+  made of, or from its own operator routines `equals`, `compare` and `hash` (§4.4). A record is
+  `Equatable` if all its fields are. A record, a union and a `List` are `Hashable` if their
+  fields, variants or elements are, so that an `Option[String]`, a `Pair[Integer, String]` and
+  a `List[List[Char]]` can be keys. What is `Ordinal` is also `Equatable` and `Hashable`.
+- The primitive types (but not those of C) and enums are `Printable`, and every other type is
+  by a `toString`.
+
+How values print:
+
+| Value | Prints as |
+|---|---|
+| a list | `[1, 2]` |
+| a map | `[a: 1, b: 2]`, in its order, and `[:]` if it is empty |
+| a set | `[b, a]`, in no promised order; a `BitSet` `[Red, Blue]`, in the order of the places |
+| an `Option`, a `Result` | `Some(1)`, `None`, `Ok(12)`, `Err(no digits)` |
+| a `Real` | `2.0`, `0.1`, `1500.0`, `1.0e+16`, `1.5e-07`, `inf`, `-inf`, `nan` |
+
+- What is inside is shown by its own `toString`, so text has no quotes there.
+- A `Real` has the fewest digits that read back as the same value, written as in the source.
+  From 10^16 up and below 0.0001 it has an exponent. A `Real32` has up to 9 digits, and an
+  exponent from 10^7 up: `0.1`, `9999999.0`, `1.0e+07`.
 
 ### 4.11 Function types
+
+A value can be a function. Its type says what goes in and what comes out:
 
 ```pascal
 type
@@ -1389,39 +1661,44 @@ type
     Callback = procedure(String)
 ```
 
-A value of function type is a named top-level routine or a lambda. A generic function must
-be instantiated to be used as a value: `apply(max[Integer])`.
-
-A **lambda** writes a function value inline: its parameters, `=>`, and one expression.
+Such a value is a routine of the top level, given by its name, or a **lambda**, which is
+written where it is needed: parameters, `=>` and one expression.
 
 ```pascal
-sort(var people, key: p => p.name)
-let found := find(iter(people), p => p.name = wanted)
+people.sort(key: p => p.name)
+let found := people.iter().find(p => p.name = wanted)
 let add: function(Integer, Integer): Integer := (a, b) => a + b
 let tick: function(): Integer := () => count + 1
 ```
 
-Lambdas are restricted so that the common, safe cases work and the classic bugs can't happen:
+A lambda keeps a copy of each variable that it uses, taken when the lambda is made. So it can't
+change a variable of the routine around it, and one made in a loop keeps the value of its own
+turn.
 
-- The body is a single expression, never a block. For a procedure type, it's a call with
-  no value. A lambda that is the whole right side of `:=` / `var` / `let` or `return` may
-  have a `case` expression as its body:
+**Details**
+
+- The body is one expression and never a block. For a procedure type it is a call that gives
+  nothing. Where the lambda is the whole right side of `:=` (also of `var` and `let`) or of
+  `return`, the body can be a `case` expression:
   ```pascal
   let area: function(Shape): Real := s => case s of
-      Circle(c): pi * c.r * c.r
+      Circle(c): Pi * c.r * c.r
       Rect(r): r.w * r.h
   ```
-- Parameter types come from the expected function type, so a lambda can only appear where
-  one is expected (`E0806`), with as many parameters (`E0807`). When that type's result
-  is a type parameter still to infer, as `K` of `sort(var xs, key: f)`, the type of the
-  body gives it, with the `None` or `Err` of a `try` in it (§4.7).
+- The types of the parameters come from the function type that is expected, so a lambda can
+  only stand where one is (`E0806`), with as many parameters (`E0807`).
+- If the result of that type is a type parameter that isn't known yet, as the `K` of
+  `sort(key: f)`, it follows from the body, and from the `None` or `Err` of each `try` in it
+  (§4.7).
 - `try` in the body leaves the lambda (§9.2).
-- Captures are **by value**: the lambda keeps a copy of each variable it uses, taken when it
-  is created. There is no shared loop-variable bug, and captured variables can't be changed
-  through it (`E0341`). A lambda that captures nothing is as cheap as a named routine.
-- A lambda is `Sendable` if all its captures are.
+- The variables that it has copies of can't be changed in it (`E0341`).
+- A lambda that uses no variables costs no more than a routine with a name. One is `Sendable`
+  (§11.2) if all that it keeps is.
+- A generic routine is a value only with its type arguments: `apply(max[Integer])`.
 
 ### 4.12 Generic types
+
+A type can have parameters, types or constant numbers, which are given where it is used:
 
 ```pascal
 type
@@ -1430,12 +1707,15 @@ type
 
     Matrix[T, Rows: Integer, Cols: Integer] = record
         cells: Array[T, Rows * Cols]
+
+var names: Stack[String] := Stack(items: [])
 ```
 
-See §8 for instantiation rules.
+§8 says how generic types and routines are compiled.
 
 ### 4.13 C types (interop only)
-Available from the `C` unit:
+
+The unit `C` has the types that C has, for calling C libraries (§10):
 
 | Pasthon | C |
 |---|---|
@@ -1443,127 +1723,164 @@ Available from the `C` unit:
 | `CLong` = `Int64`, `CSize` = `UInt64` | `long`, `size_t` |
 | `CDouble` = `Real`, `CFloat` = `Real32` | `double`, `float` |
 | `CChar` = `Int8` | `char` |
-| `CString` | `const char*`, NUL-terminated |
-| `Ptr[T]` | `T*`, unmanaged, nullable |
+| `CString` | `const char*`, text that ends with a NUL |
+| `Ptr[T]` | `T*` |
 | `Pointer` | `void*` |
 
-`Ptr`/`Pointer` are unmanaged and can be dereferenced (`deref(p)`, same form as for `ref`) only inside functions marked `unsafe` (§10.4).
-`isNull(p)` tests a `Ptr[T]`, `Pointer` or `CString` for null, outside `unsafe` too (§10.2).
-`addr(var x): Ptr[T]` gives the address of a variable, or of a field of a C record in one
-(§10.5). It is allowed only inside `unsafe` functions, and only for C-compatible types
-(§10.1). The pointer is valid while the variable is in scope and not reassigned (assigning
-a C record variable may move its bytes). Of an `Array[T, N]` it gives a `Ptr[T]` to the
-first element, as C passes arrays: `pipe(addr(var p.ends))`. An `Array` variable keeps
-each element in an 8-byte word, so it may go to C this way only if `T` is 8 bytes in C
-(`Integer`, `Int64`, `UInt64`, `Real`, pointers); other arrays go to C as a field of a C
-record (`E0901`).
+| Written | Is | Only in `unsafe` (§10.4) |
+|---|---|---|
+| `isNull(p)` | whether a `Ptr[T]`, `Pointer` or `CString` is null | no |
+| `deref(p)` | what a pointer points to, to read and to write | yes |
+| `addr(var x)` | the address of a variable, a `Ptr[T]` | yes |
+| `cast[T](x)` | a pointer or an integer as another type | yes |
 
-Sized integers (`Int8` … `UInt64`) are checked like `Integer`: arithmetic that leaves the
-type's range panics (`P0002`) in debug builds and wraps in release ones. Conversions
-between integer types (`Int32(x)`) are checked the same way; `cast[T](x)` truncates without
-checking.
+**Details**
+
+Pointers:
+
+- A `Ptr` or a `Pointer` can be null, and nothing keeps what it points to.
+- `addr` takes a variable, or a field of a C record that is in a variable (§10.5), of a type
+  that C knows (§10.1). The pointer holds as long as the variable is in scope and isn't
+  assigned: assigning a variable with a C record may move its bytes.
+- Of an `Array[T, N]`, `addr` gives a `Ptr[T]` to the first element, as C passes arrays:
+  `pipe(addr(var p.ends))`. An `Array` in a variable has 8 bytes for each element, so it can go
+  to C only if `T` has 8 bytes in C: `Integer`, `Int64`, `UInt64`, `Real` and pointers. Others
+  go as a field of a C record (`E0901`).
+
+Integers of a given size:
+
+- `Int8` to `UInt64` are checked as `Integer` is: arithmetic that leaves the range of the type
+  panics (`P0002`) in a debug build and wraps in a release build. So is a conversion,
+  `Int32(x)`.
+- `cast[T](x)` cuts off what doesn't fit, without a check.
 
 ### 4.14 Iterators
+
+An iterator gives items one by one. It is a record with the state, and a routine `next` that
+gives the next item, or `None` at the end:
+
 ```pascal
 type
-    Iterator[T] = trait                       { in System }
+    Countdown = record
+        left: Integer
+
+function next(var this: Countdown): Option[Integer]
+    if this.left = 0 then return None
+    dec(var this.left)
+    return Some(this.left + 1)
+
+for n in Countdown(left: 3) do
+    writeln(n)                       { 3, 2, 1 }
+```
+
+That makes `Countdown` an `Iterator[Integer]`. The trait is in `System`, with one for items
+that can fail to be read, as those of a file or an archive:
+
+```pascal
+type
+    Iterator[T] = trait
         function next(var this): Option[T]
 
-    FallibleIterator[T, E] = trait            { in System }
+    FallibleIterator[T, E] = trait
         function next(var this): Result[Option[T], E]
 ```
 
-- An iterator is an ordinary record holding its state, plus a `next` function. Satisfaction
-  is structural, as for every trait.
-- A type is **iterable** if a function `iter(c: C): I`, visible or brought by `C`
-  (§4.10), exists where `I` satisfies `Iterator[T]`. Every iterator is iterable as itself.
-- `for x in e do <body>` means:
-  ```pascal
-  var it := iter(e)          { or a copy of e, if e is already an Iterator }
-  while true do
-      case next(var it) of
-          Some(s):
-              let x := s         { x is a fresh let binding }
-              <body>
-          None:    break
-  ```
-  Each loop is instantiated for its concrete iterator type, so `next` is a direct call.
-- An iterator whose items can fail to be read, from a file or an archive say, is a
-  `FallibleIterator`: its `next` gives `Ok(Some(x))` for an item, `Ok(None)` at the end and
-  `Err(e)` when reading fails. Everything said here of iterators holds for it, `iter`,
-  `entries` and `for k, v` included, except that the loop can fail: an `Err` ends it, and
-  the loop variable is still the item, a `T`. Such a loop is written `try for` (§7.5), or
-  is a `for` expression that gives a `Result` (§9.4). The adapters and consumers below take
-  an `Iterator` only.
-- `for _ in e do` iterates without binding.
-- `List`, `Array`, `String` (chars) and enum types (`for c in Color do`, all members in
-  order) are iterated directly by the compiler, without `iter`. `Map`, `Set` and
-  `BitSet` have an `iter` in System: a map's yields its keys, a set's its elements.
-- Two or more loop variables bind the fields of the items, which are records, in the order
-  the record declares them:
-  ```pascal
-  for key, value in stock do                { Entry[K, V] }
-  for i, line in enumerate(iter(lines)) do  { Indexed[T] }
-  for name, _, age in people do             { the second field isn't needed }
-  ```
-  There are exactly as many as the record has fields, and `_` skips one. Items that are no
-  record or have another number of fields are `E0351`, and a field that is private to
-  another unit can only be skipped (`E0321`). The items are those of `entries(x)` if an
-  `entries`, visible or brought by `x`, takes it (`Map`, `SortedMap`), else those `x`
-  gives itself.
-- **Snapshot semantics.** An iterator holds its own copy of the collection. With
-  copy-on-write (§4.6) this is O(1). Mutating the collection inside the loop copies the
-  buffer, and the loop keeps iterating the original contents. Iterators never dangle and
-  never observe concurrent modification.
-- The same holds for an iterator: `for x in it` advances a copy, and `it` is unchanged
-  after the loop. An adapter that consumes the iterator it wraps calls
-  `next(var it.source)` instead of looping over it.
-- Generic code accepts iterators, not collections: `count(iter(xs))`. The error for
-  `count(xs)` has the fix that writes `iter` (`E0700`, or `E0511` with overloads).
+**What `for` can go over:**
+
+| `e` in `for x in e do` | Gives |
+|---|---|
+| `List`, `Array`, `Set`, `BitSet` | the elements |
+| `Map` | the keys |
+| `String` | the `Char`s |
+| an enum type, `for c in Color do` | all members, in order |
+| an iterator | its items |
+| a type with a routine `iter` that gives an iterator | the items of that |
+
+Numbers have a `for` of their own, `for i := a to b do` (§7.5).
+
+**Two or more loop variables** are the fields of the items, in the order in which their record
+declares them. `_` skips one:
 
 ```pascal
-type
-    CharIterator = record
-        text: String        { refcounted copy, O(1) }
-        pos: Integer        { byte offset }
-
-function iter(s: String): CharIterator
-    return CharIterator(text: s, pos: 0)
-
-function next(var it: CharIterator): Option[Char]
-    if it.pos >= byteLength(it.text) then
-        return None
-    let c := decodeUtf8At(it.text, it.pos)
-    it.pos := it.pos + utf8Width(c)
-    return Some(c)
-
-function count[T, I: Iterator[T]](it: I): Integer
-    var n := 0
-    for _ in it do
-        inc(var n)
-    return n
+for key, value in stock do                    { Entry[K, V] }
+for i, line in lines.iter().enumerate() do    { Indexed[T] }
+for name, _, age in people do                 { the second field isn't needed }
 ```
 
-**Built-in iterables:** `List`, `Array`, `Set`, `BitSet`, `Map` (keys), `String` (Chars), enum types
-(all members in order). Integer ranges use `for i := a to b do` (§7.5), the only way to
-loop over integers.
+**With iterators, work on items is put together** before anything is done. `iter` gives the
+iterator of a collection. Some routines make another iterator of one, and some go through it to
+the end:
 
-**Adapters in `System`.** Each one is a generic iterator record plus `next`, so loops over
-them compile to direct calls with no allocation:
+```pascal
+let many := lines.iter().skip(1).take(100).any(line => line = "")
+let total := numbers.iter().sum()
+```
 
-| Adapter | Yields |
+| Gives an iterator | Of |
 |---|---|
-| `take(it, n)` / `skip(it, n)` | first `n` / all but first `n` |
-| `zip(a, b)` | `Pair[A, B]` (fields `first`, `second`) until either ends |
-| `enumerate(it)` | `Indexed[T]` (fields `index`, `value`) |
-| `toChars(s)` | `Char`s of a string |
+| `it.take(n)`, `it.skip(n)` | the first `n` items, or all but those |
+| `it.enumerate()` | an `Indexed[T]` for each, with fields `index` and `value` |
+| `zip(a, b: b)` | a `Pair[A, B]` for each two, with fields `first` and `second`, until one ends |
+| `s.toChars()` | the `Char`s of a string |
 
-**Consumers:** `collect(it): List[T]`, `count`, `sum`, `any(it, pred)`, `all(it, pred)`,
-`find(it, pred): Option[T]`.
+| Goes through it | Gives |
+|---|---|
+| `it.collect()` | a `List[T]` |
+| `it.count()`, `it.sum()` | how many there are, and their sum |
+| `it.any(f)`, `it.all(f)` | whether `f` holds for one of them, or for all |
+| `it.find(f)` | the first for which `f` holds, an `Option[T]` |
 
-There is no `map` or `filter`: a `for` expression (§9.4) is the one way to map and filter,
-`for x in xs do if x > 0 then double(x)`. A `predicate` is a named function
-or a lambda (§4.11): `any(iter(xs), x => x < 0)`.
+There is no `map` or `filter`, because a `for` expression (§9.4) does both:
+`for x in xs do if x > 0 then double(x)`.
+
+**Details**
+
+What the loop does:
+
+- `for x in e do <body>` is:
+  ```pascal
+  var it := e.iter()         { or a copy of e, if e is an iterator }
+  while true do
+      case it.next() of
+          Some(s):
+              let x := s
+              <body>
+          None: break
+  ```
+- It goes over the collection as it was at the start. Changing the collection in the body
+  copies it (§4.6), and the loop goes on over the old one.
+- It goes over a copy of an iterator too: after `for x in it`, `it` is where it was. An
+  iterator that takes its items from another one calls `this.source.next()` instead of looping
+  over it.
+- `List`, `Array`, `String` and enum types are gone over by the compiler itself, without
+  `iter`. `Map`, `Set` and `BitSet` have an `iter` in `System`. An iterator is its own `iter`.
+- The `iter` can be one in sight, or one that the type brings (§4.10).
+- Each loop is compiled for the type of its iterator, so `next` is a direct call. The iterators
+  of the table above allocate nothing.
+
+Items that can fail:
+
+- The `next` of a `FallibleIterator` gives `Ok(Some(x))` for an item, `Ok(None)` at the end and
+  `Err(e)` if reading fails.
+- The loop over one is a `try for` (§7.5), or a `for` expression that gives a `Result` (§9.4).
+  An `Err` ends it, and the loop variable is the item itself. The rest of this section holds
+  for it, but the routines in the two tables take an `Iterator` only.
+
+Loop variables:
+
+- `for _ in e do` gives the item no name.
+- There are as many as the record has fields. Items that are no record, or have another number
+  of fields, are `E0351`. A field that is private to another unit can only be skipped
+  (`E0321`).
+- With two or more, the items are those of `e.entries()` if there is an `entries` for the type,
+  in sight or brought by it, as for `Map` and `SortedMap`. Otherwise they are those that `e`
+  gives.
+
+Generic code:
+
+- It takes an iterator and not a collection: `xs.iter().count()`, for
+  `count[T, I: Iterator[T]](this: I): Integer`. The error for `xs.count()` has a fix that
+  writes the `iter` (`E0700`, or `E0511` if there are overloads).
 
 ---
 
@@ -1779,186 +2096,322 @@ What the tools do with them:
 ## 6. Functions and procedures
 
 ### 6.1 Syntax
-```pascal
-function name[TypeParams](params): ReturnType
-    requires <bool-expr>          { zero or more, first lines of body }
-    <statements>
 
-procedure name[TypeParams](params)
-    <statements>
+A `function` gives a value, a `procedure` only does something.
+
+```pascal
+function average(this: List[Real]): Real
+    requires this.length() > 0
+    return this.iter().sum() / Real(this.length())
+
+procedure greet(name: String, greeting: String := "hello")
+    writeln("{greeting}, {name}")
 ```
 
-- `function` must return a value on every path (`E0501`). `procedure` returns nothing.
-- Calling a function and ignoring its result is an error (`E0502`); assign it to `_` (§7.9).
+After the name come, in this order: type parameters in brackets (§8), the parameters in
+parentheses, and for a function `: ` and the type of its result. The body is an indented block,
+which may start with `requires` conditions (§6.5).
+
+**Details**
+
+- A function returns a value on every path (`E0501`).
+- The result of a function can't be ignored (`E0502`). `_ := f(x)` says that it isn't needed
+  (§7.9).
 
 ### 6.2 Parameters
-- `x: T`: by value. As in Pascal, it is a variable of the routine: it starts as the
-  argument, and the routine may assign it or pass it as `var`; the caller never sees the
-  change, since values are copied (§11). A routine that changes its argument needs no
-  second name:
-  ```pascal
-  function withVertex(graph: Graph, way: Way): Graph
-      replace(var graph, way)
-      return graph
-  ```
-  A lambda's parameters can't be changed (`E0340`): it has no statements. A `var` that only
-  copies a value parameter which isn't read after it gets warning `W0803` from `pst
-  check`, with a fix that drops the copy and changes the parameter itself; a cursor whose start is still read (`var i := start`) doesn't.
-- `var x: T`: by reference, mutable; the caller sees changes.
-- Default values: `sep: String := ", "`. Only trailing parameters may have defaults.
-- **Parameter groups** (Pascal style): `a, b: T` declares several parameters with one type.
-  Grouping declares them *interchangeable in role*, which affects named arguments (§6.4):
-  `function max[T: Ordered](a, b: T): T`, `procedure swap[T](var a, b: T)`.
+
+A parameter is a variable of the routine that starts as the argument. If it is declared with
+`var`, it is the variable of the caller itself.
+
+```pascal
+procedure split(seconds: Integer, var minutes, rest: Integer, size: Integer := 60)
+    minutes := seconds div size
+    rest := seconds mod size
+
+var m := 0
+var s := 0
+split(135, var m, var s)                   { m is 2, s is 15 }
+```
+
+| Declared | Is | In the caller |
+|---|---|---|
+| `x: T` | a copy, which the routine can change | nothing changes |
+| `var x: T` | the variable that was passed | it changes |
+| `x: T := v` | a copy, or `v` if no argument is given | nothing changes |
+| `a, b: T` | two parameters that play the same part | as declared |
+| `this: T`, `var this: T` | what the routine is about; it is called with the dot (§6.6) | as without the name |
+
+Since a value parameter is a copy, a routine that gives a changed copy changes its parameter
+and needs no second name:
+
+```pascal
+function withVertex(this: Graph, way: Way): Graph
+    this.ways.add(way)
+    return this
+```
+
+**Details**
+
+- Only the last parameters can have defaults.
+- Names before one type, `a, b: T`, say that they are *interchangeable*, as in
+  `function max[T: Ordered](a, b: T): T`. A call then needs no names for them (§6.4). `var`
+  goes for all of them: `procedure swap[T](var a, b: T)`.
+- The parameters of a lambda can't be changed (`E0340`).
+- A `var` that only copies a value parameter which isn't read after it gets warning `W0803`
+  from `pst check`, with a fix that removes the copy. One whose start is still read,
+  `var i := start`, doesn't.
 
 ### 6.3 Call-site `var`
-An argument passed to a `var` parameter must be marked `var` at the call site:
+
+A call shows what it may change: an argument for a `var` parameter has `var` too.
 
 ```pascal
 swap(var a, var b)
+inc(var count)
 ```
 
-The one exception is what stands before the dot: a routine declared with `var this: T` is
-called `xs.add(3)`, without a mark (§6.6). Every other argument that a call may change shows
-`var`. What follows holds for what is before such a dot as it does for a `var` argument.
+The one exception is what stands before a dot. A routine declared with `var this: T` is called
+`xs.add(3)`, and its name says that it changes something (§2.5, §6.6).
 
-- Arguments are evaluated in two rounds: first the value arguments, then the `var`
-  places, each in the order of the parameters, also when named arguments are written in
-  another order: `f(b: say(2), a: say(1))` says 1 first. So in `add(var p.items, length(p.items))` the length is read
-  before `p.items` is bound.
-- A `var` argument that is a whole variable is passed by reference. Any other place (a
-  field `p.x`, an element `xs[i]`) is copied in before the call and copied back after it.
-  Its index, and a `ref` on the way, are computed once, for both: `push(var xs[next()], x)`
-  calls `next` once, and the value goes back to the place it came from.
-  Where no program can tell the difference, the compiler *moves* the value out instead
-  of copying it, also when another `var` place of the call is in the same variable
-  (`put2(var q.a, var q.b)`): the places are separate (`E0523`), so neither sees the
-  other empty. That is unless another `var` place reads the variable beyond naming it
-  as its root (`var q.b[length(q.a)]` could read `q.a` emptied), or the place is in a
-  box (`r.items` with `r: ref T`) that the callee may reach through an argument: one
-  whose type can hold a `ref` or `Weak` to that box's type, or a function value, since
-  a lambda may have captured one. Without mutable globals, arguments are the
-  only way in. So `add(var p.items, x)` and
-  `add(var p.items, Item(at: length(p.items)))` are O(1), not a copy of the list.
-- A `var` argument can't contain a `try` (`E0524`): returning from inside the call would
-  leave the places already bound emptied. Put the value in a variable first:
-  `let k := try find(xs)` then `inc(var counts[k])`.
-- A value argument can't read a place that a later value argument changes, by passing
-  it as `var` to a call inside it (`E0525`); places compare as for `E0523`, so `p.x` and
-  `var p.y` are separate, and two places behind a `ref T` may be the same: in `put(ui, parent, label(var ui, "x"))` the
-  first round reads `ui` before `label` adds the label, so `put` would get the `ui`
-  without it. Put the inner call in a `let` before the call:
-  `let l := label(var ui, "x")` then `put(ui, parent, l)`. The reverse order,
-  `f(g(var x), x)`, reads `x` after the change and is allowed. Only arguments are
-  checked: in `x + bump(var x)` or `"{x} {bump(var x)}"` the operands are evaluated
-  left to right, so the first `x` is the old value.
-- The `var` arguments of one call must be separate places: not the same variable, field
-  or element, and not one inside the other (`E0523`): `swap(var p, var p.x)` is an error.
-  The check is at compile time, so it assumes the worst where it can't know:
-  - Any two elements of one collection may be the same: `swap(var xs[i], var xs[j])` is an
-    error. Pass the collection and the indexes instead: `swap(var xs, i, j)`.
-  - Any two refs to a `T` may point to the same `T`: `swap(var deref(a), var deref(b))`
-    and `move(var a.pos, var b.pos)` are errors when `a` and `b` are both `ref T`.
+What is passed as `var` has to be a place that can be changed: a variable, or a field or
+element of one.
+
+**The arguments of one call mustn't get in each other's way.** The compiler finds that:
+
+| Written | Is wrong because | Instead |
+|---|---|---|
+| `swap(var p, var p.x)` | one place is inside the other (`E0523`) | |
+| `swap(var xs[i], var xs[j])` | `i` and `j` may be equal (`E0523`) | `xs.swapItems(i, j)`, with a routine that takes the list |
+| `put(ui, ui.label("x"))`, where `label` changes `ui` | the first argument is read before the change (`E0525`) | `let l := ui.label("x")`, then `put(ui, l)` |
+| `inc(var counts[try find(xs)])` | the `try` could leave halfway (`E0524`) | `let k := try find(xs)`, then `inc(var counts[k])` |
+
+**Details**
+
+All of this goes for what is before the dot of a `var this` routine as well.
+
+The order:
+
+- First the value arguments are evaluated, then the `var` places, both in the order of the
+  parameters. That is so too when the arguments have names and stand in another order:
+  `f(b: say(2), a: say(1))` says 1 first. So `p.items.add(p.items.length())` reads the length
+  before the list changes.
+
+How a place is passed:
+
+- A whole variable is passed by reference.
+- Any other place, `p.x` or `xs[i]`, is copied in before the call and back after it. Its index,
+  and a `ref` on the way to it, are evaluated once for both: `xs[next()].add(x)` calls
+  `next` once.
+- Where no program can tell the difference the compiler *moves* the value out instead of
+  copying it. So `p.items.add(x)` and `p.items.add(Item(at: p.items.length()))` are O(1), and
+  don't copy the list. It does so also when another `var` place of the call is in the same
+  variable, `put2(var q.a, var q.b)`, but not when
+  - another `var` place reads the variable for more than to name its own place:
+    `var q.b[q.a.length()]` could find `q.a` empty; or
+  - the place is in what a `ref` refers to, `r.items` with `r: ref T`, and the routine may
+    reach that through an argument: one whose type can hold a `ref` or `Weak` to the type of
+    the place, or a function, since a lambda may have captured one. There are no other ways to
+    it, as there are no global variables.
+
+Separate places (`E0523`):
+
+- The `var` places of one call aren't the same variable, field or element, and none is inside
+  another.
+- This is checked when the program is compiled, so where it can't be known, the worst is
+  assumed. Any two elements of one collection may be the same. Any two `ref`s to a `T` may
+  refer to the same one, so that `swap(var deref(a), var deref(b))` and
+  `move(var a.pos, var b.pos)` are errors if `a` and `b` are both a `ref T`.
+
+Reading what a later argument changes (`E0525`):
+
+- A value argument can't read a place that a later value argument changes, by a call in it that
+  takes the place as `var`. The places are compared as for `E0523`, so `p.x` and `var p.y` are
+  separate, and two places behind a `ref T` may be the same.
+- The other way round is allowed: `f(g(var x), x)` reads `x` after the change.
+- Only arguments are checked. The operands in `x + bump(var x)` and `"{x} {bump(var x)}"` are
+  evaluated from left to right, so the first `x` is the old value.
+
+`try` in a `var` argument (`E0524`):
+
+- The places that were bound before it would be left empty.
 
 ### 6.4 Named arguments
-- Any argument may be passed by name: `restock(item, amount: 5)`.
-- Positional arguments must come before named ones.
-- Each parameter is bound exactly once.
-- **Required names for same-typed parameters.** If several parameters have the same type
-  but are declared **separately** (not in one group), every one of them except the first
-  must be passed by name (`E0530`, with a fix inserting the names):
 
-  ```pascal
-  procedure copyFile(src: Path, dst: Path)
-  copyFile(a, dst: b)                 { ok }
-  copyFile(a, b)                      { E0530: 'dst' has the same type as 'src'; name it }
-
-  function max[T: Ordered](a, b: T): T
-  max(x, y)                           { ok: a and b are grouped, so interchangeable }
-  ```
-- A `var` parameter and one that isn't need no names between them, as the `var` at the
-  call tells them apart: `append(var parts, chunk)` for
-  `append[T](var xs: List[T], ys: List[T])`.
-- An argument that is a variable with the parameter's name counts as named: for
-  `vec2(x: Real, y: Real)`, `vec2(x, y)` needs no `y: y`, while `vec2(y, x)`
-  is still `E0530`. Any other expression in that place needs the name.
-- "Same type" is decided on the declared parameter types, before generic substitution.
-  The first argument of a dot call (§6.6) counts as positional.
-- A named argument to a `var` parameter is written `name: var expr`.
-
-### 6.5 Contracts
-- A `requires` condition says what a routine expects of its arguments. It is checked on
-  entry, in debug builds: a violation panics with `P0010`. Release builds drop it.
-- A condition on the result is an `assert` (§7.10) before the `return`; it is checked in
-  release builds too.
-- A condition on the arguments is a `requires` or an `assert`, by what breaks it:
-  - `requires` for a mistake in how the program is written (an option's name that was
-    never declared, a call after `close`). Running the program in a debug build finds it,
-    and the release build loses no time on it.
-  - `assert` for what the data in use brings (a divisor, a size read from input, a date, a
-    width computed from the terminal's). Testing misses it, so the failure tends to show
-    up in the release build only.
-  - `assert` also where `unsafe` code, or a loop that would not end, relies on it. Without
-    its `requires`, a routine may fail later and otherwise in a release build, but as a
-    panic, an error or a wrong result, not as undefined behaviour.
-
-  The standard units and the libraries follow this.
-
-### 6.6 Uniform function call syntax (UFCS)
-`a.f(b, c)` is `f(a, b, c)`, or `f(var a, b, c)` if `f` changes its `this` (below).
-Resolution for `a.f`:
-1. If `a` has a field named `f`, it is field access (calling it if `f` has a function type).
-2. Otherwise it is a call to function `f` with `a` as the first argument.
-
-**Which of the two a call is written as, the declaration decides.** A routine whose first
-parameter is named `this` is called with the dot, and any other one plainly:
+An argument can be given by the name of its parameter. Where two parameters have the same type,
+it has to be, so that they can't be mixed up.
 
 ```pascal
-export function name(this: Path): String                  { p.name() }
-export procedure push[T](var this: Stack[T], x: T)        { s.push(3) }
-export function pop[T](var this: Stack[T]): Option[T]     { let x := s.pop() }
-export function common(a, b: Path): Option[Path]          { common(a, b: c) }
+function copyFile(this: Path, newPath: Path): Result[Done, String]
+_ := a.copyFile(newPath: b)
+_ := a.copyFile(b)               { E0530: 'newPath' has the same type as 'this' }
+
+function max[T: Ordered](a, b: T): T
+writeln(max(x, y))               { declared as a, b: interchangeable, so no names }
 ```
 
-- `this: T` names the value the routine is about, as `this` does in a trait (§4.10). It is
-  the first parameter and has a type; a `this` elsewhere is `E0052`. In the routine `this` is
-  a name as any other. The name changes nothing else: such a routine meets a trait's as one
-  with another name would.
-- `var this: T` is for a routine that changes its object. The call doesn't mark it: the name
-  of the routine says that it changes something (§2.5). What is before the dot has to be a
-  place that can be changed, a variable or a field or an element of one, else it is `E0341`
-  (with a fix for a `let`: declare it with `var`). It is bound and evaluated as a `var`
-  argument is (§6.3): `p.items.push(p.items.size())` reads the size first, and moves the list
-  out of `p` instead of copying it.
-- A routine whose first parameter is `var` but not `this` can't be called with the dot
-  (`E0520`, with a fix rewriting it to `f(var a, ...)`).
-- Changing what a `ref` refers to needs no `var`: `n.relink(other)` with
-  `relink(this: ref Node, ...)` leaves the reference itself as it is. The type `ref` in the
-  signature shows that the pointee is shared.
-- For one type, a routine that changes its `this` and one that gives a changed copy of it (a
-  function of `this: T` that returns a `T`) can't have one name, as `xs.sort()` wouldn't say
-  which it is: `E0835` at the declaration. The copy has another name, `sorted` (§2.5).
-- The other form means the same and gets warning `W0809`, with a fix that rewrites the
-  call. Calling a routine without `this` with the dot gets it only if the unit that
-  declares the routine has at least one routine of `this`: a unit without any hasn't been
-  written by this rule yet.
-- A call that has only one form gets no warning: `f[Integer](xs)`, with type arguments; one
-  whose value has a field of the routine's name; one of a literal whose type the parameter
-  gives.
-- In a generic routine a call through a trait's signature (§8.2), whose `this` or `var this`
-  is the value of the type parameter, takes the dot too: `it.next()`. Called plainly it gets
-  `W0809` if the unit that declares the trait has a routine of `this`.
-- Completion after a dot offers the fields, the routines of `this` (those of `var this` not
-  for a `let`, a loop variable or a binding), and the routines of the units that have none.
+**Details**
+
+Giving names:
+
+- Any argument can have its name: `item.restock(amount: 5)`. Those without a name come first.
+- Each parameter gets one argument.
+- For a `var` parameter it is written `name: var place`.
+
+When a name is needed (`E0530`, with a fix):
+
+- Of the parameters with one type that are declared **separately**, every one but the first
+  needs its name. Those that are declared together, `a, b: T`, don't.
+- What is before the dot (§6.6) counts as given without a name.
+- A `var` parameter and one that isn't need no names between them, as the call shows `var` for
+  one of them, or has it before the dot: `parts.append(chunk)`, for
+  `append[T](var this: List[T], ys: List[T])`.
+- A variable with the name of the parameter needs no name: with `vec2(x: Real, y: Real)`,
+  `vec2(x, y)` is right, and `vec2(y, x)` is `E0530`.
+- The types are compared as they are declared, before type parameters are filled in.
+
+### 6.5 Contracts
+
+`requires` says what a routine expects of its arguments. A call that breaks it is a mistake in
+the program, and panics (`P0010`).
+
+```pascal
+function text(this: Parsed, name: String): Option[String]
+    requires this.declares(name)
+    return this.values.get(name)
+```
+
+It is checked when the routine is entered, in debug builds only. An `assert` (§7.10) is checked
+in every build. Which of the two to use depends on who breaks the condition:
+
+| Broken by | Write | Because |
+|---|---|---|
+| how the program is written: an option that was never declared, a call after `close` | `requires` | running the program in a debug build finds it, and a release build loses no time on it |
+| the data: a divisor, a size read from a file, a date, the width of the terminal | `assert` | tests miss it, so it tends to happen in the release build |
+| anything, where `unsafe` code or the end of a loop relies on it | `assert` | without it there would be undefined behaviour |
+
+The standard units and the libraries do so too.
+
+**Details**
+
+- There can be more than one `requires`. They are the first lines of the body.
+- A condition on the result is an `assert` before the `return`.
+- Without its `requires`, a routine in a release build may fail later and in another way, but
+  still with a panic, an error or a wrong result, and not with undefined behaviour.
+
+### 6.6 Uniform function call syntax (UFCS)
+
+Routines stand on their own, and aren't part of a type. One that is about a value is called
+with the value before a dot:
+
+```pascal
+function area(this: Circle): Real
+    return Pi * this.r * this.r
+
+procedure grow(var this: Circle, by: Real)
+    this.r := this.r + by
+
+var c := Circle(r: 1.0)
+c.grow(0.5)
+writeln(c.area())
+```
+
+**The declaration decides how a routine is called.** If its first parameter is named `this`,
+the call has the dot, and if it isn't, the call hasn't:
+
+| Declared | Called |
+|---|---|
+| `function name(this: Path): String` | `p.name()` |
+| `procedure push[T](var this: Stack[T], x: T)` | `s.push(3)` |
+| `function pop[T](var this: Stack[T]): Option[T]` | `let x := s.pop()` |
+| `procedure relink(this: ref Node, other: ref Node)` | `n.relink(other: m)` |
+| `function common(a, b: Path): Option[Path]` | `common(a, b)` |
+| `function deque[T](): Deque[T]` | `deque()` |
+
+So there is one way to call each. The other way means the same, and gets warning `W0809` with a
+fix.
+
+**When to name it `this`.** Always, unless there is no one object that the routine is about:
+
+- It makes a value, or starts from a name or a text to get something else: `deque()`,
+  `open(path)`, `parse(text)`.
+- It takes two or more that are equals: `max(a, b)`, `swap(var a, var b)`, `common(a, b)`.
+- It is mathematics, which is written as mathematics writes it: `sqrt(x)`, `abs(x)`,
+  `inc(var n)`.
+- It writes to the console, `writeln(s)`, or is one of the primitives for memory and C, such as
+  `new(x)` and `addr(var x)`.
+
+**What the dot means.** `a.f` is the field `f` of `a` if there is one. Otherwise it calls the
+routine `f` with `a` as its first argument: `a.f(b)` is `f(a, b)`, or `f(var a, b)` for a
+`var this`.
+
+**Details**
+
+`this`:
+
+- It is the first parameter and has a type. Elsewhere `this` is `E0052`. In the routine it is a
+  name like any other.
+- Apart from how the routine is called it changes nothing: the routine meets a trait (§4.10) as
+  one with another name would.
+
+`var this`:
+
+- The call doesn't mark it, as the name of the routine says that it changes something (§2.5).
+- What is before the dot is a place that can be changed, a variable, or a field or element of
+  one (`E0341`, with a fix for a `let`). It is evaluated and passed as a `var` argument is
+  (§6.3).
+- Changing what a `ref` refers to needs no `var`, as the reference itself stays as it is. The
+  type `ref` in the declaration shows that the value is shared.
+- A routine that changes its `this`, and one that gives a changed copy of it (a function of
+  `this: T` that gives a `T`), can't have the same name for one type, as `xs.sort()` wouldn't
+  say which of them it is (`E0835`). The one that gives a copy is named `sorted` (§2.5).
+
+The wrong form:
+
+- `W0809` goes for every routine, also one of a trait that is called on a value of a type
+  parameter: `it.next()` (§8.2).
+- A routine whose first parameter is `var` but not `this` can't be called with the dot at all
+  (`E0520`, with a fix).
+- A call gets no warning if only the form that it has is possible, or clear:
+  - it has type arguments: `pick[Integer](xs, 1)`;
+  - the value has a field with the name of the routine;
+  - the first argument is a literal whose type only the parameter gives, or it is given by
+    name;
+  - it names the unit, `JsonCodec::encode(x)`, and another unit in use has a routine of `this`
+    with that name for the type.
+
+Completion in an editor (§15.4):
+
+- After a dot it offers the fields, and the routines of `this`. Those of `var this` are left
+  out where the value can't be changed, as for a `let` or a loop variable.
 
 ### 6.7 Overloading
-Functions may share a name if their parameter types differ. A call takes the candidate
-its arguments fit: exactly, or with the one implicit conversion (§4.7), a variant where
-its union is expected, also inside a list or map literal argument, which is checked
-against each candidate's parameter type. A candidate that fits exactly goes first, then
-one that needs the conversion, then one where a number literal takes a type other than
-`Integer` or `Real` (§4.1); at each step a routine without type parameters goes before a
-generic one. Two that fit equally well are an error (`E0510`); none that fits is
-`E0511`. In a generic routine the members of its bounds are candidates too (§8.2).
+
+Routines can have the same name if their parameters have different types. The arguments of a
+call decide which one is called:
+
+```pascal
+function describe(this: Integer): String
+    return "the number {this}"
+function describe(this: String): String
+    return "the text '{this}'"
+
+writeln(5.describe())                 { the number 5 }
+```
+
+If more than one fits, the first of these goes before the others:
+
+1. one that takes the arguments as they are;
+2. one for which a variant is converted to its union (§4.7);
+3. one for which a number in the source gets another type than `Integer` or `Real` (§4.1).
+
+Within each of them, a routine without type parameters goes before a generic one.
+
+**Details**
+
+- Two that fit equally well are `E0510`. If none fits it is `E0511`.
+- The conversion to a union also counts inside a list or map literal, which is checked against
+  the type of the parameter of each candidate.
+- In a generic routine the routines that its bounds require are candidates too (§8.2).
 
 ---
 
@@ -2282,62 +2735,80 @@ assert width <= MaxWidth, "{width} is too wide"
 
 ## 8. Generics
 
-- Type parameters: `[T]`, bounded `[T: Trait]`, multiple bounds `[T: A + B]`, constants `[N: Integer]`.
-- **Instantiation is monomorphization by copying** (C++-template style): each distinct
-  combination of type and constant arguments produces a full copy of the function or type,
-  with the arguments substituted, compiled like ordinary code. The copy isn't checked
-  again: checking the body once against its bounds makes every instance valid.
-- **Bounds are checked up front.** The body of a generic is type-checked once against its
-  bounds, so it may only use operations the bounds guarantee (`E0710`). Errors therefore
-  point at the generic's definition or the call site, never deep inside an instantiation.
-- Type arguments are inferred from value arguments where possible. Otherwise write them
-  explicitly: `parse[Integer](s)`.
-- Where the expected type is known (a declared variable, a field, a `return`), type
-  arguments are first inferred from it, so a variant argument is injected into the union:
-  `return Ok(Circle(r: 1.0))` in a function returning `Result[Shape, String]` gives an
-  `Ok[Shape]`. If that doesn't fit the arguments, inference falls back to the arguments
-  alone.
-- Constant parameters may be used in type expressions and as values: `Array[T, N * 2]`, `for i := 0 to N - 1 do`.
-- Recursive instantiation depth is limited to 64 (`E0720`, reported when the program is
-  built): `function f[T](x: T)` calling `f(Box(item: x))` would never end.
-- Resource records can't be type arguments (use `ref R`, §11.1). An unbounded `T` supports only copying, assignment, passing to parameters of type `T`,
-  and storing in generic containers. Everything else (`=`, `<`, `toString`, calls,
-  fields) needs a bound that provides it.
+A generic routine or type has type parameters, in brackets after its name. It is written once
+and works for every type that has what it asks for.
+
+```pascal
+type
+    Pair[A, B] = record
+        first: A
+        second: B
+
+function largest[T: Ordered](this: List[T]): Option[T]
+    if this.length() = 0 then return None
+    var best := this[0]
+    for x in this do
+        if x > best then
+            best := x
+    return Some(best)
+
+writeln("{[3, 8, 5].largest()} {["b", "a"].largest()}")        { Some(8) Some(b) }
+```
+
+| Written | Means |
+|---|---|
+| `[T]` | any type |
+| `[T: Ordered]` | a type that has the trait (§4.10), here `<` |
+| `[T: Measurable + Named]` | a type that has both |
+| `[N: Integer]` | a constant number |
+
+Which types are meant mostly follows from the arguments, or from the type that is expected.
+Otherwise they are written in the call: `parse[Integer](s)`.
+
+**The body may only use what the bounds promise.** `largest` can compare with `>` because of
+`Ordered`; without it that would be an error in `largest` itself (`E0710`), also if it is only
+called for numbers. So an error is always reported at the generic routine or at the call, and
+never somewhere inside.
+
+**Details**
+
+What can be done with a `T`:
+
+- Without a bound, a value of `T` can be copied, assigned, passed on as a `T` and put in a
+  collection. All else, as `=`, `<`, `toString`, calls and fields, needs a bound that promises
+  it.
+- A constant parameter can be used in types and as a value: `Array[T, N * 2]`,
+  `for i := 0 to N - 1 do`.
+- A resource record can't be a type argument. A `ref` to one can (§11.1).
+
+How the type arguments are found:
+
+- If a type is expected (a variable with a type, a field, a `return`), they are first taken
+  from that, so that a variant becomes its union: `return Ok(Circle(r: 1.0))` in a function
+  that gives a `Result[Shape, String]` makes an `Ok[Shape]`. If that doesn't fit the arguments,
+  only the arguments count.
 
 ### 8.1 Instances
-- An instance is identified by (generic declaration, list of type and constant arguments).
-  It is created once per program and shared by every unit that uses it.
-- Instances are created on demand from a work queue during the check and emit pass.
-  A cache lookup happens before every instantiation, so mutual and self recursion terminate.
+
+Each combination of type arguments gets its own copy of the routine, compiled like any other. A
+generic routine is as fast as one that is written for the type, and calls in it are direct.
+
+**Details**
+
+- The copy isn't checked again, as the check of the body against its bounds goes for all of
+  them.
+- An *instance* is a generic declaration with a list of type and constant arguments. It is made
+  once in a program, and all units use the same one.
+- Instances are made when they are needed, from a queue, after a look at those that are there.
+  So routines that call themselves or each other come to an end.
+- Instances in instances can go 64 deep (`E0720`, when the program is built):
+  `function f[T](x: T)` that calls `f(Box(item: x))` would never end.
 
 ### 8.2 Name resolution inside generics
-What a name or an operator in a generic body means is settled once, where the generic is
-declared, when its body is checked against its bounds. Instantiation never changes it.
 
-**The members of the bounds are routines like others.** In a routine with `T: Measurable`,
-`area(this): Real` of the trait is the routine `area(T): Real`. A call of a name chooses
-among the members of that name of all the bounds and the visible routines of that name, by
-the ordinary rules of overloading (§6.7): in `[T, S: Sequence[T]](s: S, xs: List[T])`,
-`length(s)` is the bound's member and `length(xs)` is System's. The member gets no
-preference. Two that fit equally well are `E0510`, as elsewhere, also when they are members
-of two bounds. A visible name that isn't a routine is hidden by a member.
-
-**Operators use the members too.** A member with the name and the shape of an operator
-routine (§4.4), with `this` for the record, is that operator on values of `T`, as a record's
-routine is on the record: `s[i]` is `elementAt(s, i)` for `s: S` with `S: Sequence[T]`,
-`x in s` is `contains(s, x)` with `S: Distinct[T]`, and `a < b` is
-`compare(a, b) = Order.Less` with a bound that has `compare(this, other: This): Order`. A
-member of another shape is called by its name only. For `=` and the comparisons the member
-goes before what `Equatable` or `Ordered` (§4.10) give, as a record's own routine goes
-before the comparison of its fields. A bound with a `compare` doesn't make `T` `Ordered`:
-to pass `T` where `Ordered` is asked takes that bound.
-
-**A member is found where `T` is substituted.** When the call or operator has chosen a
-member, the routine that provides it, and the field that a bound requires, are looked up
-where the trait is checked, with the visibility of that place and the unit the type brings
-(§4.10). This lets a generic in unit `Geometry` call `area` for a `Circle` whose `area`
-lives in the program that uses `Geometry`. Everything else is that of the generic's own
-unit.
+What a name in a generic routine means is settled where the routine is declared, and no caller
+can change it. The only exception is what the bounds require: that is looked up for the type
+that is filled in.
 
 ```pascal
 unit Geometry
@@ -2346,11 +2817,11 @@ type
     export Measurable = trait
         function area(this): Real
 
-export function totalArea[T: Measurable](xs: List[T]): Real
+export function totalArea[T: Measurable](this: List[T]): Real
     var sum := 0.0
-    for x in xs do
-        sum := sum + x.area()     { bound member: found where totalArea[T] is instantiated }
-    return round2(sum)            { not a bound member: found here, in Geometry }
+    for x in this do
+        sum := sum + x.area()     { of the bound: the one that T has }
+    return round2(sum)            { not of the bound: the one below }
 
 function round2(x: Real): Real
     return Real(round(x * 100.0)) / 100.0
@@ -2359,31 +2830,57 @@ function round2(x: Real): Real
 ```pascal
 program Shapes
 
-uses Geometry, Math
+uses IO, Geometry, Math
 
 type
     Circle = record
         r: Real
 
-function area(c: Circle): Real
-    return Pi * c.r * c.r         { visible here, so Circle satisfies Measurable here }
+function area(this: Circle): Real
+    return Pi * this.r * this.r   { in sight here, so a Circle is Measurable here }
 
-writeln("{totalArea([Circle(r: 1.0), Circle(r: 2.0)])}")
+writeln("{[Circle(r: 1.0), Circle(r: 2.0)].totalArea()}")
 ```
 
-`round2` is not exported from `Geometry` and is not visible in `Shapes`, but the
-instance `totalArea[Circle]` still uses it, as it isn't a member of a bound.
+`Shapes` can't see `round2`, and `Geometry` knows nothing of a `Circle`, but `totalArea` uses
+both.
 
-```pascal
-function largest[T: Ordered](xs: List[T]): Option[T]
-    if length(xs) = 0 then
-        return None
-    var best := xs[0]
-    for x in xs do
-        if x > best then
-            best := x
-    return Some(best)
-```
+**Operators** work in the same way. If a bound requires a routine with the name and the form of
+an operator routine (§4.4), it is that operator on values of `T`:
+
+| With the bound | Written | Is |
+|---|---|---|
+| `S: Sequence[T]`, which requires `elementAt(this, index: Integer): T` | `s[i]` | `s.elementAt(i)` |
+| `S: Distinct[T]`, which requires `contains(this, x: T): Boolean` | `x in s` | `s.contains(x)` |
+| one that requires `compare(this, other: This): Order` | `a < b` | `a.compare(other: b) = Order.Less` |
+
+**Details**
+
+The routines of the bounds:
+
+- They are routines like others, `area(this): Real` being a routine `area` of a `T`. A call
+  chooses among those of all bounds and the routines in sight, as between overloads (§6.7): in
+  `[T, S: Sequence[T]](s: S, xs: List[T])`, `s.length()` is that of the bound, and
+  `xs.length()` that of `System`.
+- They don't go before the others. Two that fit equally well are `E0510`, also if they come
+  from two bounds.
+- They do hide a name in sight that isn't a routine.
+
+Operators:
+
+- The routine of a bound has `this` where the operator routine has the record. In another form
+  it can only be called by its name.
+- For `=` and the comparisons it goes before what `Equatable` and `Ordered` (§4.10) give, as
+  the own routine of a record goes before the comparison of its fields.
+- A bound with a `compare` doesn't make `T` `Ordered`. To pass a `T` where `Ordered` is asked,
+  that has to be a bound too.
+
+Where they are found:
+
+- The routine that the type has, or the field, is looked up where the trait is checked, with
+  what is in sight there, and in the unit that the type brings (§4.10). In the example that is
+  the program, where `area` of `Circle` is.
+- Everything else is looked up in the unit of the generic routine.
 
 ---
 
