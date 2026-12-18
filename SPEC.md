@@ -508,7 +508,7 @@ A value is stored at its type's size: 1 byte for a `Boolean`, an `Int8`, a `UInt
 enum of at most 256 members; 2 for an `Int16` or a `UInt16`; 4 for an `Int32`, a
 `UInt32`, a `Char` or a `Real32`; 8 for the other numbers. A value held by reference (a
 `String`, record, list, array, map, set, `ref` or union) takes 8 bytes, the address of its
-block. An alias or a subrange is stored as its type. The elements of a list are stored
+block. An alias is stored as its type. The elements of a list are stored
 this way, so a `List[Byte]` of a million bytes takes a megabyte; a record's fields and
 a routine's variables still take 8 bytes each.
 
@@ -519,16 +519,12 @@ arguments have fixed any type parameters, and that reaches into a list literal:
 for `both[T](xs: List[T], y: T)`. Without an expected type (`let xs := [1, 2]`) it is
 `Integer`.
 
-### 4.2 Aliases and subranges
+### 4.2 Aliases
 
 ```pascal
 type
     Meters = Real                 { alias: fully interchangeable with Real }
-    Percent = 0..100              { subrange of Integer }
-    Digit = '0'..'9'              { subrange of Char }
 ```
-
-Subrange assignments are range-checked at runtime in debug builds (panic `P0003`).
 
 ### 4.3 Enums
 
@@ -816,17 +812,16 @@ the literals, `x in s` and the operators is Pasthon in System.
   written outside System (`E0308`).
 
 A `BitSet` is the Pascal set: a record in System holding 256 bits, one per possible
-element: Boolean, Byte, Int8, an enum, or a subrange with at most 256 values
-(`BitSet[Char]` and `BitSet[Integer]` are `E0701`; use a subrange like `'a'..'z'`, or a
-`Set`). Element `x` is bit `Integer(x)` minus that of the type's first value. The
-compiler provides the literals, `x in s`, the operators and the element-to-bit mapping;
-the rest is Pasthon in System.
+element: Boolean, Byte, Int8 or an enum with at most 256 members (`BitSet[Char]` and
+`BitSet[Integer]` are `E0701`; use a `Set`). Element `x` is bit `Integer(x)` minus that of
+the type's first value. The compiler provides the literals, `x in s`, the operators and
+the element-to-bit mapping; the rest is Pasthon in System.
 
 - A literal lists elements and ranges, as in Pascal: `[]`, `[Color.Red, Color.Blue]`,
-  `['0'..'9', '_']`; `[5..3]` is empty. Where a `BitSet[Color]` is expected, a bare name
-  that isn't otherwise visible is a member of `Color`: `[Red, Green..Blue]`. A literal with
-  a range is a `BitSet` even with nothing expected: `d in ['0'..'4']` is `BitSet[Digit]`
-  for a `d: Digit`; elsewhere, `a..b` is `E0305`.
+  `[1..9, 32]`; `[5..3]` is empty. Where a `BitSet[Color]` is expected, a bare name that
+  isn't otherwise visible is a member of `Color`: `[Red, Green..Blue]`. A literal with a
+  range is a `BitSet` even with nothing expected: `b in [1..9, 32]` is `BitSet[Byte]` for
+  a `b: Byte`; elsewhere, `a..b` is `E0305`.
 - The operators, `add`, `remove`, `length` and `in` are those of `Set`.
 - Iterating gives the elements in order of their place (`Integer(x)`). `BitSet(...)` can't be written outside
   System (`E0308`).
@@ -970,7 +965,7 @@ type
   from the signatures of the satisfying type (here, from `next`'s return type).
 
 Built-in traits in `System`: `Iterator[T]` (§4.14), `Sendable` (§11.2), `Equatable` (`=`), `Ordered` (`<` etc.), `Hashable`,
-`Ordinal` (integers, `Char`, `Boolean`, enums and subranges: Pascal's ordinal types; also
+`Ordinal` (integers, `Char`, `Boolean` and enums: Pascal's ordinal types; also
 `Equatable` and `Hashable`), `Printable` (`toString(this): String`).
 
 `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable` are decided by the compiler from the
@@ -978,7 +973,7 @@ type's structure (e.g. a record is `Equatable` if all its fields are; a record, 
 and a `List` are `Hashable` if their fields, variants or elements are, so `Option[String]`,
 `Pair[Integer, String]` and `List[List[Char]]` can be map keys), or by a record's own
 operator routines `equals`, `compare` and `hash` (§4.4). `Printable` is
-satisfied built-in by primitives (except C types), enums, and subranges, and structurally
+satisfied built-in by primitives (except C types) and enums, and structurally
 (a `toString`, visible or brought by the type) by everything else.
 System declares `toString` for `List`, `Map`, `Set` and `BitSet` with Printable items, so
 they print as `[1, 2]`, `[a: 1, b: 2]` (insertion order; `[:]` when empty), `[b, a]`
@@ -1457,7 +1452,7 @@ deref(r) := expr
 ```
 There are no compound operators (`+=`). Use `inc(var x)`, `inc(var x, n)`, `dec(var x)`, `dec(var x, n)` for counters.
 They take any `Ordinal` variable: `inc(var c)` moves an enum or a `Char` to the next
-value. Going past the ends of an enum or a subrange panics (`P0003`) in debug builds; a
+value. Going past the ends of an enum or of `Boolean` panics (`P0003`) in debug builds; a
 `Char` that isn't a Unicode scalar value panics (`P0009`) in every build.
 
 ### 7.2 if
@@ -2208,7 +2203,7 @@ v0.1 is single-threaded, but the design is fixed now so v0.1 doesn't rule it out
 |---|---|
 | `P0001` | index out of bounds |
 | `P0002` | integer overflow |
-| `P0003` | subrange violation, `inc`/`dec` past an enum's ends, or `Color(i)` with no member at `i` |
+| `P0003` | `inc`/`dec` past the ends of an enum or `Boolean`, or `Color(i)` with no member at `i` |
 | `P0004` | division by zero |
 | `P0005` | `get` on `None` / `Err` |
 | `P0006` | string byte offset not on a `Char` boundary |
@@ -2465,7 +2460,7 @@ encoding the client negotiates (§15.4).
 There are two builds, after Visual Studio's Debug and Release configurations:
 
 - A **debug build**, made by `pst build`, `pst run` and `pst test`, is the one to work on a
-  program with. It panics on overflow (`P0002`), on a subrange or enum value out of range
+  program with. It panics on overflow (`P0002`), on `inc` past an enum's last member
   (`P0003`) and on a broken contract (`P0010`), reports leaks at the end (§11) and keeps freed blocks from reuse to catch a use after free (`P0014`). `pst build`
   ends by saying that it made a debug build and that `pst release` makes the one to hand
   out.
@@ -2589,7 +2584,7 @@ its document again and looks up the name at the position, or the name just befor
 - Type definition gives the declarations of the types in the type of the name at the
   position: of a local, constant, field or enum member, or what a function returns. The
   type's arguments and `ref` targets count too, so `List[ref Item]` leads to `Item`.
-- Implementation goes from a trait to the record, enum, union and subrange types that
+- Implementation goes from a trait to the record, enum and union types that
   satisfy it (§4.10), and from a trait routine to the routines that provide it for those
   types. It looks at the types declared in the open documents, the files of the root and
   the units they use, apart from standard units, with the routines visible from each of
@@ -2683,7 +2678,7 @@ default, a value) is given as written:
   `"exported"`, whether it is marked `export`. A record field's is its own mark; an enum
   member and a trait's field and routine, which have none, take their type's;
 - a type: `"typeKind"`, one of `"alias"` (with `"aliasOf"`), `"enum"` (with
-  `"members"`, and for an enum with fields `"fields"`, their names, §4.3), `"subrange"` (with `"low"` and `"high"`), `"union"` (with
+  `"members"`, and for an enum with fields `"fields"`, their names, §4.3), `"union"` (with
   `"variants"`), `"record"`, `"wrapper"`, `"trait"` and `"builtin"` (a type or trait the
   compiler provides, declared without a definition, §3.6); a record or wrapper also
   `"isConst"` (a `const record`, §11.1) and `"isExternal"` (a C record, declared in an
@@ -2935,7 +2930,6 @@ typeBody    = typeExpr NEWLINE
             | "(" {directive} IDENT { "," {directive} IDENT } ")" NEWLINE   (* enum *)
             | "enum" NEWLINE INDENT field { field } DEDENT                 (* enum with fields, §4.3 *)
               "of" NEWLINE INDENT enumMember { enumMember } DEDENT
-            | constExpr ".." constExpr NEWLINE                         (* subrange *)
             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE           (* union *)
             | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE   (* union *)
             | (["const"] "record" | "wrapper") NEWLINE [INDENT { field } DEDENT]

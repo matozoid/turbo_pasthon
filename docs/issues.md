@@ -1264,20 +1264,6 @@ Decided with the user, 2026-12-18: `LibArchive.next` follows the rule too, and g
 `Result[Option[ArchiveEntry], String]`; `try for` (#269) loops over it. This closes with
 #269.
 
-### #241 Subranges: unused
-
-language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
-
-No subrange is declared in 239k lines; `BitSet` is used over enums and `Byte` only. They cost
-44 compiler lines, a run-time check (P0003, see #231), and rows in the `Ordinal`,
-`Printable`, `BitSet` and `inc` rules. Wirth dropped them from Modula-2 to Oberon. Nothing
-breaks; no seed cost.
-
-Decided with the user, 2026-12-17: subranges go (with their run-time check and their
-rows in the `Ordinal`, `Printable`, `BitSet` and `inc` rules; PasthonSource's
-`TypeKind.Subrange` and the index's `"subrange"` with them). Ranges in `BitSet` literals
-stay.
-
 ### #242 Two loop variables only for map entries
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
@@ -1738,6 +1724,24 @@ Done 2026-12-18: the files of one `pst check` share a checker (`checkNext` in `T
 | `test lib -r` | 39.9 s, 94 MB | 12.6 s, 166 MB |
 
 The output is the same, except that "unit not found" (E0102) always says where was looked; before, the second place that named the unit got a shorter message. Cases cli.check-shared and check.repo, which checks whole directories now.
+
+### #241 Subranges: unused
+
+language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler)
+
+No subrange is declared in 239k lines; `BitSet` is used over enums and `Byte` only. They cost
+44 compiler lines, a run-time check (P0003, see #231), and rows in the `Ordinal`,
+`Printable`, `BitSet` and `inc` rules. Wirth dropped them from Modula-2 to Oberon. Nothing
+breaks; no seed cost.
+
+Decided with the user, 2026-12-17: subranges go (with their run-time check and their
+rows in the `Ordinal`, `Printable`, `BitSet` and `inc` rules; PasthonSource's
+`TypeKind.Subrange` and the index's `"subrange"` with them). Ranges in `BitSet` literals
+stay.
+
+Done 2026-12-18: gone, with `TypeKind.Subrange` and the index's `"subrange"`. `P0003`
+stays for `inc`/`dec` past the ends of an enum or `Boolean`, and now says which
+(`'inc' past the ends of Color`), and for `Color(i)` without a member at `i`.
 
 ### #240 `ensures`, `old` and `result`: unused
 

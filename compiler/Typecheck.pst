@@ -59,14 +59,12 @@ type
         export default: Option[Expr]
         export exported: Boolean
 
-    { What a declared type is: record, enum, union, subrange, alias, trait, or builtin. }
+    { What a declared type is: record, enum, union, alias, trait, or builtin. }
     export TypeInfo = record
         export kind: String
         export params: List[ref Symbol]
         export fields: List[FieldInfo]
         export variants: List[Type]
-        { Subranges. }
-        export base: Type
         export alias: Type
         { Traits. }
         export routines: List[ref Symbol]
@@ -722,7 +720,7 @@ export function checker(env: ref Env, u: ref Unit): ref TC
         env.checkers[u.path] := newTC(env, u)
     return env.checkers[u.path]
 
-{ A separate checker for constants and subrange bounds, evaluated on demand. }
+{ A separate checker for constants, evaluated on demand. }
 function constChecker(env: ref Env, file: String): ref TC
     if not (file in env.constCheckers) then
         env.constCheckers[file] := newTC(env, env.byFile[file])
@@ -1205,12 +1203,11 @@ procedure checkElement(env: ref Env, file: String, span: Span, t: Type)
             span,
             file,
             "E0701",
-            "{show(t)} can't be a BitSet element: it needs an ordinal type with at most 256 values (Boolean, Byte, an enum, or a subrange); use a Set",
+            "{show(t)} can't be a BitSet element: it needs an ordinal type with at most 256 values (Boolean, Byte, Int8 or an enum); use a Set",
         )
 
-{ The first and last `Integer` of an ordinal type. None for other types, and for a
-  subrange whose bounds aren't literals or enum members. Ranges wider than Integer
-  are clamped. }
+{ The first and last `Integer` of an ordinal type. None for other types. Ranges
+  wider than Integer are clamped. }
 export function ordinalRange(env: ref Env, t: Type): Option[OrdRange]
     if t = booleanT() then
         return Some(OrdRange(lo: 0, hi: 1))
@@ -1232,43 +1229,10 @@ export function ordinalRange(env: ref Env, t: Type): Option[OrdRange]
             let d := decl(env, nt.sym)
             if d.kind = "enum" then
                 return Some(OrdRange(lo: 0, hi: length(d.members) - 1))
-            if d.kind <> "subrange" then
-                return None
-            case nt.sym.node of
-                TypeDecl(td):
-                    case td.body of
-                        SubrangeType(sr):
-                            let lo := ordinalOf(env, sr.low, d.base)
-                            let hi := ordinalOf(env, sr.high, d.base)
-                            if lo.isNone() or hi.isNone() then
-                                return None
-                            return Some(OrdRange(lo: lo.get(), hi: hi.get()))
-                        else:
-                            return None
-                else:
-                    return None
+            return None
         else:
             return None
     return None
-
-{ The `Integer` of a subrange bound of type `t`: a literal or an enum member. }
-function ordinalOf(env: ref Env, e: Expr, t: Type): Option[Integer]
-    let x := unparen(e)
-    let v := literalValue(x)
-    if v.kind = 1 then
-        return Some(litInt(v))
-    case x of
-        CharLit(ch):
-            return Some(Integer(ch.value))
-        FieldAccess(f):
-            if kindOf(env, t) = "enum" then
-                let members := decl(env, namedSym(t).get()).members
-                for i := 0 to length(members) - 1 do
-                    if members[i] = f.name.name then
-                        return Some(i)
-            return None
-        else:
-            return None
 
 { ------------------------------------------------------------- type expressions }
 
@@ -1407,7 +1371,6 @@ function emptyInfo(kind: String, params: List[ref Symbol], c: Boolean): ref Type
         params: params,
         fields: [],
         variants: [],
-        base: errorT(),
         alias: errorT(),
         routines: [],
         members: [],
@@ -1462,8 +1425,6 @@ function typeDecl(env: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
             kind := "enum"
         UnionType(_):
             kind := "union"
-        SubrangeType(_):
-            kind := "subrange"
         else:
             pass
     let d := emptyInfo(kind, params, c)
@@ -1485,8 +1446,6 @@ function typeDecl(env: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
         UnionType(ut):
             for v in ut.variants do
                 add(var d.variants, typeOf(env, v, file))
-        SubrangeType(sr):
-            d.base := value(constChecker(env, file), sr.low, noType())
         TypeExpr(t):
             if sym.id in env.busy then
                 envError(env, node.name.span, file, "E0304", "alias '{sym.name}' refers to itself")
@@ -1532,17 +1491,6 @@ export function variants(env: ref Env, t: Type): List[Type]
             return []
         else:
             return []
-
-{ A subrange's base type; any other type itself. }
-export function base(env: ref Env, t: Type): Type
-    case t of
-        NamedT(n):
-            let d := decl(env, n.sym)
-            if d.kind = "subrange" then
-                return d.base
-            return t
-        else:
-            return t
 
 { The kind of a declared type; "" for other types. }
 export function kindOf(env: ref Env, t: Type): String
@@ -1889,20 +1837,16 @@ procedure setType(tc: ref TC, sym: Option[ref Symbol], t: Type)
 function assignable(tc: ref TC, actual, expected: Type): Boolean
     if hasError(actual) or hasError(expected) or actual = expected then
         return true
-    if base(tc.env, actual) = base(tc.env, expected) then
-        return true  { subrange and its base: checked at runtime }
     return containsType(variants(tc.env, expected), actual)
 
 procedure mismatch(tc: ref TC, span: Span, actual, expected: Type)
     var msg := "expected {show(expected)}, found {show(actual)}"
-    let a := base(tc.env, actual)
-    let e := base(tc.env, expected)
-    if isInteger(a) and isReal(e) then
+    if isInteger(actual) and isReal(expected) then
         msg := "{msg}; convert with Real(...)"
-    else if isReal(a) and isInteger(e) then
+    else if isReal(actual) and isInteger(expected) then
         msg := "{msg}; say how to round: trunc(x), round(x), floor(x) or ceil(x)"
-    else if isInteger(a) and isInteger(e) then
-        msg := "{msg}; convert with {show(e)}(...)"
+    else if isInteger(actual) and isInteger(expected) then
+        msg := "{msg}; convert with {show(expected)}(...)"
     fail(tc, span, "E0300", msg)
 
 { ------------------------------------------------------------------------ units }
@@ -2173,10 +2117,9 @@ function privateType(tc: ref TC, t: TypeExpr): Option[Ident]
 { Whether an enum's field may have type `t` (SPEC §4.3): a number, `Boolean`, `Char`,
   `String` or an enum, the types a directive's arguments take. }
 function enumFieldType(tc: ref TC, t: Type): Boolean
-    let b := base(tc.env, t)
-    if hasError(b) or isNumeric(b) or kindOf(tc.env, b) = "enum" then
+    if hasError(t) or isNumeric(t) or kindOf(tc.env, t) = "enum" then
         return true
-    if b is PrimT(name) then
+    if t is PrimT(name) then
         return name = "Boolean" or name = "Char" or name = "String"
     return false
 
@@ -2450,7 +2393,7 @@ export function fieldValues(env: ref Env, sym: ref Symbol, field: ref Symbol): L
     add(var env.fixing, sym.id)
     for k := 0 to length(d.fields) - 1 do
         let f := d.fields[k]
-        let single := base(env, f.ty) = real32T()
+        let single := f.ty = real32T()
         var values: List[Fixed] := []
         for m := 0 to length(et.members) - 1 do
             var v := unknownFixed("no value")
@@ -2476,14 +2419,13 @@ function directiveTargets(): List[String]
 { Whether a directive's parameter may have type `t`: a number, `Boolean`, `Char`,
   `String`, an enum, or a list of these. }
 function directiveType(tc: ref TC, t: Type): Boolean
-    let b := base(tc.env, t)
-    if hasError(b) or isNumeric(b) then
+    if hasError(t) or isNumeric(t) then
         return true
-    if b is PrimT(name) then
+    if t is PrimT(name) then
         return name = "Boolean" or name = "Char" or name = "String"
-    if kindOf(tc.env, b) = "enum" then
+    if kindOf(tc.env, t) = "enum" then
         return true
-    if b is BuiltinT(x) then
+    if t is BuiltinT(x) then
         return x.name = "List" and length(x.args) = 1 and directiveType(tc, x.args[0])
     return false
 
@@ -2715,17 +2657,6 @@ procedure checkTypeDecl(tc: ref TC, d: TypeDecl)
         if d.body is TraitType(tt) then
             for g in tt.routines do
                 noConst(tc, g)
-    else if info.kind = "subrange" then
-        if d.body is SubrangeType(sr) then
-            let b := info.base
-            if not hasError(b) and not (isInteger(b) or b = charT() or kindOf(tc.env, b) = "enum") then
-                fail(
-                    tc,
-                    sr.span,
-                    "E0300",
-                    "a subrange needs integer, Char or enum bounds, not {show(b)}",
-                )
-            _ := check(tc, sr.high, b)
     else if info.kind = "union" then
         if d.body is UnionType(ut) then
             var seen: List[Type] := []
@@ -2987,9 +2918,6 @@ procedure walkTypeSection(tc: ref TC, ts: TypeSection)
                 for args in et.memberArgs do
                     for a in args do
                         walkExpr(tc, a.value, noParent())
-            SubrangeType(sr):
-                walkExpr(tc, sr.low, noParent())
-                walkExpr(tc, sr.high, noParent())
             UnionType(ut):
                 for v in ut.variants do
                     walkType(tc, v, noParent())
@@ -3595,8 +3523,7 @@ procedure returnStmt(tc: ref TC, s: Return)
 
 procedure forRange(tc: ref TC, s: ForRange)
     var t := value(tc, s.start, noType())
-    let b := base(tc.env, t)
-    if not hasError(b) and not (isInteger(b) or b = charT() or kindOf(tc.env, b) = "enum") then
+    if not hasError(t) and not (isInteger(t) or t = charT() or kindOf(tc.env, t) = "enum") then
         fail(
             tc,
             exprSpan(s.start),
@@ -4253,8 +4180,6 @@ function expr(tc: ref TC, e: Expr, expected: Type): Type
             t := realLit(tc, expected)
         CharLit(_):
             t := charT()
-            if known(expected) and base(tc.env, expected) = charT() then
-                t := expected
         BoolLit(_):
             t := booleanT()
         StringLit(_):
@@ -4390,16 +4315,15 @@ function intLit(tc: ref TC, l: Lit, span: Span, expected: Type): Type
     var t := integerT()
     var name := "Int64"
     if known(expected) then
-        let b := base(tc.env, expected)
-        if isInteger(b) then
+        if isInteger(expected) then
             t := expected
-            name := integerName(b)
+            name := integerName(expected)
     if not fits(l, name) then
         fail(tc, span, "E0300", "{litText(l)} doesn't fit in {show(t)}")
     return t
 
 function realLit(tc: ref TC, expected: Type): Type
-    if known(expected) and isReal(base(tc.env, expected)) then
+    if known(expected) and isReal(expected) then
         return expected
     return realT()
 
@@ -4414,8 +4338,7 @@ function interp(tc: ref TC, x: InterpString): Type
                 let t := printable(tc, f.value)
                 _ := check(tc, f.width, integerT())
                 if f.zeros then
-                    let b := base(tc.env, t)
-                    if not hasError(b) and (not isInteger(b) or f.decimals.isSome()) then
+                    if not hasError(t) and (not isInteger(t) or f.decimals.isSome()) then
                         fail(
                             tc,
                             exprSpan(f.width),
@@ -4424,8 +4347,7 @@ function interp(tc: ref TC, x: InterpString): Type
                         )
                 if f.decimals.isSome() then
                     _ := check(tc, f.decimals.get(), integerT())
-                    let b := base(tc.env, t)
-                    if not hasError(b) and not isReal(b) then
+                    if not hasError(t) and not isReal(t) then
                         fail(
                             tc,
                             exprSpan(f.decimals.get()),
@@ -4815,9 +4737,8 @@ function unary(tc: ref TC, u: Unary, e: Expr, expected: Type): Type
         return tryExpr(tc, u)
     if u.op = "not" then
         let t := value(tc, u.operand, expected)
-        let b := base(tc.env, t)
-        if hasError(b) or b = booleanT() or isInteger(b) then
-            return b
+        if hasError(t) or t = booleanT() or isInteger(t) then
+            return t
         fail(tc, u.span, "E0305", "'not' needs a Boolean or an integer, not {show(t)}")
         return errorT()
     let v := literalValue(e)
@@ -4837,10 +4758,9 @@ function unary(tc: ref TC, u: Unary, e: Expr, expected: Type): Type
             [],
             expected,
         )
-    let b := base(tc.env, t)
-    if hasError(b) or isNumeric(b) then
-        return b
-    case b of
+    if hasError(t) or isNumeric(t) then
+        return t
+    case t of
         ParamT(p):
             fail(
                 tc,
@@ -4911,9 +4831,8 @@ function binary(tc: ref TC, b: Binary, expected: Type): Type
     if op = "shl" or op = "shr" then
         let lt := value(tc, b.left, expected)
         _ := check(tc, b.right, integerT())
-        let lb := base(tc.env, lt)
-        if hasError(lb) or isInteger(lb) then
-            return lb
+        if hasError(lt) or isInteger(lt) then
+            return lt
         fail(tc, b.opSpan, "E0305", "'{op}' shifts an integer, not {show(lt)}")
         return errorT()
     if op = "in" then
@@ -5019,8 +4938,8 @@ function setHint(op: String): String
 { `and`, `or` and `xor`: logical on Booleans, bitwise on two integers of one type. }
 function logical(tc: ref TC, b: Binary, expected: Type): Type
     let ts := operands(tc, b, hint: expected)
-    let lb := base(tc.env, ts[0])
-    let rb := base(tc.env, ts[1])
+    let lb := ts[0]
+    let rb := ts[1]
     if hasError(lb) or hasError(rb) then
         return if lb = booleanT() or rb = booleanT() then booleanT() else errorT()
     if lb = rb and (lb = booleanT() or isInteger(lb)) then
@@ -5047,12 +4966,10 @@ function arith(tc: ref TC, b: Binary, lt, rt: Type): Type
     let op := b.op
     if hasError(lt) or hasError(rt) then
         return errorT()
-    let lb := base(tc.env, lt)
-    let rb := base(tc.env, rt)
-    if isBuiltin(lb, "Ptr") and isInteger(rb) and (op = "+" or op = "-") then
+    if isBuiltin(lt, "Ptr") and isInteger(rt) and (op = "+" or op = "-") then
         requireUnsafe(tc, b.opSpan, "pointer arithmetic")
         return lt
-    for x in [lb, rb] do
+    for x in [lt, rt] do
         if x is ParamT(p) then
             fail(
                 tc,
@@ -5061,23 +4978,23 @@ function arith(tc: ref TC, b: Binary, lt, rt: Type): Type
                 "'{op}' isn't available on '{p.name}': its bounds don't provide arithmetic",
             )
             return errorT()
-    if not (lb = rb) or not isNumeric(lb) then
+    if not (lt = rt) or not isNumeric(lt) then
         var msg := "'{op}' can't combine {show(lt)} and {show(rt)}"
-        if lb = stringT() or rb = stringT() then
+        if lt = stringT() or rt = stringT() then
             msg := "{msg}; build strings with interpolation: \"\{a}\{b}\""
-        else if isBuiltin(lb, "List") or isBuiltin(rb, "List") then
+        else if isBuiltin(lt, "List") or isBuiltin(rt, "List") then
             msg := "{msg}; join lists with concat(a, b)"
-        else if isNumeric(lb) and isNumeric(rb) then
+        else if isNumeric(lt) and isNumeric(rt) then
             msg := "{msg}; mixed numeric types: convert one side (Real(i), trunc(r), Int32(i))"
         fail(tc, b.opSpan, "E0305", msg)
         return errorT()
-    if op = "/" and not isReal(lb) then
+    if op = "/" and not isReal(lt) then
         fail(tc, b.opSpan, "E0305", "'/' works on Real only; use 'div' for integer division")
         return errorT()
-    if (op = "div" or op = "mod") and not isInteger(lb) then
+    if (op = "div" or op = "mod") and not isInteger(lt) then
         fail(tc, b.opSpan, "E0305", "'{op}' works on integers only; use '/' for Real")
         return errorT()
-    return lb
+    return lt
 
 function inOp(tc: ref TC, b: Binary): Type
     if hasRange(b.right) then  { `c in ['a'..'z']`: a BitSet of the left's type }
@@ -5267,7 +5184,7 @@ function index(tc: ref TC, ix: Index, expected: Type): Type
     let item := ix.items[0]
     if isBuiltin(b, "List") or isBuiltin(b, "Array") then
         let it := valueItem(tc, item, integerT())
-        if not hasError(it) and not isInteger(base(tc.env, it)) then
+        if not hasError(it) and not isInteger(it) then
             fail(tc, itemSpan(item), "E0300", "an index must be an integer, not {show(it)}")
         return argsOf(b)[0]
     if isMap(tc.env, b) then
@@ -5432,7 +5349,7 @@ function cast(tc: ref TC, e: Call, explicit: Option[List[Type]]): Type
     let target := explicit.get()[0]
     let t := value(tc, e.args[0].value, noType())
     requireUnsafe(tc, e.span, "'cast'")
-    if not (hasError(t) or hasError(target) or (castable(base(tc.env, t)) and castable(target))) then
+    if not (hasError(t) or hasError(target) or (castable(t) and castable(target))) then
         fail(
             tc,
             e.span,
@@ -5472,10 +5389,9 @@ function addr(tc: ref TC, e: Call, t: Type): Type
 { Whether C sees a value of type `t` as one 8-byte word, as an `Array` variable keeps
   it: `Integer`, `Int64`, `UInt64`, `Real` and pointers. }
 function wordSized(tc: ref TC, t: Type): Boolean
-    let b := base(tc.env, t)
-    if b is PrimT(name) then
+    if t is PrimT(name) then
         return name in ["Int64", "UInt64", "Real64", "Pointer", "CString"]
-    return isBuiltin(b, "Ptr")
+    return isBuiltin(t, "Ptr")
 
 { E0905 unless `arg`, given to `addr`, is a variable or a field of a C record in one. }
 procedure addrPlace(tc: ref TC, arg: Expr)
@@ -5574,14 +5490,14 @@ function construct(
             target := namedSym(a).get()
             d := decl(tc.env, target)
             pre := zipSubst(d.params, argsOf(a))
-        else if isNumeric(a) or a = charT() or kindOf(tc.env, a) = "subrange" then
+        else if isNumeric(a) or a = charT() then
             return convert(tc, e, a)
         else
             _ := prepare(tc, e.args)
             if not hasError(a) then
                 fail(tc, exprSpan(e.callee), "E0308", "{show(a)} can't be constructed like this")
             return errorT()
-    if d.kind = "subrange" or (d.kind = "enum" and length(e.args) = 1) then
+    if d.kind = "enum" and length(e.args) = 1 then
         return convert(tc, e, named(sym, []))  { `Color(i)`: the member at place `i` }
     if d.kind <> "record" then
         _ := prepare(tc, e.args)
@@ -5644,30 +5560,28 @@ function convert(tc: ref TC, e: Call, target: Type): Type
     if isLiteral(x) then
         hint := target
     let t := value(tc, x, hint)
-    let a := base(tc.env, t)
-    let b := base(tc.env, target)
     { Conversions that keep the value, checked where it may have no counterpart (SPEC §4.1). }
     let ok := (
         hasError(t)
-        or a = b
-        or (isInteger(a) and isInteger(b))
-        or (isReal(a) and isReal(b))
-        or (isInteger(a) and isReal(b))
-        or (isInteger(a) and b = charT())
-        or (a = charT() and isInteger(b))
-        or (kindOf(tc.env, a) = "enum" and isInteger(b))
-        or ((a = booleanT() or a is ParamT(_)) and isInteger(b) and builtinTrait(tc, a, "Ordinal"))
-        or (isInteger(a) and kindOf(tc.env, b) = "enum")
+        or t = target
+        or (isInteger(t) and isInteger(target))
+        or (isReal(t) and isReal(target))
+        or (isInteger(t) and isReal(target))
+        or (isInteger(t) and target = charT())
+        or (t = charT() and isInteger(target))
+        or (kindOf(tc.env, t) = "enum" and isInteger(target))
+        or ((t = booleanT() or t is ParamT(_)) and isInteger(target) and builtinTrait(tc, t, "Ordinal"))
+        or (isInteger(t) and kindOf(tc.env, target) = "enum")
     )
     if not ok then
         var msg := "can't convert {show(t)} to {show(target)}"
-        if isReal(a) and isInteger(b) then
+        if isReal(t) and isInteger(target) then
             msg := "{msg}; say how to round: trunc(x), round(x), floor(x) or ceil(x)"
-        else if a = stringT() and isInteger(b) then
+        else if t = stringT() and isInteger(target) then
             msg := "{msg}; 'parseInteger(s)', from unit Strings, reads a number from text and gives a Result"
-        else if a = stringT() and isReal(b) then
+        else if t = stringT() and isReal(target) then
             msg := "{msg}; 'parseReal(s)', from unit Strings, reads a number from text and gives a Result"
-        else if b = stringT() then
+        else if target = stringT() then
             msg := "{msg}; 'toString(x)' gives a value's text"
         fail(tc, exprSpan(x), "E0300", msg)
     return target
@@ -6227,7 +6141,6 @@ function flexFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Int
                 s[p.id] := realT()
                 return 0
             return -1
-    let b := base(tc.env, want)
     { A number literal where a union with `Integer` or `Real` as a variant is expected. }
     if k = intLitT() or k = realLitT() then
         let numeric := if k = intLitT() then integerT() else realT()
@@ -6235,13 +6148,13 @@ function flexFit(tc: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Int
             if v = numeric then
                 return 1
     if k = intLitT() then
-        if not isInteger(b) or not fits(literalValue(a.expr), integerName(b)) then
+        if not isInteger(want) or not fits(literalValue(a.expr), integerName(want)) then
             return -1
         if want = integerT() then
             return 0
         return 2
     if k = realLitT() then
-        if not isReal(b) then
+        if not isReal(want) then
             return -1
         if want = realT() then
             return 0
@@ -7032,14 +6945,13 @@ function unify2(need, have: Type, var s, sf: Subst, vars, fv: Vars): Boolean
         return true
     return false
 
-{ Built in: primitives, enums, and subranges are Printable (SPEC §4.10). }
+{ Built in: primitives and enums are Printable (SPEC §4.10). }
 function printable(tc: ref TC, t: Type): Boolean
     case t of
         PrimT(p):
             return p <> "CString" and p <> "Pointer"
         else:
-            let k := kindOf(tc.env, t)
-            return k = "enum" or k = "subrange"
+            return kindOf(tc.env, t) = "enum"
 
 function implies(want, have: String): Boolean
     if want = "Unchangeable" then  { not a trait one can name: what a constant needs }
@@ -7115,13 +7027,13 @@ function builtinTraitOf(tc: ref TC, t: Type, name: String): Boolean
             else:
                 return allTrait(tc, parts, name)
     if name = "Ordered" then
-        return isNumeric(t) or t = charT() or t = stringT() or kind = "enum" or kind = "subrange"
+        return isNumeric(t) or t = charT() or t = stringT() or kind = "enum"
     if name = "Ordinal" then
-        return isInteger(t) or t = charT() or t = booleanT() or kind = "enum" or kind = "subrange"
+        return isInteger(t) or t = charT() or t = booleanT() or kind = "enum"
     if name = "Hashable" then
         if t is PrimT(_) then
             return isInteger(t) or t = charT() or t = stringT() or t = booleanT()
-        if kind = "enum" or kind = "subrange" then
+        if kind = "enum" then
             return true
         if t is BuiltinT(b) and b.name <> "List" then
             return false

@@ -147,9 +147,9 @@ reference; `pst query explain CODE` explains an error code.
 
 ## Building
 
-- `pst build`, `pst run` and `pst test` make a **debug build**: overflow, subrange and
-  contract checks, a leak report at the end and use-after-free checks. It is for working
-  on the program, not for handing out.
+- `pst build`, `pst run` and `pst test` make a **debug build**: overflow and contract
+  checks, a leak report at the end and use-after-free checks. It is for working on the
+  program, not for handing out.
 - `pst release FILE [-o OUT]` makes the **release build**: the one to hand out, package,
   install or benchmark. A build script, a release workflow or a Makefile target that makes
   something for others uses `pst release`, never `pst build`.
