@@ -1,7 +1,5 @@
 # Turbo Pasthon — Language Specification
 
-Version: 0.1 (draft) · 2026-12-18
-
 Turbo Pasthon ("Pasthon") is a statically typed, compiled language with Pascal's
 vocabulary and Python's indentation-based block structure. It is designed to be
 easy for AI tools (and humans) to read, write, and verify.
@@ -3790,7 +3788,7 @@ Destroy hooks:
   likes.
 - It isn't `Sendable` (§11.2), as no resource record is.
 
-### 11.2 Concurrency (reserved design, not implemented in v0.1)
+### 11.2 Concurrency (not built yet)
 
 A program has one thread. The design for more is fixed, so that nothing in the language rules
 it out: threads share nothing, and send each other values.
@@ -3950,7 +3948,7 @@ The output:
 
 ---
 
-## 14. Standard units (v0.1 scope)
+## 14. Standard units
 
 The standard units come with the compiler and hold what programs generally need. This chapter
 says what is in each of them. The exact signatures are in the units themselves (`std/`), with a
