@@ -568,6 +568,20 @@ a resource record, shows nothing in its declaration (`File = record`), while `co
 already requires one (E1104). Whatever this issue decides, the kind belongs in the
 declaration, and `destroy` follows from it.
 
+Decided with the user, 2026-12-18: the kind is said in the declaration, and the design above
+(a resource record as a value) is dropped.
+
+```pascal
+type
+    File = resource record
+        handle: Integer
+```
+
+A `resource record` must have a `destroy` in its unit, and any other record may not have one:
+both are errors. The rest stays as it is: it exists only behind `ref`, and `destroy` runs when
+the last `ref` goes. As the seed has to build the compiler, a `destroy` for a record that
+isn't marked gets a warning with a fix first, and is an error in the release after.
+
 ### #183 The compiler's architecture for optimizations
 
 code generator · design · reported 2026-12-15, from the user
