@@ -357,6 +357,11 @@ that keeps counts in its nodes, beside the present one of two levels (pieces of 
 keys). In the present one a piece that splits shifts the list of pieces, and `indexOf` adds
 up the lengths of all pieces before the key.
 
+2026-12-18, from the user's question what the order of a `Map` costs: to measure, a map without
+order (keys and values in the table itself) against the present one, whose table points into
+lists. Finding a key takes one step more there, going through the entries less. `Set` promises
+its order since the same day (§4.5), as `Map` did.
+
 ### #139 Investigate: plugins, as a text editor written in Pasthon would load them
 
 language · request · low priority · reported 2026-12-14, from the user

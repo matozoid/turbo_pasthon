@@ -1192,8 +1192,8 @@ The other operators:
 |---|---|---|
 | `List[T]` | elements in order, as many as there are | `[1, 2, 3]`, `[]` |
 | `Map[K, V]` | a value for each key, in the order in which the keys came | `["a": 1]`, `[:]` |
-| `Set[T]` | each element once | `["a", "b"]`, `[]` |
-| `BitSet[T]` | each element once, of a small ordinal type, in a few bits | `[1..9, 32]`, `[Red, Blue]` |
+| `Set[T]` | each element once, in the order in which they came | `["a", "b"]`, `[]` |
+| `BitSet[T]` | each element once, from low to high, of a small ordinal type, in a few bits | `[1..9, 32]`, `[Red, Blue]` |
 | `Array[T, N]` | exactly `N` elements, `N` being a constant | `[1, 2, 3]`, or `filled(0)` for equal ones |
 
 They are values like any other: a copy has nothing to do with the original (§4.6).
@@ -1314,8 +1314,11 @@ Sets:
   `E0305`, and so is a range `a..b` in a literal that isn't a `BitSet`. `[5..3]` is empty.
 - In the literal of a `BitSet` of an enum, the members are written bare (§4.3). They are looked
   up in the enum first, as labels are (§7.6).
-- A loop over a `Set` goes in no order that is promised (it is that of adding, for now), one
-  over a `BitSet` in the order of the places, `Integer(x)`.
+- A `Set` keeps the order in which its elements came, as a `Map` does its keys: in a loop, in
+  `toList` and in its text. An element that is removed and added again moves to the end. `a + b`
+  has the elements of `a` and then the new ones of `b`; `a * b` and `a - b` keep the order of
+  `a`. `=` doesn't look at the order.
+- A `BitSet` goes from low to high, by `Integer(x)`.
 - What works on one element takes O(1) on average, the operators and `toList` O(n).
 
 How they are made:

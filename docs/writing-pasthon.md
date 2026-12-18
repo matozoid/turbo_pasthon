@@ -233,7 +233,7 @@ that gets hard to read, write the statement.
 ## Collections
 
 - `List[T]` is `[1, 2]`, `Map[K, V]` is `["a": 1]` (empty: `[:]`), `Set[T]` is `[1, 2]`
-  (empty: `[]`). A Set's order is unspecified.
+  (empty: `[]`). A Set keeps the order in which its elements came.
 - Change them through `var`: `xs.add(x)`, `m.remove(key)`, `xs[0] := 5`.
 - To count, `m[k] := m.getOr(k, 0) + 1`; to group, `m.putIfAbsent(k, [])` and then
   `m[k].add(x)`. Each statement searches the map once.
