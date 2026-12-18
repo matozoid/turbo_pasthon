@@ -696,8 +696,6 @@ Sources after `from`:
 - `pst` fetches a repository once, with `git`, into `$PASTHON_CACHE`, or else into `pasthon`
   in `$XDG_CACHE_HOME` or `~/.cache`. It never fetches it again, so a tag that is moved later
   isn't followed. One that can't be fetched is `E0121`.
-- The same cache has the archives of `download` (§10.1). On Windows it is
-  `%LOCALAPPDATA%\pasthon\cache`, unless `$PASTHON_CACHE` names another.
 - Other units of the repository are found as usual, next to `X.pst`. They can use units from
   elsewhere themselves.
 - In `X from U::C`, the unit `U` comes earlier in the same `uses` (`E0112`). A directory in
@@ -1996,7 +1994,6 @@ export function order(id: Integer): Option[Order]
 | `symbol(name: String)` | external routine | its name in C (§10.1) |
 | `linkStatic(libraries: List[String])` | program | links these C libraries into the executable (§10.1) |
 | `runPath(paths: List[String])` | program | says where the executable looks first for its C libraries (§10.1) |
-| `download(target, url, sha256: String, files: List[String])` | unit, program | says where a target gets the files of a C library, which a build puts beside the executable (§10.1) |
 | `generated` | program, unit | says that a program wrote the file, so that the formatter leaves it alone (§15.3) |
 
 **Directives of your own** are declared with `directive`, what they may be put on in brackets,
@@ -2040,7 +2037,7 @@ Declaring one:
   `String`, an enum, or a `List` of these. It can have a default.
 - A parameter or a kind that a directive can't have is `E0828`. Its name can't be a keyword.
 - No unit can declare a directive with the name of one of `System`'s (`E0113`). The compiler
-  knows those seven by their declarations in `System`, and has no others.
+  knows those six by their declarations in `System`, and has no others.
 
 Using one:
 
@@ -2049,7 +2046,7 @@ Using one:
 - An argument is known when the program is compiled: a literal, an enum member, a constant
   whose value is one of these or arithmetic on them, or a list of these (`E0817`).
 - `E0826`: arguments that don't fit the parameters. `E0827`: a directive twice on one
-  declaration; only `download` can be there more than once. `E0816`: one on a declaration of a kind that it isn't for.
+  declaration. `E0816`: one on a declaration of a kind that it isn't for.
 - `@get("/x")` and `[Get("/x")]`, as other languages write it, are `E0814`, with a fix to
   `get("/x")`.
 
@@ -3403,24 +3400,6 @@ uses Pcre2, Sqlite
 | `linkStatic(["sqlite3"])` | puts what the program needs of `libsqlite3.a` into the executable |
 | `runPath(["$ORIGIN/../lib"])` | looks for libraries in these directories first, for one that comes with the program; `$ORIGIN` is the directory of the executable |
 
-**A library that the target doesn't have.** The directive `download`, before `unit`, says where
-the files of a library come from for one target: a zip or a tar.gz, its SHA-256, and the files
-in it that the program needs:
-
-```pascal
-download("windows",
-    url: "https://example.org/curl-8.11-win64.zip",
-    sha256: "5f0e1c1d7c0b0c4f2f6a3cf8f2d8f5c5b2a7a3c1e9d4b6f8a0c2e4f6081a3c5e",
-    files: ["bin/libcurl-x64.dll", "bin/zlib1.dll"])
-unit Curl
-
-external ["linux": "libcurl.so.4", "windows": "libcurl-x64.dll"]
-    ...
-```
-
-A build for Windows of a program that uses `Curl` fetches the archive once, checks it, and puts
-the two files beside the executable, where the program finds them. They are handed out with it.
-
 **Details**
 
 The library's name:
@@ -3487,47 +3466,7 @@ Calls and loading:
 - Windows has no such thing. It looks for a DLL in the directory of the executable first, and
   a build for Windows leaves `runPath` out.
 
-These two are the choice of the program, as they say how it is linked: on a unit they are
-`E0816`.
-
-`download`, what it says:
-
-- The unit has one for each target that needs it, and more than one for a target whose files come
-  from several archives. A program can have it too.
-- The target is one of §3.5 (`E0836`), and the address starts with `https://` (`E0837`). The hash
-  is the SHA-256 of the archive, as `sha256sum` writes it (`E0838`).
-- The files are paths from the top of the archive, with `/` and without `..`. There is at least
-  one, and no two for one target have the same name, in upper or lower case (`E0839`). Each gets
-  the name that its path ends with.
-- An argument is a string or a constant that holds one, and `files` a list of these or a constant
-  that holds one (`E0826`).
-- The file that the `external` block names must be among them, and so must the libraries that it
-  needs itself and the target doesn't have. The compiler doesn't check this.
-
-`download`, when a program is built:
-
-- `pst build` and `pst release` put the files beside the executable that they write, in the place
-  of files with those names. `pst run` and `pst test` do so in their temporary directory, and
-  `pst test` only for a file of which it runs a test.
-- Only the directives for the target count, of the units that the program uses, directly or not.
-  For another target nothing is fetched, and `pst check`, `pst query`, `pst index`, the language
-  server and the MCP server's questions about code never fetch anything.
-- The archive is fetched with the command `curl`, over https only, into the cache (§3.5) as
-  `downloads/SHA256`. It is taken from there from then on, and its hash is checked every time
-  before anything of it is used.
-- Windows looks for a library beside the executable by itself. For Linux the build adds `$ORIGIN`
-  to the end of the run path. That counts for the libraries of the `external` blocks; a library
-  that those need in turn is found beside them only if they say so themselves.
-- The errors are at the directive:
-  - `E0995`: the archive can't be fetched, as there is no network, no `curl` or no such file. The
-    message has the address, the hash, and the place in the cache where a copy that was fetched
-    by hand can be put;
-  - `E0996`: it has another hash. The message has both, and an archive that was just fetched is
-    removed;
-  - `E0997`: it can't be read, or one of the files isn't in it. Zips with files that are stored or
-    deflated can be read, and tars compressed with gzip, up to 512 MiB, but no zip64. A link in
-    it gives the file that it points to;
-  - `E0998`: two units have different files of one name, or a file has the name of the executable.
+Both are the choice of the program, as they say how it is linked: on a unit they are `E0816`.
 
 Units around a library, in `std/` and `lib/`:
 
@@ -5443,8 +5382,7 @@ Files and directories:
   once. In a directory, with `--target`, it leaves out the platform files of other targets.
 - `--target T` is `linux`, `windows` or `macos`, and chooses the platform files of the units
   (§3.5). Without it, it is the machine that `pst` runs on.
-- Without `-o` the executable has the name of the file, `Main`, or `Main.exe` for Windows. The
-  library files that its units download are put beside it (§10.1).
+- Without `-o` the executable has the name of the file, `Main`, or `Main.exe` for Windows.
 - `pst` finds the standard units in `units` next to its executable, and stops with a message
   if they aren't there.
 
@@ -6409,7 +6347,7 @@ Directives, constants, enums and platform files.
 | `E0823` | an enum written with `enum` that has no members (§4.3) |
 | `E0824` | a field of an enum with a type other than a number, `Boolean`, `Char`, `String` or an enum (§4.3) |
 | `E0825` | the value of an enum member reads a field of its own enum (§4.3) |
-| `E0826` | arguments that don't fit the parameters of a directive (§5.3); for `linkStatic`, `runPath` and `download`, one that isn't written as strings (§10.1) |
+| `E0826` | arguments that don't fit the parameters of a directive (§5.3); for `linkStatic` and `runPath`, no list of strings (§10.1) |
 | `E0827` | one directive twice on a declaration (§5.3) |
 | `E0828` | a directive declared with a parameter or a kind that it can't have (§5.3) |
 | `E0830` | `linkStatic` names a library of which the program calls nothing (§10.1); fix: take it out |
@@ -6417,10 +6355,6 @@ Directives, constants, enums and platform files.
 | `E0832` | a constant without a value and without `embed` (§5.1) |
 | `E0833` | `embed` on a constant that has a value (§5.1); fix: its type instead |
 | `E0835` | a routine that changes its `this`, and one that gives a changed copy, with one name for one type (§6.6): call the copy `sorted` beside `sort` |
-| `E0836` | `download` for a target that doesn't exist (§10.1) |
-| `E0837` | the address of a `download` isn't one with `https://` (§10.1) |
-| `E0838` | the hash of a `download` isn't a SHA-256, 64 hex digits (§10.1) |
-| `E0839` | the files of a `download`: none, one that isn't a path in an archive, such as `../a.dll`, or two with one name for a target (§10.1) |
 
 ### 16.5 C interop errors
 
@@ -6445,10 +6379,6 @@ Found when the program is built, after it checks: `pst check` doesn't report the
 | `E0992` | a library in `linkStatic` has a part that can't be linked: with thread-local data, constructors, or the address of a shared library's symbol (§10.1) |
 | `E0993` | a call of a C routine whose `external` block names no library for this target (§10.1) |
 | `E0994` | a unit can't be built, only a program (§3.1) |
-| `E0995` | the archive of a `download` can't be fetched, or not be read in the cache (§10.1) |
-| `E0996` | the archive of a `download` has another SHA-256 than the directive says (§10.1) |
-| `E0997` | the archive of a `download` is damaged, of a kind that can't be read, or doesn't have one of the files (§10.1) |
-| `E0998` | a file of a `download` has the name of the executable, or of another file that a unit downloads (§10.1) |
 
 ### 16.7 Resource errors
 

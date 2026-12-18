@@ -18,7 +18,7 @@ unit Typecheck
   works on it (SPEC §8). A type error produces the error type, which is compatible with
   everything, so one mistake gives one diagnostic. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding, Paths, Decimal, Difflib, Downloads
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Files, Encoding, Paths, Decimal, Difflib
 
 const
     { The longest line that W0801 and W0806 suggest, in columns. The formatter allows more
@@ -2678,109 +2678,6 @@ function fixedName(this: ref TC, span: Span, file: String): Boolean
         return this.fixedValue(cd.value, s.file)
     return false
 
-{ The text of a directive's argument `e` in `file`: a string literal, or a constant
-  whose value is one (SPEC §5.3). }
-export function fixedText(this: ref Checker, e: Expr, file: String): Option[String]
-    let at := case e of
-        StringLit(s): return Some(s.value)
-        else: try this.constantAt(e, file)
-    return this.fixedText(at.value, file: at.file)
-
-{ The texts of a directive's argument `e` in `file`: a list of string literals and such
-  constants, or a constant whose value is one. }
-export function fixedTexts(this: ref Checker, e: Expr, file: String): Option[List[String]]
-    if e is ListLit(l) then
-        return Some(for item in l.items do try this.fixedText(item, file: file))
-    let at := try this.constantAt(e, file)
-    return this.fixedTexts(at.value, file: at.file)
-
-type
-    { An expression and the file it is in. }
-    Placed = record
-        value: Expr
-        file: String
-
-{ What `e` in `file` stands for, when it is something in parentheses or the name of a
-  constant. }
-function constantAt(this: ref Checker, e: Expr, file: String): Option[Placed]
-    let span := case e of
-        Paren(x): return Some(Placed(value: x.inner, file: file))
-        Name(_): e.exprSpan()
-        FieldAccess(x): x.name.span
-        else: return None
-    let found := try this.index.lookup(file, span)
-    if found.targets.length() <> 1 then return None
-    let s := found.targets[0]
-    if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
-        return Some(Placed(value: cd.value, file: s.file))
-    return None
-
-{ The argument of `d`, System's `download`, for its parameter `name`, which is at `index`. }
-function downloadArg(d: Directive, name: String, index: Integer): Option[Expr]
-    for i, a in d.args.iter().enumerate() do
-        if (if a.name is Some(n) then n.name = name else i = index) then return Some(a.value)
-    return None
-
-{ The arguments of `d`, System's `download`, in the order of its parameters. }
-function downloadArgs(d: Directive): List[Option[Expr]]
-    return for i, name in ["target", "url", "sha256", "files"].iter().enumerate() do downloadArg(d, name, index: i)
-
-{ What `d` in `file`, System's directive `download`, says, or None if it has errors. }
-export function downloadOf(this: ref Checker, d: Directive, file: String): Option[Download]
-    let args := downloadArgs(d)
-    return Some(Download(
-        target: try this.fixedText(try args[0], file: file),
-        url: try this.fixedText(try args[1], file: file),
-        sha256: (try this.fixedText(try args[2], file: file)).toLowerCase(),
-        files: try this.fixedTexts(try args[3], file: file),
-    ))
-
-{ Checks the arguments of `d`, System's directive `download` (SPEC §10.1), whose types are
-  right. `placed` has the files of those before it on the unit, as `target|name`. }
-procedure checkDownload(this: ref TC, d: Directive, var placed: Set[String])
-    let args := downloadArgs(d)
-    for i, name in ["target", "url", "sha256"].iter().enumerate() do
-        if args[i] is Some(e) and this.c.fixedText(e, file: this.file) is None then
-            this.fail(e.exprSpan(), "E0826", "write '{name}' as a string, or as a constant that holds one")
-    if args[3] is Some(e) and this.c.fixedTexts(e, file: this.file) is None then
-        this.fail(
-            e.exprSpan(),
-            "E0826",
-            "write 'files' as a list of strings, or of constants that hold one: 'files: [\"bin/a.dll\"]'",
-        )
-    let found := this.c.downloadOf(d, file: this.file)
-    if found is None then return
-    let spans := for a in args do if a is Some(e) then e.exprSpan()
-    let given := found.value()
-    if not (given.target in Targets) then
-        this.fail(
-            spans[0],
-            "E0836",
-            "'{given.target}' is no target: it is one of {Targets.join(separator: ", ")}",
-        )
-    if addressError(given.url) is Some(why) then
-        this.fail(spans[1], "E0837", why)
-    if not given.sha256.isSha256() then
-        this.fail(
-            spans[2],
-            "E0838",
-            "'{given.sha256}' is no SHA-256: that is 64 hex digits, as 'sha256sum' writes it",
-        )
-    if given.files.length() = 0 then
-        this.fail(spans[3], "E0839", "'files' has to name at least one file of the archive")
-    for f in given.files do
-        let name := fileName(f)
-        let key := "{given.target}|{name.toLowerCase()}"
-        if filePathError(f) is Some(why) then
-            this.fail(spans[3], "E0839", why)
-        else if key in placed then
-            this.fail(
-                spans[3],
-                "E0839",
-                "two files for {given.target} are named '{name}', and only one can be beside the executable",
-            )
-        placed.add(key)
-
 { Checks an `directive` declaration: its parameters, their defaults and its `on`. }
 procedure directiveDecl(this: ref TC, a: DirectiveDecl)
     for p in a.params do
@@ -2814,16 +2711,13 @@ procedure directiveDecl(this: ref TC, a: DirectiveDecl)
   `directiveTargets()`): where they may go, and their arguments. }
 procedure checkDirectives(this: ref TC, list: List[Directive], target: String)
     var seen: List[String] := []
-    var placed: Set[String] := []
     for a in list do
-        let errors := this.c.diagnostics.length()
         let targets := if this.refAt(a.name.span) is Some(found) then found.targets else []
         if targets.length() <> 1 then
             continue  { reported by the resolver }
         let s := targets[0]
         if s.kind <> Kind.DirectiveSym then continue
-        let isDownload := this.c.isSystemDirective(s, name: "download")
-        if s.name in seen and not isDownload then
+        if s.name in seen then
             this.fail(a.span, "E0827", "'{s.name}' is already on this declaration")
         seen.add(s.name)
         var names: List[String] := []
@@ -2891,8 +2785,6 @@ procedure checkDirectives(this: ref TC, list: List[Directive], target: String)
         for i := 0 to names.length() - 1 do
             if not given[i] and not optional[i] then
                 this.fail(a.span, "E0826", "'{s.name}' needs its argument '{names[i]}'")
-        if isDownload and this.c.diagnostics.length() = errors then
-            this.checkDownload(a, placed: var placed)
 
 { W0804 at each use, outside its own file, of a declaration marked `deprecated`. }
 procedure deprecations(this: ref Env)

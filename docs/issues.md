@@ -805,95 +805,6 @@ E0818 at `Zlib.pst:325`, `libz.so.1`); it uses `decompress` with `maxSize`, for 
 gzip data. It replaces a Nim program released for Windows as one `.exe`, so it waits on
 #200 as well, or ships `zlib1.dll` beside the `.exe` until then.
 
-### #205 C libraries Windows doesn't have: downloaded, with pinned hashes
-
-tooling · design · reported 2026-12-16, by the user
-
-How a unit stays one API when the C libraries differ per system, decided with the user
-after looking at Go (rewritten in the language), Java, .NET, Free Pascal's LCL, Kotlin's
-`expect`/`actual` and Flutter (one API, each OS's own facility behind it), Rust's
-vendored `-sys` crates, Zig and .NET's per-platform native assets (the library bundled
-per target), and .NET's `SupportedOSPlatform` (availability declared):
-
-- Small libraries, or tables: written in Pasthon (`Zlib`, #206; `TextWidth`).
-- A service each OS has its own way: platform files on the OS's own API (`Secret` on
-  Credential Manager, `Intl` on Windows' `icu.dll`, `Sqlite` on `winsqlite3.dll`).
-- Large C libraries Windows doesn't have (curl, PCRE2, libxml2, libarchive, Cairo):
-  the DLL, downloaded by pst on first use from a fixed address and checked against a
-  hash pinned in the library's unit (as Go's modules are), and put beside the `.exe`
-  by `pst build`; later linked in from an archive the same way (#200).
-- Only on one system (`Geoclue`): declared so (#208), not faked.
-
-To design: where a unit names its DLLs and hashes (a directive next to `external`?),
-the cache (as for `uses ... from` git sources), and what `pst build` does offline.
-
-Decided with the user, 2026-12-18: a directive before `unit`, declared in `System` as
-`linkStatic` is, says what a target's library files are and where they come from:
-
-```pascal
-download("windows",
-    url: "https://example.org/curl-8.11-win64.zip",
-    sha256: "...",
-    files: ["bin/libcurl-x64.dll", "bin/zlib1.dll"])
-unit Curl
-```
-
-`pst build` for that target fetches the archive once, into the cache that `uses ... from`
-has, checks the hash (a wrong one is an error, and nothing of it is used), and puts the
-files beside the executable. Nothing is fetched for another target, or for a program that
-doesn't use the unit. Without a network the cache is used; if it isn't there, the error
-gives the address. A program's own units can use the directive too. First for `Curl`,
-`Pcre2`, `LibXml2`, `LibArchive` and `Cairo`: for each an official Windows build is looked
-up, and the user is asked before anything is downloaded.
-
-2026-12-18, the mechanism is done, as decided: `System` declares `download(target, url,
-sha256, files)`, and a build for the target fetches the archive with `curl` into
-`$PASTHON_CACHE/downloads/SHA256`, checks the hash each time, and puts the files beside the
-executable (SPEC §10.1; `compiler/Downloads.pst`, and `compiler/Archives.pst` for zip and
-tar.gz, on the library `Zlib`; E0836 to E0839 and E0995 to E0998). For Linux the build adds
-`$ORIGIN` to the run path. The case `build.download` tests it with a server of its own and a
-DLL under Wine. No library has the directive yet. What is left is, per library, the build to
-use, for the user to approve. What follows is from memory, without the network, so each name
-has to be checked against the archive itself (`objdump -p` shows what a DLL needs;
-`ucrtbase.dll`, `KERNEL32.dll` and the like come with Windows, `VCRUNTIME140.dll` doesn't):
-
-- `Curl`, now `libcurl.so.4`: curl's own site has Windows builds (curl-for-win), a zip with
-  `bin/libcurl-x64.dll` under a directory with the version. To find: the versioned address
-  that stays; whether the DLL has its TLS, zlib, brotli and nghttp2 inside, as it is thought
-  to, so that nothing goes beside it; and where it finds the certificates (the zip has a
-  `curl-ca-bundle.crt`, or Windows' own store). The unit itself: a socket is 64 bits wide on
-  Windows, and `curl_multi_socket_action` is declared with `CInt`; the socket callback has
-  to be looked at too.
-- `Pcre2`, now `libpcre2-8.so.0`: the project is thought to publish only its source. To find:
-  a build by others that is trusted (MSYS2 `libpcre2-8-0.dll`, vcpkg or conda-forge
-  `pcre2-8.dll`). It should need nothing beside it, but for MSYS2's perhaps its runtime's
-  DLLs.
-- `LibXml2`, now `libxml2.so.2`: source only too, as far as known. MSYS2 has `libxml2-2.dll`,
-  or `libxml2-16.dll` from 2.14 on, with another ABI: the records that the unit reads have to
-  be compared. Beside it `libiconv-2.dll`, `zlib1.dll` and `liblzma-5.dll`, by version.
-- `LibArchive`, now `libarchive.so.13`: the project's releases on GitHub are thought to have a
-  zip for Windows (`libarchive-vVERSION-amd64.zip`) with `bin/archive.dll`. To find: whether
-  zlib, bzip2, xz and zstd are inside it, and whether it needs `VCRUNTIME140.dll`. The unit
-  itself: `la_ssize_t` is 64 bits wide there, and `archive_read_data`, `archive_write_data`
-  and the write callback are declared with `CLong`, which has 32.
-- `Cairo`, now `libcairo.so.2`: the project publishes source only. Builds by others: one
-  `cairo.dll` with all it needs inside (the project cairo-windows on GitHub, an older
-  version), or `libcairo-2.dll` (MSYS2) or `cairo-2.dll` (gvsbuild's GTK) with `pixman`,
-  `freetype`, `fontconfig`, `libpng16`, `zlib` and what those need. `Rsvg` is a library of its
-  own (`librsvg-2.so.2`) and needs `Cairo` from the same build.
-
-MSYS2's packages are `.tar.zst`, which `download` can't read: a build from there has to be
-packed again as a zip or tar.gz and published by us, or zstd has to be read. And two libraries
-that each bring a different `zlib1.dll` can't go in one program (E0998), so builds with
-everything inside, or all from one source, are better.
-
-Decided with the user, 2026-12-18: `Pcre2`, `LibArchive`, `LibXml2` and `Cairo` are for
-Linux only, as no project among them publishes a current Windows build (PCRE2, libarchive
-and libxml2 give source only, the known build of Cairo is one person's, of 2020). Their
-doc comments say so; a Windows program that uses one gets W0805 and E0993. Left: `Curl`,
-whose project does publish one (https://curl.se/windows/), once the user agrees to the
-download.
-
 ### #223 Lists and records as constants of enum fields and directive arguments
 
 language · request · reported 2026-12-17, by the user, while deciding #217
@@ -1110,6 +1021,37 @@ around it (`fetch` in `Resolve.pst`), and Windows has none of them. `Files` has
 `makeDirectories`, `removeTree` and `rename` now, and `git` is found by its name there.
 
 ## Closed
+
+### #205 C libraries Windows doesn't have: downloaded, with pinned hashes
+
+tooling · design · reported 2026-12-16, by the user
+
+How a unit stays one API when the C libraries differ per system, decided with the user
+after looking at Go (rewritten in the language), Java, .NET, Free Pascal's LCL, Kotlin's
+`expect`/`actual` and Flutter (one API, each OS's own facility behind it), Rust's
+vendored `-sys` crates, Zig and .NET's per-platform native assets (the library bundled
+per target), and .NET's `SupportedOSPlatform` (availability declared):
+
+- Small libraries, or tables: written in Pasthon (`Zlib`, #206; `TextWidth`).
+- A service each OS has its own way: platform files on the OS's own API (`Secret` on
+  Credential Manager, `Intl` on Windows' `icu.dll`, `Sqlite` on `winsqlite3.dll`).
+- Large C libraries Windows doesn't have (curl, PCRE2, libxml2, libarchive, Cairo):
+  the DLL, downloaded by pst on first use from a fixed address and checked against a
+  hash pinned in the library's unit (as Go's modules are), and put beside the `.exe`
+  by `pst build`; later linked in from an archive the same way (#200).
+- Only on one system (`Geoclue`): declared so (#208), not faked.
+
+To design: where a unit names its DLLs and hashes (a directive next to `external`?),
+the cache (as for `uses ... from` git sources), and what `pst build` does offline.
+
+Decided with the user, 2026-12-18: no library is downloaded. Only curl's project publishes a
+current Windows build; PCRE2, libarchive and libxml2 give source only, and the known build
+of Cairo is one person's, of 2020. So `Curl`, `Pcre2`, `LibArchive`, `LibXml2` and `Cairo` are
+for Linux only. Their doc comments say so, and a Windows program that uses one gets W0805
+and E0993. A directive `download` (an address, a SHA-256 and the files for a target) was
+built in d68a8ec2 and taken out again, as nothing would have used it: the commit has it, with
+a reader for zip and tar.gz, if that changes.
+Done 2026-12-18: the five units are for Linux only and say so.
 
 ### #294 SPEC.md is hard to read
 
