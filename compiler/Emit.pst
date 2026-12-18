@@ -128,8 +128,9 @@ type
     LoopT = record
         brk: String
         cont: String
-        { Scopes outside the loop's body. }
+        { Scopes outside the loop's body, and the words on the stack. }
         depth: Integer
+        stackAt: Integer
 
     { A `for` expression being compiled: its list is on the stack, `stackAt` words from
       the bottom; `add` adds an element, `brk` is the end and `depth` the scopes outside. }
@@ -2272,21 +2273,16 @@ procedure stmtHere(g: ref Em, s: Stmt)
             caseOf(g, x.subject, x.arms, exprArms: [], result: noneT(), isExpr: false)
         Break(_):
             let lp := g.f.loops[length(g.f.loops) - 1]
-            releaseScopes(g, lp.depth)
-            if g.bad then
-                return
-            jmp(a, lp.brk)
+            leaveLoop(g, lp, target: lp.brk)
         Continue(_):
             let lp := g.f.loops[length(g.f.loops) - 1]
-            releaseScopes(g, lp.depth)
-            if g.bad then
-                return
-            jmp(a, lp.cont)
+            leaveLoop(g, lp, target: lp.cont)
         Return(x):
             if x.value is Some(v) then
                 coerce(g, v, subT(g, sig(g.env, g.f.sym.get()).result))
                 if g.bad then
                     return
+            releaseStack(g, 0)
             releaseScopes(g, 1)  { the epilogue releases the parameters }
             if g.bad then
                 return
@@ -2327,6 +2323,27 @@ procedure stmtHere(g: ref Em, s: Stmt)
                 jcc(a, "e", label: panic(g, "P0020", message, span: x.span))
         ErrorStmt(x):
             unsupported(g, x.span, "the 'ErrorStmt' statement")
+
+{ Leaves the body of loop `lp` for `target`. As a branch of a conditional (SPEC §9.3), it
+  may leave an index and a container that the value was to be put in on the stack. }
+procedure leaveLoop(g: ref Em, lp: LoopT, target: String)
+    let a := g.a
+    releaseStack(g, lp.stackAt)
+    releaseScopes(g, lp.depth)
+    if g.bad then
+        return
+    if length(a.stack) > lp.stackAt then
+        lea(a, Rsp, Rsp, disp: 8 * (length(a.stack) - lp.stackAt))  { not `addImm`: the other branches go on with their stack }
+    jmp(a, target)
+
+{ Releases the owned references on the stack above its first `depth` words, which stay
+  there. Keeps rax. }
+procedure releaseStack(g: ref Em, depth: Integer)
+    let n := length(g.a.stack)
+    for i := 0 to n - 1 - depth do
+        if g.a.stack[n - 1 - i] then
+            load(g.a, Rdi, Rsp, disp: 8 * i)
+            release(g, Rdi)
 
 { `for ... do e` of type `t`: a new list on the stack, then the loops, whose `ForValue`s
   add to it. With loops that can fail, `t` is a `Result`, of the list or of the error of
@@ -2388,7 +2405,12 @@ procedure forValue(g: ref Em, x: ForValue)
     callOwned(g, ft.add, owned(g, [Rsi], [ft.elem]))
 
 procedure loop(g: ref Em, body: Block, brk, cont: String)
-    add(var g.f.loops, LoopT(brk: brk, cont: cont, depth: length(g.f.scopes)))
+    add(var g.f.loops, LoopT(
+        brk: brk,
+        cont: cont,
+        depth: length(g.f.scopes),
+        stackAt: length(g.a.stack),
+    ))
     block(g, body)
     if g.bad then
         return
@@ -2403,7 +2425,7 @@ procedure repeatStmt(g: ref Em, s: Repeat)
     let depth := length(g.f.scopes)
     label(a, top)
     add(var g.f.scopes, [])
-    add(var g.f.loops, LoopT(brk: fin, cont: fin, depth: depth))
+    add(var g.f.loops, LoopT(brk: fin, cont: fin, depth: depth, stackAt: length(a.stack)))
     stmts(g, s.body.stmts)
     removeLast(var g.f.loops)
     expr(g, s.cond)
@@ -3585,7 +3607,7 @@ procedure exprHere(g: ref Em, e: Expr)
                     jumpUnless(g, b.cond, fail: nxt)
                 if g.bad then
                     return
-                if x.hasElse then
+                if x.hasElse or leaves(b.value) then
                     branchValue(g, b.value, t)
                 else
                     coerce(g, b.value, optionItem(g, t))
@@ -4317,7 +4339,8 @@ procedure tryOf(g: ref Em, x: Unary)
         return
     if isConditional(x.operand) then  { each branch is tried (`branchValue`) }
         for v in branchValues(x.operand) do
-            add(var g.f.tried, exprId(v))
+            if not leaves(v) then
+                add(var g.f.tried, exprId(v))
         expr(g, x.operand)
         return
     tried(g, x.operand, x.span)
@@ -4337,8 +4360,14 @@ procedure tried(g: ref Em, e: Expr, span: Span)
         return
     okValue(g, t, ok: ok, item: arg0(t), span: span)
 
-{ rax := the value of `e`, a branch of a conditional of type `want`. }
+{ rax := the value of `e`, a branch of a conditional of type `want`, unless it leaves. }
 procedure branchValue(g: ref Em, e: Expr, want: Type)
+    if e is Leave(x) then
+        stmtHere(g, x.stmt)
+        return
+    if leaves(e) then  { a conditional whose branches all do }
+        expr(g, e)
+        return
     if not (exprId(e) in g.f.tried) then
         coerce(g, e, want)
         return
@@ -4388,11 +4417,7 @@ procedure okValue(g: ref Em, t: Type, ok: String, item: Type, span: Span)
   is converted (SPEC §9.2). }
 procedure returnFailure(g: ref Em, v: Type, span: Span)
     let a := g.a
-    let n := length(a.stack)
-    for i := 0 to n - 1 do
-        if a.stack[n - 1 - i] then
-            load(a, Rdi, Rsp, disp: 8 * i)
-            release(g, Rdi)
+    releaseStack(g, 0)
     let result := subT(g, sig(g.env, g.f.sym.get()).result)
     let ends := variants(g.env, result)
     if v in ends then

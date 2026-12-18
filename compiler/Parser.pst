@@ -68,6 +68,10 @@ type
         nextId: Integer
         { In an external block's `type` section, where a type may have no definition. }
         externTypes: Boolean := false
+        { The branches that leave (`Leave`) so far, and the ids of those where they may
+          (`placeLeaves`). }
+        leaves: List[Leave] := []
+        placed: Set[Integer] := []
 
 { Parses `text`, the contents of `file`. }
 export function parse(text: String, file: String := "<input>"): ParseResult
@@ -111,6 +115,7 @@ export function parse(text: String, file: String := "<input>"): ParseResult
         nextId: 0,
     ))
     let tree := parseFile(p)
+    misplacedLeaves(p)
     return ParseResult(
         file: tree,
         tokens: lexed.tokens,
@@ -1867,6 +1872,7 @@ function rhs(p: ref State): Parsed[Expr]
         ))
     if at(p, TokenKind.KwCase) then
         let c := try caseExpr(p)
+        wholeValue(p, c)
         return Ok(c)
     if lambdaAhead(p) then
         let l := try lambda(p, whole: true)
@@ -1874,8 +1880,121 @@ function rhs(p: ref State): Parsed[Expr]
             _ := try endLine(p)
         return Ok(l)
     let e := try expr(p)
+    wholeValue(p, e)
     _ := try endLine(p)
     return Ok(e)
+
+{ Checks the right side `e`: its branches may leave, if it has a value too. }
+procedure wholeValue(p: ref State, e: Expr)
+    placeLeaves(p, e)
+    if leaves(e) then
+        noValue(p, e)
+    else
+        optionValues(p, e)
+
+procedure noValue(p: ref State, e: Expr)
+    report(
+        p,
+        "E0805",
+        exprSpan(e),
+        message: "this expression needs a value in some branch; to only leave, write a statement",
+    )
+
+{ E0805 for each `if` without `else` that is `e` or a branch of it and has no value to
+  make an `Option` of. }
+procedure optionValues(p: ref State, e: Expr)
+    case unparen(e) of
+        IfExpr(x):
+            var empty := not x.hasElse
+            for b in x.branches do
+                empty := empty and leaves(b.value)
+                optionValues(p, b.value)
+            if empty then
+                noValue(p, e)
+            optionValues(p, x.elseValue)
+        CaseExpr(x):
+            for arm in x.arms do
+                optionValues(p, arm.value)
+        Unary(x):
+            if x.op = "try" then
+                optionValues(p, x.operand)
+        else:
+            pass
+
+{ Marks the branches that leave in `e`, a whole right side: those of the conditional it is,
+  in parentheses or after `try` too, and of a conditional that is such a branch. }
+procedure placeLeaves(p: ref State, e: Expr)
+    case e of
+        Leave(x):
+            add(var p.placed, x.id)
+        Paren(x):
+            placeLeaves(p, x.inner)
+        Unary(x):
+            if x.op = "try" then
+                placeLeaves(p, x.operand)
+        IfExpr(x):
+            for b in x.branches do
+                placeLeaves(p, b.value)
+            placeLeaves(p, x.elseValue)
+        CaseExpr(x):
+            for arm in x.arms do
+                placeLeaves(p, arm.value)
+        else:
+            pass
+
+{ E0040 for each branch that leaves where that isn't allowed (SPEC §9.3), unless its line
+  has an error already. }
+procedure misplacedLeaves(p: ref State)
+    var lines: Set[Integer] := []
+    for d in p.diags do
+        add(var lines, d.span.line)
+    for x in p.leaves do
+        if x.id in p.placed or x.span.line in lines then
+            continue
+        let word := case x.stmt of
+            Return(_): "return"
+            Continue(_): "continue"
+            else: "break"
+        report(
+            p,
+            "E0040",
+            x.span,
+            message: "'{word}' can be a branch only if the conditional is the whole right side of ':=', 'var' or 'let', or of a 'return'; write an 'if' or 'case' statement here",
+        )
+
+{ A branch that leaves: `return`, with a value or not, `continue` or `break`. With
+  `whole` it takes the rest of the line and ends it, so a `return` may give a `case`
+  expression. }
+function leave(p: ref State, whole: Boolean): Parsed[Expr]
+    let tok := advance(p)
+    var s: Stmt := Continue(span: tok.span)
+    if tok.kind = TokenKind.KwBreak then
+        s := Break(span: tok.span)
+    else if tok.kind = TokenKind.KwReturn then
+        var value: Option[Expr] := None
+        if not (peek(p).kind in [TokenKind.Newline, TokenKind.KwElse, TokenKind.Rparen]) then
+            let e := if whole then try rhs(p) else try expr(p)
+            wholeValue(p, e)
+            value := Some(e)
+        s := Return(span: finish(p, tok.span), value: value)
+        if whole and value.isSome() then
+            return Ok(left(p, s))
+    if whole then
+        _ := try endLine(p)
+    return Ok(left(p, s))
+
+{ The branch that does `s`. }
+function left(p: ref State, s: Stmt): Expr
+    let x := Leave(span: stmtSpan(s), id: newId(p), stmt: s)
+    add(var p.leaves, x)
+    return x
+
+function leaveAhead(p: ref State): Boolean
+    return peek(p).kind in [TokenKind.KwReturn, TokenKind.KwContinue, TokenKind.KwBreak]
+
+{ The value of a branch of an `if` expression. }
+function branchValue(p: ref State): Parsed[Expr]
+    return if leaveAhead(p) then leave(p, whole: false) else expr(p)
 
 function varDecl(p: ref State): Parsed[VarDecl]
     let start := peek(p).span
@@ -2211,6 +2330,9 @@ function caseExprArm(p: ref State): Parsed[CaseExprArm]
             peek(p).span,
             message: "an arm of a case expression takes one expression on the same line",
         )
+    if leaveAhead(p) then
+        let value := try leave(p, whole: true)
+        return Ok(CaseExprArm(span: finish(p, start), labels: ls, value: value))
     let value := try expr(p)
     _ := try endLine(p)
     return Ok(CaseExprArm(span: finish(p, start), labels: ls, value: value))
@@ -2303,7 +2425,7 @@ function ifExpr(p: ref State): Parsed[IfExpr]
         let condStart := peek(p).span
         let cond := try expr(p)
         _ := try expect(p, TokenKind.KwThen, what: "'then'")
-        let value := try expr(p)
+        let value := try branchValue(p)
         add(var branches, CondExpr(span: finish(p, condStart), cond: cond, value: value))
         if at(p, TokenKind.KwElse) and peek(p, 1).kind = TokenKind.KwIf then
             step(p)
@@ -2311,7 +2433,7 @@ function ifExpr(p: ref State): Parsed[IfExpr]
             continue
         break
     if accept(p, TokenKind.KwElse) then
-        let elseValue := try expr(p)
+        let elseValue := try branchValue(p)
         return Ok(IfExpr(
             span: finish(p, start),
             id: newId(p),

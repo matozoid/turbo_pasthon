@@ -1380,43 +1380,6 @@ that leaves items out (`if c then add(...)`) waits for #256, which looks at how 
 written. std, lib, the compiler, tools and examples are rewritten by the fixes, and
 docs/writing-pasthon.md shows the forms first.
 
-### #261 `return` in an arm of a `case` expression
-
-language · request · reported 2026-12-18, by the user, while writing widgetlink's protoc plugin (#142)
-
-A `case` expression's arm is an expression, so it can't `return`: `E0040` (expected an
-expression, found 'return'), and without that arm `E0602`. Taking the value out of a
-`Result` whose error isn't the routine's own type then needs a `var` and a statement
-`case`:
-
-```pascal
-var runtime: Option[String] := None
-case runtimeOf(request.parameter) of
-    Ok(r): runtime := r
-    Err(e): return CodeGeneratorResponse(error: Some(e))
-```
-
-`try` doesn't help: the routine gives a `CodeGeneratorResponse`, not a `Result`. Asked
-for: `return` (and `break`, `continue`, `panic`) as an arm of a `case` or a branch of an
-`if` expression, of a type that fits any other, as Rust's `let r = match ... { Err(e) =>
-return ... }`:
-
-```pascal
-let runtime := case runtimeOf(request.parameter) of
-    Ok(r): r
-    Err(e): return CodeGeneratorResponse(error: Some(e))
-```
-
-Decided with the user, 2026-12-18: an arm of a `case` expression or a branch of an `if`
-expression may be `return ...`, `continue` or `break` instead of a value, with the meaning
-the statement has:
-- only as the whole arm or branch, never as an operand or argument;
-- only where the expression is the whole right side of `let`, `var` or `:=`, or of a
-  `return`; not in a `for` expression's value, where `break` and `continue` go (#256);
-- at least one arm gives a value, and the arms that do give the type.
-Counted in std, lib, the compiler, tools and the ports: 28 times a `var` with a dummy
-value and a `case` whose other arm returns, 2 times one that continues.
-
 ### #267 Compare the expression forms with other languages' functional operations
 
 language · design · requested 2026-12-18, by the user, while deciding #256
@@ -1485,8 +1448,8 @@ and the branch `continue`, which did that, has warning W0807 with a fix. v0.12, 
 builds the compiler, needs the `else`. Once a release knows the short form:
 
 - make `continue` there an error like `break` (E0040, with W0807's fix and wording), and
-  take out W0807, E0805 (an `if` then always has a value), `leftOut` in `Typecheck`, the
-  `Continue`s in `Ast.ForExpr`'s loops, and what SPEC §9.4, §16 and §16.8 say of it; the
+  take out W0807, E0805 for a `for` expression (an `if` then always has a value; #261 uses
+  the code for other conditionals), `leftOut` in `Typecheck`, the `Continue`s in `Ast.ForExpr`'s loops, and what SPEC §9.4, §16 and §16.8 say of it; the
   cases check.for-continue, fmt.for_expr, fmt.long-conditionals, ForExpressions.test_errors
   and ast.parser.Expressions.test_for_expr still use it;
 - the compiler and the standard units it uses may then leave items out in a `for`
@@ -1510,7 +1473,70 @@ In `procedure check[T: Equatable, S: Sequence[T]](s: S, expected: List[T])`:
 To decide: whether a member's name also finds the visible routines when the argument isn't
 the bound type, and whether the operators use a bound's routines.
 
+### #278 After the next release: the compiler and std use branches that leave
+
+language · cleanup · filed 2026-12-18, from #261, #273 and #274
+
+`return`, `continue` and `break` as branches (#261), `try if` and `try case` (#273) and
+`try` to a union of errors (#274) can't be used yet in compiler/ and the standard units it
+uses, which v0.12 builds. Once a release knows them, some 25 places in the compiler (in
+Emit, Mcp, Query, Resolve, Link, Lsp, Parser and Typecheck) that give a `var` a value only
+to have it replaced by a `case` or `if` with a branch that returns can be a `let`, as can
+those in `std/Args.pst`. #260's W0801 would find them if it knows these branches.
+
+### #279 `try` in a lambda passes the check and fails in the build
+
+language · bug · reported 2026-12-18, by me, testing #273
+
+`let f: function(Integer): Option[Integer] := m => Some(try half(m))`, in a function that
+gives an `Option`, passes `pst check`, and `pst build` says "E0990: 'try' outside a
+function is not supported by the code generator yet". The checker holds the `try` against
+the result of the function around the lambda, while it would return from the lambda. Either
+the lambda's own result type decides, or `try` in a lambda is an error of the checker.
+
 ## Closed
+
+### #261 `return` in an arm of a `case` expression
+
+language · request · reported 2026-12-18, by the user, while writing widgetlink's protoc plugin (#142)
+
+A `case` expression's arm is an expression, so it can't `return`: `E0040` (expected an
+expression, found 'return'), and without that arm `E0602`. Taking the value out of a
+`Result` whose error isn't the routine's own type then needs a `var` and a statement
+`case`:
+
+```pascal
+var runtime: Option[String] := None
+case runtimeOf(request.parameter) of
+    Ok(r): runtime := r
+    Err(e): return CodeGeneratorResponse(error: Some(e))
+```
+
+`try` doesn't help: the routine gives a `CodeGeneratorResponse`, not a `Result`. Asked
+for: `return` (and `break`, `continue`, `panic`) as an arm of a `case` or a branch of an
+`if` expression, of a type that fits any other, as Rust's `let r = match ... { Err(e) =>
+return ... }`:
+
+```pascal
+let runtime := case runtimeOf(request.parameter) of
+    Ok(r): r
+    Err(e): return CodeGeneratorResponse(error: Some(e))
+```
+
+Decided with the user, 2026-12-18: an arm of a `case` expression or a branch of an `if`
+expression may be `return ...`, `continue` or `break` instead of a value, with the meaning
+the statement has:
+- only as the whole arm or branch, never as an operand or argument;
+- only where the expression is the whole right side of `let`, `var` or `:=`, or of a
+  `return`; not in a `for` expression's value, where `break` and `continue` go (#256);
+- at least one arm gives a value, and the arms that do give the type.
+Counted in std, lib, the compiler, tools and the ports: 28 times a `var` with a dummy
+value and a `case` whose other arm returns, 2 times one that continues.
+Done 2026-12-18: `return`, `continue` and `break` as branches (SPEC §9.3), also in
+parentheses, after `try` and in a conditional that is a branch itself. E0805 is now any
+conditional without a value; elsewhere such a branch is E0040. Cases
+build.leaving-branches, check.leaving-branches, fmt.leaving-branches and
+ast.leaving-branches. The compiler and std follow with #278.
 
 ### #273 `try if` and `try case`
 

@@ -145,6 +145,11 @@ reference; `pst query explain CODE` explains an error code.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.
+- Where `try` doesn't fit, because the function gives no `Result` or a different error, an
+  arm or a branch may leave: `let r := case load(s) of`, then `Ok(x): x` and
+  `Err(e): return failure(e)`. `continue` and `break` work so too. Don't declare a `var`
+  with a dummy value for a statement `case` to fill. Only where the `case` or `if` is the
+  whole right side of `let`, `var`, `:=` or `return`.
 - When every branch can fail, one `try` goes before the whole conditional:
   `let x := try if n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only
   some can, put `try` in those branches.

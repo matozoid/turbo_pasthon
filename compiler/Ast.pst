@@ -207,6 +207,13 @@ type
         export params: List[Ident]
         export body: Expr
 
+    { `return e`, `continue` or `break` as a whole branch of an `if` expression or arm of a
+      `case` expression (SPEC §9.3): the statement, which has no value. }
+    export Leave = record
+        export span: Span
+        export id: Integer
+        export stmt: Stmt
+
     export ErrorExpr = record
         export span: Span
         export id: Integer
@@ -256,7 +263,8 @@ type
 
     export Expr = (
         Name | IntLit | RealLit | CharLit | BoolLit | StringLit | InterpString | ListLit | MapLit | Paren | Unary
-        | Binary | Call | Index | FieldAccess | Deref | IfExpr | CaseExpr | ForExpr | Lambda | IsExpr | ErrorExpr
+        | Binary | Call | Index | FieldAccess | Deref | IfExpr | CaseExpr | ForExpr | Lambda | IsExpr | Leave
+        | ErrorExpr
     )
 
     { ---------------------------------------------------------------- statements }
@@ -674,6 +682,7 @@ export function exprSpan(e: Expr): Span
         ForExpr(x): return x.span
         IsExpr(x): return x.span
         Lambda(x): return x.span
+        Leave(x): return x.span
         ErrorExpr(x): return x.span
 
 export function stmtSpan(s: Stmt): Span
@@ -727,6 +736,7 @@ export function exprId(e: Expr): Integer
         ForExpr(x): return x.id
         IsExpr(x): return x.id
         Lambda(x): return x.id
+        Leave(x): return x.id
         ErrorExpr(x): return x.id
 
 { ---------------------------------------------------------------------- walkers }
@@ -760,6 +770,18 @@ procedure addBranchValues(var out: List[Expr], e: Expr)
                 addBranchValues(var out, arm.value)
         else:
             add(var out, e)
+
+{ Whether the branch `e` always leaves, with `return`, `continue` or `break`, and so has
+  no value; also a conditional of which every branch does. }
+export function leaves(e: Expr): Boolean
+    if e is Leave(_) then
+        return true
+    if not isConditional(e) then
+        return false
+    for v in branchValues(e) do
+        if not (v is Leave(_)) then
+            return false
+    return true
 
 { Whether `e` is an `if` expression with an `else`, or a `case` expression. }
 export function isConditional(e: Expr): Boolean
@@ -827,6 +849,9 @@ export function exprKids(e: Expr): List[Expr]
                 add(var out, arm.value)
         ForExpr(x):
             loopExprs(var out, x.loop)
+        Leave(x):
+            if x.stmt is Return(r) and r.value is Some(v) then
+                add(var out, v)
         else:
             pass
     return out

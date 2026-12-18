@@ -3419,6 +3419,8 @@ procedure walkChildren(tc: ref TC, e: Expr)
                 walkExpr(tc, arm.value, none)
         ForExpr(x):
             walkStmt(tc, x.loop)
+        Leave(x):
+            walkStmt(tc, x.stmt)
         Lambda(x):
             walkExpr(tc, x.body, none)
         else:
@@ -4697,6 +4699,8 @@ function expr(tc: ref TC, e: Expr, expected: Type): Type
             t := forExpr(tc, x, expected)
         Lambda(x):
             t := lambda(tc, x, expected)
+        Leave(x):  { of a type that fits any other }
+            _ := stmt(tc, x.stmt)
     tc.types[exprId(e)] := t
     return t
 
@@ -4718,6 +4722,8 @@ function asValue(tc: ref TC, t: Type, e: Expr): Type
             )
             return errorT()
         else:
+            if leaves(e) then
+                return errorT()  { E0805, reported }
             if t = voidT() then
                 fail(
                     tc,
@@ -5249,7 +5255,8 @@ function tryExpr(tc: ref TC, u: Unary, expected: Type): Type
         { `try` of the value of the branch chosen: each is tried, so that they can fail
           with different errors. }
         for v in branchValues(u.operand) do
-            add(var tc.tried, exprId(v))
+            if not leaves(v) then
+                add(var tc.tried, exprId(v))
         return value(tc, u.operand, noType())
     let loops := unparen(u.operand) is ForExpr(_)
     { A `for` expression takes the type of its list from what `try` gives. }
@@ -5546,7 +5553,7 @@ function optionOfBranches(tc: ref TC, x: IfExpr, values: List[Expr], expected: T
         if n.sym = opt.get() and length(n.args) = 1 then
             inner := n.args[0]
     let t := branches(tc, values, inner)
-    if hasError(t) then
+    if hasError(t) or t = voidT() then
         return errorT()
     if t is NamedT(n) then
         if n.sym = opt.get() then
@@ -5560,9 +5567,18 @@ function optionOfBranches(tc: ref TC, x: IfExpr, values: List[Expr], expected: T
     return named(opt.get(), [t])
 
 function branches(tc: ref TC, values: List[Expr], expected: Type): Type
+    var left := length(values) > 0
+    for v in values do
+        left := left and leaves(v)
+    if left then  { every branch leaves, as a branch of another conditional }
+        for v in values do
+            _ := expr(tc, v, noType())
+        return voidT()
     if known(expected) and not hasError(expected) then
         for v in values do
-            if exprId(v) in tc.tried then
+            if leaves(v) then
+                _ := expr(tc, v, noType())
+            else if exprId(v) in tc.tried then
                 let t := triedValue(tc, v)
                 if not assignable(tc, t, expected) then
                     mismatch(tc, exprSpan(v), t, expected)
@@ -5571,6 +5587,9 @@ function branches(tc: ref TC, values: List[Expr], expected: Type): Type
         return expected
     var first := noType()
     for v in values do
+        if leaves(v) then
+            _ := expr(tc, v, noType())
+            continue
         let t := if exprId(v) in tc.tried then triedValue(tc, v) else value(tc, v, first)
         if not known(first) or hasError(first) then
             first := t

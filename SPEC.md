@@ -1591,7 +1591,7 @@ case expr of
 Expression forms of `if` and `case` are described in §9.3.
 
 ### 7.7 break / continue / return / pass
-As usual. `break`/`continue` apply to the innermost loop (`continue` not in `repeat`, §7.4).
+As usual; they can also be branches of an `if` or `case` expression (§9.3). `break`/`continue` apply to the innermost loop (`continue` not in `repeat`, §7.4).
 `pass` does nothing; it fills a block or `case` arm that has nothing to do:
 ```pascal
 case shape of
@@ -1853,7 +1853,7 @@ return if isOk(r) then "ok" else "failed"
 ```
 
 Rules:
-- Each branch is a **single expression**, never a statement block.
+- Each branch is a **single expression**, never a statement block, or it leaves (below).
 - An `if` expression without `else` gives an `Option[T]`, `T` being its branches' type:
   `Some(value)` when a condition holds, else `None`. `let big := if x > 9 then x` is an
   `Option[Integer]`, and with `is` it gives the "map" of an `Option`:
@@ -1870,6 +1870,21 @@ Rules:
   `return Ok(if n < 5 then Some("a") else None)`.
 - Union arms bind values as in statements: `Circle(c): Pi * c.r * c.r`.
 - Only the chosen branch is evaluated.
+- **Branches that leave.** Instead of a value, a whole branch or arm may be `return`, with
+  its value if the routine has one, `continue` or `break`:
+  ```pascal
+  let runtime := case runtimeOf(request.parameter) of
+      Ok(r): r
+      Err(e): return Response(error: Some(e))
+  let size := if line = "" then continue else byteLength(line)
+  ```
+  They mean what the statements do (§7.7), deferred statements included (§7.8), and the
+  variable or place on the left gets no value. The branches that have a value give the
+  type; at least one must (`E0805`). They may stand only where the conditional is the whole
+  right-hand side of `:=` / `var` / `let`, or the whole operand of `return`, also in
+  parentheses or after `try` (§9.2), and in a conditional that is itself a branch there;
+  never in an operand, an argument or an item, the body of a lambda or the value of a `for`
+  expression (`E0040`).
 - **`if` expression layout:** a single line, or wrapped in parentheses (newlines inside
   brackets are free, §2.2). It has the lowest precedence, so as an operand it must be
   parenthesized: `1 + (if a then 2 else 3)` (`E0803` otherwise).
@@ -1927,7 +1942,7 @@ let total := sum(iter(for item in items do item.qty * item.price))
 - An `if` there may have the branch `continue`, which leaves the item out as well:
   `if x > 0 then x else continue`. It says nothing that the `if` without it doesn't, and
   gets warning `W0807`, with a fix. At least one branch must be a value (`E0805`).
-  `continue` is an expression nowhere else, and `break` nowhere.
+  `break` and `return` can't be branches there (`E0040`).
 - **Loops that can fail.** With a clause over an iterator whose items can fail to be read
   (§4.14), the value is a `Result[List[T], E]`: the list in an `Ok`, or the `Err` of the
   first item that can't be read, which ends all the loops. `try` before it gives the list,
@@ -3094,13 +3109,14 @@ deferStmt   = "defer" (simpleStmt | block) ;
 expr        = lambda | ifExpr | ["try"] forExpr | orExpr ;     (* orExpr: precedence levels of §9.1 *)
 lambda      = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" expr ;
 lambdaParam = IDENT | DISCARD ;
-ifExpr      = "if" expr "then" expr { "else" "if" expr "then" expr } ["else" expr] ;
+ifExpr      = "if" expr "then" branch { "else" "if" expr "then" branch } ["else" branch] ;
+branch      = expr | "return" [expr] | "continue" | "break" ;   (* the last three only in a rhs, §9.3 *)
 forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr's branch may be "continue", §9.4 *)
 forClause   = "for" IDENT ":=" expr ("to" | "downto") expr
             | "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr ;
 isTest      = addExpr "is" ([IDENT "."] IDENT "(" (IDENT | DISCARD) ")" | IDENT { "." IDENT }) ;  (* level 4 *)
 caseExpr    = "case" expr "of" NEWLINE INDENT { exprArm } DEDENT ;
-exprArm     = (label { "," label } | "else") ":" expr NEWLINE ;
+exprArm     = (label { "," label } | "else") ":" (expr NEWLINE | "return" (rhs | NEWLINE) | "continue" NEWLINE | "break" NEWLINE) ;
 rhs         = ["try"] caseExpr | "try" ifExpr NEWLINE | rhsLambda | expr NEWLINE ;  (* right side of := / var / let, and return operand *)
 rhsLambda   = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" (caseExpr | rhsLambda) ;
 ```
@@ -3215,7 +3231,7 @@ already has a lexical error are not reported.
 | `E0802` | `if` / `case` expression branches of different types |
 | `E0803` | `if` or `for` expression used as an operand without parentheses |
 | `E0804` | `case` expression that isn't the whole right side of `:=`, `var`, `let`, or `return`, or the body of a lambda that is |
-| `E0805` | `for` expression whose `if` gives no value in any branch, only `continue` |
+| `E0805` | conditional without a value in any branch: they all leave (§9.3), or `continue` in a `for` expression (§9.4) |
 | `E0806` | lambda where no function type is expected |
 | `E0807` | lambda with a different number of parameters than the function type expected |
 | `E0808` | lambda that captures variables passed to C, or set to a C record's field (§10.3) |
