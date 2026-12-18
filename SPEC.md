@@ -3024,7 +3024,7 @@ already has a lexical error are not reported.
 | Code | Meaning |
 |---|---|
 | `E0020` | wrong casing for the kind of name (fix: rename the definition and its uses) |
-| `E0100` | unknown name, or no such member in a unit or enum (fix: similar visible names) |
+| `E0100` | unknown name or unit, or no such member in a unit or enum (fix: similar visible names, or the unit that has the name) |
 | `E0101` | top-level statement in a `unit` (move it into a routine) |
 | `E0102` | unit not found, not a unit, or without a file for the target (only platform files `X.T.pst` of other targets) |
 | `E0103` | top-level variable of the program used inside a routine or `const` |

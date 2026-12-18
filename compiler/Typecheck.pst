@@ -4615,6 +4615,30 @@ function staticOwner(tc: ref TC, e: Expr): Option[ref Symbol]
                 return Some(sym)
     return None
 
+{ The type of `e`, the left side of `e.name`. A type there is E0306, with the unit that
+  has `name` as a hint: `Regex.compile(...)` for `Pcre2.compile(...)`. }
+function dotTarget(tc: ref TC, e: Expr, name: String): Type
+    let t := expr(tc, e, noType())
+    if t is TypeValueT(_) and e is Name(n) then
+        let holders := unitsWith(tc.home, name, types: false)
+        if length(holders) > 0 then
+            let hint := qualifierHint(
+                tc.c,
+                tc.home,
+                Ident(span: n.span, name: n.name),
+                name,
+                types: false,
+            )
+            fail(
+                tc,
+                n.span,
+                "E0306",
+                "'{n.name}' is a type, not a value or a unit{hint.first}",
+                fixes: hint.second,
+            )
+            return errorT()
+    return asValue(tc, t, e)
+
 function fieldAccess(tc: ref TC, x: FieldAccess, expected: Type): Type
     if staticOwner(tc, x.target).isSome() then
         case refAt(tc, x.name.span) of
@@ -4626,7 +4650,7 @@ function fieldAccess(tc: ref TC, x: FieldAccess, expected: Type): Type
                 return errorT()
     let target := tc.settingField
     tc.settingField := None
-    let t := value(tc, x.target, noType())
+    let t := dotTarget(tc, x.target, name: x.name.name)
     let ft := field(tc, t, x.name)
     if isFuncT(ft) and isCRecordT(tc, t) and target <> Some(x.name.span) then
         fail(
@@ -5281,7 +5305,7 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
             name := f.name.name
             span := f.name.span
             if staticOwner(tc, f.target).isNone() then
-                let rt := value(tc, f.target, noType())
+                let rt := dotTarget(tc, f.target, name: name)
                 if hasError(rt) then
                     _ := prepare(tc, e.args)
                     return errorT()
@@ -5820,6 +5844,11 @@ function call(tc: ref TC, req: CallReq): Type
                 add(var matches, m)
             Fail(f):
                 add(var fails, f)
+    { An argument in error, which has been reported, could be of any type: which routine of
+      the name is meant, and so the type of the result, isn't known. }
+    let unsure := anyError(args)
+    if unsure and length(matches) = 0 and length(req.cands) > 1 then
+        return errorT()
     if length(matches) = 0 then
         { A map literal that has errors of its own shows them (`quietly` dropped them). }
         for a in args do
@@ -5859,6 +5888,8 @@ function call(tc: ref TC, req: CallReq): Type
     for m in matches do
         if rank(m) = best then
             add(var top, m)
+    if length(top) > 1 and unsure then
+        return errorT()
     if length(top) > 1 then
         var options: List[String] := []
         for m in top do
@@ -5894,7 +5925,16 @@ function call(tc: ref TC, req: CallReq): Type
             file: tc.file,
             span: req.refSpan.getOr(req.e.span),
         ))
+    if unsure and m.sig.kind = "routine" then
+        return errorT()
     return subst(m.result, m.s)
+
+{ Whether one of `args` has an error of its own. }
+function anyError(args: List[CArg]): Boolean
+    for a in args do
+        if known(a.ty) and hasError(a.ty) then
+            return true
+    return false
 
 { Matches the arguments against a candidate. With an expected type, type parameters
   are first inferred from it, so that a variant argument is injected (`Ok(Circle(...))`
@@ -6427,6 +6467,9 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
     staleReads(tc, m)
     if g.kind <> "routine" or exprId(e.callee) = e.id then  { an operator's call (opCall) }
         return
+    for slot in m.slots do
+        if slot is Some(a) and known(a.ty) and hasError(a.ty) then
+            return  { it may be meant for another routine of the name }
     let dp := g.params
     for i := 0 to length(m.slots) - 1 do
         if m.slots[i].isNone() then

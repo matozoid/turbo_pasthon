@@ -1596,15 +1596,6 @@ library · request · high priority · reported 2026-12-18, by the DiD session (
 `Gtk.iconLink(ui, icon, uri, tooltip)` takes a theme icon's name only. did needs a link
 that shows a picture file (a `Path`), for osm-community-index's logos.
 
-### #266 An unknown unit in a qualified type gives no error of its own
-
-diagnostics · bug · high priority · reported 2026-12-18, by the DiD session
-
-`procedure f(r: Regex.Regex, s: String)` without a unit `Regex` gives only E0510 at a
-later `find(r, s)` ("ambiguous"), far from the cause. The type itself should get the error
-that the unit is unknown, with the unit that has a type `Regex` as a hint, and what
-follows from it should stay silent.
-
 ### #267 Compare the expression forms with other languages' functional operations
 
 language · design · requested 2026-12-18, by the user, while deciding #256
@@ -1750,6 +1741,17 @@ ways can't be combined with `try`; a `case` per call rewraps each error. To be d
 with the user.
 
 ## Closed
+
+### #266 An unknown unit in a qualified type gives no error of its own
+
+diagnostics · bug · high priority · reported 2026-12-18, by the DiD session
+
+`procedure f(r: Regex.Regex, s: String)` without a unit `Regex` gives only E0510 at a
+later `find(r, s)` ("ambiguous"), far from the cause. The type itself should get the error
+that the unit is unknown, with the unit that has a type `Regex` as a hint, and what
+follows from it should stay silent.
+
+Done 2026-12-18: the cause was that `Regex` is also a type there (of `Pcre2`), so the name was known and nothing was said. A qualifier that is no unit in use is now `E0100` "unknown unit 'Regex'; 'Regex' is in unit Pcre2" in a type, a bound or a directive, with a fix; a unit that is there but not in `uses`, or one that only a used unit uses, is named too, and `Enum.Member` as a type is `E0304`. For values and calls the `E0100` or `E0306` gets the same hint. A call with an argument in error no longer gives `E0510`, `E0511` or `E0530` for it, and its result is unknown, so nothing after it is an error for that reason. Case check.unknown-unit.
 
 ### #250 `name "sym"` as a directive
 

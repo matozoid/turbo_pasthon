@@ -1793,7 +1793,7 @@ procedure directives(r: ref Resolver, list: List[Directive], owner: Option[Ident
                     if directiveIn(r, u, a.name.name) is Some(s) then
                         add(var found, s)
                 else
-                    unknown(r, un.name, un.span)
+                    unknownUnit(r, un, name: a.name.name, isDirective: true)
                     continue
             None:
                 if directiveIn(r, r.cur, a.name.name) is Some(s) then
@@ -1928,6 +1928,96 @@ procedure unknown(r: ref Resolver, name: String, span: Span)
         add(var fixes, replaceFix(span, text: m))
     fail(r, "E0100", span, message: "unknown name '{name}'", fixes: fixes)
 
+{ The units `u` uses that export `name`: a type or trait if `types`, else anything, but
+  not of System, whose names need no unit. }
+export function unitsWith(u: ref Unit, name: String, types: Boolean): List[ref Unit]
+    var out: List[ref Unit] := []
+    for v in usedUnits(u) do
+        if hasExport(v, name, types: types) and (types or not v.std or v.name <> "System") then
+            add(var out, v)
+    return out
+
+function hasExport(u: ref Unit, name: String, types: Boolean): Boolean
+    for s in exports(u, name) do
+        if not types or s.kind = Kind.TypeSym or s.kind = Kind.TraitSym or s.kind = Kind.BuiltinType or s.kind = Kind.BuiltinTrait then
+            return true
+    return false
+
+{ The units that `u` doesn't use itself but the units it uses do, directly or not. }
+function unitsBehind(u: ref Unit): List[ref Unit]
+    let direct := usedUnits(u)
+    var seen := direct
+    var out: List[ref Unit] := []
+    var i := 0
+    while i < length(seen) do
+        for v in usedUnits(seen[i]) do
+            if v <> u and not containsUnit(seen, v) then
+                add(var seen, v)
+                add(var out, v)
+        i := i + 1
+    return out
+
+{ `names` quoted as units in a sentence: `unit A`, `units A and B`. }
+function unitNamesText(units: List[ref Unit]): String
+    var names: List[String] := []
+    for u in units do
+        add(var names, u.name)
+    return "unit{if length(names) = 1 then "" else "s"} {join(names, separator: " and ")}"
+
+{ What `qualifier.name` may have meant, where no unit `qualifier` is in use: the hint for
+  the end of a message ("" if there is none), and fixes that replace the qualifier. }
+export function qualifierHint(
+    c: ref Checker,
+    user: ref Unit,
+    qualifier: Ident,
+    name: String,
+    types: Boolean,
+): Pair[String, List[Fix]]
+    var fixes: List[Fix] := []
+    let holders := unitsWith(user, name, types: types)
+    if qualifier.name = user.name then
+        return Pair(first: "; this is unit {user.name} itself: write '{name}' alone", second: fixes)
+    if placeOf(c, qualifier.name, user: user).path <> "" then
+        return Pair(first: "; add unit '{qualifier.name}' to 'uses'", second: fixes)
+    if length(holders) > 0 then
+        for u in holders do
+            add(var fixes, Fix(
+                description: "qualify as '{u.name}.{name}'",
+                edits: [Edit(span: qualifier.span, text: u.name)],
+            ))
+        return Pair(first: "; '{name}' is in {unitNamesText(holders)}", second: fixes)
+    var others: List[ref Unit] := []
+    for u in unitsBehind(user) do
+        if hasExport(u, name, types: types) then
+            add(var others, u)
+    if length(others) > 0 then
+        return Pair(
+            first: "; '{name}' is in {unitNamesText(others)}, which this file doesn't use",
+            second: fixes,
+        )
+    return Pair(first: "", second: fixes)
+
+{ E0100 for `qualifier`, which stands where only a unit can, before the type or directive
+  `name`, and is none in use. }
+procedure unknownUnit(r: ref Resolver, qualifier: Ident, name: String, isDirective: Boolean := false)
+    var hint: Pair[String, List[Fix]] := Pair(first: "", second: [])
+    if not isDirective then
+        hint := qualifierHint(r.c, r.cur, qualifier, name, types: true)
+    if hint.first = "" then
+        var names: List[String] := []
+        for n, _ in r.unitNames do
+            add(var names, n)
+        sort(var names)
+        for m in closeMatches(qualifier.name, names, 3, num: 3, den: 4) do
+            add(var hint.second, replaceFix(qualifier.span, text: m))
+    fail(
+        r,
+        "E0100",
+        qualifier.span,
+        message: "unknown unit '{qualifier.name}'{hint.first}",
+        fixes: hint.second,
+    )
+
 function resolveName(
     r: ref Resolver,
     name: String,
@@ -2035,6 +2125,27 @@ function isEnum(s: ref Symbol): Boolean
 function isStatic(s: ref Symbol): Boolean
     return s.kind = Kind.UnitSym or isEnum(s)
 
+{ Whether `q`, the left side of `q.name`, is an unknown name written as a unit's and
+  there is a hint for what it may have meant, which its E0100 then gives. }
+function unknownQualifier(r: ref Resolver, q: Name, name: String): Boolean
+    let first := firstChar(q.name)
+    if first.isNone() or not isUpper(first.get()) or q.name = "This" then
+        return false
+    let found := lookup(r, q.name)
+    if length(found.symbols) > 0 or length(found.ambiguous) > 0 then
+        return false
+    let hint := qualifierHint(r.c, r.cur, Ident(span: q.span, name: q.name), name, types: false)
+    if hint.first = "" then
+        return false
+    fail(
+        r,
+        "E0100",
+        q.span,
+        message: "unknown name '{q.name}'{hint.first}",
+        fixes: hint.second,
+    )
+    return true
+
 { Resolves `e` as the left side of a dot. Returns the unit or enum it names, if it names
   one; otherwise resolves it as an ordinary expression and returns None. }
 function staticTarget(r: ref Resolver, e: Expr): Option[ref Symbol]
@@ -2046,6 +2157,8 @@ function staticTarget(r: ref Resolver, e: Expr): Option[ref Symbol]
                     note(r, n.span, targets: found.symbols)
                     return Some(found.symbols[0])
         FieldAccess(f):
+            if f.target is Name(q) and unknownQualifier(r, q, name: f.name.name) then
+                return None
             case staticTarget(r, f.target) of
                 Some(o):
                     let owner := o
@@ -2199,11 +2312,34 @@ function typeName(r: ref Resolver, t: TypeName): List[ref Symbol]
         if not r.inTrait then
             fail(r, "E0111", t.span, message: "'This' is only valid inside a trait")
         return []
-    var syms := resolveName(r, t.parts[0], spans[0])
+    var syms: List[ref Symbol] := []
+    if length(t.parts) = 1 then
+        syms := resolveName(r, t.parts[0], spans[0])
+    else
+        let found := lookup(r, t.parts[0])
+        if length(found.symbols) = 1 and found.symbols[0].kind = Kind.UnitSym then
+            syms := resolveName(r, t.parts[0], spans[0])
+        else if length(found.symbols) = 1 and t.parts[1] in found.symbols[0].members and isEnum(found.symbols[0]) then
+            fail(
+                r,
+                "E0304",
+                t.span,
+                message: "'{join(t.parts, separator: ".")}' is a member of an enum, not a type",
+            )
+        else
+            unknownUnit(r, Ident(span: spans[0], name: t.parts[0]), name: t.parts[1])
     var i := 1
     while i < length(t.parts) and i < length(spans) do
-        if length(syms) <> 1 or syms[0].kind <> Kind.UnitSym then
-            return []  { `Enum.Member` and the like: the type checker reports it }
+        if length(syms) = 0 then
+            return []  { reported }
+        if length(syms) > 1 or syms[0].kind <> Kind.UnitSym then
+            fail(
+                r,
+                "E0304",
+                t.span,
+                message: "'{t.parts[i - 1]}' is not a unit, so it has no type '{t.parts[i]}'",
+            )
+            return []
         syms := unitMember(r, syms[0], Ident(span: spans[i], name: t.parts[i]))
         i := i + 1
     return syms
