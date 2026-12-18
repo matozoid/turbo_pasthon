@@ -689,7 +689,7 @@ Platform files, what must be the same (`E0821`):
 |---|---|---|
 | name | that it is there | |
 | routine | names and groups of parameters, types, `var`, defaults, result, the number of overloads | the body, and `unsafe` (§10.4) |
-| record | the exported fields, and whether there are private ones | which private ones |
+| record | the exported fields, whether there are private ones, and whether one of those has no default | which private ones |
 | enum | the members, and the names and types of the exported fields | the private fields, and the values of the members |
 | union, trait | the variants, the members | |
 | constant | the type | the value |
@@ -938,9 +938,13 @@ type
 ```
 
 - Outside the unit, private fields can't be read, written, or named.
-- A record with any private field can only be **constructed** inside its unit. Other
-  units go through an exported function (e.g. `sortedList()`), so the unit can protect
-  invariants.
+- Another unit can construct the record if every private field has a default, and the call
+  leaves those to it: `Drawing(title: "x")` for a `Drawing` with a private
+  `unknown: List[Byte] := []`. Naming a private field there is `E0321`, as reading it is.
+- A private field without a default keeps the making of the record to its unit (`E0330`
+  elsewhere): other units go through a function that it exports, such as `sortedList()`, so
+  that it can protect what must hold. So leave the default out where that is meant, as
+  `items` does above.
 - `=` still compares all fields, private ones included.
 
 **Resource records.** A record whose unit declares `procedure destroy(var r: R)` for it is a
@@ -4277,7 +4281,7 @@ already has a lexical error are not reported.
 | `E0321` | field private to its unit |
 | `E0322` | an exported declaration that shows a type its unit doesn't export: a union's variant, a routine's parameter or result (§3.5) |
 | `E0323` | `export` on a field of a record or enum that isn't exported (§3.5) |
-| `E0330` | constructing a record with private fields outside its unit |
+| `E0330` | constructing a record outside its unit that has a private field without a default |
 | `E0340` | assignment to a `let`, a lambda's parameter, a loop variable, a binding, a constant, or an enum's field (§4.3) |
 | `E0341` | `var` argument, or what is before the dot of a call that changes it (§6.6), that isn't a mutable place, such as an enum's field (§4.3); fix for a `let`: declare it with `var` |
 | `E0350` | `for ... in` over something not iterable |

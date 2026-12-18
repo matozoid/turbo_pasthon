@@ -6300,7 +6300,7 @@ function construct(
             article := "an"
         fail(tc, exprSpan(e.callee), "E0308", "'{sym.name}' is {article} {d.kind}; {what}")
         return errorT()
-    let private := for f in d.fields do if not f.exported then f.name
+    let private := for f in d.fields do if not f.exported and not f.hasDefault then "'{f.name}'"
     let foreign := target.unitName <> tc.home.name
     if foreign and (
         isSys(tc.env, target, "Map")
@@ -6324,8 +6324,11 @@ function construct(
             tc,
             e.span,
             "E0330",
-            "{target.name} has private fields ({join(private, separator: ", ")}), so only unit {target.unitName} can construct it; use a function it exports",
+            "{target.name} has {if length(private) = 1 then "a private field" else "private fields"} without a default ({join(private, separator: ", ")}), so only unit {target.unitName} can construct it; use a function it exports",
         )
+        return errorT()
+    if foreign and namesPrivate(tc, d, target, e.args) then
+        _ := prepare(tc, e.args)
         return errorT()
     if length(d.fields) = 0 and length(d.params) = 0 and length(e.args) = 0 then
         let callee := exprSpan(e.callee)
@@ -6340,6 +6343,21 @@ function construct(
         return named(target, [])
     let cand := Cand(sig: recordSig(tc.env, target), pre: pre)
     return call(tc, request(e, target.name, [cand], explicit, expected, None))
+
+{ Whether one of the arguments that construct the record `owner`, of another unit, gives a
+  private field, which is an error (E0321): those keep their defaults (SPEC §4.4). }
+function namesPrivate(tc: ref TC, d: ref TypeInfo, owner: ref Symbol, args: List[Arg]): Boolean
+    var found := false
+    for a in args do
+        var field: Option[FieldInfo] := None
+        if d.isWrapper and length(d.fields) > 0 then
+            field := Some(d.fields[0])
+        if a.name is Some(n) then
+            field := findFieldInfo(d, n.name)
+        if field is Some(f) and not f.exported then
+            ownField(tc, f, owner, if a.name is Some(n) then n.span else a.span)
+            found := true
+    return found
 
 function convert(tc: ref TC, e: Call, target: Type): Type
     let args := e.args
@@ -6876,8 +6894,10 @@ function matchWith(tc: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchResul
             None:
                 if not g.positional then
                     var pn := "x"
-                    if length(params) > 0 then
-                        pn := params[0].name
+                    for p in params do
+                        if p.sym is Some(f) and not f.exported and f.unitName <> tc.home.name then continue
+                        pn := p.name
+                        break
                     return Fail(
                         code: "E0513",
                         span: a.span,

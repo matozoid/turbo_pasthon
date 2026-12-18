@@ -855,27 +855,6 @@ keyword's name. `pst fmt`, `pst index`, the language server's colors and complet
 PasthonSource follow: `lowerCamel` of an outside name is a field's name as it is, and
 tools/Reflect and the generators need no other name for a field.
 
-### #222 A record with a private field can't be made outside its unit, even with a default
-
-language · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
-
-A record with a private field can only be constructed in its own unit (E0330), even when
-that field has a default and the caller doesn't name it. A generated protobuf message
-keeps the fields it doesn't know in `unknownFields`, which only its own decode and encode
-should touch. Private, it makes `Drawing(title: "x")` impossible outside the unit, so
-`protoc-gen-pasthon` exports it, and any program can change it.
-
-Asked for: a constructor call outside the unit may leave private fields to their
-defaults (E0330 only when the record has a private field without a default). Or a field
-that other units can read but not set, if that is wanted elsewhere too.
-
-Decided with the user, 2026-12-18: a constructor call outside the unit leaves private
-fields that have a default to it. Naming a private field there stays an error, as does
-reading one, and a private field without a default keeps the record to its own unit
-(E0330, whose text names that field). SPEC §4.4 says that leaving out a default is how a
-unit keeps the making of a record to itself. To check when building it: the records of std
-and lib that count on E0330 today and have defaults for all their private fields.
-
 ### #223 Lists and records as constants of enum fields and directive arguments
 
 language · request · reported 2026-12-17, by the user, while deciding #217
@@ -1188,6 +1167,31 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #222 A record with a private field can't be made outside its unit, even with a default
+
+language · request · reported 2026-12-17, by the user, while writing `protoc-gen-pasthon` (#142)
+
+A record with a private field can only be constructed in its own unit (E0330), even when
+that field has a default and the caller doesn't name it. A generated protobuf message
+keeps the fields it doesn't know in `unknownFields`, which only its own decode and encode
+should touch. Private, it makes `Drawing(title: "x")` impossible outside the unit, so
+`protoc-gen-pasthon` exports it, and any program can change it.
+
+Asked for: a constructor call outside the unit may leave private fields to their
+defaults (E0330 only when the record has a private field without a default). Or a field
+that other units can read but not set, if that is wanted elsewhere too.
+
+Decided with the user, 2026-12-18: a constructor call outside the unit leaves private
+fields that have a default to it. Naming a private field there stays an error, as does
+reading one, and a private field without a default keeps the record to its own unit
+(E0330, whose text names that field). SPEC §4.4 says that leaving out a default is how a
+unit keeps the making of a record to itself. To check when building it: the records of std
+and lib that count on E0330 today and have defaults for all their private fields.
+Done 2026-12-18: E0330 is for a private field without a default, which it names; naming a private
+field in a constructor call is E0321. Signature help leaves the private fields of another unit
+out, and platform files must agree on whether one has no default (E0821). No record of std or lib
+counted on E0330 with defaults for all its private fields, so none changed.
 
 ### #221 `while x is Some(v) do`
 

@@ -801,16 +801,20 @@ export function directivesOf(a: Analysis, sym: ref Symbol): List[Directive]
                             return e.memberDirectives[i]
             return []
 
-{ The signature of calling a routine or constructing a record. }
-function callSig(env: ref Env, sym: ref Symbol): Option[Sig]
+{ The signature of calling a routine or constructing a record, in the file `path`: without
+  the fields that are private to another unit. }
+function callSig(env: ref Env, sym: ref Symbol, path: String): Option[Sig]
     if isRoutine(sym.kind) then return Some(sig(env, sym))
     if sym.kind = Kind.TypeSym and decl(env, sym).kind = "record" then
-        return Some(recordSig(env, sym))
+        var g := recordSig(env, sym)
+        if sym.file <> path then
+            g.params := for p in g.params do if p.sym is Some(f) and f.exported then p
+        return Some(g)
     return None
 
 { One signature: its label, the offsets of each parameter in it, and its documentation. }
-function signatureInfo(a: Analysis, env: ref Env, sym: ref Symbol): Option[String]
-    let found := callSig(env, sym)
+function signatureInfo(a: Analysis, env: ref Env, sym: ref Symbol, path: String): Option[String]
+    let found := callSig(env, sym, path)
     if found is None then return None
     let g := found.value()
     var label := sym.name
@@ -843,9 +847,9 @@ function signatureInfo(a: Analysis, env: ref Env, sym: ref Symbol): Option[Strin
     return Some("{info}}")
 
 { The parameter an argument goes to: by name, or by position. }
-function activeParameter(env: ref Env, sym: ref Symbol, call: CallSite): Integer
+function activeParameter(env: ref Env, sym: ref Symbol, path: String, call: CallSite): Integer
     if call.named <> "" then
-        if callSig(env, sym) is Some(g) then
+        if callSig(env, sym, path) is Some(g) then
             for i := 0 to length(g.params) - 1 do
                 if g.params[i].name = call.named then return i
     return call.index
@@ -866,9 +870,9 @@ function signatureHelp(s: Server, path: String, params: JsonValue): String
             var infos: List[String] := []
             var active := 0
             for sym in callees(a, path, callee: call.callee) do
-                if signatureInfo(a, env, sym: sym) is Some(info) then
+                if signatureInfo(a, env, sym: sym, path: path) is Some(info) then
                     if length(infos) = 0 then
-                        active := activeParameter(env, sym, call: call)
+                        active := activeParameter(env, sym, path, call: call)
                     add(var infos, info)
             if length(infos) = 0 then return "null"
             return "\{\"signatures\":[{join(infos, separator: ",")}],\"activeSignature\":0,\"activeParameter\":{active}}"
