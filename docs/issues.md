@@ -1094,6 +1094,10 @@ Asked for: where a type is expected, a unit's name that is also a type the unit 
 means that type. Or, if that's a bad idea, an `E0304` with a hint to write
 `Session.Session`.
 
+Decided with the user, 2026-12-18, by #295: a unit's name is followed by `::`, so a plain
+`Session` is the type, and `Session.Open` is looked up in the type. While the dot after a
+unit still works, `Session.x` is first the unit's `x`, then the type's.
+
 ### #275 After the next release: `continue` in a `for` expression goes
 
 language · cleanup · filed 2026-12-18, from #256
@@ -1300,6 +1304,13 @@ two. It would also settle #272: with `Session::Session` or the like for the unit
 `Session` and `Session.Open` can only be the type. About 750 places in the repository and
 the ports name something by its unit (a count by text search). To be decided with the user:
 which separator, and whether the dot goes at once or after a release of warnings.
+
+Decided with the user, 2026-12-18: `::`, as in `Net::Address`, `Session::close(s)` and
+`Terminal::Key.Enter`. The dot stays for what is in a type or a value: `Color.Red`, `p.x`.
+`#` is free too, but reads as a character code to Pascal's users and as a comment to
+others. In two steps: the next release (v0.14) takes both, with a warning and a fix on the
+dot after a unit's name, which tools/ApplyFixes.pst applies; the release after it drops
+the dot. compiler/ and the std units it uses keep the dot until v0.14 is the seed.
 
 ## Closed
 
