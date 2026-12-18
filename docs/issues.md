@@ -318,6 +318,12 @@ below is its own decision, with phase 1's code to judge it by:
 member, which `tools/Reflect` turns into its `case`; its enum codecs now write a member
 only by its Pasthon name.
 
+Looked at again, 2026-12-18. Solved by now: inference widens to the union
+(`List[Pair[String, Value]]` takes `Pair(key: "a", value: Num(n: 1))`), and a program's own
+`Order` hides `System`'s. Decided with the user: `var` in function types (#325). Still open:
+lambda parameters with types, a trait function without `this`, and what is listed as "still
+to decide".
+
 ### #95 Text in other encodings
 
 library · request · low priority · reported 2026-12-08
@@ -987,6 +993,26 @@ same, a warning with a fix takes the `.iter()` out; so too in `for x in xs.iter(
 where the iterator itself is needed: kept in a variable, or given to a routine that takes an
 `Iterator`, such as `count()` without a test. It should work together with the fix of `W0809`,
 which makes `xs.iter().any(...)` of `any(iter(xs), ...)`.
+
+### #325 `var` parameters in function types and lambdas
+
+language · decided with the user, 2026-12-18, from #89
+
+A routine can have a `var` parameter, but its type can't be written: `procedure(var Integer)`
+is `E0040`. To be allowed:
+
+```pascal
+procedure updateAll(var xs: List[Integer], change: procedure(var Integer))
+    for i := 0 to xs.length() - 1 do
+        change(var xs[i])
+
+updateAll(var xs, up)
+updateAll(var xs, (var n) => inc(var n))
+```
+
+`var` stands before the type of a parameter in `procedure(...)` and `function(...)`; a call says
+`var`, as everywhere; a lambda says it at its parameter. `procedure(var T)` and `procedure(T)`
+are different types.
 
 ## Closed
 
