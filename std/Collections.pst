@@ -1,7 +1,9 @@
 unit Collections
 
 { Collections beyond `List`, `Map` and `Set`: a double-ended queue, a priority queue, a
-  map and a set kept in key order, and binary search in a sorted list. }
+  map and a set kept in key order, and binary search in a sorted list; and the traits
+  that say what collections have in common, System's included, for code that is generic
+  over the kind of collection: `[T, S: Sequence[T]]`. }
 
 type
     { A ring buffer: element `i` is at `items[(head + i) mod length(items)]`, for `i` below
@@ -57,6 +59,47 @@ type
     Place = record
         chunk: Integer
         pos: Integer
+
+    { What every collection has: `List`, `Array`, `Map`, `Set`, `BitSet` and all of this
+      unit's. }
+    export Collection = trait
+        function length(this): Integer
+
+    { What a `for` loop can go over: `iter` makes the iterator `I`, an `Iterator[T]` or a
+      `FallibleIterator[T, E]`. Ask for its items with
+      `[T, I: Iterator[T], C: Iterable[I]]`. Every collection but `PriorityQueue`, whose
+      elements only come in order by taking them out, and `String`. }
+    export Iterable[I] = trait
+        function iter(this): I
+
+    { Elements in an order of their own, at the positions 0 to `length - 1`: `List`, `Array`
+      and `Deque`. }
+    export Sequence[T] = trait
+        function length(this): Integer
+        { None if it is empty. }
+        function first(this): Option[T]
+        function last(this): Option[T]
+        { `P0001` if there is no such element. }
+        function elementAt(this, index: Integer): T
+
+    { Values found by their key, one for each: `Map` and `SortedMap`. `keys` and `values`
+      are in the same order. }
+    export Keyed[K, V] = trait
+        function length(this): Integer
+        function get(this, key: K): Option[V]
+        function getOr(this, key: K, default: V): V
+        function keys(this): List[K]
+        function values(this): List[V]
+        procedure remove(var this, key: K)
+
+    { Elements that are each there once: `Set`, `BitSet` and `SortedSet`. `add` and `remove`
+      do nothing when the element is there already, or isn't. }
+    export Distinct[T] = trait
+        function length(this): Integer
+        function contains(this, x: T): Boolean
+        function toList(this): List[T]
+        procedure add(var this, x: T)
+        procedure remove(var this, x: T)
 
 const
     ChunkMax = 128
@@ -136,7 +179,7 @@ export function last[T](d: Deque[T]): Option[T]
     return Some(d.items[slot(d, d.count - 1)])
 
 { `d[i]`: element `i`, counting from the front (`P0001` if there's no such element). }
-function elementAt[T](d: Deque[T], i: Integer): T
+export function elementAt[T](d: Deque[T], i: Integer): T
     return d.items[slot(d, i)]
 
 { `d[i] := x` (`P0001` if there's no element `i`). }
@@ -525,7 +568,7 @@ export procedure remove[T: Ordered](var s: SortedSet[T], x: T)
     remove(var s.map, x)
 
 { `x in s`: whether `x` is an element. O(log n). }
-function contains[T: Ordered](s: SortedSet[T], x: T): Boolean
+export function contains[T: Ordered](s: SortedSet[T], x: T): Boolean
     return x in s.map
 
 { The smallest element, if any. }
@@ -828,3 +871,109 @@ test "deques with the same elements are equal"
     assert length(s) = 1
     pushBack(var b, 4)
     assert a <> b
+
+{ The size, for any collection. In a routine generic over a `Sequence`, `length` is only
+  the trait's (SPEC §8.2), and this gives a `List`'s. }
+function size[C: Collection](c: C): Integer
+    return length(c)
+
+{ The items a loop over `c` gets. }
+function items[T, I: Iterator[T], C: Iterable[I]](c: C): List[T]
+    return collect(iter(c))
+
+{ What `Sequence` promises of `s`, whose elements are `expected`. }
+procedure checkSequence[T: Equatable, S: Sequence[T]](s: S, expected: List[T])
+    let n := size(expected)
+    assert length(s) = n
+    for i := 0 to n - 1 do
+        assert elementAt(s, i) = expected[i]
+    if n = 0 then
+        assert first(s) = None and last(s) = None
+    else
+        assert first(s) = Some(expected[0]) and last(s) = Some(expected[n - 1])
+
+{ What `Keyed` promises of `m`, which has the keys and values of `entries` in that order,
+  and not the key `missing`. }
+procedure checkKeyed[K: Equatable, V: Equatable, M: Keyed[K, V]](
+    m: M,
+    entries: List[Entry[K, V]],
+    missing: K,
+)
+    assert length(m) = size(entries)
+    assert keys(m) = (for e in entries do e.key)
+    assert values(m) = (for e in entries do e.value)
+    assert get(m, missing) = None
+    for e in entries do
+        assert get(m, e.key) = Some(e.value)
+        assert getOr(m, missing, e.value) = e.value
+    var rest := m
+    for i := 0 to size(entries) - 1 do
+        remove(var rest, missing)
+        remove(var rest, entries[i].key)
+        assert get(rest, entries[i].key) = None
+        assert keys(rest) = (for j := i + 1 to size(entries) - 1 do entries[j].key)
+        assert values(rest) = (for j := i + 1 to size(entries) - 1 do entries[j].value)
+    assert length(rest) = 0 and length(m) = size(entries)
+
+{ What `Distinct` promises of `s`, which is empty, when the different `elements` are added
+  to it and removed. }
+procedure checkDistinct[T: Ordered, S: Distinct[T]](s: S, elements: List[T])
+    var filled := s
+    for x in elements do
+        assert not contains(filled, x)
+        add(var filled, x)
+        add(var filled, x)
+        assert contains(filled, x)
+    var sorted := elements
+    sort(var sorted)
+    var found := toList(filled)
+    sort(var found)
+    assert found = sorted and length(filled) = size(elements) and length(s) = 0
+    for x in elements do
+        remove(var filled, x)
+        remove(var filled, x)
+        assert not contains(filled, x)
+    assert length(filled) = 0 and toList(filled) = []
+
+test "every collection has what the traits ask"
+    let list := [3, 1, 2]
+    let array: Array[Integer, 3] := [3, 1, 2]
+    var ring := deque[Integer]()
+    pushBack(var ring, 1)
+    pushBack(var ring, 2)
+    pushFront(var ring, 3)
+    let none: List[Integer] := []
+    checkSequence(list, expected: list)
+    checkSequence(array, expected: list)
+    checkSequence(ring, expected: list)
+    checkSequence(none, expected: none)
+    checkSequence(deque[Integer](), expected: none)
+
+    let map := ["a": 1, "b": 2, "c": 3]
+    var sorted := sortedMap[String, Integer]()
+    for k, v in map do
+        sorted[k] := v
+    let entries := collect(entries(map))
+    checkKeyed(map, entries, missing: "d")
+    checkKeyed(sorted, entries, missing: "d")
+
+    let set: Set[Byte] := []
+    let bits: BitSet[Byte] := []
+    let three: List[Byte] := [200, 3, 64]
+    checkDistinct(set, elements: three)
+    checkDistinct(bits, elements: three)
+    checkDistinct(sortedSet[Byte](), elements: three)
+
+    var queue := priorityQueue[Integer]()
+    push(var queue, 1)
+    var ordered := sortedSet[Integer]()
+    add(var ordered, 7)
+    let hashed: Set[Integer] := [7]
+    let small: BitSet[Byte] := [7]
+    assert size(list) = 3 and size(array) = 3 and size(ring) = 3 and size(queue) = 1
+    assert size(map) = 3 and size(sorted) = 3
+    assert size(hashed) = 1 and size(small) = 1 and size(ordered) = 1
+    assert items(list) = list and items(array) = list and items(ring) = list
+    assert items(map) = ["a", "b", "c"] and items(sorted) = ["a", "b", "c"]
+    assert items(hashed) = [7] and items(small) = [7] and items(ordered) = [7]
+    assert items("xy") = ['x', 'y']

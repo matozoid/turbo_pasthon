@@ -1063,31 +1063,6 @@ the panicking `get` of `Option` and `Result` becomes `value` (`o.value()`), so `
 always means a lookup that may find nothing (`Map`, `SortedMap`, `Weak`). About 1,100
 calls move; System's routine is plain Pasthon, so the seed reads the new name at once.
 
-### #230 The collections offer uneven routines
-
-library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
-
-- `SortedMap` has `keys`, `values`, `first`, `last`; `Map` has none of them.
-- `SortedSet` has `toList`; `Set` hasn't.
-- `Deque` has `first`/`last`; `List` has neither.
-- `for x in arr` and `for c in s` work, `x in arr` and `c in s` are E0305, whose message
-  ("needs a Set, List or Map") also leaves out `BitSet` and records with `contains`.
-- `for` takes a collection, a routine over an iterator doesn't: `count([1, 2])` is E0700 "no
-  visible function 'next' takes List[Integer]", with no hint to write `iter(xs)`.
-- Plural nouns give a `List` (`lines`, `bytes`, `keys`, `names`, `graphemes`) or an iterator
-  (`chars`, `entries`), with no rule saying which.
-
-Decided with the user, 2026-12-17: the gaps are filled (`Map` gets `keys` and `values`,
-`Set` `toList`, `List` `first` and `last`, `x in arr` works on an `Array`, `count(xs)`
-hints at `iter(xs)`), and the shared shapes become traits in std (such as `Sequence[T]`:
-`length`, `first`, `last`, `elementAt`; a keyed one: `keys`, `values`, `get`), with a std
-test that uses every collection with them, so a missing or misnamed routine stops it
-compiling. Which routines each trait holds is settled while writing. Whether a plural
-name gives a list or an iterator is asked separately.
-The user, on plural names: a plural name gives more than one thing, in whatever type is
-most efficient for it (a `List` or an iterator); no rule ties the name to the type, and
-`chars` and `entries` stay iterators.
-
 ### #234 Two spellings of one thing
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
@@ -1573,7 +1548,57 @@ first is Some[String]"), while `return if n < 5 then Some("a{n}") else None` wor
 the function's result as it does for `Ok([])`, and should reach the branches. It is the
 shape a `next` that can fail gives (#269).
 
+### #277 What a generic routine over a collection can't write
+
+language · design · reported 2026-12-18, by me, writing #230's traits
+
+In `procedure check[T: Equatable, S: Sequence[T]](s: S, expected: List[T])`:
+- `length(expected)` is E0300 ("parameter 'this' of 'length': expected S, found List[T]"):
+  a name of a bound's member is always that member, with no further lookup (SPEC §8.2).
+  `Collections`' own test goes round it with a second generic, `size[C: Collection]`. With
+  traits whose members are called as System's routines are, this comes up in nearly every
+  generic over a collection.
+- `s[i]` and `x in s` don't work on a bound with `elementAt` or `contains`, which then have
+  to be called by name, although a record's operators are those routines (§4.4).
+
+To decide: whether a member's name also finds the visible routines when the argument isn't
+the bound type, and whether the operators use a bound's routines.
+
 ## Closed
+
+### #230 The collections offer uneven routines
+
+library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+- `SortedMap` has `keys`, `values`, `first`, `last`; `Map` has none of them.
+- `SortedSet` has `toList`; `Set` hasn't.
+- `Deque` has `first`/`last`; `List` has neither.
+- `for x in arr` and `for c in s` work, `x in arr` and `c in s` are E0305, whose message
+  ("needs a Set, List or Map") also leaves out `BitSet` and records with `contains`.
+- `for` takes a collection, a routine over an iterator doesn't: `count([1, 2])` is E0700 "no
+  visible function 'next' takes List[Integer]", with no hint to write `iter(xs)`.
+- Plural nouns give a `List` (`lines`, `bytes`, `keys`, `names`, `graphemes`) or an iterator
+  (`chars`, `entries`), with no rule saying which.
+
+Decided with the user, 2026-12-17: the gaps are filled (`Map` gets `keys` and `values`,
+`Set` `toList`, `List` `first` and `last`, `x in arr` works on an `Array`, `count(xs)`
+hints at `iter(xs)`), and the shared shapes become traits in std (such as `Sequence[T]`:
+`length`, `first`, `last`, `elementAt`; a keyed one: `keys`, `values`, `get`), with a std
+test that uses every collection with them, so a missing or misnamed routine stops it
+compiling. Which routines each trait holds is settled while writing. Whether a plural
+name gives a list or an iterator is asked separately.
+The user, on plural names: a plural name gives more than one thing, in whatever type is
+most efficient for it (a `List` or an iterator); no rule ties the name to the type, and
+`chars` and `entries` stay iterators.
+Done 2026-12-18: `List` and `Array` have `first`, `last` and `elementAt`, `Map` `keys` and `values` (the map's
+own lists, uncopied, unless a removed entry is still in them), `Set` and `BitSet` `toList`
+and `contains`; `x in a` works on an `Array`, and E0305 names all that `in` takes. A
+collection given for an iterator gets "write 'iter(xs)'" with a fix (E0700, E0511), where
+that would compile. The traits are in `Collections`: `Collection`, `Iterable`, `Sequence`,
+`Keyed` and `Distinct`, and its test "every collection has what the traits ask" holds each
+collection to them. Found on the way: a bound's member that the compiler provides for the
+type (`length` of a `List`, `inc`) was E0990; it works now. What a generic over a
+collection still can't write is #277.
 
 ### #239 Failure reported in other ways than §2.5 says
 

@@ -541,7 +541,7 @@ function paramTypes(syms: List[ref Symbol]): List[Type]
     return out
 
 { Pairs `params` with `args`, as far as both go. }
-function zipSubst(params: List[ref Symbol], args: List[Type]): Subst
+export function zipSubst(params: List[ref Symbol], args: List[Type]): Subst
     var s: Subst := [:]
     var i := 0
     while i < length(params) and i < length(args) do
@@ -5482,7 +5482,11 @@ function inOp(tc: ref TC, b: Binary): Type
         _ := check(tc, b.right, named(sys(tc.env, "BitSet").get(), [lt]))
         return booleanT()
     let rt := value(tc, b.right, noType())
-    let ops := opRoutines(tc, [rt], "contains")
+    { System's own types have their `in` from the compiler, not from their `contains`. }
+    let builtin := isBuiltin(rt, "List") or isBuiltin(rt, "Array") or isMap(tc.env, rt) or isAnySet(tc.env, rt)
+    var ops: List[ref Symbol] := []
+    if not builtin then
+        ops := opRoutines(tc, [rt], "contains")
     if length(ops) > 0 then
         return opCall(
             tc,
@@ -5491,17 +5495,15 @@ function inOp(tc: ref TC, b: Binary): Type
             [b.left],
             noType(),
         )
-    if isBuiltin(rt, "List") or isMap(tc.env, rt) or isAnySet(tc.env, rt) then
+    if builtin then
         _ := check(tc, b.left, argsOf(rt)[0])
     else
         _ := value(tc, b.left, noType())
         if not hasError(rt) then
-            fail(
-                tc,
-                b.opSpan,
-                "E0305",
-                "'in' needs a Set, List or Map on the right, not {show(rt)}",
-            )
+            var msg := "'in' needs a List, Array, Set, BitSet, Map or a record with a 'contains' on the right, not {show(rt)}"
+            if rt = stringT() then
+                msg := "{msg}; search a string with Strings' find(s, sub: ...)"
+            fail(tc, b.opSpan, "E0305", msg)
     return booleanT()
 
 { The type of an `if` expression without `else` (SPEC §9.3): `Option[T]`, with `T` the
@@ -6311,10 +6313,12 @@ function call(tc: ref TC, req: CallReq): Type
         for f in fails do
             if f.bound then
                 add(var bound, f)
+        let iterating := withIter(tc, req.cands, mr)
+        let advice := if length(iterating) > 0 then "; {iterating[0].description}" else ""
         if length(fails) = 1 then
-            fail(tc, fails[0].span, fails[0].code, fails[0].message)
+            fail(tc, fails[0].span, fails[0].code, "{fails[0].message}{advice}", fixes: iterating)
         else if length(bound) = 1 then
-            fail(tc, bound[0].span, bound[0].code, bound[0].message)
+            fail(tc, bound[0].span, bound[0].code, "{bound[0].message}{advice}", fixes: iterating)
         else if length(req.cands) > 0 then
             var options: List[String] := []
             for c in req.cands do
@@ -6323,7 +6327,7 @@ function call(tc: ref TC, req: CallReq): Type
             var descs: List[String] := []
             for a in args do
                 add(var descs, argDesc(a))
-            var hint := ""
+            var hint := advice
             if req.name = "length" and descs = ["String"] then
                 hint := "; a String's length is 'charCount(s)' in characters or 'byteLength(s)' in bytes, from unit Strings"
             fail(
@@ -6331,6 +6335,7 @@ function call(tc: ref TC, req: CallReq): Type
                 req.e.span,
                 "E0511",
                 "no overload of '{req.name}' takes ({join(descs, separator: ", ")}){hint}; candidates: {join(options, separator: "; ")}",
+                fixes: iterating,
             )
         return errorT()
     var best := rank(matches[0])
@@ -6381,6 +6386,39 @@ function call(tc: ref TC, req: CallReq): Type
     if unsure and m.sig.kind = "routine" then
         return errorT()
     return subst(m.result, m.s)
+
+{ For a call that no candidate takes: if one would, were each collection given for an
+  iterator (`count(xs)`) written `iter(xs)`, the fix that writes it so. }
+function withIter(tc: ref TC, cands: List[Cand], r: MatchReq): List[Fix]
+    for c in cands do
+        var edits: List[Edit] := []
+        var calls: List[String] := []
+        var changed := r
+        for i := 0 to length(r.args) - 1 do
+            let a := r.args[i]
+            if known(a.ty) and not hasError(a.ty) and wantsIterator(tc, c.sig, a, i) then
+                if maker(tc, a.ty, routine: "iter") is Some(m) then
+                    let given := text(tc, exprSpan(a.expr))
+                    add(var edits, Edit(span: exprSpan(a.expr), text: "iter({given})"))
+                    { An argument of several lines isn't repeated in the message. }
+                    let shown := if find(given, sub: "\n").isSome() then "..." else given
+                    add(var calls, "'iter({shown})'")
+                    changed.args[i].ty := subst(sig(tc.env, m.f).result, m.sf)
+                    changed.args[i].flex := noType()
+        if length(edits) > 0 and matchCand(tc, c, changed) is Match(_) then
+            return [Fix(description: "write {join(calls, separator: " and ")}", edits: edits)]
+    return []
+
+{ Whether `g` takes argument `a`, the `i`th, for a type parameter that an `Iterator` is
+  asked of. }
+function wantsIterator(tc: ref TC, g: Sig, a: CArg, i: Integer): Boolean
+    for j := 0 to length(g.params) - 1 do
+        let here := if a.name is Some(n) then g.params[j].name = n.name else j = i
+        if here and g.params[j].ty is ParamT(tp) then
+            for b in bounds(tc.env, tp) do
+                if b is TraitT(t) and isSys(tc.env, t.sym, "Iterator") then
+                    return true
+    return false
 
 { Whether one of `args` has an error of its own. }
 function anyError(args: List[CArg]): Boolean

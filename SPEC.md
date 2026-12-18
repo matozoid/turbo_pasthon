@@ -113,6 +113,9 @@ by the compiler):
   by the result, as an adjective or participle (`normalized(path)`, `sorted(xs)`,
   `withExtension(path, ".c")`); a procedure that changes its `var` argument is named by
   the change, as a verb (`sort(var xs)`, `add(var xs, x)`).
+- **Plurals.** A plural name gives more than one thing, in whatever type is most efficient
+  for it: `keys(m)` and `lines(s)` give a `List`, `chars(s)` and `entries(m)` an iterator.
+  The name doesn't say which.
 - **Operators.** A value with an order, arithmetic, membership or indexing gets operator
   routines (§4.4), not routines of other names: `a < b`, `i + d`, `x in c`, `m[k] := v`.
   `compare` is always the operator routine and returns `Order`.
@@ -738,6 +741,13 @@ procedure setElementAt(var g: Grid, x, y: Integer, value: Integer)
 
 All indexing is 0-based and bounds-checked, in release builds too (panic `P0001`).
 
+Collections that do the same thing call it the same: `first(xs)` and `last(xs)` (an
+`Option[T]`) on a `List` and an `Array` as on a `Deque`, `keys(m)` and `values(m)` (a
+`List`) on a `Map` as on a `SortedMap`, `toList(s)` on a `Set` and a `BitSet` as on a
+`SortedSet`. The traits in `Collections` (§14) say what each kind has. `elementAt(xs, i)`
+and `contains(s, x)` are `xs[i]` and `x in s` for code generic over a collection, where
+the operators aren't known.
+
 #### 4.5.1 Strings are iterated, not indexed
 Indexing syntax promises O(1) access, which UTF-8 text can't provide, so `s[i]` doesn't
 exist on `String` (`E0310`, with a fix suggesting `chars`, `bytes`, or `slice`).
@@ -757,7 +767,8 @@ passing produce logically independent copies. They are implemented as refcounted
 with **copy-on-write**, so copies are O(1) until mutated.
 
 A `List` is one block holding its length, its capacity and its elements; the compiler
-provides only that block, indexing, `length` and an internal `resize`. `add`, `append`,
+provides only that block, indexing, `length` and an internal `resize`; an `Array` is the
+same block. `add`, `append`,
 `insert`, `remove`, `removeLast`, `concat`, `sort` and `in` are ordinary Pasthon routines in
 System, built on those; the compiler writes `add` and `append` in place where they are
 called, so adding to a list that is its variable's own and has room is a store, not a
@@ -797,6 +808,8 @@ else is Pasthon in System. `Map(...)` can't be written outside System (`E0308`).
   for a missing key.
 - `k in m`, `length(m)`, `remove(var m, k)` (no-op for a missing key), `get(m, k): Option[V]`,
   `getOr(m, k, default)`. All are O(1) on average.
+- `keys(m)` and `values(m)` are `List`s in insertion order. They are the map's own lists,
+  without a copy, unless a removed entry is still in them; then they are O(n).
 - Iterating gives keys (`for k in m`) or entries (`for k, v in m`) in insertion order;
   overwriting keeps a key's place, removing and re-adding moves it to the end.
 - `=` compares contents regardless of order: System gives `Map` its own `equals` and `hash`
@@ -811,7 +824,8 @@ the literals, `x in s` and the operators is Pasthon in System.
   subset of `b`), `a >= b` (superset), `=`, `<>` (regardless of order); both sides of one
   set type. `<`, `>`, `/`, `div` and `mod` on sets are `E0305`.
 - `add(var s, x)` (no-op if present), `remove(var s, x)` (no-op if absent), `length(s)`,
-  `x in s`. All are O(1) on average; the operators are O(n).
+  `x in s`. All are O(1) on average; the operators are O(n). `toList(s)` gives the
+  elements in iteration order.
 - The order of iteration is unspecified (insertion order, for now). `Set(...)` can't be
   written outside System (`E0308`).
 
@@ -826,7 +840,7 @@ the element-to-bit mapping; the rest is Pasthon in System.
   isn't otherwise visible is a member of `Color`: `[Red, Green..Blue]`. A literal with a
   range is a `BitSet` even with nothing expected: `b in [1..9, 32]` is `BitSet[Byte]` for
   a `b: Byte`; elsewhere, `a..b` is `E0305`.
-- The operators, `add`, `remove`, `length` and `in` are those of `Set`.
+- The operators, `add`, `remove`, `length`, `toList` and `in` are those of `Set`.
 - Iterating gives the elements in order of their place (`Integer(x)`). `BitSet(...)` can't be written outside
   System (`E0308`).
 
@@ -1118,7 +1132,8 @@ type
 - The same holds for an iterator: `for x in it` advances a copy, and `it` is unchanged
   after the loop. An adapter that consumes the iterator it wraps calls
   `next(var it.source)` instead of looping over it.
-- Generic code accepts iterators, not collections: `count(iter(xs))`.
+- Generic code accepts iterators, not collections: `count(iter(xs))`. The error for
+  `count(xs)` has the fix that writes `iter` (`E0700`, or `E0511` with overloads).
 
 ```pascal
 type
@@ -1722,6 +1737,9 @@ function largest[T: Ordered](xs: List[T]): Option[T]
 | 7 | unary `-`, `try` | |
 | 8 | postfix: call `()`, index `[]`, field `.` | |
 
+- `x in c` asks whether a `List`, `Array`, `Set` or `BitSet` has the element `x`, a `Map`
+  the key `x`, or what a record's `contains` says (§4.4). A `String` is searched with
+  `find` (`E0305`).
 - `/` works on Real only. `div` and `mod` work on integers only. `div` truncates toward
   zero and `a mod b` takes the sign of `a`, so `a = (a div b) * b + a mod b`:
   `-7 div 2 = -3`, `-7 mod 2 = -1`. `x mod -1` is `0`; `Integer.min div -1` overflows.
@@ -2336,7 +2354,7 @@ compiler implements (`external "pst"`, §3.6).
 
 | Unit | Contents |
 |---|---|
-| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `FallibleIterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `append`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
+| `System` (implicit) | core types, `Option`, `Result`, `Iterator`, `FallibleIterator`, `iter`, adapters (including `chars`) and consumers (§4.14), `length`, `filled` (an `Array` of copies of one value, §10.5), `add`, `append`, `insert`, `concat`, `remove`, `removeLast`, `sort`, `first`, `last`, `keys`, `values`, `toList` (§4.5), `elementAt` and `contains` for generic code, `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `new`, `weak`, `toString`, `min(a, b)` and `max(a, b)` of any `Ordered` type, `popCount(x)` (the 1 bits of an integer of any type; the other bit operations are operators, §9.1), `justify(s, width)` (pads with spaces to `width` characters, in front, or after for a negative width; §2.8), conversions, `halt`, `assert` support |
 | `IO` | the console: `write`, `writeln` (standard output), `writeErr`, `writelnErr` (standard error), `readln(): Result[Option[String], String]`, `read(count): Result[Option[String], String]` (exactly `count` bytes; both `Ok(None)` at the end of the input and an `Err` when it can't be read, `read` also when the input ends inside the `count` bytes). Written in Pasthon on libc's `read` and the runtime's writes, neither buffered: bytes go with `Files.stdin()`, `stdout()` and `stderr()` |
 | `Files` | files and directories, each named by a `Path` (`Paths`). Files: `open(path)` (reading), `create(path, mode := $1A4)` (octal 644) (writing; creates or empties), `openToWrite(path, mode)` (writing, keeping what the file holds; creates it if missing), `openToAppend(path, mode)` (every write at the end), `seek(f, position)`, `position(f)`, `truncate(f, size)`, `sync(f)` (`fsync`), `tryLock(f): Result[Boolean, String]` (an exclusive `flock` without waiting: false if another process has it; it goes with `unlock(f)` or when the file closes), `close`, `readAll`, `readAllBytes`, `writeAll`, `writeBytes`, `writeRaw(f, data, count)` (bytes that C gave), and `read(f, var into, max)` and `write(f, data)`, which make a `ref File` a stream of `Streams` (a `ref` meets the traits' `var this`, §4.10) (writing to a file opened to read, or the reverse, is the `Err` C gives); a `File` closes when its last reference goes away. `stdin()`, `stdout()` and `stderr()` give standard input, output and error as a `ref File` (descriptors 0, 1 and 2), for bytes through a pipe: dropping one doesn't close it, `close` does. Neither `IO` nor `Files` buffers, so `IO`'s text and `Files`' bytes on one stream come out in the order they were written, and `IO.readln` and `Files.read` on standard input take turns. Directories: `currentDir(): Path`, `changeDir(path)`, `realPath(path): Result[Path, String]` (absolute, with symbolic links, `.` and `..` resolved), `isFile(path): Boolean` (a regular file, following symbolic links), `isDir(path): Boolean`, `fileInfo(path): Result[FileInfo, String]` (`kind`: `RegularFile`, `Directory`, `SymbolicLink` or `Other`, of the link itself and not of what it points to; `size` in bytes; `modified`, an `Instant`; `permissions`, the mode's bits), `listDir(path): Result[List[String], String]` (the entry names, without `.` and `..`, in no particular order: names, not paths, so an entry's path is `resolved(path, rest: name)`), `tempDir(): Result[Path, String]` (a new private directory under `TMPDIR`, or `/tmp`), `makeDir(path, mode := $1ED)` (octal 755), `makeDirs(path, mode)` (with every missing parent; one that exists is fine), `removeFile(path)`, `removeDir(path)` (an empty directory), `removeTree(path)` (with all it holds; a symbolic link is removed, not followed), `rename(path, newPath)` (atomic, within one file system: across two it says so), `copyFile(path, newPath)` (with the permissions) and `setPermissions(path, mode)` (`chmod`). What can fail returns `Result[_, String]` with C's error message, after the path as the system writes it where the message names one. Written in Pasthon on libc (`open`, `read`, `write`, `close`, `getcwd`, `chdir`, `realpath`, `stat`, `mkdtemp`, `mkdir`, `unlink`, `rmdir`, `opendir`, `readdir`, `rename`, `lseek`, `ftruncate`, `fsync`, `chmod`, `flock`). On Windows, on `kernel32.dll`'s file functions with UTF-16 paths (`CreateFileW`, `FindFirstFileW`, `MoveFileExW`, ...), files shared for reading, writing and deleting as on POSIX, and Windows' messages (`FormatMessageW`): the permission bits are the read-only attribute, which a mode without the owner's write bit (`$80`) sets (`fileInfo` gives `$124` or `$1A4`, and `$1ED` for a directory, where Windows doesn't honor it); `tryLock` locks one byte far past a file's data with `LockFileEx`, so the lock stays advisory; a file opened to append can't be truncated; a symbolic link is a reparse point that names another file (a link or a junction), of size 0; `tempDir` makes its directory under `GetTempPathW`'s; `copyFile` is `CopyFileW`, which keeps the time of the last change too; `stdin()`, `stdout()` and `stderr()` are `GetStdHandle`'s handles, which `IO` writes to too: bytes pass as they are, except to a console, where what is written is taken for UTF-8 and written as UTF-16 (`WriteConsoleW`), as `IO` writes its text there |
 | `Streams` | reading and writing in pieces (#93), for data bigger than memory or arriving over time: the traits `InStream` (`read(var this, var into: List[Byte], max: Integer): Result[Integer, String]`: makes `into` the next bytes, at most `max`, reusing its block; their count, 0 only at the end) and `OutStream` (`write(var this, data: List[Byte]): Result[Done, String]`: all of `data`, or the error; ending what was written, as `finish` or `close`, is each kind's own routine). `copy(var source, var target, pieceSize := PieceSize)` (65536) reads an `InStream` to its end into an `OutStream` (the count of bytes; the target stays open), `readToEnd(var source): Result[List[Byte], String]`, `MemoryStream` (both: `memoryStream(data := [])`, `contents(m)`, the bytes not read yet, `take(var m)`, those, emptying it), and `fill(var into, data, start, count)` for an `InStream` of one's own. Streams: `ref File` (`Files`), `ref Connection` (`Net`), `MemoryStream`, the hashes of `Hashes` (out), zlib's `Deflating` (out) and `Inflating` (in); `Curl` writes a download to one as it comes. Written in Pasthon |
@@ -2346,7 +2364,7 @@ compiler implements (`external "pst"`, §3.6).
 | `Math` | `Pi`, `E`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `exp`, `ln`, `log10`, `log2`, `power(x, y)`, `hypot(x, y)` (libm's, UCRT's on Windows, angles in radians), `abs` (`abs(-0.0)` is `0.0`, as IEEE 754's is), `isNaN`, `isInfinite`, `round(x, decimals)` (a `Real`, rounded as `{x:0:decimals}` writes it: `round(2.675, decimals: 2)` is `2.68`). `sqrt`, `abs`, `isNaN` and `isInfinite`, and `System`'s `min` and `max` of two `Integer`s or `Real`s, are an instruction or two where they are called. The one unit that declares libm: a library or program uses these rather than its own `external "libm.so.6"` |
 | `Paths` | file paths as values: a `Path` is a style (`PathStyle` `Posix` or `Windows`), a root and the names after it. Text becomes a `Path` where it comes in, `path(text)` in the host's style (`hostStyle()`) or `path(text, style)` in another system's (as in an archive), and text again where it goes out, `toString(p)` with the style's own separator (`.` for an empty path; `"{p}"` writes the same). By POSIX's rules `/` separates names and starts an absolute path. By Windows' ("File path formats on Windows systems") `\` and `/` both separate names and `\` is written; a path may start with a drive (`C:`), a UNC share (`\\server\share`) or a device path (`\\?\C:`, `\\.\pipe`, `\\?\UNC\server\share`), then a root `\`; it is absolute with a drive and a root, or on a share (`\x` and `C:x` aren't); and names compare without case, as Windows compares them, in `=`, hashing, `startsWith` and `relativeTo`. Empty names and `.` are left out, except the `.` that starts a relative path (`./prog` is the program in the current directory, `prog` one that a shell or Windows looks for along `PATH`) until `normalized`; `..` stays until `normalized`. The parts: `style`, `root` (as written, empty for a relative path), `names`, `name` (the last, empty for a root), `parent` (a root is its own), `extension` (with its dot; leading dots don't start one, so `.profile` has none), `stem`, `withExtension(p, ext)`, `withName(p, newName)`, `isAbsolute`. Paths from paths: `resolved(base, rest)` (`rest` a `Path`, or a `String` read in `base`'s style; `rest` itself if it is absolute, on Windows also if it names another drive, and on `base`'s drive if it has only a root; a `.` that starts `rest` is dropped), `normalized` (the leading `.` and each `..` with the name before it removed; at the root a `..` stays there), `relativeTo(p, base): Option[Path]` (of one style, both absolute or both relative; `None` across roots, or when the way out of `base` passes a `..`), `startsWith(p, prefix)` (by the names as written). Lexical only: the file system is never looked at, so symbolic links aren't followed (`Files.realPath` does that). Written in Pasthon on `Strings` |
 | `PathSystem` | what `Paths` takes from the target, one file per platform; programs use `Paths`: `HostIsWindows`, true in `PathSystem.windows.pst` |
-| `Collections` | `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `m[k]` (`P0008` for a missing key, as on a `Map`), `m[k] := v`, `get` (`Option[V]`), `getOr`, `k in m`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n); a two-level B-tree (chunks of up to 128 entries), so `m[k] := v` and `remove` are O(log n + 128); also `first`/`last` entries, `for k in m`, entries `entriesFrom`/`entriesBelow`/`entriesUpTo`/`entriesBetween` (lo ≤ k < hi), and `=` and `hash` by contents. `SortedSet[T: Ordered]`: `sortedSet()`, `add`, `remove`, `in`, `length`, `first`, `last`, `for x in s`, `elementsFrom`/`elementsBelow`/`elementsUpTo`/`elementsBetween`, `toList`, `toString`, `=` and `hash`. On a sorted `List`: `binarySearch(xs, x)` (`Option[Integer]`), `lowerBound`, `upperBound`. Written in Pasthon |
+| `Collections` | Traits for code generic over the kind of collection, which System's collections satisfy too: `Collection` (`length`; all of them), `Iterable[I]` (`iter`, giving the iterator `I`; all but `PriorityQueue`, and `String`), `Sequence[T]` (`length`, `first`, `last`, `elementAt`; `List`, `Array`, `Deque`), `Keyed[K, V]` (`length`, `get`, `getOr`, `keys`, `values`, `remove`; `Map`, `SortedMap`) and `Distinct[T]` (`length`, `contains`, `toList`, `add`, `remove`; `Set`, `BitSet`, `SortedSet`). `Deque[T]`, a ring buffer: `deque()`, `pushFront`, `pushBack`, `popFront`, `popBack`, `first`, `last` (all four `Option[T]`), `length`, `d[i]` and `d[i] := x` from the front (`P0001` out of range), `x in d`, `for x in d`, `=` and `hash` element by element, `toString` as `[a, b]`; all O(1) but `in`. `PriorityQueue[T]`, a binary heap: `priorityQueue[T: Ordered]()` (smallest first) or `priorityQueue(less)`, `push`, `pop` and `peek` (both `Option[T]`), `length`; queues can't be compared with `=`. `SortedMap[K: Ordered, V]`, entries kept in ascending key order: `sortedMap()`, `m[k]` (`P0008` for a missing key, as on a `Map`), `m[k] := v`, `get` (`Option[V]`), `getOr`, `k in m`, `remove`, `length`, `keys`, `values`, `firstKey`, `lastKey` (both `Option[K]`), `entries` (an iterator of `Entry[K, V]`), `toString` as `[k: v]`; lookups O(log n); a two-level B-tree (chunks of up to 128 entries), so `m[k] := v` and `remove` are O(log n + 128); also `first`/`last` entries, `for k in m`, entries `entriesFrom`/`entriesBelow`/`entriesUpTo`/`entriesBetween` (lo ≤ k < hi), and `=` and `hash` by contents. `SortedSet[T: Ordered]`: `sortedSet()`, `add`, `remove`, `in`, `length`, `first`, `last`, `for x in s`, `elementsFrom`/`elementsBelow`/`elementsUpTo`/`elementsBetween`, `toList`, `toString`, `=` and `hash`. On a sorted `List`: `binarySearch(xs, x)` (`Option[Integer]`), `lowerBound`, `upperBound`. Written in Pasthon |
 | `Random` | pseudo-random numbers from a `Generator` value (xoshiro256**, seeded through SplitMix64; not cryptographic): `generator(seed)` (the same seed gives the same numbers), `generator()` (seeded from `getrandom`), `random(var g, n)` (0 to `n` - 1, unbiased), `random(var g)` (a `Real` from 0 up to 1), `nextBits(var g)` (a `UInt64`), `randomFrom(var g, xs)`, `shuffle(var g, var xs)`; `randomBytes(count)`, straight from `getrandom`, for secrets. Written in Pasthon |
 | `Threads` | reserved for §11.2; not in v0.1 |
 | `C` | C interop types, `toCString`, `fromCString`, `fromCBytes`, `bytesFromC`, `isNull`, `addr`, `cast`, and `handle(r: ref T): Pointer` and `unsafe fromHandle[T](p): ref T`, to give a box to C as a callback's user data and have it back in the callback (the pointer doesn't count as a reference: the program keeps the box as long as C may call with it) |

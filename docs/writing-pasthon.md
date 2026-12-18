@@ -155,8 +155,14 @@ reference; `pst query explain CODE` explains an error code.
 - `List[T]` is `[1, 2]`, `Map[K, V]` is `["a": 1]` (empty: `[:]`), `Set[T]` is `[1, 2]`
   (empty: `[]`). A Set's order is unspecified.
 - Change them through `var`: `add(var xs, x)`, `remove(var m, key)`, `xs[0] := 5`.
-- `x in c` works on a `List`, `Set`, `BitSet` or `Map` (its keys), not on an `Array` or a
+- `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a
   `String`.
+- `first(xs)` and `last(xs)` give an `Option`; `keys(m)`, `values(m)` and `toList(s)` a
+  `List`. A routine over an iterator takes `iter(xs)`, not `xs`: `count(iter(xs))`,
+  `any(iter(xs), x => x > 0)`.
+- A routine for any kind of list, map or set has a trait of `Collections` as its bound:
+  `[T, S: Sequence[T]]`, `[K, V, M: Keyed[K, V]]`, `[T, S: Distinct[T]]`. `length(x)` in it
+  is the trait's, so it doesn't take another collection.
 - `BitSet[T]` is the Pascal set: an enum or other ordinal type with at most 256 values, and
   the only set that takes ranges (`[Color.Red..Color.Blue]`).
 - Several bounds on one type parameter are joined with `+`: `[T: Hashable + Ordered]`.
