@@ -1051,53 +1051,6 @@ enum's field can be a `List[String]` or a `Rgb` record, and a directive can take
 code, against 279 compiler lines, the most of any feature measured; don't grow them ahead
 of a user.
 
-### #234 Two spellings of one thing
-
-language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
-
-- `None` and `None()` (any record without fields) are both accepted and equal; std never
-  writes `()`.
-- Enum members as `case` labels: `Red:` and `Color.Red:` both work, and a `BitSet` literal
-  can mix them.
-- Testing a variant: `o is None`, `o = None`, `isNone(o)`, `o.isNone()`, `not (o is
-  Some(_))` and `case`. Counts: `isSome` 804, `isNone` 968, `isOk` 124, `isErr` 398, `is
-  None` 11, `is V(_)` 68. A lint with a fix, as W0801 and W0802 do for other pairs.
-- A one-field record is built positionally (`Circle(1.5)`), but only a `wrapper` binds its
-  field in `case` and `is`. #217's one positional field should follow what is decided here.
-- Dot calls (§6.6) give every call two spellings: 2,331 in the ports, few in std and lib;
-  `.get(` 807 against 4 plain. §6.6 states no convention; write one.
-- `inc`/`dec` (759) beside `x := x + 1` (518; the compiler writes the latter 222 times, `inc`
-  3 times).
-- One-line bodies are allowed after a `case` label and `defer`, not after `then` and `do`
-  (E0049), with no reason in §7.2.
-
-Decided with the user, 2026-12-17, point by point:
-- A record without fields (`None`, `Done`, an empty variant, a user's `Empty`) is written
-  only by its name: `Name()` is an error with a fix removing `()`. A routine without
-  parameters still needs `()`.
-- An enum member as a `case` label and in a `BitSet` literal, where its enum is known, is
-  written bare (`Red:`, `[Red, Blue]`); `Color.Red` there is an error with a fix.
-- Which variant a value holds is asked with `is` (`o is None`, `r is Ok(_)`), the one form
-  for every union. `isSome`, `isNone`, `isOk`, `isErr` and `= None` first warn with a fix
-  that rewrites them, then go (about 2,300 uses; the compiler's own under the seed rule).
-- `wrapper` stays (whether a pattern unwraps is said in the declaration, §4.4). Only a
-  wrapper is made positionally; a record with one field names it (`Circle(radius: 1.5)`),
-  as it is matched by its whole value.
-- An enum member names its value too (`None(number: 0)`), as #217's one positional field
-  followed the record rule; #254 rethinks the whole of it.
-- The declaration decides how a routine is called: one whose first parameter is named
-  `this` (`function name(this: Path): String`) is called with the dot (`p.name()`), every
-  other one plainly (`add(var xs, 1)`); the other spelling is an error with a fix, after
-  a release of warnings (the compiler's own calls and the v0.12 seed). As in a trait,
-  `this` names the value the routine is about; completion after `x.` offers fields and
-  `this` routines. did may break (the user: no problem; 2,331 dot calls).
-- `inc`/`dec` and `x := x + 1` both stay, without a warning (`inc` also moves enums and
-  `Char`).
-- One-line bodies: after `if … then`, `else`, `else if … then`, `while … do` and `for … do`
-  too, as after a `case` label and `defer`: one simple statement (a call, an assignment,
-  `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
-  `test` and routine bodies keep theirs below. E0049 shrinks to those.
-
 ### #243 `if` without `else` as an `Option`
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
@@ -1475,6 +1428,54 @@ Once a release knows the form, use it where it reads better (`if x then return y
 warns about the other form, so it is a choice by hand.
 
 ## Closed
+
+### #234 Two spellings of one thing
+
+language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
+
+- `None` and `None()` (any record without fields) are both accepted and equal; std never
+  writes `()`.
+- Enum members as `case` labels: `Red:` and `Color.Red:` both work, and a `BitSet` literal
+  can mix them.
+- Testing a variant: `o is None`, `o = None`, `isNone(o)`, `o.isNone()`, `not (o is
+  Some(_))` and `case`. Counts: `isSome` 804, `isNone` 968, `isOk` 124, `isErr` 398, `is
+  None` 11, `is V(_)` 68. A lint with a fix, as W0801 and W0802 do for other pairs.
+- A one-field record is built positionally (`Circle(1.5)`), but only a `wrapper` binds its
+  field in `case` and `is`. #217's one positional field should follow what is decided here.
+- Dot calls (§6.6) give every call two spellings: 2,331 in the ports, few in std and lib;
+  `.get(` 807 against 4 plain. §6.6 states no convention; write one.
+- `inc`/`dec` (759) beside `x := x + 1` (518; the compiler writes the latter 222 times, `inc`
+  3 times).
+- One-line bodies are allowed after a `case` label and `defer`, not after `then` and `do`
+  (E0049), with no reason in §7.2.
+
+Decided with the user, 2026-12-17, point by point:
+- A record without fields (`None`, `Done`, an empty variant, a user's `Empty`) is written
+  only by its name: `Name()` is an error with a fix removing `()`. A routine without
+  parameters still needs `()`.
+- An enum member as a `case` label and in a `BitSet` literal, where its enum is known, is
+  written bare (`Red:`, `[Red, Blue]`); `Color.Red` there is an error with a fix.
+- Which variant a value holds is asked with `is` (`o is None`, `r is Ok(_)`), the one form
+  for every union. `isSome`, `isNone`, `isOk`, `isErr` and `= None` first warn with a fix
+  that rewrites them, then go (about 2,300 uses; the compiler's own under the seed rule).
+- `wrapper` stays (whether a pattern unwraps is said in the declaration, §4.4). Only a
+  wrapper is made positionally; a record with one field names it (`Circle(radius: 1.5)`),
+  as it is matched by its whole value.
+- An enum member names its value too (`None(number: 0)`), as #217's one positional field
+  followed the record rule; #254 rethinks the whole of it.
+- The declaration decides how a routine is called: one whose first parameter is named
+  `this` (`function name(this: Path): String`) is called with the dot (`p.name()`), every
+  other one plainly (`add(var xs, 1)`); the other spelling is an error with a fix, after
+  a release of warnings (the compiler's own calls and the v0.12 seed). As in a trait,
+  `this` names the value the routine is about; completion after `x.` offers fields and
+  `this` routines. did may break (the user: no problem; 2,331 dot calls).
+- `inc`/`dec` and `x := x + 1` both stay, without a warning (`inc` also moves enums and
+  `Char`).
+- One-line bodies: after `if … then`, `else`, `else if … then`, `while … do` and `for … do`
+  too, as after a `case` label and `defer`: one simple statement (a call, an assignment,
+  `return`, `break`, `continue`) on the same line; anything longer starts a block. `repeat`,
+  `test` and routine bodies keep theirs below. E0049 shrinks to those.
+Done 2026-12-18: `Name()` of a record without fields (E0309), `Color.Red` where its enum is known (E0604) and a lone field or an enum member's value without its name (E0512) are errors with a fix; `isSome`, `isNone`, `isOk`, `isErr` and `= None` get W0808, with a fix to `is`; a routine whose first parameter is `this: T` is called with the dot and the others of its unit plainly (W0809, with a fix; a misplaced `this` is E0052), for now only in units that declare such a routine, in std `Terminal`'s styles; and one simple statement may follow `then`, `else` and `do` on their line (E0049 for another), which the formatter keeps where it fits. What waits for a release is in #285, #286 and #287.
 
 ### #283 A loop over `enumerate` or `zip` takes 15 to 30 times an index loop
 
