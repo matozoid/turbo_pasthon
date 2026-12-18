@@ -1260,6 +1260,15 @@ both times, so what its index does is done twice, and if it gives something else
 time, the value goes to another element. v0.13 does so too. The indexes (and a `ref` on the
 way, `f().items`) are to be computed once, into slots, for both.
 
+### #303 A default of a generic record's field fails in the build
+
+code generator · bug · reported 2026-12-18, by me, testing #286
+
+`Stack[T] = record` with `items: List[T] := []` passes `pst check`, and `pst build` says
+"E0990: a value of type List[T] is not supported by the code generator yet" at the `[]`, as
+soon as `Stack[Integer]()` is made. v0.13 does the same. The default has to be generated for
+the type arguments of the constructor call.
+
 ## Closed
 
 ### #287 After the next release: one-line bodies in the compiler and std
