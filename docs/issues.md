@@ -1494,6 +1494,24 @@ function is not supported by the code generator yet". The checker holds the `try
 the result of the function around the lambda, while it would return from the lambda. Either
 the lambda's own result type decides, or `try` in a lambda is an error of the checker.
 
+### #280 `try case` with an arm that only gives `Ok(...)`
+
+language · bug · reported 2026-12-18, by the agent that built #273
+
+Under `try if` and `try case` each branch must give an `Option` or a `Result`, and a branch
+that is `Ok(n)` gives only the variant `Ok`: E0505, with advice to put `try` in the other
+branches. It is a natural thing to write, where one arm can't fail:
+
+```pascal
+let x := try case kind of
+    Kind.Same: Ok(n)
+    Kind.Half: half(n)
+```
+
+`Ok(n)` there should count as a `Result` that is good, and `Some(n)` as an `Option` with a
+value, by the type the other branches give (#276 does so for an argument); `Err(e)` and
+`None` likewise leave the function.
+
 ## Closed
 
 ### #261 `return` in an arm of a `case` expression
