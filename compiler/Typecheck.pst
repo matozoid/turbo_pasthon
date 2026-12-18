@@ -264,6 +264,10 @@ type
         export checkers: Map[String, ref TC]
         export constCheckers: Map[String, ref TC]
         busy: Set[Integer]
+        { How many aliases are being read, inside each other, and the types that they named
+          first, whose fields and variants are read when the outermost is known (`typeParts`). }
+        aliases: Integer := 0
+        partless: List[ref Symbol] := []
         { The built-in trait checks in progress, as "type key|trait": shared by the
           checkers, as `boundsHold` makes one of its own, so that a recursive type (a record
           holding a `Map` of itself) ends its check (#163). }
@@ -1326,7 +1330,11 @@ function typeName(env: ref Env, t: TypeName, file: String, thisOk, value: Boolea
             return arity(env, t.span, file, name, length(d.params), length(args))
         if d.kind = "trait" then
             return traitType(env, TraitT(sym: sym, args: args), file, t.span, value)
-        if d.kind = "alias" then return subst(d.alias, zipSubst(d.params, args))
+        if d.kind = "alias" then
+            if sym.id in env.busy then
+                envError(env, sym.span.value(), sym.file, "E0312", "alias '{sym.name}' refers to itself")
+                return errorT()
+            return subst(d.alias, zipSubst(d.params, args))
         if length(args) > 0 then
             env.written["{file}|{t.span.start}|{t.span.end}"] := Written(
                 file: file,
@@ -1465,28 +1473,46 @@ function typeDecl(env: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
     d.isConst := isConst
     env.declCache[sym.id] := d  { before the parts, which may refer back to the type }
     case node.body of
-        RecordType(rt):
-            addFields(env, d, rt.fields, file, false)
-        TraitType(tt):
-            addFields(env, d, tt.fields, file, true)
-            for g in tt.routines do
-                if defSym(env, file, g.name.span) is Some(r) then
-                    add(var d.routines, r)
-        EnumType(et):
-            addFields(env, d, et.fields, file, false)
-            for m in et.members do
-                add(var d.members, m.name)
-        UnionType(ut):
-            for v in ut.variants do
-                add(var d.variants, typeOf(env, v, file))
         TypeExpr(t):
-            if sym.id in env.busy then
-                envError(env, node.name.span, file, "E0312", "alias '{sym.name}' refers to itself")
-                return d
             add(var env.busy, sym.id)
+            inc(var env.aliases)
             d.alias := typeOf(env, t, file)
+            dec(var env.aliases)
             remove(var env.busy, sym.id)
+            while env.aliases = 0 and length(env.partless) > 0 do
+                let owner := env.partless[length(env.partless) - 1]
+                removeLast(var env.partless)
+                typeParts(env, owner)
+        else:
+            { `Nodes = List[Node]` names `Node`, which may have a field of type `Nodes`. }
+            if env.aliases > 0 then
+                add(var env.partless, sym)
+            else
+                typeParts(env, sym)
     return d
+
+{ Reads the fields, variants, members and routines of the type `sym`, for its `TypeInfo`. }
+procedure typeParts(env: ref Env, sym: ref Symbol)
+    let d := env.declCache[sym.id]
+    let file := sym.file
+    if sym.node is TypeDecl(node) then
+        case node.body of
+            RecordType(rt):
+                addFields(env, d, rt.fields, file, false)
+            TraitType(tt):
+                addFields(env, d, tt.fields, file, true)
+                for g in tt.routines do
+                    if defSym(env, file, g.name.span) is Some(r) then
+                        add(var d.routines, r)
+            EnumType(et):
+                addFields(env, d, et.fields, file, false)
+                for m in et.members do
+                    add(var d.members, m.name)
+            UnionType(ut):
+                for v in ut.variants do
+                    add(var d.variants, typeOf(env, v, file))
+            TypeExpr(_):
+                pass
 
 procedure addFields(
     env: ref Env,

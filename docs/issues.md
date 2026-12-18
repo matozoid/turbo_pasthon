@@ -1112,28 +1112,6 @@ isn't there, for grouping: `people.putIfAbsent(city, [])`, then `people[city].ad
 Not Java's `computeIfAbsent`, whose result would be a copy here, and no map with a default
 that reading adds. `putIfAbsent` is declared with `var this` (#286).
 
-### #291 An alias that reaches itself isn't reported, or isn't known inside its own record
-
-type checker · bug · reported 2026-12-18, while doing #259
-
-`Loop = Other` with `Other = Loop` gets no error: `pst check` accepts a program using
-`Loop`, and the build ends in E0990 "converting <error> to a string is not supported by the
-code generator yet". The message for it (E0312, "refers to itself") is in `decl` of
-Typecheck.pst, but can't be reached: the declaration is in `declCache` before its alias is
-read. A check must leave alone an alias that comes back to itself through a record, which is
-fine but fails now too:
-
-```pascal
-type
-    Nodes = List[Node]
-    Node = record
-        sub: Nodes
-        n: Integer
-let s: Nodes := [Node(sub: [], n: 2)]   { E0301: the type of '[]' isn't known here }
-```
-
-`sub: List[Node]` works. The fields of `Node` are read while `Nodes` has no type yet.
-
 ### #294 SPEC.md is hard to read
 
 docs · high priority · reported 2026-12-18, by the user, on reading §9.2 (`try`)
@@ -1236,6 +1214,30 @@ what it does. Left of the plan:
   from the start.
 
 ## Closed
+
+### #291 An alias that reaches itself isn't reported, or isn't known inside its own record
+
+type checker · bug · reported 2026-12-18, while doing #259
+
+`Loop = Other` with `Other = Loop` gets no error: `pst check` accepts a program using
+`Loop`, and the build ends in E0990 "converting <error> to a string is not supported by the
+code generator yet". The message for it (E0312, "refers to itself") is in `decl` of
+Typecheck.pst, but can't be reached: the declaration is in `declCache` before its alias is
+read. A check must leave alone an alias that comes back to itself through a record, which is
+fine but fails now too:
+
+```pascal
+type
+    Nodes = List[Node]
+    Node = record
+        sub: Nodes
+        n: Integer
+let s: Nodes := [Node(sub: [], n: 2)]   { E0301: the type of '[]' isn't known here }
+```
+
+`sub: List[Node]` works. The fields of `Node` are read while `Nodes` has no type yet.
+Done 2026-12-18: the fields and variants of a type that an alias names are read once the alias is
+known (`typeParts`), and an alias named while it is being read is E0312.
 
 ### #300 P0012 names the wrong file
 

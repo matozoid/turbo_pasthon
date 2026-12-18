@@ -820,6 +820,10 @@ type
     Meters = Real                 { alias: fully interchangeable with Real }
 ```
 
+An alias may name a type that has the alias in a field: `Nodes = List[Node]`, where `Node` is a
+record with `sub: Nodes`. One that comes back to itself without a record or a union between,
+`Loop = List[Loop]`, is no type (`E0312`).
+
 ### 4.3 Enums
 
 ```pascal
