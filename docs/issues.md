@@ -989,15 +989,6 @@ compiler/ and the standard units that it loads still write functions that give
   and the docs/renames file of that release says so. To look at then: the function that the
   fix leaves alone, with a `return f()` inside an expression.
 
-### #313 A lambda's result isn't inferred in a generic routine over an iterator
-
-compiler · filed 2026-12-18, by the agent of #267
-
-`function groupBy[T, K: Hashable, I: Iterator[T]](var this: I, key: function(T): K): Map[K, List[T]]`
-called as `words.iter().groupBy(w => w.byteLength())` is `E0302`, "can't infer 'K'": the lambda
-is looked at before `T` is known from the bound `I: Iterator[T]`. With a `List[T]` as `this` it
-works. Every routine over an iterator that takes a function with a free result has this.
-
 ### #314 A lambda whose body can't fail, where a procedure that can fail is expected
 
 language · decided with the user, 2026-12-18, from #184
@@ -1038,6 +1029,22 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 record. So `W0813` becomes an error for it too.
 
 ## Closed
+
+### #313 A lambda's result isn't inferred in a generic routine over an iterator
+
+compiler · filed 2026-12-18, by the agent of #267
+
+`function groupBy[T, K: Hashable, I: Iterator[T]](var this: I, key: function(T): K): Map[K, List[T]]`
+called as `words.iter().groupBy(w => w.byteLength())` is `E0302`, "can't infer 'K'": the lambda
+is looked at before `T` is known from the bound `I: Iterator[T]`. With a `List[T]` as `this` it
+works. Every routine over an iterator that takes a function with a free result has this.
+
+Done 2026-12-18: a call takes from each argument also what the bounds of its type parameter tell,
+in as many steps as the bounds depend on each other, before the next argument is looked at. A
+lambda waits for the arguments that tell its parameters. Any trait counts, so
+`FallibleIterator` and a program's own too, for records with bounds as well. The search for a
+trait's routine does the same: an iterator whose `next` has `T` only in its bounds gave `T`
+itself as its items. Cases `build.bound-inference` and `check.bound-inference`.
 
 ### #312 W0802 advises an `if` that doesn't compile, for a program's own union with `None`
 

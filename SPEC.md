@@ -2890,6 +2890,13 @@ How the type arguments are found:
   from that, so that a variant becomes its union: `return Ok(Circle(r: 1.0))` in a function
   that gives a `Result[Shape, String]` makes an `Ok[Shape]`. If that doesn't fit the arguments,
   only the arguments count.
+- A type parameter that only a bound mentions follows from the type that has the bound: with
+  `[T, K, I: Iterator[T]]`, an argument for `I` tells `T` too, and then what the bounds of `T`
+  mention.
+- A lambda is looked at when the types of its parameters are known, after the arguments that
+  tell them, and may then tell another: in `words.iter().groupBy(w => w.byteLength())`, with
+  `key: function(T): K`, `T` is `String`, so `K` is `Integer` (§4.11).
+- A type parameter that nothing tells is `E0302`.
 
 ### 8.1 Instances
 

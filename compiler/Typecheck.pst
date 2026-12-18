@@ -7498,7 +7498,8 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
     if early and result.mentions(vars) then
         if not this.inferResult(result, r.expected, var s, vars) then
             return failure(r.span, "E0300", "", false)
-    { Types. }
+    { Types. A type parameter is taken from the first argument that tells it, and what its
+      bounds then tell of others (`T`, of `I: Iterator[T]`) goes for the next arguments. }
     var tier := 0
     var flexes: List[Integer] := []
     for i := 0 to params.length() - 1 do
@@ -7511,10 +7512,12 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         var s2 := s
         if unify(p.ty, a.ty, var s2, vars) then
             s := s2
+            this.fromBounds(tparams, var s, vars, 0)
             continue
         s2 := s
         if this.inject(p.ty, a.ty, var s2, vars) then
             s := s2
+            this.fromBounds(tparams, var s, vars, 0)
             tier := maxInt(tier, 1)
             continue
         let want := p.ty.subst(s)
@@ -7532,7 +7535,16 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         )
     if r.expected.known() and not r.expected.hasError() and result.mentionsUnbound(vars, s) then
         _ := this.inferResult(result, r.expected, var s, vars)
-    for i in flexes do
+        this.fromBounds(tparams, var s, vars, 0)
+    { A lambda whose parameters have types that aren't known yet waits for the others. }
+    while flexes.length() > 0 do
+        var next := 0
+        for j := flexes.length() - 1 downto 0 do
+            let waits := slots[flexes[j]].value().flex = lambdaT() and params[flexes[j]].ty.takesUnbound(vars, s)
+            if not waits then
+                next := j
+        let i := flexes[next]
+        flexes.remove(next)
         let a := slots[i].value()
         let p := params[i]
         let want := p.ty.subst(s)
@@ -7545,19 +7557,18 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                 true,
             )
         tier := maxInt(tier, t)
-    { Bounds, which may also infer parameters used only in bounds (`T` of `I: Iterator[T]`). }
-    for round := 1 to 2 do
-        for tp in tparams do
-            if not (tp.id in s) then continue
-            for b in this.env.bounds(tp) do
-                if not b.isTraitT() then continue
-                let have := s[tp.id]
-                if b.subst(s) is TraitT(st) then
-                    if not this.satisfies(have, st, var s, vars, 0) then
-                        var msg := "{s[tp.id].show()} doesn't satisfy {b.subst(s).show()}, required by '{g.name}'"
-                        if this.why <> "" then
-                            msg := "{msg}: {this.why}"
-                        return failure(r.span, "E0700", msg, true)
+        this.fromBounds(tparams, var s, vars, 0)
+    for tp in tparams do
+        if not (tp.id in s) then continue
+        for b in this.env.bounds(tp) do
+            if not b.isTraitT() then continue
+            let have := s[tp.id]
+            if b.subst(s) is TraitT(st) then
+                if not this.satisfies(have, st, var s, vars, 0) then
+                    var msg := "{s[tp.id].show()} doesn't satisfy {b.subst(s).show()}, required by '{g.name}'"
+                    if this.why <> "" then
+                        msg := "{msg}: {this.why}"
+                    return failure(r.span, "E0700", msg, true)
     var errors := false
     for sl in slots do
         if sl is Some(a) then
@@ -7587,6 +7598,27 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         extra: extra,
         pre: pre,
     )
+
+{ Infers into `s` those of `vars` that only the bounds of `tparams` tell: `T`, of
+  `I: Iterator[T]`, once `I` is known, and then what the bounds of `T` tell. A bound that
+  isn't met tells nothing. }
+procedure fromBounds(this: ref TC, tparams: List[ref Symbol], var s: Subst, vars: Vars, depth: Integer)
+    var before := -1
+    while s.length() > before do
+        before := s.length()
+        for tp in tparams do
+            if not (tp.id in s) then continue
+            for b in this.env.bounds(tp) do
+                if b.isTraitT() and b.mentionsUnbound(vars, s) and b.subst(s) is TraitT(st) then
+                    var s2 := s
+                    if this.satisfies(s[tp.id], st, var s2, vars, depth) then
+                        s := s2
+
+{ Whether `this`, a function type, has a parameter whose type mentions one of `vars` that `s`
+  doesn't bind. }
+function takesUnbound(this: Type, vars: Vars, s: Subst): Boolean
+    if this is FuncT(f) then return f.params.iter().any(p => p.mentionsUnbound(vars, s))
+    return false
 
 { Matches a variant against a union parameter (`Some[T]` against `Option[T]`). }
 function inject(this: ref TC, pattern, actual: Type, var s: Subst, vars: Vars): Boolean
@@ -8522,6 +8554,7 @@ export function boundsHold(
 ): Boolean
     if not (file in this.byFile) then return true
     let tc := this.newTC(this.byFile[file])  { not `checker`: kept in `this`, it would be a cycle }
+    tc.fromBounds(tparams, var s, vars, 0)
     for tp in tparams do
         if tp.id in s then
             for b in this.bounds(tp) do
@@ -8617,6 +8650,7 @@ export function provider(
         let fv := setOf(fs.tparams)
         var sf: Subst := [:]
         if not unify(fs.params[0].ty, t, var sf, fv) then continue
+        this.fromBounds(fs.tparams, var sf, fv, depth + 1)
         var ok := true
         for tp in fs.tparams do
             for b in this.env.bounds(tp) do

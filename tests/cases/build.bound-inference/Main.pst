@@ -1,0 +1,141 @@
+program Main
+
+uses IO, Strings
+
+{ What a bound tells of the other type parameters is known before a lambda is looked at
+  (SPEC §8): `T`, of `I: Iterator[T]`. }
+
+function groupBy[T, K: Hashable, I: Iterator[T]](this: I, key: function(T): K): Map[K, List[T]]
+    var m: Map[K, List[T]] := [:]
+    for x in this do
+        let k := key(x)
+        m.putIfAbsent(k, [])
+        m[k].add(x)
+    return m
+
+function groupsOf[T, K: Hashable, I: Iterator[T]](it: I, key: function(T): K): Map[K, List[T]]
+    return it.groupBy(key)
+
+{ The lambda comes first, before the argument whose bound tells its parameter. }
+function mapped[I: Iterator[T], T, U](f: function(T): U, it: I): List[U]
+    return for x in it do f(x)
+
+{ `A` follows from the literal, and then the lambda can be looked at. }
+function folded[T, A, R, I: Iterator[T]](this: I, step: function(A, T): A, finish: function(A): R, start: A): R
+    for x in this do
+        start := step(start, x)
+    return finish(start)
+
+{ Items that can fail to be read. }
+type
+    Numbers = record
+        export text: List[String]
+        at: Integer := 0
+
+export function next(var this: Numbers): Result[Option[Integer], String]
+    if this.at = this.text.length() then return Ok(None)
+    let t := this.text[this.at]
+    inc(var this.at)
+    return Ok(Some(try parseInteger(t)))
+
+function allOf[T, U, E, I: FallibleIterator[T, E]](this: I, f: function(T): U): Result[List[U], E]
+    return for x in this do f(x)
+
+{ Bounds that depend on each other, declared in the order in which they tell the least. }
+function eachInner[T, U, K: Iterator[T], J: Iterator[K], I: Iterator[J]](this: I, f: function(T): U): List[U]
+    var out: List[U] := []
+    for outer in this do
+        for inner in outer do
+            for x in inner do
+                out.add(f(x))
+    return out
+
+{ The iterator that the first lambda gives tells the parameter of the second. }
+function flatMap[T, U, V, J: Iterator[U], I: Iterator[T]](
+    this: I,
+    parts: function(T): J,
+    f: function(T, U): V,
+): List[V]
+    var out: List[V] := []
+    for x in this do
+        for y in parts(x) do
+            out.add(f(x, y))
+    return out
+
+{ A record whose bounds depend on each other, and its iterator. }
+type
+    Flat[T, J: Iterator[T], I: Iterator[J]] = record
+        export source: I
+        export inner: Option[J] := None
+
+    Firsts[I] = record
+        export source: I
+
+export function next[T, J: Iterator[T], I: Iterator[J]](var this: Flat[T, J, I]): Option[T]
+    while true do
+        if this.inner is Some(j) then
+            var now := j
+            let got := now.next()
+            this.inner := Some(now)
+            if got is Some(_) then return got
+        this.inner := Some(try this.source.next())
+
+{ `T` isn't in `Firsts[I]`: the bounds tell it. }
+export function next[T, J: Iterator[T], I: Iterator[J]](var this: Firsts[I]): Option[T]
+    while this.source.next() is Some(j) do
+        var now := j
+        if now.next() is Some(x) then return Some(x)
+    return None
+
+{ A trait of this program. }
+type
+    Holder[T] = trait
+        function held(this): T
+
+    Box[T] = record
+        inside: T
+
+function held[T](this: Box[T]): T
+    return this.inside
+
+function changed[T, U, H: Holder[T]](this: H, f: function(T): U): Box[U]
+    return Box(inside: f(this.held()))
+
+function size(s: String): Integer
+    return s.byteLength()
+
+function size(i: Integer): Integer
+    return i
+
+let words := ["a", "bb", "cc", "ddd"]
+let groups := words.iter().groupBy(w => w.byteLength())
+writeln("{groups.length()} {groups[2].join(separator: " ")}")
+writeln("{groupsOf(words.iter(), key: w => w.byteLength() mod 2)[0].length()}")
+writeln("{words.iter().enumerate().groupBy(e => e.index div 2)[1].length()}")
+writeln("{"hello".toChars().groupBy(c => c)['l'].length()}")
+writeln(mapped(w => "<{w}>", it: words.iter()).join(separator: ""))
+writeln(words.iter().folded((n, w) => n + w.byteLength(), finish: n => "{n} bytes", start: 0))
+{ Which `size` is meant follows from the items. }
+writeln("{mapped(size, it: words.iter()).iter().sum()}")
+
+{ A lambda's value can be made of several, and leave by `try`. }
+let found := mapped(w => if w.byteLength() > 1 then Some(w) else None, it: words.iter())
+let parsed := mapped(w => Ok(try parseInteger(w)), it: ["1", "x"].iter())
+writeln("{found[0] is None} {found[1].value()} {parsed[0].value()} {parsed[1] is Err(_)}")
+
+{ Items that can fail to be read, with the dot and plainly. }
+let good := Numbers(text: ["1", "2"])
+let bad := Numbers(text: ["1", "x"])
+writeln("{good.allOf(n => "n{n}").value().join(separator: " ")} {allOf(bad, f: n => n * 2) is Err(_)}")
+
+let rows := for part in ["ab", "c", "cd"] do part.toChars()
+let tables := [rows.iter(), rows.iter()]
+writeln("{rows.length()} {tables.iter().eachInner(c => Integer(c)).iter().sum()}")
+let pairs := words.iter().flatMap(w => w.toChars(), f: (w, c) => "{w}{c}")
+writeln("{pairs.join(separator: " ")}")
+
+writeln("{Flat(source: rows.iter()).groupBy(c => c)['c'].length()}")
+for c in Firsts(source: rows.iter()) do
+    writeln("{Integer(c) + 1}")
+
+writeln("{Box(inside: "four").changed(s => s.byteLength()).inside + 1}")
