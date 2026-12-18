@@ -1033,6 +1033,21 @@ Decided with the user, 2026-12-19: `try saved` is a statement, where `try` leave
 use (a `Result[Done, E]`). With something left, such as an `Integer`, it stays an error, which
 says so.
 
+### #328 Two questions left by #327: `this: R` for a resource record, and a needless `ref`
+
+language · questions for the user · filed 2026-12-19, by the agent of #327
+
+- Since #327 `r.up()` finds a routine for a `T` through a `ref T`. A resource record exists only
+  behind `ref`, and a parameter of type `R` is `E1103`, so its routines still take `this: ref R`,
+  while `destroy` takes `var this: R`. Should `this: R` and `var this: R` be allowed for it? It
+  can't be copied, so such a routine always works in place, also where it can reach the same
+  record another way.
+- Should a routine that takes a `ref T` and needs only its fields get a warning? Counted over
+  `pst ast`, routines whose first parameter is a `ref` to no resource record, and those of
+  them that use only fields, or call only others that do: std 27 of 27, lib 106 of 106,
+  compiler 779 of 1194, the ports about 109 of 165. Not each of them can change: where another
+  reference changes the same value during the call, `var this: T` gives another result.
+
 ## Closed
 
 ### #327 A routine after the dot goes through a `ref`, as a field does
