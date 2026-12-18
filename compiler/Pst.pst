@@ -235,15 +235,10 @@ procedure fatal(message: String)
     writelnErr("pst: error: {message}")
     halt(1)
 
-{ Drops the type checkers that `typecheck(..., keep: true)` kept: they refer to the
-  environment, a cycle. }
+{ Drops the type checkers that `typecheck(..., keep: true)` kept. }
 procedure forget(result: Checked)
-    case result.env of
-        Some(env):
-            env.checkers := [:]
-            env.constCheckers := [:]
-        None:
-            return
+    if result.env is Some(env) then
+        forget(env)
 
 { Checks and compiles `path` into the executable `out`, and prints the diagnostics.
   Whether it succeeded. }
@@ -328,32 +323,30 @@ function fresh(ds: List[Diagnostic], var shown: Set[String]): List[Diagnostic]
         add(var out, d)
     return out
 
-{ Builds and runs the tests of one file (SPEC §13) in directory `tmp`. Warnings in
-  `shown` were reported for an earlier file already. }
+{ Builds and runs the tests of one file (SPEC §13) in directory `tmp`. `session` checks
+  each unit that the files share once. Warnings in `shown` were reported for an earlier
+  file already. }
 function testFile(
     path: String,
-    stdDir: Path,
+    var session: Session,
     o: Options,
     tmp: Path,
     var shown: Set[String],
 ): Tally
     var tally := Tally(passed: 0, failed: 0, built: false, warnings: 0)
-    let result := typecheck(path, stdDir: stdDir, keep: true)
+    let result := checkNext(var session, path)
     let ds := fresh(relaxed(withoutLints(result.resolved.checker.diagnostics)), var shown)
     tally.warnings := warnings(ds)
     if hasErrors(ds) then
-        forget(result)
         report(ds, asJson: o.json)
         return tally
     if isForeign(path) then
         { A platform file of another target: checked against it, but its tests can't run
           here. }
-        forget(result)
         report(ds, asJson: o.json)
         tally.built := true
         return tally
     let built := build(result, checked: not o.release, tests: true)
-    forget(result)
     report(ds, asJson: o.json)
     report(built.diagnostics, asJson: o.json)
     if built.executable.isNone() then
@@ -473,16 +466,19 @@ procedure fmtCommand(o: Options)
         halt(1)
 
 { Checks the files of `o.file` (SPEC §15) and prints their diagnostics. A diagnostic of a
-  unit that several of them use is printed once. In a directory, the platform files of
-  other targets than `--target` are left out when it is given. }
+  unit that several of them use is printed once, and the unit is checked once. In a
+  directory, the platform files of other targets than `--target` are left out when it is
+  given. }
 procedure checkCommand(o: Options, stdDir: Path)
     var errors := false
     var shown: Set[String] := []
-    for path in sourceFiles(o.file, recursive: o.recursive) do
+    let files := sourceFiles(o.file, recursive: o.recursive)
+    var session := newSession(files, stdDir: stdDir)
+    for path in files do
         if o.target <> "" and path <> o.file and isForeign(path, target: o.target) then
             continue
         var ds: List[Diagnostic] := []
-        for d in typecheck(path, stdDir: stdDir, target: o.target).resolved.checker.diagnostics do
+        for d in checkNext(var session, path, target: o.target).resolved.checker.diagnostics do
             let k := human(d)
             if not (k in shown) then
                 shown := shown + [k]
@@ -507,13 +503,15 @@ procedure testCommand(o: Options, stdDir: Path)
     var broken := 0
     var warned := 0
     var shown: Set[String] := []
+    var session := newSession(files, stdDir: stdDir, keep: true)
     for path in files do
-        let t := testFile(path, stdDir: stdDir, o: o, tmp: dir, shown: var shown)
+        let t := testFile(path, session: var session, o: o, tmp: dir, shown: var shown)
         passed := passed + t.passed
         failed := failed + t.failed
         warned := warned + t.warnings
         if not t.built then
             broken := broken + 1
+    endSession(session)
     _ := removeDir(dir)
     if not o.json then
         var summary := "{passed} passed, {failed} failed"

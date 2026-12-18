@@ -1623,16 +1623,6 @@ let runtime := case runtimeOf(request.parameter) of
     Err(e): return CodeGeneratorResponse(error: Some(e))
 ```
 
-### #262 `pst check PATH -r` checks shared units once per file
-
-tooling · bug · high priority · reported 2026-12-18, by me, checking did after #239
-
-`pst check PATH [-r]` (#237) loads and checks the whole program again for each file:
-`pst check did/src -r` (379 files) was stopped after 5 minutes, while `pst check
-did/src/Did.pst`, which checks every unit did uses, takes 7 seconds. Each unit should be
-loaded and checked once for the whole run, with the same diagnostics as now. `pst test
-PATH -r` builds a program per file; if its checking can share the same way, that too.
-
 ### #263 A union's `case` labels are ambiguous between units
 
 language · design · high priority · reported 2026-12-18, by the DiD session (did #94)
@@ -1731,6 +1721,29 @@ let result := for e in entries(r) do e.name      { Result[List[String], String] 
   in a `for`.
 
 ## Closed
+
+### #262 `pst check PATH -r` checks shared units once per file
+
+tooling · bug · high priority · reported 2026-12-18, by me, checking did after #239
+
+`pst check PATH [-r]` (#237) loads and checks the whole program again for each file:
+`pst check did/src -r` (379 files) was stopped after 5 minutes, while `pst check
+did/src/Did.pst`, which checks every unit did uses, takes 7 seconds. Each unit should be
+loaded and checked once for the whole run, with the same diagnostics as now. `pst test
+PATH -r` builds a program per file; if its checking can share the same way, that too.
+Done 2026-12-18: the files of one `pst check` share a checker (`checkNext` in `Typecheck`, `resolveInto` in `Resolve`): each loads, resolves and checks only the units that the ones before it did not. Units are shared while every unit name a unit uses stands for the file it would in a check of that unit alone; when one does not (two directories with a unit `Utils`, a program that gives a unit another source), the run starts anew from that file. There is a checker per target, and a program leaves it after its check. The language server and the MCP server kept nothing between requests; the MCP check of a directory now shares too, and so does `pst test`, which keeps the checked units for the code generator. Release builds, seconds and peak memory:
+
+| | before | after |
+|---|---|---|
+| `check std -r` | 6.9 s, 42 MB | 0.9 s, 96 MB |
+| `check lib -r` | 10.3 s, 64 MB | 1.3 s, 136 MB |
+| `check compiler -r` | 16.0 s, 187 MB | 1.3 s, 156 MB |
+| `check tests -r` | 94 s, 46 MB | 6.5 s, 70 MB |
+| `check did/src -r` (379 files) | over 5 min | 7.0 s, 465 MB |
+| `test std -r` | 19.2 s, 44 MB | 5.7 s, 114 MB |
+| `test lib -r` | 39.9 s, 94 MB | 12.6 s, 166 MB |
+
+The output is the same, except that "unit not found" (E0102) always says where was looked; before, the second place that named the unit got a shorter message. Cases cli.check-shared and check.repo, which checks whole directories now.
 
 ### #248 Text built by appending
 

@@ -22,8 +22,8 @@ type
         export name: String
         export path: String
         export std: Boolean
-        { How panics and leak reports name the file when it's in `lib/`, as `json/Json.pst`;
-          else empty. }
+        { How panics and leak reports name the file when it's in `lib/`, as `json/Json.pst`,
+          unless it is the main file; else empty. }
         export libPath: String
         export parsed: ParseResult
         export symbol: ref Symbol
@@ -51,7 +51,6 @@ type
         pins: Map[String, String]
         { The URL each unit loaded from a repository came from. }
         remote: Map[String, String]
-        missing: Set[String]
         { Found, but not units. }
         programs: Set[String]
         export index: ref SymbolIndex
@@ -60,12 +59,36 @@ type
         { System's directives by name: the compiler's, which it gives a meaning (SPEC §5.3). }
         export systemDirectives: Map[String, ref Symbol] := [:]
         nextUnit: Integer
+        { Where `uses` finds a unit, by "directory|name" of the user and the unit. }
+        places: Map[String, Place] := [:]
+        { Whether several files are checked with this one, one after the other
+          (`resolveInto`): each unit is loaded once, so every name must stand for the file
+          it would in a check of its user alone. }
+        shared: Boolean
+        { When shared, that isn't so for the file being added: a name stands for another
+          file than the one loaded already (two directories have a unit `Utils`). }
+        export mixed: Boolean := false
+        { When shared, the units by their files' real paths. }
+        files: Map[String, ref Unit] := [:]
+        { When shared, the paths the files to check were given as, by their real paths. }
+        given: Map[String, String] := [:]
 
     export Resolved = record
         export main: Option[ref Unit]
         { The main unit first, then every unit it uses, directly or not. }
         export units: List[ref Unit]
         export checker: ref Checker
+
+    { The file of a unit that `uses` names without a source. }
+    Place = record
+        { "" if there is none. }
+        path: String := ""
+        { The directory it is in, or the one with only `others`. }
+        dir: String := ""
+        std: Boolean := false
+        libPath: String := ""
+        { The unit's platform files, when it has none for the checker's target. }
+        others: String := ""
 
     { A unit's repository, as `uses X from "url"` names it. }
     Remote = record
@@ -385,31 +408,63 @@ export function resolveUnits(
     overlay: Map[String, String] := [:],
     target: String := "",
 ): Resolved
-    let c := new(Checker(
+    return resolveInto(newChecker(file, stdDir: stdDir, overlay: overlay, target: target), file)
+
+{ A checker that has loaded nothing yet, for `target`, or without one for the target of
+  the file at `path`. With `shared`, `resolveInto` can be called for several files; `given`
+  then has the paths they were given as, by their real paths. }
+export function newChecker(
+    file: String,
+    stdDir: Path,
+    overlay: Map[String, String] := [:],
+    target: String := "",
+    shared: Boolean := false,
+    given: Map[String, String] := [:],
+): ref Checker
+    return new(Checker(
         stdDir: stdDir,
         target: if target = "" then targetFor(file) else target,
         overlay: overlay,
         units: [:],
         pins: [:],
         remote: [:],
-        missing: [],
         programs: [],
         index: newIndex(),
         diagnostics: [],
         nextSymbol: 0,
         nextUnit: 0,
+        shared: shared,
+        given: given,
     ))
-    let dir := parent(absolutePath(path(file)))
-    let std := realPath(dir).getOr(dir) = realPath(stdDir).getOr(absolutePath(stdDir))
-    let main := load(c, file, std: std)
+
+{ Loads the file at `file` and the units it uses that `c` hasn't loaded yet, and resolves
+  the names in those: the `units` of the result. If the file can't share the loaded units
+  (`c.mixed`), nothing is resolved, unless it is the first. }
+export function resolveInto(c: ref Checker, file: String): Resolved
+    let before := c.nextUnit
+    c.index.fresh := length(c.index.refs)
+    c.pins := [:]
+    c.programs := []
+    var main: Option[ref Unit] := None
+    if c.shared then
+        main := get(c.files, realName(file))
+    if main.isNone() then
+        let dir := parent(absolutePath(path(file)))
+        let std := realPath(dir).getOr(dir) = realPath(c.stdDir).getOr(absolutePath(c.stdDir))
+        main := load(c, file, std: std, libPath: if c.shared then libPathOf(c, dir, file: file) else "")
     var order: List[ref Unit] := []
     if main.isSome() then
         let m := main.get()
+        if c.shared and get(c.units, m.name) is Some(u) and not (u = m) then
+            c.mixed := true
+        if c.mixed and before > 0 then
+            return Resolved(main: main, units: [], checker: c)
         checkCycles(c, m)
         checkPlatformFiles(c, m)
-        add(var order, m)
+        if m.id > before then
+            add(var order, m)
         for _, u in c.units do
-            if not (u = m) then
+            if u.id > before and not (u = m) then
                 add(var order, u)
         for u in order do
             runResolver(c, u)
@@ -497,6 +552,20 @@ function isPlainName(stem: String): Boolean
         first := false
     return not first
 
+{ The `libPath` of the file `file` in `dir`, which other files checked after it may use:
+  "" if `dir` isn't one of the libraries'. }
+function libPathOf(c: ref Checker, dir: Path, file: String): String
+    let libs := resolved(parent(c.stdDir), rest: "lib")
+    let real := realPath(dir).getOr(dir)
+    if not sameFile(parent(real), b: libs) then
+        return ""
+    return "{Paths.name(real)}/{Paths.name(path(file))}"
+
+{ The real path of `file`, or its absolute one if it has none: what makes two paths one
+  file. }
+function realName(file: String): String
+    return toString(realPath(path(file)).getOr(absolutePath(path(file))))
+
 function load(
     c: ref Checker,
     path: String,
@@ -504,6 +573,8 @@ function load(
     expected: String := "",
     libPath: String := "",
 ): Option[ref Unit]
+    let real := if c.shared then realName(path) else ""
+    path := getOr(c.given, real, default: path)
     var text := ""
     var read: Result[String, String] := Err("")
     case get(c.overlay, absolute(path)) of
@@ -590,10 +661,14 @@ function load(
     if tree.name.name <> "" then
         add(c.index, path, tree.name.span, targets: [symbol], isDef: true)
     if tree.kind = "unit" then
+        if c.shared then
+            c.files[real] := un
         if not (name in c.units) then
             c.units[name] := un
         if expected <> "" and not (expected in c.units) then
             c.units[expected] := un
+    else if c.shared and expected <> "" then
+        c.mixed := true  { a program used as a unit: its sources went into `pins` }
     collect(c, un)
 
     if tree.kind = "program" then
@@ -683,18 +758,72 @@ function findUnit(
         return None
     case get(c.units, name) of
         Some(u):
+            if c.shared and not isFileOf(c, u, file: placeOf(c, name, user: user).path) then
+                c.mixed := true
             return Some(u)
         None:
             if name in c.programs then
                 report(c, user, span, code: "E0102", message: "'{name}' is a program, not a unit")
                 return None
-    if name in c.missing then
-        report(c, user, span, code: "E0102", message: "unit '{name}' not found")
+    let at := placeOf(c, name, user: user)
+    if at.others <> "" then
+        report(
+            c,
+            user,
+            span,
+            code: "E0102",
+            message: "unit '{name}' has no file for {c.target} in {at.dir}: no '{name}.{c.target}.pst' or '{name}.pst' next to {at.others}",
+        )
         return None
-    { The places, in order: the standard units, the user's own directory, the libraries. }
+    if at.path = "" then
+        report(
+            c,
+            user,
+            span,
+            code: "E0102",
+            message: "unit '{name}' not found: no '{name}.pst' in {parent(path(user.path))}, the standard units or the libraries",
+        )
+        return None
+    case load(c, at.path, std: at.std, expected: name, libPath: at.libPath) of
+        Some(u):
+            if u.parsed.file.kind <> "unit" then
+                add(var c.programs, name)
+                report(
+                    c,
+                    user,
+                    span,
+                    code: "E0102",
+                    message: "'{name}' is a program, not a unit",
+                )
+                return None
+            return Some(u)
+        None:
+            return None
+
+{ Whether unit `u` was loaded from `file`, by a shared checker. }
+function isFileOf(c: ref Checker, u: ref Unit, file: String): Boolean
+    if file = "" then
+        return false
+    if get(c.files, realName(file)) is Some(v) then
+        return v = u
+    return false
+
+{ Where `user` finds the unit `name` that it uses without a source (SPEC §3.5): in the
+  standard units, its own directory or the libraries, in that order. }
+function placeOf(c: ref Checker, name: String, user: ref Unit): Place
+    let dir := parent(path(user.path))
+    let key := "{if user.std then "" else toString(dir)}|{name}"
+    if get(c.places, key) is Some(p) then
+        return p
+    let place := findPlace(c, name, dir: if not user.std then Some(dir) else None)
+    c.places[key] := place
+    return place
+
+{ `placeOf` for a user in `dir`, or without one a standard unit. }
+function findPlace(c: ref Checker, name: String, dir: Option[Path]): Place
     var places: List[Path] := [c.stdDir]
-    if not user.std then
-        add(var places, parent(path(user.path)))
+    if dir is Some(d) then
+        add(var places, d)
     let local := length(places)
     let libs := resolved(parent(c.stdDir), rest: "lib")
     var dirs := listDir(libs).getOr([])
@@ -702,49 +831,18 @@ function findUnit(
     for d in dirs do
         add(var places, resolved(libs, rest: d))
     for i := 0 to length(places) - 1 do
-        var path := ""
+        let found := toString(places[i])
         case unitFile(c, places[i], name: name) of
-            Ok(p):
-                path := p
+            Ok(file):
+                if file = "" then
+                    continue
+                var libPath := ""
+                if i >= local then
+                    libPath := "{dirs[i - local]}/{Paths.name(path(file))}"
+                return Place(path: file, dir: found, std: i = 0, libPath: libPath)
             Err(others):
-                add(var c.missing, name)
-                report(
-                    c,
-                    user,
-                    span,
-                    code: "E0102",
-                    message: "unit '{name}' has no file for {c.target} in {places[i]}: no '{name}.{c.target}.pst' or '{name}.pst' next to {others}",
-                )
-                return None
-        if path = "" then
-            continue
-        var libPath := ""
-        if i >= local then
-            libPath := "{dirs[i - local]}/{Paths.name(Paths.path(path))}"
-        case load(c, path, std: i = 0, expected: name, libPath: libPath) of
-            Some(u):
-                if u.parsed.file.kind <> "unit" then
-                    add(var c.programs, name)
-                    report(
-                        c,
-                        user,
-                        span,
-                        code: "E0102",
-                        message: "'{name}' is a program, not a unit",
-                    )
-                    return None
-                return Some(u)
-            None:
-                return None
-    add(var c.missing, name)
-    report(
-        c,
-        user,
-        span,
-        code: "E0102",
-        message: "unit '{name}' not found: no '{name}.pst' in {parent(path(user.path))}, the standard units or the libraries",
-    )
-    return None
+                return Place(dir: found, others: others)
+    return Place()
 
 { ----------------------------------------------------------------- remote units }
 
@@ -916,6 +1014,11 @@ function remoteUnit(
     case get(c.pins, name.name) of
         Some(p):
             url := p
+            { A unit that names another source itself is loaded from this one only with
+              this program. }
+            if c.shared and user.parsed.file.kind <> "program" then
+                if source.constUnit.name <> "" or placed(source.url, file: user.path) <> url then
+                    c.mixed := true
         None:
             if user.parsed.file.kind = "program" then
                 return None  { its source was reported }
@@ -939,6 +1042,7 @@ function remoteUnit(
             if remoteOf(had) is Ok(x) then
                 if x.key = r.key then
                     return Some(u)
+        c.mixed := c.shared
         error(
             c,
             user.path,
@@ -1056,6 +1160,7 @@ function dirUnit(
     if get(c.units, name.name) is Some(u) then
         if sameFile(path(u.path), b: path(file)) then
             return Some(u)
+        c.mixed := c.shared
         let had := getOr(c.remote, name.name, u.path)
         error(
             c,
@@ -2458,7 +2563,8 @@ procedure isLabel(r: ref Resolver, x: IsExpr, bind: Boolean)
 { E0020 (SPEC §2.5), with a fix that renames the definition and its uses here. }
 procedure checkCasing(r: ref Resolver)
     var defs: List[Ref] := []
-    for d in r.c.index.refs do
+    for i := r.c.index.fresh to length(r.c.index.refs) - 1 do
+        let d := r.c.index.refs[i]
         if d.isDef and d.file = r.file then
             add(var defs, d)
     for d in defs do

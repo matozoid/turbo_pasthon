@@ -256,10 +256,11 @@ type
         { Generic types written in type expressions, by file and span: their bounds are
           checked once every declaration is known (checkBounds). }
         written: Map[String, Written]
-        hooksDone: Boolean
+        { The units whose destroy hooks and operator routines aren't in the maps below yet. }
+        unhooked: List[ref Unit] := []
+        unoperated: List[ref Unit] := []
         { Resource record id -> its destroy hook. }
         hookMap: Map[Integer, ref Symbol]
-        opsDone: Boolean
         { "record id|equals" (or compare, hash) -> the record's own operator routine
           (SPEC §4.4). }
         opMap: Map[String, ref Symbol]
@@ -274,6 +275,10 @@ type
         export symTypes: Map[Integer, Type]
         { The calls of generic routines and constructions of generic records. }
         calls: List[Instance]
+        { In a run over several files (`checkNext`): the program checked last, and with
+          `keep` the diagnostics so far, by file. }
+        guest: Option[ref Unit] := None
+        found: Map[String, List[Diagnostic]] := [:]
 
     { The checker of one unit. }
     export TC = record
@@ -342,6 +347,16 @@ type
         export resolved: Resolved
         { None if the main file couldn't be read. }
         export env: Option[ref Env]
+
+    { A run that checks several files and the units they share once (`newSession`). }
+    export Session = record
+        stdDir: Path
+        keep: Boolean
+        { The paths the files were given as, by their real paths: how diagnostics name
+          them, however a `uses` finds them. }
+        given: Map[String, String]
+        { What was checked so far, by target. }
+        envs: Map[String, ref Env]
 
 { ---------------------------------------------------------------------- helpers }
 
@@ -625,20 +640,12 @@ function exprToType(x: TypeOrExpr): Option[TypeExpr]
 
 { ------------------------------------------------------------------ environment }
 
-function newEnv(c: ref Checker, units: List[ref Unit]): ref Env
-    var byName: Map[String, ref Unit] := [:]
-    var i := length(units) - 1
-    while i >= 0 do
-        byName[units[i].name] := units[i]
-        i := i - 1
-    var byFile: Map[String, ref Unit] := [:]
-    for u in units do
-        byFile[u.path] := u
-    let env := new(Env(
+function newEnv(c: ref Checker): ref Env
+    return new(Env(
         c: c,
         index: c.index,
-        units: byName,
-        byFile: byFile,
+        units: [:],
+        byFile: [:],
         sigCache: [:],
         declCache: [:],
         constCache: [:],
@@ -651,9 +658,7 @@ function newEnv(c: ref Checker, units: List[ref Unit]): ref Env
         satWhy: [:],
         owner: [:],
         written: [:],
-        hooksDone: false,
         hookMap: [:],
-        opsDone: false,
         opMap: [:],
         opRoutines: [:],
         elemVar: newSymbol(c, Kind.TypeParamSym, "T", span: None, file: "", unitName: "System"),
@@ -661,7 +666,15 @@ function newEnv(c: ref Checker, units: List[ref Unit]): ref Env
         calls: [],
         changedParams: [],
     ))
+
+{ Adds `units`, just resolved, to what `env` knows. }
+procedure addUnits(env: ref Env, units: List[ref Unit])
+    for i := length(units) - 1 downto 0 do
+        env.units[units[i].name] := units[i]
     for u in units do
+        env.byFile[u.path] := u
+        add(var env.unhooked, u)
+        add(var env.unoperated, u)
         for item in u.parsed.file.items do
             if item is Decl(dd) then
                 if dd is TypeSection(ts) then
@@ -670,7 +683,6 @@ function newEnv(c: ref Checker, units: List[ref Unit]): ref Env
                     for x in b.decls do
                         if x is TypeSection(ts) then
                             ownMembers(env, u, ts)
-    return env
 
 { Records each member of the types of `ts` as belonging to its type. }
 procedure ownMembers(env: ref Env, u: ref Unit, ts: TypeSection)
@@ -764,10 +776,11 @@ function isSysType(env: ref Env, t: Type, name: String): Boolean
 { The destroy hooks (SPEC §11.1): resource record symbol -> its `destroy` procedure, a
   non-generic `procedure destroy(var r: R)` in the record's unit. }
 export function hooks(env: ref Env): Map[Integer, ref Symbol]
-    if env.hooksDone then
+    if length(env.unhooked) = 0 then
         return env.hookMap
-    env.hooksDone := true
-    for _, u in env.units do
+    let units := env.unhooked
+    env.unhooked := []
+    for u in units do
         for item in u.parsed.file.items do
             if item is Decl(d) then
                 if d is Routine(r) then
@@ -810,10 +823,11 @@ procedure hookOf(env: ref Env, u: ref Unit, r: Routine)
   `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt`) are what `+`,
   `-`, `*`, `/`, unary `-`, `in`, `c[k]` and `c[k] := v` stand for, by "unit name|name". }
 export function userOps(env: ref Env): Map[String, ref Symbol]
-    if env.opsDone then
+    if length(env.unoperated) = 0 then
         return env.opMap
-    env.opsDone := true
-    for _, u in env.units do
+    let units := env.unoperated
+    env.unoperated := []
+    for u in units do
         for item in u.parsed.file.items do
             if item is Decl(d) then
                 if d is Routine(r) then
@@ -2599,7 +2613,8 @@ procedure checkDirectives(tc: ref TC, list: List[Directive], target: String)
 { W0804 at each use, outside its own file, of a declaration marked `deprecated`. }
 procedure deprecations(env: ref Env)
     var done: Set[String] := []
-    for r in env.c.index.refs do
+    for i := env.c.index.fresh to length(env.c.index.refs) - 1 do
+        let r := env.c.index.refs[i]
         if r.isDef or length(r.targets) <> 1 then
             continue
         let s := r.targets[0]
@@ -3710,7 +3725,8 @@ procedure paramCopy(tc: ref TC, r: Routine, v: VarDecl)
     if not byValue then
         return
     var later: List[Span] := []
-    for rf in tc.c.index.refs do
+    for i := tc.c.index.fresh to length(tc.c.index.refs) - 1 do
+        let rf := tc.c.index.refs[i]
         if rf.file <> tc.file or rf.span.start < v.span.end or rf.span.start > r.span.end then
             continue
         if length(rf.targets) <> 1 then
@@ -7154,20 +7170,117 @@ export function typecheck(
     let r := resolveUnits(path, stdDir: stdDir, overlay: overlay, target: target)
     var env: Option[ref Env] := None
     if r.main.isSome() then
-        let e := newEnv(r.checker, r.units)
-        for u in r.units do
-            run(checker(e, u))
-        checkBounds(e)
-        deprecations(e)
+        let e := newEnv(r.checker)
+        checkUnits(e, r.units)
         if not keep then
-            e.checkers := [:]
-            e.constCheckers := [:]
+            forget(e)
         env := Some(e)
     r.checker.diagnostics := sortedDiagnostics(
         syntaxFirst(r.checker.diagnostics, units: r.units),
         mainFile: mainFile(r),
     )
     return Checked(resolved: r, env: env)
+
+{ Type-checks `units`, just resolved. }
+procedure checkUnits(env: ref Env, units: List[ref Unit])
+    addUnits(env, units)
+    for u in units do
+        run(checker(env, u))
+    checkBounds(env)
+    deprecations(env)
+
+{ A run that checks `files` one after the other with `checkNext`. With `keep`, each
+  result is complete, as `typecheck(..., keep: true)` gives it, for the backend; without
+  it, a result has the units and diagnostics that the files before didn't. }
+export function newSession(files: List[String], stdDir: Path, keep: Boolean := false): Session
+    var given: Map[String, String] := [:]
+    for f in files do
+        if realPath(path(f)) is Ok(real) and not (toString(real) in given) then
+            given[toString(real)] := f
+    return Session(stdDir: stdDir, keep: keep, given: given, envs: [:])
+
+{ Checks the file at `path` as `typecheck` does, but of the units it uses only those the
+  run hasn't checked yet. The result holds until the next call. A unit name that stands
+  for another file than in the files before (two directories each have a unit `Utils`, or
+  a program gives a unit another source) starts the run anew from this file, whose units
+  are then checked again. }
+export function checkNext(var s: Session, path: String, target: String := ""): Checked
+    target := if target = "" then targetFor(path) else target
+    var env := newEnv(newChecker(path, stdDir: s.stdDir, target: target, shared: true, given: s.given))
+    if get(s.envs, target) is Some(e) then
+        leave(e)
+        if e.c.mixed then
+            forget(e)
+        else
+            env := e
+    var r := resolveInto(env.c, path)
+    if env.c.mixed and r.main.isSome() and length(r.units) = 0 then
+        forget(env)
+        env := newEnv(newChecker(path, stdDir: s.stdDir, target: target, shared: true, given: s.given))
+        r := resolveInto(env.c, path)
+    s.envs[target] := env
+    if r.main is Some(m) then
+        checkUnits(env, r.units)
+        if m.parsed.file.kind = "program" then
+            env.guest := Some(m)
+    var ds := syntaxFirst(env.c.diagnostics, units: r.units)
+    { What only the check of these units needed. }
+    env.written := [:]
+    env.calls := []
+    if s.keep and r.main is Some(m) then
+        for d in ds do
+            var known := getOr(env.found, d.file, default: [])
+            add(var known, d)
+            env.found[d.file] := known
+        r.units := closure(m)
+        ds := []
+        for u in r.units do
+            for d in getOr(env.found, u.path, default: []) do
+                if not (d in ds) then
+                    add(var ds, d)
+    else
+        forget(env)
+    env.c.diagnostics := sortedDiagnostics(ds, mainFile: mainFile(r))
+    return Checked(resolved: r, env: if r.main.isSome() then Some(env) else None)
+
+{ Ends a run that keeps what it checked. }
+export procedure endSession(s: Session)
+    for _, env in s.envs do
+        forget(env)
+
+{ Drops the type checkers that `env` kept: they refer to it, a cycle. }
+export procedure forget(env: ref Env)
+    env.checkers := [:]
+    env.constCheckers := [:]
+
+{ `main` and every unit it uses, directly or not. }
+function closure(main: ref Unit): List[ref Unit]
+    var out := [main]
+    var seen: Set[Integer] := [main.id]
+    var i := 0
+    while i < length(out) do
+        for u in usedUnits(out[i]) do
+            if not (u.id in seen) then
+                add(var seen, u.id)
+                add(var out, u)
+        i := i + 1
+    return out
+
+{ Takes the program checked last, which no other file can use, out of `env`: the next
+  one can have the same name. }
+procedure leave(env: ref Env)
+    if env.guest is Some(m) then
+        env.guest := None
+        remove(var env.units, m.name)
+        remove(var env.checkers, m.path)
+        remove(var env.constCheckers, m.path)
+        env.satCache := [:]
+        env.satWhy := [:]
+        var rest: Map[String, List[ref Symbol]] := [:]
+        for k, syms in env.opRoutines do
+            if not startsWith(k, prefix: "{m.name}|") then
+                rest[k] := syms
+        env.opRoutines := rest
 
 { `ds` without the diagnostics that, in a file with syntax errors, usually follow from
   what the parser had to leave out: an unknown name (its declaration didn't parse), an
