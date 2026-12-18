@@ -821,6 +821,9 @@ enum's field can be a `List[String]` or a `Rgb` record, and a directive can take
 code, against 279 compiler lines, the most of any feature measured; don't grow them ahead
 of a user.
 
+The user, 2026-12-18: this waits for #268, the investigation of what Nim runs while
+compiling, as that may change how it is built.
+
 ### #243 `if` without `else` as an `Option`
 
 language · design · reported 2026-12-17, from the minimalism study (an agent's review of the language, with counts over 239k lines: the ports, std, lib, compiler); and the consistency study
