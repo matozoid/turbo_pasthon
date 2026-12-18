@@ -29,9 +29,9 @@ The main users are AI coding models; the language should be readable for humans.
 10. **Turbo.** The compiler is fast and simple, inspired by Turbo Pascal: few passes, no forward declarations, parse, check, emit machine code. It is written in Turbo Pasthon itself.
 11. **Platforms.** Linux x86-64 first, other modern hosted platforms later. Relying on libc is fine.
 12. **Fast code.** A release build's speed is measured against the same program in C
-    compiled with `gcc -O1`. Release builds run optimization passes on a lowered form
-    of the program between checking and emitting; debug builds don't, and compile as
-    before. The passes may make the compiler building itself at most a quarter slower
+    compiled with `gcc -O1`. Release builds are to run optimization passes on a lowered
+    form of the program between checking and emitting (not built yet, §15.2); debug
+    builds don't. The passes may make the compiler building itself at most a quarter slower
     (#183).
 
 Non-goals:
@@ -395,7 +395,7 @@ in the file. No `forward` declarations are needed. Mutual recursion works.
   targets; a difference is `E0821` at the declaration, or at the unit's name for what
   only another file exports. A file with syntax errors is left out of the comparison.
 
-  The target is the host's, or `--target T` of `pst check` and `pst build` (§15); `run`
+  The target is the host's, or `--target T` of `pst check`, `pst build` and `pst release` (§15); `run`
   and `test` only build for the host. A platform file is always checked against its own
   target, wherever it is named (`pst check OS.windows.pst`, `pst test`, the language
   server); a `--target` that disagrees is an error. `pst test` on a directory checks
@@ -523,7 +523,7 @@ All type declarations live in `type` sections and have the form `Name = <type-ex
 A value is stored at its type's size: 1 byte for a `Boolean`, an `Int8`, a `UInt8` or an
 enum of at most 256 members; 2 for an `Int16` or a `UInt16`; 4 for an `Int32`, a
 `UInt32`, a `Char` or a `Real32`; 8 for the other numbers. A value held by reference (a
-`String`, record, list, map, set, `ref` or union) takes 8 bytes, the address of its
+`String`, record, list, array, map, set, `ref` or union) takes 8 bytes, the address of its
 block. An alias or a subrange is stored as its type. The elements of a list are stored
 this way, so a `List[Byte]` of a million bytes takes a megabyte; a record's fields and
 a routine's variables still take 8 bytes each.
@@ -629,7 +629,8 @@ type
 - A record with zero fields is used as a value by its bare name: `None`.
 - Records are stored like strings (§11), so C can't use them. Records declared in an
   `external` block are C structs instead (§10.5).
-- Records cannot contain functions. Behavior is provided by free functions (§6.6).
+- Routines aren't declared in a record: behavior is provided by free functions (§6.6). A
+  field can hold a function value (§4.11).
 - A **wrapper** is declared with `wrapper` instead of `record` and has exactly one field
   (`E0811` otherwise). It is a record in every way (construction, field access, `=`,
   layout), except that a `case` arm (§7.6) or an `is` (§9.1) that names it as a union
@@ -757,8 +758,8 @@ exist on `String` (`E0310`, with a fix suggesting `chars`, `bytes`, or `slice`).
 
 - `for c in s do` / `chars(s)` iterate over `Char`s (§4.14).
 - `charCount(s)` is the number of `Char`s, computed once when the string is created (O(1)).
-  `byteLength(s)` is the UTF-8 size. There is no `length(s)` for strings. `length` is only
-  for collections with O(1) indexing.
+  `byteLength(s)` is the UTF-8 size. There is no `length(s)` for strings: `length`
+  counts the elements of a collection, and a string has two sizes to choose from.
 - `bytes(s)` returns a copy of the UTF-8 bytes as a `List[Byte]`, with real O(1) indexing
   for parsers.
 - **Positions are byte offsets.** `find(s, sub, start := 0): Option[Integer]` returns one, and
@@ -1482,8 +1483,8 @@ while i < n do
 ### 7.4 repeat ... until
 ```pascal
 repeat
-    line := readln()
-until line = "quit"
+    let answer := ask("Again?")
+until answer = "no"
 ```
 `until` sits at the same indentation as `repeat` and closes the block. The condition can
 use variables declared in the body. So `continue` isn't allowed in a `repeat` body
@@ -1497,7 +1498,7 @@ for i := n - 1 downto 0 do    { inclusive bounds, step -1 }
     ...
 for item in items do          { any iterable (§4.14) }
     ...
-for key, value in map do      { Map only }
+for key, value in map do      { entries: a Map's, or items of Entry[K, V] (§4.14) }
     ...
 ```
 - The loop variable is a fresh `let` binding scoped to the body. `for ... in` is defined by
@@ -1545,7 +1546,7 @@ case shape of
 ### 7.8 defer
 ```pascal
 let f := try open(path)
-defer close(var f)
+defer _ := close(f)
 ```
 Runs at scope exit in reverse order, on every path, including `return`, `break`,
 `continue` and `try` propagation (not on panic). Takes a single statement or an indented
@@ -1556,11 +1557,12 @@ block. A deferred statement runs at the scope's exit, so it can't leave itself: 
 `_ := expr` evaluates and drops a value. Required for ignored function results.
 
 Every word starting with `_` is a discard: `_` alone, or `_name` when a name helps the reader.
-A discard can't be read (`E0104`), only assigned. Discards appear in exactly three places:
+A discard can't be read (`E0104`), only assigned. Discards appear in exactly four places:
 
 - left of `:=`: `_ := f()`, `_status := close(fd)`
-- as a `case` binding: `Circle(_): ...`, `Circle(_radius): ...`
-- as a `for` loop variable: `for _ in items do`
+- as a binding of `case` or `is`: `Circle(_): ...`, `Circle(_radius): ...`, `x is Some(_)`
+- as a `for ... in` loop variable: `for _ in items do`
+- as a lambda's parameter: `_ => 1`
 
 ### 7.10 assert
 `assert cond` or `assert cond, message`. Panics with `P0020`. Always active (also in release builds).
@@ -1890,7 +1892,8 @@ external ["linux": "libm.so.6", "windows": "ucrtbase.dll"]
   The symbol string may not contain placeholders.
 - `name` is a keyword only there; elsewhere it's an ordinary identifier.
 - `...` (C varargs) is allowed only in external declarations.
-- Calls use the System V AMD64 ABI.
+- Calls use the target's calling convention: the System V AMD64 ABI on Linux, Windows'
+  x64 convention on Windows.
 - Parameter and return types must be C-compatible: primitive numerics, `Boolean`, C types,
   `Ptr[T]`, `Pointer`, C records (§10.5), `Array[T, N]` (inside C records), and non-generic
   function types (as callbacks).
@@ -2037,7 +2040,7 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 - Outside `unsafe`, a C record is used like any record: construction, field access, `=`.
   Assignment copies the bytes.
 - Only C records can be passed to C by value or through `Ptr[T]`.
-- C calls and callbacks (§10.3) follow System V: integer arguments go in 6 registers and
+- On Linux, C calls and callbacks (§10.3) follow System V: integer arguments go in 6 registers and
   reals in 8 xmm ones, the rest on the stack (a `Real32` passed to `...` is promoted to
   `double`, as in C). A C record of up to 16 bytes passed or returned by value goes word
   by word: a word holding only reals in the next xmm register, any other in the next
@@ -2048,7 +2051,7 @@ unsafe procedure fill(s: Ptr[SdlSurface])
 
 ## 11. Memory model
 
-- **Automatic reference counting.** `String`, records, unions, `List`, `Map`, `Set`, `BitSet` and `ref T` are refcounted.
+- **Automatic reference counting.** `String`, records, unions, `List`, `Array`, `Map`, `Set`, `BitSet` and `ref T` are refcounted.
 - Increments and decrements are inserted by the compiler. Destruction is deterministic: memory is freed as soon as the last owner goes away.
   Freeing doesn't recurse: what a freed block held is freed in the same step, from a work
   list, so a linked list of any length goes away without using up the stack.
@@ -2072,16 +2075,16 @@ unsafe procedure fill(s: Ptr[SdlSurface])
   again until 64 MB of other blocks were freed after it. A retain or release that meets
   the mark, which only a compiler bug or `unsafe` code can cause, panics (`P0014`) with
   the place of the code that did it.
-- Primitives, enums, arrays and C records (§10.5) live inline (stack or embedded). Strings, records and unions
-  are pointers to refcounted heap blocks, shared on copy and copied before they're changed
-  (§4.6). A union value's block records which variant it holds: a record variant's own
-  descriptor tells it apart. A record without fields has a single static block. A record
-  whose only field is never null (a string, list, `ref`, record, or union other than the
-  kind below) and that has no `=`, `compare`, `hash` or destroy hook of its own is
-  represented by that field's value, without a block. A union of two variants, one a
-  record without fields and the other such a record (`Option[String]`,
-  `Option[ref Node]`), is null for the first and the field's value for the second, so it
-  allocates nothing.
+- Primitives and enums live inline (stack or embedded). Strings, records (C records too,
+  §10.5), unions and collections, arrays among them, are pointers to refcounted heap
+  blocks, shared on copy and copied before they're changed (§4.6). A union value's block
+  records which variant it holds: a record variant's own descriptor tells it apart. A
+  record without fields has a single static block. A record whose only field is never null
+  (a string, list, `ref`, record, or union other than the kind below) and that has no `=`,
+  `compare`, `hash` or destroy hook of its own is represented by that field's value,
+  without a block. A union of two variants, one a record without fields and the other such
+  a record (`Option[String]`, `Option[ref Node]`), is null for the first and the field's
+  value for the second, so it allocates nothing.
 - Blocks of up to 256 bytes come from free lists, one per multiple of 8 bytes, refilled
   from 64 KB chunks of libc `malloc` that are never given back; larger blocks use
   `malloc`/`free` directly. Debug builds use `malloc`/`free` for every block, so
@@ -2226,11 +2229,12 @@ test "largest of empty list is None"
 - `test` blocks are top-level, in any file. They are checked with the file, but compiled only
   by `pst test`.
 - Tests can call non-exported functions of their own unit.
-- `pst test PATH [--filter text] [--timeout seconds] [--release] [--json]` runs the tests
-  of a file (a program or a unit), or of each `.pst` file directly in a directory, in name
-  order. Each file is checked and built on its own, with the units it uses; their tests
-  don't run. A program's body doesn't run either. The tests run in a debug build, or with
-  `--release` in a release build (§15.2), as CI runs them too.
+- `pst test PATH [-r] [--filter text] [--timeout seconds] [--release] [--json]` runs the
+  tests of a file (a program or a unit), or of each `.pst` file directly in a directory
+  (with `-r`, in its subdirectories too), in name order. Each file is checked and built on
+  its own, with the units it uses; their tests don't run. A program's body doesn't run
+  either. The tests run in a debug build, or with `--release` in a release build (§15.2),
+  as CI runs them too.
 - Each test runs in its own process: test block number *i* of the file (counting from 0) is
   run by the test executable with argument *i*, with the file's directory as the current
   one, so a relative path in a test names a file next to the unit wherever `pst test`
@@ -2255,6 +2259,10 @@ test "largest of empty list is None"
 ---
 
 ## 14. Standard units (v0.1 scope)
+
+The standard units are the generally useful libraries, which keep applications from
+reinventing the wheel. They ship with the compiler, and only they can declare what the
+compiler implements (`external "pst"`, §3.6).
 
 | Unit | Contents |
 |---|---|
@@ -2293,10 +2301,12 @@ test "largest of empty list is None"
 
 ### 14.1 Libraries
 
-Units that ship with the compiler but aren't standard units: ordinary Pasthon, without
-`external "pst"`, kept in `lib/NAME/` in the repository and installed as `lib/` next to
-`units/`. `uses X` finds `lib/*/X.pst` (or its platform file, §3.5) after the standard
-units and the user's own directory, so a program's own `X.pst` hides a library's; a
+Units that ship with the compiler but aren't standard units: ones that may become
+standard units one day, that are less generally useful, or that wrap a specific library
+(a C library, mostly). They are ordinary Pasthon, without `external "pst"`, kept in
+`lib/NAME/` in the repository and installed as `lib/` next to `units/`. `uses X` finds
+`lib/*/X.pst` (or its platform file, §3.5) after the standard units and the user's own
+directory, so a program's own `X.pst` hides a library's; a
 library's `X.pst` with the name of a standard unit is never found, and one of its units
 that uses `X` from its own directory is `E0114` (§3.5). A library can use the other units
 in its directory, and those of the other libraries. As in the standard units, a file or
@@ -2321,7 +2331,7 @@ one an `Option[Path] := None`; a name inside a file, such as an archive entry's,
 | `ecmascript` | `EcmaScriptNumbers`: ECMAScript's (JavaScript's) own rules for numbers, after ECMA-262, for programs ported from JavaScript that must give the same answers: `parseFloat(s)` (the decimal number that starts `s`, after white space; `NaN` if none), `parseInt(s, radix := 0)` (the integer that starts `s`; radix 0 is 10, or 16 after `0x`), `number(s)` (`Number(s)`: the whole text, white space around it allowed, `""` is 0, `0x`/`0o`/`0b`; else `NaN`), `numberToString(x)` (Number::toString: `1`, `2.5`, `1e+21`, `1.5e-7`) and `toFixed(x, digits)` (rounds the value the `Real` holds: `toFixed(2.675, digits: 2)` is `2.67`, where `{2.675:0:2}` is `2.68`), `mathRound(x)` (`Math.round`: a half toward +∞, `mathRound(-2.5)` is -2). `EcmaScriptStrings`: `stringReplace(s, target, replacement)` (`String.prototype.replace` with a string target: the first occurrence, with `$$`, `$&`, `` $` `` and `$'`), `encodeUriComponent` and `encodeUri`, `compareCodeUnits(a, b)` (UTF-16 order, as JavaScript's default sort). Written in Pasthon |
 | `gexiv2` | `Gexiv2`: what a photo says about itself, on gexiv2 over Exiv2 (`libgexiv2.so.2`), from JPEG, PNG, HEIC, TIFF, WebP and raw formats: `openPhoto(path)` and `openPhotoBytes(bytes)` (`Result[ref Photo, String]`), `tag(p, key)` for any Exif, IPTC or XMP tag by its Exiv2 key, and `latitude`, `longitude` (signed decimal degrees), `takenAt` (`LocalDateTime`, the camera's clock), `direction` (degrees from north) and `orientation` (Exif's 1 to 8), each `None` when the photo hasn't it |
 | `gumbo` | `Gumbo`: HTML read by gumbo (`libgumbo.so.2`) as the HTML Standard reads it, errors included: `parse(html)` gives `Node`s (`Element(tag, attributes, children)`, `Text`), tags and attribute names in lower case, "" for a tag gumbo doesn't know. `toPango(html)` or `toPango(nodes)` gives Pango markup that is safe to show in `Gtk.markupLabel`: text escaped, links to http, https and mailto, bold, italics, code, struck and underlined text, line breaks, paragraphs, headings and lists kept; scripts, styles, forms and attributes dropped, other elements by their text. |
-| `libxml2` | `LibXml2`: XML and HTML that break the rules, read by libxml2 (`libxml2.so.2`) as Beautiful Soup reads them through lxml, into `Xml`'s `Document` (so code reads both alike): `readXml(text)` in libxml2's recover mode, which reads on after an error, and `readHtml(text)` with its HTML parser (implied `html`, `head` and `body`, unclosed elements, attributes without quotes, HTML's entities; names in lower case; script and style as text; a text without elements an empty `html`). Each gives a `Soup`: the `document` and the `issues` libxml2 reported (`Issue`: `line`, `column`, `severity` `Warning`, `Error` or `Fatal`, `message`; `describe(i)`). A control character XML doesn't allow is left out first, and reported; entities a DTD declares are expanded up to ten times the text's size, external ones not read. `readXml` is an `Err` only without a root element. `findAll(e or doc, local, where)` and `findFirst` find elements at any depth by name ("" any) and attribute values; `Xml`'s `textContent` gives their text. Unlike `gumbo`'s `Html`, which reads HTML as the HTML Standard and browsers do into a tree of its own, this reads as libxml2 does, XML too, and reports what was wrong. libxml2's tree is freed as soon as it is read |
+| `libxml2` | `LibXml2`: XML and HTML that break the rules, read by libxml2 (`libxml2.so.2`) as Beautiful Soup reads them through lxml, into `Xml`'s `Document` (so code reads both alike): `readXml(text)` in libxml2's recover mode, which reads on after an error, and `readHtml(text)` with its HTML parser (implied `html`, `head` and `body`, unclosed elements, attributes without quotes, HTML's entities; names in lower case; script and style as text; a text without elements an empty `html`). Each gives a `Soup`: the `document` and the `issues` libxml2 reported (`Issue`: `line`, `column`, `severity` `Warning`, `Error` or `Fatal`, `message`; `describe(i)`). A control character XML doesn't allow is left out first, and reported; entities a DTD declares are expanded up to ten times the text's size, external ones not read. `readXml` is an `Err` only without a root element. `findAll(e or doc, local, where)` and `findFirst` find elements at any depth by name ("" any) and attribute values; `Xml`'s `textContent` gives their text. Unlike `Gumbo`, which reads HTML as the HTML Standard and browsers do into a tree of its own, this reads as libxml2 does, XML too, and reports what was wrong. libxml2's tree is freed as soon as it is read |
 | `icu` | `Icu`: how a locale (a BCP 47 tag) writes numbers, dates and times, by ICU 74 (`libicui18n.so.74`) and its CLDR data, after JavaScript's `Intl`: `formatNumber(locale, x, minFractionDigits, maxFractionDigits, grouping, maxSignificantDigits)`, `formatInteger`, `parseNumber`; `pluralCategory(locale, x)` (`zero` … `other`); `formatDate(locale, instant, zone, skeleton)` and `formatDate(locale, date, skeleton)` with the fields of a TR 35 skeleton (`yMMMd`, `EEEE`) in the locale's order; `formatRelative(locale, value, timeUnit, numeric, style)` (`3 days ago`, `yesterday`); `languageName(locale, code)`; `locale(tag)`, a tag's parts canonical by TR 35 as `Intl.Locale` has them (`Locale`: `language`, `script`, `region`, `variants`, `baseName`; CLDR's aliases replaced, `cnr` is `sr-ME`), `None` for what isn't a tag; `maximize(locale)` and `maximize(l: Locale)` (likely subtags: `sr` is `sr-Cyrl-RS`). |
 | `snippets` | `Snippets`: snippet tests, each a text file holding its input and the output expected from it: an optional description between `>>>` and `<<<` lines, the input (parts separated by `===` lines), a `^^^` line, the expectations (separated by `~~~` lines) and a closing `vvv` line, the markers changeable in a `SnippetFormat`. `runSnippets(directory, run, filter := "", extension := ".txt")` runs each file below the directory through `run(name, input): Result[String, String]` and prints `N passed, M failed` (a `Tally`), with the lines around the first difference of each failure; a file without expectations, or every file with REGENERATE_EXPECTATIONS set, gets the actual output written into it and fails once, for review. `parseSnippet`, `toString`, `inputParts`, `joinExpectations`, `endLine`, `snippetFiles`, `runSnippetFile` and `printDifference` are the steps. After the Java library snippets-test-junit5. Written in Pasthon |
 | `md4c` | `Md4c`: Markdown as a tree, read by md4c (`libmd4c.so.0`, CommonMark 0.30): `parse(text, flavor := Flavor.CommonMark)` gives the `Block`s (`Paragraph`, `Heading`, `CodeBlock`, `HtmlBlock`, `BlockQuote`, `ListBlock` of `ListItem`s, `ThematicBreak`, `Table`) of `Inline`s (`Text`, `CodeSpan`, `Emphasis`, `Strong`, `Strikethrough`, `Link`, `Image`, `Html`, `HardBreak`, `SoftBreak`); `Flavor.GitHub` adds tables, strikethrough, task lists and links without `<>`. Entities are decoded by HTML's list of them (`HtmlEntities`, written by tools/HtmlEntities.pst from WHATWG's), `decodeEntity`. `toPango(blocks)` gives Pango markup for `Gtk.markupLabel`, with links clickable; `plainText(inlines)`. |
@@ -2438,8 +2448,9 @@ encoding the client negotiates (§15.4).
    typed AST and the **symbol index** (§15.6). This is where the front end ends, and
    `check`, `lsp`, `query`, `index` stop here.
 4. **Emit pass**: walk the typed AST and emit x86-64 machine code directly with a simple
-   stack-based expression scheme. No IR and no optimization passes; only simple local
-   improvements made while emitting.
+   stack-based expression scheme, making simple local improvements as it goes. Release
+   builds are to run optimization passes on a lowered form of the program before this
+   pass (§1, item 12); that form isn't built yet, so for now neither build has any.
 5. **Link**: the compiler writes the ELF itself (`PT_INTERP` = `/lib64/ld-linux-x86-64.so.2`,
    dynamic section, a GOT for external symbols, writable words for the runtime after it, the
    runtime emitted along with the program).
@@ -2642,7 +2653,7 @@ one-shot commands with JSON output. Each command takes a position as `File.pst:l
 | `pst query type File.pst:12:5` | type of the expression, and its declaration location |
 | `pst query hover File.pst:12:5` | everything hover shows, structured |
 | `pst query complete File.pst:12:9` | completion items with kinds and signatures |
-| `pst query symbols [File.pst]` | symbols of one file, or the project |
+| `pst query symbols [PATH] [-r]` | symbols of one file, or of a directory's files |
 | `pst query directive NAME [PATH] [-r]` | the declarations with directive `NAME`, with their directives' arguments (§5.3) |
 | `pst query impls Measurable` | types and functions satisfying a trait |
 | `pst query callers restock` / `callees restock` | call graph edges |
@@ -2705,8 +2716,8 @@ case `index.declarations`.
 All query output has a stable, versioned schema (`"schema": "pst-query/1"`).
 
 So far `pst query` has `def`, `refs`, `type`, `hover`, `complete`, `impls`, `callers`,
-`callees`, `accepts`, `instances`, `explain` and `symbols`. Each prints one JSON
-object with `"schema"` and one list:
+`callees`, `accepts`, `instances`, `explain`, `symbols` and `directive`. Each prints one
+JSON object with `"schema"` and one list:
 
 - `def` gives `"locations"`: the defining names, one per overload the name may mean.
 - `refs` gives `"locations"` with `"isDef"`: the definition and uses of the symbol in the
@@ -2748,6 +2759,9 @@ object with `"schema"` and one list:
 - `symbols [PATH]` gives `"symbols"` like hover's: the types, constants, routines, fields
   and enum members declared in a file, or in the `.pst` files of a directory (by default
   the current one; with `-r`, of its subdirectories too).
+- `directive NAME [PATH]` gives `"symbols"` as `symbols` does, only those with the
+  directive `NAME`, each with its `"directives"`: their `"name"`, `"unit"` and
+  `"args"`, each argument's parameter `"name"`, `"type"` and `"text"` (§5.3).
 
 A name is looked up among the types, traits, constants, routines, fields, enum members
 and units declared in the `.pst` files of the current directory (with `-r`, and below)
@@ -2801,10 +2815,11 @@ mcp` alone for a client that sends its roots.
 | `pst_run` | `file`, `args?`, `stdin?`, `timeoutMs?` | exit code, stdout, stderr, panic code and position if any |
 | `pst_fmt` | `paths?`, `check?` | formatted files, or the list of files that differ |
 | `pst_index` | `paths?` | complete symbol index |
-| `pst_symbols` | `file?`, `query?` | matching declarations with signatures and doc comments |
+| `pst_symbols` | `file?`, `query?`, `directive?` | matching declarations with signatures, doc comments and directives |
 | `pst_def` | `file`, `line`, `col` or `symbol` | definition location(s) |
 | `pst_refs` | `file`, `line`, `col` or `symbol` | all references (UFCS calls included) |
-| `pst_type` | `file`, `line`, `col` | expression type and its declaration |
+| `pst_type` | `file`, `line`, `col` or `symbol` | expression type and its declaration |
+| `pst_hover` | `file`, `line`, `col` or `symbol` | kind, type, declaration, doc comment and location |
 | `pst_impls` | `trait` | types and functions satisfying it |
 | `pst_callers` / `pst_callees` | `symbol` | call graph edges |
 | `pst_instances` | `symbol` | generic instances and where they are created |
@@ -2820,8 +2835,8 @@ mcp` alone for a client that sends its roots.
 - Only `pst_apply_fix`, `pst_fmt` (without `check`), and `pst_rename` (without `dryRun`)
   write files, and only inside the project root. `pst_run` executes the program and is
   marked as such in its tool description, so agents can ask for approval.
-- The server watches the project directory, so files edited by the agent through other
-  tools are re-checked automatically before the next tool call.
+- Files that the agent edited through other tools count in the next tool call: the server
+  reads the files from disk on every call.
 
 So far `pst mcp [--root DIR]` has `pst_check`, `pst_symbols`, `pst_index`, `pst_def`,
 `pst_refs`, `pst_type`, `pst_hover`, `pst_impls`, `pst_callers`, `pst_callees`,
@@ -2830,7 +2845,7 @@ So far `pst mcp [--root DIR]` has `pst_check`, `pst_symbols`, `pst_index`, `pst_
 one JSON-RPC message per line and answers `initialize`, `ping`, `tools/list` and
 `tools/call`; other notifications are ignored, and a message that is a response (the
 client's answer to `roots/list`) is never answered. It runs in the root, so paths are
-relative to it, and it reads the files from disk on every call, so it needs no watching.
+relative to it.
 
 The root is found like the language server's (§15.4):
 
@@ -2904,7 +2919,9 @@ header      = ("program" | "unit") IDENT NEWLINE ;
 directive  = IDENT ["." IDENT] [args] ;       (* before a declaration, §5.3 *)
 annotDecl   = ["export"] "directive" ["[" IDENT { "," IDENT } "]"] IDENT
               ["(" [param { "," param }] ")"] NEWLINE ;
-uses        = "uses" IDENT { "," IDENT } NEWLINE ;
+uses        = "uses" (usedUnits | "(" usedUnits [","] ")") NEWLINE ;   (* §3.2 *)
+usedUnits   = usedUnit { "," usedUnit } ;
+usedUnit    = IDENT ["from" (STRING | IDENT "." IDENT)] ;   (* §3.5 *)
 topDecl     = typeSect | constSect | annotDecl | { directive } (routine | testBlk) | externBlk ;
 
 typeSect    = "type" NEWLINE INDENT { typeDecl } DEDENT ;
@@ -2927,7 +2944,8 @@ typeParam   = IDENT [":" bound { "+" bound }] ;
 bound       = IDENT [typeArgs] ;
 typeArgs    = "[" (typeExpr | constExpr) { "," (typeExpr | constExpr) } "]" ;
 
-constSect   = "const" NEWLINE INDENT { { directive } ["export"] IDENT "=" expr NEWLINE } DEDENT ;
+constSect   = "const" NEWLINE INDENT { constDecl } DEDENT ;
+constDecl   = { directive } ["export"] IDENT ("=" expr | ":" typeExpr) NEWLINE ;  (* a type with embed only, §5.1 *)
 
 routine     = ["export"] ["unsafe"] signature routineBody ;
 signature   = ("function" | "procedure") IDENT [typeParams]
@@ -2960,10 +2978,13 @@ caseArm     = (label { "," label } | "else") ":" (simpleStmt | block) ;
 label       = constExpr [".." constExpr] | IDENT ["(" (IDENT | DISCARD) ")"] ;
 deferStmt   = "defer" (simpleStmt | block) ;
 
-expr        = lambda | ifExpr | orExpr ;     (* orExpr: precedence levels of §9.1 *)
+expr        = lambda | ifExpr | forExpr | orExpr ;     (* orExpr: precedence levels of §9.1 *)
 lambda      = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" expr ;
 lambdaParam = IDENT | DISCARD ;
 ifExpr      = "if" expr "then" expr { "else" "if" expr "then" expr } ["else" expr] ;
+forExpr     = forClause { forClause } "do" expr ;   (* an ifExpr's branch may be "continue" or "break", §9.4 *)
+forClause   = "for" IDENT ":=" expr ("to" | "downto") expr
+            | "for" (IDENT | DISCARD) ["," (IDENT | DISCARD)] "in" expr ;
 isTest      = addExpr "is" (IDENT "(" (IDENT | DISCARD) ")" | IDENT { "." IDENT }) ;  (* level 4 *)
 caseExpr    = "case" expr "of" NEWLINE INDENT { exprArm } DEDENT ;
 exprArm     = (label { "," label } | "else") ":" expr NEWLINE ;
@@ -2974,7 +2995,7 @@ rhsLambda   = (lambdaParam | "(" [lambdaParam { "," lambdaParam }] ")") "=>" (ca
 The parser can't tell `name[...]` (index) from `name[...]` (explicit instantiation)
 syntactically. It produces one `Index` node, resolved in the check pass.
 
-A block may end with an end marker (§2.2) on its own line; the parser checks it against
+A block may end with an end marker (§2.4) on its own line; the parser checks it against
 the block it closes.
 
 The codes are in groups, each a table below, and in order within it.

@@ -1285,18 +1285,6 @@ Decided with the user, 2026-12-17, point by point:
 - §2.5 adds: a routine that acquires a resource (a file, a connection, a compiled pattern)
   is named by the act, as a verb: `open(path)`, `connect(address)`, `compile(pattern)`.
 
-### #238 Stale passages in SPEC and the compiler
-
-docs · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the directives study
-
-- §15.2 "No IR and no optimization passes" against §1.12 (speed, #183).
-- §7.5 "Map only" against §4.14.
-- §16's grammar: no `uses ... from`, no parenthesized `uses`, no `unsafe operator`, and
-  end markers cited as §2.2. (The directive brackets and the external map were fixed in #225.)
-- §15.5's "so far" list lacks `directive`.
-- `compiler/Symbols.pst:30` and :62 cite §6.7 for directives; it is §5.3.
-- §14.1's line between std and lib, as the user put it under #245.
-
 ### #239 Failure reported in other ways than §2.5 says
 
 library · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
@@ -1570,7 +1558,7 @@ decide: which of these are worth having; in `Time` or a lib of its own; what `Ti
 are kept current, as `Time` takes its zones from the system.
 
 
-### #258 Codes with several meanings, after #237's seven
+### #259 Codes with several meanings, after #237's seven
 
 tooling · request · reported 2026-12-18, while doing #237
 
@@ -1595,6 +1583,19 @@ the old one, and did it for E0818, E0820, E0105, E0306, E0511, E0510 and E0700 (
   `X` is loaded from elsewhere. One feature, but the fixes differ.
 
 ## Closed
+
+### #238 Stale passages in SPEC and the compiler
+
+docs · request · reported 2026-12-17, from the consistency study (an agent's review of the language); and the directives study
+
+- §15.2 "No IR and no optimization passes" against §1.12 (speed, #183).
+- §7.5 "Map only" against §4.14.
+- §16's grammar: no `uses ... from`, no parenthesized `uses`, no `unsafe operator`, and
+  end markers cited as §2.2. (The directive brackets and the external map were fixed in #225.)
+- §15.5's "so far" list lacks `directive`.
+- `compiler/Symbols.pst:30` and :62 cite §6.7 for directives; it is §5.3.
+- §14.1's line between std and lib, as the user put it under #245.
+Done 2026-12-18: §15.2 and §1's item 12 agree that release builds are to run passes on a lowered form that isn't built yet (#183); §7.5's two-variable `for` takes entries as §4.14 says; §16's grammar has `uses` with `from` and parentheses, `for` expressions and a constant with a type (`embed`), and cites §2.4 for end markers (`operator` is no longer a word, so there is no `unsafe operator`); §15.5 describes `pst query directive`; the comments in `Symbols`, `Ast` and `Resolve` cite §5.3 for directives; §14 and §14.1 draw the line between std and lib as the user did under #245. Also corrected, found by reading SPEC through: arrays and C records are refcounted blocks, not inline (§4.1, §11); a record's field can hold a function value (§4.4); `length` is also a `Map`'s and a `Set`'s (§4.5.1); the `repeat` and `defer` examples compile (§7.4, §7.8); discards also stand in `is` and as a lambda's parameter (§7.9); the C calling convention is the target's (§10.1, §10.5); `pst test -r` (§13); `--target` of `pst release` (§3.5); the MCP server reads files on every call and doesn't watch, and its table has `pst_hover` and `directive` (§15.7).
 
 ### #237 The `pst` command's surface
 
@@ -1621,7 +1622,7 @@ each meaning of a code used for several gets its own code, the oldest keeping th
 §16's tables sorted into groups, in order; conversion hints name `parseInteger` and
 `toString`. `tokens` and `ast` stay two commands; `index` (declarations for generators)
 and `query symbols` (lookup for editors) both stay.
-Done 2026-12-18: `pst check PATH [-r]` checks a file or a directory's `.pst` files (with `-r` its subdirectories'), showing a diagnostic of a unit several use once, and with `--target` leaving out other targets' platform files (`checkCommand` in Pst.pst; case cli.check-path). `pst --help` prints the usage with status 0; `pst --version` prints the file `version` next to the executable, which `scripts/bootstrap.sh` writes from `$PST_VERSION` (the release workflow sets the tag) or else `git describe --tags --always --dirty`, and `package.sh` packs (case cli.usage). SPEC §15 and §15.1 (`pst query explain`, one meaning a code). New codes, the oldest meaning keeping the old one: E0115 (platform file of a program or of no target; was E0105), E0308 (a type called that has no such call: `Map(...)`, a union, an enum; was E0306), E0512 (arguments that don't fit one routine or record, and the `cast` and conversion forms; was E0511), E0701 (`BitSet` element; was E0700), E0830 (`linkStatic` library nothing calls), E0991 (no archive), E0992 (archive member can't be linked), E0993 (a call into a block without a library for the target; all four were E0818), E0831, E0832, E0833 (`embed`'s type, a constant without value or `embed`, `embed` with a value; were E0820); a directive ambiguous between units is E0110 as names are (was E0510), and `linkStatic`'s argument forms E0816 as `runPath`'s. §16's tables are grouped and in order: names, types, declarations (E0814 to E0833), C interop, build, resources, warnings; Explain.pst follows. `Integer("12")` names `parseInteger` (`Real`: `parseReal`), `String(12)` names `toString` (case check.conversion-hints); case check.argument-errors for E0512, check.directives for the directive's E0110. `tokens`/`ast` and `index`/`query symbols` stay. The other codes with several meanings are #258.
+Done 2026-12-18: `pst check PATH [-r]` checks a file or a directory's `.pst` files (with `-r` its subdirectories'), showing a diagnostic of a unit several use once, and with `--target` leaving out other targets' platform files (`checkCommand` in Pst.pst; case cli.check-path). `pst --help` prints the usage with status 0; `pst --version` prints the file `version` next to the executable, which `scripts/bootstrap.sh` writes from `$PST_VERSION` (the release workflow sets the tag) or else `git describe --tags --always --dirty`, and `package.sh` packs (case cli.usage). SPEC §15 and §15.1 (`pst query explain`, one meaning a code). New codes, the oldest meaning keeping the old one: E0115 (platform file of a program or of no target; was E0105), E0308 (a type called that has no such call: `Map(...)`, a union, an enum; was E0306), E0512 (arguments that don't fit one routine or record, and the `cast` and conversion forms; was E0511), E0701 (`BitSet` element; was E0700), E0830 (`linkStatic` library nothing calls), E0991 (no archive), E0992 (archive member can't be linked), E0993 (a call into a block without a library for the target; all four were E0818), E0831, E0832, E0833 (`embed`'s type, a constant without value or `embed`, `embed` with a value; were E0820); a directive ambiguous between units is E0110 as names are (was E0510), and `linkStatic`'s argument forms E0816 as `runPath`'s. §16's tables are grouped and in order: names, types, declarations (E0814 to E0833), C interop, build, resources, warnings; Explain.pst follows. `Integer("12")` names `parseInteger` (`Real`: `parseReal`), `String(12)` names `toString` (case check.conversion-hints); case check.argument-errors for E0512, check.directives for the directive's E0110. `tokens`/`ast` and `index`/`query symbols` stay. The other codes with several meanings are #259.
 
 ### #247 A character literal where a byte is expected
 
