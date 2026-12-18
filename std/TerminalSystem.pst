@@ -19,6 +19,7 @@ type
         termios: Termios
 
 const
+    EIntr = 4
     TiocGWinSz = UInt64($5413)
     { `c_lflag` bits. }
     Isig = $1
@@ -92,18 +93,22 @@ export unsafe function leaveRaw(saved: SavedMode): Result[Integer, String]
 export function inputSource(): Source
     return readable([0])
 
-{ Waits up to `timeout` milliseconds (-1: as long as it takes) for standard input to
-  have bytes, and appends those it has to `pending`. False if none came. }
-export unsafe function readInput(var pending: List[Byte], timeout: Integer): Boolean
+{ Waits up to `timeout` milliseconds (`None`: as long as it takes) for standard input to
+  have bytes, and appends those it has to `pending`: whether any came, or an error if the
+  input ended or can't be read. }
+export unsafe function readInput(var pending: List[Byte], timeout: Option[Integer]): Result[Boolean, String]
     var pfd: UInt64 := PollIn shl 32
-    let ready := poll(addr(var pfd), 1, CInt(timeout))
-    if ready <= 0 then
-        return false
+    let ready := poll(addr(var pfd), 1, CInt(timeout.getOr(-1)))
+    if ready = 0 or (ready < 0 and Integer(deref(errnoLocation())) = EIntr) then
+        return Ok(false)
+    if ready < 0 then
+        return Err(lastError())
     let buf := cast[Ptr[Byte]](malloc(64))
     let n := cRead(0, cast[Pointer](buf), 64)
+    let message := if n < 0 then lastError() else "the input ended"
     for i := 0 to Integer(n) - 1 do
         add(var pending, deref(buf + i))
     free(cast[Pointer](buf))
     if n <= 0 then
-        return false
-    return true
+        return Err(message)
+    return Ok(true)

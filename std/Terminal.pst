@@ -293,28 +293,35 @@ export function source(r: ref RawMode): Source
         return after(0)
     return inputSource()
 
-{ The next key from standard input in raw mode, waiting up to `timeout` milliseconds (-1:
-  as long as it takes). `None` if no key came in that time, if the input ended, or after
-  `leaveRawMode`. }
-export unsafe function readKey(r: ref RawMode, timeout: Integer := -1): Option[Key]
+{ The next key from standard input in raw mode, waiting up to `timeout` milliseconds
+  (`None`: as long as it takes): `Ok(None)` if no key came in that time, an error if the
+  input ended, can't be read, or after `leaveRawMode`. }
+export unsafe function readKey(r: ref RawMode, timeout: Option[Integer] := None): Result[Option[Key], String]
     if not r.active then
-        return None
+        return Err("the terminal isn't in raw mode")
     var pending := r.pending
     r.pending := []
-    var result: Option[Key] := None
+    var result: Result[Option[Key], String] := Ok(None)
     while true do
         if length(pending) > 0 then
             if decode(pending, final: false) is Some(d) then
                 pending := dropFirst(pending, d.used)
-                result := Some(d.key)
+                result := Ok(Some(d.key))
                 break
-            if not readInput(var pending, SequenceWait) then
+            { What came so far: the rest of a key comes at once, or not at all. }
+            if readInput(var pending, Some(SequenceWait)) <> Ok(true) then
                 let d := decode(pending, final: true).get()
                 pending := dropFirst(pending, d.used)
-                result := Some(d.key)
+                result := Ok(Some(d.key))
                 break
-        else if not readInput(var pending, timeout) then
-            break
+        else
+            case readInput(var pending, timeout) of
+                Ok(came):
+                    if not came then
+                        break
+                Err(e):
+                    result := Err(e)
+                    break
     r.pending := pending
     return result
 
@@ -614,17 +621,17 @@ unsafe procedure onTerminal()
     let r := enterRawMode().get()
     var keys: List[Key] := []
     _ := wait([source(r), after(5000)])
-    add(var keys, readKey(r, timeout: 5000).get())
+    add(var keys, readKey(r, timeout: Some(5000)).get().get())
     { The rest came with the first key, and waits in `pending`: ready at once. }
     assert wait([source(r), after(5000)]) = [0]
     while length(keys) < 4 do
-        add(var keys, readKey(r, timeout: 5000).get())
+        add(var keys, readKey(r, timeout: Some(5000)).get().get())
     assert keys = ks([Character('a'), ArrowUp, Control('c'), Enter])
     assert wait([source(r), after(50)]) = [1]
-    assert readKey(r, timeout: 0).isNone()
+    assert readKey(r, timeout: Some(0)) = Ok(None)
     assert leaveRawMode(r) = Ok(0)
     assert leaveRawMode(r) = Ok(0)
-    assert readKey(r, timeout: 0).isNone()
+    assert readKey(r, timeout: Some(0)).isErr()
 
 test "raw mode on a terminal, under script(1)"
     { The test runs itself again (its executable and argument) in a terminal that

@@ -57,13 +57,13 @@ type
 
     export Level = (Debug, Info, Warning, Error)
 
-    { A task's state; `total` is -1 when unknown. The rate is an exponentially weighted
+    { A task's state; `total` is `None` when unknown. The rate is an exponentially weighted
       average of the amounts per millisecond, weighted by time (see `sample`). }
     Task = record
         id: Integer
         description: String
         done: Integer
-        total: Integer
+        total: Option[Integer]
         bytes: Boolean
         started: Integer
         { When the rate last took an amount, and `done` then. }
@@ -315,21 +315,22 @@ function rowLines(t: Table, e: Edges, cells: List[String], widths: List[Integer]
             add(var out, "{v} {join(parts, separator: " {v} ")} {v}")
     return out
 
-{ The lines of `t` in at most `width` columns (0 or less: as wide as it needs): the
+{ The lines of `t` in at most `width` columns (`None`: as wide as it needs): the
   title centred over the table, the header and the rows. Columns are as wide as their
   widest cell; when that is too wide for `width`, the narrow ones keep their width and
   the wide ones share the rest, their cells wrapped or cut. A table of columns of one
   column each that is still too wide stays so. }
-export function toText(t: Table, width: Integer := 0): List[String]
+export function toText(t: Table, width: Option[Integer] := None): List[String]
+    requires width.getOr(1) > 0
     var out: List[String] := []
-    let widths := columnWidths(t, width: width)
+    let widths := columnWidths(t, width: width.getOr(0))
     var total := overhead(t.borders, columns: length(widths))
     for w in widths do
         total := total + w
     if byteLength(t.title) > 0 then
         var room := max(total, displayWidth(t.title))
-        if width > 0 then
-            room := min(room, width)
+        if width is Some(most) then
+            room := min(room, most)
         for line in wrap(t.title, width: max(room, 1)) do
             let indent := max(total - displayWidth(line), 0) div 2
             add(var out, "{repeated(" ", count: indent)}{line}")
@@ -379,13 +380,13 @@ export function formatBytes(n: Integer): String
     let u := unitOf(abs(n))
     return "{scaled(n, power1000: u)} {Units[u]}"
 
-{ Bytes done of a total, both in the unit of the total: `12.4/80.0 MB`; without a total
-  (-1), the bytes done alone. }
-export function formatCount(done: Integer, total: Integer): String
-    if total < 0 then
-        return formatBytes(done)
-    let u := unitOf(max(total, done))
-    return "{scaled(done, power1000: u)}/{scaled(total, power1000: u)} {Units[u]}"
+{ Bytes done of a total, both in the unit of the total: `12.4/80.0 MB`; without a total,
+  the bytes done alone. }
+export function formatCount(done: Integer, total: Option[Integer]): String
+    if total is Some(all) then
+        let u := unitOf(max(all, done))
+        return "{scaled(done, power1000: u)}/{scaled(all, power1000: u)} {Units[u]}"
+    return formatBytes(done)
 
 { A rate in bytes a second: `1.2 MB/s`; `?` for an unknown one (negative). }
 export function formatRate(bytesPerSecond: Real): String
@@ -438,14 +439,15 @@ function rateOf(t: Task, now: Integer): Real
 
 { The seconds left of `t` at its rate at `now`; -1 when unknown. }
 function secondsLeft(t: Task, now: Integer): Integer
-    if t.total < 0 then
+    if t.total.isNone() then
         return -1
-    if t.done >= t.total then
+    let total := t.total.get()
+    if t.done >= total then
         return 0
     let rate := rateOf(t, now: now)
     if rate <= 0.0 then
         return -1
-    return ceil(Real(t.total - t.done) / rate)
+    return ceil(Real(total - t.done) / rate)
 
 { ---------------------------------------------------------------------- bar lines }
 
@@ -460,7 +462,7 @@ function painted(text: String, s: Style, color: Boolean): String
 function bar(t: Task, width: Integer, now: Integer, color: Boolean): String
     let rest := if color then "━" else "─"
     let restStyle := style().foreground(BasicColor.BrightBlack)
-    if t.total < 0 then
+    if t.total.isNone() then
         let part := max(width div 4, 1)
         let span := max(width - part, 1)
         let step := (now div 80) mod (2 * span)
@@ -469,10 +471,11 @@ function bar(t: Task, width: Integer, now: Integer, color: Boolean): String
         let moving := painted(repeated("━", count: part), s: style().foreground(BasicColor.Magenta), color: color)
         let after := painted(repeated(rest, count: max(width - at - part, 0)), s: restStyle, color: color)
         return "{before}{moving}{after}"
-    let halves := if t.total = 0 then 2 * width else min(t.done, t.total) * 2 * width div t.total
+    let total := t.total.get()
+    let halves := if total = 0 then 2 * width else min(t.done, total) * 2 * width div total
     let full := halves div 2
     let half := if halves mod 2 = 1 then "╸" else ""
-    let finished := t.total = 0 or t.done >= t.total
+    let finished := total = 0 or t.done >= total
     let doneStyle := style().foreground(if finished then BasicColor.Green else BasicColor.Magenta)
     let doneText := painted("{repeated("━", count: full)}{half}", s: doneStyle, color: color)
     let restCount := width - full - (if byteLength(half) > 0 then 1 else 0)
@@ -482,9 +485,9 @@ function bar(t: Task, width: Integer, now: Integer, color: Boolean): String
 function countOf(t: Task): String
     if t.bytes then
         return formatCount(t.done, total: t.total)
-    if t.total < 0 then
-        return "{t.done}"
-    return "{t.done}/{t.total}"
+    if t.total is Some(total) then
+        return "{t.done}/{total}"
+    return "{t.done}"
 
 function rateText(t: Task, now: Integer): String
     let rate := rateOf(t, now: now)
@@ -690,12 +693,12 @@ export function source(p: ref Progress): Source
         return after(p.lastDraw + p.interval - nowOf(p))
     return nothing()
 
-{ Adds a task with a description and a total amount (-1: unknown), counted in bytes or
-  items, and gives its id. Its bar is drawn at once. }
+{ Adds a task with a description and a total amount (`None`: unknown), counted in bytes
+  or items, and gives its id. Its bar is drawn at once. }
 export function addTask(
     p: ref Progress,
     description: String,
-    total: Integer := -1,
+    total: Option[Integer] := None,
     bytes: Boolean := true,
 ): Integer
     let now := nowOf(p)
@@ -732,8 +735,8 @@ export procedure advance(p: ref Progress, id: Integer, amount: Integer)
     p.dirty := true
     maybeRedraw(p, now: now)
 
-{ Sets the total of task `id` (-1: unknown). }
-export procedure setTotal(p: ref Progress, id: Integer, total: Integer)
+{ Sets the total of task `id` (`None`: unknown). }
+export procedure setTotal(p: ref Progress, id: Integer, total: Option[Integer])
     let i := indexOf(p, id: id)
     if i < 0 then
         return
@@ -770,7 +773,7 @@ export procedure printLine(p: ref Progress, text: String)
 
 { Writes the lines of table `t`, as wide as the display, above the bars. }
 export procedure printTable(p: ref Progress, t: Table)
-    let lines := toText(t, width: if p.live then columns(p) else 0)
+    let lines := toText(t, width: if p.live then Some(columns(p)) else None)
     redraw(p, lines: "{join(lines, separator: "\n")}\n", now: nowOf(p))
 
 { Writes a log line (`logLine`) with the local time above the bars. }
@@ -806,7 +809,7 @@ function taken(p: ref Progress): String
     p.captured := ""
     return text
 
-function task(done: Integer, total: Integer): Task
+function task(done: Integer, total: Option[Integer]): Task
     return Task(
         id: 1,
         description: "a.jpg",
@@ -873,7 +876,7 @@ test "cells are wrapped or cut when the width is too small"
     addColumn(var t, "Note", overflow: Overflow.Cut)
     addRow(var t, ["7", "the quick brown fox jumps", "a long remark here"])
     { natural: 2 + 25 + 18 + 10 = 55; in 30 the cells have 20: Id keeps 2, the others 9 }
-    let lines := toText(t, width: 30)
+    let lines := toText(t, width: Some(30))
     assert lines = [
         "┌────┬───────────┬───────────┐",
         "│ Id │ Text      │ Note      │",
@@ -885,7 +888,7 @@ test "cells are wrapped or cut when the width is too small"
     ]
     for line in lines do
         assert displayWidth(line) = 30
-    assert toText(t, width: 100) = toText(t)
+    assert toText(t, width: Some(100)) = toText(t)
 
 test "wrapping and cutting go by columns, not characters"
     assert wrap("日本語のテキスト", width: 5) = ["日本", "語の", "テキ", "スト"]
@@ -904,7 +907,7 @@ test "a title is centred, and wrapped when it is wider than the width"
     addRow(var t, ["abcdefgh"])
     assert toText(t)[0] = "   Files"
     t.title := "Kanalen 日本"
-    let lines := toText(t, width: 10)
+    let lines := toText(t, width: Some(10))
     assert lines[0] = " Kanalen"
     assert lines[1] = "   日本"
     assert lines[2] = "┌────────┐"
@@ -922,10 +925,10 @@ test "bytes in decimal units"
     assert formatBytes(999_949) = "999.9 kB"
     assert formatBytes(999_950) = "1.0 MB"
     assert formatBytes(3_000_000_000) = "3.0 GB"
-    assert formatCount(12_400_000, total: 80_000_000) = "12.4/80.0 MB"
-    assert formatCount(0, total: 80_000_000) = "0.0/80.0 MB"
-    assert formatCount(512, total: 900) = "512/900 B"
-    assert formatCount(1_500_000, total: -1) = "1.5 MB"
+    assert formatCount(12_400_000, total: Some(80_000_000)) = "12.4/80.0 MB"
+    assert formatCount(0, total: Some(80_000_000)) = "0.0/80.0 MB"
+    assert formatCount(512, total: Some(900)) = "512/900 B"
+    assert formatCount(1_500_000, total: None) = "1.5 MB"
     assert formatRate(1_234_567.0) = "1.2 MB/s"
     assert formatRate(12.4) = "12 B/s"
     assert formatRate(-1.0) = "? B/s"
@@ -937,7 +940,7 @@ test "times as m:ss and h:mm:ss"
     assert formatDuration(-1) = "-:--"
 
 test "the rate and the time left"
-    var t := task(done: 0, total: 10_000_000)
+    var t := task(done: 0, total: Some(10_000_000))
     assert rateOf(t, now: 0) < 0.0
     assert secondsLeft(t, now: 0) = -1
     { a steady 1 MB a second, in steps of 100 ms }
@@ -947,7 +950,7 @@ test "the rate and the time left"
     assert abs(rateOf(t, now: 5000) - 1_000_000.0) < 1.0
     assert secondsLeft(t, now: 5000) = 5
     { the same in uneven steps gives about the same rate }
-    var u := task(done: 0, total: 10_000_000)
+    var u := task(done: 0, total: Some(10_000_000))
     for i := 1 to 10 do
         u.done := u.done + (if i mod 2 = 0 then 700_000 else 300_000)
         sample(var u, now: i * 500)
@@ -958,29 +961,29 @@ test "the rate and the time left"
     t.done := t.done + 1_000_000
     sample(var t, now: 5100)
     assert rateOf(t, now: 5100) < 1_500_000.0
-    t.done := t.total
+    t.done := t.total.get()
     assert secondsLeft(t, now: 5100) = 0
-    var unknown := task(done: 5, total: -1)
+    var unknown := task(done: 5, total: None)
     assert secondsLeft(unknown, now: 100) = -1
 
 test "a bar at given states"
-    assert bar(task(done: 0, total: 100), width: 10, now: 0, color: false) = "──────────"
-    assert bar(task(done: 50, total: 100), width: 10, now: 0, color: false) = "━━━━━─────"
-    assert bar(task(done: 55, total: 100), width: 10, now: 0, color: false) = "━━━━━╸────"
-    assert bar(task(done: 100, total: 100), width: 10, now: 0, color: false) = "━━━━━━━━━━"
-    assert bar(task(done: 200, total: 100), width: 10, now: 0, color: false) = "━━━━━━━━━━"
-    assert bar(task(done: 0, total: 0), width: 4, now: 0, color: false) = "━━━━"
-    assert bar(task(done: 3, total: -1), width: 8, now: 0, color: false) = "━━──────"
-    assert bar(task(done: 3, total: -1), width: 8, now: 160, color: false) = "──━━────"
-    assert bar(task(done: 3, total: -1), width: 8, now: 80 * 8, color: false) = "────━━──"
-    var t := task(done: 0, total: 80_000_000)
+    assert bar(task(done: 0, total: Some(100)), width: 10, now: 0, color: false) = "──────────"
+    assert bar(task(done: 50, total: Some(100)), width: 10, now: 0, color: false) = "━━━━━─────"
+    assert bar(task(done: 55, total: Some(100)), width: 10, now: 0, color: false) = "━━━━━╸────"
+    assert bar(task(done: 100, total: Some(100)), width: 10, now: 0, color: false) = "━━━━━━━━━━"
+    assert bar(task(done: 200, total: Some(100)), width: 10, now: 0, color: false) = "━━━━━━━━━━"
+    assert bar(task(done: 0, total: Some(0)), width: 4, now: 0, color: false) = "━━━━"
+    assert bar(task(done: 3, total: None), width: 8, now: 0, color: false) = "━━──────"
+    assert bar(task(done: 3, total: None), width: 8, now: 160, color: false) = "──━━────"
+    assert bar(task(done: 3, total: None), width: 8, now: 80 * 8, color: false) = "────━━──"
+    var t := task(done: 0, total: Some(80_000_000))
     for i := 1 to 10 do
         t.done := t.done + 1_240_000
         sample(var t, now: i * 1000)
     let lines := barLines([t], width: 60, now: 10_000, color: false)
     assert lines = ["a.jpg ━━━━─────────────────────── 12.4/80.0 MB 1.2 MB/s 0:55"]
     assert displayWidth(lines[0]) = 60
-    var other := task(done: 0, total: -1)
+    var other := task(done: 0, total: None)
     other.description := "日本語.jpg"
     let both := barLines([t, other], width: 60, now: 10_000, color: false)
     assert both = [
@@ -1004,7 +1007,7 @@ test "a log line: the time, the level and the message"
 
 test "on a terminal, log lines go above the bars"
     let p := testDisplay(live: true, width: 41, now: 0)
-    let id := addTask(p, "a.jpg", total: 1000)
+    let id := addTask(p, "a.jpg", total: Some(1000))
     let esc := "\u{1B}"
     assert taken(p) = "{esc}[?25la.jpg ──────────── 0.0/1.0 kB ? B/s -:--"
     p.fixedNow := 50
@@ -1018,7 +1021,7 @@ test "on a terminal, log lines go above the bars"
     log(p, Level.Info, "hello")
     assert taken(p) = "\r{esc}[2K13:05:09 INFO    hello\na.jpg ━╸─────── 0.2/1.0 kB 2.0 kB/s 0:01"
     assert render(p, now: 100) = ["a.jpg ━╸─────── 0.2/1.0 kB 2.0 kB/s 0:01"]
-    let second := addTask(p, "b", total: -1)
+    let second := addTask(p, "b")
     assert p.drawn = 2
     let bars := "a.jpg ━╸─────── 0.2/1.0 kB 2.0 kB/s 0:01\nb     ─━━──────        0 B    ? B/s -:--"
     assert endsWith(taken(p), suffix: bars)
@@ -1032,7 +1035,7 @@ test "on a terminal, log lines go above the bars"
 
 test "when the stream isn't a terminal, only plain lines"
     let p := testDisplay(live: false, width: 80, now: 0)
-    let id := addTask(p, "a.jpg", total: 1000)
+    let id := addTask(p, "a.jpg", total: Some(1000))
     advance(p, id, amount: 500)
     p.fixedNow := 1000
     advance(p, id, amount: 500)

@@ -247,7 +247,7 @@ const
 
 { `x` as `locale` writes it, with its digits, decimal sign and grouping (`1,234.5`,
   `1.234,5`, `١٬٢٣٤٫٥`), from `minFractionDigits` to `maxFractionDigits` digits after the
-  decimal sign, as JavaScript's `toLocaleString`. With `maxSignificantDigits` above 0,
+  decimal sign, as JavaScript's `toLocaleString`. With `maxSignificantDigits`,
   it is rounded to that many significant digits instead, without trailing zeros
   (`maximumSignificantDigits`: 1234.5678 to 4 is `1,235`, 0.123456 is `0.1235`). A
   negative number keeps its sign when it rounds to zero (`-0`). }
@@ -257,18 +257,19 @@ export unsafe function formatNumber(
     minFractionDigits: Integer := 0,
     maxFractionDigits: Integer := 3,
     grouping: Boolean := true,
-    maxSignificantDigits: Integer := 0,
+    maxSignificantDigits: Option[Integer] := None,
 ): String
+    requires maxSignificantDigits.getOr(1) > 0
     let f := numberFormat(
         locale,
         minFractionDigits,
         maxFractionDigits: maxFractionDigits,
         grouping: grouping,
     )
-    if maxSignificantDigits > 0 and not isNull(f) then
+    if maxSignificantDigits is Some(most) and not isNull(f) then
         unumSetAttribute(f, CInt(SignificantDigitsUsed), value: 1)
         unumSetAttribute(f, CInt(MinSignificantDigits), value: 1)
-        unumSetAttribute(f, CInt(MaxSignificantDigits), value: CInt(maxSignificantDigits))
+        unumSetAttribute(f, CInt(MaxSignificantDigits), value: CInt(most))
     if isNull(f) then
         return "{x}"
     let text := utf16Result(
@@ -300,12 +301,12 @@ export unsafe function formatInteger(locale: String, n: Integer, grouping: Boole
     unumClose(f)
     return text
 
-{ The number `text` writes as `locale` writes numbers (`1.234,5` in German is 1234.5); `None`
-  if it isn't one, all of it. }
-export unsafe function parseNumber(locale: String, text: String): Option[Real]
+{ The number `text` writes as `locale` writes numbers (`1.234,5` in German is 1234.5); an
+  error if it isn't one, all of it, or ICU has no number format for `locale`. }
+export unsafe function parseNumber(locale: String, text: String): Result[Real, String]
     let f := numberFormat(locale, 0, maxFractionDigits: 20, grouping: true)
     if isNull(f) then
-        return None
+        return Err("no number format for '{locale}'")
     let u := toUtf16(text)
     var position: CInt := 0
     var status: CInt := 0
@@ -319,8 +320,8 @@ export unsafe function parseNumber(locale: String, text: String): Option[Real]
     free(u.text)
     unumClose(f)
     if Integer(status) > 0 or Integer(position) <> u.length then
-        return None
-    return Some(x)
+        return Err("'{text}' isn't a number as '{locale}' writes them")
+    return Ok(x)
 
 { A decimal number format of `locale`, or null. }
 unsafe function numberFormat(
@@ -815,17 +816,17 @@ test "numbers, as locales write them"
     assert formatNumber("en", 2.0 / 3.0) = "0.667"
     assert formatNumber("en", 1.5, minFractionDigits: 2) = "1.50"
     assert formatNumber("ar-EG", 12.5) = "١٢٫٥"
-    assert formatNumber("en", 1234.5678, maxSignificantDigits: 4) = "1,235"
-    assert formatNumber("en", 0.123456, maxSignificantDigits: 4) = "0.1235"
-    assert formatNumber("en", 12.5, maxSignificantDigits: 4) = "12.5"
-    assert formatNumber("de", 98765.4, maxSignificantDigits: 2) = "99.000"
+    assert formatNumber("en", 1234.5678, maxSignificantDigits: Some(4)) = "1,235"
+    assert formatNumber("en", 0.123456, maxSignificantDigits: Some(4)) = "0.1235"
+    assert formatNumber("en", 12.5, maxSignificantDigits: Some(4)) = "12.5"
+    assert formatNumber("de", 98765.4, maxSignificantDigits: Some(2)) = "99.000"
     assert formatNumber("en", -0.1, maxFractionDigits: 0) = "-0"
     assert formatInteger("en-IN", 12345678) = "1,23,45,678"
     assert formatInteger("fr", 1234, grouping: false) = "1234"
     { longer than the first buffer }
     assert byteLength(formatNumber("en", 1.0e200)) = 267
-    assert parseNumber("de", text: "1.234,5") = Some(1234.5)
-    assert parseNumber("en", text: "12 apples") = None
+    assert parseNumber("de", text: "1.234,5") = Ok(1234.5)
+    assert parseNumber("en", text: "12 apples") = Err("'12 apples' isn't a number as 'en' writes them")
 
 test "plural categories"
     assert pluralCategory("en", 1.0) = "one" and pluralCategory("en", 2.0) = "other"

@@ -9,7 +9,9 @@ reference; `pst query explain CODE` explains an error code.
 
 - A file starts with `program Name` or `unit Name`, and `Name` is the file name without
   `.pst` (`E0105`).
-- `writeln`, `write` and `readln` come from `IO`: write `uses IO`. Text helpers (`split`,
+- `writeln`, `write` and `readln` come from `IO`: write `uses IO`. `readln()` gives a
+  `Result[Option[String], String]`: `Ok(None)` at the end of the input, `Err` when it
+  can't be read (`let line := try readln()`). Text helpers (`split`,
   `join`, `trim`, `find`, `parseInteger`) come from `Strings`; `abs` from `Math` (`min` and `max`
   are in `System`); files and directories from `Files`, `args()` and `env` from
   `Env`, running programs from `Processes`. Only `System` is used implicitly.

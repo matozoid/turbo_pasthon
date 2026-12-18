@@ -1,0 +1,86 @@
+program Main
+
+{ Routines that take a plain `ref` meet a trait's `var this`: called in a generic, for a
+  variable, a field and an element, with a changing result; a loop over such an
+  iterator; and files and connections as streams. }
+
+uses IO, Files, Net, Paths, Streams
+
+type
+    Counter = trait
+        function bump(var this, by: Integer): Integer
+
+    Tally = record
+        name: String
+        total: Integer
+
+    { Takes its counter by `var`. }
+    Plain = record
+        total: Integer
+
+    Holder[C] = record
+        inner: C
+
+    { An iterator behind a `ref`. }
+    Steps = record
+        at: Integer
+        words: List[String]
+
+function bump(t: ref Tally, by: Integer): Integer
+    t.total := t.total + by
+    return t.total
+
+function bump(var p: Plain, by: Integer): Integer
+    p.total := p.total + by
+    return p.total
+
+function next(s: ref Steps): Option[String]
+    if s.at = length(s.words) then
+        return None
+    inc(var s.at)
+    return Some("{s.words[s.at - 1]}!")
+
+function twice[C: Counter](var c: C): Integer
+    _ := bump(var c, 1)
+    return bump(var c, 10)
+
+function inside[C: Counter](var h: Holder[C], var all: List[C]): Integer
+    return bump(var h.inner, 100) + bump(var all[0], 1000)
+
+{ A generic that calls another with the same variable. }
+function deeper[C: Counter](var c: C): Integer
+    return twice(var c) + twice(var c)
+
+var tally := new(Tally(name: "shared", total: 0))
+let alias := tally
+writeln(twice(var tally))
+writeln(deeper(var tally))
+var plain := Plain(total: 0)
+writeln("{twice(var plain)} {deeper(var plain)}")
+var holder := Holder(inner: tally)
+var all := [alias]
+writeln(inside(var holder, var all))
+writeln("{alias.name} {alias.total}")
+
+let steps := new(Steps(at: 0, words: ["one", "two", "three"]))
+for w in steps do
+    writeln(w)
+    if w = "two!" then
+        break
+for w in steps do
+    writeln("rest: {w}")
+
+let dir := tempDir().get()
+let file := resolved(dir, rest: "f")
+var target := create(file).get()
+var text := memoryStream([104, 101, 108, 108, 111])
+writeln(copy(var text, var target))
+_ := close(target).get()
+var source := open(file).get()
+let l := listen(ipv4(127, 0, 0, 1), port: 0).get()
+var c := connect(ipv4(127, 0, 0, 1), localPort(l), timeout: Some(2000)).get()
+var s := accept(l, timeout: Some(2000)).get()
+writeln(copy(var source, var c))
+_ := closeWrite(c).get()
+writeln(readToEnd(var s))
+_ := removeTree(dir).get()

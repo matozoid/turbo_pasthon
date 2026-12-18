@@ -17,17 +17,39 @@ external "pst"
     { Writes the text form of `value` and a newline to standard error. }
     export procedure writelnErr[T: Printable](value: T)
 
-{ Reads one line from standard input, without the newline. `None` at end of input. }
-export unsafe function readln(): Option[String]
+const
+    EIntr = 4
+
+{ The message for C's `errno`. }
+unsafe function lastError(): String
+    return fromCString(strerror(deref(errnoLocation())))
+
+{ Reads up to `count` bytes from standard input to `p`: their number, 0 at the end of the
+  input, -1 on an error (`errno` says which). Tries again when a signal interrupts it. }
+unsafe function readSome(p: Pointer, count: Integer): Integer
+    while true do
+        let got := cRead(0, p, CSize(count))
+        if got >= 0 or Integer(deref(errnoLocation())) <> EIntr then
+            return Integer(got)
+    return -1
+
+{ Reads one line from standard input, without the newline: `Ok(None)` at the end of the
+  input, an error if it can't be read. The last line needs no newline. }
+export unsafe function readln(): Result[Option[String], String]
     var size := 128
     var buf: Ptr[Byte] := cast[Ptr[Byte]](malloc(CSize(size)))
     var n := 0
     var c: Byte := 0
     while true do
-        if cRead(0, cast[Pointer](addr(var c)), 1) <= 0 then
+        let got := readSome(cast[Pointer](addr(var c)), 1)
+        if got < 0 then
+            let message := lastError()
+            free(cast[Pointer](buf))
+            return Err("standard input: {message}")
+        if got = 0 then
             if n = 0 then
                 free(cast[Pointer](buf))
-                return None
+                return Ok(None)
             break
         if c = 10 then
             break
@@ -38,20 +60,25 @@ export unsafe function readln(): Option[String]
         n := n + 1
     let line := fromCBytes(cast[Pointer](buf), n)
     free(cast[Pointer](buf))
-    return Some(line)
+    return Ok(Some(line))
 
 { Reads `count` bytes from standard input, as text: invalid UTF-8 is replaced with U+FFFD.
-  `None` if the input ends first. With `readln`, it reads a protocol of header lines and
-  sized bodies, such as the language server's. }
-export unsafe function read(count: Integer): Option[String]
+  `Ok(None)` at the end of the input; an error if it can't be read, or if it ends after
+  some of the bytes. With `readln`, it reads a protocol of header lines and sized bodies,
+  such as the language server's. }
+export unsafe function read(count: Integer): Result[Option[String], String]
+    requires count >= 0
     let buf := cast[Ptr[Byte]](malloc(CSize(count + 1)))
     var n := 0
     while n < count do
-        let got := cRead(0, cast[Pointer](buf + n), CSize(count - n))
+        let got := readSome(cast[Pointer](buf + n), count - n)
         if got <= 0 then
+            let message := if got < 0 then lastError() else "the input ended after {n} of {count} bytes"
             free(cast[Pointer](buf))
-            return None
-        n := n + Integer(got)
+            if got = 0 and n = 0 then
+                return Ok(None)
+            return Err("standard input: {message}")
+        n := n + got
     let text := fromCBytes(cast[Pointer](buf), n)
     free(cast[Pointer](buf))
-    return Some(text)
+    return Ok(Some(text))

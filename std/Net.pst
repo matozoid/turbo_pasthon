@@ -6,7 +6,7 @@ unit Net
   `Connection`, `Listener` and `UdpSocket` are resource records (SPEC §11.1): the socket
   is closed when the last reference goes away, or before with `close`.
 
-  Timeouts are in milliseconds; -1 waits as long as it takes. A routine that runs out of
+  Timeouts are in milliseconds; `None` waits as long as it takes. A routine that runs out of
   time gives the error "timed out". Sockets are non-blocking underneath, so `fd` can be
   given to something that waits on several (`poll`). }
 
@@ -258,10 +258,10 @@ unsafe function errno(): Integer
     return Integer(deref(errnoLocation()))
 
 { The time `timeout` milliseconds from now on the monotonic clock, or -1 for none. }
-function deadline(timeout: Integer): Integer
-    if timeout < 0 then
-        return -1
-    return monotonicMillis() + timeout
+function deadline(timeout: Option[Integer]): Integer
+    if timeout is Some(t) then
+        return monotonicMillis() + max(t, 0)
+    return -1
 
 { Waits limit `fd` is ready for `events` (`PollIn`, `PollOut`) or `limit` (a `deadline`)
   has passed. "" when it is ready (or has an error for the next call to report), else
@@ -339,7 +339,7 @@ unsafe function anyAddress(): Address
 export function connect(
     a: Address,
     port: Integer,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
     return connectBy(a, port, limit: deadline(timeout))
 
@@ -348,7 +348,7 @@ export function connect(
 export function connect(
     host: String,
     port: Integer,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
     let limit := deadline(timeout)
     let addresses := try lookup(host)
@@ -421,7 +421,7 @@ export unsafe function listen(
 { The next connection to `l`, waiting up to `timeout` milliseconds for one. }
 export unsafe function accept(
     l: ref Listener,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
     if l.fd < 0 then
         return Err(Closed)
@@ -481,31 +481,47 @@ unsafe function receiveFrom(
             free(cast[Pointer](buf))
             return Err(message)
 
-{ Up to `max` bytes from `c`, as many as have come, waiting up to `timeout` milliseconds
-  for some. Empty when the other end has closed the connection. }
-export unsafe function read(
+{ Makes `into` the bytes that have come over `c`, at most `max`, waiting as long as it
+  takes for some, and gives their number: 0 when the other end has closed the
+  connection. It reuses the block of `into`. With `write`, this makes a connection a
+  stream of `Streams` (its `InStream` and `OutStream`). }
+export function read(c: ref Connection, var into: List[Byte], max: Integer): Result[Integer, String]
+    return receiveInto(c, var into, max: max, limit: -1)
+
+{ `read`, waiting up to `timeout` milliseconds for some bytes. }
+export function read(
     c: ref Connection,
-    max: Integer := DefaultMax,
-    timeout: Integer := -1,
-): Result[List[Byte], String]
+    var into: List[Byte],
+    max: Integer,
+    timeout: Integer,
+): Result[Integer, String]
+    return receiveInto(c, var into, max: max, limit: deadline(Some(timeout)))
+
+unsafe function receiveInto(
+    c: ref Connection,
+    var into: List[Byte],
+    max: Integer,
+    limit: Integer,
+): Result[Integer, String]
     var n := 0
-    let buf := try receiveFrom(
-        c.fd,
-        max: max,
-        limit: deadline(timeout),
-        n: var n,
-        peer: cast[Ptr[Byte]](0),
-    )
-    let data := copyBytes(buf, n)
+    let buf := try receiveFrom(c.fd, max: max, limit: limit, n: var n, peer: cast[Ptr[Byte]](0))
+    let had := length(into)
+    for i := 0 to n - 1 do
+        if i < had then
+            into[i] := deref(buf + i)
+        else
+            add(var into, deref(buf + i))
+    while length(into) > n do
+        removeLast(var into)
     free(cast[Pointer](buf))
-    return Ok(data)
+    return Ok(n)
 
 { `read` as text: invalid UTF-8 becomes U+FFFD, and so does a character that the
   bytes cut in two, so text with characters beyond ASCII is best read whole (`readAll`). }
 export unsafe function readText(
     c: ref Connection,
     max: Integer := DefaultMax,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[String, String]
     var n := 0
     let buf := try receiveFrom(
@@ -521,7 +537,7 @@ export unsafe function readText(
 
 { Everything `c` sends limit the other end closes the connection, as text (invalid
   UTF-8 becomes U+FFFD), all within `timeout` milliseconds. }
-export unsafe function readAll(c: ref Connection, timeout: Integer := -1): Result[String, String]
+export unsafe function readAll(c: ref Connection, timeout: Option[Integer] := None): Result[String, String]
     let limit := deadline(timeout)
     var size := 4096
     var buf := cast[Ptr[Byte]](malloc(CSize(size)))
@@ -584,31 +600,34 @@ unsafe function bufferOf(data: List[Byte]): Ptr[Byte]
         deref(buf + i) := data[i]
     return buf
 
-{ Sends all of `data` over `c`, within `timeout` milliseconds. The result is the number
-  of bytes sent. }
-export unsafe function write(
-    c: ref Connection,
-    data: List[Byte],
-    timeout: Integer := -1,
-): Result[Integer, String]
-    let buf := bufferOf(data)
-    let r := sendAll(c.fd, buf, n: length(data), limit: deadline(timeout))
-    free(cast[Pointer](buf))
-    return r
+{ Sends all of `data` over `c`, waiting as long as it takes: `Streams` wants it so. }
+export function write(c: ref Connection, data: List[Byte]): Result[Done, String]
+    return sendBytes(c, data, limit: -1)
 
-{ Sends `text`, UTF-8, over `c`, within `timeout` milliseconds. The result is the number
-  of bytes sent. }
+{ Sends all of `data` over `c`, within `timeout` milliseconds. }
+export function write(c: ref Connection, data: List[Byte], timeout: Integer): Result[Done, String]
+    return sendBytes(c, data, limit: deadline(Some(timeout)))
+
+unsafe function sendBytes(c: ref Connection, data: List[Byte], limit: Integer): Result[Done, String]
+    let buf := bufferOf(data)
+    let r := sendAll(c.fd, buf, n: length(data), limit: limit)
+    free(cast[Pointer](buf))
+    _ := try r
+    return Ok(Done)
+
+{ Sends `text`, UTF-8, over `c`, within `timeout` milliseconds. }
 export unsafe function write(
     c: ref Connection,
     text: String,
-    timeout: Integer := -1,
-): Result[Integer, String]
-    return sendAll(
+    timeout: Option[Integer] := None,
+): Result[Done, String]
+    _ := try sendAll(
         c.fd,
         cast[Ptr[Byte]](toCString(text)),
         n: byteLength(text),
         limit: deadline(timeout),
     )
+    return Ok(Done)
 
 { Tells the other end that nothing more will be sent: its reads come to the end, while
   this end can still read. }
@@ -696,7 +715,7 @@ export unsafe function send(
 export unsafe function receive(
     u: ref UdpSocket,
     max: Integer := DefaultMax,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[Datagram, String]
     let peer := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
     var n := 0
@@ -805,66 +824,69 @@ test "TCP over loopback"
     let l := listen(localhost(), 0).get()
     let port := localPort(l)
     assert port > 0
-    assert accept(l, timeout: 0) = Err(TimedOut)
-    let c := connect(localhost(), port, timeout: 2000).get()
-    let s := accept(l, timeout: 2000).get()
+    assert accept(l, timeout: Some(0)) = Err(TimedOut)
+    let c := connect(localhost(), port, timeout: Some(2000)).get()
+    let s := accept(l, timeout: Some(2000)).get()
     assert peer(s).get() = local(c).get()
-    assert write(c, "hello").get() = 5
-    assert readText(s, timeout: 2000).get() = "hello"
-    assert read(s, timeout: 0) = Err(TimedOut)
-    assert write(s, [1, 2, 255]).get() = 3
-    assert read(c, max: 2, timeout: 2000).get() = [1, 2]
-    assert read(c, timeout: 2000).get() = [255]
+    assert write(c, "hello") = Ok(Done)
+    assert readText(s, timeout: Some(2000)).get() = "hello"
+    var piece: List[Byte] := [7, 7, 7, 7]
+    assert read(s, var piece, max: 10, timeout: 0) = Err(TimedOut)
+    assert write(s, [1, 2, 255]) = Ok(Done)
+    assert read(c, var piece, max: 2, timeout: 2000) = Ok(2) and piece = [1, 2]
+    assert read(c, var piece, max: 10) = Ok(1) and piece = [255]
+    assert write(s, [4, 5], timeout: 2000) = Ok(Done)
+    assert read(c, var piece, max: 10, timeout: 2000) = Ok(2) and piece = [4, 5]
     assert write(c, "one ").isOk() and write(c, "two").isOk()
     assert closeWrite(c).isOk()
-    assert readAll(s, timeout: 2000).get() = "one two"
+    assert readAll(s, timeout: Some(2000)).get() = "one two"
     assert close(s).isOk()
-    assert read(c, timeout: 2000).get() = []
+    assert read(c, var piece, max: 10, timeout: 2000) = Ok(0) and piece = []
     assert close(s) = Err(Closed)
     assert fd(s) = -1 and fd(c) >= 0 and fd(l) >= 0
 
 test "connecting by name, and refused"
     let l := listen(localhost(), 0).get()
-    let c := connect("127.0.0.1", localPort(l), timeout: 2000).get()
-    let s := accept(l, timeout: 2000).get()
+    let c := connect("127.0.0.1", localPort(l), timeout: Some(2000)).get()
+    let s := accept(l, timeout: Some(2000)).get()
     assert write(s, "hi").isOk()
-    assert readText(c, timeout: 2000).get() = "hi"
+    assert readText(c, timeout: Some(2000)).get() = "hi"
     let free := localPort(l)
     assert close(l).isOk()
-    assert connect(localhost(), free, timeout: 2000).isErr()
+    assert connect(localhost(), free, timeout: Some(2000)).isErr()
 
 test "listening on every interface"
     let l := listen(0).get()
-    let c := connect(localhost(), localPort(l), timeout: 2000).get()
-    let s := accept(l, timeout: 2000).get()
+    let c := connect(localhost(), localPort(l), timeout: Some(2000)).get()
+    let s := accept(l, timeout: Some(2000)).get()
     assert peer(s).get().address = localhost()
     assert write(c, "x").isOk()
-    assert readText(s, timeout: 2000).get() = "x"
+    assert readText(s, timeout: Some(2000)).get() = "x"
 
 test "TCP over IPv6 loopback, where there is one"
     let six := parseAddress("::1").get()
     if listen(six, 0) is Ok(l) then
-        let c := connect(six, localPort(l), timeout: 2000).get()
-        let s := accept(l, timeout: 2000).get()
+        let c := connect(six, localPort(l), timeout: Some(2000)).get()
+        let s := accept(l, timeout: Some(2000)).get()
         assert toString(peer(s).get().address) = "::1"
         assert write(c, "six").isOk()
-        assert readText(s, timeout: 2000).get() = "six"
+        assert readText(s, timeout: Some(2000)).get() = "six"
 
 test "UDP over loopback"
     let a := udp(localhost()).get()
     let b := udp(localhost()).get()
     assert localPort(a) > 0 and localPort(a) <> localPort(b)
-    assert receive(a, timeout: 0) = Err(TimedOut)
+    assert receive(a, timeout: Some(0)) = Err(TimedOut)
     assert send(b, "ping", localhost(), localPort(a)).get() = 4
-    let d := receive(a, timeout: 2000).get()
+    let d := receive(a, timeout: Some(2000)).get()
     assert d.data = [112, 105, 110, 103]
     assert d.sender = Endpoint(address: localhost(), port: localPort(b))
     assert send(a, [9, 8, 7], d.sender.address, d.sender.port).get() = 3
-    assert receive(b, max: 2, timeout: 2000).get().data = [9, 8]
+    assert receive(b, max: 2, timeout: Some(2000)).get().data = [9, 8]
     assert send(a, "x", parseAddress("::1").get(), localPort(b)).isErr()
     let any := udp().get()
     assert send(b, "all", localhost(), localPort(any)).isOk()
-    assert receive(any, timeout: 2000).get().sender.address = localhost()
+    assert receive(any, timeout: Some(2000)).get().sender.address = localhost()
 
 test "more addresses"
     assert ipv4(0, 0, 0, 0) = parseAddress("0.0.0.0").get()
@@ -903,24 +925,25 @@ test "connection errors"
     let port := localPort(l)
     assert close(l).isOk()
     { Nobody listens there now. }
-    let refused := connect(localhost(), port, timeout: 2000)
+    let refused := connect(localhost(), port, timeout: Some(2000))
     assert refused.isErr()
     if refused is Err(e) then
         assert startsWith(e, prefix: "127.0.0.1:{port}: ")
-    assert connect("127.0.0.1", port, timeout: 2000).isErr()
+    assert connect("127.0.0.1", port, timeout: Some(2000)).isErr()
     assert connect("localhost", port).isErr()
     assert connect("no-such-host.invalid", 80).isErr()
-    assert connect(localhost(), 0, timeout: 2000).isErr()
+    assert connect(localhost(), 0, timeout: Some(2000)).isErr()
     assert connect(localhost(), 65536) = Err("port 65536 is out of range")
 
 test "using closed sockets"
     let l := listen(localhost(), 0).get()
-    let c := connect(localhost(), localPort(l), timeout: 2000).get()
-    let s := accept(l, timeout: 2000).get()
+    let c := connect(localhost(), localPort(l), timeout: Some(2000)).get()
+    let s := accept(l, timeout: Some(2000)).get()
     assert close(c) = Ok(0)
     assert close(c) = Err(Closed)
     assert fd(c) = -1
-    assert read(c) = Err(Closed)
+    var piece: List[Byte] := []
+    assert read(c, var piece, max: 1) = Err(Closed)
     assert readText(c) = Err(Closed)
     assert readAll(c) = Err(Closed)
     assert write(c, "x") = Err(Closed)
@@ -928,8 +951,8 @@ test "using closed sockets"
     assert closeWrite(c) = Err(Closed)
     assert local(c).isErr() and peer(c).isErr()
     { The other end reads the end of the connection. }
-    assert read(s, timeout: 2000).get() = []
-    assert readAll(s, timeout: 2000).get() = ""
+    assert read(s, var piece, max: 1, timeout: 2000) = Ok(0)
+    assert readAll(s, timeout: Some(2000)).get() = ""
     assert close(l) = Ok(0)
     assert close(l) = Err(Closed)
     assert accept(l) = Err(Closed)
@@ -945,45 +968,46 @@ test "using closed sockets"
 
 test "timeouts"
     let l := listen(localhost(), 0).get()
-    assert accept(l, timeout: 50) = Err(TimedOut)
-    let c := connect(localhost(), localPort(l), timeout: 2000).get()
-    let s := accept(l, timeout: 0).get()
-    assert read(c, timeout: 50) = Err(TimedOut)
-    assert readText(c, timeout: 0) = Err(TimedOut)
+    assert accept(l, timeout: Some(50)) = Err(TimedOut)
+    let c := connect(localhost(), localPort(l), timeout: Some(2000)).get()
+    let s := accept(l, timeout: Some(0)).get()
+    var piece: List[Byte] := []
+    assert read(c, var piece, max: 10, timeout: 50) = Err(TimedOut)
+    assert readText(c, timeout: Some(0)) = Err(TimedOut)
     assert write(s, "partial").isOk()
     { Data came, but the connection didn't end in time. }
-    assert readAll(c, timeout: 100) = Err(TimedOut)
+    assert readAll(c, timeout: Some(100)) = Err(TimedOut)
     let u := udp(localhost()).get()
-    assert receive(u, timeout: 50) = Err(TimedOut)
+    assert receive(u, timeout: Some(50)) = Err(TimedOut)
 
 test "text and bytes"
     let l := listen(localhost(), 0).get()
-    let c := connect(localhost(), localPort(l), timeout: 2000).get()
-    let s := accept(l, timeout: 2000).get()
-    assert write(c, "") = Ok(0)
-    assert write(c, []) = Ok(0)
-    assert write(c, "é€😀") = Ok(9)
+    let c := connect(localhost(), localPort(l), timeout: Some(2000)).get()
+    let s := accept(l, timeout: Some(2000)).get()
+    assert write(c, "") = Ok(Done)
+    assert write(c, []) = Ok(Done)
+    assert write(c, "é€😀") = Ok(Done)
     assert closeWrite(c).isOk()
-    assert readAll(s, timeout: 2000).get() = "é€😀"
+    assert readAll(s, timeout: Some(2000)).get() = "é€😀"
     { The other way still works after `closeWrite`. }
     var big := ""
     for i := 1 to 20_000 do
         big := "{big}{i mod 10}"
     assert local(c).get().address = localhost() and peer(c).get().port = localPort(l)
-    assert write(s, big, timeout: 5000) = Ok(20_000)
+    assert write(s, big, timeout: Some(5000)) = Ok(Done)
     assert close(s).isOk()
-    assert readAll(c, timeout: 5000).get() = big
+    assert readAll(c, timeout: Some(5000)).get() = big
 
 test "UDP edge cases"
     let a := udp(localhost()).get()
     let b := udp(localhost()).get()
     assert send(b, "", localhost(), localPort(a)) = Ok(0)
-    let empty := receive(a, timeout: 2000).get()
+    let empty := receive(a, timeout: Some(2000)).get()
     assert length(empty.data) = 0 and empty.sender.port = localPort(b)
     assert send(b, [1, 2, 3, 4], localhost(), localPort(a)) = Ok(4)
-    assert receive(a, max: 1, timeout: 2000).get().data = [1]
+    assert receive(a, max: 1, timeout: Some(2000)).get().data = [1]
     { The rest of a cut datagram is gone. }
-    assert receive(a, timeout: 50) = Err(TimedOut)
+    assert receive(a, timeout: Some(50)) = Err(TimedOut)
     assert send(a, "x", parseAddress("::1").get(), localPort(b)).isErr()
     assert send(a, "x", localhost(), 65536) = Err("port 65536 is out of range")
     assert fd(a) >= 0 and fd(a) <> fd(b)

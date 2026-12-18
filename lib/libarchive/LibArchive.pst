@@ -101,7 +101,7 @@ type
         entry: Pointer
         { The archive's bytes, for an archive read from memory; null otherwise. }
         memory: Pointer
-        maxSize: Integer
+        maxSize: Option[Integer]
         { Whether the last entry was read, or an error ended the reading. }
         finished: Boolean
 
@@ -158,7 +158,7 @@ unsafe function buffer(data: List[Byte]): Ptr[Byte]
     return p
 
 { A reader that takes every format and filter libarchive has. }
-unsafe function newReader(maxSize: Integer): ref ArchiveReader
+unsafe function newReader(maxSize: Option[Integer]): ref ArchiveReader
     let a := archiveReadNew()
     assert not isNull(a), "out of memory"
     _ := archiveReadSupportFilterAll(a)
@@ -171,17 +171,20 @@ unsafe function newReader(maxSize: Integer): ref ArchiveReader
         finished: false,
     ))
 
-{ Opens the archive file `path` for reading. With `maxSize` above 0, an entry whose
+{ Opens the archive file `path` for reading. With `maxSize`, an entry whose
   contents are larger than that is an error, so that an archive that unpacks to
   gigabytes (a "zip bomb") can't use up the memory. }
-export function openArchive(path: Path, maxSize: Integer := 0): Result[ref ArchiveReader, String]
+export function openArchive(path: Path, maxSize: Option[Integer] := None): Result[ref ArchiveReader, String]
     let r := newReader(maxSize)
     if archiveReadOpenFilename(r.handle, toCString(toString(path)), blockSize: 65536) <> Ok0 then
         return Err("{path}: {failure(r.handle)}")
     return Ok(r)
 
 { Opens the archive in `data` for reading, as `openArchive` does a file. }
-export unsafe function openArchiveBytes(data: List[Byte], maxSize: Integer := 0): Result[ref ArchiveReader, String]
+export unsafe function openArchiveBytes(
+    data: List[Byte],
+    maxSize: Option[Integer] := None,
+): Result[ref ArchiveReader, String]
     let r := newReader(maxSize)
     r.memory := cast[Pointer](buffer(data))
     if archiveReadOpenMemory(r.handle, r.memory, size: CSize(length(data))) <> Ok0 then
@@ -203,9 +206,9 @@ unsafe function readData(r: ref ArchiveReader, path: String): Result[List[Byte],
         let bytes := cast[Ptr[Byte]](chunk)
         for i := 0 to Integer(n) - 1 do
             add(var out, deref(bytes + i))
-        if r.maxSize > 0 and length(out) > r.maxSize then
+        if r.maxSize is Some(most) and length(out) > most then
             free(chunk)
-            return Err("{path}: the entry is larger than {r.maxSize} bytes")
+            return Err("{path}: the entry is larger than {most} bytes")
     free(chunk)
     return Ok(out)
 
@@ -301,7 +304,7 @@ export function next(var it: ArchiveEntries): Option[Result[ArchiveEntry, String
             return Some(Err(e))
 
 { All entries of the archive file `path`, as `openArchive` reads them. }
-export function readArchive(path: Path, maxSize: Integer := 0): Result[List[ArchiveEntry], String]
+export function readArchive(path: Path, maxSize: Option[Integer] := None): Result[List[ArchiveEntry], String]
     let r := try openArchive(path, maxSize)
     var all: List[ArchiveEntry] := []
     for e in entries(r) do
@@ -311,7 +314,7 @@ export function readArchive(path: Path, maxSize: Integer := 0): Result[List[Arch
 { All entries of the archive in `data`. }
 export function readArchiveBytes(
     data: List[Byte],
-    maxSize: Integer := 0,
+    maxSize: Option[Integer] := None,
 ): Result[List[ArchiveEntry], String]
     let r := try openArchiveBytes(data, maxSize)
     var all: List[ArchiveEntry] := []
@@ -435,21 +438,21 @@ function writeHeader(
         return Err("{path}: {failure(w.handle)}")
     return Ok(0)
 
-{ The time to give an entry: `mtime`, or now if it is -1. }
-function timeOf(mtime: Integer): Integer
-    if mtime = -1 then
-        return epochSecond(now())
-    return mtime
+{ The time to give an entry: `mtime`, or now without one. }
+function timeOf(mtime: Option[Integer]): Integer
+    if mtime is Some(t) then
+        return t
+    return epochSecond(now())
 
 { Adds the file `path` (with `/` between directories) with the contents `data`.
   `mode` is its permission bits (`$1A4` is octal 644); `mtime` its time in seconds
-  since 1970, now if -1. }
+  since 1970, now without one. }
 export unsafe function addFile(
     w: ref ArchiveWriter,
     path: String,
     data: List[Byte],
     mode: Integer := $1A4,
-    mtime: Integer := -1,
+    mtime: Option[Integer] := None,
 ): Result[Integer, String]
     requires not w.closed
     _ := try writeHeader(w, path, RegularFile, mode, mtime: timeOf(mtime), size: length(data))
@@ -466,7 +469,7 @@ export function addDir(
     w: ref ArchiveWriter,
     path: String,
     mode: Integer := $1ED,
-    mtime: Integer := -1,
+    mtime: Option[Integer] := None,
 ): Result[Integer, String]
     requires not w.closed
     return writeHeader(w, path, DirectoryType, mode, mtime: timeOf(mtime), size: 0)
@@ -476,7 +479,7 @@ export function addSymlink(
     w: ref ArchiveWriter,
     path: String,
     target: String,
-    mtime: Integer := -1,
+    mtime: Option[Integer] := None,
 ): Result[Integer, String]
     requires not w.closed
     startEntry(w, path, target)
@@ -542,9 +545,9 @@ function roundTrip(format: ArchiveFormat, dir: Path, name: String): Boolean
     for i := 0 to 199999 do
         add(var big, Byte(i mod 251))
     let w := createArchive(path, format).get()
-    _ := addDir(w, "docs", mtime: 1700000000).get()
-    _ := addFile(w, "docs/readme.txt", textBytes("read me\n"), mtime: 1700000000).get()
-    _ := addFile(w, "data.bin", big, mode: $1ED, mtime: 1700000000).get()
+    _ := addDir(w, "docs", mtime: Some(1700000000)).get()
+    _ := addFile(w, "docs/readme.txt", textBytes("read me\n"), mtime: Some(1700000000)).get()
+    _ := addFile(w, "data.bin", big, mode: $1ED, mtime: Some(1700000000)).get()
     _ := addFile(w, "empty", []).get()
     if format <> ArchiveFormat.SevenZip then
         _ := addSymlink(w, "link", target: "docs/readme.txt").get()
@@ -566,7 +569,7 @@ function roundTrip(format: ArchiveFormat, dir: Path, name: String): Boolean
         assert all["link"].kind = ArchiveEntryKind.Symlink and all["link"].link = "docs/readme.txt"
     if format <> ArchiveFormat.SevenZip and format <> ArchiveFormat.Zip then
         assert all["data.bin"].mode = $1ED and readme.mode = $1A4
-    assert readArchive(path, maxSize: 1000).isErr()
+    assert readArchive(path, maxSize: Some(1000)).isErr()
     return true
 
 test "a zip file is written and read back"

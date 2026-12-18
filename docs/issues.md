@@ -1102,22 +1102,6 @@ brings (a divisor, a size read from input) is `assert`, active in every build. S
 `requires` are gone through one by one with that test; a `requires` that stays may fail
 otherwise in release, which is still a panic (bounds stay checked), never undefined.
 
-### #232 A `ref` doesn't satisfy a trait's `var this`
-
-language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
-
-§6.6: mutating through a `ref` doesn't need `var`. But a trait routine declared with
-`var this` isn't satisfied by one taking `r: ref R` (E0700). So `Files.read` and `write`
-(`std/Files.pst:242`, :256) take `var f: ref File`, a `var` that marks no change, while every
-other routine of the unit takes the ref plain, and a file read as a stream must be a `var`
-variable. Also `Net.Connection`'s `read(c, max, timeout)` has another shape than
-`InStream`'s, so a socket isn't a stream while a file is.
-
-Decided with the user, 2026-12-17: a routine taking `r: ref R` satisfies a trait's `var
-this` for `ref R`, as mutating through a `ref` needs no `var` (§6.6); `Files.read` and
-`write` drop the `var`. And `Net.Connection` gets `InStream`'s and `OutStream`'s shapes,
-so a socket is a stream as a file is.
-
 ### #234 Two spellings of one thing
 
 language · design · reported 2026-12-17, from the consistency study (an agent's review of the language); and the minimalism study
@@ -1276,6 +1260,18 @@ String]` (`Ok(None)` at the end, `Err` on an error); `Icu.parseNumber` and
 `setCookieList` `Result[Done, String]`; `-1` and `0` meaning "none" become `Option`
 parameters defaulting to `None`; `Option[Result[…]]` becomes `Result[Option[…]]`, as
 iterators have it.
+
+2026-12-18: done but for one part. `IO.readln`, `IO.read`, `Icu.parseNumber`,
+`Terminal.readKey` (`Result[Option[Key], String]`: `Ok(None)` is the timeout) and Curl's
+`cancel`, `pause`, `wsSend`, `setCookieList` (and `feed`, which was alike) give a `Result`;
+"none" is `None` for the timeouts of Net, Terminal, `Processes.run` and Curl's `Request`
+(with its speed limits), Zlib's and LibArchive's `maxSize`, LibArchive's `mtime`, Icu's
+`maxSignificantDigits`, Display's totals and `width`, Cairo's `rgb` and Gtk's `scroller`
+height; `OAuth2.redirected` and `poll` and `GeoClue.result` give `Result[Option[…]]`.
+Left, for the user: `LibArchive.next` still gives `Option[Result[ArchiveEntry, String]]`.
+It is an `Iterator`'s `next`, which must give an `Option` (§4.14), so with the other
+nesting `for e in entries(r)` no longer compiles; `nextEntry` already gives
+`Result[Option[ArchiveEntry], String]`. Either `next` stays, or it and `entries` go.
 
 ### #240 `ensures`, `old` and `result`: unused
 
@@ -1599,6 +1595,27 @@ Done 2026-12-18: appending copied the whole text each time. Measured in a releas
 | 100 bytes | 1 000 000 | - | 81 | 128 |
 
 Now `s := "{s}…"` appends in place (`rt_str_append`) when `s`, a variable or `var` parameter that no other part names, holds the only reference; a block over 256 bytes keeps its size after the NUL and at least doubles when full. SPEC §4.6 states the guarantee. Fields and elements (`r.text := "{r.text}x"`, 7 uses in std, lib and the compiler) still copy. Case build.string-append counts how often the bytes move in 100 000 appends, instead of timing them.
+
+### #232 A `ref` doesn't satisfy a trait's `var this`
+
+language · design · reported 2026-12-17, from the consistency study (an agent's review of the language)
+
+§6.6: mutating through a `ref` doesn't need `var`. But a trait routine declared with
+`var this` isn't satisfied by one taking `r: ref R` (E0700). So `Files.read` and `write`
+(`std/Files.pst:242`, :256) take `var f: ref File`, a `var` that marks no change, while every
+other routine of the unit takes the ref plain, and a file read as a stream must be a `var`
+variable. Also `Net.Connection`'s `read(c, max, timeout)` has another shape than
+`InStream`'s, so a socket isn't a stream while a file is.
+
+Decided with the user, 2026-12-17: a routine taking `r: ref R` satisfies a trait's `var
+this` for `ref R`, as mutating through a `ref` needs no `var` (§6.6); `Files.read` and
+`write` drop the `var`. And `Net.Connection` gets `InStream`'s and `OutStream`'s shapes,
+so a socket is a stream as a file is.
+
+Done 2026-12-18: a routine taking a plain `ref` meets `var this` (§4.10), in generics and in
+`for` loops; `Files.read` and `write` take the file without `var`; `Net`'s `read(c, var into,
+max)` and `write(c, data)` make a connection a stream, each with an overload that takes a
+`timeout`. Case traits.ref.
 
 ### #233 Visibility holes
 

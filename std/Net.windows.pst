@@ -352,10 +352,10 @@ unsafe function lastError(): String
     return errorMessage(CUInt(wsaGetLastError()))
 
 { The time `timeout` milliseconds from now on the monotonic clock, or -1 for none. }
-function deadline(timeout: Integer): Integer
-    if timeout < 0 then
-        return -1
-    return monotonicMillis() + timeout
+function deadline(timeout: Option[Integer]): Integer
+    if timeout is Some(t) then
+        return monotonicMillis() + max(t, 0)
+    return -1
 
 { Waits until socket `s` is readable (`forWriting` false) or writable, or `limit` (a
   `deadline`) has passed. "" when it is ready (or has an error for the next call to
@@ -449,7 +449,7 @@ unsafe function anyAddress(): Address
 export function connect(
     a: Address,
     port: Integer,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
     return connectBy(a, port, limit: deadline(timeout))
 
@@ -458,7 +458,7 @@ export function connect(
 export function connect(
     host: String,
     port: Integer,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
     let limit := deadline(timeout)
     let addresses := try lookup(host)
@@ -532,7 +532,7 @@ export unsafe function listen(
   that its other end gave up before it was taken (`WSAECONNRESET`) is passed over. }
 export unsafe function accept(
     l: ref Listener,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
     if l.fd < 0 then
         return Err(Closed)
@@ -598,31 +598,47 @@ unsafe function receiveFrom(
             free(cast[Pointer](buf))
             return Err(message)
 
-{ Up to `max` bytes from `c`, as many as have come, waiting up to `timeout` milliseconds
-  for some. Empty when the other end has closed the connection. }
-export unsafe function read(
+{ Makes `into` the bytes that have come over `c`, at most `max`, waiting as long as it
+  takes for some, and gives their number: 0 when the other end has closed the
+  connection. It reuses the block of `into`. With `write`, this makes a connection a
+  stream of `Streams` (its `InStream` and `OutStream`). }
+export function read(c: ref Connection, var into: List[Byte], max: Integer): Result[Integer, String]
+    return receiveInto(c, var into, max: max, limit: -1)
+
+{ `read`, waiting up to `timeout` milliseconds for some bytes. }
+export function read(
     c: ref Connection,
-    max: Integer := DefaultMax,
-    timeout: Integer := -1,
-): Result[List[Byte], String]
+    var into: List[Byte],
+    max: Integer,
+    timeout: Integer,
+): Result[Integer, String]
+    return receiveInto(c, var into, max: max, limit: deadline(Some(timeout)))
+
+unsafe function receiveInto(
+    c: ref Connection,
+    var into: List[Byte],
+    max: Integer,
+    limit: Integer,
+): Result[Integer, String]
     var n := 0
-    let buf := try receiveFrom(
-        c.fd,
-        max: max,
-        limit: deadline(timeout),
-        n: var n,
-        peer: cast[Ptr[Byte]](0),
-    )
-    let data := copyBytes(buf, n)
+    let buf := try receiveFrom(c.fd, max: max, limit: limit, n: var n, peer: cast[Ptr[Byte]](0))
+    let had := length(into)
+    for i := 0 to n - 1 do
+        if i < had then
+            into[i] := deref(buf + i)
+        else
+            add(var into, deref(buf + i))
+    while length(into) > n do
+        removeLast(var into)
     free(cast[Pointer](buf))
-    return Ok(data)
+    return Ok(n)
 
 { `read` as text: invalid UTF-8 becomes U+FFFD, and so does a character that the
   bytes cut in two, so text with characters beyond ASCII is best read whole (`readAll`). }
 export unsafe function readText(
     c: ref Connection,
     max: Integer := DefaultMax,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[String, String]
     var n := 0
     let buf := try receiveFrom(
@@ -638,7 +654,7 @@ export unsafe function readText(
 
 { Everything `c` sends until the other end closes the connection, as text (invalid
   UTF-8 becomes U+FFFD), all within `timeout` milliseconds. }
-export unsafe function readAll(c: ref Connection, timeout: Integer := -1): Result[String, String]
+export unsafe function readAll(c: ref Connection, timeout: Option[Integer] := None): Result[String, String]
     let limit := deadline(timeout)
     var size := 4096
     var buf := cast[Ptr[Byte]](malloc(CSize(size)))
@@ -703,31 +719,34 @@ unsafe function bufferOf(data: List[Byte]): Ptr[Byte]
         deref(buf + i) := data[i]
     return buf
 
-{ Sends all of `data` over `c`, within `timeout` milliseconds. The result is the number
-  of bytes sent. }
-export unsafe function write(
-    c: ref Connection,
-    data: List[Byte],
-    timeout: Integer := -1,
-): Result[Integer, String]
-    let buf := bufferOf(data)
-    let r := sendAll(c.fd, buf, n: length(data), limit: deadline(timeout))
-    free(cast[Pointer](buf))
-    return r
+{ Sends all of `data` over `c`, waiting as long as it takes: `Streams` wants it so. }
+export function write(c: ref Connection, data: List[Byte]): Result[Done, String]
+    return sendBytes(c, data, limit: -1)
 
-{ Sends `text`, UTF-8, over `c`, within `timeout` milliseconds. The result is the number
-  of bytes sent. }
+{ Sends all of `data` over `c`, within `timeout` milliseconds. }
+export function write(c: ref Connection, data: List[Byte], timeout: Integer): Result[Done, String]
+    return sendBytes(c, data, limit: deadline(Some(timeout)))
+
+unsafe function sendBytes(c: ref Connection, data: List[Byte], limit: Integer): Result[Done, String]
+    let buf := bufferOf(data)
+    let r := sendAll(c.fd, buf, n: length(data), limit: limit)
+    free(cast[Pointer](buf))
+    _ := try r
+    return Ok(Done)
+
+{ Sends `text`, UTF-8, over `c`, within `timeout` milliseconds. }
 export unsafe function write(
     c: ref Connection,
     text: String,
-    timeout: Integer := -1,
-): Result[Integer, String]
-    return sendAll(
+    timeout: Option[Integer] := None,
+): Result[Done, String]
+    _ := try sendAll(
         c.fd,
         cast[Ptr[Byte]](toCString(text)),
         n: byteLength(text),
         limit: deadline(timeout),
     )
+    return Ok(Done)
 
 { Tells the other end that nothing more will be sent: its reads come to the end, while
   this end can still read. }
@@ -815,7 +834,7 @@ export unsafe function send(
 export unsafe function receive(
     u: ref UdpSocket,
     max: Integer := DefaultMax,
-    timeout: Integer := -1,
+    timeout: Option[Integer] := None,
 ): Result[Datagram, String]
     let peer := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
     var n := 0

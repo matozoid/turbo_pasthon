@@ -139,12 +139,13 @@ unsafe procedure answer(c: ref Connection, status, page: String)
     let body := "<!doctype html><meta charset=utf-8><title>{page}</title><p>{page}</p>"
     let head := "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n"
     let length := "Content-Length: {byteLength(body)}\r\nConnection: close\r\n\r\n"
-    _ := write(c, text: "{head}{length}{body}", timeout: 1000)
+    _ := write(c, text: "{head}{length}{body}", timeout: Some(1000))
     _ := close(c)
 
 { What the redirect `target` (`/?code=…&state=…`) says: the code if its state is `state`,
-  the server's error, or None if it is something else (`/favicon.ico`). }
-export function redirected(target: String, state: String): Option[Result[String, String]]
+  else an error (the server's, or that the state differs); `None` if it is something else
+  (`/favicon.ico`). }
+export function redirected(target: String, state: String): Result[Option[String], String]
     var query := ""
     if find(target, sub: "?") is Some(at) then
         query := slice(target, at + 1, byteLength(target))
@@ -153,48 +154,48 @@ export function redirected(target: String, state: String): Option[Result[String,
         found[q.key] := q.value
     if "error" in found then
         let description := getOr(found, "error_description", "")
-        return Some(Err(if description <> "" then description else found["error"]))
+        return Err(if description <> "" then description else found["error"])
     if "code" in found then
         if getOr(found, "state", "") <> state then
-            return Some(Err("the answer's state isn't the one sent"))
-        return Some(Ok(found["code"]))
-    return None
+            return Err("the answer's state isn't the one sent")
+        return Ok(Some(found["code"]))
+    return Ok(None)
 
 { Takes the browser's connections and requests, without waiting. Each request is
   answered with a page (`done` when the code came, `failed` when it didn't); the result
-  is the code, the server's error, or None while neither came. }
+  is the code, the server's error, or `None` while neither came. }
 export unsafe function poll(
     lb: ref Loopback,
     state: String,
     done: String := "Signed in. You can close this window.",
     failed: String := "Signing in failed. You can close this window.",
-): Option[Result[String, String]]
+): Result[Option[String], String]
     while true do
-        if accept(lb.listener, timeout: 0) is Ok(c) then
+        if accept(lb.listener, timeout: Some(0)) is Ok(c) then
             add(var lb.connections, c)
             add(var lb.requests, "")
         else
             break
-    var result: Option[Result[String, String]] := None
+    var result: Result[Option[String], String] := Ok(None)
     var keep: List[ref Connection] := []
     var kept: List[String] := []
     for i := 0 to length(lb.connections) - 1 do
         let c := lb.connections[i]
-        let text := "{lb.requests[i]}{getOr(readText(c, timeout: 0), "")}"
+        let text := "{lb.requests[i]}{getOr(readText(c, timeout: Some(0)), "")}"
         if find(text, sub: "\r\n\r\n").isNone() then
             add(var keep, c)
             add(var kept, text)
             continue
         let words := split(split(text, separator: "\r\n")[0], separator: " ")
-        var found: Option[Result[String, String]] := None
+        var found: Result[Option[String], String] := Ok(None)
         if length(words) >= 2 and words[0] = "GET" then
             found := redirected(words[1], state: state)
-        case found of
-            Some(r):
-                answer(c, "200 OK", if r.isOk() then done else failed)
-                if result.isNone() then
-                    result := Some(r)
-            None: answer(c, "404 Not Found", "Not found")
+        if found = Ok(None) then
+            answer(c, "404 Not Found", "Not found")
+        else
+            answer(c, "200 OK", if found.isOk() then done else failed)
+            if result = Ok(None) then
+                result := found
     lb.connections := keep
     lb.requests := kept
     return result
@@ -407,13 +408,13 @@ test "the authorization address and the redirect's answers"
     let query := "response_type=code&client_id=id&redirect_uri=http%3A%2F%2F127.0.0.1%3A8111%2F"
     let rest := "&scope=read_prefs+write_api&state=s&code_challenge=c&code_challenge_method=S256"
     assert url = "https://example.org/oauth2/authorize?{query}{rest}"
-    assert redirected("/?code=abc&state=s", state: "s") = Some(Ok("abc"))
-    assert redirected("/?code=abc&state=x", state: "s").get().isErr()
+    assert redirected("/?code=abc&state=s", state: "s") = Ok(Some("abc"))
+    assert redirected("/?code=abc&state=x", state: "s").isErr()
     assert redirected(
         "/?error=access_denied&error_description=The+user+said+no",
         state: "s",
-    ) = Some(Err("The user said no"))
-    assert redirected("/favicon.ico", state: "s").isNone()
+    ) = Err("The user said no")
+    assert redirected("/favicon.ico", state: "s") = Ok(None)
 
 test "forms and tokens"
     let now := ofEpochSecond(1_000_000)
@@ -467,13 +468,13 @@ test "the browser's redirect over loopback"
     let lb := loopback().get()
     let browser := connect(ipv4(127, 0, 0, 1), lb.port).get()
     _ := write(browser, text: "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n").get()
-    var got: Option[Result[String, String]] := None
+    var got: Result[Option[String], String] := Ok(None)
     let limit := after(5000)
-    while got.isNone() do
+    while got = Ok(None) do
         assert wait([source(lb), limit]) <> [1]
         got := poll(lb, "s")
-        if got.isNone() and length(lb.connections) = 0 then
+        if got = Ok(None) and length(lb.connections) = 0 then
             let again := connect(ipv4(127, 0, 0, 1), lb.port).get()
             _ := write(again, text: "GET /?code=abc&state=s HTTP/1.1\r\nHost: x\r\n\r\n").get()
-    assert got = Some(Ok("abc"))
+    assert got = Ok(Some("abc"))
     close(lb)

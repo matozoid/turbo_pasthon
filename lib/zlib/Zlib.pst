@@ -100,7 +100,7 @@ type
     { Decompresses data given in parts. }
     export Inflater = record
         format: ZlibFormat
-        maxSize: Integer
+        maxSize: Option[Integer]
         { The bytes given so far. }
         produced: Integer
         { Whether the end of the compressed data was reached. }
@@ -859,18 +859,17 @@ function inflateSome(i: ref Inflater, var out: List[Byte], var from: Integer, st
             return status
     return Going
 
-{ A compressor. `level` is 0 (none) to 9 (smallest), or -1 for the default, 6. }
+{ A compressor. `level` is 0 (none) to 9 (smallest). }
 export function deflater(
-    level: Integer := -1,
+    level: Integer := 6,
     format: ZlibFormat := ZlibFormat.Zlib,
 ): ref Deflater
-    requires level >= -1 and level <= 9
+    requires level >= 0 and level <= 9
     requires format <> ZlibFormat.Detect
-    let l := if level = -1 then 6 else level
     var head: List[Integer] := []
     var prev: List[Integer] := []
     var symbols: List[Integer] := []
-    if l > 0 then
+    if level > 0 then
         for k := 0 to WindowSize - 1 do
             add(var head, -1)
             add(var prev, -1)
@@ -878,13 +877,13 @@ export function deflater(
             add(var symbols, 0)
     return new(Deflater(
         finished: false,
-        level: l,
+        level: level,
         format: format,
-        chain: LevelChain[l],
-        good: LevelGood[l],
-        nice: LevelNice[l],
-        lazyBelow: LevelLazy[l],
-        lazy: l >= 4,
+        chain: LevelChain[level],
+        good: LevelGood[level],
+        nice: LevelNice[level],
+        lazyBelow: LevelLazy[level],
+        lazy: level >= 4,
         started: false,
         data: [],
         base: 0,
@@ -1412,14 +1411,19 @@ export function finish(d: ref Deflater, data: List[Byte] := []): List[Byte]
     d.symbols := []
     return output(d)
 
-{ A decompressor. With `maxSize` above 0, decompressing more than that many bytes in
-  all is an error. Data after the end of the compressed data is an error too, except
+{ The error for data that decompresses to more than `most` bytes. }
+function tooLarge(most: Integer): String
+    return "the data decompresses to more than {most} bytes"
+
+{ A decompressor. With `maxSize`, decompressing more than that many bytes in all is an
+  error. Data after the end of the compressed data is an error too, except
   with `Gzip` and `Detect`: there it is read as the next member of a gzip file, as
   `gunzip` reads it. }
 export function inflater(
     format: ZlibFormat := ZlibFormat.Detect,
-    maxSize: Integer := 0,
+    maxSize: Option[Integer] := None,
 ): ref Inflater
+    requires maxSize.getOr(0) >= 0
     let i := new(Inflater(
         format: format,
         maxSize: maxSize,
@@ -1480,7 +1484,7 @@ export function update(i: ref Inflater, data: List[Byte]): Result[List[Byte], St
     let kept := length(out)
     i.floor := 0
     var from := kept
-    let stop := if i.maxSize > 0 then kept + i.maxSize - i.produced else $7FFFFFFFFFFFFFFF
+    let stop := if i.maxSize is Some(most) then kept + most - i.produced else $7FFFFFFFFFFFFFFF
     while true do
         let status := inflateSome(i, var out, from: var from, stop: stop)
         if status = NeedInput then
@@ -1490,7 +1494,7 @@ export function update(i: ref Inflater, data: List[Byte]): Result[List[Byte], St
         if status = Failed then
             return Err(i.failure)
         if status = TooLarge then
-            i.failure := "the data decompresses to more than {i.maxSize} bytes"
+            i.failure := tooLarge(i.maxSize.get())
             return Err(i.failure)
         { The end of a member: what follows is the next one, or the end. }
         let input := i.reader.input
@@ -1509,8 +1513,8 @@ export function update(i: ref Inflater, data: List[Byte]): Result[List[Byte], St
         startMember(i)
         i.floor := length(out)
     inc(var i.produced, length(out) - kept)
-    if i.maxSize > 0 and i.produced > i.maxSize then
-        i.failure := "the data decompresses to more than {i.maxSize} bytes"
+    if i.maxSize is Some(most) and i.produced > most then
+        i.failure := tooLarge(most)
         return Err(i.failure)
     if i.reader.at >= length(i.reader.input) then
         i.reader.input := []
@@ -1538,22 +1542,22 @@ export function ended(i: ref Inflater): Boolean
 export function produced(i: ref Inflater): Integer
     return i.produced
 
-{ `data` compressed. `level` is 0 (none) to 9 (smallest), or -1 for the default, 6. }
+{ `data` compressed. `level` is 0 (none) to 9 (smallest). }
 export function compress(
     data: List[Byte],
-    level: Integer := -1,
+    level: Integer := 6,
     format: ZlibFormat := ZlibFormat.Zlib,
 ): List[Byte]
-    requires level >= -1 and level <= 9
+    requires level >= 0 and level <= 9
     requires format <> ZlibFormat.Detect
     return finish(deflater(level, format), data)
 
-{ `data` decompressed: the error says why it can't be, and with `maxSize` above 0 the
-  result may be at most that many bytes. }
+{ `data` decompressed: the error says why it can't be, and with `maxSize` the result may
+  be at most that many bytes. }
 export function decompress(
     data: List[Byte],
     format: ZlibFormat := ZlibFormat.Detect,
-    maxSize: Integer := 0,
+    maxSize: Option[Integer] := None,
 ): Result[List[Byte], String]
     return finish(inflater(format, maxSize), data)
 
@@ -1561,10 +1565,10 @@ export function decompress(
   data to it, then `finish`. `level` and `format` are those of `deflater`. }
 export function deflating[O: OutStream](
     target: O,
-    level: Integer := -1,
+    level: Integer := 6,
     format: ZlibFormat := ZlibFormat.Zlib,
 ): Deflating[O]
-    requires level >= -1 and level <= 9
+    requires level >= 0 and level <= 9
     requires format <> ZlibFormat.Detect
     return Deflating(deflater: deflater(level, format), target: target)
 
@@ -1587,7 +1591,7 @@ export function finish[O: OutStream](var d: Deflating[O]): Result[Done, String]
 export function inflating[I: InStream](
     source: I,
     format: ZlibFormat := ZlibFormat.Detect,
-    maxSize: Integer := 0,
+    maxSize: Option[Integer] := None,
 ): Inflating[I]
     return Inflating(
         inflater: inflater(format, maxSize),
@@ -1626,7 +1630,7 @@ procedure destroy(var w: GzWriter)
     if not w.closed then
         _ := writeBytes(w.file, finish(w.deflater))
 
-function openReader(path: Path, maxSize: Integer): Result[ref GzReader, String]
+function openReader(path: Path, maxSize: Option[Integer]): Result[ref GzReader, String]
     let file := try open(path)
     let i := inflater(ZlibFormat.Gzip, maxSize)
     i.garbageEnds := true
@@ -1644,7 +1648,7 @@ function openReader(path: Path, maxSize: Integer): Result[ref GzReader, String]
 
 { Opens the gzip file `path` for reading. A file that isn't gzip reads as it is. }
 export function openGzip(path: Path): Result[ref GzReader, String]
-    return openReader(path, maxSize: 0)
+    return openReader(path, maxSize: None)
 
 { Up to `count` decompressed bytes from the file; none at its end. }
 export function read(
@@ -1653,7 +1657,7 @@ export function read(
 ): Result[List[Byte], String]
     requires count > 0 and count <= $7FFFFFFF
     while r.at = length(r.pending) and not r.drained do
-        let n := read(var r.file, into: var r.piece, max: ChunkSize)
+        let n := read(r.file, into: var r.piece, max: ChunkSize)
         if n is Err(e) then
             return Err("{r.path}: {e}")
         if not r.started then
@@ -1673,8 +1677,8 @@ export function read(
     return Ok(out)
 
 { The decompressed contents of the gzip file `path` (a file that isn't gzip as it
-  is). With `maxSize` above 0, more than that many bytes is an error. }
-export function readGzip(path: Path, maxSize: Integer := 0): Result[List[Byte], String]
+  is). With `maxSize`, more than that many bytes is an error. }
+export function readGzip(path: Path, maxSize: Option[Integer] := None): Result[List[Byte], String]
     let r := try openReader(path, maxSize)
     var all: List[Byte] := []
     while true do
@@ -1682,8 +1686,8 @@ export function readGzip(path: Path, maxSize: Integer := 0): Result[List[Byte], 
         if length(piece) = 0 then
             break
         append(var all, piece)
-        if maxSize > 0 and length(all) > maxSize then
-            return Err("{path}: the data decompresses to more than {maxSize} bytes")
+        if maxSize is Some(most) and length(all) > most then
+            return Err("{path}: {tooLarge(most)}")
     return Ok(all)
 
 { Creates (or empties) the gzip file `path` for writing, compressing at `level` (1 to
@@ -1816,9 +1820,9 @@ test "invalid, truncated and trailing data are errors"
 test "decompression stops at the largest size"
     let bomb := compress(sample(10000000), 9)
     assert length(bomb) < 200000
-    let r := decompress(bomb, maxSize: 1000000)
+    let r := decompress(bomb, maxSize: Some(1000000))
     assert r = Err("the data decompresses to more than 1000000 bytes")
-    assert length(decompress(bomb, maxSize: 10000000).get()) = 10000000
+    assert length(decompress(bomb, maxSize: Some(10000000)).get()) = 10000000
 
 test "concatenated gzip members read as one"
     let a := compress(textBytes("one "), format: ZlibFormat.Gzip)
@@ -1856,7 +1860,7 @@ test "a stream that ends early is an error at finish"
     assert update(i, textBytes("x")).isErr()
 
 test "a stream stops at the largest size"
-    let i := inflater(maxSize: 50000)
+    let i := inflater(maxSize: Some(50000))
     let packed := compress(sample(200000))
     assert update(i, packed).isErr()
 
@@ -1866,7 +1870,7 @@ test "gzip files are written and read"
     let data := sample(200000)
     assert writeGzip(path, data, 9) = Ok(0)
     assert readGzip(path) = Ok(data)
-    assert readGzip(path, maxSize: 1000).isErr()
+    assert readGzip(path, maxSize: Some(1000)).isErr()
     let w := createGzip(resolved(dir, "parts.gz")).get()
     _ := write(w, textBytes("part one, ")).get()
     _ := write(w, textBytes("part two")).get()
@@ -1915,8 +1919,8 @@ test "streams compress and decompress in small pieces"
 test "a file goes through a compressing stream and back"
     let dir := tempDir().get()
     let data := sample(200000)
-    var plain := create(resolved(dir, "plain")).get()
-    assert write(var plain, data).isOk() and close(plain).isOk()
+    let plain := create(resolved(dir, "plain")).get()
+    assert write(plain, data).isOk() and close(plain).isOk()
     var source := open(resolved(dir, "plain")).get()
     var d := deflating(create(resolved(dir, "packed.gz")).get(), format: ZlibFormat.Gzip)
     assert copy(var source, var d) = Ok(200000)
@@ -1930,5 +1934,5 @@ test "a decompressing stream fails on data that ends early, or is too large"
     let packed := compress(sample(100000))
     var short := inflating(memoryStream(cut(packed, 0, length(packed) - 5)))
     assert readToEnd(var short) = Err("the compressed data ends early")
-    var bomb := inflating(memoryStream(packed), maxSize: 1000)
+    var bomb := inflating(memoryStream(packed), maxSize: Some(1000))
     assert readToEnd(var bomb) = Err("the data decompresses to more than 1000 bytes")
