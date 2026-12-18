@@ -54,14 +54,17 @@ else
 9. **C is close.** Pasthon calls C libraries, and they can call back. C records have the
    layout that they have in C, and are declared in `external` blocks. A string goes to C
    without a copy, but only where `toCString` says so. The declarations are written by hand;
-   headers aren't imported (§10). 10. **Turbo.** The compiler is fast and simple, after Turbo
-   Pascal: it reads, checks and writes machine code in few passes, and needs no forward
-   declarations. It is written in Turbo Pasthon. 11. **Platforms.** Linux on x86-64 comes
-   first, and other modern systems after it. Relying on libc is fine. 12. **Fast programs.**
-   The speed of a release build is measured against the same program in C, compiled with
-   `gcc -O1`. Release builds are to get optimization passes, on a lowered form of the program
-   between checking and writing machine code; they have none yet (§15.2), and debug builds
-   won't. The passes may make the compiler, building itself, at most a quarter slower.
+   headers aren't imported (§10).
+10. **Turbo.** The compiler is fast and simple, after Turbo Pascal: it reads, checks and
+    writes machine code in few passes, and needs no forward declarations. It is written in
+    Turbo Pasthon.
+11. **Platforms.** Linux on x86-64 comes first, and other modern systems after it. Relying
+    on libc is fine.
+12. **Fast programs.** The speed of a release build is measured against the same program in
+    C, compiled with `gcc -O1`. Release builds are to get optimization passes, on a lowered
+    form of the program between checking and writing machine code; they have none yet
+    (§15.2), and debug builds won't. The passes may make the compiler, building itself, at
+    most a quarter slower.
 
 **Not a goal:** Pasthon libraries that C programs call.
 
