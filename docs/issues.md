@@ -1208,6 +1208,8 @@ Decided with the user, 2026-12-18, one by one:
 - `params` → `parameters` (`Url`, `Sqlite`, `PasthonSource`), `Mvt.GeomType` →
   `GeometryType`, `LibC`'s `micros` → `microseconds`. Kept: `temp` and `config`
   (`tempDirectory`, `configDirectory`), and `addSymlink`: "symlink" is a common name.
+- `Sqlite.exec` → `executeScript`: it runs many statements without parameters, where
+  `execute` runs one with them.
 
 ### #284 After the next release: the compiler's loops that leave items out
 
