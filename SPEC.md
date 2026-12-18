@@ -111,7 +111,7 @@ by the compiler):
   `compile(pattern)`.
 - **Reading a part** is named after the part, without `get`: `year(d)`. What a writer
   holds is a part too: `text(w)` if it is text, `bytes(w)` if it is bytes.
-  A question starts with `is` or `has` (`isSome`, `isLeapYear`). `c[k]` is
+  A question starts with `is` or `has` (`isDirectory`, `isLeapYear`). `c[k]` is
   `elementAt(c, k)` (§4.4).
 - **Changed copies and changes in place** are both named by the change, as a verb: a
   function that returns a changed copy (`normalize(path)`, `trim(s)`) as well as a
@@ -918,7 +918,10 @@ statement with `try save(...)` (§9.2).
 `Some`, `Ok` and `Err` are wrappers (§4.4): a `case` arm or an `is` names what they hold,
 `Some(v): use(v)`, `Err(e): writeln(e)`; they are built from it, `Some(3)`, `Err("no")`.
 
-Helper functions in `System`: `isSome`, `isNone`, `isOk`, `isErr`, `value` (panics on `None`/`Err`), `getOr(default)`.
+`is` asks which one a value holds: `o is None`, `r is Ok(_)` (§9.1). `value(o)` gives what
+a `Some` or an `Ok` holds and panics on `None` and `Err` (`P0005`), and `getOr(o, default)`
+gives `default` then. `isSome`, `isNone`, `isOk` and `isErr` in `System` are the older form
+of `is`, and get warning `W0808`.
 
 ### 4.9 References
 
@@ -1817,6 +1820,11 @@ function largest[T: Ordered](xs: List[T]): Option[T]
     the operands after it and by the `then` branch, not by an `else` or `else if`. Under
     `or` or `not`, in a `while` or anywhere else that is `E0809`; the forms that name
     nothing are Boolean expressions that can stand anywhere.
+  - `is` is the one way to ask which variant a value holds. `isSome(o)`, `isNone(o)`,
+    `isOk(r)` and `isErr(r)`, and `=` or `<>` with a variant without fields (`o = None`),
+    get warning `W0808` from `pst check`, with a fix that writes `is`: `not isNone(o)`
+    becomes `o is Some(_)`. Of a union with more variants, the opposite is `not (x is
+    Empty)`.
   - Binding several values (`Pair(a, b)`) or nested patterns (`Some(Circle(c))`) are
     not in the language, as in `case`.
 - `=` is structural for records, unions, lists, maps, sets, and strings, and identity for `ref`.
@@ -1883,7 +1891,7 @@ let label := case item.status of
     Discontinued: "gone"
     Backorder:    "wait"
 
-return if isOk(r) then "ok" else "failed"
+return if r is Ok(_) then "ok" else "failed"
 ```
 
 Rules:
@@ -2408,7 +2416,7 @@ A debug build also ends with status 70 if heap blocks leaked (§11).
 
 ```pascal
 test "largest of empty list is None"
-    assert largest[Integer]([]).isNone()
+    assert largest[Integer]([]) is None
 ```
 - `test` blocks are top-level, in any file. They are checked with the file, but compiled only
   by `pst test`.
@@ -3370,6 +3378,7 @@ the language server, not by `pst build`, `pst run` or `pst test`.
 | `W0805` | `uses` of a unit whose `external` blocks name no library for the target being checked, in a unit that isn't such a unit itself (§10.1) |
 | `W0806` | loop that only fills a list made empty just before it: a `for` expression (§9.4), with a fix |
 | `W0807` | `continue` in the `if` of a `for` expression, where having no `else` leaves the item out (§9.4), with a fix |
+| `W0808` | `isSome`, `isNone`, `isOk` or `isErr`, or `=` or `<>` with a variant without fields (`o = None`): `is` asks which variant a value holds (§9.1), with a fix |
 
 ---
 
@@ -3437,7 +3446,7 @@ function restockAll(var items: List[Item], amount: Integer): Result[Integer, Str
 
 test "restock refuses over capacity"
     var it := Item(name: "bolt", qty: 999, status: Status.Active)
-    assert restock(var it, amount: 5).isErr()
+    assert restock(var it, amount: 5) is Err(_)
     assert it.qty = 999
 
 var items := [

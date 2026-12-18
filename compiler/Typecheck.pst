@@ -342,6 +342,9 @@ type
         tried: Set[Integer]
         { By the id of a `var`: the last place in the source that changes it. }
         changed: Map[Integer, Integer]
+        { By expression id: the questions which variant a value holds that aren't asked
+          with `is`. }
+        tests: Map[Integer, VariantTest] := [:]
         inDefer: Boolean
         { While checking the target of `c[k] := v`: `v`, for a `setElementAt` operator routine. }
         setting: Option[Expr]
@@ -359,6 +362,18 @@ type
         hookRecord: Integer := -1
         { The depth of the trait check in progress, for provider(). }
         depth: Integer
+
+    { A question which variant `subject` holds, asked otherwise than with `is` (W0808). }
+    VariantTest = record
+        { What the form with `is` replaces: with the `not` before it. }
+        span: Span
+        subject: Expr
+        { What follows `is`; and what does for the opposite, "" if there is no one variant. }
+        holds: String
+        other: String
+        negated: Boolean := false
+        { Whether it stands where `is` needs parentheses. }
+        operand: Boolean := false
 
     { How a statement that could be an expression would begin: `text`, at offset `start`
       and column `col`. }
@@ -816,7 +831,7 @@ export function hooks(env: ref Env): Map[Integer, ref Symbol]
 
 procedure hookOf(env: ref Env, u: ref Unit, r: Routine)
     let found := defSym(env, u.path, r.sig.name.span)
-    if found.isNone() then
+    if found is None then
         return
     let sym := found.value()
     let g := sig(env, sym)
@@ -893,7 +908,7 @@ export function operatorOf(env: ref Env, sym: ref Symbol): String
 
 procedure opOf(env: ref Env, u: ref Unit, r: Routine)
     let found := defSym(env, u.path, r.sig.name.span)
-    if found.isNone() then
+    if found is None then
         return
     let sym := found.value()
     if isOpName(sym.name) then
@@ -1230,7 +1245,7 @@ procedure checkElement(env: ref Env, file: String, span: Span, t: Type)
     if isParam(t) or hasError(t) then
         return
     let r := ordinalRange(env, t)
-    if r.isNone() or r.value().hi - 255 > r.value().lo then
+    if r is None or r.value().hi - 255 > r.value().lo then
         envError(
             env,
             span,
@@ -1301,7 +1316,7 @@ function typeName(env: ref Env, t: TypeName, file: String, thisOk, value: Boolea
             return thisT()
         return errorT()  { outside a trait: E0111 from stage 1 }
     let found := lookup(env.index, file, lastSpan(t))
-    if found.isNone() or length(found.value().targets) <> 1 then
+    if found is None or length(found.value().targets) <> 1 then
         return errorT()  { unknown or ambiguous: already reported }
     let sym := found.value().targets[0]
     let name := join(t.parts, separator: ".")
@@ -1375,7 +1390,7 @@ function typeArg(env: ref Env, a: TypeOrExpr, file: String, thisOk: Boolean): Ty
             if t is TypeName(n) then
                 if length(n.parts) = 1 and length(n.args) = 0 and n.parts[0] <> "This" then
                     let found := lookup(env.index, file, firstSpan(n))
-                    if found.isSome() and length(found.value().targets) = 1 then
+                    if found is Some(_) and length(found.value().targets) = 1 then
                         let sym := found.value().targets[0]
                         if sym.kind = Kind.ConstSym then
                             case symConstInt(sym) of
@@ -1496,13 +1511,13 @@ procedure addFields(
     for f in fs do
         let fsym := defSym(env, file, f.name.span)
         var exported := false
-        if fsym.isSome() then
+        if fsym is Some(_) then
             exported := fsym.value().exported
         add(var d.fields, FieldInfo(
             sym: fsym,
             name: f.name.name,
             ty: typeOfFull(env, f.declType, file, inTrait, true),
-            hasDefault: f.default.isSome(),
+            hasDefault: f.default is Some(_),
             default: f.default,
             exported: exported,
         ))
@@ -1599,7 +1614,7 @@ function embedded(env: ref Env, sym: ref Symbol, cd: ConstDecl, t: Type): Type
             case readAllBytes(f) of
                 Ok(bytes):
                     _ := close(f)
-                    if isText and ofUtf8(bytes).isErr() then
+                    if isText and ofUtf8(bytes) is Err(_) then
                         envError(
                             env,
                             at,
@@ -1701,7 +1716,7 @@ export function sig(env: ref Env, sym: ref Symbol): Sig
                 name: ident.name,
                 ty: t,
                 isVar: p.isVar,
-                hasDefault: p.default.isSome(),
+                hasDefault: p.default is Some(_),
                 group: gi,
                 varargs: false,
                 sym: psym,
@@ -1709,7 +1724,7 @@ export function sig(env: ref Env, sym: ref Symbol): Sig
                 isConst: p.isConst,
             ))
     var result := voidT()
-    if g.result.isSome() then
+    if g.result is Some(_) then
         result := optTypeOf(env, g.result, file, inTrait)
     else if g.isFunction then
         result := errorT()  { the result type is missing (E0040) }
@@ -1788,7 +1803,7 @@ function text(tc: ref TC, span: Span): String
 
 { Unit-level lookup, as in a declaration of this unit. }
 function visible(tc: ref TC, name: String): List[ref Symbol]
-    if tc.resolver.isNone() then
+    if tc.resolver is None then
         tc.resolver := Some(newResolver(tc.c, tc.home))
     return unitLookup(tc.resolver.value(), name)
 
@@ -1848,7 +1863,7 @@ const
 
 { Whether the last trait check failed because two routines fit equally (`chosen`). }
 function ambiguity(tc: ref TC): Boolean
-    return find(tc.why, part: AmbiguousMark).isSome()
+    return find(tc.why, part: AmbiguousMark) is Some(_)
 
 procedure setType(tc: ref TC, sym: Option[ref Symbol], t: Type)
     if sym is Some(s) then
@@ -1884,6 +1899,8 @@ procedure run(tc: ref TC)
             Stmt(s):
                 add(var rest, s)
     body(tc, rest)
+    for _, t in tc.tests do
+        variantTest(tc, t)
     if length(hooks(tc.env)) > 0 then
         walkFile(tc, tc.home.parsed.file)
     _ := userOps(tc.env)
@@ -1948,7 +1965,7 @@ procedure declDirectives(tc: ref TC, d: Decl)
             for cd in cs.decls do
                 checkDirectives(tc, cd.directives, target: "constant")
                 for dir in cd.directives do
-                    if cd.declType.isNone() and directiveIs(tc.c, tc.file, dir, name: "embed") then
+                    if cd.declType is None and directiveIs(tc.c, tc.file, dir, name: "embed") then
                         fail(
                             tc,
                             dir.name.span,
@@ -1965,7 +1982,7 @@ procedure declDirectives(tc: ref TC, d: Decl)
                         typeDirectives(tc, ts)
                     ExternDecl(x):
                         sigDirectives(tc, x.sig)
-                        if x.symbol.isSome() and symbolDirective(tc.env, tc.file, x.sig) is Some(twice) then
+                        if x.symbol is Some(_) and symbolDirective(tc.env, tc.file, x.sig) is Some(twice) then
                             fail(
                                 tc,
                                 twice.span,
@@ -2345,7 +2362,7 @@ function fixedWhole(op: String, l, r: Fixed, name: String): Fixed
 
 { The type that the conversion `c` in `file` gives, if it is one. }
 function conversionTarget(env: ref Env, c: Call, file: String): Option[Type]
-    if length(c.args) <> 1 or c.args[0].name.isSome() or c.args[0].isVar then
+    if length(c.args) <> 1 or c.args[0].name is Some(_) or c.args[0].isVar then
         return None
     var span := exprSpan(c.callee)
     if c.callee is FieldAccess(f) then
@@ -2366,7 +2383,7 @@ function conversionTarget(env: ref Env, c: Call, file: String): Option[Type]
   counterpart in the type. }
 function fixedConversion(env: ref Env, c: Call, file: String, home: Integer): Fixed
     let target := conversionTarget(env, c, file)
-    if target.isNone() then
+    if target is None then
         return notFixed()
     let t := target.value()
     let x := c.args[0].value
@@ -2487,7 +2504,7 @@ function fixedSym(env: ref Env, span: Span, file: String, home: Integer): Fixed
                     if members[i] = s.name then
                         return Fixed(kind: "member", i: i, enumSym: Some(o))
         if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
-            if cd.declType.isNone() then
+            if cd.declType is None then
                 return fixedOf(env, cd.value, s.file, home: home)
     return notFixed()
 
@@ -2651,7 +2668,7 @@ function fixedValue(tc: ref TC, e: Expr, file: String): Boolean
             return true
         Name(x): return fixedName(tc, x.span, file)
         FieldAccess(x):
-            if enumField(tc.env, file, x.name.span).isSome() then
+            if enumField(tc.env, file, x.name.span) is Some(_) then
                 return fixedValue(tc, x.target, file)
             return fixedName(tc, x.name.span, file)
         else: return false
@@ -2724,7 +2741,7 @@ procedure checkDirectives(tc: ref TC, list: List[Directive], target: String)
                     for n in p.names do
                         add(var names, n.name)
                         add(var types, t)
-                        add(var optional, isSome(p.default))
+                        add(var optional, p.default is Some(_))
                 for t in d.targets do
                     add(var allowed, t.name)
             else:
@@ -2791,7 +2808,7 @@ procedure deprecations(env: ref Env)
         if r.isDef or length(r.targets) <> 1 then
             continue
         let s := r.targets[0]
-        if s.deprecated.isNone() or s.file = r.file then
+        if s.deprecated is None or s.file = r.file then
             continue
         let message := s.deprecated.value()
         let key := "{r.file}:{r.span.start}"
@@ -2816,7 +2833,7 @@ procedure body(tc: ref TC, ss: List[Stmt])
 
 procedure checkTypeDecl(tc: ref TC, d: TypeDecl)
     let found := symAt(tc, d.name.span)
-    if found.isNone() then
+    if found is None then
         return
     let sym := found.value()
     for p in d.params do
@@ -3022,7 +3039,7 @@ procedure constPointers(tc: ref TC, s: ref Symbol, g: Signature)
 procedure routine(tc: ref TC, r: Routine)
     noConst(tc, r.sig)
     let found := symAt(tc, r.sig.name.span)
-    if found.isNone() then
+    if found is None then
         return
     let sym := found.value()
     tc.tparams := sig(tc.env, sym).tparams
@@ -3372,7 +3389,7 @@ procedure walkChildren(tc: ref TC, e: Expr)
                     FormatPart(f):
                         walkExpr(tc, f.value, none)
                         walkExpr(tc, f.width, none)
-                        if f.decimals.isSome() then
+                        if f.decimals is Some(_) then
                             walkExpr(tc, f.decimals.value(), none)
         ListLit(x):
             for i in x.items do
@@ -3698,7 +3715,7 @@ procedure leftOut(tc: ref TC, s: Stmt)
                     var fixes: List[Fix] := []
                     if elseAfter(tc, i.span.end) then
                         pass  { it would then belong to this `if` }
-                    else if k = last and i.elseBody.isSome() then
+                    else if k = last and i.elseBody is Some(_) then
                         fixes := withoutElse(tc, stmtSpan(items[k - 1]).end, c)
                     else if k = 0 and last > 0 then
                         fixes := turnedRound(tc, i, c)
@@ -3737,7 +3754,7 @@ function turnedRound(tc: ref TC, i: If, c: Continue): List[Fix]
         rest := stmtSpan(e.stmts[0]).start
     let between := sub(tc.src, c.span.end, end: rest)
     let word := trim(between)
-    if not startsWith(word, prefix: "else") or find(word, part: "\{").isSome() then
+    if not startsWith(word, prefix: "else") or find(word, part: "\{") is Some(_) then
         return []
     if trim(sub(tc.src, exprSpan(cond).end, end: c.span.start)) <> "then" then
         return []
@@ -4005,7 +4022,7 @@ export function maker(tc: ref TC, t: Type, routine: String): Option[Found]
             continue
         var sf: Subst := [:]
         if unify(fs.params[0].ty, t, var sf, setOf(fs.tparams)) then
-            if iteratorItem(tc, subst(fs.result, sf)).isSome() then
+            if iteratorItem(tc, subst(fs.result, sf)) is Some(_) then
                 add(var found, Found(f: f, sf: sf))
     return chosen(tc, found, routine, t)
 
@@ -4070,7 +4087,7 @@ function onlyTarget(tc: ref TC, assigns: List[Assign]): Option[ref Symbol]
         if not (a.target is Name(_)) then
             return None
         let sym := targetAt(tc, exprSpan(a.target))
-        if sym.isNone() or (found.isSome() and found <> sym) then
+        if sym is None or (found is Some(_) and found <> sym) then
             return None
         found := sym
     if found is Some(x) then
@@ -4154,7 +4171,7 @@ function withoutEffect(tc: ref TC, e: Expr): Boolean
         ListLit(x): return length(x.items) = 0
         MapLit(x): return length(x.entries) = 0
         Unary(x): return x.op = "-" and withoutEffect(tc, x.operand)
-        FieldAccess(x): return staticOwner(tc, x.target).isSome()
+        FieldAccess(x): return staticOwner(tc, x.target) is Some(_)
         Name(x): return x.name = "None"
         Call(x):  { a record without a destroy hook, all its fields given }
             let made := getOr(tc.types, x.id, default: noType())
@@ -4201,7 +4218,7 @@ function severalLines(span: Span): Boolean
 
 { W0801 for an `if` whose branches all only assign the same variable. }
 procedure ifForm(tc: ref TC, s: If, before: Option[VarDecl])
-    if s.elseBody.isNone() or length(s.branches) > 2 then
+    if s.elseBody is None or length(s.branches) > 2 then
         return
     var assigns: List[Assign] := []
     for b in s.branches do
@@ -4212,7 +4229,7 @@ procedure ifForm(tc: ref TC, s: If, before: Option[VarDecl])
     if length(assigns) <> length(s.branches) + 1 then
         return
     let target := onlyTarget(tc, assigns)
-    if target.isNone() or commentIn(tc, s.span.start, end: lineEnd(tc, s.span.end)) then
+    if target is None or commentIn(tc, s.span.start, end: lineEnd(tc, s.span.end)) then
         return
     var conds: List[Expr] := []
     var values: List[Expr] := []
@@ -4253,7 +4270,7 @@ procedure caseForm(tc: ref TC, s: Case, before: Option[VarDecl])
     if length(assigns) = 0 or length(assigns) <> length(s.arms) then
         return
     let target := onlyTarget(tc, assigns)
-    if target.isNone() or severalLines(exprSpan(s.subject)) then
+    if target is None or severalLines(exprSpan(s.subject)) then
         return
     var values: List[Expr] := []
     for a in assigns do
@@ -4292,7 +4309,7 @@ procedure caseForm(tc: ref TC, s: Case, before: Option[VarDecl])
   it, makes empty. }
 procedure loopForm(tc: ref TC, s: Stmt, before: VarDecl)
     let own := symAt(tc, before.name.span)
-    if own.isNone() or not (before.value is ListLit(_)) or not withoutEffect(tc, before.value) then
+    if own is None or not (before.value is ListLit(_)) or not withoutEffect(tc, before.value) then
         return
     let x := own.value()
     if not isBuiltin(getOr(tc.env.symTypes, x.id, default: errorT()), "List") then
@@ -4312,7 +4329,7 @@ procedure loopForm(tc: ref TC, s: Stmt, before: VarDecl)
                 last := exprSpan(f.stop)
                 body := f.body.stmts
             ForIn(f):
-                if f.tries.isSome() and (clauses > 0 or length(f.body.stmts) <> 1 or f.body.stmts[0] is ForIn(_)) then
+                if f.tries is Some(_) and (clauses > 0 or length(f.body.stmts) <> 1 or f.body.stmts[0] is ForIn(_)) then
                     return
                 last := exprSpan(f.iterable)
                 body := f.body.stmts
@@ -4327,7 +4344,7 @@ procedure loopForm(tc: ref TC, s: Stmt, before: VarDecl)
     if s is If(c) then
         if length(c.branches) > 1 or clauses > 1 then
             return
-        skips := c.elseBody.isNone()
+        skips := c.elseBody is None
         let cond := exprSpan(c.branches[0].cond)
         if severalLines(cond) or length(c.branches[0].body.stmts) <> 1 then
             return
@@ -4402,11 +4419,11 @@ function caseStmt(tc: ref TC, s: Case): Boolean
   fix drops the line and renames `y` to `x`. Not in a block, where the copy is made again
   each time. }
 procedure paramCopy(tc: ref TC, r: Routine, v: VarDecl)
-    if not v.mutable or v.declType.isSome() or not (v.value is Name(_)) then
+    if not v.mutable or v.declType is Some(_) or not (v.value is Name(_)) then
         return
     let src := refAt(tc, exprSpan(v.value))
     let own := symAt(tc, v.name.span)
-    if src.isNone() or own.isNone() or length(src.value().targets) <> 1 then
+    if src is None or own is None or length(src.value().targets) <> 1 then
         return
     let x := src.value().targets[0]
     let y := own.value()
@@ -4499,7 +4516,7 @@ procedure noneArm(tc: ref TC, x: CaseExpr)
         if length(arm.labels) = 1 and length(other.labels) = 1 and isNoneName(arm.value) then
             if arm.labels[0] is ValueLabel(v) then
                 let given := someArg(other.value)
-                if isNoneName(v.value) and given.isSome() then
+                if isNoneName(v.value) and given is Some(_) then
                     let head := "if {text(tc, exprSpan(x.subject))} is {text(tc, labelSpanOf(other.labels[0]))} then"
                     let rewritten := "{head} {text(tc, exprSpan(given.value()))}"
                     warn(
@@ -4646,7 +4663,7 @@ procedure caseLabels(tc: ref TC, var info: CaseInfo, labels: List[Label])
         case label of
             VariantLabel(v):
                 variantLabel(tc, var info, v)
-                if length(labels) > 1 and symAt(tc, v.binding.span).isSome() then
+                if length(labels) > 1 and symAt(tc, v.binding.span) is Some(_) then
                     fail(
                         tc,
                         v.binding.span,
@@ -4663,7 +4680,7 @@ procedure caseLabels(tc: ref TC, var info: CaseInfo, labels: List[Label])
                 if info.kind = "enum" then
                     let lo := namedLabel(tc, var info, r.low, false)
                     let hi := namedLabel(tc, var info, r.high, false)
-                    if lo.isSome() and hi.isSome() then
+                    if lo is Some(_) and hi is Some(_) then
                         let a := memberIndex(info, lo.value())
                         let b := memberIndex(info, hi.value())
                         if a > b then
@@ -4783,7 +4800,7 @@ function bareVariant(tc: ref TC, info: CaseInfo, name: String, span: Span): Opti
     for v in info.variants do
         if variantName(v) = name then
             var sym := namedSym(v)
-            if sym.isNone() then
+            if sym is None then
                 sym := sys(tc.env, name)
             if sym is Some(s) and not containsSym(found, s) then
                 add(var found, s)
@@ -4814,7 +4831,7 @@ function bareVariant(tc: ref TC, info: CaseInfo, name: String, span: Span): Opti
             )
             return None
         for s in seen do
-            if variantOf(tc, info, s).isSome() then
+            if variantOf(tc, info, s) is Some(_) then
                 add(var found, s)
         if length(found) = 0 then
             notVariant(tc, info, name, span)
@@ -4863,7 +4880,7 @@ function namedLabel(tc: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean): 
     case e of
         FieldAccess(f):  { `Color.Red`, `System.None` }
             let r := refAt(tc, f.name.span)
-            if r.isNone() or length(r.value().targets) <> 1 then
+            if r is None or length(r.value().targets) <> 1 then
                 return None
             sym := Some(r.value().targets[0])
             name := text(tc, f.span)
@@ -4887,17 +4904,17 @@ function namedLabel(tc: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean): 
             return None
         if name <> member then
             qualifiedMember(tc, span, name, member)
-        if sym.isNone() then
+        if sym is None then
             add(tc.env.index, tc.file, span, [owner.members[member]])
         if doCover then
             cover(tc, var info, span, member, member)
         return Some(member)
-    if sym.isNone() then
+    if sym is None then
         sym := bareVariant(tc, info, name, span)
-        if sym.isNone() then
+        if sym is None then
             return None
     let place := variantOf(tc, info, sym.value())
-    if place.isNone() then
+    if place is None then
         notVariant(tc, info, name, span)
     if place is Some(i) then
         let v := info.variants[i]
@@ -4926,7 +4943,7 @@ procedure qualifiedMember(tc: ref TC, span: Span, name, member: String)
 { A constant label over a non-enum, non-union type. Returns its value, if known. }
 function constLabel(tc: ref TC, info: CaseInfo, e: Expr): LVal
     if e is Name(n) then
-        if refAt(tc, n.span).isNone() then
+        if refAt(tc, n.span) is None then
             let found := visible(tc, n.name)
             if length(found) = 0 then
                 fail(tc, n.span, "E0100", "unknown name '{n.name}'")
@@ -4965,7 +4982,7 @@ function constLabel(tc: ref TC, info: CaseInfo, e: Expr): LVal
         Name(_):
             return noVal()
         FieldAccess(x):
-            if enumField(tc.env, tc.file, x.name.span).isSome() then  { `Status.Error.code` }
+            if enumField(tc.env, tc.file, x.name.span) is Some(_) then  { `Status.Error.code` }
                 let v := fixedOf(tc.env, e, tc.file)
                 case v.kind of
                     "int", "char": return LVal(kind: 1, i: v.i, s: "")
@@ -5170,14 +5187,14 @@ function interp(tc: ref TC, x: InterpString): Type
                 let t := printable(tc, f.value)
                 _ := check(tc, f.width, integerT())
                 if f.zeros then
-                    if not hasError(t) and (not isInteger(t) or f.decimals.isSome()) then
+                    if not hasError(t) and (not isInteger(t) or f.decimals is Some(_)) then
                         fail(
                             tc,
                             exprSpan(f.width),
                             "E0423",
-                            "only an integer is padded with zeros, not {show(t)}{if f.decimals.isSome() then " with decimals" else ""}",
+                            "only an integer is padded with zeros, not {show(t)}{if f.decimals is Some(_) then " with decimals" else ""}",
                         )
-                if f.decimals.isSome() then
+                if f.decimals is Some(_) then
                     _ := check(tc, f.decimals.value(), integerT())
                     if not hasError(t) and not isReal(t) then
                         fail(
@@ -5192,7 +5209,7 @@ function interp(tc: ref TC, x: InterpString): Type
 function printable(tc: ref TC, e: Expr): Type
     let t := value(tc, e, noType())
     let printable := sys(tc.env, "Printable")
-    if printable.isSome() then
+    if printable is Some(_) then
         var s: Subst := [:]
         if not satisfies(tc, t, TraitT(sym: printable.value(), args: []), var s, [], 0) then
             var why := "declare 'function toString(x: {show(t)}): String'"
@@ -5359,7 +5376,7 @@ function tparamNames(ts: List[ref Symbol]): String
   or for the name after the dot in `x.f()`, which the resolver can't know. }
 procedure narrowTo(tc: ref TC, span: Span, sym: Option[ref Symbol])
     if sym is Some(s) then
-        if lookup(tc.env.index, tc.file, span).isSome() then
+        if lookup(tc.env.index, tc.file, span) is Some(_) then
             narrow(tc.env.index, tc.file, span, [s])
         else
             add(tc.env.index, tc.file, span, [s])
@@ -5436,13 +5453,13 @@ function staticOwner(tc: ref TC, e: Expr): Option[ref Symbol]
         Name(_):
             pass
         FieldAccess(f):
-            if staticOwner(tc, f.target).isNone() then
+            if staticOwner(tc, f.target) is None then
                 return None
             span := f.name.span
         else:
             return None
     let r := refAt(tc, span)
-    if r.isNone() or length(r.value().targets) <> 1 then
+    if r is None or length(r.value().targets) <> 1 then
         return None
     let sym := r.value().targets[0]
     if sym.kind = Kind.UnitSym then
@@ -5478,7 +5495,7 @@ function dotTarget(tc: ref TC, e: Expr, name: String): Type
     return asValue(tc, t, e)
 
 function fieldAccess(tc: ref TC, x: FieldAccess, expected: Type): Type
-    if staticOwner(tc, x.target).isSome() then
+    if staticOwner(tc, x.target) is Some(_) then
         case refAt(tc, x.name.span) of
             Some(r):
                 if length(r.targets) = 0 then
@@ -5593,6 +5610,11 @@ function unary(tc: ref TC, u: Unary, e: Expr, expected: Type): Type
         return tryExpr(tc, u, expected)
     if u.op = "not" then
         let t := value(tc, u.operand, expected)
+        let inner := exprId(unparen(u.operand))
+        if inner in tc.tests then
+            tc.tests[inner].span := u.span
+            tc.tests[inner].negated := not tc.tests[inner].negated
+            tc.tests[inner].operand := false
         if hasError(t) or t = booleanT() or isInteger(t) then
             return t
         fail(tc, u.span, "E0305", "'not' needs a Boolean or an integer, not {show(t)}")
@@ -5764,7 +5786,7 @@ procedure tryReturns(tc: ref TC, span: Span, t: Type)
     else if not hasError(tc.result) then
         let r := tc.result
         let rs := namedSym(r)
-        if rs.isNone() or not (rs.value() = namedSym(t).value()) then
+        if rs is None or not (rs.value() = namedSym(t).value()) then
             fail(
                 tc,
                 span,
@@ -5813,6 +5835,8 @@ function binary(tc: ref TC, b: Binary, expected: Type): Type
     let ts := operands(tc, b, hint)
     let lt := ts[0]
     let rt := ts[1]
+    testOperand(tc, b.left)
+    testOperand(tc, b.right)
     if op in ["+", "-", "*", "/"] then
         let name := arithName(op)
         let ops := opRoutines(tc, [lt, rt], name)
@@ -5834,6 +5858,9 @@ function binary(tc: ref TC, b: Binary, expected: Type): Type
         fail(tc, b.opSpan, "E0305", "can't compare {show(lt)} with {show(rt)}")
         return booleanT()
     var t := lt
+    if op = "=" or op = "<>" then
+        testEqual(tc, b, subject: b.left, e: b.right)
+        testEqual(tc, b, subject: b.right, e: b.left)
     if containsType(variants(tc.env, rt), lt) then
         t := rt
     var wanted := "Ordered"
@@ -5985,6 +6012,7 @@ function inOp(tc: ref TC, b: Binary): Type
         )
     if builtin then
         _ := check(tc, b.left, argsOf(rt)[0])
+        testOperand(tc, b.left)
     else
         _ := value(tc, b.left, noType())
         if not hasError(rt) then
@@ -5998,7 +6026,7 @@ function inOp(tc: ref TC, b: Binary): Type
   type of its branches. A branch that is itself an `Option` needs an `else` (E0810). }
 function optionOfBranches(tc: ref TC, x: IfExpr, values: List[Expr], expected: Type): Type
     let opt := sys(tc.env, "Option")
-    if opt.isNone() then
+    if opt is None then
         return errorT()
     var inner := noType()
     if expected is NamedT(n) then
@@ -6077,7 +6105,7 @@ function instSpan(tc: ref TC, target: Expr): Option[Span]
         Name(n):
             return Some(n.span)
         FieldAccess(f):
-            if staticOwner(tc, f.target).isSome() then
+            if staticOwner(tc, f.target) is Some(_) then
                 return Some(f.name.span)
             return None
         else:
@@ -6086,10 +6114,10 @@ function instSpan(tc: ref TC, target: Expr): Option[Span]
 { The type arguments of `f[T]` / `Stack[T]`, if `ix` is an instantiation. }
 function typeArgs(tc: ref TC, ix: Index): Option[List[Type]]
     let span := instSpan(tc, ix.target)
-    if span.isNone() then
+    if span is None then
         return None
     let r := refAt(tc, span.value())
-    if r.isNone() or length(r.value().targets) = 0 then
+    if r is None or length(r.value().targets) = 0 then
         return None
     let s := r.value().targets[0]
     if not (isRoutine(s.kind) or s.kind = Kind.TypeSym) then
@@ -6147,14 +6175,14 @@ function index(tc: ref TC, ix: Index, expected: Type): Type
     var name := "elementAt"
     var ops: List[ref Symbol] := []
     var wanted := "function 'elementAt'"
-    if setting.isSome() then
+    if setting is Some(_) then
         wanted := "procedure 'setElementAt'"
         name := "setElementAt"
         ops := opRoutines(tc, [b], name)
         if length(ops) = 0 then  { reading through `elementAt` instead, which can't be assigned }
             setting := None
             name := "elementAt"
-    if setting.isNone() then
+    if setting is None then
         ops := opRoutines(tc, [b], name)
     if length(ops) > 0 then
         var keys: List[Expr] := []
@@ -6166,7 +6194,7 @@ function index(tc: ref TC, ix: Index, expected: Type): Type
                     fail(tc, itemSpan(x), "E0311", "'{name}' takes values, not types")
                     return errorT()
         let site := OpCall(span: ix.span, id: ix.id, opSpan: ix.span, name: name, syms: ops)
-        if setting.isNone() then
+        if setting is None then
             return opCall(tc, site, [given(tc, ix.target, t, isVar: false)], keys, expected)
         add(var keys, setting.value())
         _ := opCall(tc, site, [given(tc, ix.target, t, isVar: true)], keys, noType())
@@ -6267,7 +6295,7 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
     var explicit: Option[List[Type]] := None
     if callee is Index(ix) then
         explicit := typeArgs(tc, ix)
-        if explicit.isSome() then
+        if explicit is Some(_) then
             callee := ix.target
     var name := ""
     var span := exprSpan(callee)
@@ -6277,12 +6305,13 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
         FieldAccess(f):
             name := f.name.name
             span := f.name.span
-            if staticOwner(tc, f.target).isNone() then
+            if staticOwner(tc, f.target) is None then
                 let rt := dotTarget(tc, f.target, name: name)
+                testOperand(tc, f.target)
                 if hasError(rt) then
                     _ := prepare(tc, e.args)
                     return errorT()
-                if findField(tc, rt, name).isSome() then
+                if findField(tc, rt, name) is Some(_) then
                     { The field's type is the callee's: the code generator retains the
                       function value it reads by it, as it releases it after the call. }
                     let ft := field(tc, rt, f.name)
@@ -6314,7 +6343,7 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
         else:
             return callValue(tc, e, value(tc, callee, noType()), text(tc, exprSpan(callee)))
     let r := refAt(tc, span)
-    if r.isNone() or length(r.value().targets) = 0 then
+    if r is None or length(r.value().targets) = 0 then
         _ := prepare(tc, e.args)
         return errorT()
     let syms := r.value().targets
@@ -6336,9 +6365,9 @@ function callExpr(tc: ref TC, e: Call, expected: Type): Type
 
 { `cast[T](x)`: reinterprets a pointer or integer as another (SPEC §10.4). }
 function cast(tc: ref TC, e: Call, explicit: Option[List[Type]]): Type
-    var ok := explicit.isSome() and length(e.args) = 1
+    var ok := explicit is Some(_) and length(e.args) = 1
     if ok then
-        ok := length(explicit.value()) = 1 and e.args[0].name.isNone() and not e.args[0].isVar
+        ok := length(explicit.value()) = 1 and e.args[0].name is None and not e.args[0].isVar
     if not ok then
         _ := prepare(tc, e.args)
         fail(tc, e.span, "E0512", "write 'cast[T](x)': one type argument and one value")
@@ -6554,7 +6583,7 @@ function construct(
 
 function convert(tc: ref TC, e: Call, target: Type): Type
     let args := e.args
-    if length(args) <> 1 or args[0].name.isSome() or args[0].isVar then
+    if length(args) <> 1 or args[0].name is Some(_) or args[0].isVar then
         _ := prepare(tc, args)
         fail(
             tc,
@@ -6654,7 +6683,7 @@ function flex(tc: ref TC, v: Expr): Type
         Name(n):
             span := Some(n.span)
         FieldAccess(f):
-            if staticOwner(tc, f.target).isSome() then
+            if staticOwner(tc, f.target) is Some(_) then
                 span := Some(f.name.span)
         else:
             pass
@@ -6964,7 +6993,9 @@ function call(tc: ref TC, req: CallReq): Type
                 return errorT()
     finish(tc, req.e, req.name, m, req.refSpan)
     tc.calls[req.e.id] := m
-    if m.sig.sym.isSome() and length(m.sig.tparams) > 0 then
+    if m.sig.sym is Some(tested) and tested.unitName = "System" then
+        testCall(tc, req.e, m, name: tested.name)
+    if m.sig.sym is Some(_) and length(m.sig.tparams) > 0 then
         let targs := for tp in m.sig.tparams do subst(param(tp), m.s)
         add(var tc.env.calls, Instance(
             sym: m.sig.sym.value(),
@@ -6993,7 +7024,7 @@ function withIter(tc: ref TC, cands: List[Cand], r: MatchReq): List[Fix]
                     let given := text(tc, exprSpan(a.expr))
                     add(var edits, Edit(span: exprSpan(a.expr), text: "iter({given})"))
                     { An argument of several lines isn't repeated in the message. }
-                    let shown := if find(given, part: "\n").isSome() then "..." else given
+                    let shown := if find(given, part: "\n") is Some(_) then "..." else given
                     add(var calls, "'iter({shown})'")
                     changed.args[i].ty := subst(sig(tc.env, m.f).result, m.sf)
                     changed.args[i].flex := noType()
@@ -7041,7 +7072,7 @@ function anyError(args: List[CArg]): Boolean
   are first inferred from it, so that a variant argument is injected (`Ok(Circle(...))`
   as a `Result[Shape, E]`); if that fails, from the arguments alone. }
 function matchCand(tc: ref TC, c: Cand, r: MatchReq): MatchResult
-    if r.explicit.isNone() and known(r.expected) and not hasError(r.expected) then
+    if r.explicit is None and known(r.expected) and not hasError(r.expected) then
         let m := matchWith(tc, c, r, true)
         if m is Match(_) then
             return m
@@ -7144,12 +7175,12 @@ function matchWith(tc: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchResul
                     if g.kind = "record" then
                         kind := "field"
                     return failure(nm.span, "E0512", "'{g.name}' has no {kind} '{n}'", false)
-                if slots[i].isSome() then
+                if slots[i] is Some(_) then
                     return failure(a.span, "E0512", "'{n}' is passed twice", false)
                 slots[i] := Some(a)
     var missing: List[String] := []
     for i := 0 to length(params) - 1 do
-        if slots[i].isNone() and not params[i].hasDefault and not params[i].varargs then
+        if slots[i] is None and not params[i].hasDefault and not params[i].varargs then
             add(var missing, "'{params[i].name}'")
     if length(missing) > 0 then
         return failure(
@@ -7165,7 +7196,7 @@ function matchWith(tc: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchResul
     var tier := 0
     var flexes: List[Integer] := []
     for i := 0 to length(params) - 1 do
-        if slots[i].isNone() then
+        if slots[i] is None then
             continue
         let a := slots[i].value()
         let p := params[i]
@@ -7498,9 +7529,68 @@ function bareItems(tc: ref TC, a: CArg): List[String]
     var names: List[String] := []
     if unparen(a.expr) is ListLit(l) then
         for item in l.items do
-            if item is Name(n) and (refAt(tc, n.span).isNone() or isTypeName(tc, item)) then
+            if item is Name(n) and (refAt(tc, n.span) is None or isTypeName(tc, item)) then
                 add(var names, n.name)
     return names
+
+{ Notes a call of `isSome`, `isNone`, `isOk` or `isErr` of System (W0808). }
+procedure testCall(tc: ref TC, e: Call, m: Match, name: String)
+    let pair: Option[Pair[String, String]] := case name of
+        "isSome": Some(Pair(first: "Some(_)", second: "None"))
+        "isNone": Some(Pair(first: "None", second: "Some(_)"))
+        "isOk": Some(Pair(first: "Ok(_)", second: "Err(_)"))
+        "isErr": Some(Pair(first: "Err(_)", second: "Ok(_)"))
+        else: None
+    if pair is Some(p) and m.slots[0] is Some(a) then
+        tc.tests[e.id] := VariantTest(span: e.span, subject: a.expr, holds: p.first, other: p.second)
+
+{ Notes `x = None` and `x <> None`, where `x`, `subject`, holds a union and `e` is the
+  name of a variant of it without fields (W0808). }
+procedure testEqual(tc: ref TC, b: Binary, subject, e: Expr)
+    let t := getOr(tc.types, exprId(e), default: noType())
+    let union := getOr(tc.types, exprId(subject), default: noType())
+    if not (e is Name(_) or e is FieldAccess(_)) or not fieldless(tc, t) or not containsType(variants(tc.env, union), t) then
+        return
+    tc.tests[b.id] := VariantTest(
+        span: b.span,
+        subject: subject,
+        holds: text(tc, exprSpan(e)),
+        other: if isSysType(tc.env, union, "Option") then "Some(_)" else "",
+        negated: b.op = "<>",
+    )
+
+{ The question noted for `e` is an operand of an operator, or what a dot follows. }
+procedure testOperand(tc: ref TC, e: Expr)
+    if exprId(e) in tc.tests then
+        tc.tests[exprId(e)].operand := true
+
+{ W0808: the form with `is` asks which variant a value holds (SPEC §9.1). }
+procedure variantTest(tc: ref TC, t: VariantTest)
+    let holds := getOr(tc.types, exprId(t.subject), default: noType())
+    if known(holds) and kindOf(tc.env, holds) <> "union" then  { `Some(1).isSome()` }
+        warn(tc, t.span, "W0808", "there is nothing to ask: this is always {show(holds)}")
+        return
+    var subject := text(tc, exprSpan(t.subject))
+    let loose := case t.subject of
+        IfExpr(_), ForExpr(_), Lambda(_), IsExpr(_): true
+        Unary(u): u.op = "not"
+        Binary(b): not isArith(b.op)
+        else: false
+    if loose then
+        subject := "({subject})"
+    var asked := if t.negated and t.other <> "" then "{subject} is {t.other}" else "{subject} is {t.holds}"
+    if t.negated and t.other = "" then
+        asked := "not ({asked})"
+    if t.operand then
+        asked := "({asked})"
+    let shown := if severalLines(exprSpan(t.subject)) then "x is {if t.negated then t.other else t.holds}" else asked
+    warn(
+        tc,
+        t.span,
+        "W0808",
+        "'is' asks which variant a value holds: '{shown}'",
+        fixes: [Fix(description: "write '{shown}'", edits: [Edit(span: t.span, text: asked)])],
+    )
 
 { Whether a list literal argument has integer or real literal items, which are checked
   again once their element type is known. }
@@ -7523,7 +7613,7 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
             narrowTo(tc, rs, g.sym)
     var varArgs: List[CArg] := []
     for i := 0 to length(m.params) - 1 do
-        if m.slots[i].isNone() then
+        if m.slots[i] is None then
             continue
         let a := m.slots[i].value()
         let p := m.params[i]
@@ -7614,10 +7704,10 @@ procedure finish(tc: ref TC, e: Call, name: String, m: Match, refSpan: Option[Sp
             return  { it may be meant for another routine of the name }
     let dp := g.params
     for i := 0 to length(m.slots) - 1 do
-        if m.slots[i].isNone() then
+        if m.slots[i] is None then
             continue
         let a := m.slots[i].value()
-        if a.name.isSome() or hasError(dp[i].ty) then
+        if a.name is Some(_) or hasError(dp[i].ty) then
             continue
         let p := dp[i]
         if namedAs(a.expr, p.name) then  { `vec2(x, y)`: the variable says which it is }
@@ -7657,7 +7747,7 @@ function tryIn(e: Expr): Option[Span]
             return Some(u.span)
     for k in exprKids(e) do
         let found := tryIn(k)
-        if found.isSome() then
+        if found is Some(_) then
             return found
     return None
 
@@ -7668,7 +7758,7 @@ procedure varOverlap(tc: ref TC, args: List[CArg])
     var seenExpr: List[Expr] := []
     for a in args do
         let found := placePath(tc, a.expr)
-        if found.isNone() then
+        if found is None then
             continue
         let path := found.value()
         for j := 0 to length(seen) - 1 do
@@ -7697,7 +7787,7 @@ procedure varOverlap(tc: ref TC, args: List[CArg])
 procedure staleReads(tc: ref TC, m: Match)
     var args: List[CArg] := []
     for slot in m.slots do
-        if slot.isSome() and not slot.value().isVar then
+        if slot is Some(_) and not slot.value().isVar then
             add(var args, slot.value())
     for a in m.extra do
         if not a.isVar then
@@ -7709,14 +7799,14 @@ procedure staleReads(tc: ref TC, m: Match)
         nestedVarArgs(args[j].expr, var changed)
         for w in changed do
             let place := placePath(tc, w)
-            if place.isNone() then
+            if place is None then
                 continue
             for i := 0 to j - 1 do
                 var reads: List[Expr] := []
                 placesRead(tc, args[i].expr, var reads)
                 for r in reads do
                     let read := placePath(tc, r)
-                    if read.isSome() and overlap(read.value(), place.value()) then
+                    if read is Some(_) and overlap(read.value(), place.value()) then
                         fail(
                             tc,
                             exprSpan(r),
@@ -7761,11 +7851,11 @@ procedure placesRead(tc: ref TC, e: Expr, var out: List[Expr])
             add(var out, e)
             return
         FieldAccess(_):
-            if placePath(tc, e).isSome() then
+            if placePath(tc, e) is Some(_) then
                 add(var out, e)
                 return
         Index(_):
-            if placePath(tc, e).isSome() then
+            if placePath(tc, e) is Some(_) then
                 add(var out, e)
                 let kids := exprKids(e)
                 for k := 1 to length(kids) - 1 do  { the indexes, after the target }
@@ -7792,13 +7882,13 @@ function placePath(tc: ref TC, e: Expr): Option[List[String]]
             return placePath(tc, p.inner)
         Name(n):
             let r := refAt(tc, n.span)
-            if r.isSome() and length(r.value().targets) = 1 then
+            if r is Some(_) and length(r.value().targets) = 1 then
                 return Some(["#{r.value().targets[0].id}"])
             return None
         Deref(d):
             return pointee(tc, d.target)
         FieldAccess(f):
-            if staticOwner(tc, f.target).isSome() then
+            if staticOwner(tc, f.target) is Some(_) then
                 return None
             return extend(tc, f.target, ".{f.name.name}")
         Index(ix):
@@ -7808,9 +7898,9 @@ function placePath(tc: ref TC, e: Expr): Option[List[String]]
 
 function extend(tc: ref TC, target: Expr, step: String): Option[List[String]]
     var b := pointee(tc, target)
-    if b.isNone() then
+    if b is None then
         b := placePath(tc, target)
-    if b.isNone() then
+    if b is None then
         return None
     var path := b.value()
     add(var path, step)
@@ -7841,7 +7931,7 @@ procedure paramChange(tc: ref TC, e: Expr)
                 if s.kind = Kind.ParamSym and s.node is Param(p) and not p.isVar then
                     add(var tc.env.changedParams, s.id)
         FieldAccess(f):
-            if staticOwner(tc, f.target).isNone() and not throughRef(tc, f.target) then
+            if staticOwner(tc, f.target) is None and not throughRef(tc, f.target) then
                 paramChange(tc, f.target)
         Index(ix):
             if not throughRef(tc, ix.target) then
@@ -7855,7 +7945,7 @@ function immutable(tc: ref TC, e: Expr): String
             return immutable(tc, p.inner)
         Name(n):
             let r := refAt(tc, n.span)
-            if r.isNone() or length(r.value().targets) <> 1 then
+            if r is None or length(r.value().targets) <> 1 then
                 return ""  { already reported }
             let s := r.value().targets[0]
             var own := false
@@ -7878,7 +7968,7 @@ function immutable(tc: ref TC, e: Expr): String
                 return "case binding '{s.name}'"
             return describe(s)
         FieldAccess(f):
-            if staticOwner(tc, f.target).isSome() then
+            if staticOwner(tc, f.target) is Some(_) then
                 return "'{text(tc, f.span)}'"
             let owner := getOr(tc.types, exprId(f.target), default: noType())
             if kindOf(tc.env, owner) = "enum" then
@@ -8058,7 +8148,7 @@ function provides(
     var s: Subst,
     vars: Vars,
 ): Boolean
-    return provider(tc, t, m, sub: traitSubst(tc, t, wanted), s: var s, vars: vars).isSome()
+    return provider(tc, t, m, sub: traitSubst(tc, t, wanted), s: var s, vars: vars) is Some(_)
 
 { The routine that provides trait routine `m` for type `t`, visible or brought by `t`
   (SPEC §4.10), with the bindings of its own type parameters; `sub` binds `This` and the
@@ -8188,9 +8278,9 @@ function builtinTraitOf(tc: ref TC, t: Type, name: String): Boolean
                     add(var parts, a)
     let eq := userOp(tc.env, t, "equals")
     let cmp := userOp(tc.env, t, "compare")
-    if name = "Equatable" and eq.isSome() then
+    if name = "Equatable" and eq is Some(_) then
         return opHolds(tc, t, eq.value())
-    if name = "Equatable" and cmp.isSome() then  { `=` is `compare(a, b) = Order.Equal` }
+    if name = "Equatable" and cmp is Some(_) then  { `=` is `compare(a, b) = Order.Equal` }
         return opHolds(tc, t, cmp.value())
     if name = "Ordered" then
         if userOp(tc.env, t, "compare") is Some(c) then
@@ -8200,7 +8290,7 @@ function builtinTraitOf(tc: ref TC, t: Type, name: String): Boolean
             Some(h):
                 return opHolds(tc, t, h) and builtinTrait(tc, t, "Equatable")
             None:
-                if eq.isSome() or cmp.isSome() then
+                if eq is Some(_) or cmp is Some(_) then
                     return false  { its own `=` needs its own hash }
     if name = "Equatable" then
         case t of
@@ -8224,7 +8314,7 @@ function builtinTraitOf(tc: ref TC, t: Type, name: String): Boolean
         { A record, a union or a list, by its parts, as its `=` is. }
         return (kind = "record" or kind = "union" or t is BuiltinT(_)) and allTrait(tc, parts, name)
     if name = "Unchangeable" then
-        if constRecord(tc.env, t).isSome() then
+        if constRecord(tc.env, t) is Some(_) then
             return true
         case t of
             RefT(_):
@@ -8269,7 +8359,7 @@ export function typecheck(
 ): Checked
     let r := resolveUnits(path, stdDir: stdDir, overlay: overlay, target: target)
     var env: Option[ref Env] := None
-    if r.main.isSome() then
+    if r.main is Some(_) then
         let e := newEnv(r.checker)
         checkUnits(e, r.units)
         if not keep then
@@ -8316,7 +8406,7 @@ export function checkNext(var s: Session, path: String, target: String := ""): C
         else
             env := e
     var r := resolveInto(env.c, path)
-    if env.c.mixed and r.main.isSome() and length(r.units) = 0 then
+    if env.c.mixed and r.main is Some(_) and length(r.units) = 0 then
         forget(env)
         env := newEnv(newChecker(path, stdDir: s.stdDir, target: target, shared: true, given: s.given))
         r := resolveInto(env.c, path)
@@ -8343,7 +8433,7 @@ export function checkNext(var s: Session, path: String, target: String := ""): C
     else
         forget(env)
     env.c.diagnostics := sortedDiagnostics(ds, mainFile: mainFile(r))
-    return Checked(resolved: r, env: if r.main.isSome() then Some(env) else None)
+    return Checked(resolved: r, env: if r.main is Some(_) then Some(env) else None)
 
 { Ends a run that keeps what it checked. }
 export procedure endSession(s: Session)

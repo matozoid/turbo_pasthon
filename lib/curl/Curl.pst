@@ -846,12 +846,12 @@ export unsafe function send(net: ref Transfers, r: CurlRequest): Integer
     if isNull(h) then
         code := OutOfMemory
     else
-        let limit: Option[Integer] := if r.outputFile.isNone() and not r.outputPieces then Some(net.maxBytes) else None
+        let limit: Option[Integer] := if r.outputFile is None and not r.outputPieces then Some(net.maxBytes) else None
         code := configure(h, r, net.agent, limit, received, outgoing, var held, var why)
         if code = 0 then
             code := Integer(curlEasySetopt(h, OptShare, net.share))
         { "" turns the cookie engine on without reading a file. }
-        if code = 0 and net.cookies and r.cookieFile.isNone() then
+        if code = 0 and net.cookies and r.cookieFile is None then
             code := Integer(curlEasySetopt(h, OptCookieFile, toCString("")))
         { A multi handle's own errors (`CURLMcode`) have no message of their own here. }
         if code = 0 and curlMultiAddHandle(net.multi, h) <> 0 then
@@ -1054,7 +1054,7 @@ unsafe function configureBody(
     var why: String,
 ): Integer
     var s := Setter(h: h, code: 0)
-    let uploads := r.uploadFile.isSome() or r.uploadPieces
+    let uploads := r.uploadFile is Some(_) or r.uploadPieces
     let sends := uploads or length(r.postFields) > 0 or length(r.mimePost) > 0
     { The method curl uses for the body, which another replaces. }
     var verb := r.method
@@ -1258,7 +1258,7 @@ export unsafe function poll(net: ref Transfers): List[CurlResponse]
             continue
         let key := cast[Integer](msg.handle)
         let o := get(net.transfers, key)
-        if o.isNone() then
+        if o is None then
             continue
         let t := o.value()
         let code := Integer(msg.code) and $FFFFFFFF
@@ -1388,7 +1388,7 @@ unsafe function finished(h: Pointer, id: Integer, code: Integer, body: ref Body)
     if body.file is Some(f) then
         let closed := close(f)
         body.file := None
-        if code = 0 and closed.isErr() then
+        if code = 0 and closed is Err(_) then
             code := WriteError
     return CurlResponse(
         id: id,
@@ -1592,11 +1592,11 @@ function finish(net: ref Transfers): List[CurlResponse]
   (`Content-Length`, or chunks up to the last). }
 unsafe function complete(request: String): Boolean
     let found := find(request, part: "\r\n\r\n")
-    if found.isNone() then
+    if found is None then
         return false
     let headEnd := found.value()
     let head := lowerCase(slice(request, 0, stop: headEnd))
-    if find(head, part: "transfer-encoding: chunked").isSome() then
+    if find(head, part: "transfer-encoding: chunked") is Some(_) then
         return endsWith(request, suffix: "\r\n0\r\n\r\n")
     for line in split(head, separator: "\r\n") do
         if startsWith(line, prefix: "content-length:") then
@@ -1639,7 +1639,7 @@ unsafe function serve(
                 _ := write(conns[current], text: replies[current]).value()
                 _ := close(conns[current])
                 answered := answered + 1
-            else if not continued and find(lowerCase(r), part: "expect: 100-continue").isSome() and find(r, part: "\r\n\r\n").isSome() then
+            else if not continued and find(lowerCase(r), part: "expect: 100-continue") is Some(_) and find(r, part: "\r\n\r\n") is Some(_) then
                 _ := write(conns[current], text: "HTTP/1.1 100 Continue\r\n\r\n").value()
                 continued := true
         if 0 in ready then
@@ -1791,7 +1791,7 @@ test "a file:// URL gives the file's bytes"
     let r := done[0]
     assert r.id = id and r.code = 0 and r.error = "" and r.status = 0
     assert text(r) = "héllo\n" and length(r.body) = 7 and r.scheme = "file"
-    assert saveTo(r, resolve(dir, "copy.txt")) = Ok(7) and saveTo(r, resolve(dir, "none/copy.txt")).isErr()
+    assert saveTo(r, resolve(dir, "copy.txt")) = Ok(7) and saveTo(r, resolve(dir, "none/copy.txt")) is Err(_)
     _ := removeFile(resolve(dir, "copy.txt"))
     _ := removeFile(path)
     _ := removeDirectory(dir)
@@ -1809,7 +1809,7 @@ test "a request that fails says why"
 test "a cancelled request gives no response"
     let net := transfers("pst-test")
     let id := get(net, "file:///dev/zero")
-    assert cancel(net, id).isOk() and cancel(net, id) = Err("no request {id} is running") and activeCount(net) = 0
+    assert cancel(net, id) is Ok(_) and cancel(net, id) = Err("no request {id} is running") and activeCount(net) = 0
     assert length(finish(net)) = 0
 
 test "a net with requests still running can be dropped"
@@ -1857,7 +1857,7 @@ test "the response's headers, in order, found by name in any case"
     assert r.headers[0].name = "Content-Length" and r.headers[0].value = "1"
     assert r.headers[3].name = "Set-Cookie" and r.headers[3].value = "b=2"
     assert header(r, "retry-after") = Some("120") and header(r, "SET-COOKIE") = Some("a=1")
-    assert header(r, "ETag").isNone()
+    assert header(r, "ETag") is None
 
 test "a status line starts the headers anew, and a folded line continues a value"
     var headers: List[CurlHeader] := []
@@ -1950,7 +1950,7 @@ test "a body from a file and to a file"
     let got := serveOne(net, l, size: 1000)
     let lines := split(got.second, separator: "\r\n")
     assert lines[0] = "PUT /f HTTP/1.1" and "Content-Length: 8" in lines and endsWith(got.second, suffix: "\r\n\r\nuploaded")
-    assert find(got.second, part: "Content-Type").isNone()
+    assert find(got.second, part: "Content-Type") is None
     let r := got.first[0]
     assert r.id = id and r.code = 0 and r.status = 200 and length(r.body) = 0 and r.sizeDownload = 1000
     assert fileInfo(resolve(dir, "down")).value().size = 1000
@@ -1977,20 +1977,20 @@ test "a body sent in pieces as the program has them"
         assert not (2 in ready)
         if 1 in ready then
             request := "{request}{readText(c, timeout: Some(0)).getOr("")}"
-            if find(request, part: "\r\n\r\n").isSome() and fed = 0 then
-                if find(lowerCase(request), part: "expect: 100-continue").isSome() then
+            if find(request, part: "\r\n\r\n") is Some(_) and fed = 0 then
+                if find(lowerCase(request), part: "expect: 100-continue") is Some(_) then
                     _ := write(c, text: "HTTP/1.1 100 Continue\r\n\r\n").value()
-                assert feed(net, id, bytes("abc")).isOk()
+                assert feed(net, id, bytes("abc")) is Ok(_)
                 fed := 1
             else if fed = 1 and endsWith(request, suffix: "abc\r\n") then
                 { What went, with the chunk's framing: "3\r\nabc\r\n". }
                 assert progress(net, id).value().sizeUpload = 8
-                assert feed(net, id, bytes("de"), last: true).isOk()
+                assert feed(net, id, bytes("de"), last: true) is Ok(_)
                 fed := 2
         if 0 in ready then
             assert length(poll(net)) = 0
-    assert feed(net, id, bytes("f")).isErr()
-    assert find(lowerCase(request), part: "transfer-encoding: chunked").isSome()
+    assert feed(net, id, bytes("f")) is Err(_)
+    assert find(lowerCase(request), part: "transfer-encoding: chunked") is Some(_)
     assert endsWith(request, suffix: "\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")
     _ := write(c, text: reply(0)).value()
     _ := close(c)
@@ -2020,13 +2020,13 @@ test "a body taken in pieces as it comes"
         assert length(poll(net)) = 0
         _ := take(net, id, into: var taken).value()
     assert bytes(taken) = bytes("abc") and progress(net, id).value().contentLengthDownload = 6
-    assert pause(net, id, paused: true).isOk() and pause(net, id, paused: false).isOk()
+    assert pause(net, id, paused: true) is Ok(_) and pause(net, id, paused: false) is Ok(_)
     _ := write(c, text: "def").value()
     _ := close(c)
     let done := finish(net)
     assert length(done) = 1 and text(done[0]) = "def" and take(net, id) = []
-    assert write(var taken, done[0].body).isOk() and bytes(taken) = bytes("abcdef")
-    assert pause(net, id, paused: true).isErr() and progress(net, id).isNone()
+    assert write(var taken, done[0].body) is Ok(_) and bytes(taken) = bytes("abcdef")
+    assert pause(net, id, paused: true) is Err(_) and progress(net, id) is None
 
 test "a multipart form"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
@@ -2042,12 +2042,12 @@ test "a multipart form"
     let got := serveOne(net, l, size: 0)
     let r := got.second
     assert startsWith(r, prefix: "POST /m HTTP/1.1")
-    assert find(r, part: "Content-Type: multipart/form-data; boundary=").isSome()
-    assert find(r, part: "Content-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n").isSome()
+    assert find(r, part: "Content-Type: multipart/form-data; boundary=") is Some(_)
+    assert find(r, part: "Content-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n") is Some(_)
     assert find(
         r,
         part: "Content-Disposition: form-data; name=\"file\"; filename=\"a.xml\"\r\nContent-Type: text/xml\r\n\r\n<a/>\r\n",
-    ).isSome()
+    ) is Some(_)
     assert got.first[0].status = 200
 
 test "cookies kept and sent back, shared by the requests of a net"
@@ -2060,9 +2060,9 @@ test "cookies kept and sent back, shared by the requests of a net"
     _ := get(net, urlOf(l, "/again"))
     let again := serveOne(net, l, size: 0)
     assert "Cookie: session=42" in split(again.second, separator: "\r\n")
-    assert setCookieList(net, "ALL").isOk() and length(cookieList(net)) = 0
+    assert setCookieList(net, "ALL") is Ok(_) and length(cookieList(net)) = 0
     let plain := transfers("pst-test")
-    assert length(cookieList(plain)) = 0 and setCookieList(plain, "ALL").isErr()
+    assert length(cookieList(plain)) = 0 and setCookieList(plain, "ALL") is Err(_)
 
 test "fetch waits for one request"
     let dir := tempDirectory().value()
@@ -2109,7 +2109,7 @@ test "a WebSocket where libcurl has none"
     let id := send(net, CurlRequest(url: "ws://127.0.0.1:1/"))
     let done := finish(net)
     assert length(done) = 1 and done[0].id = id and done[0].code = 1
-    assert wsSend(net, id, text: "hi").isErr() and wsReceive(net, id) = []
+    assert wsSend(net, id, text: "hi") is Err(_) and wsReceive(net, id) = []
     assert fetch(CurlRequest(url: "wss://127.0.0.1:1/")).code = 43
     let plain := get(net, "file:///dev/null")
     assert wsSend(net, plain, text: "hi") = Err("request {plain} isn't a WebSocket")
@@ -2136,7 +2136,7 @@ test "a WebSocket's messages both ways, and its end"
     let l := listen(ipv4(127, 0, 0, 1), 0).value()
     let net := transfers("pst-test")
     let id := send(net, CurlRequest(url: "ws://127.0.0.1:{localPort(l)}/echo"))
-    assert wsSend(net, id, text: "hi").isOk()
+    assert wsSend(net, id, text: "hi") is Ok(_)
     let c := connection(net, l)
     var request := ""
     while not complete(request) do
