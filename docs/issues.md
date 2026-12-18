@@ -1041,6 +1041,10 @@ v0.14, which builds the compiler, can't read `distinct T` (SPEC §4.4) or `resou
 - A `destroy` for a record that isn't marked becomes an error, as the user decided in #175.
   `E1108` says that of a distinct type already; `W0813` goes.
 
+Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`, and can't be a
+`resource record`: it says what memory looks like to C. It goes in a field of a resource
+record. So `W0813` becomes an error for it too.
+
 ## Closed
 
 ### #175 Resource records as values
