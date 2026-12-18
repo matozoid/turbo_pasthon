@@ -12,7 +12,7 @@ run ./ext.exe; echo "exit $?"
 run ./divide.exe; echo "exit $?"
 run ./deep.exe 2>&1; echo "exit $?"
 echo "Zoë" | PST_TEST_VAR="ünï" run ./std.exe; echo "exit $?"
-printf 'first line\nsecond\n' > in.txt; run ./proc.exe; echo "exit $?"
+printf 'first line\nsecond\n' > in.txt; PST_TEST_VAR=old run ./proc.exe; echo "exit $?"
 for f in out.txt out2.txt err.txt cd.txt; do echo "$f:"; tr -d '\r' < $f; done
 run ./filestest.exe; echo "exit $?"
 printf 'a\0b\377\376\nend' | run ./bytes.exe copy | od -An -tx1
