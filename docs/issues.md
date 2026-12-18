@@ -1020,6 +1020,31 @@ The compiler runs `git` through `/usr/bin/env`, and `/bin/mkdir`, `/bin/rm` and 
 around it (`fetch` in `Resolve.pst`), and Windows has none of them. `Files` has
 `makeDirectories`, `removeTree` and `rename` now, and `git` is found by its name there.
 
+### #309 Investigate: HTTP for Pasthon, on every platform
+
+library · design · requested 2026-12-18, by the user, on closing #205
+
+`Curl` isn't Pasthon's way to do HTTP: it is one of the first libraries that were wrapped, to
+have something that works, and it is for Linux only. To find out: is there an HTTP library
+that Pasthon can use on every platform it is for, or do we build our own?
+
+To look at:
+- What a program needs: requests and answers, headers, redirects, compressed bodies, large
+  bodies in pieces, several requests at once beside a user interface (`Sources`), time
+  limits, cookies, proxies, HTTP/2, WebSocket; and whether serving HTTP belongs to it.
+- What the users of `Curl` use of it today.
+- Libraries with the same API on Linux and Windows: how each is delivered on Windows, its
+  size, its licence, and who keeps it up to date.
+- The system's own service behind one Pasthon API with platform files, as elsewhere in std:
+  WinHTTP or WinINet on Windows, and what Linux has.
+- Our own, in Pasthon on `Net`: HTTP/1.1 is a modest amount of work, TLS is the hard part.
+  TLS could be the system's (Schannel on Windows, OpenSSL on Linux, #48) or our own, with
+  what that asks of cryptography and of upkeep. How others did it: Go wrote both in Go, Rust
+  has `rustls`, Java its own in the JDK, .NET takes the system's TLS.
+- Where it goes: std, as a thing most programs reach for, or lib; and what becomes of `Curl`.
+
+The findings and a proposal go to the user before anything is built.
+
 ## Closed
 
 ### #205 C libraries Windows doesn't have: downloaded, with pinned hashes
