@@ -6568,7 +6568,7 @@ function inScope(g: ref Em, slot: Integer): Boolean
     return false
 
 { The calls the compiler does with an instruction or two instead (#104):
-  `Math.sqrt`, `abs`, `isNan` and `isInfinite`, and `System.min` and `max` of two
+  `Math.sqrt`, `isNan` and `isInfinite`, `System.abs`, and `System.min` and `max` of two
   `Integer`s or two `Real`s. They give what the routines' own code gives: `abs` of
   `Integer.min` overflows, and `min` and `max` give `a` when `b` isn't less, or
   greater, as also when either is a NaN, which `minsd` and `maxsd` do with `b` first.
@@ -6595,6 +6595,18 @@ function instruction(g: ref Em, c: Call, sym: ref Symbol, m: Match): Boolean
         pop(a, Rsi)
         callRuntime(g, "rt_list_append")
         return true
+    if u = "System" and n = "abs" then
+        let t := typeOfExpr(g, c)
+        coerce(g, args[0], want: t)
+        if t = realT() then
+            shlImm(a, Rax, n: 1)  { the sign bit out }
+            shrImm(a, Rax, n: 1)
+        else
+            mov(a, Rcx, Rax)
+            neg(a, Rax)
+            overflow(g, c.span)
+            cmovcc(a, "s", Rax, src: Rcx)  { it was positive }
+        return true
     if u = "Math" and length(args) = 1 then
         let t := typeOfExpr(g, c)
         let real := t = realT() and typeOfExpr(g, args[0]) = realT()
@@ -6603,18 +6615,6 @@ function instruction(g: ref Em, c: Call, sym: ref Symbol, m: Match): Boolean
             movqToXmm(a, Xmm0, r: Rax)
             sqrtsd(a, Xmm0, y: Xmm0)
             movqFromXmm(a, Rax, x: Xmm0)
-            return true
-        if n = "abs" and real then
-            coerce(g, args[0], realT())
-            shlImm(a, Rax, n: 1)  { the sign bit out }
-            shrImm(a, Rax, n: 1)
-            return true
-        if n = "abs" and t = integerT() then
-            coerce(g, args[0], integerT())
-            mov(a, Rcx, Rax)
-            neg(a, Rax)
-            overflow(g, c.span)
-            cmovcc(a, "s", Rax, src: Rcx)  { it was positive }
             return true
         if (n = "isNan" or n = "isInfinite") and typeOfExpr(g, args[0]) = realT() then
             coerce(g, args[0], realT())
