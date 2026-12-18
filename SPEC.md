@@ -1,6 +1,6 @@
 # Turbo Pasthon — Language Specification
 
-Version: 0.1 (draft) · 2026-11-07
+Version: 0.1 (draft) · 2026-12-18
 
 Turbo Pasthon ("Pasthon") is a statically typed, compiled language with Pascal's
 vocabulary and Python's indentation-based block structure. It is designed to be
@@ -8,8 +8,9 @@ easy for AI tools (and humans) to read, write, and verify.
 
 - File extension: `.pst`
 - Compiler/toolchain: `pst`
-- Target: Linux x86-64, ELF executables, and Windows x86-64, PE executables (being ported, §3.5), emitted directly (no assembler, no external linker).
-  The code uses `popcnt` and SSE4.1's `roundsd`, so it needs a CPU of x86-64-v2 or later.
+- Target: Linux x86-64 (ELF executables) and Windows x86-64 (PE executables; being ported,
+  §3.5), written directly, without an assembler or a linker. The code uses `popcnt` and
+  SSE4.1's `roundsd`, so it needs a CPU of x86-64-v2 or later.
 
 ---
 
@@ -156,8 +157,8 @@ kind of thing it names, and the compiler checks that (`E0020`):
 | Kind | Style | Example |
 |---|---|---|
 | types, traits, enum members, constants, units | UpperCamel | `Point`, `MaxCount` |
-| functions, procedures, variables, parameters, fields, directives | lowerCamel | `restock`, `itemCount` |
-| type parameters | UpperCamel, usually one letter | `T`, `K`, `V` |
+| functions, procedures, variables, parameters, fields, directives (§5.3) | lowerCamel | `restock`, `itemCount` |
+| type parameters (§8) | UpperCamel, usually one letter | `T`, `K`, `V` |
 
 Underscores are there for names that come from another system. Otherwise names are written
 without them, as in the standard units, the examples and generated code.
@@ -202,7 +203,7 @@ compiler doesn't check:
     `LocalDate`.
   - An exported type doesn't have a name that `System` exports, as the name alone would then
     be ambiguous wherever the unit is used: it is `ArchiveEntry`, as `System` has `Entry`.
-  - So a union whose variants would be named as Pasthon's own types has its subject, as a
+  - So a union (§4.7) whose variants would be named as Pasthon's own types has its subject, as a
     word, before its own name and those of all its variants: `JsonValue = JsonNull |
     JsonBoolean | JsonString | ...`.
 - **Dot or not.** What a routine is about is its first parameter, named `this`, and the call
@@ -216,7 +217,7 @@ compiler doesn't check:
   - what goes to the console, `writeln(s)`, and the memory and C primitives, `new(x)`,
     `deref(r)`, `addr(var x)`.
 - **Making a value.** A routine that makes one in another way says what it starts from, as
-  `toX` and `ofX` do. Not `newT`: `new` puts a value behind a `ref` (§11.1).
+  `toX` and `ofX` do. Not `newT`: `new` puts a value behind a `ref` (§4.9).
 - **Conversions.** `toX` also takes a text apart: `s.toBytes()`, `s.toChars()`, `s.toLines()`.
   `x.toString()` is the text that interpolation uses (§2.8). There is no `asX`: `is` asks for a
   variant of a union (§9.1).
@@ -278,7 +279,8 @@ writeln(s.type)
 **Details**
 
 - A keyword is a name in three places, where nothing but a name can come: a field of a record,
-  an enum or a trait before its `:`, after a dot, and as the name of an argument before its `:`.
+  an enum or a trait before its `:`, after a dot, and as the name of an argument before its
+  `:`.
 - Variables, parameters, routines, types, enum members and units can't have a keyword's name
   (`E0040`). The casing of §2.5 holds, so no field is called `This`, and `_` is never a name.
 
@@ -1082,7 +1084,7 @@ procedure hash(var h: Hasher, v: Version)
 
 Making a record:
 
-- Every field is given by its name, also if there is only one: `Circle(r: 1.5)` (`E0512`
+- Every field is given by its name, also if there is only one: `Circle(r: 1.5)` (`E0513`
   otherwise, with a fix). Only a wrapper is made from its value alone.
 - A record without fields is a value, written by its name: `None`. `None()` is `E0309`, with a
   fix. A routine without parameters keeps its parentheses: `deque()`.
@@ -1100,8 +1102,8 @@ Private fields:
 
 Other kinds of records:
 
-- A record whose unit declares `procedure destroy(var this: R)` for it is a *resource record*. It
-  exists only behind a `ref` (§11.1).
+- A record whose unit declares `procedure destroy(var this: R)` for it is a *resource record*.
+  It exists only behind a `ref` (§11.1).
 - Records are stored as strings are (§11), so C can't use them. Those declared in an `external`
   block are C structs (§10.5).
 
@@ -2156,7 +2158,7 @@ function withVertex(this: Graph, way: Way): Graph
 - Names before one type, `a, b: T`, say that they are *interchangeable*, as in
   `function max[T: Ordered](a, b: T): T`. A call then needs no names for them (§6.4). `var`
   goes for all of them: `procedure swap[T](var a, b: T)`.
-- The parameters of a lambda can't be changed (`E0340`).
+- The parameters of a lambda can't be changed (`E0341`).
 - A `var` that only copies a value parameter which isn't read after it gets warning `W0803`
   from `pst check`, with a fix that removes the copy. One whose start is still read,
   `var i := start`, doesn't.
@@ -2688,7 +2690,7 @@ defer _ := f.close()
 - It takes one statement, or an indented block.
 - Deferred statements run in reverse order: the last one first.
 - They run at the end of the block and on `return`, `break`, `continue` and a `try` that
-  returns, but not on a panic.
+  returns, but not on a panic or a `halt`.
 - A deferred statement can't leave itself: no `return` or `try` in it, and no `break` or
   `continue` of a loop outside it (`E0507`).
 
@@ -2898,8 +2900,8 @@ The operators are a fixed set. One that stands lower in this table binds tighter
 | 2 | `and` | Boolean, or integers (bitwise) |
 | 3 | `not` | Boolean, or an integer (bitwise) |
 | 4 | `=` `<>` `<` `<=` `>` `>=` `in` `is` | see below; not chained: `a < b < c` is an error (`E0043`) |
-| 5 | `+` `-` | numbers, or sets (§4.6) |
-| 6 | `*` `/` `div` `mod` `shl` `shr` | numbers; `*` also sets (§4.6) |
+| 5 | `+` `-` | numbers, or sets (§4.5) |
+| 6 | `*` `/` `div` `mod` `shl` `shr` | numbers; `*` also sets (§4.5) |
 | 7 | unary `-`, `try` | a number; an `Option` or a `Result` (§9.2) |
 | 8 | call `()`, index `[]`, field `.`, name of a unit `::` (§3.5) | |
 
@@ -2964,7 +2966,7 @@ let rest := not low
 | Expression | True when |
 |---|---|
 | `a = b`, `a <> b` | the values are equal, or not |
-| `a < b`, `<=`, `>`, `>=` | `a` comes before `b`, and so on (§4.10); on sets, subset and superset (§4.6) |
+| `a < b`, `<=`, `>`, `>=` | `a` comes before `b`, and so on (§4.10); on sets, subset and superset (§4.5) |
 | `x in c` | the `List`, `Array`, `Set` or `BitSet` `c` has the element `x`, or the `Map` `c` the key `x` |
 | `x is V(v)` | the union `x` holds its variant `V`, whose value is then named `v` |
 | `x is V(_)`, `x is None` | the same, without a name |
@@ -3032,9 +3034,9 @@ Conversions:
 - A name stands only where the `is` is the whole condition of an `if` statement or expression
   or of a `while`, or an operand of `and` in it. Under `or` or `not` and anywhere else it is
   `E0809`. An `is` that names nothing is a Boolean expression and can stand anywhere.
-- The name is seen by the operands of the `and` after it and by the `then` branch or the body of
-  the `while`, not by an `else` or `else if`. It can't be assigned, and it is a new name: one that hides another is
-  `E0205`.
+- The name is seen by the operands of the `and` after it and by the `then` branch or the body
+  of the `while`, not by an `else` or `else if`. It can't be assigned, and it is a new name:
+  one that hides another is `E0205`.
 - The left side is evaluated once. No name changes its type in a branch.
 - One `is` names one value: not several (`Pair(a, b)`), and not one inside another
   (`Some(Circle(c))`). The same goes for `case`.
@@ -3093,7 +3095,7 @@ let y := try case kind of
 A branch `Ok(x)` or `Some(x)` gives `x`; `Err(e)` and `None` leave the function.
 
 **In a lambda.** `try` leaves the lambda, not the function around it, so it is the lambda's
-value that is the `Option` or the `Result`:
+value that is the `Option` or the `Result`. Here `half` gives an `Option[Integer]`:
 
 ```pascal
 let quarter: function(Integer): Option[Integer] := n => half(try half(n))
@@ -3151,8 +3153,8 @@ return if r is Ok(_) then "ok" else "failed"
 ```
 
 A branch is one expression, and only the chosen one is evaluated. All branches have the same
-type, or are variants of one union, which is then the type (§4.7). The arms of a `case` name the variant's value as in the statement:
-`Circle(c): c.r * c.r`.
+type, or are variants of one union, which is then the type (§4.7). The arms of a `case` name
+the variant's value as in the statement: `Circle(c): c.r * c.r`.
 
 **`if` without `else`** gives an `Option`: `Some` of the value when a condition holds, and
 `None` otherwise. With `is` it changes what is in an `Option`, if there is something:
@@ -3486,18 +3488,18 @@ itself.
 ```pascal
 function env(name: String): Option[String]
     let p := getenv(name.toCString())
-    if p.isNull() then
+    if isNull(p) then
         return None
     return Some(ofCString(p))
 ```
 
-| Routine | Gives |
+| Call | Gives |
 |---|---|
-| `toCString(s: String): CString` | a pointer to the bytes of `s`, without a copy |
-| `ofCString(p: CString): String` | a copy of C's string, up to its NUL |
+| `s.toCString()` | a `CString`, a pointer to the bytes of the string `s`, without a copy |
+| `ofCString(p)`, of a `CString` | a `String`, a copy of C's string, up to its NUL |
 | `isNull(p)`, of a `CString`, `Pointer` or `Ptr[T]` | whether `p` is null |
-| `ofCBytes(p: Pointer, count: Integer): String` | a copy of `count` bytes as text, NULs included |
-| `toBytes(p: Pointer, count: Integer): List[Byte]` | a copy of `count` bytes as they are |
+| `ofCBytes(p, count)`, of a `Pointer` | a `String`, a copy of `count` bytes as text, NULs included |
+| `p.toBytes(count)`, of a `Pointer` | a `List[Byte]`, a copy of `count` bytes as they are |
 
 **Details**
 
@@ -3652,7 +3654,7 @@ no garbage collector that pauses the program.
 
 ```pascal
 procedure report(names: List[String])
-    let shown := for name in names do name.trim()   { a new list, which goes when `report` ends }
+    let shown := for name in names do name.trim()     { a new list, gone when `report` ends }
     for name in shown do writeln(name)
 ```
 
@@ -3760,7 +3762,7 @@ type
         code: Pointer
 
 unsafe procedure destroy(var this: Regex)
-    pcre2CodeFree(r.code)
+    pcre2CodeFree(this.code)
 ```
 
 **Details**
@@ -4192,7 +4194,11 @@ case cli.parse(args()) of
         if p.help then
             write(cli.usage(p.command))
         else
-            search(p.text("pattern").value(), files: p.texts("files"), limit: p.integer("max-count"))
+            search(
+                p.text("pattern").value(),
+                files: p.texts("files"),
+                limit: p.integer("max-count"),
+            )
     Err(e): writelnError("grep: {e}")
 ```
 
@@ -4409,7 +4415,7 @@ them too:
 | Trait | Asks for | Had by |
 |---|---|---|
 | `Collection` | `length` | all |
-| `Iterable[I]` | `iter`, which gives the iterator `I` | all but `PriorityQueue`, and `String` |
+| `Iterable[I]` | `iter`, which gives the iterator `I` | all but `PriorityQueue`; `String` too |
 | `Sequence[T]` | `length`, `first`, `last`, `elementAt` | `List`, `Array`, `Deque` |
 | `Keyed[K, V]` | `length`, `get`, `getOr`, `keys`, `values`, `remove` | `Map`, `SortedMap` |
 | `Distinct[T]` | `length`, `contains`, `toList`, `add`, `remove` | `Set`, `BitSet`, `SortedSet` |
@@ -4541,7 +4547,7 @@ Dates and times:
 
 - The calendar is the Gregorian one, also for before it existed, and the years go from -999_999
   to 999_999.
-- `localDate` and `localTime` panic (`P0010`) for what doesn't exist. `isValidDate(y, m, d)`
+- `localDate` and `localTime` panic (`P0020`) for what doesn't exist. `isValidDate(y, m, d)`
   and `isValidTime(...)` ask that first. `isLeapYear(year)` and `monthLength(year, month)` are
   there too.
 - A day past the end of the new month becomes the last day of it. A `LocalTime` goes on after
@@ -4596,7 +4602,8 @@ Patterns, after the `DateTimeFormat` of Joda-Time:
 
 - A number has at least as many digits as the letter is repeated. Another letter panics.
 - `parseLocalDate`, `parseLocalTime` and `parseLocalDateTime` also take a pattern,
-  `parseLocalDate(s, pattern: "dd-MM-yyyy")`, and so does `parseDateTime(s, pattern, zone, find)`.
+  `parseLocalDate(s, pattern: "dd-MM-yyyy")`, and so does
+  `parseDateTime(s, pattern, zone, find)`.
   - A number has 1 to 9 digits, or exactly as many as the letter if another number follows at
     once (`yyyyMMdd`). `yy` is from 2000 to 2099. Names are read without regard to case.
   - What is missing is `defaultYear` (2000) for the year, and 1 or 0 for the rest. What is
@@ -5294,9 +5301,9 @@ have to give the same answers.
   and `1.5e-7`. `x.toFixed(digits: 2)` rounds the value that the `Real` holds, so that `2.675`
   gives `2.67`, where `{2.675:0:2}` gives `2.68`. `mathRound(x)` rounds a half up:
   `mathRound(-2.5)` is -2.
-- `EcmaScriptStrings`: `s.stringReplace(target: a, replacement: b)` replaces the first, with `$$`,
-  `$&`, `` $` `` and `$'` in `b`. `s.encodeUriComponent()` and `s.encodeUri()` are those of JavaScript, and `compareCodeUnits(a,
-  b)` the order in which it sorts text.
+- `EcmaScriptStrings`: `s.stringReplace(target: a, replacement: b)` replaces the first, with
+  `$$`, `$&`, `` $` `` and `$'` in `b`. `s.encodeUriComponent()` and `s.encodeUri()` are those
+  of JavaScript, and `compareCodeUnits(a, b)` the order in which it sorts text.
 
 **`snippets`**: `Snippets` has tests as text files, after the Java library
 snippets-test-junit5. A file holds the input, a line `^^^`, the output that is expected, and a
@@ -5580,7 +5587,7 @@ Breaking a long line:
   level deeper, with a comma after each, and the closing bracket on a line of its own. That is
   repeated until the line fits or nothing more can be broken.
 - If the last item is itself a group that takes more than half of the width, that one is
-  broken instead, and stays against the outer brackets: `writeln(join(` ... `))`. Not in an
+  broken instead, and stays against the outer brackets: `show(render(` ... `))`. Not in an
   expression in parentheses with an `and` or `or` of its own.
 - A group is broken only if the text before it and after it on the line each fit, and are no
   wider than what is in it. A group of one item, without groups or `and` or `or` in it, is
@@ -5669,7 +5676,8 @@ Completion:
 
 - After `X::` it offers what the unit exports. After `x.` it offers the members of an enum, or
   the fields of the value's record and then the routines whose first parameter takes the value
-  (§6.6), without those of `var this` where the value can't be changed. Typing the `.` or `::` starts it.
+  (§6.6), without those of `var this` where the value can't be changed. Typing the `.` or `::`
+  starts it.
 - Elsewhere it offers the local variables declared above in the routine or the program's body,
   the top-level names of the document, the units in `uses` and their exports, and keywords.
 - Where a label of a `case` or the variant after `is` is written, the members or variants of

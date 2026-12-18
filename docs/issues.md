@@ -976,22 +976,6 @@ literals such as regular expressions when compiling. And how: an interpreter ove
 checked tree or the IR (#183), or building and running the code on the host, which doesn't
 work when cross-compiling. To be discussed with the user before anything is built.
 
-### #294 SPEC.md is hard to read
-
-docs · high priority · reported 2026-12-18, by the user, on reading §9.2 (`try`)
-
-A section gives the main rule, rare cases and error codes in one run of long bullets:
-§9.2 has the `try` of an `Option` after the fine print of `try` before `if` and `case`.
-
-Decided with the user, 2026-12-18: the whole SPEC is written anew in one style. Each
-section says first what the thing does, in a sentence or two, then shows an example, then
-a table where there are several cases, and has the fine print (parentheses, error codes,
-rare cases) last, under "Details". No rule is lost. It goes chapter by chapter after v0.13,
-starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
-`E0047`.
-
-2026-12-18: all chapters are done but 16. Chapters 4, 6, 8 and 14 came with #286.
-
 ### #299 Investigate: `Option` and `Result` without rules of their own
 
 language · design · requested 2026-12-18, by the user, while deciding #298
@@ -1061,6 +1045,23 @@ be swapped with what is in the parentheses, and these calls are many. Should `th
 so that `s.find("x")` is right? The names could stay where they are written.
 
 ## Closed
+
+### #294 SPEC.md is hard to read
+
+docs · high priority · reported 2026-12-18, by the user, on reading §9.2 (`try`)
+
+A section gives the main rule, rare cases and error codes in one run of long bullets:
+§9.2 has the `try` of an `Option` after the fine print of `try` before `if` and `case`.
+
+Decided with the user, 2026-12-18: the whole SPEC is written anew in one style. Each
+section says first what the thing does, in a sentence or two, then shows an example, then
+a table where there are several cases, and has the fine print (parentheses, error codes,
+rare cases) last, under "Details". No rule is lost. It goes chapter by chapter after v0.13,
+starting with chapter 9. In §9.2, `try` before an `if` or `case` statement is `E0053`, not
+`E0047`.
+
+2026-12-18: all chapters are done but 16. Chapters 4, 6, 8 and 14 came with #286.
+Done 2026-12-18: chapter 16 says how to read the grammar, which was compared with the parser on 852 programs of `tests/`, and its tables have a line of plain words and the section for each code. The whole text was then read from start to end, and contradictions and wrong references put right.
 
 ### #286 After the next release: `System`'s `value` and `getOr` take `this`
 
