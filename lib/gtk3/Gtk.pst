@@ -116,6 +116,7 @@ external "libgtk-3.so.0"
     function gtkPopoverGetRelativeTo(popover: Pointer): Pointer name "gtk_popover_get_relative_to"
     function gtkImageNew(): Pointer name "gtk_image_new"
     function gtkImageNewFromPixbuf(pixbuf: Pointer): Pointer name "gtk_image_new_from_pixbuf"
+    function gtkImageGetPixbuf(image: Pointer): Pointer name "gtk_image_get_pixbuf"
     function gtkContainerGetChildren(container: Pointer): Pointer name "gtk_container_get_children"
     procedure gtkContainerSetBorderWidth(container: Pointer, width: CUInt) name "gtk_container_set_border_width"
     function gtkScrolledWindowNew(h, v: Pointer): Pointer name "gtk_scrolled_window_new"
@@ -187,6 +188,7 @@ external "libgtk-3.so.0"
     function gtkGestureGetBoundingBoxCenter(g: Pointer, x: Ptr[CDouble], y: Ptr[CDouble]): CInt name "gtk_gesture_get_bounding_box_center"
     function gtkImageNewFromIconName(icon: CString, size: CInt): Pointer name "gtk_image_new_from_icon_name"
     procedure gtkButtonSetImage(button, image: Pointer) name "gtk_button_set_image"
+    function gtkButtonGetImage(button: Pointer): Pointer name "gtk_button_get_image"
     procedure gtkButtonSetAlwaysShowImage(button: Pointer, on: CInt) name "gtk_button_set_always_show_image"
     function gtkMenuNew(): Pointer name "gtk_menu_new"
     function gtkMenuItemNewWithLabel(text: CString): Pointer name "gtk_menu_item_new_with_label"
@@ -1764,7 +1766,12 @@ export function button(ui: Ui, text: String): Integer
 
 { A picture from a file (PNG, SVG…), `size` pixels on its longer side; empty if the file
   can't be read. }
-export unsafe function image(ui: Ui, path: Path, size: Integer): Integer
+export function image(ui: Ui, path: Path, size: Integer): Integer
+    return plain(ui, pictureFrom(path, size), WidgetKind.Plain)
+
+{ GTK's widget for the picture in a file, `size` pixels on its longer side; an empty one
+  if the file can't be read. }
+unsafe function pictureFrom(path: Path, size: Integer): Pointer
     let pixbuf := gdkPixbufNewFromFileAtSize(
         toCString(toString(path)),
         CInt(size),
@@ -1772,10 +1779,10 @@ export unsafe function image(ui: Ui, path: Path, size: Integer): Integer
         error: 0,
     )
     if isNull(pixbuf) then
-        return plain(ui, gtkImageNew(), WidgetKind.Plain)
+        return gtkImageNew()
     let w := gtkImageNewFromPixbuf(pixbuf)
     gObjectUnref(pixbuf)
-    return plain(ui, w, WidgetKind.Plain)
+    return w
 
 { A link: `text` that opens `uri` in the desktop's browser when clicked. }
 export function linkButton(ui: Ui, text, uri: String): Integer
@@ -1790,8 +1797,25 @@ export procedure setUri(ui: Ui, widget: Integer, uri: String)
   `tooltip`: it opens `uri` in the desktop's browser when clicked, as `linkButton` does.
   `setUri` changes where it leads. }
 export function iconLink(ui: Ui, icon: String, uri: String, tooltip: String): Integer
+    return pictureLink(ui, gtkImageNewFromIconName(toCString(icon), CInt(4)), uri, tooltip: tooltip)
+
+{ A link shown as the picture in a file (PNG, SVG…), `size` pixels on its longer side,
+  with `tooltip`: `iconLink` with a picture of the program's own. If the file can't be
+  read the picture is empty, as `image`'s is, and the link still works. `setUri` changes
+  where it leads. }
+export function imageLink(
+    ui: Ui,
+    path: Path,
+    size: Integer,
+    uri: String,
+    tooltip: String,
+): Integer
+    return pictureLink(ui, pictureFrom(path, size), uri, tooltip: tooltip)
+
+{ A link to `uri` that shows GTK's image widget `picture`. }
+function pictureLink(ui: Ui, picture: Pointer, uri: String, tooltip: String): Integer
     let b := gtkLinkButtonNewWithLabel(toCString(uri), toCString(""))
-    gtkButtonSetImage(b, gtkImageNewFromIconName(toCString(icon), CInt(4)))
+    gtkButtonSetImage(b, picture)
     gtkButtonSetAlwaysShowImage(b, 1)
     gtkWidgetSetTooltipText(b, toCString(tooltip))
     return plain(ui, b, WidgetKind.Button)
@@ -4187,6 +4211,42 @@ test "a spinner turns when asked, and an icon link leads where it is set to"
         assert fromCString(gtkLinkButtonGetUri(ui.widgets.inner[help])) = "https://example.org/b"
         let tip := gtkWidgetGetTooltipText(ui.widgets.inner[help])
         assert orEmpty(tip) = "Help"
+        gFree(tip)
+
+test "an image link shows a picture file, and is empty without one"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := window(ui, "test", width: 200, height: 100)
+        let box := row(ui)
+        put(ui, win, child: box)
+        let dir := tempDir().get()
+        let file := resolved(dir, rest: "logo.png")
+        if create(file) is Ok(f) then
+            _ := writeBytes(f, pngBytes(60, height: 30))
+            _ := close(f)
+        let logo := imageLink(ui, file, 40, uri: "https://example.org/a", tooltip: "Logo")
+        let missing := imageLink(
+            ui,
+            resolved(dir, rest: "none.svg"),
+            40,
+            uri: "https://example.org/b",
+            tooltip: "None",
+        )
+        _ := removeFile(file)
+        _ := removeDir(dir)
+        put(ui, box, child: logo)
+        put(ui, box, child: missing)
+        show(ui, win)
+        _ := settle(ui)
+        let shown := gtkImageGetPixbuf(gtkButtonGetImage(ui.widgets.inner[logo]))
+        assert Integer(gdkPixbufGetWidth(shown)) = 40 and Integer(gdkPixbufGetHeight(shown)) = 20
+        assert isNull(gtkImageGetPixbuf(gtkButtonGetImage(ui.widgets.inner[missing])))
+        assert fromCString(gtkLinkButtonGetUri(ui.widgets.inner[logo])) = "https://example.org/a"
+        assert fromCString(gtkLinkButtonGetUri(ui.widgets.inner[missing])) = "https://example.org/b"
+        setUri(ui, logo, uri: "https://example.org/c")
+        assert fromCString(gtkLinkButtonGetUri(ui.widgets.inner[logo])) = "https://example.org/c"
+        let tip := gtkWidgetGetTooltipText(ui.widgets.inner[logo])
+        assert orEmpty(tip) = "Logo"
         gFree(tip)
 
 unsafe function spinning(ui: Ui, widget: Integer): Boolean

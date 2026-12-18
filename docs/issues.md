@@ -1580,13 +1580,6 @@ Decided with the user, 2026-12-18, both:
 - a label may be qualified by its unit, `Xml.Node(n)`, which a union holding two variants
   of one name (`Xml.Node | Shapes.Node`) needs: there the plain name is ambiguous.
 
-### #265 Gtk: `iconLink` with a picture from a file
-
-library · request · high priority · reported 2026-12-18, by the DiD session (did #151)
-
-`Gtk.iconLink(ui, icon, uri, tooltip)` takes a theme icon's name only. did needs a link
-that shows a picture file (a `Path`), for osm-community-index's logos.
-
 ### #267 Compare the expression forms with other languages' functional operations
 
 language · design · requested 2026-12-18, by the user, while deciding #256
@@ -1732,6 +1725,15 @@ ways can't be combined with `try`; a `case` per call rewraps each error. To be d
 with the user.
 
 ## Closed
+
+### #265 Gtk: `iconLink` with a picture from a file
+
+library · request · high priority · reported 2026-12-18, by the DiD session (did #151)
+
+`Gtk.iconLink(ui, icon, uri, tooltip)` takes a theme icon's name only. did needs a link
+that shows a picture file (a `Path`), for osm-community-index's logos.
+
+Done 2026-12-18: `imageLink(ui, path, size, uri, tooltip)`, a routine of its own rather than an overload of `iconLink`: the library calls a theme's picture an icon (`themeIcon`) and one from a file an image (`image(ui, path, size)`), and a file's picture needs its size. A file that can't be read gives an empty picture, as `image` does, and the link still works.
 
 ### #264 `Url` doesn't encode form data as WHATWG says
 
