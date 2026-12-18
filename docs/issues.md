@@ -1603,6 +1603,16 @@ let runtime := case runtimeOf(request.parameter) of
     Err(e): return CodeGeneratorResponse(error: Some(e))
 ```
 
+### #262 `pst check PATH -r` checks shared units once per file
+
+tooling · bug · high priority · reported 2026-12-18, by me, checking did after #239
+
+`pst check PATH [-r]` (#237) loads and checks the whole program again for each file:
+`pst check did/src -r` (379 files) was stopped after 5 minutes, while `pst check
+did/src/Did.pst`, which checks every unit did uses, takes 7 seconds. Each unit should be
+loaded and checked once for the whole run, with the same diagnostics as now. `pst test
+PATH -r` builds a program per file; if its checking can share the same way, that too.
+
 ## Closed
 
 ### #248 Text built by appending
