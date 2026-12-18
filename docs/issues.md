@@ -1064,6 +1064,18 @@ is `E0510`: to work out whether the expected type, or `Order.read(text)`, tells 
 The user: how will an AI know when to use this? docs/writing-pasthon.md has to say when, not
 only how, and std has to show it.
 
+### #330 JSON and XML reading by makers
+
+library · decided with the user, 2026-12-19, from #329
+
+`decodeList(d, item: decodeOrder)`, `decodeOption` and `decodeMap` of `Reflect` are given the
+reader of each item. With #329 they become makers that a trait asks for, found by the type:
+`List[Order].decode(d)` for any `T` that can be decoded. The code that tools/Reflect writes,
+`JsonCodec`, `XmlCodec` and examples/reflect follow, and writing (`encodeList`, ...) goes by a
+trait in the same way. It shows in std when a maker is right, which an AI copies. Comes after
+#329, whose agent tries it on a copy; how a program calls it outside a generic routine
+depends on the question that #329 reports.
+
 ## Closed
 
 ### #326 `try r` as a statement, where `r` is a variable
