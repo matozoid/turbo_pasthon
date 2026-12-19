@@ -1320,8 +1320,7 @@ has to say so, as a call in a loop only eats memory. Constants built at first us
 same way, but for those that hold a `ref`, such as a `const record`, which stay one per thread. This changes "Constants"
 in the plan. To try first: that no routine writes in a block that it only reads, and what `frozen` costs. A type
 `Shared[T]` with a count across threads is turned down: its name promises state that can change. did's graph stays
-in the main thread. Built, 2026-12-19, with step 6 of the plan. After the next release: `directive[let] frozen` in
-`System`, which v0.16 can't read yet.
+in the main thread. Built, 2026-12-19, with step 6 of the plan.
 
 **Connections: decided, 2026-12-19: what goes over is a second hold on the same connection** (`dup`;
 `WSADuplicateSocket` and `WSASocket`), with a record of its own in each thread, so no memory is shared. The connection

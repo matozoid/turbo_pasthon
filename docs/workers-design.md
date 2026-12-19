@@ -772,9 +772,8 @@ does (tests/windows), with the other programs of the case.
 
 **6.** `Typecheck`, `Parser`, `System`. Cases check.sendable, check.special-overloads and build.frozen. As a function isn't
 `Sendable`, `WorkerRuntime` has `handOverRun` and `takeRun` for the one that a thread runs; what it keeps is up to the
-`sendable` parameter of the routine that calls them. `frozen` is declared without kinds, as v0.16, which builds the
-compiler, doesn't know `let` there. After the next release it becomes `directive[let] frozen`, and the line in
-`checkDirectives` that knows better goes.
+`sendable` parameter of the routine that calls them. `frozen` is
+`directive[let] frozen` since v0.17, which knows that kind, builds the compiler.
 
 **7.** `std/Workers.pst` has the types and routines, `WorkerLines` the line and how a thread sleeps, `WorkerSystem` the
 calls of Linux. The limit on the answers of jobs (question 4) is the constant `AnswerRoom`. `close(after:)` isn't there. Case build.workers
