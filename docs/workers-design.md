@@ -1,0 +1,760 @@
+# Jobs and workers: how #355 is built
+
+#355 in [issues.md](issues.md) says what jobs and workers are; its twelve points are decided. This is
+the plan for building them: the runtime, the compiler, the unit `Workers`, the steps, and what is still
+to be asked. Nothing of it is built yet. The numbers were measured on 2026-12-19 with small experiments,
+on a machine with 4 cores that also did other work, so they are cycles or the best of some runs.
+
+## In short
+
+- Each worker is a thread of the system with its own heap. The words of the runtime that belong to a
+  thread go into thread-local data, reached through `fs` on Linux and `gs` on Windows. That costs a
+  program with one thread about half a percent.
+- A value is handed over by walking it: what nothing else refers to moves, the rest is copied.
+- `jobs` and `worker` are plain Pasthon in `std/Workers.pst`, on ten routines that the compiler
+  supplies and a small unit per platform.
+- Lines live in C's memory, under a lock. Each thread has one semaphore on which it sleeps.
+- The compiler gets three things: what a lambda captures is checked, a directive for it, and a rule that
+  chooses the special one of two overloads.
+- Some of the twelve points can't be built to the letter. They are under
+  [Where the decided points don't fit](#where-the-decided-points-dont-fit).
+
+## The state of the runtime
+
+All of it is words after the GOT, which `loadGlobal`, `storeGlobal` and `leaGlobal` of `Assembler` reach.
+
+| state | used in | becomes |
+|---|---|---|
+| `args` | `Emit` start, `Env` | shared: written once, before anything else runs |
+| `free/0..`, `chunkNext`, `chunkEnd`, `chunks` | `rtMemory`, `rtFree` | per thread |
+| `pending`, `draining` | `rtRelease` | per thread |
+| `caller` | `rtPanicStd`, `Lower`'s `enterStd` and `leaveStd` | per thread |
+| `const/N`, `const?/N`, `const#/N`, `constCount` | `Lower`'s `built`, `rtConsts` | per thread |
+| `live`, `blocks`, `site`, `quarantineHead`, `quarantineTail`, `quarantined` | debug builds | per thread |
+| `guardStack` | `rtGuard` | per thread |
+| counts of the blocks in data (literals, `[]`, `None`, function values) | `Layout`'s `Immortal` | shared, see below |
+| the C locale while a real is printed | `numbersInC` | nothing to do: `uselocale` is per thread |
+
+### Thread-local data
+
+A program gets a `PT_TLS` segment, and `[rip+global]` becomes `fs:[offset]` in `X86`'s `global()`, the only
+place that writes it. The offset is known when linking, as the program is never a shared library. libc
+makes the block for each thread and fills it with zeros, which is an empty heap, so nothing has to be
+set up. On Windows it is the TLS directory of the PE file: `gs:[58h]`, then the index of the module, then
+the word.
+
+| tried | result |
+|---|---|
+| `fs`, the compiler building itself | +0.5% instructions, +0.55% cycles |
+| `fs`, a program that mostly makes records and strings | +0.8% instructions, +0.4 to 0.7% cycles |
+| `fs`, size of the compiler | +0.3% |
+| a reserved register (`r15`), the compiler building itself | +0.25% instructions, +1.4% cycles, +0.8% size |
+| making and freeing one block, Linux | 2.5 ns now, 2.7 to 2.9 with `fs` |
+| the same on Windows | 2.5 ns now, 2.83 with the TLS directory, 2.91 with `TlsAlloc` |
+
+So `fs`, not a register: a register is missed everywhere, the words are needed in few places. A routine that
+uses more than one of them should address them directly and not first compute where they are. The patch was
+some 30 lines. With it, threads that Pasthon code started through `pthread_create` made maps, strings and
+records and gave the right results with 1, 2 and 4 of them, in release and debug builds. Without it two
+threads crash.
+
+Windows was tried with wine, with code of mingw: the index, a block of zeros per thread,
+`_beginthreadex` and `SetThreadStackGuarantee` work there. **It wasn't tried on a real Windows.**
+
+### The blocks in data
+
+Literals, the empty list and the like are shared by all threads, and each count is a plain add to the same
+memory. That is safe: an add that gets lost doesn't matter to a count of 2^62. But it is slow, as the cores
+take the line of memory from each other. A thread that does the same work, with literals and empty lists:
+
+| cycles a thread, millions | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|
+| counted, as now | 2074 | 2466 | 2840 |
+| counted, each block on its own 64 bytes | 2072 | 2413 | 2751 |
+| not counted: the count is negative, and is looked at first | 2106 | 2100 | 2081 |
+
+Looking first isn't free with one thread. Measured against counting, both with `fs`:
+
+| | instructions | cycles |
+|---|---|---|
+| the compiler building itself | +2.1% | +0.6% |
+| records and strings | +1.4% | +3.9% |
+| a loop that does little but count | +5.9% | +5.3% |
+
+That is more than the 1% we allow. So **only a program that can start a worker looks first**. The compiler
+knows: such a program reaches `startThread`. Debug builds always look, as it lets valgrind's race finders be
+used: without it they report each literal.
+
+### The heap
+
+The fast path stays as it is: a free list per size, per thread. Two things are new, both on the slow path.
+
+- **A pool of free blocks**, shared, under a lock. A block that came with a message is freed into the heap of
+  the thread that got it. If messages go one way, one heap grows and the other starves. So a thread that has
+  taken over more than 256 KB since the last time gives its free lists to the pool, and a thread looks in the
+  pool before it asks C for a new chunk. In a model in C, a million messages of ten blocks one way took 5
+  chunks (320 KB) with the pool and 7,327 (469 MB) without.
+- **The end of a thread** gives its free lists, and what is left of its chunk, to the pool. Chunks are never
+  given back to C, as now.
+
+Large blocks come from `malloc`, which may be freed by another thread.
+
+### Constants
+
+Each thread builds a constant at its first use and lets it go when the thread ends. No lock, no
+order to get right, and a constant with a list in it is never counted by two threads. The largest in
+std take 7.4 ms (normal forms), 1.2 ms (lower case) and 0.5 ms (widths). The threads of a group live as long as
+the group, so this is paid once per thread, not per job. A `const record` with a `destroy` then has one per
+thread, and SPEC §11.1 has to say so.
+
+## Threads
+
+- Linux: `pthread_create` with a stack of 8 MB, as the main thread has. Only what is used takes memory.
+  Windows: `_beginthreadex`, 8 MB reserved. Both put a guard page below it.
+- **Stack overflow.** The thread sets up what `rtGuard` does now for the program: its own `sigaltstack`, or
+  `SetThreadStackGuarantee`. Without one the thread is killed by signal 11; with one it is our panic. Tried.
+- Starting and joining one takes 37 us, and 49 us with the signal stack, an eventfd and the first chunk. So
+  a job shouldn't be smaller than about a millisecond, and the threads of a group are kept.
+- A group starts a thread when a job is added, no thread is free and there are fewer than `atOnce`.
+- The thread gets a name (`pthread_setname_np`), from the place where it was started, for gdb and `top`.
+
+## Handing a value over
+
+Two routines, which work on a value through its descriptor, as releasing does:
+
+- `handOver` lets the sender's thread take a value out of its heap. A block with count 1 moves. A shared one
+  is copied, with what is in it. A block in data stays where it is. A list of numbers is one block, so any size of
+  it moves at once.
+- `takeOver` makes it the receiver's. In a release build it only adds up the bytes, for the pool.
+
+The walk doesn't recurse: it links the blocks through their count words, as a deep value would overflow the
+stack. In a debug build the blocks leave the sender's list of live blocks and join the receiver's, each with the
+thread that has it in the unused fourth word before it.
+
+| per block | ns |
+|---|---|
+| walked and moved | 8.3 |
+| copied, as it was shared | 58.5 to 75 |
+
+A megabyte of bytes is copied in 44 us if it is shared, and moves by one look at its count if not.
+
+A lambda is a block with what it captures, so it goes the same way. A large list that a lambda of each
+job captures is copied for each job, as the main code still has it. The guide says so: give a job only its part.
+
+### What the compiler checks
+
+`Sendable` is there (SPEC §4.10), with one fault: a function type counts as `Sendable` now, though the lambda
+may have captured a `ref`. It becomes: **a function value isn't `Sendable`**. Then a message can't hold a
+function, and `jobs` and `worker` need another way to take one. That is a directive for a parameter, in `System`:
+
+```pascal
+{ For a function that goes to another worker or job: a lambda there may only keep what is
+  `Sendable`. The compiler reads it. }
+export directive[parameter] sendable
+```
+
+The argument for such a parameter must be a lambda or a top-level routine, written there. The compiler looks at
+what the lambda captures. A variable that holds a function is an error, as what it captured can't be
+seen, but for a parameter that is `sendable` itself. The messages, with numbers from SPEC §16.3:
+
+| code | text |
+|---|---|
+| `E0839` | this job keeps 'cache', which can't go to another worker: it is a ref Cache |
+| `E0839` | this job keeps 'page', which can't go to another worker: Page has the field 'cache', a ref Cache |
+| `E0840` | write the lambda or the name of the routine here: what the function in 'f' keeps can't be seen |
+| `E0700` | Tile can't go to another worker: it has the field 'box', a ref Box |
+
+`E0700` is there, but only says "Tile isn't Sendable" now. It should name the field.
+
+## The line
+
+A line is a block of C's memory, so that no heap owns it: a lock, a ring of messages, how many there is room for,
+who sleeps on it, whether it is closed or stopped, and how often it was used.
+
+- **A lock, not a ring without locks.** A message costs 0.75 to 5 us one way, and 6 to 8 us there and back.
+  Nearly all of that is the system waking a thread. A ring without a lock could save little of it (a guess, not
+  measured), and is hard to get right.
+- **Sleeping.** Each thread has one semaphore (an event on Windows), on which it sleeps wherever it waits. Who
+  changes the line takes the sleeper from it and wakes it. There is no condition variable: our programs have no
+  versions of symbols, so glibc gives them its oldest `pthread_cond_wait`, which the race finders don't
+  understand. It is also what #354 needs: a task sleeps in the same place.
+- **Full.** A worker sleeps until there is room. For the owner the ring grows. In a debug build one line on
+  standard error, once, when an owner has more than 10,000 in it. The line of jobs doesn't warn, as any number
+  may be added.
+- **A source for `wait`.** The first call of `source()` makes an eventfd (an event on Windows), which is readable just as
+  long as the line has something or has ended. A line whose source nobody asks for pays nothing.
+- **`stop`** sets a word that `stopping()` reads, wakes the thread if it sleeps, and writes to an eventfd of the
+  worker. The waits of std watch that one too. It is never reset. `stopping()` must read the word each time, so the
+  passes of the IR may not reuse the first read or move it out of a loop.
+- **A `Sender`** is the address of a line and how often that line was used, two numbers. So it is `Sendable` and
+  needs no count. Memory of a line is used again but never freed, so a `Sender` that is too old sees another
+  number and gives `Err(Stopped)`. A `Receiver` holds a `ref`, so the compiler keeps it in its worker.
+
+**When a group or a worker goes** (its last copy): set stop, let go what is in line, wake, join, then let go what
+nobody read, and give back the line. Locals go last to first, so a group that feeds a worker and was made after it
+ends first.
+
+**The answers of jobs** have room for 64, by point 5, unless question 4 is answered with no limit. With the limit, a
+program that reads something else first can hang.
+
+The model of this in C (the line, the heaps, the pool) is clean under ThreadSanitizer, helgrind and drd.
+
+### Waiting for each other
+
+Two checks, both under the lock, both before a thread sleeps without an end:
+
+1. The owner is about to sleep in `awaited()`, the worker sleeps on its line of messages, both lines are empty,
+   and nobody ever asked for a `sender()` of it.
+2. Every thread of the program sleeps in a line, and none of them has a source or a time to wake it.
+
+Both panic with `P0015`: `the worker started at Main.pst:12 waits for a message, and only this awaited() could send one:
+call close() first`.
+
+## Panics, the end, leaks
+
+- **The first panic wins.** It sets a word; a thread that panics after it sleeps. It writes its trace, then the
+  line `in a job added at Main.pst:14` or `in a worker started at Main.pst:12`.
+- **How the program ends.** A panic, and `halt`, with other threads running, end with `_exit`, not `exit`: the
+  functions that C runs at `exit` would meet threads that still use what they free. What a C library wrote with
+  `printf` and didn't flush is then lost. `writeln` writes at once, so nothing of ours is.
+- At the normal end no thread runs any more, as the main code's groups and workers are gone by then.
+- **Leaks** are counted per thread, when it ends, after its constants went. One report, exit code 70, as now.
+- `defer` and `destroy` run in a thread as anywhere, as a stop is an `Err` that goes up through `try`.
+
+## The other units
+
+What is said here of C's libraries comes from their documentation and our bindings; only `Gtk`'s waking was tried.
+
+| unit | with threads |
+|---|---|
+| `Signals` | New threads start with all signals blocked but those of faults, so a signal goes to the main thread. `interceptSignals` in a worker is an `assert` that fails: it would miss them. |
+| `Processes` | `fork` copies only the thread that calls it, and another may hold C's lock on memory. So the child may only call what is safe after it: make the lists of arguments and variables before `fork`, and end with `_exit`. It should also set the signals free: see below. A stop ends the wait for the child, and the child. |
+| `Sources` | `wait` also watches the stop of its worker. Windows can wait for 64 things, so it keeps one for that. |
+| `Net`, `Terminal` | Their own `poll` also watches the stop. `lookup` can't be broken off. |
+| `Env` | `getpwuid` gives memory that all threads share: `getpwuid_r`. `setenv` isn't safe beside threads; std only calls it in a child. |
+| `IO` | Each `writeln` is one `write`, so lines don't mix, but for a partial write to a pipe. |
+| `Gtk` | Only the main thread. A `Ui` holds `ref`s, so the compiler already keeps it from a job. What is left is making one in a worker, and the few routines without a `Ui` (`setRightToLeft`): an `assert`. |
+| `Curl` | One `Transfers` per thread, which the compiler sees to. It already asks curl for no signals. |
+| `Sqlite` | A `Database` is a `ref`, so it stays in its thread. Two threads each open one. |
+| `Gexiv2` | `gexiv2_initialize` must have run before a second thread uses it. |
+| `LibXml2` | Its place for errors is per thread. |
+| `Geos` | Uses the reentrant calls. |
+| GLib's main context (`Geoclue`, `Gio`) | Only the main thread, as `Gtk`. |
+
+**GTK's loop.** `wait([ui.source(), files.source()])` works as it is: with a thread that wrote to an
+eventfd, all 200 wakes came through, after 27 us on average and 1.6 ms at worst. A dialog runs a loop of its own,
+in which the program doesn't come back to its `wait`, so answers wait until it is closed. That is so today for
+everything else in `wait`. Not tried: dialogs, and Windows.
+
+A picture is a `ref Image`, so a job can't give one. Decoding beside the window needs the pixels as a value: a routine
+in `Gtk` that gives width, height and a `List[Byte]`, and one that makes an `Image` of them. #355 names decoding as a
+reason, so it is one of the steps.
+
+**A fault of today**, apart from this: a child program inherits the blocked signals. After
+`interceptSignals([Terminate])` a child of `run` survives its own `SIGTERM`. Threads would make it worse,
+as they block all signals.
+
+## The unit `Workers`
+
+The declarations, without the private fields and the bodies. They pass `pst check` in a stand-in unit, with one rule added
+to the compiler (the overloads, below). `System` gets `Stopped`, beside `Done`, as `Sources` and `Net` need it
+too, and `sendable`. The seed, v0.15, accepts both.
+
+```pascal
+unit Workers
+
+{ Several things at once. Workers do jobs: a job ends and gives one answer, a worker stays and
+  takes messages. They share nothing with the rest of the program. What goes to them and comes
+  from them is a value of its own (SPEC §11.2).
+
+  ```pascal
+  let loads := jobs[Tile](atOnce: 8)
+  for t in missing do loads.add(() => load(t))
+  for tile in loads.awaited() do map.show(tile)
+  ```
+
+  One answer and done? A job. Does it live on, or give many? A worker. }
+
+uses Sources
+
+type
+    { A group of jobs that each give a `T`, made with `jobs`. When the last copy of it goes, the
+      jobs that run are asked to stop, and the program waits until they have ended. }
+    export Jobs[T] = record
+
+    { A worker that takes messages `In` and sends messages `Out`, made with `worker`. When the last
+      copy of it goes, the worker is asked to stop, and the program waits until it has ended. }
+    export Worker[In, Out] = record
+
+    { A `Worker` whose procedure can fail with an `E`. Its messages are read with `try for`. }
+    export FallibleWorker[In, Out, E] = record
+
+    { Where a worker puts its messages, or another sends messages to it. It can be sent to other
+      workers and kept by their lambdas. }
+    export Sender[T] = record
+
+    { Where a worker gets its messages: `for c in commands do`. It stays in its worker. }
+    export Receiver[T] = record
+
+    { What a worker takes that takes nothing: there are no values of it. }
+    export NoMessages = record
+
+    { What `ready` and `awaited` go through. }
+    export Messages[T] = record
+
+    { The same for a worker that can fail. }
+    export FallibleMessages[T, E] = record
+
+{ ---------------------------------------------------------------------- jobs }
+
+{ A group for jobs that each give a `T`. It does `atOnce` of them at a time; the others wait in
+  line, and begin in the order in which they were added. }
+export function jobs[T: Sendable](atOnce: Integer := 1): Jobs[T]
+    requires atOnce > 0
+
+{ Adds a job. It never waits. }
+export procedure add[T: Sendable](this: Jobs[T], sendable job: function(): T)
+
+{ The answers that are there now, perhaps none. It never waits. }
+export function ready[T](this: Jobs[T]): Messages[T]
+
+{ Each answer as it comes, until all jobs that were added are done and read. }
+export function awaited[T](this: Jobs[T]): Messages[T]
+
+{ Asks the jobs that run to stop. Those in line never start. }
+export procedure stop[T](this: Jobs[T])
+
+{ Ready when there is an answer to read, or when all jobs are done. }
+export function source[T](this: Jobs[T]): Source
+
+{ ------------------------------------------------------------------- workers }
+
+{ Starts a worker that does `run`, which takes messages and sends messages. Each of its lines has
+  room for `room` messages: who sends to a full one waits, but for the owner. }
+export function worker[In: Sendable, Out: Sendable](
+    sendable run: procedure(Receiver[In], Sender[Out]): Err[Stopped],
+    room: Integer := 64,
+): Worker[In, Out]
+
+{ Starts a worker that only sends messages. With a lambda, write what it sends:
+  `worker[Tile](out => scan(directory, out))`. }
+export function worker[Out: Sendable](
+    sendable run: procedure(Sender[Out]): Err[Stopped],
+    room: Integer := 64,
+): Worker[NoMessages, Out]
+
+{ Starts a worker that takes and sends messages, and can fail. }
+export function worker[In: Sendable, Out: Sendable, E: Sendable](
+    sendable run: procedure(Receiver[In], Sender[Out]): Err[E],
+    room: Integer := 64,
+): FallibleWorker[In, Out, E]
+
+{ Starts a worker that only sends messages, and can fail:
+  `worker[Tile, ScanError](out => scan(directory, out))`. }
+export function worker[Out: Sendable, E: Sendable](
+    sendable run: procedure(Sender[Out]): Err[E],
+    room: Integer := 64,
+): FallibleWorker[NoMessages, Out, E]
+
+{ Sends `message` to the worker. It never waits, however many are in line. If the worker has ended,
+  the message is let go. }
+export procedure send[In: Sendable, Out](this: Worker[In, Out], message: In)
+
+export procedure send[In: Sendable, Out, E](this: FallibleWorker[In, Out, E], message: In)
+
+{ A `Sender` to the worker, for another worker or a job. It waits when the line is full. }
+export function sender[In, Out](this: Worker[In, Out]): Sender[In]
+
+export function sender[In, Out, E](this: FallibleWorker[In, Out, E]): Sender[In]
+
+{ Says that no more messages come: the worker's loop ends after the last one. }
+export procedure close[In, Out](this: Worker[In, Out])
+
+export procedure close[In, Out, E](this: FallibleWorker[In, Out, E])
+
+{ Closes the worker when all jobs in `after` are done: for a worker that they feed through its
+  `sender`, while the owner reads what it makes. }
+export procedure close[In, Out, T](this: Worker[In, Out], after: Jobs[T])
+
+export procedure close[In, Out, E, T](this: FallibleWorker[In, Out, E], after: Jobs[T])
+
+{ Asks the worker to stop. Each wait in it ends at once with `Err(Stopped)`. }
+export procedure stop[In, Out](this: Worker[In, Out])
+
+export procedure stop[In, Out, E](this: FallibleWorker[In, Out, E])
+
+{ The messages that are there now, perhaps none. It never waits. }
+export function ready[In, Out](this: Worker[In, Out]): Messages[Out]
+
+export function ready[In, Out, E](this: FallibleWorker[In, Out, E]): FallibleMessages[Out, E]
+
+{ Each message as it comes, until the worker has ended and its last one is read. A worker that
+  failed gives its error after that. }
+export function awaited[In, Out](this: Worker[In, Out]): Messages[Out]
+
+export function awaited[In, Out, E](this: FallibleWorker[In, Out, E]): FallibleMessages[Out, E]
+
+{ Ready when there is a message to read, or when the worker has ended. }
+export function source[In, Out](this: Worker[In, Out]): Source
+
+export function source[In, Out, E](this: FallibleWorker[In, Out, E]): Source
+
+{ --------------------------------------------------------------- in a worker }
+
+{ Sends `message`. Waits while the line is full, and gives `Err(Stopped)` if this worker was asked
+  to stop, or if nobody will read the line any more. }
+export procedure send[T: Sendable](this: Sender[T], message: T): Err[Stopped]
+
+{ The messages that are there now, for a worker that also does something else. }
+export function ready[T](this: Receiver[T]): Messages[T]
+
+{ Ready when there is a message, or when no more come. }
+export function source[T](this: Receiver[T]): Source
+
+{ The next message, for `for`. `None` when no more come, or if this worker was asked to stop. }
+export function next[T](var this: Receiver[T]): Option[T]
+
+export function next[T](var this: Messages[T]): Option[T]
+
+export function next[T, E](var this: FallibleMessages[T, E]): Result[Option[T], E]
+
+{ Waits `milliseconds`. }
+export procedure pause(milliseconds: Integer): Err[Stopped]
+
+{ Whether this job or worker was asked to stop: for one that computes long without a wait. In the
+  main code it is always false. }
+export function stopping(): Boolean
+
+{ How many threads the machine runs at once: for `atOnce` of jobs that compute. }
+export function coreCount(): Integer
+```
+
+Not in the twelve points, and so to be asked (below): `FallibleWorker`, `close(after:)`, and `ready` and `source` of
+a `Receiver`.
+
+### What the compiler supplies
+
+`jobs` and `worker` can be plain Pasthon. They need these, which a program can't write itself (`external "pst"`):
+
+| routine | does |
+|---|---|
+| `handOver[T](var value: T): Pointer` | takes `value` out of this thread's heap, in a block of its own |
+| `takeOver[T](message: Pointer): T` | makes it this thread's |
+| `letGo(message: Pointer)` | lets a message go that nobody will read, whatever its type |
+| `startThread(run: Pointer, place: Integer, stop: Pointer): Pointer` | starts a thread that calls the function handed over in `run` |
+| `joinThread(thread: Pointer)` | waits for its end |
+| `ownWords(): Pointer` | the words of this thread that `Workers` uses: its semaphore, its stop |
+| `sharedWords(): Pointer` | the words of the program that it uses: the lines to use again, how many threads are awake |
+| `loadNow(p: Ptr[Integer]): Integer` | reads a word each time it is asked |
+| `callerPlace(): Integer` | where the program called std, for the trace |
+| `deadlock(place: Integer)` | the panic `P0015` |
+
+What starts and ends a thread (the signal stack, the constants, the leaks, the pool) is in `Emit`, inside
+`startThread`. The lock, the semaphore and the eventfd are plain calls of C in `WorkerSystem.pst` and
+`WorkerSystem.windows.pst`, which `Workers` uses and no program should. So a program could write its own `Workers`,
+but only by being `unsafe`.
+
+### Two changes in the compiler for the overloads
+
+`worker` has four forms: with and without messages in, and with `Err[Stopped]` or `Err[E]`.
+
+- `worker(serve)` with a procedure that gives `Err[Stopped]` fits both of the last, and is `E0510` today. A rule is
+  needed: **of two overloads that fit, the one goes first whose calls the other would all take too.** Tried, some
+  12 lines in `Typecheck.call`: all examples below pass, the compiler, std, `json` and `gtk3` check without an
+  error, and the five cases about overloads give what they gave. It also decides `awaited` and the others for the two types of worker. It is close to "the least general
+  goes first" of SPEC §6.7, which counts parameters of types and doesn't compare.
+- A lambda as `worker(out => scan(directory, out))` gives `E0511`, as nothing says what `out` is. The type has to be
+  written: `worker[String](out => ...)`, as `jobs[Tile]()` has it too. That works today.
+
+## Examples
+
+All five pass `pst check` with the stand-in unit. `Both` and `Feeding` need the rule above.
+
+**Loading files with jobs.**
+
+```pascal
+program Loading
+
+uses IO, Files, Paths, Env, Strings, Workers
+
+type
+    Counted = record
+        file: String
+        lines: Result[Integer, String]
+
+function countLines(file: Path): Result[Integer, String]
+    let f := try open(file)
+    return Ok((try f.readAll()).toLines().length())
+
+function counted(file: String): Counted
+    return Counted(file: file, lines: countLines(path(file)))
+
+let counts := jobs[Counted](atOnce: 4)
+for file in args() do counts.add(() => counted(file))
+for c in counts.awaited() do
+    case c.lines of
+        Ok(n): writeln("{c.file}: {n}")
+        Err(e): writelnError("{c.file}: {e}")
+```
+
+**A worker with messages both ways.**
+
+```pascal
+program Both
+
+uses IO, Strings, Workers
+
+type
+    Command = Add | Report
+    Add = record
+        word: String
+    Report = record
+
+    Answer = record
+        word: String
+        count: Integer
+
+{ Keeps the counts, and gives them when it is asked. }
+procedure count(commands: Receiver[Command], answers: Sender[Answer]): Err[Stopped]
+    var counts: Map[String, Integer] := [:]
+    for c in commands do
+        case c of
+            Add(a): counts[a.word] := counts.getOr(a.word, 0) + 1
+            Report:
+                for word, n in counts do try answers.send(Answer(word: word, count: n))
+
+let counter := worker(count)
+for word in "to be or not to be".split(" ") do counter.send(Add(word: word))
+counter.send(Report)
+counter.close()
+for a in counter.awaited() do writeln("{a.word}: {a.count}")
+```
+
+**A scan**, which only sends, and can fail.
+
+```pascal
+program Scan
+
+uses IO, Files, Paths, Workers
+
+type
+    Unreadable = record
+        directory: String
+        reason: String
+    ScanError = Stopped | Unreadable
+
+{ Sends each file in `directory` and the directories in it. }
+procedure scan(directory: Path, out: Sender[String]): Err[ScanError]
+    let names := case directory.listDirectory() of
+        Ok(all): all
+        Err(e): return Err(Unreadable(directory: directory.toString(), reason: e))
+    for name in names do
+        let entry := directory.resolve(name)
+        if entry.isDirectory() then
+            try scan(entry, out)
+        else
+            try out.send(entry.toString())
+
+procedure show(directory: Path): Err[ScanError]
+    let found := worker[String, ScanError](out => scan(directory, out))
+    try for file in found.awaited() do writeln(file)
+
+if show(path(".")) is Err(e) and e is Unreadable(u) then
+    writelnError("{u.directory}: {u.reason}")
+```
+
+**A feeder**: jobs that feed a worker. `close(after: feeders)` is needed here. With a loop over `feeders.awaited()` first,
+the searcher's line of answers fills up, so it waits, so the feeders wait, so the loop never ends. The answers of
+the feeders are read last, so there must be room for all of them (question 4).
+
+```pascal
+program Feeding
+
+uses IO, Files, Paths, Env, Strings, Workers
+
+type
+    Found = record
+        line: String
+
+{ Sends the lines of `file`. It waits when the searcher can't keep up, so a large file doesn't
+  fill the memory. }
+procedure feed(file: String, lines: Sender[String]): Err[String]
+    let f := try open(path(file))
+    for line in (try f.readAll()).toLines() do
+        if lines.send(line) is Err(_) then return
+
+procedure search(lines: Receiver[String], found: Sender[Found]): Err[Stopped]
+    for line in lines do
+        if line.find("TODO") is Some(_) then try found.send(Found(line: line))
+
+let searcher := worker(search)
+let feeders := jobs[Result[Done, String]](atOnce: 2)
+let lines := searcher.sender()
+for file in args() do feeders.add(() => feed(file, lines))
+searcher.close(after: feeders)
+for f in searcher.awaited() do writeln(f.line)
+for fed in feeders.awaited() do
+    if fed is Err(e) then writelnError(e)
+```
+
+**A program with a window.**
+
+```pascal
+program Window
+
+uses IO, Files, Paths, Env, Strings, Sources, Workers, Gtk from "lib/gtk3"
+
+type
+    Opened = record
+        file: String
+        text: Result[String, String]
+
+function read(file: String): Opened
+    return Opened(file: file, text: readText(path(file)))
+
+function readText(file: Path): Result[String, String]
+    let f := try open(file)
+    return f.readAll()
+
+let ui := ui(offscreen: false).value()
+let win := ui.window("Files", width: 400, height: 300)
+let box := ui.column(spacing: 4, margin: 8)
+ui.put(win, child: box)
+ui.show(win)
+
+let files := jobs[Opened](atOnce: 4)
+for file in args() do files.add(() => read(file))
+
+var open := true
+while open and wait([ui.source(), files.source()]) is Ok(_) do
+    for e in ui.poll() do
+        if e.kind = EventKind.Quit then
+            open := false
+    for f in files.ready() do
+        let size := if f.text is Ok(t) then "{t.byteLength()} bytes" else "can't be read"
+        let line := ui.label("{f.file}: {size}")
+        ui.put(box, child: line)
+        ui.show(line)
+```
+
+## The steps
+
+Each can be merged by itself, and the suite passes after each. Sizes are guesses, in lines without tests.
+
+| | step | size | risk |
+|---|---|---|---|
+| 1 | Children of `Processes` start with the signals free, and end with `_exit` | 60 | low |
+| 2 | The words of a thread go into thread-local data | 150 | middle: real Windows |
+| 3 | Blocks in data aren't counted in programs with workers, nor in debug builds | 80 | low |
+| 4 | Handing over | 400 | high: the heart of it |
+| 5 | Starting and ending threads, the pool, overflow, leaks | 400 | high |
+| 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped` | 250 | low |
+| 7 | `Workers` on Linux | 700 | high |
+| 8 | Panics with their place, and waiting for each other | 200 | middle |
+| 9 | Windows | 250 | middle |
+| 10 | A stop ends the waits of std and lib | 300 | middle: ports change |
+| 11 | `Gtk`, pictures as values, the other libraries | 200 | low |
+| 12 | The guide, SPEC, our own code, the trial | text | low |
+
+**1.** Nothing of threads, a fault of today. A case with a child that ends itself by `SIGTERM`.
+
+**2.** `X86`, `Elf`, `Pe`. The whole suite on both platforms, the random programs, and the two benchmarks against the 1%. All
+routines of the table above are known to the compiler from here on, so that the next release has them.
+
+**3.** `Layout`, `Machine`, `Emit`. The suite once with it on for every program, behind a switch of `PST_IR`.
+
+**4.** Needs no threads: hand a value over and take it back in the same one. Cases for each kind of type, shared and
+not, deep and large, with the leak report. The random programs do it with each value that they make.
+
+**5.** Cases call `startThread` directly. Debug builds check in each count that the block is this thread's: `P0016`,
+a fault of ours. helgrind and drd on those cases, by hand.
+
+**6.** Only checks. A case for each message. `pst index` reports `sendable`.
+
+**7.** The line, `worker`, then `jobs` on it. Cases have to give the same output each time, so they say what order is
+promised and sort the rest. A test that runs long, with random sends, stops and ends, not in the suite.
+
+**8.** Cases with the trace of each.
+
+**9.** `WorkerSystem.windows.pst`, in wine, and then on a real Windows **before a release**.
+
+**10.** After the next release: the compiler itself calls `wait` (`Mcp.pst`) and `Processes.run`, so the seed must
+have the routines of step 2: else building it is `E0990`. In the ports one place breaks: `Watchers.pst` 68 in deflower.
+The six others (did 3, deflower 2, tweedehands-zoeker 1) throw the result away, and go on as they are. In std and lib
+it is `Curl`, `Prompts`, `Terminal`, `Net` and `OAuth2`.
+
+**11.** Each library gets a sentence about threads in its doc comment.
+
+**12.** docs/language-changes.md: the guide's question, examples, the trial on a fresh AI.
+
+### Tools
+
+- **`pst test`** needs nothing: each test is done in the program, and its groups are gone when it ends. A test that
+  hangs is ended by `--timeout`, as now.
+- **The debugger.** The line information is the same. gdb finds the words through `fs`. Each thread has a name.
+- **valgrind.** memcheck works on the program with threads, with no errors. helgrind and drd are of use with
+  debug builds once step 3 is there.
+- **The random programs** write jobs whose answers are compared with the same calls made plainly, with `atOnce` 1 and 4.
+- **Races in our own runtime**: the owner in each debug block finds a block that two threads have, on any run
+  that counts it. The model of the line in C, with ThreadSanitizer, is kept beside the cases when step 7 is built.
+
+## What stays open for #354
+
+- A thread sleeps in one place, on its own semaphore. A task would be set aside there instead.
+- What is per thread is reached through `fs`. If a task stays on its thread, that stays right.
+- `ownWords` has the stop and the place of a worker. With tasks they belong to the task, so they are a block that
+  the thread points to, not words of the thread itself.
+- The guard and the overflow check ask for the bounds of the stack at one place, so a small stack is possible.
+- Nothing in `Workers` names a thread, or gives its number.
+
+## Where the decided points don't fit
+
+1. **Point 1**: `Jobs[T]` and `Worker[In, Out]` can't be resource records themselves, as a generic record can't have a `destroy`
+   (`E1107`). They are records around a `ref` to a private resource record. They behave as decided, and a program writes
+   `Worker[Command, Event]` without `ref`.
+2. **Point 3**: the types come from a procedure with a name, but not from a lambda. `worker(out => scan(directory, out))` has to be
+   `worker[String](out => ...)`. Question 1.
+3. **Point 10**: `Worker[In, Out]` has no place for the type of the error, which `try for` needs. So a second type,
+   `FallibleWorker[In, Out, E]`. Question 2.
+4. **Point 8**: `wait` has no `Err` today: it gives a `List[Integer]`. Question 3.
+5. **Points 5 and 6 with jobs that feed**: if 64 answers of jobs fill the line of their group, the example of the feeder
+   hangs from some 65 files on, as its owner reads the searcher first. Question 4.
+
+Two more don't contradict, but say less than it seems:
+
+- **Point 9** is sure only as long as nobody asked for a `sender()`. After that, only the case that all threads sleep is
+  found.
+- **Points 1 and 8 together**: an early `return` waits for what runs. If a job is in a slow `lookup` or on a dead disk,
+  the `return` waits for that too, and a window stands still meanwhile.
+
+## Questions for the user
+
+**1. Do we write the type with a lambda?** `worker[String](out => scan(directory, out))`. Finding it from what the lambda
+calls would take some 150 lines and a new way for types to be found. *Advice: write it.* `jobs[Tile]()` has it as well,
+and it says what comes out.
+
+**2. What does a worker that can fail look like?** With the new rule for overloads there is one name, `worker`, and the type
+`FallibleWorker[In, Out, E]` only shows where a program writes it, as in a field. Without the rule it needs another
+name, `fallibleWorker(scan)`. *Advice: one name and the rule.*
+
+**3. What does `wait` give when its worker is asked to stop?** With `Result[List[Integer], Stopped]` a main loop becomes
+`while wait([...]) is Ok(ready) do`. One place in the ports breaks (`Watchers.pst` in deflower); the six others throw the
+result away. #357 may take `wait` away from programs later. The other way is an empty list, which a program can overlook. *Advice: the `Result`, as decided.*
+
+**4. How does a program feed a worker with jobs and read it at the same time?** Two things are needed for it, or the example of
+the feeder hangs. `searcher.close(after: feeders)`, so that the worker is closed while the owner reads it. And no
+limit on the answers of jobs that wait to be read: the owner added each job, so it knows how many come. The cost: if a
+window reads slowly, answers such as pictures pile up. *Advice: both, and the guide says to add jobs with large
+answers a few at a time.* Without them such a program has to use `wait` with two sources.
+
+**5. May a worker look at its own messages without waiting?** `commands.ready()` and `commands.source()`, for one that also
+watches a connection. *Advice: yes, as it is the same as for the owner.*
+
+**6. Is `sendable` the right name for the directive?** It stands in a declaration: `sendable job: function(): T`. Programs
+need it only if they wrap `jobs` or `worker`. *Advice: yes, as the trait is `Sendable`.*
+
+**7. May the program panic when all its threads wait for each other?** Point 9 decides it for an owner and its worker. This is
+the same for any circle of workers, if nothing else can wake one. *Advice: yes: it would hang for ever.*
+
+**8. Does a stop end a child program?** A job in `run("ffmpeg ...")` that is asked to stop: the child gets `SIGTERM`, and `run`
+gives an `Err`. Else the group waits until the child is done. *Advice: yes, as nothing lives on.*
