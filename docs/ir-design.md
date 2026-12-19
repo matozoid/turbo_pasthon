@@ -201,6 +201,19 @@ which puts the item in a slot of the caller. `case` and `is` on a variable, fiel
 the arms can't change borrow it and what they name; on any other they own it, and what is named is
 taken out of it. The last arm of a `case` has no test, as one of them must match.
 
+**Iterators and lambdas.** An iterator is kept as its fields, each a variable, if `next` is written in
+the loop and it and what it calls only use the fields; so is an item of which the loop only uses the
+fields. Otherwise `next` gets the iterator in a slot and puts the item, or its fields, in slots of the
+loop. A loop over the iterator of a list is the loop over its elements, which are borrowed. A lambda
+is written where it is called if it is an argument of a routine of at most 80 expressions that only
+calls it, once or with a body that small too, and no other argument changes a variable that it
+captures. Its names then mean what they do where the lambda stands, so a captured variable is the
+caller's own value. Any other function value is a block, called through r10 and r11 as the old
+emitter does.
+
+**A walk over linked nodes.** `while at is Some(node)` borrows the node from `at` until the body's one
+`at := node.next`, where `node` takes over the reference that `at` lets go of.
+
 **What is borrowed.** A field, an element or a length is read through borrowed values, without a
 `copy`. An argument is borrowed from its place, if what comes after it in the call changes nothing,
 no `var` argument is in the same variable, and the routine can't reach a box on the way to it. In

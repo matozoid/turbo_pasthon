@@ -5890,9 +5890,8 @@ What the compiler does, in order:
 4. It writes x86-64 machine code. For a debug build it does that straight from the tree, with
    a simple scheme based on the stack and small local improvements. In a release build, a
    routine first gets a lowered form, unless it has something that this form doesn't know yet:
-   a loop over a map, a set or an iterator, an element of a map, an operator on sets, a function
-   value, `defer`, or memory and functions of C. The statements of a program that stand outside a
-   routine don't get one either.
+   `defer`, `halt`, `weak(x)`, or memory and functions of C. The statements of a program that
+   stand outside a routine don't get one either.
    That form is simple instructions in blocks, whose values have no place yet, and the
    counting of references (§11) is among them. Passes improve it: what is computed or read
    twice is computed or read once, a reference that only lasts while another does isn't
@@ -5900,9 +5899,10 @@ What the compiler does, in order:
    value gets a register, or a word of the frame if there are more than registers. The passes
    change nothing of what a program computes and prints, of its panics, or of when a destroy
    hook runs (§11.1): reals are computed as they are written. Other routines are still written
-   from the tree (§1, item 12); there a loop over an iterator (§4.14) takes each item straight
-   from `next`, without an `Option` and, if it uses only the fields of the item, without a
-   record in memory.
+   from the tree (§1, item 12). Either way a loop over an iterator (§4.14) takes each item
+   straight from `next`, without an `Option` and, if it uses only the fields of the item,
+   without a record in memory, and a small routine that only calls the lambda it gets is
+   written where it is called, with the lambda's body in it.
 5. It writes the ELF file itself: `/lib64/ld-linux-x86-64.so.2` as `PT_INTERP`, the dynamic
    section, a GOT for the symbols of C, and after it the words that the runtime writes. The
    runtime is written along with the program.

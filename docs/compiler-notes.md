@@ -217,7 +217,9 @@ in it that they don't know; `Emit` writes all others.
 - **Programs made at random**: `tests/RandomPrograms.pst` writes programs, builds each
   with the IR and without it, and compares their output, panics and exit status. An odd seed
   also gives strings, lists, records, `ref`s, `var` parameters, destroy hooks that print and
-  change a box, unions with `case`, `is` and `try`, loops over lists and text, and placeholders, and those programs are compared with `counts` too. The case
+  change a box, unions with `case`, `is` and `try`, loops over lists, text, maps, sets and iterators
+  of the program's own, function values, walks over linked nodes, and placeholders, and those
+  programs are compared with `counts` too. The case
   `build.random` does 12. After a change, do a few thousand by hand, with some passes left out too:
   `build/pst release tests/RandomPrograms.pst -o random`, then `mkdir r; ./random build/pst 1 3000 r`,
   and with `--windows` for Wine. The compiler must also write the same bytes as one that
@@ -281,9 +283,58 @@ in it that they don't know; `Emit` writes all others.
   million; the compiler from before step 1 takes 11153 for the same source, and as long (2.7 s).
   `ReflectTour` is 2.5% smaller with the IR, `TimeTour` 1.6%, `Inventory` 1.3% larger, and the compiler
   as large as without (3.33 MB).
-- **What is left in the program of `Option`s** is mostly the list of nodes: `while at is Some(node)` with
-  `at := node.next` counts each node twice, once for `at` and once for `node`, as the body changes
-  `at`.
+- **Step 4, maps, sets, iterators, lambdas and function values** (2026-12-19, i5-6500): instructions and
+  ns per iteration, the loop (7.2, 0.6) included, for the rows of the tables of #283, #156 and #289 above,
+  as compiled before step 1, after step 3, and now. Times vary by some 10%, and more where a short
+  loop falls differently on the cache lines:
+
+  | body | before | step 3 | now |
+  |---|---|---|---|
+  | index loop over integers; over strings | 14, 2.0; 23, 2.5 | 8, 0.9; 9, 1.0 | 8, 0.9; 9, 0.7 |
+  | `iter(xs)` over integers; over strings | 10, 1.8; 15, 2.7 | 10, 1.9; 15, 2.7 | 5, 0.6; 6, 0.7 |
+  | `indexed()` over integers; over strings | 30, 3.6; 52, 6.5 | the same | 15, 1.6; 16, 1.7 |
+  | `zip` of integers; of strings | 52, 6.0; 95, 10 | the same | 27, 2.2; 30, 2.9 |
+  | `for k, v in m`, `Integer` keys; `String` keys | 55, 5.1; 73, 7.4 | the same | 23, 2.3; 24, 2.4 |
+  | `chars()` | 53, 5.6 | the same | 32, 4.5 |
+  | a program's own iterator; `try for` over one | 20, 3.5; 21, 3.7 | the same | 9, 1.5; 10, 1.7 |
+  | `any`, one element, and with a captured variable | 64, 6.8; 64, 6.2 | the same | 24, 2.7 |
+  | `all` | 72, 7.0 | the same | 25, 2.2 |
+  | `find(...) is Some(e)` | 84, 11 | the same | 23, 1.8 |
+  | `count` with a lambda | 65, 6.8 | 219, 25 | 21, 2.7 |
+  | `any` over 8 elements | 139, 17 | the same | 68, 6.2 |
+  | a call of a function value | 36, 4.1 | the same | 14, 2.1 |
+  | `for e in states[i and 1023].edges`, one element | 49, 6.1 | 20, 1.8 | 20, 1.8 |
+  | `for e in eight`, 8 elements | 125, 20 | 64, 4.8 | 64, 4.8 |
+  | `length(xss[i and 1])` | 16, 1.8 | 12, 1.0 | 12, 0.8 |
+  | `states[j].edges[k].target` for all `k` | 40, 4.4 | 22, 1.5 | 22, 2.2 |
+  | `s.memory[i].area is Some(_)` | 22, 2.1 | 14, 0.9 | 14, 1.2 |
+  | `... is Some(a) and a.address = i` | 42, 5.1 | 16, 1.7 | 16, 1.3 |
+  | `peek(s, i) is Some(_)` | 31, 3.5 | 15, 1.6 | 15, 1.5 |
+  | `m.getOr(k, 0)` | 86, 8.9 | 72, 7.8 | 72, 5.9 |
+  | `m[k] := i` | 141, 15 | 125, 12 | 119, 10 |
+  | `m[k] := m.getOr(k, 0) + 1` | 136, 13 | 130, 12 | 103, 8.4 |
+  | `m[k] := m[k] + 1` | 103, 9.8 | 106, 8.7 | 57, 5.1 |
+  | the one with `getOr`, filling a new map with 64 | 384, 43 | 307, 31 | 300, 29 |
+  | the same, 1024 `String` keys, there | 130, 19 | 101, 15 | 101, 14 |
+  | a walk over linked nodes | 43, 7.4 | 19, 4.8 | 13, 4.9 |
+
+  None takes more instructions than before step 1. The program of `Option`s of step 3 takes 188 ms (205); the six
+  programs of steps 1 and 2 are as they were.
+  2,907 of the 2,964 routines of the compiler go through the IR (98%); the others are `halt`, `weak` and
+  C. Its own build takes 11034 million instructions and 2.5 s, where the compiler from before step 1
+  takes 11649 and 2.8 for the same source: 5% fewer. Sending the routines through the IR costs
+  32% on top of the build without (8331), as after step 3. `TimeTour` is 0.5% smaller with the
+  IR, `ReflectTour` 3.1%, `Lambdas` 4.4%, `Inventory` 1.3% larger, and the compiler 1.2% (3.51 MB).
+- **What was cheap to take out of that cost**: with the first version of step 4 it was 54%, then 39%.
+  Whether a routine can be written in place asked `uncovered` about it at each call (now once for each
+  instance), and `hasHook` went through everything that is reachable from a type for each new
+  type (6%). A type's key is asked for so often that the list for its arguments counted (1%).
+  What is left is spread out: 22.6% of the instructions are the lowering, 10% `uncovered`, 7.7% the passes,
+  7.0% `Registers`, 4.6% `Machine`.
+- **What the random programs found in step 4**: `movable` moved a `ref` out of its place that another
+  `var` argument went through, in debug builds too (#340); a key borrowed from what the same statement
+  changes; and several orders in which `Emit` let go of an item, its fields and the iterator in a
+  release build, other than a debug build does. The debug build is the one that counts as right.
 - **What the random programs found in step 3**: a routine written in place let go of the arguments of
   the call around it after each assignment of its own (`release(0)`). 3,000 programs without a routine
   that changes the box its argument is from didn't show it; so a new way to borrow something needs a
