@@ -1304,6 +1304,60 @@ To find out, before anything is built:
 The findings and a proposal go to the user, one question at a time. Until then `Http` is built
 without its part for several requests at once.
 
+**Research, 2026-12-19** (by an agent that read only; small experiments in C on Linux, nothing on
+Windows, and neither GTK nor libcurl was run on a task's stack).
+
+- **Ways.** A stack per task: a switch routine, a scheduler in std, and the compiler has to know which
+  calls wait; measured 14 to 61 ns a switch, 23 to 64 ns to start and end one from a pool, 4.5 KB per
+  task (8 KB or more expected in debug builds). A state machine made by the compiler: 2 to 4 ns and
+  perhaps 100 to 500 bytes, but a transformation of 3,000 to 5,000 lines (a guess). Each wait ends in
+  the network or a system call, so only the memory would count, from some 100,000 tasks on. Callbacks:
+  a lambda is one expression here, so a sequence of requests falls apart. Threads (§11.2) are for work
+  that blocks or computes; they can't touch the window's state.
+- **Stacks have to be large**: librsvg used 132 KB for one picture. 1 MB reserved, of which only touched
+  pages cost memory, with a guard page. On Windows fibers (`CreateFiberEx`).
+- **Others.** Own stacks: Go, Java's virtual threads, Lua. Marked routines: Kotlin, Swift, C#,
+  JavaScript. Rust took green threads out, as two models had to share one interface; Zig made waiting a
+  matter of an interface that is passed, with an error for cancelling. Kotlin, Java and Swift came to
+  groups that wait for their tasks. The case against own stacks (C++, P1364): one call that
+  blocks stops all tasks.
+- **The serious meeting in the compiler**: `Layout.movable` and the lending of arguments rest on a
+  routine reaching a box only through its arguments. A call that waits has to count as reaching every
+  box, or another task sees a moved-out list, or frees what was lent. `W0815` mustn't advise
+  `var this: T` for a routine that waits.
+- **Also**: a `Source` goes stale when another task changes the window, so it has to be made anew;
+  `Net` and `TerminalSystem` call `poll` themselves and have to go through `wait`; destroy hooks and
+  callbacks from C may not wait; two tasks that write to one connection need turns.
+- **Programs**: did's request maps and the long `if response.id in ...` go, but `App` and `TileLayer` have to
+  move behind `ref`. Beeldvangst gains partly, as `td_receive` blocks and gives nothing to wait on, which
+  needs a thread. Widgetlink, one window and one connection, should keep its loop.
+
+Proposal:
+
+```pascal
+procedure load(this: ref Layer, http: ref Client, url: String) waits
+    case http.fetch(Request(url: url)) of
+        Ok(r): this.arrived(url, r)
+        Err(e): if not e.stopped then this.failed.add(url)
+
+runTasks(tasks => app.run(tasks))        { returns when every task in it has ended }
+tasks.start(() => layer.load(http, url))
+tasks.stop()                             { each wait in the group gives Err(Stopped) }
+```
+
+Tasks run on one thread and only a wait switches; a task belongs to a group; a routine that can wait
+says `waits`, calls have no mark; a `var` place behind a `ref` can't go to a call that waits. In steps: `waits`
+and its checks (600 to 900 lines), stacks and `Tasks` on Linux (700 to 900), Windows (200 to 300),
+`Net`, `TerminalSystem` and `Gtk` (300), `Http` for several at once (200 to 300), the guide and a trial. First a
+throw-away trial of did's window on task stacks. Bad sides: one call that blocks (`lookup`, a file,
+a dialog of GTK) stops all; a value read before a wait can be out of date after it, which no check finds in
+general; `waits` spreads through signatures. The alternative is `about` (about 200 lines), which
+doesn't help where requests follow each other.
+
+For the user, in this order: tasks at all; stacks or a state machine; `waits` in the signature; a group
+always; a lambda or a `start` block; stopping as an `Err` of each wait; no `var` place behind a `ref` across
+a wait; threads next, for what blocks.
+
 ## Closed
 
 ### #334 After the next release: the compiler's routines without a needless `ref`
