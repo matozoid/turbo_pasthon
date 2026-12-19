@@ -1408,9 +1408,16 @@ that `try` passes on (`try out.send(photo)`), a loop over the messages ends, and
 it now and then (`if stopping() then return`). A call of C that is slow, or a file on a dead network disk,
 can't be broken off; SPEC has to say so.
 
-Still to be decided by the user, one point at a time: where the error of a worker goes; what a panic in one
-does to the others; how several workers share one line of messages, which `tasks` needs (for every program,
-or only inside); a worker that takes no messages; how a line ends; the names.
+Decided with the user, 2026-12-19: the error of a worker comes out last, after all its messages. A worker
+whose routine can fail (`Err[ScanError]`) is read with `try for photo in found.received() do` (§7.5), which the
+compiler asks for; one that can't fail with a plain `for`. A stop that the owner asked for is no error.
+Where the loop mustn't leave its routine, as in the main loop of a window, it stands in a routine of its
+own. An error ends the worker: one that has to go on after a bad item sends that as a message
+(`Failed(file)`). The guide says so. A task gives its own `Result`, so one that fails doesn't stop the others.
+
+Still to be decided by the user, one point at a time: what a panic in one does to the others; how several
+workers share one line of messages, which `tasks` needs (for every program, or only inside); a worker that
+takes no messages; how a line ends; the names.
 The research is under #353.
 
 ### #354 Many tasks on each real thread
