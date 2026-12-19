@@ -5494,7 +5494,7 @@ while running do
 |---|---|
 | put widgets together | `column`, `row`, `scroller`, `split`, `expander`, `board`, `overlay`, `put`, `clear`, `destroy` |
 | show | `label`, `markupLabel`, `badgeLabel`, `image`, `animation`, `spinner`, `separator`, `canvas` |
-| let the user choose | `button`, `iconButton`, `toggle`, `iconToggle`, `checkBox`, `radios`, `choice`, `combo`, `listBox`, `slider`, `calendar`, `colorButton`, `linkButton`, `iconLink`, `imageLink` |
+| let the user choose | `button`, `iconButton`, `imageButton`, `toggle`, `iconToggle`, `checkBox`, `radios`, `choice`, `combo`, `listBox`, `slider`, `calendar`, `colorButton`, `linkButton`, `iconLink`, `imageLink` |
 | let the user type | `entry`, `searchEntry`, `completingEntry`, `textArea` |
 | ask | `message`, `confirm`, `ask`, `askText`, `openDialog`, `saveDialog`, `dialogWindow`, `menu`, `popoverButton` |
 | change a widget | `setText`, `setMarkup`, `setActive` (`isActive`), `setSpinning`, `setVisible`, `setEnabled`, `setTooltip`, `setSize`, `setBackground`, `setTint`, `setOpacity`, `setMixed`, `setCursor`, ... |

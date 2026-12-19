@@ -1269,6 +1269,15 @@ refer to each other in a circle, the report can say which field closes it, and n
 
 ## Closed
 
+### #336 A Gtk button with a picture from a file before its text
+
+library · request · high priority · reported 2026-12-19, from did (its issue #197)
+
+iD's selection list has rows that are a button with a geometry's picture (an SVG file), the
+type and the name. `button` has only text, `iconButton` only a picture of the theme, and
+`imageLink` is a link. Asked for: a button with a file's picture and a text, for several lists.
+Done 2026-12-19: `ui.imageButton(path, size, text: "Line")`, named as `imageLink` is: a picture from a file is an image, one of the theme an icon. The picture shows whatever the desktop's setting for pictures in buttons is; `setText` changes the text and leaves it.
+
 ### #333 Gaps in the guide and the messages, found by the trials of #329
 
 documentation · compiler · filed 2026-12-19
