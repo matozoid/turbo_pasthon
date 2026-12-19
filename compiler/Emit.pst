@@ -239,24 +239,6 @@ type
         { While the value of `m[k] := ...` is computed that reads `m[k]` too: that entry. }
         entry: Option[UpdatedEntry] := None
 
-    { A callback's thunk: its label, the routine's label, the parameter and result
-      types, and where the callback is named. }
-    Thunk = record
-        label: String
-        target: String
-        params: List[Type]
-        result: Type
-        file: String
-        span: Span
-
-    { A routine mapping a routine of function type `ty`, used as a value, to its thunk:
-      its label, and where it is first needed. }
-    Lookup = record
-        label: String
-        ty: Type
-        file: String
-        span: Span
-
     { An argument of a System call: the expression and the parameter type. }
     SysArg = record
         e: Expr
@@ -307,17 +289,6 @@ type
         isSubjects: Map[Integer, Integer]
         { The instances being compiled where they are called (`inPlace`), outermost first. }
         placing: List[String]
-        thunks: List[Thunk]
-        lookups: List[Lookup]
-        { Shared libraries, in DT_NEEDED order (DLLs on Windows). }
-        needed: List[String]
-        { C symbol -> the library of the external block that declares it. }
-        symbolLibs: Map[String, String]
-        { File and id of an extern declaration whose block names no library for the
-          target -> what it names, for E0993; until it is reported. }
-        named: Map[String, String]
-        { The same -> its block: its file and where it starts. }
-        blockOf: Map[String, String]
         f: ref Frame
         { In a checked build, while compiling a routine's code: the file and line of the
           place being compiled (line -1: none), which runtime calls record for leak
@@ -997,6 +968,9 @@ export function build(
         weights: [:],
         drops: [],
         stubs: [],
+        needed: [if windows then CrtDll else Libc],
+        named: named,
+        blockOf: blockOf,
         windows: windows,
         library: library,
         units: units,
@@ -1013,12 +987,6 @@ export function build(
         tests: tests,
         isSubjects: [:],
         placing: [],
-        thunks: [],
-        lookups: [],
-        needed: [if windows then CrtDll else Libc],
-        symbolLibs: [:],
-        named: named,
-        blockOf: blockOf,
         f: f,
         siteFile: "",
         siteLine: -1,
@@ -1074,13 +1042,12 @@ function run(this: ref Em): Built
     let sizeAt := a.subImm32Fixed(Rsp)
     a.tracked := true
     a.stack := []
+    { The statements outside routines that are written as procedures, with their labels. }
+    var bodies: List[Pair[String, List[Stmt]]] := []
     if this.tests then
-        this.testBlocks(file)
+        this.testBlocks(file, var bodies)
     else
-        let body := for item in file.items do if item is Stmt(s) then s
-        for s in body do
-            this.keepAliveStmt(s)
-        this.block(Block(span: file.span, stmts: body))
+        this.outside("{file.name.name}.program", for item in file.items do if item is Stmt(s) then s, var bodies)
     a.label(this.f.exit)
     this.callRuntime("rt_consts")
     if this.l.checked then
@@ -1090,6 +1057,8 @@ function run(this: ref Em): Built
     a.xor32(Rdi, Rdi)
     this.exitProgram()
     a.patch32(sizeAt, value: align(this.f.size, 16))
+    for b in bodies do
+        this.ir.writeBody(this.l, b.second, b.first)
     while this.l.queue.length() > 0 or this.l.lams.length() > 0 do
         if this.l.lams.length() > 0 then
             let lm := this.l.lams[this.l.lams.length() - 1]
@@ -1101,11 +1070,11 @@ function run(this: ref Em): Built
         this.l.queue.removeLast()
         this.routine(inst)
     a.tracked := false
-    for lk in this.lookups do
+    for lk in this.l.lookups do
         this.lookup(lk)
     var i := 0
-    while i < this.thunks.length() do
-        this.thunk(this.thunks[i])
+    while i < this.l.thunks.length() do
+        this.thunk(this.l.thunks[i])
         i := i + 1
     i := 0
     while i < this.l.drops.length() do
@@ -1130,9 +1099,9 @@ function run(this: ref Em): Built
     let statics := this.staticLibraries()
     var wanted: List[String] := []
     let paths := for _, p in statics do p
-    this.needed := for lib in this.needed do if not (lib in statics) then lib
+    this.l.needed := for lib in this.l.needed do if not (lib in statics) then lib
     for name in a.imports do
-        if this.symbolLibs.get(name) is Some(lib) and lib in statics then
+        if this.l.symbolLibs.get(name) is Some(lib) and lib in statics then
             wanted.add(name)
     var sel: Option[Selection] := None
     if paths.length() > 0 then
@@ -1153,11 +1122,11 @@ function run(this: ref Em): Built
     let runPath := this.runPathOf()
     if this.l.diagnostics.length() > 0 then
         return Built(executable: None, diagnostics: this.l.diagnostics)
-    let got := gotOffset(codeLen, a.imports, needed: this.needed, statics: wanted, runPath: runPath)
+    let got := gotOffset(codeLen, a.imports, needed: this.l.needed, statics: wanted, runPath: runPath)
     let ro := rodataOffset(
         codeLen,
         a.imports,
-        needed: this.needed,
+        needed: this.l.needed,
         globals: a.globals.length(),
         statics: wanted,
         runPath: runPath,
@@ -1189,13 +1158,24 @@ function run(this: ref Em): Built
         a.rodata,
         a.labels["_start"],
         a.imports,
-        needed: this.needed,
+        needed: this.l.needed,
         globals: a.globals.length(),
         symbols: a.symbols(),
         resolved: resolved,
         runPath: runPath,
     )
     return Built(executable: Some(exe), diagnostics: [])
+
+{ Does the statements `ss`, which stand outside a routine: a release build calls them as the
+  procedure `name`, one of `bodies`. }
+procedure outside(this: ref Em, name: String, ss: List[Stmt], var bodies: List[Pair[String, List[Stmt]]])
+    if not this.l.strict and this.ir.takesBody(this.l, ss, name) then
+        bodies.add(Pair(first: name, second: ss))
+        this.a.call(name)
+        return
+    for s in ss do
+        this.keepAliveStmt(s)
+    this.block(Block(span: noSpan(), stmts: ss))
 
 { The Windows executable (`Pe`): the imports in one run per DLL, each ended by "".
   A function is in the DLL its external block names, or the runtime's table says, or
@@ -1206,7 +1186,7 @@ function winLink(this: ref Em): Built
     var runs: Map[String, List[String]] := [:]
     for name in a.imports do
         var dll := CrtDll
-        if this.symbolLibs.get(name) is Some(lib) then
+        if this.l.symbolLibs.get(name) is Some(lib) then
             dll := lib
         for d, names in WindowsDlls do
             if name in names then
@@ -1271,7 +1251,7 @@ function staticLibraries(this: ref Em): Map[String, Path]
                         n.span,
                         "no unit this program uses declares the library '{n.value}' in an external block",
                     )
-                else if not (lib in this.needed) then
+                else if not (lib in this.l.needed) then
                     { A test build leaves out the program's own statements, which may be
                       what calls it (#164): there it is only not linked. }
                     if not this.tests then
@@ -1362,7 +1342,7 @@ function symbols(this: ref Assembler): Map[String, Integer]
 
 { The body of a test executable: runs test block number `atoi(argv[1])` of the main
   file, or none if there is no such argument or block. }
-procedure testBlocks(this: ref Em, file: SourceFile)
+procedure testBlocks(this: ref Em, file: SourceFile, var bodies: List[Pair[String, List[Stmt]]])
     let a := this.a
     var tests: List[TestBlock] := []
     for item in file.items do
@@ -1383,8 +1363,7 @@ procedure testBlocks(this: ref Em, file: SourceFile)
     a.jmp(this.f.exit)
     for i := 0 to tests.length() - 1 do
         a.label(labels[i])
-        this.keepAliveBlock(tests[i].body)
-        this.block(tests[i].body)
+        this.outside("{file.name.name}.test#{i + 1}", tests[i].body.stmts, var bodies)
         a.jmp(this.f.exit)
 
 procedure routine(this: ref Em, inst: Inst)
@@ -6651,28 +6630,7 @@ procedure uint64ToReal(this: ref Em)
   up to 16 bytes are passed and returned in registers. }
 procedure cCall(this: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
     let a := this.a
-    let key := "{sym.file}:{xd.id}"
-    let lib := this.l.library[key]
-    if lib = "" and key in this.named then
-        { Its block names no library for the target: `external "libpcre2-8.so.0"` is
-          Linux's alone. Reported at the first call into such a block. }
-        let target := if this.l.windows then "windows" else "linux"
-        this.l.diagnostics.add(Diagnostic(
-            file: this.l.at.file,
-            span: c.span,
-            severity: Severity.Error,
-            code: "E0993",
-            message: "'{sym.name}' is in an external block that names no library for {target}, only {this.named[key]}",
-            fixes: [],
-        ))
-        let block := this.blockOf[key]
-        let same := for k, v in this.blockOf do if v = block then k
-        for k in same do
-            this.named.remove(k)
-    if not (lib in this.needed) then
-        this.needed.add(lib)
-    let symbol := this.env.cSymbol(sym.file, xd).getOr(sym.name)
-    this.symbolLibs[symbol] := lib
+    let symbol := this.l.symbolFor(c.span, sym, xd)
     var args: List[CArgT] := []  { whether each is a C record passed by value }
     let result := this.l.subT(m.result.subst(m.s))
     var big := false  { a C record result of more than 16 bytes, which C writes to memory }
@@ -6883,32 +6841,14 @@ procedure callback(this: ref Em, e: Expr, t: Type)
     if sym is Some(_) and sym.value().isRoutineNode() and this.env.sig(sym.value()).tparams.length() = 0 then
         let target := this.l.labelOf(e.exprSpan(), sym.value(), [], sites: [:])
         if this.l.bad then return
-        this.a.leaCode(Rax, label: this.thunkOf(target, t, e.exprSpan(), file: this.l.at.file))
+        this.a.leaCode(Rax, label: this.l.thunkOf(target, t, e.exprSpan(), file: this.l.at.file))
         return
     this.expr(e)
     if this.l.bad then return
-    let k := "lookup|{t.key()}|{this.l.where(e.exprSpan())}"
-    if not (k in this.l.labels) then
-        this.l.labels[k] := this.a.newLabel("lookup")
-        this.lookups.add(Lookup(label: this.l.labels[k], ty: t, file: this.l.at.file, span: e.exprSpan()))
-    this.a.call(this.l.labels[k])
+    this.a.mov(Rdi, Rax)
+    this.a.call(this.l.lookupFor(t, e.exprSpan()))
 
-{ The label of the thunk through which C calls the routine at label `target`, of
-  function type `t`. }
-function thunkOf(this: ref Em, target: String, t: Type, span: Span, file: String): String
-    let k := "thunk|{target}"
-    if k in this.l.labels then return this.l.labels[k]
-    var params: List[Type] := []
-    var result := voidT()
-    if t is FuncT(ft) then
-        params := ft.params
-        result := ft.result
-    let lbl := this.a.newLabel("thunk")
-    this.l.labels[k] := lbl
-    this.thunks.add(Thunk(label: lbl, target: target, params: params, result: result, file: file, span: span))
-    return lbl
-
-{ rax := the thunk of the routine at address rax, of function type `lk.ty`: one of the
+{ rax := the thunk of the function value rdi, of type `lk.ty`: one of the
   routines used as values. A lambda that captures variables is a block of its own, which
   C can't call; it panics (SPEC §10.3). }
 procedure lookup(this: ref Em, lk: Lookup)
@@ -6919,9 +6859,9 @@ procedure lookup(this: ref Em, lk: Lookup)
         if tk.ty.key() = lk.ty.key() then
             let next := a.newLabel("next")
             a.leaData(R11, label: this.l.closureOf(tk.target))
-            a.cmp(Rax, R11)
+            a.cmp(Rdi, R11)
             a.jcc("ne", label: next)
-            a.leaCode(Rax, label: this.thunkOf(tk.target, lk.ty, lk.span, file: lk.file))
+            a.leaCode(Rax, label: this.l.thunkOf(tk.target, lk.ty, lk.span, file: lk.file))
             a.ret()
             a.label(next)
     a.jmp(this.l.panic("P0012", "a function value passed to C captures variables", span: lk.span))

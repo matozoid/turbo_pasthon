@@ -147,6 +147,24 @@ type
         export target: String
         export ty: Type
 
+    { A callback's thunk: its label, the routine's label, the parameter and result
+      types, and where the callback is named. }
+    export Thunk = record
+        export label: String
+        export target: String
+        export params: List[Type]
+        export result: Type
+        export file: String
+        export span: Span
+
+    { A routine mapping a routine of function type `ty`, used as a value, to its thunk:
+      its label, and where it is first needed. }
+    export Lookup = record
+        export label: String
+        export ty: Type
+        export file: String
+        export span: Span
+
     { The `next` of an iterator, and the type of what it gives. }
     export IterStep = record
         export callee: Callee
@@ -225,6 +243,23 @@ type
         export stubs: List[OpStub]
         { The constants with a counted value that is built when first used (SPEC §5.1). }
         export consts: List[Integer]
+        export thunks: List[Thunk] := []
+        export lookups: List[Lookup] := []
+        { Shared libraries, in DT_NEEDED order (DLLs on Windows). }
+        export needed: List[String]
+        { C symbol -> the library of the external block that declares it. }
+        export symbolLibs: Map[String, String] := [:]
+        { File and id of an extern declaration whose block names no library for the
+          target -> what it names, for E0993; until it is reported. }
+        export named: Map[String, String]
+        { The same -> its block: its file and where it starts. }
+        export blockOf: Map[String, String]
+        { Files -> whether the unit there uses the unit C (`usesC`). }
+        export withC: Map[String, Boolean] := [:]
+        { Routines' symbol ids -> whether they take the address of a variable. }
+        export addresses: Map[Integer, Boolean] := [:]
+        { The numbers for the strings that calls of `toCString` keep (`keptString`). }
+        export kept: Map[String, Integer] := [:]
         { Whether the program is built for Windows (#34): the C runtime is UCRT's, and C
           is called with Windows' calling convention. }
         export windows: Boolean
@@ -829,6 +864,77 @@ export function isC(this: ref Lay, c: Call, name: String): Boolean
     if sym is None then return false
     let s := sym.value()
     return s.unitName = "C" and s.name = name and s.isExtern
+
+{ ------------------------------------------------------------------------- C }
+
+{ The name in C of the routine `sym`, declared by `xd`, which is called at `span`; its library
+  is needed from now on. }
+export function symbolFor(this: ref Lay, span: Span, sym: ref Symbol, xd: ExternDecl): String
+    let key := "{sym.file}:{xd.id}"
+    let lib := this.library[key]
+    if lib = "" and key in this.named then
+        { Its block names no library for the target: `external "libpcre2-8.so.0"` is
+          Linux's alone. Reported at the first call into such a block. }
+        let target := if this.windows then "windows" else "linux"
+        this.diagnostics.add(Diagnostic(
+            file: this.at.file,
+            span: span,
+            severity: Severity.Error,
+            code: "E0993",
+            message: "'{sym.name}' is in an external block that names no library for {target}, only {this.named[key]}",
+            fixes: [],
+        ))
+        let block := this.blockOf[key]
+        let same := for k, v in this.blockOf do if v = block then k
+        for k in same do
+            this.named.remove(k)
+    if not (lib in this.needed) then
+        this.needed.add(lib)
+    let symbol := this.env.cSymbol(sym.file, xd).getOr(sym.name)
+    this.symbolLibs[symbol] := lib
+    return symbol
+
+{ The label of the thunk through which C calls the routine at label `target`, of
+  function type `t`. }
+export function thunkOf(this: ref Lay, target: String, t: Type, span: Span, file: String): String
+    let k := "thunk|{target}"
+    if k in this.labels then return this.labels[k]
+    var params: List[Type] := []
+    var result := voidT()
+    if t is FuncT(ft) then
+        params := ft.params
+        result := ft.result
+    let lbl := this.a.newLabel("thunk")
+    this.labels[k] := lbl
+    this.thunks.add(Thunk(label: lbl, target: target, params: params, result: result, file: file, span: span))
+    return lbl
+
+{ The label of the routine that gives the thunk for a function value of type `t`, which is
+  passed to C at `span`. }
+export function lookupFor(this: ref Lay, t: Type, span: Span): String
+    let k := "lookup|{t.key()}|{this.where(span)}"
+    if not (k in this.labels) then
+        this.labels[k] := this.a.newLabel("lookup")
+        this.lookups.add(Lookup(label: this.labels[k], ty: t, file: this.at.file, span: span))
+    return this.labels[k]
+
+{ Whether the unit in `file` uses the unit C: only there can something be an address of C. }
+export function usesC(this: ref Lay, file: String): Boolean
+    if this.withC.get(file) is Some(known) then return known
+    var found := false
+    if this.units.get(file) is Some(u) then
+        for v in u.usedUnits() do
+            found := found or v.name = "C"
+    this.withC[file] := found
+    return found
+
+{ The number that stands for the string that the call with the number `id`, of `toCString`, keeps
+  alive: below those of the symbols. }
+export function keptString(this: ref Lay, id: Integer): Integer
+    let k := "{this.at.file}:{id}"
+    if not (k in this.kept) then
+        this.kept[k] := -1_000_000 - this.kept.length()
+    return this.kept[k]
 
 { ------------------------------------------------------------ loops and calls }
 
@@ -1805,7 +1911,8 @@ export function movable(this: ref Lay, place: Expr, others: List[Expr], types: L
       `var r[q.a.length()]`) could read this place after it was moved out. }
     for o in others do
         let asRoot := this.countUses(o.placeRoot(throughDeref: true), id)
-        if this.countUses(o, id) > asRoot or this.readsThrough(o, place, inBox: boxes.length() > 0) then return false
+        if this.countUses(o, id) > asRoot or this.readsThrough(o, place, inBox: boxes.length() > 0) then
+            return false
     return true
 
 { Whether reaching the place `e` may read the separate `place`: a `ref` that it goes through is

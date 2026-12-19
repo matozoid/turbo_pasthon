@@ -102,9 +102,10 @@ type
         { Goes on if x isn't 0, else panics with `texts[n]`. }
         Check,
         { Calls the routine at label `texts[n]`, the function value that is the first
-          argument, the runtime's `texts[n]` or the C function `texts[n]`, with the `y`
-          arguments from `args[x]` on, which it borrows, and the first also with its
-          `OutArgument`, the address of slot `z`, if that isn't -1. }
+          argument, the runtime's `texts[n]` or the C function that `texts[n]` describes
+          (`CFunction`), with the `y` arguments from `args[x]` on, which it borrows, and the
+          first also with its `OutArgument`, the address of slot `z`, if that isn't -1. For the
+          last, `z` is the slot for the words of a record that it gives. }
         Call,
         CallValue,
         CallRuntime,
@@ -141,9 +142,23 @@ type
         Place,
         Slot,
         Global,
-        { C's memory, as `unsafe` code reads and writes it. }
+        { What C may read and write: what a pointer points to, and the fields of a C record.
+          No counted value is there. }
         Raw,
+        { In the cell of a weak reference: letting go of any box may clear it. }
+        Weak,
     )
+
+    { A C function, and where a call of it puts each argument and finds what it gives, as the
+      convention of the target has it (`Lower::callC`). As text it is `name|places|result`, with
+      a letter for each place: `a` to `f` for rdi, rsi, rdx, rcx, r8 and r9, `A` to `H` for xmm0
+      to xmm7, `s` for the next word on the stack. With `w`, 32 bytes below those are the
+      callee's, as on Windows. The result: `a` for rax, `d` for rdx, `A` and `B` for xmm0 and
+      xmm1, two letters for a record of two words. }
+    export CFunction = record
+        export name: String
+        export places: List[Char]
+        export results: List[Char]
 
     export Fun = record
         { Its label. }
@@ -191,6 +206,8 @@ type
 
 const
     export None32 = Int32(-1)
+    { How many arguments of a routine go in registers. }
+    export ArgumentCount = 6
     { The number of the argument that is the address where a routine puts the item of the
       `Option` that it gives (`Giving.Item`). }
     export OutArgument = -1
@@ -336,6 +353,22 @@ export function passedCount(this: ref Fun, v: Integer): Integer
 export function isPure(op: Op): Boolean
     return op >= Op.Add and op <= Op.Bits
 
+{ The C function that the call `v` calls. }
+export function cFunction(this: ref Fun, v: Integer): CFunction
+    let parts := this.texts[this.n[v]].split(separator: "|")
+    return CFunction(name: parts[0], places: for c in parts[1] do c, results: for c in parts[2] do c)
+
+{ How many words the call `v` puts on the stack. }
+export function stackWords(this: ref Fun, v: Integer): Integer
+    if this.op[v] <> Op.CallC then return max(this.passedCount(v) - ArgumentCount, 0)
+    var n := 0
+    for c in this.cFunction(v).places do
+        if c = 's' then
+            inc(var n)
+        else if c = 'w' then
+            n := n + 4
+    return n
+
 { Whether `v` is an instruction that changes what is at a place in memory. }
 export function isWrite(op: Op): Boolean
     return op = Op.Store or op = Op.Renew
@@ -346,7 +379,7 @@ export function isBorrowing(this: ref Fun, v: Integer): Boolean
 
 { Whether what is read from memory `m` can change while the block that it is in stays as it is. }
 export function isOpen(m: Memory): Boolean
-    return m = Memory.Box or m = Memory.Place or m = Memory.Raw
+    return m >= Memory.Box and m <= Memory.Place or m >= Memory.Raw
 
 { Whether the block `v` is, or is borrowed along the way from, what is in a box or such a place,
   so that a store there, or a call, may change or free it. }
@@ -359,11 +392,13 @@ export function isOutside(this: ref Fun, v: Integer): Boolean
 { Whether after `v` a box may hold something else. }
 export function changesBoxes(this: ref Fun, v: Integer): Boolean
     case this.op[v] of
-        Call: return not (this.n[v] in this.quiet)
-        CallValue, CallC: return true
+        Call, CallC: return not (this.n[v] in this.quiet)
+        CallValue: return true
         CallRuntime: return this.texts[this.n[v]] in ["rt_eq", "rt_hash", "rt_list_append", "rt_list_resize"]
         Drop: return (this.n[v] and MayRunHook) <> 0
-        Store, Renew: return isOpen(memoryOf(this.n[v])) or this.isOutside(this.xOf(v))
+        Store, Renew:
+            let m := memoryOf(this.n[v])
+            return m <> Memory.Raw and (isOpen(m) or this.isOutside(this.xOf(v)))
         else: return false
 
 { The operand of `v` that it consumes if that is owned; -1 if it has none. `Append` also
@@ -757,8 +792,9 @@ procedure checkLine(this: ref Checking, v, i: Integer)
         Store:
             if f.ty[f.zOf(v)] = Ty.Borrowed then
                 this.fault(v, "a borrowed value is stored")
-        Address:
-            this.gives(v, Ty.Address)
+        Address:  { an integer where it goes to C }
+            if ty <> Ty.Int then
+                this.gives(v, Ty.Address)
         Renew:
             this.gives(v, Ty.Borrowed)
         Append:
@@ -768,8 +804,9 @@ procedure checkLine(this: ref Checking, v, i: Integer)
             if f.ty[vs[1]] = Ty.Owned then
                 this.consume(vs[1])
             this.gives(v, Ty.Owned)
-        Copy:
-            this.wants(v, vs[0], Ty.Borrowed)
+        Copy:  { of an address that C had, the block there }
+            if f.ty[vs[0]] <> Ty.Int then
+                this.wants(v, vs[0], Ty.Borrowed)
             this.gives(v, Ty.Owned)
         Drop:
             this.wants(v, vs[0], Ty.Owned)

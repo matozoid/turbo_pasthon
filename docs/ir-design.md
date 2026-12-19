@@ -227,6 +227,21 @@ after, and no pass can take one for the other. A `var` parameter is a variable t
 its address at the start and stored there at each end. A `var` argument that is a variable gets a slot
 for the call; another place is moved to a slot, or copied if the routine could see it gone.
 
+**What is put off.** A `defer` stands among the variables of its block as one without a value. Where
+they go, last to first, its statements are lowered again, with the names as they were where it
+stands. On a panic and at `halt` nothing goes, so they don't run.
+
+**C.** A variable whose address the routine takes with `addr` is in a slot all the time, and read and
+written there. What C has is at an address: the fields of a record and the elements of an array are
+inside each other there, without blocks on the way. Reading a record or an array from it makes a
+block; a field or an element of one is read in place. A call names for each argument its register
+or word on the stack, by the rules of the target, so the back end only moves values; a record that C
+takes in registers goes in word by word. A routine or a lambda becomes an address for C through the
+thunk that `Emit` writes for it. The string of `toCString` is a variable of the block around it.
+
+**Outside routines.** The statements of a program, and those of each test block, are a procedure that
+the start of the program calls.
+
 Conditions, `and`, `or` and `is` are lowered to jumps. A `while` is lowered as a test before the loop
 and one at its end, if the condition has at most 20 expressions, else once at the top.
 
@@ -379,7 +394,7 @@ it if they don't. A routine of 19,000 lines takes no longer than without the IR.
 | back end and new instructions in `X86` | 1,700 |
 | programs made at random | 600 |
 
-About 10,000 new lines, beside the 12,500 of `Emit`, of which some 2,000 can go in step 6.
+About 10,000 new lines, beside the 12,500 of `Emit`, of which some 1,200 can go in step 6 (#183).
 
 **Seed.** All of it is compiled by v0.14: no features newer than that, and no std routines that
 v0.14 can't compile. Stage 2 is written with the IR, and stage 3 by code that the IR made, so their

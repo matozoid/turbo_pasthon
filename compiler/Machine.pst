@@ -13,9 +13,14 @@ unit Machine
   other general registers; the slow path keeps the xmm registers that are needed after it.
   Against the debug runtime (`Lay.checked`), which checks each count, every one is a call.
 
-  Still without `CallC`, which no routine that `Lower` takes has. }
+  C functions are called with the stack at a multiple of 16 bytes, which nothing promises
+  where a routine starts: one that calls them sees to it there. }
 
 uses Strings, X86, Layout, Ir, Registers
+
+const
+    { The places from here on are the words where the next call has its arguments on the stack. }
+    StackAt = 1000
 
 type
     { A jump of 32 bits to a block, at `at` in the code. }
@@ -70,6 +75,8 @@ export procedure write(this: ref Lay, f: ref Fun, p: Allocation)
     a.mov(Rbp, Rsp)
     if p.frame > 0 then
         a.subImm(Rsp, value: p.frame)
+    if p.aligned then
+        a.andImm(Rsp, value: -16)
     for s in p.saved do
         a.store(Rbp, disp: s.second, src: s.first)
     w.enter()
@@ -117,6 +124,9 @@ function inRegister(this: ref Writer, v: Integer): Boolean
 function isXmm(at: Integer): Boolean
     return at >= XmmAt and at < Nowhere
 
+function isMemory(at: Integer): Boolean
+    return at < 0 or at >= StackAt
+
 { The register in which `v` is computed: its own, or a spare one, from which `done` takes it to
   the frame. }
 function target(this: ref Writer, v: Integer): Integer
@@ -131,7 +141,12 @@ procedure done(this: ref Writer, v: Integer)
 procedure moveTo(this: ref Writer, goal, from: Integer)
     let a := this.a
     if goal = from then return
-    if goal < 0 then
+    if goal >= StackAt then
+        if isXmm(from) then
+            a.inMem(OpMovsdStore, from - XmmAt, Rsp, disp: 8 * (goal - StackAt), wide: false)
+        else
+            a.inMem(OpStore, from, Rsp, disp: 8 * (goal - StackAt))
+    else if goal < 0 then
         if isXmm(from) then
             a.inMem(OpMovsdStore, from - XmmAt, Rbp, disp: goal, wide: false)
         else
@@ -230,7 +245,7 @@ procedure shuffle(this: ref Writer, moves: List[Move])
                     free := false
             if not free then
                 waiting.add(m)
-            else if m.goal < 0 and m.value < 0 then
+            else if isMemory(m.goal) and m.value < 0 then
                 this.moveTo(Spare, m.value)
                 this.moveTo(m.goal, Spare)
             else
@@ -249,10 +264,13 @@ procedure moveAll(this: ref Writer, moves: List[Move])
     this.shuffle(for m in moves do if not isFixed(f.op[m.value]) then Move(goal: m.goal, value: this.at(m.value)))
     for m in moves do
         if not isFixed(f.op[m.value]) then continue
-        if m.goal >= 0 then
+        if not isMemory(m.goal) then
             this.load(m.goal, m.value)
         else if f.isConst(m.value) and fits(f.n[m.value]) then
-            this.a.storeImm(Rbp, disp: m.goal, value: f.n[m.value])
+            if m.goal < 0 then
+                this.a.storeImm(Rbp, disp: m.goal, value: f.n[m.value])
+            else
+                this.a.storeImm(Rsp, disp: 8 * (m.goal - StackAt), value: f.n[m.value])
         else
             let spare := if f.ty[m.value].isReal() then SpareXmm else Spare
             this.load(spare, m.value)
@@ -559,6 +577,8 @@ procedure instruction(this: ref Writer, v: Integer)
             this.check(v)
         Call, CallValue, CallRuntime:
             this.call(v)
+        CallC:
+            this.callC(v)
         Jump:
             this.follow(y)
         If:
@@ -1036,6 +1056,43 @@ procedure slowPath(this: ref Writer, s: Slow)
     a.imm8($E9)
     a.imm32(s.back - (a.code.length() + 4))
 
+{ A C function that takes any number of arguments reads in al how many are in xmm registers. }
+procedure callC(this: ref Writer, v: Integer)
+    let f := this.f
+    let a := this.a
+    let goal := f.cFunction(v)
+    var moves: List[Move] := []
+    var reals := 0
+    var words := if 'w' in goal.places then 4 else 0
+    let from := f.xOf(v)
+    for k := 0 to f.yOf(v) - 1 do
+        var at := argumentAtC(goal.places[k])
+        if at < 0 then
+            at := StackAt + words
+            inc(var words)
+        else if at >= XmmAt then
+            inc(var reals)
+        moves.add(Move(goal: at, value: Integer(f.args[from + k])))
+    this.moveAll(moves)
+    if not this.l.windows then
+        if reals = 0 then
+            a.xor32(Rax, Rax)
+        else
+            a.movImm(Rax, value: reals)
+    a.callImport(goal.name)
+    if f.z[v] >= Int32(0) then  { a record, word by word }
+        for k, c in goal.results.indexed() do
+            let at := this.p.slots[f.n[f.zOf(v)]] + 8 * k
+            case c of
+                'a': a.store(Rbp, disp: at, src: Rax)
+                'd': a.store(Rbp, disp: at, src: Rdx)
+                else: a.inMem(OpMovsdStore, Integer(c) - Integer('A'), Rbp, disp: at, wide: false)
+    else if f.ty[v] = Ty.Single then  { C says nothing of the upper half }
+        a.inRegs(OpMovqFromXmm, 0, Spare, wide: false)
+        this.result(v, Spare)
+    else
+        this.result(v, if f.ty[v].isReal() then XmmAt else Rax)
+
 { A function value is a block, whose first field is how far from it its code is, and which
   that takes in r10. }
 procedure call(this: ref Writer, v: Integer)
@@ -1045,7 +1102,7 @@ procedure call(this: ref Writer, v: Integer)
     var moves: List[Move] := []
     let name := if isValue then "" else f.texts[f.n[v]]
     for k := 0 to f.passedCount(v) - 1 do
-        var goal := if k < ArgumentCount then argumentAt(k) else 8 * (k - ArgumentCount) - this.p.frame
+        var goal := if k < ArgumentCount then argumentAt(k) else StackAt + k - ArgumentCount
         if k = 0 and f.op[v] = Op.CallRuntime and (name.endsWith(suffix: "_to_str") or name = "rt_enum_name") then
             goal := Rax  { the value that is made text }
         moves.add(Move(goal: goal, value: Integer(f.args[f.passedFrom(v) + k])))

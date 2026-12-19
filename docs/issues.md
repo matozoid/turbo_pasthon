@@ -680,18 +680,32 @@ of v0.15 is asked by itself.
 | 2, strings, lists, records, `ref`, `var` | built 2026-12-19: the sieve 323 ms (450 before, C 261), `score` 51 (279, 23), SHA-256 798 (1058, 284); 43% of the routines of the compiler; more in docs/compiler-notes.md |
 | 3, unions, `case`, `try`, `for`, interpolation | built 2026-12-19: a program of `Option`s and `case` 205 ms (590 before, C 91), loops over lists 2.7 to 3.5 times as fast; 87% of the routines of the compiler, whose own build takes as long as before step 1; more in docs/compiler-notes.md |
 | 4, maps, iterators, lambdas | built 2026-12-19: loops over iterators and maps and calls with a lambda 1.2 to 6 times as fast, none of the rows of #283, #156 and #289 slower; 98% of the routines of the compiler, whose own build takes 5% fewer instructions than before step 1; more in docs/compiler-notes.md |
-| 5, C calls, `unsafe`, `defer`, main code | |
+| 5, C calls, `unsafe`, `defer`, main code | built 2026-12-19: every routine goes through the IR, here and for Windows, and so does what stands outside routines; bytes of C memory 3.6 times as fast as after step 4, calls of C 1.1 to 2.1 times; the compiler's own build takes 6% fewer instructions than before step 1; more in docs/compiler-notes.md |
 | 6, what only release builds used out of `Emit` | |
 
-2026-12-19, for who builds step 5: `PST_IR=uncovered` still lists 57 routines of the compiler: calls of C
-functions and memory of C (`malloc`, `cast`, `deref`, `addr`, C records as `Stat`), `halt`, and
-`weak(x)`. `halt` is a call of the runtime that doesn't come back, and `weak` a copy with a count of its
-own. A function value that C gets goes through the thunk that `Emit` writes, also when its routine
-is of the IR (case build.ir, on Windows too). The statements of a program outside a routine have
-variables that routines see: they are in memory, as any global is now, unless no routine uses
-them. `defer` needs its statements lowered again at each way out (`leave`), a lambda written in place
-among them. A rotation is still two shifts, an `or` and a `narrow`, left for step 7, as is the place
-of short loops on the cache lines: the same loop over 8 elements took 48 ms or 100 in two builds.
+2026-12-19, for who builds step 6: in a release build everything now goes through the IR, so this of
+`Emit` is only used with `PST_IR=off` or `first:N`, or for what `covered` doesn't know. It stands
+behind `not this.l.checked`:
+
+- `Into` and all that takes one (`caseInto`, `forInto`, `intoCall`, `intoExpr`, `isInto`, `iteratorInto`,
+  `itemInto`, `moves`, ..., some 700 lines), and the first lines of `variantJump`;
+- routines and lambdas in place: `wholeInPlace`, `inPlace`, `keptArgs`, `placed`, `lambdaHere`,
+  `KnownLambda` (200 lines), and an iterator kept as its fields (`partsFor`);
+- values straight in registers: `toReg`, `inRegisters`, `binaryToReg`, `callToReg`, `secondReg` (230 lines).
+
+Debug builds use these too, though they were made for speed: `lateArg`, `pathLoad`, `loadDirect`,
+`borrow` and `borrowable`, `steadyPath`, `isElementPath`, `updateEntry` (#289), `appended`,
+`divideByShift` and `divideByConstant`, and the loop of `forIterator` over a list. Without them
+debug builds only get slower, so each is a choice of its own: measure the tests first.
+
+These stay: `mapRoutine` (the search in `find` and `slotOf`, also for the IR), the thunks, lookups and
+data that both use, and `outside`. `this.l.strict` stays as well, as `PST_IR=off` and the switch `counts` need
+it. `PST_IR=off` is what the random programs compare with. It stays right, only slower, as
+`Emit` then writes a release build the way it writes a debug build, without the checks.
+
+Left for step 7: a rotation is still two shifts, an `or` and a `narrow`, and a short loop can be twice as slow if it falls
+badly on the cache lines (the same loop over 8 elements took 48 ms or 100 in two builds; `score`
+60 or 51 with the same instructions).
 
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 

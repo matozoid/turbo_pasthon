@@ -215,11 +215,13 @@ in it that they don't know; `Emit` writes all others.
   compared with `off,counts`. `PST_IR=check,counts build/pst run tests/Run.pst` does that for the
   cases that make a release build; the ones that leak on purpose then differ.
 - **Programs made at random**: `tests/RandomPrograms.pst` writes programs, builds each
-  with the IR and without it, and compares their output, panics and exit status. An odd seed
+  with the IR and without it, and compares their output, panics and exit status; a crash or no end
+  counts as a difference, also if both do it. An odd seed
   also gives strings, lists, records, `ref`s, `var` parameters, destroy hooks that print and
   change a box, unions with `case`, `is` and `try`, loops over lists, text, maps, sets and iterators
   of the program's own, function values, walks over linked nodes, and placeholders, and those
-  programs are compared with `counts` too. The case
+  programs are compared with `counts` too. A seed that is a multiple of 3 also makes a library of C at
+  random and calls it, with records by value, callbacks, reals and `...`, so it needs `cc`. The case
   `build.random` does 12. After a change, do a few thousand by hand, with some passes left out too:
   `build/pst release tests/RandomPrograms.pst -o random`, then `mkdir r; ./random build/pst 1 3000 r`,
   and with `--windows` for Wine. The compiler must also write the same bytes as one that
@@ -325,6 +327,31 @@ in it that they don't know; `Emit` writes all others.
   takes 11649 and 2.8 for the same source: 5% fewer. Sending the routines through the IR costs
   32% on top of the build without (8331), as after step 3. `TimeTour` is 0.5% smaller with the
   IR, `ReflectTour` 3.1%, `Lambdas` 4.4%, `Inventory` 1.3% larger, and the compiler 1.2% (3.51 MB).
+- **Step 5, C, `unsafe`, `defer` and what stands outside routines** (2026-12-19, i5-6500, best of three,
+  ms and millions of instructions), as compiled before step 1, after step 4, and now:
+
+  | program | before | step 4 | now |
+  |---|---|---|---|
+  | `n + labs(n - i)`, 100 million times | 384, 2900 | 384, 2900 | 181, 1400 |
+  | `floor` and `fmod` of `Real`s, 30 million | 1013, 4737 | 1013, 4737 | 570, 3326 |
+  | `div`, which gives a record by value, 100 million | 2577, 22700 | 2769, 22700 | 1852, 14300 |
+  | `qsort` of a million integers with a lambda, 3 times | 918, 4288 | 900, 4288 | 806, 3600 |
+  | `n + Integer(deref(p + i)) xor turn`, 200 million | 683, 3894 | 684, 3894 | 188, 2049 |
+  | a routine with `defer` and two `return`s, 100 million | 460, 4667 | 365, 4067 | 278, 3167 |
+
+  The rows of step 4 and the six programs take what they took. `PST_IR=uncovered` names no routine
+  of std, lib, the compiler, the tests and the tools, for either target. The compiler's own build
+  takes 11277 million instructions and 2.6 s, against 11335 and 2.6 with the compiler of step 4 and
+  11954 and 2.9 with the one before step 1, for the same source; sending everything through the IR
+  costs 35% on top of the build without (8339). Against `PST_IR=off`, `TimeTour` is 1.8% smaller,
+  `Inventory` 2.6%, `Lambdas` 9.2%, `ReflectTour` 1.7% larger, and the compiler 1.2% (3.58 MB).
+- **What the random programs found in step 5**, all of it older than the step: a `var` argument of type `Real`
+  went to C in an xmm register (#341), reading an element of an array in a C record copied the record and
+  let go of it once too often (#342), and the index of one `var` argument read the place that another
+  had been moved out of (#345). The last was the same with and without the IR, so nothing differed;
+  only a run under Wine showed it, by chance. A program that crashes now counts as a difference, also if it
+  does both ways. The cases themselves found #343 and #344, once the statements outside routines
+  went through the IR too.
 - **What was cheap to take out of that cost**: with the first version of step 4 it was 54%, then 39%.
   Whether a routine can be written in place asked `uncovered` about it at each call (now once for each
   instance), and `hasHook` went through everything that is reachable from a type for each new

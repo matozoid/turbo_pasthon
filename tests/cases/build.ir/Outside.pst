@@ -1,0 +1,257 @@
+program Outside
+
+{ What step 5 of #183 added: C's functions and memory, `defer`, `halt`, `weak`, and the statements
+  outside routines. }
+
+uses C, IO, Env, Math, Strings
+
+external ["linux": "libc.so.6", "windows": "ucrtbase.dll"]
+    type
+        Pair = record
+            quot: Int64
+            rem: Int64
+        Half = record
+            quot: CInt
+            rem: CInt
+        Table = record
+            kind: UInt8
+            cells: Array[Int16, 12]
+            inner: Half
+            weight: Real
+            small: Real32
+            call: procedure(Pointer)
+    procedure free(p: Pointer)
+    function malloc(n: CSize): Pointer
+    function strlen(s: CString): CSize
+    function strchr(s: CString, c: CInt): CString
+    function lldiv(a: Int64, b: Int64): Pair
+    symbol("div") function divide(a: CInt, b: CInt): Half
+    procedure qsort(base: Pointer, n, size: CSize, cmp: function(Pointer, Pointer): CInt)
+    function strtol(s: CString, rest: Ptr[CString], base: CInt): CLong
+
+external ["linux": "libm.so.6", "windows": "ucrtbase.dll"]
+    function fma(a, b, c: Real): Real
+    function modf(x: Real, var whole: Real): Real
+    function frexp(x: Real, var power: CInt): Real
+    symbol("powf") function power(x, y: Real32): Real32
+
+type
+    Hook = resource record
+        name: String
+    Node = record
+        n: Integer
+        next: Option[ref Node] := None
+    Level = enum
+        code: Int16
+        name: String := "high"
+        share: Real32 := 0.5
+    of
+        Low(code: 3, name: "low")
+        High(code: -7, share: 2.25)
+
+procedure destroy(var this: Hook)
+    writeln("-{this.name}")
+
+function hook(name: String): ref Hook
+    return new(Hook(name: name))
+
+{ ------------------------------------------------------------------- defer }
+
+function numbered(text: String): Result[Integer, String]
+    return if text = "" then Err("empty") else Ok(text.byteLength())
+
+{ The deferred statements run between the variables that go, last to first, and see the last
+  values; what is returned is computed before. }
+function left(way: Integer): Integer
+    var n := way
+    let first := hook("first {way}")
+    defer writeln("{first.name} sees {n}")
+    let second := hook("second {way}")
+    defer
+        n := n + 100
+        for i := 1 to 3 do
+            if i = 2 then break
+            writeln("turn {i} of {second.name}")
+    if way = 1 then return n
+    n := n + 1
+    if way = 2 then
+        defer writeln("inner {n}")
+        n := n * 2
+        return n
+    return n + 5
+
+function tried(texts: List[String]): Result[Integer, String]
+    var sum := 0
+    defer writeln("sum {sum}")
+    for t in texts do
+        let h := hook("[{t}]")
+        defer writeln("done with {h.name}")
+        if t = "skip" then continue
+        if t = "stop" then break
+        sum := sum + try numbered(t)
+    return Ok(sum)
+
+procedure many(var xs: List[Integer])
+    defer xs.add(0)
+    for x in xs do
+        defer xs.add(x * 10)
+        if x > 2 then return
+
+{ ------------------------------------------------------------ C's memory }
+
+unsafe function sorted(var xs: Array[Integer, 5], down: Boolean): Integer
+    if down then
+        qsort(cast[Pointer](addr(var xs)), n: 5, size: 8, cmp: (a, b) => compared(b, a))
+    else
+        qsort(cast[Pointer](addr(var xs)), n: 5, size: 8, cmp: compared)
+    return xs[0]
+
+var calls := 0
+
+unsafe function compared(a, b: Pointer): CInt
+    let x := deref(cast[Ptr[Integer]](a))
+    let y := deref(cast[Ptr[Integer]](b))
+    return if x < y then -1 else if x > y then 1 else 0
+
+procedure ignored(p: Pointer)
+    writeln("never called")
+
+unsafe function table(p: Ptr[Table]): Integer
+    var t := Table(
+        kind: UInt8(250),
+        cells: filled(Int16(-3)),
+        inner: Half(quot: 1, rem: 2),
+        weight: 1.5,
+        small: Real32(0.25),
+        call: ignored,
+    )
+    t.call := (_) => writeln("nor this")
+    t.cells[2] := Int16(300)
+    inc(var t.cells[11], 4)
+    t.inner.rem := -9
+    let same := t
+    inc(var t.kind, 4)
+    deref(p) := t
+    deref(p).cells[1] := deref(p).cells[2]
+    deref(p + 1) := same
+    deref(p + 1).weight := deref(p).weight * 2.0
+    let all := deref(p).cells
+    var sum := 0
+    for c in all do
+        sum := sum + Integer(c)
+    writeln("{sum} {deref(p).kind} {same.kind} {t.cells[2]} {deref(p + 1).weight} {deref(p + 1).small}")
+    writeln("{deref(p).inner = deref(p + 1).inner} {deref(p).inner.rem} {all.length()}")
+    return sum
+
+unsafe function inRoom(): Integer
+    let room := malloc(512)
+    defer free(room)
+    return table(cast[Ptr[Table]](room))
+
+function shown(xs: Array[Integer, 5]): List[Integer]
+    return for x in xs do x
+
+{ Variables whose address is taken are in memory, whatever changes them. }
+unsafe function pinned(start: Integer): Integer
+    var n := start
+    var small: Int8 := Int8(5)
+    var real := 0.5
+    var text := "t{start}"
+    let p := addr(var n)
+    let q := addr(var real)
+    for i := 1 to 3 do
+        deref(p) := n + i
+        n := n * 2
+        deref(q) := deref(q) + Real(i)
+        text := "{text}{n}"
+    deref(addr(var small)) := Int8(-100)
+    let f: function(Integer): Integer := x => x + n
+    writeln("{n} {small} {real} {text} {f(1)}")
+    return deref(p)
+
+{ ------------------------------------------------------------- C's functions }
+
+procedure strings(name: String)
+    { The string stays until the block ends. }
+    let p := "{name} and {name}".toCString()
+    let rest := strchr(p, c: 97)
+    writeln("{strlen(p)} {ofCString(rest)} {isNull(strchr(p, c: 122))}")
+    for i := 1 to 2 do
+        write("{strlen("{"x".repeated(i * 7)}".toCString())} ")
+    writeln("{strlen("literal".toCString())}")
+
+function reals(x: Real): Real
+    var whole := 0.0
+    var power2: CInt := 0
+    let part := modf(x, whole: var whole)
+    let m := frexp(x, power: var power2)
+    writeln("{part} {whole} {m} {power2} {power(Real32(x), y: Real32(2.0))}")
+    return fma(x, b: 2.0, c: whole)
+
+{ ---------------------------------------------------------------- the rest }
+
+function made(n: Integer): ref Node
+    return new(Node(n: n))
+
+procedure weakly()
+    var strong := made(5)
+    let w := weak(strong)
+    writeln("{w = weak(strong)} {if w.get() is Some(x) then x.n else 0}")
+    let other := weak(made(6))
+    writeln("{other.get() is None} {w = other}")
+    strong := made(7)
+    writeln("{w.get() is None} {w = other}")
+
+procedure levels()
+    var sum := 0
+    for x in Level do
+        sum := sum + Integer(x.code)
+        writeln("{x} {x.code} {x.name} {x.share}")
+    writeln("{sum} {Level.High.name}")
+
+{ One that succeeds without saying so. }
+procedure save(text: String): Err[String]
+    if text = "" then return Err("nothing to save")
+    writeln("saved {text}")
+
+procedure each(xs: List[String], f: procedure(String): Err[String]): Err[String]
+    for x in xs do
+        try f(x)
+
+procedure told(r: Result[Done, String])
+    writeln(if r is Err(e) then "error: {e}" else "fine")
+
+for way := 1 to 3 do
+    writeln("= {left(way)}")
+for texts in [["a", "skip", "bcd"], ["a", "", "b"], ["xy", "stop", "never"]] do
+    case tried(texts) of
+        Ok(n): writeln("= {n}")
+        Err(e): writeln("= {e}")
+var ns := [1, 2, 3, 4]
+many(var ns)
+writeln(ns)
+
+var five: Array[Integer, 5] := [4, -2, 9, 0, 7]
+let before := five
+writeln("{sorted(var five, down: false)} {shown(five)} {sorted(var five, down: true)} {shown(five)} {shown(before)}")
+writeln(inRoom())
+writeln(pinned(3))
+strings("bob")
+writeln(reals(-13.75))
+let d := lldiv(-10000000000007, b: 3)
+writeln("{d.quot} {d.rem} {divide(47, b: -5) = Half(quot: -9, rem: 2)}")
+weakly()
+levels()
+told(each(["a", "b"], x => if x = "a" then writeln("only a") else save(x)))
+let teller: procedure(String): Err[String] := x => case x of
+    "a": writeln("just a")
+    else: save(x)
+told(each(["a", ""], teller))
+made(1).next := Some(made(2))
+let kept := hook("program")
+defer writeln("the program ends")
+if args().length() > 0 then
+    _ := hook("halted")
+    defer writeln("not written")
+    halt(if args()[0] = "3" then 3 else 0)
+writeln("{kept.name} {calls}")

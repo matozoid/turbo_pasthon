@@ -23,8 +23,6 @@ const
     export Nowhere = 99
     export Spare = R11
     export SpareXmm = 31
-    { The argument registers. }
-    export ArgumentCount = 6
     { The order in which registers are given out. }
     CallerSaved = [Rax, Rcx, Rdx, Rsi, Rdi, R8, R9, R10]
     CalleeSaved = [Rbx, R12, R13, R14, R15]
@@ -59,8 +57,10 @@ type
         export reals: Map[Integer, List[Integer]]
         export room: Integer
         { The bytes below rbp, a multiple of 16; the arguments of calls on the stack are at the
-          lowest addresses. }
+          lowest addresses. With `aligned`, for calls of C, there are up to 8 more, so that the
+          stack is at a multiple of 16. }
         export frame: Integer
+        export aligned: Boolean
 
     Scan = record
         f: ref Fun
@@ -85,6 +85,12 @@ type
 export function argumentAt(i: Integer): Integer
     if i = OutArgument then return R10
     return [Rdi, Rsi, Rdx, Rcx, R8, R9][i]
+
+{ The place that a letter of a `CFunction` stands for, for an argument; below 0 if that isn't a
+  register. }
+export function argumentAtC(c: Char): Integer
+    if c >= 'a' and c <= 'f' then return argumentAt(Integer(c) - Integer('a'))
+    return if c >= 'A' and c <= 'H' then XmmAt + Integer(c) - Integer('A') else -1
 
 { ------------------------------------------------------ what instructions need }
 
@@ -302,7 +308,14 @@ procedure wishes(this: ref Scan, v: Integer)
         Arg:
             if f.n[v] < ArgumentCount then
                 this.wish[v] := Int32(argumentAt(f.n[v]))
-        Call, CallValue, CallRuntime, CallC:
+        CallC:
+            this.wish[v] := Int32(if f.ty[v].isReal() then XmmAt else Rax)
+            let places := f.cFunction(v).places
+            for k := 0 to f.yOf(v) - 1 do
+                let u := Integer(f.args[f.xOf(v) + k])
+                if this.wish[u] = None32 and argumentAtC(places[k]) >= 0 then
+                    this.wish[u] := Int32(argumentAtC(places[k]))
+        Call, CallValue, CallRuntime:
             this.wish[v] := Int32(Rax)
             for k := 0 to min(f.passedCount(v), ArgumentCount) - 1 do
                 let u := Integer(f.args[f.passedFrom(v) + k])
@@ -425,10 +438,12 @@ function frame(this: ref Scan, kept: List[Integer]): Allocation
     var words: List[Integer] := []
     var till: List[Int32] := []
     var most := 0
+    var aligned := false
     for v32 in f.code do
         let v := Integer(v32)
+        aligned := aligned or f.op[v] = Op.CallC
         if isCall(f.op[v]) then
-            most := max(most, f.passedCount(v) - ArgumentCount)
+            most := max(most, f.stackWords(v))
         if this.at[v] <> None32 then continue
         var k := 0
         while k < words.length() and till[k] >= this.from[v] do
@@ -452,6 +467,7 @@ function frame(this: ref Scan, kept: List[Integer]): Allocation
         reals: reals,
         room: -size,
         frame: align(size + 8 * most, 16),
+        aligned: aligned,
     )
 
 { The xmm registers with values that are needed after each instruction with a slow path, if

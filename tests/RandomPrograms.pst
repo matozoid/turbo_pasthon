@@ -6,13 +6,19 @@ program RandomPrograms
   their exit status. A program calls a few routines, with arguments from the ends of their
   types among others, and prints the bits of the results.
 
+  One whose seed is a multiple of 3 also calls C: functions written at random too, which `cc`
+  (or MinGW's, for Windows) makes a library of, with numbers, reals and C records by value, more
+  of them than there are registers, `var` parameters, callbacks, strings and `...`.
+
   One with an even seed only has numbers. One with an odd seed also has strings, lists,
   records, `ref`s and `var` parameters, and records with a destroy hook, which prints when it
   runs and changes what is in a box. It is also built both ways with the runtime that checks
   the counts and reports leaks (the switch `counts`), but not for Windows.
 
+  Each also has `defer` and, sometimes, `halt`.
+
   Usage: `RandomPrograms PST FROM COUNT [--windows] [DIR]`: the programs with the seeds from
-  FROM on, built by the compiler PST. One that differs stays in DIR (`.`) as `RandomN.pst`, and the
+  FROM on, built by the compiler PST. One that differs or crashes stays in DIR (`.`) as `RandomN.pst`, and the
   exit status is 1. `--windows` builds them for Windows and runs them with Wine.
 
   The case `build.random` does a few; after a change of a pass or of the registers, run it by
@@ -34,8 +40,10 @@ const
         "Option[String]", "Option[ref Hook]", "Result[Duo, String]", "Result[Integer, Small]",
         "Result[Option[String], Fault]", "Map[String, Integer]", "Map[String, Integer]", "Map[Integer, Duo]",
         "Map[String, List[Integer]]", "Map[Key, ref Node]", "Set[String]", "Set[Integer]", "Set[Key]", "BitSet[Color]",
-        "Key",
+        "Key", "Weak[Node]",
     ]
+    { The C records. }
+    Records = ["Couple", "Mixed", "Floats", "Three", "Tiny", "Odd", "Big", "One", "Reals"]
     { Those that a value can be taken out of, each with its variants and what a label binds. }
     Unions = [
         "Option[Duo]", "Option[ref Node]", "Option[Integer]", "Option[String]", "Option[ref Hook]", "Shape", "Shape",
@@ -44,6 +52,8 @@ const
     { Those of the maps and sets, which `Blocks` has too. }
     Maps = ["Map[String, Integer]", "Map[Integer, Duo]", "Map[String, List[Integer]]", "Map[Key, ref Node]"]
     Sets = ["Set[String]", "Set[Integer]", "Set[Key]", "BitSet[Color]"]
+    { The numbers that C changes through a pointer. }
+    Touched = ["Integer", "Int8", "Int16", "Int32", "UInt8", "UInt16", "UInt32", "UInt64", "Real", "Real32", "Boolean"]
     { The function types, which the prelude names. }
     Functions = ["IntFun", "IntFun", "DuoFun", "HookFun", "DuoText", "Tries", "List[IntFun]"]
     { The deepest that expressions and blocks are nested. }
@@ -83,6 +93,11 @@ type
         { How many indices are being written, each in the one before. }
         indices: Integer := 0
         inLoop: Integer := 0
+        { Whether the program calls C, and the functions of C that it declares. }
+        c: Boolean := false
+        foreign: List[Signature] := []
+        { In a `defer`, which can't leave what is around it. }
+        deferred: Boolean := false
         { How many more statements the routine may have. }
         left: Integer := 0
 
@@ -138,7 +153,7 @@ function variable(var this: Maker, ty: String): String
     return if there.length() = 0 then "" else this.pick(there)
 
 function leaf(var this: Maker, ty: String): String
-    if this.blocks and this.roll(2) = 0 then
+    if (this.blocks or this.c) and this.roll(2) = 0 then
         let place := this.reading(ty)
         if place <> "" then return place
     let name := this.variable(ty)
@@ -160,6 +175,9 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         if tried <> "" then return tried
     if this.roll(9) = 0 then
         return "(if {this.expr("Boolean", d)} then {this.expr(ty, d)} else {this.expr(ty, d)})"
+    if this.c and this.roll(8) = 0 then
+        let called := this.foreignCall(ty, d)
+        if called <> "" then return called
     let often := if this.blocks then 5 else 12
     if this.roll(if this.inLoop > 0 then 5 * often else often) = 0 then
         let there := for r in this.routines do if r.result = ty then r
@@ -178,6 +196,48 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         "Color": return if this.roll(3) = 0 then "Color(({this.expr("Integer", d)}) and 1)" else this.leaf(ty)
         "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
         else: return this.integer(ty, d)
+
+{ A value of type `ty` that C gives; "" if no function of it does. }
+function foreignCall(var this: Maker, ty: String, d: Integer): String
+    if ty = "Integer" then
+        case this.roll(6) of
+            0: return this.vary(d)
+            1:
+                let text := if this.blocks then this.expr("String", d) else "\"\{{this.expr(ty, d)}}\""
+                return "cText({text}.toCString())"
+            else: pass
+    if ty = "String" and this.roll(2) = 0 then return "ofCString(cName({this.expr("Integer", d)}))"
+    let there := for r in this.foreign do if r.result = ty then r
+    if there.length() = 0 then return ""
+    return this.callOfC(there[this.roll(there.length())], d)
+
+{ A call of `r`, a function of C; "" if it changes a variable and there is none for it. }
+function callOfC(var this: Maker, r: Signature, d: Integer): String
+    var roots: List[String] := []
+    var parts: List[String] := []
+    for i, p in r.params.indexed() do
+        if p.startsWith("var ") then
+            let q := this.changing(p.slice(4, p.byteLength()), roots)
+            if q.first = "" then return ""
+            roots.add(q.second)
+            parts.add("p{i}: var {q.first}")
+        else if p.startsWith("function") then
+            let name := "back{r.name.slice(1, r.name.byteLength())}"
+            let value := this.pick([name, "kept{name}({name})", "kept{name}({name}L())"])
+            parts.add("p{i}: {value}")
+        else
+            parts.add("p{i}: {this.expr(p, min(d, 1))}")
+    return "{r.name}({parts.join(separator: ", ")})"
+
+{ A call with C's varargs. }
+function vary(var this: Maker, d: Integer): String
+    var kinds := ""
+    var parts: List[String] := []
+    for turn := 0 to this.roll(12) do
+        let k := this.roll(4)
+        kinds := "{kinds}{["l", "i", "d", "d"][k]}"
+        parts.add(this.expr(["Integer", "Int32", "Real", "Real32"][k], min(d, 1)))
+    return "cVary(\"{kinds}\".toCString(), {parts.join(separator: ", ")})"
 
 { A value of type `ty` from a function value; "" if there is no such function. }
 function applied(var this: Maker, ty: String, d: Integer): String
@@ -220,6 +280,9 @@ function applied(var this: Maker, ty: String, d: Integer): String
 function lambda(var this: Maker, params: List[String], result: String, d: Integer): String
     let outer := this.result
     this.result := if result.startsWith("Result") then result else ""
+    { A lambda has its own copies of the variables around it, and can't change those. }
+    let around := this.locals
+    this.locals := for l in around do Local(name: l.name, ty: l.ty, isVar: false)
     let start := this.locals.length()
     var names: List[String] := []
     for p in params do
@@ -236,8 +299,7 @@ function lambda(var this: Maker, params: List[String], result: String, d: Intege
         then "changedDuo(var {this.locals[start].name}, {this.expr("Integer", min(d, 1))}, {this.expr("String", min(d, 1))})"
         else this.expr(result, min(d, 2))
     )
-    while this.locals.length() > start do
-        this.locals.removeLast()
+    this.locals := around
     this.result := outer
     let used := for n in names do if n.startsWith("var ") or mentions(body, n) then n else "_"
     return (
@@ -275,9 +337,12 @@ function lookedUp(var this: Maker, ty: String, d: Integer): String
 
 { A key of type `ty`, mostly one that the maps have; with `d` -1 always the one that all have. }
 function key(var this: Maker, ty: String, d: Integer): String
-    if d >= 0 and this.roll(12) = 0 then return this.expr(ty, d)
+    if d >= 0 and ty <> "Five" and this.roll(12) = 0 then return this.expr(ty, d)
     let i := this.roll(if d >= 0 and this.roll(6) = 0 then 3 else 1)
     case ty of
+        "Five":
+            if this.roll(3) = 0 then return "({this.expr("Integer", 0)}) and {if this.roll(20) = 0 then 7 else 3}"
+            return "{this.roll(5)}"
         "String": return ["\"a\"", "\"b\"", "\"c\""][i]
         "Key": return "Key(s: {["\"a\"", "\"b\"", "\"c\""][i]}, n: {this.roll(9)})"
         else: return "{i + 1}"
@@ -357,7 +422,7 @@ procedure caseValue(var this: Maker, depth: Integer, start, ty: String)
         let last := not whole and i = vs.length() - 1
         if binds and last then
             this.locals.removeLast()
-        let value := if i > 0 and this.roll(7) = 0 then this.leaving() else this.expr(goal, 2)
+        let value := if i > 0 and this.roll(7) = 0 and not this.deferred then this.leaving() else this.expr(goal, 2)
         let label := v.first.replace(target: "@", replacement: if mentions(value, name) then name else "_")
         this.line(depth + 1, "{if last then "else" else label}: {value}")
         if binds and not last then
@@ -475,7 +540,15 @@ function realExpr(var this: Maker, ty: String, d: Integer): String
 { A new value of a type in `Blocks`. }
 function made(var this: Maker, ty: String, depth: Integer): String
     let d := max(0, depth - 1)
+    if ty in Records then
+        let parts := (for f in fieldsOf(ty) do "{nameOf(f)}: {this.expr(typeOf(f), d)}")
+        return "{ty}({parts.join(separator: ", ")})"
     case ty of
+        "Array[Int16, 5]":
+            if this.roll(3) = 0 then return "cells(filled({this.expr("Int16", d)}))"
+            let items := for i := 1 to 5 do this.expr("Int16", d)
+            return "cells([{items.join(separator: ", ")}])"
+        "Weak[Node]": return "weak({this.expr("ref Node", d)})"
         "String":
             if depth > 0 and this.roll(3) = 0 then
                 if this.roll(3) = 0 then return "marked({this.expr(ty, d)})"
@@ -570,6 +643,8 @@ function variant(var this: Maker, ty: String, d: Integer): String
 
 { The places that `p` has in it. }
 function inside(p: Place): List[Place]
+    if p.ty.startsWith("Array[") then
+        return [Place(text: "{p.text}[#Five#]", ty: "Int16", root: p.root, isVar: p.isVar)]
     let boxed := p.ty.startsWith("ref ")
     let fields := case p.ty of
         "Small": ["n: Integer"]
@@ -593,7 +668,7 @@ function inside(p: Place): List[Place]
             "lists: Map[String, List[Integer]]",
         ]
         "ref Hook": ["id: Integer", "held: ref Node"]
-        else: []
+        else: fieldsOf(p.ty)
     if p.ty.startsWith("Map[") then
         let args := argsOf(p.ty)
         return [Place(text: "{p.text}[#{args[0]}#]", ty: args[1], root: p.root, isVar: p.isVar)]
@@ -602,12 +677,35 @@ function inside(p: Place): List[Place]
         return [Place(text: "{p.text}[@{p.text}@]", ty: item, root: p.root, isVar: p.isVar)]
     var out: List[Place] := []
     for f in fields do
-        let at := f.find(": ").getOr(0)
-        let name := f.slice(0, at)
-        let ty := f.slice(at + 2, f.byteLength())
         { Two refs may be to the same box, so there is one changed argument in any. }
-        out.add(Place(text: "{p.text}.{name}", ty: ty, root: if boxed then "ref" else p.root, isVar: p.isVar or boxed))
+        out.add(Place(
+            text: "{p.text}.{nameOf(f)}",
+            ty: typeOf(f),
+            root: if boxed then "ref" else p.root,
+            isVar: p.isVar or boxed,
+        ))
     return out
+
+{ The fields of the C record `ty`, with their types. }
+function fieldsOf(ty: String): List[String]
+    case ty of
+        "Couple": return ["a: Integer", "b: Int32"]
+        "Mixed": return ["a: Real", "b: Int16", "c: Real32"]
+        "Floats": return ["a: Real32", "b: Real32"]
+        "Three": return ["a: Real32", "b: Real32", "c: Real32"]
+        "Tiny": return ["a: Int8", "b: Int16"]
+        "Odd": return ["a: UInt8", "b: UInt8", "c: UInt8"]
+        "Big": return ["a: Integer", "b: Real", "c: Array[Int16, 5]", "d: Floats"]
+        "One": return ["a: Integer"]
+        "Reals": return ["a: Real", "b: Real"]
+        else: return []
+
+{ The name and the type of the field `f`, such as `a: Integer`. }
+function nameOf(f: String): String
+    return f.slice(0, f.find(": ").getOr(0))
+
+function typeOf(f: String): String
+    return f.slice(f.find(": ").getOr(0) + 2, f.byteLength())
 
 { The places with type `ty` that can be read or, with `changed`, changed here. }
 function places(this: Maker, ty: String, changed: Boolean): List[Place]
@@ -720,6 +818,7 @@ procedure block(var this: Maker, depth: Integer)
 { A type for a variable or a parameter. }
 function anyType(var this: Maker): String
     if this.blocks and this.roll(8) = 0 then return this.pick(Functions)
+    if this.c and this.roll(4) = 0 then return this.pick(Records)
     return if this.blocks and this.roll(5) < 3 then this.pick(Blocks) else this.pick(Types)
 
 { A change of a place with blocks, or by a `var` parameter. }
@@ -770,6 +869,8 @@ procedure change(var this: Maker, depth: Integer)
         let p := this.changing("List[{item}]", []).first
         if p <> "" then
             this.line(depth, "{p}.{if kind = 5 then "append" else "add"}({value})")
+            if kind = 5 then  { it may be the list itself, again and again }
+                this.line(depth, "while {p}.length() > 50 do {p}.removeLast()")
             if this.roll(4) = 0 then
                 this.line(depth, "if {p}.length() > 3 then {p}.removeLast()")
     else if kind = 6 then
@@ -804,7 +905,7 @@ procedure walk(var this: Maker, depth: Integer)
     if this.roll(3) = 0 then
         this.line(
             depth + 1,
-            "if {this.condition(1)} then {if this.result = "" then "return" else "return {this.expr(this.result, 1)}"}",
+            "if {this.condition(1)} then {if this.deferred then this.leaving() else if this.result = "" then "return" else "return {this.expr(this.result, 1)}"}",
         )
     this.line(depth + 1, "{at} := {if this.roll(6) = 0 then "None" else "{name}.next"}")
     if this.roll(2) = 0 then
@@ -1049,6 +1150,15 @@ procedure statement(var this: Maker, depth: Integer)
     if this.blocks and this.roll(5) < 2 then
         this.change(depth)
         return
+    if this.c and this.roll(5) = 0 then
+        this.inMemory(depth)
+        return
+    if not this.deferred and depth <= BlockMax and this.roll(14) = 0 then
+        this.later(depth)
+        return
+    if this.roll(60) = 0 then
+        this.line(depth, "if h mod 16 = 3 then halt(Integer(h and 7))")
+        return
     let kind := this.roll(if depth > BlockMax then 8 else 16)
     if kind < 3 then
         let l := Local(name: this.newName("v"), ty: this.anyType(), isVar: this.roll(3) > 0)
@@ -1091,8 +1201,41 @@ procedure statement(var this: Maker, depth: Integer)
     else if this.inLoop < 2 then
         this.loop(depth, kind)
 
+{ A `defer`, with what it sees of the variables when it runs. }
+procedure later(var this: Maker, depth: Integer)
+    let result := this.result
+    let inLoop := this.inLoop
+    this.result := ""  { no `try` in it }
+    this.inLoop := 0
+    this.deferred := true
+    this.line(depth, "defer")
+    this.block(depth + 1)
+    this.line(depth + 1, "writeln(h)")
+    this.deferred := false
+    this.inLoop := inLoop
+    this.result := result
+
+{ A change of a C record's field, or of a variable through its address. }
+procedure inMemory(var this: Maker, depth: Integer)
+    let ty := this.pick(["Integer", "Int8", "Int16", "UInt8", "Int32", "Real", "Real32", "Floats", "Array[Int16, 5]"])
+    if this.roll(3) = 0 then
+        let value := this.expr(ty, 2)
+        let p := this.changing(ty, []).first
+        if p <> "" then
+            this.line(depth, "{p} := {value}")
+        return
+    let there := for l in this.locals do if l.isVar and l.name <> "h" and (l.ty in Touched or l.ty in Records) then l
+    if there.length() = 0 then return
+    let l := there[this.roll(there.length())]
+    if this.roll(3) = 0 then
+        this.line(depth, "deref(addr(var {l.name})) := {this.expr(l.ty, 1)}")
+    else
+        this.line(depth, "h := (h * 31) xor touch{l.ty}(addr(var {l.name}))")
+
 { The end of a branch that leaves what is around it. }
 function leaving(var this: Maker): String
+    if this.deferred then
+        return if this.inLoop > 0 then "break" else "h := h + 1"
     if this.inLoop = 0 or this.roll(4) = 0 then
         return if this.result = "" then "return" else "return {this.expr(this.result, 2)}"
     return "break"
@@ -1150,10 +1293,11 @@ procedure routine(var this: Maker, k: Integer)
     this.result := if changes then "" else this.anyType()
     this.locals := for i, t in params.indexed() do Local(name: "p{i}", ty: t, isVar: vars[i])
     let given := for l in this.locals do "{if l.isVar then "var " else ""}{l.name}: {l.ty}"
+    let start := if this.c then "unsafe " else ""
     if changes then
-        this.line(0, "procedure r{k}({given.join(separator: ", ")})")
+        this.line(0, "{start}procedure r{k}({given.join(separator: ", ")})")
     else
-        this.line(0, "function r{k}({given.join(separator: ", ")}): {this.result}")
+        this.line(0, "{start}function r{k}({given.join(separator: ", ")}): {this.result}")
     if small then
         { One that is computed where it is called. }
         if this.blocks and this.roll(2) = 0 then
@@ -1208,7 +1352,202 @@ procedure routine(var this: Maker, k: Integer)
     let written := for i, t in params.indexed() do if vars[i] then "var {t}" else t
     this.routines.add(Signature(name: "r{k}", params: written, result: this.result))
 
+{ The type of C for `ty`. }
+function cType(ty: String): String
+    return case ty of
+        "Integer": "int64_t"
+        "Real": "double"
+        "Real32": "float"
+        "Boolean": "_Bool"
+        else: if ty in Integers then "{ty.toLowerCase()}_t" else ty
+
+{ A procedure that calls each function of C, with what the routines rarely have all of. }
+procedure eachOfC(var this: Maker)
+    this.locals := []
+    this.result := ""
+    this.line(0, "procedure eachOfC()")
+    this.line(1, "var h := 7")
+    for r in this.foreign do
+        for p in r.params do
+            if p.startsWith("var ") then
+                let ty := p.slice(4, p.byteLength())
+                let x := this.newName("v")
+                this.line(1, "var {x}: {ty} := {this.expr(ty, 1)}")
+                this.locals.add(Local(name: x, ty: ty, isVar: true))
+        for turn := 1 to 2 do
+            let x := this.newName("v")
+            this.line(1, "let {x} := {this.callOfC(r, 1)}")
+            this.line(1, "h := h * 31 xor {inInteger(x, r.result)}")
+            this.line(1, "writeln(\"{r.name} \{h}\")")
+    for l in this.locals do
+        this.line(1, "h := h * 31 xor {inInteger(l.name, l.ty)}")
+    this.line(1, "writeln(h)")
+    this.line(0, "")
+
+{ The value `x` of type `ty`, which C has too, as an `Integer`. }
+function inInteger(x, ty: String): String
+    if ty in Records then return "sum({x})"
+    if ty.startsWith("Real") then return "Integer(bits({x}))"
+    return "Integer({x})"
+
+{ Declares functions of C, which `foreign` gets, and what they call: `bN` for `kN`. The result is
+  the source in C. }
+function foreign(var this: Maker, name: String): String
+    let there := concat(Touched, Records)
+    var source := CStart
+    for ty in Records do
+        var members: List[String] := []
+        var sums: List[String] := []
+        var fills: List[String] := []
+        for i, f in fieldsOf(ty).indexed() do
+            let x := nameOf(f)
+            let t := typeOf(f)
+            if t.startsWith("Array") then
+                members.add("int16_t {x}[5];")
+                sums.add("for (int i = 0; i < 5; i++) h = mix(h, x.{x}[i]);")
+                fills.add("for (int i = 0; i < 5; i++) x.{x}[i] = h >> i * 9;")
+            else
+                members.add("{cType(t)} {x};")
+                sums.add("h = mix(h, of{t}(x.{x}));")
+                fills.add("x.{x} = to{t}(mix(h, {i}));")
+        let t := "typedef struct \{ {members.join(separator: " ")} } {ty};\n"
+        let of_ := "static uint64_t of{ty}({ty} x) \{ uint64_t h = 3; {sums.join(separator: " ")} return h; }\n"
+        let to_ := "static {ty} to{ty}(uint64_t h) \{ {ty} x; {fills.join(separator: " ")} return x; }\n"
+        source := "{source}{t}{of_}{to_}"
+    this.line(0, "external [\"linux\": \"{name}.so\", \"windows\": \"{path(name).name()}.dll\"]")
+    this.line(1, "type")
+    for ty in Records do
+        this.line(2, "{ty} = record")
+        for f in fieldsOf(ty) do
+            this.line(3, f)
+    this.line(1, "function cText(s: CString): Integer")
+    this.line(1, "function cName(n: Integer): CString")
+    this.line(1, "function cVary(kinds: CString, ...): Integer")
+    for ty in there do
+        let c := cType(ty)
+        this.line(1, "function touch{ty}(p: Ptr[{ty}]): Integer")
+        source := "{source}int64_t touch{ty}({c} *p) \{ uint64_t h = of{ty}(*p); *p = to{ty}(h); return h; }\n"
+    var callbacks: List[Signature] := []
+    for k := 1 to 8 do
+        let back := k > 5
+        let result := this.pick(there)
+        var params := for i := 1 to 1 + this.roll(if this.roll(3) = 0 then 14 else 5) do this.pick(there)
+        let cs := for t in params do cType(t)
+        if back then
+            let makes := for i, t in params.indexed() do "to{t}(mix(h, {i}))"
+            let all := "{cs.join(separator: ", ")}"
+            source := "{source}int64_t k{k}({cType(result)} (*f)({all}), int64_t n) \{\n    uint64_t h = n;\n    for (int i = 0; i < 2; i++) h = mix(h, of{result}(f({makes.join(separator: ", ")})));\n    return h;\n}\n"
+            let ty := "function({params.join(separator: ", ")}): {result}"
+            this.line(1, "function k{k}(p0: {ty}, p1: Integer): Integer")
+            callbacks.add(Signature(name: "{k}", params: params, result: result))
+            this.foreign.add(Signature(name: "k{k}", params: [ty, "Integer"], result: "Integer"))
+            continue
+        if this.roll(2) = 0 then
+            params.add("var {this.pick(there)}")
+        var given: List[String] := []
+        var declared: List[String] := []
+        var sums: List[String] := []
+        for i, p in params.indexed() do
+            if p.startsWith("var ") then
+                let t := p.slice(4, p.byteLength())
+                given.add("{cType(t)} *p{i}")
+                declared.add("var p{i}: {t}")
+                sums.add("h = mix(h, touch{t}(p{i}));")
+            else
+                given.add("{cType(p)} p{i}")
+                declared.add("p{i}: {p}")
+                sums.add("h = mix(h, of{p}(p{i}));")
+        source := "{source}{cType(result)} k{k}({given.join(separator: ", ")}) \{\n    uint64_t h = {k};\n    {sums.join(separator: "\n    ")}\n    return to{result}(h);\n}\n"
+        this.line(1, "function k{k}({declared.join(separator: ", ")}): {result}")
+        this.foreign.add(Signature(name: "k{k}", params: params, result: result))
+    this.line(0, "")
+    for ty in Records do
+        this.line(0, "function sum(x: {ty}): Integer")
+        this.line(1, "var h := 3")
+        for f in fieldsOf(ty) do
+            let t := typeOf(f)
+            let x := "x.{nameOf(f)}"
+            if t.startsWith("Array") then
+                this.line(1, "for i, y in {x}.indexed() do")
+                this.line(2, "h := h * 31 xor i + Integer(y)")
+            else
+                this.line(1, "h := h * 31 xor {inInteger(x, t)}")
+        this.line(1, "return h")
+        this.line(0, "")
+    this.line(0, "function cells(x: Array[Int16, 5]): Array[Int16, 5]")
+    this.line(1, "return x")
+    this.line(0, "")
+    let all := this.foreign
+    this.foreign := []
+    for r in callbacks do
+        this.locals := for i, t in r.params.indexed() do Local(name: "p{i}", ty: t, isVar: false)
+        let declared := for l in this.locals do "{l.name}: {l.ty}"
+        this.result := ""
+        let ty := "function({r.params.join(separator: ", ")}): {r.result}"
+        this.line(0, "function back{r.name}({declared.join(separator: ", ")}): {r.result}")
+        for l in this.locals do
+            if l.ty in Records then
+                this.line(1, "writeln(sum({l.name}))")
+        this.line(1, "return {this.expr(r.result, 3)}")
+        this.line(0, "")
+        this.line(0, "function keptback{r.name}(f: {ty}): {ty}")
+        this.line(1, "return f")
+        this.line(0, "")
+        let names := for l in this.locals do l.name
+        this.line(0, "function back{r.name}L(): {ty}")
+        let body := this.expr(r.result, 2)
+        let used := for n in names do if mentions(body, n) then n else "_"
+        this.line(1, "return {if used.length() = 1 then used[0] else "({used.join(separator: ", ")})"} => {body}")
+        this.line(0, "")
+    this.foreign := all
+    this.locals := []
+    return source
+
 const
+    { What the source in C starts with: sums of a value, and values from a sum. }
+    CStart = """
+        #include <stdarg.h>
+        #include <stdint.h>
+        #include <stdio.h>
+        #include <string.h>
+
+        static uint64_t mix(uint64_t h, uint64_t x) \{ return (h ^ x) * 0x9E3779B97F4A7C15u ^ h >> 29; }
+        #define INTEGER(N, T) \\
+            static uint64_t of##N(T x) \{ return x; } \\
+            static T to##N(uint64_t h) \{ return h >> 7; }
+        INTEGER(Integer, int64_t)
+        INTEGER(Int8, int8_t)
+        INTEGER(Int16, int16_t)
+        INTEGER(Int32, int32_t)
+        INTEGER(UInt8, uint8_t)
+        INTEGER(UInt16, uint16_t)
+        INTEGER(UInt32, uint32_t)
+        INTEGER(UInt64, uint64_t)
+        static uint64_t ofBoolean(_Bool x) \{ return x ? 5 : 2; }
+        static _Bool toBoolean(uint64_t h) \{ return h >> 9 & 1; }
+        static uint64_t ofReal(double x) \{ uint64_t h; memcpy(&h, &x, 8); return h; }
+        static double toReal(uint64_t h) \{ return (double)((int64_t)h >> 30) / 1024; }
+        static uint64_t ofReal32(float x) \{ uint32_t h; memcpy(&h, &x, 4); return h; }
+        static float toReal32(uint64_t h) \{ return (float)((int64_t)h >> 40) / 64; }
+
+        int64_t cText(const char *s) \{ uint64_t h = 1; while (*s) h = mix(h, *s++); return h; }
+        const char *cName(int64_t n) \{
+            static char text[40];
+            snprintf(text, sizeof text, "c%d", (int)(n & 4095));
+            return text;
+        }
+        int64_t cVary(const char *kinds, ...) \{
+            uint64_t h = 2;
+            va_list v;
+            va_start(v, kinds);
+            for (; *kinds; kinds++)
+                h = mix(h, *kinds == 'l' ? (uint64_t)va_arg(v, int64_t)
+                    : *kinds == 'i' ? (uint64_t)va_arg(v, int) : ofReal(va_arg(v, double)));
+            va_end(v);
+            return h;
+        }
+
+        """
     { What a program with blocks starts with. }
     Prelude = """
         type
@@ -1431,6 +1770,10 @@ const
         function sum(x: ref Node): Integer
             let h := ((x.n * 3 + sum(x.s)) * 3 + sum(x.duo)) * 3 + sum(x.deep) + sum(x.bytes)
             return (h * 3 + sum(x.counts)) * 3 + sum(x.lists)
+
+        function sum(x: Weak[Node]): Integer
+            if x.get() is Some(node) then return node.n xor 77
+            return 78
 
         function sum(x: Option[ref Node]): Integer
             return if x is Some(d) then sum(d) + 1 else 0
@@ -1665,9 +2008,9 @@ const
             return h
         """
 
-{ The program with seed `seed`. }
-function program_(seed: Integer): String
-    var m := Maker(g: generator(seed), blocks: seed mod 2 = 1)
+{ The program with seed `seed`, and the source of the library `name` that it calls, or "". }
+function program_(seed: Integer, name: String): Pair[String, String]
+    var m := Maker(g: generator(seed), blocks: seed mod 2 = 1, c: seed mod 3 = 0)
     for t in [
         "program Random{seed}",
         "",
@@ -1684,8 +2027,11 @@ function program_(seed: Integer): String
         m.line(0, "")
     if m.blocks then
         m.line(0, Prelude)
+    let source := if m.c then m.foreign(name) else ""
     for k := 1 to (if m.blocks then 6 else 4) do
         m.routine(k)
+    if m.c then
+        m.eachOfC()
     m.locals := []
     m.result := ""
     if m.blocks then
@@ -1711,10 +2057,12 @@ function program_(seed: Integer): String
                 "Boolean": call
                 else: if r.result in Integers then call else "sum({call})"
             m.line(0, "writeln({shown})")
+    if m.c then
+        m.line(0, "eachOfC()")
     if m.blocks then
         for l in m.locals do
             m.line(0, "writeln({if l.ty = "Integer" then l.name else "sum({l.name})"})")
-    return "{m.lines.join(separator: "\n")}\n"
+    return Pair(first: "{m.lines.join(separator: "\n")}\n", second: source)
 
 { ------------------------------------------------------------------ comparing }
 
@@ -1761,7 +2109,17 @@ let output := dir.resolve("random.out")
 var differ := 0
 for seed := first to first + most - 1 do
     let source := dir.resolve("Random{seed}.pst")
-    writeText(source, text: program_(seed))
+    let library := "{if dir.isAbsolute() then "" else "./"}{dir.resolve("Random{seed}")}"
+    let both := program_(seed, library)
+    writeText(source, text: both.first)
+    let inC := path("{library}.c")
+    let made := path("{library}.{if windows then "dll" else "so"}")
+    if both.second <> "" then
+        writeText(inC, text: both.second)
+        let cc := if windows then "x86_64-w64-mingw32-gcc" else "cc"
+        let built := outcome("{cc} -O1 -w -shared -fPIC -o '{made}' '{inC}'", file: output)
+        if built <> "exit 0\n" then
+            fatal("the library of seed {seed}: {built}")
     var results: List[String] := []
     let ways := env("PST_IR").getOr("check")
     let counted := if seed mod 2 = 1 and not windows then ["off,counts", "{ways},counts"] else []
@@ -1772,8 +2130,12 @@ for seed := first to first + most - 1 do
             results.add("not built ({ir}): {built}")
         else
             results.add(outcome("{wine}'{exe}'", file: output))
-    let counts := results.length() > 2 and results[2] <> results[3]
-    if results[0] <> results[1] or results[0].startsWith("not built") then
+    { A crash, or no end, is wrong also if both have it: a mistake they share. }
+    let status := parseInteger(results[0].trim().split(separator: " ").last().getOr("")).getOr(0)
+    { Rarely an argument is read before a later one changes it, which the checker refuses. }
+    let refused := results[0].find("error E0525") is Some(_)  { whatever the IR does }
+    let counts := not refused and results.length() > 2 and results[2] <> results[3]
+    if not refused and (results[0] <> results[1] or results[0].startsWith("not built") or status >= 124) then
         inc(var differ)
         writeln("seed {seed} differs:\n--- without the IR\n{results[0]}--- with it\n{results[1]}")
     else if counts then
@@ -1781,6 +2143,9 @@ for seed := first to first + most - 1 do
         writeln("seed {seed} differs in its counts:\n--- without the IR\n{results[2]}--- with it\n{results[3]}")
     else
         _ := source.removeFile()
+        if both.second <> "" then
+            _ := inC.removeFile()
+            _ := made.removeFile()
 writeln("{most} programs, {differ} differ")
 if differ > 0 then
     halt(1)
