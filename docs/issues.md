@@ -1426,8 +1426,19 @@ the way to spread work; with a shared line nobody knows which worker gets a mess
 lost. A program with workers that each keep something open (a database connection) can deal the work out
 by a worker that owns the others.
 
-Still to be decided by the user, one point at a time: how the owner reads, waiting or not, and how a line ends; a
-worker that takes no messages; the names.
+Decided with the user, 2026-12-19: the owner reads a group or a worker by one of two routines, which say whether
+the program waits; there is no plain `for` over either.
+
+- `loads.ready()`: what is there now, perhaps nothing. For a window.
+- `loads.awaited()`: each answer as it comes, waiting for the next. It ends when all tasks that were
+  started are done and read, or when the worker has ended and its last message is read.
+
+`telegram.close()` says that no more messages come: the worker's loop over them ends after the last one, so it
+ends, and `awaited()` after it. (`stop()` makes it leave at its next wait.) If the owner waits in `awaited()` for
+a worker that waits for a message which only the owner could send, the program panics with a text that
+says so, as neither would ever go on.
+
+Still to be decided by the user, one point at a time: a worker that takes no messages; the names.
 The research is under #353.
 
 ### #354 Many tasks on each real thread
