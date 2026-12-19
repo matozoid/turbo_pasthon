@@ -1378,10 +1378,32 @@ machine, and more at once is a deliberate choice for speed. The guide says how t
 per core, with a routine that gives the number of cores), and that what runs as long as the
 program is a worker, not a task.
 
-Still to be decided by the user, one point at a time: what happens when a line is full; how a worker is told to
-stop, and what its waits give then; where the error of a worker goes; what a panic in one does to the
-others; how several workers share one line of messages, which `tasks` needs (for every program, or only
-inside); a worker that takes no messages; the names.
+Decided with the user, 2026-12-19: a line has room for so many messages (64 unless the program says
+otherwise; a lower number for large ones). **A worker waits when a line is full, the owner of a line never does.**
+
+- A worker that sends faster than its owner reads waits, so a quick scan goes as fast as the window can show.
+- The owner's `send`, and `start` of a group of tasks, never wait: the owner is often the main thread, whose
+  window would freeze, and a loop that first sends everything and then reads would hang as soon as
+  there is more than fits, which tests with little data don't find. What it sends is mostly there already.
+- For a stream (a large file, what another worker finds) a worker feeds the other: it gets the in end of
+  that one, and waits when its line is full. So the pressure goes through a whole chain, without the main thread
+  in between:
+
+```pascal
+let telegram := worker[Command, Event](serve)
+let feeder := worker(() => feed(file, telegram.inbox()))
+
+procedure feed(file: Path, commands: Outbox[Command])
+    for c in readCommands(file) do commands.send(c)           { waits when the line is full }
+```
+
+A debug build warns when a line that an owner fills gets very long (some 10,000). What is left as a
+risk: an owner that makes messages without end, and two workers that feed each other.
+
+Still to be decided by the user, one point at a time: how a worker is told to stop, and what its waits give then;
+where the error of a worker goes; what a panic in one does to the others; how several workers share
+one line of messages, which `tasks` needs (for every program, or only inside); a worker that takes no
+messages; how a line ends; the names.
 The research is under #353.
 
 ### #354 Many tasks on each real thread
