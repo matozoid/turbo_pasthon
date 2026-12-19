@@ -44,9 +44,9 @@ uses (
 
 const
     PanicStatus = 70
-    { The routine of the runtime that starts a thread (`external "pst"`, which only a unit of std
-      can have). }
-    StartThread = "startThread"
+    { The routines of the runtime for values that more than one thread sees (`external "pst"`, which
+      only a unit of std can have): a program with one of them may start threads. }
+    ForThreads = ["startThread", "handOver", "freeze"]
     { The size of the stack the stack overflow handler runs on, and how close to the
       stack pointer a fault must be to count as running out of stack. }
     GuardSize = 65536
@@ -233,7 +233,7 @@ export function build(
                     for x in b.decls do
                         if x is ExternDecl(xd) then
                             library["{u.path}:{xd.id}"] := lib
-                            if lib = "pst" and xd.sig.name.name = StartThread then
+                            if lib = "pst" and xd.sig.name.name in ForThreads then
                                 threads := true
                             if lib = "" then
                                 named["{u.path}:{xd.id}"] := b.librariesNamed(own: own)
@@ -1053,6 +1053,10 @@ procedure runtimeRoutine(var this: Em, name: String)
         "rt_list_resize": this.rtListResize()
         "rt_list_append": this.rtListAppend()
         "rt_unique": this.rtUnique()
+        "rt_copy": this.rtCopy()
+        "rt_hand_over": this.rtHandOver()
+        "rt_take_over": this.rtTakeOver()
+        "rt_freeze": this.rtFreeze()
         "rt_eq": this.rtEq()
         "rt_hash": this.rtHash()
         "rt_enum_name": this.rtEnumName()
@@ -1984,6 +1988,218 @@ procedure rtUnique(var this: Em)
     a.store(Rbx, disp: 0, src: R13)
     a.mov(Rax, R13)
     a.popAll(saved)
+    a.ret()
+
+{ rdi is the address of a slot with any block in it that is shared. The slot gets a copy of its
+  own, which shares what the block refers to. rax := the copy. }
+procedure rtCopy(var this: Em)
+    let a := this.a
+    let text := a.newLabel("cy")
+    let saved := [Rbx, R12, R13]
+    a.load(Rax, Rdi)
+    a.load(Rdx, Rax, disp: Desc)
+    a.testR(Rdx, Rdx)
+    a.jcc("e", label: text)
+    a.cmpMemImm(Rdx, disp: DCount, value: 0)
+    a.jcc("le", label: this.l.runtime("rt_unique"))
+    a.cmpMemImm(Rdx, disp: DKinds, value: ToCode)
+    a.jcc("ne", label: this.l.runtime("rt_unique"))
+    a.push(Rax)  { a lambda: its code is as far from the copy as the copy is from the block less }
+    this.callRuntime("rt_unique")
+    a.pop(Rdx)
+    a.sub(Rdx, Rax)
+    a.load(Rcx, Rax, disp: Fields)
+    a.add(Rcx, Rdx)
+    a.store(Rax, disp: Fields, src: Rcx)
+    a.ret()
+    a.label(text)
+    a.pushAll(saved)
+    a.mov(Rbx, Rdi)
+    a.mov(R12, Rax)
+    a.load(Rdi, R12, disp: Len)
+    this.callRuntime("rt_str_new")
+    a.mov(R13, Rax)
+    a.load(Rcx, R12, disp: Chars)
+    a.store(R13, disp: Chars, src: Rcx)
+    a.lea(Rdi, R13, disp: BytesAt)
+    a.lea(Rsi, R12, disp: BytesAt)
+    a.load(Rdx, R12, disp: Len)
+    this.ccall("memcpy")
+    this.release(R12)  { not the last reference }
+    a.store(Rbx, disp: 0, src: R13)
+    a.mov(Rax, R13)
+    a.popAll(saved)
+    a.ret()
+
+{ Takes the block in rax out of the live blocks of this thread, in a checked build. Uses rcx, rdx
+  and r11. }
+procedure leave(this: Em)
+    let a := this.a
+    if this.l.checked then
+        a.addImm(Rax, value: -Prefix)
+        this.unlinkBlock(Rax)
+        this.countBlocks(-1)
+        a.addImm(Rax, value: Prefix)
+
+{ Goes to `target` if the block in `r` refers to nothing: a string, or a list of numbers.
+  rdx := its descriptor. }
+procedure skipLeaf(this: Em, r: Integer, target: String)
+    let a := this.a
+    let go := a.newLabel("lf")
+    a.load(Rdx, r, disp: Desc)
+    a.testR(Rdx, Rdx)
+    a.jcc("e", label: target)
+    a.cmpMemImm(Rdx, disp: DCount, value: ListCount)
+    a.jcc("ne", label: go)
+    a.cmpMemImm(Rdx, disp: DKinds, value: Managed)
+    a.jcc("ne", label: target)
+    a.label(go)
+
+{ rdi is the address of a slot with a message: a block that nothing else refers to. Takes it, and
+  all that it refers to, out of this thread's heap, for `rt_take_over`. rax := the message.
+  A block with a count of 1 moves, and one with more is copied. That is right too for one that the
+  message itself refers to more than once: at the last of them its count is 1.
+  It doesn't recurse: the blocks still to look through are linked through their count words.
+  In a checked build all blocks of the message are linked through `Next`, the message first. }
+procedure rtHandOver(var this: Em)
+    let a := this.a
+    let l := labels(a, "ho", 6)
+    let next := l[0]
+    let loop := l[1]
+    let shared := l[2]
+    let moves := l[3]
+    let skip := l[4]
+    let done := l[5]
+    let saved := [Rbx, R12, R13]
+    let rest := [Rsi, R8, R9, R10]
+    a.pushAll(saved)
+    a.load(Rbx, Rdi)
+    a.mov(Rax, Rbx)
+    this.leave()
+    if this.l.checked then
+        a.storeImm(Rbx, disp: Next - Prefix, value: 0)
+    a.storeImm(Rbx, disp: Rc, value: 0)
+    a.mov(R12, Rbx)  { the first block to look through }
+    a.label(next)
+    a.testR(R12, R12)
+    a.jcc("e", label: done)
+    a.mov(R13, R12)
+    a.load(R12, R13, disp: Rc)
+    a.storeImm(R13, disp: Rc, value: 1)
+    a.load(Rsi, R13, disp: Desc)
+    this.walk(R13, Rsi, R8, R10, R9)
+    a.label(loop)  { r8 slots left; rsi their kinds, r10 their values }
+    a.testR(R8, R8)
+    a.jcc("e", label: next)
+    a.cmpMemImm(Rsi, disp: 0, value: Managed)
+    a.jcc("ne", label: skip)
+    a.load(Rax, R10)
+    a.testR(Rax, Rax)
+    a.jcc("e", label: skip)
+    a.cmpMemImm(Rax, disp: Rc, value: 1)
+    a.jcc("g", label: shared)
+    a.jcc("l", label: skip)  { not counted: it stays where it is }
+    a.label(moves)
+    this.leave()
+    if this.l.checked then
+        a.load(Rcx, Rbx, disp: Next - Prefix)
+        a.store(Rax, disp: Next - Prefix, src: Rcx)
+        a.lea(Rcx, Rax, disp: -Prefix)
+        a.store(Rbx, disp: Next - Prefix, src: Rcx)
+    this.skipLeaf(Rax, target: skip)
+    a.store(Rax, disp: Rc, src: R12)
+    a.mov(R12, Rax)
+    a.label(skip)
+    a.add(Rsi, R9)
+    a.addImm(R10, value: 8)
+    a.decR(R8)
+    a.jmp(loop)
+    a.label(shared)
+    a.pushAll(rest)
+    a.mov(Rdi, R10)
+    this.callRuntime("rt_copy")
+    a.popAll(rest)
+    a.jmp(moves)
+    a.label(done)
+    a.mov(Rax, Rbx)
+    a.popAll(saved)
+    a.ret()
+
+{ Makes the message rdi, with all that `rt_hand_over` took out of its thread's heap for it, blocks
+  of this thread. rax := the message. }
+procedure rtTakeOver(this: Em)
+    let a := this.a
+    a.mov(Rax, Rdi)
+    if this.l.checked then
+        let loop := a.newLabel("to")
+        a.addImm(Rdi, value: -Prefix)
+        a.label(loop)
+        a.load(Rsi, Rdi, disp: Next)
+        this.linkBlock(Rdi)
+        this.countBlocks(1)
+        a.mov(Rdi, Rsi)
+        a.testR(Rdi, Rdi)
+        a.jcc("ne", label: loop)
+    a.ret()
+
+{ rdi is the address of a slot. The block in it and all that it refers to aren't counted any more,
+  nor freed, as if they were in the data. Others that refer to them don't count them then either,
+  so nothing has to be copied.
+  As in `rt_hand_over` the blocks still to look through are linked through their count words. A
+  link is negative, as the count is in the end, so a block that is met again is known. }
+procedure rtFreeze(this: Em)
+    let a := this.a
+    let l := labels(a, "fz", 5)
+    let next := l[0]
+    let loop := l[1]
+    let mark := l[2]
+    let leaf := l[3]
+    let skip := l[4]
+    let done := a.newLabel("fz")
+    a.load(Rax, Rdi)
+    a.movImm(Rdi, value: Immortal)  { the first block to look through, or this for none }
+    a.movImm(R8, value: 1)
+    a.xor32(Rsi, Rsi)
+    a.xor32(R9, R9)
+    a.xor32(R10, R10)
+    a.jmp(mark)
+    a.label(next)
+    a.movImm(Rcx, value: Immortal)
+    a.cmp(Rdi, Rcx)
+    a.jcc("e", label: done)
+    a.mov(Rax, Rdi)
+    a.load(Rdi, Rax, disp: Rc)
+    a.neg(Rdi)
+    a.neg(Rcx)
+    a.store(Rax, disp: Rc, src: Rcx)
+    a.load(Rsi, Rax, disp: Desc)
+    this.walk(Rax, Rsi, R8, R10, R9)
+    a.label(loop)  { r8 slots left; rsi their kinds, r10 their values }
+    a.testR(R8, R8)
+    a.jcc("e", label: next)
+    a.cmpMemImm(Rsi, disp: 0, value: Managed)
+    a.jcc("ne", label: skip)
+    a.load(Rax, R10)
+    a.label(mark)
+    a.testR(Rax, Rax)
+    a.jcc("e", label: skip)
+    a.cmpMemImm(Rax, disp: Rc, value: 0)
+    a.jcc("l", label: skip)
+    this.leave()
+    this.skipLeaf(Rax, target: leaf)
+    a.neg(Rdi)
+    a.store(Rax, disp: Rc, src: Rdi)
+    a.mov(Rdi, Rax)
+    a.jmp(skip)
+    a.label(leaf)
+    a.movImm(Rcx, value: -Immortal)
+    a.store(Rax, disp: Rc, src: Rcx)
+    a.label(skip)
+    a.add(Rsi, R9)
+    a.addImm(R10, value: 8)
+    a.decR(R8)
+    a.jmp(loop)
+    a.label(done)
     a.ret()
 
 { rax := whether the blocks rdi and rsi hold equal values: the same string, or records

@@ -4400,7 +4400,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `C`, `LibC` | calling C |
 | `Threads` | nothing yet; reserved for §11.2 |
 
-`PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData` and `UnicodeWidths` are parts of other
+`PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths` and `WorkerRuntime` are parts of other
 units, which programs don't use themselves.
 
 Where something can fail, the routine gives a `Result[_, String]`, or is a procedure that can

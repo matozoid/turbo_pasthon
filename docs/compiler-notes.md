@@ -93,6 +93,12 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   cycles for it, the compiler as a debug build 1.1%. Release builds without threads have the same bytes as
   before.
 
+- **How a value goes to another thread** (2026-12-19, #355): `rt_hand_over` moves the blocks that only the value has,
+  and copies the others; `rt_freeze` makes the count of all its blocks negative, once and for all. Both link the blocks
+  still to do through their count words, as `rt_release` does. A block of a lambda has the kind `ToCode` for its first
+  field, as the distance to the code is another for a copy. A program that uses `WorkerRuntime` counts as one that can
+  start threads. Numbers in [workers-design.md](workers-design.md).
+
 ## Code generator
 
 - **What a release build did before it had the IR** stands here too, with its measurements: the

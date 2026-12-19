@@ -1,0 +1,182 @@
+program Main
+
+{ Values of every kind as messages, in one thread: what arrives is equal, what was sent stays as
+  it was, and nothing is leaked or freed twice. }
+
+uses C, IO, Strings, WorkerRuntime
+
+type
+    Color = (Red, Green, Blue)
+    Point = record
+        x: Integer
+        y: Integer
+    Only = record
+        name: String
+    Shape = Circle | Box | Nothing
+    Circle = record
+        at: Point
+        size: Real
+    Box = record
+        corners: List[Point]
+        label: Option[String]
+    Nothing = record
+        why: Color
+    Tree = record
+        name: String
+        branches: List[Tree]
+    Link = record
+        rest: Option[Link]
+        text: String
+    Work = record
+        run: function(Integer): String
+
+unsafe function sent[T: Sendable](value: T): T
+    return takeOver[T](handOver(value))
+
+unsafe procedure check[T: Sendable + Equatable](what: String, value: T)
+    let first := sent(value)
+    let second := sent(first)
+    let kept := freeze(second)
+    let third := sent(kept)
+    let same := first = value and second = value and kept = value and third = value
+    writeln("{what}: {if same then "equal" else "different"}")
+
+{ What only the message refers to moves, so its bytes stay where they are. }
+unsafe function pair(var at: Integer): List[String]
+    let text := ["a", "longer"].join(separator: " ")
+    at := cast[Integer](text.toCString())
+    return [text, "in the data"]
+
+unsafe procedure moving()
+    var at := 0
+    let moved := takeOver[List[String]](handOver(pair(var at)))
+    writeln("moved: {moved} {cast[Integer](moved[0].toCString()) = at}")
+    let kept := pair(var at)
+    let copied := sent(kept)
+    writeln("copied: {copied} {cast[Integer](copied[0].toCString()) = at}")
+    let frozen_ := freeze(pair(var at))
+    let again := sent(frozen_)
+    writeln("frozen: {again} {cast[Integer](again[0].toCString()) = at}")
+
+{ The same text in many places of a message: the last of them has the block itself. }
+unsafe procedure sharing()
+    let text := ["shared", "text"].join(separator: " ")
+    let rows := for i := 1 to 4 do [text, "{i}", text]
+    var there := sent(rows)
+    there[1][0] := "{there[1][0]}!"
+    there[2].add(text)
+    writeln("{rows[1]} {there[1]} {there[2]} {text}")
+    var still := freeze(there)
+    let before := still
+    still[1][0] := "{still[1][0]}?"
+    still[0].add("more")
+    still.add([])
+    writeln("{before[1]} {before[0]} {before.length()} {still[1]} {still[0]} {still.length()}")
+    writeln("{there[1]} {rows[0]} {text}")
+
+unsafe procedure large()
+    var numbers := for i := 1 to 1_000_000 do i
+    let half := sent(numbers)
+    numbers[0] := 5
+    writeln("{half.length()} {half.sum()} {numbers.sum()}")
+    var words := for i := 1 to 50_000 do "word {i mod 100}"
+    let there := sent(words)
+    words[7] := "other"
+    writeln("{there.length()} {there[7]} {there[49_999]} {there <> words}")
+    var text := "x"
+    for i := 1 to 14 do text := "{text}{text}"
+    let copy := sent(text)
+    text := "{text}end"
+    writeln("{copy.byteLength()} {text.byteLength()} {sent(text).endsWith("xend")}")
+    var grown := sent(text)
+    grown := "{grown}ing"
+    writeln("{grown.byteLength()} {text.byteLength()}")
+
+{ Deeper than a stack has room for. }
+unsafe function chain(count: Integer): Link
+    var link := Link(rest: None, text: "end")
+    for i := 1 to count do
+        link := Link(rest: Some(link), text: "{i}")
+    return link
+
+function depth(link: Link): Integer
+    var count := 0
+    var at: Option[Link] := Some(link)
+    while at is Some(l) do
+        at := l.rest
+        inc(var count)
+    return count
+
+unsafe procedure deep()
+    let kept := chain(200_000)
+    writeln("{depth(sent(kept))} {depth(takeOver[Link](handOver(chain(200_000))))} {depth(kept)}")
+    let frozen_ := freeze(chain(200_000))
+    writeln("{depth(frozen_)} {depth(sent(frozen_))} {depth(freeze(kept))}")
+
+function twice(x: Integer): String
+    return "{x * 2}"
+
+unsafe procedure functions()
+    let name := ["lam", "bda"].join(separator: "")
+    var list := [1, 2, 3]
+    let f: function(Integer): String := x => "{name} {list} {x}"
+    let g := sent(f)
+    let h := freeze(f)
+    list.add(4)
+    writeln("{f(1)}, {g(2)}, {h(3)}, {sent(h)(4)}, {sent(g)(5)}")
+    let works := sent([Work(run: f), Work(run: twice), Work(run: x => "{x}"), Work(run: f), Work(run: x => "{f(x)}.")])
+    writeln(for w in works do w.run(7))
+
+unsafe procedure forgotten()
+    letGo(handOver(5))
+    letGo(handOver(["a{1}", "b"]))
+    letGo(handOver(chain(1000)))
+    let kept := chain(3)
+    letGo(handOver(kept))
+    writeln(depth(kept))
+
+unsafe procedure go()
+    check("integer", value: 42)
+    check("byte", value: Byte(200))
+    check("real", value: 2.5)
+    check("single", value: Real32(-0.5))
+    check("truth", value: true)
+    check("char", value: '\u{E9}')
+    check("enum", value: Color.Blue)
+    check("constant", value: "in the data")
+    check("text", value: "made {1 + 1}")
+    check("empty", value: "")
+    check("record", value: Point(x: 1, y: -1))
+    check("one field", value: Only(name: "n{1}"))
+    let shapes: List[Shape] := [
+        Circle(at: Point(x: 1, y: 2), size: 0.5),
+        Box(corners: [Point(x: 3, y: 4)], label: Some("l{2}")),
+        Box(corners: [], label: None),
+        Nothing(why: Color.Green),
+    ]
+    check("unions", value: shapes)
+    check[Option[Option[String]]]("option", value: Some(Some("x{1}")))
+    check[Option[String]]("none", value: None)
+    let results: List[Result[Point, String]] := [Ok(Point(x: 1, y: 1)), Err("e{3}")]
+    check("results", value: results)
+    check("bytes", value: [Byte(1), Byte(2), Byte(3)])
+    check("reals", value: [1.5, -0.0])
+    check[List[String]]("no items", value: [])
+    check[Map[String, List[Integer]]]("map", value: ["a{1}": [1, 2], "b": []])
+    check[Set[String]]("set", value: ["x", "y{1}"])
+    let leaf := Tree(name: "leaf{1}", branches: [])
+    check("tree", value: Tree(name: "root", branches: [leaf, leaf, Tree(name: "b", branches: [leaf])]))
+    var map := sent(["a": 1, "b": 2])
+    map["c{1}"] := 3
+    map.remove("a")
+    var fixed := freeze(map)
+    fixed["d"] := 4
+    writeln("{map} {fixed} {sent(fixed)}")
+    moving()
+    sharing()
+    large()
+    deep()
+    functions()
+    forgotten()
+
+go()

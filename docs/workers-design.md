@@ -95,13 +95,19 @@ same work takes, in millions of cycles of all threads together:
 
 **What isn't counted is said by the block, not by where it is**: a negative count. That is the base of `frozen`, whose
 blocks come from the heap. Nothing compares a count with 2^62, and what changes a value in place asks first whether
-its count is 1, so a frozen value is copied before a change, as any shared one. What `frozen` has to see to:
+its count is 1, so a frozen value is copied before a change, as any shared one. Built with step 4 is the routine
+`freeze(value)` of `WorkerRuntime`, which does that for a value and all that it refers to:
 
-- What a frozen block refers to must be frozen too. What something else also refers to is copied first, as in handing over.
-- A program that can't start a thread doesn't look at the sign, so there `frozen` must give the value as it is.
-- In a debug build the blocks leave the list and the count of live ones, or each is a leak. They stay
-  reachable from one word of the program, for valgrind.
-- The passes must see a call that gives a shared value, not a fresh one that may be changed in place.
+- What something else refers to as well is frozen too, not copied: the others then don't count it either, and who
+  changes it gets a copy. It only lives as long as the program, which it would anyway, being in the value.
+- In a debug build the blocks leave the list and the count of live ones, or each would be a leak.
+- It gives the value back out of memory, so no pass takes it for a fresh one that may be changed in place.
+- A program with `WorkerRuntime` looks at the sign, whether it starts a thread or not.
+
+What is left for `frozen` (step 6):
+
+- A program that can't start a thread doesn't look at the sign, so there the compiler must leave the call out.
+- The value stays reachable from a word that all threads share, for valgrind.
 - Constants under one lock, which the thread that has it may take again: one constant uses another. While one is
   built, no job may be awaited that needs a constant: it would wait for the lock for ever.
 
@@ -145,21 +151,38 @@ thread, and SPEC §11.1 has to say so.
 
 ## Handing a value over
 
-Two routines, which work on a value through its descriptor, as releasing does:
+Built: two routines of `std/WorkerRuntime.pst`, which work on a value through its descriptor, as releasing does:
 
 - `handOver` lets the sender's thread take a value out of its heap. A block with count 1 moves. A shared one
-  is copied, with what is in it. A block in data stays where it is. A list of numbers is one block, so any size of
-  it moves at once.
-- `takeOver` makes it the receiver's. In a release build it only adds up the bytes, for the pool.
+  is copied, with what is in it. A block in data stays where it is, and so does a frozen one. A list of numbers is
+  one block, so any size of it moves at once. The message is a block with the value as its only field: it has
+  a descriptor, so `letGo` can let any message go.
+- `takeOver` makes it the receiver's. In a release build it does nothing yet; step 5 adds up the bytes there, for the pool.
 
 The walk doesn't recurse: it links the blocks through their count words, as a deep value would overflow the
-stack. In a debug build the blocks leave the sender's list of live blocks and join the receiver's, each with the
-thread that has it in the unused fourth word before it.
+stack. What the message itself refers to twice is copied but for the last time, when its count is 1. In a debug
+build the blocks leave the sender's list of live blocks and join the receiver's. In between they are linked to the
+message alone, so a message that is lost is in no leak report: `Workers` has to let go of what is left in a line.
 
-| per block | ns |
+| per block, of 100,000 records with a text and a list | ns |
 |---|---|
-| walked and moved | 8.3 |
-| copied, as it was shared | 58.5 to 75 |
+| walked and moved | 6 |
+| copied, as it was shared | 50 to 60 |
+| frozen | 7.5 |
+
+**What moves is what nobody else has**, so it depends on how a value gets to `handOver`:
+
+- `handOver(job())` moves the answer. That is how `jobs` has to be written: the answer mustn't be in a variable first.
+- `handOver(x)` copies, even if `x` isn't used again, as the variable still has it at that time. `send(message)` is
+  such a routine: it borrows `message` from its caller, so whatever is sent is copied once, also what
+  was made for it. At 50 ns a block that is less than the waking of a thread for a small message. For a large one
+  the compiler could let go of a variable at its last use before such a call; not needed before step 7 shows it.
+
+**A second hold on a resource** (decided 2026-12-19) is not in the walk yet. It fits where a block is taken: a box of a
+resource record has a descriptor of its own with a word for its `destroy`, and gets another for the routine
+that makes the second hold. The walk then calls that instead of copying or moving the box, puts the box it gives in its
+place, and lets go of the old one. Some 20 lines, once the routine has a name; before that, nothing could call or
+test it, as a `ref` isn't `Sendable`.
 
 A megabyte of bytes is copied in 44 us if it is shared, and moves by one look at its count if not.
 
@@ -459,9 +482,10 @@ a `Receiver`.
 
 | routine | does |
 |---|---|
-| `handOver[T](var value: T): Pointer` | takes `value` out of this thread's heap, in a block of its own |
-| `takeOver[T](message: Pointer): T` | makes it this thread's |
-| `letGo(message: Pointer)` | lets a message go that nobody will read, whatever its type |
+| `handOver[T](value: T): Pointer` | takes `value` out of this thread's heap, in a block of its own (built) |
+| `takeOver[T](message: Pointer): T` | makes it this thread's (built) |
+| `letGo(message: Pointer)` | lets a message go that nobody will read, whatever its type (built) |
+| `freeze[T](value: T): T` | `value`, not counted from now on: what `frozen` is built on (built) |
 | `startThread(run: Pointer, place: Integer, stop: Pointer): Pointer` | starts a thread that calls the function handed over in `run` |
 | `joinThread(thread: Pointer)` | waits for its end |
 | `ownWords(): Pointer` | the words of this thread that `Workers` uses: its semaphore, its stop |
@@ -667,7 +691,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 1 | Children of `Processes` start with the signals free: done, #370 | 15 | low |
 | 2 | The words of a thread go into thread-local data: done | 250 | middle: real Windows |
 | 3 | Blocks in data aren't counted in programs with workers, nor in debug builds: done | 80 | low |
-| 4 | Handing over | 400 | high: the heart of it |
+| 4 | Handing over, and freezing: done | 400 | high: the heart of it |
 | 5 | Starting and ending threads, the pool, overflow, leaks | 400 | high |
 | 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped` | 250 | low |
 | 7 | `Workers` on Linux | 700 | high |
@@ -685,8 +709,10 @@ the steps that build them, so the release for step 10 has to have those.
 with the switch `threads` of `PST_IR`. The suite passes with that too, but for `bootstrap`, which compares the compiler with one
 built without it. drd finds nothing in the debug build of build.own-words.
 
-**4.** Needs no threads: hand a value over and take it back in the same one. Cases for each kind of type, shared and
-not, deep and large, with the leak report. The random programs do it with each value that they make.
+**4.** `Lower`, `Emit`, and the new unit `std/WorkerRuntime.pst`. Case build.messages does it in one thread with each kind
+of type, shared and not, deep and large, and lambdas with what they keep, and then with threads of the system, which read
+frozen words together. memcheck and drd find nothing in it. The random programs whose seed ends in 1 or 5 hand values
+over and freeze them, all types but those with a `ref` or a function.
 
 **5.** Cases call `startThread` directly. Debug builds check in each count that the block is this thread's: `P0016`,
 a fault of ours. helgrind and drd on those cases, by hand.

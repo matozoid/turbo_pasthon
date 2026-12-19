@@ -38,6 +38,9 @@ program RandomPrograms
   after `mod 8`, the program also leaks some of its blocks, so that the leak reports have
   something to compare.
 
+  If the seed ends in 1 or 5, the program makes messages of values, as if for another thread, takes
+  them again, and freezes some.
+
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
   enum has a `toString`.
@@ -113,6 +116,8 @@ type
         small: Boolean := false
         { Whether some of its blocks are kept for ever, for the leak report. }
         leaks: Boolean := false
+        { Whether it makes messages of values, as for another thread, and freezes some. }
+        sends: Boolean := false
         lines: List[String] := []
         { What can be read here. }
         locals: List[Local] := []
@@ -198,6 +203,11 @@ function leaf(var this: Maker, ty: String): String
 function expr(var this: Maker, ty: String, depth: Integer): String
     if depth <= 0 or this.roll(7) = 0 then return this.leaf(ty)
     let d := depth - 1
+    if this.sends and isSendable(ty) and this.roll(10) = 0 then
+        return case this.roll(3) of
+            0: "takeOver[{ty}](handOver[{ty}]({this.expr(ty, d)}))"
+            1: "sent[{ty}]({this.expr(ty, d)})"
+            else: "freeze[{ty}]({this.expr(ty, d)})"
     if this.blocks and this.roll(12) = 0 then return this.chosen(ty, d)
     if this.roll(8) = 0 then
         let tried := this.tried(ty, d)
@@ -228,6 +238,11 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         "Color": return if this.roll(3) = 0 then "Color(({this.expr("Integer", d)}) and 1)" else this.leaf(ty)
         "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
         else: return this.integer(ty, d)
+
+{ Whether a `ty` can go to another thread: there is no `ref` in it, and no function, as that may
+  have captured one. }
+function isSendable(ty: String): Boolean
+    return not (ty.find(part: "ref ") is Some(_) or ty.startsWith("Weak") or ty in Functions)
 
 { A call of `grown` on the type `ty`, or on one in a generic routine, that gives a `ty`; "" if
   there is none. }
@@ -2122,6 +2137,12 @@ const
 
 const
     { What is called on the type that it gives, also in generic routines and by a bound. }
+    Sending = """
+        unsafe function sent[T: Sendable](x: T): T
+            letGo(handOver(x))
+            return takeOver[T](handOver(x))
+
+        """
     GrownStart = """
         type
             Growing = trait
@@ -2247,11 +2268,12 @@ function program_(seed: Integer, name: String): Pair[String, String]
         c: seed mod 3 = 0,
         small: seed mod 3 > 0 and seed mod 4 >= 2,
         leaks: seed mod 8 = 7,
+        sends: seed mod 10 = 1 or seed mod 10 = 5,
     )
     for t in [
         "program Random{seed}",
         "",
-        "uses C, IO, Math, Strings",
+        "uses C, IO, Math, Strings{if m.sends then ", WorkerRuntime" else ""}",
         "",
         "type",
         "    Color = (Red, Green, Blue)",
@@ -2267,6 +2289,8 @@ function program_(seed: Integer, name: String): Pair[String, String]
         m.line(0, "")
     if m.blocks then
         m.line(0, Prelude)
+    if m.sends then
+        m.line(0, Sending)
     m.line(0, GrownStart)
     if m.blocks then
         m.line(0, GrownRest)
