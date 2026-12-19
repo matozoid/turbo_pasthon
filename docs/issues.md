@@ -1044,6 +1044,12 @@ change it; one that keeps one in a field and passes one to a routine as an ordin
 unit in which some routines take `ref R`. If the sessions go wrong more often than with
 `ref R` for all, or need more rounds with the compiler, it isn't merged, and the user hears why.
 
+On the second, measured 2026-12-19 for the user's question whether `ref` is faster (release
+build, a record of 16 numbers and 4 strings, 100 million calls, ms): reading `this: Big` 336,
+`this: ref Big` 360, `this: Big` through a `ref` 359; changing 456, 397, 397; putting a copy in
+a list 512, a `ref` 413. So a routine isn't faster for taking a `ref`; keeping or sharing large
+values is where it pays.
+
 ### #330 JSON and XML reading by makers
 
 library · decided with the user, 2026-12-19, from #329
