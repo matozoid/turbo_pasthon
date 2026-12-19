@@ -361,7 +361,7 @@ export function uncovered(this: ref Lay, inst: Inst, node: Routine): Option[Unco
         ok := ok and p.sym is Some(_) and this.valued(this.subT(p.ty))
         if not ok then break
         c.vars.add(p.sym.value().id)
-    if ok and not c.block(node.body) then
+    if ok and this.strict and not node.pre.all(e => c.expr(e)) or ok and not c.block(node.body) then
         this.at := outer
         return Some(c.fault.getOr(name))
     this.at := outer
@@ -839,6 +839,12 @@ function builtinOf(this: Lay, sym: ref Symbol, m: Match): String
 
 { -------------------------------------------------------------------- blocks }
 
+{ A routine with the label `name`, which gives a `result`. }
+function newBody(this: Lay, name: String, result: Ty): ref Fun
+    let f := newFun(name, result)
+    f.placed := this.checked
+    return f
+
 { The IR of the instance `inst` of `node` (`covered`), whose label is `name`. }
 export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String): ref Fun
     let sg := this.env.sig(inst.sym)
@@ -846,7 +852,7 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
     this.at := this.contextOf(inst)
     let result := if sg.isFunction or sg.fails then this.subT(sg.result) else voidT()
     let item := inst.giving <> Giving.Whole
-    let f := newFun(name, if result = voidT() then Ty.Nothing else if item then Ty.Int else this.ownedTy(result))
+    let f := this.newBody(name, if result = voidT() then Ty.Nothing else if item then Ty.Int else this.ownedTy(result))
     let w := new(Lowering(
         l: this,
         f: f,
@@ -859,7 +865,7 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
         )],
     ))
     if node.isUnsafe and this.usesC(inst.sym.file) then
-        this.pinsIn(node.body.bodyExprs(), var w.toPin)
+        this.pinsIn(concat(node.pre, node.body.bodyExprs()), var w.toPin)
     w.begin(f.block())
     let types := for p in sg.params do this.subT(p.ty)
     let args := for i, p in sg.params.indexed() do w.put(
@@ -883,6 +889,11 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
             w.declare(id, w.copied(args[i], this.dropFlags(t) and MayBeNull), Ty.Owned, flags: this.dropFlags(t))
         else
             w.declare(id, args[i], this.borrowedTy(t))
+    if this.strict then  { what the routine asks of its caller (SPEC §6.3) }
+        w.keepStrings(node.pre)
+        for e in node.pre do
+            w.site(e.exprSpan())
+            w.holds(e, "P0010", "requires violated: {this.text(e.exprSpan())}", e.exprSpan())
     w.stmts(node.body.stmts)
     if w.at >= 0 then
         w.returns(if sg.fails then w.success(result) else -1)
@@ -901,7 +912,7 @@ export function loweredLambda(this: ref Lay, lm: Lam): ref Fun
     if lm.ty is FuncT(ft) then
         result := ft.result
         types := ft.params
-    let f := newFun(lm.label, if result = voidT() then Ty.Nothing else this.ownedTy(result))
+    let f := this.newBody(lm.label, if result = voidT() then Ty.Nothing else this.ownedTy(result))
     let w := new(Lowering(l: this, f: f, entryAt: this.at, exit: Exit(result: result), placing: lm.placing))
     if this.usesC(lm.file) then
         this.pinsIn([lm.node.body], var w.toPin)
@@ -936,7 +947,7 @@ export function uncoveredBody(this: ref Lay, ss: List[Stmt]): Option[Uncovered]
 
 { The IR of the statements `ss`, which stand outside a routine, as a procedure `name`. }
 export function loweredBody(this: ref Lay, ss: List[Stmt], name: String): ref Fun
-    let f := newFun(name, Ty.Nothing)
+    let f := this.newBody(name, Ty.Nothing)
     let w := new(Lowering(l: this, f: f, entryAt: this.at, exit: Exit(result: voidT())))
     w.begin(f.block())
     w.stmts(ss)
@@ -986,7 +997,7 @@ procedure effect(this: ref Lowering, e: Expr)
             this.caseOf(x.subject, [], x.arms, fin, t: voidT())
             this.land(fin)
         else:
-            assert false, "a body that isn't covered"
+            this.missing(e.exprSpan(), "this body")
 
 { The ends of a routine that gives its `Option` to `d`, for a caller that passed the address `out`
   for the item, or for its first field, with each other 8 bytes before the last
@@ -1009,6 +1020,12 @@ procedure optionOut(this: ref Lowering, d: Sink, out: Integer)
         this.land(d.other)
         if this.at >= 0 then
             this.finish(Op.Return, x: this.asInteger(Integer(this.now[d.bad])))
+
+{ Says that the program has something, `what` at `span`, that isn't known here (`E0990`). A debug
+  build hears it from here, other than a release build, for which `Cover` looks first. }
+procedure missing(this: Lowering, span: Span, what: String)
+    this.l.unsupported(span, what)
+    this.l.bad := false  { the rest of the routine may have more of it }
 
 { Adds an instruction to the block being written, and gives its value. }
 function put(
@@ -1450,6 +1467,27 @@ procedure keepStrings(this: ref Lowering, es: List[Expr])
             else: this.keepStrings(e.exprKids())
 
 procedure stmt(this: ref Lowering, s: Stmt)
+    if not this.f.placed then
+        this.stmtHere(s)
+        return
+    let outer := this.f.site
+    this.site(s.stmtSpan())
+    this.stmtHere(s)
+    this.f.site := outer
+
+{ What is put from now on is at `span`, for leak reports (`Fun.sites`). }
+procedure site(this: Lowering, span: Span)
+    let f := this.f
+    let file := this.l.at.file
+    var k := f.files.length() - 1
+    while k >= 0 and f.files[k] <> file do
+        k := k - 1
+    if k < 0 then
+        k := f.files.length()
+        f.files.add(file)
+    f.site := Int32(k shl 20 or span.line)
+
+procedure stmtHere(this: ref Lowering, s: Stmt)
     let l := this.l
     case s of
         VarDecl(x):
@@ -1582,7 +1620,7 @@ procedure stmt(this: ref Lowering, s: Stmt)
         Pass(_):
             pass
         else:
-            assert false, "a statement that isn't covered"
+            this.missing(s.stmtSpan(), "this statement")
 
 { Does what `d` has put off, as its block is left. }
 procedure runDeferred(this: ref Lowering, d: Deferral)
@@ -2319,8 +2357,8 @@ procedure label(this: ref Lowering, v: Integer, t: Type, lb: Label, yes, no: ref
             if this.at >= 0 then
                 let high := this.value(x.high)
                 this.branch(this.compared(conditionOf("<=", unsigned), v, high), yes, no)
-        VariantLabel(_):
-            assert false, "a label that isn't covered"
+        VariantLabel(x):
+            this.missing(x.span, "this label")
 
 { Goes to `yes` if the strings `a` and `b`, which `e` gave, have the same bytes, else to `no`:
   those of another length don't. }
@@ -2865,9 +2903,7 @@ function holdsFor(cond, x, y: Integer): Boolean
 { Panics with `code` and `message` at `span` unless `x` is true. }
 procedure check(this: ref Lowering, x: Integer, code, message: String, span: Span)
     if this.f.isConst(x) and this.f.n[x] <> 0 then return
-    let std := if this.l.isStd(this.l.at.file) and this.calledFrom = "" then "*" else ""
-    let t := this.f.text("{std}panic {code}: {message}\n{this.placeOfPanic(span)}")
-    _ := this.put(Op.Check, Ty.Nothing, x: x, n: t)
+    _ := this.put(Op.Check, Ty.Nothing, x: x, n: this.panicText(code, message, span))
 
 { The lines of a panic that say where it is: `span`, and where the program called a standard
   unit, if that is known here. }
@@ -2919,6 +2955,48 @@ function arith(this: ref Lowering, op: Op, x, y: Integer): Integer
             else: pass
     return this.put(op, Ty.Int, x: x, y: y)
 
+{ The text that `Check` and the exact operations panic with, for `code` and `message` at `span`:
+  its number. }
+function panicText(this: Lowering, code, message: String, span: Span): Integer
+    let std := if this.l.isStd(this.l.at.file) and this.calledFrom = "" then "*" else ""
+    return this.f.text("{std}panic {code}: {message}\n{this.placeOfPanic(span)}")
+
+{ x op y, of type `t`, for `Add`, `Sub` and `Mul`. A debug build panics if it doesn't fit. }
+function exact(this: ref Lowering, op: Op, x, y: Integer, t: Type, span: Span): Integer
+    let f := this.f
+    let bits := bitsOf(t)
+    if not this.l.strict then return this.narrow(this.arith(op, x, y), bits)
+    if abs(bits) < 64 then return this.fitted(this.arith(op, x, y), bits, span)
+    if f.isConst(x) and f.isConst(y) and small(f.n[x]) and small(f.n[y]) then
+        let v := this.arith(op, x, y)
+        if bits > 0 or f.n[x] >= 0 and f.n[y] >= 0 and f.n[v] >= 0 then return v
+    if f.isConst(y) and f.n[y] = 0 and op <> Op.Mul then return x
+    let checked := case op of
+        Add: Op.AddExact
+        Sub: Op.SubExact
+        else: Op.MulExact
+    let text := this.panicText("P0002", "integer overflow", span)
+    return this.put(checked, Ty.Int, x: x, y: y, n: 2 * text + Integer(bits < 0))
+
+{ The low |bits| bits of `v`, which are all of it, or a debug build panics. }
+function fitted(this: ref Lowering, v, bits: Integer, span: Span): Integer
+    let low := this.narrow(v, bits)
+    if this.l.strict and low <> v then
+        this.check(this.compared(IfEqual, low, v), "P0002", "integer overflow", span)
+    return low
+
+{ `v` toward zero as an integer. A debug build panics if it doesn't fit, or is a NaN. }
+function truncated(this: ref Lowering, v: Integer, span: Span): Integer
+    let f := this.f
+    let i := this.put(Op.ToInt, Ty.Int, x: v)
+    if this.l.strict then
+        { The processor gives -2^63 for each of those, so then `v` has to be just that. }
+        let fits := this.compared(IfNotEqual, i, f.constant(1 shl 63))
+        let least := f.constant(realBits("9223372036854775808.0") or 1 shl 63, Ty.Real)
+        let same := this.put(Op.Compare, Ty.Int, x: v, y: least, n: IfEqual)
+        this.check(this.arith(Op.Or, fits, same), "P0002", "integer overflow", span)
+    return i
+
 { The low |bits| bits of `v`, extended with the sign if `bits` is positive. }
 function narrow(this: ref Lowering, v, bits: Integer): Integer
     let f := this.f
@@ -2953,7 +3031,12 @@ function divided(this: ref Lowering, op: String, x, y: Integer, t: Type, span: S
             return this.dividedByConstant(whole, x, d, signed)
     if not f.isConst(y) or f.n[y] = 0 then
         this.check(this.compared(IfNotEqual, y, f.constant(0)), "P0004", "division by zero", span)
+    { Only the least integer div -1 doesn't fit. }
+    let risky := this.l.strict and signed and whole and (not f.isConst(y) or f.n[y] = -1)
+    if risky and bitsOf(t) = 64 then
+        return this.put(Op.DivExact, Ty.Int, x: x, y: y, n: 2 * this.panicText("P0002", "integer overflow", span))
     let q := this.put(if whole then Op.Div else Op.Mod, Ty.Int, x: x, y: y, n: Integer(signed))
+    if risky then return this.fitted(q, bitsOf(t), span)
     return if signed and whole then this.narrow(q, bitsOf(t)) else q
 
 { x div or mod 2^bits by shifts. A negative x is first moved up by 2^bits - 1, so that the
@@ -3179,6 +3262,14 @@ function isReady(this: Lowering, sym: ref Symbol): Boolean
 { The counted value of `e`, to be read before anything else happens: a place is only borrowed,
   and what is computed is owned, so `letGo` comes next. }
 function read(this: ref Lowering, e: Expr): Reading
+    if not this.f.placed then return this.readHere(e)
+    let outer := this.f.site
+    this.site(e.exprSpan())
+    let r := this.readHere(e)
+    this.f.site := outer
+    return r
+
+function readHere(this: ref Lowering, e: Expr): Reading
     let l := this.l
     case e of
         Paren(x):
@@ -3621,7 +3712,7 @@ function spotOf(this: ref Lowering, e: Expr, briefly: Boolean := false): Spot
             s.steps.add(Step(at: this.elementPlace(l.typeOfExpr(x.target).arg0()), index: i, span: x.span))
             return s
         else:
-            assert false, "a place that isn't covered"
+            this.missing(e.exprSpan(), "changing this kind of place")
     return Spot()
 
 { The value in the box that `e` refers to. Only what isn't just a place is held, or kept
@@ -3867,6 +3958,14 @@ function nothing(this: ref Lowering): Integer
 { The value of `e`, which is owned if it is counted. Where no path leads any more, it is one
   that nothing uses. }
 function value(this: ref Lowering, e: Expr): Integer
+    if not this.f.placed then return this.valueHere(e)
+    let outer := this.f.site
+    this.site(e.exprSpan())
+    let v := this.valueHere(e)
+    this.f.site := outer
+    return v
+
+function valueHere(this: ref Lowering, e: Expr): Integer
     let l := this.l
     let f := this.f
     let t := l.typeOfExpr(e)
@@ -3946,7 +4045,7 @@ function value(this: ref Lowering, e: Expr): Integer
             this.stmt(x.stmt)
             return f.constant(0)
         else:
-            assert false, "an expression that isn't covered"
+            this.missing(e.exprSpan(), "this expression")
     return 0
 
 { Starts a `for` expression of type `t`, a `Result`: gives where it ends, with that as the last
@@ -4069,6 +4168,7 @@ function unary(this: ref Lowering, x: Unary, t: Type): Integer
         return this.arith(Op.Xor, v, f.constant(1))
     if t.isRealT() then return this.put(Op.Neg, tyOf(t), x: v)
     if f.isConst(v) and small(f.n[v]) then return this.narrow(f.constant(-f.n[v]), bitsOf(t))
+    if this.l.strict then return this.exact(Op.Sub, f.constant(0), v, t, x.span)
     return this.narrow(this.put(Op.Neg, Ty.Int, x: v), bitsOf(t))
 
 function binary(this: ref Lowering, x: Binary, t: Type): Integer
@@ -4109,15 +4209,15 @@ function binary(this: ref Lowering, x: Binary, t: Type): Integer
             else: Op.Quotient
         return this.put(machine, tyOf(lt), x: a, y: b)
     case op of
-        "+": return this.narrow(this.arith(Op.Add, a, b), bitsOf(t))
-        "-": return this.narrow(this.arith(Op.Sub, a, b), bitsOf(t))
-        "*": return this.narrow(this.arith(Op.Mul, a, b), bitsOf(t))
+        "+": return this.exact(Op.Add, a, b, t, x.opSpan)
+        "-": return this.exact(Op.Sub, a, b, t, x.opSpan)
+        "*": return this.exact(Op.Mul, a, b, t, x.opSpan)
         "and": return this.arith(Op.And, a, b)
         "or": return this.arith(Op.Or, a, b)
         "xor": return this.arith(Op.Xor, a, b)
         "shl", "shr": return this.shift(op, a, b, t)
         "div", "mod": return this.divided(op, a, b, t, x.opSpan)
-        else: assert false, "an operator that isn't covered"
+        else: this.missing(x.span, "'{op}'")
     return 0
 
 function conditionOf(op: String, unsigned: Boolean): Integer
@@ -4488,6 +4588,7 @@ function placedHere(this: Lowering, callee: Callee, m: Match): Option[Routine]
 { The routine `callee` if it has at most `most` expressions and can be written here. }
 function small(this: Lowering, callee: Callee, most: Integer): Option[Routine]
     let l := this.l
+    if l.strict then return None  { a debug build calls every routine }
     if this.placing.length() >= 8 or this.isPlacing(callee) then return None
     if callee.sym.node is Routine(r) and l.small(callee.sym, r, most) and not l.takesAddress(callee.sym, r) then
         let inst := Inst(
@@ -4520,6 +4621,7 @@ function isVariable(this: Lowering, e: Expr): Boolean
 
 { Whether the call `m` has an argument that could need no block if its routine is written here. }
 function worthPlacing(this: Lowering, m: Match, types: List[Type]): Boolean
+    if this.l.strict then return false  { nothing is (`small`) }
     for i, p in m.params.indexed() do
         if not p.isVar and m.slots[i] is Some(sl) then
             let e := sl.expr.unparen()
@@ -5469,7 +5571,7 @@ function builtinCall(this: ref Lowering, c: Call, m: Match, name: String): Integ
             return v
         else:
             let args := for sl in m.slots do this.value(sl.slotExpr())
-            return this.builtin(name, args, l.typeOfExpr(c))
+            return this.builtin(name, args, l.typeOfExpr(c), c.span)
 
 { ----------------------------------------------------------------- C's memory }
 
@@ -5754,6 +5856,9 @@ function bytesFor(this: ref Lowering, c: Call, x: Expr): Integer
     let n := memoryAt(Memory.Block, disp: BytesAt)
     if x.unparen() is StringLit(s) then
         return this.put(Op.Address, Ty.Int, x: this.data(this.l.literal(s.value)), n: n)
+    if not (this.l.keptString(c.id) in this.vars) then  { in a default value }
+        this.missing(c.span, "'toCString' here")
+        return this.f.constant(0)
     let v := this.value(x)
     if this.at < 0 then return this.f.constant(0)
     let i := this.vars[this.l.keptString(c.id)]
@@ -5834,8 +5939,7 @@ function callC(this: ref Lowering, c: Call, m: Match, sym: ref Symbol, xd: Exter
     let l := this.l
     let f := this.f
     if l.supplied(sym, xd) then  { by the bound of a type parameter; `Cover` finds any other }
-        l.unsupported(c.span, "'{sym.name}' of a bound")
-        l.bad := false
+        this.missing(c.span, "'{sym.name}'")
     let name := l.symbolFor(c.span, sym, xd)
     let types := for p in m.params do if p.varargs then noneT() else l.subT(p.ty.subst(m.s))
     let result := if m.sig.isFunction then l.subT(m.result.subst(m.s)) else voidT()
@@ -6060,9 +6164,16 @@ function stepped(this: ref Lowering, c: Call, m: Match, name: String): Integer
     var s := this.spotOf(target)
     let w := if s.isVariable() then Word(block: 0, at: 0) else this.reach(var s)
     let before := if s.isVariable() then Integer(this.now[s.root]) else this.loadAt(w, t)
-    let v := this.narrow(this.arith(if name = "inc" then Op.Add else Op.Sub, before, by), bitsOf(t))
+    let v := this.exact(if name = "inc" then Op.Add else Op.Sub, before, by, t, c.span)
     if t = charT() then
         this.scalar(v, c.span)
+    else if l.strict and not t.isInt() and l.env.ordinalRange(t) is Some(r) then
+        this.check(
+            this.compared(IfBelowEqual, v, f.constant(r.hi)),
+            "P0003",
+            "'{name}' past the ends of {t.show()}",
+            c.span,
+        )
     if s.isVariable() then
         this.now[s.root] := Int32(v)
     else
@@ -6100,10 +6211,13 @@ function converted(this: ref Lowering, c: Call): Integer
         let there := this.compared(IfBelow, v, f.constant(count))
         this.check(there, "P0003", "no member of {goal.show()} at that place", c.span)
         return v
-    return if holdsAll(goal, from) then v else this.narrow(v, bitsOf(goal))
+    if l.strict and (from = uint64T()) <> (goal = uint64T()) and (from = uint64T() or not goal.intSigned()) then
+        this.check(this.compared(IfGreaterEqual, v, f.constant(0)), "P0002", "integer overflow", c.span)
+    if holdsAll(goal, from) then return v
+    return this.fitted(v, bitsOf(goal), c.span)
 
 { What the instructions for the routine `name` (`builtinOf`) give. }
-function builtin(this: ref Lowering, name: String, args: List[Integer], t: Type): Integer
+function builtin(this: ref Lowering, name: String, args: List[Integer], t: Type, span: Span): Integer
     let f := this.f
     let x := args[0]
     let ty := f.ty[x]
@@ -6113,7 +6227,11 @@ function builtin(this: ref Lowering, name: String, args: List[Integer], t: Type)
         "abs":
             if ty.isReal() then return this.put(Op.Abs, ty, x: x)
             let negative := this.compared(IfLess, x, f.constant(0))
-            return this.put(Op.Select, ty, x: negative, y: this.put(Op.Neg, ty, x: x), z: x)
+            let other := (
+                if this.l.strict then this.exact(Op.Sub, f.constant(0), x, t, span)
+                else this.put(Op.Neg, ty, x: x)
+            )
+            return this.put(Op.Select, ty, x: negative, y: other, z: x)
         "min", "max":  { the second only if it is less, or greater }
             let y := args[1]
             let least := name = "min"
@@ -6127,13 +6245,13 @@ function builtin(this: ref Lowering, name: String, args: List[Integer], t: Type)
             let bits := this.shifted(Op.Shl, this.put(Op.Bits, Ty.Int, x: x), 1)
             return this.compared(IfEqual, bits, f.constant(-9_007_199_254_740_992))
         "trunc":
-            return this.put(Op.ToInt, Ty.Int, x: x)
+            return this.truncated(x, span)
         "floor", "ceil":
             let whole := this.put(Op.Round, ty, x: x, n: if name = "floor" then 1 else 2)
-            return this.put(Op.ToInt, Ty.Int, x: whole)
+            return this.truncated(whole, span)
         "round":  { half away from zero: the fraction that `trunc` drops compared to 1/2 }
             let half := f.constant(realBits("0.5"), ty)
-            let i := this.put(Op.ToInt, Ty.Int, x: x)
+            let i := this.truncated(x, span)
             let rest := this.put(Op.Sub, ty, x: x, y: this.put(Op.FromInt, ty, x: i, n: 1))
             let up := this.put(Op.Compare, Ty.Int, x: rest, y: half, n: IfGreaterEqual)
             let less := this.put(Op.Sub, ty, x: f.constant(0, ty), y: rest)

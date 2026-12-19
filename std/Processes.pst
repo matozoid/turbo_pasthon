@@ -56,50 +56,16 @@ unsafe function launch(
     timeout: Integer,
     environment: Map[String, String],
 ): Result[Integer, String]
-    let output := files[0]
-    let errors := files[1]
-    let input := files[2]
-    let dir := files[3]
     let n := args.length()
     let argv := cast[Ptr[CString]](malloc(CSize(8 * (n + 2))))
     deref(argv) := strdup(path.toCString())
     for i := 0 to n - 1 do
         deref(argv + (i + 1)) := strdup(args[i].toCString())
     deref(argv + (n + 1)) := cast[CString](0)
-    let out := output.toCString()
-    let err := errors.toCString()
-    let inp := input.toCString()
-    let cwd := dir.toCString()
     let pid := fork()
     if pid = 0 then
-        if input <> "" then
-            let fd := cOpen(inp, CInt(0))
-            if fd < 0 or dup2(fd, fd2: CInt(0)) < 0 then
-                cExit(CInt(127))
-        if output <> "" then
-            let fd := cOpen(out, CInt(1 + $40 + $200), CInt($1A4))
-            if fd < 0 or dup2(fd, fd2: CInt(1)) < 0 then
-                cExit(CInt(127))
-            if errors = "" and dup2(fd, fd2: CInt(2)) < 0 then
-                cExit(CInt(127))
-        if errors <> "" then
-            let fd := cOpen(err, CInt(1 + $40 + $200), CInt($1A4))
-            if fd < 0 or dup2(fd, fd2: CInt(2)) < 0 then
-                cExit(CInt(127))
-        if dir <> "" and chdir(cwd) <> 0 then
-            cExit(CInt(127))
-        for k, v in environment do
-            if setenv(k.toCString(), value: v.toCString(), overwrite: 1) <> 0 then
-                cExit(CInt(127))
-        if timeout > 0 then
-            var timer := ITimerVal(
-                intervalSeconds: 0,
-                intervalMicroseconds: 0,
-                seconds: timeout div 1000,
-                microseconds: timeout mod 1000 * 1000,
-            )
-            _ := setitimer(CInt(0), addr(var timer), old: cast[Ptr[ITimerVal]](0))  { ITIMER_REAL }
-        _ := execv(deref(argv), argv)
+        become(argv, files, timeout, environment)
+        letGo(argv, n)
         cExit(CInt(127))
     var message := ""
     if pid < 0 then
@@ -107,13 +73,57 @@ unsafe function launch(
     var status := CInt(0)
     if pid > 0 and waitpid(pid, addr(var status), options: CInt(0)) < 0 then
         message := lastError()
-    for i := 0 to n do
-        free(cast[Pointer](deref(argv + i)))
-    free(cast[Pointer](argv))
+    letGo(argv, n)
     if message <> "" then return Err("{path}: {message}")
     let s := Integer(status)
     if (s and $7F) = 0 then return Ok((s shr 8) and $FF)
     return Ok(-(s and $7F))
+
+{ The child process becomes the program of `argv`, as `launch` says. Returns only if it can't. }
+unsafe procedure become(
+    argv: Ptr[CString],
+    files: List[String],
+    timeout: Integer,
+    environment: Map[String, String],
+)
+    let output := files[0]
+    let errors := files[1]
+    let input := files[2]
+    let dir := files[3]
+    if input <> "" then
+        let fd := cOpen(input.toCString(), CInt(0))
+        if fd < 0 or dup2(fd, fd2: CInt(0)) < 0 then
+            return
+    if output <> "" then
+        let fd := cOpen(output.toCString(), CInt(1 + $40 + $200), CInt($1A4))
+        if fd < 0 or dup2(fd, fd2: CInt(1)) < 0 then
+            return
+        if errors = "" and dup2(fd, fd2: CInt(2)) < 0 then
+            return
+    if errors <> "" then
+        let fd := cOpen(errors.toCString(), CInt(1 + $40 + $200), CInt($1A4))
+        if fd < 0 or dup2(fd, fd2: CInt(2)) < 0 then
+            return
+    if dir <> "" and chdir(dir.toCString()) <> 0 then
+        return
+    for k, v in environment do
+        if setenv(k.toCString(), value: v.toCString(), overwrite: 1) <> 0 then
+            return
+    if timeout > 0 then
+        var timer := ITimerVal(
+            intervalSeconds: 0,
+            intervalMicroseconds: 0,
+            seconds: timeout div 1000,
+            microseconds: timeout mod 1000 * 1000,
+        )
+        _ := setitimer(CInt(0), addr(var timer), old: cast[Ptr[ITimerVal]](0))  { ITIMER_REAL }
+    _ := execv(deref(argv), argv)
+
+{ Frees the program's path and its `n` arguments in `argv`, and `argv` itself. }
+unsafe procedure letGo(argv: Ptr[CString], n: Integer)
+    for i := 0 to n do
+        free(cast[Pointer](deref(argv + i)))
+    free(cast[Pointer](argv))
 
 { Opens `url` in the desktop's web browser (on Linux with `xdg-open`, which is left to run
   in the background), without waiting for it. An error only if that couldn't be started. }

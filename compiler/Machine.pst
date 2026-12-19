@@ -503,8 +503,10 @@ procedure instruction(var this: Writer, v: Integer)
             this.load(Rax, x)
             this.withOperand(OpUnary, 5, y)
             this.result(v, Rdx)
-        Div, Mod:
+        Div, Mod, DivExact:
             this.division(v)
+        AddExact, SubExact, MulExact:
+            this.exact(v)
         Neg, Abs, Not:
             let d := this.target(v)
             if ty.isReal() then
@@ -571,7 +573,7 @@ procedure instruction(var this: Writer, v: Integer)
             this.append(v)
         New:
             this.load(Rdi, x)
-            a.call(this.l.runtime("rt_new"))
+            this.callRuntime(v, "rt_new")
             this.result(v, Rax)
         Check:
             this.check(v)
@@ -625,8 +627,10 @@ procedure arithmetic(this: Writer, v: Integer)
     let d := this.target(v)
     var x := f.xOf(v)
     var y := f.yOf(v)
-    let op := f.op[v]
-    if op = Op.Add and this.p.fused[x] or op = Op.Add and this.p.fused[y] then
+    let op := inexact(f.op[v])
+    { `lea` doesn't say whether the sum fits. }
+    let exact := op <> f.op[v]
+    if op = Op.Add and not exact and (this.p.fused[x] or this.p.fused[y]) then
         this.withIndex(v)
         return
     if f.isConst(x) and op <> Op.Sub then
@@ -647,7 +651,7 @@ procedure arithmetic(this: Writer, v: Integer)
             else
                 a.imm32(m)
             return
-        if op = Op.Add and this.inRegister(x) and this.at(x) <> d then
+        if op = Op.Add and not exact and this.inRegister(x) and this.at(x) <> d then
             a.inMem(OpLea, d, this.at(x), disp: m)
             return
         this.load(d, x)
@@ -657,11 +661,34 @@ procedure arithmetic(this: Writer, v: Integer)
         let t := x
         x := y
         y := t
-    if op = Op.Add and this.inRegister(x) and this.inRegister(y) and this.at(x) <> d then
+    if op = Op.Add and not exact and this.inRegister(x) and this.inRegister(y) and this.at(x) <> d then
         a.inIndexed(OpLea, d, this.at(x), this.at(y), scale: 0, disp: 0)
         return
     this.load(d, x)
     this.withOperand(machineOp(op), d, y)
+
+{ The operation that `op` is without its check. }
+function inexact(op: Op): Op
+    case op of
+        AddExact: return Op.Add
+        SubExact: return Op.Sub
+        MulExact: return Op.Mul
+        else: return op
+
+{ `AddExact`, `SubExact` and `MulExact`. }
+procedure exact(var this: Writer, v: Integer)
+    let f := this.f
+    let unsigned := f.isUnsigned(v)
+    let label := this.panicLabel(f.n[v] div 2)
+    if unsigned and f.op[v] = Op.MulExact then
+        this.load(Rax, f.xOf(v))
+        this.withOperand(OpUnary, 4, f.yOf(v))
+        this.a.jumpIf(IfOverflow, label)
+        this.result(v, Rax)
+        return
+    this.arithmetic(v)
+    this.a.jumpIf(if unsigned then IfBelow else IfOverflow, label)
+    this.done(v)
 
 function machineOp(op: Op): Integer
     case op of
@@ -720,10 +747,11 @@ procedure shift(this: Writer, v: Integer)
 
 { rax div or mod the divisor. If both fit 32 bits, the much quicker division of those is
   done. The least integer div -1 wraps, where `idiv` would stop the program. }
-procedure division(this: Writer, v: Integer)
+procedure division(var this: Writer, v: Integer)
     let f := this.f
     let a := this.a
-    let signed := f.n[v] = 1
+    let exact := f.op[v] = Op.DivExact
+    let signed := exact or f.n[v] = 1
     this.load(Rax, f.xOf(v))
     let by := this.inAny(f.yOf(v), Spare)
     a.mov(Rdx, Rax)
@@ -737,6 +765,8 @@ procedure division(this: Writer, v: Integer)
         a.cmpImm(by, value: -1)
         let normal := this.over(cond: IfNotEqual)
         a.neg(Rax)
+        if exact then
+            a.jumpIf(IfOverflow, this.panicLabel(f.n[v] div 2))
         a.xor32(Rdx, Rdx)
         let ready := this.over()
         this.land(normal)
@@ -747,7 +777,7 @@ procedure division(this: Writer, v: Integer)
         a.xor32(Rdx, Rdx)
         a.divR(by)
     this.land(done)
-    this.result(v, if f.op[v] = Op.Div then Rax else Rdx)
+    this.result(v, if f.op[v] = Op.Mod then Rdx else Rax)
 
 { Turns over the sign bit of a real (`Neg`), or clears it (`Abs`). }
 procedure signBit(this: Writer, v: Integer)
@@ -942,7 +972,7 @@ procedure copy(this: Writer, v: Integer)
         return
     if this.l.checked then
         this.load(Spare, x)
-        a.call(this.l.runtime("rt_keep"))
+        this.callRuntime(v, "rt_keep")
         this.result(v, Spare)
         return
     let r := this.inAny(x, Spare)
@@ -1020,13 +1050,27 @@ procedure append(var this: Writer, v: Integer)
     this.storeIn(Spot(base: Rax, index: Rdx, scale: f.n[v], disp: Elems), f.yOf(v), f.n[v])
     this.result(v, Rax)
 
+{ Calls `routine` of the runtime for the instruction `v`, whose place a leak report names. }
+procedure callRuntime(this: Writer, v: Integer, routine: String)
+    let f := this.f
+    if not f.placed or f.sites[v] < Int32(0) then
+        this.a.call(this.l.runtime(routine))
+        return
+    let site := Integer(f.sites[v])
+    let file := f.files[site shr 20]
+    if routine = "rt_keep" or routine = "rt_drop" then  { which make no block }
+        this.a.call(this.l.runtime(routine))
+        this.l.calledFrom(file, site and $FFFFF)
+    else
+        this.l.callFrom(routine, file, site and $FFFFF)
+
 { Calls `routine` of the runtime with the xmm registers kept that `v` has to keep. }
 procedure keepingReals(this: Writer, v: Integer, routine: String)
     let a := this.a
     let regs := this.p.reals.getOr(v, [])
     for i, r in regs.indexed() do
         a.inMem(OpMovsdStore, r - XmmAt, Rbp, disp: this.p.room + 8 * i, wide: false)
-    a.call(this.l.runtime(routine))
+    this.callRuntime(v, routine)
     for i, r in regs.indexed() do
         a.inMem(OpMovsdLoad, r - XmmAt, Rbp, disp: this.p.room + 8 * i, wide: false)
 
@@ -1116,5 +1160,8 @@ procedure call(this: Writer, v: Integer)
     else
         if f.z[v] >= Int32(0) then
             this.load(R10, f.zOf(v))
-        a.call(if f.op[v] = Op.CallRuntime then this.l.runtime(name) else name)
+        if f.op[v] = Op.CallRuntime then
+            this.callRuntime(v, name)
+        else
+            a.call(name)
     this.result(v, Rax)

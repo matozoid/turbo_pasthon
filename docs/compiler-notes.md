@@ -205,6 +205,7 @@ know: today there is none, and a new construct of the language that is missing t
   | `off` | writes every routine from the tree, as a debug build does, without its checks |
   | `first:N` | sends only the first N routines through the IR; halving N finds the one that is wrong |
   | `no:PASS` | leaves out a pass: `params`, `counts`, `common`, `selects` or `dead` |
+  | `debug` | leaves them as they are, and sends the routines of debug builds through the IR, without the passes |
   | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. A routine that doesn't go through the IR is an error, with the part that keeps it out. The cases run with this, and `build.ir-covers` builds every program of the tests, examples and tools with it |
   | `counts` | has the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
   | `uncovered` | writes for each routine whether it goes through the IR, and if not the part that keeps it out |

@@ -79,6 +79,13 @@ type
         Widen,
         Single,
         Bits,
+        { The same as `Add`, `Sub`, `Mul` and `Div` of integers, but panics if the result doesn't
+          fit in 64 bits (debug builds): with `texts[n div 2]`, and with a sign if n is even. `Div`
+          only has that with one. }
+        AddExact,
+        SubExact,
+        MulExact,
+        DivExact,
         { What is at x + y * 2^scale + disp, with y -1 for none; `n` is a `memoryAt`. }
         Load,
         { Puts z there. }
@@ -191,6 +198,13 @@ type
           something else in it after that: they run no code of the program. }
         export quiet: Set[Integer] := []
         export slots: List[Integer] := []
+        { In debug builds (`placed`), the place in the program of each instruction, which a leak
+          report names: the line, and from bit 20 on the number in `files`; -1 for none. `site`
+          is that of the next one. }
+        export placed: Boolean := false
+        export site: Int32 := Int32(-1)
+        export sites: List[Int32] := []
+        export files: List[String] := []
         { How deep in loops each block is. }
         export nested: List[Int32] := []
         { The number of each text, and of each constant by its bits and type. }
@@ -238,6 +252,8 @@ export function row(
     this.y.add(Int32(y))
     this.z.add(Int32(z))
     this.n.add(n)
+    if this.placed then
+        this.sites.add(this.site)
     return v
 
 export function text(this: ref Fun, t: String): Integer
@@ -352,6 +368,14 @@ export function passedCount(this: Fun, v: Integer): Integer
   same operands. }
 export function isPure(op: Op): Boolean
     return op >= Op.Add and op <= Op.Bits
+
+{ Whether `op` is integer arithmetic that panics if its result doesn't fit. }
+export function isExact(op: Op): Boolean
+    return op >= Op.AddExact and op <= Op.DivExact
+
+{ Whether the exact `v` takes its operands and its result for numbers without a sign. }
+export function isUnsigned(this: Fun, v: Integer): Boolean
+    return this.n[v] mod 2 = 1
 
 { The C function that the call `v` calls. }
 export function cFunction(this: Fun, v: Integer): CFunction
@@ -575,6 +599,9 @@ export function line(this: Fun, v: Integer): String
             t := "{name} {memoryOf(n)} {1 shl sizeOf(n)} [{at}]"
             if op = Op.Store then
                 t := "{t}, {this.shown(this.zOf(v))}"
+        AddExact, SubExact, MulExact, DivExact:
+            let kind := if n mod 2 = 1 then "UInt64" else "Int64"
+            t := "{name} {this.shown(x)}, {this.shown(y)} as {kind}"
         Check: t := "check {this.shown(x)}, \"{this.texts[n].split(separator: "\n")[0]}\""
         Call, CallRuntime, CallC:
             t := "{name} {this.texts[n]}({this.shownAll(x, y)})"
@@ -745,7 +772,7 @@ procedure checkLine(var this: Checking, v, i: Integer)
         this.checkUse(u, i, v)
     if this.faults.length() > before then return
     case op of
-        And, Or, Xor, Shl, Shr, Sar, MulHigh, Div, Mod, Not, PopCount, Narrow:
+        And, Or, Xor, Shl, Shr, Sar, MulHigh, Div, Mod, Not, PopCount, Narrow, AddExact, SubExact, MulExact, DivExact:
             for u in vs do
                 this.wants(v, u, Ty.Int)
             this.gives(v, Ty.Int)

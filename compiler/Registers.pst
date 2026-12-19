@@ -97,7 +97,7 @@ export function argumentAtC(c: Char): Integer
 function destroyed(op: Op): Destroyed
     case op of
         Call, CallValue, CallRuntime, CallC, New: return Destroyed.AtCall
-        Div, Mod, MulHigh: return Destroyed.AtDivision
+        Div, Mod, MulHigh, DivExact: return Destroyed.AtDivision
         Append: return Destroyed.AtAppend
         else: return Destroyed.None_
 
@@ -111,6 +111,7 @@ function destroys(this: Fun, v: Integer): Destroyed
     let op := this.op[v]
     if (op = Op.Shl or op = Op.Shr or op = Op.Sar) and not this.isConst(this.yOf(v)) then
         return Destroyed.AtShift
+    if op = Op.MulExact and this.isUnsigned(v) then return Destroyed.AtDivision
     return destroyed(op)
 
 { Whether the place `at` is lost by `what`. }
@@ -125,9 +126,11 @@ function isLost(at: Integer, what: Destroyed): Boolean
 function reading(this: Fun, v, k: Integer): Reading
     let real := this.ty[v].isReal()
     case this.op[v] of
-        Div, Mod, MulHigh, Append:
+        Div, Mod, MulHigh, Append, DivExact:
             return Reading.Late
-        Sub:
+        MulExact:
+            return if this.isUnsigned(v) then Reading.Late else Reading.Early
+        Sub, SubExact:
             return Reading.Over
         Add, Mul, Quotient, Min, Max:
             return if real then Reading.Over else Reading.Early
@@ -324,14 +327,14 @@ procedure wishes(var this: Scan, v: Integer)
         Return:
             if f.x[v] >= Int32(0) and this.wish[f.xOf(v)] = None32 then
                 this.wish[f.xOf(v)] := Int32(Rax)
-        Div:
+        Div, DivExact:
             this.wish[v] := Int32(Rax)
         Mod, MulHigh:
             this.wish[v] := Int32(Rdx)
         New:
             this.wish[v] := Int32(Rax)
         else:
-            if isPure(f.op[v]) or f.op[v] = Op.Copy or f.op[v] = Op.Unique or f.op[v] = Op.Append then
+            if isPure(f.op[v]) or isExact(f.op[v]) or f.op[v] = Op.Copy or f.op[v] = Op.Unique or f.op[v] = Op.Append then
                 let x := if f.op[v] = Op.Select then f.zOf(v) else f.xOf(v)
                 if this.also[v] = None32 then
                     this.also[v] := Int32(x)
