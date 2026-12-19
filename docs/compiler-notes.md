@@ -190,24 +190,24 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   `wholeInPlace` and in `variantJump`), and run the cases with that as `PST`, and the
   compiler itself built with it.
 
-## The IR of release builds
+## The IR
 
 What it is and why is in [ir-design.md](ir-design.md) (#183). A routine goes from its tree through
-`Lower`, `Passes`, `Registers` and `Machine`, led by `Backend`. `Emit` writes debug builds. It also
-writes a routine of a release build in which `Lower::uncovered` finds something that `Lower` doesn't
+`Lower`, `Passes`, `Registers` and `Machine`, led by `Backend`; debug builds leave the passes out. `Emit` writes
+a routine of a release build in which `Lower::uncovered` finds something that `Lower` doesn't
 know: today there is none, and a new construct of the language that is missing there works, but slower.
+In a debug build it is an error (`E0990`).
 
 - **Finding a fault**: the environment variable `PST_IR` has switches for who works on the
   compiler, with commas between. They are no feature of `pst` and may change at any time.
 
-  | switch | a release build |
+  | switch | the compiler |
   |---|---|
-  | `off` | writes every routine from the tree, as a debug build does, without its checks |
+  | `off` | writes every routine straight from the tree (`Emit`), the old way |
   | `first:N` | sends only the first N routines through the IR; halving N finds the one that is wrong |
   | `no:PASS` | leaves out a pass: `params`, `counts`, `common`, `selects` or `dead` |
-  | `debug` | leaves them as they are, and sends the routines of debug builds through the IR, without the passes |
   | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. A routine that doesn't go through the IR is an error, with the part that keeps it out. The cases run with this, and `build.ir-covers` builds every program of the tests, examples and tools with it |
-  | `counts` | has the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
+  | `counts` | gives a release build the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
   | `uncovered` | writes for each routine whether it goes through the IR, and if not the part that keeps it out |
   | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error, or the part of it that keeps it out of the IR |
 
@@ -412,6 +412,24 @@ know: today there is none, and a new construct of the language that is missing t
   smaller. So there is no limit above which values go to the frame, as the design had:
   `Registers` needs no sets of live values, because the blocks of a loop stand together and a
   value from outside that is used in it is needed until its end.
+
+- **Debug builds through the IR** (#347, 2026-12-19), against `PST_IR=off`, which writes them from the tree:
+
+  | | from the tree | through the IR |
+  |---|---|---|
+  | `pst build` of the compiler | 8161 million instructions, 2.25 s | 9449, 2.6 s |
+  | of `ReflectTour`; of `Hello` | 154 ms; 52 ms | 170 ms; 53 ms |
+  | Mandelbrot, sieve, `fib`, Collatz | 375, 543, 416, 1679 ms | 137, 398, 277, 992 ms |
+  | SHA-256; `score` | 3673; 231 ms | 2297; 64 ms |
+  | the compiler as a debug build, building itself | 24371, 9.5 s | 19282, 7.7 s |
+  | the compiler as a debug build | 4,008,776 bytes | 4,086,296 bytes |
+  | `ReflectTour`; `Hello` | 338,536; 6,560 bytes | 310,040; 6,616 bytes |
+
+  Of the build, 22% is the lowering, 5.7% giving out registers and 5.9% the machine code, so a simpler way to
+  give out registers could save little, and the one there is is what makes the programs faster. Looking
+  each routine through for what `Lower` doesn't know took 11% and is left out. The table of places
+  (`.sites`, `.places`) grew, as `rt_drop` and `rt_keep` have places now; each place's text was in the program
+  twice, and no longer is, which the sizes on the right have and those on the left don't.
 
 - **`this: T` or `var this: T` instead of `this: ref T`** costs a release build nothing that matters
   (#334, 2026-12-19). All 1093 routines of the compiler that didn't need the `ref` were changed. Its build

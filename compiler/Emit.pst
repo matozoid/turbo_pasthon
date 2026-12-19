@@ -2,9 +2,9 @@ unit Emit
 
 { The emit pass: typed AST to an x86-64 executable (SPEC §15.2 steps 4–5).
 
-  In a release build, the routines and what stands outside them go through the IR
-  (`Backend`). What follows is about debug builds, and about a release build that
-  `PST_IR` keeps from that; it is written in the same way, without the checks.
+  The routines and what stands outside them go through the IR (`Backend`), and this unit
+  writes the rest: the runtime, thunks for C, data and linking. What follows is also about
+  the routines that `PST_IR` keeps from the IR, which are written straight from the tree.
 
   Scheme: every expression leaves its value in rax;
   binary operators push the left operand while the right one is computed, unless the
@@ -172,7 +172,7 @@ type
     Em = record
         { What is known of the program, shared with `Lower`. `env` and `a` are its own. }
         l: ref Lay
-        { What release builds use of the IR, through which the routines go that it covers. }
+        { The IR, through which the routines go that it covers, and its switches. }
         ir: ref Switches
         env: ref Env
         tests: Boolean
@@ -1021,7 +1021,7 @@ function run(var this: Em): Built
     )
     return Built(executable: Some(exe), diagnostics: [])
 
-{ Does the statements `ss`, which stand outside a routine: a release build calls them as the
+{ Does the statements `ss`, which stand outside a routine: through the IR they are the
   procedure `name`, one of `bodies`. }
 procedure outside(var this: Em, name: String, ss: List[Stmt], var bodies: List[Pair[String, List[Stmt]]])
     if this.ir.takesBody(this.l, ss, name) then
@@ -5111,7 +5111,7 @@ procedure winThunk(var this: Em, th: Thunk)
     let n := th.params.length()
     { C keeps values in xmm6 to xmm15, whole, over a call; a routine that went through the IR
       doesn't. }
-    let kept := if this.l.strict and not this.ir.debug then 0 else 10
+    let kept := 10
     let size := align(128 + 8 * n, 16)
     a.subImm(Rsp, value: size + 16 * kept)
     for k := 0 to kept - 1 do
@@ -5815,19 +5815,16 @@ procedure sites(this: Em)
     { The places' texts, in the order the leak report lists them (`naturalLess`), at data
       label `.places`: "" first, which `rt_site` gives for code without a place. The
       report then orders places by their addresses, without C's `strverscmp`. }
-    var texts := for t, _ in this.l.siteLabels do t
+    var texts := for t, _ in this.l.sitePlaces do t
     texts.sort(less: (x, y) => naturalLess(x, b: y))
     var places: List[Byte] := [Byte(0)]
-    var at: Map[String, Integer] := [:]
+    var at := for _ in texts do 0  { where the text of each place is }
     for t in texts do
-        at[t] := places.length()
+        at[this.l.sitePlaces[t]] := places.length()
         for b in utf8(t) do
             places.add(b)
         places.add(Byte(0))
     a.namedData(".places", places, align: 1)
-    var textOf: Map[String, String] := [:]  { label to text }
-    for t, label in this.l.siteLabels do
-        textOf[label] := t
     var entries: List[CallSite] := []
     for cs in this.l.callSites do
         if entries.length() = 0 or entries[entries.length() - 1].place <> cs.place then
@@ -5841,7 +5838,7 @@ procedure sites(this: Em)
     let table := a.dataLabels[".sites"]
     let first := a.dataLabels[".places"]
     for i := 0 to entries.length() - 1 do
-        let distance := first + at[textOf[entries[i].place]] - table
+        let distance := first + at[entries[i].place] - table
         a.rodata.setLE(table + 12 + 8 * i, distance, n: 4)
 
 { Whether `a` comes before `b` with their runs of digits compared as numbers, so that

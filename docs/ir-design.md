@@ -1,8 +1,8 @@
-# The IR of release builds (#183)
+# The IR (#183, #347)
 
-A release build takes each routine from its checked tree through an intermediate representation, the
-IR: simple instructions whose values have no place yet. Passes improve that, and then each value gets
-a register. This says what it is and why it is like that. How fast it is, and how to find a fault,
+The compiler takes each routine from its checked tree through an intermediate representation, the
+IR: simple instructions whose values have no place yet. In a release build, passes improve that. Then
+each value gets a register. This says what it is and why it is like that. How fast it is, and how to find a fault,
 is in [compiler-notes.md](compiler-notes.md); what could still be done is in #346.
 
 | unit | does | lines |
@@ -14,7 +14,7 @@ is in [compiler-notes.md](compiler-notes.md); what could still be done is in #34
 | `Registers` | the place of each value, with a checker | 600 |
 | `Machine` | machine code | 1,100 |
 | `Backend` | the order of these, and the switches of `PST_IR` | 150 |
-| `Emit` | debug builds, straight from the tree; for both builds the runtime, thunks for C, data and linking | 8,800 |
+| `Emit` | the runtime, thunks for C, data and linking; and the old way, straight from the tree, to compare with (`PST_IR=off`) | 8,800 |
 
 ## What the design rests on
 
@@ -190,7 +190,7 @@ loop. A loop over the iterator of a list is the loop over its elements, which ar
 is written where it is called if it is an argument of a routine of at most 80 expressions that only
 calls it, once or with a body that small too, and no other argument changes a variable that it
 captures. Its names then mean what they do where the lambda stands, so a captured variable is the
-caller's own value. Any other function value is a block, called through r10 and r11 as in a debug build.
+caller's own value. Any other function value is a block, called through r10 and r11.
 
 **A walk over linked nodes.** `while at is Some(node)` borrows the node from `at` until the body's one
 `at := node.next`, where `node` takes over the reference that `at` lets go of.
@@ -228,9 +228,24 @@ and one at its end, if the condition has at most 20 expressions, else once at th
 
 **What it doesn't know.** `Cover` walks a routine first, as lowering itself queues instances and
 writes data, which can't be undone. `Lower` knows every construct today. One that is added to the
-language and not to `Lower` makes `Cover` say no: `Emit` then writes the routine as in a debug build,
-without the checks, so a release build stays right but is slower there. The tests, which run with
-`PST_IR=check`, take that for a fault (case `build.ir-covers`).
+language and not to `Lower` makes `Cover` say no: in a release build `Emit` then writes the routine
+from the tree, which is right but slower. A debug build leaves the walk out, as it takes a tenth of the
+time that it builds the compiler in: `Lower` itself says that it doesn't know the construct (`E0990`).
+The tests, which run with `PST_IR=check`, walk in both builds and take it for a fault (case
+`build.ir-covers`).
+
+**Debug builds** are lowered in the same way, but for this:
+
+- No pass runs, and no routine is written in place of a call, so each has its own frame and panics name
+  it.
+- `AddExact`, `SubExact`, `MulExact` and `DivExact` compute and then panic if the result doesn't fit in
+  64 bits (the processor's flag says so); the checker and the passes take them for something that
+  can't go. For a narrower type, what `Narrow` makes of the result is compared with it, and so is
+  what a conversion gives. The ends of an enum and `requires` are ordinary `Check`s.
+- Each value knows the line that it is for (`Fun.sites`). A call of the runtime that makes, copies, keeps or
+  drops a block is followed by an entry in the table of places (`Lay.callSites`), which gives the leak
+  report and `P0014` their places.
+- Counts are checked: `rt_keep` and `rt_drop` count, and panic at a block that was freed.
 
 ## 3. Passes
 
@@ -247,7 +262,7 @@ simple algebra, such as `mod 2 = 0` as a bit test:
 
 Counting in place (`dec`, and a call only at 0) is the back end's work.
 
-Release builds have no overflow checks to remove. Reals are computed in the order written, without
+Only release builds run them, and those have no overflow checks to remove. Reals are computed in the order written, without
 fused or regrouped operations: both builds give the same bits.
 
 ## 4. Registers
@@ -298,11 +313,11 @@ rbp frame that profilers follow.
   tests, off otherwise.
 - **A checker of the allocation** (`checkPlaces`): follows what each register holds, and reports a
   wrong read.
-- **The suite** makes release builds with both. A compiler built through the IR writes the same bytes as
+- **The suite** makes all its builds with both. A compiler built through the IR writes the same bytes as
   one built without it.
-- **Programs made at random** (`tests/RandomPrograms.pst`), for Linux and for Windows: a release build
-  through the IR, one without it and a debug build must do the same. The last two come from the same
-  code, so a mistake in what `Layout` or the tree says can be in all three; only a crash, the counts
+- **Programs made at random** (`tests/RandomPrograms.pst`), for Linux and for Windows: release and debug
+  builds, through the IR and straight from the tree, must do the same. All of them use what `Layout` and
+  the tree say, so a mistake in that can be in all; only a crash, the counts
   of the debug runtime and what a case expects show that (#345).
 - **Counting.** Valgrind doesn't see small blocks of release builds, so the code can also be written
   against the debug runtime, with its counts, leak report and `P0014` (`PST_IR=counts`).
@@ -316,5 +331,7 @@ rbp frame that profilers follow.
   any of the work for speed.
 - Size: executables at most 10% larger. They are 1.4% larger to 9% smaller than before.
 
-A new construct of the language is written twice, in `Emit` for debug builds and in `Lower`. Whether
-debug builds should go through the IR too is #347.
+- Debug builds: the compiler at most 30% slower to build than straight from the tree; it is 16% slower (2.6 s for 2.25).
+
+A new construct of the language is written in `Lower`, and until the old way goes (#347, step 4) in
+`Emit`.

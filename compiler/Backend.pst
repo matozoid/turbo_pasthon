@@ -5,10 +5,9 @@ unit Backend
   the environment variable `PST_IR` has one or more of them, with commas between
   (docs/compiler-notes.md).
 
-  - `off`: every routine is written as in a debug build.
+  - `off`: every routine is written straight from the tree (`Emit`), to compare with.
   - `first:N`: only the first N routines go through the IR.
   - `no:PASS`: without the pass `PASS` (`Passes`).
-  - `debug`: debug builds go through the IR too, without its passes.
   - `check`: the IR is checked after each pass, and the places of the values after they have
     been given out. A routine that doesn't go through the IR is an error, at the end (`finish`).
   - `counts`: for `pst release`, with the runtime of a debug build, which counts the blocks,
@@ -19,8 +18,11 @@ unit Backend
     written to the standard error after each pass, or the part of it for which it doesn't go
     through the IR.
 
+  A debug build goes the same way without the passes, and with its checks, which `Lower` writes.
+
   `Lower` knows every construct. One that is new in the language and missing there still works in
-  a release build, as `Emit` then writes the routine, but slower; the tests run with `check`. }
+  a release build, as `Emit` then writes the routine, but slower. In a debug build it is an error
+  (`E0990`). The tests run with `check`. }
 
 uses IO, Env, Strings, Symbols, Ast, Layout, Ir, Lower, Passes, Registers, Machine
 
@@ -29,8 +31,6 @@ const
 
 type
     export Switches = record
-        { Whether debug builds go through the IR. }
-        export debug: Boolean := false
         { How many routines may still go through the IR. }
         left: Integer := Unlimited
         without: Set[Stage] := []
@@ -54,8 +54,6 @@ export function switches(): ref Switches
                 s.left := 0
             else if words[0] = "first" and n is Ok(most) then
                 s.left := most
-            else if part = "debug" then
-                s.debug := true
             else if part = "check" then
                 s.checks := true
             else if part = "uncovered" then
@@ -76,10 +74,6 @@ function stageNamed(name: String): Option[Stage]
         if "{p}".toLowerCase() = name then return Some(p)
     return None
 
-{ Whether a routine of this build may go through the IR. }
-function applies(this: Switches, l: ref Lay): Boolean
-    return this.left > 0 and (this.debug or not l.strict)
-
 { Whether each routine is first looked through for what `Lower` doesn't know. A debug build
   doesn't take the time, unless a switch asks: it says so itself (`Lower::missing`). }
 function looks(this: Switches, l: ref Lay): Boolean
@@ -88,14 +82,14 @@ function looks(this: Switches, l: ref Lay): Boolean
 { Writes the code of the instance `inst` of `node`, with the label `name`, if every part of it
   is known here. }
 export function compiled(var this: Switches, l: ref Lay, inst: Inst, node: Routine, name: String): Boolean
-    if not this.applies(l) then return false
+    if this.left = 0 then return false
     if this.looks(l) and not this.takes(l, name, l.uncovered(inst, node)) then return false
     this.write(l, l.lowered(inst, node, name))
     return true
 
 { The same for the body of the lambda `lm`. }
 export function compiledLambda(var this: Switches, l: ref Lay, lm: Lam): Boolean
-    if not this.applies(l) then return false
+    if this.left = 0 then return false
     if this.looks(l) and not this.takes(l, lm.label, l.uncoveredLambda(lm)) then return false
     this.write(l, l.loweredLambda(lm))
     return true
@@ -103,7 +97,7 @@ export function compiledLambda(var this: Switches, l: ref Lay, lm: Lam): Boolean
 { Whether the statements `ss`, which stand outside a routine, go through the IR as a procedure
   with the label `name`, which `writeBody` writes. }
 export function takesBody(var this: Switches, l: ref Lay, ss: List[Stmt], name: String): Boolean
-    return this.applies(l) and (not this.looks(l) or this.takes(l, name, l.uncoveredBody(ss)))
+    return this.left > 0 and (not this.looks(l) or this.takes(l, name, l.uncoveredBody(ss)))
 
 export procedure writeBody(this: Switches, l: ref Lay, ss: List[Stmt], name: String)
     this.write(l, l.loweredBody(ss, name))

@@ -63,7 +63,8 @@ else
     on libc is fine.
 12. **Fast programs.** The speed of a release build is measured against the same program in
     C, compiled with `gcc -O1`. Release builds have optimization passes, on a lowered form of
-    the program between checking and writing machine code (§15.2); debug builds have none. The
+    the program between checking and writing machine code (§15.2); debug builds go through the
+    same form without them. The
     passes may make the compiler, building itself, at most a quarter slower.
 
 **Not a goal:** Pasthon libraries that C programs call.
@@ -5928,19 +5929,19 @@ What the compiler does, in order:
 3. It checks each routine, and makes the instances of generics that are needed. That gives the
    tree its types, and the symbol index (§15.6). `pst check`, `pst lsp`, `pst query` and
    `pst index` stop here.
-4. It writes x86-64 machine code. For a debug build it does that straight from the tree, with
-   a simple scheme based on the stack and small local improvements. In a release build, each
-   routine first gets a lowered form, and so do the statements that stand outside one.
-   That form is simple instructions in blocks, whose values have no place yet, and the
-   counting of references (§11) is among them. Passes improve it: what is computed or read
-   twice is computed or read once, a reference that only lasts while another does isn't
-   counted, short branches become conditional moves, and what nothing uses goes. Then each
-   value gets a register, or a word of the frame if there are more than registers. The passes
-   change nothing of what a program computes and prints, of its panics, or of when a destroy
-   hook runs (§11.1): reals are computed as they are written. A loop over an iterator (§4.14)
-   takes each item straight from `next`, without an `Option` and, if it uses only the fields of
-   the item, without a record in memory, and a small routine that only calls the lambda it gets
-   is written where it is called, with the lambda's body in it.
+4. It writes x86-64 machine code. Each routine first gets a lowered form, and so do the
+   statements that stand outside one. That form is simple instructions in blocks, whose values
+   have no place yet, and the counting of references (§11) is among them, as are the checks of
+   a debug build. Then each value gets a register, or a word of the frame if there are more
+   than registers. A loop over an iterator (§4.14) takes each item straight from `next`,
+   without an `Option` and, if it uses only the fields of the item, without a record in memory.
+
+   In a release build, passes improve that form before the registers are given out: what is
+   computed or read twice is computed or read once, a reference that only lasts while another
+   does isn't counted, short branches become conditional moves, and what nothing uses goes. A
+   small routine that only calls the lambda it gets is written where it is called, with the
+   lambda's body in it. None of this changes what a program computes and prints, its panics, or
+   when a destroy hook runs (§11.1): reals are computed as they are written.
 5. It writes the ELF file itself: `/lib64/ld-linux-x86-64.so.2` as `PT_INTERP`, the dynamic
    section, a GOT for the symbols of C, and after it the words that the runtime writes. The
    runtime is written along with the program.
