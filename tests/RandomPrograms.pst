@@ -39,7 +39,9 @@ program RandomPrograms
   something to compare.
 
   If the seed ends in 1 or 5, the program makes messages of values and takes them again, some in
-  another thread, and freezes some, also with `frozen let`.
+  another thread, and freezes some, also with `frozen let`. It also has jobs (`Workers`): in all the
+  builds one at a time, and then the release build must print the same with the plain calls instead,
+  and with four at once. What a job computes prints nothing itself. Windows doesn't have them yet.
 
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
@@ -118,6 +120,8 @@ type
         leaks: Boolean := false
         { Whether it makes messages of values, as for another thread, and freezes some. }
         sends: Boolean := false
+        { Whether it has jobs. }
+        jobs: Boolean := false
         lines: List[String] := []
         { What can be read here. }
         locals: List[Local] := []
@@ -209,6 +213,8 @@ function expr(var this: Maker, ty: String, depth: Integer): String
             3: "there[{ty}]({this.expr(ty, d)})"
             1: "sent[{ty}]({this.expr(ty, d)})"
             else: "freeze[{ty}]({this.expr(ty, d)})"
+    if this.jobs and isSendable(ty) and this.roll(if this.inLoop > 0 then 60 else 12) = 0 then
+        return "byJobs[{ty}]({this.roll(3)}, {this.job(ty)}, b: {this.job(ty)}, c: {this.job(ty)})"
     if this.blocks and this.roll(12) = 0 then return this.chosen(ty, d)
     if this.roll(8) = 0 then
         let tried := this.tried(ty, d)
@@ -239,6 +245,25 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         "Color": return if this.roll(3) = 0 then "Color(({this.expr("Integer", d)}) and 1)" else this.leaf(ty)
         "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
         else: return this.integer(ty, d)
+
+{ A lambda for a job that gives a `ty`. It only keeps what can go to another worker, and calls
+  nothing that prints, such as a routine of the program or a destroy hook. }
+function job(var this: Maker, ty: String): String
+    let around := this
+    this.locals := for l in this.locals.captured() do if isSendable(l.ty) then l
+    this.routines := []
+    this.blocks := false
+    this.c := false
+    this.sends := false
+    this.jobs := false
+    this.result := ""
+    let body := this.expr(ty, 2)
+    let g := this.g
+    let names := this.names
+    this := around
+    this.g := g
+    this.names := names
+    return "() => {body}"
 
 { Whether a `ty` is `Sendable`: there is no `ref` in it, and no function. }
 function isSendable(ty: String): Boolean
@@ -2159,6 +2184,40 @@ const
             deref(message) := handOver[T](sent(x))
 
         """
+    Jobs = """
+        type
+            Numbered[T] = record
+                number: Integer
+                value: T
+
+        \{ How many jobs at once, or 0 for plain calls. }
+        function atOnce(): Integer
+            return if args().length() > 0 then parseInteger(args()[0]).getOr(1) else 1
+
+        function numbered[T](number: Integer, job: function(): T): Numbered[T]
+            return Numbered(number: number, value: job())
+
+        \{ The answer of job `n` of the three. }
+        function byJobs[T: Sendable](
+            n: Integer,
+            sendable a: function(): T,
+            sendable b: function(): T,
+            sendable c: function(): T,
+        ): T
+            if atOnce() = 0 then
+                let all := [a(), b(), c()]
+                return all[n]
+            let group := jobs[Numbered[T]](atOnce: atOnce())
+            group.add(() => numbered(0, a))
+            group.add(() => numbered(1, b))
+            group.add(() => numbered(2, c))
+            var result: Option[T] := None
+            for x in group.awaited() do
+                if x.number = n then
+                    result := Some(x.value)
+            return result.value()
+
+        """
     GrownStart = """
         type
             Growing = trait
@@ -2277,7 +2336,7 @@ const
         """
 
 { The program with seed `seed`, and the source of the library `name` that it calls, or "". }
-function program_(seed: Integer, name: String): Pair[String, String]
+function program_(seed: Integer, name: String, jobs: Boolean): Pair[String, String]
     var m := Maker(
         g: generator(seed),
         blocks: seed mod 2 = 1,
@@ -2285,11 +2344,12 @@ function program_(seed: Integer, name: String): Pair[String, String]
         small: seed mod 3 > 0 and seed mod 4 >= 2,
         leaks: seed mod 8 = 7,
         sends: seed mod 10 = 1 or seed mod 10 = 5,
+        jobs: jobs and (seed mod 10 = 1 or seed mod 10 = 5),
     )
     for t in [
         "program Random{seed}",
         "",
-        "uses C, IO, Math, Strings{if m.sends then ", WorkerRuntime, LibC" else ""}",
+        "uses C, IO, Math, Strings{if m.sends then ", WorkerRuntime, LibC" else ""}{if m.jobs then ", Env, Workers" else ""}",
         "",
         "type",
         "    Color = (Red, Green, Blue)",
@@ -2307,6 +2367,8 @@ function program_(seed: Integer, name: String): Pair[String, String]
         m.line(0, Prelude)
     if m.sends then
         m.line(0, Sending)
+    if m.jobs then
+        m.line(0, Jobs)
     m.line(0, GrownStart)
     if m.blocks then
         m.line(0, GrownRest)
@@ -2400,6 +2462,13 @@ function runOf(build, start: String, file: Path): String
     let built := outcome(build, file: file)
     return if built.endsWith("exit 0\n") then outcome(start, file: file) else "not built: {built}"
 
+{ Whether a program that wrote `plain` with plain calls may write `other` with jobs: the same, or also a
+  panic of one of the jobs at the same point. }
+function agrees(plain, other: String): Boolean
+    if plain.find("panic") is Some(i) and other.find("panic") is Some(j) then
+        return plain.slice(0, i) = other.slice(0, j)
+    return plain = other
+
 { The compiler `pst` with the switches `ir` for `PST_IR`. }
 type
     Way = record
@@ -2441,7 +2510,7 @@ var unknown := 0
 for seed := first to first + most - 1 do
     let source := dir.resolve("Random{seed}.pst")
     let library := "{if dir.isAbsolute() then "" else "./"}{dir.resolve("Random{seed}")}"
-    let both := program_(seed, library)
+    let both := program_(seed, name: library, jobs: not windows)
     writeText(source, text: both.first)
     let inC := path("{library}.c")
     let made := path("{library}.{if windows then "dll" else "so"}")
@@ -2501,6 +2570,16 @@ for seed := first to first + most - 1 do
             let same := does(other, "release")
             if counted <> same then
                 fault := "differs in its counts:\n--- {other.ir}\n{same}--- {way.ir},counts\n{counted}"
+        if fault = "" and not windows and readText(source).find("byJobs[") is Some(_) then
+            for atOnce in [0, 4] do
+                let same := if atOnce = 0 then runOf(
+                    "PST_IR={way.ir} '{way.pst}' release '{source}' -o '{exe}'",
+                    "{wine}'{exe}' 0",
+                    output,
+                ) else outcome("{wine}'{exe}' 4", file: output)
+                if not agrees(release, same) then
+                    fault := "differs with {atOnce} jobs at once:\n--- 1\n{release}--- {atOnce}\n{same}"
+                    break
     if fault <> "" then
         inc(var differ)
         writeln("seed {seed} {fault}")
