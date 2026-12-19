@@ -1324,7 +1324,14 @@ all its tasks have ended, so nothing has to be closed. The guide says when to us
 return it; more, or progress, send them. Sending work to a task that runs already is a point
 of its own (a `Channel`).
 
-Still to be decided by the user, one point at a time: how many tasks run at once and who says so; what happens
+Decided with the user, 2026-12-19 (the user's idea): a group runs one task at a time, and `atOnce` raises that:
+`tasks[LoadedTile](atOnce: 8)`. Any number may be started; the others wait in line, and begin in the
+order in which they were started. So without `atOnce` the answers come in that order too, it goes the same on every
+machine, and more at once is a deliberate choice for speed. The guide says how to choose (a server: 4 to 8; computing: one
+per core, with a routine that gives the number of cores), and that tasks which run as long as the
+program each need a place: two of them need `atOnce: 2`, or a group each.
+
+Still to be decided by the user, one point at a time: what happens
 when a task sends faster than the group is read; where the `Err` of a task that sends goes; how a task is told
 to stop; what a panic in one does to the others; `Channel`, for work sent to a running task; the names.
 The research is under #353.
