@@ -1312,7 +1312,7 @@ One name `worker` for those that can fail and those that can't, by a new rule fo
 fit, the one goes first whose calls the other would all take too.
 A `Receiver` has `ready()` and `source()` too; the directive for a lambda that goes to another thread is `sendable`; a
 program panics when all its threads wait for each other; a stop ends the child program of a job. Left to decide:
-connections (below) and question 4 of the plan, feeding a worker with jobs.
+question 4 of the plan, feeding a worker with jobs.
 
 Open, 2026-12-19, from widgetlink (`~/dev/widgetlink-pasthon`), found by reading, not by trying: **a connection
 that is used both ways at once**. Its display server reads commands from a `Connection` and writes events to the
@@ -1359,9 +1359,15 @@ in the plan. To try first: that no routine writes in a block that it only reads,
 `Shared[T]` with a count across threads is turned down: its name promises state that can change. did's graph stays
 in the main thread.
 
-Proposed to the user for connections, 2026-12-19, not decided: what goes over is a second hold on the same
-connection (`dup`, `WSADuplicateSocket`), with a record of its own in each thread; it closes when the last hold
-goes. Only for a resource record whose unit says how. Not tried yet, on Windows either.
+**Connections: decided, 2026-12-19: what goes over is a second hold on the same connection** (`dup`;
+`WSADuplicateSocket` and `WSASocket`), with a record of its own in each thread, so no memory is shared. The connection
+closes when the last hold goes. A resource record can go to another thread only if its unit has a routine that makes the
+second hold, as it has `destroy`; `Connection` gets one, and without one it stays an error. The name of that routine is still to
+be asked. The docs say: let one thread write and one read, and don't keep a hold that isn't used, as the other side then
+waits for the end. Tried with a C program, on Linux and in Wine: one thread read 50 MB while the other wrote 50 MB, and
+the other side saw the end only after both holds were closed. Not on a real Windows. Two halves, one to read and one to
+write, are turned down: using a half that was given away would only show when the program runs, and a server needs to
+hand over a whole connection anyway.
 
 ### #354 Many tasks on each real thread
 
