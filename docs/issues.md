@@ -1379,17 +1379,6 @@ point to. `x => sqrt(x)` does it. `Lower` could make that lambda itself where su
 From #347 step 2 until step 4 a debug build stopped there with an assertion of the compiler instead of E0990.
 Case build.supplied-values.
 
-### #371 Once in CI, Wine wrote a page fault beside a program with threads
-
-runtime · Windows · to watch · filed 2026-12-19, from the CI run of 17a1d530 (#355)
-
-Case build.frozen failed once, on `wine: Unhandled page fault on read access to 0000000000000008 at address
-00006FFFFB542600 (thread 008c)` on standard error of Threads.exe. The program's output was whole and its exit status
-0, and the address is in a library of Wine, not in the program, so it was most likely another process of Wine that was
-starting. Not seen again here in 60 runs, and 24 more with a new prefix, three at once. The job on a real Windows
-passed. If it comes back with an output that isn't whole, or in a program of ours, look at the end of threads
-(`WorkerSystem.windows.pst`, `rt` of `joinThread`) first.
-
 ### #372 What the AI trial of jobs and workers asks of std and the tools
 
 std · tools · questions · filed 2026-12-19, from the trial of #355
@@ -1408,6 +1397,21 @@ the guide lacked is in it now. Left, each to decide:
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
 ## Closed
+
+### #371 In CI, Wine wrote a page fault beside a program with threads
+
+tests · Windows · filed 2026-12-19, from the CI runs of 17a1d530 and 9b24c2c5 (#355)
+
+Case build.frozen and then build.messages failed on `wine: Unhandled page fault on read access to
+0000000000000008 at address 00006FFFFB542600 (thread 008c)` on standard error. The program's output was whole and its
+exit status 0.
+
+It is Wine's own. Its threads 008c and 0094 start before the program does, and 008c was one of `winedevice.exe` in
+three logs. That process loads `ntoskrnl.exe`, which reads at offset 8 of a pointer at just that place (`...2600`), in
+`IoCreateDevice`: the driver that makes the device isn't there yet. Read from the machine code of wine 9.0, as Ubuntu
+24.04 has it; the crash itself never came here, in 84 runs. Wine starts that process each time its server starts, and
+the server stops soon after the last program, so nearly every Windows case of the suite took the chance.
+Done 2026-12-19: the CI and release jobs start Wine's server once, before the suite, and keep it (`wineserver -p`). If the message comes back, the reason above is wrong.
 
 ### #364 `c.toString()` is an error for an enum without a `toString`
 
