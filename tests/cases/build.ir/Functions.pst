@@ -1,0 +1,214 @@
+{ Function values: which are made, called, kept and written in place. }
+program Functions
+
+uses C, Env, IO, Strings
+
+type
+    Hook = resource record
+        id: Integer
+    Node = record
+        v: Integer
+        hook: ref Hook
+        next: Option[ref Node] := None
+    Holder = record
+        f: function(Integer): Integer
+        name: String
+    Duo = record
+        a: Integer
+        xs: List[Integer]
+    { A key whose `hash` and `equals` change a box. }
+    Key = record
+        n: Integer
+        seen: ref Seen
+    Seen = record
+        hashed: Integer := 0
+        compared: Integer := 0
+    Many = function(Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer): Integer
+
+external ["linux": "libc.so.6", "windows": "ucrtbase.dll"]
+    function malloc(n: CSize): Pointer
+    procedure free(p: Pointer)
+    procedure qsort(base: Pointer, n: CSize, size: CSize, cmp: function(Pointer, Pointer): CInt)
+
+procedure destroy(var this: Hook)
+    writeln("-{this.id}")
+
+procedure hash(var h: Hasher, x: Key)
+    inc(var x.seen.hashed)
+    h.combine(x.n mod 4)
+
+function equals(a, b: Key): Boolean
+    inc(var a.seen.compared)
+    return a.n = b.n
+
+function up(x: Integer): Integer
+    return x + 1
+
+function same[T](x: T): T
+    return x
+
+function twice(f: function(Integer): Integer, x: Integer): Integer
+    return f(f(x))
+
+function adder(n: Integer, s: String): function(Integer): Integer
+    return x => x + n + s.byteLength()
+
+function keeping(h: ref Hook): function(): ref Hook
+    return () => h
+
+procedure change[T](var xs: List[T], f: procedure(var T))
+    for i := 0 to xs.length() - 1 do
+        f(var xs[i])
+
+procedure grow(var x: Duo, n: Integer)
+    x.a := x.a + n
+    x.xs.add(n)
+
+function many(a, b, c, d, e, f, g, h: Integer): Integer
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h
+
+function reals(f: function(Real, Integer, Real32): Real, x: Real): Real
+    return f(x, 3, Real32(0.5))
+
+function nextOf(f: function(Integer): Result[Integer, String], n: Integer): Result[Integer, String]
+    let a := try f(n)
+    return Ok(a + 1)
+
+{ A lambda that a `try` in its body ends, written where it is called. }
+function good(xs: List[Integer], f: function(Integer): Result[Integer, String]): List[String]
+    return for x in xs do if f(x) is Ok(_) then "{x}"
+
+function nodes(n: Integer): Option[ref Node]
+    var first: Option[ref Node] := None
+    for i := 1 to n do
+        first := Some(new(Node(v: i, hook: new(Hook(id: i)), next: first)))
+    return first
+
+{ Each node goes when the walk is past it and its turn ends. }
+function walk(n, stop: Integer): Integer
+    var at := nodes(n)
+    var sum := 0
+    while at is Some(node) do
+        if node.v = stop then break
+        if node.v = stop + 1 and sum > 4 then return sum
+        at := node.next
+        writeln("past {node.v}")
+        sum := sum + node.v
+    writeln("walked")
+    return sum
+
+unsafe function compare(a: Pointer, b: Pointer): CInt
+    let x := Integer(deref(cast[Ptr[CInt]](a)))
+    let y := Integer(deref(cast[Ptr[CInt]](b)))
+    var h := 0
+    for i, f in [x, y, x * 3, y * 3].indexed() do
+        h := h + i * twice(v => v * x + y, f)
+    return if x < y then -1 else if x > y then 1 else if h = 0 then 0 else 0
+
+{ Numbers sorted by C, whose calls of `compare` come back here. }
+unsafe function sortedByC(xs: List[Integer]): String
+    var out: List[CInt] := []
+    let size := CSize(4 * xs.length())
+    let p := cast[Ptr[CInt]](malloc(size))
+    for back in [false, true] do
+        for i, x in xs.indexed() do
+            deref(p + i) := CInt(x)
+        if back then
+            qsort(cast[Pointer](p), CSize(xs.length()), size: 4, cmp: (a, b) => compare(b, b: a))
+        else
+            qsort(cast[Pointer](p), CSize(xs.length()), size: 4, cmp: compare)
+        for i := 0 to xs.length() - 1 do
+            out.add(deref(p + i))
+    free(cast[Pointer](p))
+    return "{out}"
+
+{ Two names for one node: only one of them can take it over. }
+function twoNames(n: Integer): Integer
+    var at := nodes(n)
+    var sum := 0
+    while at is Some(a) and at is Some(b) do
+        at := a.next
+        sum := sum + a.v * b.v
+        writeln("sum {sum}")
+    return sum
+
+{ Changes `n` before it calls `f`, which may have `n` as it was. }
+function moved(var n: Integer, f: function(Integer): Integer): Integer
+    n := n + 5
+    return f(1) + f(n)
+
+procedure renamed(node: ref Node, f: function(ref Hook): Integer)
+    writeln("{f(node.hook)}")
+
+function replaced(node: ref Node, hook: ref Hook): Integer
+    node.hook := new(Hook(id: hook.id + 1))
+    return hook.id
+
+procedure called()
+    let n := 7
+    let s := "abc"
+    writeln("{twice(up, 3)} {twice(x => x * 3, 3)} {twice(x => x * n - s.byteLength(), 3)}")
+    let f := adder(10, "four")
+    var h := Holder(f: f, name: "h")
+    writeln("{f(1)} {twice(f, 2)} {twice(same[Integer], 8)} {h.f(5)}")
+    h.f := x => x - n
+    writeln("{h.f(5)}")
+    let m: Many := many
+    let turned: Many := (a, b, c, d, e, i, j, k) => many(k, j, i, e, d, c, b, a + n)
+    writeln("{m(1, 2, 3, 4, 5, 6, 7, 8)} {turned(1, 2, 3, 4, 5, 6, 7, 8)}")
+    writeln("{reals((x, i, y) => x * Real(i) + Real(y) + Real(n), 2.5)}")
+
+    var k := 3
+    writeln("{moved(var k, x => x * 10 + k)} {k}")
+    let node := new(Node(v: 1, hook: new(Hook(id: 20))))
+    renamed(node, hook => replaced(node, hook: hook) * 2 + hook.id)
+
+procedure changed()
+    let n := 7
+    var xs := [1, 2, 3]
+    change(var xs, (var x) => inc(var x, n))
+    change(var xs, (var x) => if x > 8 then inc(var x) else dec(var x))
+    var duos := for x in xs do Duo(a: x, xs: xs)
+    change(var duos, (var d) => grow(var d, n))
+    change(var duos, (var d) => grow(var d, duos.length()))
+    writeln("{xs} {for d in duos do "{d.a} {d.xs}"}")
+
+procedure failing()
+    let bad := "no"
+    for i in [1, 2] do
+        case nextOf(k => if k = 1 then Err("{bad} {k}") else Ok(k + i), i) of
+            Ok(v): writeln("{v}")
+            Err(e): writeln(e)
+    writeln("{good([1, 2, 3], x => Ok(try nextOf(k => if k = x - x + 2 then Err(bad) else Ok(k), x)))}")
+
+procedure searched()
+    let hooks := for i in [11, 12, 13] do new(Hook(id: i))
+    let least := 11
+    if hooks.find(h => h.id > least) is Some(h) then writeln("found {h.id}")
+    writeln("{hooks.any(h => h.id = 13)} {hooks.all(h => h.id > least)} {hooks.count(h => h.id > least)}")
+    let kept := for h in hooks do keeping(h)
+    writeln("{for k in kept do k().id}")
+    let one := keeping(new(Hook(id: 14)))
+    writeln("{one().id}")
+
+procedure hashed()
+    let seen := new(Seen())
+    var m: Map[Key, Integer] := [:]
+    for i := 0 to 9 do
+        m[Key(n: i mod 6, seen: seen)] := m.getOr(Key(n: i mod 6, seen: seen), 0) + seen.hashed
+    writeln("{m.length()} {seen.hashed} {seen.compared}")
+    for k, v in m do
+        write("{k.n}:{v} ")
+    writeln()
+
+called()
+changed()
+failing()
+searched()
+hashed()
+writeln("{walk(4, stop: 0)} {walk(4, stop: 2)} {walk(4, stop: 3)}")
+writeln(twoNames(3))
+writeln(sortedByC([5, -3, 12, 0, 7]))
+if args().length() > 0 then
+    let xs := [1, 2]
+    writeln("{twice(x => xs[x], 1)}")

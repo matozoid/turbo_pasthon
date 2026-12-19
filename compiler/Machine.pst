@@ -13,7 +13,7 @@ unit Machine
   other general registers; the slow path keeps the xmm registers that are needed after it.
   Against the debug runtime (`Lay.checked`), which checks each count, every one is a call.
 
-  Still without `CallValue` and `CallC`, which no routine that `Lower` takes has. }
+  Still without `CallC`, which no routine that `Lower` takes has. }
 
 uses Strings, X86, Layout, Ir, Registers
 
@@ -557,7 +557,7 @@ procedure instruction(this: ref Writer, v: Integer)
             this.result(v, Rax)
         Check:
             this.check(v)
-        Call, CallRuntime:
+        Call, CallValue, CallRuntime:
             this.call(v)
         Jump:
             this.follow(y)
@@ -1036,17 +1036,28 @@ procedure slowPath(this: ref Writer, s: Slow)
     a.imm8($E9)
     a.imm32(s.back - (a.code.length() + 4))
 
+{ A function value is a block, whose first field is how far from it its code is, and which
+  that takes in r10. }
 procedure call(this: ref Writer, v: Integer)
     let f := this.f
+    let a := this.a
+    let isValue := f.op[v] = Op.CallValue
     var moves: List[Move] := []
-    let name := f.texts[f.n[v]]
-    for k := 0 to f.yOf(v) - 1 do
+    let name := if isValue then "" else f.texts[f.n[v]]
+    for k := 0 to f.passedCount(v) - 1 do
         var goal := if k < ArgumentCount then argumentAt(k) else 8 * (k - ArgumentCount) - this.p.frame
         if k = 0 and f.op[v] = Op.CallRuntime and (name.endsWith(suffix: "_to_str") or name = "rt_enum_name") then
             goal := Rax  { the value that is made text }
-        moves.add(Move(goal: goal, value: Integer(f.args[f.xOf(v) + k])))
+        moves.add(Move(goal: goal, value: Integer(f.args[f.passedFrom(v) + k])))
+    if isValue then
+        moves.add(Move(goal: R10, value: Integer(f.args[f.xOf(v)])))
     this.moveAll(moves)
-    if f.z[v] >= Int32(0) then
-        this.load(R10, f.zOf(v))
-    this.a.call(if f.op[v] = Op.CallRuntime then this.l.runtime(name) else name)
+    if isValue then
+        a.load(Spare, R10, disp: Fields)
+        a.add(Spare, R10)
+        a.callReg(Spare)
+    else
+        if f.z[v] >= Int32(0) then
+            this.load(R10, f.zOf(v))
+        a.call(if f.op[v] = Op.CallRuntime then this.l.runtime(name) else name)
     this.result(v, Rax)
