@@ -1136,9 +1136,11 @@ Smaller, or not measured:
 - **Values that live in two places** (splitting live ranges): a value has one place for its whole life,
   so in SHA-256 some stay in the frame all through the rounds, and nine are moved at the end of each.
 - **Registers saved only on the paths with calls**: `fib(38)` 226 to 213 by hand.
-- **Reals passed in SSE registers** between routines. `Emit` no longer writes routines of release builds,
-  so the convention can differ from that of debug builds, but the runtime, function values and
-  `PST_IR=off` follow it too. Not measured.
+- **Reals passed in SSE registers** between routines. The runtime, function values and
+  `PST_IR=off` follow the same convention. Not measured.
+- **Large tables written as literals**: the address of constant data, such as a string, goes through a word
+  of the frame on its way into a record or list. Functions that only build a table of constants are half as
+  large again as straight from the tree in a debug build (#347).
 - **C records by value**: a call of `div` takes 143 instructions, as a block is made for the record. If
   only its fields are used, it could stay in the slot.
 - **`rt_release`** is 15% of the time of the compiler's build of itself, `rt_memory` 4%. A routine for each type that
@@ -1190,14 +1192,16 @@ To watch:
   old way is worth thinking about before step 4.
 
 Steps 1 to 3 done 2026-12-19; step 4 is left. The suite gives the same output both ways, and so do
-@@N@@ random programs for Linux and @@W@@ for Windows, with each panic, its place, its trace and
+4,500 random programs for Linux and 400 for Windows, with each panic, its place, its trace and
 the leak report. The compiler builds in 2.6 s instead of 2.25 (9449 million instructions against
 8161, 16%), a small program in 53 ms instead of 52. Giving out registers is 5.7% of it, so it
 stays as it is for release builds. What was cheap to leave out was looking each routine through for
 what `Lower` doesn't know (11%): `Lower` now says so itself (`E0990`). With their checks, debug
 builds run Mandelbrot in 137 ms instead of 375, the sieve in 398 (543), `fib` in 277 (416) and
 Collatz in 992 (1679), and the compiler as a debug build builds itself in 7.7 s instead of 9.5.
-Executables are 2% larger than before to 8% smaller (docs/compiler-notes.md).
+Executables are 2% larger than before to 8% smaller (docs/compiler-notes.md). Of the ports,
+built to look at and not changed, `did` is 0.8% smaller and builds in 12% more instructions, others
+are between 17% smaller and, with large tables of constants, 14% larger.
 
 On the way the random programs found two bugs that v0.15 has too: #360 and #361.
 
