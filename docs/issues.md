@@ -1378,6 +1378,8 @@ point to. `x => sqrt(x)` does it. `Lower` could make that lambda itself where su
 From #347 step 2 until step 4 a debug build stopped there with an assertion of the compiler instead of E0990.
 Case build.supplied-values.
 
+## Closed
+
 ### #364 `c.toString()` is an error for an enum without a `toString`
 
 language · filed 2026-12-19, found with #351
@@ -1386,8 +1388,7 @@ language · filed 2026-12-19, found with #351
 `Color.Red.toString()` is `E0511`: `System` has one for each primitive type and none for enums. SPEC §2.8
 says that `x.toString()` is the text that interpolation uses. To do: let `System` have one for any enum,
 which gives way to the enum's own.
-
-## Closed
+Done: `System` has `toString[T: Ordinal + Printable]`, so each enum and each integer type has one; an enum's own goes first, as it is less general. Case build.enum-text.
 
 ### #352 A type with an error in it makes right calls ambiguous
 
@@ -1453,7 +1454,7 @@ it by a test that failed. The guide says that `"{x}"` uses the `toString` of any
 
 Decided: `"{c}"`, `writeln(c)` and the text of a collection use the enum's own `toString` if the unit of the
 enum has one, as for a record. An enum without one still writes the name of its member.
-Done as decided: `Env.enumText` finds the `toString` in the unit of the enum, exported or not. `x.toString()` in a generic routine, which was `E0990` for an enum, gives the same text. Not changed: `c.toString()` by name on an enum without a `toString` of its own is still `E0511` (#364). Case build.enum-text; the random programs write one.
+Done as decided: `Env.enumText` finds the `toString` in the unit of the enum, exported or not. `x.toString()` in a generic routine, which was `E0990` for an enum, gives the same text. Case build.enum-text; the random programs write one.
 
 ### #370 A child program had the signals blocked that its parent intercepts
 
