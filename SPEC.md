@@ -5831,8 +5831,8 @@ make:
   of the project. The language server converts to what the editor wants (§15.4).
 - Errors that only follow from another are left out:
   - in a file with syntax errors, unknown names (`E0100`), unused names (`E0206`) and missing
-    returns (`E0501`), as the parser may have dropped the declaration, the use or the
-    `return`;
+    returns (`E0501`), and a `case` that isn't complete (`E0602`) if the syntax error is in it, as
+    the parser may have dropped the declaration, the use, the `return` or the arm;
   - a missing return in a routine whose body has other errors;
   - anything about the result of a function whose result type is missing.
 
@@ -6121,6 +6121,7 @@ pst query callers restock
 | `instances GENERIC` | with which type arguments it is used, and where |
 | `complete FILE:LINE:COL` | what can be written there |
 | `symbols [PATH] [-r]` | the declarations in a file or a directory |
+| `symbols UNIT` | what a unit of std, lib or the current directory exports: `symbols Strings` |
 | `directive NAME [PATH] [-r]` | the declarations with a directive (§5.3) |
 | `explain CODE` | what an error code means |
 
@@ -6310,8 +6311,8 @@ The tools:
 - `pst_test` runs `pst test --json` on the files of `paths`.
 - `timeoutMs` is 10000 by default, for a program or for each test, and is rounded up to whole
   seconds.
-- `pst_symbols` takes a file or a directory as `file`. `query` keeps the names that have its
-  letters in that order.
+- `pst_symbols` takes a file, a directory or a unit's name as `file`. `query` keeps the names that
+  have its letters in that order.
 
 The root, in which the server runs and to which paths are relative:
 

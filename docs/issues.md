@@ -1220,6 +1220,8 @@ Decided with the user, 2026-12-19, on the second: yes. A routine that a trait as
 not, is looked for in the unit of the type, in the unit that declares the trait, and in sight.
 Two that fit equally well are an error where the bound is checked, as now.
 
+## Closed
+
 ### #333 Gaps in the guide and the messages, found by the trials of #329
 
 documentation · compiler · filed 2026-12-19
@@ -1232,8 +1234,7 @@ documentation · compiler · filed 2026-12-19
 - `pst query symbols` without a path says nothing of std: where a program should look up what a
   unit offers isn't clear from the guide.
 - A `ref` doesn't make a call faster (#328): the guide should say what it is for.
-
-## Closed
+Done 2026-12-19: `E0602` stays away where a syntax error is in the `case` itself (SPEC §15.1), and the guide shows an `else:` arm. The guide names `toLines`, adds what the caller knows to an error with `Err(e): return Err("line {i + 1}: {e}")`, and says what a `ref` is for (#328). `pst query symbols Strings` takes a unit's name, of the current directory, std or lib, and gives what it exports; so does `pst_symbols` of the MCP server; the guide tells it.
 
 ### #329 A trait may ask for a maker: a function without `this` that gives the type
 

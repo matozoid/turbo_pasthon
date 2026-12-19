@@ -11,10 +11,11 @@ reference; `pst query explain CODE` explains an error code.
   `.pst` (`E0105`).
 - `writeln`, `write` and `readln` come from `IO`: write `uses IO`. `readln()` gives a
   `Result[Option[String], String]`: `Ok(None)` at the end of the input, `Err` when it can't
-  be read (`let line := try readln()`). Text helpers (`split`, `join`, `trim`, `find`,
+  be read (`let line := try readln()`). Text helpers (`split`, `toLines`, `join`, `trim`, `find`,
   `parseInteger`) come from `Strings`; `sqrt` from `Math` (`abs`, `min` and `max` are in
   `System`); files and directories from `Files`, `args()` and `env` from `Env`, running
-  programs from `Processes`. Only `System` is used implicitly.
+  programs from `Processes`. Only `System` is used implicitly. What a unit offers, of std, lib
+  or your own: `pst query symbols Strings`.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
 - A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
   `dir.resolve("a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
@@ -63,6 +64,7 @@ let kind := if n > 9 then "long" else "short"
 let label := case item.status of
     Active: "on"
     Discontinued: "gone"
+    else: "unknown"
 let names := for p in people do p.name
 let adults := for p in people do if p.age >= 18 then p.name
 ```
@@ -244,9 +246,10 @@ that gets hard to read, write the statement.
   `var best: Option[Integer] := Some(3)`.
 - Where `try` doesn't fit, because the function gives no `Result` or a different error, an
   arm or a branch may leave: `let r := case load(s) of`, then `Ok(x): x` and
-  `Err(e): return failure(e)`. `continue` and `break` work so too. Don't declare a `var`
-  with a dummy value for a statement `case` to fill. Only where the `case` or `if` is the
-  whole right side of `let`, `var`, `:=` or `return`.
+  `Err(e): return failure(e)`. So what the caller knows is added to an error:
+  `Err(e): return Err("line {i + 1}: {e}")`. `continue` and `break` work so too.
+  Don't declare a `var` with a dummy value for a statement `case` to fill. Only where the `case`
+  or `if` is the whole right side of `let`, `var`, `:=` or `return`.
 - When every branch can fail, one `try` goes before the whole conditional: `let x := try if
   n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only some can, put
   `try` in those branches, or write `Ok(x)` in the others.
