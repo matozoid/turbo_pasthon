@@ -1609,55 +1609,58 @@ function onlyDirective(this: Resolver, unitName: String, name: String): Boolean
         if this.directiveIn(u, name) is Some(_) then return true
     return false
 
-{ In a program, directives on lines of their own directly above a top-level routine or
-  test parse as calls (SPEC §5.3): E0815 for each run of them, with a fix that moves
-  them to the declaration's line. The result is where their statements start, which
-  aren't resolved. }
+{ Where a declaration starts that directives on the line above it are misplaced for: a `let`, and
+  at a program's top level a routine or test. }
+function ownLine(this: TopItem): Option[Span]
+    case this of
+        Decl(d): return case d of
+            Routine(r): Some(r.span)
+            TestBlock(t): Some(t.span)
+            else: None
+        Stmt(s): return if s is VarDecl(v) and not v.mutable then Some(v.span) else None
+
+{ Directives on lines of their own directly above a `let`, or above a routine or test at a
+  program's top level, parse as calls (SPEC §5.3): E0815 for each run of them, with a fix that
+  moves them to the declaration's line. `items` are those of the top level or of a block. The
+  result is where their statements start, which aren't resolved. }
 function misplacedDirectives(this: Resolver, items: List[TopItem]): Set[Integer]
     var skip: Set[Integer] := []
-    if this.cur.parsed.file.kind <> "program" then return skip
     for j := 1 to items.length() - 1 do
-        var line := -1
-        var declStart := 0
-        if items[j] is Decl(d) then
-            if d is Routine(rt) then
-                line := rt.span.line
-                declStart := rt.span.start
-            else if d is TestBlock(t) then
-                line := t.span.line
-                declStart := t.span.start
+        let decl := if items[j].ownLine() is Some(d) then d else continue
         var spans: List[Span] := []
+        var line := decl.line
         var k := j - 1
-        while line > 0 and k >= 0 do
-            var found := false
-            if items[k] is Stmt(st) and st is ExprStmt(x) and x.span.endLine = line - 1 then
-                if x.expr.directiveShape() is Some(shape) then
-                    found := this.onlyDirective(shape.first, name: shape.second.name)
-                    if found then
-                        spans.insert(0, x.span)
-                        line := x.span.line
-            if not found then break
+        while k >= 0 and items[k] is Stmt(st) and st is ExprStmt(x) and x.span.endLine = line - 1 do
+            if not this.namesDirective(x.expr) then break
+            spans.insert(0, x.span)
+            line := x.span.line
             k := k - 1
         if spans.length() = 0 then continue
         var edits: List[Edit] := []
         for i := 0 to spans.length() - 1 do
-            let next := if i + 1 < spans.length() then spans[i + 1].start else declStart
+            let next := if i + 1 < spans.length() then spans[i + 1].start else decl.start
             edits.add(Edit(span: this.cur.src.span(spans[i].end, end: next), text: " "))
             skip.add(spans[i].start)
         { A bare name above was E0047 (not a statement) to the parser. }
-        var kept: List[Diagnostic] := []
-        for g in this.c.diagnostics do
-            if not (g.code = "E0047" and g.file = this.file and g.span.start in skip) then
-                kept.add(g)
-        this.c.diagnostics := kept
+        this.c.diagnostics := (
+            for g in this.c.diagnostics
+            do if not (g.code = "E0047" and g.file = this.file and g.span.start in skip) then g
+        )
         this.c.error(
             this.file,
             "E0815",
             join(spans[0], b: spans[spans.length() - 1]),
-            message: "directives go on the line of a routine or test at a program's top level, where a line above is a call",
+            message: (
+                if items[j] is Stmt(_) then "directives go on the line of the 'let', where a line above is a call"
+                else "directives go on the line of a routine or test at a program's top level, where a line above is a call"
+            ),
             fixes: [Fix(description: "move them to the declaration's line", edits: edits)],
         )
     return skip
+
+{ Whether `e`, a statement, is a directive to look at and to look up. }
+function namesDirective(this: Resolver, e: Expr): Boolean
+    return if e.directiveShape() is Some(shape) then this.onlyDirective(shape.first, name: shape.second.name) else false
 
 { The directive `name` that unit `u` exports, or declares when it is the resolver's own. }
 function directiveIn(this: Resolver, u: ref Unit, name: String): Option[ref Symbol]
@@ -2435,7 +2438,14 @@ procedure routine(var this: Resolver, rt: Routine)
 { ------------------------------------------------------------------- statements }
 
 procedure stmts(var this: Resolver, ss: List[Stmt])
+    var misplaced: Set[Integer] := []
+    for i := 1 to ss.length() - 1 do
+        if ss[i] is VarDecl(_) and ss[i - 1] is ExprStmt(x) and this.namesDirective(x.expr) then
+            let items: List[TopItem] := for s in ss do s
+            misplaced := this.misplacedDirectives(items)
+            break
     for s in ss do
+        if misplaced.length() > 0 and s.stmtSpan().start in misplaced then continue
         this.stmt(s)
 
 procedure block(var this: Resolver, b: Block)

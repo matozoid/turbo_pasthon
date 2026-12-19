@@ -2321,8 +2321,8 @@ Where it stands:
 - Or on lines of its own directly above, with the same indentation, wherever no statement can
   stand: everywhere in a unit, and in a program in `type` and `const` sections, records,
   traits and `external` blocks.
-- At the top level of a program, a line above a routine or test is a call (§3.3). So there the
-  directives stay on the line of the declaration. A line with only directives there is
+- A line above a `let` is a call, and so is one above a routine or test at the top level of a
+  program (§3.3). So there the directives stay on the line of the declaration. A line with only directives there is
   `E0815`, with a fix that joins the lines.
 - In brackets line ends don't count (§2.2), so a parameter or an enum member can have a line
   of its own with its directives.
@@ -6859,7 +6859,7 @@ Directives, constants, enums and platform files.
 | Code | Meaning |
 |---|---|
 | `E0814` | a directive with `@` or in brackets, as other languages write it (§5.3); fix: without them |
-| `E0815` | a directive on a line above a routine or test of a program, where it would be a call (§5.3); fix: on the line of the declaration |
+| `E0815` | a directive on a line above a `let`, or above a routine or test of a program, where it would be a call (§5.3); fix: on the line of the declaration |
 | `E0816` | a directive on something that it isn't for (§5.3), such as `linkStatic` on a unit, `symbol` on a routine that isn't external (§10.1) or `frozen` on a `var` |
 | `E0817` | the argument of a directive, or the value of an enum member, isn't known when the program is compiled (§5.3, §4.3) |
 | `E0818` | `linkStatic` names a library that no unit in use declares (§10.1) |
