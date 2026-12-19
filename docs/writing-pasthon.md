@@ -379,6 +379,66 @@ that gets hard to read, write the statement.
 - `+`, `*` and `-` on two sets are union, intersection and difference. `<=` and `>=` test
   subset and superset.
 
+## Several things at once
+
+- Can the work be cut into parts that don't need each other, and does a part wait (for a disk, a
+  server, another program) or compute for long? Then each part is a *job*, which gives one answer
+  (`uses Workers`, SPEC §11.2):
+
+  ```pascal
+  type
+      Count = record
+          file: Path
+          lines: Result[Integer, String]
+
+  let counts := jobs[Count](atOnce: 4)
+  for file in files do counts.add(() => Count(file: file, lines: countLines(file)))
+  for c in counts.awaited() do writeln("{c.file}: {c.lines.getOr(0)}")
+  ```
+
+  Does it stay, as what watches a directory, or give many answers, as what searches and shows each
+  find at once? Then it is a *worker*, a procedure that sends them:
+
+  ```pascal
+  procedure search(files: List[Path], word: String, out: Sender[Path]): Err[Stopped]
+      for file in files do
+          if file.holds(word) then try out.send(file)
+
+  let found := worker[Path](out => search(files, word: "TODO", out: out))
+  for file in found.awaited() do writeln(file)
+  ```
+
+  Does each step need the one before, or is all of it done in a millisecond? Then it is a plain
+  loop. A group of jobs costs 50 microseconds and each job a few, more than most work on a list
+  in memory: `let total := (for p in prices do p * 2).sum()`.
+- How many jobs at once? Without `atOnce` it is one, beside the rest of the program, and the
+  answers come in the order of the jobs. That is enough to keep a window alive. To be done sooner,
+  raise it: 4 to 8 for jobs that wait for a disk or a server, `coreCount()` for jobs that compute.
+  Then the answers come in any order, so a job gives a record that says what its answer is about, as
+  `Count` does. Never pair them with the jobs by their place.
+- A program that also waits for something else, such as a window, never calls `awaited()`. It has
+  `counts.source()` in its `wait`, and then reads `for c in counts.ready() do`.
+- Only values go to a job or a worker and come back: no `ref`, `Weak`, `Ptr` or `Pointer`, nor a
+  record with one in it (`E0700`, `E0839`), no function in a value (`E0700`), and no `Receiver`, `Jobs`
+  or `Worker`. They share nothing, so a change that a job makes is made to its own copy. What to do
+  then? A job gives what it found, and the main code changes its own state. It gets a `Path`, not an
+  open file or `Database`, and opens it itself. For a tree of `ref`s it gets the part it needs, as a
+  list of records. For a picture it gives `Pixels` (`decodePixels` of `Gtk`).
+- Do many jobs read the same large data, which is loaded once and never changes? Then write
+  `frozen let`: all of them read the one value. Without it each job gets a copy, which is fine
+  for what is small.
+
+  ```pascal
+  frozen let words := loadWords()
+  for text in texts do checks.add(() => misspelt(text, words: words))
+  ```
+
+  It is never freed, so it isn't for what is made again and again, as in a loop (`W0816`) or
+  for each document that is opened.
+- When the last copy of a `Jobs` or a `Worker` goes, what still runs is asked to stop, and the program
+  waits until it has ended; `stop()` only asks. A `send` then gives `Err(Stopped)`. A job that
+  computes for long asks `stopping()` now and then, and returns if so.
+
 ## Building
 
 - `pst build`, `pst run` and `pst test` make a **debug build**: overflow and contract

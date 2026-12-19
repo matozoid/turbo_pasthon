@@ -1,0 +1,61 @@
+program Duplicates
+
+{ Finds the files below a directory that have the same contents: `pst run Duplicates.pst -- DIR`.
+
+  Reading many files waits for the disk, and a sum of their bytes computes, so each file is a job
+  (SPEC §11.2). Finding and sorting them are steps of one thing, and plain loops. }
+
+uses IO, Env, Files, Paths, Strings, Encoding, Hashes, Workers
+
+type
+    { What a job gives. The answers come as they are ready, in any order, so each says which file
+      it is about. }
+    Digest = record
+        file: Path
+        sum: Result[String, String]
+
+{ Adds to `this` the files in `directory` and below it; no symbolic links. }
+procedure addFiles(var this: List[Path], directory: Path): Err[String]
+    for name in try directory.listDirectory() do
+        let entry := directory.resolve(name)
+        let kind := (try entry.fileInfo()).kind
+        if kind = FileKind.Directory then
+            try this.addFiles(entry)
+        else if kind = FileKind.RegularFile then
+            this.add(entry)
+
+{ The SHA-256 sum of what is in `file`. }
+function sumOf(file: Path): Result[String, String]
+    let f := try open(file)
+    let bytes := try f.readAllBytes()
+    return Ok(sha256(bytes).toHex())
+
+{ The files that have the same contents as another, together, in the order of their paths. }
+function duplicates(this: List[Path]): List[List[Path]]
+    let all := jobs[Digest](atOnce: 4)
+    for file in this do
+        all.add(() => Digest(file: file, sum: sumOf(file)))
+    var digests := for d in all.awaited() do d
+    digests.sort(key: d => d.file.toString())
+    var filesOf: Map[String, List[Path]] := [:]
+    for d in digests do
+        case d.sum of
+            Ok(sum):
+                filesOf.putIfAbsent(sum, [])
+                filesOf[sum].add(d.file)
+            Err(e): writelnError(e)
+    return for files in filesOf.values() do if files.length() > 1 then files
+
+procedure main(directory: Path): Err[String]
+    var files: List[Path] := []
+    try files.addFiles(directory)
+    for group in files.duplicates() do
+        writeln((for file in group do file.toString()).join(separator: " = "))
+    writeln("{files.length()} files")
+
+if args().length() <> 1 then
+    writelnError("usage: Duplicates DIRECTORY")
+    halt(2)
+if main(path(args()[0])) is Err(e) then
+    writelnError(e)
+    halt(1)

@@ -747,7 +747,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 9 | Windows: done, but for a real one | 250 | middle |
 | 10 | A stop ends the waits of std and lib | 300 | middle: ports change |
 | 11 | `Gtk`, pictures as values, the other libraries: done | 200 | low |
-| 12 | The guide, SPEC, our own code, the trial | text | low |
+| 12 | The guide, SPEC, our own code: done; the trial on a fresh AI | text | low |
 
 **2.** `X86`, `Elf`, `Pe`, `Emit`, and `ThreadWord` in the IR. Case build.own-words starts threads from Pasthon, on both
 platforms. It wasn't run on a real Windows. The routines of the table above, which the compiler supplies, come with
@@ -797,7 +797,12 @@ it is `Curl`, `Prompts`, `Terminal`, `Net` and `OAuth2`.
 
 **11.** Each library has a sentence about threads in its doc comment, which begins with "Threads:".
 
-**12.** docs/language-changes.md: the guide's question, examples, the trial on a fresh AI.
+**12.** docs/language-changes.md: the guide has the question, "Several things at once", and `examples/Duplicates.pst` shows
+jobs. Of our own code `tests/Run.pst` runs its cases as jobs, where it started itself again as worker processes. The
+other tools have nothing to gain: `Reflect` handles a unit or two, `ApplyFixes` runs the compiler once for a whole
+directory, `Rename` and `UnicodeTables` run once per release or less and change one state as they go. Nor have the
+libraries: each is called from a job of the program, which knows what can go at once. The compiler waits for the
+release (step 10). Left: the trial on a fresh AI.
 
 ### What it costs
 
