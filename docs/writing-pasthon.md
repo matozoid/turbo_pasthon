@@ -114,11 +114,29 @@ that gets hard to read, write the statement.
   `procedure push[T](var this: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
   or a place in one (`E0341` for a `let`). A changed copy has another name than the change
   in place, `sorted` beside `sort` (`E0835`).
-- A routine of `this: T` or `var this: T` is also called on a `ref T`, `r.up()`, without `var`
-  and also if `r` is a `let`. So don't write one for each, and write `this: ref T` only where the
-  routine needs the reference: to keep it, to pass it on or to compare it. A resource record
-  always has `this: ref File`. This is for what is before the dot alone: in the parentheses a
-  `ref T` isn't a `T`; write `deref(r)`, or `var deref(r)`.
+- What does a routine need of its object? What is *in* it: take `this: T`, or `var this: T` to
+  change it. The reference *itself*, to keep it, pass it on, compare it or give it back: take
+  `this: ref T`. The first two are also called on a `ref T`, without `var` and also if it is a
+  `let`, so never write one for each:
+
+  ```pascal
+  procedure rename(var this: Node, name: String)      { changes what is in it }
+      this.name := name
+
+  procedure add(this: ref Node, kid: ref Node)        { keeps the reference }
+      kid.parent := Some(this)
+      this.kids.add(kid)
+
+  let root := new(Node(name: "root", parent: None, kids: []))
+  root.rename("top")
+  ```
+
+  A `ref` that isn't needed is `W0815`, with a fix. A resource record always has
+  `this: ref File`. In the parentheses a `ref T` isn't a `T`: write `deref(r)`, or
+  `var deref(r)`.
+- Is a value to be seen by more than one place when it changes, as a node of a graph or the state
+  of a window? Then it is a `ref T`. Else it is a `T`: a `ref` doesn't make a call faster, as a
+  record isn't copied for one.
 - A generic routine has to make a `T`, and has none to start from. Does each type have one
   obvious way to be made? Then ask for a maker in a trait: a function without `this`, with `This`
   in its result. `T.read(text)` calls the one of the type, and the caller gives only the type:

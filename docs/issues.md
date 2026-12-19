@@ -1156,6 +1156,19 @@ uses only fields of `this`, and nothing it does can reach the same value another
 `this: T` or `var this: T` gives the same result. With a fix. Where it isn't sure it says
 nothing. Not for resource records, as long as the first isn't settled.
 
+2026-12-19: the second is done: warning `W0815`, with a fix that writes `this: T` or
+`var this: T` (SPEC §6.6). "Sure" is worked out over the program that is checked: how `this` is
+used, what the routine and all it calls can reach through arguments, fields, functions and C
+that calls back, and at each call whether it stays allowed and works on the same value. The fix
+takes the routines along that are called for the same `this`; ApplyFixes does fixes that share an
+edit at once. Found: std 2, lib 34, all changed; compiler 669 of its 1194, applied to a copy that
+then builds the same compiler byte for byte, as fast (#334). In copies of the ports, moved to
+v0.15 and with their first parameters named `this`, of the routines of a `ref`:
+telegram_downloader 16 of 72, lindeboom 10 of 10, deflower 10 of 11, widgetlink 0 of 1, batchpad
+has none, did 21 of 63 (counted with the errors that moving it leaves to do by hand). Most of the
+others are for resource records, or a trait asks for them. Still to do: the first question, and
+rule 4 of docs/language-changes.md for the warning and the guide's question.
+
 ### #330 JSON and XML reading by makers
 
 library · decided with the user, 2026-12-19, from #329
@@ -1219,6 +1232,17 @@ fits.
 Decided with the user, 2026-12-19, on the second: yes. A routine that a trait asks for, maker or
 not, is looked for in the unit of the type, in the unit that declares the trait, and in sight.
 Two that fit equally well are an error where the bound is checked, as now.
+
+### #334 After the next release: the compiler's routines without a needless `ref`
+
+compiler · filed 2026-12-19, from #328
+
+`W0815` finds 669 routines in compiler/ whose `this: ref T` could be `this: T` or `var this: T`.
+v0.14 doesn't find a routine of `this: T` for a `ref T` (#327), so they wait until the seed is
+v0.15. Then apply the fixes, `ApplyFixes compiler` (with a compiler that shows only `W0815`, if
+the fixes of other warnings have to wait), take `W0815` out of the case check.repo, and look
+whether the bootstrap and the speed of the compiler stay the same, as they did in a copy
+(2026-12-19). The units of std that the compiler is built with have none.
 
 ## Closed
 

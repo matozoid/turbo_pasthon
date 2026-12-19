@@ -137,5 +137,8 @@ error in the next.
   it, or a change of it. Two that play the same part (`a, b: T`) are equals.
 - A record of which the routines change it through `var` gets `var this`.
 - In a trait `this` is there already.
+- A first parameter `n: ref Node` becomes `this: ref Node`. Where the routine uses only what is in
+  the node, `W0815` then says so, and step 4 writes `this: Node`, or `var this: Node` if it changes
+  it; `n.f()` stays as it is.
 - A routine can't have the name of a field that holds a function, for the same record and in
   one unit (`E0836`): rename the one that isn't exported, or else the routine.

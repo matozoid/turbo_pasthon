@@ -217,7 +217,8 @@ compiler doesn't check:
 - **`this: T`, `var this: T` or `this: ref T`.** A routine that reads its object takes
   `this: T`, and one that changes it `var this: T`. Both are also called on a `ref T` (§6.6), so
   a routine takes `this: ref T` only where it needs the reference: to keep it, to pass it on or
-  to compare it. For a resource record there is nothing else (§11.1).
+  to compare it (`W0815`). It isn't faster for that. For a resource record there is nothing else
+  (§11.1).
 - **Making a value.** A routine that makes one in another way says what it starts from, as
   `toX` and `ofX` do. Not `newT`: `new` puts a value behind a `ref` (§4.9).
 - **Conversions.** `toX` also takes a text apart: `s.toBytes()`, `s.toLines()`.
@@ -2657,6 +2658,24 @@ Through a `ref`:
   to it go: `h.c.up()`, where `up` empties `h.c`.
 - It is for one `ref`, as with fields (§4.9). A `Weak` is asked for its `ref` first, and a routine
   for a resource record takes a `ref` to it (§11.1).
+
+A `ref` that isn't needed (`W0815`): a routine of `this: ref T` gets the warning where `this: T`,
+or `var this: T` if it changes it, gives the same program, as far as it is checked together:
+
+- It uses `this` only for its fields, or before the dot of a routine that takes a `T`, or that
+  can itself do without the `ref`. The fix changes those of the same file with it; one in
+  another file has to change first. A lambda that captures `this`, and `deref(this)`, need the
+  `ref`.
+- While it works, nothing can reach the same value by another way: not through an argument, a
+  field, a function that it is given, or C that calls back. If it only reads, it is enough that
+  nothing *changes* the value so.
+- No trait asks for a routine of its name, it isn't used as a value, no other routine of its
+  name could be meant, and each call has the dot and stays allowed (`E0523`, `E0524`, `E0525`).
+- It isn't given for a `ref` of any type, a resource record or a C record.
+
+Where the compiler can't tell, there is no warning. A program that isn't checked with the unit may
+use the routine in a way that only goes with the `ref`, as a function value: that is an error
+there after the fix.
 
 The wrong form:
 
@@ -6795,6 +6814,7 @@ run` or `pst test`.
 | `W0812` | a `wrapper`, the former way to write a distinct type (§4.4); fix: `distinct T`, and `.value` for its field in the same file |
 | `W0813` | a record with a destroy hook that isn't declared as one (§11.1); fix: `resource record` |
 | `W0814` | an `iter()` that isn't needed, in a loop or before a routine that takes any `Iterable`: `xs.iter().any(f)` for `xs.any(f)` (§4.14); fix: leave it out |
+| `W0815` | a `this: ref T` of a routine that needs only what it refers to (§6.6); fix: `this: T`, or `var this: T` if it changes it |
 
 ---
 

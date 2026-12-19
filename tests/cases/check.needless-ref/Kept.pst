@@ -1,0 +1,145 @@
+program Kept
+
+uses IO, Strings
+
+{ Routines that need their `ref`, or where the compiler can't be sure (SPEC §6.6): no
+  warning. }
+
+type
+    Node = record
+        n: Integer
+        parent: Option[ref Node]
+        kids: List[ref Node]
+    Button = record
+        label: String
+        onClick: procedure()
+        presses: Integer
+    File = resource record
+        size: Integer
+    Counted = trait
+        procedure count(this)
+    Tally = record
+        n: Integer
+    Parser = record
+        at: Integer
+        seen: List[Integer]
+
+procedure destroy(var this: File)
+    this.size := 0
+
+{ Keeps the reference. }
+procedure add(this: ref Node, kid: ref Node)
+    this.kids.add(kid)
+    kid.parent := Some(this)
+
+{ Compares it. }
+function isParentOf(this: ref Node, kid: ref Node): Boolean
+    return if kid.parent is Some(p) then p = this else false
+
+{ Gives it. }
+function root(this: ref Node): ref Node
+    return if this.parent is Some(p) then p.root() else this
+
+{ A lambda captures it. }
+function older(this: ref Node): List[ref Node]
+    return for k in this.kids do if this.n > 0 and [1].any(x => x < this.n) then k
+
+{ Copies all of it. }
+function copied(this: ref Node): Node
+    return deref(this)
+
+{ Reads, while it changes what may be the same node. }
+function swapped(this: ref Node, other: ref Node): Integer
+    other.n := 100
+    return this.n
+
+{ Changes, and then reads what may be the same node. }
+procedure raise(this: ref Node)
+    this.n := this.n + 10
+    if this.parent is Some(p) then writeln("parent {p.n}")
+
+{ Through another routine. }
+procedure reset(var this: Node)
+    this.n := 0
+
+function cleared(this: ref Node, other: ref Node): Integer
+    other.reset()
+    return this.n
+
+{ Calls a function that may have captured a reference. }
+function press(this: ref Button): Integer
+    this.onClick()
+    return this.presses
+
+procedure each(this: ref Tally, f: procedure())
+    f()
+    this.n := this.n + 1
+
+{ A resource record is only behind a `ref`. }
+function bytes(this: ref File): Integer
+    return this.size
+
+{ A trait asks for it, for the `ref`. }
+procedure count(this: ref Tally)
+    this.n := this.n + 1
+
+procedure both[C: Counted](this: C)
+    this.count()
+    this.count()
+
+{ Used as a value. }
+function amount(this: ref Tally): Integer
+    return this.n
+
+{ Beside one for the value. }
+function kind(this: Tally): String
+    return "a value {this.n}"
+
+function kind(this: ref Tally): String
+    return "a ref {this.n}"
+
+{ Any type. }
+function whole[T](this: ref T): T
+    return deref(this)
+
+{ An argument changes what it works on: it would get the value from before. }
+function seenBy(this: ref Parser, at: Integer): Integer
+    return this.seen.length() * 100 + at
+
+function next(this: ref Parser): Integer
+    this.seen.add(this.at)
+    this.at := this.at + 1
+    return this.at
+
+{ Read in an argument before one that changes it (E0525). }
+function pair(a, b: Integer): String
+    return "{a} {b}"
+
+{ Called with a place in it (E0523). }
+procedure move(this: ref Parser, var at: Integer)
+    at := at + 1
+    this.seen.add(at)
+
+let a := new(Node(n: 1, parent: None, kids: []))
+let b := new(Node(n: 2, parent: None, kids: []))
+a.add(b)
+writeln("{a.isParentOf(b)} {b.root().n} {a.older().length()} {b.copied().n}")
+writeln(a.swapped(a))
+a.parent := Some(a)
+a.raise()
+writeln(a.cleared(a))
+a.parent := None
+a.kids := []
+let t := new(Tally(n: 0))
+let button := new(Button(label: "x", onClick: () => t.count(), presses: 2))
+writeln(button.press())
+t.each(() => t.count())
+t.both()
+let f: function(ref Tally): Integer := amount
+writeln("{f(t)} {t.kind()} {deref(t).kind()} {t.whole().n}")
+writeln(new(File(size: 5)).bytes())
+let p := new(Parser(at: 1, seen: []))
+writeln(p.seenBy(p.next()))
+writeln(pair(p.at, b: p.next()))
+p.move(var p.at)
+writeln("{p.at} {p.seen}")
