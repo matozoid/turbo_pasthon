@@ -1438,7 +1438,14 @@ ends, and `awaited()` after it. (`stop()` makes it leave at its next wait.) If t
 a worker that waits for a message which only the owner could send, the program panics with a text that
 says so, as neither would ever go on.
 
-Still to be decided by the user, one point at a time: a worker that takes no messages; the names.
+Decided with the user, 2026-12-19: `worker` has two forms, told apart by what the procedure takes: one for messages
+in and out, `worker(serve)`, and one for a worker that only sends, `worker(out => scan(directory, out))`.
+The types come from the procedure (tried with stand-ins: v0.15 finds them). The second has no `send`
+for its owner. A worker that only takes messages uses the first, with `Done` as what it sends. What takes
+and sends nothing, as a feeder of another worker, is a job that ends: a task, whose `Result` also
+brings its error.
+
+Still to be decided by the user: the names.
 The research is under #353.
 
 ### #354 Many tasks on each real thread
