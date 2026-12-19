@@ -1215,18 +1215,6 @@ SPEC §2.5 has it. They take a text and differ only in what they give, so with #
 
 Proposal: yes, together with #330, which names its makers in the same way.
 
-### #351 A `toString` for an enum is called by name, but not by `"{c}"`
-
-language · question for the user · filed 2026-12-19, from the trial of #332
-
-A program can declare `function toString(this: Color): String` for its own enum. `c.toString()` then
-calls it, but `"{c}"`, `writeln(c)` and `"{[c]}"` write the member's name, as an enum is `Printable`
-by itself (§4.10). So one value has two texts, and nothing says so; the trial's session found
-it by a test that failed. The guide says that `"{x}"` uses the `toString` of any type that has one.
-
-To decide: `"{c}"` uses the enum's own `toString` if its unit has one, as for `=` with an `equals`
-of a record; or declaring one is an error that points to a field (`label`).
-
 ### #352 A type with an error in it makes right calls ambiguous
 
 compiler · messages · filed 2026-12-19, from the trial of #332
@@ -1406,7 +1394,29 @@ point to. `x => sqrt(x)` does it. `Lower` could make that lambda itself where su
 From #347 step 2 until step 4 a debug build stopped there with an assertion of the compiler instead of E0990.
 Case build.supplied-values.
 
+### #364 `c.toString()` is an error for an enum without a `toString`
+
+language · filed 2026-12-19, found with #351
+
+`"{c}"` writes the name of the member, and `x.toString()` gives it in a routine with `[T: Printable]`, but
+`Color.Red.toString()` is `E0511`: `System` has one for each primitive type and none for enums. SPEC §2.8
+says that `x.toString()` is the text that interpolation uses. To do: let `System` have one for any enum,
+which gives way to the enum's own.
+
 ## Closed
+
+### #351 A `toString` for an enum is called by name, but not by `"{c}"`
+
+language · decided with the user, 2026-12-19 · filed 2026-12-19, from the trial of #332
+
+A program can declare `function toString(this: Color): String` for its own enum. `c.toString()` then
+calls it, but `"{c}"`, `writeln(c)` and `"{[c]}"` write the member's name, as an enum is `Printable`
+by itself (§4.10). So one value has two texts, and nothing says so; the trial's session found
+it by a test that failed. The guide says that `"{x}"` uses the `toString` of any type that has one.
+
+Decided: `"{c}"`, `writeln(c)` and the text of a collection use the enum's own `toString` if the unit of the
+enum has one, as for a record. An enum without one still writes the name of its member.
+Done as decided: `Env.enumText` finds the `toString` in the unit of the enum, exported or not. `x.toString()` in a generic routine, which was `E0990` for an enum, gives the same text. Not changed: `c.toString()` by name on an enum without a `toString` of its own is still `E0511` (#364). Case build.enum-text; the random programs write one.
 
 ### #363 A map in a record was read as it was before a change of one of its entries
 

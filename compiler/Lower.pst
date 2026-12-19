@@ -3136,11 +3136,12 @@ function textOf(this: ref Lowering, e: Expr): Integer
     let t := l.typeOfExpr(e)
     if t = stringT() then
         return if e.unparen() is StringLit(x) then this.data(l.literal(x.value)) else this.value(e)
-    if l.kind(t) = "enum" then
+    let own := l.env.enumText(t)
+    if l.kind(t) = "enum" and own is None then
         let v := this.value(e)
         return this.callRuntime("rt_enum_name", [v, this.data(l.memberNames(t))], Ty.Owned)
     if l.textRoutine(t) is Some(name) then return this.callRuntime(name, [this.value(e)], Ty.Owned)
-    let found := l.printer(e, t)
+    let found := if own is Some(f) then Some(Callee(sym: f, targs: [], sites: [:])) else l.printer(e, t)
     if found is None then
         this.missing(e.exprSpan(), "converting {t.show()} to a string")
         return this.f.constant(0, Ty.Owned)
@@ -3951,6 +3952,10 @@ function call(this: ref Lowering, c: Call): Integer
         return this.f.constant(0)
     if sym.isRoutineNode() then
         return this.callTo(c, m, l.instance(sym, m.sig.tparams, m.s), None)
+    { An enum is `Printable` by itself: no routine gives its text, unless it has one of its own. }
+    if sym.name = "toString" and sym.unitName = "System" then
+        let x := m.slots[0].slotExpr()
+        if l.kind(l.typeOfExpr(x)) = "enum" then return this.owned(this.textOf(x), stringT())
     let callee := l.boundMember(c, m)
     if callee.sym.node is Signature(_) then return this.f.constant(0)  { not found, and said so }
     if callee.sym.node is ExternDecl(xd) then  { what the compiler supplies, or a C function }

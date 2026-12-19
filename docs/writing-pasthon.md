@@ -19,8 +19,9 @@ reference; `pst query explain CODE` explains an error code.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
 - A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
   `dir.resolve("a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
-  `"{p}"` or `p.toString()` to write one (`"{x}"` uses the `toString` of any type that has one). Text from outside (an argument, an environment
-  variable, a config file) becomes a `Path` where it comes in: `path(args()[0])`.
+  `"{p}"` or `p.toString()` to write one (`"{x}"` uses the `toString` of any type that has one;
+  an enum without one writes the name of its member). Text from outside (an argument, an
+  environment variable, a config file) becomes a `Path` where it comes in: `path(args()[0])`.
   `listDirectory` gives names, not paths. The optional files of `Processes::run` are
   `Option[Path]`: `output: Some(path("out"))`. A parameter or variable named `path` hides
   the function `path`: name it otherwise, or write `Paths::path(...)`.

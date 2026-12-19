@@ -1782,6 +1782,9 @@ The traits of `System`:
   a `List[List[Char]]` can be keys. What is `Ordinal` is also `Equatable` and `Hashable`.
 - The primitive types (but not those of C) and enums are `Printable`, and every other type is
   by a `toString`.
+- An enum's text is the name of its member, or what its own `toString` gives: one for that enum
+  in the unit that declares it, exported or not. So `"{c}"` is the same in each unit. In that
+  `toString`, `"{this}"` calls it again, as for any type.
 
 How values print:
 
