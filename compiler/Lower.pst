@@ -1047,7 +1047,10 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
             if l.refSym(x.name.span) is Some(sym) then
                 let t := l.subT(l.symType(sym))
                 l.valueType(t, x.name.span, what: "variable '{x.name.name}'")
-                let v := this.coerce(x.value, t)
+                var v := this.coerce(x.value, t)
+                { Where there is one thread, a count costs less than memory that is never freed. }
+                if l.threads and this.at >= 0 and l.env.c.isMarked(l.at.file, x.directives, name: "frozen") then
+                    v := this.frozen_(v, t)
                 if this.at >= 0 then
                     if sym.id in this.toPin then
                         this.pin(sym.id, v, t)
@@ -5117,16 +5120,16 @@ function builtinCall(this: ref Lowering, c: Call, m: Match, name: String): Integ
         "new":
             let v := this.coerce(x, t)
             return this.newBlock(l.boxDesc(t, c.span), [v, f.constant(0)])
-        "handOver":
+        "handOver", "handOverRun":
             { The value, and how many bytes the message has of the blocks that are kept for use again. }
             let desc := l.descriptor("message/{t.key()}", [t, integerT()], name: "message")
             let message := this.newBlock(desc, [this.coerce(x, t), f.constant(0)])
             return this.callRuntime("rt_hand_over", [this.inSlot(message)], Ty.Int)
-        "takeOver", "letGo":
+        "takeOver", "takeRun", "letGo":
             let message := this.callRuntime("rt_take_over", [this.value(x)], Ty.Owned)
             let goal := l.typeOfExpr(c)
             var v := 0
-            if name = "takeOver" then
+            if name <> "letGo" then
                 let at := memoryAt(Memory.Block, disp: Fields)
                 v := this.owned(this.put(Op.Load, l.borrowedTy(goal), x: message, n: at), goal)
             this.drop(message, MayRunHook)

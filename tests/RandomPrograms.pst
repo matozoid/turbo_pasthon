@@ -39,7 +39,7 @@ program RandomPrograms
   something to compare.
 
   If the seed ends in 1 or 5, the program makes messages of values and takes them again, some in
-  another thread, and freezes some.
+  another thread, and freezes some, also with `frozen let`.
 
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
@@ -240,8 +240,7 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
         else: return this.integer(ty, d)
 
-{ Whether a `ty` can go to another thread: there is no `ref` in it, and no function, as that may
-  have captured one. }
+{ Whether a `ty` is `Sendable`: there is no `ref` in it, and no function. }
 function isSendable(ty: String): Boolean
     return not (ty.find(part: "ref ") is Some(_) or ty.startsWith("Weak") or ty in Functions)
 
@@ -1269,8 +1268,10 @@ procedure statement(var this: Maker, depth: Integer)
     let kind := this.roll(if depth > BlockMax then 8 else 16)
     if kind < 3 then
         let l := Local(name: this.newName("v"), ty: this.anyType(), isVar: this.roll(3) > 0)
+        let freezes := this.sends and not l.isVar and this.inLoop = 0 and isSendable(l.ty) and this.roll(2) = 0
+        let word := if l.isVar then "var" else if freezes then "frozen let" else "let"
         if this.blocks and this.roll(6) = 0 then
-            this.caseValue(depth, "{if l.isVar then "var" else "let"} {l.name}: {l.ty} :=", l.ty)
+            this.caseValue(depth, "{word} {l.name}: {l.ty} :=", l.ty)
             this.locals.add(l)
             return
         let value := (
@@ -1279,7 +1280,7 @@ procedure statement(var this: Maker, depth: Integer)
             then this.pick(["None", "Some({this.expr(l.ty.slice("Option[".byteLength(), l.ty.byteLength() - 1), 2)})"])
             else this.expr(l.ty, ExprMax)
         )
-        this.line(depth, "{if l.isVar then "var" else "let"} {l.name}: {l.ty} := {value}")
+        this.line(depth, "{word} {l.name}: {l.ty} := {value}")
         this.locals.add(l)
         if l.isVar then
             this.line(depth, "{l.name} := {this.expr(l.ty, 1)}")
@@ -2147,8 +2148,7 @@ const
         unsafe function there[T: Sendable](x: T): T
             let place := cast[Ptr[Pointer]](calloc(1, size: 8))
             deref(place) := handOver(x)
-            let run: procedure() := () => passOn[T](cast[Pointer](place))
-            joinThread(startThread(handOver(run), 0))
+            joinThread(startThread(handOverRun(() => passOn[T](cast[Pointer](place))), 0))
             let back := takeOver[T](deref(place))
             free(cast[Pointer](place))
             return back

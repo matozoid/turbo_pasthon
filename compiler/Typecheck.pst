@@ -43,6 +43,8 @@ type
         export default: Option[Expr]
         { A `const` parameter of an external routine (SPEC §10.1). }
         export isConst: Boolean := false
+        { One marked `sendable`: its function goes to another worker (SPEC §11.2). }
+        export isSendable: Boolean := false
 
     export Sig = record
         export sym: Option[ref Symbol]
@@ -464,7 +466,7 @@ type
         { The lambdas whose bodies are being checked, innermost last. }
         open: List[Lambda]
         { The ids of the lambdas that capture variables. }
-        capturing: Set[Integer]
+        capturing: Map[Integer, List[ref Symbol]]
         { The ids of the branches' values that a `try` before the conditional unwraps. }
         tried: Set[Integer]
         { The ids of the conditionals whose expected type is only a hint: that of a value
@@ -901,7 +903,7 @@ function newTC(this: ref Env, u: ref Unit): ref TC
         lambdas: 0,
         meantVar: [],
         open: [],
-        capturing: [],
+        capturing: [:],
         tried: [],
         changed: [:],
         inDefer: false,
@@ -1898,6 +1900,7 @@ export function sig(this: ref Env, sym: ref Symbol): Sig
             ))
             continue
         let t := this.optTypeOf(p.declType, file, inTrait)
+        let isSendable := p.directives.length() > 0 and this.c.isMarked(file, p.directives, name: "sendable")
         for ident in p.names do
             var psym: Option[ref Symbol] := None
             if isRoutine then
@@ -1912,6 +1915,7 @@ export function sig(this: ref Env, sym: ref Symbol): Sig
                 sym: psym,
                 default: p.default,
                 isConst: p.isConst,
+                isSendable: isSendable,
             ))
     var result := voidT()
     if g.result is Some(_) then
@@ -2299,6 +2303,100 @@ procedure sigDirectives(this: ref TC, sig: Signature)
     this.checkDirectives(sig.directives, target: "routine")
     for p in sig.params do
         this.checkDirectives(p.directives, target: "parameter")
+        if p.directives.length() > 0 then
+            this.sendableParam(p)
+
+{ Whether one of the directives `list`, written in `file`, is System's `name`. }
+export function isMarked(this: Checker, file: String, list: List[Directive], name: String): Boolean
+    return list.any(d => this.directiveIs(file, d, name: name))
+
+{ The parameter `p`, if it is marked `sendable`: it takes a function, whose default is written
+  there, as its arguments are (SPEC §11.2). }
+procedure sendableParam(this: ref TC, p: Param)
+    if not this.c.isMarked(this.file, p.directives, name: "sendable") then return
+    let t := this.env.optTypeOf(p.declType, this.file, thisOk: true)
+    if not t.hasError() and (p.isVar or not t.isFuncT()) then
+        this.fail(p.span, "E0816", "'sendable' goes on a parameter that takes a function, without 'var'")
+    else if p.default is Some(e) then
+        this.sendableFunction(e)
+
+{ Whether `s` is a parameter marked `sendable`. }
+function isSendable(this: TC, s: ref Symbol): Boolean
+    return if s.node is Param(p) then this.c.isMarked(s.file, p.directives, name: "sendable") else false
+
+{ Checks `e`, a function that goes to another worker (SPEC §11.2): it is written here, as a
+  lambda that keeps only what is `Sendable`, or a routine's name. }
+procedure sendableFunction(this: ref TC, e: Expr)
+    let at := e.unparen()
+    if at is Lambda(l) then
+        for s in this.capturing.getOr(l.id, default: []) do
+            let t := this.env.symTypes.getOr(s.id, default: errorT())
+            if this.isSendable(s) or this.builtinTrait(t, "Sendable") then continue
+            this.fail(
+                l.span,
+                "E0839",
+                "this lambda keeps '{s.name}', which can't go to another worker: {this.unsendable(t, subject: noType())}",
+            )
+        return
+    let name := if at is Index(ix) then ix.target else at  { `scan[Photo]` }
+    let span := if name is FieldAccess(f) then f.name.span else name.exprSpan()
+    if this.refAt(span) is Some(r) and r.targets.length() > 0 then
+        if r.targets.all(s => s.kind.isRoutine() or this.isSendable(s)) then return
+    if this.types.getOr(e.exprId(), default: noType()).hasError() then return
+    this.fail(
+        e.exprSpan(),
+        "E0840",
+        "write the lambda or the name of the routine here: what the function in '{this.text(e.exprSpan())}' keeps can't be seen",
+    )
+
+{ Why `t` isn't `Sendable`, naming the field of a record that is the reason, also deep in `t`;
+  `subject` is the type that the message is about already. }
+function unsendable(this: ref TC, t: Type, subject: Type): String
+    var seen: Set[String] := []
+    if this.unsendableField(t, subject, var seen) is Some(found) then return found
+    if t is ParamT(_) then return "'{t.show()}' has no bound 'Sendable'"
+    if t.isFuncT() then return "it is a function, and what that keeps can't be seen"
+    if t <> subject then return "it is {t.withArticle()}"
+    let part := this.unsendablePart(t)
+    return if part = t then "it is shared, not a value of its own" else "it holds {part.withArticle()}"
+
+{ What isn't `Sendable` in `t`, through the arguments of types such as `List`. }
+function unsendablePart(this: ref TC, t: Type): Type
+    if t.isBuiltin("Weak") or t.isBuiltin("Ptr") then return t
+    for p in t.argsOf() do
+        if not this.builtinTrait(p, "Sendable") then return this.unsendablePart(p)
+    return t
+
+{ The field in a record of `t` that isn't `Sendable`. Those of System's types, such as
+  `Option`, aren't what one knows them by. }
+function unsendableField(this: ref TC, t, subject: Type, var seen: Set[String]): Option[String]
+    if t.key() in seen then return None
+    seen.add(t.key())
+    let kind := this.env.kindOf(t)
+    if kind = "record" then
+        let owner := t.namedSym().value()
+        let d := this.env.decl(owner)
+        let s := d.params.zipSubst(t.argsOf())
+        for f in d.fields do
+            let ft := f.ty.subst(s)
+            if this.builtinTrait(ft, "Sendable") then continue
+            if this.unsendableField(ft, subject, var seen) is Some(deeper) then return Some(deeper)
+            if owner.unitName = "System" then return None
+            let who := if t = subject then "it" else t.show()
+            let why := if ft.isFuncT() then "a function, and what that keeps can't be seen" else ft.withArticle()
+            return Some("{who} has the field '{f.name}', {why}")
+        return None
+    if t.isBuiltin("Weak") or t.isBuiltin("Ptr") then return None
+    for p in (if kind = "union" then this.env.variants(t) else if t is BuiltinT(b) then b.args else []) do
+        if p is ConstT(_) then continue
+        if this.unsendableField(p, subject, var seen) is Some(deeper) then return Some(deeper)
+    return None
+
+function withArticle(this: Type): String
+    let shown := this.show()
+    for c in shown do
+        return "{if c in ['A', 'E', 'I', 'O'] then "an" else "a"} {shown}"
+    return shown
 
 procedure typeDirectives(this: ref TC, ts: TypeSection)
     for td in ts.decls do
@@ -2864,7 +2962,7 @@ export function fieldValues(this: ref Env, sym: ref Symbol, field: ref Symbol): 
 
 { The kinds `directive[...]` may name (SPEC §5.3). }
 function directiveTargets(): List[String]
-    return ["unit", "type", "field", "member", "constant", "routine", "parameter", "test"]
+    return ["unit", "type", "field", "member", "constant", "routine", "parameter", "let", "test"]
 
 { Whether a directive's parameter may have type `t`: a number, `Boolean`, `Char`,
   `String`, an enum, or a list of these. }
@@ -2982,11 +3080,21 @@ procedure checkDirectives(this: ref TC, list: List[Directive], target: String)
                 "E0816",
                 "'{s.name}' goes on a program: how a program is linked is the program's choice, not a unit's",
             )
-        if allowed.length() > 0 and not (target in allowed) then
+        { `directive[let] frozen`, when the release that builds the compiler knows that kind. }
+        if this.c.isSystemDirective(s, name: "frozen") then
+            allowed := ["let"]
+        if target = "var" then
             this.fail(
                 a.name.span,
                 "E0816",
-                "'{s.name}' can't go on a {target}; it goes on {allowed.join(separator: ", ")}",
+                "'{s.name}' can't go on a 'var': of the variables only a 'let' has directives",
+            )
+        else if allowed.length() > 0 and not (target in allowed) then
+            let shown := if target = "let" then "'let'" else target
+            this.fail(
+                a.name.span,
+                "E0816",
+                "'{s.name}' can't go on a {shown}; it goes on {allowed.join(separator: ", ")}",
             )
         var given := for _ in names do false
         var next := 0
@@ -3859,6 +3967,26 @@ function isBool(this: Expr, v: Boolean): Boolean
         else:
             return false
 
+{ Checks the directives on the variable `v`, of type `t`: a `frozen let` holds what is
+  `Sendable`, and keeps its memory for good, in a loop again and again (SPEC §11.2). }
+procedure variableDirectives(this: ref TC, v: VarDecl, t: Type)
+    this.checkDirectives(v.directives, target: if v.mutable then "var" else "let")
+    if v.mutable or t.hasError() then return
+    let found := for d in v.directives do if this.c.directiveIs(this.file, d, name: "frozen") then d.name.span
+    if found.length() = 0 then return
+    if not this.builtinTrait(t, "Sendable") then
+        this.fail(
+            found[0],
+            "E0700",
+            "a 'frozen let' can't hold {t.show()}, which can't go to another worker: {this.unsendable(t, subject: t)}",
+        )
+    else if this.loops.length() > 0 then
+        this.warn(
+            found[0],
+            "W0816",
+            "a 'frozen let' is never freed, so in this loop '{v.name.name}' takes new memory each time; load it once, before the loop",
+        )
+
 function stmt(this: ref TC, s: Stmt): Boolean
     case s of
         VarDecl(v):
@@ -3870,6 +3998,8 @@ function stmt(this: ref TC, s: Stmt): Boolean
                 None:
                     t := this.value(v.value, noType())
             this.setType(this.symAt(v.name.span), t)
+            if v.directives.length() > 0 then
+                this.variableDirectives(v, t)
         Assign(a):
             if a.target is Index(_) then
                 this.setting := Some(a.value)
@@ -5852,7 +5982,10 @@ procedure noteCapture(this: ref TC, s: ref Symbol)
     if s.span is Some(sp) then
         for l in this.open do
             if sp.start < l.span.start or sp.end > l.span.end then
-                this.capturing.add(l.id)
+                var kept := this.capturing.getOr(l.id, default: [])
+                if not (s in kept) then
+                    kept.add(s)
+                    this.capturing[l.id] := kept
 
 function symValue(this: ref TC, syms: List[ref Symbol], span: Span, expected: Type): Type
     let s := syms[0]
@@ -5900,6 +6033,16 @@ procedure narrowTo(this: TC, span: Span, sym: Option[ref Symbol])
         else
             this.env.index.add(this.file, span, [s])
 
+{ E0840 if `g`, used as a value, has a `sendable` parameter: who calls the value doesn't see
+  that. }
+procedure sendableInValue(this: TC, g: Sig, span: Span)
+    if g.params.any(p => p.isSendable) then
+        this.fail(
+            span,
+            "E0840",
+            "'{g.name}' takes a 'sendable' function, so it can only be called: as a value, nothing would see what that function keeps",
+        )
+
 { `this` with its type parameters replaced by `targs`. }
 function instantiate(this: Sig, targs: List[Type]): Sig
     let sb := this.tparams.zipSubst(targs)
@@ -5933,6 +6076,7 @@ function routineValue(
         let fit := for g in sigs do if g.tparams.length() = 0 and g.functype() = expected then g
         if fit.length() = 1 then
             this.narrowTo(span, fit[0].sym)
+            this.sendableInValue(fit[0], span)
             return expected
     if sigs.length() = 1 then
         let g := sigs[0]
@@ -5944,6 +6088,7 @@ function routineValue(
             )
             return errorT()
         this.narrowTo(span, g.sym)
+        this.sendableInValue(g, span)
         return g.functype()
     if sigs.length() = 0 then
         this.fail(span, "E0314", "'{syms[0].name}' can't be used as a value here")
@@ -7840,6 +7985,25 @@ function minInt(a, b: Integer): Integer
 function hasError(this: Sig): Boolean
     return this.result.hasError() or this.params.any(p => p.ty.hasError())
 
+{ Whether `b` would take each call that `a` takes: by the types of their parameters, the bounds of
+  their type parameters, and which arguments can be left out. }
+function covers(this: ref TC, a, b: Sig): Boolean
+    if a.params.length() > b.params.length() then return false
+    var s: Subst := [:]
+    let vars := setOf(b.tparams)
+    for i, q in b.params.indexed() do
+        if i >= a.params.length() then
+            if not q.hasDefault then return false
+            continue
+        let p := a.params[i]
+        if p.isVar <> q.isVar or p.varargs <> q.varargs or p.hasDefault and not q.hasDefault then return false
+        if not unify(q.ty, p.ty, var s, vars) then return false
+    let why := this.why
+    var met: Set[Integer] := []
+    let fits := this.boundsMet(b.tparams, var s, var met, 0)
+    this.why := why
+    return fits
+
 { A match's rank: one for what is before the dot itself before one for what it refers to,
   then exact before injected before odd literal types, and then the least general. }
 function rank(this: Match): Integer
@@ -7934,6 +8098,10 @@ function call(this: ref TC, req: CallReq): Type
     if top.length() > 1 then
         top := for m in top do if not m.sig.hasError() then m
         if top.length() = 0 then return errorT()
+    if top.length() > 1 then  { the one whose calls all the others would take too (SPEC §6.7) }
+        let special := for m in top do if top.all(o => this.covers(m.sig, b: o.sig)) then m
+        if special.length() = 1 then
+            top := special
     if top.length() > 1 then
         let options := for m in top do m.sig.describeSig()
         this.fail(
@@ -8303,8 +8471,10 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             let asked := b.subst(pre).subst(s)
             if asked is TraitT(st) then
                 if not this.satisfies(have, st, var s, vars, 0) then
-                    var msg := "{s[tp.id].show()} doesn't satisfy {asked.show()}, required by '{g.name}'"
-                    if this.why <> "" then
+                    var msg := "{have.show()} doesn't satisfy {asked.show()}, required by '{g.name}'"
+                    if st.sym.kind = Kind.BuiltinTrait and st.sym.name = "Sendable" then
+                        msg := "{have.show()} can't go to another worker: {this.unsendable(have, subject: have)}"
+                    else if this.why <> "" then
                         msg := "{msg}: {this.why}"
                     return failure(r.span, "E0700", msg, true)
     var errors := false
@@ -8707,6 +8877,8 @@ procedure finish(this: ref TC, e: Call, name: String, m: Match, refSpan: Option[
                     "E0808",
                     "C calls this lambda without its captured variables; pass a lambda that captures none, or a named function",
                 )
+        if p.isSendable then
+            this.sendableFunction(a.expr)
         if a.name is Some(nm) then
             if p.sym is Some(ps) then
                 this.env.index.add(this.file, nm.span, [ps])
@@ -9626,6 +9798,15 @@ export function provider(
         for i := first to need.length() - 1 do
             fits := fits and fs.params[i].isVar = msig.params[i].isVar and fs.params[i].varargs = msig.params[i].varargs
         if not fits then continue
+        { Who calls it through the trait has to see that what it takes is `sendable`. }
+        let hidden := (
+            for i := first to need.length() - 1
+            do if fs.params[i].isSendable
+            and not msig.params[i].isSendable then i
+        )
+        if hidden.length() > 0 then
+            lacking := "'{fs.params[hidden[0]].name}' of '{m.name}' at {f.location()} is 'sendable', and that of the trait isn't"
+            continue
         this.fromBounds(fs.tparams, var sf, fv, depth + 1)
         var met: Set[Integer] := []
         let bounded := this.boundsMet(fs.tparams, var sf, var met, depth + 1)
@@ -9806,7 +9987,7 @@ function builtinTraitOf(this: ref TC, t: Type, name: String): Boolean
         return this.allTrait(parts, name)
     if name = "Sendable" then
         case t of
-            RefT(_):
+            RefT(_), FuncT(_):
                 return false
             BuiltinT(b):
                 if b.name = "Weak" or b.name = "Ptr" then return false

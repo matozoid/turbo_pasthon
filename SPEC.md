@@ -1879,8 +1879,9 @@ updateAll(var xs, (var n) => inc(var n))
   (§4.7).
 - `try` in the body leaves the lambda (§9.2).
 - The variables that it has copies of can't be changed in it (`E0341`).
-- A lambda that uses no variables costs no more than a routine with a name. One is `Sendable`
-  (§11.2) if all that it keeps is.
+- A lambda that uses no variables costs no more than a routine with a name.
+- No function is `Sendable`, as its type doesn't say what it keeps. One goes to another worker only
+  as the argument for a `sendable` parameter (§11.2).
 - A generic routine is a value only with its type arguments: `apply(max[Integer])`.
 
 ### 4.12 Generic types
@@ -2249,6 +2250,8 @@ export function order(id: Integer): Option[Order]
 | `symbol(name: String)` | external routine | its name in C (§10.1) |
 | `linkStatic(libraries: List[String])` | program | links these C libraries into the executable (§10.1) |
 | `runPath(paths: List[String])` | program | says where the executable looks first for its C libraries (§10.1) |
+| `sendable` | parameter | its function goes to another worker, so the arguments for it are checked (§11.2) |
+| `frozen` | `let` | many workers read its value without copying it; it is never freed (§11.2) |
 | `generated` | program, unit | says that a program wrote the file, so that the formatter leaves it alone (§15.3) |
 
 **Directives of your own** are declared with `directive`, what they may be put on in brackets,
@@ -2287,12 +2290,14 @@ Declaring one:
 - It is `directive[kinds] name(params)`, with the name in lowerCamel (§2.5). Without
   parameters it has no parentheses. It is exported as other declarations are.
 - The kinds are `unit`, `type`, `field`, `member` (of an enum), `constant`, `routine` (also a
-  trait's or an external one), `parameter` and `test`. Without brackets it can go on anything.
+  trait's or an external one), `parameter`, `let` and `test`. Without brackets it can go on
+  anything. `frozen` is declared without them until a release knows the kind `let`; the compiler
+  takes it on a `let` only.
 - A parameter is a value (no `var`, `this` or `...`) of a number type, `Boolean`, `Char`,
   `String`, an enum, or a `List` of these. It can have a default.
 - A parameter or a kind that a directive can't have is `E0828`. Its name can't be a keyword.
 - No unit can declare a directive with the name of one of `System`'s (`E0113`). The compiler
-  knows those six by their declarations in `System`, and has no others.
+  knows those eight by their declarations in `System`, and has no others.
 
 Using one:
 
@@ -2308,11 +2313,11 @@ Using one:
 Where it stands:
 
 - On a unit or program (before `unit` or `program`), a type, a field, an enum member, a
-  constant, a routine, a routine of a trait, a parameter, an external declaration and a test.
-  A variant of a union has its directives at its record. Local variables and statements have
-  none.
+  constant, a routine, a routine of a trait, a parameter, an external declaration, a `let` and a
+  test. A variant of a union has its directives at its record. A `var` and statements have none.
 - First on the line of the declaration, before `export` and `unsafe`:
-  `(Small, deprecated Medium, Large)` for a member.
+  `(Small, deprecated Medium, Large)` for a member. A `let` has them only there:
+  `frozen let presets := loadPresets()`.
 - Or on lines of its own directly above, with the same indentation, wherever no statement can
   stand: everywhere in a unit, and in a program in `type` and `const` sections, records,
   traits and `external` blocks.
@@ -2341,8 +2346,8 @@ What the tools do with them:
   each argument its parameter, type and text. `pst query directive NAME [PATH] [-r]` lists the
   declarations that have one, and so does `pst_symbols` of the MCP server with `directive`.
 - In an editor, hover shows the declaration and the doc comment of a directive, completion
-  offers directives outside the bodies of routines, and go to definition, references and
-  rename know them.
+  offers directives outside the bodies of routines, and in them those for a `let`, and go to
+  definition, references and rename know them.
 - The formatter keeps them on the line of the declaration while that fits. In a routine it
   first breaks the parameter list, one parameter per line. Only if the line up to the `(` is
   still too long, it puts the directives above it, one per line, except at the top level of a
@@ -2789,11 +2794,25 @@ Within each of them, the least general one goes first:
 
 So a type can have a routine of its own beside the general one of `System`.
 
+If two are still equal, the one goes first whose calls the other would all take too:
+
+```pascal
+function kind[A, B](a: A, other: B): String
+    return "any two"
+function kind[A](a: A, other: List[A]): String
+    return "a list of the same"
+
+writeln(kind(1, other: [2]))          { a list of the same }
+writeln(kind(1, other: ["a"]))        { any two }
+```
+
 After the dot of a `ref`, all of this is done for the `ref` itself first, and only if no routine
 fits for what it refers to (§6.6).
 
 **Details**
 
+- For the last rule the types of all parameters count, what the bounds of the type parameters ask
+  for (`[T: Ordered]` goes before `[T]`), and which arguments can be left out.
 - Two that fit equally well are `E0510`. If none fits it is `E0511`.
 - What is expected of the result doesn't choose. Functions that only differ in what they give are
   called with the type before the dot, `Item.read(text)` (§4.10).
@@ -4223,27 +4242,62 @@ Destroy hooks:
 
 ### 11.2 Concurrency (not built yet)
 
-A program has one thread. The design for more is fixed, so that nothing in the language rules
-it out: threads share nothing, and send each other values.
+A program has one thread. The unit for more, `Workers`, isn't there yet
+([its design](docs/workers-design.md)). What it will be built on is: workers share nothing, and
+send each other values. The compiler checks what may go from one to another.
 
-| In the unit `Threads` | Does |
-|---|---|
-| `spawn(worker, arg): Task[T]` | starts a thread |
-| `t.join(): T` | waits for its result |
-| `Channel[T]` | carries values between threads |
-| `ch.send(value)`, `ch.receive(): Option[T]` | put one in, take one out |
+A type is `Sendable` (§4.10) if its values can: with no `ref`, `Weak`, `Ptr` or `Pointer` in them,
+which both would share, and no function.
+
+A function goes to another worker as the argument for a parameter that is `sendable`. There the
+compiler sees what it keeps:
+
+```pascal
+procedure start(sendable run: procedure())
+    run()
+
+let page := "the first"
+start(() => writeln(page))            { fine: a String is a value }
+
+let seen := new(0)
+start(() => writeln(deref(seen)))     { E0839: this lambda keeps 'seen', a ref Integer }
+```
+
+What a program loads once and many workers read can be a `frozen let`:
+
+```pascal
+frozen let presets := loadPresets()
+```
+
+It goes to each worker without a copy. It is never freed, so it isn't for what is made again and
+again.
 
 **Details**
 
 - Each thread has its own heap, so the counts of references stay non-atomic and fast. As there
   are no global variables (§3.3), nothing can be shared by accident.
-- Only `Sendable` values go to another thread: those with no `ref`, `Weak`, `Ptr` or `Pointer`
-  in them.
 - Sending hands the value over, which is done when the program runs and not tracked by the
   compiler. A buffer with one reference is handed over in O(1), a shared one is copied whole,
   so the receiver always has a value of its own.
-- `spawn` takes a top-level function by name, or a lambda that captures only `Sendable`
-  values.
+- `Stopped` of `System` is the error of what ended because its worker was asked to stop.
+- What isn't `Sendable` is `E0700` where a bound asks for it, with the field that is the reason.
+
+`sendable`:
+
+- The argument is a lambda that keeps only what is `Sendable` (`E0839`), or the name of a routine.
+  Both are written in the call. A variable that holds a function is `E0840`, but for a parameter
+  that is `sendable` itself. The default of such a parameter follows the same rules.
+- It goes only on a parameter with a function type and without `var` (`E0816`).
+- A routine with such a parameter can't be a value (`E0840`), and fits a routine of a trait only
+  if that has the directive there too: else a call could go around the check.
+
+`frozen`:
+
+- It means the same without the directive: the type stays what it is, and a `var` that gets the
+  value changes a copy.
+- The value is `Sendable` (`E0700`).
+- In a loop it is `W0816`, as each turn takes new memory.
+- A program that can't start threads counts and frees the value as any other.
 
 ---
 
@@ -4404,7 +4458,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `Terminal` | colours, the cursor and keys |
 | `Reflect` | code that is generated from types |
 | `C`, `LibC` | calling C |
-| `Threads` | nothing yet; reserved for §11.2 |
+| `Workers` | nothing yet; reserved for §11.2 |
 
 `PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths` and `WorkerRuntime` are parts of other
 units, which programs don't use themselves.
@@ -6484,7 +6538,7 @@ topDecl      = typeSection | constSection | directiveDecl | externBlock
 directive    = [IDENT "::"] IDENT [args] ;                (* in front of what it is on, §5.3 *)
 directiveDecl = ["export"] "directive" ["[" kind { "," kind } "]"] IDENT
                ["(" [params] ")"] NEWLINE ;
-kind         = IDENT | "unit" | "type" | "test" ;
+kind         = IDENT | "unit" | "type" | "let" | "test" ;
 
 constSection = "const" NEWLINE INDENT constDecl { constDecl } DEDENT ;
 constDecl    = { directive [NEWLINE] } ["export"] IDENT
@@ -6555,7 +6609,7 @@ simpleStmt   = call NEWLINE
              | DISCARD ":=" rhs
              | "return" (rhs | NEWLINE)
              | "break" NEWLINE | "continue" NEWLINE ;
-varDecl      = ("var" | "let") IDENT [":" typeExpr] ":=" rhs ;
+varDecl      = ("var" | { directive } "let") IDENT [":" typeExpr] ":=" rhs ;
 body         = simpleStmt | block ;                         (* after then, else and do, §7.2 *)
 oneOrBlock   = stmt | block ;
 
@@ -6776,7 +6830,7 @@ CODE` gives the same line.
 | `E0606` | a range as a `case` label whose low end is above its high end (§7.6) |
 | `E0607` | a `case` label that names its value, in an arm with other labels (§7.6) |
 | `E0608` | `=` or `<>` with a variant without fields, `o = None` (§9.1); fix: `o is None` |
-| `E0700` | a type argument lacks what the bound asks for (§4.10, §8) |
+| `E0700` | a type argument lacks what the bound asks for (§4.10, §8), or a `frozen let` holds what isn't `Sendable` (§11.2) |
 | `E0701` | a `BitSet` of a type that has more than 256 values, or isn't `Ordinal` (§4.5) |
 | `E0710` | a generic routine does something with a `T` that its bounds don't promise (§8) |
 | `E0720` | instances of a generic in each other, more than 64 deep (§8.1) |
@@ -6791,6 +6845,8 @@ CODE` gives the same line.
 | `E0807` | a lambda with more or fewer parameters than the function that is expected (§4.11) |
 | `E0837` | a parameter of a lambda with `var` where the function that is expected has none, or the other way round (§4.11); fix: as that function has it |
 | `E0808` | a lambda that uses variables around it, given to C (§10.3) |
+| `E0839` | a lambda for a `sendable` parameter that keeps what can't go to another worker (§11.2) |
+| `E0840` | a function for a `sendable` parameter that isn't written in the call, as a lambda or a routine's name, or a routine with such a parameter as a value (§11.2) |
 | `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while`, or an `and` in it (§9.1) |
 | `E0810` | an `if` expression without `else` whose value is already an `Option` (§9.3) |
 | `E0811` | a `wrapper` without exactly one field (§4.4) |
@@ -6804,7 +6860,7 @@ Directives, constants, enums and platform files.
 |---|---|
 | `E0814` | a directive with `@` or in brackets, as other languages write it (§5.3); fix: without them |
 | `E0815` | a directive on a line above a routine or test of a program, where it would be a call (§5.3); fix: on the line of the declaration |
-| `E0816` | a directive on something that it isn't for (§5.3), such as `linkStatic` on a unit or `symbol` on a routine that isn't external (§10.1) |
+| `E0816` | a directive on something that it isn't for (§5.3), such as `linkStatic` on a unit, `symbol` on a routine that isn't external (§10.1) or `frozen` on a `var` |
 | `E0817` | the argument of a directive, or the value of an enum member, isn't known when the program is compiled (§5.3, §4.3) |
 | `E0818` | `linkStatic` names a library that no unit in use declares (§10.1) |
 | `E0819` | a constant that holds a `ref`, `Weak`, `Ptr` or `Pointer`, through which every routine could change it (§5.1) |
@@ -6884,6 +6940,7 @@ run` or `pst test`.
 | `W0813` | a record with a destroy hook that isn't declared as one (§11.1); fix: `resource record` |
 | `W0814` | an `iter()` that isn't needed, in a loop or before a routine that takes any `Iterable`: `xs.iter().any(f)` for `xs.any(f)` (§4.14); fix: leave it out |
 | `W0815` | a `this: ref T` of a routine that needs only what it refers to (§6.6); fix: `this: T`, or `var this: T` if it changes it |
+| `W0816` | a `frozen let` in a loop, which takes new memory each time (§11.2); fix: load it before the loop |
 
 ---
 

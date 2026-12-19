@@ -104,9 +104,9 @@ its count is 1, so a frozen value is copied before a change, as any shared one. 
 - It gives the value back out of memory, so no pass takes it for a fresh one that may be changed in place.
 - A program with `WorkerRuntime` looks at the sign, whether it starts a thread or not.
 
-What is left for `frozen` (step 6):
+`frozen let` (built, step 6) is a call of it:
 
-- A program that can't start a thread doesn't look at the sign, so there the compiler must leave the call out.
+- A program that can't start a thread doesn't look at the sign, so there the compiler leaves the call out.
 - In a release build valgrind finds no value itself, as blocks come out of chunks. In a debug build the frozen blocks are
   linked to one word of the program, so that it sees them in use.
 
@@ -209,8 +209,8 @@ job captures is copied for each job, as the main code still has it. The guide sa
 
 ### What the compiler checks
 
-`Sendable` is there (SPEC §4.10), with one fault: a function type counts as `Sendable` now, though the lambda
-may have captured a `ref`. It becomes: **a function value isn't `Sendable`**. Then a message can't hold a
+Built, in step 6. `Sendable` was there (SPEC §4.10), with one fault: a function type counted as `Sendable`, though
+the lambda may have captured a `ref`. Now **a function value isn't `Sendable`**. Then a message can't hold a
 function, and `jobs` and `worker` need another way to take one. That is a directive for a parameter, in `System`:
 
 ```pascal
@@ -225,12 +225,16 @@ seen, but for a parameter that is `sendable` itself. The messages, with numbers 
 
 | code | text |
 |---|---|
-| `E0839` | this job keeps 'cache', which can't go to another worker: it is a ref Cache |
-| `E0839` | this job keeps 'page', which can't go to another worker: Page has the field 'cache', a ref Cache |
+| `E0839` | this lambda keeps 'cache', which can't go to another worker: it is a ref Cache |
+| `E0839` | this lambda keeps 'page', which can't go to another worker: Page has the field 'cache', a ref Cache |
 | `E0840` | write the lambda or the name of the routine here: what the function in 'f' keeps can't be seen |
+| `E0840` | 'start' takes a 'sendable' function, so it can only be called: as a value, nothing would see what that function keeps |
 | `E0700` | Tile can't go to another worker: it has the field 'box', a ref Box |
+| `E0700` | a 'frozen let' can't hold Tile, which can't go to another worker: it has the field 'box', a ref Box |
+| `W0816` | a 'frozen let' is never freed, so in this loop 'presets' takes new memory each time; load it once, before the loop |
 
-`E0700` is there, but only says "Tile isn't Sendable" now. It should name the field.
+A routine also doesn't fit a trait's where its parameter is `sendable` and the trait's isn't, as a call through the
+trait would go around the check.
 
 ## The line
 
@@ -321,8 +325,8 @@ reason, so it is one of the steps.
 ## The unit `Workers`
 
 The declarations, without the private fields and the bodies. They pass `pst check` in a stand-in unit, with one rule added
-to the compiler (the overloads, below). `System` gets `Stopped`, beside `Done`, as `Sources` and `Net` need it
-too, and `sendable`. The seed, v0.15, accepts both.
+to the compiler (the overloads, below). `System` has `Stopped`, beside `Done`, as `Sources` and `Net` need it
+too, and `sendable`.
 
 ```pascal
 unit Workers
@@ -506,7 +510,7 @@ a `Receiver`.
 | `takeOver[T](message: Pointer): T` | makes it this thread's (built) |
 | `letGo(message: Pointer)` | lets a message go that nobody will read, whatever its type (built) |
 | `freeze[T](value: T): T` | `value`, not counted from now on: what `frozen` is built on (built) |
-| `startThread(run: Pointer, place: Integer): Pointer` | starts a thread that calls the `procedure()` handed over in `run` (built) |
+| `startThread(run: Pointer, place: Integer): Pointer` | starts a thread that calls the `procedure()` in `run`, which `handOverRun` made (built) |
 | `joinThread(thread: Pointer)` | waits for its end (built) |
 | `ownWords(): Pointer` | the words of this thread that `Workers` uses: its semaphore, its stop |
 | `sharedWords(): Pointer` | the words of the program that it uses: the lines to use again, how many threads are awake |
@@ -523,11 +527,9 @@ but only by being `unsafe`.
 
 `worker` has four forms: with and without messages in, and with `Err[Stopped]` or `Err[E]`.
 
-- `worker(serve)` with a procedure that gives `Err[Stopped]` fits both of the last, and is `E0510` today. A rule is
-  needed: **of two overloads that fit, the one goes first whose calls the other would all take too.** Tried, some
-  12 lines in `Typecheck.call`: all examples below pass, the compiler, std, `json` and `gtk3` check without an
-  error, and the five cases about overloads give what they gave. It also decides `awaited` and the others for the two types of worker. It is close to "the least general
-  goes first" of SPEC §6.7, which counts parameters of types and doesn't compare.
+- `worker(serve)` with a procedure that gives `Err[Stopped]` fits both of the last, and was `E0510`. Since step 6:
+  **of two overloads that fit, the one goes first whose calls the other would all take too** (SPEC §6.7). It decides
+  only between two that were ambiguous before, and also decides `awaited` and the others for the two types of worker.
 - A lambda as `worker(out => scan(directory, out))` gives `E0511`, as nothing says what `out` is. The type has to be
   written: `worker[String](out => ...)`, as `jobs[Tile]()` has it too. That works today.
 
@@ -713,7 +715,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 3 | Blocks in data aren't counted in programs with workers, nor in debug builds: done | 80 | low |
 | 4 | Handing over, and freezing: done | 400 | high: the heart of it |
 | 5 | Starting and ending threads, the pool, overflow, leaks, constants once: done | 400 | high |
-| 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped` | 250 | low |
+| 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped`, `frozen`: done | 250 | low |
 | 7 | `Workers` on Linux | 700 | high |
 | 8 | Panics with their place, and waiting for each other | 200 | middle |
 | 9 | Windows | 250 | middle |
@@ -742,7 +744,11 @@ that the block is this thread's: `P0016`, a fault of ours. memcheck (with its le
 in it. Wine can't show the stack overflow in a thread, as it can't in the main one: the job on a real Windows
 does (tests/windows), with the other programs of the case.
 
-**6.** Only checks. A case for each message. `pst index` reports `sendable`.
+**6.** `Typecheck`, `Parser`, `System`. Cases check.sendable, check.special-overloads and build.frozen. As a function isn't
+`Sendable`, `WorkerRuntime` has `handOverRun` and `takeRun` for the one that a thread runs; what it keeps is up to the
+`sendable` parameter of the routine that calls them. `frozen` is declared without kinds, as v0.16, which builds the
+compiler, doesn't know `let` there. After the next release it becomes `directive[let] frozen`, and the line in
+`checkDirectives` that knows better goes.
 
 **7.** The line, `worker`, then `jobs` on it. Cases have to give the same output each time, so they say what order is
 promised and sort the rest. A test that runs long, with random sends, stops and ends, not in the suite.

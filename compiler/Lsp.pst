@@ -803,6 +803,8 @@ export function directivesOf(this: Analysis, sym: ref Symbol): List[Directive]
             return d.directives
         Param(p):
             return p.directives
+        VarDecl(v):
+            return v.directives
         SourceFile(f):
             return f.directives
         else:
@@ -1088,8 +1090,7 @@ procedure names(var this: Completions, a: Analysis, path: String, offset: Intege
             for sym in syms do
                 if sym.exported then
                     this.offer(a, sym: sym, rank: "2")
-    if inside is None then
-        this.directiveNames(a, path: path)
+    this.directiveNames(a, path: path, inside: inside is Some(_))
     for word in concat(for k, _ in keywords() do if k <> "wrapper" then k, ["distinct", "resource"]) do
         if word.startsWith(prefix: this.prefix) and not (word in this.seen) then
             this.seen.add(word)
@@ -1190,16 +1191,21 @@ function labelSubject(this: List[Token], start: Integer): Option[Token]
     if last < 0 or this[last].kind <> TokenKind.Ident then return None
     return Some(this[last])
 
+{ Whether the directive `sym` can go on a `let`: without kinds it can go on anything. }
+function forLet(this: Symbol): Boolean
+    return if this.node is DirectiveDecl(d) then d.targets.length() = 0 or d.targets.any(t => t.name = "let") else false
+
 { The directives the document can put on its declarations (SPEC §5.3): its own, and those
-  its units export, System's among them. }
-procedure directiveNames(var this: Completions, a: Analysis, path: String)
+  its units export, System's among them; `inside` a routine only those for a `let`. }
+procedure directiveNames(var this: Completions, a: Analysis, path: String, inside: Boolean)
     for u in a.checked.resolved.units do
         if u.path = path then
             for _, sym in u.directives do
-                this.offer(a, sym: sym, rank: "2")
+                if not inside or sym.forLet() then
+                    this.offer(a, sym: sym, rank: "2")
     for u in a.usedUnits(path) do
         for _, sym in u.directives do
-            if sym.exported then
+            if sym.exported and (not inside or sym.forLet()) then
                 this.offer(a, sym: sym, rank: "2")
 
 function completion(this: Server, path: String, params: JsonValue): String
