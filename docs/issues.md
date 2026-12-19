@@ -1318,6 +1318,21 @@ To do first: a plan in docs/, with the steps, what each changes in the runtime a
 program in C or Pasthon for what isn't sure (a heap per thread on Windows, waking GTK's loop). The
 research is under #353.
 
+Open, 2026-12-19, from widgetlink (`~/dev/widgetlink-pasthon`), found by reading, not by trying: **a connection
+that is used both ways at once**. Its display server reads commands from a `Connection` and writes events to the
+same one, whenever either comes. With workers, one would sit in `read` while another thread writes. But a
+resource record isn't `Sendable` (SPEC §11.1, §11.2), so a connection stays in the thread that made it.
+The worker that opens it then has to wait for two things, bytes and messages to send, and point 7 only gives
+a source to what an owner reads, not to a worker's `Receiver`. A server meets the same wall: what `accept`
+gives in one thread can't go to a worker of its own. Two ways out:
+
+- **A source for `Receiver`**: the worker owns the connection and has one `wait` on both. The smaller change, but it
+  keeps `wait` in programs, which #357 wants to be rid of, and doesn't help the server.
+- **A connection in two halves**, one to read and one to write, each of which can be handed to another thread,
+  after which the first can't use it. Each thread then just waits, as the design wants, and the server
+  works if a whole connection can be handed over too. It needs a rule for handing over a resource record, and for when
+  the socket closes: after both halves are gone. Widgetlink's preference.
+
 ### #354 Many tasks on each real thread
 
 runtime · low priority · decided with the user, 2026-12-19, from #353; after #355
