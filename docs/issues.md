@@ -1050,6 +1050,11 @@ build, a record of 16 numbers and 4 strings, 100 million calls, ms): reading `th
 a list 512, a `ref` 413. So a routine isn't faster for taking a `ref`; keeping or sharing large
 values is where it pays.
 
+Decided with the user, 2026-12-19, on the second: yes, where the compiler is sure: the routine
+uses only fields of `this`, and nothing it does can reach the same value another way, so that
+`this: T` or `var this: T` gives the same result. With a fix. Where it isn't sure it says
+nothing. Not for resource records, as long as the first isn't settled.
+
 ### #330 JSON and XML reading by makers
 
 library · decided with the user, 2026-12-19, from #329
