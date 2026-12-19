@@ -1344,7 +1344,7 @@ real thread, as in Java. What tasks share nothing makes simpler: no task sees an
 waits, so nothing that the compiler assumes about a routine's boxes changes. If each task stays on
 the thread where it began, the heap can be the thread's.
 
-### #356 A fix writes `OAuth2::poll(lb, ...)` for a `ref Loopback`, where `lb.poll(...)` is meant
+### #356 No fix for a plain call on a `ref` where the routine takes `var this: T`
 
 compiler · fixes · high priority · reported 2026-12-19, from did's move to v0.15
 
@@ -1352,11 +1352,10 @@ ApplyFixes of v0.15 turned `poll(lb, ...)`, with `lb: ref Loopback`, into `OAuth
 is `E0300`: expected Loopback, found ref Loopback. `lb.poll(...)` is right. `poll` takes `var this: Loopback`
 there, and a plain call doesn't go through a `ref`, only one with the dot.
 
-Looked at, 2026-12-19: in a small program with `uses Gtk, OAuth2` the plain call is `E0300`, whose text says
-`write 'lb.poll(state: "x")'`, but has no fix. So two things: that `E0300` should carry the fix it
-names; and the fix that writes a unit before the name shouldn't, where the call with the dot is
-meant. The second isn't reproduced yet: probably did's unit has another `poll` nearer, or a name that
-hides it. To ask did for the lines before the fix.
+Found, 2026-12-19: did's code was `OAuth2.poll(lb, ...)` before, so that the fix of `E0127` made `OAuth2::poll`
+of it is right. In v0.15 `poll` takes `var this: Loopback` instead of the `ref`, and the call is `E0300`,
+whose text says `write 'lb.poll(...)'` but has no fix, so it was left to do by hand. `E0300` should carry the fix
+that its text names, with and without a unit before the name.
 
 ## Closed
 
