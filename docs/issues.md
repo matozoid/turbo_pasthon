@@ -1271,6 +1271,41 @@ refer to each other in a circle, the report can say which field closes it, and n
 
 ## Closed
 
+### #345 A crash when the index of a `var` argument reads the place of the one before it
+
+code generation · bug · high priority · found 2026-12-19, by the random programs of #183
+
+`both(var m["a"], count: var counts[m["a"].n])` crashed, or used the wrong index: the first argument was moved out of `m` for the call, and then the index of the second one read it there. An index in the same variable as the first argument was already taken into account, but not one in another variable.
+Done 2026-12-19: an argument stays in its place if the place of another `var` argument reads its variable in an index. Case `build.var-through-ref`.
+
+### #344 `popCount` of a negative `Int8`, `Int16` or `Int32` in a release build
+
+code generation · bug · high priority · found 2026-12-19, while building step 5 of #183
+
+In a routine of a release build `popCount(Int8(-1))` gave 64, not 8: the bits above those of the type were counted too. It came with the IR of release builds, so no release has it. The statements outside routines still went straight from the tree, where the case that tests it has them.
+Done 2026-12-19: only the bits of the type count. Case `Sets.test_bits`, now also in a routine.
+
+### #343 A crash in a release build in a loop over a parameter whose type has an `iter` and a `next`
+
+code generation · bug · high priority · found 2026-12-19, while building step 5 of #183
+
+A routine that is called with a `Both`, which has a `next` and also an `iter` that gives another iterator, and that loops over it once, crashed in a release build: the loop took the parameter for the iterator. It came with the IR of release builds, so no release has it.
+Done 2026-12-19: the fields of a parameter are only used for a loop that calls its own `next`. Case `build.iterable`, now also in a routine.
+
+### #342 Reading an element of an array in a C record released the record once too often
+
+code generation · bug · high priority · found 2026-12-19, by the random programs of #183
+
+`r.cells[i]`, of a C record `r`, took the record apart from all others that had it first, as a change does. If `r` was a parameter, and something else had the record too, such as an argument before it in the same call, the routine let go of a record that was the caller's: `P0014` in a debug build, and a crash in a release build.
+Done 2026-12-19: reading an element copies nothing, unless computing the index could change the record: then the array is read first. Case `build.c-arrays`.
+
+### #341 A `var` argument of type `Real` goes to C as a real
+
+code generation · bug · high priority · found 2026-12-19, by the random programs of #183
+
+`function modf(x: Real, var whole: Real): Real` crashed, on Linux and on Windows, as the address for `whole` went to C in an xmm register, as a real does. So no C function could give a real back through a pointer, unless it was declared with `Ptr[Real]`.
+Done 2026-12-19: the address of a `var` argument is an integer for C, whatever it is of. Case `build.c-var-real`.
+
 ### #340 A crash when a `var` argument goes through a `ref` that another one holds
 
 code generation · bug · high priority · found 2026-12-19, by the random programs of #183

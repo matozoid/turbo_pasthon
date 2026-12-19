@@ -3925,8 +3925,9 @@ procedure boxValue(this: ref Em, e: Expr)
     this.a.addImm(Rax, value: Value)
 
 { rax := the address of the C bytes of place `e`: `deref(p)`, a field of a C record, or
-  a C record held in a variable or a box (made unique first). }
-procedure cplace(this: ref Em, e0: Expr)
+  a C record held in a variable or a box. That is made unique first, unless the place is only
+  read: it may be of another that has it too, as a parameter's is, and stays as it is. }
+procedure cplace(this: ref Em, e0: Expr, reads: Boolean := false)
     let a := this.a
     let e := e0.unparen()
     case e of
@@ -3937,7 +3938,7 @@ procedure cplace(this: ref Em, e0: Expr)
         FieldAccess(fa):
             let t := this.l.typeOfExpr(fa.target).unboxed()
             if this.l.isCRecord(t) then
-                this.cplace(fa.target)
+                this.cplace(fa.target, reads: reads)
                 if this.l.bad then return
                 let off := this.l.cOffset(t, fa.name.name, fa.span)
                 if this.l.bad then return
@@ -3946,12 +3947,22 @@ procedure cplace(this: ref Em, e0: Expr)
         Index(ix):
             let tt := this.l.typeOfExpr(ix.target)
             if tt.arrayCount() >= 0 and this.l.isCPlace(ix.target) then
-                this.expr(ix.items[0].itemExpr())
-                if this.l.bad then return
-                a.push(Rax)
-                this.cplace(ix.target)
-                if this.l.bad then return
-                a.pop(Rcx)
+                let i := ix.items[0].itemExpr()
+                if reads then  { first the array, which `i`, a `plainValue`, can't change }
+                    this.cplace(ix.target, reads: true)
+                    if this.l.bad then return
+                    a.push(Rax)
+                    this.expr(i)
+                    if this.l.bad then return
+                    a.mov(Rcx, Rax)
+                    a.pop(Rax)
+                else
+                    this.expr(i)
+                    if this.l.bad then return
+                    a.push(Rax)
+                    this.cplace(ix.target)
+                    if this.l.bad then return
+                    a.pop(Rcx)
                 a.cmpImm(Rcx, value: tt.arrayCount())
                 a.jcc("ae", label: this.l.panic("P0001", "index out of bounds", span: ix.span))  { also < 0 }
                 a.movImm(Rdx, value: this.l.cLayout(tt.arg0(), ix.span).size)
@@ -3960,14 +3971,33 @@ procedure cplace(this: ref Em, e0: Expr)
                 return
         else:
             pass
-    if this.l.typeOfExpr(e).isRef() then
-        this.boxValue(e)
+    if reads then
+        this.recordRead(e)
+        if this.l.bad then return
     else
-        this.address(e)
-    if this.l.bad then return
-    a.mov(Rdi, Rax)
-    this.unique()
+        if this.l.typeOfExpr(e).isRef() then
+            this.boxValue(e)
+        else
+            this.address(e)
+        if this.l.bad then return
+        a.mov(Rdi, Rax)
+        this.unique()
     a.addImm(Rax, value: Fields)
+
+{ rax := the block of the C record `e`, or of the one in the box that `e` refers to, borrowed:
+  what isn't a path is held in a hidden variable until the block is left. }
+procedure recordRead(this: ref Em, e: Expr)
+    let boxed := this.l.typeOfExpr(e).isRef()
+    if this.isPath(e, throughRefs: true) then
+        this.pathLoad(e)
+    else
+        this.expr(e)
+        if this.l.bad then return
+        let slot := this.alloc()
+        this.a.store(Rbp, disp: slot, src: Rax)
+        this.own(slot)
+    if boxed then
+        this.a.load(Rax, Rax, disp: Value)
 
 { Stores the owned value rcx of type `t` at address rax of `place`, and then releases what it
   replaced: a destroy hook that runs then finds the new value there. }
@@ -4449,8 +4479,8 @@ procedure eIndex(this: ref Em, x: Index, e: Expr)
     if this.env.isMap(t) then
         this.mapValue(x, t)
         return
-    if this.l.isCPlace(e) then  { an element of an `Array` in C memory }
-        this.cplace(e)
+    if this.l.isCPlace(e) and x.items[0].itemExpr().plainValue() then  { an element of an `Array` in C memory }
+        this.cplace(e, reads: true)
         if this.l.bad then return
         this.loadC(this.l.typeOfExpr(e), x.span)
         return
@@ -6681,7 +6711,7 @@ procedure cCall(this: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl
         a.push(Rax)
         if byValue then  { released after the call }
             a.stack[a.stack.length() - 1] := true
-        args.add(CArgT(ty: t, byValue: byValue))
+        args.add(CArgT(ty: if p.isVar then integerT() else t, byValue: byValue))  { the address }
     for x in m.extra do
         this.expr(x.expr)
         if this.l.bad then return
