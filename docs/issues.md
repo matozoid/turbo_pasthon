@@ -1343,31 +1343,45 @@ stop and waits until they have ended. So no task outlives the routine that start
 lost. The `spawn` of SPEC §11.2 goes. A task that runs as long as the program has its group in the
 main code.
 
-Decided with the user, 2026-12-19: what tasks give comes out of their group, which has one type for it. A
-task gives one value by returning it, or any number by sending them, each of which arrives at once:
+Decided with the user, 2026-12-19, in place of answers that a task sends through its group: a job and a thread
+that lives on are two things, and the second is the base of the first.
+
+- A **worker** is a thread that lives on, with a line of messages in and one out, each with its type. It
+  starts at once. It is for what takes messages while it runs (TDLib, a connection), and for what gives
+  many answers or tells its progress (a scan).
+- A **task** is a job with one answer: a plain function, whose value comes out of its group. A task is a worker
+  of one message, the job, and one answer; `tasks` is built on workers in Pasthon: so many workers, one line of
+  jobs of which the first that is free takes the next, and one line of answers. The compiler and the runtime
+  only know the worker.
 
 ```pascal
-let found := tasks[Photo]()
-found.start(() => load(file))                  { one: the value of the lambda }
-found.start(out => scan(directory, out))       { many: out.send(photo) }
-for photo in found.received() do show(photo)   { both kinds; gives what is there, doesn't wait }
+let loads := tasks[LoadedTile](atOnce: 8)
+for t in missing do loads.start(() => load(t))
+for done in loads.finished() do map.show(done)
+
+let telegram := worker[Command, Event](serve)
+telegram.send(Download(file))
+for e in telegram.received() do show(e)
+
+procedure serve(commands: Inbox[Command], events: Outbox[Event])
+    for c in commands do events.send(done(c))
 ```
 
-A task that can fail gives a `Result`, as any function. The group has a source for `wait`, and knows when
-all its tasks have ended, so nothing has to be closed. The guide says when to use which: one answer,
-return it; more, or progress, send them. Sending work to a task that runs already is a point
-of its own (a `Channel`).
+(The names are a sketch.) A job that can fail gives a `Result`, as any function. Both have a source for `wait`. Both
+are told to stop and waited for when they go, as decided for the group. The guide asks: one answer
+and done? A task. Does it live on, or give many? A worker.
 
 Decided with the user, 2026-12-19 (the user's idea): a group runs one task at a time, and `atOnce` raises that:
 `tasks[LoadedTile](atOnce: 8)`. Any number may be started; the others wait in line, and begin in the
 order in which they were started. So without `atOnce` the answers come in that order too, it goes the same on every
 machine, and more at once is a deliberate choice for speed. The guide says how to choose (a server: 4 to 8; computing: one
-per core, with a routine that gives the number of cores), and that tasks which run as long as the
-program each need a place: two of them need `atOnce: 2`, or a group each.
+per core, with a routine that gives the number of cores), and that what runs as long as the
+program is a worker, not a task.
 
-Still to be decided by the user, one point at a time: what happens
-when a task sends faster than the group is read; where the `Err` of a task that sends goes; how a task is told
-to stop; what a panic in one does to the others; `Channel`, for work sent to a running task; the names.
+Still to be decided by the user, one point at a time: what happens when a line is full; how a worker is told to
+stop, and what its waits give then; where the error of a worker goes; what a panic in one does to the
+others; how several workers share one line of messages, which `tasks` needs (for every program, or only
+inside); a worker that takes no messages; the names.
 The research is under #353.
 
 ### #354 Many tasks on each real thread
