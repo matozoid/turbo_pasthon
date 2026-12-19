@@ -1420,8 +1420,14 @@ does: it is a fault of the program, and what can go wrong in the world is an `Er
 that says where the worker or task was started. Whether a server wants it otherwise is for #56; looser can
 come later, stricter can't.
 
-Still to be decided by the user, one point at a time: how several workers share one line of messages, which
-`tasks` needs (for every program, or only inside); a worker that takes no messages; how a line ends; the names.
+Decided with the user, 2026-12-19: `tasks` and `worker` stand in one unit, and the line of jobs that the workers
+of a group share is made by a routine that the unit doesn't export, until a program needs it. `tasks` is
+the way to spread work; with a shared line nobody knows which worker gets a message, and their order is
+lost. A program with workers that each keep something open (a database connection) can deal the work out
+by a worker that owns the others.
+
+Still to be decided by the user, one point at a time: how the owner reads, waiting or not, and how a line ends; a
+worker that takes no messages; the names.
 The research is under #353.
 
 ### #354 Many tasks on each real thread
