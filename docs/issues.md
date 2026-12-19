@@ -677,17 +677,19 @@ of v0.15 is asked by itself.
 |---|---|
 | 0, `Layout` out of `Emit` | built 2026-12-19: every program is the same, byte for byte |
 | 1, numbers, calls, loops | built 2026-12-19: Collatz 480 ms (1320 before, C 557), Mandelbrot 129 (354, 119), `fib(38)` 269 (407, 243); more in docs/compiler-notes.md |
-| 2, strings, lists, records, `ref`, `var` | |
+| 2, strings, lists, records, `ref`, `var` | built 2026-12-19: the sieve 323 ms (450 before, C 261), `score` 51 (279, 23), SHA-256 798 (1058, 284); 43% of the routines of the compiler; more in docs/compiler-notes.md |
 | 3, unions, `case`, `try`, `for`, interpolation | |
 | 4, maps, iterators, lambdas | |
 | 5, C calls, `unsafe`, `defer`, main code | |
 | 6, what only release builds used out of `Emit` | |
 
-2026-12-19, for who builds step 2: the IR has `Copy`, `Drop`, `Unique`, `New`, `CallValue`, `CallC`
-and loads and stores of every width, and its checker follows ownership (tests in `Ir.pst`), but
-`Machine` stops at them, as no routine that `Lower` takes has them yet. `Passes::common` leaves loads
-alone. A `distinct` type of a number, a constant that isn't a literal, and `case` on a number keep a
-routine out of the IR. `PST_IR=show:NAME` says what does.
+2026-12-19, for who builds step 3: `PST_IR=uncovered` lists what keeps each routine out of the IR.
+In the compiler that is `case` on a union, `is` and the loops over lists first; then a few that are
+small work: `hash` of a key (130 routines of `Map` and `Set`) and the empty `[:]` and `[]` of a map
+and a set (86). A value is put in its union already (`Lower::coerce`), so a routine can make an
+`Option`, pass it on and store it, but not look into it. Operations on sets, `add` and `slice`
+on a String, and `for` expressions with a loop that can fail also wait. A test that counting is
+right comes first for each new construct: programs made at random, with the switch `counts`.
 
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 

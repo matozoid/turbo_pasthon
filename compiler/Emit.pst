@@ -334,8 +334,6 @@ type
         tests: Boolean
         a: ref Assembler
         lams: List[Lam]
-        { Routines' `instKey`s -> whether they keep to their parameters (`keepsApart`). }
-        apartCache: Map[String, Boolean]
         { The slot holding the subject of each `is` (by expression id) in the condition
           of the `if` branch being emitted, made before the condition (`isSlots`). }
         isSubjects: Map[Integer, Integer]
@@ -363,9 +361,6 @@ type
         siteLabels: Map[String, String]
         { The runtime calls that record their place (`callRuntime`), in code order. }
         callSites: List[CallSite]
-        { The ids of the constants kept in globals whose values are reference counted
-          (`constValue`), in the order of their first use in the code. }
-        consts: List[Integer]
 
 { ---------------------------------------------------------------------- helpers }
 
@@ -471,13 +466,13 @@ procedure fit(this: ref Em, t: Type, span: Span, cc: String := "o")
         bits := t.intBits()
         signed := t.intSigned()
     if bits = 64 then
-        if this.l.checked then
+        if this.l.strict then
             a.jcc(cc, label: this.l.panic("P0002", "integer overflow", span: span))
         return
-    if this.l.checked then
+    if this.l.strict then
         a.mov(Rdx, Rax)
     a.extend(Rax, bits: bits, signed: signed)
-    if this.l.checked then
+    if this.l.strict then
         a.cmp(Rax, Rdx)
         a.jcc("ne", label: this.l.panic("P0002", "integer overflow", span: span))
 
@@ -815,7 +810,7 @@ procedure scalar(this: ref Em, span: Span)
 { Checks, in checked builds, that `op` (`inc` or `dec`) left a value of the enum (or
   `Boolean`) `t` in rax (panic `P0003`). }
 procedure inEnds(this: ref Em, t: Type, op: String, span: Span)
-    if not this.l.checked then return
+    if not this.l.strict then return
     if this.env.ordinalRange(t) is Some(r) then
         this.a.cmpImm(Rax, value: r.hi)
         this.a.jcc("a", label: this.l.panic("P0003", "'{op}' past the ends of {t.show()}", span: span))  { also < 0 }
@@ -1004,12 +999,17 @@ export function build(
     let f := newFrame(main.path, None, exit: "")
     let a := newAssembler()
     let windows := r.checker.target = "windows"
+    let ir := switches()
     let l := new(Lay(
         env: env,
         a: a,
         at: f.at,
         index: r.checker.index,
-        checked: checked,
+        checked: checked or ir.counts,
+        strict: checked,
+        consts: [],
+        dropCache: [:],
+        apartCache: [:],
         profile: profile,
         main: main,
         diagnostics: [],
@@ -1038,12 +1038,11 @@ export function build(
     ))
     let g := new(Em(
         l: l,
-        ir: switches(),
+        ir: ir,
         env: env,
         a: a,
         tests: tests,
         lams: [],
-        apartCache: [:],
         isSubjects: [:],
         placing: [],
         thunks: [],
@@ -1058,7 +1057,6 @@ export function build(
         siteLine: -1,
         siteLabels: [:],
         callSites: [],
-        consts: [],
     ))
     return g.run()
 
@@ -1432,7 +1430,7 @@ procedure routineOf(this: ref Em, inst: Inst, node: Routine)
     let a := this.a
     let sym := inst.sym
     if this.mapRoutine(inst) then return
-    if not this.l.checked and this.ir.compiled(this.l, inst, node, this.l.labels[sym.instKey(inst.targs, inst.giving)]) then
+    if not this.l.strict and this.ir.compiled(this.l, inst, node, this.l.labels[sym.instKey(inst.targs, inst.giving)]) then
         return
     let sg := this.env.sig(sym)
     var s: Subst := [:]
@@ -1503,7 +1501,7 @@ procedure routineBody(this: ref Em, node: Routine, sg: Sig)
             span := r.typeSpan()
         this.l.valueType(this.l.subT(sg.result), span, what: "a result")
         if this.l.bad then return
-    if this.l.checked then
+    if this.l.strict then
         for e in node.pre do
             this.expr(e)
             if this.l.bad then return
@@ -1661,7 +1659,7 @@ procedure stmtHere(this: ref Em, s: Stmt)
                 this.callExpr(c)
                 return
             let t := this.l.typeOfExpr(x.target)
-            if t.isFunc() and this.isCPlace(x.target) then  { a C record's function field }
+            if t.isFunc() and this.l.isCPlace(x.target) then  { a C record's function field }
                 this.callback(x.value.unparen(), t)
                 if this.l.bad then return
                 this.save(integerT())
@@ -2535,7 +2533,7 @@ procedure moves(this: ref Em, e: Expr, want: Type, d: Into, rest: List[Expr])
                     return
                 held := held or en.slot = slot
         for r in rest do
-            held := held and this.countUses(r, this.l.refSym(n.span).value().id) = 0
+            held := held and this.l.countUses(r, this.l.refSym(n.span).value().id) = 0
         if held then
             this.a.load(Rax, Rbp, disp: slot)
             this.f.moved.add(slot)
@@ -2621,7 +2619,7 @@ function intoCall(this: ref Em, c: Call, d: Into): Boolean
                     if j <> i and m.params[j].isVar and m.slots[j] is Some(_) then
                         others.add(m.slots[j].slotExpr())
                 { A place that the callee can't reach otherwise stays where it is. }
-                if not this.movable(place, others, types, m) then return false
+                if not this.l.movable(place, others, types, m) then return false
             else if not this.hasSlot(this.l.refSym(place.calleeSpan())) then
                 return false
     for i := 0 to m.params.length() - 1 do
@@ -2742,17 +2740,17 @@ function onlyFields(this: ref Em, es: List[Expr], name: String, id: Integer): Bo
     for e in es do
         case e of
             Name(n):
-                if n.name = name and this.countUses(e, id) > 0 then return false
+                if n.name = name and this.l.countUses(e, id) > 0 then return false
             FieldAccess(x):
                 if x.target is Name(_) then continue
             Call(c):  { `p.f(x)` is `f(p, x)` }
                 if this.lambdaOf(c) is Some(lam) then
                     if not this.onlyFieldsIn(c, lam, name, id) then return false
                     continue
-                if c.callee is FieldAccess(x) and x.target is Name(_) and this.countUses(x.target, id) > 0 then
+                if c.callee is FieldAccess(x) and x.target is Name(_) and this.l.countUses(x.target, id) > 0 then
                     return false
             Lambda(x):
-                if this.countUses(x.body, id) > 0 then return false
+                if this.l.countUses(x.body, id) > 0 then return false
             else:
                 pass
         if not this.onlyFields(e.exprKids(), name, id) then return false
@@ -2763,7 +2761,7 @@ function onlyFields(this: ref Em, es: List[Expr], name: String, id: Integer): Bo
 function onlyFieldsIn(this: ref Em, c: Call, lam: KnownLambda, name: String, id: Integer): Boolean
     for i := 0 to c.args.length() - 1 do
         let e := c.args[i].value.unparen()
-        if e is Name(n) and n.name = name and this.countUses(e, id) > 0 then
+        if e is Name(n) and n.name = name and this.l.countUses(e, id) > 0 then
             let outer := this.f
             let p := lam.node.params[i]
             this.enter(this.lambdaFrame(lam))
@@ -2974,11 +2972,11 @@ function onlyCalled(this: ref Em, es: List[Expr], id: Integer, var calls: Intege
     for e in es do
         case e of
             Name(_):
-                if this.countUses(e, id) > 0 then return false
+                if this.l.countUses(e, id) > 0 then return false
             Lambda(x):
-                if this.countUses(x.body, id) > 0 then return false
+                if this.l.countUses(x.body, id) > 0 then return false
             Call(c):
-                if c.callee is Name(_) and this.countUses(c.callee, id) > 0 then
+                if c.callee is Name(_) and this.l.countUses(c.callee, id) > 0 then
                     inc(var calls)
                     let values := for arg in c.args do arg.value
                     if not this.onlyCalled(values, id, calls: var calls) then
@@ -2995,10 +2993,10 @@ function onlyCalled(this: ref Em, es: List[Expr], id: Integer, var calls: Intege
 function loopsOnce(this: ref Em, node: Routine, id: Integer): Boolean
     var n := 0
     for e in node.body.bodyExprs() do
-        n := n + this.countUses(e, id)
+        n := n + this.l.countUses(e, id)
     if n <> 1 then return false
     for s in node.body.stmts do
-        if s is ForIn(x) and this.l.itself(x.iterable) is Name(_) and this.countUses(x.iterable, id) = 1 then
+        if s is ForIn(x) and this.l.itself(x.iterable) is Name(_) and this.l.countUses(x.iterable, id) = 1 then
             return true
     return false
 
@@ -3361,11 +3359,11 @@ procedure openedInto(
         let pt := types[i]
         this.enter(f)
         var direct := -1
-        if this.madeBy(made) is Some(mm) and this.l.typeOfExpr(made) = t and this.countUses(made, id) = 1 then
+        if this.madeBy(made) is Some(mm) and this.l.typeOfExpr(made) = t and this.l.countUses(made, id) = 1 then
             let fs := this.l.fieldTypes(t)
             for k := 0 to mm.slots.length() - 1 do
                 let field := this.l.itself(mm.slots[k].slotExpr())
-                if field is Name(_) and this.countUses(field, id) = 1 and fs[k] = pt then
+                if field is Name(_) and this.l.countUses(field, id) = 1 and fs[k] = pt then
                     direct := k
         this.enter(outer)
         if direct >= 0 then
@@ -3803,7 +3801,7 @@ procedure address(this: ref Em, e: Expr, insert: Boolean := false)
     if e is Paren(p) then
         this.address(p.inner, insert: insert)
         return
-    if this.isCPlace(e) then
+    if this.l.isCPlace(e) then
         this.cplace(e)
         return
     case e of
@@ -4154,26 +4152,6 @@ procedure entryValue(this: ref Em, entry: MapEntry, t: Type)
         this.retain()
     a.label(fin)
 
-{ The variable a place is in: `this` without its fields, indexes (and derefs, if
-  `throughDeref`) and parentheses. }
-function placeRoot(this: Expr, throughDeref: Boolean): Expr
-    var r := this.unparen()
-    var going := true
-    while going do
-        case r of
-            FieldAccess(x):
-                r := x.target.unparen()
-            Index(x):
-                r := x.target.unparen()
-            Deref(x):
-                if throughDeref then
-                    r := x.target.unparen()
-                else
-                    going := false
-            else:
-                going := false
-    return r
-
 { rax := the address of the value in the box that ref `e` refers to. The box isn't made
   unique, as refs share it (SPEC §4.9). When `e` is rooted in a variable, or held for the
   call (`holdPlace`), that keeps the box alive, so its reference is dropped at once;
@@ -4199,22 +4177,6 @@ procedure boxValue(this: ref Em, e: Expr)
         this.own(slot)
     this.a.addImm(Rax, value: Value)
 
-{ Whether the place `e` is in C memory: `deref(p)`, or a field of a C record. }
-function isCPlace(this: ref Em, e: Expr): Boolean
-    case e.unparen() of
-        Deref(d):
-            return this.l.typeOfExpr(d.target).isPtr()
-        FieldAccess(fa):
-            return this.l.isCRecord(this.l.typeOfExpr(fa.target).unboxed())
-        Index(ix):  { an element of an `Array` in C memory }
-            return (
-                this.l.typeOfExpr(ix.target).arrayCount() >= 0
-                and this.isCPlace(ix.target)
-                and this.l.opCall(e.unparen()) is None
-            )
-        else:
-            return false
-
 { rax := the address of the C bytes of place `e`: `deref(p)`, a field of a C record, or
   a C record held in a variable or a box (made unique first). }
 procedure cplace(this: ref Em, e0: Expr)
@@ -4236,7 +4198,7 @@ procedure cplace(this: ref Em, e0: Expr)
                 return
         Index(ix):
             let tt := this.l.typeOfExpr(ix.target)
-            if tt.arrayCount() >= 0 and this.isCPlace(ix.target) then
+            if tt.arrayCount() >= 0 and this.l.isCPlace(ix.target) then
                 this.expr(ix.items[0].itemExpr())
                 if this.l.bad then return
                 a.push(Rax)
@@ -4263,7 +4225,7 @@ procedure cplace(this: ref Em, e0: Expr)
 { Stores the owned value rcx of type `t` at address rax of `place`, and then releases what it
   replaced: a destroy hook that runs then finds the new value there. }
 procedure storeAt(this: ref Em, place: Expr, t: Type)
-    if this.isCPlace(place) then
+    if this.l.isCPlace(place) then
         this.storeC(t, place.exprSpan())
         return
     if this.l.managed(t) then
@@ -4277,7 +4239,7 @@ procedure storeAt(this: ref Em, place: Expr, t: Type)
 
 { rax := the value of type `t` at address rax of `place` (owned). }
 procedure loadAt(this: ref Em, place: Expr, t: Type)
-    if this.isCPlace(place) then
+    if this.l.isCPlace(place) then
         this.loadC(t, place.exprSpan())
         return
     if place.unparen() is Index(_) then  { an element of a list, or a map's value }
@@ -4740,7 +4702,7 @@ procedure eIndex(this: ref Em, x: Index, e: Expr)
     if this.env.isMap(t) then
         this.mapValue(x, t)
         return
-    if this.isCPlace(e) then  { an element of an `Array` in C memory }
+    if this.l.isCPlace(e) then  { an element of an `Array` in C memory }
         this.cplace(e)
         if this.l.bad then return
         this.loadC(this.l.typeOfExpr(e), x.span)
@@ -4863,8 +4825,8 @@ procedure constValue(this: ref Em, sym: ref Symbol, cd: ConstDecl, t: Type)
     a.loadGlobal(Rax, name: value)
     a.label(done)
     if counted then
-        if not (sym.id in this.consts) then
-            this.consts.add(sym.id)
+        if not (sym.id in this.l.consts) then
+            this.l.consts.add(sym.id)
         this.retain()
 
 procedure loadSym(this: ref Em, sym: ref Symbol, e: Expr)
@@ -5213,7 +5175,7 @@ procedure returnFailure(this: ref Em, v: Type, span: Span)
     this.leaveRoutine()
 
 procedure overflow(this: ref Em, span: Span)
-    if this.l.checked then
+    if this.l.strict then
         this.a.jcc("o", label: this.l.panic("P0002", "integer overflow", span: span))
 
 procedure eBinary(this: ref Em, x: Binary, e: Expr)
@@ -5481,7 +5443,7 @@ procedure realBinary(this: ref Em, op: String, span: Span, single: Boolean)
 procedure truncate(this: ref Em, span: Span)
     let a := this.a
     a.cvttsd2si(Rax, x: Xmm0)
-    if not this.l.checked then return
+    if not this.l.strict then return
     let ok := a.newLabel("fits")
     let bad := this.l.panic("P0002", "integer overflow", span: span)
     a.movImm(Rcx, value: 1)
@@ -6088,7 +6050,7 @@ function appended(this: ref Em, target, value: Expr): Option[List[InterpPart]]
     let id := sym.value().id
     if value.unparen() is InterpString(x) and x.parts.length() >= 2 then
         if x.parts[0] is Expr(first) and first.unparen() is Name(fn) then
-            if this.l.refSym(fn.span) is Some(fs) and fs.id = id and this.countUses(value, id) = 1 then
+            if this.l.refSym(fn.span) is Some(fs) and fs.id = id and this.l.countUses(value, id) = 1 then
                 let rest := for i := 1 to x.parts.length() - 1 do x.parts[i]
                 return Some(rest)
     return None
@@ -6366,7 +6328,7 @@ procedure varPlace(
         if this.l.bad then return
         this.address(place)
         if this.l.bad then return
-        let alone := this.movable(place, others, types, m)
+        let alone := this.l.movable(place, others, types, m)
         if alone and place is Deref(_) then return  { the box has the value for itself }
         if alone then
             a.mov(Rcx, Rax)  { moved out, so the callee's copy isn't shared }
@@ -6472,7 +6434,7 @@ function staysPut(this: ref Em, e: Expr, m: Match): Boolean
         if m.slots[i] is Some(sl) then
             if not this.isCalm(sl.expr) then return false
     let types := for p in m.params do this.l.subT(p.ty.subst(m.s))
-    return not this.l.reached(types, this.l.boxesOf(e)) or this.staysApart(m)
+    return not this.l.reached(types, this.l.boxesOf(e)) or this.l.staysApart(m)
 
 { Whether computing `e` runs no routine: a literal, a variable, a place (`isPath`), or
   arithmetic on those, of values that aren't counted. }
@@ -6854,129 +6816,6 @@ function placeArgs(this: ref Em, pushed: List[Integer], m: Match, inRax: Integer
             a.load(argReg(pushed[k]), Rsp, disp: 8 * (n - 1 - k + extra))
     return n + extra
 
-function countUses(this: ref Em, e: Expr, id: Integer): Integer
-    var n := 0
-    case e of
-        Name(x):
-            if this.l.refSym(x.span) is Some(s) then
-                if s.id = id then
-                    n := 1
-        Lambda(x):
-            n := this.countUses(x.body, id)
-        else:
-            pass
-    for k in e.exprKids() do
-        n := n + this.countUses(k, id)
-    return n
-
-{ Whether the routine that `m` calls, if that is known, `keepsApart`. }
-function staysApart(this: ref Em, m: Match): Boolean
-    if m.sig.kind = "routine" and m.sig.sym is Some(sym) and sym.isRoutineNode() then
-        return this.keepsApart(this.l.instance(sym, m.sig.tparams, m.s))
-    return false
-
-{ Whether `callee` only works on its parameters and variables themselves: it reads and changes
-  nothing that a `ref` refers to, and neither does what it calls, or a destroy hook of what it
-  lets go. Then it makes no difference to it whether it gets a place in a box or a copy. }
-function keepsApart(this: ref Em, callee: Callee): Boolean
-    let k := callee.sym.instKey(callee.targs, Giving.Whole)
-    if this.apartCache.get(k) is Some(known) then return known
-    this.apartCache[k] := false  { for one that calls itself }
-    if callee.sym.node is Routine(node) then
-        let outer := this.f
-        this.enter(this.viewOf(callee))
-        var apart := this.blockApart(node.body)
-        for e in concat(node.pre, node.body.bodyExprs()) do
-            apart := apart and this.exprApart(e)
-        this.enter(outer)
-        this.apartCache[k] := apart and not this.l.bad
-    return this.apartCache[k]
-
-{ Whether the statements of `b` are of the kinds that `keepsApart` knows. Their expressions
-  are looked at apart from them. }
-function blockApart(this: ref Em, b: Block): Boolean
-    for s in b.stmts do
-        let apart := case s of
-            VarDecl(_), Discard(_), ExprStmt(_), Break(_), Continue(_), Pass(_), Return(_), Assert(_): true
-            Assign(x): not this.l.hasHook(this.l.typeOfExpr(x.target))
-            If(x): not x.branches.any(br => not this.blockApart(br.body)) and (if x.elseBody is Some(eb) then this.blockApart(eb) else true)
-            While(x): this.blockApart(x.body)
-            Repeat(x): this.blockApart(x.body)
-            ForRange(x): this.blockApart(x.body)
-            ForIn(x): this.l.typeOfExpr(x.iterable).isList() and this.blockApart(x.body)
-            else: false
-        if not apart then return false
-    return true
-
-{ Whether computing `e`, or changing the place that it is, is what `keepsApart` allows. }
-function exprApart(this: ref Em, e: Expr): Boolean
-    case e of
-        IntLit(_), RealLit(_), CharLit(_), BoolLit(_), StringLit(_), Name(_):
-            return true
-        Paren(_), IfExpr(_), IsExpr(_), ListLit(_):
-            pass
-        Unary(_):
-            if this.l.opCall(e) is Some(_) then return false
-        Binary(x):
-            { `=` of records may call an `equals`. }
-            let t := this.l.typeOfExpr(x.left)
-            if this.l.opCall(e) is Some(_) or (this.l.managed(t) and t <> stringT()) then return false
-        FieldAccess(x):
-            let t := this.l.typeOfExpr(x.target)
-            if this.l.kind(t) <> "record" or this.l.isCRecord(t) then return false
-        Index(x):
-            if not this.l.typeOfExpr(x.target).isList() or this.l.opCall(e) is Some(_) then return false
-        Call(c):
-            if this.l.callOf(c) is Some(m) then
-                if not this.callApart(m) then return false
-                for sl in m.slots do
-                    if sl is Some(a) and not this.exprApart(a.expr) then return false
-                return true
-            return this.l.converted(c) and this.exprApart(c.args[0].value)
-        else:
-            return false
-    for k in e.exprKids() do
-        if not this.exprApart(k) then return false
-    return true
-
-{ Whether the routine that `m` calls is one that `keepsApart` allows, or it makes a record. }
-function callApart(this: ref Em, m: Match): Boolean
-    if m.sig.kind = "record" then return true
-    if m.sig.kind = "routine" and m.sig.sym is Some(sym) then
-        if sym.unitName = "System" and sym.isExtern then
-            return sym.name in ["inc", "dec", "length"]
-        if sym.unitName = "System" and (sym.name = "add" or sym.name = "append") then
-            if m.slots[0] is Some(a) and this.l.typeOfExpr(a.expr).isList() then return true
-        return this.staysApart(m)
-    return false
-
-{ Whether a `var` argument that isn't a whole variable can be moved out of its place for
-  the call, instead of copied (SPEC §6.3): when it is managed, so a copy would be shared
-  and the callee's changes would copy it again; when no other `var` place `others` of the
-  call uses its variable but as its root, so none of them sees it empty; and when the
-  callee can't reach a box the place is in. Without mutable globals, it can only do that through an
-  argument, so through a value of one of the parameter types `types`, unless it is one that
-  follows no `ref` (`keepsApart`). `m`: the call. }
-function movable(this: ref Em, place: Expr, others: List[Expr], types: List[Type], m: Match): Boolean
-    if not this.l.managed(this.l.typeOfExpr(place)) or this.isCPlace(place) then
-        return false
-    var sym: Option[ref Symbol] := None
-    if place.placeRoot(throughDeref: true) is Name(n) then
-        sym := this.l.refSym(n.span)
-    if sym is None then return false
-    let boxes := this.l.boxesOf(place)
-    if boxes.length() > 0 then
-        if this.l.reached(types, boxes) and not this.staysApart(m) then return false
-    let id := sym.value().id
-    if this.countUses(place, id) <> 1 then return false
-    { Another place of the variable may be passed too: `put2(var q.a, var q.b)`. They are
-      separate (E0523), so it doesn't see this one empty, as long as it names the
-      variable only as its root: an index that reads it (`var q.b[q.a.length()]`) could
-      read this place after it was moved out. }
-    for o in others do
-        if this.countUses(o, id) > 1 then return false
-    return true
-
 { `Int32(x)`: converts between integer types, panicking (in checked builds) if the
   value doesn't fit. `Char(i)` converts a code point. }
 procedure convert(this: ref Em, c: Call)
@@ -7031,7 +6870,7 @@ procedure convert(this: ref Em, c: Call)
         return
     this.expr(c.args[0].value)
     if this.l.bad then return
-    if this.l.checked and (from = uint64T()) <> (dst = uint64T()) and (from = uint64T() or not dst.intSigned()) then
+    if this.l.strict and (from = uint64T()) <> (dst = uint64T()) and (from = uint64T() or not dst.intSigned()) then
         a.testR(Rax, Rax)  { UInt64 above Int64's range, or a negative value to UInt64 }
         a.jcc("s", label: this.l.panic("P0002", "integer overflow", span: c.span))
     this.fit(dst, c.span)
@@ -7104,7 +6943,7 @@ procedure cCall(this: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl
         let t := this.l.subT(p.ty.subst(m.s))
         let place := slot.slotExpr().unparen()
         if p.isVar then
-            if this.l.isCRecord(t) or this.isCPlace(place) then
+            if this.l.isCRecord(t) or this.l.isCPlace(place) then
                 this.cplace(place)
             else
                 this.address(place)
@@ -7470,7 +7309,7 @@ procedure winThunk(this: ref Em, th: Thunk)
     let n := th.params.length()
     { C keeps values in xmm6 to xmm15, whole, over a call; a routine that went through the IR
       doesn't. }
-    let kept := if this.l.checked then 0 else 10
+    let kept := if this.l.strict then 0 else 10
     let size := align(128 + 8 * n, 16)
     a.subImm(Rsp, value: size + 16 * kept)
     for k := 0 to kept - 1 do
@@ -7805,7 +7644,7 @@ procedure builtin(this: ref Em, c: Call, sym: ref Symbol, m: Match)
             this.l.unsupported(c.span, "'{n}' of {t.show()}")
             return
         let alone := args.length() < 2 or m.slots[1] is None
-        if alone and not this.l.checked and t.intBits() = 64 and not this.isCPlace(args[0]) then
+        if alone and not this.l.strict and t.intBits() = 64 and not this.l.isCPlace(args[0]) then
             this.address(args[0])
             if this.l.bad then return
             if n = "inc" then
@@ -8041,7 +7880,7 @@ procedure builtin(this: ref Em, c: Call, sym: ref Symbol, m: Match)
         a.addImm(Rax, value: 8)  { past argc }
     else if u = "C" and n = "addr" then
         let place := args[0].unparen()
-        if this.l.isCRecord(this.l.typeOfExpr(place)) or this.isCPlace(place) then
+        if this.l.isCRecord(this.l.typeOfExpr(place)) or this.l.isCPlace(place) then
             this.cplace(place)
         else if this.l.typeOfExpr(place).arrayCount() >= 0 then  { its first element, made unique }
             this.address(place)
@@ -8252,6 +8091,11 @@ procedure runtimeRoutine(this: ref Em, name: String)
         "rt_panic_std": this.rtPanicStd()
         "rt_release": this.rtRelease()
         "rt_retain": this.rtRetain()
+        "rt_keep": this.rtKeep()
+        "rt_drop": this.rtDrop()
+        "rt_unshare": this.rtUnshare()
+        "rt_renew": this.rtRenew()
+        "rt_extend": this.rtExtend()
         "rt_freed": this.rtFreed()
         "rt_quarantine": this.rtQuarantine()
         "rt_site": this.rtSite()
@@ -8868,6 +8712,66 @@ procedure rtRelease(this: ref Em)
     a.label(busy)
     a.popAll(callerSaved())
     a.label(done)
+    a.ret()
+
+{ What the code from the IR calls for its references (`Machine`). These five take r11 and
+  keep every other general register. }
+const
+    KeptFromIr = [Rax, Rcx, Rdx, Rsi, Rdi, R8, R9, R10]
+
+{ Checked builds: adds a reference to the block in r11, if it isn't 0. }
+procedure rtKeep(this: ref Em)
+    let a := this.a
+    a.push(Rax)
+    a.mov(Rax, R11)
+    a.call(this.l.runtime("rt_retain"))
+    a.pop(Rax)
+    a.ret()
+
+{ Frees the block in r11, whose count has become 0; in checked builds, where nothing has
+  been counted yet, drops a reference to it, if it isn't 0. }
+procedure rtDrop(this: ref Em)
+    let a := this.a
+    if not this.l.checked then
+        a.storeImm(R11, disp: Rc, value: 1)  { the one that `rt_release` takes off }
+    a.push(Rdi)
+    a.mov(Rdi, R11)
+    a.call(this.l.runtime("rt_release"))
+    a.pop(Rdi)
+    a.ret()
+
+{ r11 := the block in r11, or a copy of it if it is shared. }
+procedure rtUnshare(this: ref Em)
+    let a := this.a
+    a.pushAll(KeptFromIr)
+    a.push(R11)
+    a.mov(Rdi, Rsp)
+    this.callRuntime("rt_unique")
+    a.pop(R11)
+    a.popAll(KeptFromIr)
+    a.ret()
+
+{ r11 := the block at the address in r11, in whose place a copy comes if it is shared. }
+procedure rtRenew(this: ref Em)
+    let a := this.a
+    a.pushAll(KeptFromIr)
+    a.mov(Rdi, R11)
+    this.callRuntime("rt_unique")
+    a.mov(R11, Rax)
+    a.popAll(KeptFromIr)
+    a.ret()
+
+{ r11 := the list in r11, or a copy of it if it is shared, with one element more, all 0. }
+procedure rtExtend(this: ref Em)
+    let a := this.a
+    a.pushAll(KeptFromIr)
+    a.load(Rsi, R11, disp: Count)
+    a.incR(Rsi)
+    a.push(R11)
+    a.mov(Rdi, Rsp)
+    this.callRuntime("rt_list_resize")
+    a.pop(R11)
+    a.popAll(KeptFromIr)
     a.ret()
 
 { The equality routine of boxes: rax := whether rdi and rsi are the same box. Like any
@@ -9972,7 +9876,7 @@ procedure rtConsts(this: ref Em)
     a.label(top)
     a.testR(Rbx, Rbx)
     a.jcc("e", label: done)
-    for id in this.consts do
+    for id in this.l.consts do
         let next := a.newLabel("cs")
         a.loadGlobal(Rcx, name: "const#/{id}")
         a.cmp(Rcx, Rbx)

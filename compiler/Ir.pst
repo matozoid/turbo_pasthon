@@ -83,12 +83,21 @@ type
         Load,
         { Puts z there. }
         Store,
-        { Reference counts (no pass makes or lowering uses these yet): a new owned value that
-          is the same block as x; gives x up; the block of x, unshared, in place of x, which
-          is consumed; a new block with descriptor x and size `n`. }
+        { The address of that place. }
+        Address,
+        { Reference counts. A new owned value that is the same block as x; for an address in
+          the data it needs no count. }
         Copy,
+        { Gives x up. `n` for both: `MayBeNull`, and for this one `MayRunHook`. }
         Drop,
+        { The block of x, unshared, in place of x, which is consumed. }
         Unique,
+        { Makes the block that is stored at a place as `Load`'s unshared, and gives it,
+          borrowed. }
+        Renew,
+        { The list x, which is consumed, with the value y after its elements of 2^`n` bytes. }
+        Append,
+        { A new block with descriptor x. What it holds has to be stored in it next. }
         New,
         { Goes on if x isn't 0, else panics with `texts[n]`. }
         Check,
@@ -177,6 +186,10 @@ type
 
 const
     export None32 = Int32(-1)
+    { Of a `Copy` or `Drop`: its value can be 0, which has no count. Of a `Drop`: it may be the
+      last one of something with a destroy hook, which can change any `ref` box. }
+    export MayBeNull = 1
+    export MayRunHook = 2
 
 export function newFun(name: String, result: Ty): ref Fun
     return new(Fun(name: name, result: result))
@@ -288,7 +301,7 @@ export function yOf(this: ref Fun, v: Integer): Integer
 export function zOf(this: ref Fun, v: Integer): Integer
     return Integer(this.z[v])
 
-{ Whether `v` is the constant `n`. }
+{ Whether `v` is a constant. }
 export function isConst(this: ref Fun, v: Integer): Boolean
     return this.op[v] = Op.Const
 
@@ -306,6 +319,45 @@ export function isCall(op: Op): Boolean
   same operands. }
 export function isPure(op: Op): Boolean
     return op >= Op.Add and op <= Op.Bits
+
+{ Whether `v` is an instruction that changes what is at a place in memory. }
+export function isWrite(op: Op): Boolean
+    return op = Op.Store or op = Op.Renew
+
+{ Whether `v` is borrowed from another value: its operand `x`. }
+export function isBorrowing(this: ref Fun, v: Integer): Boolean
+    return this.ty[v] = Ty.Borrowed and (this.op[v] = Op.Load or this.op[v] = Op.Renew)
+
+{ Whether what is read from memory `m` can change while the block that it is in stays as it is. }
+export function isOpen(m: Memory): Boolean
+    return m = Memory.Box or m = Memory.Place or m = Memory.Raw
+
+{ Whether the block `v` is, or is borrowed along the way from, what is in a box or such a place,
+  so that a store there, or a call, may change or free it. }
+export function isOutside(this: ref Fun, v: Integer): Boolean
+    while this.isBorrowing(v) do
+        if isOpen(memoryOf(this.n[v])) then return true
+        v := this.xOf(v)
+    return false
+
+{ Whether after `v` a box may hold something else. }
+export function changesBoxes(this: ref Fun, v: Integer): Boolean
+    case this.op[v] of
+        Call, CallValue, CallC: return true
+        CallRuntime: return this.texts[this.n[v]] in ["rt_eq", "rt_list_append", "rt_list_resize"]
+        Drop: return (this.n[v] and MayRunHook) <> 0
+        Store, Renew: return isOpen(memoryOf(this.n[v])) or this.isOutside(this.xOf(v))
+        else: return false
+
+{ The operand of `v` that it consumes if that is owned; -1 if it has none. `Append` also
+  consumes `y`. }
+export function consumed(this: ref Fun, v: Integer): Integer
+    case this.op[v] of
+        Drop, Unique, Append, Return: return this.xOf(v)
+        Store: return this.zOf(v)
+        CallRuntime:
+            return if this.texts[this.n[v]] = "rt_list_append" then Integer(this.args[this.xOf(v) + 1]) else -1
+        else: return -1
 
 export function isReal(this: Ty): Boolean
     return this = Ty.Real or this = Ty.Single
@@ -459,7 +511,7 @@ export function line(this: ref Fun, v: Integer): String
         Param: t := "param"
         Compare: t := "{this.shown(x)} {conditionName(n)} {this.shown(y)}"
         Narrow: t := "narrow {this.shown(x)} to {if n > 0 then "Int{n}" else "UInt{-n}"}"
-        Load, Store:
+        Load, Store, Address, Renew:
             var at := this.shown(x)
             if y >= 0 then
                 at := "{at} + {this.shown(y)} * {1 shl scaleOf(n)}"
@@ -544,7 +596,46 @@ export function check(this: ref Fun, stage: String): List[String]
             c.checkLine(Integer(this.code[i]), i)
         for e in this.edgesOf(Integer(b)) do
             c.checkEdge(e, var starts)
+    c.checkOutside()
     return for t in c.faults do "{stage}: {t}"
+
+{ What is borrowed from a box, or another place that is open to others, isn't used after
+  something that may change it. }
+procedure checkOutside(this: ref Checking)
+    let f := this.f
+    let all := for v32 in f.code do if f.ty[Integer(v32)] = Ty.Borrowed and f.isOutside(Integer(v32)) then Integer(v32)
+    if all.length() = 0 then return
+    { Those that may have changed at the start of each block. }
+    var gone: Map[Integer, Set[Integer]] := [:]
+    var changed := true
+    var found: Set[Integer] := []
+    while changed do
+        changed := false
+        for b32 in f.order do
+            let b := Integer(b32)
+            var now := gone.getOr(b, [])
+            var vs: List[Integer] := []
+            for i := Integer(f.first[b]) to Integer(f.last[b]) - 1 do
+                let v := Integer(f.code[i])
+                f.operands(v, var vs)
+                for e in if isEnd(f.op[v]) then f.edgesOf(b) else [] do
+                    for k := 0 to Integer(f.count[e]) - 1 do
+                        vs.add(Integer(f.args[Integer(f.given[e]) + k]))
+                for u in vs do
+                    if u in now and not (v in found) then
+                        found.add(v)
+                        this.fault(v, "v{u} may have changed or be gone")
+                if f.changesBoxes(v) then
+                    for u in all do
+                        now.add(u)
+                now.remove(v)
+            for e in f.edgesOf(b) do
+                let goal := Integer(f.goal[e])
+                let before := gone.getOr(goal, [])
+                let after := before + now
+                if after.length() > before.length() then
+                    gone[goal] := after
+                    changed := true
 
 procedure fault(this: ref Checking, v: Integer, what: String)
     this.faults.add("{what}: {this.f.line(v)}")
@@ -570,7 +661,7 @@ procedure checkUse(this: ref Checking, u, i, v: Integer)
             if not (w in this.owned) then
                 this.fault(v, "v{w} is gone, which v{u} needs")
             return
-        if f.ty[w] <> Ty.Borrowed or f.op[w] <> Op.Load then return
+        if not f.isBorrowing(w) then return
         w := f.xOf(w)
 
 procedure consume(this: ref Checking, u: Integer)
@@ -590,6 +681,8 @@ procedure checkLine(this: ref Checking, v, i: Integer)
     var vs: List[Integer] := []
     f.operands(v, var vs)
     let before := this.faults.length()
+    if f.x[v] < Int32(0) and not (op in [Op.Arg, Op.Param, Op.Jump, Op.Return, Op.Panic]) then
+        this.fault(v, "no operand")
     for u in vs do
         this.checkUse(u, i, v)
     if this.faults.length() > before then return
@@ -632,23 +725,30 @@ procedure checkLine(this: ref Checking, v, i: Integer)
         Bits:
             if ty.isReal() = f.ty[vs[0]].isReal() then
                 this.fault(v, "the bits of the same kind of value")
-        Load:
-            if ty = Ty.Owned or ty = Ty.Nothing then
-                this.fault(v, "a load gives a borrowed value")
+        Load:  { one that is owned takes what is there away }
+            if ty = Ty.Nothing then
+                this.fault(v, "a load gives a value")
         Store:
-            if f.ty[f.zOf(v)] = Ty.Owned then
-                this.consume(f.zOf(v))
-            else if f.ty[f.zOf(v)] = Ty.Borrowed then
+            if f.ty[f.zOf(v)] = Ty.Borrowed then
                 this.fault(v, "a borrowed value is stored")
+        Address:
+            this.gives(v, Ty.Address)
+        Renew:
+            this.gives(v, Ty.Borrowed)
+        Append:
+            this.wants(v, vs[0], Ty.Owned)
+            if f.ty[vs[1]] = Ty.Borrowed then
+                this.fault(v, "a borrowed value is stored")
+            if f.ty[vs[1]] = Ty.Owned then
+                this.consume(vs[1])
+            this.gives(v, Ty.Owned)
         Copy:
             this.wants(v, vs[0], Ty.Borrowed)
             this.gives(v, Ty.Owned)
         Drop:
             this.wants(v, vs[0], Ty.Owned)
-            this.consume(vs[0])
         Unique:
             this.wants(v, vs[0], Ty.Owned)
-            this.consume(vs[0])
             this.gives(v, Ty.Owned)
         New:
             this.gives(v, Ty.Owned)
@@ -662,11 +762,12 @@ procedure checkLine(this: ref Checking, v, i: Integer)
                 this.fault(v, "no value from a function")
             else
                 this.wants(v, vs[0], f.result)
-                if f.ty[vs[0]] = Ty.Owned then
-                    this.consume(vs[0])
+                this.consume(vs[0])
             for u in this.owned do
                 this.fault(v, "v{u} is still owned")
         else: pass
+    if op <> Op.Return and f.consumed(v) >= 0 then
+        this.consume(f.consumed(v))
     if ty = Ty.Owned then
         this.owned.add(v)
 

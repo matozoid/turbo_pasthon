@@ -7,8 +7,13 @@ unit Machine
   r11 and xmm15 are for what an instruction needs on the way: a value that is in the frame,
   a constant that doesn't fit. Constants of 64 bits, and of reals, are read from the data.
 
-  Still without `Copy`, `Drop`, `Unique`, `New`, `CallValue` and `CallC`, which no routine
-  that `Lower` takes has. }
+  References are counted in place. What is rarely needed then, freeing a block, copying a
+  shared one, making a list longer, is called from a slow path (`Slow`), written after the
+  routine. The runtime routines for that take a block in r11, give one there and keep the
+  other general registers; the slow path keeps the xmm registers that are needed after it.
+  Against the debug runtime (`Lay.checked`), which checks each count, every one is a call.
+
+  Still without `CallValue` and `CallC`, which no routine that `Lower` takes has. }
 
 uses Strings, X86, Layout, Ir, Registers
 
@@ -18,6 +23,25 @@ type
         at: Integer
         block: Integer
 
+    { A jump out of the way, at `at` in the code, for the instruction `v`, whose code goes on
+      at `back`. `block` is the register in which that has its block. }
+    Slow = record
+        at: Integer
+        v: Integer
+        block: Integer
+        back: Integer
+        { For `Renew`: whether r11 has the address of the place. }
+        placed: Boolean := false
+
+    { A place in memory: [base + index * 2^scale + disp], with `index` -1 for none; or the
+      word `name` if that isn't "". }
+    Spot = record
+        base: Integer
+        index: Integer := -1
+        scale: Integer := 0
+        disp: Integer := 0
+        name: String := ""
+
     Writer = record
         l: ref Lay
         a: ref Assembler
@@ -26,6 +50,7 @@ type
         { Where the code of each block starts; -1 for one that isn't written yet. }
         starts: List[Integer]
         jumps: List[Jump] := []
+        slow: List[Slow] := []
         { The labels of the panics, by the numbers of their texts. }
         panics: Map[Integer, String] := [:]
         { The block after the one being written; -1 if there is none. }
@@ -53,6 +78,8 @@ export procedure write(this: ref Lay, f: ref Fun, p: Allocation)
         w.starts[Integer(b)] := a.code.length()
         for i := Integer(f.first[Integer(b)]) to Integer(f.last[Integer(b)]) - 1 do
             w.instruction(Integer(f.code[i]))
+    for s in w.slow do
+        w.slowPath(s)
     for j in w.jumps do
         a.patch32(j.at, value: w.starts[j.block] - (j.at + 4))
 
@@ -503,10 +530,27 @@ procedure instruction(this: ref Writer, v: Integer)
             this.load(this.target(v), x)
             this.done(v)
         Load:
-            this.memory(v)
+            this.loadFrom(v)
             this.done(v)
         Store:
-            this.memory(v)
+            this.storeIn(this.spotOf(v), f.zOf(v), sizeOf(n))
+        Address:
+            this.inSpot(OpLea, this.target(v), this.spotOf(v))
+            this.done(v)
+        Copy:
+            this.copy(v)
+        Drop:
+            this.drop(v)
+        Unique:
+            this.unique(v)
+        Renew:
+            this.renew(v)
+        Append:
+            this.append(v)
+        New:
+            this.load(Rdi, x)
+            a.call(this.l.runtime("rt_new"))
+            this.result(v, Rax)
         Check:
             this.check(v)
         Call, CallRuntime:
@@ -756,24 +800,236 @@ procedure fromInt(this: ref Writer, v: Integer)
     a.inRegs(OpAddsd, d, d, wide: false)
     this.land(done)
 
-{ `Load` and `Store` of whole words, at an address without an index, which is all that
-  routines with only numbers have. }
-procedure memory(this: ref Writer, v: Integer)
+{ ------------------------------------------------------------------- memory }
+
+{ `op reg, [spot]`. }
+procedure inSpot(this: ref Writer, op, reg: Integer, spot: Spot, wide: Boolean := true)
+    let a := this.a
+    if spot.name <> "" then
+        a.inGlobal(op, reg, name: spot.name)
+    else if spot.index >= 0 then
+        a.inIndexed(op, reg, spot.base, spot.index, scale: spot.scale, disp: spot.disp, wide: wide)
+    else
+        a.inMem(op, reg, spot.base, disp: spot.disp, wide: wide)
+
+{ Where the instruction `v` reads or writes; r11 may be a part of it. }
+function spotOf(this: ref Writer, v: Integer): Spot
     let f := this.f
     let a := this.a
-    let n := f.n[v]
-    assert f.y[v] = None32 and sizeOf(n) = 3 and not f.ty[v].isReal(), "a load that isn't written yet"
     let x := f.xOf(v)
-    let store := f.op[v] = Op.Store
-    let r := if store then this.inAny(f.zOf(v), Spare) else this.target(v)
-    let op := if store then OpStore else OpLoad
+    let y := f.yOf(v)
+    var spot := Spot(base: Spare, disp: dispOf(f.n[v]), scale: scaleOf(f.n[v]))
     if f.op[x] = Op.Global then
-        a.inGlobal(op, r, name: f.texts[f.n[x]])
-    else if f.op[x] = Op.Slot then
-        a.inMem(op, r, Rbp, disp: this.p.slots[f.n[x]] + dispOf(n))
+        assert y < 0 and spot.disp = 0, "a place in a global word"
+        spot.name := f.texts[f.n[x]]
+        return spot
+    if f.op[x] = Op.Slot then
+        spot.base := Rbp
+        spot.disp := spot.disp + this.p.slots[f.n[x]]
+    else if this.inRegister(x) then
+        spot.base := this.at(x)
+    if y >= 0 and f.isConst(y) and fits(spot.disp + f.n[y] * (1 shl spot.scale)) then
+        spot.disp := spot.disp + f.n[y] * (1 shl spot.scale)
+    else if y >= 0 then
+        if spot.base = Spare and not this.inRegister(y) then  { only r11 is free for both }
+            this.load(Spare, y)
+            if spot.scale > 0 then
+                a.shlImm(Spare, n: spot.scale)
+            if isFixed(f.op[x]) then  { an address in the data }
+                a.push(Rax)
+                this.load(Rax, x)
+                a.add(Spare, Rax)
+                a.pop(Rax)
+            else
+                this.withOperand(OpAdd, Spare, x)
+            return spot
+        spot.index := this.inAny(y, Spare)
+    if spot.base = Spare then
+        this.load(Spare, x)
+    return spot
+
+procedure loadFrom(this: ref Writer, v: Integer)
+    let f := this.f
+    let n := f.n[v]
+    let spot := this.spotOf(v)
+    if f.ty[v].isReal() then
+        this.inSpot(if sizeOf(n) = 2 then OpMovssLoad else OpMovsdLoad, this.target(v) - XmmAt, spot, wide: false)
+        return
+    let op := case sizeOf(n) of
+        0: if signedOf(n) then OpMovsx8 else OpMovzx8
+        1: if signedOf(n) then OpMovsx16 else OpMovzx16
+        2: if signedOf(n) then OpMovsx32 else OpLoad
+        else: OpLoad
+    this.inSpot(op, this.target(v), spot, wide: sizeOf(n) = 3 or signedOf(n))
+
+{ Puts the low 2^`size` bytes of `z` in `spot`. }
+procedure storeIn(this: ref Writer, spot: Spot, z, size: Integer)
+    let f := this.f
+    if this.inRegister(z) then
+        this.storeFrom(spot, this.at(z), size)
+        return
+    if f.isConst(z) and spot.name = "" and (size < 3 or fits(f.n[z])) then
+        case size of
+            0: this.inSpot(OpStoreImm8, 0, spot, wide: false)
+            1: this.inSpot(OpStoreImm16, 0, spot, wide: false)
+            else: this.inSpot(OpStoreImm, 0, spot, wide: size = 3)
+        this.a.code.putLE(f.n[z], n: min(1 shl size, 4))
+        return
+    if spot.base <> Spare and spot.index <> Spare then
+        this.load(Spare, z)
+        this.storeFrom(spot, Spare, size)
+        return
+    { r11 is taken: another register is borrowed. }
+    var r := Rax
+    while r = spot.base or r = spot.index do
+        r := r + 1
+    this.a.push(r)
+    this.load(r, z)
+    this.storeFrom(spot, r, size)
+    this.a.pop(r)
+
+procedure storeFrom(this: ref Writer, spot: Spot, r, size: Integer)
+    if isXmm(r) then
+        this.inSpot(if size = 2 then OpMovssStore else OpMovsdStore, r - XmmAt, spot, wide: false)
+        return
+    case size of
+        0: this.inSpot(OpStore8, r, spot)  { `wide`, so that it isn't ah to bh }
+        1: this.inSpot(OpStore16, r, spot, wide: false)
+        else: this.inSpot(OpStore, r, spot, wide: size = 3)
+
+{ ---------------------------------------------------------------- references }
+
+{ A jump to the slow path of `v` if `cond` holds. Its block is in register `block`. }
+procedure slowIf(this: ref Writer, cond, v, block: Integer)
+    this.slow.add(Slow(at: this.jumpOn(cond), v: v, block: block, back: 0))
+
+{ The slow paths from number `from` on come back here. }
+procedure backHere(this: ref Writer, from: Integer)
+    for i := from to this.slow.length() - 1 do
+        this.slow[i].back := this.a.code.length()
+
+procedure copy(this: ref Writer, v: Integer)
+    let a := this.a
+    let x := this.f.xOf(v)
+    if isFixed(this.f.op[x]) then  { in the data, or 0 }
+        this.load(this.target(v), x)
+        this.done(v)
+        return
+    if this.l.checked then
+        this.load(Spare, x)
+        a.call(this.l.runtime("rt_keep"))
+        this.result(v, Spare)
+        return
+    let r := this.inAny(x, Spare)
+    if (this.f.n[v] and MayBeNull) <> 0 then
+        a.inRegs(OpTest, r, r)
+        let none := this.over(cond: IfEqual)
+        a.inMem(OpStep, 0, r, disp: Rc)
+        this.land(none)
     else
-        assert this.inRegister(x), "an address in the frame"
-        a.inMem(op, r, this.at(x), disp: dispOf(n))
+        a.inMem(OpStep, 0, r, disp: Rc)
+    this.result(v, r)
+
+procedure drop(this: ref Writer, v: Integer)
+    let a := this.a
+    let x := this.f.xOf(v)
+    if this.l.checked then
+        this.load(Spare, x)
+        this.keepingReals(v, "rt_drop")
+        return
+    let r := this.inAny(x, Spare)
+    let first := this.slow.length()
+    if (this.f.n[v] and MayBeNull) <> 0 then
+        a.inRegs(OpTest, r, r)
+        let none := this.over(cond: IfEqual)
+        a.inMem(OpStep, 1, r, disp: Rc)
+        this.slowIf(IfEqual, v, r)
+        this.land(none)
+    else
+        a.inMem(OpStep, 1, r, disp: Rc)
+        this.slowIf(IfEqual, v, r)
+    this.backHere(first)
+
+{ Compares the count of the block in register `r` with 1. }
+procedure isShared(this: ref Writer, r: Integer)
+    this.a.inMem(OpAluImm8, aluDigit(OpCmp), r, disp: Rc)
+    this.a.imm8(1)
+
+procedure unique(this: ref Writer, v: Integer)
+    let r := this.inAny(this.f.xOf(v), Spare)
+    let first := this.slow.length()
+    this.isShared(r)
+    this.slowIf(IfNotEqual, v, r)
+    this.backHere(first)
+    this.result(v, r)
+
+procedure renew(this: ref Writer, v: Integer)
+    var spot := this.spotOf(v)
+    let d := this.target(v)
+    { The slow path needs the place, which may be in the register where the block goes. }
+    let taken := d = spot.base or d = spot.index
+    if taken then
+        this.inSpot(OpLea, Spare, spot)
+        spot := Spot(base: Spare)
+    this.inSpot(OpLoad, d, spot)
+    let first := this.slow.length()
+    this.isShared(d)
+    this.slowIf(IfNotEqual, v, d)
+    this.slow[first].placed := taken and d <> Spare
+    this.backHere(first)
+    this.done(v)
+
+{ Puts the element after the others if the list is the variable's own and has room. }
+procedure append(this: ref Writer, v: Integer)
+    let f := this.f
+    let a := this.a
+    this.load(Rax, f.xOf(v))
+    let first := this.slow.length()
+    this.isShared(Rax)
+    this.slowIf(IfNotEqual, v, Rax)
+    a.inMem(OpLoad, Rdx, Rax, disp: Count)
+    a.inMem(OpCmp, Rdx, Rax, disp: Cap)
+    this.slowIf(IfGreaterEqual, v, Rax)
+    a.inMem(OpStep, 0, Rax, disp: Count)
+    this.backHere(first)
+    this.storeIn(Spot(base: Rax, index: Rdx, scale: f.n[v], disp: Elems), f.yOf(v), f.n[v])
+    this.result(v, Rax)
+
+{ Calls `routine` of the runtime with the xmm registers kept that `v` has to keep. }
+procedure keepingReals(this: ref Writer, v: Integer, routine: String)
+    let a := this.a
+    let regs := this.p.reals.getOr(v, [])
+    for i, r in regs.indexed() do
+        a.inMem(OpMovsdStore, r - XmmAt, Rbp, disp: this.p.room + 8 * i, wide: false)
+    a.call(this.l.runtime(routine))
+    for i, r in regs.indexed() do
+        a.inMem(OpMovsdLoad, r - XmmAt, Rbp, disp: this.p.room + 8 * i, wide: false)
+
+procedure slowPath(this: ref Writer, s: Slow)
+    let f := this.f
+    let a := this.a
+    this.landOn(s.at)
+    case f.op[s.v] of
+        Drop:
+            a.mov(Spare, s.block)
+            this.keepingReals(s.v, "rt_drop")
+        Unique:
+            a.mov(Spare, s.block)
+            this.keepingReals(s.v, "rt_unshare")
+            this.moveTo(s.block, Spare)
+        Renew:
+            if not s.placed then
+                this.inSpot(OpLea, Spare, this.spotOf(s.v))
+            this.keepingReals(s.v, "rt_renew")
+            this.moveTo(s.block, Spare)
+        else:
+            a.mov(Spare, Rax)
+            this.keepingReals(s.v, "rt_extend")
+            a.mov(Rax, Spare)
+            a.inMem(OpLoad, Rdx, Rax, disp: Count)
+            a.decR(Rdx)
+    a.imm8($E9)
+    a.imm32(s.back - (a.code.length() + 4))
 
 procedure call(this: ref Writer, v: Integer)
     let f := this.f

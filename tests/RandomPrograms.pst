@@ -1,10 +1,15 @@
 program RandomPrograms
 
-{ Looks for faults in what release builds do with numbers: writes programs at random, builds
-  each twice, straight from the tree (`PST_IR=off`, docs/compiler-notes.md) and through the IR
-  with its checks on (or the switches in `PST_IR`), runs both, and compares what they print, their panics and their exit
-  status. A program calls a few routines, with arguments from the ends of their types among
-  others, and prints the bits of the results.
+{ Looks for faults in what release builds do: writes programs at random, builds each straight
+  from the tree (`PST_IR=off`, docs/compiler-notes.md) and through the IR with its checks on
+  (or the switches in `PST_IR`), runs both, and compares what they print, their panics and
+  their exit status. A program calls a few routines, with arguments from the ends of their
+  types among others, and prints the bits of the results.
+
+  One with an even seed only has numbers. One with an odd seed also has strings, lists,
+  records, `ref`s and `var` parameters, and records with a destroy hook, which prints when it
+  runs and changes what is in a box. It is also built both ways with the runtime that checks
+  the counts and reports leaks (the switch `counts`), but not for Windows.
 
   Usage: `RandomPrograms PST FROM COUNT [--windows] [DIR]`: the programs with the seeds from
   FROM on, built by the compiler PST. One that differs stays in DIR (`.`) as `RandomN.pst`, and the
@@ -20,6 +25,12 @@ const
     Types = [
         "Integer", "Integer", "Integer", "Integer", "Real", "Real", "Boolean", "Boolean", "Int8", "Int16", "Int32",
         "UInt8", "UInt16", "UInt32", "UInt64", "Real32", "Color", "Char",
+    ]
+    { The types with a block, for an odd seed. }
+    Blocks = [
+        "String", "String", "List[Integer]", "List[Integer]", "List[Int8]", "List[String]", "List[List[Integer]]",
+        "Small", "Duo", "Duo", "Deep", "Option[Duo]", "Option[ref Node]", "List[Duo]", "List[ref Node]", "ref Node",
+        "ref Node", "ref Hook", "List[ref Hook]",
     ]
     { The deepest that expressions and blocks are nested. }
     ExprMax = 4
@@ -37,14 +48,26 @@ type
         params: List[String]
         result: String
 
+    { A place in what is in a variable: how it is written, with `@` for each index, and whether
+      it may be changed. }
+    Place = record
+        text: String
+        ty: String
+        root: String
+        isVar: Boolean
+
     Maker = record
         g: Generator
+        { Whether the program has more than numbers. }
+        blocks: Boolean := false
         lines: List[String] := []
         { What can be read here. }
         locals: List[Local] := []
         routines: List[Signature] := []
         result: String := ""
         names: Integer := 0
+        { How many indices are being written, each in the one before. }
+        indices: Integer := 0
         inLoop: Integer := 0
         { How many more statements the routine may have. }
         left: Integer := 0
@@ -101,6 +124,9 @@ function variable(var this: Maker, ty: String): String
     return if there.length() = 0 then "" else this.pick(there)
 
 function leaf(var this: Maker, ty: String): String
+    if this.blocks and this.roll(2) = 0 then
+        let place := this.reading(ty)
+        if place <> "" then return place
     let name := this.variable(ty)
     if name <> "" and this.roll(4) > 0 then return name
     case ty of
@@ -108,17 +134,20 @@ function leaf(var this: Maker, ty: String): String
         "Boolean": return this.pick(["true", "false"])
         "Color": return "Color.{this.pick(["Red", "Green", "Blue"])}"
         "Char": return this.pick(["'a'", "'Z'", "'é'", "'0'"])
-        else: return this.number(ty)
+        "String", "Small", "Duo", "Deep", "ref Node", "ref Hook": return this.made(ty, 0)
+        else: return if ty in Integers then this.number(ty) else this.made(ty, 0)
 
 function expr(var this: Maker, ty: String, depth: Integer): String
     if depth <= 0 or this.roll(7) = 0 then return this.leaf(ty)
     let d := depth - 1
     if this.roll(9) = 0 then
         return "(if {this.expr("Boolean", d)} then {this.expr(ty, d)} else {this.expr(ty, d)})"
-    if this.roll(if this.inLoop > 0 then 60 else 12) = 0 then
+    let often := if this.blocks then 5 else 12
+    if this.roll(if this.inLoop > 0 then 5 * often else often) = 0 then
         let there := for r in this.routines do if r.result = ty then r
         if there.length() > 0 then
             return this.callOf(there[this.roll(there.length())], d)
+    if not (ty in Types) then return this.made(ty, d)
     case ty of
         "Boolean": return this.condition(d)
         "Real", "Real32": return this.realExpr(ty, d)
@@ -127,8 +156,23 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         else: return this.integer(ty, d)
 
 function callOf(var this: Maker, r: Signature, d: Integer): String
-    let parts := for i, p in r.params.indexed() do "p{i}: {this.expr(p, min(d, 2))}"
+    let node := if "ref Node" in r.params and this.roll(3) > 0 then this.reading("ref Node") else ""
+    var parts: List[String] := []
+    for i, p in r.params.indexed() do
+        parts.add("p{i}: {this.argument(p, if this.blocks then 1 else min(d, 2), node: node)}")
     return "{r.name}({parts.join(separator: ", ")})"
+
+{ An argument for a parameter of type `ty`. If the call also gets `node`, it is mostly that, or
+  something in its box, which the routine can then change while it has it. }
+function argument(var this: Maker, ty: String, d: Integer, node: String): String
+    if node <> "" and this.roll(4) > 0 then
+        if ty = "ref Node" then return node
+        let parts := inside(Place(text: node, ty: "ref Node", root: node, isVar: false))
+        var there := for p in parts do if p.ty = ty then p.text
+        if ty = "List[Duo]" then
+            there.add("{node}.deep.all")
+        if there.length() > 0 then return this.pick(there)
+    return this.expr(ty, d)
 
 { An expression of type `from` converted to `goal`; a literal that doesn't fit would be an
   error, so there is an operation on it. }
@@ -182,7 +226,116 @@ function realExpr(var this: Maker, ty: String, d: Integer): String
                 1: return "abs({a})"
                 else: return "{this.pick(["min", "max"])}({a}, {this.expr(ty, d)})"
 
+{ A new value of a type in `Blocks`. }
+function made(var this: Maker, ty: String, depth: Integer): String
+    let d := max(0, depth - 1)
+    case ty of
+        "String":
+            if depth > 0 and this.roll(3) = 0 then
+                return "joined({this.expr(ty, d)}, {this.expr(ty, d)})"
+            return this.pick(["\"\"", "\"a\"", "\"b\"", "\"héé\"", "\"longer than eight\""])
+        "Small": return "Small(n: {this.expr("Integer", d)})"
+        "Duo":
+            return "Duo(a: {this.expr("Integer", d)}, s: {this.expr("String", d)}, xs: {this.expr("List[Integer]", d)})"
+        "Deep":
+            if depth = 0 then return "Deep()"
+            let duo := this.expr("Duo", d)
+            let all := this.expr("List[Duo]", d)
+            return "Deep(duo: {duo}, all: {all}, small: {this.expr("Small", d)}, extra: {this.expr("Option[Duo]", d)})"
+        "Option[Duo]": return if this.roll(3) = 0 then "noDuo()" else "someDuo({this.expr("Duo", d)})"
+        "Option[ref Node]": return if this.roll(3) = 0 then "noNode()" else "someNode({this.expr("ref Node", d)})"
+        "ref Node":
+            if depth = 0 then return "new(Node(n: {this.roll(9)}))"
+            return "new(Node(n: {this.expr("Integer", d)}, s: {this.expr("String", d)}, duo: {this.expr("Duo", d)}))"
+        "ref Hook":
+            inc(var this.names)
+            return "new(Hook(id: {this.names}, held: {this.expr("ref Node", d)}))"
+        else:
+            let item := ty.slice("List[".byteLength(), ty.byteLength() - 1)
+            if depth > 0 and this.roll(4) = 0 then
+                let i := this.newName("i")
+                this.locals.add(Local(name: i, ty: "Integer", isVar: false))
+                let least := if this.roll(2) = 0 then "if {this.expr("Boolean", d)} then " else ""
+                let value := this.expr(item, d)
+                this.locals.removeLast()
+                return "(for {i} := {this.roll(3)} to {this.roll(6)} do {least}{value})"
+            let items := for i := 0 to this.roll(if depth > 1 then 4 else 3) do this.expr(item, d)
+            return "[{items.join(separator: ", ")}]"
+
+{ The places that `p` has in it. }
+function inside(p: Place): List[Place]
+    let boxed := p.ty.startsWith("ref ")
+    let fields := case p.ty of
+        "Small": ["n: Integer"]
+        "Duo": ["a: Integer", "s: String", "xs: List[Integer]"]
+        "Deep": ["duo: Duo", "all: List[Duo]", "names: List[String]", "small: Small", "extra: Option[Duo]", "c: Int8"]
+        "ref Node": ["n: Integer", "s: String", "duo: Duo", "deep: Deep", "bytes: List[Int8]"]
+        "ref Hook": ["id: Integer", "held: ref Node"]
+        else: []
+    if p.ty.startsWith("List[") then
+        let item := p.ty.slice("List[".byteLength(), p.ty.byteLength() - 1)
+        return [Place(text: "{p.text}[@{p.text}@]", ty: item, root: p.root, isVar: p.isVar)]
+    var out: List[Place] := []
+    for f in fields do
+        let at := f.find(": ").getOr(0)
+        let name := f.slice(0, at)
+        let ty := f.slice(at + 2, f.byteLength())
+        { Two refs may be to the same box, so there is one changed argument in any. }
+        out.add(Place(text: "{p.text}.{name}", ty: ty, root: if boxed then "ref" else p.root, isVar: p.isVar or boxed))
+    return out
+
+{ The places with type `ty` that can be read or, with `changed`, changed here. }
+function places(this: Maker, ty: String, changed: Boolean): List[Place]
+    var out: List[Place] := []
+    var work := (for l in this.locals do if l.name <> "h" then Place(text: l.name, ty: l.ty, root: l.name, isVar: l.isVar))
+    for turn := 0 to 3 do
+        var next: List[Place] := []
+        for p in work do
+            if p.ty = ty and (p.isVar or not changed) then
+                out.add(p)
+            next.append(inside(p))
+        work := next
+    return out
+
+{ `p` with its indices: mostly one that is in the list, unless that is empty. }
+function written(var this: Maker, p: Place): String
+    var text := p.text
+    while text.find("[@") is Some(from) do
+        { The innermost first: the list in it then has none. }
+        var start := from
+        var rest := text.slice(from + 2, text.byteLength())
+        while rest.find("[@") is Some(n) and n < rest.find("@]").getOr(0) do
+            start := start + 2 + n
+            rest := rest.slice(n + 2, rest.byteLength())
+        let stop := rest.find("@]").getOr(0)
+        let list := rest.slice(0, stop)
+        inc(var this.indices)
+        let i := if this.roll(4) = 0 and this.indices < 3 then this.expr("Integer", 1) else "{this.roll(3)}"
+        dec(var this.indices)
+        let index := if this.roll(40) = 0 then i else "at({i}, {list}.length())"
+        text := "{text.slice(0, start)}[{index}]{rest.slice(stop + 2, rest.byteLength())}"
+    return text
+
+function reading(var this: Maker, ty: String): String
+    let there := this.places(ty, changed: false)
+    return if there.length() = 0 then "" else this.written(there[this.roll(there.length())])
+
+{ A place to change, whose variable isn't one of `others`; "" if there is none. }
+function changing(var this: Maker, ty: String, others: List[String]): Pair[String, String]
+    let there := for p in this.places(ty, changed: true) do if not (p.root in others) then p
+    if there.length() = 0 then return Pair(first: "", second: "")
+    let p := there[this.roll(there.length())]
+    return Pair(first: this.written(p), second: p.root)
+
 function condition(var this: Maker, d: Integer): String
+    if this.blocks and this.roll(3) = 0 then
+        case this.roll(5) of
+            0: return "({this.expr("Integer", d)} in {this.expr("List[Integer]", d)})"
+            1: return "({this.expr("String", d)} in {this.expr("List[String]", d)})"
+            2: return "({this.expr("String", d)} {this.pick(["<", "<=", ">", ">="])} {this.expr("String", d)})"
+            else:
+                let t := this.pick(Blocks)
+                return "({this.expr(t, d)} {this.pick(["=", "<>"])} {this.expr(t, d)})"
     case this.roll(9) of
         0: return "({this.expr("Boolean", d)} and {this.expr("Boolean", d)})"
         1: return "({this.expr("Boolean", d)} or {this.expr("Boolean", d)})"
@@ -206,20 +359,78 @@ procedure count(var this: Maker, depth: Integer, l: Local)
         "Integer": l.name
         "Real": "(if {l.name} < 0.5 then 1 else 2)"
         "Real32": "(if {l.name} = Real32(0.0) then 1 else 2)"
-        else: "Integer({l.name})"
+        "Boolean", "Color", "Char": "Integer({l.name})"
+        else: if l.ty in Integers then "Integer({l.name})" else "sum({l.name})"
     this.line(depth, "h := (h * 31) xor {v}")
 
 { The statements of a block; what it declares is gone after it. }
 procedure block(var this: Maker, depth: Integer)
     let count := this.locals.length()
+    let lines := this.lines.length()
     for turn := 0 to this.roll(4) do
         this.statement(depth)
+    if this.lines.length() = lines then
+        this.line(depth, "h := h + 1")
     for i := count to this.locals.length() - 1 do
         this.count(depth, this.locals[i])
     while this.locals.length() > count do
         this.locals.removeLast()
 
 { A name to assign to: a variable that is there. }
+{ A type for a variable or a parameter. }
+function anyType(var this: Maker): String
+    return if this.blocks and this.roll(5) < 3 then this.pick(Blocks) else this.pick(Types)
+
+{ A change of a place with blocks, or by a `var` parameter. }
+procedure change(var this: Maker, depth: Integer)
+    let kind := this.roll(10)
+    if kind < 3 then
+        let ty := this.pick(Blocks)
+        let value := this.expr(ty, 3)
+        let p := this.changing(ty, []).first
+        if p <> "" then
+            this.line(depth, "{p} := {value}")
+    else if kind < 6 then
+        let item := this.pick(["Integer", "Integer", "Int8", "String", "Duo", "ref Node", "List[Integer]", "ref Hook"])
+        let value := this.expr(if kind = 5 then "List[{item}]" else item, 2)
+        let p := this.changing("List[{item}]", []).first
+        if p <> "" then
+            this.line(depth, "{p}.{if kind = 5 then "append" else "add"}({value})")
+            if this.roll(4) = 0 then
+                this.line(depth, "if {p}.length() > 3 then {p}.removeLast()")
+    else if kind = 6 then
+        let p := this.changing("Integer", []).first
+        if p <> "" then
+            this.line(depth, "{this.pick(["inc", "dec"])}(var {p})")
+    else if kind = 7 then
+        if this.roll(2) = 0 then
+            this.line(depth, "_ := {this.expr(this.pick(["ref Hook", "Duo", "String"]), 2)}")
+        else
+            this.line(depth, "case {this.expr("String", 2)} of")
+            for label in ["\"a\", \"x\"", "\"node\"", "\"\""] do
+                this.line(depth + 1, "{label}:")
+                this.block(depth + 2)
+            this.line(depth + 1, "else: h := h + 1")
+    else
+        let there := for r in this.routines do if r.result = "" then r
+        if there.length() > 0 then
+            this.callChanging(there[this.roll(there.length())], depth: depth)
+
+{ A call of `r`, which changes its `var` arguments, if there are places for them. }
+procedure callChanging(var this: Maker, r: Signature, depth: Integer := 0)
+    var roots: List[String] := []
+    var parts: List[String] := []
+    let node := if "ref Node" in r.params and this.roll(3) > 0 then this.reading("ref Node") else ""
+    for i, p in r.params.indexed() do
+        if p.startsWith("var ") then
+            let q := this.changing(p.slice(4, p.byteLength()), roots)
+            if q.first = "" then return
+            roots.add(q.second)
+            parts.add("p{i}: var {q.first}")
+        else
+            parts.add("p{i}: {this.argument(p, 1, node: node)}")
+    this.line(depth, "{r.name}({parts.join(separator: ", ")})")
+
 function assignable(var this: Maker): Option[Local]
     let there := for l in this.locals do if l.isVar then l
     return if there.length() > 0 then there[this.roll(there.length())]
@@ -229,10 +440,18 @@ procedure statement(var this: Maker, depth: Integer)
     if this.left < 0 then
         this.line(depth, "h := h + 1")
         return
+    if this.blocks and this.roll(5) < 2 then
+        this.change(depth)
+        return
     let kind := this.roll(if depth > BlockMax then 8 else 16)
     if kind < 3 then
-        let l := Local(name: this.newName("v"), ty: this.pick(Types), isVar: this.roll(3) > 0)
-        let value := this.expr(l.ty, ExprMax)
+        let l := Local(name: this.newName("v"), ty: this.anyType(), isVar: this.roll(3) > 0)
+        let value := (
+            if l.ty.startsWith("List") and this.roll(4) = 0 then "[]"
+            else if l.ty.startsWith("Option") and this.roll(2) = 0
+            then this.pick(["None", "Some({this.expr(l.ty.slice("Option[".byteLength(), l.ty.byteLength() - 1), 2)})"])
+            else this.expr(l.ty, ExprMax)
+        )
         this.line(depth, "{if l.isVar then "var" else "let"} {l.name}: {l.ty} := {value}")
         this.locals.add(l)
         if l.isVar then
@@ -264,7 +483,8 @@ procedure statement(var this: Maker, depth: Integer)
 
 { The end of a branch that leaves what is around it. }
 function leaving(var this: Maker): String
-    if this.inLoop = 0 or this.roll(4) = 0 then return "return {this.expr(this.result, 2)}"
+    if this.inLoop = 0 or this.roll(4) = 0 then
+        return if this.result = "" then "return" else "return {this.expr(this.result, 2)}"
     return "break"
 
 procedure loop(var this: Maker, depth, kind: Integer)
@@ -308,11 +528,22 @@ procedure loop(var this: Maker, depth, kind: Integer)
 
 procedure routine(var this: Maker, k: Integer)
     let small := this.roll(4) = 0
-    let params := for i := 1 to this.roll(if small then 4 else 9) do this.pick(Types)
-    this.result := this.pick(Types)
-    this.locals := for i, t in params.indexed() do Local(name: "p{i}", ty: t, isVar: false)
-    let given := for l in this.locals do "{l.name}: {l.ty}"
-    this.line(0, "function r{k}({given.join(separator: ", ")}): {this.result}")
+    let changes := this.blocks and not small and this.roll(2) = 0
+    var params := for i := 1 to this.roll(if small then 4 else if this.blocks then 6 else 9) do this.anyType()
+    let shares := this.blocks and this.roll(2) = 0
+    if shares then
+        params.add(this.pick(["Duo", "Deep", "String", "List[Integer]", "List[Duo]", "List[Int8]"]))
+        params.add("ref Node")
+    if changes then
+        params.add(this.anyType())
+    let vars := for i := 0 to params.length() - 1 do changes and (i = params.length() - 1 or this.roll(3) = 0)
+    this.result := if changes then "" else this.anyType()
+    this.locals := for i, t in params.indexed() do Local(name: "p{i}", ty: t, isVar: vars[i])
+    let given := for l in this.locals do "{if l.isVar then "var " else ""}{l.name}: {l.ty}"
+    if changes then
+        this.line(0, "procedure r{k}({given.join(separator: ", ")})")
+    else
+        this.line(0, "function r{k}({given.join(separator: ", ")}): {this.result}")
     if small then
         { One that is computed where it is called. }
         this.line(1, "return {this.expr(this.result, 2)}")
@@ -330,35 +561,207 @@ procedure routine(var this: Maker, k: Integer)
                 this.locals.add(l)
         for turn := 0 to 4 do
             this.statement(1)
+            if shares and this.roll(3) = 0 then
+                { A change of what another parameter may be. }
+                let node := for i, t in params.indexed() do if t = "ref Node" then "p{i}"
+                let p := this.pick(["duo", "deep", "deep.duo", "deep.all", "s", "duo.xs", "bytes", "duo.s"])
+                let ty := case p of
+                    "duo", "deep.duo": "Duo"
+                    "deep": "Deep"
+                    "deep.all": "List[Duo]"
+                    "duo.xs": "List[Integer]"
+                    "bytes": "List[Int8]"
+                    else: "String"
+                this.line(1, "{this.pick(node)}.{p} := {this.expr(ty, 2)}")
         for l in this.locals do
-            if l.name.startsWith("v") then
+            if l.name <> "h" and (this.blocks or l.name.startsWith("v")) then
                 this.count(1, l)
-        this.line(1, "if h mod 3 = 0 then return {this.expr(this.result, 2)}")
-        this.line(1, "return {this.expr(this.result, 3)}")
+        if changes then
+            this.line(1, "show(h)")
+        else
+            this.line(1, "if h mod 3 = 0 then return {this.expr(this.result, 2)}")
+            this.line(1, "return {this.expr(this.result, 3)}")
     this.line(0, "")
-    this.routines.add(Signature(name: "r{k}", params: params, result: this.result))
+    let written := for i, t in params.indexed() do if vars[i] then "var {t}" else t
+    this.routines.add(Signature(name: "r{k}", params: written, result: this.result))
+
+const
+    { What a program with blocks starts with. }
+    Prelude = """
+        type
+            Small = record
+                n: Integer
+            Duo = record
+                a: Integer := 1
+                s: String := "x"
+                xs: List[Integer] := [1, 2]
+            Deep = record
+                duo: Duo := Duo()
+                all: List[Duo] := [Duo(), Duo(a: 5)]
+                names: List[String] := ["p", "q"]
+                small: Small := Small(n: 3)
+                extra: Option[Duo] := None
+                c: Int8 := Int8(4)
+            Node = record
+                n: Integer
+                s: String := "node"
+                duo: Duo := Duo()
+                deep: Deep := Deep()
+                bytes: List[Int8] := [Int8(1), Int8(-1)]
+            Hook = resource record
+                id: Integer
+                held: ref Node
+
+        procedure destroy(var this: Hook)
+            writeln("destroy \{this.id}")
+            this.held.n := this.held.n + 1
+            this.held.s := "gone"
+            this.held.duo.xs := [this.id]
+
+        function at(i, n: Integer): Integer
+            return (i and 7) mod max(n, 1)
+
+        function someDuo(x: Duo): Option[Duo]
+            return Some(x)
+
+        function someNode(x: ref Node): Option[ref Node]
+            return Some(x)
+
+        function noDuo(): Option[Duo]
+            return None
+
+        function noNode(): Option[ref Node]
+            return None
+
+        procedure show(n: Integer)
+            writeln(n)
+
+        function joined(s, t: String): String
+            return "\{s}\{t}"
+
+        function sum(s: String): Integer
+            var h := s.byteLength()
+            for c in s do
+                h := h * 7 + Integer(c)
+            return h
+
+        function sum(xs: List[Integer]): Integer
+            var h := 3
+            for x in xs do
+                h := h * 5 xor x
+            return h
+
+        function sum(xs: List[Int8]): Integer
+            var h := 4
+            for x in xs do
+                h := h * 5 xor Integer(x)
+            return h
+
+        function sum(x: Small): Integer
+            return x.n
+
+        function sum(x: Duo): Integer
+            return (x.a * 3 + sum(x.s)) * 7 + sum(x.xs)
+
+        function sum(x: Option[Duo]): Integer
+            return if x is Some(d) then sum(d) + 1 else 0
+
+        function sum(x: Deep): Integer
+            return ((sum(x.duo) * 3 + sum(x.all)) * 3 + sum(x.names) + sum(x.small)) * 3 + sum(x.extra) + Integer(x.c)
+
+        function sum(x: ref Node): Integer
+            return ((x.n * 3 + sum(x.s)) * 3 + sum(x.duo)) * 3 + sum(x.deep) + sum(x.bytes)
+
+        function sum(x: Option[ref Node]): Integer
+            return if x is Some(d) then sum(d) + 1 else 0
+
+        function sum(x: ref Hook): Integer
+            return x.id * 3 + sum(x.held)
+
+        function sum(xs: List[String]): Integer
+            var h := 5
+            for x in xs do
+                h := h * 5 xor sum(x)
+            return h
+
+        function sum(xs: List[List[Integer]]): Integer
+            var h := 6
+            for x in xs do
+                h := h * 5 xor sum(x)
+            return h
+
+        function sum(xs: List[Duo]): Integer
+            var h := 7
+            for x in xs do
+                h := h * 5 xor sum(x)
+            return h
+
+        function sum(xs: List[ref Node]): Integer
+            var h := 8
+            for x in xs do
+                h := h * 5 xor sum(x)
+            return h
+
+        function sum(xs: List[ref Hook]): Integer
+            var h := 9
+            for x in xs do
+                h := h * 5 xor sum(x)
+            return h
+        """
 
 { The program with seed `seed`. }
 function program_(seed: Integer): String
-    var m := Maker(g: generator(seed))
-    for t in ["program Random{seed}", "", "uses C, IO, Math", "", "type", "    Color = (Red, Green, Blue)", ""] do
+    var m := Maker(g: generator(seed), blocks: seed mod 2 = 1)
+    for t in [
+        "program Random{seed}",
+        "",
+        "uses C, IO, Math, Strings",
+        "",
+        "type",
+        "    Color = (Red, Green, Blue)",
+        "",
+    ] do
         m.line(0, t)
     for t in ["Real", "Real32"] do
         m.line(0, "unsafe function bits(x: {t}): {if t = "Real" then "UInt64" else "UInt32"}")
         m.line(1, "return deref(cast[Ptr[{if t = "Real" then "UInt64" else "UInt32"}]](addr(var x)))")
         m.line(0, "")
-    for k := 1 to 4 do
+    if m.blocks then
+        m.line(0, Prelude)
+    for k := 1 to (if m.blocks then 6 else 4) do
         m.routine(k)
     m.locals := []
+    if m.blocks then
+        { What the routines get may be changed while they have it. }
+        for i, t in [
+            "Duo",
+            "Deep",
+            "ref Node",
+            "List[Integer]",
+            "List[Duo]",
+            "ref Hook",
+            "String",
+            "Integer",
+        ].indexed() do
+            m.line(0, "var g{i}: {t} := {if t = "Integer" then "5" else m.made(t, depth: 2)}")
+            m.locals.add(Local(name: "g{i}", ty: t, isVar: true))
     for r in m.routines do
         for turn := 0 to 5 do
+            if r.result = "" then
+                m.result := ""
+                m.callChanging(r)
+                continue
             let parts := for i, p in r.params.indexed() do "p{i}: {m.leaf(p)}"
             let call := "{r.name}({parts.join(separator: ", ")})"
             let shown := case r.result of
                 "Real", "Real32": "bits({call})"
                 "Color", "Char": "Integer({call})"
-                else: call
+                "Boolean": call
+                else: if r.result in Integers then call else "sum({call})"
             m.line(0, "writeln({shown})")
+    if m.blocks then
+        for l in m.locals do
+            m.line(0, "writeln({if l.ty = "Integer" then l.name else "sum({l.name})"})")
     return "{m.lines.join(separator: "\n")}\n"
 
 { ------------------------------------------------------------------ comparing }
@@ -408,16 +811,22 @@ for seed := first to first + most - 1 do
     let source := dir.resolve("Random{seed}.pst")
     writeText(source, text: program_(seed))
     var results: List[String] := []
-    for ir in ["off", env("PST_IR").getOr("check")] do
+    let ways := env("PST_IR").getOr("check")
+    let counted := if seed mod 2 = 1 and not windows then ["off,counts", "{ways},counts"] else []
+    for ir in concat(["off", ways], counted) do
         let exe := dir.resolve("random-{results.length()}.exe")
         let built := outcome("PST_IR={ir} '{pst}' release '{source}' -o '{exe}'{goal}", file: output)
         if not built.endsWith("exit 0\n") then
             results.add("not built ({ir}): {built}")
         else
             results.add(outcome("{wine}'{exe}'", file: output))
+    let counts := results.length() > 2 and results[2] <> results[3]
     if results[0] <> results[1] or results[0].startsWith("not built") then
         inc(var differ)
         writeln("seed {seed} differs:\n--- without the IR\n{results[0]}--- with it\n{results[1]}")
+    else if counts then
+        inc(var differ)
+        writeln("seed {seed} differs in its counts:\n--- without the IR\n{results[2]}--- with it\n{results[3]}")
     else
         _ := source.removeFile()
 writeln("{most} programs, {differ} differ")

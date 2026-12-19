@@ -204,12 +204,20 @@ in it that they don't know; `Emit` writes all others.
   |---|---|
   | `off` | writes every routine from the tree |
   | `first:N` | sends only the first N routines through the IR; halving N finds the one that is wrong |
-  | `no:PASS` | leaves out a pass: `params`, `common`, `selects` or `dead` |
+  | `no:PASS` | leaves out a pass: `params`, `counts`, `common`, `selects` or `dead` |
   | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. The cases run with this |
+  | `counts` | has the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
+  | `uncovered` | writes for each routine whether it goes through the IR, and if not the part that keeps it out |
   | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error, or the part of it that keeps it out of the IR |
 
-- **Programs made at random**: `tests/RandomPrograms.pst` writes programs with numbers, builds each
-  with the IR and without it, and compares their output, panics and exit status. The case
+- **Counting wrong is the fault to fear**, as a release build doesn't notice it. Valgrind doesn't
+  see small blocks either. So a program that has anything to do with it is also run with `counts`,
+  compared with `off,counts`. `PST_IR=check,counts build/pst run tests/Run.pst` does that for the
+  cases that make a release build; the ones that leak on purpose then differ.
+- **Programs made at random**: `tests/RandomPrograms.pst` writes programs, builds each
+  with the IR and without it, and compares their output, panics and exit status. An odd seed
+  also gives strings, lists, records, `ref`s, `var` parameters and destroy hooks that print and
+  change a box, and those programs are compared with `counts` too. The case
   `build.random` does 12. After a change, do a few thousand by hand, with some passes left out too:
   `build/pst release tests/RandomPrograms.pst -o random`, then `mkdir r; ./random build/pst 1 3000 r`,
   and with `--windows` for Wine. The compiler must also write the same bytes as one that
@@ -228,6 +236,26 @@ in it that they don't know; `Emit` writes all others.
   9158 million instructions instead of 9260 (1.1% fewer, 2.29 s both). In that build, all of the
   new code takes 0.3%, most of it finding out that a routine isn't covered. The new units make
   the compiler 10% larger (2.78 to 3.07 MB).
+- **Step 2, strings, lists, records, `ref` and `var`** (2026-12-19, i5-6500, best of five, ms): the
+  compiler as it was before step 1, this one without and with the IR, and C at `gcc -O1`:
+
+  | program | before | IR off | IR | C |
+  |---|---|---|---|---|
+  | sieve to 20 million | 450 | 447 | 323 | 261 |
+  | `score` of ir-design.md | 279 | 163 | 51 | 23 |
+  | SHA-256 of 50 MB | 1058 | 1042 | 798 | 284 |
+  | Collatz to 2 million | 1320 | 1319 | 480 | 556 |
+  | Mandelbrot of 600 by 600 | 354 | 353 | 129 | 118 |
+  | `fib(38)` | 407 | 407 | 266 | 243 |
+
+  With the IR off, `score` gains because `=` on strings compares the lengths first (#86).
+  1,365 of the 3,211 routines of the compiler go through the IR (43%). The same work, its own build
+  without the IR, takes it 8% fewer instructions than a compiler that `PST_IR=off` built (9671
+  million to 10514). Sending the routines through the IR costs 9.9% more, so the build as a whole
+  takes 10610 million, 0.9% more. An executable gets smaller: the compiler from 3.243 to
+  3.228 MB, `TimeTour` by 2.3%, `ReflectTour` by 0.8%.
+- **What is left in SHA-256** is in its 64 rounds: each rotation is two shifts, an `or` and a
+  `narrow`, where C has one `rol`, and the nine values that go round the loop are moved at its end.
 - **Very large routines** take no more than from the tree: one of 19,000 lines, 73,000 instructions in
   the IR, takes 0.64 s against 0.61 s, 75,000 lines 3.05 against 2.94, and the code is 32%
   smaller. So there is no limit above which values go to the frame, as the design had:

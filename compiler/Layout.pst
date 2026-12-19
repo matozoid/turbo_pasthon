@@ -140,7 +140,11 @@ type
         { The tables of the enums' fields in the data, by the field's symbol id (SPEC §4.3). }
         export fieldTables: Map[Integer, String] := [:]
         export index: ref SymbolIndex
+        { Whether blocks are counted, and their counts checked, for the leak report. }
         export checked: Boolean
+        { Whether what only a debug build checks is, such as overflow: in one, so as `checked`,
+          but not with the switch `counts` of `Backend`. }
+        export strict: Boolean
         { `pst release --profile`: a frame for every runtime routine (`emitRuntime`) and
           C call, so that profilers can walk the stack. }
         export profile: Boolean
@@ -169,6 +173,8 @@ type
         export weights: Map[Integer, Integer]
         export drops: List[BoxDrop]
         export stubs: List[OpStub]
+        { The constants with a counted value that is built when first used (SPEC §5.1). }
+        export consts: List[Integer]
         { Whether the program is built for Windows (#34): the C runtime is UCRT's, and C
           is called with Windows' calling convention. }
         export windows: Boolean
@@ -181,6 +187,10 @@ type
         export calls: Map[String, Map[Integer, Match]]
         { The path that `place` shows for each file. }
         export placePaths: Map[String, String]
+        { Type keys -> how a value of the type is let go of (`Lower::dropFlags`). }
+        export dropCache: Map[String, Integer]
+        { Routines' `instKey`s -> whether they keep to their parameters (`keepsApart`). }
+        export apartCache: Map[String, Boolean]
         { Set by `unsupported`, until the statement being compiled ends. }
         export bad: Boolean
 
@@ -1452,6 +1462,174 @@ export function findHook(this: ref Lay, t: Type, var seen: Set[String]): Boolean
     for u in inside do
         if this.findHook(u, var seen) then return true
     return false
+
+{ What the names and types in `callee` mean. }
+export function inside(this: ref Lay, callee: Callee): ref Context
+    return new(Context(
+        file: callee.sym.file,
+        s: this.substOf(callee),
+        sites: callee.sites,
+        depth: this.at.depth,
+    ))
+
+{ The variable a place is in: `this` without its fields, indexes (and derefs, if
+  `throughDeref`) and parentheses. }
+export function placeRoot(this: Expr, throughDeref: Boolean): Expr
+    var r := this.unparen()
+    var going := true
+    while going do
+        case r of
+            FieldAccess(x):
+                r := x.target.unparen()
+            Index(x):
+                r := x.target.unparen()
+            Deref(x):
+                if throughDeref then
+                    r := x.target.unparen()
+                else
+                    going := false
+            else:
+                going := false
+    return r
+
+{ Whether the place `e` is in C memory: `deref(p)`, or a field of a C record. }
+export function isCPlace(this: ref Lay, e: Expr): Boolean
+    case e.unparen() of
+        Deref(d):
+            return this.typeOfExpr(d.target).isPtr()
+        FieldAccess(fa):
+            return this.isCRecord(this.typeOfExpr(fa.target).unboxed())
+        Index(ix):  { an element of an `Array` in C memory }
+            return (
+                this.typeOfExpr(ix.target).arrayCount() >= 0
+                and this.isCPlace(ix.target)
+                and this.opCall(e.unparen()) is None
+            )
+        else:
+            return false
+
+export function countUses(this: ref Lay, e: Expr, id: Integer): Integer
+    var n := 0
+    case e of
+        Name(x):
+            if this.refSym(x.span) is Some(s) then
+                if s.id = id then
+                    n := 1
+        Lambda(x):
+            n := this.countUses(x.body, id)
+        else:
+            pass
+    for k in e.exprKids() do
+        n := n + this.countUses(k, id)
+    return n
+
+{ Whether the routine that `m` calls, if that is known, `keepsApart`. }
+export function staysApart(this: ref Lay, m: Match): Boolean
+    if m.sig.kind = "routine" and m.sig.sym is Some(sym) and sym.isRoutineNode() then
+        return this.keepsApart(this.instance(sym, m.sig.tparams, m.s))
+    return false
+
+{ Whether `callee` only works on its parameters and variables themselves: it reads and changes
+  nothing that a `ref` refers to, and neither does what it calls, or a destroy hook of what it
+  lets go. Then it makes no difference to it whether it gets a place in a box or a copy. }
+export function keepsApart(this: ref Lay, callee: Callee): Boolean
+    let k := callee.sym.instKey(callee.targs, Giving.Whole)
+    if this.apartCache.get(k) is Some(known) then return known
+    this.apartCache[k] := false  { for one that calls itself }
+    if callee.sym.node is Routine(node) then
+        let outer := this.at
+        this.at := this.inside(callee)
+        var apart := this.blockApart(node.body)
+        for e in concat(node.pre, node.body.bodyExprs()) do
+            apart := apart and this.exprApart(e)
+        this.at := outer
+        this.apartCache[k] := apart and not this.bad
+    return this.apartCache[k]
+
+{ Whether the statements of `b` are of the kinds that `keepsApart` knows. Their expressions
+  are looked at apart from them. }
+export function blockApart(this: ref Lay, b: Block): Boolean
+    for s in b.stmts do
+        let apart := case s of
+            VarDecl(_), Discard(_), ExprStmt(_), Break(_), Continue(_), Pass(_), Return(_), Assert(_): true
+            Assign(x): not this.hasHook(this.typeOfExpr(x.target))
+            If(x): not x.branches.any(br => not this.blockApart(br.body)) and (if x.elseBody is Some(eb) then this.blockApart(eb) else true)
+            While(x): this.blockApart(x.body)
+            Repeat(x): this.blockApart(x.body)
+            ForRange(x): this.blockApart(x.body)
+            ForIn(x): this.typeOfExpr(x.iterable).isList() and this.blockApart(x.body)
+            else: false
+        if not apart then return false
+    return true
+
+{ Whether computing `e`, or changing the place that it is, is what `keepsApart` allows. }
+export function exprApart(this: ref Lay, e: Expr): Boolean
+    case e of
+        IntLit(_), RealLit(_), CharLit(_), BoolLit(_), StringLit(_), Name(_):
+            return true
+        Paren(_), IfExpr(_), IsExpr(_), ListLit(_):
+            pass
+        Unary(_):
+            if this.opCall(e) is Some(_) then return false
+        Binary(x):
+            { `=` of records may call an `equals`. }
+            let t := this.typeOfExpr(x.left)
+            if this.opCall(e) is Some(_) or (this.managed(t) and t <> stringT()) then return false
+        FieldAccess(x):
+            let t := this.typeOfExpr(x.target)
+            if this.kind(t) <> "record" or this.isCRecord(t) then return false
+        Index(x):
+            if not this.typeOfExpr(x.target).isList() or this.opCall(e) is Some(_) then return false
+        Call(c):
+            if this.callOf(c) is Some(m) then
+                if not this.callApart(m) then return false
+                for sl in m.slots do
+                    if sl is Some(a) and not this.exprApart(a.expr) then return false
+                return true
+            return this.converted(c) and this.exprApart(c.args[0].value)
+        else:
+            return false
+    for k in e.exprKids() do
+        if not this.exprApart(k) then return false
+    return true
+
+{ Whether the routine that `m` calls is one that `keepsApart` allows, or it makes a record. }
+export function callApart(this: ref Lay, m: Match): Boolean
+    if m.sig.kind = "record" then return true
+    if m.sig.kind = "routine" and m.sig.sym is Some(sym) then
+        if sym.unitName = "System" and sym.isExtern then
+            return sym.name in ["inc", "dec", "length"]
+        if sym.unitName = "System" and (sym.name = "add" or sym.name = "append") then
+            if m.slots[0] is Some(a) and this.typeOfExpr(a.expr).isList() then return true
+        return this.staysApart(m)
+    return false
+
+{ Whether a `var` argument that isn't a whole variable can be moved out of its place for
+  the call, instead of copied (SPEC §6.3): when it is managed, so a copy would be shared
+  and the callee's changes would copy it again; when no other `var` place `others` of the
+  call uses its variable but as its root, so none of them sees it empty; and when the
+  callee can't reach a box the place is in. Without mutable globals, it can only do that through an
+  argument, so through a value of one of the parameter types `types`, unless it is one that
+  follows no `ref` (`keepsApart`). `m`: the call. }
+export function movable(this: ref Lay, place: Expr, others: List[Expr], types: List[Type], m: Match): Boolean
+    if not this.managed(this.typeOfExpr(place)) or this.isCPlace(place) then
+        return false
+    var sym: Option[ref Symbol] := None
+    if place.placeRoot(throughDeref: true) is Name(n) then
+        sym := this.refSym(n.span)
+    if sym is None then return false
+    let boxes := this.boxesOf(place)
+    if boxes.length() > 0 then
+        if this.reached(types, boxes) and not this.staysApart(m) then return false
+    let id := sym.value().id
+    if this.countUses(place, id) <> 1 then return false
+    { Another place of the variable may be passed too: `put2(var q.a, var q.b)`. They are
+      separate (E0523), so it doesn't see this one empty, as long as it names the
+      variable only as its root: an index that reads it (`var q.b[q.a.length()]`) could
+      read this place after it was moved out. }
+    for o in others do
+        if this.countUses(o, id) > 1 then return false
+    return true
 
 { The file whose visibility resolves the bound members of a type argument `t`: where it
   became concrete (SPEC §8.2). }

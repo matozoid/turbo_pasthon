@@ -68,7 +68,9 @@ owned value is consumed exactly once, which finds leaks and double releases when
   `div mod`, `compare`, `select`; the same for reals, and conversions
 - `load` and `store` with width and sign, of a field, element, length, count, slot, global or C
   memory (the kind matters for which loads may be reused)
-- `copy`, `drop`, `unique`, `new`
+- `copy`, `drop`, `unique`, `new`; `renew`, which is `unique` for the block that is stored at a
+  place, so that a block within a block changes without being taken out; `append`, `add` on a list:
+  an owned list and a value in, the owned list out, with the case that there is room in place
 - `check cond, panic`: goes on, or jumps to a panic with a fixed text
 - `call` of a routine, a function value, a runtime routine or a C function
 
@@ -181,7 +183,7 @@ routine that a call reaches, the layout of a record: about 1,500 lines of `Emit`
 |---|---|
 | `toReg`, `loadDirect`, `direct`, `lateArg`, `pathLoad`, `callToReg` | nothing: every value is in a register |
 | `divideByShift`, `divideByConstant`, compare and jump, element addressing | choice of instructions in the back end |
-| `borrow`, `borrowable`, `steadyPath`, `isElementPath`, `moves` | the pass on `copy` and `drop` |
+| `borrow`, `borrowable`, `steadyPath`, `isElementPath`, `moves` | the pass on `copy` and `drop`; but that a read or an argument is only borrowed is decided in lowering (below) |
 | `unique`'s inline test | the instruction; a pass drops it where the block is known to be unshared |
 | `Into`: where an `Option` goes that is taken apart | stays, in lowering, and gets simpler: the labels become blocks, and the slots their parameters |
 | `forIterator`, `wholeInPlace`, `inPlace`, lambdas where they are called, an iterator as its fields | stay decisions of lowering, with the same limits of 80 and 20 expressions; fields become plain values |
@@ -190,6 +192,19 @@ routine that a call reaches, the layout of a record: about 1,500 lines of `Emit`
 
 Calls in place stay in lowering because the tree still says what is a lambda, an `Option` or an
 iterator. An inliner on the IR would have to take records and unions apart again, so none is planned.
+
+**What is borrowed.** A field, an element or a length is read through borrowed values, without a
+`copy`. An argument is borrowed from its place, if what comes after it in the call changes nothing,
+no `var` argument is in the same variable, and the routine can't reach a box on the way to it. In
+each other case lowering takes a `copy`, as it has the tree to see that by; the pass then removes
+those that turn out to be only read. What is borrowed from a box lasts until the next thing that may
+change a box: a call, a store in one, or a `drop` that may run a destroy hook.
+
+**A changed place.** The variable goes through `unique`, and each block on the way through `renew`,
+anew for every statement that changes it. So a value read before has another operand than one read
+after, and no pass can take one for the other. A `var` parameter is a variable that is loaded from
+its address at the start and stored there at each end. A `var` argument that is a variable gets a slot
+for the call; another place is moved to a slot, or copied if the routine could see it gone.
 
 Conditions, `and`, `or` and `is` are lowered to jumps. A `while` is lowered as a test before the loop
 and one at its end, if the condition has at most 20 expressions, else once at the top.
@@ -276,9 +291,9 @@ of size.
 |---|---|---|
 | 0 | `Layout` out of `Emit`; missing instructions in `X86`, written without a list for each | executables are the same, byte for byte |
 | 1 | numbers, calls, loops, `if`: IR, checker, allocator, back end, switches, random programs | `fib`, Collatz, Mandelbrot |
-| 2 | strings, lists, records read and changed, `ref`, `var`, counting, calls of everything | sieve, SHA-256, `score`; about 35% of the routines |
+| 2 | strings, lists, records read and changed, `ref`, `var`, counting, calls of everything, `for` expressions over a range | sieve, SHA-256, `score`; about 35% of the routines |
 | 3 | unions, `case`, `is`, `try`; `for` over lists and text; interpolation | the compiler's own build; about 80% |
-| 4 | `for` expressions, maps, iterators and lambdas in place, closures | the tables of #283, #156 and #289 in the notes, none slower; over 90% |
+| 4 | other `for` expressions, maps, iterators and lambdas in place, closures | the tables of #283, #156 and #289 in the notes, none slower; over 90% |
 | 5 | C calls, callbacks, `unsafe`, `defer`, the main code | SQLite and Cairo's `blur`; all |
 | 6 | what only release builds used goes out of `Emit` | the compiler is smaller |
 | 7 | later passes, one by one | each its own benchmark |

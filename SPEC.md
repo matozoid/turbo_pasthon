@@ -5889,17 +5889,19 @@ What the compiler does, in order:
    `pst index` stop here.
 4. It writes x86-64 machine code. For a debug build it does that straight from the tree, with
    a simple scheme based on the stack and small local improvements. In a release build, a
-   routine first gets a lowered form if it has only variables, calls, `if`, `assert`, `while`,
-   `repeat` and loops over a range, and all its values, with the arguments and results of its
-   calls, are integers, reals, `Char`s, `Boolean`s and members of enums. That form is simple
-   instructions in blocks, whose values have no place yet. Passes improve it: what is
-   computed twice is computed once, short branches become conditional moves, and what nothing
-   uses goes. Then each value gets a register, or a word of the frame if there are more than
-   registers. The passes change nothing of what a program computes and prints, or of its
-   panics: reals are computed as they are written. Other routines are still written from the
-   tree (§1, item 12); there a loop over an iterator (§4.14) takes each item straight from
-   `next`, without an `Option` and, if it uses only the fields of the item, without a record
-   in memory.
+   routine first gets a lowered form, unless it has something that this form doesn't know yet:
+   taking a union apart, `try`, a loop over anything but a range, text with placeholders, a map
+   or set that is made or indexed, a function value, `defer`, or memory and functions of C.
+   That form is simple instructions in blocks, whose values have no place yet, and the
+   counting of references (§11) is among them. Passes improve it: what is computed or read
+   twice is computed or read once, a reference that only lasts while another does isn't
+   counted, short branches become conditional moves, and what nothing uses goes. Then each
+   value gets a register, or a word of the frame if there are more than registers. The passes
+   change nothing of what a program computes and prints, of its panics, or of when a destroy
+   hook runs (§11.1): reals are computed as they are written. Other routines are still written
+   from the tree (§1, item 12); there a loop over an iterator (§4.14) takes each item straight
+   from `next`, without an `Option` and, if it uses only the fields of the item, without a
+   record in memory.
 5. It writes the ELF file itself: `/lib64/ld-linux-x86-64.so.2` as `PT_INTERP`, the dynamic
    section, a GOT for the symbols of C, and after it the words that the runtime writes. The
    runtime is written along with the program.

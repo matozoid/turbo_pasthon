@@ -41,7 +41,7 @@ type
     Reading = (Early, Late, Over)
 
     { What an instruction destroys. }
-    Destroyed = (None_, AtCall, AtDivision, AtShift)
+    Destroyed = (None_, AtCall, AtDivision, AtShift, AtAppend)
 
     export Allocation = record
         { The place of each value. }
@@ -54,6 +54,10 @@ type
         export saved: List[Pair[Integer, Integer]]
         { Where each slot is. }
         export slots: List[Integer]
+        { The xmm registers with values that are needed after an instruction whose slow path
+          calls the runtime, which doesn't keep them; and where there is room for them. }
+        export reals: Map[Integer, List[Integer]]
+        export room: Integer
         { The bytes below rbp, a multiple of 16; the arguments of calls on the stack are at the
           lowest addresses. }
         export frame: Integer
@@ -84,9 +88,15 @@ export function argumentAt(i: Integer): Integer
 
 function destroyed(op: Op): Destroyed
     case op of
-        Call, CallValue, CallRuntime, CallC, Copy, Drop, Unique, New: return Destroyed.AtCall
+        Call, CallValue, CallRuntime, CallC, New: return Destroyed.AtCall
         Div, Mod, MulHigh: return Destroyed.AtDivision
+        Append: return Destroyed.AtAppend
         else: return Destroyed.None_
+
+{ Whether an instruction of `op` has a slow path that calls the runtime, which keeps the
+  general registers. }
+function isSlow(op: Op): Boolean
+    return op >= Op.Drop and op <= Op.Append
 
 { What instruction `v` destroys. }
 function destroys(this: ref Fun, v: Integer): Destroyed
@@ -100,14 +110,14 @@ function isLost(at: Integer, what: Destroyed): Boolean
     case what of
         None_: return false
         AtCall: return at >= XmmAt or at >= 0 and at <> Rbx and at < R12
-        AtDivision: return at = Rax or at = Rdx
+        AtDivision, AtAppend: return at = Rax or at = Rdx
         AtShift: return at = Rcx
 
 { When `v` reads its operand `y` last (`k` 1) or `z` (2); `x` is always read early. }
 function reading(this: ref Fun, v, k: Integer): Reading
     let real := this.ty[v].isReal()
     case this.op[v] of
-        Div, Mod, MulHigh:
+        Div, Mod, MulHigh, Append:
             return Reading.Late
         Sub:
             return Reading.Over
@@ -197,7 +207,7 @@ export function places(f: ref Fun): Allocation
         wish: for _ in f.op do None32,
         like: for _ in f.op do None32,
         also: for _ in f.op do None32,
-        points: for _ in [0, 1, 2, 3] do none(),
+        points: for _ in Destroyed do none(),
         at: for _ in f.op do Int32(Nowhere),
     ))
     s.measure()
@@ -303,18 +313,13 @@ procedure wishes(this: ref Scan, v: Integer)
             this.wish[v] := Int32(Rax)
         Mod, MulHigh:
             this.wish[v] := Int32(Rdx)
+        New:
+            this.wish[v] := Int32(Rax)
         else:
-            if isPure(f.op[v]) then
+            if isPure(f.op[v]) or f.op[v] = Op.Copy or f.op[v] = Op.Unique or f.op[v] = Op.Append then
                 let x := if f.op[v] = Op.Select then f.zOf(v) else f.xOf(v)
                 if this.also[v] = None32 then
                     this.also[v] := Int32(x)
-
-{ Whether a value needed from `a` to `b` can't be in register `r`, because something on the way
-  destroys it. }
-function isLostIn(this: ref Scan, r, a, b: Integer): Boolean
-    for what in [Destroyed.AtCall, Destroyed.AtDivision, Destroyed.AtShift] do
-        if isLost(r, what) and this.points[Integer(what)].between(a, b) then return true
-    return false
 
 { Whether one of these, which are in order, is from `a` to `b`. }
 function between(this: List[Int32], a, b: Integer): Boolean
@@ -353,7 +358,7 @@ function give(this: ref Scan): List[Integer]
                 for r in CalleeSaved do
                     if not (r in kept) then
                         allowed.add(r)
-        let lost := [false, this.points[1].between(a, b), this.points[2].between(a, b), this.points[3].between(a, b)]
+        let lost := for ps in this.points do ps.between(a, b)
         var found := -1
         let like := this.placeLike(this.like[v])
         let wish := Integer(this.wish[v])
@@ -387,7 +392,7 @@ function give(this: ref Scan): List[Integer]
     return kept
 
 function loses(this: List[Boolean], r: Integer): Boolean
-    for what in [Destroyed.AtCall, Destroyed.AtDivision, Destroyed.AtShift] do
+    for what in Destroyed do
         if this[Integer(what)] and isLost(r, what) then return true
     return false
 
@@ -432,13 +437,37 @@ function frame(this: ref Scan, kept: List[Integer]): Allocation
             till.add(None32)
         till[k] := this.till[v]
         this.at[v] := Int32(words[k])
+    let reals := this.realsKept()
+    var room := 0
+    for _, regs in reals do
+        room := max(room, regs.length())
+    size := size + 8 * room
     return Allocation(
         at: this.at,
         fused: this.fused,
         saved: saved,
         slots: slots,
+        reals: reals,
+        room: -size,
         frame: align(size + 8 * most, 16),
     )
+
+{ The xmm registers with values that are needed after each instruction with a slow path, if
+  there are any. }
+function realsKept(this: ref Scan): Map[Integer, List[Integer]]
+    let f := this.f
+    var out: Map[Integer, List[Integer]] := [:]
+    var here: List[Integer] := []
+    for i, v32 in f.code.indexed() do
+        let v := Integer(v32)
+        if isSlow(f.op[v]) and here.length() > 0 then
+            here := for u in here do if Integer(this.till[u]) > 2 * i then u
+            let regs := for u in here do if Integer(this.from[u]) <= 2 * i then Integer(this.at[u])
+            if regs.length() > 0 then
+                out[v] := regs
+        if f.ty[v].isReal() and this.at[v] >= Int32(XmmAt) and this.at[v] < Int32(Nowhere) then
+            here.add(v)
+    return out
 
 { ------------------------------------------------------------------- checking }
 

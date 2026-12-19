@@ -1,0 +1,212 @@
+program Blocks
+
+{ Strings, lists, records and `ref`s in release builds: who owns what, and when it goes. The
+  routines only do what goes through the IR; what prints is in `say`. }
+
+uses Env, IO
+
+type
+    Name = distinct Integer
+    Point = record
+        x: Integer
+        y: Integer
+    Row = record
+        name: String
+        cells: List[Integer]
+        corner: Point
+    Table = record
+        rows: List[Row]
+        count: Integer
+    Bell = resource record
+        id: Integer
+        log: ref Row
+    Tree = record
+        n: Integer
+        kids: List[ref Tree]
+
+const
+    Start = Row(name: "start", cells: [1, 2, 3], corner: Point(x: 4, y: 5))
+    Words = ["one", "two", "three"]
+
+procedure say(text: String)
+    writeln(text)
+
+procedure say(row: Row)
+    writeln("{row.name} {row.cells} {row.corner.x},{row.corner.y}")
+
+procedure say(t: Table)
+    for r in t.rows do
+        say(r)
+    writeln(t.count)
+
+procedure destroy(var this: Bell)
+    this.log.cells.add(this.id)
+    writeln("bell {this.id}")
+
+function bell(id: Integer, log: ref Row): ref Bell
+    return new(Bell(id: id, log: log))
+
+{ Those of a block go at its end, the last one first; what a name had before when it gets
+  another; a value that nothing has at once. }
+procedure bells(log: ref Row)
+    let first := bell(1, log)
+    for i := 0 to 1 do
+        let inner := bell(10 + i, log)
+        var other := bell(20 + i, log)
+        other := bell(30 + i, log)
+        if inner.id < other.id then
+            say("in the loop")
+    _ := bell(4, log)
+    var kept := first
+    kept := bell(5, log)
+    if kept.id = 5 then
+        say("at the end")
+
+function early(log: ref Row, n: Integer): Integer
+    let outer := bell(100, log)
+    for i := 0 to 9 do
+        let inner := bell(i, log)
+        if i = n then return outer.id + inner.id
+        if i = 2 then break
+        if i = 0 then continue
+        say("after the continue")
+    return 0
+
+{ The list that the variable had stays as it was for the others. }
+function changed(xs: List[Integer]): List[Integer]
+    var ys := xs
+    let zs := ys
+    ys[0] := 100
+    ys.add(xs[0])
+    let there := ys
+    ys[1] := 200
+    ys.append(ys)
+    return if zs[0] = xs[0] and there[1] = xs[1] then ys else zs
+
+{ A place in the list that the statement changes. }
+procedure twisted(var t: Table)
+    t.rows[0].cells[1] := t.rows[0].cells[0] + t.rows.length()
+    t.rows[1] := t.rows[0]
+    t.rows[1].corner.x := t.rows[0].corner.x + 50
+    t.rows[0].cells := t.rows[1].cells
+    t.rows[0].cells.add(t.count)
+    t.count := t.rows[1].cells.length()
+    t.rows.add(t.rows[0])
+    t.rows[2].name := t.rows[1].name
+
+procedure swap(var a, b: Row)
+    let was := a
+    a := b
+    b := was
+
+procedure double(var n: Integer, by: Integer)
+    n := n * by
+
+procedure doubleAll(var xs: List[Integer], i: Integer)
+    if i = xs.length() then return
+    double(var xs[i], 2)
+    doubleAll(var xs, i + 1)
+
+procedure places(var t: Table)
+    var last := t.rows[1]
+    swap(var t.rows[0], var last)
+    t.rows[1] := last
+    double(var t.rows[1].corner.y, 3)
+    doubleAll(var t.rows[0].cells, 0)
+    double(var t.count, t.rows[0].cells[0])
+
+{ What comes in goes out, also when it is changed. }
+function same(r: Row): Row
+    return r
+
+function renamed(r: Row, name: String): Row
+    var r2 := r
+    r2.name := name
+    return if name = "" then same(r) else same(r2)
+
+function grow(depth: Integer, name: String): ref Tree
+    var kids: List[ref Tree] := []
+    for i := 1 to depth do
+        kids.add(grow(i - 1, name))
+    return new(Tree(n: depth, kids: kids))
+
+function weight(t: ref Tree): Integer
+    var n := t.n
+    for i := 0 to t.kids.length() - 1 do
+        n := n + weight(t.kids[i])
+    return n
+
+{ The row is lent from the box that the call changes. }
+function lent(r: Row, box: ref Row): Integer
+    box.cells := [7]
+    box.corner.x := 70
+    return r.cells.length() * 1000 + r.corner.x
+
+procedure boxed(box: ref Row)
+    let cells := box.cells
+    box.cells.add(6)
+    box.cells[0] := cells.length()
+    box.name := if cells = box.cells then "same" else "other"
+
+function order(a, b: String): Integer
+    if a = b then return 0
+    if a < b then return -1
+    return case a of
+        "one", "two": 1
+        "three": 3
+        else: 9
+
+function word(i: Integer): String
+    return if i < Words.length() then Words[i] else ""
+
+function next(n: Name): Name
+    return Name(n.value + 1)
+
+function startOf(x: Integer): Row
+    var r := Start
+    r.corner.x := x
+    r.cells[0] := r.cells[0] + x
+    return r
+
+{ What is held when an index is wrong isn't released any more. }
+function outside(log: ref Row, xs: List[Integer], i: Integer): Integer
+    let last := bell(i, log)
+    var ys := xs
+    ys[0] := last.id
+    return ys[i] + ys[0]
+
+let log := new(Row(name: "log", cells: [], corner: Point(x: 0, y: 0)))
+bells(log)
+writeln(early(log, 1))
+writeln(early(log, 8))
+say(deref(log))
+writeln(changed([1, 2, 3]))
+var t := Table(rows: [Start, Row(name: "b", cells: [9], corner: Point(x: 1, y: 2))], count: 3)
+let before := t
+twisted(var t)
+say(t)
+places(var t)
+say(t)
+say(before)
+say(renamed(Start, "new"))
+say(renamed(Start, ""))
+writeln(weight(grow(6, "leaf")))
+let box := new(Start)
+writeln(lent(box.corner.x.row(box), box))
+writeln(lent(deref(box), box))
+boxed(box)
+say(deref(box))
+for i := 0 to 3 do
+    write("{order(word(i), word(1))} {order(word(i), "")} ")
+writeln(next(Name(4)).value)
+say(startOf(10))
+say(Start)
+writeln(outside(log, [1, 2], 1))
+if args().length() > 0 then
+    writeln(outside(log, [1, 2], 2))
+
+function row(x: Integer, box: ref Row): Row
+    return if x < 0 then Start else box.row()
+
+function row(box: ref Row): Row
+    return deref(box)

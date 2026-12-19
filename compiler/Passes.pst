@@ -15,14 +15,17 @@ const
     SelectMax = 2
     { How many earlier instructions with the same hash are looked at. }
     ChainMax = 16
+    { How many instructions after a `Copy` are looked at for where its value ends. }
+    RegionMax = 400
 
 type
     { The passes, in the order in which they run. `PST_IR` has their names. }
-    export Stage = (Params, Common, Selects, Dead)
+    export Stage = (Params, Counts, Common, Selects, Dead)
 
 export procedure run(this: Stage, f: ref Fun)
     case this of
         Params: f.trivialParams()
+        Counts: f.counts()
         Common: f.common()
         Selects: f.selects()
         Dead: f.dead()
@@ -126,8 +129,127 @@ procedure trivialParams(this: ref Fun)
         this.rename(var by)
         this.sweep(keep)
 
+type
+    { What `counts` knows. }
+    Counting = record
+        f: ref Fun
+        by: List[Int32]
+        keep: List[Boolean]
+        { The block and the place in `code` of each value. }
+        home: List[Int32]
+        at: List[Int32]
+        { The last copy for which each block was looked at. }
+        seen: List[Int32]
+
+    { How the references of a `Copy` and of what it copies end. }
+    Ending = (CopyFirst, OriginalFirst, Neither)
+
+{ Leaves out a `Copy` with its `Drop`s when what it copies is there as long: while a variable,
+  the caller or a block holds that, another reference makes no difference. If it is the
+  original that is dropped first, the copy takes its place. No other `Drop` moves, so a
+  destroy hook runs where it did. }
+procedure counts(this: ref Fun)
+    var some := false
+    for op in this.op do
+        some := some or op = Op.Copy
+    if not some then return
+    let c := new(Counting(
+        f: this,
+        by: this.same(),
+        keep: for _ in this.op do true,
+        home: for _ in this.op do None32,
+        at: for _ in this.op do None32,
+        seen: for _ in this.first do None32,
+    ))
+    for b in this.order do
+        for i := Integer(this.first[Integer(b)]) to Integer(this.last[Integer(b)]) - 1 do
+            c.home[Integer(this.code[i])] := b
+            c.at[Integer(this.code[i])] := Int32(i)
+    var found := false
+    for v32 in this.code do
+        let v := Integer(v32)
+        if this.op[v] <> Op.Copy or isFixed(this.op[this.xOf(v)]) then continue
+        let x := Integer(final(var c.by, this.x[v]))
+        for end in [Ending.CopyFirst, Ending.OriginalFirst] do
+            var drops: List[Integer] := []
+            if c.ends(v, x, end, var drops) then
+                c.keep[v] := false
+                c.by[v] := Int32(x)
+                for d in drops do
+                    c.keep[d] := false
+                found := true
+                break
+    if found then
+        this.rename(var c.by)
+        this.sweep(c.keep)
+
+{ Whether on every path from `v`, a copy of `x`, the references end as `end` says, with
+  nothing before that for which it matters that there are two; the `Drop`s that end the first
+  are added to `drops`. }
+function ends(this: ref Counting, v, x: Integer, end: Ending, var drops: List[Integer]): Boolean
+    let f := this.f
+    { What holds x, up to what is owned or lent by the caller, or is there always. }
+    var holders := [x]
+    while f.isBorrowing(holders[holders.length() - 1]) do
+        holders.add(Integer(final(var this.by, f.x[holders[holders.length() - 1]])))
+    let root := holders[holders.length() - 1]
+    if f.op[root] = Op.Param and f.ty[root] <> Ty.Owned then return false
+    if end = Ending.OriginalFirst and (root <> x or f.ty[x] <> Ty.Owned) then return false
+    let outside := f.isOutsideBy(x, var this.by)
+    let first := if end = Ending.CopyFirst then v else x
+    let other := if end = Ending.CopyFirst then root else v
+    var left := RegionMax
+    var work := [Pair(first: Integer(this.at[v]) + 1, second: Integer(f.last[Integer(this.home[v])]))]
+    while work.length() > 0 do
+        let part := work[work.length() - 1]
+        work.removeLast()
+        var ended := false
+        for i := part.first to part.second - 1 do
+            let u := Integer(f.code[i])
+            if not this.keep[u] then continue
+            left := left - 1
+            if left = 0 then return false
+            let gone := f.consumed(u)
+            let eaten := if gone < 0 then -1 else Integer(final(var this.by, Int32(gone)))
+            if eaten = first then
+                if f.op[u] <> Op.Drop then return false
+                drops.add(u)
+                ended := true
+                break
+            let added := if f.op[u] = Op.Append then Integer(final(var this.by, f.y[u])) else -1
+            if added = first then return false
+            if (eaten = other or added = other) and f.ty[other] = Ty.Owned then return false
+            if outside and f.changesBoxes(u) then return false
+            if isWrite(f.op[u]) and f.op[u] <> Op.Address and Integer(final(var this.by, f.x[u])) in holders then
+                return false
+        if ended then continue
+        let b := Integer(this.home[Integer(f.code[part.second - 1])])
+        for e in f.edgesOf(b) do
+            for k := 0 to Integer(f.count[e]) - 1 do
+                let u := Integer(final(var this.by, f.args[Integer(f.given[e]) + k]))
+                if u = first or u = other and f.ty[other] = Ty.Owned then return false
+            let goal := Integer(f.goal[e])
+            if this.seen[goal] <> Int32(2 * v + Integer(end)) then
+                this.seen[goal] := Int32(2 * v + Integer(end))
+                work.add(Pair(first: Integer(f.first[goal]), second: Integer(f.last[goal])))
+        if f.edgesOf(b).length() = 0 then return false
+    return true
+
+{ `isOutside`, with what `by` puts in the place of others. }
+function isOutsideBy(this: ref Fun, v: Integer, var by: List[Int32]): Boolean
+    while this.isBorrowing(v) do
+        if isOpen(memoryOf(this.n[v])) then return true
+        v := Integer(final(var by, this.x[v]))
+    return false
+
+{ Whether what `v`, a `Load`, gives can change while its operands stay the same. }
+function isLoose(this: ref Fun, v: Integer): Boolean
+    return memoryOf(this.n[v]) <> Memory.Block or this.isOutside(this.xOf(v))
+
 { An instruction that gives what one before it on every path gave is that one; a check that
-  was done on every path here is left out. }
+  was done on every path here is left out. What is loaded from a block stays, as a change
+  makes another value of it (`Unique`); what is loaded from elsewhere counts in the same
+  block of code as long as nothing may have written there. }
 procedure common(this: ref Fun)
     let tree := this.dominators()
     var by := this.same()
@@ -136,13 +258,23 @@ procedure common(this: ref Fun)
     { The last instruction with each hash, and for each the one before it. }
     var latest: Map[Integer, Int32] := [:]
     var before := for _ in this.op do None32
+    { For a load that can change: how many times that may have happened before it. }
+    var since := for _ in this.op do Int32(0)
+    var changes := 0
     var found := false
     for b in this.order do
+        changes := changes + 1
         for i := Integer(this.first[Integer(b)]) to Integer(this.last[Integer(b)]) - 1 do
             let v := Integer(this.code[i])
             this.renameIn(v, var by)
             let op := this.op[v]
-            if not isPure(op) and op <> Op.Check then continue
+            let loads := op = Op.Load and this.ty[v] <> Ty.Owned
+            if not isPure(op) and op <> Op.Check and not loads then
+                if isCall(op) or op = Op.Store and memoryOf(this.n[v]) <> Memory.Block or this.changesBoxes(v) then
+                    changes := changes + 1
+                continue
+            if loads and this.isLoose(v) then
+                since[v] := Int32(changes)
             if this.swaps(op, this.ty[v]) and this.x[v] > this.y[v] and not this.isConst(this.yOf(v)) then
                 let x := this.x[v]
                 this.x[v] := this.y[v]
@@ -153,7 +285,8 @@ procedure common(this: ref Fun)
             var u := last
             var left := ChainMax
             while u >= Int32(0) and left > 0 do
-                if this.alike(Integer(u), v) and tree.dominates(Integer(home[Integer(u)]), Integer(b)) then break
+                if this.alike(Integer(u), v) and since[Integer(u)] = since[v] and tree.dominates(Integer(home[Integer(u)]), Integer(b)) then
+                    break
                 u := before[Integer(u)]
                 left := left - 1
             if u >= Int32(0) and left > 0 then
@@ -324,3 +457,54 @@ procedure dead(this: ref Fun)
                 work.add(Int32(u))
     this.sweepParams(keep)
     this.sweep(keep)
+
+{ ---------------------------------------------------------------------- tests }
+
+{ The copies and drops left of a routine that copies a block and gives a number in it. The
+  block is a new one or, with `boxed`, what is in the box that the argument refers to. While
+  there are two references, `middle` is done: the copy is changed (`Unique`), a routine is
+  called (`Call`), or nothing (`Arg`). Then the copy is dropped, or first the other with
+  `originalFirst`. }
+function counted(boxed, originalFirst: Boolean, middle: Op): List[String]
+    let f := newFun("f", Ty.Int)
+    let b := f.block()
+    f.open(b, 0)
+    let a := f.row(Op.Arg, Ty.Borrowed)
+    f.put(a)
+    let x := (
+        if boxed then f.row(Op.Load, Ty.Borrowed, x: a, n: memoryAt(Memory.Box, disp: 16))
+        else f.row(Op.New, Ty.Owned, x: f.row(Op.Data, Ty.Address, n: f.text("desc")))
+    )
+    f.put(x)
+    let c := f.row(Op.Copy, Ty.Owned, x: x)
+    f.put(c)
+    var held := c
+    case middle of
+        Call: f.put(f.row(Op.Call, Ty.Nothing, x: 0, y: 0, n: f.text("g")))
+        Unique:
+            held := f.row(Op.Unique, Ty.Owned, x: c)
+            f.put(held)
+        else: pass
+    if originalFirst then
+        f.put(f.row(Op.Drop, Ty.Nothing, x: x))
+    let y := f.row(Op.Load, Ty.Int, x: held, n: memoryAt(Memory.Block, disp: 16))
+    f.put(y)
+    f.put(f.row(Op.Drop, Ty.Nothing, x: held))
+    if not boxed and not originalFirst then
+        f.put(f.row(Op.Drop, Ty.Nothing, x: x))
+    f.put(f.row(Op.Return, Ty.Nothing, x: y))
+    f.close(b)
+    assert f.check("before") = []
+    f.counts()
+    assert f.check("after") = []
+    return for v in f.code do if f.op[Integer(v)] in [Op.Copy, Op.Drop] then "{f.op[Integer(v)]}"
+
+test "a copy that is only read goes, with its drop"
+    assert counted(boxed: false, originalFirst: false, middle: Op.Arg) = ["Drop"]
+    assert counted(boxed: false, originalFirst: true, middle: Op.Arg) = ["Drop"]
+    assert counted(boxed: true, originalFirst: false, middle: Op.Arg) = []
+
+test "a copy that is changed, or that keeps what a call may free, stays"
+    assert counted(boxed: false, originalFirst: false, middle: Op.Unique) = ["Copy", "Drop", "Drop"]
+    assert counted(boxed: false, originalFirst: false, middle: Op.Call) = ["Drop"]
+    assert counted(boxed: true, originalFirst: false, middle: Op.Call) = ["Copy", "Drop"]
