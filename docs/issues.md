@@ -1304,149 +1304,86 @@ A routine whose types have errors should be left out of the choice, or the call 
 (as elsewhere for a type with an error). And `E0040` at a number where a type is expected could say
 that there are no types such as `1..5`.
 
-### #355 Threads that share nothing: the unit `Threads`
+### #355 Jobs and workers: threads that share nothing, in the unit `Workers`
 
 language · runtime · high priority · decided with the user, 2026-12-19, from #309 and #353
 
-Pasthon's way to do several things at once: tasks that share nothing and send each other values, as
-SPEC §11.2 plans. Each task is a real thread of the system, on any core. A worker does its whole job and
-just waits where it has to, so it knows all the time what it is for; what it sends is complete:
+Pasthon's way to do several things at once: threads that share nothing and send each other values, as
+SPEC §11.2 plans. Each is a real thread of the system, on any core. It does its whole job and just waits
+where it has to, so it knows all the time what it is for, and what it gives is complete. So `Http`
+needs neither `about` nor a request's number, decoding goes beside the window, and what blocks (a name
+lookup, a slow file, TDLib's `td_receive`) blocks only its own thread.
+
+The design, each point decided with the user. **Workers do jobs**: a job ends and gives one answer, a worker
+stays and takes messages. The guide asks: one answer and done? A job. Does it live on, or give many? A
+worker. ("A job is what others call a task or a future.")
 
 ```pascal
-{ in a worker }
-procedure load(tile: Tile, loaded: Channel[LoadedTile])
-    let answer := fetch(Request(url: tile.url))
-    loaded.send(LoadedTile(tile: tile, image: decode(answer)))
+let loads := jobs[LoadedTile](atOnce: 8)
+for t in missing do loads.add(() => load(t))          { load: a plain function }
+for done in loads.ready() do map.show(done)
 
-{ the main thread }
-tasks.start(() => load(tile, loaded))
-_ := wait([window.source(), loaded.source()])
-for t in loaded.received() do map.show(t)
+let telegram := worker(serve)
+telegram.send(Download(file))
+for e in telegram.ready() do show(e)
+
+procedure serve(commands: Receiver[Command], events: Sender[Event]): Err[Stopped]
+    for c in commands do try events.send(done(c))
+
+let found := worker(out => scan(directory, out))      { only sends }
 ```
 
-(A sketch: the words are still to be decided, and errors are left out.) So `Http` needs neither `about`
-nor a request's number, decoding goes beside the window, and what blocks (a name lookup, a slow file,
-TDLib's `td_receive`) blocks only its own thread.
-
-The form must leave room for many tasks on each real thread later (#354), without a change in programs:
-nothing in it may promise that a task is a thread of the system.
+1. **Nothing lives on.** `Jobs[T]` and `Worker[In, Out]` are resource records. When one goes, also by an early
+   `return` or a `try`, it asks what runs in it to stop and waits until that has ended. A job can't be
+   started without a group. What runs as long as the program has its group or worker in the main code.
+2. **Jobs.** Any number may be added. The group does one at a time, and `atOnce` raises that (the user's idea):
+   the others wait in line and begin in the order in which they were added. So without `atOnce` the answers come
+   in that order too, it goes the same on every machine, and more at once is a deliberate choice for speed. The
+   guide says how to choose: a server, 4 to 8; computing, `coreCount()`. A job that can fail gives a
+   `Result`, as any function, so one that fails doesn't stop the others.
+3. **Workers.** One starts at once, with its own line of messages in and one out. Two forms, told apart by what the
+   procedure takes: in and out, or only out, which has no `send` for its owner. The types come from the procedure
+   (tried with stand-ins: v0.15 finds them). One that only takes messages uses the first, with `Done` as what it
+   sends. What takes and sends nothing, as a feeder of another worker, is a job.
+4. **Built on one thing.** The compiler and the runtime only know the worker; `jobs` is Pasthon on top of it, in the
+   same unit: so many workers that share one line of jobs. The routine that makes a shared line isn't
+   exported until a program needs it: with one, nobody knows which worker gets a message, and their order is
+   lost.
+5. **A full line.** A line has room for so many messages (64, unless the program says otherwise; a lower number for
+   large ones). A worker waits when a line is full, the owner of a line never does: it is often the main thread,
+   whose window would freeze, and a loop that first sends everything and then reads would hang as soon as there
+   is more than fits. A debug build warns when a line that an owner fills gets very long (some 10,000).
+6. **Feeding.** `telegram.sender()` gives a `Sender[Command]` for another worker or a job, which waits when the line is full.
+   So the pressure of a slow reader goes through a whole chain, without the main thread in between.
+7. **Reading** says whether the program waits; there is no plain `for` over a group or a worker. `ready()`: what is
+   there now, perhaps nothing, for a window. `awaited()`: each answer as it comes, until all jobs that were added are
+   done and read, or the worker has ended and its last message is read. Both have a source for `wait` (#357).
+8. **The end.** `close()` says that no more messages come: the worker's loop ends after the last one. `stop()`, or letting it
+   go, is a request, and never kills, so `defer` and `destroy` run as always. Each wait in it then ends at
+   once: `send` gives `Err(Stopped)`, which `try` passes on, a loop over messages ends, the waits of std and lib
+   (`wait`, `fetch`, `pause(500)`) give their `Err`. A job still in line never starts. What only computes asks now
+   and then: `if stopping() then return`. A slow call of C, or a file on a dead network disk, can't be broken off;
+   SPEC has to say so.
+9. **Waiting for each other.** If the owner waits in `awaited()` for a worker that waits for a message which only the owner
+   could send, the program panics and says so.
+10. **Errors.** A worker whose procedure can fail (`Err[ScanError]`) is read with `try for`, which the compiler asks for:
+    its error comes last, after all its messages. A stop that the owner asked for is no error. One that
+    has to go on after a bad item sends that as a message (`Failed(file)`); the guide says so.
+11. **Panics** end the whole program, as anywhere, with a line in the trace that says where the job was added or the
+    worker started. Whether a server wants it otherwise is for #56: looser can come later, stricter can't.
+12. **Names.** The unit is `Workers`, not `Threads`, as many may share a thread of the system later (#354), without
+    a change in programs: nothing in the form may promise that each is one.
 
 What has to be there: a heap per thread, with counts that stay non-atomic; constants built at first use,
-per thread or before threads start; handing a value over without a copy where nothing else refers to it;
-panics, traces, stack overflow and the leak report with threads; `Signals`, `Processes` and `Sources`
-beside them; Linux and Windows; which C libraries may be used from which thread; checks of `Sendable`
-by the compiler; the random programs and the cases.
+per thread or before threads start; handing a value over without a copy where nothing else refers to it, and
+a copy where something does; panics, traces, stack overflow and the leak report with threads; `Signals`,
+`Processes` and `Sources` beside them; Linux and Windows; which C libraries may be used from which thread;
+checks of `Sendable` by the compiler, also of what a lambda captures; `pst test`; the random programs and the cases.
+SPEC §11.2 is written anew. The rules of docs/language-changes.md hold, the trial on a fresh AI above all.
 
-Decided with the user, 2026-12-19: every task belongs to a group, and can't be started without one. The
-group is a resource record: when it goes, also by an early `return` or a `try`, it tells its tasks to
-stop and waits until they have ended. So no task outlives the routine that started it, and no error gets
-lost. The `spawn` of SPEC §11.2 goes. A task that runs as long as the program has its group in the
-main code.
-
-Decided with the user, 2026-12-19, in place of answers that a task sends through its group: a job and a thread
-that lives on are two things, and the second is the base of the first.
-
-- A **worker** is a thread that lives on, with a line of messages in and one out, each with its type. It
-  starts at once. It is for what takes messages while it runs (TDLib, a connection), and for what gives
-  many answers or tells its progress (a scan).
-- A **task** is a job with one answer: a plain function, whose value comes out of its group. A task is a worker
-  of one message, the job, and one answer; `tasks` is built on workers in Pasthon: so many workers, one line of
-  jobs of which the first that is free takes the next, and one line of answers. The compiler and the runtime
-  only know the worker.
-
-```pascal
-let loads := tasks[LoadedTile](atOnce: 8)
-for t in missing do loads.start(() => load(t))
-for done in loads.finished() do map.show(done)
-
-let telegram := worker[Command, Event](serve)
-telegram.send(Download(file))
-for e in telegram.received() do show(e)
-
-procedure serve(commands: Inbox[Command], events: Outbox[Event])
-    for c in commands do events.send(done(c))
-```
-
-(The names are a sketch.) A job that can fail gives a `Result`, as any function. Both have a source for `wait`. Both
-are told to stop and waited for when they go, as decided for the group. The guide asks: one answer
-and done? A task. Does it live on, or give many? A worker.
-
-Decided with the user, 2026-12-19 (the user's idea): a group runs one task at a time, and `atOnce` raises that:
-`tasks[LoadedTile](atOnce: 8)`. Any number may be started; the others wait in line, and begin in the
-order in which they were started. So without `atOnce` the answers come in that order too, it goes the same on every
-machine, and more at once is a deliberate choice for speed. The guide says how to choose (a server: 4 to 8; computing: one
-per core, with a routine that gives the number of cores), and that what runs as long as the
-program is a worker, not a task.
-
-Decided with the user, 2026-12-19: a line has room for so many messages (64 unless the program says
-otherwise; a lower number for large ones). **A worker waits when a line is full, the owner of a line never does.**
-
-- A worker that sends faster than its owner reads waits, so a quick scan goes as fast as the window can show.
-- The owner's `send`, and `start` of a group of tasks, never wait: the owner is often the main thread, whose
-  window would freeze, and a loop that first sends everything and then reads would hang as soon as
-  there is more than fits, which tests with little data don't find. What it sends is mostly there already.
-- For a stream (a large file, what another worker finds) a worker feeds the other: it gets the in end of
-  that one, and waits when its line is full. So the pressure goes through a whole chain, without the main thread
-  in between:
-
-```pascal
-let telegram := worker[Command, Event](serve)
-let feeder := worker(() => feed(file, telegram.inbox()))
-
-procedure feed(file: Path, commands: Outbox[Command])
-    for c in readCommands(file) do commands.send(c)           { waits when the line is full }
-```
-
-A debug build warns when a line that an owner fills gets very long (some 10,000). What is left as a
-risk: an owner that makes messages without end, and two workers that feed each other.
-
-Decided with the user, 2026-12-19: a worker or a task is asked to stop, never killed, so that `defer` and
-`destroy` run as always. It is asked when the worker or its group goes, or by `w.stop()` (a Cancel button);
-who lets it go waits until it has ended. From then on each wait in it ends at once: `send` gives an `Err`
-that `try` passes on (`try out.send(photo)`), a loop over the messages ends, and the waits of std and lib
-(`wait`, `Http`'s `fetch`) give their `Err`. A task still in line never starts. What only computes asks for
-it now and then (`if stopping() then return`). A call of C that is slow, or a file on a dead network disk,
-can't be broken off; SPEC has to say so.
-
-Decided with the user, 2026-12-19: the error of a worker comes out last, after all its messages. A worker
-whose routine can fail (`Err[ScanError]`) is read with `try for photo in found.received() do` (§7.5), which the
-compiler asks for; one that can't fail with a plain `for`. A stop that the owner asked for is no error.
-Where the loop mustn't leave its routine, as in the main loop of a window, it stands in a routine of its
-own. An error ends the worker: one that has to go on after a bad item sends that as a message
-(`Failed(file)`). The guide says so. A task gives its own `Result`, so one that fails doesn't stop the others.
-
-Decided with the user, 2026-12-19: a panic in a worker or a task ends the whole program, as one anywhere
-does: it is a fault of the program, and what can go wrong in the world is an `Err`. Its trace ends with a line
-that says where the worker or task was started. Whether a server wants it otherwise is for #56; looser can
-come later, stricter can't.
-
-Decided with the user, 2026-12-19: `tasks` and `worker` stand in one unit, and the line of jobs that the workers
-of a group share is made by a routine that the unit doesn't export, until a program needs it. `tasks` is
-the way to spread work; with a shared line nobody knows which worker gets a message, and their order is
-lost. A program with workers that each keep something open (a database connection) can deal the work out
-by a worker that owns the others.
-
-Decided with the user, 2026-12-19: the owner reads a group or a worker by one of two routines, which say whether
-the program waits; there is no plain `for` over either.
-
-- `loads.ready()`: what is there now, perhaps nothing. For a window.
-- `loads.awaited()`: each answer as it comes, waiting for the next. It ends when all tasks that were
-  started are done and read, or when the worker has ended and its last message is read.
-
-`telegram.close()` says that no more messages come: the worker's loop over them ends after the last one, so it
-ends, and `awaited()` after it. (`stop()` makes it leave at its next wait.) If the owner waits in `awaited()` for
-a worker that waits for a message which only the owner could send, the program panics with a text that
-says so, as neither would ever go on.
-
-Decided with the user, 2026-12-19: `worker` has two forms, told apart by what the procedure takes: one for messages
-in and out, `worker(serve)`, and one for a worker that only sends, `worker(out => scan(directory, out))`.
-The types come from the procedure (tried with stand-ins: v0.15 finds them). The second has no `send`
-for its owner. A worker that only takes messages uses the first, with `Done` as what it sends. What takes
-and sends nothing, as a feeder of another worker, is a job that ends: a task, whose `Result` also
-brings its error.
-
-Still to be decided by the user: the names.
-The research is under #353.
+To do first: a plan in docs/, with the steps, what each changes in the runtime and how it is tested, and a small
+program in C or Pasthon for what isn't sure (a heap per thread on Windows, waking GTK's loop). The
+research is under #353.
 
 ### #354 Many tasks on each real thread
 
