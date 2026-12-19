@@ -1333,6 +1333,20 @@ gives in one thread can't go to a worker of its own. Two ways out:
   works if a whole connection can be handed over too. It needs a rule for handing over a resource record, and for when
   the socket closes: after both halves are gone. Widgetlink's preference.
 
+Open, 2026-12-19, from did, which would decode vector tiles, read large downloads and load its presets and
+names in jobs; all freeze its window today:
+
+- **Large data that never changes.** Its edit graph, presets and translations are built once and only read afterwards.
+  A job that needs them gets a copy, as the main code still has them. Asked for: a way to give such data to
+  many threads without copying it, a frozen value. To weigh: what makes a value frozen and what the compiler checks
+  (`const record`, SPEC §11.1, is near), how it is counted or when it is freed (blocks in data have a count that
+  isn't touched, docs/workers-design.md), and what reading it costs.
+- **Constants built at first use, per thread**: a job that translates a word builds its own tables. If there are frozen
+  values, such constants may be ones, built once for all threads.
+- `files.source()` beside `ui.source()` and Curl's in one `wait`: works in the plan, and was tried with GTK.
+- **Which C libraries from which thread**: the list in the plan lacks cairo, gdk-pixbuf (decoding a picture in a job)
+  and ICU; libcurl is in it.
+
 ### #354 Many tasks on each real thread
 
 runtime · low priority · decided with the user, 2026-12-19, from #353; after #355
