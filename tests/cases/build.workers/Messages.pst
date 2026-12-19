@@ -1,0 +1,197 @@
+program Messages
+
+{ Workers: the four forms, who waits, how they end, and senders that go round. }
+
+uses IO, Sources, Strings, Workers
+
+type
+    Trouble = record
+        what: String
+
+    Failure = Stopped | Trouble
+
+    { What goes round: how far, and where to say that it is done. }
+    Ring = record
+        left: Integer
+        done: Sender[String]
+
+procedure double(numbers: Receiver[Integer], out: Sender[Integer]): Err[Stopped]
+    for n in numbers do try out.send(n * 2)
+
+procedure countTo(n: Integer, out: Sender[Integer]): Err[Stopped]
+    for i := 1 to n do try out.send(i)
+
+procedure roots(numbers: Receiver[Integer], out: Sender[Integer]): Err[Failure]
+    for n in numbers do
+        if n < 0 then return Err(Trouble(what: "{n} has no root"))
+        var root := 0
+        while (root + 1) * (root + 1) <= n do inc(var root)
+        try out.send(root)
+
+procedure some(out: Sender[String]): Err[Failure]
+    try out.send("one")
+    try out.send("two")
+    return Err(Trouble(what: "no three"))
+
+procedure taken(numbers: FallibleWorker[Integer, Integer, Failure]): Err[Failure]
+    try for n in numbers.awaited() do writeln("  root {n}")
+
+procedure takenAll(words: FallibleWorker[NoMessages, String, Failure]): Err[Failure]
+    try for w in words.awaited() do writeln("  {w}")
+
+procedure said(what: String, r: Result[Done, Failure])
+    case r of
+        Ok(_): writeln("{what}: no error")
+        Err(e):
+            case e of
+                Stopped: writeln("{what}: stopped")
+                Trouble(t): writeln("{what}: {t.what}")
+
+procedure forms()
+    let doubler := worker(double)
+    for i := 1 to 5 do doubler.send(i)
+    doubler.close()
+    doubler.close()
+    doubler.send(6)
+    writeln("doubled: {for n in doubler.awaited() do n}")
+    let counter := worker[Integer](out => countTo(1000, out), room: 1)
+    var sum := 0
+    for n in counter.awaited() do
+        sum := sum + n
+    writeln("counted: {sum}")
+    let rooter := worker(roots)
+    for n in [16, 80, 81, -1, 4] do rooter.send(n)
+    said("roots", taken(rooter))
+    said("roots again", taken(rooter))
+    said("some", takenAll(worker(some)))
+
+{ An error after the owner asked to stop is none. }
+procedure stops()
+    let endless := worker[Integer, Failure](out => countFor(out))
+    for i := 1 to 3 do
+        assert wait([endless.source()]).length() = 1, "{i}"
+    endless.stop()
+    var last := 0
+    said("stopped", lastOf(endless, var last))
+    assert last > 0
+    let idle := worker(double)
+    idle.stop()
+    writeln("idle: {for n in idle.awaited() do n}")
+
+procedure countFor(out: Sender[Integer]): Err[Failure]
+    var i := 0
+    while true do
+        inc(var i)
+        try out.send(i)
+
+procedure lastOf(numbers: FallibleWorker[NoMessages, Integer, Failure], var last: Integer): Err[Failure]
+    try for n in numbers.awaited() do
+        last := n
+
+{ A worker that keeps computing sees it with `stopping`. }
+procedure computes()
+    let busy := worker[String](out => compute(out))
+    for s in busy.awaited() do
+        writeln(s)
+        busy.stop()
+
+procedure compute(out: Sender[String]): Err[Stopped]
+    try out.send("it computes")
+    while not stopping() do
+        pass
+
+{ A sender to a worker that is gone, also when its line is in use again. }
+procedure late()
+    var old: List[Sender[Integer]] := []
+    for i := 1 to 3 do
+        let gone := worker(double)
+        old.add(gone.sender())
+    let now := worker(double)
+    for s in old do
+        assert s.send(1) is Err(_)
+    assert now.sender().send(21) is Ok(_)
+    now.close()
+    writeln("late: {for n in now.awaited() do n}")
+
+{ Workers that send to each other, with senders in lambdas and in messages. }
+procedure goesRound()
+    let last := worker(pass_)
+    var next := last.sender()
+    var links: List[Worker[String, String]] := []
+    for i := 1 to 10 do
+        let target := next
+        let link := worker[String, String]((messages, out) => onward(messages, target))
+        next := link.sender()
+        links.add(link)
+    for word in ["a", "b", "c"] do
+        assert next.send(word) is Ok(_)
+    var got: List[String] := []
+    for w in last.awaited() do
+        got.add(w)
+        if got.length() = 3 then break
+    writeln("round: {got}")
+    let runner := worker(run)
+    let back := worker(pass_)
+    runner.send(Ring(left: 3, done: back.sender()))
+    for w in back.awaited() do
+        writeln("ring: {w}")
+        break
+
+procedure pass_(messages: Receiver[String], out: Sender[String]): Err[Stopped]
+    for m in messages do try out.send(m)
+
+procedure onward(messages: Receiver[String], target: Sender[String]): Err[Stopped]
+    for m in messages do try target.send("{m}.")
+
+procedure run(rings: Receiver[Ring], out: Sender[Integer]): Err[Stopped]
+    for r in rings do
+        if r.left > 0 then
+            let inner := worker(run)
+            inner.send(Ring(left: r.left - 1, done: r.done))
+            for _ in inner.awaited() do break
+            try out.send(r.left)
+        else
+            try r.done.send("at the end")
+            try out.send(0)
+
+{ A receiver's `ready` and `source`, beside a time. }
+procedure batches()
+    let batcher := worker(batch)
+    for i := 1 to 100 do batcher.send(i)
+    batcher.close()
+    var sum := 0
+    for s in batcher.awaited() do
+        sum := sum + s
+    writeln("batches: {sum}")
+
+procedure batch(numbers: Receiver[Integer], out: Sender[Integer]): Err[Stopped]
+    var sum := 0
+    while sum < 5050 do
+        _ := wait([numbers.source()])
+        for n in numbers.ready() do
+            sum := sum + n
+    try out.send(sum)
+
+{ More than 10000 in line say so once, in a debug build. The worker waits until its second message
+  finds room, so until the program reads. }
+procedure behind()
+    let slow := worker[Integer, Integer]((numbers, out) => later(numbers, out), room: 1)
+    for i := 1 to 10_050 do slow.send(i)
+    slow.close()
+    writeln("behind: {for n in slow.awaited() do n}")
+
+procedure later(numbers: Receiver[Integer], out: Sender[Integer]): Err[Stopped]
+    try out.send(1)
+    try out.send(2)
+    var sum := 0
+    for n in numbers do
+        sum := sum + n
+    try out.send(sum)
+
+forms()
+stops()
+computes()
+late()
+goesRound()
+batches()
+behind()

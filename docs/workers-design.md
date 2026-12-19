@@ -11,8 +11,8 @@ on a machine with 4 cores that also did other work, so they are cycles or the be
   thread go into thread-local data, reached through `fs` on Linux and `gs` on Windows. That costs a
   program with one thread nothing.
 - A value is handed over by walking it: what nothing else refers to moves, the rest is copied.
-- `jobs` and `worker` are plain Pasthon in `std/Workers.pst`, on ten routines that the compiler
-  supplies and a small unit per platform.
+- `jobs` and `worker` are plain Pasthon in `std/Workers.pst`, on the line in `std/WorkerLines.pst`, some routines that
+  the compiler supplies, and a small unit per platform.
 - Lines live in C's memory, under a lock. Each thread has one semaphore on which it sleeps.
 - The compiler gets three things: what a lambda captures is checked, a directive for it, and a rule that
   chooses the special one of two overloads.
@@ -254,8 +254,8 @@ who sleeps on it, whether it is closed or stopped, and how often it was used.
 - **A source for `wait`.** The first call of `source()` makes an eventfd (an event on Windows), which is readable just as
   long as the line has something or has ended. A line whose source nobody asks for pays nothing.
 - **`stop`** sets a word that `stopping()` reads, wakes the thread if it sleeps, and writes to an eventfd of the
-  worker. The waits of std watch that one too. It is never reset. `stopping()` must read the word each time, so the
-  passes of the IR may not reuse the first read or move it out of a loop.
+  worker, if one was asked for. The waits of std watch that one too. It is never reset. `stopping()` reads the word under
+  the lock of the worker, so the passes of the IR can't reuse an earlier read.
 - **A `Sender`** is the address of a line and how often that line was used, two numbers. So it is `Sendable` and
   needs no count. Memory of a line is used again but never freed, so a `Sender` that is too old sees another
   number and gives `Err(Stopped)`. A `Receiver` holds a `ref`, so the compiler keeps it in its worker.
@@ -267,7 +267,8 @@ ends first.
 **The answers of jobs** have room for 64, by point 5, unless question 4 is answered with no limit. With the limit, a
 program that reads something else first can hang.
 
-The model of this in C (the line, the heaps, the pool) is clean under ThreadSanitizer, helgrind and drd.
+The model of this in C (the line, the heaps, the pool) was clean under ThreadSanitizer, helgrind and drd, and so is the
+line itself under the last two.
 
 ### Waiting for each other
 
@@ -512,9 +513,9 @@ a `Receiver`.
 | `freeze[T](value: T): T` | `value`, not counted from now on: what `frozen` is built on (built) |
 | `startThread(run: Pointer, place: Integer): Pointer` | starts a thread that calls the `procedure()` in `run`, which `handOverRun` made (built) |
 | `joinThread(thread: Pointer)` | waits for its end (built) |
-| `ownWords(): Pointer` | the words of this thread that `Workers` uses: its semaphore, its stop |
-| `sharedWords(): Pointer` | the words of the program that it uses: the lines to use again, how many threads are awake |
-| `loadNow(p: Ptr[Integer]): Integer` | reads a word each time it is asked |
+| `ownWord(): Pointer` | a word of this thread, which points to what `Workers` has for it: its semaphore, its stop (built) |
+| `sharedWord(): Pointer` | a word of the program, which points to what it has for all: the lines to use again (built) |
+| `isDebugBuild(): Boolean` | for the warning about a long line (built) |
 | `callerPlace(): Integer` | where the program called std, for the trace (built) |
 | `deadlock(place: Integer)` | the panic `P0015` |
 
@@ -716,7 +717,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 4 | Handing over, and freezing: done | 400 | high: the heart of it |
 | 5 | Starting and ending threads, the pool, overflow, leaks, constants once: done | 400 | high |
 | 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped`, `frozen`: done | 250 | low |
-| 7 | `Workers` on Linux | 700 | high |
+| 7 | `Workers` on Linux: done | 700 | high |
 | 8 | Panics with their place, and waiting for each other | 200 | middle |
 | 9 | Windows | 250 | middle |
 | 10 | A stop ends the waits of std and lib | 300 | middle: ports change |
@@ -750,8 +751,12 @@ does (tests/windows), with the other programs of the case.
 compiler, doesn't know `let` there. After the next release it becomes `directive[let] frozen`, and the line in
 `checkDirectives` that knows better goes.
 
-**7.** The line, `worker`, then `jobs` on it. Cases have to give the same output each time, so they say what order is
-promised and sort the rest. A test that runs long, with random sends, stops and ends, not in the suite.
+**7.** `std/Workers.pst` has the types and routines, `WorkerLines` the line and how a thread sleeps, `WorkerSystem` the
+calls of Linux. The limit on the answers of jobs (question 4) is the constant `AnswerRoom`. `close(after:)` isn't there. Case build.workers
+does all of it with answers that are known. Its `Long.pst` makes, uses, stops and drops groups and workers at random moments, for
+as many rounds as it is given; the case does five. drd, helgrind and memcheck find nothing in it, so the model of the
+line in C isn't kept: they check the line itself. Where threads start threads, as in
+`Jobs.pst`, helgrind reports glibc's cache of stacks (`get_cached_stack`), as it does for such a program in C. The numbers are under [What it costs](#what-it-costs).
 
 **8.** Cases with the trace of each.
 
@@ -766,6 +771,22 @@ it is `Curl`, `Prompts`, `Terminal`, `Net` and `OAuth2`.
 
 **12.** docs/language-changes.md: the guide's question, examples, the trial on a fresh AI.
 
+### What it costs
+
+Release builds, the best of five runs, on the machine with 4 cores of the top of this document (2026-12-19):
+
+| | |
+|---|---|
+| a message from a worker, while its owner reads | 0.34 us |
+| one to a worker and back, with many in line | 0.52 us |
+| one there and back, each waiting for the other | 8.2 us |
+| a job that does nothing, 1, 2 and 4 at once | 0.62, 0.66 and 1.4 us |
+| a group with one job, from `jobs` to its end | 48 us |
+| `stopping()` | 21 ns |
+
+Reading and parsing 392 JSON files, 86 MB: 1.54 s in a plain loop, 1.56 s with one job at once, 0.84 s with two and 0.49 s
+with four, which is 3.2 times as fast.
+
 ### Tools
 
 - **`pst test`** needs nothing: each test is done in the program, and its groups are gone when it ends. A test that
@@ -775,14 +796,14 @@ it is `Curl`, `Prompts`, `Terminal`, `Net` and `OAuth2`.
   debug builds once step 3 is there.
 - **The random programs** write jobs whose answers are compared with the same calls made plainly, with `atOnce` 1 and 4.
 - **Races in our own runtime**: the owner in each debug block finds a block that two threads have, on any run
-  that counts it. The model of the line in C, with ThreadSanitizer, is kept beside the cases when step 7 is built.
+  that counts it.
 
 ## What stays open for #354
 
 - A thread sleeps in one place, on its own semaphore. A task would be set aside there instead.
 - What is per thread is reached through `fs`. If a task stays on its thread, that stays right.
-- `ownWords` has the stop and the place of a worker. With tasks they belong to the task, so they are a block that
-  the thread points to, not words of the thread itself.
+- The stop and the semaphore of a worker are a block (`Sleeper`) that `ownWord` points to, not words of the thread itself:
+  with tasks they belong to the task.
 - The guard and the overflow check ask for the bounds of the stack at one place, so a small stack is possible.
 - Nothing in `Workers` names a thread, or gives its number.
 

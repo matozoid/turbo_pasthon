@@ -1,0 +1,95 @@
+unit WorkerSystem
+
+{ What `Workers` asks of the system, on Linux. Programs use `Workers`. A lock is 5 words that are 0
+  at first, and a semaphore 4 words, which `makeSemaphore` prepares. A signal is something that
+  `wait` can watch: a descriptor that can be read as long as the signal is up. }
+
+uses C, LibC, Sources, Strings
+
+const
+    { From <sys/eventfd.h>: EFD_NONBLOCK and EFD_CLOEXEC. }
+    EfdNonBlock = $800
+    EfdCloseOnExec = $80000
+    PollIn = 1
+    { The processors that `sched_getaffinity` tells of: one bit each. }
+    MaskBytes = 128
+
+external "libc.so.6"
+    function pthread_mutex_lock(mutex: Pointer): CInt
+    function pthread_mutex_unlock(mutex: Pointer): CInt
+    function sem_init(semaphore: Pointer, shared: CInt, value: CUInt): CInt
+    function sem_wait(semaphore: Pointer): CInt
+    function sem_post(semaphore: Pointer): CInt
+    function sem_destroy(semaphore: Pointer): CInt
+    function pthread_self(): Pointer
+    function pthread_setname_np(thread: Pointer, name: CString): CInt
+    function eventfd(value: CUInt, flags: CInt): CInt
+    function sched_getaffinity(pid: CInt, size: CSize, mask: Pointer): CInt
+
+export unsafe procedure lock(mutex: Pointer)
+    _ := pthread_mutex_lock(mutex)
+
+export unsafe procedure unlock(mutex: Pointer)
+    _ := pthread_mutex_unlock(mutex)
+
+{ Names this thread after where its worker was made, for a debugger and `top -H`. A name has 15 bytes, so
+  of a long place that is the end. `place` is as `callerPlace` gives it. }
+export unsafe procedure nameThread(place: Integer)
+    if place = 0 then return
+    let text := ofCString(cast[CString](place))
+    let name := text.slice(max(text.byteLength() - 15, 0), text.byteLength())
+    _ := pthread_setname_np(pthread_self(), name: name.toCString())
+
+export unsafe procedure makeSemaphore(semaphore: Pointer)
+    assert sem_init(semaphore, 0, 0) = 0
+
+export unsafe procedure dropSemaphore(semaphore: Pointer)
+    _ := sem_destroy(semaphore)
+
+{ Sleeps until `wake` was called once more than this. }
+export unsafe procedure sleepOn(semaphore: Pointer)
+    while sem_wait(semaphore) <> 0 do
+        pass
+
+export unsafe procedure wake(semaphore: Pointer)
+    _ := sem_post(semaphore)
+
+{ A signal that is down. }
+export unsafe function newSignal(): Integer
+    let fd := eventfd(0, CInt(EfdNonBlock + EfdCloseOnExec))
+    assert fd >= 0, "too many open files"
+    return Integer(fd)
+
+{ Puts a signal up that is down. }
+export unsafe procedure raiseSignal(signal: Integer)
+    var one := 1
+    _ := cWrite(CInt(signal), cast[Pointer](addr(var one)), count: 8)
+
+{ Puts a signal down that is up. }
+export unsafe procedure lowerSignal(signal: Integer)
+    var count := 0
+    _ := cRead(CInt(signal), cast[Pointer](addr(var count)), count: 8)
+
+export unsafe procedure closeSignal(signal: Integer)
+    _ := cClose(CInt(signal))
+
+{ Ready while `signal` is up. }
+export function watched(signal: Integer): Source
+    return readable([signal])
+
+{ Waits until `signal` is up, if there is one (-1 for none), or `milliseconds` are over. It may also
+  end sooner. }
+export unsafe procedure waitFor(signal: Integer, milliseconds: Integer)
+    var entry := UInt64(signal and $FFFFFFFF) or (UInt64(PollIn) shl 32)
+    _ := poll(addr(var entry), count: if signal < 0 then 0 else 1, timeout: CInt(min(milliseconds, $7FFFFFFF)))
+
+{ How many threads this program can run at once. }
+export unsafe function processorCount(): Integer
+    let mask := calloc(1, size: CSize(MaskBytes))
+    assert not isNull(mask), "out of memory"
+    var count := 0
+    if sched_getaffinity(0, size: CSize(MaskBytes), mask: mask) >= 0 then
+        for i := 0 to MaskBytes div 8 - 1 do
+            count := count + popCount(deref(cast[Ptr[UInt64]](mask) + i))
+    free(mask)
+    return max(count, 1)

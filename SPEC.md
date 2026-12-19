@@ -4240,11 +4240,19 @@ Destroy hooks:
   likes.
 - It isn't `Sendable` (§11.2), as no resource record is.
 
-### 11.2 Concurrency (not built yet)
+### 11.2 Jobs and workers
 
-A program has one thread. The unit for more, `Workers`, isn't there yet
-([its design](docs/workers-design.md)). What it will be built on is: workers share nothing, and
-send each other values. The compiler checks what may go from one to another.
+The unit `Workers` (§14) does several things at once, for now on Linux. A *job* ends and gives one
+answer. A *worker* stays, and takes and sends messages. They share nothing with the rest of the
+program: what goes to them and comes from them is a value of its own.
+
+```pascal
+let sizes := jobs[Integer](atOnce: 4)
+for file in files do sizes.add(() => countLines(file))
+for n in sizes.awaited() do writeln(n)
+```
+
+The compiler checks what may go from one to another.
 
 A type is `Sendable` (§4.10) if its values can: with no `ref`, `Weak`, `Ptr` or `Pointer` in them,
 which both would share, and no function.
@@ -4279,7 +4287,11 @@ again.
 - Sending hands the value over, which is done when the program runs and not tracked by the
   compiler. A buffer with one reference is handed over in O(1), a shared one is copied whole,
   so the receiver always has a value of its own.
-- `Stopped` of `System` is the error of what ended because its worker was asked to stop.
+- Each worker is a thread of the system. A group of jobs starts as many as it needs, `atOnce` at
+  most, and these do one job after the other.
+- `Stopped` of `System` is the error of what ended because its worker was asked to stop. For now
+  only the waits of `Workers` end at a stop: those of `Sources`, `Net` and the others go on.
+- A panic in a worker ends the program, as any other.
 - What isn't `Sendable` is `E0700` where a bound asks for it, with the field that is the reason.
 
 `sendable`:
@@ -4458,10 +4470,10 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `Terminal` | colours, the cursor and keys |
 | `Reflect` | code that is generated from types |
 | `C`, `LibC` | calling C |
-| `Workers` | nothing yet; reserved for §11.2 |
+| `Workers` | jobs and workers: several things at once |
 
-`PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths` and `WorkerRuntime` are parts of other
-units, which programs don't use themselves.
+`PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths`, `WorkerLines`,
+`WorkerRuntime` and `WorkerSystem` are parts of other units, which programs don't use themselves.
 
 Where something can fail, the routine gives a `Result[_, String]`, or is a procedure that can
 fail (§6.1) if there is nothing to give. Where nothing else is said,
@@ -5243,6 +5255,56 @@ let order := try decode(text, with: decodeOrder[ref JsonCodec::Decoder])
   `RoutineInfo` and `ParameterInfo`.
 - `invoke` gives what the routine gives as a `ReflectValue`: `ReflectNone` for a procedure. One
   that can fail (§6.1) has to be an `Err[String]`, which `invoke` passes on.
+
+**`Workers`** does several things at once (§11.2). One answer and done? A job. Does it live on, or
+give many? A worker. There is none for Windows yet.
+
+```pascal
+let loads := jobs[Tile](atOnce: 8)
+for t in missing do loads.add(() => load(t))
+for tile in loads.awaited() do map.show(tile)
+```
+
+```pascal
+procedure search(words: Receiver[String], out: Sender[Found]): Err[Stopped]
+    let index := loadIndex()
+    for w in words do
+        for f in index.find(w) do try out.send(f)
+
+let searcher := worker(search)
+searcher.send("tea")
+searcher.close()
+for f in searcher.awaited() do writeln(f.title)
+```
+
+- `jobs[T](atOnce)` is a group whose jobs each give a `T`, one at a time without `atOnce`. They
+  begin in the order in which they were added. `j.add(() => ...)` never waits. The program can read
+  answers while it adds jobs, and add more after it read all.
+- `worker(run)` starts a worker. Its procedure has a `Receiver[In]` and a `Sender[Out]`, or only a
+  `Sender[Out]`, and gives `Err[Stopped]`, or `Err` of an error of its own. With a lambda the types
+  are written: `worker[String](out => scan(directory, out))`.
+- The owner reads both in the same way. `x.ready()` goes through what is there now, and never
+  waits. `x.awaited()` gives each as it comes, until all jobs are done, or the worker has ended.
+  `x.source()` is for `wait` (`Sources`), and is ready when there is something to read, and once
+  more at the end.
+- The owner sends with `w.send(message)`, which never waits. After `w.close()` the loop of the
+  worker ends with the last message. `w.sender()` is a `Sender[In]` to it, for other workers.
+- In the worker `for m in messages do` gives each message. `out.send(m)` waits while the line is
+  full, for which there is room for 64 (`room`), and gives `Err(Stopped)` if nobody will read it. A
+  `Receiver` has `ready()` and `source()` too. A `Sender` is `Sendable`, and a `Receiver` isn't.
+- `x.stop()` asks to stop. Then each wait in it ends: its loop over messages, `awaited()` of
+  its own jobs and workers, `send`, and `pause(milliseconds)`. One that computes long asks `stopping()`. Jobs in line never start. What
+  was sent before can still be read.
+- When the last copy of a group or a worker goes, it is asked to stop, and the program waits until it
+  has ended. So none is left over, also after a `return` in the middle.
+- A worker that gives another error than `Stopped` is a `FallibleWorker[In, Out, E]`. Its messages
+  are read with `try for` (§4.14), which gets the error after the last one, once. If the owner asked it to
+  stop, an error isn't passed on. A job that can fail gives a `Result`.
+- The answers of a group have room for 64, as the messages of a worker: if nobody reads them, its
+  jobs wait.
+- A debug build says once on standard error that more than 10,000 messages are in line for a worker.
+- `coreCount()` is how many threads the machine runs at once: `atOnce` for jobs that compute. For
+  those that wait for a disk or a server 4 to 8 is a good number.
 
 **`C` and `LibC`** are for calling C (§10).
 

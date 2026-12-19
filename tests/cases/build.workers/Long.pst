@@ -1,0 +1,129 @@
+program Long
+
+{ Not run by the case: groups and workers that are made, used, asked to stop and dropped at random
+  moments. `Long SEED ROUNDS`; best also under valgrind, with `--tool=drd` and `--tool=helgrind`. What
+  can be known of the answers is asserted, and that the program ends is the rest of the test. }
+
+uses IO, Env, Random, Sources, Strings, Workers
+
+type
+    { From whom a number is, and the how manieth of that one. }
+    Item = record
+        from: Integer
+        number: Integer
+        text: String
+
+    Kind = (Echo, Forward, Brief, Busy, Slow)
+
+    Place = record
+        worker: Worker[Item, Item]
+        sent: Integer
+        closed: Boolean
+
+procedure work(
+    kind: Kind,
+    items: Receiver[Item],
+    out: Sender[Item],
+    next: Sender[Item],
+): Err[Stopped]
+    case kind of
+        Echo:
+            for i in items do try out.send(i)
+        Forward:
+            for i in items do
+                try out.send(i)
+                _ := next.send(Item(from: -1, number: i.number, text: i.text))
+        Brief:
+            for i in items do
+                try out.send(i)
+                if i.number mod 5 = 4 then return
+        Busy:
+            while not stopping() do
+                _ := wait([items.source(), after(1)])
+                for i in items.ready() do try out.send(i)
+        Slow:
+            for i in items do
+                try pause(i.number mod 2)
+                try out.send(i)
+
+function newPlace(kind: Kind, next: Sender[Item], room: Integer): Place
+    return Place(
+        worker: worker[Item, Item]((items, out) => work(kind, items, out, next: next), room: room),
+        sent: 0,
+        closed: false,
+    )
+
+{ Those that the program itself sent come in the order in which it sent them. }
+procedure check(i: Item, var last: Integer)
+    assert i.text = "item {i.number}"
+    if i.from >= 0 then
+        assert i.number > last, "{i.number} after {last}"
+        last := i.number
+
+procedure workers(var dice: Generator, steps: Integer)
+    let sink := worker[Item, Item]((items, out) => work(Kind.Echo, items, out, next: out))
+    var places: List[Place] := []
+    var lasts: List[Integer] := []
+    var senders := [sink.sender()]
+    for i := 1 to steps do
+        let at := if places.length() = 0 then 0 else dice.random(places.length())
+        let what := dice.random(20)
+        if what < 3 and places.length() < 6 or places.length() = 0 then
+            let kind := [Kind.Echo, Kind.Forward, Kind.Brief, Kind.Busy, Kind.Slow][dice.random(5)]
+            let next := senders[dice.random(senders.length())]
+            places.add(newPlace(kind, next, room: 1 + dice.random(4)))
+            lasts.add(-1)
+            senders.add(places[places.length() - 1].worker.sender())
+        else if what < 13 then
+            for j := 0 to dice.random(8) do
+                let number := places[at].sent
+                places[at].worker.send(Item(from: 0, number: number, text: "item {number}"))
+                places[at].sent := number + 1
+        else if what < 16 then
+            for x in places[at].worker.ready() do check(x, var lasts[at])
+        else if what = 16 then
+            places[at].worker.close()
+            places[at].closed := true
+        else
+            if what < 19 then
+                places[at].worker.stop()
+            if what = 17 then
+                { This has to end. }
+                for x in places[at].worker.awaited() do check(x, var lasts[at])
+            places.remove(at)
+            lasts.remove(at)
+
+procedure groups(var dice: Generator, steps: Integer)
+    for i := 1 to steps do
+        let count := dice.random(150)
+        let group := jobs[Item](atOnce: 1 + dice.random(6))
+        let stopAt := if dice.random(3) = 0 then dice.random(count + 1) else -1
+        var seen := for j := 1 to count do false
+        var got := 0
+        for j := 0 to count - 1 do
+            let waits := dice.random(40) = 0
+            group.add(() => made(j, waits))
+            if j = stopAt then group.stop()
+            if dice.random(10) = 0 then
+                for x in group.ready() do
+                    assert not seen[x.number] and x.text = "item {x.number}"
+                    seen[x.number] := true
+                    inc(var got)
+        if dice.random(4) = 0 then continue
+        for x in group.awaited() do
+            assert not seen[x.number] and x.text = "item {x.number}"
+            seen[x.number] := true
+            inc(var got)
+        assert got = count or stopAt >= 0 and stopAt < count and got <= stopAt + 1, "{got} of {count}"
+
+function made(number: Integer, waits: Boolean): Item
+    if waits then
+        _ := pause(1)
+    return Item(from: 0, number: number, text: "item {number}")
+
+let seed := parseInteger(args()[0]).value()
+for round := 1 to parseInteger(args()[1]).value() do
+    var dice := generator(seed: seed * 1000 + round)
+    workers(var dice, steps: 200)
+    groups(var dice, steps: 10)
+writeln("done")

@@ -1,0 +1,146 @@
+program Jobs
+
+{ Groups of jobs: their order, their answers, stopping, and what they hold. }
+
+uses IO, Sources, Strings, Workers
+
+type
+    Answer = record
+        number: Integer
+        words: List[String]
+
+function fib(n: Integer): Integer
+    return if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+function answer(n: Integer): Answer
+    return Answer(number: n, words: for i := 1 to n mod 4 do "{n}.{i}")
+
+function half(n: Integer): Result[Integer, String]
+    if n mod 2 = 1 then return Err("{n} is odd")
+    return Ok(n div 2)
+
+{ Jobs that make jobs. }
+function sumOf(low, high: Integer): Integer
+    if high - low < 10 then
+        var sum := 0
+        for i := low to high do
+            sum := sum + i
+        return sum
+    let middle := (low + high) div 2
+    let halves := jobs[Integer](atOnce: 2)
+    halves.add(() => sumOf(low, middle))
+    halves.add(() => sumOf(middle + 1, high))
+    var sum := 0
+    for s in halves.awaited() do
+        sum := sum + s
+    return sum
+
+procedure order()
+    let group := jobs[Integer]()
+    for i := 1 to 10 do group.add(() => fib(20 - i))
+    let all := for x in group.awaited() do x
+    writeln("one at a time, in order: {all}")
+
+procedure several()
+    for atOnce in [1, 2, 4, 16] do
+        let group := jobs[Answer](atOnce: atOnce)
+        for i := 1 to 200 do group.add(() => answer(i))
+        var count := 0
+        var sum := 0
+        var words := 0
+        for a in group.awaited() do
+            assert a.words.length() = a.number mod 4
+            count := count + 1
+            sum := sum + a.number
+            words := words + a.words.length()
+        writeln("{atOnce} at once: {count} answers, sum {sum}, {words} words")
+        { The group can be used again after that. }
+        group.add(() => answer(7))
+        for a in group.awaited() do writeln("  once more: {a.words}")
+        assert (for a in group.awaited() do a.number).length() = 0
+
+procedure failing()
+    let group := jobs[Result[Integer, String]]()
+    for i := 4 to 7 do group.add(() => half(i))
+    for r in group.awaited() do
+        case r of
+            Ok(n): writeln("half: {n}")
+            Err(e): writeln("error: {e}")
+
+{ `ready` never waits, and `source` is up while there is an answer, and once at the end. }
+procedure sources()
+    let group := jobs[Integer](atOnce: 2)
+    assert (for x in group.ready() do x).length() = 0
+    for i := 1 to 50 do group.add(() => i * i)
+    var sum := 0
+    var count := 0
+    while count < 50 do
+        _ := wait([group.source()])
+        for x in group.ready() do
+            count := count + 1
+            sum := sum + x
+    writeln("by source: {count} answers, sum {sum}")
+    { The end was seen with the last answer or is still to be seen; after that it stays quiet. }
+    assert (for x in group.ready() do x).length() = 0
+    let quiet := wait([group.source(), after(20)])
+    writeln("quiet after the end: {quiet}")
+    group.add(() => 5)
+    _ := wait([group.source()])
+    writeln("and again: {for x in group.awaited() do x}")
+
+procedure stopped()
+    let group := jobs[String]()
+    let gate := worker[Integer, Integer]((messages, out) => gateKeeper(messages, out))
+    let enter := gate.sender()
+    { The first says that it runs, and waits until it is stopped. }
+    group.add(() => waitLong(enter))
+    for i := 1 to 5 do group.add(() => "never {i}")
+    for _ in gate.awaited() do break
+    group.stop()
+    group.stop()
+    group.add(() => "never")
+    writeln("stopped: {for s in group.awaited() do s}")
+
+procedure gateKeeper(messages: Receiver[Integer], out: Sender[Integer]): Err[Stopped]
+    for m in messages do try out.send(m)
+
+function waitLong(enter: Sender[Integer]): String
+    assert not stopping()
+    assert enter.send(1) is Ok(_)
+    if pause(60_000) is Err(_) then return "paused until it was stopped, {stopping()}"
+    return "not stopped"
+
+{ A group that goes takes its jobs along: those in line, the one that runs, and their answers. }
+procedure dropped()
+    let group := jobs[Answer](atOnce: 3)
+    for i := 1 to 500 do group.add(() => answer(i))
+    for a in group.awaited() do
+        assert a.number > 0
+        break
+    let long := jobs[Boolean]()
+    long.add(() => pause(60_000) is Err(_))
+
+{ More answers than there is room for, which nobody reads until all are added. }
+procedure unread()
+    let group := jobs[Integer](atOnce: 4)
+    for i := 1 to 1000 do group.add(() => i)
+    assert pause(20) is Ok(_)
+    let there := for x in group.ready() do x
+    assert there.length() <= 64 + 4
+    var sum := 0
+    for x in there do
+        sum := sum + x
+    for x in group.awaited() do
+        sum := sum + x
+    writeln("unread: {sum}")
+
+order()
+several()
+failing()
+sources()
+stopped()
+dropped()
+unread()
+writeln("jobs in jobs: {sumOf(1, 1000)}")
+let nothingToDo := jobs[Integer]()
+writeln("none: {for x in nothingToDo.awaited() do x}, {coreCount() > 0}, {stopping()}")
