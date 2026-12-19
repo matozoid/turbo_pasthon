@@ -1214,7 +1214,34 @@ To decide: whether patterns nest, in `is` and in the labels of `case`; whether t
 record can be in one; and what the check that a `case` covers everything (and the warning for a
 label that can't be reached) then says of `Some(JsonArray(_))` beside `Some(_)` and `None`. To
 look at first: how often std, lib, the compiler and the ports have two tests where one nested
-pattern would do.
+pattern would do. #349 takes away batchpad's 8 places, which asked for it.
+
+### #349 `Json`'s `field` gives the value, `JsonNull` where it is missing
+
+library · decided with the user, 2026-12-19, from batchpad's move to v0.15
+
+`j.field(key)` gives an `Option[JsonValue]` (#236), and since #296 the readers chain on one. That
+is right before `string()` and the like, and wrong where a program wants the value itself: as the
+argument of its own routine, in a `case`, or with `is`. Batchpad's move has `.getOr(JsonNull)` at
+18 of its 44 calls of `field`, as in `valueText(p.field("value").getOr(JsonNull))`. Beeldvangst
+(`part`), batchpad (`member`) and compiler/JsonFields.pst each wrote a helper for it. JSON
+has a word for nothing, `null`, and an `Option` around it makes two.
+
+Decided:
+
+- `j.field(key)` gives a `JsonValue`: the member, or `JsonNull` if there is none or `j` isn't an
+  object. So `valueText(p.field("value"))`, `case j.field("data") of`,
+  `if j.field("chunks") is JsonArray(list) then`, and chains as they are now.
+- `j.get(key)` gives the `Option[JsonValue]`, as `get` of a `Map` does, for where a missing member
+  and one that is `null` differ. The doc comments of both say which to use when.
+- `field`, `string`, `integer`, `real`, `boolean` and `items` for an `Option[JsonValue]` go.
+- `Toml` has no null, so its `field` stays an `Option`, with its readers on one.
+
+With it: compiler/JsonFields.pst loses its helper, and tools/Rename, PasthonSource and
+what else has `getOr(JsonNull)` after a `field` loses that (the compiler's part as the seed
+allows). docs/renames-v0.16.md gets the steps: `j.field(k).getOr(JsonNull)` is `j.field(k)`, and
+`j.field(k) is Some(v)` is `j.get(k) is Some(v)`, which keeps what a program does; a compiler's
+fix for them if it can be sure. The rules of docs/language-changes.md hold.
 
 ## Closed
 
