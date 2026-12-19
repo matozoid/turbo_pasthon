@@ -729,9 +729,8 @@ Two more don't contradict, but say less than it seems:
 
 ## Questions for the user
 
-**1. Do we write the type with a lambda?** `worker[String](out => scan(directory, out))`. Finding it from what the lambda
-calls would take some 150 lines and a new way for types to be found. *Advice: write it.* `jobs[Tile]()` has it as well,
-and it says what comes out.
+**1. Do we write the type with a lambda?** *Decided, 2026-12-19: yes*, `worker[String](out => scan(directory, out))`,
+as `jobs[Tile]()` has it. The message for one without it says what to write.
 
 **2. What does a worker that can fail look like?** With the new rule for overloads there is one name, `worker`, and the type
 `FallibleWorker[In, Out, E]` only shows where a program writes it, as in a field. Without the rule it needs another

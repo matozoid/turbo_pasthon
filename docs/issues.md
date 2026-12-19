@@ -1306,6 +1306,9 @@ To do first: a plan in docs/, with the steps, what each changes in the runtime a
 program in C or Pasthon for what isn't sure (a heap per thread on Windows, waking GTK's loop). The
 research is under #353.
 
+The plan is docs/workers-design.md, with its questions. Decided since, 2026-12-19: with a lambda, a worker's types
+are written, `worker[Photo](out => scan(directory, out))`; a routine with a name tells them itself.
+
 Open, 2026-12-19, from widgetlink (`~/dev/widgetlink-pasthon`), found by reading, not by trying: **a connection
 that is used both ways at once**. Its display server reads commands from a `Connection` and writes events to the
 same one, whenever either comes. With workers, one would sit in `read` while another thread writes. But a
