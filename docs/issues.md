@@ -1415,9 +1415,13 @@ Where the loop mustn't leave its routine, as in the main loop of a window, it st
 own. An error ends the worker: one that has to go on after a bad item sends that as a message
 (`Failed(file)`). The guide says so. A task gives its own `Result`, so one that fails doesn't stop the others.
 
-Still to be decided by the user, one point at a time: what a panic in one does to the others; how several
-workers share one line of messages, which `tasks` needs (for every program, or only inside); a worker that
-takes no messages; how a line ends; the names.
+Decided with the user, 2026-12-19: a panic in a worker or a task ends the whole program, as one anywhere
+does: it is a fault of the program, and what can go wrong in the world is an `Err`. Its trace ends with a line
+that says where the worker or task was started. Whether a server wants it otherwise is for #56; looser can
+come later, stricter can't.
+
+Still to be decided by the user, one point at a time: how several workers share one line of messages, which
+`tasks` needs (for every program, or only inside); a worker that takes no messages; how a line ends; the names.
 The research is under #353.
 
 ### #354 Many tasks on each real thread
