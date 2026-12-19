@@ -237,19 +237,7 @@ type
           slots, as the places are computed twice (`holdPlace`), by their ids. }
         held: Map[Integer, Integer] := [:]
         { While the value of `m[k] := ...` is computed that reads `m[k]` too: that entry. }
-        entry: Option[MapEntry] := None
-
-    { The entry that a statement `m[k] := ...` both reads and writes, found once for both
-      (`updated`). }
-    MapEntry = record
-        { `m[k]`, which is set. }
-        place: Index
-        { What reads it, `m[k]` or `m.getOr(k, d)`, by its id, and where it is, with `d`. }
-        read: Integer
-        span: Span
-        default: Option[Expr]
-        { The slot with its number: -1 if the key wasn't there. }
-        slot: Integer := 0
+        entry: Option[UpdatedEntry] := None
 
     { A lambda to compile as a routine at `label`: its function type `ty`, the variables
       it captures, in its block's order, and the generic context it is written in. }
@@ -1669,7 +1657,7 @@ procedure stmtHere(this: ref Em, s: Stmt)
             if this.appended(x.target, x.value) is Some(parts) then
                 this.appendTo(x.target, parts)
                 return
-            if this.updated(x) is Some(entry) then
+            if this.l.updated(x) is Some(entry) and this.hasSlot(this.l.localIn(entry.place.target)) then
                 this.updateEntry(entry, x.value, t)
                 return
             this.coerce(x.value, t)
@@ -3907,167 +3895,10 @@ procedure mapPut(this: ref Em, e: Index, t: Type)
     a.pop(Rdx)
     this.callOwned(put, this.owned([Rsi, Rdx], mapT.argsOf()))
 
-{ If `x` is `m[k] := v` with `m[k]` or `m.getOr(k, d)` in `v`: that entry. Searching the map
-  once does for both when nothing else in `v` can see or change `m` or `k`: `m` and `k` are
-  variables or fields, or `k` is computed from those without a call, and `v` reads the
-  entry on every way and doesn't leave the statement. }
-function updated(this: ref Em, x: Assign): Option[MapEntry]
-    if x.target.unparen() is Index(ix) and this.l.opCall(ix) is None then
-        if not this.env.isMap(this.l.typeOfExpr(ix.target)) then return None
-        let root := ix.target.placeRoot(throughDeref: false)
-        if not this.isFieldPath(ix.target) or not this.hasSlot(this.l.refSym(root.exprSpan())) then
-            return None
-        let k := ix.items[0].itemExpr()
-        if this.readOf(x.value, ix) is Some(entry) and this.isSteady(k) then
-            let sym := this.l.refSym(root.exprSpan()).value()
-            { Through a `ref`, a call could change the map or the key. }
-            let calls := this.isVariable(k) and not this.throughRef(k) and not this.throughRef(ix.target)
-            if this.restFits(x.value, entry, sym, calls) then return Some(entry)
-    return None
-
-{ In the value `e` of `place := e`: what reads `place`, unless a condition decides whether
-  it is computed. }
-function readOf(this: ref Em, e: Expr, place: Index): Option[MapEntry]
-    case e of
-        Index(ix):
-            if this.sameValue(ix, place) then
-                return Some(MapEntry(place: place, read: ix.id, span: ix.span, default: None))
-        Call(c):
-            if this.l.callOf(c) is Some(m) and m.sig.sym is Some(sym) and m.slots.length() = 3 then
-                if sym.name = "getOr" and sym.unitName = "System" and this.env.isMap(this.l.subT(m.params[0].ty.subst(m.s))) then
-                    let here := this.sameValue(m.slots[0].slotExpr(), place.target)
-                    if here and this.sameValue(m.slots[1].slotExpr(), place.items[0].itemExpr()) then
-                        return Some(MapEntry(
-                            place: place,
-                            read: c.id,
-                            span: c.span,
-                            default: Some(m.slots[2].slotExpr()),
-                        ))
-        Binary(b):
-            if b.op = "and" or b.op = "or" then return None
-        IfExpr(_), CaseExpr(_), ForExpr(_), Lambda(_): return None
-        else: pass
-    for k in e.exprKids() do
-        if this.readOf(k, place) is Some(entry) then return Some(entry)
-    return None
-
-{ Whether `e` is a variable, or a field of one, through `ref`s or not. }
-function isFieldPath(this: ref Em, e: Expr): Boolean
-    case e of
-        Paren(p): return this.isFieldPath(p.inner)
-        Name(n): return this.hasSlot(this.l.refSym(n.span))
-        FieldAccess(x):
-            let t := this.l.typeOfExpr(x.target).unboxed()
-            return this.l.kind(t) = "record" and not this.l.isCRecord(t) and this.isFieldPath(x.target)
-        else: return false
-
-{ Whether a `ref` is on the way of the path `e`. }
-function throughRef(this: ref Em, e: Expr): Boolean
-    if e.unparen() is FieldAccess(x) then
-        return this.l.typeOfExpr(x.target).isRef() or this.throughRef(x.target)
-    return false
-
-{ Whether `e` is a literal, a constant, or a path (`isFieldPath`). }
-function isVariable(this: ref Em, e: Expr): Boolean
-    return e.plainValue() and not (e.unparen() is Unary(_) or e.unparen() is Binary(_)) or this.isFieldPath(e)
-
-{ Whether computing `e` twice, with nothing changed in between, gives the same without
-  doing anything else: it calls no routine. }
-function isSteady(this: ref Em, e: Expr): Boolean
-    if this.l.opCall(e) is Some(_) then return false
-    case e of
-        Paren(p): return this.isSteady(p.inner)
-        Unary(u): return u.op <> "try" and this.isSteady(u.operand)
-        Binary(b):
-            return this.l.typeOfExpr(b.left).isPrimitive() and this.isSteady(b.left) and this.isSteady(b.right)
-        Index(ix):
-            return (
-                this.l.typeOfExpr(ix.target).isList()
-                and ix.items.length() = 1
-                and this.isSteady(ix.target)
-                and this.isSteady(ix.items[0].itemExpr())
-            )
-        InterpString(x):
-            for p in x.parts do
-                if p is FormatPart(_) then return false
-                if p is Expr(pe) then
-                    let t := this.l.typeOfExpr(pe)
-                    if not t.isPrimitive() and t <> stringT() or not this.isSteady(pe) then return false
-            return true
-        else: return this.isVariable(e)
-
-{ Whether `this` is a number, a character or a Boolean. }
-function isPrimitive(this: Type): Boolean
-    return this.isInt() or this = realT() or this = real32T() or this = charT() or this = booleanT()
-
-{ Whether nothing in `e` but what reads `entry` uses the variable `root` or leaves the
-  statement, nor, without `calls`, calls a routine; and no call has a `var` argument. }
-function restFits(this: ref Em, e: Expr, entry: MapEntry, root: ref Symbol, calls: Boolean): Boolean
-    if e.exprId() = entry.read then
-        return if entry.default is Some(d) then this.restFits(d, entry, root, calls) else true
-    case e of
-        Lambda(_), ForExpr(_), CaseExpr(_), Leave(_): return false
-        Unary(u):
-            if u.op = "try" then return false
-        Name(n):
-            if this.l.refSym(n.span) = Some(root) then return false
-        Call(c):
-            let m := this.l.callOf(c)
-            if not calls and (m is None or m.value().sig.kind <> "record") then return false
-            if m is Some(made) then
-                for p in made.params do
-                    if p.isVar then return false
-        InterpString(_):
-            if not calls then return false
-        else: pass
-    if not calls and not (e is InterpString(_)) and this.l.opCall(e) is Some(_) then return false
-    for k in e.exprKids() do
-        if not this.restFits(k, entry, root, calls) then return false
-    return true
-
-{ Whether `a` and `b` are the same expression, of those that `isSteady` takes. }
-function sameValue(this: ref Em, a0, b0: Expr): Boolean
-    let a := a0.unparen()
-    let b := b0.unparen()
-    if a is Name(x) and b is Name(y) then return this.l.refSym(x.span) = this.l.refSym(y.span)
-    if a is FieldAccess(x) and b is FieldAccess(y) then
-        return x.name.name = y.name.name and this.sameValue(x.target, y.target)
-    if a is InterpString(x) and b is InterpString(y) then
-        if x.parts.length() <> y.parts.length() then return false
-        for i := 0 to x.parts.length() - 1 do
-            if not this.samePart(x.parts[i], y.parts[i]) then return false
-        return true
-    if a is StringLit(x) and b is StringLit(y) then return x.value = y.value
-    if a is CharLit(x) and b is CharLit(y) then return x.value = y.value
-    if a is BoolLit(x) and b is BoolLit(y) then return x.value = y.value
-    if a is IntLit(x) and b is IntLit(y) then return x.value = y.value
-    if a is Binary(x) and b is Binary(y) and x.op <> y.op then return false
-    if a is Unary(x) and b is Unary(y) and x.op <> y.op then return false
-    let alike := (
-        a is Binary(_)
-        and b is Binary(_)
-        or a is Unary(_)
-        and b is Unary(_)
-        or a is Index(_)
-        and b is Index(_)
-    )
-    if not alike then return false
-    let xs := a.exprKids()
-    let ys := b.exprKids()
-    if xs.length() <> ys.length() then return false
-    for i := 0 to xs.length() - 1 do
-        if not this.sameValue(xs[i], ys[i]) then return false
-    return true
-
-function samePart(this: ref Em, a, b: InterpPart): Boolean
-    if a is TextPart(x) and b is TextPart(y) then return x = y
-    if a is Expr(x) and b is Expr(y) then return this.sameValue(x, y)
-    return false
-
 { `m[k] := value` for such an `entry` (`updated`), a value of type `t`. System's `keyEntry`
   finds the entry, or adds the key, for which `addValue` adds the value then; `entryOf`
   finds one that must be there. }
-procedure updateEntry(this: ref Em, entry: MapEntry, value: Expr, t: Type)
+procedure updateEntry(this: ref Em, entry: UpdatedEntry, value: Expr, t: Type)
     let a := this.a
     let ix := entry.place
     let mapT := this.l.typeOfExpr(ix.target)
@@ -4124,7 +3955,7 @@ procedure updateEntry(this: ref Em, entry: MapEntry, value: Expr, t: Type)
 
 { rax := the value of type `t` that the statement being compiled finds in `entry`, or its
   default. }
-procedure entryValue(this: ref Em, entry: MapEntry, t: Type)
+procedure entryValue(this: ref Em, entry: UpdatedEntry, t: Type)
     let a := this.a
     let mapT := this.l.typeOfExpr(entry.place.target)
     let fin := a.newLabel("entry")

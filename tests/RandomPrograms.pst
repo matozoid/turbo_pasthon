@@ -32,13 +32,18 @@ const
         "Small", "Duo", "Duo", "Deep", "Option[Duo]", "Option[ref Node]", "List[Duo]", "List[ref Node]", "ref Node",
         "ref Node", "ref Hook", "List[ref Hook]", "Shape", "Shape", "Shape", "List[Shape]", "Option[Integer]",
         "Option[String]", "Option[ref Hook]", "Result[Duo, String]", "Result[Integer, Small]",
-        "Result[Option[String], Fault]",
+        "Result[Option[String], Fault]", "Map[String, Integer]", "Map[String, Integer]", "Map[Integer, Duo]",
+        "Map[String, List[Integer]]", "Map[Key, ref Node]", "Set[String]", "Set[Integer]", "Set[Key]", "BitSet[Color]",
+        "Key",
     ]
     { Those that a value can be taken out of, each with its variants and what a label binds. }
     Unions = [
         "Option[Duo]", "Option[ref Node]", "Option[Integer]", "Option[String]", "Option[ref Hook]", "Shape", "Shape",
         "Shape", "Result[Duo, String]", "Result[Integer, Small]", "Result[Option[String], Fault]", "Fault",
     ]
+    { Those of the maps and sets, which `Blocks` has too. }
+    Maps = ["Map[String, Integer]", "Map[Integer, Duo]", "Map[String, List[Integer]]", "Map[Key, ref Node]"]
+    Sets = ["Set[String]", "Set[Integer]", "Set[Key]", "BitSet[Color]"]
     { The deepest that expressions and blocks are nested. }
     ExprMax = 4
     BlockMax = 3
@@ -55,8 +60,8 @@ type
         params: List[String]
         result: String
 
-    { A place in what is in a variable: how it is written, with `@` for each index, and whether
-      it may be changed. }
+    { A place in what is in a variable: how it is written, with `@` for each index and a key like
+      `[#String#]`, and whether it may be changed. }
     Place = record
         text: String
         ty: String
@@ -141,7 +146,7 @@ function leaf(var this: Maker, ty: String): String
         "Boolean": return this.pick(["true", "false"])
         "Color": return "Color.{this.pick(["Red", "Green", "Blue"])}"
         "Char": return this.pick(["'a'", "'Z'", "'é'", "'0'"])
-        "String", "Small", "Duo", "Deep", "ref Node", "ref Hook": return this.made(ty, 0)
+        "String", "Small", "Duo", "Deep", "Key", "ref Node", "ref Hook": return this.made(ty, 0)
         else: return if ty in Integers then this.number(ty) else this.made(ty, 0)
 
 function expr(var this: Maker, ty: String, depth: Integer): String
@@ -158,6 +163,9 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         let there := for r in this.routines do if r.result = ty then r
         if there.length() > 0 then
             return this.callOf(there[this.roll(there.length())], d)
+    if this.blocks and this.roll(12) = 0 then
+        let looked := this.lookedUp(ty, d)
+        if looked <> "" then return looked
     if not (ty in Types) then return this.made(ty, d)
     case ty of
         "Boolean": return this.condition(d)
@@ -166,12 +174,31 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
         else: return this.integer(ty, d)
 
+{ A value of type `ty` from a map; "" if none has them. }
+function lookedUp(var this: Maker, ty: String, d: Integer): String
+    if ty.startsWith("Option[") then
+        for m in Maps do
+            if argsOf(m)[1] = argsOf(ty)[0] then return "({this.expr(m, d)}.get({this.key(argsOf(m)[0], d)}))"
+    let there := for m in Maps do if argsOf(m)[1] = ty then m
+    if there.length() = 0 then return ""
+    let m := this.pick(there)
+    return "{this.expr(m, d)}.getOr({this.key(argsOf(m)[0], d)}, {this.expr(ty, d)})"
+
+{ A key of type `ty`, mostly one that the maps have; with `d` -1 always the one that all have. }
+function key(var this: Maker, ty: String, d: Integer): String
+    if d >= 0 and this.roll(12) = 0 then return this.expr(ty, d)
+    let i := this.roll(if d >= 0 and this.roll(6) = 0 then 3 else 1)
+    case ty of
+        "String": return ["\"a\"", "\"b\"", "\"c\""][i]
+        "Key": return "Key(s: {["\"a\"", "\"b\"", "\"c\""][i]}, n: {this.roll(9)})"
+        else: return "{i + 1}"
+
 { `ty[a, b]`: its arguments. }
 function argsOf(ty: String): List[String]
     let from := ty.find("[").getOr(0) + 1
     if not ty.endsWith("]") then return []
     let text := ty.slice(from, ty.byteLength() - 1)
-    let comma := if ty.startsWith("Result") then text.lastIndexOf(part: ", ") else -1
+    let comma := if ty.startsWith("Result") or ty.startsWith("Map") then text.lastIndexOf(part: ", ") else -1
     return if comma < 0 then [text] else [text.slice(0, comma), text.slice(comma + 2, text.byteLength())]
 
 function lastIndexOf(this: String, part: String): Integer
@@ -367,6 +394,9 @@ function made(var this: Maker, ty: String, depth: Integer): String
             if depth > 0 and this.roll(3) = 0 then return this.template(min(d, 1))
             return this.pick(["\"\"", "\"a\"", "\"b\"", "\"héé\"", "\"longer than eight\""])
         "Small": return "Small(n: {this.expr("Integer", d)})"
+        "Key":
+            if depth = 0 then return "Key(s: \"a\", n: {this.roll(3)})"
+            return "Key(s: {this.expr("String", d)}, n: {this.expr("Integer", d)})"
         "Duo":
             return "Duo(a: {this.expr("Integer", d)}, s: {this.expr("String", d)}, xs: {this.expr("List[Integer]", d)})"
         "Deep":
@@ -402,6 +432,13 @@ function made(var this: Maker, ty: String, depth: Integer): String
             inc(var this.names)
             return "new(Hook(id: {this.names}, held: {this.expr("ref Node", d)}))"
         else:
+            if ty in Sets then return this.madeSet(ty, depth)
+            if ty in Maps then
+                let key := argsOf(ty)[0]
+                let item := argsOf(ty)[1]
+                let first := if key = "String" then "\"a\"" else if key = "Integer" then "1" else "Key(s: \"a\", n: 5)"
+                let more := for turn := 1 to this.roll(3) do "{this.key(key, d)}: {this.expr(item, d)}"
+                return "[{concat(["{first}: {this.expr(item, d)}"], more).join(separator: ", ")}]"
             let item := ty.slice("List[".byteLength(), ty.byteLength() - 1)
             if depth > 0 and this.roll(5) = 0 then
                 let x := this.newName("x")
@@ -426,6 +463,15 @@ function made(var this: Maker, ty: String, depth: Integer): String
             let items := for i := 0 to this.roll(if depth > 1 then 4 else 3) do this.expr(item, d)
             return "[{items.join(separator: ", ")}]"
 
+function madeSet(var this: Maker, ty: String, depth: Integer): String
+    let d := max(0, depth - 1)
+    if depth > 0 and this.roll(2) = 0 then
+        return "({this.expr(ty, d)} {this.pick(["+", "-", "*"])} {this.expr(ty, d)})"
+    if ty = "BitSet[Color]" then
+        return "colors({this.pick(["[Red]", "[Red..Blue]", "[]", "[same({this.expr("Color", d)})]"])})"
+    let items := for turn := 0 to this.roll(3) do this.expr(argsOf(ty)[0], d)
+    return "{["strings", "integers", "keys"][Sets.indexOf(ty).getOr(0)]}([{items.join(separator: ", ")}])"
+
 { An `Ok` or `Err`, or a conditional of them, for the `Result` `ty`. }
 function variant(var this: Maker, ty: String, d: Integer): String
     let args := argsOf(ty)
@@ -438,10 +484,29 @@ function inside(p: Place): List[Place]
     let fields := case p.ty of
         "Small": ["n: Integer"]
         "Duo": ["a: Integer", "s: String", "xs: List[Integer]"]
-        "Deep": ["duo: Duo", "all: List[Duo]", "names: List[String]", "small: Small", "extra: Option[Duo]", "c: Int8"]
-        "ref Node": ["n: Integer", "s: String", "duo: Duo", "deep: Deep", "bytes: List[Int8]"]
+        "Deep": [
+            "duo: Duo",
+            "all: List[Duo]",
+            "names: List[String]",
+            "small: Small",
+            "extra: Option[Duo]",
+            "c: Int8",
+            "by: Map[Integer, Duo]",
+        ]
+        "ref Node": [
+            "n: Integer",
+            "s: String",
+            "duo: Duo",
+            "deep: Deep",
+            "bytes: List[Int8]",
+            "counts: Map[String, Integer]",
+            "lists: Map[String, List[Integer]]",
+        ]
         "ref Hook": ["id: Integer", "held: ref Node"]
         else: []
+    if p.ty.startsWith("Map[") then
+        let args := argsOf(p.ty)
+        return [Place(text: "{p.text}[#{args[0]}#]", ty: args[1], root: p.root, isVar: p.isVar)]
     if p.ty.startsWith("List[") then
         let item := p.ty.slice("List[".byteLength(), p.ty.byteLength() - 1)
         return [Place(text: "{p.text}[@{p.text}@]", ty: item, root: p.root, isVar: p.isVar)]
@@ -470,6 +535,10 @@ function places(this: Maker, ty: String, changed: Boolean): List[Place]
 { `p` with its indices: mostly one that is in the list, unless that is empty. }
 function written(var this: Maker, p: Place): String
     var text := p.text
+    while text.find("[#") is Some(from) do
+        let rest := text.slice(from + 2, text.byteLength())
+        let stop := rest.find("#]").getOr(0)
+        text := "{text.slice(0, from)}[{this.key(rest.slice(0, stop), if this.roll(40) = 0 then 1 else -1)}]{rest.slice(stop + 2, rest.byteLength())}"
     while text.find("[@") is Some(from) do
         { The innermost first: the list in it then has none. }
         var start := from
@@ -503,7 +572,14 @@ function changing(var this: Maker, ty: String, others: List[String]): Pair[Strin
 
 function condition(var this: Maker, d: Integer): String
     if this.blocks and this.roll(3) = 0 then
-        case this.roll(5) of
+        case this.roll(8) of
+            5, 6:
+                let t := this.pick(if this.roll(2) = 0 then Maps else Sets)
+                let key := if t = "BitSet[Color]" then this.expr("Color", d) else this.key(argsOf(t)[0], d)
+                return "({key} in {this.expr(t, d)})"
+            7:
+                let t := this.pick(Sets)
+                return "({this.expr(t, d)} {this.pick(["<=", ">="])} {this.expr(t, d)})"
             0: return "({this.expr("Integer", d)} in {this.expr("List[Integer]", d)})"
             1: return "({this.expr("String", d)} in {this.expr("List[String]", d)})"
             2: return "({this.expr("String", d)} {this.pick(["<", "<=", ">", ">="])} {this.expr("String", d)})"
@@ -557,8 +633,10 @@ function anyType(var this: Maker): String
 
 { A change of a place with blocks, or by a `var` parameter. }
 procedure change(var this: Maker, depth: Integer)
-    let kind := this.roll(16)
-    if kind >= 14 then
+    let kind := this.roll(20)
+    if kind >= 16 then
+        this.entry(depth)
+    else if kind >= 14 then
         this.taking(depth)
     else if kind = 13 then
         let p := (for l in this.locals do if l.isVar and l.ty = "String" then l.name)
@@ -601,6 +679,28 @@ procedure change(var this: Maker, depth: Integer)
         let there := for r in this.routines do if r.result = "" then r
         if there.length() > 0 then
             this.callChanging(there[this.roll(there.length())], depth: depth)
+
+{ A change of a map or a set. }
+procedure entry(var this: Maker, depth: Integer)
+    let ty := this.pick(if this.roll(4) = 0 then Sets else Maps)
+    let item := argsOf(ty)[argsOf(ty).length() - 1]
+    let value := this.expr(item, 2)
+    let k := this.key(argsOf(ty)[0], 1)
+    let p := this.changing(ty, []).first
+    if p = "" then return
+    if ty in Sets then
+        this.line(depth, "{p}.{this.pick(["add", "add", "remove"])}({value})")
+        return
+    let d := this.expr(item, 1)
+    let more := case item of
+        "Integer": " + {this.expr(item, 1)}"
+        else: ""
+    case this.roll(8) of
+        0: this.line(depth, "{p}[{k}] := {p}[{k}]{more}")
+        1, 2, 3: this.line(depth, "{p}[{k}] := {p}.getOr({k}, {d}){more}")
+        4: this.line(depth, "{p}.putIfAbsent({k}, {value})")
+        5: this.line(depth, "if {p}.length() > 2 then {p}.remove({k})")
+        else: this.line(depth, "{p}[{k}] := {value}")
 
 { A statement that takes a union apart: `case`, or `if` or `while` with `is`. }
 procedure taking(var this: Maker, depth: Integer)
@@ -902,12 +1002,18 @@ const
                 small: Small := Small(n: 3)
                 extra: Option[Duo] := None
                 c: Int8 := Int8(4)
+                by: Map[Integer, Duo] := [1: Duo()]
             Node = record
                 n: Integer
                 s: String := "node"
                 duo: Duo := Duo()
                 deep: Deep := Deep()
                 bytes: List[Int8] := [Int8(1), Int8(-1)]
+                counts: Map[String, Integer] := ["a": 1, "b": 2]
+                lists: Map[String, List[Integer]] := ["a": [4]]
+            Key = record
+                s: String
+                n: Integer := 0
             Hook = resource record
                 id: Integer
                 held: ref Node
@@ -915,6 +1021,27 @@ const
             Empty = record
             Shape = Small | Duo | Word | Empty
             Fault = Small | Word
+
+        function equals(a, b: Key): Boolean
+            return a.s = b.s
+
+        procedure hash(var this: Hasher, x: Key)
+            this.combine(x.s.byteLength())
+
+        function colors(x: BitSet[Color]): BitSet[Color]
+            return x
+
+        function same(x: Color): Color
+            return x
+
+        function strings(x: Set[String]): Set[String]
+            return x
+
+        function integers(x: Set[Integer]): Set[Integer]
+            return x
+
+        function keys(x: Set[Key]): Set[Key]
+            return x
 
         function shape(x: Shape): Shape
             return x
@@ -1010,10 +1137,11 @@ const
             return if x is Some(d) then sum(d) + 1 else 0
 
         function sum(x: Deep): Integer
-            return ((sum(x.duo) * 3 + sum(x.all)) * 3 + sum(x.names) + sum(x.small)) * 3 + sum(x.extra) + Integer(x.c)
+            return ((sum(x.duo) * 3 + sum(x.all)) * 3 + sum(x.names) + sum(x.small)) * 3 + sum(x.extra) + Integer(x.c) + sum(x.by)
 
         function sum(x: ref Node): Integer
-            return ((x.n * 3 + sum(x.s)) * 3 + sum(x.duo)) * 3 + sum(x.deep) + sum(x.bytes)
+            let h := ((x.n * 3 + sum(x.s)) * 3 + sum(x.duo)) * 3 + sum(x.deep) + sum(x.bytes)
+            return (h * 3 + sum(x.counts)) * 3 + sum(x.lists)
 
         function sum(x: Option[ref Node]): Integer
             return if x is Some(d) then sum(d) + 1 else 0
@@ -1089,6 +1217,57 @@ const
                 h := h * 5 xor sum(x)
             return h
 
+        function sum(x: Key): Integer
+            return sum(x.s)
+
+        function sum(m: Map[String, Integer]): Integer
+            var h := 16
+            for k, v in m do
+                h := (h * 5 xor sum(k)) * 3 + v
+            return h
+
+        function sum(m: Map[Integer, Duo]): Integer
+            var h := 17
+            for k, v in m do
+                h := (h * 5 xor k) * 3 + sum(v)
+            return h
+
+        function sum(m: Map[String, List[Integer]]): Integer
+            var h := 18
+            for k, v in m do
+                h := (h * 5 xor sum(k)) * 3 + sum(v)
+            return h
+
+        function sum(m: Map[Key, ref Node]): Integer
+            var h := 19
+            for k, v in m do
+                h := (h * 5 xor sum(k.s)) * 3 + sum(v)
+            return h
+
+        function sum(s: Set[String]): Integer
+            var h := 20
+            for x in s do
+                h := h * 5 xor sum(x)
+            return h
+
+        function sum(s: Set[Integer]): Integer
+            var h := 21
+            for x in s do
+                h := h * 5 xor x
+            return h
+
+        function sum(s: Set[Key]): Integer
+            var h := 22
+            for x in s do
+                h := h * 5 xor sum(x.s)
+            return h
+
+        function sum(s: BitSet[Color]): Integer
+            var h := 23
+            for x in s do
+                h := h * 5 xor Integer(x)
+            return h
+
         function sum(xs: List[ref Hook]): Integer
             var h := 9
             for x in xs do
@@ -1122,16 +1301,9 @@ function program_(seed: Integer): String
     if m.blocks then
         { What the routines get may be changed while they have it. }
         for i, t in [
-            "Duo",
-            "Deep",
-            "ref Node",
-            "List[Integer]",
-            "List[Duo]",
-            "ref Hook",
-            "String",
-            "Shape",
-            "List[Shape]",
-            "Integer",
+            "Duo", "Deep", "ref Node", "List[Integer]", "List[Duo]", "ref Hook", "String", "Shape", "List[Shape]",
+            "Integer", "Map[String, Integer]", "Map[Integer, Duo]", "Map[String, List[Integer]]", "Map[Key, ref Node]",
+            "Set[String]",
         ].indexed() do
             m.line(0, "var g{i}: {t} := {if t = "Integer" then "5" else m.made(t, depth: 2)}")
             m.locals.add(Local(name: "g{i}", ty: t, isVar: true))

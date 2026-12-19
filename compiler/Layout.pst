@@ -132,6 +132,18 @@ type
         export callee: Callee
         export given: Type
 
+    { The entry that a statement `m[k] := ...` both reads and writes, found once for both
+      (`updated`). }
+    export UpdatedEntry = record
+        { `m[k]`, which is set. }
+        export place: Index
+        { What reads it, `m[k]` or `m.getOr(k, d)`, by its id, and where it is, with `d`. }
+        export read: Integer
+        export span: Span
+        export default: Option[Expr]
+        { The slot with its number: -1 if the key wasn't there. }
+        export slot: Integer := 0
+
     { What is known of the program being compiled, and the data, instances and stubs that the
       code written so far needs. }
     export Lay = record
@@ -1774,3 +1786,170 @@ export function runtime(this: ref Lay, name: String): String
         this.used.add(name)
         this.runtimes.add(name)
     return name
+
+{ ------------------------------------------------------------ an entry of a map }
+
+{ If `x` is `m[k] := v` with `m[k]` or `m.getOr(k, d)` in `v`: that entry. Searching the map
+  once does for both when nothing else in `v` can see or change `m` or `k`: `m` and `k` are
+  variables or fields, or `k` is computed from those without a call, and `v` reads the
+  entry on every way and doesn't leave the statement. }
+export function updated(this: ref Lay, x: Assign): Option[UpdatedEntry]
+    if x.target.unparen() is Index(ix) and this.opCall(ix) is None then
+        if not this.env.isMap(this.typeOfExpr(ix.target)) then return None
+        let root := ix.target.placeRoot(throughDeref: false)
+        if not this.isFieldPath(ix.target) or not this.isLocal(this.refSym(root.exprSpan())) then
+            return None
+        let k := ix.items[0].itemExpr()
+        if this.readOf(x.value, ix) is Some(entry) and this.isSteady(k) then
+            let sym := this.refSym(root.exprSpan()).value()
+            { Through a `ref`, a call could change the map or the key. }
+            let calls := this.isVariable(k) and not this.throughRef(k) and not this.throughRef(ix.target)
+            if this.restFits(x.value, entry, sym, calls) then return Some(entry)
+    return None
+
+{ In the value `e` of `place := e`: what reads `place`, unless a condition decides whether
+  it is computed. }
+function readOf(this: ref Lay, e: Expr, place: Index): Option[UpdatedEntry]
+    case e of
+        Index(ix):
+            if this.sameValue(ix, place) then
+                return Some(UpdatedEntry(place: place, read: ix.id, span: ix.span, default: None))
+        Call(c):
+            if this.callOf(c) is Some(m) and m.sig.sym is Some(sym) and m.slots.length() = 3 then
+                if sym.name = "getOr" and sym.unitName = "System" and this.env.isMap(this.subT(m.params[0].ty.subst(m.s))) then
+                    let here := this.sameValue(m.slots[0].slotExpr(), place.target)
+                    if here and this.sameValue(m.slots[1].slotExpr(), place.items[0].itemExpr()) then
+                        return Some(UpdatedEntry(
+                            place: place,
+                            read: c.id,
+                            span: c.span,
+                            default: Some(m.slots[2].slotExpr()),
+                        ))
+        Binary(b):
+            if b.op = "and" or b.op = "or" then return None
+        IfExpr(_), CaseExpr(_), ForExpr(_), Lambda(_): return None
+        else: pass
+    for k in e.exprKids() do
+        if this.readOf(k, place) is Some(entry) then return Some(entry)
+    return None
+
+{ Whether `e` is a variable, or a field of one, through `ref`s or not. }
+export function isFieldPath(this: ref Lay, e: Expr): Boolean
+    case e of
+        Paren(p): return this.isFieldPath(p.inner)
+        Name(n): return this.isLocal(this.refSym(n.span))
+        FieldAccess(x):
+            let t := this.typeOfExpr(x.target).unboxed()
+            return this.kind(t) = "record" and not this.isCRecord(t) and this.isFieldPath(x.target)
+        else: return false
+
+{ Whether a `ref` is on the way of the path `e`. }
+function throughRef(this: ref Lay, e: Expr): Boolean
+    if e.unparen() is FieldAccess(x) then
+        return this.typeOfExpr(x.target).isRef() or this.throughRef(x.target)
+    return false
+
+{ Whether `e` is a literal, a constant, or a path (`isFieldPath`). }
+function isVariable(this: ref Lay, e: Expr): Boolean
+    return e.plainValue() and not (e.unparen() is Unary(_) or e.unparen() is Binary(_)) or this.isFieldPath(e)
+
+{ Whether computing `e` twice, with nothing changed in between, gives the same without
+  doing anything else: it calls no routine. }
+export function isSteady(this: ref Lay, e: Expr): Boolean
+    if this.opCall(e) is Some(_) then return false
+    case e of
+        Paren(p): return this.isSteady(p.inner)
+        Unary(u): return u.op <> "try" and this.isSteady(u.operand)
+        Binary(b):
+            return this.typeOfExpr(b.left).isPrimitive() and this.isSteady(b.left) and this.isSteady(b.right)
+        Index(ix):
+            return (
+                this.typeOfExpr(ix.target).isList()
+                and ix.items.length() = 1
+                and this.isSteady(ix.target)
+                and this.isSteady(ix.items[0].itemExpr())
+            )
+        InterpString(x):
+            for p in x.parts do
+                if p is FormatPart(_) then return false
+                if p is Expr(pe) then
+                    let t := this.typeOfExpr(pe)
+                    if not t.isPrimitive() and t <> stringT() or not this.isSteady(pe) then return false
+            return true
+        else: return this.isVariable(e)
+
+{ Whether `this` is a number, a character or a Boolean. }
+function isPrimitive(this: Type): Boolean
+    return this.isInt() or this = realT() or this = real32T() or this = charT() or this = booleanT()
+
+{ Whether nothing in `e` but what reads `entry` uses the variable `root` or leaves the
+  statement, nor, without `calls`, calls a routine; and no call has a `var` argument. }
+function restFits(this: ref Lay, e: Expr, entry: UpdatedEntry, root: ref Symbol, calls: Boolean): Boolean
+    if e.exprId() = entry.read then
+        return if entry.default is Some(d) then this.restFits(d, entry, root, calls) else true
+    case e of
+        Lambda(_), ForExpr(_), CaseExpr(_), Leave(_): return false
+        Unary(u):
+            if u.op = "try" then return false
+        Name(n):
+            if this.refSym(n.span) = Some(root) then return false
+        Call(c):
+            let m := this.callOf(c)
+            if not calls and (m is None or m.value().sig.kind <> "record") then return false
+            if m is Some(made) then
+                for p in made.params do
+                    if p.isVar then return false
+        InterpString(_):
+            if not calls then return false
+        else: pass
+    if not calls and not (e is InterpString(_)) and this.opCall(e) is Some(_) then return false
+    for k in e.exprKids() do
+        if not this.restFits(k, entry, root, calls) then return false
+    return true
+
+{ Whether `a` and `b` are the same expression, of those that `isSteady` takes. }
+export function sameValue(this: ref Lay, a0, b0: Expr): Boolean
+    let a := a0.unparen()
+    let b := b0.unparen()
+    if a is Name(x) and b is Name(y) then return this.refSym(x.span) = this.refSym(y.span)
+    if a is FieldAccess(x) and b is FieldAccess(y) then
+        return x.name.name = y.name.name and this.sameValue(x.target, y.target)
+    if a is InterpString(x) and b is InterpString(y) then
+        if x.parts.length() <> y.parts.length() then return false
+        for i := 0 to x.parts.length() - 1 do
+            if not this.samePart(x.parts[i], y.parts[i]) then return false
+        return true
+    if a is StringLit(x) and b is StringLit(y) then return x.value = y.value
+    if a is CharLit(x) and b is CharLit(y) then return x.value = y.value
+    if a is BoolLit(x) and b is BoolLit(y) then return x.value = y.value
+    if a is IntLit(x) and b is IntLit(y) then return x.value = y.value
+    if a is Binary(x) and b is Binary(y) and x.op <> y.op then return false
+    if a is Unary(x) and b is Unary(y) and x.op <> y.op then return false
+    let alike := (
+        a is Binary(_)
+        and b is Binary(_)
+        or a is Unary(_)
+        and b is Unary(_)
+        or a is Index(_)
+        and b is Index(_)
+    )
+    if not alike then return false
+    let xs := a.exprKids()
+    let ys := b.exprKids()
+    if xs.length() <> ys.length() then return false
+    for i := 0 to xs.length() - 1 do
+        if not this.sameValue(xs[i], ys[i]) then return false
+    return true
+
+function samePart(this: ref Lay, a, b: InterpPart): Boolean
+    if a is TextPart(x) and b is TextPart(y) then return x = y
+    if a is Expr(x) and b is Expr(y) then return this.sameValue(x, y)
+    return false
+
+{ The variable that the place `e` is in, if it is in one. }
+export function localIn(this: ref Lay, e: Expr): Option[ref Symbol]
+    return this.refSym(e.placeRoot(throughDeref: false).exprSpan())
+
+{ Whether `sym` is a variable or a parameter of a routine, or a name bound in one. }
+function isLocal(this: ref Lay, sym: Option[ref Symbol]): Boolean
+    return if sym is Some(s) then s.kind >= Kind.ParamSym and s.kind <= Kind.Binding else false
