@@ -1,0 +1,107 @@
+unit WorkerSystem
+
+{ What `Workers` asks of the system, on Windows. Programs use `Workers`. A lock is 5 words that are 0
+  at first, of which an `SRWLOCK` takes one, and a semaphore 4 words, of which the first has its
+  handle. A signal is something that `wait` can watch: an event that stays set as long as the
+  signal is up. }
+
+uses C, Win32, Sources
+
+const
+    { The processors of all groups, for `GetActiveProcessorCount` (`winnt.h`). }
+    AllProcessorGroups = UInt16($FFFF)
+    Infinite = CUInt($FFFFFFFF)
+    MaxCount = CLong($7FFFFFFF)
+
+external "kernel32.dll"
+    symbol("AcquireSRWLockExclusive") procedure acquireLock(lock: Pointer)
+    symbol("ReleaseSRWLockExclusive") procedure releaseLock(lock: Pointer)
+    symbol("CreateSemaphoreW") function createSemaphoreW(
+        security: Pointer,
+        initial: CLong,
+        maximum: CLong,
+        name: Pointer,
+    ): Pointer
+    symbol("ReleaseSemaphore") function releaseSemaphore(semaphore: Pointer, count: CLong, before: Pointer): CInt
+    symbol("CreateEventW") function createEventW(
+        security: Pointer,
+        manualReset: CInt,
+        initial: CInt,
+        name: Pointer,
+    ): Pointer
+    symbol("SetEvent") function setEvent(event: Pointer): CInt
+    symbol("ResetEvent") function resetEvent(event: Pointer): CInt
+    symbol("WaitForSingleObject") function waitForSingleObject(handle: Pointer, milliseconds: CUInt): CUInt
+    symbol("Sleep") procedure sleep(milliseconds: CUInt)
+    symbol("GetCurrentProcess") function getCurrentProcess(): Pointer
+    symbol("GetProcessAffinityMask") function getProcessAffinityMask(
+        process: Pointer,
+        own: Ptr[UInt64],
+        all: Ptr[UInt64],
+    ): CInt
+    symbol("GetActiveProcessorCount") function getActiveProcessorCount(group: UInt16): CUInt
+
+export unsafe procedure lock(mutex: Pointer)
+    acquireLock(mutex)
+
+export unsafe procedure unlock(mutex: Pointer)
+    releaseLock(mutex)
+
+export unsafe procedure makeSemaphore(semaphore: Pointer)
+    let none := cast[Pointer](0)
+    let handle := createSemaphoreW(none, initial: 0, maximum: MaxCount, name: none)
+    assert not isNull(handle), "no semaphore: {lastErrorMessage()}"
+    deref(cast[Ptr[Pointer]](semaphore)) := handle
+
+unsafe function handleOf(semaphore: Pointer): Pointer
+    return deref(cast[Ptr[Pointer]](semaphore))
+
+export unsafe procedure dropSemaphore(semaphore: Pointer)
+    _ := closeHandle(handleOf(semaphore))
+
+{ Sleeps until `wake` was called once more than this. }
+export unsafe procedure sleepOn(semaphore: Pointer)
+    _ := waitForSingleObject(handleOf(semaphore), milliseconds: Infinite)
+
+export unsafe procedure wake(semaphore: Pointer)
+    _ := releaseSemaphore(handleOf(semaphore), count: 1, before: cast[Pointer](0))
+
+{ A signal that is down. }
+export unsafe function newSignal(): Integer
+    let none := cast[Pointer](0)
+    let event := createEventW(none, manualReset: 1, initial: 0, name: none)
+    assert not isNull(event), "no event: {lastErrorMessage()}"
+    return cast[Integer](event)
+
+{ Puts a signal up that is down. }
+export unsafe procedure raiseSignal(signal: Integer)
+    _ := setEvent(cast[Pointer](signal))
+
+{ Puts a signal down that is up. }
+export unsafe procedure lowerSignal(signal: Integer)
+    _ := resetEvent(cast[Pointer](signal))
+
+export unsafe procedure closeSignal(signal: Integer)
+    _ := closeHandle(cast[Pointer](signal))
+
+{ Ready while `signal` is up. }
+export unsafe function watched(signal: Integer): Source
+    return readable([handleWait(cast[Pointer](signal))])
+
+{ Waits until `signal` is up, if there is one (-1 for none), or `milliseconds` are over. It may also
+  end sooner. }
+export unsafe procedure waitFor(signal: Integer, milliseconds: Integer)
+    let most := CUInt(min(milliseconds, $7FFFFFFF))
+    if signal < 0 then
+        sleep(most)
+    else
+        _ := waitForSingleObject(cast[Pointer](signal), milliseconds: most)
+
+{ How many threads this program can run at once. }
+export unsafe function processorCount(): Integer
+    var own := UInt64(0)
+    var all := UInt64(0)
+    { 0 for a program that may run in more than one group of 64 processors. }
+    if getProcessAffinityMask(getCurrentProcess(), own: addr(var own), all: addr(var all)) <> 0 and own <> 0 then
+        return popCount(own)
+    return max(Integer(getActiveProcessorCount(AllProcessorGroups)), 1)

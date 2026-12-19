@@ -14,6 +14,9 @@ done
 build/pst build "$cases/../build.threads/Main.pst" --target windows -o "$out/threads.exe" 2>/dev/null
 build/pst build "$cases/../build.threads/Ends.pst" --target windows -o "$out/ends.exe" 2>/dev/null
 build/pst build "$cases/../build.messages/Windows.pst" --target windows -o "$out/messages.exe" 2>/dev/null
+for p in Jobs Messages Ends Stuck Long; do
+    build/pst build "$cases/../build.workers/$p.pst" --target windows -o "$out/workers-$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
+done
 # What only Windows itself runs as it should (Wine doesn't): its own programs here.
 for p in Overflow; do
     build/pst build "$here/$p.pst" --target windows -o "$out/$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null

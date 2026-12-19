@@ -4242,7 +4242,7 @@ Destroy hooks:
 
 ### 11.2 Jobs and workers
 
-The unit `Workers` (§14) does several things at once, for now on Linux. A *job* ends and gives one
+The unit `Workers` (§14) does several things at once. A *job* ends and gives one
 answer. A *worker* stays, and takes and sends messages. They share nothing with the rest of the
 program: what goes to them and comes from them is a value of its own.
 
@@ -5271,7 +5271,7 @@ let order := try decode(text, with: decodeOrder[ref JsonCodec::Decoder])
   that can fail (§6.1) has to be an `Err[String]`, which `invoke` passes on.
 
 **`Workers`** does several things at once (§11.2). One answer and done? A job. Does it live on, or
-give many? A worker. There is none for Windows yet.
+give many? A worker.
 
 ```pascal
 let loads := jobs[Tile](atOnce: 8)

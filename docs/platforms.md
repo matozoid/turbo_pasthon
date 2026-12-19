@@ -52,7 +52,7 @@ library has `malloc`, `free`, `realloc`, `memcpy`, `memmove`, `memset`, `memcmp`
 | `strverscmp` | natural order of strings | everything but glibc and musl: write it in Pasthon |
 | `sigaction`, `sigaltstack` | catching stack overflow (`P0013`) | Windows (a vectored exception handler); WASI and bare metal (a stack limit checked on entry instead) |
 | `pthread_...`, `_exit` | threads (`WorkerRuntime`), only in programs that can start them | Windows (`_beginthreadex`, `SRWLOCK`, condition variables); bare metal; WASI without its threads |
-| `pthread_mutex_...`, `sem_...`, `eventfd`, `sched_getaffinity` | `Workers`, through `WorkerSystem` | Windows (`SRWLOCK`, events): not built yet; the BSDs and macOS (a pipe for `eventfd`) |
+| `pthread_mutex_...`, `sem_...`, `eventfd`, `sched_getaffinity` | `Workers`, through `WorkerSystem` | Windows (`SRWLOCK`, semaphores, events, `GetProcessAffinityMask`, in `WorkerSystem.windows.pst`); the BSDs and macOS (a pipe for `eventfd`) |
 | `__errno_location` (in `LibC`) | `errno` | macOS and iOS (`__error`), Android and newlib (`__errno`) |
 
 ## The units

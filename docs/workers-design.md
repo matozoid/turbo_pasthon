@@ -733,7 +733,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped`, `frozen`: done | 250 | low |
 | 7 | `Workers` on Linux: done | 700 | high |
 | 8 | Panics with their place, and waiting for each other: done | 200 | middle |
-| 9 | Windows | 250 | middle |
+| 9 | Windows: done, but for a real one | 250 | middle |
 | 10 | A stop ends the waits of std and lib | 300 | middle: ports change |
 | 11 | `Gtk`, pictures as values, the other libraries | 200 | low |
 | 12 | The guide, SPEC, our own code, the trial | text | low |
@@ -775,7 +775,9 @@ line in C isn't kept: they check the line itself. Where threads start threads, a
 **8.** In `Emit` and `WorkerLines`. `Ends.pst` and `Stuck.pst` of case build.workers have each panic, each circle, and programs that only
 look stuck.
 
-**9.** `WorkerSystem.windows.pst`, in wine, and then on a real Windows **before a release**.
+**9.** `WorkerSystem.windows.pst`: an `SRWLOCK`, a semaphore for each thread, and an event for a source. The cases and the random
+programs do it in Wine. tests/windows has the programs of build.workers for the job on a real Windows, which has to pass **before a
+release**.
 
 **10.** After the next release: the compiler itself calls `wait` (`Mcp.pst`) and `Processes.run`, so the seed must
 have the routines that the compiler supplies: else building it is `E0990`. In the ports one place breaks: `Watchers.pst` 68 in deflower.
