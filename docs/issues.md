@@ -1099,6 +1099,12 @@ language · questions for the user · filed 2026-12-19, by the agent of #329
 and it then tried just the proposed `Boolean.fromSetting("true")`, which is `E0306`, "is a type,
 not a value", without a hint.
 
+Decided with the user, 2026-12-19, on the first: yes. A type may stand before the dot of a call
+anywhere, and the function of that name whose result has the type is called, chosen as for a
+bound: `try Order.read(text)`, `List[Color].read(text)`, and `List[T].read(text)` in a generic
+routine. No trait is needed for it. `read(text)` without the type stays right where only one
+fits.
+
 ### #333 Gaps in the guide and the messages, found by the trials of #329
 
 documentation · compiler · filed 2026-12-19
