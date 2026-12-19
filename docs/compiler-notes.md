@@ -412,6 +412,12 @@ know: today there is none, and a new construct of the language that is missing t
   `Registers` needs no sets of live values, because the blocks of a loop stand together and a
   value from outside that is used in it is needed until its end.
 
+- **`this: T` or `var this: T` instead of `this: ref T`** costs a release build nothing that matters
+  (#334, 2026-12-19). All 1093 routines of the compiler that didn't need the `ref` were changed. Its build
+  of itself went from 11,353 to 11,366 million instructions, in the same time (2.55 and 2.54 s), and the
+  compiler became 5.6% larger: a call of `this: T` is the same, and one of `var this: T` on a `ref` takes
+  the block out of the box and puts it back.
+
 ## Tooling
 
 - **Unchecked binaries have no symbols** unless built with `--profile` (SPEC §15); checked

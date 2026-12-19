@@ -213,12 +213,12 @@ function isDeclStart(this: TokenKind): Boolean
     )
 
 { Whether an `directive` declaration starts here. }
-function atDirectiveDecl(this: ref State): Boolean
+function atDirectiveDecl(this: State): Boolean
     return this.peek().kind = TokenKind.KwDirective
 
 { Whether `operator function` or `operator procedure` starts here: the word that once
   marked an operator routine, now an error (E0051). }
-function atOperator(this: ref State): Boolean
+function atOperator(this: State): Boolean
     let next := this.peek(ahead: 1).kind
     return this.peek().isWordOp(word: "operator") and (next = TokenKind.KwFunction or next = TokenKind.KwProcedure)
 
@@ -309,14 +309,14 @@ function formatPart(e, width: Expr, decimals: Option[Expr], zeros: Boolean): Int
 
 { ------------------------------------------------------------------ token access }
 
-function peek(this: ref State, ahead: Integer := 0): Token
+function peek(this: State, ahead: Integer := 0): Token
     let j := this.i + ahead
     return this.toks[if j < this.toks.length() then j else this.toks.length() - 1]
 
-function at(this: ref State, k: TokenKind): Boolean
+function at(this: State, k: TokenKind): Boolean
     return this.toks[this.i].kind = k
 
-function advance(this: ref State): Token
+function advance(var this: State): Token
     let tok := this.toks[this.i]
     if tok.kind <> TokenKind.Eof then
         this.i := this.i + 1
@@ -325,40 +325,40 @@ function advance(this: ref State): Token
     return tok
 
 { Advances past one token. }
-procedure step(this: ref State)
+procedure step(var this: State)
     _ := this.advance()
 
 { Advances past a `k`, if there is one, and says whether there was. }
-function accept(this: ref State, k: TokenKind): Boolean
+function accept(var this: State, k: TokenKind): Boolean
     if this.at(k) then
         this.step()
         return true
     return false
 
 { Steps over the identifier `word`, a keyword only where it is accepted. }
-function acceptWord(this: ref State, word: String): Boolean
+function acceptWord(var this: State, word: String): Boolean
     if this.peek().isWordOp(word: word) then
         this.step()
         return true
     return false
 
-procedure skipOver(this: ref State, k: TokenKind)
+procedure skipOver(var this: State, k: TokenKind)
     _ := this.accept(k)
 
-function expect(this: ref State, k: TokenKind, what: String): Parsed[Token]
+function expect(var this: State, k: TokenKind, what: String): Parsed[Token]
     if this.at(k) then return Ok(this.advance())
     return this.fail("E0040", this.peek().span, message: "expected {what}, found {this.peek().describe()}")
 
 { The span from `start` to the end of the last consumed token. }
-function finish(this: ref State, start: Span): Span
+function finish(this: State, start: Span): Span
     if this.last.span.end >= start.start then return join(start, b: this.last.span)
     return start.point()
 
-function prevWasDedent(this: ref State): Boolean
+function prevWasDedent(this: State): Boolean
     return this.i > 0 and this.toks[this.i - 1].kind = TokenKind.Dedent
 
 { The end of a simple line: NEWLINE, or nothing right after an indented block. }
-function endLine(this: ref State): Parsed[Boolean]
+function endLine(var this: State): Parsed[Boolean]
     if this.at(TokenKind.Newline) then
         this.step()
     else if not this.prevWasDedent() then
@@ -379,7 +379,7 @@ function newId(this: ref State): Integer
 
 { ------------------------------------------------------------------- diagnostics }
 
-procedure reportWith(this: ref State, code: String, span: Span, message: String, fixes: List[Fix])
+procedure reportWith(var this: State, code: String, span: Span, message: String, fixes: List[Fix])
     if span.line in this.lexErrorLines then return
     for r in this.lexErrorRanges do
         if r.first <= span.start and span.start <= r.second then return
@@ -395,16 +395,16 @@ procedure reportWith(this: ref State, code: String, span: Span, message: String,
         fixes: fixes,
     ))
 
-procedure report(this: ref State, code: String, span: Span, message: String)
+procedure report(var this: State, code: String, span: Span, message: String)
     this.reportWith(code, span, message: message, fixes: [])
 
 { Reports, and unwinds to the enclosing line list. }
-function fail[T](this: ref State, code: String, span: Span, message: String): Parsed[T]
+function fail[T](var this: State, code: String, span: Span, message: String): Parsed[T]
     this.report(code, span, message: message)
     return Err(Failed)
 
 { Skips the rest of the current line and any block indented under it. }
-procedure sync(this: ref State)
+procedure sync(var this: State)
     var depth := 0
     while true do
         let k := this.peek().kind
@@ -534,7 +534,7 @@ function caseExprArmLines(): Lines[CaseExprArm]
     return Lines(one: caseExprArmLine, onError: None)
 
 { The doc comment directly above `start`, without its braces. }
-function doc(this: ref State, start: Span): Option[String]
+function doc(this: State, start: Span): Option[String]
     let line := start.line - 1
     if line in this.docs then return Some(braceDoc(this.docs[line]))
     return None
@@ -560,7 +560,7 @@ function braceDoc(c: String): String
 
 { ------------------------------------------------------------------------- names }
 
-function ident(this: ref State, what: String): Parsed[Ident]
+function ident(var this: State, what: String): Parsed[Ident]
     let tok := this.peek()
     if tok.kind = TokenKind.Ident then
         this.step()
@@ -575,14 +575,14 @@ function ident(this: ref State, what: String): Parsed[Ident]
 
 { The name of a field, which may be a keyword (SPEC §2.6). The caller has seen that a name
   is meant: it is before a `:`, or after a dot. }
-function fieldName(this: ref State, what: String): Parsed[Ident]
+function fieldName(var this: State, what: String): Parsed[Ident]
     if this.peek().kind.isKeyword() then
         this.toks[this.i].kind := TokenKind.Ident
     return this.ident(what)
 
 { Whether token `k` is a name or a keyword with a `:` after it, as a field's name has where
   it is declared or given a value. }
-function namesField(this: ref State, k: Integer): Boolean
+function namesField(this: State, k: Integer): Boolean
     return (this.kindAt(k) = TokenKind.Ident or this.kindAt(k).isKeyword()) and this.kindAt(k + 1) = TokenKind.Colon
 
 { A string literal without placeholders (library, symbol, and test names). }
@@ -767,23 +767,23 @@ function decl(this: ref State, directives: List[Directive] := []): Parsed[Decl]
 
 { ------------------------------------------------------------------- directives }
 
-function kindAt(this: ref State, k: Integer): TokenKind
+function kindAt(this: State, k: Integer): TokenKind
     return this.toks[if k < this.toks.length() then k else this.toks.length() - 1].kind
 
 { Whether token `k` is followed by a name that it separates from the one before it:
   `::` after a unit, or `.`. }
-function separatorAt(this: ref State, k: Integer): Boolean
+function separatorAt(this: State, k: Integer): Boolean
     return this.kindAt(k) in [TokenKind.DoubleColon, TokenKind.Dot] and this.kindAt(k + 1) = TokenKind.Ident
 
 { The `::` or `.` here, stepped over, if there is one. }
-function separator(this: ref State): Option[Separator]
+function separator(var this: State): Option[Separator]
     if not (this.at(TokenKind.DoubleColon) or this.at(TokenKind.Dot)) then
         return None
     let tok := this.advance()
     return Some(Separator(span: tok.span, isUnit: tok.kind = TokenKind.DoubleColon))
 
 { Whether the name of token `k` starts with a lower-case letter. }
-function lowerAt(this: ref State, k: Integer): Boolean
+function lowerAt(this: State, k: Integer): Boolean
     if this.kindAt(k) <> TokenKind.Ident then return false
     for c in this.toks[k].text do
         return c.isLower()
@@ -793,7 +793,7 @@ function lowerAt(this: ref State, k: Integer): Boolean
   `Json::key("x")`), or -1 if none starts there. Names aren't looked up (SPEC §5.3), but
   a directive's name is lowerCamel, as no declaration's that follows one is; with
   `anyCase`, inside brackets, any name. }
-function directiveEnd(this: ref State, k: Integer, anyCase: Boolean := false): Integer
+function directiveEnd(this: State, k: Integer, anyCase: Boolean := false): Integer
     if this.kindAt(k) <> TokenKind.Ident then return -1
     var j := k + 1
     if this.separatorAt(j) then
@@ -930,7 +930,7 @@ function isTopDecl(this: ref State, k: Integer): Boolean
     return this.toks[k].isWordOp(word: "operator") and (next = TokenKind.KwFunction or next = TokenKind.KwProcedure)
 
 { `export`, or a name followed by one of `after`. }
-function namedItem(this: ref State, k: Integer, after: List[TokenKind]): Boolean
+function namedItem(this: State, k: Integer, after: List[TokenKind]): Boolean
     if this.kindAt(k) = TokenKind.KwExport then return true
     return this.kindAt(k) = TokenKind.Ident and this.kindAt(k + 1) in after
 
@@ -961,7 +961,7 @@ function isEnumMember(this: ref State, k: Integer): Boolean
     return this.kindAt(k) = TokenKind.Ident and this.kindAt(k + 1) in [TokenKind.Comma, TokenKind.Rparen]
 
 { A kind in `directive[...]`: a name, or the keywords `unit`, `type` and `test`. }
-function directiveTarget(this: ref State): Parsed[Ident]
+function directiveTarget(var this: State): Parsed[Ident]
     if this.at(TokenKind.KwUnit) or this.at(TokenKind.KwType) or this.at(TokenKind.KwTest) then
         let tok := this.advance()
         return Ok(Ident(span: tok.span, name: tok.text))
@@ -1069,7 +1069,7 @@ function distinctType(this: ref State): Parsed[RecordType]
 
 { Whether the token `k` places on starts the definition of a type that only a type can have:
   `distinct` and `resource` are words there, and names elsewhere. }
-function startsType(this: ref State, k: Integer): Boolean
+function startsType(this: State, k: Integer): Boolean
     let tok := this.peek(k)
     let next := this.peek(k + 1).kind
     return (
@@ -1219,7 +1219,7 @@ function enumLines(): Lines[EnumLine]
 
 { Whether the `(` here opens a union over several lines (`(A | B ...)`) rather than an
   enum (`(A, B)`): a type, `Unit::Name` with optional `[...]`, followed by `|`. }
-function parenUnion(this: ref State): Boolean
+function parenUnion(this: State): Boolean
     var k := this.i + 1
     if this.kindAt(k) <> TokenKind.Ident then return false
     k := k + 1
@@ -1675,7 +1675,7 @@ function externDecl(this: ref State): Parsed[ExternItem]
 
 { E0040 for `name "SDL_Init"` after an external routine that starts at `first`: until v0.13
   this gave the C symbol. The fix writes it as the directive `symbol`. }
-procedure trailingName(this: ref State, routine: String, first: Span)
+procedure trailingName(var this: State, routine: String, first: Span)
     let word := this.peek()
     if not (word.isWordOp("name") and this.peek(1).kind = TokenKind.StringLit) then
         return
@@ -1993,14 +1993,14 @@ function rhs(this: ref State): Parsed[Expr]
     return Ok(e)
 
 { Checks the right side `e`: its branches may leave, if it has a value too. }
-procedure wholeValue(this: ref State, e: Expr)
+procedure wholeValue(var this: State, e: Expr)
     this.placeLeaves(e)
     if e.leaves() then
         this.noValue(e)
     else
         this.optionValues(e)
 
-procedure noValue(this: ref State, e: Expr)
+procedure noValue(var this: State, e: Expr)
     this.report(
         "E0805",
         e.exprSpan(),
@@ -2009,7 +2009,7 @@ procedure noValue(this: ref State, e: Expr)
 
 { E0805 for each `if` without `else` that is `e` or a branch of it and has no value to
   make an `Option` of. }
-procedure optionValues(this: ref State, e: Expr)
+procedure optionValues(var this: State, e: Expr)
     case e.unparen() of
         IfExpr(x):
             var empty := not x.hasElse
@@ -2030,7 +2030,7 @@ procedure optionValues(this: ref State, e: Expr)
 
 { Marks the branches that leave in `e`, a whole right side: those of the conditional it is,
   in parentheses or after `try` too, and of a conditional that is such a branch. }
-procedure placeLeaves(this: ref State, e: Expr)
+procedure placeLeaves(var this: State, e: Expr)
     case e of
         Leave(x):
             this.placed.add(x.id)
@@ -2051,7 +2051,7 @@ procedure placeLeaves(this: ref State, e: Expr)
 
 { E0040 for each branch that leaves where that isn't allowed (SPEC §9.3), unless its line
   has an error already. }
-procedure misplacedLeaves(this: ref State)
+procedure misplacedLeaves(var this: State)
     let lines := (for d in this.diags do d.span.line).toSet()
     for x in this.leaves do
         if x.id in this.placed or x.span.line in lines then continue
@@ -2091,7 +2091,7 @@ function left(this: ref State, s: Stmt): Expr
     this.leaves.add(x)
     return x
 
-function leaveAhead(this: ref State): Boolean
+function leaveAhead(this: State): Boolean
     return this.peek().kind in [TokenKind.KwReturn, TokenKind.KwContinue, TokenKind.KwBreak]
 
 { The value of a branch of an `if` expression. }
@@ -2152,7 +2152,7 @@ function ifStmt(this: ref State): Parsed[If]
             break
     return Ok(If(span: this.finish(start), branches: branches, elseBody: elseBody))
 
-function loopVar(this: ref State): Parsed[Ident]
+function loopVar(var this: State): Parsed[Ident]
     let tok := this.peek()
     if tok.kind = TokenKind.Ident or tok.kind = TokenKind.Underscore then
         this.step()
@@ -2160,18 +2160,18 @@ function loopVar(this: ref State): Parsed[Ident]
     return this.fail("E0040", tok.span, message: "expected a loop variable, found {tok.describe()}")
 
 { Whether the rest of the line ends with `then`, so that a block follows. }
-function blockAhead(this: ref State): Boolean
+function blockAhead(this: State): Boolean
     var i := 0
     while this.peek(i).kind <> TokenKind.Newline and this.peek(i).kind <> TokenKind.Eof do
         i := i + 1
     return i > 0 and this.peek(i - 1).kind = TokenKind.KwThen
 
 { Whether `try` is next, and then a `k`. }
-function tryAhead(this: ref State, k: TokenKind): Boolean
+function tryAhead(this: State, k: TokenKind): Boolean
     return this.at(TokenKind.KwTry) and this.peek(1).kind = k
 
 { Whether `try for` is next. }
-function tryForAhead(this: ref State): Boolean
+function tryForAhead(this: State): Boolean
     return this.tryAhead(TokenKind.KwFor)
 
 { A `for` statement, or `try for`. }
@@ -2309,7 +2309,7 @@ function forItem(this: ref State): Parsed[Stmt]
 { E0040 for each `continue` in `items`, the branches of the `if` of a `for` expression
   that was just read: the `if` without it, and so without an `else`, leaves the item out
   (SPEC §9.4). }
-procedure continues(this: ref State, conds: List[Expr], items: List[Stmt], hasElse: Boolean)
+procedure continues(var this: State, conds: List[Expr], items: List[Stmt], hasElse: Boolean)
     let last := items.length() - 1
     for k := 0 to last do
         if items[k] is ErrorStmt(c) then
@@ -2331,7 +2331,7 @@ procedure continues(this: ref State, conds: List[Expr], items: List[Stmt], hasEl
 
 { The fix that drops `else continue` after `from`, if nothing else is there; `at` is the
   `continue`. }
-function withoutElse(this: ref State, from: Integer, at: Span): List[Fix]
+function withoutElse(this: State, from: Integer, at: Span): List[Fix]
     if this.src.sub(from, end: at.start).trim() <> "else" then return []
     return [Fix(
         description: "drop 'else continue'",
@@ -2340,7 +2340,7 @@ function withoutElse(this: ref State, from: Integer, at: Span): List[Fix]
 
 { The fix that writes `if cond then continue else e` as `if not cond then e`; `at` is the
   `continue`, and what comes after `else` starts at `rest`. }
-function turnedRound(this: ref State, cond: Expr, at: Span, rest: Integer): List[Fix]
+function turnedRound(this: State, cond: Expr, at: Span, rest: Integer): List[Fix]
     let between := this.src.sub(at.end, end: rest)
     let word := between.trim()
     if not word.startsWith(prefix: "else") or word.find(part: "\{") is Some(_) then
@@ -2367,7 +2367,7 @@ function turnedRound(this: ref State, cond: Expr, at: Span, rest: Integer): List
         edits: [Edit(span: this.src.span(cond.exprSpan().start, end: stop), text: "{turned} then")],
     )]
 
-function written(this: ref State, e: Expr): String
+function written(this: State, e: Expr): String
     return this.src.sub(e.exprSpan().start, end: e.exprSpan().end)
 
 { What adds `e`, the value of a `for` expression: an `if` in parentheses that has no
@@ -2423,7 +2423,7 @@ function labels(this: ref State): Parsed[List[Label]]
 
 { Whether a label that binds its variant starts here: `Node(n)`, or with the variant's
   unit, `Xml::Node(n)`. }
-function bindingAhead(this: ref State): Boolean
+function bindingAhead(this: State): Boolean
     if not this.at(TokenKind.Ident) then return false
     return this.peek(if this.separatorAt(this.i + 1) then 3 else 1).kind = TokenKind.Lparen
 
@@ -2516,7 +2516,7 @@ function isParamName(this: TokenKind): Boolean
 
 { Whether a lambda starts here: `x =>`, `() =>`, or `(a, var b) =>`. So does `var x =>`, which
   `lambda` reports. }
-function lambdaAhead(this: ref State): Boolean
+function lambdaAhead(this: State): Boolean
     let bare := if this.at(TokenKind.KwVar) then 1 else 0
     if this.peek(bare).kind.isParamName() then return this.peek(bare + 1).kind = TokenKind.Arrow
     if not this.at(TokenKind.Lparen) then return false
@@ -2568,7 +2568,7 @@ function lambda(this: ref State, whole: Boolean := false): Parsed[Lambda]
     let body := try this.lambdaBody(whole: whole)
     return Ok(Lambda(span: this.finish(start), id: this.newId(), params: params, body: body))
 
-function lambdaParam(this: ref State): LambdaParam
+function lambdaParam(var this: State): LambdaParam
     let start := this.peek().span
     let isVar := this.accept(TokenKind.KwVar)
     let t := this.advance()

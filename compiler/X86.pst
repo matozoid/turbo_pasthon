@@ -132,7 +132,7 @@ function bytesHash(bs: List[Byte]): Integer
     return h
 
 { Whether the data at label `name` starts with `value`. }
-function holds(this: ref Assembler, name: String, value: List[Byte]): Boolean
+function holds(this: Assembler, name: String, value: List[Byte]): Boolean
     let at := this.dataLabels[name]
     if at + value.length() > this.rodata.length() then return false
     for i := 0 to value.length() - 1 do
@@ -141,11 +141,11 @@ function holds(this: ref Assembler, name: String, value: List[Byte]): Boolean
 
 { ------------------------------------------------------------------- labels }
 
-export function newLabel(this: ref Assembler, hint: String := "L"): String
+export function newLabel(var this: Assembler, hint: String := "L"): String
     this.n := this.n + 1
     return ".{hint}{this.n}"
 
-export procedure label(this: ref Assembler, name: String)
+export procedure label(var this: Assembler, name: String)
     assert not (name in this.labels), "label defined twice"
     let n := this.fixups.length()
     if this.jumped = this.code.length() and this.landed < this.jumped and this.fixups[n - 1].label = name then
@@ -157,7 +157,7 @@ export procedure label(this: ref Assembler, name: String)
     this.landed := this.code.length()
 
 { Adds data; returns its label. Equal byte strings are shared. }
-export function data(this: ref Assembler, value: List[Byte], align: Integer := 1): String
+export function data(var this: Assembler, value: List[Byte], align: Integer := 1): String
     let h := bytesHash(value)
     let seen := h in this.shared
     if seen and this.holds(this.shared[h], value) then return this.shared[h]
@@ -172,7 +172,7 @@ export function data(this: ref Assembler, value: List[Byte], align: Integer := 1
     return name
 
 { Adds data under the label `name`, which code may already refer to. }
-export procedure namedData(this: ref Assembler, name: String, value: List[Byte], align: Integer := 1)
+export procedure namedData(var this: Assembler, name: String, value: List[Byte], align: Integer := 1)
     while this.rodata.length() mod align <> 0 do
         this.rodata.add(Byte(0))
     this.dataLabels[name] := this.rodata.length()
@@ -181,27 +181,27 @@ export procedure namedData(this: ref Assembler, name: String, value: List[Byte],
 
 { Makes the 8 bytes at `offset` in data `data` hold the distance from the start of
   `data` to code label `label`. }
-export procedure codeRef(this: ref Assembler, data: String, offset: Integer, label: String)
+export procedure codeRef(var this: Assembler, data: String, offset: Integer, label: String)
     this.codeRefs.add(CodeRef(data: data, offset: offset, label: label))
 
 { Makes the 8 bytes at `offset` in data `data` hold the distance from the start of
   `data` to data `target`. }
-export procedure dataRef(this: ref Assembler, data: String, offset: Integer, target: String)
+export procedure dataRef(var this: Assembler, data: String, offset: Integer, target: String)
     let distance := this.dataLabels[target] - this.dataLabels[data]
     this.rodata.setLE(this.dataLabels[data] + offset, distance, n: 8)
 
-procedure rel32(this: ref Assembler, label: String, kind: String := "code")
+procedure rel32(var this: Assembler, label: String, kind: String := "code")
     this.fixups.add(Fixup(pos: this.code.length(), label: label, kind: kind))
     this.code.putLE(0, n: 4)
 
 { Makes the 8 bytes at `offset` in data `data` hold the address of data `target`. }
-export procedure dataAddr(this: ref Assembler, data: String, offset: Integer, target: String)
+export procedure dataAddr(var this: Assembler, data: String, offset: Integer, target: String)
     this.dataAddrs.add(CodeRef(data: data, offset: offset, label: target))
 
 { Resolves labels. `rodataOffset` and `gotOffset` are where the data and the GOT start,
   counted from the start of the code, which is loaded at `codeAddr`. }
 export procedure finish(
-    this: ref Assembler,
+    var this: Assembler,
     rodataOffset: Integer,
     gotOffset: Integer := 0,
     codeAddr: Integer := 0,
@@ -228,21 +228,21 @@ export procedure finish(
 
 { ------------------------------------------------------------- instructions }
 
-export procedure emit(this: ref Assembler, bs: List[Integer])
+export procedure emit(var this: Assembler, bs: List[Integer])
     for b in bs do
         this.code.put(b)
 
 { `op r/m, reg` with both operands registers. }
-procedure rr(this: ref Assembler, op, dst, src: Integer, w: Boolean := true)
+procedure rr(var this: Assembler, op, dst, src: Integer, w: Boolean := true)
     let x := rex(w, src, rm: dst)
     if x <> $40 then
         this.emit([x])
     this.emit([op, modrm(src, rm: dst)])
 
-export procedure mov(this: ref Assembler, dst, src: Integer)
+export procedure mov(var this: Assembler, dst, src: Integer)
     this.rr($89, dst, src)
 
-export procedure movImm(this: ref Assembler, dst: Integer, value: Integer)
+export procedure movImm(var this: Assembler, dst: Integer, value: Integer)
     if value >= 0 and value < 4294967296 then  { mov r32, imm32 zero-extends }
         if dst >= 8 then
             this.emit([$41])
@@ -256,7 +256,7 @@ export procedure movImm(this: ref Assembler, dst: Integer, value: Integer)
         this.code.putLE(value, n: 8)
 
 { `mov r64, imm64` whatever the value: the form for unsigned constants above 2^63 - 1. }
-export procedure movImm64(this: ref Assembler, dst: Integer, value: Integer)
+export procedure movImm64(var this: Assembler, dst: Integer, value: Integer)
     this.emit([rex(true, 0, rm: dst), $B8 + low(dst)])
     this.code.putLE(value, n: 8)
 
@@ -264,7 +264,7 @@ export procedure movImm64(this: ref Assembler, dst: Integer, value: Integer)
   opcode extension. `flags`: 1 for a 64-bit operand (REX.W), 2 for a byte register
   operand, 4 for a $66 prefix. }
 procedure mem(
-    this: ref Assembler,
+    var this: Assembler,
     op: List[Integer],
     reg,
     base: Integer,
@@ -291,19 +291,19 @@ procedure mem(
         this.code.putLE(disp, n: 4)
 
 { `mov dst, [base + disp]`. }
-export procedure load(this: ref Assembler, dst, base: Integer, disp: Integer := 0)
+export procedure load(var this: Assembler, dst, base: Integer, disp: Integer := 0)
     this.mem([$8B], dst, base, disp: disp)
 
 { `dst := dst op [base + disp]` for `op` "+", "-", "and", "or" or "xor". }
-export procedure aluMem(this: ref Assembler, op: String, dst, base: Integer, disp: Integer)
+export procedure aluMem(var this: Assembler, op: String, dst, base: Integer, disp: Integer)
     this.mem([8 * aluNumber(op) + 3], dst, base, disp: disp)
 
 { `dst := dst op value` for the same operators, with `value` in 32 bits, sign-extended. }
-export procedure aluValue(this: ref Assembler, op: String, dst: Integer, value: Integer)
+export procedure aluValue(var this: Assembler, op: String, dst: Integer, value: Integer)
     this.aluImm(aluNumber(op), dst: dst, value: value)
 
 { `dst := dst op src` for the same operators. }
-export procedure alu(this: ref Assembler, op: String, dst, src: Integer)
+export procedure alu(var this: Assembler, op: String, dst, src: Integer)
     this.rr(8 * aluNumber(op) + 1, dst, src)
 
 function aluNumber(op: String): Integer
@@ -319,7 +319,7 @@ function aluNumber(op: String): Integer
 { `dst := [base + size * index + disp]`, an integer of `size` bytes (1, 2, 4 or 8), sign- or
   zero-extended to 64 bits; `disp` is an 8-bit number. }
 export procedure loadElement(
-    this: ref Assembler,
+    var this: Assembler,
     dst,
     base,
     index: Integer,
@@ -346,39 +346,39 @@ export procedure loadElement(
 
 { An instruction with a register `reg` and the operand `[base + 8 * index + disp]`, of 64
   bits; `disp` is an 8-bit number. }
-procedure indexed(this: ref Assembler, op, reg, base, index, disp: Integer)
+procedure indexed(var this: Assembler, op, reg, base, index, disp: Integer)
     let high := 4 * (reg div 8) + 2 * (index div 8) + base div 8
     this.emit([$48 + high, op, $44 + 8 * low(reg), $C0 + 8 * low(index) + low(base), disp and $FF])
 
 { `mov dst, [base + 8 * index + disp]`. }
-export procedure loadIndexed(this: ref Assembler, dst, base, index, disp: Integer)
+export procedure loadIndexed(var this: Assembler, dst, base, index, disp: Integer)
     this.indexed($8B, dst, base: base, index: index, disp: disp)
 
 { `mov [base + disp], src`. }
-export procedure store(this: ref Assembler, base: Integer, disp: Integer, src: Integer)
+export procedure store(var this: Assembler, base: Integer, disp: Integer, src: Integer)
     this.mem([$89], src, base, disp: disp)
 
 { `mov byte [base + disp], src8`. }
-export procedure store8(this: ref Assembler, base: Integer, disp: Integer, src: Integer)
+export procedure store8(var this: Assembler, base: Integer, disp: Integer, src: Integer)
     this.mem([$88], src, base, disp: disp, flags: 2)
 
-export procedure store8Imm(this: ref Assembler, base: Integer, disp: Integer, value: Integer)
+export procedure store8Imm(var this: Assembler, base: Integer, disp: Integer, value: Integer)
     this.mem([$C6], 0, base, disp: disp, flags: 0)
     this.emit([value])
 
 { `mov qword [base + disp], imm32` (sign-extended). }
-export procedure storeImm(this: ref Assembler, base: Integer, disp: Integer, value: Integer)
+export procedure storeImm(var this: Assembler, base: Integer, disp: Integer, value: Integer)
     assert value >= -2147483648 and value < 2147483648, "storeImm: the value doesn't fit 32 bits"
     this.mem([$C7], 0, base, disp: disp)
     this.code.putLE(value, n: 4)
 
 { `movzx dst32, byte [base + disp]`. }
-export procedure load8(this: ref Assembler, dst, base: Integer, disp: Integer := 0)
+export procedure load8(var this: Assembler, dst, base: Integer, disp: Integer := 0)
     this.mem([$0F, $B6], dst, base, disp: disp, flags: 0)
 
 { Loads a `bits`-wide integer, sign- or zero-extended to 64 bits. }
 export procedure loadW(
-    this: ref Assembler,
+    var this: Assembler,
     dst,
     base: Integer,
     disp: Integer,
@@ -401,7 +401,7 @@ export procedure loadW(
         this.mem([$8B], dst, base, disp: disp, flags: 0)
 
 { Stores the low `bits` of `src`. }
-export procedure storeW(this: ref Assembler, base: Integer, disp: Integer, src: Integer, bits: Integer)
+export procedure storeW(var this: Assembler, base: Integer, disp: Integer, src: Integer, bits: Integer)
     if bits = 8 then
         this.store8(base, disp: disp, src: src)
     else if bits = 16 then
@@ -412,7 +412,7 @@ export procedure storeW(this: ref Assembler, base: Integer, disp: Integer, src: 
         this.store(base, disp: disp, src: src)
 
 { Sign- or zero-extends the low `bits` of `r` to 64 bits. }
-export procedure extend(this: ref Assembler, r: Integer, bits: Integer, signed: Boolean)
+export procedure extend(var this: Assembler, r: Integer, bits: Integer, signed: Boolean)
     if bits = 64 then return
     if bits = 32 then
         if signed then  { movsxd r64, r32 }
@@ -429,20 +429,20 @@ export procedure extend(this: ref Assembler, r: Integer, bits: Integer, signed: 
         op := $BF
     this.emit([rex(true, r, rm: r), $0F, op, modrm(r, rm: r)])
 
-export procedure incMem(this: ref Assembler, base: Integer, disp: Integer := 0)
+export procedure incMem(var this: Assembler, base: Integer, disp: Integer := 0)
     this.mem([$FF], 0, base, disp: disp)
 
-export procedure decMem(this: ref Assembler, base: Integer, disp: Integer := 0)
+export procedure decMem(var this: Assembler, base: Integer, disp: Integer := 0)
     this.mem([$FF], 1, base, disp: disp)
 
 { `add qword [base + disp], imm8`. }
-export procedure addMemImm(this: ref Assembler, base: Integer, disp: Integer, value: Integer)
+export procedure addMemImm(var this: Assembler, base: Integer, disp: Integer, value: Integer)
     assert value >= -128 and value < 128, "addMemImm: the value doesn't fit 8 bits"
     this.mem([$83], 0, base, disp: disp)
     this.code.putLE(value, n: 1)
 
 { `cmp qword [base + disp], imm`: imm8 if it fits, else imm32 (both sign-extended). }
-export procedure cmpMemImm(this: ref Assembler, base: Integer, disp: Integer, value: Integer)
+export procedure cmpMemImm(var this: Assembler, base: Integer, disp: Integer, value: Integer)
     if value >= -128 and value < 128 then
         this.mem([$83], 7, base, disp: disp)
         this.code.putLE(value, n: 1)
@@ -451,131 +451,131 @@ export procedure cmpMemImm(this: ref Assembler, base: Integer, disp: Integer, va
     this.mem([$81], 7, base, disp: disp)
     this.code.putLE(value, n: 4)
 
-export procedure lea(this: ref Assembler, dst, base: Integer, disp: Integer)
+export procedure lea(var this: Assembler, dst, base: Integer, disp: Integer)
     this.mem([$8D], dst, base, disp: disp)
 
 { `lea dst, [rip + label]` for a rodata label. }
-export procedure leaData(this: ref Assembler, dst: Integer, label: String)
+export procedure leaData(var this: Assembler, dst: Integer, label: String)
     this.emit([rex(true, dst, rm: 0), $8D, $05 + 8 * low(dst)])
     this.rel32(label, kind: "data")
 
 { `mov dst, [rip + global]`. }
-export procedure loadGlobal(this: ref Assembler, dst: Integer, name: String)
+export procedure loadGlobal(var this: Assembler, dst: Integer, name: String)
     this.global($8B, dst, name: name)
 
 { `lea dst, [rip + global]`. }
-export procedure leaGlobal(this: ref Assembler, dst: Integer, name: String)
+export procedure leaGlobal(var this: Assembler, dst: Integer, name: String)
     this.global($8D, dst, name: name)
 
 { `mov [rip + global], src`. }
-export procedure storeGlobal(this: ref Assembler, name: String, src: Integer)
+export procedure storeGlobal(var this: Assembler, name: String, src: Integer)
     this.global($89, src, name: name)
 
 { Reserves `n` consecutive globals, `name/0` to `name/{n - 1}`, for a table indexed from
   the address of `name/0`. }
-export procedure globalTable(this: ref Assembler, name: String, n: Integer)
+export procedure globalTable(var this: Assembler, name: String, n: Integer)
     if not ("{name}/0" in this.globals) then
         for i := 0 to n - 1 do
             this.globals.add("{name}/{i}")
 
-procedure global(this: ref Assembler, op, r: Integer, name: String)
+procedure global(var this: Assembler, op, r: Integer, name: String)
     if not (name in this.globals) then
         this.globals.add(name)
     this.emit([rex(true, r, rm: 0), op, $05 + 8 * low(r)])
     this.rel32(name, kind: "global")
 
 { `lea dst, [rip + label]` for a code label. }
-export procedure leaCode(this: ref Assembler, dst: Integer, label: String)
+export procedure leaCode(var this: Assembler, dst: Integer, label: String)
     this.emit([rex(true, dst, rm: 0), $8D, $05 + 8 * low(dst)])
     this.rel32(label)
 
-export procedure add(this: ref Assembler, dst, src: Integer)
+export procedure add(var this: Assembler, dst, src: Integer)
     this.rr($01, dst, src)
 
-export procedure xorR(this: ref Assembler, dst, src: Integer)
+export procedure xorR(var this: Assembler, dst, src: Integer)
     this.rr($31, dst, src)
 
-export procedure orR(this: ref Assembler, dst, src: Integer)
+export procedure orR(var this: Assembler, dst, src: Integer)
     this.rr($09, dst, src)
 
-export procedure andR(this: ref Assembler, dst, src: Integer)
+export procedure andR(var this: Assembler, dst, src: Integer)
     this.rr($21, dst, src)
 
-export procedure sub(this: ref Assembler, dst, src: Integer)
+export procedure sub(var this: Assembler, dst, src: Integer)
     this.rr($29, dst, src)
 
-export procedure cmp(this: ref Assembler, x, y: Integer)
+export procedure cmp(var this: Assembler, x, y: Integer)
     this.rr($39, x, y)
 
 { `cmp x, [base + disp]`. }
-export procedure cmpMem(this: ref Assembler, x, base: Integer, disp: Integer)
+export procedure cmpMem(var this: Assembler, x, base: Integer, disp: Integer)
     this.mem([$3B], x, base, disp: disp)
 
-export procedure testR(this: ref Assembler, x, y: Integer)
+export procedure testR(var this: Assembler, x, y: Integer)
     this.rr($85, x, y)
 
 { `test` of the low 32 bits (for C `int` results). }
-export procedure test32(this: ref Assembler, x, y: Integer)
+export procedure test32(var this: Assembler, x, y: Integer)
     this.rr($85, x, y, w: false)
 
 { `imul dst, src` (signed; sets OF on overflow). }
-export procedure imul(this: ref Assembler, dst, src: Integer)
+export procedure imul(var this: Assembler, dst, src: Integer)
     this.emit([rex(true, dst, rm: src), $0F, $AF, modrm(dst, rm: src)])
 
-procedure unary(this: ref Assembler, ext, r: Integer)
+procedure unary(var this: Assembler, ext, r: Integer)
     this.emit([rex(true, 0, rm: r), $F7, modrm(ext, rm: r)])
 
-export procedure neg(this: ref Assembler, r: Integer)
+export procedure neg(var this: Assembler, r: Integer)
     this.unary(3, r: r)
 
-export procedure notR(this: ref Assembler, r: Integer)
+export procedure notR(var this: Assembler, r: Integer)
     this.unary(2, r: r)
 
-export procedure shlCl(this: ref Assembler, r: Integer)
+export procedure shlCl(var this: Assembler, r: Integer)
     this.emit([rex(true, 0, rm: r), $D3, $E0 + low(r)])
 
 { Logical shift right by cl. }
-export procedure shrCl(this: ref Assembler, r: Integer)
+export procedure shrCl(var this: Assembler, r: Integer)
     this.emit([rex(true, 0, rm: r), $D3, $E8 + low(r)])
 
-export procedure popcnt(this: ref Assembler, dst, src: Integer)
+export procedure popcnt(var this: Assembler, dst, src: Integer)
     this.emit([$F3, rex(true, dst, rm: src), $0F, $B8, modrm(dst, rm: src)])
 
 { Unsigned rdx:rax := rax * r (sets CF when rdx isn't 0). }
-export procedure mul(this: ref Assembler, r: Integer)
+export procedure mul(var this: Assembler, r: Integer)
     this.unary(4, r: r)
 
 { Signed rdx:rax := rax * r: the high half of the product in rdx. }
-export procedure imulWide(this: ref Assembler, r: Integer)
+export procedure imulWide(var this: Assembler, r: Integer)
     this.unary(5, r: r)
 
 { Unsigned rdx:rax / r: quotient in rax, remainder in rdx. }
-export procedure divR(this: ref Assembler, r: Integer)
+export procedure divR(var this: Assembler, r: Integer)
     this.unary(6, r: r)
 
 { Unsigned edx:eax / r32: quotient in eax, remainder in edx, both zero-extended. }
-export procedure div32(this: ref Assembler, r: Integer)
+export procedure div32(var this: Assembler, r: Integer)
     if r >= 8 then
         this.emit([$41, $F7, $F0 + low(r)])
     else
         this.emit([$F7, $F0 + low(r)])
 
 { Signed rdx:rax / r: quotient in rax, remainder in rdx. }
-export procedure idiv(this: ref Assembler, r: Integer)
+export procedure idiv(var this: Assembler, r: Integer)
     this.unary(7, r: r)
 
 { Sign-extends rax into rdx. }
-export procedure cqo(this: ref Assembler)
+export procedure cqo(var this: Assembler)
     this.emit([$48, $99])
 
-export procedure incR(this: ref Assembler, r: Integer)
+export procedure incR(var this: Assembler, r: Integer)
     this.emit([rex(true, 0, rm: r), $FF, $C0 + low(r)])
 
-export procedure decR(this: ref Assembler, r: Integer)
+export procedure decR(var this: Assembler, r: Integer)
     this.emit([rex(true, 0, rm: r), $FF, $C8 + low(r)])
 
 { An SSE2 instruction `prefix [rex] 0F op modrm`, with registers as both operands. }
-procedure sse(this: ref Assembler, prefix, op, reg, rm: Integer, w: Boolean := false)
+procedure sse(var this: Assembler, prefix, op, reg, rm: Integer, w: Boolean := false)
     this.emit([prefix])
     let x := rex(w, reg, rm: rm)
     if x <> $40 then
@@ -583,32 +583,32 @@ procedure sse(this: ref Assembler, prefix, op, reg, rm: Integer, w: Boolean := f
     this.emit([$0F, op, modrm(reg, rm: rm)])
 
 { `movq xmm, r64`: the bits of a general register into an xmm register. }
-export procedure movqToXmm(this: ref Assembler, x, r: Integer)
+export procedure movqToXmm(var this: Assembler, x, r: Integer)
     this.sse($66, $6E, x, rm: r, w: true)
 
 { `movq r64, xmm`: the bits of an xmm register into a general register. }
-export procedure movqFromXmm(this: ref Assembler, r, x: Integer)
+export procedure movqFromXmm(var this: Assembler, r, x: Integer)
     this.sse($66, $7E, x, rm: r, w: true)
 
 { `movd xmm, r32`: the low 32 bits of a general register into an xmm register. }
-export procedure movdToXmm(this: ref Assembler, x, r: Integer)
+export procedure movdToXmm(var this: Assembler, x, r: Integer)
     this.sse($66, $6E, x, rm: r)
 
 { `movd r32, xmm`: the low 32 bits of an xmm register into a general register, zeroing
   the upper ones. }
-export procedure movdFromXmm(this: ref Assembler, r, x: Integer)
+export procedure movdFromXmm(var this: Assembler, r, x: Integer)
     this.sse($66, $7E, x, rm: r)
 
 { `cvtss2sd dst, src`: a single to a double, exactly. }
-export procedure cvtss2sd(this: ref Assembler, dst, src: Integer)
+export procedure cvtss2sd(var this: Assembler, dst, src: Integer)
     this.sse($F3, $5A, dst, rm: src)
 
 { `cvtsd2ss dst, src`: a double to the nearest single. }
-export procedure cvtsd2ss(this: ref Assembler, dst, src: Integer)
+export procedure cvtsd2ss(var this: Assembler, dst, src: Integer)
     this.sse($F2, $5A, dst, rm: src)
 
 { `addsd`, `subsd`, `mulsd` or `divsd dst, src` for the operator `op`. }
-export procedure realOp(this: ref Assembler, op: String, dst, src: Integer)
+export procedure realOp(var this: Assembler, op: String, dst, src: Integer)
     var code := $58
     if op = "-" then
         code := $5C
@@ -619,20 +619,20 @@ export procedure realOp(this: ref Assembler, op: String, dst, src: Integer)
     this.sse($F2, code, dst, rm: src)
 
 { `sqrtsd x, y`: x := the square root of y, correctly rounded. }
-export procedure sqrtsd(this: ref Assembler, x, y: Integer)
+export procedure sqrtsd(var this: Assembler, x, y: Integer)
     this.sse($F2, $51, x, rm: y)
 
 { `minsd x, y`: x if x < y, else y, also when either is a NaN. }
-export procedure minsd(this: ref Assembler, x, y: Integer)
+export procedure minsd(var this: Assembler, x, y: Integer)
     this.sse($F2, $5D, x, rm: y)
 
 { `maxsd x, y`: x if x > y, else y, also when either is a NaN. }
-export procedure maxsd(this: ref Assembler, x, y: Integer)
+export procedure maxsd(var this: Assembler, x, y: Integer)
     this.sse($F2, $5F, x, rm: y)
 
 { `roundsd x, y, mode` (SSE4.1): x := y rounded to a whole number: `mode` 1 down, 2 up,
   3 toward zero. }
-export procedure roundsd(this: ref Assembler, x, y, mode: Integer)
+export procedure roundsd(var this: Assembler, x, y, mode: Integer)
     this.emit([$66])
     let prefix := rex(false, x, rm: y)
     if prefix <> $40 then
@@ -640,16 +640,16 @@ export procedure roundsd(this: ref Assembler, x, y, mode: Integer)
     this.emit([$0F, $3A, $0B, modrm(x, rm: y), mode])
 
 { `ucomisd x, y`: compares two reals; unordered (a NaN) sets ZF, PF and CF. }
-export procedure ucomisd(this: ref Assembler, x, y: Integer)
+export procedure ucomisd(var this: Assembler, x, y: Integer)
     this.sse($66, $2E, x, rm: y)
 
 { `cvtsi2sd x, r64`: a signed integer to a real. }
-export procedure cvtsi2sd(this: ref Assembler, x, r: Integer)
+export procedure cvtsi2sd(var this: Assembler, x, r: Integer)
     this.sse($F2, $2A, x, rm: r, w: true)
 
 { `cvttsd2si r64, x`: a real to a signed integer, truncating; the integer
   $8000000000000000 if it doesn't fit. }
-export procedure cvttsd2si(this: ref Assembler, r, x: Integer)
+export procedure cvttsd2si(var this: Assembler, r, x: Integer)
     this.sse($F2, $2C, r, rm: x, w: true)
 
 { The number of a condition code, for jcc: `jcc(a, "e", l)` jumps if equal. }
@@ -662,68 +662,68 @@ function cc(name: String): Integer
     return i.value()
 
 { `cmovCC dst, src`: dst := src if the condition holds. }
-export procedure cmovcc(this: ref Assembler, c: String, dst, src: Integer)
+export procedure cmovcc(var this: Assembler, c: String, dst, src: Integer)
     this.emit([rex(true, dst, rm: src), $0F, $40 + cc(c), modrm(dst, rm: src)])
 
 { Sets the low byte of `r` to 1 if the condition holds, else 0. }
-export procedure setcc(this: ref Assembler, c: String, r: Integer)
+export procedure setcc(var this: Assembler, c: String, r: Integer)
     if r >= 4 then
         this.emit([rex(false, 0, rm: r)])
     this.emit([$0F, $90 + cc(c), $C0 + low(r)])
 
 { `movzx dst32, src8`. }
-export procedure movzx8(this: ref Assembler, dst, src: Integer)
+export procedure movzx8(var this: Assembler, dst, src: Integer)
     let x := rex(false, dst, rm: src)
     if x <> $40 or src >= 4 then
         this.emit([x])
     this.emit([$0F, $B6, modrm(dst, rm: src)])
 
 { `xor r32, imm8` (flips Booleans). }
-export procedure xorImm32(this: ref Assembler, dst: Integer, value: Integer)
+export procedure xorImm32(var this: Assembler, dst: Integer, value: Integer)
     if dst >= 8 then
         this.emit([$41])
     this.emit([$83, $F0 + low(dst), value])
 
 { A 32-bit ALU op with an imm32 (no sign extension into the upper half). }
-procedure alu32Imm(this: ref Assembler, ext: Integer, dst: Integer, value: Integer)
+procedure alu32Imm(var this: Assembler, ext: Integer, dst: Integer, value: Integer)
     if dst >= 8 then
         this.emit([$41])
     this.emit([$81, modrm(ext, rm: dst)])
     this.code.putLE(value, n: 4)
 
-export procedure or32Imm(this: ref Assembler, dst: Integer, value: Integer)
+export procedure or32Imm(var this: Assembler, dst: Integer, value: Integer)
     this.alu32Imm(1, dst: dst, value: value)
 
-export procedure and32Imm(this: ref Assembler, dst: Integer, value: Integer)
+export procedure and32Imm(var this: Assembler, dst: Integer, value: Integer)
     this.alu32Imm(4, dst: dst, value: value)
 
-export procedure shrImm(this: ref Assembler, dst: Integer, n: Integer)
+export procedure shrImm(var this: Assembler, dst: Integer, n: Integer)
     this.emit([rex(true, 0, rm: dst), $C1, $E8 + low(dst), n])
 
-export procedure shlImm(this: ref Assembler, dst: Integer, n: Integer)
+export procedure shlImm(var this: Assembler, dst: Integer, n: Integer)
     this.emit([rex(true, 0, rm: dst), $C1, $E0 + low(dst), n])
 
-export procedure sarImm(this: ref Assembler, dst: Integer, n: Integer)
+export procedure sarImm(var this: Assembler, dst: Integer, n: Integer)
     this.emit([rex(true, 0, rm: dst), $C1, $F8 + low(dst), n])
 
 { `sub dst, imm32` with the immediate patched later; returns its position. }
-export function subImm32Fixed(this: ref Assembler, dst: Integer): Integer
+export function subImm32Fixed(var this: Assembler, dst: Integer): Integer
     this.emit([rex(true, 0, rm: dst), $81, $E8 + low(dst)])
     let pos := this.code.length()
     this.code.putLE(0, n: 4)
     return pos
 
-export procedure patch32(this: ref Assembler, pos: Integer, value: Integer)
+export procedure patch32(var this: Assembler, pos: Integer, value: Integer)
     this.code.setLE(pos, value, n: 4)
 
-export procedure leave(this: ref Assembler)
+export procedure leave(var this: Assembler)
     this.emit([$C9])
 
 { `xor r32, r32`: the short way to zero a register. }
-export procedure xor32(this: ref Assembler, dst, src: Integer)
+export procedure xor32(var this: Assembler, dst, src: Integer)
     this.rr($31, dst, src, w: false)
 
-procedure aluImm(this: ref Assembler, ext: Integer, dst: Integer, value: Integer)
+procedure aluImm(var this: Assembler, ext: Integer, dst: Integer, value: Integer)
     assert value.fits32(), "immediate out of range"
     let x := rex(true, 0, rm: dst)
     if value >= -128 and value < 128 then
@@ -732,7 +732,7 @@ procedure aluImm(this: ref Assembler, ext: Integer, dst: Integer, value: Integer
         this.emit([x, $81, modrm(ext, rm: dst)])
         this.code.putLE(value, n: 4)
 
-export procedure addImm(this: ref Assembler, dst: Integer, value: Integer)
+export procedure addImm(var this: Assembler, dst: Integer, value: Integer)
     this.aluImm(0, dst: dst, value: value)
     if dst = Rsp and this.tracked then  { drops pushed words }
         var n := value div 8
@@ -740,68 +740,68 @@ export procedure addImm(this: ref Assembler, dst: Integer, value: Integer)
             this.stack.removeLast()
             n := n - 1
 
-export procedure subImm(this: ref Assembler, dst: Integer, value: Integer)
+export procedure subImm(var this: Assembler, dst: Integer, value: Integer)
     this.aluImm(5, dst: dst, value: value)
 
-export procedure cmpImm(this: ref Assembler, dst: Integer, value: Integer)
+export procedure cmpImm(var this: Assembler, dst: Integer, value: Integer)
     this.aluImm(7, dst: dst, value: value)
 
-export procedure andImm(this: ref Assembler, dst: Integer, value: Integer)
+export procedure andImm(var this: Assembler, dst: Integer, value: Integer)
     this.aluImm(4, dst: dst, value: value)
 
-export procedure push(this: ref Assembler, r: Integer)
+export procedure push(var this: Assembler, r: Integer)
     if r >= 8 then
         this.emit([$41])
     this.emit([$50 + low(r)])
     if this.tracked then
         this.stack.add(false)
 
-export procedure pop(this: ref Assembler, r: Integer)
+export procedure pop(var this: Assembler, r: Integer)
     if r >= 8 then
         this.emit([$41])
     this.emit([$58 + low(r)])
     if this.tracked then
         this.stack.removeLast()
 
-export procedure call(this: ref Assembler, label: String)
+export procedure call(var this: Assembler, label: String)
     this.emit([$E8])
     this.rel32(label)
 
 { `call r`. }
-export procedure callReg(this: ref Assembler, r: Integer)
+export procedure callReg(var this: Assembler, r: Integer)
     if r >= 8 then
         this.emit([$41])
     this.emit([$FF, $D0 + low(r)])
 
 { `call [rip + GOT slot]` for an imported C function. }
-export procedure callImport(this: ref Assembler, name: String)
+export procedure callImport(var this: Assembler, name: String)
     if not (name in this.imports) then
         this.imports.add(name)
     this.emit([$FF, $15])
     this.rel32(name, kind: "got")
 
-export procedure jmp(this: ref Assembler, label: String)
+export procedure jmp(var this: Assembler, label: String)
     this.emit([$E9])
     this.rel32(label)
     this.jumped := this.code.length()
 
-export procedure jcc(this: ref Assembler, c: String, label: String)
+export procedure jcc(var this: Assembler, c: String, label: String)
     this.emit([$0F, $80 + cc(c)])
     this.rel32(label)
 
 { A short `jcc` with no label, over the code up to `landHere` at its offset (fewer than
   128 bytes): `let at := jccOver(a, "e")`, the code it skips, `landHere(a, at)`. }
-export function jccOver(this: ref Assembler, c: String): Integer
+export function jccOver(var this: Assembler, c: String): Integer
     this.emit([$70 + cc(c), 0])
     return this.code.length()
 
-export procedure landHere(this: ref Assembler, at: Integer)
+export procedure landHere(var this: Assembler, at: Integer)
     let n := this.code.length() - at
     assert n < 128, "a short jump over more than 127 bytes"
     this.code[at - 1] := Byte(n)
     this.landed := this.code.length()
 
-export procedure ret(this: ref Assembler)
+export procedure ret(var this: Assembler)
     this.emit([$C3])
 
 { ------------------------------------------------- instructions by their operation }
@@ -896,12 +896,12 @@ export function aluDigit(op: Integer): Integer
     return op shr 3
 
 { `op reg, [rip + name]`, a writable word. }
-export procedure inGlobal(this: ref Assembler, op, reg: Integer, name: String)
+export procedure inGlobal(var this: Assembler, op, reg: Integer, name: String)
     this.global(op, reg, name: name)
 
 { The bytes of `op` with the REX prefix in between, for registers whose fourth bits are in
   `high`: 4 for that of `reg`, 2 of an index, 1 of the operand or the base. }
-procedure opBytes(this: ref Assembler, op, high: Integer, wide: Boolean)
+procedure opBytes(var this: Assembler, op, high: Integer, wide: Boolean)
     if op > $FFFF then
         this.code.put(op shr 16)
     let x := if wide then $48 + high else $40 + high
@@ -912,12 +912,12 @@ procedure opBytes(this: ref Assembler, op, high: Integer, wide: Boolean)
     this.code.put(op)
 
 { `op reg, rm`, both registers. }
-export procedure inRegs(this: ref Assembler, op, reg, rm: Integer, wide: Boolean := true)
+export procedure inRegs(var this: Assembler, op, reg, rm: Integer, wide: Boolean := true)
     this.opBytes(op, high: (reg shr 3) * 4 + (rm shr 3), wide: wide)
     this.code.put($C0 + 8 * low(reg) + low(rm))
 
 { `op reg, [base + disp]`. }
-export procedure inMem(this: ref Assembler, op, reg, base: Integer, disp: Integer, wide: Boolean := true)
+export procedure inMem(var this: Assembler, op, reg, base: Integer, disp: Integer, wide: Boolean := true)
     this.opBytes(op, high: (reg shr 3) * 4 + (base shr 3), wide: wide)
     let form := formOf(base, disp: disp)
     this.code.put(form * 64 + 8 * low(reg) + low(base))
@@ -927,7 +927,7 @@ export procedure inMem(this: ref Assembler, op, reg, base: Integer, disp: Intege
 
 { `op reg, [base + index * 2^scale + disp]`. `index` can't be rsp. }
 export procedure inIndexed(
-    this: ref Assembler,
+    var this: Assembler,
     op,
     reg,
     base,
@@ -943,7 +943,7 @@ export procedure inIndexed(
     this.putDisp(form, disp: disp)
 
 { `op reg, [index * 2^scale + disp]`, without a base. }
-export procedure inScaled(this: ref Assembler, op, reg, index, scale: Integer, disp: Integer, wide: Boolean := true)
+export procedure inScaled(var this: Assembler, op, reg, index, scale: Integer, disp: Integer, wide: Boolean := true)
     this.opBytes(op, high: (reg shr 3) * 4 + (index shr 3) * 2, wide: wide)
     this.code.put(8 * low(reg) + 4)
     this.code.put(scale * 64 + 8 * low(index) + 5)
@@ -951,15 +951,15 @@ export procedure inScaled(this: ref Assembler, op, reg, index, scale: Integer, d
 
 { `op reg, [rip + label]`, in the read-only data. No immediate may follow: the distance is from
   the end of the instruction. }
-export procedure inData(this: ref Assembler, op, reg: Integer, label: String, wide: Boolean := true)
+export procedure inData(var this: Assembler, op, reg: Integer, label: String, wide: Boolean := true)
     this.opBytes(op, high: (reg shr 3) * 4, wide: wide)
     this.code.put(8 * low(reg) + 5)
     this.rel32(label, kind: "data")
 
-export procedure imm8(this: ref Assembler, value: Integer)
+export procedure imm8(var this: Assembler, value: Integer)
     this.code.put(value)
 
-export procedure imm32(this: ref Assembler, value: Integer)
+export procedure imm32(var this: Assembler, value: Integer)
     this.code.putLE(value, n: 4)
 
 { How `disp` is written with `base`: 0 not at all, 1 in 8 bits, 2 in 32. }
@@ -967,7 +967,7 @@ function formOf(base: Integer, disp: Integer): Integer
     if disp = 0 and low(base) <> Rbp then return 0
     return if disp >= -128 and disp < 128 then 1 else 2
 
-procedure putDisp(this: ref Assembler, form: Integer, disp: Integer)
+procedure putDisp(var this: Assembler, form: Integer, disp: Integer)
     if form = 1 then
         this.code.put(disp)
     else if form = 2 then
@@ -996,13 +996,13 @@ export function opCmov(cond: Integer): Integer
     return $0F40 + cond
 
 { `jCC label` for the condition `cond`. }
-export procedure jumpIf(this: ref Assembler, cond: Integer, label: String)
+export procedure jumpIf(var this: Assembler, cond: Integer, label: String)
     this.code.put($0F)
     this.code.put($80 + cond)
     this.rel32(label)
 
 { Sets `r` to 1 if the condition `cond` holds, else 0. }
-export procedure setIf(this: ref Assembler, cond, r: Integer)
+export procedure setIf(var this: Assembler, cond, r: Integer)
     this.opBytes($0F90 + cond, high: r shr 3, wide: r >= 4)  { sil and dil need a REX prefix }
     this.code.put($C0 + low(r))
     this.movzx8(r, r)

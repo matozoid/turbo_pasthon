@@ -91,7 +91,7 @@ export procedure write(this: ref Lay, f: ref Fun, p: Allocation)
         a.patch32(j.at, value: w.starts[j.block] - (j.at + 4))
 
 { Moves the arguments to their places. }
-procedure enter(this: ref Writer)
+procedure enter(this: Writer)
     let f := this.f
     var regs: List[Move] := []
     var stack: List[Integer] := []
@@ -113,11 +113,11 @@ procedure enter(this: ref Writer)
 
 { -------------------------------------------------------------------- places }
 
-function at(this: ref Writer, v: Integer): Integer
+function at(this: Writer, v: Integer): Integer
     return Integer(this.p.at[v])
 
 { Whether `v` is in a register. }
-function inRegister(this: ref Writer, v: Integer): Boolean
+function inRegister(this: Writer, v: Integer): Boolean
     let at := this.at(v)
     return at >= 0 and at < Nowhere
 
@@ -129,16 +129,16 @@ function isMemory(at: Integer): Boolean
 
 { The register in which `v` is computed: its own, or a spare one, from which `done` takes it to
   the frame. }
-function target(this: ref Writer, v: Integer): Integer
+function target(this: Writer, v: Integer): Integer
     if this.inRegister(v) then return this.at(v)
     return if this.f.ty[v].isReal() then SpareXmm else Spare
 
-procedure done(this: ref Writer, v: Integer)
+procedure done(this: Writer, v: Integer)
     if this.at(v) < 0 then
         this.moveTo(this.at(v), this.target(v))
 
 { What is at place `from` goes to place `goal`, at least one of them a register. }
-procedure moveTo(this: ref Writer, goal, from: Integer)
+procedure moveTo(this: Writer, goal, from: Integer)
     let a := this.a
     if goal = from then return
     if goal >= StackAt then
@@ -166,7 +166,7 @@ procedure moveTo(this: ref Writer, goal, from: Integer)
         a.inRegs(OpLoad, goal, from)
 
 { Puts `v`, whatever it is, in register `goal`. Doesn't change the flags, but for a real. }
-procedure load(this: ref Writer, goal, v: Integer)
+procedure load(this: Writer, goal, v: Integer)
     let a := this.a
     let f := this.f
     case f.op[v] of
@@ -184,12 +184,12 @@ procedure load(this: ref Writer, goal, v: Integer)
         else: this.moveTo(goal, this.at(v))
 
 { The instruction that loads a real of type `ty`. }
-function loading(this: ref Writer, ty: Ty): Integer
+function loading(this: Writer, ty: Ty): Integer
     return if ty = Ty.Single then OpMovssLoad else OpMovsdLoad
 
 { `op reg, v` for a `v` that is in a register, in the frame or a constant, which is read from
   the data. `reg` is a place. }
-procedure withOperand(this: ref Writer, op, reg, v: Integer, wide: Boolean := true)
+procedure withOperand(this: Writer, op, reg, v: Integer, wide: Boolean := true)
     let a := this.a
     let f := this.f
     let r := reg and 15
@@ -207,7 +207,7 @@ procedure withOperand(this: ref Writer, op, reg, v: Integer, wide: Boolean := tr
         a.inRegs(op, r, this.at(v) and 15, wide: wide)
 
 { `v` in a register: its own, or `spare` after loading it there. }
-function inAny(this: ref Writer, v, spare: Integer): Integer
+function inAny(this: Writer, v, spare: Integer): Integer
     if this.inRegister(v) then return this.at(v)
     this.load(spare, v)
     return spare
@@ -219,7 +219,7 @@ function fitsByte(n: Integer): Boolean
     return n >= -128 and n < 128
 
 { `op reg, n` for one of `add`, `or`, `and`, `sub`, `xor` and `cmp`. }
-procedure withNumber(this: ref Writer, op, reg, n: Integer)
+procedure withNumber(this: Writer, op, reg, n: Integer)
     let wide := op <> OpAnd or n < 0  { a positive one clears the upper half anyway }
     this.a.inRegs(if fitsByte(n) then OpAluImm8 else OpAluImm32, aluDigit(op), reg, wide: wide)
     if fitsByte(n) then
@@ -231,7 +231,7 @@ procedure withNumber(this: ref Writer, op, reg, n: Integer)
 
 { Does `moves` as if at once: `value` of each is a place. Each goes when nothing needs what is
   in its goal any more; where they go round in a circle, one waits in xmm15. }
-procedure shuffle(this: ref Writer, moves: List[Move])
+procedure shuffle(this: Writer, moves: List[Move])
     var left := for m in moves do if m.goal <> m.value then m
     while left.length() > 0 do
         var waiting: List[Move] := []
@@ -259,7 +259,7 @@ procedure shuffle(this: ref Writer, moves: List[Move])
         left := waiting
 
 { Puts the value of each move in its goal, as if at once. }
-procedure moveAll(this: ref Writer, moves: List[Move])
+procedure moveAll(this: Writer, moves: List[Move])
     let f := this.f
     this.shuffle(for m in moves do if not isFixed(f.op[m.value]) then Move(goal: m.goal, value: this.at(m.value)))
     for m in moves do
@@ -277,7 +277,7 @@ procedure moveAll(this: ref Writer, moves: List[Move])
             this.moveTo(m.goal, spare)
 
 { What edge `e` gives to the parameters of its block. }
-function movesOf(this: ref Writer, e: Integer): List[Move]
+function movesOf(this: Writer, e: Integer): List[Move]
     let f := this.f
     let first := Integer(f.first[Integer(f.goal[e])])
     var out: List[Move] := []
@@ -291,7 +291,7 @@ function movesOf(this: ref Writer, e: Integer): List[Move]
 { -------------------------------------------------------------------- jumps }
 
 { The block that edge `e` leads to in the end, if it leads to one that only goes on. }
-function goalOf(this: ref Writer, e: Integer): Integer
+function goalOf(this: Writer, e: Integer): Integer
     let f := this.f
     for _ in [1, 2, 3, 4] do
         let b := Integer(f.goal[e])
@@ -301,7 +301,7 @@ function goalOf(this: ref Writer, e: Integer): Integer
     return Integer(f.goal[e])
 
 { Jumps to block `b`, if the condition `cond` holds or, with -1, always. }
-procedure jumpTo(this: ref Writer, b: Integer, cond: Integer := -1)
+procedure jumpTo(var this: Writer, b: Integer, cond: Integer := -1)
     let a := this.a
     let back := this.starts[b] - (a.code.length() + 2)
     if this.starts[b] >= 0 and back >= -128 then
@@ -317,19 +317,19 @@ procedure jumpTo(this: ref Writer, b: Integer, cond: Integer := -1)
     a.imm32(0)
 
 { Goes along edge `e`, to the next block without a jump. }
-procedure follow(this: ref Writer, e: Integer)
+procedure follow(var this: Writer, e: Integer)
     this.moveAll(this.movesOf(e))
     let b := this.goalOf(e)
     if Integer(this.f.goal[e]) <> this.next and b <> this.next then
         this.jumpTo(b)
 
 { A forward jump over a few instructions, to where `land` is called with what this gives. }
-function over(this: ref Writer, cond: Integer := -1): Integer
+function over(this: Writer, cond: Integer := -1): Integer
     this.a.imm8(if cond < 0 then $EB else $70 + cond)
     this.a.imm8(0)
     return this.a.code.length()
 
-procedure land(this: ref Writer, at: Integer)
+procedure land(this: Writer, at: Integer)
     this.a.landHere(at)
 
 { ---------------------------------------------------------------- conditions }
@@ -337,14 +337,14 @@ procedure land(this: ref Writer, at: Integer)
 { Compares for the condition `v` (an integer that is true if it isn't 0), and gives the
   condition of the processor under which it holds. For `=` and `<>` of reals also the parity
   flag counts: `isDouble`. }
-function conditionFor(this: ref Writer, v: Integer): Integer
+function conditionFor(this: Writer, v: Integer): Integer
     let a := this.a
     if this.p.fused[v] then return this.comparison(v)
     let r := this.inAny(v, Spare)
     a.inRegs(OpTest, r, r)
     return IfNotEqual
 
-function comparison(this: ref Writer, v: Integer): Integer
+function comparison(this: Writer, v: Integer): Integer
     let f := this.f
     let a := this.a
     let x := f.xOf(v)
@@ -392,11 +392,11 @@ function comparison(this: ref Writer, v: Integer): Integer
     return n
 
 { Whether the condition `v` is one that also needs the parity flag. }
-function isDouble(this: ref Writer, v: Integer): Boolean
+function isDouble(this: Writer, v: Integer): Boolean
     return this.p.fused[v] and this.f.ty[this.f.xOf(v)].isReal() and not isSingle(this.f.n[v])
 
 { The end of a block that goes one of two ways. }
-procedure branch(this: ref Writer, v: Integer)
+procedure branch(var this: Writer, v: Integer)
     let f := this.f
     let c := f.xOf(v)
     let yes := f.yOf(v)
@@ -418,7 +418,7 @@ procedure branch(this: ref Writer, v: Integer)
     this.split(yes, no, cond: cond, alsoHere: -1)
 
 { Goes along `yes` if `cond` holds, else along `no`; a jump `alsoHere` leads to `yes` too. }
-procedure split(this: ref Writer, yes, no, cond, alsoHere: Integer)
+procedure split(var this: Writer, yes, no, cond, alsoHere: Integer)
     let onYes := this.movesOf(yes).length() > 0
     let onNo := this.movesOf(no).length() > 0
     if alsoHere < 0 and not onYes and (onNo or this.goalOf(yes) <> this.next) then
@@ -438,19 +438,19 @@ procedure split(this: ref Writer, yes, no, cond, alsoHere: Integer)
     this.follow(yes)
 
 { A forward jump if `cond` holds, over any amount of code, to where `landOn` is called. }
-function jumpOn(this: ref Writer, cond: Integer): Integer
+function jumpOn(this: Writer, cond: Integer): Integer
     let a := this.a
     a.imm8($0F)
     a.imm8($80 + cond)
     a.imm32(0)
     return a.code.length()
 
-procedure landOn(this: ref Writer, at: Integer)
+procedure landOn(this: Writer, at: Integer)
     if at >= 0 then
         this.a.patch32(at - 4, value: this.a.code.length() - at)
 
 { The label of the code that panics with the text `n`. }
-function panicLabel(this: ref Writer, n: Integer): String
+function panicLabel(var this: Writer, n: Integer): String
     if this.panics.get(n) is Some(l) then return l
     let t := this.f.texts[n]
     let std := t.startsWith(prefix: "*")
@@ -458,7 +458,7 @@ function panicLabel(this: ref Writer, n: Integer): String
     this.panics[n] := label
     return label
 
-procedure check(this: ref Writer, v: Integer)
+procedure check(var this: Writer, v: Integer)
     let f := this.f
     let label := this.panicLabel(f.n[v])
     let c := f.xOf(v)
@@ -475,7 +475,7 @@ procedure check(this: ref Writer, v: Integer)
 
 { -------------------------------------------------------------- instructions }
 
-procedure instruction(this: ref Writer, v: Integer)
+procedure instruction(var this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     if this.p.fused[v] then return
@@ -597,15 +597,15 @@ procedure instruction(this: ref Writer, v: Integer)
             assert false, "no code for {f.line(v)}"
 
 { The value of `v` is in register `r`. }
-procedure result(this: ref Writer, v, r: Integer)
+procedure result(this: Writer, v, r: Integer)
     if this.at(v) <> Nowhere then
         this.moveTo(this.at(v), r)
 
 { `op`, which is for a double, for a real of type `ty`. }
-function forReal(this: ref Writer, op: Integer, ty: Ty): Integer
+function forReal(this: Writer, op: Integer, ty: Ty): Integer
     return if ty = Ty.Single then op + OpSingles else op
 
-procedure realTwo(this: ref Writer, v: Integer)
+procedure realTwo(this: Writer, v: Integer)
     let f := this.f
     let op := case f.op[v] of
         Add: OpAddsd
@@ -619,7 +619,7 @@ procedure realTwo(this: ref Writer, v: Integer)
     this.withOperand(this.forReal(op, f.ty[v]), d, f.yOf(v), wide: false)
 
 { `Add`, `Sub`, `Mul`, `And`, `Or` and `Xor` of integers. }
-procedure arithmetic(this: ref Writer, v: Integer)
+procedure arithmetic(this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     let d := this.target(v)
@@ -673,7 +673,7 @@ function machineOp(op: Op): Integer
         else: return OpXor
 
 { x + (u shl k), with the shift computed here. }
-procedure withIndex(this: ref Writer, v: Integer)
+procedure withIndex(this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     let d := this.target(v)
@@ -690,7 +690,7 @@ procedure withIndex(this: ref Writer, v: Integer)
     this.withOperand(OpAdd, Spare, x)
     this.moveTo(d, Spare)
 
-procedure shift(this: ref Writer, v: Integer)
+procedure shift(this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     let x := f.xOf(v)
@@ -720,7 +720,7 @@ procedure shift(this: ref Writer, v: Integer)
 
 { rax div or mod the divisor. If both fit 32 bits, the much quicker division of those is
   done. The least integer div -1 wraps, where `idiv` would stop the program. }
-procedure division(this: ref Writer, v: Integer)
+procedure division(this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     let signed := f.n[v] = 1
@@ -750,7 +750,7 @@ procedure division(this: ref Writer, v: Integer)
     this.result(v, if f.op[v] = Op.Div then Rax else Rdx)
 
 { Turns over the sign bit of a real (`Neg`), or clears it (`Abs`). }
-procedure signBit(this: ref Writer, v: Integer)
+procedure signBit(this: Writer, v: Integer)
     let f := this.f
     let turns := f.op[v] = Op.Neg
     let bit := if f.ty[v] = Ty.Single then 31 else 63
@@ -766,7 +766,7 @@ procedure signBit(this: ref Writer, v: Integer)
     this.load(d, f.xOf(v))
     this.a.inRegs(if turns then OpXorps else OpAndps, d - XmmAt, SpareXmm - XmmAt, wide: false)
 
-procedure narrow(this: ref Writer, v: Integer)
+procedure narrow(this: Writer, v: Integer)
     let d := this.target(v)
     let x := this.f.xOf(v)
     case this.f.n[v] of
@@ -778,7 +778,7 @@ procedure narrow(this: ref Writer, v: Integer)
         else: this.withOperand(OpLoad, d, x, wide: false)
 
 { A comparison as 1 or 0. }
-procedure boolean(this: ref Writer, v: Integer)
+procedure boolean(this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     let real := f.ty[f.xOf(v)].isReal()
@@ -791,7 +791,7 @@ procedure boolean(this: ref Writer, v: Integer)
     a.setIf(if cond = IfEqual then IfOrdered else IfUnordered, d)
     this.withOperand(opCmov(IfNotEqual), d, f.constant(if cond = IfEqual then 0 else 1))
 
-procedure select(this: ref Writer, v: Integer)
+procedure select(this: Writer, v: Integer)
     let f := this.f
     let other := f.selectsOther(v)
     let cond := this.conditionFor(f.xOf(v))
@@ -801,7 +801,7 @@ procedure select(this: ref Writer, v: Integer)
 
 { A real from an integer. One without a sign above the range of those with it is halved,
   with its last bit kept so that it rounds the same, and the real doubled. }
-procedure fromInt(this: ref Writer, v: Integer)
+procedure fromInt(this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     let d := this.target(v) - XmmAt
@@ -828,7 +828,7 @@ procedure fromInt(this: ref Writer, v: Integer)
 { ------------------------------------------------------------------- memory }
 
 { `op reg, [spot]`. }
-procedure inSpot(this: ref Writer, op, reg: Integer, spot: Spot, wide: Boolean := true)
+procedure inSpot(this: Writer, op, reg: Integer, spot: Spot, wide: Boolean := true)
     let a := this.a
     if spot.name <> "" then
         a.inGlobal(op, reg, name: spot.name)
@@ -838,7 +838,7 @@ procedure inSpot(this: ref Writer, op, reg: Integer, spot: Spot, wide: Boolean :
         a.inMem(op, reg, spot.base, disp: spot.disp, wide: wide)
 
 { Where the instruction `v` reads or writes; r11 may be a part of it. }
-function spotOf(this: ref Writer, v: Integer): Spot
+function spotOf(this: Writer, v: Integer): Spot
     let f := this.f
     let a := this.a
     let x := f.xOf(v)
@@ -873,7 +873,7 @@ function spotOf(this: ref Writer, v: Integer): Spot
         this.load(Spare, x)
     return spot
 
-procedure loadFrom(this: ref Writer, v: Integer)
+procedure loadFrom(this: Writer, v: Integer)
     let f := this.f
     let n := f.n[v]
     let spot := this.spotOf(v)
@@ -888,7 +888,7 @@ procedure loadFrom(this: ref Writer, v: Integer)
     this.inSpot(op, this.target(v), spot, wide: sizeOf(n) = 3 or signedOf(n))
 
 { Puts the low 2^`size` bytes of `z` in `spot`. }
-procedure storeIn(this: ref Writer, spot: Spot, z, size: Integer)
+procedure storeIn(this: Writer, spot: Spot, z, size: Integer)
     let f := this.f
     if this.inRegister(z) then
         this.storeFrom(spot, this.at(z), size)
@@ -913,7 +913,7 @@ procedure storeIn(this: ref Writer, spot: Spot, z, size: Integer)
     this.storeFrom(spot, r, size)
     this.a.pop(r)
 
-procedure storeFrom(this: ref Writer, spot: Spot, r, size: Integer)
+procedure storeFrom(this: Writer, spot: Spot, r, size: Integer)
     if isXmm(r) then
         this.inSpot(if size = 2 then OpMovssStore else OpMovsdStore, r - XmmAt, spot, wide: false)
         return
@@ -925,15 +925,15 @@ procedure storeFrom(this: ref Writer, spot: Spot, r, size: Integer)
 { ---------------------------------------------------------------- references }
 
 { A jump to the slow path of `v` if `cond` holds. Its block is in register `block`. }
-procedure slowIf(this: ref Writer, cond, v, block: Integer)
+procedure slowIf(var this: Writer, cond, v, block: Integer)
     this.slow.add(Slow(at: this.jumpOn(cond), v: v, block: block, back: 0))
 
 { The slow paths from number `from` on come back here. }
-procedure backHere(this: ref Writer, from: Integer)
+procedure backHere(var this: Writer, from: Integer)
     for i := from to this.slow.length() - 1 do
         this.slow[i].back := this.a.code.length()
 
-procedure copy(this: ref Writer, v: Integer)
+procedure copy(this: Writer, v: Integer)
     let a := this.a
     let x := this.f.xOf(v)
     if isFixed(this.f.op[x]) then  { in the data, or 0 }
@@ -955,7 +955,7 @@ procedure copy(this: ref Writer, v: Integer)
         a.inMem(OpStep, 0, r, disp: Rc)
     this.result(v, r)
 
-procedure drop(this: ref Writer, v: Integer)
+procedure drop(var this: Writer, v: Integer)
     let a := this.a
     let x := this.f.xOf(v)
     if this.l.checked then
@@ -976,11 +976,11 @@ procedure drop(this: ref Writer, v: Integer)
     this.backHere(first)
 
 { Compares the count of the block in register `r` with 1. }
-procedure isShared(this: ref Writer, r: Integer)
+procedure isShared(this: Writer, r: Integer)
     this.a.inMem(OpAluImm8, aluDigit(OpCmp), r, disp: Rc)
     this.a.imm8(1)
 
-procedure unique(this: ref Writer, v: Integer)
+procedure unique(var this: Writer, v: Integer)
     let r := this.inAny(this.f.xOf(v), Spare)
     let first := this.slow.length()
     this.isShared(r)
@@ -988,7 +988,7 @@ procedure unique(this: ref Writer, v: Integer)
     this.backHere(first)
     this.result(v, r)
 
-procedure renew(this: ref Writer, v: Integer)
+procedure renew(var this: Writer, v: Integer)
     var spot := this.spotOf(v)
     let d := this.target(v)
     { The slow path needs the place, which may be in the register where the block goes. }
@@ -1005,7 +1005,7 @@ procedure renew(this: ref Writer, v: Integer)
     this.done(v)
 
 { Puts the element after the others if the list is the variable's own and has room. }
-procedure append(this: ref Writer, v: Integer)
+procedure append(var this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     this.load(Rax, f.xOf(v))
@@ -1021,7 +1021,7 @@ procedure append(this: ref Writer, v: Integer)
     this.result(v, Rax)
 
 { Calls `routine` of the runtime with the xmm registers kept that `v` has to keep. }
-procedure keepingReals(this: ref Writer, v: Integer, routine: String)
+procedure keepingReals(this: Writer, v: Integer, routine: String)
     let a := this.a
     let regs := this.p.reals.getOr(v, [])
     for i, r in regs.indexed() do
@@ -1030,7 +1030,7 @@ procedure keepingReals(this: ref Writer, v: Integer, routine: String)
     for i, r in regs.indexed() do
         a.inMem(OpMovsdLoad, r - XmmAt, Rbp, disp: this.p.room + 8 * i, wide: false)
 
-procedure slowPath(this: ref Writer, s: Slow)
+procedure slowPath(this: Writer, s: Slow)
     let f := this.f
     let a := this.a
     this.landOn(s.at)
@@ -1057,7 +1057,7 @@ procedure slowPath(this: ref Writer, s: Slow)
     a.imm32(s.back - (a.code.length() + 4))
 
 { A C function that takes any number of arguments reads in al how many are in xmm registers. }
-procedure callC(this: ref Writer, v: Integer)
+procedure callC(this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     let goal := f.cFunction(v)
@@ -1095,7 +1095,7 @@ procedure callC(this: ref Writer, v: Integer)
 
 { A function value is a block, whose first field is how far from it its code is, and which
   that takes in r10. }
-procedure call(this: ref Writer, v: Integer)
+procedure call(this: Writer, v: Integer)
     let f := this.f
     let a := this.a
     let isValue := f.op[v] = Op.CallValue

@@ -107,7 +107,7 @@ function isSlow(op: Op): Boolean
     return op >= Op.Drop and op <= Op.Append
 
 { What instruction `v` destroys. }
-function destroys(this: ref Fun, v: Integer): Destroyed
+function destroys(this: Fun, v: Integer): Destroyed
     let op := this.op[v]
     if (op = Op.Shl or op = Op.Shr or op = Op.Sar) and not this.isConst(this.yOf(v)) then
         return Destroyed.AtShift
@@ -122,7 +122,7 @@ function isLost(at: Integer, what: Destroyed): Boolean
         AtShift: return at = Rcx
 
 { When `v` reads its operand `y` last (`k` 1) or `z` (2); `x` is always read early. }
-function reading(this: ref Fun, v, k: Integer): Reading
+function reading(this: Fun, v, k: Integer): Reading
     let real := this.ty[v].isReal()
     case this.op[v] of
         Div, Mod, MulHigh, Append:
@@ -138,7 +138,7 @@ function reading(this: ref Fun, v, k: Integer): Reading
 
 { Whether the `Select` `v` first loads `y`, which is a constant, and then `z` if the condition
   doesn't hold, instead of the other way round. }
-export function selectsOther(this: ref Fun, v: Integer): Boolean
+export function selectsOther(this: Fun, v: Integer): Boolean
     return this.isConst(this.yOf(v)) and not this.isConst(this.zOf(v))
 
 { Whether a real comparison with condition `n` is one condition of the processor: `=` and
@@ -147,7 +147,7 @@ export function isSingle(n: Integer): Boolean
     return n <> IfEqual and n <> IfNotEqual
 
 { The values that are best computed where they are used. }
-function fusedValues(this: ref Fun): List[Boolean]
+function fusedValues(this: Fun): List[Boolean]
     var reads := for _ in this.op do Int32(0)
     { How many of them can take the value computed there. }
     var there := for _ in this.op do Int32(0)
@@ -184,12 +184,12 @@ function fusedValues(this: ref Fun): List[Boolean]
         and (reads[v] = Int32(1) or this.op[v] = Op.Compare)
     )
 
-function isZero(this: ref Fun, v: Integer): Boolean
+function isZero(this: Fun, v: Integer): Boolean
     return this.isConst(v) and this.n[v] = 0
 
 { The operand of the `Add` `v` that is a shift by 1 to 3 and could be the index of an address;
   -1 if neither is. }
-function shiftIn(this: ref Fun, v: Integer): Integer
+function shiftIn(this: Fun, v: Integer): Integer
     let x := this.xOf(v)
     let y := this.yOf(v)
     if x = y or isFixed(this.op[x]) or isFixed(this.op[y]) then return -1
@@ -223,7 +223,7 @@ export function places(f: ref Fun): Allocation
     return s.frame(used)
 
 { Finds from where to where each value is needed. }
-procedure measure(this: ref Scan)
+procedure measure(var this: Scan)
     let f := this.f
     { Where the loop that starts with each block ends. The blocks of a loop stand together, the
       one that leads into it first. }
@@ -267,7 +267,7 @@ procedure measure(this: ref Scan)
                     this.like[Integer(p)] := Int32(u)
 
 { Instruction `v`, or one that it has in it, reads its operands at instruction `i`. }
-procedure reads(this: ref Scan, v, i: Integer)
+procedure reads(var this: Scan, v, i: Integer)
     let f := this.f
     if isCall(f.op[v]) then
         for k := f.xOf(v) to f.xOf(v) + f.yOf(v) - 1 do
@@ -281,14 +281,14 @@ procedure reads(this: ref Scan, v, i: Integer)
     if f.z[v] >= Int32(0) then
         this.readsOne(f.zOf(v), i, 2 * i + Integer(f.reading(v, k: 2)))
 
-procedure readsOne(this: ref Scan, u, i, point: Integer)
+procedure readsOne(var this: Scan, u, i, point: Integer)
     if this.fused[u] then
         this.reads(u, i)
     else
         this.use(u, point)
 
 { `u` is needed until `point`, or if it comes from outside a loop, until the end of that. }
-procedure use(this: ref Scan, u, point: Integer)
+procedure use(var this: Scan, u, point: Integer)
     if isFixed(this.f.op[u]) then return
     this.till[u] := max(this.till[u], Int32(point))
     for l in this.loops do
@@ -297,12 +297,12 @@ procedure use(this: ref Scan, u, point: Integer)
     this.weigh(u)
 
 { Counts a use of `v` here, or its definition. }
-procedure weigh(this: ref Scan, v: Integer)
+procedure weigh(var this: Scan, v: Integer)
     if this.weight[v] < Int32(1 shl 30) then
         this.weight[v] := this.weight[v] + Int32(1 shl (3 * this.depth))
 
 { The places that would save a move before or after `v`. }
-procedure wishes(this: ref Scan, v: Integer)
+procedure wishes(var this: Scan, v: Integer)
     let f := this.f
     case f.op[v] of
         Arg:
@@ -350,7 +350,7 @@ function between(this: List[Int32], a, b: Integer): Boolean
 
 { Gives each value a register or, as -1, a word of the frame; which of the registers that the
   routine has to keep are used. }
-function give(this: ref Scan): List[Integer]
+function give(var this: Scan): List[Integer]
     let f := this.f
     { The value in each register. }
     var holder := for i := 0 to 31 do None32
@@ -412,18 +412,18 @@ function loses(this: List[Boolean], r: Integer): Boolean
     return false
 
 { The register of value `v`, if it has one; -1 if not. }
-function placeLike(this: ref Scan, v: Int32): Integer
+function placeLike(this: Scan, v: Int32): Integer
     if v < Int32(0) then return -1
     let at := Integer(this.at[Integer(v)])
     return if at = Nowhere then -1 else at
 
 { Whether the register with value `h` is free at point `a`. }
-function isFree(this: ref Scan, h: Int32, a: Integer): Boolean
+function isFree(this: Scan, h: Int32, a: Integer): Boolean
     return h < Int32(0) or Integer(this.till[Integer(h)]) < a
 
 { Divides the frame, and gives the values without a register a word in it, which values that
   aren't needed at the same time share. }
-function frame(this: ref Scan, kept: List[Integer]): Allocation
+function frame(var this: Scan, kept: List[Integer]): Allocation
     let f := this.f
     var size := 0
     var saved: List[Pair[Integer, Integer]] := []
@@ -472,7 +472,7 @@ function frame(this: ref Scan, kept: List[Integer]): Allocation
 
 { The xmm registers with values that are needed after each instruction with a slow path, if
   there are any. }
-function realsKept(this: ref Scan): Map[Integer, List[Integer]]
+function realsKept(this: Scan): Map[Integer, List[Integer]]
     let f := this.f
     var out: Map[Integer, List[Integer]] := [:]
     var here: List[Integer] := []
@@ -530,7 +530,7 @@ export function checkPlaces(f: ref Fun, a: Allocation): List[String]
 function index(at: Integer): Integer
     return if at >= 0 then at else min(32 - at div 8, PlaceMax - 1)
 
-procedure step(this: ref PlaceCheck, v: Integer)
+procedure step(var this: PlaceCheck, v: Integer)
     let f := this.f
     if this.a.fused[v] then return
     this.readsAll(v, v)
@@ -543,7 +543,7 @@ procedure step(this: ref PlaceCheck, v: Integer)
         this.has[index(Integer(this.a.at[v]))] := Int32(v)
 
 { The operands of `u`, which is `v` or is computed in it, are where they should be. }
-procedure readsAll(this: ref PlaceCheck, u, v: Integer)
+procedure readsAll(var this: PlaceCheck, u, v: Integer)
     let f := this.f
     if isCall(f.op[u]) then
         for k := f.xOf(u) to f.xOf(u) + f.yOf(u) - 1 do
@@ -563,14 +563,14 @@ procedure readsAll(this: ref PlaceCheck, u, v: Integer)
         if late = Reading.Over and at = this.a.at[u] then
             this.faults.add("{f.name}: v{w} is written over before it is read: {f.line(u)}")
 
-procedure isThere(this: ref PlaceCheck, u, v: Integer)
+procedure isThere(var this: PlaceCheck, u, v: Integer)
     if isFixed(this.f.op[u]) then return
     let at := Integer(this.a.at[u])
     if at = Nowhere or at = Spare or at = SpareXmm or this.has[index(at)] <> Int32(u) and index(at) < PlaceMax - 1 then
         this.faults.add("{this.f.name}: v{u} isn't in its place {at}: {this.f.line(v)}")
 
 { What the places have after edge `e`. }
-function along(this: ref PlaceCheck, e: Integer): List[Int32]
+function along(var this: PlaceCheck, e: Integer): List[Int32]
     let f := this.f
     var out := this.has
     let params := f.paramsOf(Integer(f.goal[e]))

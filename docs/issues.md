@@ -1089,17 +1089,6 @@ needless `iter()`, `indexed`, `indexOf`, `count`, `toSet`, `var` in function typ
 through a `ref` (when `this: T`, when `ref T`), `try` before a kept result, and makers (#329).
 Rules 1 to 3 are to be checked for each as well.
 
-### #334 After the next release: the compiler's routines without a needless `ref`
-
-compiler · filed 2026-12-19, from #328
-
-`W0815` finds 669 routines in compiler/ whose `this: ref T` could be `this: T` or `var this: T`.
-v0.14 doesn't find a routine of `this: T` for a `ref T` (#327), so they wait until the seed is
-v0.15. Then apply the fixes, `ApplyFixes compiler` (with a compiler that shows only `W0815`, if
-the fixes of other warnings have to wait), take `W0815` out of the case check.repo, and look
-whether the bootstrap and the speed of the compiler stay the same, as they did in a copy
-(2026-12-19). The units of std that the compiler is built with have none.
-
 ### #335 The leak report of a debug build doesn't say that a circle is the cause
 
 runtime · messages · filed 2026-12-19, from the trial of #328
@@ -1147,6 +1136,11 @@ Smaller, or not measured:
   lets go of its fields, in place of one that reads the descriptor, hasn't been tried.
 - **The compiler's own time**: going through the IR costs 44% on top of a build without it, spread over
   lowering, `Cover`, the passes, `Registers` and `Machine`.
+
+- **Calls of `var this` through a `ref`** (#334): each takes the record's block out of the box, passes
+  the place of a slot and puts the block back, 8 instructions that a call of `this: ref T` doesn't have.
+  Writing it back once after several such calls, or passing the place in the box where nothing can
+  reach it, would save them. It costs the compiler's build of itself 0.1%.
 
 Measured by hand or in the programs, and not worth it: leaving out bounds checks that can't fail
 (nothing in the sieve), and `unique` once before a loop (nothing).
@@ -1246,6 +1240,18 @@ SPEC §2.5 has it. They take a text and differ only in what they give, so with #
 Proposal: yes, together with #330, which names its makers in the same way.
 
 ## Closed
+
+### #334 After the next release: the compiler's routines without a needless `ref`
+
+compiler · filed 2026-12-19, from #328
+
+`W0815` finds 669 routines in compiler/ whose `this: ref T` could be `this: T` or `var this: T`.
+v0.14 doesn't find a routine of `this: T` for a `ref T` (#327), so they wait until the seed is
+v0.15. Then apply the fixes, `ApplyFixes compiler` (with a compiler that shows only `W0815`, if
+the fixes of other warnings have to wait), take `W0815` out of the case check.repo, and look
+whether the bootstrap and the speed of the compiler stay the same, as they did in a copy
+(2026-12-19). The units of std that the compiler is built with have none.
+Done 2026-12-19: all 1093 fixes of `W0815` in compiler/, by then more than the 669 of the issue, and the case check.repo no longer leaves the warning out. From v0.15 the bootstrap gives a stage 2 and 3 with the same bytes. The compiler's build of itself went from 11,353 to 11,366 million instructions (0.1%) in the same time, and what it builds is the same; the compiler itself is 5.6% larger, as a call of `var this` on a `ref` is longer (#346, docs/compiler-notes.md).
 
 ### #332 Questions left by makers: calling one outside a generic routine, and the unit of the trait
 

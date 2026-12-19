@@ -240,34 +240,34 @@ function newFrame(file: String, sym: Option[ref Symbol], exit: String): ref Fram
     ))
 
 { Goes on with the code of `f`. }
-procedure enter(this: ref Em, f: ref Frame)
+procedure enter(var this: Em, f: ref Frame)
     this.f := f
     this.l.at := f.at
 
 { The result type of the function or lambda being compiled. }
-function resultOf(this: ref Em): Type
+function resultOf(this: Em): Type
     return if this.f.gives is Some(t) then t else this.l.subT(this.env.sig(this.f.sym.value()).result)
 
-function alloc(this: ref Em): Integer
+function alloc(this: Em): Integer
     this.f.size := this.f.size + 8
     return -this.f.size
 
 function slotEntry(slot: Integer): Entry
     return Entry(slot: slot, deferred: None)
 
-procedure own(this: ref Em, slot: Integer)
+procedure own(this: Em, slot: Integer)
     let n := this.f.scopes.length()
     this.f.scopes[n - 1].add(slotEntry(slot))
 
-procedure ownParam(this: ref Em, slot: Integer)
+procedure ownParam(this: Em, slot: Integer)
     this.f.scopes[0].add(slotEntry(slot))
 
-function hasSlot(this: ref Em, sym: Option[ref Symbol]): Boolean
+function hasSlot(this: Em, sym: Option[ref Symbol]): Boolean
     return sym is Some(_) and sym.value().id in this.f.slots
 
 { The slot of `e` if it is a variable of this routine that is not a `var` parameter:
   its value is in the slot itself. }
-function slotOf(this: ref Em, e: Expr): Option[Integer]
+function slotOf(this: Em, e: Expr): Option[Integer]
     if e.unparen() is Name(n) then
         let sym := this.l.refSym(n.span)
         if this.hasSlot(sym) and not this.isVarParam(sym.value()) then
@@ -275,14 +275,14 @@ function slotOf(this: ref Em, e: Expr): Option[Integer]
     return None
 
 { A slot for the local declared at `span`. }
-function local(this: ref Em, span: Span): Integer
+function local(this: Em, span: Span): Integer
     let slot := this.alloc()
     if this.l.refSym(span) is Some(s) then
         this.f.slots[s.id] := slot
     return slot
 
 { Extends the low bits of a value of type `t` that C (or a cast) left in `reg`. }
-procedure widen(this: ref Em, t: Type, reg: Integer := Rax)
+procedure widen(this: Em, t: Type, reg: Integer := Rax)
     if t.isInt() then
         this.a.extend(reg, bits: t.intBits(), signed: t.intSigned())
     else if t = booleanT() then
@@ -290,7 +290,7 @@ procedure widen(this: ref Em, t: Type, reg: Integer := Rax)
 
 { After 64-bit arithmetic in rax: wraps the result to integer type `t`. A checked
   build panics if it didn't fit (for 64-bit types: if flag `cc` is set). }
-procedure fit(this: ref Em, t: Type, span: Span, cc: String := "o")
+procedure fit(this: Em, t: Type, span: Span, cc: String := "o")
     let a := this.a
     var bits := 64
     var signed := true
@@ -309,17 +309,17 @@ procedure fit(this: ref Em, t: Type, span: Span, cc: String := "o")
         a.jcc("ne", label: this.l.panic("P0002", "integer overflow", span: span))
 
 { Turns the single in the low half of `r` into a double in xmm register `x`. }
-procedure singleToXmm(this: ref Assembler, x, r: Integer)
+procedure singleToXmm(var this: Assembler, x, r: Integer)
     this.movdToXmm(x, r: r)
     this.cvtss2sd(x, src: x)
 
 { Rounds the double in xmm register `x` to a single, into the low half of `r`. }
-procedure singleFromXmm(this: ref Assembler, r, x: Integer)
+procedure singleFromXmm(var this: Assembler, r, x: Integer)
     this.cvtsd2ss(x, src: x)
     this.movdFromXmm(r, x: x)
 
 { A stub: rdi and rsi are the operands, borrowed. }
-procedure opStub(this: ref Em, st: OpStub)
+procedure opStub(this: Em, st: OpStub)
     let a := this.a
     a.label(st.label)
     if st.kind = "eq" then  { compare(a, b) = Order.Equal }
@@ -342,7 +342,7 @@ procedure opStub(this: ref Em, st: OpStub)
     a.ret()
 
 { The drop routine of a box type, for rt_release: rdi is the box. }
-procedure boxDrop(this: ref Em, d: BoxDrop)
+procedure boxDrop(this: Em, d: BoxDrop)
     let a := this.a
     let alone := a.newLabel("d")
     a.label(d.label)
@@ -357,13 +357,13 @@ procedure boxDrop(this: ref Em, d: BoxDrop)
     a.ret()
 
 { rax := a new block with descriptor `desc`; its fields are the caller's. }
-procedure newBlock(this: ref Em, desc: String)
+procedure newBlock(var this: Em, desc: String)
     this.a.leaData(Rdi, label: desc)
     this.callRuntime("rt_new")
 
 { Computes `e` into rax as a value of type `want`: a variant is put into its union
   (SPEC §4.7, the only implicit conversion). }
-procedure coerce(this: ref Em, e: Expr, want: Type)
+procedure coerce(var this: Em, e: Expr, want: Type)
     this.expr(e)
     if this.l.bad then return
     let have := this.l.typeOfExpr(e)
@@ -380,7 +380,7 @@ procedure coerce(this: ref Em, e: Expr, want: Type)
   with the subjects' and the names' slots set to 0 first, so that leaving it releases
   them whichever test failed; then jumps to `fail` unless `e` holds, having bound the
   names. The branch is closed with `leaveBranch`. }
-procedure branchCond(this: ref Em, e: Expr, fail: String)
+procedure branchCond(var this: Em, e: Expr, fail: String)
     let a := this.a
     this.f.scopes.add([])
     var chain: List[IsExpr] := []
@@ -401,7 +401,7 @@ procedure branchCond(this: ref Em, e: Expr, fail: String)
 
 { The type a comparison `x` is made in, if it is of plain values that `cmp` compares:
   integers of any size, characters, Booleans, enums and pointers. }
-function plainCompare(this: ref Em, x: Binary): Option[Type]
+function plainCompare(this: Em, x: Binary): Option[Type]
     if not x.op.isCompare() or this.l.opCall(x) is Some(_) then return None
     let t := this.l.typeOfExpr(x.left)
     let r := this.l.typeOfExpr(x.right)
@@ -412,7 +412,7 @@ function plainCompare(this: ref Em, x: Binary): Option[Type]
 
 { Jumps to `fail` unless `e`, of union type `t`, holds its variant `v`. A place is only
   borrowed for it. }
-procedure variantJump(this: ref Em, e: Expr, t: Type, v: Integer, fail: String)
+procedure variantJump(var this: Em, e: Expr, t: Type, v: Integer, fail: String)
     let a := this.a
     let x := e.unparen()
     let borrowed := this.isBorrowed(x)
@@ -431,7 +431,7 @@ procedure variantJump(this: ref Em, e: Expr, t: Type, v: Integer, fail: String)
 
 { Jumps to `fail` unless the value in rax, of union type `t`, holds its variant `v`; with
   `inRdx`, the value's descriptor is in rdx already, unless `t` is `nullable`. Keeps rax. }
-procedure variantTest(this: ref Em, t: Type, v: Integer, inRdx: Boolean, fail: String, span: Span)
+procedure variantTest(this: Em, t: Type, v: Integer, inRdx: Boolean, fail: String, span: Span)
     let a := this.a
     let vs := this.env.variants(t)
     if this.l.nullable(t) then
@@ -450,7 +450,7 @@ procedure variantTest(this: ref Em, t: Type, v: Integer, inRdx: Boolean, fail: S
 { Jumps to `fail` unless the condition `e`, which binds no names, holds: a comparison
   of plain values (`plainCompare`) as `cmp` and a jump, `and` as two such jumps, a test of
   a variant as that (`variantJump`), and anything else as its Boolean value. }
-procedure jumpUnless(this: ref Em, e: Expr, fail: String)
+procedure jumpUnless(var this: Em, e: Expr, fail: String)
     let a := this.a
     if e.unparen() is IsExpr(x) then
         let t := this.l.typeOfExpr(x.subject)
@@ -484,7 +484,7 @@ procedure jumpUnless(this: ref Em, e: Expr, fail: String)
     a.testR(Rax, Rax)
     a.jcc("e", label: fail)
 
-procedure condJump(this: ref Em, e: Expr, fail: String)
+procedure condJump(var this: Em, e: Expr, fail: String)
     case e.unparen() of
         IsExpr(x):
             this.isJump(x, fail: fail)
@@ -501,7 +501,7 @@ procedure condJump(this: ref Em, e: Expr, fail: String)
 
 { Evaluates `x`'s subject into its slot, jumps to `fail` unless it holds the variant,
   and binds the name to the variant's value (retained, owned by the branch's scope). }
-procedure isJump(this: ref Em, x: IsExpr, fail: String)
+procedure isJump(var this: Em, x: IsExpr, fail: String)
     let a := this.a
     let t := this.l.typeOfExpr(x.subject)
     let slot := this.isSubjects[x.id]
@@ -544,7 +544,7 @@ procedure isJump(this: ref Em, x: IsExpr, fail: String)
 
 { Ends a branch opened by `branchCond`: the way through releases the scope (keeping
   rax) and goes to `fin`; at `fail`, where a test failed, it releases it too. }
-procedure leaveBranch(this: ref Em, depth: Integer, fin: String, fail: String)
+procedure leaveBranch(var this: Em, depth: Integer, fin: String, fail: String)
     let a := this.a
     this.releaseScopes(depth)
     if this.l.bad then return
@@ -557,7 +557,7 @@ procedure leaveBranch(this: ref Em, depth: Integer, fin: String, fail: String)
 
 { rax := whether `x`'s subject holds the variant: an `is` that names nothing, which may
   stand anywhere (SPEC §9.1). }
-procedure isTest(this: ref Em, x: IsExpr)
+procedure isTest(var this: Em, x: IsExpr)
     let a := this.a
     let t := this.l.typeOfExpr(x.subject)
     this.expr(x.subject)
@@ -578,7 +578,7 @@ procedure isTest(this: ref Em, x: IsExpr)
         this.release(Rdi)
 
 { rax := `Some(v)` as an `Option` of type `t`, for the value v in rax (owned). }
-procedure someOf(this: ref Em, t: Type, span: Span)
+procedure someOf(var this: Em, t: Type, span: Span)
     for v in this.env.variants(t) do
         if this.l.fieldCount(v) = 1 then
             this.variantOf(t, v, span)
@@ -587,7 +587,7 @@ procedure someOf(this: ref Em, t: Type, span: Span)
 
 { rax := the variant `v`, a record with one field, as union `t`, for the value of that
   field in rax (owned). }
-procedure variantOf(this: ref Em, t, v: Type, span: Span)
+procedure variantOf(var this: Em, t, v: Type, span: Span)
     if not this.l.transparent(v) then
         let desc := this.l.recordDesc(v, span)
         if this.l.bad then return
@@ -598,7 +598,7 @@ procedure variantOf(this: ref Em, t, v: Type, span: Span)
     this.wrap(v, want: t, span: span)
 
 { rax := `None` as an `Option` of type `t`. }
-procedure noneOf(this: ref Em, t: Type, span: Span)
+procedure noneOf(var this: Em, t: Type, span: Span)
     for v in this.env.variants(t) do
         if this.l.fieldCount(v) = 0 then
             this.a.leaData(Rax, label: this.l.staticRecord(v, span))
@@ -608,7 +608,7 @@ procedure noneOf(this: ref Em, t: Type, span: Span)
 
 { Checks, in every build, that the code point in rax is a Unicode scalar value (panic
   `P0009`). Uses rcx. }
-procedure scalar(this: ref Em, span: Span)
+procedure scalar(this: Em, span: Span)
     let a := this.a
     let bad := this.l.panic("P0009", "not a Unicode scalar value", span: span)
     a.cmpImm(Rax, value: $10FFFF)
@@ -620,14 +620,14 @@ procedure scalar(this: ref Em, span: Span)
 
 { Checks, in checked builds, that `op` (`inc` or `dec`) left a value of the enum (or
   `Boolean`) `t` in rax (panic `P0003`). }
-procedure inEnds(this: ref Em, t: Type, op: String, span: Span)
+procedure inEnds(this: Em, t: Type, op: String, span: Span)
     if not this.l.strict then return
     if this.env.ordinalRange(t) is Some(r) then
         this.a.cmpImm(Rax, value: r.hi)
         this.a.jcc("a", label: this.l.panic("P0003", "'{op}' past the ends of {t.show()}", span: span))  { also < 0 }
 
 { Puts the variant in rax, of type `have`, into a new block of union `want`. }
-procedure wrap(this: ref Em, have, want: Type, span: Span)
+procedure wrap(var this: Em, have, want: Type, span: Span)
     let found := this.env.variants(want).indexOf(have)
     if found is None then
         this.l.unsupported(span, "converting {have.show()} to {want.show()}")
@@ -643,7 +643,7 @@ procedure wrap(this: ref Em, have, want: Type, span: Span)
     this.a.store(Rax, disp: Fields, src: Rcx)
 
 { Compiles `e`, with its place recorded for leak reports in a checked build. }
-procedure expr(this: ref Em, e: Expr)
+procedure expr(var this: Em, e: Expr)
     if this.f.held.length() > 0 and this.f.held.get(e.exprId()) is Some(slot) then
         this.a.load(Rax, Rbp, disp: slot)
         if this.l.managed(this.l.typeOfExpr(e)) then
@@ -661,7 +661,7 @@ procedure expr(this: ref Em, e: Expr)
     this.siteLine := line
 
 { Compiles `s`, with its place recorded for leak reports in a checked build. }
-procedure stmt(this: ref Em, s: Stmt)
+procedure stmt(var this: Em, s: Stmt)
     if not this.l.checked then
         this.stmtHere(s)
         return
@@ -676,7 +676,7 @@ procedure stmt(this: ref Em, s: Stmt)
 { Calls runtime routine `name`. In a checked build, a call from compiled code enters
   it where it records its return address for leak reports, which `sites` maps to the
   place being compiled. }
-procedure callRuntime(this: ref Em, name: String)
+procedure callRuntime(var this: Em, name: String)
     let a := this.a
     if this.l.checked and this.siteLine >= 0 then
         let t := this.l.placeAt(this.siteFile, this.siteLine)
@@ -689,7 +689,7 @@ procedure callRuntime(this: ref Em, name: String)
 
 { rax := the block of the variable at rdi, copied first if it is shared, as
   `rt_unique` does: its count is compared here, and only a shared block is a call. }
-procedure unique(this: ref Em)
+procedure unique(var this: Em)
     let a := this.a
     let done := a.newLabel("unique")
     a.load(Rax, Rdi)
@@ -699,7 +699,7 @@ procedure unique(this: ref Em)
     a.label(done)
 
 { Adds a reference to the block in rax. }
-procedure retain(this: ref Em)
+procedure retain(this: Em)
     if this.l.checked then
         this.a.call(this.l.runtime("rt_retain"))
         return
@@ -709,27 +709,27 @@ procedure retain(this: ref Em)
     this.a.landHere(at)
 
 { Drops a reference to the block in `reg`. Preserves every register. }
-procedure release(this: ref Em, reg: Integer := Rax)
+procedure release(this: Em, reg: Integer := Rax)
     if reg <> Rdi then
         this.a.mov(Rdi, reg)
     this.a.call(this.l.runtime("rt_release"))
 
 { Pops `n` owned references off the stack and releases them; keeps rax. }
-procedure drop(this: ref Em, n: Integer)
+procedure drop(this: Em, n: Integer)
     for k := 1 to n do
         this.a.pop(Rdi)
         this.release(Rdi)
 
 { Pushes rax, a value of type `t`. If it is reference counted, the word is marked as
   an owned reference: one that a failing `try` releases. }
-procedure save(this: ref Em, t: Type)
+procedure save(this: Em, t: Type)
     this.a.push(Rax)
     if this.l.managed(t) then
         this.a.stack[this.a.stack.length() - 1] := true
 
 { Leaves the blocks above `depth`, innermost first: releases their variables and runs
   their `defer` statements, in reverse order. Keeps rax. }
-procedure releaseScopes(this: ref Em, depth: Integer)
+procedure releaseScopes(var this: Em, depth: Integer)
     var keep: Set[Integer] := []
     for _, slot in this.f.keep do
         keep.add(slot)
@@ -750,12 +750,12 @@ procedure releaseScopes(this: ref Em, depth: Integer)
                         this.a.storeImm(Rbp, disp: entry.slot, value: 0)
 
 { The key of a call or other expression in `Frame.keep`. }
-function exprKey(this: ref Em, id: Integer): String
+function exprKey(this: Em, id: Integer): String
     return "{this.l.at.file}:{id}"
 
 { Whether `sym`, in the routine being compiled, is a `var` parameter: its slot holds an
   address. }
-function isVarParam(this: ref Em, sym: ref Symbol): Boolean
+function isVarParam(this: Em, sym: ref Symbol): Boolean
     if sym.kind <> Kind.ParamSym or sym.id in this.f.copied then return false
     case sym.node of
         Param(p):
@@ -881,7 +881,7 @@ procedure mergeChecker(
     for k, m in tc.calls do
         calls[path][k] := m
 
-function run(this: ref Em): Built
+function run(var this: Em): Built
     let a := this.a
     let file := this.l.main.parsed.file
     if file.kind <> "program" and not this.tests then
@@ -1040,7 +1040,7 @@ function run(this: ref Em): Built
 
 { Does the statements `ss`, which stand outside a routine: a release build calls them as the
   procedure `name`, one of `bodies`. }
-procedure outside(this: ref Em, name: String, ss: List[Stmt], var bodies: List[Pair[String, List[Stmt]]])
+procedure outside(var this: Em, name: String, ss: List[Stmt], var bodies: List[Pair[String, List[Stmt]]])
     if not this.l.strict and this.ir.takesBody(this.l, ss, name) then
         bodies.add(Pair(first: name, second: ss))
         this.a.call(name)
@@ -1052,7 +1052,7 @@ procedure outside(this: ref Em, name: String, ss: List[Stmt], var bodies: List[P
 { The Windows executable (`Pe`): the imports in one run per DLL, each ended by "".
   A function is in the DLL its external block names, or the runtime's table says, or
   else in the C runtime. }
-function winLink(this: ref Em): Built
+function winLink(this: Em): Built
     let a := this.a
     var dlls: List[String] := []
     var runs: Map[String, List[String]] := [:]
@@ -1091,7 +1091,7 @@ function winLink(this: ref Em): Built
   external blocks name it) -> path. E0818 for a name no external block of the units it
   uses declares, E0830 for one that nothing the program calls is in, E0991 for one
   without an archive. }
-function staticLibraries(this: ref Em): Map[String, Path]
+function staticLibraries(this: Em): Map[String, Path]
     var out: Map[String, Path] := [:]
     for d in this.l.main.parsed.file.directives do
         if this.env.c.directiveIs(this.l.main.path, d, name: "linkStatic") and d.args.length() = 1 then
@@ -1144,7 +1144,7 @@ function staticLibraries(this: ref Em): Map[String, Path]
                             )
     return out
 
-procedure staticError(this: ref Em, span: Span, message: String, code: String := "E0818")
+procedure staticError(this: Em, span: Span, message: String, code: String := "E0818")
     this.l.diagnostics.add(Diagnostic(
         file: this.l.main.path,
         span: span,
@@ -1156,7 +1156,7 @@ procedure staticError(this: ref Em, span: Span, message: String, code: String :=
 
 { The text of a directive's argument `e` in `file`: a string literal, or a constant
   whose value is one (SPEC §5.3). }
-function fixedText(this: ref Em, e: Expr, file: String): Option[String]
+function fixedText(this: Em, e: Expr, file: String): Option[String]
     let span := case e of
         StringLit(s): return Some(s.value)
         Paren(x): return this.fixedText(x.inner, file: file)
@@ -1171,7 +1171,7 @@ function fixedText(this: ref Em, e: Expr, file: String): Option[String]
 
 { The program's `runPath` (SPEC §10.1): its directories joined by `:`, or "". Windows
   has no run path: it looks for a DLL in the executable's directory first. }
-function runPathOf(this: ref Em): String
+function runPathOf(this: Em): String
     var dirs: List[String] := []
     for d in this.l.main.parsed.file.directives do
         if this.env.c.directiveIs(this.l.main.path, d, name: "runPath") and d.args.length() = 1 then
@@ -1195,7 +1195,7 @@ function runPathOf(this: ref Em): String
     return dirs.join(separator: ":")
 
 { A static library that can't be linked: at the program's `linkStatic`. }
-procedure linkError(this: ref Em, message: String)
+procedure linkError(this: Em, message: String)
     var span := this.l.main.parsed.file.name.span
     for d in this.l.main.parsed.file.directives do
         if this.env.c.directiveIs(this.l.main.path, d, name: "linkStatic") then
@@ -1205,7 +1205,7 @@ procedure linkError(this: ref Em, message: String)
 { The routines, by where their code starts: every label not local to one (local ones
   start with a dot). Every build names them in a symbol table, for debuggers and
   profilers; it isn't loaded. }
-function symbols(this: ref Assembler): Map[String, Integer]
+function symbols(this: Assembler): Map[String, Integer]
     var out: Map[String, Integer] := [:]
     for name, offset in this.labels do
         if not name.startsWith(prefix: ".") then
@@ -1214,7 +1214,7 @@ function symbols(this: ref Assembler): Map[String, Integer]
 
 { The body of a test executable: runs test block number `atoi(argv[1])` of the main
   file, or none if there is no such argument or block. }
-procedure testBlocks(this: ref Em, file: SourceFile, var bodies: List[Pair[String, List[Stmt]]])
+procedure testBlocks(var this: Em, file: SourceFile, var bodies: List[Pair[String, List[Stmt]]])
     let a := this.a
     var tests: List[TestBlock] := []
     for item in file.items do
@@ -1238,14 +1238,14 @@ procedure testBlocks(this: ref Em, file: SourceFile, var bodies: List[Pair[Strin
         this.outside("{file.name.name}.test#{i + 1}", tests[i].body.stmts, var bodies)
         a.jmp(this.f.exit)
 
-procedure routine(this: ref Em, inst: Inst)
+procedure routine(var this: Em, inst: Inst)
     case inst.sym.node of
         Routine(r):
             this.routineOf(inst, r)
         else:
             assert false, "not a routine"
 
-procedure routineOf(this: ref Em, inst: Inst, node: Routine)
+procedure routineOf(var this: Em, inst: Inst, node: Routine)
     let a := this.a
     let sym := inst.sym
     if this.mapRoutine(inst) then return
@@ -1276,7 +1276,7 @@ procedure routineOf(this: ref Em, inst: Inst, node: Routine)
     a.ret()
     a.patch32(sizeAt, value: align(f.size, 16))
 
-procedure routineBody(this: ref Em, node: Routine, sg: Sig)
+procedure routineBody(var this: Em, node: Routine, sg: Sig)
     let a := this.a
     let f := this.f
     for e in node.pre do
@@ -1327,22 +1327,22 @@ procedure routineBody(this: ref Em, node: Routine, sg: Sig)
 
 { The body of `node`, the routine being compiled, up to its end; that of a procedure that
   can fail is its success (SPEC §6.1). }
-procedure wholeBody(this: ref Em, node: Routine)
+procedure wholeBody(var this: Em, node: Routine)
     this.block(node.body)
     let n := node.body.stmts.length()
     if not this.l.bad and this.canFail() and not (node.body.stmts[n - 1] is Return(_)) then
         this.success(node.sig.name.span)
 
 { Whether the routine being compiled is a procedure that can fail. }
-function canFail(this: ref Em): Boolean
+function canFail(this: Em): Boolean
     return if this.f.sym is Some(s) then this.env.sig(s).fails else false
 
 { rax := the `Ok(Done)` of the procedure being compiled. }
-procedure success(this: ref Em, span: Span)
+procedure success(var this: Em, span: Span)
     this.okDone(this.resultOf(), span)
 
 { rax := the `Ok(Done)` of `t`, a `Result[Done, E]`. }
-procedure okDone(this: ref Em, t: Type, span: Span)
+procedure okDone(var this: Em, t: Type, span: Span)
     let ok := this.env.variants(t)[0]
     this.a.leaData(Rax, label: this.l.staticRecord(ok.arg0(), span))
     if not this.l.bad then
@@ -1352,7 +1352,7 @@ procedure okDone(this: ref Em, t: Type, span: Span)
 
 { Gives each `toCString` call in `e` a slot, cleared on entry, that keeps its string
   alive until the end of the enclosing block (SPEC §10.2). }
-procedure keepAliveExpr(this: ref Em, e: Expr)
+procedure keepAliveExpr(this: Em, e: Expr)
     if e is Call(c) then
         if this.l.isC(c, "toCString") then
             let slot := this.alloc()
@@ -1361,7 +1361,7 @@ procedure keepAliveExpr(this: ref Em, e: Expr)
     for k in e.exprKids() do
         this.keepAliveExpr(k)
 
-procedure keepAliveBody(this: ref Em, body: ArmBody)
+procedure keepAliveBody(this: Em, body: ArmBody)
     case body of
         Block(b):
             for s in b.stmts do
@@ -1369,11 +1369,11 @@ procedure keepAliveBody(this: ref Em, body: ArmBody)
         Stmt(s):
             this.keepAliveStmt(s)
 
-procedure keepAliveBlock(this: ref Em, b: Block)
+procedure keepAliveBlock(this: Em, b: Block)
     for s in b.stmts do
         this.keepAliveStmt(s)
 
-procedure keepAliveStmt(this: ref Em, s: Stmt)
+procedure keepAliveStmt(this: Em, s: Stmt)
     case s of
         VarDecl(x):
             this.keepAliveExpr(x.value)
@@ -1426,7 +1426,7 @@ procedure keepAliveStmt(this: ref Em, s: Stmt)
 
 { ------------------------------------------------------------------- statements }
 
-procedure stmts(this: ref Em, ss: List[Stmt])
+procedure stmts(var this: Em, ss: List[Stmt])
     let depth := this.a.stack.length()
     for s in ss do
         this.stmt(s)
@@ -1438,7 +1438,7 @@ procedure stmts(this: ref Em, ss: List[Stmt])
             assert this.a.stack.length() = depth, "unbalanced pushes"
 
 { Compiles a block; its variables are released at its end. }
-procedure block(this: ref Em, body: ArmBody)
+procedure block(var this: Em, body: ArmBody)
     this.f.scopes.add([])
     case body of
         Block(b):
@@ -1449,7 +1449,7 @@ procedure block(this: ref Em, body: ArmBody)
     if this.l.bad then return
     this.f.scopes.removeLast()
 
-procedure stmtHere(this: ref Em, s: Stmt)
+procedure stmtHere(var this: Em, s: Stmt)
     let a := this.a
     case s of
         VarDecl(x):
@@ -1627,12 +1627,12 @@ procedure stmtHere(this: ref Em, s: Stmt)
             this.l.unsupported(x.span, "the 'ErrorStmt' statement")
 
 { Goes to the end of the routine, after what its blocks hold has been released. }
-procedure leaveRoutine(this: ref Em)
+procedure leaveRoutine(this: Em)
     this.a.jmp(this.f.exit)
 
 { Leaves the body of loop `lp` for `target`. As a branch of a conditional (SPEC §9.3), it
   may leave an index and a container that the value was to be put in on the stack. }
-procedure leaveLoop(this: ref Em, lp: LoopT, target: String)
+procedure leaveLoop(var this: Em, lp: LoopT, target: String)
     let a := this.a
     this.releaseStack(lp.stackAt)
     this.releaseScopes(lp.depth)
@@ -1643,7 +1643,7 @@ procedure leaveLoop(this: ref Em, lp: LoopT, target: String)
 
 { Releases the owned references on the stack above its first `depth` words, which stay
   there. Keeps rax. }
-procedure releaseStack(this: ref Em, depth: Integer)
+procedure releaseStack(this: Em, depth: Integer)
     let n := this.a.stack.length()
     for i := 0 to n - 1 - depth do
         if this.a.stack[n - 1 - i] then
@@ -1653,7 +1653,7 @@ procedure releaseStack(this: ref Em, depth: Integer)
 { `for ... do e` of type `t`: a new list on the stack, then the loops, whose `ForValue`s
   add to it. With loops that can fail, `t` is a `Result`, of the list or of the error of
   the loop that failed (`loopFailed`). }
-procedure forExpr(this: ref Em, x: ForExpr, t: Type)
+procedure forExpr(var this: Em, x: ForExpr, t: Type)
     let a := this.a
     let list := if t.isList() then t else t.argsOf()[0]
     a.leaData(Rdi, label: this.l.listDesc(list))
@@ -1678,7 +1678,7 @@ procedure forExpr(this: ref Em, x: ForExpr, t: Type)
 
 { Ends the innermost `for` expression with the error in rax (owned), of type `v`, the
   `Err` that getting an item gave: releases what its loops hold, and its list. }
-procedure loopFailed(this: ref Em, v: Type, span: Span)
+procedure loopFailed(var this: Em, v: Type, span: Span)
     let a := this.a
     let ft := this.f.fors[this.f.fors.length() - 1]
     this.wrap(v, want: ft.result, span: span)
@@ -1692,7 +1692,7 @@ procedure loopFailed(this: ref Em, v: Type, span: Span)
     a.jmp(ft.fail)
 
 { Adds a value to the list of the innermost `for` expression. }
-procedure forValue(this: ref Em, x: ForValue)
+procedure forValue(var this: Em, x: ForValue)
     let a := this.a
     let ft := this.f.fors[this.f.fors.length() - 1]
     this.coerce(x.value, ft.elem)
@@ -1703,7 +1703,7 @@ procedure forValue(this: ref Em, x: ForValue)
 
 { The body of a loop, whose `break` and `continue` leave the scopes above `depth`, or those
   it opens itself. }
-procedure loop(this: ref Em, body: Block, brk, cont: String, depth: Option[Integer] := None)
+procedure loop(var this: Em, body: Block, brk, cont: String, depth: Option[Integer] := None)
     this.f.loops.add(LoopT(
         brk: brk,
         cont: cont,
@@ -1716,7 +1716,7 @@ procedure loop(this: ref Em, body: Block, brk, cont: String, depth: Option[Integ
 
 { The `until` condition sees the body's variables, so the body's block is released
   after it. (`continue` isn't allowed in `repeat`, SPEC §7.4.) }
-procedure repeatStmt(this: ref Em, s: Repeat)
+procedure repeatStmt(var this: Em, s: Repeat)
     let a := this.a
     let top := a.newLabel("repeat")
     let fin := a.newLabel("rend")
@@ -1738,7 +1738,7 @@ procedure repeatStmt(this: ref Em, s: Repeat)
     a.jcc("e", label: top)
     a.label(fin)
 
-procedure forRange(this: ref Em, s: ForRange)
+procedure forRange(var this: Em, s: ForRange)
     let a := this.a
     var t := noneT()
     if this.l.refSym(s.variable.span) is Some(sym) then
@@ -1790,7 +1790,7 @@ procedure forRange(this: ref Em, s: ForRange)
   (a copy, SPEC §4.14), kept in a slot of its own block. As that holds the list, nothing
   can change or release its elements before the loop ends: the variable, which can't be
   assigned to, borrows each, and the loop goes by the elements' addresses. }
-procedure forIn(this: ref Em, s: ForIn)
+procedure forIn(var this: Em, s: ForIn)
     let a := this.a
     let t := this.l.typeOfExpr(s.iterable)
     if s.vars.length() <> 1 then
@@ -1821,7 +1821,7 @@ procedure forIn(this: ref Em, s: ForIn)
 { The loop of `s` over the list in slot `items`, which a scope of the loop holds, from
   the position in slot `pos` on, or from the start if that is 0. Several variables are
   the fields of the elements, records of type `t`. }
-procedure listLoop(this: ref Em, s: ForIn, items, pos: Integer, t: Type)
+procedure listLoop(var this: Em, s: ForIn, items, pos: Integer, t: Type)
     let a := this.a
     let size := this.l.elemSize(t)
     let at := this.alloc()
@@ -1867,7 +1867,7 @@ procedure listLoop(this: ref Em, s: ForIn, items, pos: Integer, t: Type)
   `Option` a character. The loop keeps the string as it was when the loop started in a
   slot of its own block, so the body changing `s` changes nothing for the loop. An ASCII
   character is read here; a longer one by `rt_next_char`. }
-procedure forString(this: ref Em, s: ForIn)
+procedure forString(var this: Em, s: ForIn)
     let a := this.a
     let depth := this.f.scopes.length()
     this.f.scopes.add([])
@@ -1909,7 +1909,7 @@ procedure forString(this: ref Em, s: ForIn)
     this.f.scopes.removeLast()
 
 { `for c in Color`: every member, in order. }
-procedure forEnum(this: ref Em, s: ForIn, t: Type)
+procedure forEnum(var this: Em, s: ForIn, t: Type)
     let a := this.a
     if this.l.kind(t) <> "enum" then
         this.l.unsupported(s.iterable.exprSpan(), "a loop over {t.show()}")
@@ -1938,7 +1938,7 @@ procedure forEnum(this: ref Em, s: ForIn, t: Type)
   expression. `iter` and `next` are found where the iterable's type became concrete, as
   bound members are. Two or more loop variables bind the fields of the items, which
   `e.entries()` gives if there is one. }
-procedure forIterator(this: ref Em, s: ForIn, t: Type)
+procedure forIterator(var this: Em, s: ForIn, t: Type)
     let a := this.a
     let apart := s.vars.length() > 1
     let planned := this.l.loopPlan(s, t)
@@ -2057,7 +2057,7 @@ procedure forIterator(this: ref Em, s: ForIn, t: Type)
 
 { rax := the iterator, owned, of a loop over its iterable, of type `t`: that itself, or
   what `made` gives for it. }
-procedure iteratorOf(this: ref Em, s: ForIn, t: Type, made: Option[Callee])
+procedure iteratorOf(var this: Em, s: ForIn, t: Type, made: Option[Callee])
     this.expr(s.iterable)
     if this.l.bad then return
     if made is Some(m) then
@@ -2068,7 +2068,7 @@ procedure iteratorOf(this: ref Em, s: ForIn, t: Type, made: Option[Callee])
 
 { Sets the place that a panic in a standard unit shows as its caller (SPEC §12) to `span`,
   before a call into one. Gives the slot that keeps the place before, for `leaveStd`. }
-function enterStd(this: ref Em, span: Span): Integer
+function enterStd(this: Em, span: Span): Integer
     let a := this.a
     let outer := this.alloc()
     a.loadGlobal(R11, name: "caller")
@@ -2078,14 +2078,14 @@ function enterStd(this: ref Em, span: Span): Integer
     return outer
 
 { Puts back the caller that `enterStd` kept in slot `outer`. Keeps rax. }
-procedure leaveStd(this: ref Em, outer: Integer)
+procedure leaveStd(this: Em, outer: Integer)
     this.a.load(R11, Rbp, disp: outer)
     this.a.storeGlobal("caller", src: R11)
 
 { ------------------------------------------- calls without blocks for their arguments }
 
 { The end of a lambda's body, its value in rax, where a `try` in it goes too. }
-procedure endLambda(this: ref Em)
+procedure endLambda(var this: Em)
     this.releaseScopes(1)
     this.f.scopes.removeLast()
     this.a.label(this.f.exit)
@@ -2094,7 +2094,7 @@ procedure endLambda(this: ref Em)
 { A `case` statement (`stmtArms`), or a `case` expression (`exprArms`) of type `result`,
   each arm's value then ending up in rax. The subject is kept in a slot of its own block. }
 procedure caseOf(
-    this: ref Em,
+    var this: Em,
     subject: Expr,
     stmtArms: List[CaseArm],
     exprArms: List[CaseExprArm],
@@ -2165,7 +2165,7 @@ procedure caseOf(
 { rax := the value that variant label `vl` names, for the subject in `slot` (of union
   type `t`) that holds that variant; not retained. A wrapper's (SPEC §4.4) is its
   field's value, any other variant's its record. }
-procedure boundValue(this: ref Em, t: Type, slot: Integer, vl: VariantLabel)
+procedure boundValue(this: Em, t: Type, slot: Integer, vl: VariantLabel)
     let i := this.l.variantIndex(t, vl)
     if i < 0 then
         this.l.unsupported(vl.span, "this label")
@@ -2178,7 +2178,7 @@ procedure boundValue(this: ref Em, t: Type, slot: Integer, vl: VariantLabel)
             this.a.load(Rax, Rax, disp: Fields)
 
 { Jumps to `target` if the subject in `slot` (of type `t`) matches. }
-procedure caseLabel(this: ref Em, t: Type, slot: Integer, lb: Label, target: String)
+procedure caseLabel(var this: Em, t: Type, slot: Integer, lb: Label, target: String)
     let a := this.a
     if this.l.kind(t) = "union" then
         var span := lb.labelSpan()
@@ -2250,7 +2250,7 @@ procedure caseLabel(this: ref Em, t: Type, slot: Integer, lb: Label, target: Str
 
 { Compares the subject in `slot` with the label value `e`, setting the flags: those of what
   the runtime's `strings` gives compared with 0, for strings. }
-procedure labelCompare(this: ref Em, t: Type, slot: Integer, e: Expr, strings: String := "rt_str_cmp")
+procedure labelCompare(var this: Em, t: Type, slot: Integer, e: Expr, strings: String := "rt_str_cmp")
     let a := this.a
     this.expr(e)
     if this.l.bad then return
@@ -2271,7 +2271,7 @@ procedure labelCompare(this: ref Em, t: Type, slot: Integer, e: Expr, strings: S
   the write doesn't show through other copies. `m[k]` with `k` not in map `m` panics
   (P0008), or with `insert` adds an entry with an empty value, for the caller to store
   into. }
-procedure address(this: ref Em, e: Expr, insert: Boolean := false)
+procedure address(var this: Em, e: Expr, insert: Boolean := false)
     let a := this.a
     if e is Paren(p) then
         this.address(p.inner, insert: insert)
@@ -2328,7 +2328,7 @@ procedure address(this: ref Em, e: Expr, insert: Boolean := false)
 
 { rax := the address of the value of `e`, `m[k]`, in a map made unique. Its entry is
   found (or added) by System's `entryOf`. }
-procedure mapEntry(this: ref Em, e: Index, insert: Boolean)
+procedure mapEntry(var this: Em, e: Index, insert: Boolean)
     let a := this.a
     let t := this.l.typeOfExpr(e.target)
     this.coerce(e.items[0].itemExpr(), t.arg0())
@@ -2364,7 +2364,7 @@ procedure mapEntry(this: ref Em, e: Index, insert: Boolean)
 
 { `m[k] := v` with `v`, of type `t`, owned, in rax: System's `put`, which adds the value
   with its key. }
-procedure mapPut(this: ref Em, e: Index, t: Type)
+procedure mapPut(var this: Em, e: Index, t: Type)
     let a := this.a
     let mapT := this.l.typeOfExpr(e.target)
     this.save(t)
@@ -2383,7 +2383,7 @@ procedure mapPut(this: ref Em, e: Index, t: Type)
 { `m[k] := value` for such an `entry` (`updated`), a value of type `t`. System's `keyEntry`
   finds the entry, or adds the key, for which `addValue` adds the value then; `entryOf`
   finds one that must be there. }
-procedure updateEntry(this: ref Em, entry: UpdatedEntry, value: Expr, t: Type)
+procedure updateEntry(var this: Em, entry: UpdatedEntry, value: Expr, t: Type)
     let a := this.a
     let ix := entry.place
     let mapT := this.l.typeOfExpr(ix.target)
@@ -2440,7 +2440,7 @@ procedure updateEntry(this: ref Em, entry: UpdatedEntry, value: Expr, t: Type)
 
 { rax := the value of type `t` that the statement being compiled finds in `entry`, or its
   default. }
-procedure entryValue(this: ref Em, entry: UpdatedEntry, t: Type)
+procedure entryValue(var this: Em, entry: UpdatedEntry, t: Type)
     let a := this.a
     let mapT := this.l.typeOfExpr(entry.place.target)
     let fin := a.newLabel("entry")
@@ -2471,7 +2471,7 @@ procedure entryValue(this: ref Em, entry: UpdatedEntry, t: Type)
   call (`holdPlace`), that keeps the box alive, so its reference is dropped at once;
   otherwise (`make().value := 3`) it is held in a hidden variable of the block until the
   block is left. }
-procedure boxValue(this: ref Em, e: Expr)
+procedure boxValue(var this: Em, e: Expr)
     var rooted := false
     if e.exprId() in this.f.held then
         rooted := true
@@ -2494,7 +2494,7 @@ procedure boxValue(this: ref Em, e: Expr)
 { rax := the address of the C bytes of place `e`: `deref(p)`, a field of a C record, or
   a C record held in a variable or a box. That is made unique first, unless the place is only
   read: it may be of another that has it too, as a parameter's is, and stays as it is. }
-procedure cplace(this: ref Em, e0: Expr, reads: Boolean := false)
+procedure cplace(var this: Em, e0: Expr, reads: Boolean := false)
     let a := this.a
     let e := e0.unparen()
     case e of
@@ -2553,7 +2553,7 @@ procedure cplace(this: ref Em, e0: Expr, reads: Boolean := false)
 
 { rax := the block of the C record `e`, or of the one in the box that `e` refers to, borrowed:
   what isn't a path is held in a hidden variable until the block is left. }
-procedure recordRead(this: ref Em, e: Expr)
+procedure recordRead(var this: Em, e: Expr)
     let boxed := this.l.typeOfExpr(e).isRef()
     if this.isPath(e, throughRefs: true) then
         this.pathLoad(e)
@@ -2568,7 +2568,7 @@ procedure recordRead(this: ref Em, e: Expr)
 
 { Stores the owned value rcx of type `t` at address rax of `place`, and then releases what it
   replaced: a destroy hook that runs then finds the new value there. }
-procedure storeAt(this: ref Em, place: Expr, t: Type)
+procedure storeAt(this: Em, place: Expr, t: Type)
     if this.l.isCPlace(place) then
         this.storeC(t, place.exprSpan())
         return
@@ -2582,7 +2582,7 @@ procedure storeAt(this: ref Em, place: Expr, t: Type)
         this.release(Rdi)
 
 { rax := the value of type `t` at address rax of `place` (owned). }
-procedure loadAt(this: ref Em, place: Expr, t: Type)
+procedure loadAt(var this: Em, place: Expr, t: Type)
     if this.l.isCPlace(place) then
         this.loadC(t, place.exprSpan())
         return
@@ -2598,7 +2598,7 @@ procedure loadAt(this: ref Em, place: Expr, t: Type)
   struct's layout. Its padding and tail are zeroed, so `=` compares it word by word. }
 
 { rax := a new zeroed block for C record `t`. }
-procedure newCBlock(this: ref Em, t: Type, span: Span)
+procedure newCBlock(var this: Em, t: Type, span: Span)
     let a := this.a
     let words := (this.l.cStruct(t, span).size + 7) div 8
     if this.l.bad then return
@@ -2611,7 +2611,7 @@ procedure newCBlock(this: ref Em, t: Type, span: Span)
     a.pop(Rax)
 
 { rax := the value of type `t` in C memory at address rax (owned). }
-procedure loadC(this: ref Em, t: Type, span: Span)
+procedure loadC(var this: Em, t: Type, span: Span)
     let a := this.a
     if t.isInt() then
         a.loadW(Rax, Rax, disp: 0, bits: t.intBits(), signed: t.intSigned())
@@ -2638,7 +2638,7 @@ procedure loadC(this: ref Em, t: Type, span: Span)
         this.l.unsupported(span, "reading {t.show()} from C memory")
 
 { rax := a new `Array` `t` (owned) with the elements of the C array at address rax. }
-procedure cArrayLoad(this: ref Em, t: Type, span: Span)
+procedure cArrayLoad(var this: Em, t: Type, span: Span)
     let a := this.a
     let et := t.arg0()
     let size := this.l.cLayout(et, span).size
@@ -2677,7 +2677,7 @@ procedure cArrayLoad(this: ref Em, t: Type, span: Span)
     a.addImm(Rsp, value: 8)
 
 { Stores the owned `Array` rcx of type `t` into the C array at address rax. }
-procedure cArrayStore(this: ref Em, t: Type, span: Span)
+procedure cArrayStore(this: Em, t: Type, span: Span)
     let a := this.a
     let et := t.arg0()
     let size := this.l.cLayout(et, span).size
@@ -2717,7 +2717,7 @@ procedure cArrayStore(this: ref Em, t: Type, span: Span)
     this.release(Rdi)
 
 { Stores the owned value rcx of type `t` in C memory at address rax. }
-procedure storeC(this: ref Em, t: Type, span: Span)
+procedure storeC(this: Em, t: Type, span: Span)
     let a := this.a
     if t.isInt() then
         a.storeW(Rax, disp: 0, src: Rcx, bits: t.intBits())
@@ -2742,7 +2742,7 @@ procedure storeC(this: ref Em, t: Type, span: Span)
 { ------------------------------------------------------------------ expressions }
 
 { Computes `e` into rax (an owned reference, for a string). }
-procedure exprHere(this: ref Em, e: Expr)
+procedure exprHere(var this: Em, e: Expr)
     let t := this.l.typeOfExpr(e)
     if t <> noneT() and t <> voidT() then
         this.l.valueType(t, e.exprSpan())
@@ -2854,7 +2854,7 @@ procedure exprHere(this: ref Em, e: Expr)
         else:
             this.l.unsupported(e.exprSpan(), "this expression")
 
-procedure eFieldAccess(this: ref Em, x: FieldAccess, e: Expr)
+procedure eFieldAccess(var this: Em, x: FieldAccess, e: Expr)
     let a := this.a
     var t := this.l.typeOfExpr(x.target)
     var isTV := t = noneT()
@@ -2910,7 +2910,7 @@ procedure eFieldAccess(this: ref Em, x: FieldAccess, e: Expr)
 
 { rax := `m.code`, a field of the enum member `m` (SPEC §4.3): known where the member
   is (`Status.Error.code`), else read from the field's table by the member's place. }
-procedure enumField(this: ref Em, x: FieldAccess, e: Expr, t: Type)
+procedure enumField(var this: Em, x: FieldAccess, e: Expr, t: Type)
     let a := this.a
     let ft := this.l.typeOfExpr(e)
     let known := this.env.fixedOf(e, this.l.at.file)
@@ -2933,7 +2933,7 @@ procedure enumField(this: ref Em, x: FieldAccess, e: Expr, t: Type)
     this.loadElem(Rax, Rax, t: ft)
 
 { rax := the value `v` of type `t`, known when the program is compiled. }
-procedure fixedValue(this: ref Em, v: Fixed, t: Type)
+procedure fixedValue(this: Em, v: Fixed, t: Type)
     let a := this.a
     if v.kind = "string" then
         a.leaData(Rax, label: this.l.literal(v.s))
@@ -2944,7 +2944,7 @@ procedure fixedValue(this: ref Em, v: Fixed, t: Type)
     else
         a.movImm64(Rax, value: bits)
 
-procedure eListLit(this: ref Em, x: ListLit, e: Expr)
+procedure eListLit(var this: Em, x: ListLit, e: Expr)
     let a := this.a
     let t := this.l.typeOfExpr(e)
     if this.env.isAnySet(t) then
@@ -2968,7 +2968,7 @@ procedure eListLit(this: ref Em, x: ListLit, e: Expr)
         this.storeElem(Rax, disp: Elems + this.l.elemSize(t.arg0()) * i, src: Rcx, t: t.arg0())
 
 { `[k: v, ...]`: an empty map, then `put` for each entry, in order. }
-procedure eMapLit(this: ref Em, x: MapLit, e: Expr)
+procedure eMapLit(var this: Em, x: MapLit, e: Expr)
     let a := this.a
     let t := this.l.typeOfExpr(e)
     let targs := t.argsOf()
@@ -2991,7 +2991,7 @@ procedure eMapLit(this: ref Em, x: MapLit, e: Expr)
 
 { A set `t` of `items`: an empty set, then `include` for each element and, in a
   BitSet, `includeBitRange` for each `low..high`. }
-procedure setItems(this: ref Em, span: Span, items: List[Expr], t: Type)
+procedure setItems(var this: Em, span: Span, items: List[Expr], t: Type)
     let a := this.a
     let targs := t.argsOf()
     let bits := this.env.isBitSet(t)
@@ -3024,7 +3024,7 @@ procedure setItems(this: ref Em, span: Span, items: List[Expr], t: Type)
         this.callOwned(include, this.owned([Rsi], [targs[0]]))
     a.pop(Rax)
 
-procedure eIndex(this: ref Em, x: Index, e: Expr)
+procedure eIndex(var this: Em, x: Index, e: Expr)
     let a := this.a
     case x.target of
         Name(_):
@@ -3073,7 +3073,7 @@ procedure eIndex(this: ref Em, x: Index, e: Expr)
     this.drop(1)
 
 { `m[k]`: the value, found by System's `find`; panics (P0008) if `k` is missing. }
-procedure mapValue(this: ref Em, x: Index, t: Type)
+procedure mapValue(var this: Em, x: Index, t: Type)
     let a := this.a
     let targs := t.argsOf()
     this.expr(x.target)
@@ -3100,7 +3100,7 @@ procedure mapValue(this: ref Em, x: Index, t: Type)
 
 { rax := the address of element `index` of the list `blk`. Panics (P0001) if there is
   no such element, in release builds too (SPEC §1). }
-procedure element(this: ref Em, blk, index: Integer, t: Type, span: Span)
+procedure element(this: Em, blk, index: Integer, t: Type, span: Span)
     let a := this.a
     a.cmpMem(index, blk, disp: Count)
     a.jcc("ae", label: this.l.panic("P0001", "index out of bounds", span: span))  { also < 0 }
@@ -3109,7 +3109,7 @@ procedure element(this: ref Em, blk, index: Integer, t: Type, span: Span)
     a.lea(Rax, index, disp: Elems)
 
 { r := r times `size`, 1, 2, 4 or 8. }
-procedure scale(this: ref Assembler, r, size: Integer)
+procedure scale(var this: Assembler, r, size: Integer)
     if size = 8 then
         this.shlImm(r, n: 3)
     else if size = 4 then
@@ -3118,12 +3118,12 @@ procedure scale(this: ref Assembler, r, size: Integer)
         this.shlImm(r, n: 1)
 
 { dst := the element of type `t` at `from` + `disp`, widened to a word as its type is. }
-procedure loadElem(this: ref Em, dst, from: Integer, disp: Integer := 0, t: Type)
+procedure loadElem(this: Em, dst, from: Integer, disp: Integer := 0, t: Type)
     this.a.loadW(dst, from, disp: disp, bits: 8 * this.l.elemSize(t), signed: t.intSigned())
 
 { Stores the element `src` of type `t` at `base` + `disp`: its low bytes, as many as it
   takes. }
-procedure storeElem(this: ref Em, base: Integer, disp: Integer := 0, src: Integer, t: Type)
+procedure storeElem(this: Em, base: Integer, disp: Integer := 0, src: Integer, t: Type)
     this.a.storeW(base, disp: disp, src: src, bits: 8 * this.l.elemSize(t))
 
 { rax := the value of the constant `sym`, of type `t`, owned (SPEC §5.1). A plain value
@@ -3133,7 +3133,7 @@ procedure storeElem(this: ref Em, base: Integer, disp: Integer := 0, src: Intege
   once, not at every use. A counted one also gets its place in the order of building,
   `const#/ID`, from `constCount`: at the end of the program `rtConsts` releases them,
   last built first. }
-procedure constValue(this: ref Em, sym: ref Symbol, cd: ConstDecl, t: Type)
+procedure constValue(var this: Em, sym: ref Symbol, cd: ConstDecl, t: Type)
     let a := this.a
     let outer := this.l.at.file
     let counted := this.l.managed(t)
@@ -3170,7 +3170,7 @@ procedure constValue(this: ref Em, sym: ref Symbol, cd: ConstDecl, t: Type)
             this.l.consts.add(sym.id)
         this.retain()
 
-procedure loadSym(this: ref Em, sym: ref Symbol, e: Expr)
+procedure loadSym(var this: Em, sym: ref Symbol, e: Expr)
     let a := this.a
     let span := e.exprSpan()
     if sym.kind = Kind.ConstSym then
@@ -3214,13 +3214,13 @@ procedure loadSym(this: ref Em, sym: ref Symbol, e: Expr)
 
 { rax := the routine at label `target` as a value of function type `t`: its immortal
   block (see `closureOf`); noted for callbacks. }
-procedure routineValue(this: ref Em, target: String, t: Type)
+procedure routineValue(this: Em, target: String, t: Type)
     if this.l.bad then return
     this.a.leaData(Rax, label: this.l.routineBlock(target, t))
 
 { rax := lambda `x` as a value of function type `t`: a new block holding its code and
   copies of the variables it captures, or without any, an immortal one (SPEC §4.11). }
-procedure lambdaValue(this: ref Em, x: Lambda, t: Type)
+procedure lambdaValue(var this: Em, x: Lambda, t: Type)
     let a := this.a
     var caps: List[ref Symbol] := []
     this.captures(x.body, var caps)
@@ -3257,7 +3257,7 @@ procedure lambdaValue(this: ref Em, x: Lambda, t: Type)
         a.store(Rax, disp: Fields + 8 * (i + 1), src: Rcx)
 
 { Adds the variables of the routine being compiled that `e` reads to `out`. }
-procedure captures(this: ref Em, e: Expr, var out: List[ref Symbol])
+procedure captures(this: Em, e: Expr, var out: List[ref Symbol])
     case e of
         Name(x):
             if this.l.refSym(x.span) is Some(s) then
@@ -3277,7 +3277,7 @@ procedure captures(this: ref Em, e: Expr, var out: List[ref Symbol])
 
 { Compiles a lambda's body as a routine. It takes the block in r10 and copies the
   captured variables into its own slots. }
-procedure lambdaRoutine(this: ref Em, lm: Lam)
+procedure lambdaRoutine(var this: Em, lm: Lam)
     let a := this.a
     let f := newFrame(lm.file, None, exit: a.newLabel("ret"))
     f.at.s := lm.s
@@ -3337,7 +3337,7 @@ procedure lambdaRoutine(this: ref Em, lm: Lam)
     a.patch32(sizeAt, value: align(f.size, 16))
 
 { rax := the address of the instance of generic routine `sym` that `x`, `f[T]`, names. }
-procedure instanceValue(this: ref Em, sym: ref Symbol, x: Index, e: Expr)
+procedure instanceValue(this: Em, sym: ref Symbol, x: Index, e: Expr)
     var s: Subst := [:]
     if this.l.calls.get(this.l.at.file) is Some(m) then
         if m.get(x.id) is Some(c) then
@@ -3345,7 +3345,7 @@ procedure instanceValue(this: ref Em, sym: ref Symbol, x: Index, e: Expr)
     let callee := this.l.instance(sym, this.env.sig(sym).tparams, s)
     this.routineValue(this.l.labelOf(x.span, sym, callee.targs, sites: callee.sites), this.l.typeOfExpr(e))
 
-procedure eUnary(this: ref Em, x: Unary, e: Expr)
+procedure eUnary(var this: Em, x: Unary, e: Expr)
     let a := this.a
     if x.op = "not" then
         this.expr(x.operand)
@@ -3388,7 +3388,7 @@ procedure eUnary(this: ref Em, x: Unary, e: Expr)
   once, put into the routine's result type, after releasing the owned references on the
   stack (pushed by the enclosing expressions) and leaving the open blocks, which runs
   their defers. }
-procedure tryOf(this: ref Em, x: Unary)
+procedure tryOf(var this: Em, x: Unary)
     if x.operand.isConditional() then  { each branch is tried (`branchValue`) }
         for v in x.operand.branchValues() do
             if not v.leaves() then
@@ -3398,7 +3398,7 @@ procedure tryOf(this: ref Em, x: Unary)
     this.tried(x.operand, x.span)
 
 { rax := the value in the `Ok` or `Some` that `e` gives; see `tryOf`. }
-procedure tried(this: ref Em, e: Expr, span: Span)
+procedure tried(var this: Em, e: Expr, span: Span)
     let t := this.l.typeOfExpr(e)
     let ok := this.a.newLabel("ok")
     this.expr(e)
@@ -3411,7 +3411,7 @@ procedure tried(this: ref Em, e: Expr, span: Span)
 
 { rax := the value of `e`, a branch of a conditional of type `want`, unless it leaves,
   as an `Err(e)` or `None` after `try` does. }
-procedure branchValue(this: ref Em, e: Expr, want: Type)
+procedure branchValue(var this: Em, e: Expr, want: Type)
     if e is Leave(x) then
         this.stmtHere(x.stmt)
         return
@@ -3446,7 +3446,7 @@ procedure branchValue(this: ref Em, e: Expr, want: Type)
 
 { Jumps to `ok` if the `Option` or `Result` in rax, of type `t`, holds a value; else goes
   on with its `None` or `Err` in rax, owned. }
-procedure unlessOk(this: ref Em, t: Type, ok: String, span: Span)
+procedure unlessOk(this: Em, t: Type, ok: String, span: Span)
     let a := this.a
     let vs := this.env.variants(t)
     if this.l.nullable(t) then
@@ -3461,7 +3461,7 @@ procedure unlessOk(this: ref Em, t: Type, ok: String, span: Span)
 
 { rax := the `None` or `Err` that the `Option` or `Result` in rax, of type `t` and owned,
   holds; owned. }
-procedure failureValue(this: ref Em, t: Type, span: Span)
+procedure failureValue(this: Em, t: Type, span: Span)
     let vs := this.env.variants(t)
     if this.l.nullable(t) then
         this.unwrap(t, vs[1], span: span)  { the None }
@@ -3473,7 +3473,7 @@ procedure failureValue(this: ref Em, t: Type, span: Span)
 
 { At `ok`, where `unlessOk` jumped: rax := the value, of type `item`, that the `Option` or
   `Result` in rax, of type `t`, holds; owned. }
-procedure okValue(this: ref Em, t: Type, ok: String, item: Type, span: Span)
+procedure okValue(this: Em, t: Type, ok: String, item: Type, span: Span)
     let v := this.env.variants(t)[0]
     this.a.label(ok)
     this.a.push(Rax)
@@ -3487,7 +3487,7 @@ procedure okValue(this: ref Em, t: Type, ok: String, item: Type, span: Span)
   result type, after releasing the owned references on the stack and leaving the open
   blocks. An `Err` of another type than the result's holds a variant of its error, which
   is converted (SPEC §9.2). }
-procedure returnFailure(this: ref Em, v: Type, span: Span)
+procedure returnFailure(var this: Em, v: Type, span: Span)
     let a := this.a
     this.releaseStack(0)
     let result := this.resultOf()
@@ -3508,11 +3508,11 @@ procedure returnFailure(this: ref Em, v: Type, span: Span)
     if this.l.bad then return
     this.leaveRoutine()
 
-procedure overflow(this: ref Em, span: Span)
+procedure overflow(this: Em, span: Span)
     if this.l.strict then
         this.a.jcc("o", label: this.l.panic("P0002", "integer overflow", span: span))
 
-procedure eBinary(this: ref Em, x: Binary, e: Expr)
+procedure eBinary(var this: Em, x: Binary, e: Expr)
     let a := this.a
     let op := x.op
     if op = "shl" or op = "shr" or ((op = "and" or op = "or" or op = "xor") and this.l.typeOfExpr(e) <> booleanT()) then
@@ -3664,7 +3664,7 @@ procedure eBinary(this: ref Em, x: Binary, e: Expr)
 
 { rax := whether comparison `x` holds, from what `c`, the call of a bound's `compare` or
   `equals` it stands for, gave (SPEC §8.2). }
-procedure comparedBy(this: ref Em, x: Binary, c: Call)
+procedure comparedBy(this: Em, x: Binary, c: Call)
     let a := this.a
     if this.l.callOf(c).value().sig.name = "equals" then
         if x.op = "<>" then
@@ -3675,7 +3675,7 @@ procedure comparedBy(this: ref Em, x: Binary, c: Call)
     a.movzx8(Rax, Rax)
 
 { rax := rax op rcx for the operands of `x`, of type `t`, not reference counted. }
-procedure scalarBinary(this: ref Em, x: Binary, e: Expr, t: Type)
+procedure scalarBinary(this: Em, x: Binary, e: Expr, t: Type)
     let a := this.a
     let op := x.op
     if t.isRealT() then
@@ -3696,7 +3696,7 @@ procedure scalarBinary(this: ref Em, x: Binary, e: Expr, t: Type)
   run, which can't have changed it: a small integer, a Boolean or character literal, or
   a local or parameter that isn't reference counted. A binary operator then doesn't save
   its left operand on the stack. }
-function direct(this: ref Em, e: Expr, t: Type): Boolean
+function direct(this: Em, e: Expr, t: Type): Boolean
     if this.l.typeOfExpr(e) <> t or this.l.managed(t) then return false
     case e.unparen() of
         IntLit(x):
@@ -3712,7 +3712,7 @@ function direct(this: ref Em, e: Expr, t: Type): Boolean
             return false
 
 { `r` := the value of `e`, of type `t` (`direct`, or a path). }
-procedure loadDirect(this: ref Em, e: Expr, t: Type, r: Integer)
+procedure loadDirect(this: Em, e: Expr, t: Type, r: Integer)
     let a := this.a
     case e.unparen() of
         IntLit(x):
@@ -3734,7 +3734,7 @@ procedure loadDirect(this: ref Em, e: Expr, t: Type, r: Integer)
 
 { rcx := the value of `e`, of type `t`, while rax keeps what is in it, if it can be loaded
   straight (`direct`). Emits nothing and gives false if not. }
-function besideRax(this: ref Em, e: Expr, t: Type): Boolean
+function besideRax(this: Em, e: Expr, t: Type): Boolean
     let can := this.direct(e, t)
     if can then
         this.loadDirect(e, t, r: Rcx)
@@ -3744,7 +3744,7 @@ function besideRax(this: ref Em, e: Expr, t: Type): Boolean
   except `<>`, and dividing by zero gives an infinity or a NaN.
   Applies `op` to the reals in rax and rcx, singles if `single`: they are computed as
   doubles, which hold the exact result of an operation on singles to round. }
-procedure realBinary(this: ref Em, op: String, span: Span, single: Boolean)
+procedure realBinary(this: Em, op: String, span: Span, single: Boolean)
     let a := this.a
     if single then
         a.singleToXmm(Xmm0, r: Rax)
@@ -3782,7 +3782,7 @@ procedure realBinary(this: ref Em, op: String, span: Span, single: Boolean)
 
 { Truncates the real in xmm0 to an integer in rax; checked builds panic if it doesn't
   fit (or is a NaN). }
-procedure truncate(this: ref Em, span: Span)
+procedure truncate(this: Em, span: Span)
     let a := this.a
     a.cvttsd2si(Rax, x: Xmm0)
     if not this.l.strict then return
@@ -3799,7 +3799,7 @@ procedure truncate(this: ref Em, span: Span)
     a.label(ok)
 
 { rax := rax op rcx for integers of type `t`, checked for overflow. }
-procedure arith(this: ref Em, op: String, t: Type, span: Span)
+procedure arith(this: Em, op: String, t: Type, span: Span)
     let a := this.a
     if op = "div" or op = "mod" then
         this.integerDivision(op, t, span)
@@ -3822,7 +3822,7 @@ procedure arith(this: ref Em, op: String, t: Type, span: Span)
     this.fit(t, span)
 
 { `p + n`, `p - n`: moves a `Ptr[T]` by `n` values of type T (SPEC §10.4). }
-procedure pointerArith(this: ref Em, x: Binary)
+procedure pointerArith(var this: Em, x: Binary)
     let a := this.a
     let size := this.l.cLayout(this.l.typeOfExpr(x.left).arg0(), x.span).size
     if this.l.bad then return
@@ -3855,7 +3855,7 @@ procedure pointerArith(this: ref Em, x: Binary)
 { rax := rax div/mod 2^k, as `divide` would but with shifts: no division, and no check,
   since neither can fail. A negative dividend is first moved up by 2^k - 1, so the
   shift truncates toward zero. }
-procedure divideByShift(this: ref Em, op: String, t: Type, k: Integer)
+procedure divideByShift(this: Em, op: String, t: Type, k: Integer)
     let a := this.a
     var signed := true
     if t.isInt() then
@@ -3879,7 +3879,7 @@ procedure divideByShift(this: ref Em, op: String, t: Type, k: Integer)
   most 32 bits, with a multiply instead of a division: n + the high half of n * (m -
   2^64), shifted right by the shift, then 1 more when n is negative (see
   `multiplierOf`). Neither can fail; a remainder is n - q * d. }
-procedure divideByConstant(this: ref Em, op: String, d: Integer)
+procedure divideByConstant(this: Em, op: String, d: Integer)
     let a := this.a
     let magic := multiplierOf(d)
     a.mov(Rcx, Rax)
@@ -3899,7 +3899,7 @@ procedure divideByConstant(this: ref Em, op: String, d: Integer)
 
 { rax div/mod rcx, truncating toward zero (the remainder takes the sign of the
   dividend). Division by zero panics in release builds too. }
-procedure integerDivision(this: ref Em, op: String, t: Type, span: Span)
+procedure integerDivision(this: Em, op: String, t: Type, span: Span)
     let a := this.a
     let normal := a.newLabel("div")
     let done := a.newLabel("div")
@@ -3934,7 +3934,7 @@ procedure integerDivision(this: ref Em, op: String, t: Type, span: Span)
 { rax := rax / rcx, rdx := the remainder. When both fit in 32 bits without a sign (the
   usual case) a 32-bit `div` does it, which takes a fraction of the time of a 64-bit
   `idiv` or `div`, as clang does it. }
-procedure divide64(this: ref Em, signed: Boolean)
+procedure divide64(this: Em, signed: Boolean)
     let a := this.a
     let wide := a.newLabel("wide")
     let done := a.newLabel("divided")
@@ -3956,7 +3956,7 @@ procedure divide64(this: ref Em, signed: Boolean)
 { ---------------------------------------------------------------------- strings }
 
 { Builds a new string from text and Printable expressions, into rax. }
-procedure stringOf(this: ref Em, parts: List[InterpPart])
+procedure stringOf(var this: Em, parts: List[InterpPart])
     let a := this.a
     for p in parts do
         this.pushPart(p)
@@ -3967,7 +3967,7 @@ procedure stringOf(this: ref Em, parts: List[InterpPart])
     a.addImm(Rsp, value: 8 * parts.length())
 
 { Pushes part `p` of an interpolated string as a string. }
-procedure pushPart(this: ref Em, p: InterpPart)
+procedure pushPart(var this: Em, p: InterpPart)
     case p of
         TextPart(tp):
             this.a.leaData(Rax, label: this.l.literal(tp))
@@ -3981,7 +3981,7 @@ procedure pushPart(this: ref Em, p: InterpPart)
 { The parts after the first of `s := "{s}..."`, where `s` is a String variable or `var`
   parameter that no other part names: what `appendTo` appends. None for any other
   assignment. }
-function appended(this: ref Em, target, value: Expr): Option[List[InterpPart]]
+function appended(this: Em, target, value: Expr): Option[List[InterpPart]]
     if this.l.typeOfExpr(target) <> stringT() then return None
     var sym: Option[ref Symbol] := None
     if target.unparen() is Name(n) then
@@ -3997,7 +3997,7 @@ function appended(this: ref Em, target, value: Expr): Option[List[InterpPart]]
 
 { `s := "{s}..."`, with the `parts` after `{s}`: appends them to the string in `s`, in
   place when `s` holds its only reference (`rt_str_append`). }
-procedure appendTo(this: ref Em, target: Expr, parts: List[InterpPart])
+procedure appendTo(var this: Em, target: Expr, parts: List[InterpPart])
     let a := this.a
     for p in parts do
         this.pushPart(p)
@@ -4013,7 +4013,7 @@ procedure appendTo(this: ref Em, target: Expr, parts: List[InterpPart])
 { `{x:width}` or `{x:width:decimals}`: the value as text, a real with `decimals` digits
   after the point (`System::fixedText`), padded by `System::justify` to `width` (an integer by
   `System::zeroPadded` for `{x:02}`); into rax. }
-procedure formatted(this: ref Em, fp: FormatPart)
+procedure formatted(var this: Em, fp: FormatPart)
     let a := this.a
     case fp.decimals of
         Some(d):
@@ -4043,7 +4043,7 @@ procedure formatted(this: ref Em, fp: FormatPart)
 
 { Computes `e` and converts it to a String (`toString`). An enum member's string is
   its name. }
-procedure toString(this: ref Em, e: Expr)
+procedure toString(var this: Em, e: Expr)
     let t := this.l.typeOfExpr(e)
     let isEnum := this.l.kind(t) = "enum"
     if t <> stringT() and t <> booleanT() and t <> charT() and not t.isRealT() and not isEnum and not t.isInt() then
@@ -4071,7 +4071,7 @@ procedure toString(this: ref Em, e: Expr)
 
 { Computes `e`, of type `t`, and calls the `toString` that makes `t` Printable, found
   where `t` became concrete, as bound members are. }
-procedure declaredToString(this: ref Em, e: Expr, t: Type)
+procedure declaredToString(var this: Em, e: Expr, t: Type)
     let a := this.a
     let found := this.l.printer(e, t)
     if found is None then
@@ -4086,12 +4086,12 @@ procedure declaredToString(this: ref Em, e: Expr, t: Type)
     this.callOwned(target, this.owned([Rdi], [this.l.typeOfExpr(e)]))
 
 { rax := the only field of the record in rax, of type `t`; not retained. }
-procedure onlyField(this: ref Em, t: Type)
+procedure onlyField(this: Em, t: Type)
     if not this.l.transparent(t) then
         this.a.load(Rax, Rax, disp: Fields)
 
 { Jumps to `target` if the value in rax of the nullable union `t` holds variant `v`. }
-procedure jumpIfVariant(this: ref Em, v: Type, target: String)
+procedure jumpIfVariant(this: Em, v: Type, target: String)
     this.a.testR(Rax, Rax)
     if this.l.fieldCount(v) = 0 then
         this.a.jcc("e", label: target)
@@ -4100,7 +4100,7 @@ procedure jumpIfVariant(this: ref Em, v: Type, target: String)
 
 { rax := the variant value in the value rax of union `u`, whose variant has type `v`;
   not retained. }
-procedure unwrap(this: ref Em, u, v: Type, span: Span)
+procedure unwrap(this: Em, u, v: Type, span: Span)
     if this.l.nullable(u) then
         if this.l.fieldCount(v) = 0 then
             this.a.leaData(Rax, label: this.l.staticRecord(v, span))
@@ -4110,7 +4110,7 @@ procedure unwrap(this: ref Em, u, v: Type, span: Span)
 { ------------------------------------------------------------------------ calls }
 
 { Calls a routine; a function's result is left in rax. }
-procedure callExpr(this: ref Em, c: Call)
+procedure callExpr(var this: Em, c: Call)
     if this.f.entry is Some(entry) and entry.read = c.id then
         this.entryValue(entry, this.l.typeOfExpr(c))
         return
@@ -4174,7 +4174,7 @@ procedure callExpr(this: ref Em, c: Call)
   stored back after the call. They can't hold a `try` (E0524), which would return with
   the places empty. The other arguments come first, then the `var` places (SPEC §6.3), so
   nothing that runs after a place is bound sees it emptied by a move. }
-procedure callRoutine(this: ref Em, c: Call, m: Match, callee: Callee)
+procedure callRoutine(var this: Em, c: Call, m: Match, callee: Callee)
     let a := this.a
     var copies: List[Copy] := []
     var pushed: List[Integer] := []
@@ -4223,7 +4223,7 @@ procedure callRoutine(this: ref Em, c: Call, m: Match, callee: Callee)
   of any other place, which is added to `copies`. `types`: those of
   the values that the callee can reach. }
 procedure varPlace(
-    this: ref Em,
+    var this: Em,
     i: Integer,
     m: Match,
     types: List[Type],
@@ -4258,7 +4258,7 @@ procedure varPlace(
     copies.add(Copy(place: place, tmp: tmp))
 
 { Stores the `copies` that `varPlace` made back in their places, after the call. Keeps rax. }
-procedure copyBack(this: ref Em, copies: List[Copy])
+procedure copyBack(var this: Em, copies: List[Copy])
     let a := this.a
     if copies.length() = 0 then return
     a.push(Rax)
@@ -4274,7 +4274,7 @@ procedure copyBack(this: ref Em, copies: List[Copy])
   `place` into slots (`Frame.held`), so that copying it back after the call doesn't do what
   they do again, nor finds another place (SPEC §6.3). Those that are counted are added to
   `temps`. `others`: the other `var` places of the call. In the order of `address`. }
-procedure holdPlace(this: ref Em, place: Expr, others: List[Expr], var temps: List[Integer])
+procedure holdPlace(var this: Em, place: Expr, others: List[Expr], var temps: List[Integer])
     case place of
         Paren(p):
             this.holdPlace(p.inner, others, temps: var temps)
@@ -4294,7 +4294,7 @@ procedure holdPlace(this: ref Em, place: Expr, others: List[Expr], var temps: Li
 
 { Computes `e` into a slot for `holdPlace`, unless it is a literal or a variable that the
   call can't change. }
-procedure holdValue(this: ref Em, e: Expr, others: List[Expr], var temps: List[Integer])
+procedure holdValue(var this: Em, e: Expr, others: List[Expr], var temps: List[Integer])
     if e.atomValue() then
         var changed := false
         if e.unparen() is Name(n) and this.l.refSym(n.span) is Some(sym) then
@@ -4313,7 +4313,7 @@ procedure holdValue(this: ref Em, e: Expr, others: List[Expr], var temps: List[I
   variable that nothing in the call can change is passed as it is; any other value is
   owned by the caller, which keeps it in a temporary (added to `temps`) and releases it
   after the call. }
-procedure valueArg(this: ref Em, i: Integer, m: Match, file: String, var temps: List[Integer])
+procedure valueArg(var this: Em, i: Integer, m: Match, file: String, var temps: List[Integer])
     let a := this.a
     let p := m.params[i]
     let t := this.l.subT(p.ty.subst(m.s))
@@ -4336,7 +4336,7 @@ procedure valueArg(this: ref Em, i: Integer, m: Match, file: String, var temps: 
   until the call is done, so that it can be borrowed: the call passes no `var`, computes
   nothing that could change it, and the callee can't reach the box that it is in through an
   argument (as in `movable`), nor is a function value, which could hold a `ref` to it. }
-function staysPut(this: ref Em, e: Expr, m: Match): Boolean
+function staysPut(this: Em, e: Expr, m: Match): Boolean
     if m.sig.kind = "value" or not this.isPath(e, throughRefs: true) or not this.borrowable(e.pathRoot(), m) then
         return false
     for i := 0 to m.params.length() - 1 do
@@ -4348,7 +4348,7 @@ function staysPut(this: ref Em, e: Expr, m: Match): Boolean
 
 { Whether computing `e` runs no routine: a literal, a variable, a place (`isPath`), or
   arithmetic on those, of values that aren't counted. }
-function isCalm(this: ref Em, e: Expr): Boolean
+function isCalm(this: Em, e: Expr): Boolean
     if e.atomValue() or this.isPath(e.unparen(), throughRefs: true) then return true
     case e of
         Paren(x): return this.isCalm(x.inner)
@@ -4371,7 +4371,7 @@ function isLiteral(this: Option[CArg]): Boolean
 
 { Calls `target`, which borrows its arguments, then releases the owned references
   passed in the registers `owned`. Keeps rax. }
-procedure callOwned(this: ref Em, target: String, owned: List[Integer])
+procedure callOwned(this: Em, target: String, owned: List[Integer])
     var temps: List[Integer] := []
     for r in owned do
         let tmp := this.alloc()
@@ -4381,18 +4381,18 @@ procedure callOwned(this: ref Em, target: String, owned: List[Integer])
     this.releaseTemps(temps)
 
 { Those of the registers `regs` whose values, of the `types`, are reference counted. }
-function owned(this: ref Em, regs: List[Integer], types: List[Type]): List[Integer]
+function owned(this: Em, regs: List[Integer], types: List[Type]): List[Integer]
     return for i := 0 to regs.length() - 1 do if this.l.managed(types[i]) then regs[i]
 
 { Releases the owned arguments kept in `temps` once the call has returned. Keeps rax. }
-procedure releaseTemps(this: ref Em, temps: List[Integer])
+procedure releaseTemps(this: Em, temps: List[Integer])
     for tmp in temps do
         this.a.load(Rdi, Rbp, disp: tmp)
         this.release(Rdi)
 
 { Whether `e` is a variable with a slot that no argument of the call `m` can change:
   none passes it (or a place in it) as `var`, directly or nested. }
-function borrowable(this: ref Em, e: Expr, m: Match): Boolean
+function borrowable(this: Em, e: Expr, m: Match): Boolean
     case e of
         Name(n):
             case this.l.refSym(n.span) of
@@ -4413,7 +4413,7 @@ function borrowable(this: ref Em, e: Expr, m: Match): Boolean
 
 { Whether `e` is a path (`isPath`, not through `ref`s) that computing `other` can't
   change, so its value can be read after `other`, borrowed. }
-function steadyPath(this: ref Em, e: Expr, other: Expr): Boolean
+function steadyPath(this: Em, e: Expr, other: Expr): Boolean
     if not this.isPath(e, throughRefs: false) then return false
     case e.pathRoot() of
         Name(n):
@@ -4426,7 +4426,7 @@ function steadyPath(this: ref Em, e: Expr, other: Expr): Boolean
             return false
 
 { Whether the place `e` is variable `id` or a field, element or part of it. }
-function rootIs(this: ref Em, e: Expr, id: Integer): Boolean
+function rootIs(this: Em, e: Expr, id: Integer): Boolean
     case e.placeRoot(throughDeref: false) of
         Name(n):
             case this.l.refSym(n.span) of
@@ -4439,7 +4439,7 @@ function rootIs(this: ref Em, e: Expr, id: Integer): Boolean
 
 { Whether computing `e` may change variable `id`: a call in it passes it as `var`, or it
   holds statements (a `for` expression). }
-function changes(this: ref Em, e: Expr, id: Integer): Boolean
+function changes(this: Em, e: Expr, id: Integer): Boolean
     case e of
         ForExpr(_):
             return true
@@ -4456,7 +4456,7 @@ function changes(this: ref Em, e: Expr, id: Integer): Boolean
   `x.a.b`. With `throughRefs`, the records may be in `ref` boxes on the way, `x.r.b`, or the
   value in one itself: `deref(x.r)`.
   A path's value can be loaded without retaining the blocks on the way (`pathLoad`). }
-function isPath(this: ref Em, e: Expr, throughRefs: Boolean): Boolean
+function isPath(this: Em, e: Expr, throughRefs: Boolean): Boolean
     case e of
         Name(n):
             case this.l.refSym(n.span) of
@@ -4480,7 +4480,7 @@ function isPath(this: ref Em, e: Expr, throughRefs: Boolean): Boolean
   change (`steadyPath`), or a field or an element, at a `plainValue`, of such a place:
   then the blocks on the way are borrowed, as along a path, and only the value read is
   retained, if it is kept. }
-function isElementPath(this: ref Em, e: Expr): Boolean
+function isElementPath(this: Em, e: Expr): Boolean
     case e of
         FieldAccess(x):
             var t := this.l.typeOfExpr(x.target)
@@ -4498,7 +4498,7 @@ function isElementPath(this: ref Em, e: Expr): Boolean
             return false
 
 { rax := the value of `e` (`isElementPath`), borrowed: not retained. }
-procedure elementLoad(this: ref Em, e: Expr)
+procedure elementLoad(var this: Em, e: Expr)
     let a := this.a
     case e of
         Index(ix):
@@ -4543,11 +4543,11 @@ function pathRoot(this: Expr): Expr
 
 { Whether `e` is a place whose value can be read without retaining anything: a path, or
   one through elements of lists. }
-function isBorrowed(this: ref Em, e: Expr): Boolean
+function isBorrowed(this: Em, e: Expr): Boolean
     return this.isPath(e, throughRefs: true) or this.isElementPath(e)
 
 { rax := the value of `e` (`isBorrowed`), not retained. }
-procedure borrow(this: ref Em, e: Expr)
+procedure borrow(var this: Em, e: Expr)
     if this.isPath(e, throughRefs: true) then
         this.pathLoad(e)
     else
@@ -4555,7 +4555,7 @@ procedure borrow(this: ref Em, e: Expr)
 
 { rax := the word at `disp` in the block that is the value of `e`: a length. The block
   of a place (`isBorrowed`) is only borrowed. }
-procedure wordOf(this: ref Em, e: Expr, disp: Integer)
+procedure wordOf(var this: Em, e: Expr, disp: Integer)
     if this.isBorrowed(e) then
         this.borrow(e)
         if this.l.bad then return
@@ -4569,7 +4569,7 @@ procedure wordOf(this: ref Em, e: Expr, disp: Integer)
 
 { `r` := the value of the path `e` (`isPath`), borrowed: not retained. Changes no other
   register. }
-procedure pathLoad(this: ref Em, e: Expr, r: Integer := Rax)
+procedure pathLoad(this: Em, e: Expr, r: Integer := Rax)
     case e of
         Name(n):
             let sym := this.l.refSym(n.span).value()
@@ -4591,7 +4591,7 @@ procedure pathLoad(this: ref Em, e: Expr, r: Integer := Rax)
             this.l.unsupported(e.exprSpan(), "loading this path")
 
 { Calls a function value: `f(x)` with `f: function(T): U`. }
-procedure callValue(this: ref Em, c: Call, m: Match)
+procedure callValue(var this: Em, c: Call, m: Match)
     let a := this.a
     this.expr(c.callee)
     if this.l.bad then return
@@ -4631,7 +4631,7 @@ procedure callValue(this: ref Em, c: Call, m: Match)
   register just before the call (by `placeArgs`), as nothing in the call can change it:
   a borrowable variable, a counted value behind a `ref` that `staysPut`, or a `direct`
   literal, in a call with at most six parameters. }
-function lateArg(this: ref Em, i: Integer, m: Match): Boolean
+function lateArg(this: Em, i: Integer, m: Match): Boolean
     if m.params.length() > 6 or m.params[i].isVar or m.slots[i] is None then
         return false
     let t := this.l.subT(m.params[i].ty.subst(m.s))
@@ -4649,7 +4649,7 @@ function lateArg(this: ref Em, i: Integer, m: Match): Boolean
   seventh on top; then loads the `lateArg` ones of the call `m`. Argument `inRax`, unless -1,
   of a call with at most six, is in rax instead. Returns the words left on the stack, to drop
   after the call. }
-function placeArgs(this: ref Em, pushed: List[Integer], m: Match, inRax: Integer := -1): Integer
+function placeArgs(this: Em, pushed: List[Integer], m: Match, inRax: Integer := -1): Integer
     let a := this.a
     let n := pushed.length()
     if n <= 6 then
@@ -4676,7 +4676,7 @@ function placeArgs(this: ref Em, pushed: List[Integer], m: Match, inRax: Integer
 
 { `Int32(x)`: converts between integer types, panicking (in checked builds) if the
   value doesn't fit. `Char(i)` converts a code point. }
-procedure convert(this: ref Em, c: Call)
+procedure convert(var this: Em, c: Call)
     let a := this.a
     let src := this.l.typeOfExpr(c.args[0].value)
     let dst := this.l.typeOfExpr(c)
@@ -4735,7 +4735,7 @@ procedure convert(this: ref Em, c: Call)
 
 { xmm0 := the UInt64 in rax as the nearest real. Above Int64's range it is halved,
   keeping the low bit so it rounds the same, converted and doubled. }
-procedure uint64ToReal(this: ref Em)
+procedure uint64ToReal(this: Em)
     let a := this.a
     let big := a.newLabel("u2r")
     let done := a.newLabel("u2r")
@@ -4754,7 +4754,7 @@ procedure uint64ToReal(this: ref Em)
 
 { Calls a C function (SPEC §10.1) through the GOT, with the System V ABI. C records of
   up to 16 bytes are passed and returned in registers. }
-procedure cCall(this: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
+procedure cCall(var this: Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl)
     let a := this.a
     let symbol := this.l.symbolFor(c.span, sym, xd)
     var args: List[CArgT] := []  { whether each is a C record passed by value }
@@ -4861,7 +4861,7 @@ procedure cCall(this: ref Em, c: Call, sym: ref Symbol, m: Match, xd: ExternDecl
   order: reals in xmm registers and the rest in the integer ones, counted apart, and a
   C record of up to 16 bytes word by word in either; what doesn't fit, or a bigger
   record, on the stack. }
-procedure sysVExtern(this: ref Em, name: String, args: List[CArgT], span: Span)
+procedure sysVExtern(this: Em, name: String, args: List[CArgT], span: Span)
     let a := this.a
     var regs := 0
     var reals := 0
@@ -4907,7 +4907,7 @@ procedure sysVExtern(this: ref Em, name: String, args: List[CArgT], span: Span)
   xmm3 for a real (and in both from `variadicFrom` on), the rest on the stack above 32
   bytes kept for the callee. A C record of 1, 2, 4 or 8 bytes goes as an integer; any
   other as the address of a copy (`winRecordCopy`). }
-procedure winExtern(this: ref Em, name: String, args: List[CArgT], variadicFrom: Integer, span: Span)
+procedure winExtern(this: Em, name: String, args: List[CArgT], variadicFrom: Integer, span: Span)
     let a := this.a
     let n := args.length()
     a.push(Rbp)
@@ -4937,7 +4937,7 @@ procedure winExtern(this: ref Em, name: String, args: List[CArgT], variadicFrom:
 
 { rax := a copy of the C record rax of type `t`, which it releases: on Windows a record
   passed by its address may be changed by the callee. }
-procedure winRecordCopy(this: ref Em, t: Type, span: Span)
+procedure winRecordCopy(var this: Em, t: Type, span: Span)
     let a := this.a
     a.push(Rax)
     this.newCBlock(t, span)
@@ -4955,7 +4955,7 @@ procedure winRecordCopy(this: ref Em, t: Type, span: Span)
 
 { rax := the address of a thunk through which C calls the routine `e` names or holds
   (SPEC §10.3). }
-procedure callback(this: ref Em, e: Expr, t: Type)
+procedure callback(var this: Em, e: Expr, t: Type)
     var sym: Option[ref Symbol] := None
     case e of
         Name(_):
@@ -4977,7 +4977,7 @@ procedure callback(this: ref Em, e: Expr, t: Type)
 { rax := the thunk of the function value rdi, of type `lk.ty`: one of the
   routines used as values. A lambda that captures variables is a block of its own, which
   C can't call; it panics (SPEC §10.3). }
-procedure lookup(this: ref Em, lk: Lookup)
+procedure lookup(var this: Em, lk: Lookup)
     let a := this.a
     this.enter(newFrame(lk.file, None, exit: ""))  { where the panic says it is }
     a.label(lk.label)
@@ -5004,7 +5004,7 @@ procedure lookup(this: ref Em, lk: Lookup)
 
   The frame: C's integer argument registers at rbp-8 down, its xmm ones at rbp-56 down,
   two words gathering a C record from registers at rbp-128, and the slots at rbp-136 down. }
-procedure thunk(this: ref Em, th: Thunk)
+procedure thunk(var this: Em, th: Thunk)
     let a := this.a
     this.siteLine := -1
     this.enter(newFrame(th.file, None, exit: ""))  { where an error is reported }
@@ -5121,7 +5121,7 @@ procedure thunk(this: ref Em, th: Thunk)
   address of a copy; one of 1, 2, 4 or 8 bytes is returned in rax. rdi and rsi are the
   caller's, so they are kept. The frame: the integer registers at rbp-8 down, the xmm
   ones at rbp-56 down, rdi and rsi at rbp-96 and rbp-104, and the slots at rbp-136 down. }
-procedure winThunk(this: ref Em, th: Thunk)
+procedure winThunk(var this: Em, th: Thunk)
     let a := this.a
     a.push(Rbp)
     a.mov(Rbp, Rsp)
@@ -5213,7 +5213,7 @@ procedure winThunk(this: ref Em, th: Thunk)
 { Computes an argument (or a record field) into rax: the one given, or the parameter's
   default, which belongs to the declaring unit, in which the type parameters of what is
   called are what they are in this call. }
-procedure argument(this: ref Em, p: PInfo, slot: Option[CArg], m: Match, file: String)
+procedure argument(var this: Em, p: PInfo, slot: Option[CArg], m: Match, file: String)
     let want := this.l.subT(p.ty.subst(m.s))
     if slot is Some(sl) then
         this.coerce(sl.expr, want)
@@ -5230,7 +5230,7 @@ procedure argument(this: ref Em, p: PInfo, slot: Option[CArg], m: Match, file: S
 
 { Calls the System routine `name` (not overloaded), instantiated for `targs`, with
   `args` in parameter order. }
-procedure sysCall(this: ref Em, span: Span, name: String, args: List[SysArg], targs: List[Type])
+procedure sysCall(var this: Em, span: Span, name: String, args: List[SysArg], targs: List[Type])
     for x in args do
         this.coerce(x.e, x.ty)
         if this.l.bad then return
@@ -5247,7 +5247,7 @@ procedure sysCall(this: ref Em, span: Span, name: String, args: List[SysArg], ta
     this.callOwned(lbl, this.owned(regs, types))
 
 { `Point(x: 1, y: 2)`: the field values are pushed, then moved into a new block. }
-procedure construct(this: ref Em, c: Call, m: Match)
+procedure construct(var this: Em, c: Call, m: Match)
     let a := this.a
     let t := this.l.subT(m.result.subst(m.s))
     this.l.valueType(t, c.span)
@@ -5290,7 +5290,7 @@ procedure construct(this: ref Em, c: Call, m: Match)
 
 { --------------------------------------------------------------------- builtins }
 
-function inScope(this: ref Em, slot: Integer): Boolean
+function inScope(this: Em, slot: Integer): Boolean
     for en in this.f.scopes[this.f.scopes.length() - 1] do
         if en.deferred is None and en.slot = slot then return true
     return false
@@ -5301,7 +5301,7 @@ function inScope(this: ref Em, slot: Integer): Boolean
   `Integer.min` overflows, and `min` and `max` give `a` when `b` isn't less, or
   greater, as also when either is a NaN, which `minsd` and `maxsd` do with `b` first.
   Whether `c` was one; rax holds its value then. }
-function instruction(this: ref Em, c: Call, sym: ref Symbol, m: Match): Boolean
+function instruction(var this: Em, c: Call, sym: ref Symbol, m: Match): Boolean
     let a := this.a
     let u := sym.unitName
     let n := sym.name
@@ -5379,7 +5379,7 @@ function instruction(this: ref Em, c: Call, sym: ref Symbol, m: Match): Boolean
     return false
 
 { Routines declared `extern "pst"`: implemented by the compiler. }
-procedure builtin(this: ref Em, c: Call, sym: ref Symbol, m: Match)
+procedure builtin(var this: Em, c: Call, sym: ref Symbol, m: Match)
     let a := this.a
     let args := for sl in m.slots do sl.slotExpr()
     let u := sym.unitName
@@ -5722,7 +5722,7 @@ procedure builtin(this: ref Em, c: Call, sym: ref Symbol, m: Match)
 { The bit operations and `popCount`, on the bits of `t`'s width: results wrap to the type, `shr`
   shifts zeros in, and a shift by a count outside 0 to width - 1 gives 0.
   `rax := rax op rcx` (`rax := op rax` for `not` and `popCount`) on the bits of `t`. }
-procedure bitsCore(this: ref Em, span: Span, op: String, t: Type)
+procedure bitsCore(this: Em, span: Span, op: String, t: Type)
     let a := this.a
     if not t.isInt() then
         this.l.unsupported(span, "'{op}' on {t.show()}")
@@ -5758,7 +5758,7 @@ procedure bitsCore(this: ref Em, span: Span, op: String, t: Type)
 
 { `s.slice(start, stop)`: offsets out of range panic with `P0001` (in checked builds),
   offsets inside a character with `P0006`. }
-procedure sliceOf(this: ref Em, c: Call, args: List[Expr])
+procedure sliceOf(var this: Em, c: Call, args: List[Expr])
     let a := this.a
     for x in args do
         this.expr(x)
@@ -5791,7 +5791,7 @@ procedure sliceOf(this: ref Em, c: Call, args: List[Expr])
 
 { ---------------------------------------------------------------------- runtime }
 
-procedure emitRuntime(this: ref Em)
+procedure emitRuntime(var this: Em)
     var done: Set[String] := []
     var n := 0
     while n < this.l.runtimes.length() do  { a routine may use another }
@@ -5826,7 +5826,7 @@ procedure emitRuntime(this: ref Em)
   two 4-byte numbers, the return address as a distance from `rt_leak` and the place's
   text as a distance from the table. An entry covers the calls up to the next one, so
   consecutive calls from one place share it. }
-procedure sites(this: ref Em)
+procedure sites(this: Em)
     let a := this.a
     let base := a.labels["rt_leak"]
     { The places' texts, in the order the leak report lists them (`naturalLess`), at data
@@ -5894,7 +5894,7 @@ function naturalLess(a, b: String): Boolean
 function isDigitByte(this: Byte): Boolean
     return this >= Byte(48) and this <= Byte(57)
 
-procedure runtimeRoutine(this: ref Em, name: String)
+procedure runtimeRoutine(var this: Em, name: String)
     case name of
         "rt_write": this.rtWrite()
         "rt_write_str": this.rtWriteStr()
@@ -5954,7 +5954,7 @@ procedure runtimeRoutine(this: ref Em, name: String)
   the registers System V gives them, as on Linux; on Windows `winCall` moves them where
   Windows wants them. A variadic `snprintf` or `dprintf` there takes `ints` arguments in
   integer registers, then `vectors` reals: that is how the runtime calls them. }
-procedure ccall(this: ref Em, name: String, vectors: Integer := 0, ints: Integer := 4)
+procedure ccall(this: Em, name: String, vectors: Integer := 0, ints: Integer := 4)
     assert name in StandardC or name in LinuxC, "C's '{name}' isn't in the table of C functions"
     if not this.l.windows then
         this.callC(name, vectors: vectors)
@@ -6007,7 +6007,7 @@ const
   Calls C function `name`, with `vectors` arguments in xmm registers. The words in
   `spill` go on the stack; they are taken from the `args` words pushed last. }
 procedure callC(
-    this: ref Em,
+    this: Em,
     name: String,
     vectors: Integer := 0,
     spill: List[CWord] := [],
@@ -6051,7 +6051,7 @@ procedure callC(
   registers System V gives them: at most four, none a real. Windows takes them in rcx,
   rdx, r8 and r9, with 32 bytes of stack above the return address for the callee to keep
   them in. rdi and rsi are the callee's to keep on Windows. }
-procedure winCall(this: ref Em, name: String)
+procedure winCall(this: Em, name: String)
     let a := this.a
     a.push(Rbp)
     a.mov(Rbp, Rsp)
@@ -6072,7 +6072,7 @@ procedure winCall(this: ref Em, name: String)
   are `ints` integers, in the registers after the fixed ones, then `vectors` reals in
   xmm0 on. `dprintf` formats into 1 KiB on the stack, cut short there, and writes that
   with `_write`. }
-procedure winPrintf(this: ref Em, toFile: Boolean, ints: Integer, vectors: Integer)
+procedure winPrintf(this: Em, toFile: Boolean, ints: Integer, vectors: Integer)
     let a := this.a
     var regs := [Rcx, R8, R9]
     if toFile then
@@ -6119,7 +6119,7 @@ procedure winPrintf(this: ref Em, toFile: Boolean, ints: Integer, vectors: Integ
 { The label of code through which Windows' C calls the runtime routine `target`, which
   takes its two arguments as System V passes them (a comparison for `qsort`): it moves
   them from rcx and rdx and keeps rdi and rsi, which are the caller's on Windows. }
-function fromWinC(this: ref Em, target: String): String
+function fromWinC(this: Em, target: String): String
     let k := "fromWinC|{target}"
     if k in this.l.labels then return this.l.labels[k]
     let a := this.a
@@ -6146,7 +6146,7 @@ function fromWinC(this: ref Em, target: String): String
   would show bytes in its own code page; rax := 1 then, else 0 and nothing is written.
   Keeps rdi, rsi and rdx. A console write takes the bytes whole, so a character is never
   split. }
-procedure rtWinConsole(this: ref Em)
+procedure rtWinConsole(this: Em)
     let a := this.a
     let no := a.newLabel("wc")
     let done := a.newLabel("wc")
@@ -6227,7 +6227,7 @@ procedure rtWinConsole(this: ref Em)
   `CommandLineToArgvW` splits by Windows' rules; `WideCharToMultiByte` turns each argument
   into UTF-8. The memory is kept for the whole run, as on Linux. Also puts the standard
   files in binary mode, so `\n` is written as it is. }
-procedure rtWinArgs(this: ref Em)
+procedure rtWinArgs(this: Em)
     let a := this.a
     let loop := a.newLabel("wa")
     let done := a.newLabel("wa")
@@ -6302,14 +6302,14 @@ procedure rtWinArgs(this: ref Em)
 
 { Ends the program with status rdi. `exit`, not `_exit`: C code may have output waiting
   in stdio buffers. }
-procedure exitProgram(this: ref Em)
+procedure exitProgram(this: Em)
     this.ccall("exit")
 
-procedure pushAll(this: ref Assembler, regs: List[Integer])
+procedure pushAll(var this: Assembler, regs: List[Integer])
     for r in regs do
         this.push(r)
 
-procedure popAll(this: ref Assembler, regs: List[Integer])
+procedure popAll(var this: Assembler, regs: List[Integer])
     var i := regs.length() - 1
     while i >= 0 do
         this.pop(regs[i])
@@ -6320,7 +6320,7 @@ function labels(this: ref Assembler, hint: String, n: Integer): List[String]
 
 { Writes rdx bytes at rsi to file descriptor rdi, retrying partial writes. On an error
   (a closed pipe), exits with status 1. }
-procedure rtWrite(this: ref Em)
+procedure rtWrite(var this: Em)
     let a := this.a
     let l := labels(a, "w", 3)
     let saved := [Rbx, R12, R13]
@@ -6355,7 +6355,7 @@ procedure rtWrite(this: ref Em)
     a.ret()
 
 { Writes the string rdi to file descriptor rsi (stdout or stderr) and releases it. }
-procedure rtWriteStr(this: ref Em)
+procedure rtWriteStr(var this: Em)
     let a := this.a
     a.push(Rdi)
     a.mov(Rcx, Rsi)
@@ -6367,7 +6367,7 @@ procedure rtWriteStr(this: ref Em)
     a.ret()
 
 { Writes the message (rsi, rdx) to stderr and exits with status 70. }
-procedure rtPanic(this: ref Em)
+procedure rtPanic(var this: Em)
     let a := this.a
     a.movImm(Rdi, value: 2)
     this.callRuntime("rt_write")
@@ -6376,7 +6376,7 @@ procedure rtPanic(this: ref Em)
 
 { As rt_panic, for a panic in a standard unit: then also writes where the program
   called the standard unit, if it did. }
-procedure rtPanicStd(this: ref Em)
+procedure rtPanicStd(var this: Em)
     let a := this.a
     let none := a.newLabel("panic")
     a.movImm(Rdi, value: 2)
@@ -6394,7 +6394,7 @@ procedure rtPanicStd(this: ref Em)
 { Sets up a loop over the slots of `block`, whose descriptor is in `desc`: `count` := how
   many, `vals` := the first, `desc` := its kind word (the next is `step` bytes on: 8 for
   a record's fields, 0 for a list's elements). }
-procedure walk(this: ref Em, block, desc, count, vals, step: Integer)
+procedure walk(this: Em, block, desc, count, vals, step: Integer)
     let a := this.a
     let go := a.newLabel("k")
     a.load(count, desc, disp: DCount)
@@ -6410,7 +6410,7 @@ procedure walk(this: ref Em, block, desc, count, vals, step: Integer)
 
 { Jumps to `target` if the slots `walk` set up are a list's elements that hold no
   references: `step` 0, and a kind word that isn't Managed. }
-procedure skipPlain(this: ref Em, kinds, step: Integer, target: String)
+procedure skipPlain(this: Em, kinds, step: Integer, target: String)
     let a := this.a
     let go := a.newLabel("k")
     a.testR(step, step)
@@ -6422,7 +6422,7 @@ procedure skipPlain(this: ref Em, kinds, step: Integer, target: String)
 { Jumps to `wide` unless the slots `walk` set up are the elements of a list whose
   elements take fewer than 8 bytes (`step` 0, and a size below 8 in the descriptor the
   kind word at `kinds` is in). Otherwise `width` := that size. }
-procedure packedList(this: ref Em, width, kinds, step: Integer, wide: String)
+procedure packedList(this: Em, width, kinds, step: Integer, wide: String)
     let a := this.a
     a.testR(step, step)
     a.jcc("ne", label: wide)
@@ -6436,7 +6436,7 @@ procedure packedList(this: ref Em, width, kinds, step: Integer, wide: String)
   A dead block goes on the "pending" list, linked through its count word, and only the
   outermost call frees blocks: the ones its fields release join the list instead of
   recursing, so a long chain of references doesn't overflow the stack. }
-procedure rtRelease(this: ref Em)
+procedure rtRelease(var this: Em)
     let a := this.a
     let l := labels(a, "r", 8)
     let loop := l[0]
@@ -6531,7 +6531,7 @@ const
     KeptFromIr = [Rax, Rcx, Rdx, Rsi, Rdi, R8, R9, R10]
 
 { Checked builds: adds a reference to the block in r11, if it isn't 0. }
-procedure rtKeep(this: ref Em)
+procedure rtKeep(this: Em)
     let a := this.a
     a.push(Rax)
     a.mov(Rax, R11)
@@ -6541,7 +6541,7 @@ procedure rtKeep(this: ref Em)
 
 { Frees the block in r11, whose count has become 0; in checked builds, where nothing has
   been counted yet, drops a reference to it, if it isn't 0. }
-procedure rtDrop(this: ref Em)
+procedure rtDrop(this: Em)
     let a := this.a
     if not this.l.checked then
         a.storeImm(R11, disp: Rc, value: 1)  { the one that `rt_release` takes off }
@@ -6552,7 +6552,7 @@ procedure rtDrop(this: ref Em)
     a.ret()
 
 { r11 := the block in r11, or a copy of it if it is shared. }
-procedure rtUnshare(this: ref Em)
+procedure rtUnshare(var this: Em)
     let a := this.a
     a.pushAll(KeptFromIr)
     a.push(R11)
@@ -6563,7 +6563,7 @@ procedure rtUnshare(this: ref Em)
     a.ret()
 
 { r11 := the block at the address in r11, in whose place a copy comes if it is shared. }
-procedure rtRenew(this: ref Em)
+procedure rtRenew(var this: Em)
     let a := this.a
     a.pushAll(KeptFromIr)
     a.mov(Rdi, R11)
@@ -6573,7 +6573,7 @@ procedure rtRenew(this: ref Em)
     a.ret()
 
 { r11 := the list in r11, or a copy of it if it is shared, with one element more, all 0. }
-procedure rtExtend(this: ref Em)
+procedure rtExtend(var this: Em)
     let a := this.a
     a.pushAll(KeptFromIr)
     a.load(Rsi, R11, disp: Count)
@@ -6587,7 +6587,7 @@ procedure rtExtend(this: ref Em)
 
 { The equality routine of boxes: rax := whether rdi and rsi are the same box. Like any
   equality routine, it borrows its arguments. }
-procedure rtRefEq(this: ref Em)
+procedure rtRefEq(this: Em)
     let a := this.a
     a.cmp(Rdi, Rsi)
     a.setcc("e", Rax)
@@ -6596,7 +6596,7 @@ procedure rtRefEq(this: ref Em)
 
 { rax := a new block with descriptor rdi and refcount 1. Its fields are the caller's to
   fill in. }
-procedure rtNew(this: ref Em)
+procedure rtNew(var this: Em)
     let a := this.a
     a.push(Rdi)
     a.load(Rdi, Rdi, disp: DSize)
@@ -6608,7 +6608,7 @@ procedure rtNew(this: ref Em)
 
 { rax := a new list block with descriptor rdi and room for rsi elements, which it holds:
   the caller fills them in. }
-procedure rtListNew(this: ref Em)
+procedure rtListNew(var this: Em)
     let a := this.a
     a.push(Rdi)
     a.push(Rsi)
@@ -6629,7 +6629,7 @@ procedure rtListNew(this: ref Em)
   its elements without a call; else `rt_list_resize` grows it first (#155, #158). `x`,
   computed before the variable's place as for any `var` argument, is owned, and the list
   takes it over. }
-procedure listAdd(this: ref Em, list: Expr, value: Expr)
+procedure listAdd(var this: Em, list: Expr, value: Expr)
     let a := this.a
     let elem := this.l.typeOfExpr(list).argsOf()[0]
     this.coerce(value, want: elem)
@@ -6643,7 +6643,7 @@ procedure listAdd(this: ref Em, list: Expr, value: Expr)
 
 { Adds the value in rsi, an owned `elem`, to the list in the variable whose address is in
   rdi. }
-procedure addOwned(this: ref Em, elem: Type)
+procedure addOwned(var this: Em, elem: Type)
     let a := this.a
     let l := labels(a, "add", 3)
     let slow := l[0]
@@ -6680,7 +6680,7 @@ procedure addOwned(this: ref Em, elem: Type)
   Adds the elements of rsi after those of the variable's list, grown once and copied with
   `memcpy`, retaining them if they are counted, and releases rsi (`append`, #158). As rsi
   is owned, a list appended to itself is shared while it grows, so it is copied first. }
-procedure rtListAppend(this: ref Em)
+procedure rtListAppend(var this: Em)
     let a := this.a
     let l := labels(a, "ap", 3)
     let loop := l[0]
@@ -6732,7 +6732,7 @@ procedure rtListAppend(this: ref Em)
 { rdi is the address of a variable holding a list; rsi a length (not negative). Makes the
   list unique and gives it rsi elements: dropped ones are released, new ones are 0, for
   the caller to fill in. Growing at least doubles the capacity. }
-procedure rtListResize(this: ref Em)
+procedure rtListResize(var this: Em)
     let a := this.a
     let l := labels(a, "z", 5)
     let big := l[0]
@@ -6827,7 +6827,7 @@ procedure rtListResize(this: ref Em)
 
 { rdi is the address of a variable holding a record or list. If it is shared, the
   variable gets a copy of its own. rax := the block, now unshared. }
-procedure rtUnique(this: ref Em)
+procedure rtUnique(var this: Em)
     let a := this.a
     let l := labels(a, "u", 6)
     let copy := l[0]
@@ -6895,7 +6895,7 @@ procedure rtUnique(this: ref Em)
 { rax := whether the blocks rdi and rsi hold equal values: the same string, or records
   (union values, lists) of the same descriptor whose slots are equal, or that its
   equality routine says are equal. }
-procedure rtEq(this: ref Em)
+procedure rtEq(var this: Em)
     let a := this.a
     let l := labels(a, "q", 10)
     let rec := l[0]
@@ -7052,7 +7052,7 @@ procedure rtEq(this: ref Em)
 { rax := a hash of the value of block rdi: FNV-1a over a string's bytes, or over a
   record's descriptor number and fields (each field's own hash if it holds a reference),
   or what the record's own hash routine gives. Equal values hash alike. }
-procedure rtHash(this: ref Em)
+procedure rtHash(var this: Em)
     let a := this.a
     let l := labels(a, "h", 4)
     let str := l[0]
@@ -7153,7 +7153,7 @@ procedure rtHash(this: ref Em)
   multiplication by 2^64 divided by the golden ratio. Keys that differ in high bits
   only, multiples of a power of two and pairs of small numbers packed in one spread as
   well as numbers in a row do. Changes rcx. }
-procedure mix(this: ref Assembler)
+procedure mix(var this: Assembler)
     this.fold()
     this.movImm(Rcx, value: GoldenRatio)
     this.imul(Rax, Rcx)
@@ -7161,7 +7161,7 @@ procedure mix(this: ref Assembler)
     this.shrImm(Rax, n: 1)
 
 { rax := rax xor its high half. Changes rcx. }
-procedure fold(this: ref Assembler)
+procedure fold(var this: Assembler)
     this.mov(Rcx, Rax)
     this.shrImm(Rcx, n: 32)
     this.xorR(Rax, Rcx)
@@ -7172,7 +7172,7 @@ procedure fold(this: ref Assembler)
   a number, a character, an enum member or a String as a search in registers (#168): what
   their Pasthon code, which checked builds run, gives. Whether it was one; emits nothing
   if not. }
-function mapRoutine(this: ref Em, inst: Inst): Boolean
+function mapRoutine(this: Em, inst: Inst): Boolean
     let n := inst.sym.name
     if this.l.checked or inst.sym.unitName <> "System" or n <> "find" and n <> "slotOf" then
         return false
@@ -7211,7 +7211,7 @@ function mapRoutine(this: ref Em, inst: Inst): Boolean
 
 { The search of `find` in a map without a table: returns the first entry whose key, of
   type `k`, is rsi, or -1. `keys` is where the list of keys is in the map at rdi. }
-procedure keyScan(this: ref Em, k: Type, keys: Integer)
+procedure keyScan(this: Em, k: Type, keys: Integer)
     let a := this.a
     let size := this.l.elemSize(k)
     let top := a.newLabel("key")
@@ -7242,7 +7242,7 @@ procedure keyScan(this: ref Em, k: Type, keys: Integer)
 { The search in a table (`Map`): rdi is the map, rsi the key, of type `k`, rax its hash, r8
   the list of slots and r9 its length. Returns the slot where it ends, or with `entry` the
   entry that the slot refers to, -1 for a free one. }
-procedure tableSearch(this: ref Em, k: Type, keys: Integer, entry: Boolean)
+procedure tableSearch(this: Em, k: Type, keys: Integer, entry: Boolean)
     let a := this.a
     let top := a.newLabel("slot")
     let next := a.newLabel("slot")
@@ -7286,7 +7286,7 @@ procedure tableSearch(this: ref Em, k: Type, keys: Integer, entry: Boolean)
 { Goes to `no` unless the strings at `x` and rsi are equal. Changes `x` and rcx.
   Eight bytes are compared at a time, the last eight together; in a string of fewer, those
   begin in the header, with the number of characters, which equal strings have in common. }
-procedure sameString(this: ref Em, x: Integer, no: String)
+procedure sameString(this: Em, x: Integer, no: String)
     let a := this.a
     let same := a.newLabel("same")
     let top := a.newLabel("same")
@@ -7321,7 +7321,7 @@ procedure sameString(this: ref Em, x: Integer, no: String)
     a.label(same)
 
 { rax := the name of enum member rax, from the NUL-separated names at rsi. }
-procedure rtEnumName(this: ref Em)
+procedure rtEnumName(var this: Em)
     let a := this.a
     let loop := a.newLabel("n")
     let found := a.newLabel("n")
@@ -7349,7 +7349,7 @@ procedure rtEnumName(this: ref Em)
 { rax := a new block of rdi bytes. Running out of memory is fatal. A checked build
   counts the blocks, and links each into the list of live ones with the place that
   allocated it. }
-procedure rtAlloc(this: ref Em)
+procedure rtAlloc(var this: Em)
     let a := this.a
     if this.l.checked then
         a.addImm(Rdi, value: Prefix)
@@ -7366,7 +7366,7 @@ procedure rtAlloc(this: ref Em)
   the free list of their multiple of 8 bytes; if it is empty, from the current chunk.
   Larger ones come from malloc, and so do all in a checked build: valgrind then sees
   each block on its own. Running out of memory is fatal. }
-procedure rtMemory(this: ref Em)
+procedure rtMemory(this: Em)
     let a := this.a
     if this.l.checked then
         this.ccall("malloc")
@@ -7424,7 +7424,7 @@ procedure rtMemory(this: ref Em)
     a.ret()
 
 { Takes back the rsi bytes of memory at rdi, from `rt_memory`. }
-procedure rtFree(this: ref Em)
+procedure rtFree(this: Em)
     let a := this.a
     if this.l.checked then
         this.ccall("free")
@@ -7448,7 +7448,7 @@ procedure rtFree(this: ref Em)
 
 { rax := memory of rsi bytes holding the first rdx bytes of the memory at rdi, from
   `rt_memory`, which is taken back. rsi is larger than rdx. }
-procedure rtGrow(this: ref Em)
+procedure rtGrow(var this: Em)
     let a := this.a
     var small := ""
     if not this.l.checked then
@@ -7482,7 +7482,7 @@ procedure rtGrow(this: ref Em)
 { `dst` := the size of the block at `block` (not 0): a string's header and bytes with
   the NUL after them, a list's header and capacity times its element size, or the
   descriptor's size. `dst` may be `block`. Uses rdx. }
-procedure blockSize(this: ref Em, dst, block: Integer)
+procedure blockSize(this: Em, dst, block: Integer)
     let a := this.a
     let l := labels(a, "bs", 3)
     let str := l[0]
@@ -7508,7 +7508,7 @@ procedure blockSize(this: ref Em, dst, block: Integer)
 
 { Puts the block whose prefix is at `r` first in the list of live blocks. Uses rcx and
   rdx. }
-procedure linkBlock(this: ref Em, r: Integer)
+procedure linkBlock(this: Em, r: Integer)
     let a := this.a
     let alone := a.newLabel("k")
     a.loadGlobal(Rcx, name: "live")
@@ -7523,7 +7523,7 @@ procedure linkBlock(this: ref Em, r: Integer)
 
 { Takes the block whose prefix is at `r` out of the list of live blocks. Uses rcx and
   rdx. }
-procedure unlinkBlock(this: ref Em, r: Integer)
+procedure unlinkBlock(this: Em, r: Integer)
     let a := this.a
     let last := a.newLabel("k")
     a.load(Rcx, r, disp: Next)
@@ -7535,7 +7535,7 @@ procedure unlinkBlock(this: ref Em, r: Integer)
     a.label(last)
 
 { Adds `n` to the count of live blocks. Uses rcx. }
-procedure countBlocks(this: ref Em, n: Integer)
+procedure countBlocks(this: Em, n: Integer)
     let a := this.a
     a.loadGlobal(Rcx, name: "blocks")
     a.addImm(Rcx, value: n)
@@ -7543,7 +7543,7 @@ procedure countBlocks(this: ref Em, n: Integer)
 
 { rax := the place (a C string, "" if none) of the code at return address rdx: the last
   entry of `.sites` at or before it. Keeps rbx and r12 to r15. }
-procedure rtSite(this: ref Em)
+procedure rtSite(this: Em)
     let a := this.a
     let done := a.newLabel("st")
     let top := a.newLabel("st")
@@ -7592,7 +7592,7 @@ procedure rtSite(this: ref Em)
 { A retain or release met a block that was freed (`Freed`): a panic, with the place of
   the code that called the retain or release (its return address is on top of the
   stack) and r11, the C string "retain" or "release". }
-procedure rtFreed(this: ref Em)
+procedure rtFreed(var this: Em)
     let a := this.a
     let known := a.newLabel("fd")
     a.load(Rdx, Rsp, disp: 0)
@@ -7617,7 +7617,7 @@ procedure rtFreed(this: ref Em)
 
 { Checked builds: adds a reference to the block in rax, if it isn't 0, or panics if the
   block was freed. Keeps every register. }
-procedure rtRetain(this: ref Em)
+procedure rtRetain(this: Em)
     let a := this.a
     let done := a.newLabel("rt")
     let freed := a.newLabel("rt")
@@ -7637,7 +7637,7 @@ procedure rtRetain(this: ref Em)
   Quarantine bytes, so that a block's memory isn't reused soon and a late retain or
   release of it still finds the mark. The queue links blocks through their prefix's
   Next word and keeps their size in PrevAt. }
-procedure rtQuarantine(this: ref Em)
+procedure rtQuarantine(this: Em)
     let a := this.a
     let l := labels(a, "q", 5)
     a.store(Rdi, disp: PrevAt, src: Rsi)
@@ -7678,7 +7678,7 @@ procedure rtQuarantine(this: ref Em)
   first, so that the destroy hooks of what they hold run (§11.1) and the leak report
   sees only leaks. A constant is marked as not built before its release, in case a
   `destroy` hook uses it. }
-procedure rtConsts(this: ref Em)
+procedure rtConsts(this: Em)
     let a := this.a
     let top := a.newLabel("cs")
     let done := a.newLabel("cs")
@@ -7706,7 +7706,7 @@ procedure rtConsts(this: ref Em)
 { Reports the blocks still alive at the end of the program, and exits with status 70
   (SPEC §11): how many, then how many of each type allocated at each place, most first.
   It doesn't return, so it keeps no register. }
-procedure rtLeak(this: ref Em)
+procedure rtLeak(var this: Em)
     let a := this.a
     let l := labels(a, "lk", 13)
     let byKey := l[0]
@@ -7864,7 +7864,7 @@ procedure rtLeak(this: ref Em)
     a.label(done)
     a.ret()
 
-procedure rtOom(this: ref Em)
+procedure rtOom(this: Em)
     let a := this.a
     let message := utf8("panic: out of memory\n")
     a.leaData(Rsi, label: a.data(message))
@@ -7875,7 +7875,7 @@ procedure rtOom(this: ref Em)
   SIGSEGV handler, on a stack of its own, checks whether the faulting address is near
   the stack pointer. Any other fault returns, and as the handler is then reset, faults
   again the usual way. }
-procedure rtGuard(this: ref Em)
+procedure rtGuard(this: Em)
     let a := this.a
     let handler := a.newLabel("guard")
     let other := a.newLabel("guard")
@@ -7925,7 +7925,7 @@ procedure rtGuard(this: ref Em)
 { On Windows: a vectored exception handler makes `STATUS_STACK_OVERFLOW` a panic
   (P0013), and `SetThreadStackGuarantee` keeps `GuardSize` bytes of the stack for it to
   run on once the stack has run out. Other exceptions go on to the next handler. }
-procedure winGuard(this: ref Em)
+procedure winGuard(this: Em)
     let a := this.a
     let handler := a.newLabel("guard")
     let other := a.newLabel("guard")
@@ -7958,7 +7958,7 @@ procedure winGuard(this: ref Em)
 { rax := a new string block of rdi bytes, refcount 1, NUL-terminated. The bytes and the
   char count are the caller's to fill in. A block larger than SmallMax gets its
   capacity word (CapWord). }
-procedure rtStrNew(this: ref Em)
+procedure rtStrNew(var this: Em)
     let a := this.a
     let small := a.newLabel("sn")
     let done := a.newLabel("sn")
@@ -7986,7 +7986,7 @@ procedure rtStrNew(this: ref Em)
     a.ret()
 
 { rax := a new string holding the rsi UTF-8 bytes at rdi. }
-procedure rtStrFrom(this: ref Em)
+procedure rtStrFrom(var this: Em)
     let a := this.a
     let loop := a.newLabel("f")
     let done := a.newLabel("f")
@@ -8022,7 +8022,7 @@ procedure rtStrFrom(this: ref Em)
 { rax := the length of the valid UTF-8 sequence at rdi, or 0 if there is none (no
   overlong forms or surrogates). rsi (at least 1) bytes may be read. Uses rcx, rdx,
   r8-r11. }
-procedure rtUtf8Len(this: ref Em)
+procedure rtUtf8Len(this: Em)
     let a := this.a
     let l := labels(a, "u8", 6)
     let one := l[0]
@@ -8097,7 +8097,7 @@ procedure rtUtf8Len(this: ref Em)
 
 { rax := the code point at byte offset rsi of the string rdi (valid UTF-8, and rsi on a
   character boundary). }
-procedure rtDecodeUtf8(this: ref Em)
+procedure rtDecodeUtf8(this: Em)
     let a := this.a
     let l := labels(a, "d", 4)
     let two := l[0]
@@ -8135,7 +8135,7 @@ procedure rtDecodeUtf8(this: ref Em)
 
 { rax := the code point at byte offset rsi of the string rdi, as `rt_decode_utf8` reads
   it, and rsi := the offset after it. Changes rcx, rdx and r8. }
-procedure rtNextChar(this: ref Em)
+procedure rtNextChar(this: Em)
     let a := this.a
     let l := labels(a, "nc", 4)
     let two := l[0]
@@ -8175,7 +8175,7 @@ procedure rtNextChar(this: ref Em)
     a.ret()
 
 { rax := a new string copied from the C string rdi (see rt_from_bytes). }
-procedure rtFromCString(this: ref Em)
+procedure rtFromCString(this: Em)
     let a := this.a
     a.push(Rbx)
     a.mov(Rbx, Rdi)
@@ -8187,7 +8187,7 @@ procedure rtFromCString(this: ref Em)
 
 { rax := a new string copied from the rsi bytes at rdi. Each byte that isn't part of
   valid UTF-8 becomes U+FFFD. }
-procedure rtFromBytes(this: ref Em)
+procedure rtFromBytes(var this: Em)
     let a := this.a
     let saved := [Rbx, R12, R13, R14, R15]
     a.pushAll(saved)
@@ -8261,7 +8261,7 @@ procedure rtFromBytes(this: ref Em)
 
 { rax := the concatenation of the strings in [rdi, rsi), last to first (the stack order
   of pushed parts). Releases the parts. }
-procedure rtConcat(this: ref Em)
+procedure rtConcat(var this: Em)
     let a := this.a
     let saved := [Rbx, R12, R13, R14, R15]
     a.pushAll(saved)
@@ -8314,7 +8314,7 @@ procedure rtConcat(this: ref Em)
   the only reference to a block with a capacity word (CapWord), the bytes go after its
   own: in place if there is room, else after growing the block to at least twice its
   size, so appending is amortized O(1) per byte. Otherwise the variable gets a new block. }
-procedure rtStrAppend(this: ref Em)
+procedure rtStrAppend(var this: Em)
     let a := this.a
     let l := labels(a, "sa", 10)
     let total := l[0]
@@ -8446,7 +8446,7 @@ procedure rtStrAppend(this: ref Em)
     a.ret()
 
 { rax := the decimal string of the integer rax, signed (`%lld`) or not (`%llu`), which are 64 bits on Windows too, where `long` is 32. }
-procedure rtIntToStr(this: ref Em, fmt: String)
+procedure rtIntToStr(var this: Em, fmt: String)
     let a := this.a
     a.subImm(Rsp, value: 32)
     a.mov(Rcx, Rax)
@@ -8466,7 +8466,7 @@ procedure rtIntToStr(this: ref Em, fmt: String)
   (`uselocale(newlocale(LC_NUMERIC_MASK, "C", 0))`, glibc's static C locale, which
   needs no freeing), and pushes the locale it had, for `numbersRestore`. Keeps rax and
   rsi. }
-procedure numbersInC(this: ref Em)
+procedure numbersInC(this: Em)
     let a := this.a
     if this.l.windows then  { a program's locale is "C" until it calls setlocale }
         a.push(Rax)
@@ -8487,7 +8487,7 @@ procedure numbersInC(this: ref Em)
     a.mov(Rax, Rcx)
 
 { Pops the locale `numbersInC` pushed and switches back to it. Keeps rax. }
-procedure numbersRestore(this: ref Em)
+procedure numbersRestore(this: Em)
     let a := this.a
     if this.l.windows then
         a.addImm(Rsp, value: 8)
@@ -8502,7 +8502,7 @@ procedure numbersRestore(this: ref Em)
   in full below 10^16 (10^7 for a single) (`%.1f`), and with `.0` added when that shows
   no `.` (`2.0`, `1.0e+20`), so it reads as a real literal. `inf`, `-inf` and `nan` stay
   as they are. }
-procedure rtRealToStr(this: ref Em, single: Boolean)
+procedure rtRealToStr(var this: Em, single: Boolean)
     let a := this.a
     let l := labels(a, "f", 7)
     let loop := l[0]
@@ -8630,7 +8630,7 @@ procedure rtRealToStr(this: ref Em, single: Boolean)
     a.ret()
 
 { rax := "true" or "false". }
-procedure rtBoolToStr(this: ref Em)
+procedure rtBoolToStr(this: Em)
     let a := this.a
     let done := a.newLabel("b")
     a.testR(Rax, Rax)
@@ -8641,7 +8641,7 @@ procedure rtBoolToStr(this: ref Em)
     a.ret()
 
 { rax := the one-character string of the code point rax (UTF-8 encoded). }
-procedure rtCharToStr(this: ref Em)
+procedure rtCharToStr(var this: Em)
     let a := this.a
     let sized := a.newLabel("u")
     let loop := a.newLabel("u")
@@ -8680,7 +8680,7 @@ procedure rtCharToStr(this: ref Em)
 
 { rax := -1, 0 or 1 as string rdi is before, equal to or after string rsi (bytewise,
   which is code point order for UTF-8). }
-procedure rtStrCmp(this: ref Em)
+procedure rtStrCmp(this: Em)
     let a := this.a
     let l := labels(a, "s", 4)
     let short := l[0]
@@ -8719,7 +8719,7 @@ procedure rtStrCmp(this: ref Em)
 
 { rax := whether the strings rdi and rsi have the same bytes, which those of another length
   don't. }
-procedure rtStrEq(this: ref Em)
+procedure rtStrEq(this: Em)
     let a := this.a
     let no := a.newLabel("eq")
     a.load(Rdx, Rdi, disp: Len)
@@ -8737,7 +8737,7 @@ procedure rtStrEq(this: ref Em)
     a.ret()
 
 { rax := whether string rdi starts with string rsi. }
-procedure rtStartsWith(this: ref Em)
+procedure rtStartsWith(this: Em)
     let a := this.a
     let no := a.newLabel("p")
     a.load(Rdx, Rsi, disp: Len)
@@ -8757,7 +8757,7 @@ procedure rtStartsWith(this: ref Em)
 
 { rax := the bytes [rsi, rdx) of string rdi, as a new string. The offsets are checked by
   the caller. }
-procedure rtSlice(this: ref Em)
+procedure rtSlice(this: Em)
     let a := this.a
     a.sub(Rdx, Rsi)
     a.addImm(Rdi, value: BytesAt)
