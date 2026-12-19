@@ -1303,8 +1303,13 @@ panics, traces, stack overflow and the leak report with threads; `Signals`, `Pro
 beside them; Linux and Windows; which C libraries may be used from which thread; checks of `Sendable`
 by the compiler; the random programs and the cases.
 
-To be designed first, and decided by the user one point at a time: how a task is started, and whether it
-always belongs to a group that waits for it; how many workers there are and who says so; how a result
+Decided with the user, 2026-12-19: every task belongs to a group, and can't be started without one. The
+group is a resource record: when it goes, also by an early `return` or a `try`, it tells its tasks to
+stop and waits until they have ended. So no task outlives the routine that started it, and no error gets
+lost. The `spawn` of SPEC §11.2 goes. A task that runs as long as the program has its group in the
+main code.
+
+To be designed first, and decided by the user one point at a time: how a task is started; how many workers there are and who says so; how a result
 and an `Err` come back; how a task is told to stop; what a panic in one does to the others; whether a
 channel has a limit; the names. The research is under #353.
 
