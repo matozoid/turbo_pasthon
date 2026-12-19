@@ -1067,6 +1067,16 @@ trait in the same way. It shows in std when a maker is right, which an AI copies
 #329, whose agent tries it on a copy; how a program calls it outside a generic routine
 depends on the question that #329 reports.
 
+The design, from the trial on a copy by the agent of #329 (2026-12-19): traits `Decodable`, with
+`function decode[D: Decoder](from: D): Result[This, String]`, and `Encodable`, with
+`procedure encode[E: Encoder](this, into: E)`, in `Reflect`, which has both for the basic types,
+`List[T]`, `Option[T]` and `Map[String, V]`; `decodeList`, `encodeList` and the like go. The tool
+writes a `decode` and an `encode` for each type. A program writes
+`try JsonCodec::decode[List[Item]](text)` and `JsonCodec::encode(x)`. After #332, so that no
+`uses Reflect` is needed and the generated code can say `Orders::Item.decode(from)`. The records
+`Decoder` and `Encoder` of the two codecs keep their names: where both are in sight the unit
+tells them apart (`JsonCodec::Decoder`), as the user wants for such names.
+
 ### #331 Try what is new in v0.15 on an AI that doesn't know it
 
 documentation · decided with the user, 2026-12-19: docs/language-changes.md goes for every change
@@ -1104,6 +1114,10 @@ anywhere, and the function of that name whose result has the type is called, cho
 bound: `try Order.read(text)`, `List[Color].read(text)`, and `List[T].read(text)` in a generic
 routine. No trait is needed for it. `read(text)` without the type stays right where only one
 fits.
+
+Decided with the user, 2026-12-19, on the second: yes. A routine that a trait asks for, maker or
+not, is looked for in the unit of the type, in the unit that declares the trait, and in sight.
+Two that fit equally well are an error where the bound is checked, as now.
 
 ### #333 Gaps in the guide and the messages, found by the trials of #329
 
