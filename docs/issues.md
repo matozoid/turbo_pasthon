@@ -1034,6 +1034,16 @@ language · questions for the user · filed 2026-12-19, by the agent of #327
   compiler 779 of 1194, the ports about 109 of 165. Not each of them can change: where another
   reference changes the same value during the call, `var this: T` gives another result.
 
+Decided with the user, 2026-12-19, on the first: yes, for every resource record, if it doesn't
+mislead an AI. `this: R` and `var this: R` are allowed, for `this` only; a variable, another
+parameter, a field, a result or a list of type `R` stays `E1103`, whose message says `ref R` and
+has the fix. The condition is tested by rule 4 of docs/language-changes.md before it is merged,
+on a new AI session: a task that writes a resource record with routines that read it and that
+change it; one that keeps one in a field and passes one to a routine as an ordinary argument
+(where `R` without `ref` would be the mistake to expect); and one that changes an existing
+unit in which some routines take `ref R`. If the sessions go wrong more often than with
+`ref R` for all, or need more rounds with the compiler, it isn't merged, and the user hears why.
+
 ### #329 A trait may ask for a maker: a function without `this` that gives the type
 
 language · decided with the user, 2026-12-19, from #89
