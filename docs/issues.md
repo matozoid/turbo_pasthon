@@ -969,6 +969,48 @@ To look at:
 
 The findings and a proposal go to the user before anything is built.
 
+**Research, 2026-12-19** (by an agent that read only; nothing was run against a network). What
+is marked "from memory" wasn't looked up.
+
+- **Needed first:** methods, headers, a body, redirects, gzip, time limits, a size limit, a body
+  in pieces, several requests at once beside a window, cancelling, connection reuse, the
+  system's proxy and roots. Later: cookies, multipart, progress, client certificates, WebSocket.
+  did keeps 14 maps from request number to what the request was for; the interface should do that.
+- **One C library for both** (libcurl, Mbed TLS, BearSSL) has to be linked into the `.exe`, so it
+  waits for #200, and each security fix of it means new releases of the programs.
+- **WinHTTP** has redirects, connection reuse, and as options gzip (Windows 8.1) and HTTP/2
+  (Windows 10 1607). Its callbacks come on any thread: one may touch nothing of Pasthon's heap,
+  and sets an event that `Sources` waits on, as `Signals.windows.pst` does, with a queue in C
+  memory. It has time limits per step only. WinINet doesn't work in services.
+- **Linux:** `libcurl.so.4` has had that name since 2006, but a minimal system may lack it.
+  OpenSSL is `libssl.so.3` on some systems and `.so.4` on others (Fedora 45), and an `external`
+  block names one file: a question for #48.
+- **Our own HTTP/1.1 on `Net` with the system's TLS:** a guess of 4,000 to 6,000 lines; `lookup`
+  and `connect` of `Net` block; Schannel has TLS 1.3 only from Windows 11; no HTTP/2.
+- **TLS of our own: no.** Go's is about 14,000 lines, with 8,000 for certificates and 73,000 of
+  cryptography; constant-time code needs a compiler that promises it; a mistake is silent.
+- **HTTP/2** carried 85% of web requests in 2024 (HTTP Archive, with HTTP/3). Servers normally
+  still answer HTTP/1.1 (from memory); the loss is in many small requests to one server.
+
+Designs: **A**, the system's service behind one interface (WinHTTP, libcurl); **B**, libcurl on
+both, linked in on Windows; **C**, our own HTTP/1.1 with the system's TLS; **D**, all our own.
+The agent proposes A, in std as `Http`, client only. The interface names neither library, so C
+could replace what is behind it. Its form, which `pst check` accepts:
+
+```pascal
+let http := client(agent: "Sketch/1.0", timeout: 30_000)
+let response := try http.fetch(Request(url: "https://example.org/"))
+
+let loads := loading[Wanted](http)              { several at once; Wanted is the program's type }
+_ := loads.send(Request(url: tile), about: Tile(x: 3, y: 5))
+for done in loads.poll() do                     { after wait([window, loads.source()]) }
+    ...                                         { done.about, done.result }
+```
+
+To decide by the user: the design; std or lib; what becomes of `Curl`; `about` or a number;
+whether agent and time limit are required; a `Failure` with a kind or a text; leaving serving to
+#56 and `Tls` to #48. Not settled: WinHTTP under wine, and its HTTP/3.
+
 ### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
 
 language · filed 2026-12-18, from #306 and #305
