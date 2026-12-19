@@ -633,6 +633,25 @@ Decided 2026-12-15, by the user:
 compiled in the loop, and its item and the iterator are kept in slots. `length`,
 `byteLength` and `charCount` of a variable or a field no longer retain it (part of #167).
 
+Decided with the user, 2026-12-19, in place of option 2: **option 3**, the IR with values in
+registers and an allocator from the start. What option 2 was to begin with, #167 and #151, is
+done in the emitter, as are #155, #156 and #168; what is left of the distance to C is loads and
+stores of slots. Adding registers later would mean writing the way from the IR to code twice.
+Release builds, best of three, against C at `gcc -O1` (i5-6500), seconds:
+
+| program | Pasthon | C | |
+|---|---|---|---|
+| `fib(38)`, calls | 0.41 | 0.27 | 1.5 |
+| sieve to 20 million, a list | 0.50 | 0.33 | 1.5 |
+| Collatz to 2 million, integers | 1.34 | 0.57 | 2.4 |
+| Mandelbrot of 600 by 600, reals | 0.38 | 0.12 | 3.2 |
+| SHA-256 of 50 MB (2026-12-18) | 1.06 | 0.27 | 3.9 |
+
+As decided before: release builds only; the bootstrap at most 25% slower; debug builds emit as
+now. It goes in bit by bit: first routines with only numbers, while the emitter goes on
+writing every other routine, until the IR covers it. Every case runs in both builds. It
+starts after v0.15. The design of the IR goes to the user before it is built.
+
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
