@@ -1089,6 +1089,24 @@ language · questions for the user · filed 2026-12-19, by the agent of #329
   is, though it uses nothing else of it. Proposal: the unit that declares the trait counts too.
   Without it, #330 asks for one more unit in each program.
 
+2026-12-19: the trial of #329 ran into the first. The session had makers for `Integer`,
+`Boolean` and `String` in one unit and wanted to test each: `fromSetting("true")` is `E0510`,
+and it then tried just the proposed `Boolean.fromSetting("true")`, which is `E0306`, "is a type,
+not a value", without a hint.
+
+### #333 Gaps in the guide and the messages, found by the trials of #329
+
+documentation · compiler · filed 2026-12-19
+
+- An `else "x"` without its colon in a `case` expression gives `E0602`, "needs an 'else' arm", and
+  only then `E0040` with the real cause. The first should stay away when an arm didn't parse.
+  The guide shows no `else:` arm.
+- The guide doesn't name `toLines()`, nor show how to add to an error what the caller knows,
+  such as a line number: a `case` with `Err(e): return Err("line {i + 1}: {e}")`.
+- `pst query symbols` without a path says nothing of std: where a program should look up what a
+  unit offers isn't clear from the guide.
+- A `ref` doesn't make a call faster (#328): the guide should say what it is for.
+
 ## Closed
 
 ### #329 A trait may ask for a maker: a function without `this` that gives the type
@@ -1121,6 +1139,12 @@ is `E0510`: to work out whether the expected type, or `Order.read(text)`, tells 
 The user: how will an AI know when to use this? docs/writing-pasthon.md has to say when, not
 only how, and std has to show it.
 Done 2026-12-19: a routine of a trait may leave out `this` if `This` is in its result (`E0838` with neither), and `T.read(text)` calls the one of the type that is filled in (SPEC §4.10, §8.2). It is found by its name, parameters and result, in the unit of the type and in sight, with type parameters and `var` parameters of its own, for lists to any depth. `E0700` shows the function to write, `E0710` the trait to ask for. Two mistakes that were there before are repaired: a routine without `var` where the trait has it no longer meets the trait (it read an address as a number), and C functions do. docs/writing-pasthon.md says when to ask for a maker and when to take a function. How to call one outside a generic routine is #332, the codecs are #330, and the trial on a new AI session goes with #331.
+
+Tried on two new AI sessions, 2026-12-19 (docs/language-changes.md, rule 4), with only the guide
+and the compiler. Settings read as the type the caller asks for, open to types of other units:
+a trait with a maker, also for lists, in three rounds with the compiler. A file read into a list where one
+type has two formats: a function as parameter, in one round; it named the guide's question as
+what settled it. What they ran into is in #332 and #333.
 
 ### #326 `try r` as a statement, where `r` is a variable
 
