@@ -803,3 +803,160 @@ export procedure landHere(this: ref Assembler, at: Integer)
 
 export procedure ret(this: ref Assembler)
     this.emit([$C3])
+
+{ ------------------------------------------------- instructions by their operation }
+
+{ These four write any instruction that has a register and an operand that is a register or
+  in memory, for the back end of the IR. `op` is the operation with the bytes before it: $03
+  is `add`, $0FAF `imul`, $F20F58 `addsd`, whose $F2 goes before the REX prefix. `reg` is the
+  register, or what selects the operation if `op` has several. With `wide`, the operand has
+  64 bits. An immediate is added after it (`imm8`, `imm32`). None of them makes a list. }
+const
+    export OpAdd = $03
+    export OpOr = $0B
+    export OpAnd = $23
+    export OpSub = $2B
+    export OpXor = $33
+    export OpCmp = $3B
+    export OpTest = $85
+    export OpImul = $0FAF
+    { `mov` from the operand, to it, and the address of it. }
+    export OpLoad = $8B
+    export OpStore = $89
+    export OpLea = $8D
+    { With an immediate of 8 bits or 32; `reg` is the second digit of `OpAdd` and the others,
+      shifted right by 3: `aluDigit`. }
+    export OpAluImm8 = $83
+    export OpAluImm32 = $81
+    { Three operands: the register is the operand times an immediate. }
+    export OpImulImm8 = $6B
+    export OpImulImm32 = $69
+    { Shifts by an immediate, by 1 and by cl; `reg` is one of the three below. }
+    export OpShiftImm = $C1
+    export OpShiftOne = $D1
+    export OpShiftCl = $D3
+    export DigitShl = 4
+    export DigitShr = 5
+    export DigitSar = 7
+    { `reg` is 2 for `not`, 3 for `neg`, 4 for `mul`, 5 for `imul`, 6 for `div`, 7 for `idiv`;
+      0 for `test` with an immediate of 32 bits. }
+    export OpUnary = $F7
+    export OpMovsdLoad = $F20F10
+    export OpMovsdStore = $F20F11
+    export OpMovssLoad = $F30F10
+    export OpMovssStore = $F30F11
+    { A whole xmm register, between registers only. }
+    export OpMovaps = $0F28
+    export OpXorps = $0F57
+
+{ Which of `add`, `or`, `and`, `sub`, `xor` and `cmp` the operation `op` is, for
+  `OpAluImm8` and `OpAluImm32`. }
+export function aluDigit(op: Integer): Integer
+    return op shr 3
+
+{ The bytes of `op` with the REX prefix in between, for registers whose fourth bits are in
+  `high`: 4 for that of `reg`, 2 of an index, 1 of the operand or the base. }
+procedure opBytes(this: ref Assembler, op, high: Integer, wide: Boolean)
+    if op > $FFFF then
+        this.code.put(op shr 16)
+    let x := if wide then $48 + high else $40 + high
+    if x <> $40 then
+        this.code.put(x)
+    if op > $FF then
+        this.code.put(op shr 8)
+    this.code.put(op)
+
+{ `op reg, rm`, both registers. }
+export procedure inRegs(this: ref Assembler, op, reg, rm: Integer, wide: Boolean := true)
+    this.opBytes(op, high: (reg shr 3) * 4 + (rm shr 3), wide: wide)
+    this.code.put($C0 + 8 * low(reg) + low(rm))
+
+{ `op reg, [base + disp]`. }
+export procedure inMem(this: ref Assembler, op, reg, base: Integer, disp: Integer, wide: Boolean := true)
+    this.opBytes(op, high: (reg shr 3) * 4 + (base shr 3), wide: wide)
+    let form := formOf(base, disp: disp)
+    this.code.put(form * 64 + 8 * low(reg) + low(base))
+    if low(base) = Rsp then
+        this.code.put($24)  { an SIB byte without an index }
+    this.putDisp(form, disp: disp)
+
+{ `op reg, [base + index * 2^scale + disp]`. `index` can't be rsp. }
+export procedure inIndexed(
+    this: ref Assembler,
+    op,
+    reg,
+    base,
+    index,
+    scale: Integer,
+    disp: Integer,
+    wide: Boolean := true,
+)
+    this.opBytes(op, high: (reg shr 3) * 4 + (index shr 3) * 2 + (base shr 3), wide: wide)
+    let form := formOf(base, disp: disp)
+    this.code.put(form * 64 + 8 * low(reg) + 4)
+    this.code.put(scale * 64 + 8 * low(index) + low(base))
+    this.putDisp(form, disp: disp)
+
+{ `op reg, [index * 2^scale + disp]`, without a base. }
+export procedure inScaled(this: ref Assembler, op, reg, index, scale: Integer, disp: Integer, wide: Boolean := true)
+    this.opBytes(op, high: (reg shr 3) * 4 + (index shr 3) * 2, wide: wide)
+    this.code.put(8 * low(reg) + 4)
+    this.code.put(scale * 64 + 8 * low(index) + 5)
+    this.code.putLE(disp, n: 4)
+
+{ `op reg, [rip + label]`, in the read-only data. }
+export procedure inData(this: ref Assembler, op, reg: Integer, label: String, wide: Boolean := true)
+    this.opBytes(op, high: (reg shr 3) * 4, wide: wide)
+    this.code.put(8 * low(reg) + 5)
+    this.rel32(label, kind: "data")
+
+export procedure imm8(this: ref Assembler, value: Integer)
+    this.code.put(value)
+
+export procedure imm32(this: ref Assembler, value: Integer)
+    this.code.putLE(value, n: 4)
+
+{ How `disp` is written with `base`: 0 not at all, 1 in 8 bits, 2 in 32. }
+function formOf(base: Integer, disp: Integer): Integer
+    if disp = 0 and low(base) <> Rbp then return 0
+    return if disp >= -128 and disp < 128 then 1 else 2
+
+procedure putDisp(this: ref Assembler, form: Integer, disp: Integer)
+    if form = 1 then
+        this.code.put(disp)
+    else if form = 2 then
+        this.code.putLE(disp, n: 4)
+
+{ The conditions by their numbers, for `opCmov`, `jumpIf` and `setIf`: the last bit turns one
+  into its opposite. }
+const
+    export IfBelow = 2
+    export IfAboveEqual = 3
+    export IfEqual = 4
+    export IfNotEqual = 5
+    export IfBelowEqual = 6
+    export IfAbove = 7
+    export IfNegative = 8
+    export IfNotNegative = 9
+    export IfUnordered = 10
+    export IfOrdered = 11
+    export IfLess = 12
+    export IfGreaterEqual = 13
+    export IfLessEqual = 14
+    export IfGreater = 15
+
+{ The operation that loads if condition `cond` holds. }
+export function opCmov(cond: Integer): Integer
+    return $0F40 + cond
+
+{ `jCC label` for the condition `cond`. }
+export procedure jumpIf(this: ref Assembler, cond: Integer, label: String)
+    this.code.put($0F)
+    this.code.put($80 + cond)
+    this.rel32(label)
+
+{ Sets `r` to 1 if the condition `cond` holds, else 0. }
+export procedure setIf(this: ref Assembler, cond, r: Integer)
+    this.opBytes($0F90 + cond, high: r shr 3, wide: r >= 4)  { sil and dil need a REX prefix }
+    this.code.put($C0 + low(r))
+    this.movzx8(r, r)

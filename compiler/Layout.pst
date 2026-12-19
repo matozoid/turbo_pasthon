@@ -1,0 +1,1550 @@
+unit Layout
+
+{ What a program is made of when it is compiled: the types in an instance of a generic
+  routine, the routine that a call reaches, how values lie in memory, and the data for them
+  (SPEC §11, §15.2 step 4).
+
+  `Emit`, which writes code straight from the tree, and `Lower`, which makes the IR from it,
+  both ask here, so that they agree. Nothing here writes code.
+
+  A label for something that isn't compiled yet, such as an instance (`labelOf`), notes it
+  in the lists of `Lay`, from which `Emit` compiles it later. }
+
+uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Paths, X86, Elf
+
+const
+    { The most statements and expressions in a routine compiled in place (`small`). }
+    export InPlaceMax = 80
+    { Nesting of generic instances (SPEC §8, E0720). }
+    export MaxDepth = 64
+    { Heap block layout: the header, then a string's parts or a record's fields. }
+    export Rc = 0
+    { The refcount of blocks in data, which never reaches 0. }
+    export Immortal = 4611686018427387904
+    export Desc = 8
+    export Len = 16
+    export Chars = 24
+    export BytesAt = 32
+    { A string block larger than SmallMax (its bytes, the header and the NUL) has room for
+      a word after the NUL: the block's size, which may leave room to append in place
+      (`rt_str_append`). Whether a string has it follows from its length. }
+    export CapWord = 8
+    export Fields = 16
+    { A list block: the header, the element count, the capacity, then the elements, each
+      as many bytes as its type takes (`elemSize`). }
+    export Count = 16
+    export Cap = 24
+    export Elems = 32
+    { Descriptor layout, then one word per field, 1 if it holds a reference. A list's
+      descriptor has count ListCount, the size of an element (1, 2, 4 or 8) as its size,
+      and one kind word, for all its elements. DEq is 0,
+      or the distance from the descriptor to the code of the type's equality routine;
+      DDrop the same for a routine called with the block in rdi when its last reference
+      goes; DName the distance to the type's name, NUL-terminated, for leak reports; DHash
+      0 or the distance to the code of the type's own hash routine. }
+    export DCount = 0
+    export DSize = 8
+    export DId = 16
+    export DEq = 24
+    export DDrop = 32
+    export DName = 40
+    export DHash = 48
+    export DKinds = 56
+    { The kind word of a slot holding a reference. }
+    export Managed = 1
+    { A `ref T` box: the header, the value, then its weak cell or 0. A cell: the header,
+      then the box, or 0 once the box is gone. }
+    export Value = 16
+    export Cell = 24
+    export Target = 16
+    export ListCount = -1
+
+type
+    { What the types and names in a piece of the tree mean: the file that it is in, and in an
+      instance of a generic routine the arguments of its type parameters. }
+    export Context = record
+        export file: String
+        export s: Subst
+        { Per type parameter the file whose visibility resolves bound members (SPEC §8.2). }
+        export sites: Map[Integer, String]
+        { Instances that led to this one. }
+        export depth: Integer
+
+    { How an instance of a routine gives its result: in rax, or an `Option` taken apart
+      into the caller's slots (`intoEnds`), and with `ItemFields` its record too. }
+    export Giving = (Whole, Item, ItemFields)
+
+    { A routine instance to compile. }
+    export Inst = record
+        export sym: ref Symbol
+        export targs: List[Type]
+        export sites: Map[Integer, String]
+        export depth: Integer
+        export giving: Giving
+
+    { The drop routine of a box type, and the destroy hook it calls ("" for none). }
+    export BoxDrop = record
+        export label: String
+        export hook: String
+
+    { A routine a record's descriptor points at, around its operator routine (SPEC
+      §4.4): "eq" is `=` through its `compare`; "hash" runs its `hash` on a new Hasher,
+      made by `start`, and gives the hash `finish` reads from it. }
+    export OpStub = record
+        export label: String
+        export kind: String
+        export target: String
+        export start: String
+        export finish: String
+
+    export PanicStub = record
+        export label: String
+        export message: List[Byte]
+        { Raised in a standard unit, so also shows where the program called it. }
+        export std: Boolean
+
+    { A field of a C record: its name, type and offset. }
+    export CField = record
+        export name: String
+        export ty: Type
+        export offset: Integer
+
+    export CStruct = record
+        export fields: List[CField]
+        export size: Integer
+        export align: Integer
+
+    { A field of a record type. }
+    export FieldT = record
+        export name: String
+        export ty: Type
+
+    { The routine a call reaches, with its type arguments and their sites. }
+    export Callee = record
+        export sym: ref Symbol
+        export targs: List[Type]
+        export sites: Map[Integer, String]
+
+    { The `next` of an iterator, and the type of what it gives. }
+    export IterStep = record
+        export callee: Callee
+        export given: Type
+
+    { What is known of the program being compiled, and the data, instances and stubs that the
+      code written so far needs. }
+    export Lay = record
+        export env: ref Env
+        export a: ref Assembler
+        { Where the code being compiled is from. }
+        export at: ref Context
+        { The tables of the enums' fields in the data, by the field's symbol id (SPEC §4.3). }
+        export fieldTables: Map[Integer, String] := [:]
+        export index: ref SymbolIndex
+        export checked: Boolean
+        { `pst release --profile`: a frame for every runtime routine (`emitRuntime`) and
+          C call, so that profilers can walk the stack. }
+        export profile: Boolean
+        export main: ref Unit
+        export diagnostics: List[Diagnostic]
+        export reported: Set[String]
+        { The runtime routines used, in order. }
+        export runtime: List[String]
+        export used: Set[String]
+        export panics: List[PanicStub]
+        { Routine and type arguments -> label. }
+        export labels: Map[String, String]
+        export queue: List[Inst]
+        { Type keys -> descriptor label. }
+        export descs: Map[String, String]
+        export supportedCache: Map[String, Boolean]
+        { Type keys -> whether the record is `transparent`. }
+        export transparentCache: Map[String, Boolean]
+        { Type keys -> what a value of the type `holds`. }
+        export holdsCache: Map[String, Set[String]]
+        { The records `transparent` is deciding, outermost first, and the position in it
+          of the outermost one reached again through its own fields (-1 for none). }
+        export deciding: List[String]
+        export loopFrom: Integer
+        { Per routine's symbol id: the expressions in it, at most `InPlaceMax` + 1. }
+        export weights: Map[Integer, Integer]
+        export drops: List[BoxDrop]
+        export stubs: List[OpStub]
+        { Whether the program is built for Windows (#34): the C runtime is UCRT's, and C
+          is called with Windows' calling convention. }
+        export windows: Boolean
+        { File and id of an extern declaration -> its block's library for the target, ""
+          if it names none (SPEC §10.1). }
+        export library: Map[String, String]
+        export units: Map[String, ref Unit]
+        { Per file: expression id -> type, call id -> the overload chosen. }
+        export types: Map[String, Map[Integer, Type]]
+        export calls: Map[String, Map[Integer, Match]]
+        { The path that `place` shows for each file. }
+        export placePaths: Map[String, String]
+        { Set by `unsupported`, until the statement being compiled ends. }
+        export bad: Boolean
+
+{ ---------------------------------------------------------------------- types }
+
+export function isCompare(this: String): Boolean
+    return this = "=" or this = "<>" or this = "<" or this = "<=" or this = ">" or this = ">="
+
+{ The type of an expression the checker didn't type. }
+export function noneT(): Type
+    return SpecialT(name: "<none>")
+
+export function uint64T(): Type
+    return prim("UInt64")
+
+{ Bits of an integer type (8, 16, 32, 64), or 0 for other types. }
+export function intBits(this: Type): Integer
+    case this of
+        PrimT(p):
+            case p of
+                "Int8", "UInt8": return 8
+                "Int16", "UInt16": return 16
+                "Int32", "UInt32": return 32
+                "Int64", "UInt64": return 64
+                else: return 0
+        else:
+            return 0
+
+export function intSigned(this: Type): Boolean
+    case this of
+        PrimT(p):
+            return p.startsWith(prefix: "Int")
+        else:
+            return false
+
+export function isInt(this: Type): Boolean
+    return this.intBits() > 0
+
+{ `Ptr[T]`, `Pointer` or `CString`: an unmanaged address (SPEC §4.13). }
+export function isPointer(this: Type): Boolean
+    return this = prim("Pointer") or this = prim("CString") or this.isBuiltin("Ptr")
+
+{ A `List`, or an `Array`: a list block whose length never changes. }
+export function isList(this: Type): Boolean
+    return this.isBuiltin("List") or this.isBuiltin("Array")
+
+export function isWeak(this: Type): Boolean
+    return this.isBuiltin("Weak")
+
+export function isPtr(this: Type): Boolean
+    return this.isBuiltin("Ptr")
+
+export function isRef(this: Type): Boolean
+    case this of
+        RefT(_):
+            return true
+        else:
+            return false
+
+export function isFunc(this: Type): Boolean
+    case this of
+        FuncT(_):
+            return true
+        else:
+            return false
+
+{ `T` for `ref T`, else `this`. }
+export function unboxed(this: Type): Type
+    case this of
+        RefT(r):
+            return r
+        else:
+            return this
+
+export function arg0(this: Type): Type
+    return this.argsOf()[0]
+
+{ What a variant label names: a declared type's symbol id, a primitive's name, or "". }
+export function head(this: Type): String
+    case this of
+        NamedT(n):
+            return "#{n.sym.id}"
+        PrimT(p):
+            return p
+        else:
+            return ""
+
+{ The span naming what a callee refers to: `f`, or the `f` of `Unit::f` or `f[T]`. }
+export function calleeSpan(this: Expr): Span
+    case this of
+        Index(x):
+            return x.target.calleeSpan()
+        FieldAccess(x):
+            return x.name.span
+        else:
+            return this.exprSpan()
+
+export function isName(this: Expr): Boolean
+    case this of
+        Name(_):
+            return true
+        else:
+            return false
+
+export function typesKey(ts: List[Type]): String
+    let parts := for t in ts do t.key()
+    return parts.join(separator: ",")
+
+export function showTypes(this: List[Type]): String
+    let parts := for t in this do t.show()
+    return parts.join(separator: ", ")
+
+export procedure word(var this: List[Byte], v: Integer)
+    this.putLE(v, n: 8)
+
+export function utf8(s: String): List[Byte]
+    return s.toBytes()
+
+{ ------------------------------------------------------------------- the tree }
+
+export procedure unsupported(this: ref Lay, span: Span, what: String)
+    if this.bad then return
+    let message := "{what} is not supported by the code generator yet"
+    let k := "{this.at.file}|{span.start}|{span.end}|{message}"
+    if not (k in this.reported) then
+        this.reported.add(k)
+        this.diagnostics.add(Diagnostic(
+            file: this.at.file,
+            span: span,
+            severity: Severity.Error,
+            code: "E0990",
+            message: message,
+            fixes: [],
+        ))
+    this.bad := true
+
+export function rawType(this: ref Lay, id: Integer): Type
+    case this.types.get(this.at.file) of
+        Some(m):
+            return m.getOr(id, default: noneT())
+        None:
+            return noneT()
+
+{ `t` in the instance being compiled: its type parameters replaced. }
+export function subT(this: ref Lay, t: Type): Type
+    if t = noneT() then return t
+    return t.subst(this.at.s)
+
+export function typeOfExpr(this: ref Lay, e: Expr): Type
+    return this.subT(this.rawType(e.exprId()))
+
+export function callOf(this: ref Lay, e: Call): Option[Match]
+    case this.calls.get(this.at.file) of
+        Some(m):
+            return m.get(e.id)
+        None:
+            return None
+
+{ The arguments of `c`, with the object before the dot if the call changes it (`passed`). }
+export function passedTo(this: ref Lay, c: Call): List[Arg]
+    return if this.calls.get(this.at.file) is Some(m) then m.passed(c) else c.args
+
+{ The call an operator stands for (SPEC §4.4), checked under the operator's id. }
+export function opCall(this: ref Lay, e: Expr): Option[Call]
+    let id := case e of
+        Binary(b): b.id
+        Unary(u): u.id
+        Index(ix): ix.id
+        else: return None
+    let c := Call(span: e.exprSpan(), id: id, callee: e, args: [])
+    if this.callOf(c) is Some(m) then
+        if m.slots.length() > 0 then  { not `f[T]`, which has no arguments }
+            return Some(c)
+    return None
+
+{ "record", "union", "enum", ... for a declared type. }
+export function kind(this: ref Lay, t: Type): String
+    return this.env.kindOf(t)
+
+export function isCRecord(this: ref Lay, t: Type): Boolean
+    if this.kind(t) <> "record" then return false
+    return this.env.decl(t.namedSym().value()).c
+
+export function symType(this: ref Lay, sym: ref Symbol): Type
+    return this.env.symTypes.getOr(sym.id, default: noneT())
+
+export function refSym(this: ref Lay, span: Span): Option[ref Symbol]
+    case this.index.lookup(this.at.file, span) of
+        Some(r):
+            if r.targets.length() = 1 then return Some(r.targets[0])
+            return None
+        None:
+            return None
+
+{ Whether values of type `t` are reference counted. }
+export function managed(this: ref Lay, t: Type): Boolean
+    let k := this.kind(t)
+    return t = stringT() or k = "record" or k = "union" or t.isList() or t.isRef() or t.isWeak() or t.isFunc()
+
+{ Whether the code generator handles values of type `t`: every type reachable from it
+  is. }
+export function supported(this: ref Lay, t: Type): Boolean
+    let k := t.key()
+    if not (k in this.supportedCache) then
+        var seen: Set[String] := []
+        var done: List[String] := []
+        let ok := this.supportedIn(t, var seen, var done)
+        { Without a failure, everything visited is supported; after one, only `t` is
+          known to be unsupported (a type visited inside a cycle may reach it too). }
+        if ok then
+            for u in done do
+                this.supportedCache[u] := true
+        this.supportedCache[k] := ok
+    return this.supportedCache[k]
+
+export function supportedAll(
+    this: ref Lay,
+    ts: List[Type],
+    var seen: Set[String],
+    var done: List[String],
+): Boolean
+    for p in ts do
+        if not this.supportedIn(p, var seen, var done) then return false
+    return true
+
+{ `seen`: the records and unions being visited; `done`: those visited. }
+export function supportedIn(
+    this: ref Lay,
+    t: Type,
+    var seen: Set[String],
+    var done: List[String],
+): Boolean
+    let k := t.key()
+    if t = integerT() or t.isRealT() or t = booleanT() or t = charT() or t = stringT() or t.hasError() then
+        return true
+    if k in seen or k in done or t.isInt() or t.isPointer() then return true
+    if k in this.supportedCache then return this.supportedCache[k]
+    if t.isList() or t.isWeak() then
+        return this.supportedIn(t.arg0(), var seen, var done)
+    case t of
+        RefT(r):
+            return this.supportedIn(r, var seen, var done)
+        FuncT(f):  { a named top-level routine: its address }
+            var parts := for p in f.params do if p <> voidT() then p
+            if f.result <> voidT() then
+                parts.add(f.result)
+            return this.supportedAll(parts, var seen, var done)
+        else:
+            pass
+    let kd := this.kind(t)
+    if kd = "enum" then return true
+    if kd <> "record" and kd <> "union" then return false
+    var parts: List[Type] := []
+    if kd = "record" then
+        for f in this.fields(t) do
+            parts.add(f.ty)
+    else
+        parts := this.env.variants(t)
+    seen.add(k)
+    let ok := this.supportedAll(parts, var seen, var done)
+    seen.remove(k)
+    if not (k in done) then
+        done.add(k)
+    return ok
+
+{ Checks that the code generator handles values of type `t`. }
+export procedure valueType(this: ref Lay, t: Type, span: Span, what: String := "a value")
+    if not this.supported(t) then
+        this.unsupported(span, "{what} of type {t.show()}")
+
+{ The fields of record type `t`. }
+export function fields(this: ref Lay, t: Type): List[FieldT]
+    let d := this.env.decl(t.namedSym().value())
+    var s: Subst := [:]
+    let targs := t.argsOf()
+    for i := 0 to d.params.length() - 1 do
+        if i < targs.length() then
+            s[d.params[i].id] := targs[i]
+    return for f in d.fields do FieldT(name: f.name, ty: f.ty.subst(s))
+
+export function fieldTypes(this: ref Lay, t: Type): List[Type]
+    return for f in this.fields(t) do f.ty
+
+export function fieldIndex(this: ref Lay, t: Type, name: String): Integer
+    let fs := this.fields(t)
+    for i := 0 to fs.length() - 1 do
+        if fs[i].name = name then return i
+    return 0
+
+{ ---------------------------------------------------------------- descriptors }
+
+{ The data label of the descriptor for blocks of `k`, named `name`, holding `parts`,
+  with equality routine `eq`, drop routine `drop` and hash routine `hash` (code labels)
+  if not "". }
+export function descriptor(
+    this: ref Lay,
+    k: String,
+    parts: List[Type],
+    name: String,
+    eq: String := "",
+    drop: String := "",
+    hash: String := "",
+): String
+    let kinds := for p in parts do this.slotKind(p)
+    return this.descriptorOf(k, kinds, name: name, eq: eq, drop: drop, hash: hash)
+
+{ The descriptor `descriptor` makes, from the kinds of the slots. }
+export function descriptorOf(
+    this: ref Lay,
+    k: String,
+    kinds: List[Integer],
+    name: String,
+    eq: String,
+    drop: String,
+    hash: String := "",
+): String
+    if not (k in this.descs) then
+        var bs: List[Byte] := []
+        bs.word(kinds.length())
+        bs.word(Fields + 8 * kinds.length())
+        bs.word(this.descs.length())
+        bs.word(0)
+        bs.word(0)
+        bs.word(0)
+        bs.word(0)
+        for kind in kinds do
+            bs.word(kind)
+        let lbl := this.a.data(bs, align: 8)
+        this.a.dataRef(lbl, offset: DName, target: this.cText(name))
+        this.descs[k] := lbl
+        if eq <> "" then
+            this.a.codeRef(lbl, offset: DEq, label: eq)
+        if drop <> "" then
+            this.a.codeRef(lbl, offset: DDrop, label: drop)
+        if hash <> "" then
+            this.a.codeRef(lbl, offset: DHash, label: hash)
+    return this.descs[k]
+
+{ A descriptor's kind word for a slot of type `t`: 1 for a reference, 2 for a `Real`
+  and 3 for a `Real32` (compared as numbers by `=`), 0 for anything else. }
+export function slotKind(this: ref Lay, t: Type): Integer
+    if this.managed(t) then return Managed
+    if t = realT() then return 2
+    if t = real32T() then return 3
+    return 0
+
+export function isRealT(this: Type): Boolean
+    return this = realT() or this = real32T()
+
+{ The descriptor of union `t`'s blocks holding variant `i`. }
+export function variantDesc(this: ref Lay, t: Type, i: Integer, v: Type): String
+    return this.descriptor("{t.key()}/{i}", [v], name: t.show())
+
+{ The descriptor of lists of type `t`. }
+export function listDesc(this: ref Lay, t: Type): String
+    let k := "list/{t.arg0().key()}"
+    if not (k in this.descs) then
+        var bs: List[Byte] := []
+        bs.word(ListCount)
+        bs.word(this.elemSize(t.arg0()))
+        bs.word(this.descs.length())
+        bs.word(0)
+        bs.word(0)
+        bs.word(0)
+        bs.word(0)
+        bs.word(this.slotKind(t.arg0()))
+        let lbl := this.a.data(bs, align: 8)
+        this.a.dataRef(lbl, offset: DName, target: this.cText(t.show()))
+        this.descs[k] := lbl
+    return this.descs[k]
+
+{ The descriptor of `ref T` boxes (SPEC §4.9): `=` compares identity, and the drop
+  routine clears the weak cell and runs a resource record's destroy hook. }
+export function boxDesc(this: ref Lay, t: Type, span: Span): String
+    let k := "ref/{t.key()}"
+    if not (k in this.descs) then
+        var hook := ""
+        if t.namedSym() is Some(s) then
+            if this.env.hooks().get(s.id) is Some(h) then
+                hook := this.labelOf(span, h, [], sites: [:])
+        if this.bad then return "?"
+        let dropLabel := this.a.newLabel("drop")
+        this.drops.add(BoxDrop(label: dropLabel, hook: hook))
+        _ := this.descriptor(
+            k,
+            [t, builtin("Weak", [t])],
+            name: "ref {t.show()}",
+            eq: this.runtime("rt_ref_eq"),
+            drop: dropLabel,
+        )
+    return this.descs[k]
+
+{ The label of a stub around an operator routine, made once per kind and target. }
+export function stubLabel(
+    this: ref Lay,
+    kind,
+    target: String,
+    start: String := "",
+    finish: String := "",
+): String
+    for st in this.stubs do
+        if st.kind = kind and st.target = target then return st.label
+    let lbl := this.a.newLabel(kind)
+    this.stubs.add(OpStub(label: lbl, kind: kind, target: target, start: start, finish: finish))
+    return lbl
+
+{ ----------------------------------------------------------------- conditions }
+
+{ Whether condition `this` names a variant's value with `is`, alone or under `and`. }
+export function binds(this: Expr): Boolean
+    case this.unparen() of
+        IsExpr(x):
+            case x.label of
+                VariantLabel(vl):
+                    return vl.binding.name <> "_"
+                else:
+                    return false
+        Binary(b):
+            return b.op = "and" and (b.left.binds() or b.right.binds())
+        else:
+            return false
+
+{ The `is` expressions of condition `this` that `branchCond` tests, in order. }
+export procedure isChain(this: Expr, var out: List[IsExpr])
+    case this.unparen() of
+        IsExpr(x):
+            out.add(x)
+        Binary(b):
+            if b.op = "and" then
+                b.left.isChain(var out)
+                b.right.isChain(var out)
+        else:
+            pass
+
+{ The comparison that holds when `op` doesn't. }
+export function negatedCompare(op: String): String
+    case op of
+        "=": return "<>"
+        "<>": return "="
+        "<": return ">="
+        "<=": return ">"
+        ">": return "<="
+        else: return "<"
+
+{ The `T` of `Option[T]`. }
+export function optionItem(this: ref Lay, t: Type): Type
+    if t is NamedT(n) then
+        if n.args.length() = 1 then return this.subT(n.args[0])
+    return noneT()
+
+{ Whether `t` is an ordinal type: an integer, `Char`, `Boolean` or enum. }
+export function ordinal(this: ref Lay, t: Type): Boolean
+    return t.isInt() or t = charT() or t = booleanT() or this.kind(t) = "enum"
+
+{ --------------------------------------------------------------------- places }
+
+export function text(this: ref Lay, span: Span): String
+    if not (this.at.file in this.units) then return "?"
+    return this.units[this.at.file].src.sub(span.start, end: span.end)
+
+export function where(this: ref Lay, span: Span): String
+    return "{this.place(span)}:{span.col}"
+
+{ Whether `file` is a standard unit. }
+export function isStd(this: ref Lay, file: String): Boolean
+    let u := this.units.get(file)
+    return u is Some(_) and u.value().std
+
+{ The file and line of `span`. }
+export function place(this: ref Lay, span: Span): String
+    return this.placeAt(this.at.file, span.line)
+
+export function placeAt(this: ref Lay, file: String, line: Integer): String
+    if not (file in this.placePaths) then
+        let u := this.units.get(file)
+        if this.isStd(file) then
+            this.placePaths[file] := path(file).name()
+        else if u is Some(_) and u.value().libPath <> "" and not (u.value() = this.main) then
+            this.placePaths[file] := u.value().libPath
+        else
+            let full := absolutePath(path(file))
+            let rel := full.relativeTo(base: absolutePath(path(this.main.path)).parent())
+            this.placePaths[file] := rel.getOr(full).toString()
+    return "{this.placePaths[file]}:{line}"
+
+{ The data label of `t` as a NUL-terminated C string. }
+export function cText(this: ref Lay, t: String): String
+    var bs := utf8(t)
+    bs.add(Byte(0))
+    return this.a.data(bs)
+
+{ A label that panics with `code` at `span`. }
+export function panic(this: ref Lay, code, message: String, span: Span): String
+    let lbl := this.a.newLabel("panic")
+    let t := "panic {code}: {message}\n    at {this.where(span)}\n"
+    this.panics.add(PanicStub(label: lbl, message: utf8(t), std: this.isStd(this.at.file)))
+    return lbl
+
+{ ----------------------------------------------------------------------- data }
+
+{ The data label of an immortal string block holding `t`. }
+export function literal(this: ref Lay, t: String): String
+    let bs := utf8(t)
+    var block: List[Byte] := []
+    block.word(Immortal)
+    block.word(0)
+    block.word(bs.length())
+    block.word(t.charCount())
+    for b in bs do
+        block.add(b)
+    block.add(Byte(0))
+    return this.a.data(block, align: 8)
+
+export function noSpan(): Span
+    return Span(start: 0, end: 0, line: 0, col: 0, endLine: 0, endCol: 0)
+
+{ The expression of an index item (a type there is a type argument). }
+export function itemExpr(this: TypeOrExpr): Expr
+    case this of
+        Expr(e):
+            return e
+        else:
+            return ErrorExpr(span: noSpan(), id: -1)
+
+export function isRoutineNode(this: ref Symbol): Boolean
+    case this.node of
+        Routine(_):
+            return true
+        else:
+            return false
+
+{ ------------------------------------------------------------------ instances }
+
+{ The label of a routine, or of a generic routine's instance for `targs`. An instance is
+  compiled once, however many places use it (SPEC §8.1). }
+export function labelOf(
+    this: ref Lay,
+    span: Span,
+    sym: ref Symbol,
+    targs: List[Type],
+    sites: Map[Integer, String],
+    giving: Giving := Giving.Whole,
+): String
+    let k := sym.instKey(targs, giving)
+    if not (k in this.labels) then
+        var depth := this.at.depth
+        if targs.length() > 0 then
+            depth := depth + 1
+        if depth > MaxDepth then
+            this.diagnostics.add(Diagnostic(
+                file: this.at.file,
+                span: span,
+                severity: Severity.Error,
+                code: "E0720",
+                message: "generic instances nest more than {MaxDepth} deep here: '{sym.name}' keeps instantiating itself with a bigger type",
+                fixes: [],
+            ))
+            this.bad := true
+            return "?"
+        var name := sym.name
+        if targs.length() > 0 then
+            name := "{sym.name}[{targs.showTypes()}]"
+        this.labels[k] := "{sym.unitName}.{name}#{this.labels.length()}"
+        this.queue.add(Inst(sym: sym, targs: targs, sites: sites, depth: depth, giving: giving))
+    return this.labels[k]
+
+{ The key of a routine instance in `Em.labels`. }
+export function instKey(this: ref Symbol, targs: List[Type], giving: Giving): String
+    let k := "{this.id}|{typesKey(targs)}"
+    return if giving = Giving.Whole then k else "{k}|{giving}"
+
+{ Whether `c` calls the routine `name` of unit C. }
+export function isC(this: ref Lay, c: Call, name: String): Boolean
+    var sym: Option[ref Symbol] := None
+    case this.callOf(c) of
+        Some(m):
+            sym := m.sig.sym
+        None:
+            sym := this.refSym(c.callee.calleeSpan())
+    if sym is None then return false
+    let s := sym.value()
+    return s.unitName = "C" and s.name = name and s.isExtern
+
+{ ------------------------------------------------------------ loops and calls }
+
+{ How a loop over `e`, of type `t`, goes over it. Where the type of `e` is a type parameter,
+  the iterator is the one that its bound promises, made by the `iter` found where the
+  parameter became concrete, as bound members are. }
+export function loopOver(this: ref Lay, e: Expr, t: Type): Option[Looped]
+    let raw := this.rawType(e.exprId())
+    let chk := this.env.checkers[this.siteOf(raw)]
+    if this.env.checkers[this.at.file].boundIterator(raw) is Some(it) then
+        return chk.looped(t, iterator: this.subT(it))
+    return chk.looped(t)
+
+{ Whether a loop over `e`, a list or a string, has to use another `iter` than System's: one
+  that a program has for a type `t`, found for a type parameter. }
+export function hasOwnIter(this: ref Lay, e: Expr, t: Type): Boolean
+    if not (this.rawType(e.exprId()) is ParamT(_)) then return false
+    if this.loopOver(e, t) is Some(x) and x.made is Some(m) then return m.f.unitName <> "System"
+    return false
+
+{ The file whose visibility resolves the bound members of `t`: where the first of its
+  type parameters that has a site became concrete, else this file. }
+export function siteOf(this: ref Lay, t: Type): String
+    var ps: List[Integer] := []
+    t.paramsIn(var ps)
+    for id in ps do
+        if id in this.at.sites then return this.at.sites[id]
+    return this.at.file
+
+{ The `next` of the iterator type `t`, whose items are `item`, found from file `site`. }
+export function iteratorStep(this: ref Lay, t: Type, item: LoopItem, site: String): Option[IterStep]
+    let tr := this.env.decl(this.env.iteratorTrait(fallible: item.error is Some(_)).value())
+    var member := tr.routines[0]
+    for i := tr.routines.length() - 1 downto 0 do
+        if tr.routines[i].name = "next" then
+            member := tr.routines[i]
+    var sub: Subst := [:]
+    sub[tr.params[0].id] := item.item
+    if item.error is Some(e) then
+        sub[tr.params[1].id] := e
+    sub[ThisId] := t
+    var s2: Subst := [:]
+    if this.env.checkers[site].provider(t, m: member, sub: sub, s: var s2, vars: []) is Some(fd) then
+        let fsig := this.env.sig(fd.f)
+        var sites: Map[Integer, String] := [:]
+        for tp in fsig.tparams do
+            sites[tp.id] := site
+        let targs := for tp in fsig.tparams do fd.sf.getOr(tp.id, default: noneT())
+        return Some(IterStep(
+            callee: Callee(sym: fd.f, targs: targs, sites: sites),
+            given: fsig.result.subst(fd.sf),
+        ))
+    return None
+
+{ The type of the item in `result`, an `Option` or a `Result` of one. }
+export function itemOf(this: ref Lay, result: Type): Type
+    return this.optionOf(result).arg0()
+
+{ `result` itself if it is an `Option`, else the one in the `Result` it is. }
+export function optionOf(this: ref Lay, result: Type): Type
+    return if this.env.isSysType(result, "Option") then result else result.arg0()
+
+{ The routine that `c` calls, if it is one with a body and at most six parameters. }
+export function calleeOf(this: ref Lay, c: Call): Option[Callee]
+    let mo := this.callOf(c)
+    if mo is None or mo.value().sig.kind <> "routine" or mo.value().sig.sym is None then
+        return None
+    let m := mo.value()
+    let sym := m.sig.sym.value()
+    if m.params.length() > 6 then return None
+    let callee := case sym.node of
+        Routine(_): this.instance(sym, m.sig.tparams, m.s)
+        Signature(_): this.boundMember(c, m)
+        else: return None
+    return if not this.bad and callee.sym.isRoutineNode() then callee
+
+{ What `e` is without parentheses, and without the `iter` of an iterator, which gives the
+  iterator itself: `it` for `it.iter()`. In a routine that takes an `Iterable` that is known
+  only here, where the type is. }
+export function itself(this: ref Lay, e: Expr): Expr
+    var x := e.unparen()
+    while x is Call(c) and this.givesItself(c) do
+        x := this.callOf(c).value().slots[0].slotExpr().unparen()
+    return x
+
+{ Whether `c` calls System's `iter` of an iterator. }
+export function givesItself(this: ref Lay, c: Call): Boolean
+    let m := this.callOf(c)
+    if m is None or m.value().sig.name <> "iter" or m.value().params.length() <> 1 then return false
+    if this.calleeOf(c) is Some(callee) then
+        return callee.sym.unitName = "System" and this.env.sig(callee.sym).params[0].ty is ParamT(_)
+    return false
+
+{ The type parameters of `callee` and what they are in this call. }
+export function substOf(this: ref Lay, callee: Callee): Subst
+    var s: Subst := [:]
+    let tparams := this.env.sig(callee.sym).tparams
+    for i := 0 to tparams.length() - 1 do
+        s[tparams[i].id] := callee.targs[i]
+    return s
+
+{ Whether the routine `sym` is small enough to be compiled in place: it has at most
+  `most` expressions. }
+export function small(this: ref Lay, sym: ref Symbol, node: Routine, most: Integer := InPlaceMax): Boolean
+    if not (sym.id in this.weights) then
+        var left := InPlaceMax
+        for e in node.body.bodyExprs() do
+            e.weigh(var left)
+        this.weights[sym.id] := InPlaceMax - left
+    return this.weights[sym.id] <= most
+
+{ Takes the number of expressions in `this` off `left`, stopping below 0. }
+export procedure weigh(this: Expr, var left: Integer)
+    if left >= 0 then
+        dec(var left)
+        for k in this.exprKids() do
+            k.weigh(var left)
+
+export function labelSpan(this: Label): Span
+    case this of
+        ValueLabel(v):
+            return v.span
+        RangeLabel(r):
+            return r.span
+        VariantLabel(v):
+            return v.span
+
+{ The index in union `t`'s variants of the one label `lb` names; -1 if unknown. }
+export function variantIndex(this: ref Lay, t: Type, lb: Label): Integer
+    var span := lb.labelSpan()
+    case lb of
+        VariantLabel(v):
+            span := v.variant.span
+            let n := v.variant.partSpans.length()
+            if n > 0 then
+                span := v.variant.partSpans[n - 1]
+        ValueLabel(v):
+            span := v.value.exprSpan()
+            if v.value is FieldAccess(fa) then
+                span := fa.name.span
+        RangeLabel(r):
+            span := r.low.exprSpan()
+    var h := ""
+    if this.refSym(span) is Some(sym) then
+        let sy := sym
+        if sy.kind = Kind.TypeSym and this.env.decl(sy).kind = "alias" then
+            h := this.env.decl(sy).alias.head()
+        else if sy.kind = Kind.BuiltinType then
+            h := sy.name
+        else
+            h := "#{sy.id}"
+    let vs := this.env.variants(t)
+    if h <> "" then
+        for j := 0 to vs.length() - 1 do
+            if vs[j].head() = h then return j
+    return -1
+
+{ ------------------------------------------------------------------- C memory }
+
+export function cSize(size, al: Integer): CStruct
+    return CStruct(fields: [], size: size, align: al)
+
+{ The size and alignment of type `t` in C memory. }
+export function cLayout(this: ref Lay, t: Type, span: Span): CStruct
+    if t.isInt() then return cSize(t.intBits() div 8, al: t.intBits() div 8)
+    if t = booleanT() then return cSize(1, al: 1)
+    if t.isPointer() or t.isFunc() or t = realT() then return cSize(8, al: 8)
+    if t = real32T() then return cSize(4, al: 4)
+    if this.isCRecord(t) then return this.cStruct(t, span)
+    if t.arrayCount() >= 0 then  { its elements one after another, as in C }
+        let e := this.cLayout(t.arg0(), span)
+        return cSize(t.arrayCount() * e.size, al: e.align)
+    this.unsupported(span, "{t.show()} in C memory")
+    return cSize(8, al: 8)
+
+{ The length of `this` if it is an `Array`, else -1. }
+export function arrayCount(this: Type): Integer
+    if this.isBuiltin("Array") and this.argsOf()[1] is ConstT(n) and n.isInt then
+        return n.value
+    return -1
+
+{ The fields of C record `t` with their offsets, its size and alignment. }
+export function cStruct(this: ref Lay, t: Type, span: Span): CStruct
+    var out: List[CField] := []
+    var offset := 0
+    var al := 1
+    for f in this.fields(t) do
+        let l := this.cLayout(f.ty, span)
+        if this.bad then return cSize(8, al: 8)
+        offset := align(offset, l.align)
+        out.add(CField(name: f.name, ty: f.ty, offset: offset))
+        offset := offset + l.size
+        if l.align > al then
+            al := l.align
+    return CStruct(fields: out, size: align(offset, al), align: al)
+
+export function cOffset(this: ref Lay, t: Type, name: String, span: Span): Integer
+    for f in this.cStruct(t, span).fields do
+        if f.name = name then return f.offset
+    return 0
+
+{ The fields of C record `t` that aren't C records, with the fields of those in their
+  place: `Nest = record d: D2` gives `d.re` and `d.im` at their offsets in `Nest`. }
+export function cLeaves(this: ref Lay, t: Type, span: Span): List[CField]
+    var out: List[CField] := []
+    for f in this.cStruct(t, span).fields do
+        this.addLeaves(var out, f, span)
+    return out
+
+{ Adds field `f` to `out`, or the fields of a C record or the elements of an `Array` in
+  it, each at its offset. }
+export procedure addLeaves(this: ref Lay, var out: List[CField], f: CField, span: Span)
+    if this.isCRecord(f.ty) then
+        for inner in this.cLeaves(f.ty, span) do
+            out.add(CField(name: inner.name, ty: inner.ty, offset: f.offset + inner.offset))
+    else if f.ty.arrayCount() >= 0 then
+        let size := this.cLayout(f.ty.arg0(), span).size
+        for i := 0 to f.ty.arrayCount() - 1 do
+            this.addLeaves(
+                var out,
+                CField(name: f.name, ty: f.ty.arg0(), offset: f.offset + i * size),
+                span,
+            )
+    else
+        out.add(f)
+
+{ The descriptor kind of each word of C record `t`: 2 for a `Real`, and for words holding
+  `Real32`s 3 (in the low half), 4 (in the high half) or 5 (in both), so `=` compares
+  them as numbers. }
+export function cKinds(this: ref Lay, t: Type, span: Span): List[Integer]
+    let c := this.cStruct(t, span)
+    var kinds := for k := 1 to (c.size + 7) div 8 do 0
+    for f in this.cLeaves(t, span) do
+        let w := f.offset div 8
+        if f.ty = realT() then
+            kinds[w] := 2
+        else if f.ty = real32T() then
+            var halves := 1  { 1 the low half, 2 the high one }
+            if f.offset mod 8 = 4 then
+                halves := 2
+            if kinds[w] > 0 then
+                halves := 3
+            kinds[w] := 2 + halves
+    return kinds
+
+{ Whether each word of C record `t` is passed to C in an xmm register: the System V
+  class of an eightbyte holding only reals. }
+export function sseWords(this: ref Lay, t: Type, span: Span): List[Boolean]
+    let c := this.cStruct(t, span)
+    var sse: List[Boolean] := []
+    var any: List[Boolean] := []
+    for k := 1 to (c.size + 7) div 8 do
+        sse.add(true)
+        any.add(false)
+    for f in this.cLeaves(t, span) do
+        let w := f.offset div 8
+        any[w] := true
+        if not f.ty.isRealT() then
+            sse[w] := false
+    for w := 0 to sse.length() - 1 do
+        if not any[w] then
+            sse[w] := false
+    return sse
+
+{ --------------------------------------------------------------------- values }
+
+{ The bits of the value `v` of type `t` (not a String), as a register holds them. }
+export function fixedBits(this: ref Lay, v: Fixed, t: Type): Integer
+    if v.kind = "real" then return v.fixedRealBits(single: t = real32T())
+    return v.i
+
+{ The label of the table of `field` of enum `owner`, of type `t`, in the data: each
+  member's value in order of place, each taking its type's size; for a String, the
+  address of its literal. }
+export function fieldTable(this: ref Lay, owner: ref Symbol, field: ref Symbol, t: Type): String
+    if this.fieldTables.get(field.id) is Some(known) then return known
+    let values := fieldValues(this.env, owner, field: field)
+    let size := this.elemSize(t)
+    var block: List[Byte] := []
+    var strings: Map[Integer, String] := [:]
+    for v in values do
+        if v.kind = "string" then
+            let lit := this.literal(v.s)
+            strings[block.length()] := lit
+            block.word(this.a.dataLabels[lit])  { unique, so `data` doesn't share it; replaced }
+        else
+            var bits := this.fixedBits(v, t)
+            for k := 1 to size do
+                block.add(Byte(bits and $FF))
+                bits := bits shr 8
+    if block.length() = 0 then
+        block.word(0)
+    let lbl := this.a.data(block, align: 8)
+    for offset, lit in strings do
+        this.a.dataAddr(lbl, offset: offset, target: lit)
+    this.fieldTables[field.id] := lbl
+    return lbl
+
+{ The bytes an element of type `t` takes in a list: its type's size (SPEC §4.1), so 1 for
+  a `Boolean`, a `Byte` or an enum of at most 256 members, 4 for a `Char`, and 8 for a
+  value held by reference. }
+export function elemSize(this: ref Lay, t: Type): Integer
+    if t.isInt() then return t.intBits() div 8
+    if t = booleanT() then return 1
+    if t = charT() or t = real32T() then return 4
+    if this.kind(t) = "enum" then
+        if this.env.ordinalRange(t) is Some(r) then
+            if r.hi < 256 then return 1
+    return 8
+
+{ Whether `this` is as cheap to compute at each use as to keep: a literal without
+  placeholders, a name, or arithmetic on those. }
+export function plainValue(this: Expr): Boolean
+    case this of
+        IntLit(_): return true
+        RealLit(_): return true
+        CharLit(_): return true
+        BoolLit(_): return true
+        StringLit(_): return true
+        Name(_): return true
+        Paren(x): return x.inner.plainValue()
+        Unary(x): return x.op <> "try" and x.operand.plainValue()
+        Binary(x): return x.left.plainValue() and x.right.plainValue()
+        else: return false
+
+{ Whether `this` is a literal or a name, which need no block of their own. }
+export function atomValue(this: Expr): Boolean
+    case this of
+        Paren(x): return x.inner.atomValue()
+        Unary(_): return false
+        Binary(_): return false
+        else: return this.plainValue()
+
+{ An immortal block in the data holding `bytes`, the contents of an `embed` constant's
+  file: a `String`, as a literal is, or a `List[Byte]`, with the list descriptor's address
+  put in by the linker. Written into, the list is copied first, as for any shared one. }
+export function embeddedData(this: ref Lay, bytes: List[Byte], t: Type): String
+    var block: List[Byte] := []
+    block.word(Immortal)
+    if t.isList() then
+        let desc := this.listDesc(t)
+        block.word(this.a.dataLabels[desc])  { unique, so `data` doesn't share it; replaced }
+        block.word(bytes.length())
+        block.word(bytes.length())
+        block.append(ys: bytes)
+        let lbl := this.a.data(block, align: 8)
+        this.a.dataAddr(lbl, offset: Desc, target: desc)
+        return lbl
+    block.word(0)
+    block.word(bytes.length())
+    var chars := 0
+    for b in bytes do
+        if (Integer(b) and $C0) <> $80 then  { not a continuation byte: a character starts }
+            inc(var chars)
+    block.word(chars)
+    block.append(ys: bytes)
+    block.add(Byte(0))
+    return this.a.data(block, align: 8)
+
+{ The data label of the immortal block that is the routine at label `target` as a
+  function value. A function value is a block whose first field holds the distance from
+  the block to its code; a call passes the block in r10. }
+export function closureOf(this: ref Lay, target: String): String
+    let k := "closure|{target}"
+    if not (k in this.labels) then
+        var bs: List[Byte] := []
+        bs.word(Immortal)
+        bs.word(0)
+        bs.word(0)
+        bs.word(this.labels.length())  { keeps the block apart from equal ones }
+        let lbl := this.a.data(bs, align: 8)
+        this.a.codeRef(lbl, offset: Fields, label: target)
+        this.labels[k] := lbl
+    return this.labels[k]
+
+{ The 64-bit pattern of `v`. }
+export function wrapped(v: UInt64): Integer
+    if v <= UInt64(9223372036854775807) then return Integer(v)
+    return Integer(v - UInt64(9223372036854775807) - UInt64(1)) - 9223372036854775807 - 1
+
+{ `-n` of a literal, as the 64-bit pattern of the negated value. }
+export function negated(v: UInt64): Integer
+    let i := wrapped(v)
+    if i = -9223372036854775807 - 1 then return i
+    return 0 - i
+
+{ k when `this` is the integer literal 2^k with k from 1 to 62, else 0. }
+export function powerOfTwo(this: Expr): Integer
+    if this.unparen() is IntLit(x) then
+        var k := 1
+        while k < 63 do
+            if x.value = 1 shl k then return k
+            k := k + 1
+    return 0
+
+{ d when `this` is an integer literal from 3 to 2^62 that isn't a power of two, else 0:
+  a divisor `divideByConstant` multiplies by. }
+export function constantDivisor(this: Expr): Integer
+    if this.unparen() is IntLit(x) and x.value < UInt64(1) shl 62 then
+        let d := Integer(x.value)
+        if d >= 3 and (d and (d - 1)) <> 0 then return d
+    return 0
+
+{ The multiplier and the shift that divide by `d` (from 3 to 2^62) with a multiply, as
+  Granlund and Montgomery's "Division by invariant integers using multiplication"
+  (1994, figure 5.1) does it: with l = ceil(log2 d), m = floor(2^(63 + l) / d) + 1,
+  which is from 2^63 to 2^64 and so is held as m - 2^64, and the shift is l - 1. The
+  quotient is worked out a bit at a time; the bits above 64 shift out. }
+export function multiplierOf(d: Integer): Pair[Integer, Integer]
+    var l := 0
+    while 1 shl l < d do
+        l := l + 1
+    var q := 0
+    var r := 0
+    var i := 63 + l
+    while i >= 0 do
+        r := r * 2
+        if i = 63 + l then
+            r := r + 1
+        var bit := 0
+        if r >= d then
+            r := r - d
+            bit := 1
+        q := (q shl 1) or bit
+        i := i - 1
+    return Pair(first: q + 1, second: l - 1)
+
+{ Whether `c` converts an integer, a character, a Boolean or an enum's member to an
+  integer type, which no value fails in a release build. }
+export function converted(this: ref Lay, c: Call): Boolean
+    if this.callOf(c) is Some(_) or c.args.length() <> 1 then return false
+    if this.refSym(c.callee.calleeSpan()) is Some(sym) then
+        return (
+            (sym.kind = Kind.TypeSym or sym.kind = Kind.BuiltinType)
+            and this.ordinal(this.typeOfExpr(c.args[0].value))
+        )
+    return false
+
+{ The list whose length the call `c` asks for. }
+export function counted(this: ref Lay, c: Call): Option[Expr]
+    if this.callOf(c) is Some(m) and m.sig.sym is Some(sym) and m.slots.length() = 1 and m.slots[0] is Some(_) then
+        if sym.name = "length" and sym.unitName = "System" and sym.isExtern then
+            let list := m.slots[0].slotExpr().unparen()
+            return if this.typeOfExpr(list).isList() then list
+    return None
+
+{ The value that `c` gives, if it calls a routine that is only `return` with it; with the
+  routine. }
+export function givenBy(this: ref Lay, c: Call): Option[Expr]
+    if this.callOf(c) is Some(m) and m.sig.kind = "routine" and m.sig.sym is Some(sym) then
+        if sym.node is Routine(r) and r.body.stmts.length() = 1 then
+            if r.body.stmts[0] is Return(s) then return s.value
+    return None
+
+{ Whether integer type `t` has every value of `from`, of an ordinal type, in the same word. }
+export function holdsAll(t, from: Type): Boolean
+    if t.intBits() = 64 then return true
+    if not from.isInt() then return false
+    if t.intSigned() = from.intSigned() then return t.intBits() >= from.intBits()
+    return t.intSigned() and t.intBits() > from.intBits()
+
+{ --------------------------------------------------------- records and unions }
+
+{ The descriptor of the blocks of record type `t`, with its own `=` and hash if it has
+  them. }
+export function recordDesc(this: ref Lay, t: Type, span: Span): String
+    var eq := ""
+    if this.env.checkers[this.at.file].heldOp(t, "equals") is Some(_) then
+        eq := this.opLabel(span, t, "equals")
+    else if this.env.checkers[this.at.file].heldOp(t, "compare") is Some(_) then
+        eq := this.stubLabel("eq", this.opLabel(span, t, "compare"))
+    var hash := ""
+    if this.env.checkers[this.at.file].heldOp(t, "hash") is Some(_) then
+        hash := this.stubLabel(
+            "hash",
+            this.opLabel(span, t, "hash"),
+            start: this.sysLabel(span, "newHasher", []),
+            finish: this.sysLabel(span, "hashed", []),
+        )
+    if this.bad then return "?"
+    return this.descriptor(t.key(), this.fieldTypes(t), name: t.show(), eq: eq, hash: hash)
+
+{ The one block of the field-less record type `t` (`None`), in data, `Immortal`. }
+export function staticRecord(this: ref Lay, t: Type, span: Span): String
+    let k := "static/{t.key()}"
+    if not (k in this.descs) then
+        let desc := this.recordDesc(t, span)
+        if this.bad then return "?"
+        var bs: List[Byte] := []
+        bs.word(Immortal)
+        bs.word(this.a.dataLabels[desc] + 1)  { unique and not 0, so `data` doesn't share it; replaced }
+        let lbl := this.a.data(bs, align: 8)
+        this.a.dataAddr(lbl, offset: Desc, target: desc)
+        this.descs[k] := lbl
+    return this.descs[k]
+
+{ The one empty list of type `t`, in data, `Immortal`: as it is shared, whoever adds to it
+  gets a list of its own. }
+export function staticList(this: ref Lay, t: Type): String
+    let k := "static/{t.key()}"
+    if not (k in this.descs) then
+        let desc := this.listDesc(t)
+        var bs: List[Byte] := []
+        bs.word(Immortal)
+        bs.word(this.a.dataLabels[desc] + 1)  { unique and not 0, so `data` doesn't share it; replaced }
+        bs.word(0)
+        bs.word(0)
+        let lbl := this.a.data(bs, align: 8)
+        this.a.dataAddr(lbl, offset: Desc, target: desc)
+        this.descs[k] := lbl
+    return this.descs[k]
+
+{ Whether union variant `v` is its own value in the union, not put in a block of the
+  union: a record, whose descriptor tells it from the other variants. }
+export function bare(this: ref Lay, v: Type): Boolean
+    return this.kind(v) = "record" and not this.isCRecord(v) and not this.transparent(v)
+
+{ Whether record type `t` is represented by its only field's value, without a block:
+  the field's type is never null (`nonNull`), and `t` has no `=`, `compare` or `hash` of
+  its own and no destroy hook, which would need a descriptor. `Some[String]`,
+  `Ok[ref Node]`. }
+export function transparent(this: ref Lay, t: Type): Boolean
+    let k := t.key()
+    if k in this.transparentCache then
+        for i := 0 to this.deciding.length() - 1 do
+            if this.deciding[i] = k and (this.loopFrom < 0 or i < this.loopFrom) then
+                this.loopFrom := i
+        return this.transparentCache[k]
+    { A record reached again while deciding it (`Node = record next: Nil | Node`) is not
+      transparent, nor is any record decided on the way from it back to itself: those are
+      in the cycle and may have relied on that. A record that only holds the cycle is
+      decided as usual, so it comes out the same whichever record is asked first. }
+    this.transparentCache[k] := false
+    let at := this.deciding.length()
+    this.deciding.add(k)
+    var yes := this.isTransparent(t)
+    this.deciding.removeLast()
+    if this.loopFrom >= 0 and at >= this.loopFrom then
+        yes := false
+        if at = this.loopFrom then
+            this.loopFrom := -1
+    this.transparentCache[k] := yes
+    return yes
+
+{ It asks `userOp`, not `heldOp` as `recordDesc` does: an `=` of `Wrap[Integer]` makes
+  every `Wrap[T]` keep a block. `heldOp` depends on the unit asking, and a type must have
+  the same layout in every unit. }
+export function isTransparent(this: ref Lay, t: Type): Boolean
+    if this.kind(t) <> "record" or this.isCRecord(t) or this.env.isResource(t) then
+        return false
+    let fs := this.fields(t)
+    if fs.length() <> 1 or not this.nonNull(fs[0].ty) then return false
+    for op in ["equals", "compare", "hash"] do
+        if this.env.userOp(t, op) is Some(_) then return false
+    return true
+
+{ Whether values of type `t` are pointers that are never 0: strings, lists, boxes,
+  records (a transparent record's value is its field's, which is never 0 either), and
+  unions other than nullable ones. }
+export function nonNull(this: ref Lay, t: Type): Boolean
+    if t = stringT() or t.isList() or t.isRef() then return true
+    let k := this.kind(t)
+    if k = "record" then return not this.isCRecord(t)
+    return k = "union" and not this.nullable(t)
+
+{ Whether union type `t` is a field-less record or a transparent one (`Option[String]`,
+  `Option[ref Node]`): the first is 0 and the second is its field's value, so neither
+  needs a block. }
+export function nullable(this: ref Lay, t: Type): Boolean
+    if this.kind(t) <> "union" then return false
+    let vs := this.env.variants(t)
+    if vs.length() <> 2 then return false
+    for i := 0 to 1 do
+        if this.fieldCount(vs[i]) = 0 and this.transparent(vs[1 - i]) then
+            return true
+    return false
+
+export function fieldCount(this: ref Lay, t: Type): Integer
+    if this.kind(t) <> "record" or this.isCRecord(t) then return -1
+    return this.fields(t).length()
+
+{ The descriptor that a value of union `t` holding variant `i` (of type `v`) has. }
+export function variantTag(this: ref Lay, t: Type, i: Integer, v: Type, span: Span): String
+    if this.bare(v) then return this.recordDesc(v, span)
+    return this.variantDesc(t, i, v: v)
+
+{ ------------------------------------------------------------------ arguments }
+
+{ The expression of an argument slot, or an error expression for a missing one. }
+export function slotExpr(this: Option[CArg]): Expr
+    case this of
+        Some(c):
+            return c.expr
+        None:
+            return ErrorExpr(span: noSpan(), id: -1)
+
+{ --------------------------------------------------------- what a value holds }
+
+{ The keys of the types of the boxes that reaching the place `e` goes through. }
+export function boxesOf(this: ref Lay, e: Expr): Set[String]
+    var boxes: Set[String] := []
+    var r := e.unparen()
+    var going := true
+    while going do
+        case r of
+            FieldAccess(x):
+                r := x.target.unparen()
+            Index(x):
+                r := x.target.unparen()
+            Deref(x):
+                r := x.target.unparen()
+            else:
+                going := false
+        if going then
+            if this.typeOfExpr(r) is RefT(b) then
+                boxes.add(b.key())
+    return boxes
+
+{ The keys of the types that a value of type `t` can hold a `ref` or `Weak` to, and "*" if
+  it can hold a function value: a lambda holds what it captures, which its type doesn't
+  tell. }
+export function holds(this: ref Lay, t: Type): Set[String]
+    let k := t.key()
+    if this.holdsCache.get(k) is Some(known) then return known
+    var found: Set[String] := []
+    var seen: Set[String] := []
+    this.addHeld(t, var found, var seen)
+    this.holdsCache[k] := found
+    return found
+
+{ Adds what `holds` gives for `t` to `found`. `seen`: the types already visited. }
+export procedure addHeld(this: ref Lay, t: Type, var found, seen: Set[String])
+    if t.key() in seen then return
+    seen.add(t.key())
+    case t of
+        RefT(r):
+            found.add(r.key())
+            this.addHeld(r, var found, var seen)
+            return
+        BuiltinT(b):
+            if t.isWeak() then
+                found.add(b.args[0].key())
+            if not t.isPointer() then
+                for u in b.args do
+                    this.addHeld(u, var found, var seen)
+            return
+        FuncT(_):
+            found.add("*")
+            return
+        else:
+            pass
+    let kd := this.kind(t)
+    if kd = "record" then
+        for f in this.fields(t) do
+            this.addHeld(f.ty, var found, var seen)
+    else if kd = "union" then
+        for u in this.env.variants(t) do
+            this.addHeld(u, var found, var seen)
+
+{ Whether a value of one of the `types` can hold a `ref` or `Weak` to one of the types `boxes`. }
+export function reached(this: ref Lay, types: List[Type], boxes: Set[String]): Boolean
+    for t in types do
+        let held := this.holds(t)
+        if "*" in held then return true
+        for b in boxes do
+            if b in held then return true
+    return false
+
+{ Whether letting go of a value of type `t` may run a destroy hook, or lose a lambda, whose
+  type doesn't tell what it holds. }
+export function hasHook(this: ref Lay, t: Type): Boolean
+    var seen: Set[String] := []
+    return this.findHook(t, var seen)
+
+{ `hasHook`, with the types already visited in `seen`. }
+export function findHook(this: ref Lay, t: Type, var seen: Set[String]): Boolean
+    if t.key() in seen then return false
+    seen.add(t.key())
+    if this.env.isResource(t) or t.isFunc() then return true
+    let inside := case t of
+        RefT(r): [r]
+        BuiltinT(b): if t.isWeak() then [] else b.args
+        else: if this.kind(t) = "record" then this.fieldTypes(t) else this.env.variants(t)
+    for u in inside do
+        if this.findHook(u, var seen) then return true
+    return false
+
+{ The file whose visibility resolves the bound members of a type argument `t`: where it
+  became concrete (SPEC §8.2). }
+export function siteOfArg(this: ref Lay, t: Type): String
+    if t = noneT() then return this.at.file
+    return this.siteOf(t)
+
+{ The type arguments of a call to a generic routine, and for each the file whose
+  visibility resolves its bound members: where it became concrete (SPEC §8.2). }
+export function instance(this: ref Lay, sym: ref Symbol, tparams: List[ref Symbol], s: Subst): Callee
+    var targs: List[Type] := []
+    var sites: Map[Integer, String] := [:]
+    for tp in tparams do
+        let t := s.getOr(tp.id, default: noneT())
+        sites[tp.id] := this.siteOfArg(t)
+        targs.add(this.subT(t))
+    return Callee(sym: sym, targs: targs, sites: sites)
+
+{ The routine called by `x.area()` for `x: T` with `T: Measurable`, in this instance:
+  found where `T` became concrete (SPEC §8.2), with its own type arguments and sites. }
+export function boundMember(this: ref Lay, c: Call, m: Match): Callee
+    let member := m.sig.sym.value()
+    var sub: Subst := [:]
+    for p, t in m.pre do
+        sub[p] := this.subT(t)
+    var site := this.at.file
+    if m.pre.get(ThisId) is Some(th) then
+        var id := -1
+        case th of
+            ParamT(x):
+                id := x.id
+            NamedT(x):
+                id := x.sym.id
+            TraitT(x):
+                id := x.sym.id
+            else:
+                pass
+        site := this.at.sites.getOr(id, default: this.at.file)
+    var s2: Subst := [:]
+    let found := this.env.checkers[site].provider(
+        sub.getOr(ThisId, default: noneT()),
+        m: member,
+        sub: sub,
+        s: var s2,
+        vars: [],
+    )
+    if found is None then
+        this.unsupported(c.span, "calling '{member.name}' here")
+        return Callee(sym: member, targs: [], sites: [:])
+    let fd := found.value()
+    { The type parameters of the trait's routine itself are told by the call. }
+    let own := (for tp in m.sig.tparams do tp.id).toSet()
+    var targs: List[Type] := []
+    var sites: Map[Integer, String] := [:]
+    for tp in this.env.sig(fd.f).tparams do
+        let t := fd.sf.getOr(tp.id, default: noneT())
+        targs.add(this.subT(t.subst(m.s)))
+        sites[tp.id] := if t.mentions(own) then this.siteOfArg(t.subst(m.s)) else site
+    return Callee(sym: fd.f, targs: targs, sites: sites)
+
+{ The label of System routine `name` (not overloaded) for `targs`. }
+export function sysLabel(this: ref Lay, span: Span, name: String, targs: List[Type]): String
+    let sym := this.env.sys(name).value()
+    var sites: Map[Integer, String] := [:]
+    for tp in this.env.sig(sym).tparams do
+        sites[tp.id] := this.at.file
+    return this.labelOf(span, sym, targs, sites: sites)
+
+{ The label of record `t`'s own `equals`, `compare` or `hash` routine (SPEC §4.4), for
+  its type arguments. }
+export function opLabel(this: ref Lay, span: Span, t: Type, name: String): String
+    let sym := this.env.userOp(t, name).value()
+    var sites: Map[Integer, String] := [:]
+    for tp in this.env.sig(sym).tparams do
+        sites[tp.id] := this.at.file
+    return this.labelOf(span, sym, t.argsOf(), sites: sites)
+
+{ The first type argument of a call to a generic builtin, in this instance. }
+export function targ0(this: ref Lay, m: Match): Type
+    if m.sig.tparams.length() = 0 then return noneT()
+    return this.subT(m.s.getOr(m.sig.tparams[0].id, default: noneT()))
+
+{ The pieces of a `write` argument: a literal's text, an interpolation's parts, or the
+  value. }
+export function writeParts(this: Expr): List[InterpPart]
+    case this of
+        StringLit(x):
+            return [TextPart(text: x.value)]
+        InterpString(x):
+            return x.parts
+        else:
+            return [this]
+
+{ Marks the runtime routine `name` as used. }
+export function runtime(this: ref Lay, name: String): String
+    if not (name in this.used) then
+        this.used.add(name)
+        this.runtime.add(name)
+    return name
