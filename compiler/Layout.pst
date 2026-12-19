@@ -1675,7 +1675,56 @@ export function movable(this: ref Lay, place: Expr, others: List[Expr], types: L
       variable only as its root: an index that reads it (`var q.b[q.a.length()]`) could
       read this place after it was moved out. }
     for o in others do
-        if this.countUses(o, id) > 1 then return false
+        if this.countUses(o, id) > 1 or this.readsThrough(o, place, inBox: boxes.length() > 0) then return false
+    return true
+
+{ Whether reaching the place `e` may read the separate `place`: a `ref` that it goes through is
+  in there (`f(var b.node, var b.node.n)`), or, if `place` is in a box, an index may read that. }
+function readsThrough(this: ref Lay, e, place: Expr, inBox: Boolean): Boolean
+    let path := this.placePath(place)
+    var r := e.unparen()
+    while true do
+        case r of
+            FieldAccess(x):
+                r := x.target.unparen()
+            Index(x):
+                for i in x.items do
+                    let at := i.itemExpr().unparen()
+                    if inBox and not (at is Name(_) or at is IntLit(_) or at is StringLit(_)) then return true
+                r := x.target.unparen()
+            Deref(x):
+                r := x.target.unparen()
+            else:
+                return false
+        if this.typeOfExpr(r) is RefT(_) and this.placePath(r).startsWith(start: path) then return true
+    return false
+
+{ The place `e` as the steps from its variable, or from the type of the last box on the way,
+  as any two `ref`s may refer to the same one; an index is any. }
+function placePath(this: ref Lay, e: Expr): List[String]
+    let r := e.unparen()
+    var target := r
+    var step := ""
+    case r of
+        Name(n): return if this.refSym(n.span) is Some(sym) then ["#{sym.id}"] else []
+        FieldAccess(x):
+            target := x.target
+            step := x.name.name
+        Index(x):
+            target := x.target
+            step := "[]"
+        Deref(x):
+            target := x.target
+        else: return []
+    var path := if this.typeOfExpr(target) is RefT(b) then ["ref {b.key()}"] else this.placePath(target)
+    if step <> "" then
+        path.add(step)
+    return path
+
+function startsWith(this: List[String], start: List[String]): Boolean
+    if this.length() < start.length() then return false
+    for i, x in start.indexed() do
+        if this[i] <> x then return false
     return true
 
 { The file whose visibility resolves the bound members of a type argument `t`: where it

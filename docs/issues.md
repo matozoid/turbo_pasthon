@@ -1272,6 +1272,13 @@ refer to each other in a circle, the report can say which field closes it, and n
 
 ## Closed
 
+### #340 A crash when a `var` argument goes through a `ref` that another one holds
+
+code generation · bug · high priority · found 2026-12-19, by the random programs of #183
+
+`r(var b.node, d: var b.node.xs)`, with a `ref` in `b.node`, crashed in every kind of build, also for an element of a list or a map (`var m["a"]` and `var m["a"].xs`). The places are separate (SPEC §6.3): the first is the `ref`, the second is in the record it refers to. But the first was moved out for the call before the second was looked for, which went through the empty place.
+Done 2026-12-19: a place isn't moved out, but copied, if another `var` place of the call goes through a `ref` in it (`readsThrough`), also when they come to it from two variables. Case `build.var-through-ref`.
+
 ### #336 A Gtk button with a picture from a file before its text
 
 library · request · high priority · reported 2026-12-19, from did (its issue #197)
