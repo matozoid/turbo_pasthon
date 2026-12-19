@@ -1309,9 +1309,25 @@ stop and waits until they have ended. So no task outlives the routine that start
 lost. The `spawn` of SPEC §11.2 goes. A task that runs as long as the program has its group in the
 main code.
 
-To be designed first, and decided by the user one point at a time: how a task is started; how many workers there are and who says so; how a result
-and an `Err` come back; how a task is told to stop; what a panic in one does to the others; whether a
-channel has a limit; the names. The research is under #353.
+Decided with the user, 2026-12-19: what tasks give comes out of their group, which has one type for it. A
+task gives one value by returning it, or any number by sending them, each of which arrives at once:
+
+```pascal
+let found := tasks[Photo]()
+found.start(() => load(file))                  { one: the value of the lambda }
+found.start(out => scan(directory, out))       { many: out.send(photo) }
+for photo in found.received() do show(photo)   { both kinds; gives what is there, doesn't wait }
+```
+
+A task that can fail gives a `Result`, as any function. The group has a source for `wait`, and knows when
+all its tasks have ended, so nothing has to be closed. The guide says when to use which: one answer,
+return it; more, or progress, send them. Sending work to a task that runs already is a point
+of its own (a `Channel`).
+
+Still to be decided by the user, one point at a time: how many tasks run at once and who says so; what happens
+when a task sends faster than the group is read; where the `Err` of a task that sends goes; how a task is told
+to stop; what a panic in one does to the others; `Channel`, for work sent to a running task; the names.
+The research is under #353.
 
 ### #354 Many tasks on each real thread
 
