@@ -1452,6 +1452,27 @@ of it is right. In v0.15 `poll` takes `var this: Loopback` instead of the `ref`,
 whose text says `write 'lb.poll(...)'` but has no fix, so it was left to do by hand. `E0300` should carry the fix
 that its text names, with and without a unit before the name.
 
+### #357 `Sources` out of programs, once workers are proven
+
+library · design · requested 2026-12-19, by the user, from #355; after #355
+
+`Sources` and its `wait([...])` (#32) are there because one thread has to watch many things. With workers
+(#355) each thing has a thread that just waits, so a program may no longer need them:
+
+- The network, a child program's output, a name lookup: a worker or a task that blocks.
+- A pause that can be broken off, as in deflower's `Watchers.pst`
+  (`wait([after(PollInterval), stop.source()])`): `try pause(PollInterval)`, as a stop ends each wait.
+- Signals and timers: messages.
+- **A window together with something else** is the hard one: `wait([ui.source(), readable([connection.fd()])])`
+  in widgetlink's `DisplayServer.pst`, and did's main loop. The messages of workers would come in through the
+  window, as a click does: GTK's main loop can be woken by other threads, and Windows has `PostMessage`.
+
+Inside std and lib something like it stays: a wait on the network also has to end when the worker is asked to
+stop, so it waits for two things.
+
+#355 is built with `Sources` in place. Then did's loading is tried with workers, in a copy, and widgetlink's
+loop. If that reads well, `Sources` leaves the public part, with steps for the ports.
+
 ## Closed
 
 ### #361 A `var` argument that is an entry of a map in a box was written back after the box was freed
