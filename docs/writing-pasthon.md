@@ -14,7 +14,8 @@ reference; `pst query explain CODE` explains an error code.
   be read (`let line := try readln()`). Text helpers (`split`, `toLines`, `join`, `trim`, `find`,
   `parseInteger`) come from `Strings`; `sqrt` from `Math` (`abs`, `min` and `max` are in
   `System`); files and directories from `Files`, `args()` and `env` from `Env`, running
-  programs from `Processes`. Only `System` is used implicitly. What a unit offers, of std, lib
+  programs from `Processes`. Only `System` is used implicitly. All units go in one `uses`, with
+  commas: `uses Files, IO, Paths` (`E0044`). What a unit offers, of std, lib
   or your own: `pst query symbols Strings`.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
 - A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
@@ -145,7 +146,8 @@ that gets hard to read, write the statement.
   One that changes its object takes `var this`:
   `procedure push[T](var this: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
   or a place in one (`E0341` for a `let`). A changed copy has another name than the change
-  in place, `sorted` beside `sort` (`E0835`).
+  in place: `sorted` for one of yours beside `sort` (`E0835`). Lists of std have only `sort`, in place:
+  `var names := try dir.listDirectory()`, then `names.sort()`.
 - What does a routine need of its object? What is *in* it: take `this: T`, or `var this: T` to
   change it. The reference *itself*, to keep it, pass it on, compare it or give it back: take
   `this: ref T`. The first two are also called on a `ref T`, without `var` and also if it is a
@@ -337,7 +339,7 @@ that gets hard to read, write the statement.
   the list, and without `try` a `Result` of it. What fails in the body needs its own `try`.
 - `try` in a lambda leaves only the lambda, whose value must then be an `Option` or a
   `Result`. To stop the whole function at the first failure, write
-  `let halves := for n in ns do try half(n)`.
+  `let halves := for n in ns do try half(n)`. That is a list, so to return it: `return Ok(halves)`.
 
 ## Collections
 
@@ -416,8 +418,26 @@ that gets hard to read, write the statement.
   raise it: 4 to 8 for jobs that wait for a disk or a server, `coreCount()` for jobs that compute.
   Then the answers come in any order, so a job gives a record that says what its answer is about, as
   `Count` does. Never pair them with the jobs by their place.
-- A program that also waits for something else, such as a window, never calls `awaited()`. It has
-  `counts.source()` in its `wait`, and then reads `for c in counts.ready() do`.
+- Starting programs is waiting too: for commands that mostly sleep or wait for a server, `atOnce`
+  can be as high as the number of them that the machine can hold, such as 32.
+- A program that also waits for something else, such as a window or its standard input, never calls
+  `awaited()`. It waits for both with `wait` (`uses Sources`), which gives the places of what is
+  ready, and then reads what is there:
+
+  ```pascal
+  procedure listen(search: Worker[String, Path]): Err[String]
+      while not search.source().isNothing() do
+          let ready := wait([readable([0]), search.source()])
+          if 1 in ready then
+              for file in search.ready() do writeln(file)
+          if 0 in ready then
+              case try readln() of
+                  Some(line): search.send(line)
+                  None: return
+  ```
+
+  `source().isNothing()` says that the worker has ended and all was read. Never take a `ready()`
+  that gives nothing for the end: the last message and the end often come together.
 - Only values go to a job or a worker and come back: no `ref`, `Weak`, `Ptr` or `Pointer`, nor a
   record with one in it (`E0700`, `E0839`), no function in a value (`E0700`), and no `Receiver`, `Jobs`
   or `Worker`. They share nothing, so a change that a job makes is made to its own copy. What to do
@@ -437,13 +457,19 @@ that gets hard to read, write the statement.
   for each document that is opened.
 - When the last copy of a `Jobs` or a `Worker` goes, what still runs is asked to stop, and the program
   waits until it has ended; `stop()` only asks. A `send` then gives `Err(Stopped)`. A job that
-  computes for long asks `stopping()` now and then, and returns if so.
+  computes for long asks `stopping()` now and then, and returns if so. One that is in the middle of
+  `readAll` finishes that first. A program that must end at once, such as for `quit`, calls `halt(0)`,
+  which waits for no one.
 
 ## Building
 
 - `pst build`, `pst run` and `pst test` make a **debug build**: overflow and contract
   checks, a leak report at the end and use-after-free checks. It is for working on the
   program, not for handing out.
+- A release build has no overflow checks: an `Integer` (64 bits) that gets too large goes on at the
+  other end, without a word. Can the data do that, as a sum of any numbers from a file? Then
+  count in `BigInt` (`uses Numbers`): `total := total + x`, and `total.toInteger()` is `None` if it
+  doesn't fit.
 - `pst release FILE [-o OUT]` makes the **release build**: the one to hand out, package,
   install or benchmark. A build script, a release workflow or a Makefile target that makes
   something for others uses `pst release`, never `pst build`.

@@ -5299,8 +5299,9 @@ for f in searcher.awaited() do writeln(f.title)
   are written: `worker[String](out => scan(directory, out))`.
 - The owner reads both in the same way. `x.ready()` goes through what is there now, and never
   waits. `x.awaited()` gives each as it comes, until all jobs are done, or the worker has ended.
-  `x.source()` is for `wait` (`Sources`), and is ready when there is something to read, and once
-  more at the end.
+  `x.source()` is for `wait` (`Sources`), and is ready while there is something to read, or the end
+  to see. A loop over `ready()` can get the last message and the end in one go. From then on
+  `x.source().isNothing()` is true, which is how to see that all is done.
 - The owner sends with `w.send(message)`, which never waits. After `w.close()` the loop of the
   worker ends with the last message. `w.sender()` is a `Sender[In]` to it, for other workers.
 - In the worker `for m in messages do` gives each message. `out.send(m)` waits while the line is

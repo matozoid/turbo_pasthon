@@ -1390,6 +1390,23 @@ starting. Not seen again here in 60 runs, and 24 more with a new prefix, three a
 passed. If it comes back with an output that isn't whole, or in a program of ours, look at the end of threads
 (`WorkerSystem.windows.pst`, `rt` of `joinThread`) first.
 
+### #372 What the AI trial of jobs and workers asks of std and the tools
+
+std · tools · questions · filed 2026-12-19, from the trial of #355
+
+An AI that knew no Pasthon wrote four programs with the guide and the compiler only: a spelling check (jobs and
+`frozen let`), a search that listens while it goes on (a worker and `wait`), a lowest balance (a plain loop, as each
+step needs the one before), and commands run at once (jobs). It chose the right one all four times, and all work. What
+the guide lacked is in it now. Left, each to decide:
+
+- **The end of a worker** is seen with `w.source().isNothing()`, which is right but hard to find. The AI had its worker
+  send a `Finished` message instead. A routine with a name of its own would say it.
+- **A shell command line, and the output of a program as a `String`**: `Processes::run` has neither, so each program
+  writes both with temporary files, as `tests/Run.pst` does.
+- **Errors of `readAll`** don't name the file ("Is a directory"), those of `open` and `listDirectory` do, and no doc
+  comment says so.
+- **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
+
 ## Closed
 
 ### #364 `c.toString()` is an error for an enum without a `toString`
