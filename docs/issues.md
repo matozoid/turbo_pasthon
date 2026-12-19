@@ -1188,16 +1188,6 @@ SPEC §2.5 has it. They take a text and differ only in what they give, so with #
 
 Proposal: yes, together with #330, which names its makers in the same way.
 
-### #352 A type with an error in it makes right calls ambiguous
-
-compiler · messages · filed 2026-12-19, from the trial of #332
-
-`Level = distinct 1..5` is `E0040`. After it, `read(text): Result[Level, String]` fits every type, so
-a right `Color.read("a")` beside it is `E0510`, "ambiguous", which makes a newcomer doubt the form.
-A routine whose types have errors should be left out of the choice, or the call say nothing
-(as elsewhere for a type with an error). And `E0040` at a number where a type is expected could say
-that there are no types such as `1..5`.
-
 ### #355 Jobs and workers: threads that share nothing, in the unit `Workers`
 
 language · runtime · high priority · decided with the user, 2026-12-19, from #309 and #353
@@ -1398,6 +1388,17 @@ says that `x.toString()` is the text that interpolation uses. To do: let `System
 which gives way to the enum's own.
 
 ## Closed
+
+### #352 A type with an error in it makes right calls ambiguous
+
+compiler · messages · filed 2026-12-19, from the trial of #332
+
+`Level = distinct 1..5` is `E0040`. After it, `read(text): Result[Level, String]` fits every type, so
+a right `Color.read("a")` beside it is `E0510`, "ambiguous", which makes a newcomer doubt the form.
+A routine whose types have errors should be left out of the choice, or the call say nothing
+(as elsewhere for a type with an error). And `E0040` at a number where a type is expected could say
+that there are no types such as `1..5`.
+Done: where more than one routine fits equally well, those with an error in their types are left out, and the call says nothing if none is left. `E0040` at a number before `..` says that no type is a range. Case check.ambiguous-after-error.
 
 ### #349 `Json`'s `field` gives the value, `JsonNull` where it is missing
 
