@@ -85,7 +85,10 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
 
 ## Code generator
 
-- **Locals in callee-saved registers don't pay off** with the stack-based emitter: tried
+- **What a release build did before it had the IR** stands here too, with its measurements: the
+  loops over iterators, the calls in place and the integers in registers that follow were first
+  done in `Emit`. `Lower` took over the idea of each, and the code in `Emit` is gone.
+- **Locals in callee-saved registers don't pay off** with the stack-based `Emit`: tried
   and dropped, +2.7–3.7% instructions, +10–13 KB. Only worth it with register operands
   throughout the expression emitter.
 - **Last-use moves don't pay** (tried 2026-11-23, dropped): with borrowed arguments only
@@ -96,7 +99,7 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
 
 - **Loops over iterators without blocks** (2026-12-18, #283): a release build compiles
   `next` so that its `Some(x)` and `None` are stores into the loop's slots and a jump
-  (`Into` in `Emit`), in the loop itself if `next` has at most 80 expressions, and keeps
+  (`Sink` in `Lower` now), in the loop itself if `next` has at most 80 expressions, and keeps
   the iterator's fields in slots too. ns an item, release builds, before and after, next
   to the index loop and C at `-O1` (i5-6500, lists of 10,000):
 
@@ -145,14 +148,14 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   | `peek(s, i).isSome()` | 76, 11 | 31, 4.0 | |
 
   A loop over a list borrows its elements, as the list it holds can't change. The rest of
-  the distance to C is loads and stores of slots, which needs registers (#183).
+  the distance to C was loads and stores of slots, which the IR ended (below).
   The compiler itself became 3% larger and its self-build takes 3.5% more instructions
   (9143 to 9471 million) in the same time: the code that looks for these calls costs more
   than they give there, as it has few.
 - **Integers computed in registers** (2026-12-18, #189): an expression of variables,
   fields, list elements, arithmetic without a division, conversions and calls of routines
   that only return such an expression (`rotr32`) is computed in registers in a release
-  build, by `toReg`: no stack, no frame, no retains, constant shift counts as immediates.
+  build: no stack, no frame, no retains, constant shift counts as immediates.
   It has no effects but the panic of an index, and computes from left to right, so the
   first panic stays the first. Seconds, release builds, before and after, and C at `-O1`
   (i5-6500, which has no SHA instructions):
@@ -169,12 +172,8 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   million instructions; C takes 3.5. The compiler's self-build takes 5% fewer (8389 to 7939
   million) and it is 0.5% larger. Of SHA-256's gain, 0.07 s is from `for ... do e`, which
   adds to its list as `add(var xs, x)` does, without a call.
-- **What is left of SHA-256's distance to C** is that its variables live in slots: each
-  statement loads them and stores its result, and the eight of a round move through memory.
-  Keeping them in registers takes what #183's IR is for: their lives over the whole
-  routine, and an allocator that spills around calls.
-- **The limits of `toReg` hardly matter**: 400 expressions, 80 of a routine, gave the same
-  code for the compiler and SHA-256 as 120 and 40. 12 of a routine left `rotr32` a call:
+- **How large a routine may be to be computed where it is called hardly matters**: 80
+  expressions gave the same code for the compiler and SHA-256 as 40. 12 left `rotr32` a call:
   22.3 thousand million instructions, with the compiler no smaller.
 - **A routine's place in std keeps it a call** if it may panic and the caller isn't in std:
   the panic shows the caller's line, which the call sets (`enterStd`).
@@ -194,18 +193,19 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
 ## The IR of release builds
 
 What it is and why is in [ir-design.md](ir-design.md) (#183). A routine goes from its tree through
-`Lower`, `Passes`, `Registers` and `Machine`, led by `Backend`, if `Lower::uncovered` finds nothing
-in it that they don't know; `Emit` writes all others.
+`Lower`, `Passes`, `Registers` and `Machine`, led by `Backend`. `Emit` writes debug builds. It also
+writes a routine of a release build in which `Lower::uncovered` finds something that `Lower` doesn't
+know: today there is none, and a new construct of the language that is missing there works, but slower.
 
 - **Finding a fault**: the environment variable `PST_IR` has switches for who works on the
   compiler, with commas between. They are no feature of `pst` and may change at any time.
 
   | switch | a release build |
   |---|---|
-  | `off` | writes every routine from the tree |
+  | `off` | writes every routine from the tree, as a debug build does, without its checks |
   | `first:N` | sends only the first N routines through the IR; halving N finds the one that is wrong |
   | `no:PASS` | leaves out a pass: `params`, `counts`, `common`, `selects` or `dead` |
-  | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. The cases run with this |
+  | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. A routine that doesn't go through the IR is an error, with the part that keeps it out. The cases run with this, and `build.ir-covers` builds every program of the tests, examples and tools with it |
   | `counts` | has the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
   | `uncovered` | writes for each routine whether it goes through the IR, and if not the part that keeps it out |
   | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error, or the part of it that keeps it out of the IR |
@@ -215,8 +215,11 @@ in it that they don't know; `Emit` writes all others.
   compared with `off,counts`. `PST_IR=check,counts build/pst run tests/Run.pst` does that for the
   cases that make a release build; the ones that leak on purpose then differ.
 - **Programs made at random**: `tests/RandomPrograms.pst` writes programs, builds each
-  with the IR and without it, and compares their output, panics and exit status; a crash or no end
-  counts as a difference, also if both do it. An odd seed
+  with the IR, without it and as a debug build, and compares their output, panics and exit status; a
+  crash or no end counts as a difference, also if all do it. A debug build stops at an overflow
+  (`P0002`, `P0003`) where a release build goes on, so there the output until that point is compared.
+  A third of the programs compute with small numbers only, and most of those get to their end in a debug
+  build too. Under Wine there is no debug build. An odd seed
   also gives strings, lists, records, `ref`s, `var` parameters, destroy hooks that print and
   change a box, unions with `case`, `is` and `try`, loops over lists, text, maps, sets and iterators
   of the program's own, function values, walks over linked nodes, and placeholders, and those
@@ -226,6 +229,39 @@ in it that they don't know; `Emit` writes all others.
   `build/pst release tests/RandomPrograms.pst -o random`, then `mkdir r; ./random build/pst 1 3000 r`,
   and with `--windows` for Wine. The compiler must also write the same bytes as one that
   `PST_IR=off` built.
+- **Where it ended** (2026-12-19, i5-6500, best of five, ms): the compiler from before step 1, this one,
+  and C at `gcc -O1`:
+
+  | program | before | now | C | now to C |
+  |---|---|---|---|---|
+  | Collatz to 2 million | 1275 | 459 | 537 | 0.9 |
+  | Mandelbrot of 600 by 600 | 343 | 123 | 114 | 1.1 |
+  | `fib(38)` | 392 | 259 | 233 | 1.1 |
+  | sieve to 20 million | 407 | 301 | 233 | 1.3 |
+  | `score` of ir-design.md | 270 | 44 | 22 | 2.0 |
+  | `Option`, `case`, `is` (step 3) | 561 | 187 | 87 | 2.1 |
+  | SHA-256 of 50 MB | 1015 | 723 | 276 | 2.6 |
+
+  The compiler builds itself in 10840 million instructions and 2.5 s; the one from before step 1 takes
+  11479 and 2.75 for the same source. Going through the IR costs it 44% more than `PST_IR=off`
+  (7544, 1.85 s), which no longer does any of the work for speed that `Emit` did. Executables in bytes:
+
+  | program | before | `off` | now |
+  |---|---|---|---|
+  | the compiler | 3,403,576 | 3,344,808 | 3,438,640 |
+  | `ReflectTour` | 257,824 | 263,072 | 261,320 |
+  | `TimeTour` | 128,424 | 131,144 | 125,928 |
+  | `Inventory` | 10,144 | 10,160 | 9,880 |
+  | `Lambdas` | 17,744 | 19,344 | 16,112 |
+
+  Step 6 took out of `Emit` what only release builds used, 1,900 of its 10,600 lines. With that the
+  compiler itself became 4% smaller. The executables of 468 programs, debug and release, for Linux and
+  for Windows, were the same bytes before and after.
+- **Loops that start at a multiple of 32 bytes** (2026-12-19, tried, not kept): the same loop over 8
+  elements takes 99 ms or 48, depending on where it falls. With `nop`s before each loop it took 48,
+  `any` over 8 elements 55 instead of 105, a loop of `zip` 22 instead of 30 and the sieve 274 instead
+  of 297, but `score` 55 instead of 45, and `all` and `find` 24 and 27 instead of 17 and 19. The compiler became
+  1.2% larger and no faster. #346 goes on from there.
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 

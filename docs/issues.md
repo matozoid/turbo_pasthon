@@ -566,147 +566,6 @@ straight into `Ast` by the generated code (actions as hooks), a cheaper first pa
 broken input, and a way for the compiler to keep one cache (#165 is how it can be done
 today, and shouldn't be).
 
-### #183 The compiler's architecture for optimizations
-
-code generator · high priority · reported 2026-12-15, from the user
-
-Collects the open speed issues and is where the architecture for them, and for the ones
-after them, is decided. Today (SPEC §1, §15) the compiler has no IR and no optimization
-passes: the emitter walks the typed AST and writes x86-64 with a stack-based expression
-scheme, making only local improvements as it goes. "The fastest generated code" is a
-non-goal. Whatever is decided here may change that line of §1, which then changes first.
-
-**The issues, by what they need**
-
-| | issue | what costs | needs |
-|---|---|---|---|
-| reference counts | #151 | `x.isSome()` on a field retains and releases the field, where `is Some(_)` reads only the tag | knowing a value is only read during a call: borrowing across calls, or inlining |
-| | #167 | `length(xs)`, and each element of a `for`, retain and release | the same, for reads of a list and its elements |
-| | #156 | `any(iter(xs), lambda)` is 9 times the loop: an iterator and a closure made, `rt_release` 40% | inlining a small generic routine and its lambda, then the reads it borrows |
-| calls | #155 | `add` is 5 times an element write: a call to `rt_list_resize` that grows by one | a capacity in the list (runtime) and an inlined fast path |
-| | #168 | `Map` is 2.5 to 8 times Nim's `Table` | partly the hashing and probing (library), partly `Option` results and calls per operation |
-| instructions | #86 | constants loaded into registers, push and pop around a simple right side, 4 instructions for an element's address | local improvements in the emitter, as now |
-| library only | #158, #159 | appending a list in place; `Json.toString` copying per level | no compiler change |
-
-Closed ones of the same kinds: #102, #103, #104, #105, #106, #82, #20, #28: each was
-fixed in the emitter, at the spot. What was tried and didn't pay is in
-docs/compiler-notes.md: locals in callee-saved registers (more instructions, as long as
-expressions go through the stack) and last-use moves (cost more in the compiler than they
-gained).
-
-**What is to be decided**
-
-Most of the open cost is reference counting and calls, not instruction choice: the
-emitter sees one expression at a time, so it can't tell that a value is only read, or
-that a call is small enough to write in place. The ways open:
-
-1. **Keep the AST-walking emitter**, and add analyses on the typed AST that it asks:
-   "is this value only read here", "is this routine small and not recursive". Cheapest;
-   each optimization is its own analysis, and they don't combine.
-2. **A lowered IR between check and emit**: a tree or linear form with explicit
-   retain, release, calls and temporaries, on which passes run (inlining, removing a
-   retain followed by its release, constants), and from which the emitter writes code.
-   New optimizations become passes on one form. Costs a layer the compiler builds for
-   every routine, and the "Turbo" goal (§1, item 10) bounds how much it may slow
-   compiling the compiler.
-3. **2, and registers**: an IR in which values live in registers, with an allocator.
-   The notes say registers only pay with register operands throughout; this is where they
-   would come from. The largest change, and the farthest from §1.
-
-Questions: which of these; whether §1's non-goal changes and to what; how much compile
-time each may cost (measured on the bootstrap); whether release builds alone run the
-passes; which issue goes first to prove the choice (#167 and #151 share the most).
-
-Decided 2026-12-15, by the user:
-
-- **Option 2**: a lowered IR between check and emit, with retain, release, calls and
-  temporaries explicit, and passes on it; the emitter writes code from it and stays
-  stack-based. No register allocator for now. The C calls stay in the emitter, so the
-  Windows calling convention (#34, step 2) is written once.
-- **Speed is a goal** (SPEC §1, item 12, in place of the non-goal): a release build is
-  measured against the same program in C at `gcc -O1`, as #158 measures. No ratio to
-  reach is set yet; it comes once a benchmark set of the issues' programs is measured.
-  Reaching C at `-O1` will probably need registers in the end (option 3), which is a
-  decision of its own.
-- **Compile time**: the passes may make the bootstrap, built as a release, at most 25%
-  slower. A pass that doesn't pay for its time is dropped.
-- **Release builds only** run the passes; debug builds emit as now. The suite already
-  tests both builds.
-- **First**: #167 and #151, a pass that drops the retain and release around a read that
-  only borrows. SPEC §15's "no IR and no optimization passes" changes when it is built.
-
-2026-12-18: #283 did loops over iterators in the emitter, without the IR: `next` is
-compiled in the loop, and its item and the iterator are kept in slots. `length`,
-`byteLength` and `charCount` of a variable or a field no longer retain it (part of #167).
-
-Decided with the user, 2026-12-19, in place of option 2: **option 3**, the IR with values in
-registers and an allocator from the start. What option 2 was to begin with, #167 and #151, is
-done in the emitter, as are #155, #156 and #168; what is left of the distance to C is loads and
-stores of slots. Adding registers later would mean writing the way from the IR to code twice.
-Release builds, best of three, against C at `gcc -O1` (i5-6500), seconds:
-
-| program | Pasthon | C | |
-|---|---|---|---|
-| `fib(38)`, calls | 0.41 | 0.27 | 1.5 |
-| sieve to 20 million, a list | 0.50 | 0.33 | 1.5 |
-| Collatz to 2 million, integers | 1.34 | 0.57 | 2.4 |
-| Mandelbrot of 600 by 600, reals | 0.38 | 0.12 | 3.2 |
-| SHA-256 of 50 MB (2026-12-18) | 1.06 | 0.27 | 3.9 |
-
-As decided before: release builds only; the bootstrap at most 25% slower; debug builds emit as
-now. It goes in bit by bit: first routines with only numbers, while the emitter goes on
-writing every other routine, until the IR covers it. Every case runs in both builds. The
-design of the IR goes to the user before it is built. High priority, by the user, the same day:
-the design starts at once, and building it goes before other work, v0.15 included.
-
-2026-12-19: a design is in docs/ir-design.md, proposed to the user and not decided yet. Machine
-code written by hand as the design would give it, against now and C at `-O1`, ms: Collatz 416
-(1380, 583), Mandelbrot 116 (365, 127), the sieve with its bounds checks 313 (474, 292),
-`fib(38)` 213 (414, 249), a loop over strings 46 (253, 30). To decide: the design as a whole;
-what debug builds do in the end; after which step v0.15 goes out; how the 25% is counted; a
-limit on the size of executables; conditional moves for short branches.
-
-2026-12-19, the user: "finish #183", given as the goal after the design was explained. So the
-design of docs/ir-design.md is built, steps 0 to 6. For what the user didn't speak about, the
-proposals of the design hold until they say otherwise: the 25% is counted net on the bootstrap,
-with the cost of the passes reported beside it; executables at most 10% larger; conditional moves
-for short branches. Whether debug builds go through the IR too is asked after step 6. The release
-of v0.15 is asked by itself.
-
-| step | state |
-|---|---|
-| 0, `Layout` out of `Emit` | built 2026-12-19: every program is the same, byte for byte |
-| 1, numbers, calls, loops | built 2026-12-19: Collatz 480 ms (1320 before, C 557), Mandelbrot 129 (354, 119), `fib(38)` 269 (407, 243); more in docs/compiler-notes.md |
-| 2, strings, lists, records, `ref`, `var` | built 2026-12-19: the sieve 323 ms (450 before, C 261), `score` 51 (279, 23), SHA-256 798 (1058, 284); 43% of the routines of the compiler; more in docs/compiler-notes.md |
-| 3, unions, `case`, `try`, `for`, interpolation | built 2026-12-19: a program of `Option`s and `case` 205 ms (590 before, C 91), loops over lists 2.7 to 3.5 times as fast; 87% of the routines of the compiler, whose own build takes as long as before step 1; more in docs/compiler-notes.md |
-| 4, maps, iterators, lambdas | built 2026-12-19: loops over iterators and maps and calls with a lambda 1.2 to 6 times as fast, none of the rows of #283, #156 and #289 slower; 98% of the routines of the compiler, whose own build takes 5% fewer instructions than before step 1; more in docs/compiler-notes.md |
-| 5, C calls, `unsafe`, `defer`, main code | built 2026-12-19: every routine goes through the IR, here and for Windows, and so does what stands outside routines; bytes of C memory 3.6 times as fast as after step 4, calls of C 1.1 to 2.1 times; the compiler's own build takes 6% fewer instructions than before step 1; more in docs/compiler-notes.md |
-| 6, what only release builds used out of `Emit` | |
-
-2026-12-19, for who builds step 6: in a release build everything now goes through the IR, so this of
-`Emit` is only used with `PST_IR=off` or `first:N`, or for what `covered` doesn't know. It stands
-behind `not this.l.checked`:
-
-- `Into` and all that takes one (`caseInto`, `forInto`, `intoCall`, `intoExpr`, `isInto`, `iteratorInto`,
-  `itemInto`, `moves`, ..., some 700 lines), and the first lines of `variantJump`;
-- routines and lambdas in place: `wholeInPlace`, `inPlace`, `keptArgs`, `placed`, `lambdaHere`,
-  `KnownLambda` (200 lines), and an iterator kept as its fields (`partsFor`);
-- values straight in registers: `toReg`, `inRegisters`, `binaryToReg`, `callToReg`, `secondReg` (230 lines).
-
-Debug builds use these too, though they were made for speed: `lateArg`, `pathLoad`, `loadDirect`,
-`borrow` and `borrowable`, `steadyPath`, `isElementPath`, `updateEntry` (#289), `appended`,
-`divideByShift` and `divideByConstant`, and the loop of `forIterator` over a list. Without them
-debug builds only get slower, so each is a choice of its own: measure the tests first.
-
-These stay: `mapRoutine` (the search in `find` and `slotOf`, also for the IR), the thunks, lookups and
-data that both use, and `outside`. `this.l.strict` stays as well, as `PST_IR=off` and the switch `counts` need
-it. `PST_IR=off` is what the random programs compare with. It stays right, only slower, as
-`Emit` then writes a release build the way it writes a debug build, without the checks.
-
-Left for step 7: a rotation is still two shifts, an `or` and a `narrow`, and a short loop can be twice as slow if it falls
-badly on the cache lines (the same loop over 8 elements took 48 ms or 100 in two builds; `score`
-60 or 51 with the same instructions).
-
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
@@ -1283,7 +1142,188 @@ that `Weak` is for that. The trial's session had to search std for it. Where blo
 refer to each other in a circle, the report can say which field closes it, and name `weak`
 (docs/language-changes.md, rule 3). Where it finds no circle it says nothing more.
 
+### #346 What could still make release builds faster
+
+code generator · request · filed 2026-12-19, from #183
+
+What the IR of release builds (docs/ir-design.md) doesn't do yet, with what is known of each. Times
+in ms, i5-6500, C at `gcc -O1`.
+
+Expected to pay most, in this order:
+
+1. **Rotations.** `x shr n or x shl (32 - n)` on a `UInt32` is two shifts, an `or` and a `narrow`, where C
+   has one `rol`. SHA-256 takes 723 against 276 in C, and 8,924 million instructions against 3,667: the
+   largest distance of all programs measured. A pattern in lowering or a small pass. How much of the
+   distance it closes isn't measured.
+2. **What doesn't change in a loop, out of it**: constants, and lengths of lists that the loop doesn't
+   change. By hand: Mandelbrot 128 to 116 and nothing in the sieve; for `score` (44, C 22) the length
+   of the string that is compared. It helps the most programs, each a little. A value that moves out
+   needs a register for the whole loop, so it can also lose.
+3. **Loops on cache lines.** A short loop can take twice as long if it falls badly: the same loop over
+   8 elements 48 or 99, `score` 44 or 55 with the same instructions. Starting every loop at a multiple of
+   32 bytes was tried: some short loops became up to 2 times as fast, others up to 1.4 times as slow, the
+   compiler became 1.2% larger and no faster (docs/compiler-notes.md). So the rule has to be a better one,
+   such as only for loops that fit in one or two lines, at the block that the loop jumps back to.
+
+Smaller, or not measured:
+
+- **Values that live in two places** (splitting live ranges): a value has one place for its whole life,
+  so in SHA-256 some stay in the frame all through the rounds, and nine are moved at the end of each.
+- **Registers saved only on the paths with calls**: `fib(38)` 226 to 213 by hand.
+- **Reals passed in SSE registers** between routines. `Emit` no longer writes routines of release builds,
+  so the convention can differ from that of debug builds, but the runtime, function values and
+  `PST_IR=off` follow it too. Not measured.
+- **C records by value**: a call of `div` takes 143 instructions, as a block is made for the record. If
+  only its fields are used, it could stay in the slot.
+- **`rt_release`** is 15% of the time of the compiler's build of itself, `rt_memory` 4%. A routine for each type that
+  lets go of its fields, in place of one that reads the descriptor, hasn't been tried.
+- **The compiler's own time**: going through the IR costs 44% on top of a build without it, spread over
+  lowering, `Cover`, the passes, `Registers` and `Machine`.
+
+Measured by hand or in the programs, and not worth it: leaving out bounds checks that can't fail
+(nothing in the sieve), and `unique` once before a loop (nothing).
+
+### #347 Whether debug builds go through the IR too
+
+compiler · question for the user · filed 2026-12-19, from #183
+
+A construct of the language is written twice now: in `Emit` for debug builds (8,800 lines with the
+runtime and linking) and in `Lower` for release builds. The other way is debug builds through the IR
+without its passes, and with their checks.
+
+- For it: one place for each construct, and no differences between the two builds to look for; most of
+  the routines of `Emit` go.
+- Against it: `pst run` and `pst build` get slower, as lowering and giving out registers cost more than
+  writing from the tree: the compiler's build of itself takes 1.85 s without the IR and 2.5 s with it,
+  passes included. The overflow checks, the places of allocations and the leak report have to go into `Lower`.
+  And the random programs lose the other way to compare with.
+
+Proposal: leave it, until the double work has shown to be a burden.
+
 ## Closed
+
+### #183 The compiler's architecture for optimizations
+
+code generator · high priority · reported 2026-12-15, from the user
+
+Collects the open speed issues and is where the architecture for them, and for the ones
+after them, is decided. Today (SPEC §1, §15) the compiler has no IR and no optimization
+passes: the emitter walks the typed AST and writes x86-64 with a stack-based expression
+scheme, making only local improvements as it goes. "The fastest generated code" is a
+non-goal. Whatever is decided here may change that line of §1, which then changes first.
+
+**The issues, by what they need**
+
+| | issue | what costs | needs |
+|---|---|---|---|
+| reference counts | #151 | `x.isSome()` on a field retains and releases the field, where `is Some(_)` reads only the tag | knowing a value is only read during a call: borrowing across calls, or inlining |
+| | #167 | `length(xs)`, and each element of a `for`, retain and release | the same, for reads of a list and its elements |
+| | #156 | `any(iter(xs), lambda)` is 9 times the loop: an iterator and a closure made, `rt_release` 40% | inlining a small generic routine and its lambda, then the reads it borrows |
+| calls | #155 | `add` is 5 times an element write: a call to `rt_list_resize` that grows by one | a capacity in the list (runtime) and an inlined fast path |
+| | #168 | `Map` is 2.5 to 8 times Nim's `Table` | partly the hashing and probing (library), partly `Option` results and calls per operation |
+| instructions | #86 | constants loaded into registers, push and pop around a simple right side, 4 instructions for an element's address | local improvements in the emitter, as now |
+| library only | #158, #159 | appending a list in place; `Json.toString` copying per level | no compiler change |
+
+Closed ones of the same kinds: #102, #103, #104, #105, #106, #82, #20, #28: each was
+fixed in the emitter, at the spot. What was tried and didn't pay is in
+docs/compiler-notes.md: locals in callee-saved registers (more instructions, as long as
+expressions go through the stack) and last-use moves (cost more in the compiler than they
+gained).
+
+**What is to be decided**
+
+Most of the open cost is reference counting and calls, not instruction choice: the
+emitter sees one expression at a time, so it can't tell that a value is only read, or
+that a call is small enough to write in place. The ways open:
+
+1. **Keep the AST-walking emitter**, and add analyses on the typed AST that it asks:
+   "is this value only read here", "is this routine small and not recursive". Cheapest;
+   each optimization is its own analysis, and they don't combine.
+2. **A lowered IR between check and emit**: a tree or linear form with explicit
+   retain, release, calls and temporaries, on which passes run (inlining, removing a
+   retain followed by its release, constants), and from which the emitter writes code.
+   New optimizations become passes on one form. Costs a layer the compiler builds for
+   every routine, and the "Turbo" goal (§1, item 10) bounds how much it may slow
+   compiling the compiler.
+3. **2, and registers**: an IR in which values live in registers, with an allocator.
+   The notes say registers only pay with register operands throughout; this is where they
+   would come from. The largest change, and the farthest from §1.
+
+Questions: which of these; whether §1's non-goal changes and to what; how much compile
+time each may cost (measured on the bootstrap); whether release builds alone run the
+passes; which issue goes first to prove the choice (#167 and #151 share the most).
+
+Decided 2026-12-15, by the user:
+
+- **Option 2**: a lowered IR between check and emit, with retain, release, calls and
+  temporaries explicit, and passes on it; the emitter writes code from it and stays
+  stack-based. No register allocator for now. The C calls stay in the emitter, so the
+  Windows calling convention (#34, step 2) is written once.
+- **Speed is a goal** (SPEC §1, item 12, in place of the non-goal): a release build is
+  measured against the same program in C at `gcc -O1`, as #158 measures. No ratio to
+  reach is set yet; it comes once a benchmark set of the issues' programs is measured.
+  Reaching C at `-O1` will probably need registers in the end (option 3), which is a
+  decision of its own.
+- **Compile time**: the passes may make the bootstrap, built as a release, at most 25%
+  slower. A pass that doesn't pay for its time is dropped.
+- **Release builds only** run the passes; debug builds emit as now. The suite already
+  tests both builds.
+- **First**: #167 and #151, a pass that drops the retain and release around a read that
+  only borrows. SPEC §15's "no IR and no optimization passes" changes when it is built.
+
+2026-12-18: #283 did loops over iterators in the emitter, without the IR: `next` is
+compiled in the loop, and its item and the iterator are kept in slots. `length`,
+`byteLength` and `charCount` of a variable or a field no longer retain it (part of #167).
+
+Decided with the user, 2026-12-19, in place of option 2: **option 3**, the IR with values in
+registers and an allocator from the start. What option 2 was to begin with, #167 and #151, is
+done in the emitter, as are #155, #156 and #168; what is left of the distance to C is loads and
+stores of slots. Adding registers later would mean writing the way from the IR to code twice.
+Release builds, best of three, against C at `gcc -O1` (i5-6500), seconds:
+
+| program | Pasthon | C | |
+|---|---|---|---|
+| `fib(38)`, calls | 0.41 | 0.27 | 1.5 |
+| sieve to 20 million, a list | 0.50 | 0.33 | 1.5 |
+| Collatz to 2 million, integers | 1.34 | 0.57 | 2.4 |
+| Mandelbrot of 600 by 600, reals | 0.38 | 0.12 | 3.2 |
+| SHA-256 of 50 MB (2026-12-18) | 1.06 | 0.27 | 3.9 |
+
+As decided before: release builds only; the bootstrap at most 25% slower; debug builds emit as
+now. It goes in bit by bit: first routines with only numbers, while the emitter goes on
+writing every other routine, until the IR covers it. Every case runs in both builds. The
+design of the IR goes to the user before it is built. High priority, by the user, the same day:
+the design starts at once, and building it goes before other work, v0.15 included.
+
+2026-12-19: a design is in docs/ir-design.md, proposed to the user and not decided yet. Machine
+code written by hand as the design would give it, against now and C at `-O1`, ms: Collatz 416
+(1380, 583), Mandelbrot 116 (365, 127), the sieve with its bounds checks 313 (474, 292),
+`fib(38)` 213 (414, 249), a loop over strings 46 (253, 30). To decide: the design as a whole;
+what debug builds do in the end; after which step v0.15 goes out; how the 25% is counted; a
+limit on the size of executables; conditional moves for short branches.
+
+2026-12-19, the user: "finish #183", given as the goal after the design was explained. So the
+design of docs/ir-design.md is built, steps 0 to 6. For what the user didn't speak about, the
+proposals of the design hold until they say otherwise: the 25% is counted net on the bootstrap,
+with the cost of the passes reported beside it; executables at most 10% larger; conditional moves
+for short branches. Whether debug builds go through the IR too is asked after step 6. The release
+of v0.15 is asked by itself.
+
+| step | state |
+|---|---|
+| 0, `Layout` out of `Emit` | built 2026-12-19: every program is the same, byte for byte |
+| 1, numbers, calls, loops | built 2026-12-19: Collatz 480 ms (1320 before, C 557), Mandelbrot 129 (354, 119), `fib(38)` 269 (407, 243); more in docs/compiler-notes.md |
+| 2, strings, lists, records, `ref`, `var` | built 2026-12-19: the sieve 323 ms (450 before, C 261), `score` 51 (279, 23), SHA-256 798 (1058, 284); 43% of the routines of the compiler; more in docs/compiler-notes.md |
+| 3, unions, `case`, `try`, `for`, interpolation | built 2026-12-19: a program of `Option`s and `case` 205 ms (590 before, C 91), loops over lists 2.7 to 3.5 times as fast; 87% of the routines of the compiler, whose own build takes as long as before step 1; more in docs/compiler-notes.md |
+| 4, maps, iterators, lambdas | built 2026-12-19: loops over iterators and maps and calls with a lambda 1.2 to 6 times as fast, none of the rows of #283, #156 and #289 slower; 98% of the routines of the compiler, whose own build takes 5% fewer instructions than before step 1; more in docs/compiler-notes.md |
+| 5, C calls, `unsafe`, `defer`, main code | built 2026-12-19: every routine goes through the IR, here and for Windows, and so does what stands outside routines; bytes of C memory 3.6 times as fast as after step 4, calls of C 1.1 to 2.1 times; the compiler's own build takes 6% fewer instructions than before step 1; more in docs/compiler-notes.md |
+| 6, what only release builds used out of `Emit` | built 2026-12-19: 1,900 lines less, the compiler 4% smaller, every other program the same bytes; `PST_IR=check` makes a routine that doesn't go through the IR an error |
+
+Done 2026-12-19, with the commits that name #183; the last is "What only release builds used is gone
+from `Emit`". Programs are 1.1 to 6 times as fast as before it, and take 0.9 to 1.3
+times as long as in C for numbers and the sieve, 2 for strings and unions and 2.6 for SHA-256; the compiler builds itself with 6% fewer
+instructions. docs/ir-design.md says how it works and docs/compiler-notes.md has the measurements. What
+could still be gained is in #346, and whether debug builds go through the IR too in #347.
 
 ### #345 A crash when the index of a `var` argument reads the place of the one before it
 
