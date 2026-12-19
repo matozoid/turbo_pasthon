@@ -8,8 +8,8 @@ unit Json
       total := total + x.integer().getOr(0)
   ```
 
-  Each step gives `None` if there is nothing to read: the value is missing, or is of another
-  kind. Those two can't be told apart this way, and a wrong document reads as an empty one.
+  `field` gives `JsonNull` if there is no such member, and the last step `None` if the value is of
+  another kind than asked for. So a wrong document reads as an empty one.
   Where that matters, `is` asks for the kind, or `JsonCodec` reads the text into records and says
   what is wrong, and where. }
 
@@ -65,9 +65,16 @@ const
 
 { ----------------------------------------------------------------------- reading }
 
+{ The value of the member `key` of an object, or `JsonNull` if `this` isn't an object or has no such
+  member, so that steps follow each other: `j.field("user").field("name").string()`. With a key
+  that appears more than once, the last one counts. Use `get` where a member that is missing and
+  one that is `null` differ. }
+export function field(this: JsonValue, key: String): JsonValue
+    return this.get(key).getOr(JsonNull)
+
 { The value of the member `key` of an object; `None` if `this` isn't an object or has no such
-  member. With a key that appears more than once, the last one counts. }
-export function field(this: JsonValue, key: String): Option[JsonValue]
+  member. A member that is `null` is `Some(JsonNull)`. Use `field` to read what it holds. }
+export function get(this: JsonValue, key: String): Option[JsonValue]
     var result: Option[JsonValue] := None
     if this is JsonObject(o) then
         for m in o do
@@ -75,47 +82,22 @@ export function field(this: JsonValue, key: String): Option[JsonValue]
                 result := Some(m.value)
     return result
 
-{ The same of a value that may be missing, so that steps follow each other:
-  `j.field("user").field("name")`. }
-export function field(this: Option[JsonValue], key: String): Option[JsonValue]
-    return (try this).field(key)
-
 { The text of a string; `None` if `this` is of another kind. }
 export function string(this: JsonValue): Option[String]
     return if this is JsonString(s) then s
-
-{ The same of a value that may be missing. A missing one and one of another kind both give
-  `None`; `JsonCodec` tells them apart. }
-export function string(this: Option[JsonValue]): Option[String]
-    return (try this).string()
 
 { A number that is written as an integer and fits in an `Integer`; `None` for another number,
   `2.0` and `1e3` among them, and for a value of another kind. }
 export function integer(this: JsonValue): Option[Integer]
     return if this is JsonNumber(n) and parseInteger(n) is Ok(i) then i
 
-{ The same of a value that may be missing. A missing one and one of another kind both give
-  `None`; `JsonCodec` tells them apart. }
-export function integer(this: Option[JsonValue]): Option[Integer]
-    return (try this).integer()
-
 { A number, as the nearest `Real`, `7` as well as `7.5`; `None` if `this` is of another kind. }
 export function real(this: JsonValue): Option[Real]
     return if this is JsonNumber(n) and parseReal(n) is Ok(x) then x
 
-{ The same of a value that may be missing. A missing one and one of another kind both give
-  `None`; `JsonCodec` tells them apart. }
-export function real(this: Option[JsonValue]): Option[Real]
-    return (try this).real()
-
 { `true` or `false`; `None` if `this` is of another kind. }
 export function boolean(this: JsonValue): Option[Boolean]
     return if this is JsonBoolean(b) then b
-
-{ The same of a value that may be missing. A missing one and one of another kind both give
-  `None`; `JsonCodec` tells them apart. }
-export function boolean(this: Option[JsonValue]): Option[Boolean]
-    return (try this).boolean()
 
 { Whether `this` is `null`. }
 export function isNull(this: JsonValue): Boolean
@@ -143,10 +125,6 @@ export function items(this: JsonValue): List[JsonValue]
             return a
         else:
             return []
-
-{ The same of a value that may be missing; empty then too. }
-export function items(this: Option[JsonValue]): List[JsonValue]
-    return if this is Some(j) then j.items() else []
 
 { ----------------------------------------------------------------------- writing }
 
@@ -496,12 +474,14 @@ test "errors"
 
 test "reading parts"
     let j := parse("\{\"id\": 7, \"name\": \"x\", \"ok\": true, \"xs\": [1, 2], \"id\": 8}").value()
-    assert j.field(key: "id") = Some(JsonNumber("8"))
-    assert j.field(key: "name") = Some(JsonString("x"))
-    assert j.field(key: "ok") = Some(JsonBoolean(true))
-    assert j.field(key: "xs").value().items().length() = 2
-    assert j.field(key: "missing") is None and JsonNull.field(key: "id") is None
-    assert parse("\{\"a\": null}").value().field(key: "a") = Some(JsonNull)
+    assert j.field("id") = JsonNumber("8")
+    assert j.field("name") = JsonString("x")
+    assert j.field("ok") = JsonBoolean(true)
+    assert j.field("xs").items().length() = 2
+    assert j.field("missing") is JsonNull and JsonNull.field("id") is JsonNull
+    assert j.get("id") = Some(JsonNumber("8")) and j.get("missing") is None and JsonNull.get("id") is None
+    let withNull := parse("\{\"a\": null}").value()
+    assert withNull.field("a") is JsonNull and withNull.get("a") = Some(JsonNull)
 
 test "reading values"
     let j := parse("\{\"user\": \{\"name\": \"Ann\", \"age\": 41, \"height\": 1.5, \"member\": true, \"boss\": null}, \"xs\": [1, \"2\", 2.0, 1e3]}").value()
@@ -510,7 +490,7 @@ test "reading values"
     assert user.field("height").real() = Some(1.5) and user.field("age").real() = Some(41.0)
     assert user.field("member").boolean() = Some(true)
     assert user.field("name").integer() is None and user.field("age").string() is None
-    assert user.field("boss").string() is None and user.field("boss").value().isNull()
+    assert user.field("boss").string() is None and user.field("boss").isNull()
     assert j.field("users").field("name").string().getOr("nobody") = "nobody"
     assert user.field("name").field("first").boolean() is None
     let whole := for x in j.field("xs").items() do x.integer().getOr(-1)

@@ -5,10 +5,7 @@ unit Lsp
   with the open documents' texts in place of their files, and its diagnostics pushed.
   Requests about a position check the document again, and answer from its symbol index. }
 
-uses (
-    IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, JsonFields,
-    Paths, Files
-)
+uses IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, Paths, Files
 
 type
     export Server = record
@@ -376,11 +373,11 @@ function analyzeWith(this: Server, path: String, texts: Map[String, String]): An
 function refAt(this: Analysis, path: String, params: JsonValue): Option[Ref]
     case this.texts.get(path) of
         Some(t):
-            let pos := params.member(key: "position")
-            let line := pos.integerMember(key: "line").getOr(0) + 1
+            let pos := params.field("position")
+            let line := pos.field("line").integer().getOr(0) + 1
             let col := t.column(
                 line,
-                character: pos.integerMember(key: "character").getOr(0),
+                character: pos.field("character").integer().getOr(0),
             )
             return this.refAtLine(path, line, col: col)
         None:
@@ -590,8 +587,8 @@ export function occurrencesOf(this: Server, first: Analysis, found: Option[Ref])
     return o
 
 function referencesTo(this: Server, path: String, params: JsonValue): String
-    let context := params.member(key: "context")
-    let withDecl := context.flagMember(key: "includeDeclaration").getOr(true)
+    let context := params.field("context")
+    let withDecl := context.field("includeDeclaration").boolean().getOr(true)
     let o := this.occurrences(path, params: params)
     var parts: List[String] := []
     for r in o.refs do
@@ -660,7 +657,7 @@ export function renamingOf(this: Server, o: Occurrences, newName: String): Resul
 
 { The edits that rename the symbol at the position, or why it can't be renamed. }
 function rename(this: Server, path: String, params: JsonValue): Result[String, String]
-    let newName := params.textMember(key: "newName").getOr("")
+    let newName := params.field("newName").string().getOr("")
     let o := this.occurrences(path, params: params)
     case this.renamingOf(o, newName: newName) of
         Ok(r):
@@ -880,9 +877,9 @@ function signatureHelp(this: Server, path: String, params: JsonValue): String
     if t is None or a.checked.env is None then return "null"
     let text := t.value()
     let env := a.checked.env.value()
-    let pos := params.member(key: "position")
-    let line := pos.integerMember(key: "line").getOr(0) + 1
-    let col := text.column(line, character: pos.integerMember(key: "character").getOr(0))
+    let pos := params.field("position")
+    let line := pos.field("line").integer().getOr(0) + 1
+    let col := text.column(line, character: pos.field("character").integer().getOr(0))
     if line > text.lineStarts.length() then return "null"
     let offset := text.lineStarts[line - 1] + col - 1
     case lex(text.str, file: path).tokens.callAt(offset: offset) of
@@ -1209,12 +1206,12 @@ function completion(this: Server, path: String, params: JsonValue): String
     let text := this.texts.get(path)
     if text is None then return "[]"
     let t := textOf(text.value())
-    let pos := params.member(key: "position")
-    let line := pos.integerMember(key: "line").getOr(0) + 1
+    let pos := params.field("position")
+    let line := pos.field("line").integer().getOr(0) + 1
     if line > t.lineStarts.length() then return "[]"
-    let col := t.column(line, character: pos.integerMember(key: "character").getOr(0))
+    let col := t.column(line, character: pos.field("character").integer().getOr(0))
     { The first `:` of a `::`, or one before a type: not a place that asks for names. }
-    let typed := params.member(key: "context").textMember(key: "triggerCharacter").getOr("")
+    let typed := params.field("context").field("triggerCharacter").string().getOr("")
     let before := t.lineStarts[line - 1] + col - 2
     if typed = ":" and not (before > 0 and before < t.chars.length() and t.chars[before - 1] = ':') then
         return "\{\"isIncomplete\":false,\"items\":[]}"
@@ -1385,11 +1382,9 @@ function inlayHints(this: Server, path: String, params: JsonValue): String
     if text is None or a.checked.env is None then return "[]"
     let t := text.value()
     let env := a.checked.env.value()
-    let wanted := params.member(key: "range")
-    let first := wanted.member(key: "start").integerMember(key: "line").getOr(0) + 1
-    let last := wanted.member(key: "end").integerMember(
-        key: "line",
-    ).getOr(t.lineStarts.length()) + 1
+    let wanted := params.field("range")
+    let first := wanted.field("start").field("line").integer().getOr(0) + 1
+    let last := wanted.field("end").field("line").integer().getOr(t.lineStarts.length()) + 1
     var parts: List[String] := []
     for r in a.checked.resolved.checker.index.refs do
         if not r.isDef or r.file <> path or r.targets.length() <> 1 or r.span.line < first or r.span.line > last then
@@ -1672,9 +1667,9 @@ function prepareCallHierarchy(this: Server, path: String, params: JsonValue): St
 
 { The routine an item of `prepareCallHierarchy` names, and the check that found it. }
 function itemSym(this: Server, params: JsonValue): Option[Pair[Analysis, ref Symbol]]
-    let item := params.member(key: "item")
-    let path := pathOf(item.textMember(key: "uri").getOr(""))
-    let start := item.member(key: "selectionRange").member(key: "start")
+    let item := params.field("item")
+    let path := pathOf(item.field("uri").string().getOr(""))
+    let start := item.field("selectionRange").field("start")
     if parse("\{\"position\":{start.toString()}}") is Ok(position) then
         let a := this.analyze(path)
         if a.refAt(path, params: position) is Some(r) then
@@ -1869,9 +1864,9 @@ function codeActions(this: Server, path: String, params: JsonValue): String
     let t := a.texts.get(path)
     if t is None then return "[]"
     let text := t.value()
-    let r := params.member(key: "range")
-    let first := r.member(key: "start").integerMember(key: "line").getOr(0) + 1
-    let last := r.member(key: "end").integerMember(key: "line").getOr(0) + 1
+    let r := params.field("range")
+    let first := r.field("start").field("line").integer().getOr(0) + 1
+    let last := r.field("end").field("line").integer().getOr(0) + 1
     let uri := this.uriFor(path).quote()
     var parts: List[String] := []
     for d in a.checked.resolved.checker.diagnostics.relaxed() do
@@ -1913,34 +1908,34 @@ function formatting(this: Server, uri: String): String
 function foldersOf(this: JsonValue): List[String]
     var out: List[String] := []
     for f in this.items() do
-        if f.textMember(key: "uri") is Some(uri) then
+        if f.field("uri").string() is Some(uri) then
             if uri.startsWith(prefix: "file://") then
                 out.add(path(pathOf(uri)).normalize().toString())
     return out
 
 { Handles one message. }
 procedure handle(var this: Server, m: JsonValue)
-    let method := m.textMember(key: "method").getOr("")
-    let id := m.member(key: "id")
-    let params := m.member(key: "params")
-    let doc := params.member(key: "textDocument")
-    let uri := doc.textMember(key: "uri").getOr("")
+    let method := m.field("method").string().getOr("")
+    let id := m.field("id")
+    let params := m.field("params")
+    let doc := params.field("textDocument")
+    let uri := doc.field("uri").string().getOr("")
     if method = "initialize" then
         if this.root = "" then
-            this.folders := params.member(key: "workspaceFolders").foldersOf()
+            this.folders := params.field("workspaceFolders").foldersOf()
             if this.folders.length() = 0 then
-                if params.textMember(key: "rootUri") is Some(root) then
+                if params.field("rootUri").string() is Some(root) then
                     this.folders := [path(pathOf(root)).normalize().toString()]
         respond(id, result: capabilities())
     else if method = "workspace/didChangeWorkspaceFolders" then
         if this.root = "" then
-            let event := params.member(key: "event")
-            let removed := event.member(key: "removed").foldersOf()
+            let event := params.field("event")
+            let removed := event.field("removed").foldersOf()
             var folders: List[String] := []
             for f in this.folders do
                 if not (f in removed) then
                     folders.add(f)
-            for f in event.member(key: "added").foldersOf() do
+            for f in event.field("added").foldersOf() do
                 if not (f in folders) then
                     folders.add(f)
             this.folders := folders
@@ -1953,13 +1948,13 @@ procedure handle(var this: Server, m: JsonValue)
         halt(1)
     else if method = "textDocument/didOpen" then
         let path := pathOf(uri)
-        this.texts[path] := doc.textMember(key: "text").getOr("")
+        this.texts[path] := doc.field("text").string().getOr("")
         this.uris[path] := uri
         this.checkAll()
     else if method = "textDocument/didChange" then
         let path := pathOf(uri)
-        for change in params.member(key: "contentChanges").items() do
-            this.texts[path] := change.textMember(key: "text").getOr("")
+        for change in params.field("contentChanges").items() do
+            this.texts[path] := change.field("text").string().getOr("")
         this.checkAll()
     else if method = "textDocument/didClose" then
         let path := pathOf(uri)
@@ -1990,7 +1985,7 @@ procedure handle(var this: Server, m: JsonValue)
         respond(id, result: this.outgoingCalls(params))
     else if method = "workspace/symbol" then
         respond(id, result: this.workspaceSymbols(
-            query: params.textMember(key: "query").getOr(""),
+            query: params.field("query").string().getOr(""),
         ))
     else if method = "textDocument/definition" then
         respond(id, result: this.definition(pathOf(uri), params: params))

@@ -5238,11 +5238,13 @@ writeln(v.field("user").field("name").string().getOr("nobody"))
 
 - `parse(s)` gives a `JsonValue`, which is a `JsonNull`, `JsonBoolean`, `JsonNumber`,
   `JsonString`, `JsonArray` or `JsonObject`. `v.toString()` is the text on one line.
-- Reading it never fails: `v.field(key)`, `v.string()`, `v.integer()`, `v.real()` and
+- Reading it never fails. `v.field(key)` gives the value of a member, and `JsonNull` if there is
+  none, so that steps can follow each other. `v.string()`, `v.integer()`, `v.real()` and
   `v.boolean()` give an `Option`, which is `None` if the value is of another kind, and
-  `v.items()` a list, which is then empty. An `Option[JsonValue]` has them too, so that they
-  can follow each other. To tell a missing value from one of another kind there is `is`:
-  `if v is JsonString(s) then`. `v.isNull()` is there too.
+  `v.items()` a list, which is then empty. `is` asks for the kind:
+  `if v.field("chunks") is JsonArray(list) then`. `v.isNull()` is there too.
+- `v.get(key)` gives an `Option[JsonValue]`, for where a member that is missing and one that is
+  `null` differ.
 - `number(x)` makes a `JsonNumber`, and `s.quote()` a text with quotes and escapes.
 - It follows RFC 8259, up to 512 levels deep. An object keeps the order of its `Member`s and a
   number its text. Errors have the byte offset.

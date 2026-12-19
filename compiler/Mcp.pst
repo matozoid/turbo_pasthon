@@ -5,8 +5,8 @@ unit Mcp
   the files from disk on every call, so edits made by other tools are always seen. }
 
 uses (
-    C, IO, Strings, Source, Diagnostics, Symbols, Typecheck, Fmt, Json, JsonFields, Paths, Resolve, Lsp, Query, LibC,
-    Files, Env, Processes, Sources
+    C, IO, Strings, Source, Diagnostics, Symbols, Typecheck, Fmt, Json, Paths, Resolve, Lsp, Query, LibC, Files, Env,
+    Processes, Sources
 )
 
 const
@@ -342,7 +342,7 @@ function tools(): String
 { The paths given as `paths`, or the project root. }
 function pathsOf(this: JsonValue): List[String]
     var paths: List[String] := []
-    for p in this.member(key: "paths").items() do
+    for p in this.field("paths").items() do
         if p is JsonString(text) then
             paths.add(text)
     if paths.length() = 0 then
@@ -372,10 +372,10 @@ function filesOf(
 
 { The position the arguments name, as `pst query` takes it: `symbol`, or `file:line:col`. }
 function positionOf(this: JsonValue, key: String): Result[String, String]
-    if this.textMember(key: key) is Some(name) then return Ok(name)
-    let file := this.textMember(key: "file")
-    let line := this.integerMember(key: "line")
-    let col := this.integerMember(key: "col")
+    if this.field(key).string() is Some(name) then return Ok(name)
+    let file := this.field("file").string()
+    let line := this.field("line").integer()
+    let col := this.field("col").integer()
     if file is None or line is None or col is None then
         return Err("expected 'file', 'line' and 'col', or '{key}'")
     return Ok("{file.value()}:{line.value()}:{col.value()}")
@@ -456,14 +456,14 @@ function holds(this: Span, line, col: Integer): Boolean
 
 { Applies fix `which` of the diagnostic with `code` at the position in `file`. }
 function applyFix(arguments: JsonValue, stdDir: Path): Result[String, String]
-    let file := arguments.textMember(key: "file")
-    let line := arguments.integerMember(key: "line")
-    let col := arguments.integerMember(key: "col")
-    let code := arguments.textMember(key: "code")
+    let file := arguments.field("file").string()
+    let line := arguments.field("line").integer()
+    let col := arguments.field("col").integer()
+    let code := arguments.field("code").string()
     if file is None or line is None or col is None or code is None then
         return Err("expected 'file', 'line', 'col' and 'code'")
     let path := file.value()
-    let which := arguments.integerMember(key: "fix").getOr(0)
+    let which := arguments.field("fix").integer().getOr(0)
     let source := try readFile(path)
     for d in typecheck(path, stdDir: stdDir).resolved.checker.diagnostics do
         if absolute(d.file) <> absolute(path) or d.code <> code.value() then
@@ -493,8 +493,8 @@ function later(a, b: Edit): Boolean
 { Renames the symbol the arguments name to `newName`, and writes the files unless
   `dryRun`. }
 function renameSymbol(arguments: JsonValue, stdDir: Path): Result[String, String]
-    let newName := arguments.textMember(key: "newName").getOr("")
-    let dryRun := arguments.flagMember(key: "dryRun").getOr(false)
+    let newName := arguments.field("newName").string().getOr("")
+    let dryRun := arguments.field("dryRun").boolean().getOr(false)
     let position := try arguments.positionOf(key: "symbol")
     let at := try locate(position, stdDir: stdDir, recursive: true)
     let file := at.first
@@ -568,9 +568,9 @@ function panicOf(stderr: String): String
 
 { Builds `file` and runs it with `args` and `stdin`, ended after `timeoutMs`. }
 function runProgram(arguments: JsonValue): Result[String, String]
-    let file := arguments.textMember(key: "file")
+    let file := arguments.field("file").string()
     if file is None then return Err("expected 'file'")
-    let timeoutMs := arguments.integerMember(key: "timeoutMs").getOr(10000)
+    let timeoutMs := arguments.field("timeoutMs").integer().getOr(10000)
     let tmp := try tempDirectory()
     let exe := tmp.resolve(rest: "program")
     let log := tmp.resolve(rest: "build")
@@ -612,14 +612,14 @@ function runBuilt(
     built: String,
 ): Result[String, String]
     var input := Paths::path("/dev/null")
-    if arguments.textMember(key: "stdin") is Some(text) then
+    if arguments.field("stdin").string() is Some(text) then
         input := tmp.resolve(rest: "stdin")
         if writeText(input, text: text) is Err(e) then return Err(e)
     let out := tmp.resolve(rest: "stdout")
     let err := tmp.resolve(rest: "stderr")
     case run(
         exe,
-        arguments.member(key: "args").strings(),
+        arguments.field("args").strings(),
         timeout: if timeoutMs > 0 then Some(timeoutMs) else None,
         output: Some(out),
         errors: Some(err),
@@ -652,21 +652,21 @@ function runTests(arguments: JsonValue): Result[String, String]
     case filesOf(arguments.pathsOf()) of
         Ok(files):
             for file in files do
-                let timeoutMs := arguments.integerMember(key: "timeoutMs").getOr(10000)
+                let timeoutMs := arguments.field("timeoutMs").integer().getOr(10000)
                 let seconds := if timeoutMs > 0 then (timeoutMs + 999) div 1000 else 1
                 var args := ["test", file, "--json", "--timeout", "{seconds}"]
-                if arguments.textMember(key: "filter") is Some(f) then
+                if arguments.field("filter").string() is Some(f) then
                     args := concat(args, ["--filter", f])
                 case run(programPath(), args, output: Some(log), input: Some(Paths::path("/dev/null"))) of
                     Ok(_):
                         let lines := jsonLines(contents(log))
                         for line in lines.first do
                             let j := parse(line).getOr(JsonNull)
-                            if j.member(key: "test").isNull() then
+                            if j.field("test").isNull() then
                                 diagnostics.add(line)
                             else
                                 tests.add(line)
-                                if j.flagMember(key: "passed").getOr(false) then
+                                if j.field("passed").boolean().getOr(false) then
                                     passed := passed + 1
                                 else
                                     failed := failed + 1
@@ -696,7 +696,7 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
                 return Err(e)
     if name = "pst_symbols" then
         { Without a file, the whole root. }
-        let file := arguments.textMember(key: "file")
+        let file := arguments.field("file").string()
         let given := path(file.getOr("."))
         let unitFile := (
             if given.isFile() or given.isDirectory() then None
@@ -707,8 +707,8 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
                 return querySymbols(
                     files,
                     stdDir: stdDir,
-                    query: arguments.textMember(key: "query").getOr(""),
-                    withDirective: arguments.textMember(key: "directive").getOr(""),
+                    query: arguments.field("query").string().getOr(""),
+                    withDirective: arguments.field("directive").string().getOr(""),
                     offered: unitFile is Some(_),
                 )
             Err(e):
@@ -718,12 +718,12 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
             Ok(files):
                 return fmt(
                     files,
-                    check: arguments.flagMember(key: "check").getOr(false),
+                    check: arguments.field("check").boolean().getOr(false),
                 )
             Err(e):
                 return Err(e)
     if name = "pst_explain" then
-        return queryExplain(arguments.textMember(key: "code").getOr(""))
+        return queryExplain(arguments.field("code").string().getOr(""))
     if name = "pst_guide" then
         return readFile(stdDir.parent().resolve(rest: "docs/writing-pasthon.md").toString())
     if name = "pst_run" then return runProgram(arguments)
@@ -758,14 +758,14 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
 
 { The result of `tools/call`: the tool's JSON answer as text, or its error. }
 function callResult(params: JsonValue, stdDir: Path): String
-    let name := params.textMember(key: "name").getOr("")
-    let arguments := params.member(key: "arguments")
+    let name := params.field("name").string().getOr("")
+    let arguments := params.field("arguments")
     var result := call(name, arguments: arguments, stdDir: stdDir)
     if pages(name) then
         if result is Ok(text) then
             result := paged(
                 text,
-                cursor: arguments.textMember(key: "cursor").getOr(""),
+                cursor: arguments.field("cursor").string().getOr(""),
             )
     case result of
         Ok(text):
@@ -783,15 +783,15 @@ unsafe function inputWithin(tenths: Integer): Boolean
 { Takes the root from the client's answer to `roots/list`: the first `file://` root that
   is a directory. Without one the root stays the current directory. }
 procedure takeRoots(result: JsonValue)
-    for root in result.member(key: "roots").items() do
-        if root.textMember(key: "uri") is Some(uri) then
+    for root in result.field("roots").items() do
+        if root.field("uri").string() is Some(uri) then
             if uri.startsWith(prefix: "file://") then
                 if changeDirectory(Paths::path(pathOf(uri))) is Ok(_) then return
 
 { Whether `this` is the client's answer to `roots/list`. }
 function isRootsAnswer(this: JsonValue): Boolean
-    let method := this.textMember(key: "method").getOr("")
-    return method = "" and this.textMember(key: "id").getOr("") = RootsId
+    let method := this.field("method").string().getOr("")
+    return method = "" and this.field("id").string().getOr("") = RootsId
 
 { Waits for the answer to `roots/list`, for at most a second, keeping the other messages
   that come first. After that the root is settled: an answer that comes later is ignored. }
@@ -802,7 +802,7 @@ procedure awaitRoots(var this: Session)
                 case parse(line) of
                     Ok(m):
                         if m.isRootsAnswer() then
-                            takeRoots(m.member(key: "result"))
+                            takeRoots(m.field("result"))
                             this.asked := false
                         else
                             this.queue.add(line)
@@ -813,13 +813,13 @@ procedure awaitRoots(var this: Session)
     this.asked := false
 
 procedure handle(var this: Session, m: JsonValue, stdDir: Path)
-    let method := m.textMember(key: "method").getOr("")
-    let id := m.member(key: "id")
-    let params := m.member(key: "params")
-    if method = "" and not (m.member(key: "result").isNull() and m.member(key: "error").isNull()) then
+    let method := m.field("method").string().getOr("")
+    let id := m.field("id")
+    let params := m.field("params")
+    if method = "" and not (m.field("result").isNull() and m.field("error").isNull()) then
         { A response: the client's answer to `roots/list`. It is never answered. }
         if this.asked and m.isRootsAnswer() then
-            takeRoots(m.member(key: "result"))
+            takeRoots(m.field("result"))
             this.asked := false
         return
     if id.isNull() then
@@ -832,9 +832,9 @@ procedure handle(var this: Session, m: JsonValue, stdDir: Path)
             send("\{\"jsonrpc\":\"2.0\",\"id\":{RootsId.quote()},\"method\":\"roots/list\"}")
         return
     if method = "initialize" then
-        this.hasRoots := not params.member(key: "capabilities").member(key: "roots").isNull()
+        this.hasRoots := not params.field("capabilities").field("roots").isNull()
         { The client's protocol version if it is one this server speaks, else the latest. }
-        var version := params.textMember(key: "protocolVersion").getOr("")
+        var version := params.field("protocolVersion").string().getOr("")
         if not (version in ["2024-11-05", "2025-03-26", ProtocolVersion]) then
             version := ProtocolVersion
         let info := "\"serverInfo\":\{\"name\":\"pst\",\"version\":\"0.2\"}"
