@@ -7986,20 +7986,28 @@ function withIter(this: ref TC, cands: List[Cand], r: MatchReq): List[Fix]
             return [Fix(description: "write {calls.join(separator: " and ")}", edits: edits)]
     return []
 
-{ For a call `up(r)` that no candidate takes: if a routine of `this` would take what the
-  `ref` `r` refers to, the fix that writes it `r.up()` (SPEC §6.6). }
+{ For a call `up(r)` or `Unit::up(r)` that no candidate takes: if a routine of `this` would take
+  what the `ref` `r` refers to, the fix that writes it `r.up()` (SPEC §6.6). }
 function withDot(this: ref TC, req: CallReq, r: MatchReq): List[Fix]
-    if req.receiver is Some(_) or not (req.e.callee is Name(_)) or r.explicit is Some(_) or r.args.length() = 0 then
-        return []
+    let ofUnit := req.e.callee is FieldAccess(_)
+    if req.receiver is Some(_) or not (ofUnit or req.e.callee is Name(_)) then return []
+    if r.explicit is Some(_) or r.args.length() = 0 then return []
     if req.e.args.length() <> r.args.length() or r.args[0].name is Some(_) or this.env.referred(r.args[0].ty) is None then
         return []
     if this.calledField(r.args[0].ty, req.name) is Some(_) then return []
     r.args[0].receiver := true
     r.args[0].isVar := false
-    if req.cands.any(c => this.matchCand(c, r) is Match(_)) then
+    if req.cands.any(c => this.matchCand(c, r) is Match(_) and not (ofUnit and this.elsewhere(c, r.args[0].ty))) then
         let dotted := this.dotForm(req.e, req.name, r.args[0].expr)
         return [Fix(description: "write '{dotted.first}'", edits: dotted.second)]
     return []
+
+{ Whether the dot after a value of type `t` doesn't say which unit's routine is meant, where
+  `c` is one: another in use has one of the same name for `t`, or for what that refers to. }
+function elsewhere(this: ref TC, c: Cand, t: Type): Boolean
+    if c.sig.sym is Some(f) then
+        return this.alsoElsewhere(f, t) or this.alsoElsewhere(f, this.env.referred(t).getOr(t))
+    return false
 
 { Whether `g` takes argument `a`, the `i`th, for a type parameter that an `Iterator` is
   asked of. }

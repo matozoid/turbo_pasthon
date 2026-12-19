@@ -1384,19 +1384,6 @@ real thread, as in Java. What tasks share nothing makes simpler: no task sees an
 waits, so nothing that the compiler assumes about a routine's boxes changes. If each task stays on
 the thread where it began, the heap can be the thread's.
 
-### #356 No fix for a plain call on a `ref` where the routine takes `var this: T`
-
-compiler · fixes · high priority · reported 2026-12-19, from did's move to v0.15
-
-ApplyFixes of v0.15 turned `poll(lb, ...)`, with `lb: ref Loopback`, into `OAuth2::poll(lb, ...)`, which
-is `E0300`: expected Loopback, found ref Loopback. `lb.poll(...)` is right. `poll` takes `var this: Loopback`
-there, and a plain call doesn't go through a `ref`, only one with the dot.
-
-Found, 2026-12-19: did's code was `OAuth2.poll(lb, ...)` before, so that the fix of `E0127` made `OAuth2::poll`
-of it is right. In v0.15 `poll` takes `var this: Loopback` instead of the `ref`, and the call is `E0300`,
-whose text says `write 'lb.poll(...)'` but has no fix, so it was left to do by hand. `E0300` should carry the fix
-that its text names, with and without a unit before the name.
-
 ### #357 `Sources` out of programs, once workers are proven
 
 library · design · requested 2026-12-19, by the user, from #355; after #355
@@ -1438,6 +1425,20 @@ says that `x.toString()` is the text that interpolation uses. To do: let `System
 which gives way to the enum's own.
 
 ## Closed
+
+### #356 No fix for a plain call on a `ref` where the routine takes `var this: T`
+
+compiler · fixes · high priority · reported 2026-12-19, from did's move to v0.15
+
+ApplyFixes of v0.15 turned `poll(lb, ...)`, with `lb: ref Loopback`, into `OAuth2::poll(lb, ...)`, which
+is `E0300`: expected Loopback, found ref Loopback. `lb.poll(...)` is right. `poll` takes `var this: Loopback`
+there, and a plain call doesn't go through a `ref`, only one with the dot.
+
+Found, 2026-12-19: did's code was `OAuth2.poll(lb, ...)` before, so that the fix of `E0127` made `OAuth2::poll`
+of it is right. In v0.15 `poll` takes `var this: Loopback` instead of the `ref`, and the call is `E0300`,
+whose text says `write 'lb.poll(...)'` but has no fix, so it was left to do by hand. `E0300` should carry the fix
+that its text names, with and without a unit before the name.
+Done. In v0.16 the plain call has the fix already; a call with the unit before the name, `OAuth2::poll(lb, ...)`, now has it too, unless another unit in use has a routine of that name for the same type. Case check.ref-routines-unit.
 
 ### #351 A `toString` for an enum is called by name, but not by `"{c}"`
 
