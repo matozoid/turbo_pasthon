@@ -678,18 +678,21 @@ of v0.15 is asked by itself.
 | 0, `Layout` out of `Emit` | built 2026-12-19: every program is the same, byte for byte |
 | 1, numbers, calls, loops | built 2026-12-19: Collatz 480 ms (1320 before, C 557), Mandelbrot 129 (354, 119), `fib(38)` 269 (407, 243); more in docs/compiler-notes.md |
 | 2, strings, lists, records, `ref`, `var` | built 2026-12-19: the sieve 323 ms (450 before, C 261), `score` 51 (279, 23), SHA-256 798 (1058, 284); 43% of the routines of the compiler; more in docs/compiler-notes.md |
-| 3, unions, `case`, `try`, `for`, interpolation | |
+| 3, unions, `case`, `try`, `for`, interpolation | built 2026-12-19: a program of `Option`s and `case` 205 ms (590 before, C 91), loops over lists 2.7 to 3.5 times as fast; 87% of the routines of the compiler, whose own build takes as long as before step 1; more in docs/compiler-notes.md |
 | 4, maps, iterators, lambdas | |
 | 5, C calls, `unsafe`, `defer`, main code | |
 | 6, what only release builds used out of `Emit` | |
 
-2026-12-19, for who builds step 3: `PST_IR=uncovered` lists what keeps each routine out of the IR.
-In the compiler that is `case` on a union, `is` and the loops over lists first; then a few that are
-small work: `hash` of a key (130 routines of `Map` and `Set`) and the empty `[:]` and `[]` of a map
-and a set (86). A value is put in its union already (`Lower::coerce`), so a routine can make an
-`Option`, pass it on and store it, but not look into it. Operations on sets, `add` and `slice`
-on a String, and `for` expressions with a loop that can fail also wait. A test that counting is
-right comes first for each new construct: programs made at random, with the switch `counts`.
+2026-12-19, for who builds step 4: `PST_IR=uncovered` lists what keeps each of the 407 other
+routines of the compiler out of the IR. An element of a map, read or assigned, does for about 200:
+`updated` and `updateEntry` (#289) go with it. Then loops over iterators and maps, `indexed()` most of
+all (75), lambdas and function values (45, with the parser's `how.one(this)`), and functions of C
+(35, step 5). The loop that takes an iterator's items without an `Option` can use the ends that
+`Lower::newSink` makes for `try` and `case`. `try for` over an iterator that can fail, a type's own
+`iter`, operators on sets and lists (`+`), `weak` and `halt` also wait. The statements of a program
+outside a routine don't go through the IR before step 5; a small program may have all its work
+there. A rotation is still two shifts, an `or` and a `narrow`: one `rol` needs an instruction in
+the IR, found after `Common`, and is left for step 7.
 
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 

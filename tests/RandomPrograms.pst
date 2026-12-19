@@ -30,7 +30,14 @@ const
     Blocks = [
         "String", "String", "List[Integer]", "List[Integer]", "List[Int8]", "List[String]", "List[List[Integer]]",
         "Small", "Duo", "Duo", "Deep", "Option[Duo]", "Option[ref Node]", "List[Duo]", "List[ref Node]", "ref Node",
-        "ref Node", "ref Hook", "List[ref Hook]",
+        "ref Node", "ref Hook", "List[ref Hook]", "Shape", "Shape", "Shape", "List[Shape]", "Option[Integer]",
+        "Option[String]", "Option[ref Hook]", "Result[Duo, String]", "Result[Integer, Small]",
+        "Result[Option[String], Fault]",
+    ]
+    { Those that a value can be taken out of, each with its variants and what a label binds. }
+    Unions = [
+        "Option[Duo]", "Option[ref Node]", "Option[Integer]", "Option[String]", "Option[ref Hook]", "Shape", "Shape",
+        "Shape", "Result[Duo, String]", "Result[Integer, Small]", "Result[Option[String], Fault]", "Fault",
     ]
     { The deepest that expressions and blocks are nested. }
     ExprMax = 4
@@ -140,6 +147,10 @@ function leaf(var this: Maker, ty: String): String
 function expr(var this: Maker, ty: String, depth: Integer): String
     if depth <= 0 or this.roll(7) = 0 then return this.leaf(ty)
     let d := depth - 1
+    if this.blocks and this.roll(12) = 0 then return this.chosen(ty, d)
+    if this.roll(8) = 0 then
+        let tried := this.tried(ty, d)
+        if tried <> "" then return tried
     if this.roll(9) = 0 then
         return "(if {this.expr("Boolean", d)} then {this.expr(ty, d)} else {this.expr(ty, d)})"
     let often := if this.blocks then 5 else 12
@@ -154,6 +165,125 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         "Color": return if this.roll(3) = 0 then "Color(({this.expr("Integer", d)}) and 1)" else this.leaf(ty)
         "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
         else: return this.integer(ty, d)
+
+{ `ty[a, b]`: its arguments. }
+function argsOf(ty: String): List[String]
+    let from := ty.find("[").getOr(0) + 1
+    if not ty.endsWith("]") then return []
+    let text := ty.slice(from, ty.byteLength() - 1)
+    let comma := if ty.startsWith("Result") then text.lastIndexOf(part: ", ") else -1
+    return if comma < 0 then [text] else [text.slice(0, comma), text.slice(comma + 2, text.byteLength())]
+
+function lastIndexOf(this: String, part: String): Integer
+    var at := -1
+    for i := 0 to this.byteLength() - part.byteLength() do
+        if this.slice(i, i + part.byteLength()) = part then
+            at := i
+    return at
+
+{ The variants of the union `ty`: the label of each, with `@` for the name it binds, and the
+  type of that. }
+function variants(ty: String): List[Pair[String, String]]
+    let args := argsOf(ty)
+    if ty.startsWith("Option") then
+        return [Pair(first: "Some(@)", second: args[0]), Pair(first: "None", second: "")]
+    if ty.startsWith("Result") then
+        return [Pair(first: "Ok(@)", second: args[0]), Pair(first: "Err(@)", second: args[1])]
+    if ty = "Fault" then return [Pair(first: "Small(@)", second: "Small"), Pair(first: "Word(@)", second: "String")]
+    return [
+        Pair(first: "Small(@)", second: "Small"),
+        Pair(first: "Duo(@)", second: "Duo"),
+        Pair(first: "Word(@)", second: "String"),
+        Pair(first: "Empty", second: ""),
+    ]
+
+{ An `if` of type `ty` that takes a union apart. }
+function chosen(var this: Maker, ty: String, d: Integer): String
+    let union := this.pick(Unions)
+    let vs := variants(union)
+    let name := this.newName("b")
+    let subject := this.expr(union, d)
+    let v := vs[this.roll(vs.length())]
+    if v.second = "" then return "(if {subject} is {v.first} then {this.expr(ty, d)} else {this.expr(ty, d)})"
+    this.locals.add(Local(name: name, ty: v.second, isVar: false))
+    let more := if this.roll(3) = 0 then " and {this.expr("Boolean", d)}" else ""
+    let value := this.expr(ty, d)
+    this.locals.removeLast()
+    let label := v.first.replace(target: "@", replacement: if mentions("{more} {value}", name) then name else "_")
+    return "(if {subject} is {label}{more} then {value} else {this.expr(ty, d)})"
+
+{ Whether `text` has the name `name`, which ends in a number, in it. }
+function mentions(text, name: String): Boolean
+    var rest := "{text} "
+    while rest.find(name) is Some(i) do
+        rest := rest.slice(i + name.byteLength(), rest.byteLength())
+        if not (rest.slice(0, 1) in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]) then return true
+    return false
+
+{ `case` with a value of type `ty`, after `start`, which is what gets the value. }
+procedure caseValue(var this: Maker, depth: Integer, start, ty: String)
+    let union := this.pick(Unions)
+    let vs := variants(union)
+    let name := this.newName("b")
+    let place := if this.roll(2) = 0 then this.reading(union) else ""
+    let there := this.failing(ty)
+    let tries := there.length() > 0 and this.roll(2) = 0
+    let goal := if tries then this.pick(there) else ty
+    this.line(
+        depth,
+        "{start}{if tries then " try" else ""} case {if place <> "" then place else this.expr(union, 2)} of",
+    )
+    let whole := this.roll(2) = 0
+    for i, v in vs.indexed() do
+        let binds := v.second <> "" and this.roll(5) > 0
+        if binds then
+            this.locals.add(Local(name: name, ty: v.second, isVar: false))
+        let last := not whole and i = vs.length() - 1
+        if binds and last then
+            this.locals.removeLast()
+        let value := if i > 0 and this.roll(7) = 0 then this.leaving() else this.expr(goal, 2)
+        let label := v.first.replace(target: "@", replacement: if mentions(value, name) then name else "_")
+        this.line(depth + 1, "{if last then "else" else label}: {value}")
+        if binds and not last then
+            this.locals.removeLast()
+
+{ The unions that `try` can take a value of type `ty` out of, where the routine can fail like
+  that. }
+function failing(this: Maker, ty: String): List[String]
+    var there: List[String] := []
+    for u in Unions do
+        let same := u.startsWith("Option") and this.result.startsWith("Option") or (
+            u.startsWith("Result")
+            and this.result.startsWith("Result")
+            and (argsOf(u)[1] = argsOf(this.result)[1] or argsOf(this.result)[1] = "Fault" and argsOf(u)[1] = "Small")
+        )
+        if same and argsOf(u)[0] = ty then
+            there.add(u)
+    return there
+
+{ `try` before something with a value of type `ty`; "" if it can't be. }
+function tried(var this: Maker, ty: String, d: Integer): String
+    let there := this.failing(ty)
+    if there.length() = 0 then return ""
+    let u := this.pick(there)
+    if this.roll(4) = 0 then
+        return "(try (if {this.expr("Boolean", d)} then {this.expr(u, d)} else {this.expr(u, d)}))"
+    return "(try {this.expr(u, d)})"
+
+{ A string with placeholders. }
+function template(var this: Maker, d: Integer): String
+    var out := ""
+    for turn := 0 to this.roll(4) do
+        let part := case this.roll(8) of
+            0: "\{{this.expr("Integer", d)}}"
+            1: "\{{this.expr("Integer", 0)}:{this.roll(30)}}"
+            2: "\{{this.expr(this.pick(["Boolean", "Color", "Char", "Int8", "UInt64"]), d)}}"
+            3: "\{{this.expr("Shape", d)}}"
+            4: "\{{this.expr("Real", 0)}:{this.roll(9)}:{this.roll(4)}}"
+            5: "é-"
+            else: "\{{this.expr("String", d)}}"
+        out := "{out}{part}"
+    return "\"{out}\""
 
 function callOf(var this: Maker, r: Signature, d: Integer): String
     let node := if "ref Node" in r.params and this.roll(3) > 0 then this.reading("ref Node") else ""
@@ -232,7 +362,9 @@ function made(var this: Maker, ty: String, depth: Integer): String
     case ty of
         "String":
             if depth > 0 and this.roll(3) = 0 then
+                if this.roll(3) = 0 then return "marked({this.expr(ty, d)})"
                 return "joined({this.expr(ty, d)}, {this.expr(ty, d)})"
+            if depth > 0 and this.roll(3) = 0 then return this.template(min(d, 1))
             return this.pick(["\"\"", "\"a\"", "\"b\"", "\"héé\"", "\"longer than eight\""])
         "Small": return "Small(n: {this.expr("Integer", d)})"
         "Duo":
@@ -242,8 +374,27 @@ function made(var this: Maker, ty: String, depth: Integer): String
             let duo := this.expr("Duo", d)
             let all := this.expr("List[Duo]", d)
             return "Deep(duo: {duo}, all: {all}, small: {this.expr("Small", d)}, extra: {this.expr("Option[Duo]", d)})"
-        "Option[Duo]": return if this.roll(3) = 0 then "noDuo()" else "someDuo({this.expr("Duo", d)})"
+        "Option[Duo]":
+            let node := this.reading("ref Node")
+            if node <> "" and this.roll(3) = 0 then return "swapped({node}.duo, node: {node})"
+            return if this.roll(3) = 0 then "noDuo()" else "someDuo({this.expr("Duo", d)})"
         "Option[ref Node]": return if this.roll(3) = 0 then "noNode()" else "someNode({this.expr("ref Node", d)})"
+        "Shape", "Fault":
+            let name := if ty = "Shape" then "shape" else "fault"
+            case this.roll(if ty = "Shape" then 5 else 2) of
+                0: return "{name}({this.expr("Small", d)})"
+                1: return "{name}(Word({this.expr("String", d)}))"
+                2: return "{name}(Empty)"
+                else: return "{name}({this.expr("Duo", d)})"
+        "Option[Integer]", "Option[String]", "Option[ref Hook]":
+            let item := argsOf(ty)[0]
+            case this.roll(4) of
+                0: return "nothing[{item}]()"
+                1: return "(if {this.expr("Boolean", d)} then {this.expr(item, d)})"
+                else: return "some({this.expr(item, d)})"
+        "Result[Duo, String]": return "duoOr({this.variant(ty, d)})"
+        "Result[Integer, Small]": return "integerOr({this.variant(ty, d)})"
+        "Result[Option[String], Fault]": return "textOr({this.variant(ty, d)})"
         "ref Node":
             if depth = 0 then return "new(Node(n: {this.roll(9)}))"
             return "new(Node(n: {this.expr("Integer", d)}, s: {this.expr("String", d)}, duo: {this.expr("Duo", d)}))"
@@ -252,6 +403,19 @@ function made(var this: Maker, ty: String, depth: Integer): String
             return "new(Hook(id: {this.names}, held: {this.expr("ref Node", d)}))"
         else:
             let item := ty.slice("List[".byteLength(), ty.byteLength() - 1)
+            if depth > 0 and this.roll(5) = 0 then
+                let x := this.newName("x")
+                let from := this.pick(["List[Integer]", "List[Duo]", "List[Shape]", "List[ref Node]", "String"])
+                let xs := this.expr(from, d)
+                this.locals.add(Local(
+                    name: x,
+                    ty: if from = "String" then "Char" else argsOf(from)[0],
+                    isVar: false,
+                ))
+                let least := if this.roll(2) = 0 then "if {this.expr("Boolean", d)} then " else ""
+                let value := this.expr(item, d)
+                this.locals.removeLast()
+                return "(for {if mentions("{least}{value}", x) then x else "_"} in {xs} do {least}{value})"
             if depth > 0 and this.roll(4) = 0 then
                 let i := this.newName("i")
                 this.locals.add(Local(name: i, ty: "Integer", isVar: false))
@@ -261,6 +425,12 @@ function made(var this: Maker, ty: String, depth: Integer): String
                 return "(for {i} := {this.roll(3)} to {this.roll(6)} do {least}{value})"
             let items := for i := 0 to this.roll(if depth > 1 then 4 else 3) do this.expr(item, d)
             return "[{items.join(separator: ", ")}]"
+
+{ An `Ok` or `Err`, or a conditional of them, for the `Result` `ty`. }
+function variant(var this: Maker, ty: String, d: Integer): String
+    let args := argsOf(ty)
+    if this.roll(3) = 0 then return "Err({this.expr(args[1], d)})"
+    return "Ok({this.expr(args[0], d)})"
 
 { The places that `p` has in it. }
 function inside(p: Place): List[Place]
@@ -312,7 +482,7 @@ function written(var this: Maker, p: Place): String
         inc(var this.indices)
         let i := if this.roll(4) = 0 and this.indices < 3 then this.expr("Integer", 1) else "{this.roll(3)}"
         dec(var this.indices)
-        let index := if this.roll(40) = 0 then i else "at({i}, {list}.length())"
+        let index := if this.roll(150) = 0 then i else "at({i}, {list}.length())"
         text := "{text.slice(0, start)}[{index}]{rest.slice(stop + 2, rest.byteLength())}"
     return text
 
@@ -325,7 +495,11 @@ function changing(var this: Maker, ty: String, others: List[String]): Pair[Strin
     let there := for p in this.places(ty, changed: true) do if not (p.root in others) then p
     if there.length() = 0 then return Pair(first: "", second: "")
     let p := there[this.roll(there.length())]
-    return Pair(first: this.written(p), second: p.root)
+    let result := this.result
+    this.result := ""  { no `try` in a `var` argument }
+    let text := this.written(p)
+    this.result := result
+    return Pair(first: text, second: p.root)
 
 function condition(var this: Maker, d: Integer): String
     if this.blocks and this.roll(3) = 0 then
@@ -383,8 +557,19 @@ function anyType(var this: Maker): String
 
 { A change of a place with blocks, or by a `var` parameter. }
 procedure change(var this: Maker, depth: Integer)
-    let kind := this.roll(10)
-    if kind < 3 then
+    let kind := this.roll(16)
+    if kind >= 14 then
+        this.taking(depth)
+    else if kind = 13 then
+        let p := (for l in this.locals do if l.isVar and l.ty = "String" then l.name)
+        if p.length() > 0 then
+            let name := this.pick(p)
+            this.line(depth, "{name} := \"\{{name}}{this.template(1).replaceFirst(target: "\"", replacement: "")}")
+    else if kind = 12 then
+        this.line(depth, "assert h <> 5, \"h is \{h} and \{{this.expr("Integer", 1)}}\"")
+    else if kind >= 10 and this.inLoop < 2 then
+        this.loopOver(depth)
+    else if kind < 3 then
         let ty := this.pick(Blocks)
         let value := this.expr(ty, 3)
         let p := this.changing(ty, []).first
@@ -406,8 +591,9 @@ procedure change(var this: Maker, depth: Integer)
         if this.roll(2) = 0 then
             this.line(depth, "_ := {this.expr(this.pick(["ref Hook", "Duo", "String"]), 2)}")
         else
-            this.line(depth, "case {this.expr("String", 2)} of")
-            for label in ["\"a\", \"x\"", "\"node\"", "\"\""] do
+            let members := this.roll(3) = 0
+            this.line(depth, "case {this.expr(if members then "Color" else "String", 2)} of")
+            for label in if members then ["Red", "Blue"] else ["\"a\", \"x\"", "\"node\"", "\"\""] do
                 this.line(depth + 1, "{label}:")
                 this.block(depth + 2)
             this.line(depth + 1, "else: h := h + 1")
@@ -415,6 +601,103 @@ procedure change(var this: Maker, depth: Integer)
         let there := for r in this.routines do if r.result = "" then r
         if there.length() > 0 then
             this.callChanging(there[this.roll(there.length())], depth: depth)
+
+{ A statement that takes a union apart: `case`, or `if` or `while` with `is`. }
+procedure taking(var this: Maker, depth: Integer)
+    let union := this.pick(Unions)
+    let vs := variants(union)
+    let place := if this.roll(2) = 0 then this.reading(union) else ""
+    let subject := if place <> "" then place else this.expr(union, 2)
+    let name := this.newName("b")
+    if this.roll(2) = 0 then
+        let v := vs[this.roll(vs.length())]
+        let loops := this.roll(4) = 0 and this.inLoop < 2
+        let label := v.first.replace(target: "@", replacement: name)
+        let n := this.newName("n")
+        if loops then
+            this.line(depth, "var {n} := {1 + this.roll(3)}")
+        let binds := v.second <> ""
+        if binds then
+            this.locals.add(Local(name: name, ty: v.second, isVar: false))
+        var more := if this.roll(3) = 0 then " and {this.condition(1)}" else ""
+        var second := ""
+        if this.roll(4) = 0 then
+            let item := this.newName("b")
+            more := "{more} and {this.expr("Option[Duo]", 1)} is Some({item})"
+            this.locals.add(Local(name: item, ty: "Duo", isVar: false))
+            second := item
+        this.line(
+            depth,
+            if loops then "while {n} > 0 and {subject} is {label}{more} do" else "if {subject} is {label}{more} then",
+        )
+        if loops then
+            this.line(depth + 1, "dec(var {n})")
+            inc(var this.inLoop)
+        this.block(depth + 1)
+        if second <> "" then
+            this.count(depth + 1, this.locals[this.locals.length() - 1])
+        if binds then
+            this.count(depth + 1, Local(name: name, ty: v.second, isVar: false))
+        if this.roll(5) = 0 then
+            this.line(depth + 1, this.leaving())
+        if loops then
+            dec(var this.inLoop)
+        if second <> "" then
+            this.locals.removeLast()
+        if binds then
+            this.locals.removeLast()
+        if not loops and this.roll(2) = 0 then
+            this.line(depth, "else")
+            this.block(depth + 1)
+        return
+    this.line(depth, "case {subject} of")
+    let whole := this.roll(2) = 0
+    for i, v in vs.indexed() do
+        if not whole and i = vs.length() - 1 then
+            this.line(depth + 1, "else:")
+            this.block(depth + 2)
+        else
+            let binds := v.second <> "" and this.roll(5) > 0
+            this.line(depth + 1, "{v.first.replace(target: "@", replacement: if binds then name else "_")}:")
+            if binds then
+                this.locals.add(Local(name: name, ty: v.second, isVar: false))
+            this.block(depth + 2)
+            if binds then
+                this.count(depth + 2, this.locals[this.locals.length() - 1])
+            if this.roll(6) = 0 then
+                this.line(depth + 2, this.leaving())
+            if binds then
+                this.locals.removeLast()
+
+{ A loop over a list, a string or an enum, whose body may change what it goes over. }
+procedure loopOver(var this: Maker, depth: Integer)
+    let from := this.pick([
+        "List[Integer]",
+        "List[Int8]",
+        "List[Duo]",
+        "List[Shape]",
+        "List[ref Node]",
+        "List[ref Hook]",
+        "String",
+        "Color",
+    ])
+    let place := if from <> "Color" and this.roll(3) > 0 then this.reading(from) else ""
+    let xs := if from = "Color" then from else if place <> "" then place else this.expr(from, 2)
+    let x := this.newName("x")
+    this.line(depth, "for {x} in {xs} do")
+    let ty := if from = "Color" then from else if from = "String" then "Char" else argsOf(from)[0]
+    this.locals.add(Local(name: x, ty: ty, isVar: false))
+    inc(var this.inLoop)
+    let changed := this.changing(if from = "Color" then "List[Integer]" else from, []).first
+    if place <> "" and changed <> "" and this.roll(2) = 0 then
+        this.line(depth + 1, "{changed} := {this.expr(from, 1)}")
+    this.block(depth + 1)
+    if this.roll(4) = 0 then
+        this.line(depth + 1, "if {this.condition(1)} then {this.pick(["continue", "break", this.leaving()])}")
+    this.line(depth + 1, "h := h * 5")
+    dec(var this.inLoop)
+    this.count(depth + 1, this.locals[this.locals.length() - 1])
+    this.locals.removeLast()
 
 { A call of `r`, which changes its `var` arguments, if there are places for them. }
 procedure callChanging(var this: Maker, r: Signature, depth: Integer := 0)
@@ -446,6 +729,10 @@ procedure statement(var this: Maker, depth: Integer)
     let kind := this.roll(if depth > BlockMax then 8 else 16)
     if kind < 3 then
         let l := Local(name: this.newName("v"), ty: this.anyType(), isVar: this.roll(3) > 0)
+        if this.blocks and this.roll(6) = 0 then
+            this.caseValue(depth, "{if l.isVar then "var" else "let"} {l.name}: {l.ty} :=", l.ty)
+            this.locals.add(l)
+            return
         let value := (
             if l.ty.startsWith("List") and this.roll(4) = 0 then "[]"
             else if l.ty.startsWith("Option") and this.roll(2) = 0
@@ -546,6 +833,19 @@ procedure routine(var this: Maker, k: Integer)
         this.line(0, "function r{k}({given.join(separator: ", ")}): {this.result}")
     if small then
         { One that is computed where it is called. }
+        if this.blocks and this.roll(2) = 0 then
+            if this.roll(2) = 0 then
+                this.line(1, "if {this.condition(1)} then return {this.expr(this.result, 1)}")
+            else
+                let union := this.pick(Unions)
+                let v := variants(union)[0]
+                let subject := this.expr(union, 1)
+                this.locals.add(Local(name: "b0", ty: v.second, isVar: false))
+                let value := this.expr(this.result, 1)
+                this.locals.removeLast()
+                let name := if mentions(value, "b0") then "b0" else "_"
+                this.line(1, "if {subject} is {v.first.replace(target: "@", replacement: name)} then")
+                this.line(2, "return {value}")
         this.line(1, "return {this.expr(this.result, 2)}")
     else
         this.left := 14
@@ -611,6 +911,38 @@ const
             Hook = resource record
                 id: Integer
                 held: ref Node
+            Word = distinct String
+            Empty = record
+            Shape = Small | Duo | Word | Empty
+            Fault = Small | Word
+
+        function shape(x: Shape): Shape
+            return x
+
+        function fault(x: Fault): Fault
+            return x
+
+        function some[T](x: T): Option[T]
+            return Some(x)
+
+        function nothing[T](): Option[T]
+            return None
+
+        function duoOr(x: Result[Duo, String]): Result[Duo, String]
+            return x
+
+        function integerOr(x: Result[Integer, Small]): Result[Integer, Small]
+            return x
+
+        function textOr(x: Result[Option[String], Fault]): Result[Option[String], Fault]
+            return x
+
+        function toString(this: Shape): String
+            return case this of
+                Small(x): "small \{x.n}"
+                Duo(x): "\{x.s} \{x.a:4}"
+                Word(x): x
+                Empty: ""
 
         procedure destroy(var this: Hook)
             writeln("destroy \{this.id}")
@@ -624,6 +956,10 @@ const
         function someDuo(x: Duo): Option[Duo]
             return Some(x)
 
+        function swapped(x: Duo, node: ref Node): Option[Duo]
+            node.duo := Duo(a: node.n, s: "new \{node.n}")
+            return Some(x)
+
         function someNode(x: ref Node): Option[ref Node]
             return Some(x)
 
@@ -635,6 +971,13 @@ const
 
         procedure show(n: Integer)
             writeln(n)
+
+        function mark(): String
+            let n := 5
+            return "m\{n}"
+
+        function marked(s: String, mark: String := mark()): String
+            return "\{s}\{mark}"
 
         function joined(s, t: String): String
             return "\{s}\{t}"
@@ -674,6 +1017,50 @@ const
 
         function sum(x: Option[ref Node]): Integer
             return if x is Some(d) then sum(d) + 1 else 0
+
+        function sum(x: Shape): Integer
+            case x of
+                Small(y): return sum(y)
+                Duo(y): return sum(y) + 1
+                Word(y): return sum(y) + 2
+                Empty: return 9
+
+        function sum(x: Fault): Integer
+            return case x of
+                Small(y): sum(y)
+                Word(y): sum(y)
+
+        function sum(x: Option[Integer]): Integer
+            return x.getOr(8)
+
+        function sum(x: Option[String]): Integer
+            return if x is Some(s) then sum(s) else 11
+
+        function sum(x: Option[ref Hook]): Integer
+            case x of
+                Some(y): return sum(y)
+                None: return 12
+
+        function sum(x: Result[Duo, String]): Integer
+            case x of
+                Ok(y): return sum(y)
+                Err(y): return sum(y) + 13
+
+        function sum(x: Result[Integer, Small]): Integer
+            return case x of
+                Ok(y): y
+                Err(y): sum(y)
+
+        function sum(x: Result[Option[String], Fault]): Integer
+            return case x of
+                Ok(y): sum(y)
+                Err(y): sum(y) + 14
+
+        function sum(xs: List[Shape]): Integer
+            var h := 15
+            for x in xs do
+                h := h * 5 xor sum(x)
+            return h
 
         function sum(x: ref Hook): Integer
             return x.id * 3 + sum(x.held)
@@ -731,6 +1118,7 @@ function program_(seed: Integer): String
     for k := 1 to (if m.blocks then 6 else 4) do
         m.routine(k)
     m.locals := []
+    m.result := ""
     if m.blocks then
         { What the routines get may be changed while they have it. }
         for i, t in [
@@ -741,6 +1129,8 @@ function program_(seed: Integer): String
             "List[Duo]",
             "ref Hook",
             "String",
+            "Shape",
+            "List[Shape]",
             "Integer",
         ].indexed() do
             m.line(0, "var g{i}: {t} := {if t = "Integer" then "5" else m.made(t, depth: 2)}")

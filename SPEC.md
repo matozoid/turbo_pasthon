@@ -5890,8 +5890,9 @@ What the compiler does, in order:
 4. It writes x86-64 machine code. For a debug build it does that straight from the tree, with
    a simple scheme based on the stack and small local improvements. In a release build, a
    routine first gets a lowered form, unless it has something that this form doesn't know yet:
-   taking a union apart, `try`, a loop over anything but a range, text with placeholders, a map
-   or set that is made or indexed, a function value, `defer`, or memory and functions of C.
+   a loop over a map, a set or an iterator, an element of a map, an operator on sets, a function
+   value, `defer`, or memory and functions of C. The statements of a program that stand outside a
+   routine don't get one either.
    That form is simple instructions in blocks, whose values have no place yet, and the
    counting of references (§11) is among them. Passes improve it: what is computed or read
    twice is computed or read once, a reference that only lasts while another does isn't

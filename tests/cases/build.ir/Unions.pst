@@ -1,0 +1,187 @@
+{ What the IR of a release build does with unions: `case`, `is` and `try`, loops over lists and
+  strings, and text with placeholders. What holds something counted is left in the middle here,
+  in every way: the bells show what is let go of, and in which order. }
+program Unions
+
+uses Env, IO, Strings
+
+type
+    Bell = resource record
+        id: Integer
+        owner: ref Log
+    Log = record
+        lines: List[String]
+    Held = record
+        bell: ref Bell
+    Word = distinct String
+    Dot = record
+        x: Integer
+        y: Integer
+    Nothing = record
+    Shape = Word | Dot | Held | Nothing
+    Fault = Word | Nothing
+    Holder = record
+        shape: Shape
+        names: List[String]
+
+procedure destroy(var this: Bell)
+    this.owner.lines.add("-{this.id}")
+
+procedure say(log: ref Log, what: String)
+    writeln("{what}: {for s in log.lines do s}")
+    log.lines := []
+
+function bell(id: Integer, log: ref Log): ref Bell
+    log.lines.add("+{id}")
+    return new(Bell(id: id, owner: log))
+
+function shape(i: Integer, log: ref Log): Shape
+    return case i mod 4 of
+        0: Word("word {i}")
+        1: Dot(x: i, y: -i)
+        2: Held(bell: bell(i, log))
+        else: Nothing
+
+function found(i: Integer, log: ref Log): Option[ref Bell]
+    if i < 0 then return None
+    let spare := bell(i + 100, log)
+    if spare.id = 107 then return Some(spare)
+    return Some(bell(i, log))
+
+function checked(i: Integer, log: ref Log): Result[ref Bell, Fault]
+    if i = 3 then return Err(Word("three"))
+    if i = 4 then return Err(Nothing)
+    return Ok(bell(i, log))
+
+function text(f: Fault): String
+    return case f of
+        Word(w): "word {w}"
+        Nothing: "nothing"
+
+{ Each way to leave a `case` in a loop, with a bell in the loop, in the arm and as the subject. }
+function left(log: ref Log, way: Integer): Integer
+    var sum := 0
+    for i := 0 to 3 do
+        let outer := bell(10 + i, log)
+        case shape(i + 1, log) of
+            Word(w):
+                sum := sum + w.byteLength()
+            Dot(d):
+                let inner := bell(20 + i, log)
+                if way = 1 then continue
+                sum := sum + d.x + inner.id
+            Held(h):
+                let inner := bell(30 + i, log)
+                if way = 2 then break
+                if way = 3 then return h.bell.id + inner.id
+            Nothing:
+                sum := sum + outer.id
+    return sum
+
+{ `try` while the arguments before it and the variables around it hold something. }
+function tried(log: ref Log, i, j: Integer): Result[Integer, Fault]
+    let first := bell(50, log)
+    let sum := add(bell(51, log), try checked(i, log), try checked(j, log))
+    let all := try (if i < j then both(log, [i, j]) else Err(Word("order")))
+    let last := try case j mod 2 of
+        0: checked(j + 1, log)
+        else: checked(j - 1, log)
+    return Ok(first.id + sum + all.length() + last.id)
+
+{ Fails in the middle of a loop, with a list half made. }
+function both(log: ref Log, all: List[Integer]): Result[List[ref Bell], Fault]
+    let bells := for i in all do try checked(i + 1, log)
+    return Ok(bells)
+
+function add(a, b, c: ref Bell): Integer
+    return a.id + b.id + c.id
+
+function optional(log: ref Log, i: Integer): Option[Integer]
+    let b := try found(i, log)
+    let c := try (if b.id > 5 then found(b.id - 6, log) else None)
+    return if c.id < 9 then b.id * 10 + c.id
+
+{ Names that `is` binds, one after the other; the second fails with the first one held. }
+function both(log: ref Log, i, j: Integer): Integer
+    if found(i, log) is Some(a) and found(j, log) is Some(b) and a.id < b.id then
+        return a.id * 100 + b.id
+    else if shape(j + 4, log) is Word(w) then
+        return w.byteLength()
+    return -1
+
+{ What is gone over, or taken apart, is changed by the body. }
+procedure changing(var h: Holder, box: ref Holder)
+    for name in h.names do
+        h.names := ["new", name]
+        write("{name}{h.names.length()} ")
+    for name in box.names do
+        box.names := []
+        write("{name} ")
+    case h.shape of
+        Word(w):
+            h.shape := Nothing
+            write("{w} ")
+        else:
+            write("other ")
+    if box.shape is Word(w) then
+        box.shape := Dot(x: 1, y: 2)
+        write("{w} ")
+    for c in h.names[0] do
+        h.names[0] := "{c}{h.names[0]}"
+    writeln(h.names[0])
+
+{ The value of a `case` as an argument, with something held before it. }
+function picked(log: ref Log, i: Integer): Integer
+    let b := case i of
+        0: bell(1, log)
+        1: return -1
+        2: bell(outside([1, 2], i), log)
+        else: bell(3, log)
+    return add(bell(60, log), if i = 0 then b else bell(61, log), b)
+
+function outside(xs: List[Integer], i: Integer): Integer
+    return xs[i]
+
+procedure texts(n: Integer, r: Real, b: Boolean)
+    var s := "n"
+    s := "{s}{n:5}|{n:1}|{r:8:2}|{r:0:3}"
+    s := "{s}{s.byteLength()}{b} {'é'}"
+    s := "<{s}>"
+    writeln(s)
+    var count := 0
+    for c in "aé€x" do
+        count := count * 10 + "{c}".byteLength()
+    writeln("{count} {"aé€x".slice(1, 3)}")
+
+{ A callee written in place that changes the box its argument is from. }
+function swapped(s: String, box: ref Holder): Option[String]
+    box.names := ["gone"]
+    return Some(s)
+
+let log := new(Log(lines: []))
+for way := 0 to 3 do
+    let sum := left(log, way)
+    say(log, "left {way} {sum}")
+for p in [[1, 2], [3, 1], [1, 4], [2, 5], [5, 6]] do
+    let r := case tried(log, p[0], p[1]) of
+        Ok(n): "{n}"
+        Err(e): text(e)
+    say(log, "tried {r}")
+for i in [-1, 2, 7, 8, 40] do
+    let n := optional(log, i).getOr(-5)
+    say(log, "optional {n}")
+for p in [[1, 2], [2, 1], [1, -1], [-1, 0], [4, 4]] do
+    let n := both(log, p[0], p[1])
+    say(log, "both {n}")
+var h := Holder(shape: Word("in h"), names: ["a", "b"])
+let box := new(Holder(shape: Word("in the box"), names: ["c", "d"]))
+changing(var h, box)
+box.names := ["kept"]
+if swapped(box.names[0], box) is Some(s) then
+    writeln("{s} {box.names[0]}")
+texts(42, r: 2.5, b: true)
+for i in [0, 1, 3] do
+    let n := picked(log, i)
+    say(log, "picked {n}")
+if args().length() > 0 then
+    writeln(picked(log, 2))

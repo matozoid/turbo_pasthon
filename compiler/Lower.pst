@@ -1,10 +1,9 @@
 unit Lower
 
 { From the checked tree to the IR (SPEC §15.2, docs/ir-design.md), for the routines that
-  `covered` says it knows everything of; `Emit` writes the others straight from the tree. So
-  far those have numbers, strings, lists, records and `ref`s, what is computed with them, and
-  calls of routines; not what takes a union apart, loops over anything but numbers, text with
-  placeholders, maps and sets but as arguments, function values, `defer` and C.
+  `covered` says it knows everything of; `Emit` writes the others straight from the tree. What
+  it doesn't know: loops over maps, sets and iterators, an element of a map, operators on sets,
+  function values, `defer`, what stands outside a routine, and C.
 
   The value of each variable is followed along the paths (`Lowering.now`): an assignment only
   changes what the variable is from there on. Where paths meet (`Join`), a variable that
@@ -17,6 +16,13 @@ unit Lower
   `var` parameter is a variable that comes from its place at the start and goes back at each
   end. What the caller lends stays as it is until the routine ends.
 
+  An `Option` or a `Result` that is taken apart where it is made isn't made (`Sink`): each
+  place that would give one goes to the block for `Some`, `None` or `Err`, with what is in it
+  as a value. A routine that gives one is written in place if it is small, and otherwise
+  gives its item in a slot of the caller (`Giving.Item`). What `case`, `is` or `for` looks into
+  where it stands is only borrowed, if what comes before the last use can't change it
+  (`staysIn`), and so is the name for what is in it.
+
   Operations on constants, and those that change nothing, are done here. }
 
 uses Strings, Source, Ast, Symbols, Types, Typecheck, Resolve, Decimal, X86, Layout, Ir
@@ -25,16 +31,22 @@ const
     { The most expressions in a routine that only returns a value for it to be computed where
       it is called. }
     CalledHereMax = 40
+    { The most in a routine that gives an `Option` to be taken apart at once for it to be written
+      where it is called; inside another one that is, `InPlaceMax`. }
+    PlacedMax = 20
     { The most in the condition of a `while` that is written twice, before the loop and at its
       end. }
     ConditionMax = 20
 
 type
     { A block that isn't there yet, with the edges into it and what the variables are along
-      each; the first `count` variables are those that are still there in it. }
+      each; the first `count` variables are those that are still there in it, of the `types`
+      and with the `flags` that they had when it was thought of. }
     Join = record
         block: Integer
         count: Integer
+        types: List[Ty]
+        flags: List[Integer]
         edges: List[Integer] := []
         states: List[List[Int32]] := []
 
@@ -88,6 +100,35 @@ type
         ty: Type
         moved: Boolean := false
 
+    { Where an `Option` goes that is taken apart as it is made, so that there is no block for
+      it: the item to `some`, as the variable `place`, which is there from then on. `result` is
+      the type of the `Option`, or of a `Result` of one, whose `Err` goes to `other`, as the
+      variable after `place`. There are `count` variables and `held` held values. }
+    Sink = record
+        result: Type
+        place: Integer
+        some: ref Join
+        none: ref Join
+        other: ref Join
+        count: Integer
+        held: Integer
+
+    { What a `return` of the routine being written does, where `count` variables and `held`
+      held values stay: it gives a value of type `result` (`voidT` for none), to the
+      caller of the code or else to `sink`. }
+    Exit = record
+        result: Type
+        { It is a procedure that can fail. }
+        fails: Boolean := false
+        count: Integer := 0
+        held: Integer := 0
+        sink: Option[Sink] := None
+
+    { Code that is still to come, which may change what was read before it. }
+    Ahead = record
+        exprs: List[Expr] := []
+        blocks: List[Block] := []
+
     Lowering = record
         l: ref Lay
         f: ref Fun
@@ -103,8 +144,11 @@ type
         { What the `for` expressions here are lists of, the innermost last. The list of number
           n, from 1, is the variable -n. }
         items: List[Type] := []
-        { The result of the routine. }
-        result: Option[Type] := None
+        exit: Exit
+        { The branches of conditionals after `try`, by the numbers of their expressions. }
+        tried: Set[Integer] := []
+        { The slot for the parts of a string (`laidOut`); -1 if there is none yet. }
+        room: Integer := -1
         { The block being written; -1 where no path leads. }
         at: Integer := -1
         depth: Integer := 0
@@ -123,8 +167,11 @@ type
         l: ref Lay
         vars: Set[Integer] := []
         result: Option[Type] := None
+        fails: Boolean := false
         { What the `for` expressions here are lists of, the innermost last. }
         items: List[Type] := []
+        { The branches of conditionals after `try`. }
+        tried: Set[Integer] := []
         { The innermost statement or expression that isn't covered. }
         fault: Option[Uncovered] := None
 
@@ -169,14 +216,15 @@ export function covered(this: ref Lay, inst: Inst, node: Routine): Boolean
   parameters or result, or `None`. }
 export function uncovered(this: ref Lay, inst: Inst, node: Routine): Option[Uncovered]
     let name := Uncovered(span: node.sig.name.span, file: inst.sym.file)
-    if inst.giving <> Giving.Whole then return Some(name)
+    if inst.giving = Giving.ItemFields then return Some(name)
     let sg := this.env.sig(inst.sym)
     let outer := this.at
     this.at := this.contextOf(inst)
     let c := new(Cover(l: this))
-    if sg.isFunction then
+    if sg.isFunction or sg.fails then
         c.result := Some(this.subT(sg.result))
-    var ok := not sg.fails and (not sg.isFunction or this.valued(this.subT(sg.result)))
+    c.fails := sg.fails
+    var ok := if c.result is Some(t) then this.valued(t) else true
     for p in sg.params do
         ok := ok and p.sym is Some(_) and this.valued(this.subT(p.ty))
         if not ok then break
@@ -220,19 +268,30 @@ function stmt(this: ref Cover, s: Stmt): Boolean
         Discard(x):
             return this.expr(x.value)
         ExprStmt(x):
-            return if x.expr is Call(c) then this.call(c) else false
+            return if x.expr is Call(c) then this.call(c) else this.expr(x.expr)
         If(x):
             for b in x.branches do
-                if not this.expr(b.cond) or not this.block(b.body) then return false
+                if not this.condition(b.cond) or not this.block(b.body) then return false
             return if x.elseBody is Some(eb) then this.block(eb) else true
         While(x):
-            return this.expr(x.cond) and this.block(x.body)
+            return this.condition(x.cond) and this.block(x.body)
         Repeat(x):
             return this.block(x.body) and this.expr(x.cond)
         ForRange(x):
             if not this.expr(x.start) or not this.expr(x.stop) then return false
             if l.refSym(x.variable.span) is Some(sym) then
                 if not l.ordinal(l.subT(l.symType(sym))) then return false
+                this.vars.add(sym.id)
+            return this.block(x.body)
+        ForIn(x):
+            let t := l.typeOfExpr(x.iterable)
+            if x.vars.length() <> 1 then return false
+            if t is TypeValueT(tv) then
+                if l.kind(tv) <> "enum" then return false
+            else if not (t = stringT() or t.isList()) or l.hasOwnIter(x.iterable, t) or not this.expr(x.iterable) then
+                return false
+            if l.refSym(x.vars[0].span) is Some(sym) then
+                if not l.valued(l.subT(l.symType(sym))) then return false
                 this.vars.add(sym.id)
             return this.block(x.body)
         Case(x):
@@ -243,10 +302,11 @@ function stmt(this: ref Cover, s: Stmt): Boolean
             return true
         Return(x):
             if this.result is Some(t) and x.value is Some(v) then return this.coerces(v, t)
-            return x.value is None
+            return x.value is None and (this.result is None or this.fails)
         Assert(x):
-            let fixed := if x.message is Some(m) then m is StringLit(_) else true
-            return fixed and this.expr(x.cond)
+            if x.message is Some(m) then
+                if not this.expr(m) then return false
+            return this.expr(x.cond)
         ForValue(x):
             return this.coerces(x.value, this.items[this.items.length() - 1])
         Break(_), Continue(_), Pass(_):
@@ -254,13 +314,36 @@ function stmt(this: ref Cover, s: Stmt): Boolean
         else:
             return false
 
-{ The labels of a `case` on a number, a character, a member of an enum or a string. }
+{ A condition, which may bind names for what follows. }
+function condition(this: ref Cover, e: Expr): Boolean
+    if e.unparen() is Binary(x) and x.op = "and" and e.binds() then
+        return this.condition(x.left) and this.condition(x.right)
+    return if e.unparen() is IsExpr(x) then this.tests(x) else this.expr(e)
+
+{ `x`, and the name that it binds, if it does. }
+function tests(this: ref Cover, x: IsExpr): Boolean
+    let t := this.l.typeOfExpr(x.subject)
+    return this.l.kind(t) = "union" and this.expr(x.subject) and this.labels([x.label], t)
+
+{ The labels of a `case` on a union, a number, a character, a member of an enum or a string. A
+  name that one binds is a variable from then on. }
 function labels(this: ref Cover, ls: List[Label], t: Type): Boolean
+    if this.l.kind(t) = "union" then
+        for lb in ls do
+            let i := this.l.variantIndex(t, lb)
+            if i < 0 or this.l.isCRecord(this.l.env.variants(t)[i]) then return false
+        if ls.bound(this.l) is Some(sym) then
+            if not this.l.valued(this.l.subT(this.l.symType(sym))) then return false
+            this.vars.add(sym.id)
+        return true
     if not this.l.ordinal(t) and t <> stringT() then return false
     for lb in ls do
         case lb of
-            ValueLabel(v):
-                if not this.expr(v.value) then return false
+            ValueLabel(v):  { a bare member of an enum has no type of its own }
+                if v.value is Name(n) and this.l.refSym(n.span) is Some(sym) then
+                    if not this.symbol(sym, t) then return false
+                else if not this.expr(v.value) then
+                    return false
             RangeLabel(r):
                 if t = stringT() or not this.expr(r.low) or not this.expr(r.high) then return false
             VariantLabel(_):
@@ -305,6 +388,11 @@ function coerces(this: ref Cover, e: Expr, want: Type): Boolean
     if l.kind(want) = "union" then return l.env.variants(want).indexOf(have) is Some(_)
     return l.plain(have) = l.plain(want)
 
+{ The same for a branch of a conditional, which may come after `try`. }
+function branch(this: ref Cover, e: Expr, want: Type): Boolean
+    if e.leaves() or not (e.exprId() in this.tried) then return this.coerces(e, want)
+    return this.expr(e)
+
 function expr(this: ref Cover, e: Expr): Boolean
     let ok := this.exprHere(e)
     if not ok and this.fault is None then
@@ -320,6 +408,8 @@ function exprHere(this: ref Cover, e: Expr): Boolean
     case e of
         IntLit(_), RealLit(_), BoolLit(_), CharLit(_), StringLit(_):
             return true
+        InterpString(x):
+            return this.parts(x.parts)
         Paren(x):
             return this.expr(x.inner)
         Name(x):
@@ -335,25 +425,46 @@ function exprHere(this: ref Cover, e: Expr): Boolean
         Index(x):
             if not l.typeOfExpr(x.target).isList() or x.items.length() <> 1 then return false
             return this.expr(x.target) and this.expr(x.items[0].itemExpr())
+        MapLit(x):
+            for en in x.entries do
+                if not this.coerces(en.key, t.argsOf()[0]) or not this.coerces(en.value, t.argsOf()[1]) then
+                    return false
+            return true
         ListLit(x):
-            if not t.isList() then return false
+            if not t.isList() then
+                for it in x.items do
+                    if it is Binary(r) and r.op = ".." then
+                        if not this.coerces(r.left, t.arg0()) or not this.coerces(r.right, t.arg0()) then
+                            return false
+                    else if not this.coerces(it, t.arg0()) then
+                        return false
+                return l.env.isAnySet(t)
             for it in x.items do
                 if not this.coerces(it, t.arg0()) then return false
             return true
         Unary(x):
             if x.op = "-" and x.operand is IntLit(_) then return true  { whose type only `e` has }
+            if x.op = "try" then
+                if not x.operand.isConditional() then
+                    return l.kind(l.typeOfExpr(x.operand)) = "union" and this.expr(x.operand)
+                for v in x.operand.branchValues() do
+                    if not v.leaves() then
+                        this.tried.add(v.exprId())
+                return this.expr(x.operand)
             return (x.op = "-" or x.op = "not") and this.expr(x.operand)
         Binary(x):
             return this.binary(x)
         IfExpr(x):
-            if not x.hasElse then return false
+            let item := if x.hasElse then t else t.arg0()
             for b in x.branches do
-                if not this.expr(b.cond) or not this.coerces(b.value, t) then return false
-            return this.coerces(x.elseValue, t)
+                if not this.condition(b.cond) or not this.branch(b.value, item) then return false
+            return not x.hasElse or this.branch(x.elseValue, t)
+        IsExpr(x):
+            return this.tests(x)
         CaseExpr(x):
             if not this.expr(x.subject) then return false
             for arm in x.arms do
-                if not this.labels(arm.labels, l.typeOfExpr(x.subject)) or not this.coerces(arm.value, t) then
+                if not this.labels(arm.labels, l.typeOfExpr(x.subject)) or not this.branch(arm.value, t) then
                     return false
             return true
         ForExpr(x):  { with a loop that can fail it gives a `Result` }
@@ -366,6 +477,23 @@ function exprHere(this: ref Cover, e: Expr): Boolean
             return this.call(c)
         else:
             return false
+
+{ The parts of a string. }
+function parts(this: ref Cover, ps: List[InterpPart]): Boolean
+    for p in ps do
+        let ok := case p of
+            TextPart(_): true
+            FormatPart(x): this.text(x.value) and this.expr(x.width) and (if x.decimals is Some(d) then this.expr(d) else true)
+            Expr(x): this.text(x)
+        if not ok then return false
+    return true
+
+{ Whether `e` can be made a string. }
+function text(this: ref Cover, e: Expr): Boolean
+    let l := this.l
+    let t := l.typeOfExpr(e)
+    if not this.expr(e) then return false
+    return t = stringT() or l.kind(t) = "enum" or l.textRoutine(t) is Some(_) or l.printer(e, t) is Some(_)
 
 function binary(this: ref Cover, x: Binary): Boolean
     let l := this.l
@@ -415,6 +543,9 @@ function call(this: ref Cover, c: Call): Boolean
     let sym := m.sig.sym.value()
     let builtin := l.builtinOf(sym, m)
     if m.slots.length() > m.params.length() or m.extra.length() > 0 then return false
+    if builtin.startsWith(prefix: "write") then
+        return m.slots.length() = 0 or m.slots[0] is None or this.parts(m.slots[0].slotExpr().writeParts())
+    if builtin = "toString" then return this.text(m.slots[0].slotExpr())
     for i := 0 to m.params.length() - 1 do
         let p := m.params[i]
         let t := l.subT(p.ty.subst(m.s))
@@ -458,7 +589,10 @@ function builtinOf(this: ref Lay, sym: ref Symbol, m: Match): String
     if sym.unitName = "Math" and m.params.length() = 1 and t = realT() then
         return if n in ["sqrt", "isNan", "isInfinite"] then n else ""
     if sym.isExtern and t = stringT() and (sym.unitName = "System" or sym.unitName = "Strings") then
-        return if n in ["byteLength", "charCount", "startsWith"] then n else ""
+        if n in ["byteLength", "charCount", "startsWith"] then return n
+        if n = "slice" and sym.unitName = "Strings" or n = "decodeUtf8At" then return n
+    if sym.isExtern and sym.unitName = "IO" then
+        return if n in ["write", "writeln", "writeError", "writelnError"] then n else ""
     if sym.unitName <> "System" then return ""
     if t.isList() then
         if n = "add" or n = "append" then return if m.params.length() = 2 then n else ""
@@ -466,7 +600,9 @@ function builtinOf(this: ref Lay, sym: ref Symbol, m: Match): String
     if n in ["abs", "min", "max"] then
         return if t = integerT() or t = realT() then n else ""
     if not sym.isExtern then return ""
-    if n = "new" then return n
+    if n in ["new", "hash", "toString", "fail", "utf8Width"] then return n
+    if n = "bitOf" or n = "ofBit" then
+        return if this.env.ordinalRange(this.targ0(m)) is Some(_) then n else ""
     if not this.plain(t) then return ""
     return if n in ["trunc", "round", "floor", "ceil", "inc", "dec", "popCount"] then n else ""
 
@@ -477,10 +613,10 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
     let sg := this.env.sig(inst.sym)
     let outer := this.at
     this.at := this.contextOf(inst)
-    let f := newFun(name, if sg.isFunction then this.ownedTy(this.subT(sg.result)) else Ty.Nothing)
-    let w := new(Lowering(l: this, f: f, placing: [inst.sym.id]))
-    if sg.isFunction then
-        w.result := Some(this.subT(sg.result))
+    let result := if sg.isFunction or sg.fails then this.subT(sg.result) else voidT()
+    let item := inst.giving = Giving.Item
+    let f := newFun(name, if result = voidT() then Ty.Nothing else if item then Ty.Int else this.ownedTy(result))
+    let w := new(Lowering(l: this, f: f, exit: Exit(result: result, fails: sg.fails), placing: [inst.sym.id]))
     w.begin(f.block())
     let types := for p in sg.params do this.subT(p.ty)
     let args := for i, p in sg.params.indexed() do w.put(
@@ -488,24 +624,44 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
         if p.isVar then Ty.Address else this.borrowedTy(types[i]),
         n: i,
     )
+    let out := if item then w.put(Op.Arg, Ty.Address, n: OutArgument) else -1
+    if item then
+        w.exit.sink := Some(w.newSink(result))
+        w.exit.count := w.now.length()
     for i, p in sg.params.indexed() do
         let id := p.sym.value().id
         let t := types[i]
         if p.isVar then
+            let place := w.now.length()
             w.declare(id, args[i], this.ownedTy(t), flags: this.dropFlags(t))
-            w.homes[i] := args[i]
-            w.takeFrom(args[i], i, t)
+            w.homes[place] := args[i]
+            w.takeFrom(args[i], place, t)
         else if this.managed(t) and id in this.env.changedParams then
             { A change then copies what the caller still has (SPEC §6.2). }
             w.declare(id, w.copied(args[i], this.dropFlags(t) and MayBeNull), Ty.Owned, flags: this.dropFlags(t))
         else
             w.declare(id, args[i], this.borrowedTy(t))
     w.stmts(node.body.stmts)
-    w.letGoOfVariables(0)
     if w.at >= 0 then
-        w.finish(Op.Return)
+        w.returns(if sg.fails then w.success() else -1)
+    if w.exit.sink is Some(d) then
+        w.optionOut(d, out)
     this.at := outer
     return f
+
+{ The ends of a routine that gives its `Option` to `d`, for a caller that passed the address `out`
+  for the item (`takeOption`). }
+procedure optionOut(this: ref Lowering, d: Sink, out: Integer)
+    this.land(d.some)
+    if this.at >= 0 then
+        _ := this.put(Op.Store, Ty.Nothing, x: out, z: Integer(this.now[d.place]), n: memoryAt(Memory.Place))
+        this.finish(Op.Return, x: this.f.constant(1))
+    this.land(d.none)
+    this.finish(Op.Return, x: this.f.constant(0))
+    if d.other.block <> d.none.block then
+        this.land(d.other)
+        if this.at >= 0 then
+            this.finish(Op.Return, x: this.asInteger(Integer(this.now[d.place + 1])))
 
 { Adds an instruction to the block being written, and gives its value. }
 function put(
@@ -535,7 +691,12 @@ procedure finish(this: ref Lowering, op: Op, x: Integer := -1, y: Integer := -1,
 
 { A block for paths to meet in, with the variables that there are now. }
 function join(this: ref Lowering): ref Join
-    return new(Join(block: this.f.block(), count: this.now.length()))
+    return new(Join(
+        block: this.f.block(),
+        count: this.now.length(),
+        types: this.types,
+        flags: this.flags,
+    ))
 
 { An edge from here to `j`. }
 function edgeTo(this: ref Lowering, j: ref Join): Integer
@@ -562,8 +723,13 @@ procedure branch(this: ref Lowering, x: Integer, yes, no: ref Join)
 procedure land(this: ref Lowering, j: ref Join)
     if j.edges.length() = 0 then
         this.at := -1
+        this.types := j.types
+        this.flags := j.flags
+        { Nothing uses what is written from here on, but it has to have the variables. }
         while this.now.length() > j.count do
-            this.forget()
+            this.now.removeLast()
+        while this.now.length() < j.count do
+            this.now.add(Int32(this.f.constant(0)))
         return
     var changed: List[Integer] := []
     for i := 0 to j.count - 1 do
@@ -580,9 +746,8 @@ procedure start(this: ref Lowering, j: ref Join, changed: List[Integer])
     this.now := j.states[0]
     while this.now.length() > j.count do
         this.now.removeLast()
-    while this.types.length() > j.count do
-        this.types.removeLast()
-        this.flags.removeLast()
+    this.types := j.types
+    this.flags := j.flags
     for i in changed do
         var there := true
         for s in j.states do
@@ -649,6 +814,7 @@ procedure assignedIn(this: ref Lowering, b: Block, var ids: Set[Integer])
             Repeat(x): this.assignedIn(x.body, var ids)
             ForRange(x): this.assignedIn(x.body, var ids)
             ForValue(_): ids.add(-this.items.length())
+            ForIn(x): this.assignedIn(x.body, var ids)
             Case(x):
                 for arm in x.arms do
                     this.assignedIn(arm.body.asBlock(), var ids)
@@ -680,6 +846,25 @@ procedure changes(this: ref Lowering, e: Expr, var ids: Set[Integer])
         Index(x):
             this.changes(x.target, var ids)
         else: pass
+
+{ Whether the place `e`, which is in no box, stays as it is while the code `ahead` runs, so that
+  its value can be borrowed all that time. }
+function staysIn(this: ref Lowering, e: Expr, ahead: Ahead): Boolean
+    let l := this.l
+    if not this.isPlace(e) or l.boxesOf(e).length() > 0 then return false
+    if e.placeRoot(throughDeref: true) is Name(n) and l.refSym(n.span) is Some(sym) then
+        if sym.kind in [Kind.LetSym, Kind.LoopVar, Kind.Binding] then return true
+        if sym.kind = Kind.ParamSym and not (sym.id in l.env.changedParams) and not (this.vars[sym.id] in this.homes) then
+            return true
+        var ids: Set[Integer] := []
+        for b in ahead.blocks do
+            this.assignedIn(b, var ids)
+            for x in b.bodyExprs() do
+                this.changedIn(x, var ids)
+        for x in ahead.exprs do
+            this.changedIn(x, var ids)
+        return not (sym.id in ids)
+    return false
 
 function asBlock(this: ArmBody): Block
     case this of
@@ -713,27 +898,33 @@ procedure stmt(this: ref Lowering, s: Stmt)
                 this.discard(x.value)
         Assign(x):
             let t := l.typeOfExpr(x.target)
+            if this.added(x.target, x.value) is Some(parts) then
+                this.append(x.target, parts)
+                return
             let v := this.coerce(x.value, t)
             if this.at < 0 then return
+            let count := this.held.length()  { of a call that this is written in place of }
             this.hold(Reading(v: v, own: l.managed(t)), t)
             let spot := this.spotOf(x.target)
             this.handOver(v)
             this.assign(spot, v, t)
-            this.release(0)
+            this.release(count)
         Discard(x):
             this.discard(x.value)
         ExprStmt(x):
             if x.expr is Call(c) then
                 _ := this.call(c)  { of a procedure }
+            else
+                this.discard(x.expr)  { `try f()` }
         If(x):
             let fin := this.join()
+            let count := this.now.length()
             for b in x.branches do
-                let yes := this.join()
                 let no := this.join()
-                this.condition(b.cond, yes, no)
-                this.land(yes)
+                this.require(b.cond, no, Ahead(blocks: [b.body]))
                 if this.at >= 0 then
                     this.block(b.body)
+                this.letGoOfVariables(count)
                 this.jump(fin)
                 this.land(no)
             if this.at >= 0 and x.elseBody is Some(eb) then
@@ -746,6 +937,8 @@ procedure stmt(this: ref Lowering, s: Stmt)
             this.repeatLoop(x)
         ForRange(x):
             this.forLoop(x)
+        ForIn(x):
+            this.forIn(x)
         Break(_):
             let lp := this.loops[this.loops.length() - 1]
             this.leave(lp.brk.count, lp.held)
@@ -755,9 +948,15 @@ procedure stmt(this: ref Lowering, s: Stmt)
             this.leave(lp.cont.count, lp.held)
             this.jump(lp.cont)
         Return(x):
-            let v := if x.value is Some(e) then this.coerce(e, this.result.value()) else -1
-            this.leave(0, 0)
-            this.finish(Op.Return, x: v)
+            if x.value is Some(e) then
+                if this.exit.sink is Some(d) then
+                    this.optionIn(e, d)
+                else
+                    this.returns(this.coerce(e, this.exit.result))
+            else if this.exit.fails then
+                this.returns(this.success())
+            else
+                this.returns(-1)
         ForValue(x):
             let t := this.items[this.items.length() - 1]
             let i := this.vars[-this.items.length()]
@@ -771,13 +970,35 @@ procedure stmt(this: ref Lowering, s: Stmt)
             this.land(fin)
         Assert(x):
             var message := "assertion failed: {l.text(x.cond.exprSpan())}"
-            if x.message is Some(m) and m is StringLit(sl) then
-                message := "{message}: {sl.value}"
+            if x.message is Some(m) then
+                if m is StringLit(sl) then
+                    message := "{message}: {sl.value}"
+                else  { one that is only made when it is needed }
+                    let yes := this.join()
+                    let no := this.join()
+                    this.condition(x.cond, yes, no)
+                    this.land(no)
+                    this.panicWith("panic P0020: {message}: ", m, x.span)
+                    this.land(yes)
+                    return
             this.holds(x.cond, "P0020", message, x.span)
         Pass(_):
             pass
         else:
             assert false, "a statement that isn't covered"
+
+{ Leaves the routine with the value `v`, owned; -1 for none. }
+procedure returns(this: ref Lowering, v: Integer)
+    this.leave(this.exit.count, this.exit.held)
+    this.finish(Op.Return, x: v)
+
+{ The `Ok(Done)` of the procedure being written, which can fail. }
+function success(this: ref Lowering): Integer
+    let l := this.l
+    let t := this.exit.result
+    let ok := l.env.variants(t)[0]
+    let done := this.copied(this.data(l.staticRecord(ok.arg0(), noSpan())), 0)
+    return this.wrapped(this.oneField(ok, done), ok, t)
 
 { Computes `e` for what it does, not what it gives. }
 procedure discard(this: ref Lowering, e: Expr)
@@ -807,36 +1028,45 @@ procedure endLoop(this: ref Lowering, back: ref Join, changed: List[Integer])
 
 { The edges that lead back to the block of `enter`. }
 function backTo(enter: ref Join): ref Join
-    return new(Join(block: enter.block, count: enter.count))
+    return new(Join(block: enter.block, count: enter.count, types: enter.types, flags: enter.flags))
 
 { The condition is written before the loop and again at its end, so that a turn has one jump,
   unless it is long. }
 procedure whileLoop(this: ref Lowering, x: While)
     var left := ConditionMax
     x.cond.weigh(var left)
-    let changed := this.assigned(x.body, Some(x.cond))
+    let count := this.now.length()
+    let ahead := Ahead(exprs: [x.cond], blocks: [x.body])
+    var changed := this.assigned(x.body, Some(x.cond))
     let brk := this.join()
     let cont := this.join()
+    { The names that the condition binds are variables of the loop's block, new at each turn. }
+    let binds := x.cond.binds()
+    if left >= 0 and binds then
+        this.require(x.cond, brk, ahead)
+    for i := count to this.now.length() - 1 do
+        changed.add(i)
     let enter := this.join()
     let back := backTo(enter)
-    if left >= 0 then
+    if left >= 0 and not binds then
         this.condition(x.cond, enter, brk)
     else
         this.jump(enter)
     if enter.edges.length() > 0 then
         this.startLoop(enter, changed, brk: brk, cont: cont)
         if left < 0 then
-            let body := this.join()
-            this.condition(x.cond, body, brk)
-            this.land(body)
+            this.require(x.cond, brk, ahead)
         if this.at >= 0 then
             this.block(x.body)
+        this.letGoOfVariables(count)
         this.jump(cont)
         this.land(cont)
-        if left >= 0 then
+        if left >= 0 and not binds then
             if this.at >= 0 then
                 this.condition(x.cond, back, brk)
         else
+            if left >= 0 and this.at >= 0 then
+                this.require(x.cond, brk, ahead)
             this.jump(back)
         this.endLoop(back, changed)
     this.land(brk)
@@ -907,8 +1137,88 @@ procedure forLoop(this: ref Lowering, x: ForRange)
     while this.now.length() > count do
         this.forget()
 
+{ `for x in xs` over a list or a string, as it is when the loop starts, or the members of an
+  enum. }
+procedure forIn(this: ref Lowering, x: ForIn)
+    let l := this.l
+    let f := this.f
+    let t := l.typeOfExpr(x.iterable)
+    let count := this.now.length()
+    let name := l.refSym(x.vars[0].span)
+    let changed := this.assigned(x.body)
+    let lent := not (t is TypeValueT(_)) and this.staysIn(x.iterable, Ahead(blocks: [x.body]))
+    var xs := -1
+    var stop := 0
+    if t is TypeValueT(tv) then
+        stop := f.constant(l.env.decl(tv.namedSym().value()).members.length())
+    else
+        xs := if lent then this.read(x.iterable).v else this.value(x.iterable)
+        if this.at < 0 then return
+        if not lent then
+            _ := this.variable(xs, Ty.Owned, flags: l.dropFlags(t))
+        stop := this.put(Op.Load, Ty.Int, x: xs, n: memoryAt(Memory.Block, disp: if t = stringT() then Len else Count))
+    let brk := this.join()
+    { The number of the element, or the offset of the character, that is next. }
+    let i := this.variable(f.constant(0), Ty.Int)
+    let enter := this.join()
+    let back := backTo(enter)
+    let cont := this.join()
+    this.branch(this.compared(IfLess, f.constant(0), stop), enter, brk)
+    if enter.edges.length() > 0 then
+        var all := changed
+        all.add(i)
+        this.startLoop(enter, all, brk: brk, cont: cont)
+        let at := Integer(this.now[i])
+        if xs < 0 then
+            if name is Some(sym) then
+                this.declare(sym.id, at, Ty.Int)
+            this.now[i] := Int32(this.arith(Op.Add, at, f.constant(1)))
+        else if t = stringT() then
+            let c := this.character(xs, i)
+            if name is Some(sym) then
+                this.declare(sym.id, c, Ty.Int)
+        else
+            if name is Some(sym) then
+                let item := t.arg0()
+                let v := this.put(Op.Load, l.borrowedTy(item), x: xs, y: at, n: this.elementPlace(item))
+                this.declare(sym.id, v, l.borrowedTy(item))
+            this.now[i] := Int32(this.arith(Op.Add, at, f.constant(1)))
+        this.block(x.body)
+        this.jump(cont)
+        this.land(cont)
+        if this.at >= 0 then
+            this.branch(this.compared(IfLess, Integer(this.now[i]), stop), back, brk)
+        this.endLoop(back, all)
+    this.land(brk)
+    this.letGoOfVariables(count)
+    this.cutTo(count)
+
+{ The character of the string `text` at the offset in variable `i`, which goes on to the next
+  one. }
+function character(this: ref Lowering, text, i: Integer): Integer
+    let f := this.f
+    let at := Integer(this.now[i])
+    let first := this.put(Op.Load, Ty.Int, x: text, y: at, n: memoryAt(Memory.Block, disp: BytesAt, size: 0))
+    this.now[i] := Int32(this.arith(Op.Add, at, f.constant(1)))
+    let c := this.variable(first, Ty.Int)
+    let long := this.join()
+    let have := this.join()
+    this.branch(this.compared(IfBelow, first, f.constant($80)), have, long)
+    this.land(long)
+    if this.at >= 0 then
+        let v := this.callRuntime("rt_next_char", [text, at], Ty.Int)
+        this.now[c] := Int32(v)
+        { 2 to 4 bytes. }
+        var next := this.arith(Op.Add, at, f.constant(2))
+        next := this.arith(Op.Add, next, this.compared(IfAboveEqual, v, f.constant($800)))
+        this.now[i] := Int32(this.arith(Op.Add, next, this.compared(IfAboveEqual, v, f.constant($10000))))
+    this.jump(have)
+    this.land(have)
+    return this.lastVariable(Ty.Int)
+
 { The arms of a `case` on `subject`, of which one kind is empty: statements, or expressions
-  whose value of type `t` goes in variable `r`. Each goes to `fin` in the end. }
+  whose value of type `t` goes in variable `r`, or to `sink`. All others go to `fin` in the
+  end. }
 procedure caseOf(
     this: ref Lowering,
     subject: Expr,
@@ -917,19 +1227,50 @@ procedure caseOf(
     fin: ref Join,
     r: Integer := -1,
     t: Type := noneT(),
+    sink: Option[Sink] := None,
 )
     let l := this.l
     let st := l.typeOfExpr(subject)
     let count := this.now.length()
-    let v := this.value(subject)
-    if this.at < 0 then return
-    _ := this.variable(v, l.ownedTy(st), flags: l.dropFlags(st))
     let n := stmtArms.length() + exprArms.length()
+    if subject.unparen() is Call(c) and this.opens(c, st) is Some(callee) then
+        let ways := this.optionArms(st, stmtArms, exprArms)
+        if ways.first <> ways.second then
+            let d := this.newSink(st)
+            this.callOption(c, callee, d)
+            for k, way in [d.some, d.none].indexed() do
+                this.land(way)
+                let i := if k = 0 then ways.first else ways.second
+                if i >= 0 then
+                    let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
+                    if k = 0 and labels.bound(l) is Some(sym) then
+                        this.vars[sym.id] := d.place
+                    this.arm(i, stmtArms, exprArms, r, t, sink)
+                this.letGoOfVariables(count)
+                this.jump(fin)
+            this.cutTo(count)
+            return
+    var ahead := Ahead()
+    for a in stmtArms do
+        ahead.blocks.add(a.body.asBlock())
+    for a in exprArms do
+        ahead.exprs.add(a.value)
+    var v := 0
+    let lent := l.managed(st) and this.staysIn(subject, ahead)
+    if lent then
+        v := this.read(subject).v
+    else
+        v := this.value(subject)
+        if this.at >= 0 then
+            _ := this.variable(v, l.ownedTy(st), flags: l.dropFlags(st))
+    if this.at < 0 then
+        this.cutTo(count)
+        return
     for i := 0 to n - 1 do
         let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
         let next := this.join()
-        { The last arm of an expression takes what is left, as one of them has to match. }
-        if labels.length() > 0 and not (i = n - 1 and r >= 0) then
+        { One of the arms has to match (`E0602`), so the last one takes what is left. }
+        if labels.length() > 0 and i < n - 1 then
             let body := this.join()
             for k, lb in labels.indexed() do
                 let other := if k < labels.length() - 1 then this.join() else next
@@ -938,10 +1279,15 @@ procedure caseOf(
                     this.land(other)
             this.land(body)
         if this.at >= 0 then
-            if i < stmtArms.length() then
-                this.block(stmtArms[i].body.asBlock())
-            else
-                this.now[r] := Int32(this.coerce(exprArms[i].value, t))
+            if labels.bound(l) is Some(sym) then
+                let bt := l.subT(l.symType(sym))
+                let item := this.named(v, st, i: l.variantIndex(st, labels[0]))
+                if lent or not l.managed(bt) then
+                    this.declare(sym.id, item, l.borrowedTy(bt))
+                else
+                    this.declare(sym.id, this.takenOut(item, bt, v: v, t: st), Ty.Owned, flags: l.dropFlags(bt))
+                    this.now[count] := None32
+            this.arm(i, stmtArms, exprArms, r, t, sink)
             this.letGoOfVariables(count)
             this.jump(fin)
         this.land(next)
@@ -949,12 +1295,67 @@ procedure caseOf(
     if this.at >= 0 then
         this.letGoOfVariables(count)
         this.jump(fin)
+    this.cutTo(count)
+
+{ The statements or the value of arm `i` of a `case` (`caseOf`). }
+procedure arm(
+    this: ref Lowering,
+    i: Integer,
+    stmtArms: List[CaseArm],
+    exprArms: List[CaseExprArm],
+    r: Integer,
+    t: Type,
+    sink: Option[Sink],
+)
+    if this.at < 0 then return
+    if i < stmtArms.length() then
+        this.block(stmtArms[i].body.asBlock())
+    else if sink is Some(d) then
+        this.optionIn(exprArms[i].value, d)
+    else
+        this.now[r] := Int32(this.branchValue(exprArms[i].value, t))
+
+{ The arms that take the `Some` and the `None` of an `Option` of type `t`; -1 for none. }
+function optionArms(
+    this: ref Lowering,
+    t: Type,
+    stmtArms: List[CaseArm],
+    exprArms: List[CaseExprArm],
+): Pair[Integer, Integer]
+    let l := this.l
+    var some := -1
+    var none := -1
+    for i := 0 to stmtArms.length() + exprArms.length() - 1 do
+        let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
+        for lb in labels do
+            if l.isSome(t, l.variantIndex(t, lb)) then
+                some := if some < 0 then i else some
+            else
+                none := if none < 0 then i else none
+        if labels.length() = 0 then
+            some := if some < 0 then i else some
+            none := if none < 0 then i else none
+    return Pair(first: some, second: none)
+
+{ The name that a label in `this` binds: then it is alone in its arm (`E0607`). }
+function bound(this: List[Label], l: ref Lay): Option[ref Symbol]
+    if this.length() = 1 and this[0] is VariantLabel(vl) then return l.refSym(vl.binding.span)
+    return None
+
+{ Forgets the variables from place `count` on, where no path leads to from here. }
+procedure cutTo(this: ref Lowering, count: Integer)
     while this.now.length() > count do
-        this.forget()
+        this.now.removeLast()
+    while this.types.length() > count do
+        this.types.removeLast()
+        this.flags.removeLast()
 
 { Goes to `yes` if the subject `v`, of type `t`, matches `lb`, else to `no`. }
 procedure label(this: ref Lowering, v: Integer, t: Type, lb: Label, yes, no: ref Join)
     if this.at < 0 then return
+    if this.l.kind(t) = "union" then
+        this.branch(this.holding(v, t, i: this.l.variantIndex(t, lb)), yes, no)
+        return
     case lb of
         ValueLabel(x):
             if t = stringT() then
@@ -996,6 +1397,9 @@ procedure sameString(this: ref Lowering, a, b: Integer, e: Expr, yes, no: ref Jo
 { Goes to `yes` if `e` holds, else to `no`. }
 procedure condition(this: ref Lowering, e: Expr, yes, no: ref Join)
     case e.unparen() of
+        IsExpr(x):
+            this.isTest(x, yes, no)
+            return
         Unary(x):
             if x.op = "not" then
                 this.condition(x.operand, no, yes)
@@ -1024,6 +1428,413 @@ procedure condition(this: ref Lowering, e: Expr, yes, no: ref Join)
         else:
             pass
     this.branch(this.value(e), yes, no)
+
+{ Goes on if the condition `e` holds, with the names that it binds as variables, after the
+  others. If it doesn't hold, goes to `no` without them. `ahead` is what runs while those names
+  are there. }
+procedure require(this: ref Lowering, e: Expr, no: ref Join, ahead: Ahead)
+    if this.at < 0 then return
+    case e.unparen() of
+        Binary(x):
+            if x.op = "and" and e.binds() then
+                var after := ahead
+                after.exprs.add(x.right)
+                this.require(x.left, no, after)
+                this.require(x.right, no, ahead)
+                return
+        IsExpr(x):
+            if x.binds() then
+                this.bind(x, no, ahead)
+                return
+        else:
+            pass
+    let yes := this.join()
+    if this.ownsFrom(no.count) then
+        let out := this.join()
+        this.condition(e, yes, out)
+        this.land(out)
+        this.fallTo(no)
+    else
+        this.condition(e, yes, no)
+    this.land(yes)
+
+{ Goes to `no`, where the variables after the first `no.count` aren't there. }
+procedure fallTo(this: ref Lowering, no: ref Join)
+    this.letGoOfVariables(no.count)
+    this.jump(no)
+
+{ Whether a variable from place `count` on owns something. }
+function ownsFrom(this: ref Lowering, count: Integer): Boolean
+    for i := count to this.now.length() - 1 do
+        if this.types[i] = Ty.Owned and this.now[i] >= Int32(0) then return true
+    return false
+
+{ `x is Some(y)` in a condition (`require`): what `x` is made of goes on as `y`. }
+procedure bind(this: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
+    let l := this.l
+    let t := l.typeOfExpr(x.subject)
+    let i := l.variantIndex(t, x.label)
+    let sym := [x.label].bound(l).value()
+    let bt := l.subT(l.symType(sym))
+    if l.isSome(t, i) and x.subject.unparen() is Call(c) and this.opens(c, t) is Some(callee) then
+        let d := this.newSink(t)
+        this.callOption(c, callee, d)
+        this.land(d.none)
+        this.fallTo(no)
+        this.land(d.some)
+        this.vars[sym.id] := d.place
+        return
+    let place := l.managed(t) and this.isPlace(x.subject)
+    let lent := place and this.staysIn(x.subject, ahead)
+    let v := if place then this.read(x.subject).v else this.value(x.subject)
+    if this.at < 0 then return
+    let yes := this.join()
+    let out := this.join()
+    this.branch(this.holding(v, t, i: i), yes, if place and not this.ownsFrom(no.count) then no else out)
+    this.land(out)
+    if this.at >= 0 then
+        if not place then
+            this.drop(v, l.dropFlags(t))
+        this.fallTo(no)
+    this.land(yes)
+    let item := this.named(v, t, i: i)
+    if lent or not l.managed(bt) then
+        if not place then
+            this.drop(v, l.dropFlags(t))
+        this.declare(sym.id, item, l.borrowedTy(bt))
+    else
+        let own := (
+            if place then this.copied(item, l.dropFlags(bt) and MayBeNull)
+            else this.takenOut(item, bt, v: v, t: t)
+        )
+        this.declare(sym.id, own, Ty.Owned, flags: l.dropFlags(bt))
+
+{ Goes to `yes` if `x`, which binds no name, holds, else to `no`. }
+procedure isTest(this: ref Lowering, x: IsExpr, yes, no: ref Join)
+    let l := this.l
+    let t := l.typeOfExpr(x.subject)
+    let i := l.variantIndex(t, x.label)
+    if x.subject.unparen() is Call(c) and this.opens(c, t) is Some(callee) then
+        let count := this.now.length()
+        let d := this.newSink(t)
+        this.callOption(c, callee, d)
+        let some := l.isSome(t, i)
+        this.land(d.some)
+        this.letGoOfVariables(count)
+        this.jump(if some then yes else no)
+        this.land(d.none)
+        this.jump(if some then no else yes)
+        return
+    this.branch(this.isValue(x), yes, no)
+
+{ Whether `x` holds, as 1 or 0. }
+function isValue(this: ref Lowering, x: IsExpr): Integer
+    let l := this.l
+    let t := l.typeOfExpr(x.subject)
+    let i := l.variantIndex(t, x.label)
+    if l.managed(t) and this.isPlace(x.subject) then return this.holding(this.read(x.subject).v, t, i: i)
+    let v := this.value(x.subject)
+    if this.at < 0 then return v
+    let holds := this.holding(v, t, i: i)
+    this.drop(v, l.dropFlags(t))
+    return holds
+
+{ -------------------------------------------------------------------- unions }
+
+{ Whether the union `v`, of type `t`, holds its variant `i`, as 1 or 0. }
+function holding(this: ref Lowering, v: Integer, t: Type, i: Integer): Integer
+    let l := this.l
+    let variant := l.env.variants(t)[i]
+    if l.nullable(t) then
+        return this.compared(if l.fieldCount(variant) = 0 then IfEqual else IfNotEqual, v, this.f.constant(0))
+    let have := this.put(Op.Load, Ty.Address, x: v, n: memoryAt(Memory.Block, disp: Desc))
+    let want := this.data(l.variantTag(t, i, v: variant, span: noSpan()))
+    return this.put(Op.Compare, Ty.Int, x: have, y: want, n: IfEqual)
+
+{ The variant `i` that the union `v`, of type `t`, holds, borrowed from it. }
+function variantIn(this: ref Lowering, v: Integer, t: Type, i: Integer): Integer
+    let l := this.l
+    let variant := l.env.variants(t)[i]
+    if l.nullable(t) then
+        return if l.fieldCount(variant) = 0 then this.data(l.staticRecord(variant, noSpan())) else v
+    if l.bare(variant) then return v
+    return this.put(Op.Load, l.borrowedTy(variant), x: v, n: memoryAt(Memory.Block, disp: Fields))
+
+{ The only field of the record `v`, of type `t`, borrowed from it. }
+function fieldIn(this: ref Lowering, v: Integer, t: Type): Integer
+    let l := this.l
+    if l.transparent(t) then return v
+    return this.put(Op.Load, l.borrowedTy(l.fieldTypes(t)[0]), x: v, n: memoryAt(Memory.Block, disp: Fields))
+
+{ What a label for variant `i` binds, borrowed from the union `v`, of type `t`: the value in
+  a wrapper (SPEC §4.4), and any other variant itself. }
+function named(this: ref Lowering, v: Integer, t: Type, i: Integer): Integer
+    let l := this.l
+    let variant := l.env.variants(t)[i]
+    let x := this.variantIn(v, t, i: i)
+    if variant.namedSym() is Some(sym) and l.env.decl(sym).isDistinct then return this.fieldIn(x, variant)
+    return x
+
+{ `x`, of type `want`, which is borrowed from the owned `v`, of type `t`, or is it: owned,
+  while `v` is let go of. }
+function takenOut(this: ref Lowering, x: Integer, want: Type, v: Integer, t: Type): Integer
+    if x = v then return v
+    let own := this.owned(x, want)
+    this.drop(v, this.l.dropFlags(t))
+    return own
+
+{ A record of type `t`, which has one field, of the owned value `v`. }
+function oneField(this: ref Lowering, t: Type, v: Integer): Integer
+    return if this.l.transparent(t) then v else this.newBlock(this.l.recordDesc(t, noSpan()), [v])
+
+{ The owned value `v` of type `have`, a variant of the union `want`, as one of that type. }
+function wrapped(this: ref Lowering, v: Integer, have, want: Type): Integer
+    let l := this.l
+    if l.nullable(want) then
+        if l.fieldCount(have) <> 0 then return v
+        this.drop(v, l.dropFlags(have))
+        return this.nothing()
+    if l.bare(have) then return v
+    return this.newBlock(l.variantDesc(want, l.env.variants(want).indexOf(have).value(), v: have), [v])
+
+{ `None` as an `Option` of type `t`. }
+function noneIn(this: ref Lowering, t: Type): Integer
+    let l := this.l
+    if l.nullable(t) then return this.nothing()
+    let vs := l.env.variants(t)
+    let none := vs[if l.isSome(t, 0) then 1 else 0]
+    return this.wrapped(this.copied(this.data(l.staticRecord(none, noSpan())), 0), none, t)
+
+{ The owned value `v` as the `Some` of an `Option` of type `t`. }
+function someIn(this: ref Lowering, v: Integer, t: Type): Integer
+    let l := this.l
+    let some := l.env.variants(t)[if l.isSome(t, 0) then 0 else 1]
+    return this.wrapped(this.oneField(some, v), some, t)
+
+{ Whether `t` is an `Option` whose variant `i` is `Some`. }
+function isSome(this: ref Lay, t: Type, i: Integer): Boolean
+    return this.env.isSysType(t, "Option") and this.env.sumVariant(this.env.variants(t)[i]) = "Some"
+
+{ ----------------------------------------------------------------------- try }
+
+{ What the `Ok` or `Some` holds that `e` gives, owned; with an `Err` or `None` it leaves the
+  routine (SPEC §9.2). }
+function triedValue(this: ref Lowering, e: Expr): Integer
+    let l := this.l
+    let t := l.typeOfExpr(e)
+    let vs := l.env.variants(t)
+    if e.unparen() is Call(c) and this.opens(c, t) is Some(callee) then
+        let d := this.newSink(t)
+        this.callOption(c, callee, d)
+        this.land(d.none)
+        this.fails(-1, vs[1])
+        this.land(d.some)
+        return this.lastVariable(l.ownedTy(t.arg0()))
+    let v := this.value(e)
+    if this.at < 0 then return this.f.constant(0, l.ownedTy(t.arg0()))
+    let ok := this.join()
+    let bad := this.join()
+    this.branch(this.holding(v, t, i: 0), ok, bad)
+    this.land(bad)
+    if l.fieldCount(vs[1]) = 0 then
+        this.drop(v, l.dropFlags(t))
+        this.fails(-1, vs[1])
+    else
+        this.fails(this.takenOut(this.variantIn(v, t, i: 1), vs[1], v: v, t: t), vs[1])
+    this.land(ok)
+    return this.takenOut(this.fieldIn(this.variantIn(v, t, i: 0), vs[0]), t.arg0(), v: v, t: t)
+
+{ Leaves the routine with the owned `Err` `v`, of type `t`, or with `None`, for which `v` isn't
+  used. An `Err` of another type than the routine's has a variant of its error, which becomes
+  one of that. }
+procedure fails(this: ref Lowering, v: Integer, t: Type)
+    let l := this.l
+    if this.at < 0 then return
+    let result := this.exit.result
+    if l.fieldCount(t) = 0 then
+        if this.exit.sink is Some(d) then
+            this.give(d, d.none)
+        else
+            this.returns(this.noneIn(result))
+        return
+    let ends := l.env.variants(result)
+    var w := v
+    if t in ends then
+        w := this.wrapped(v, t, result)
+    else
+        let have := t.arg0()
+        let error := this.wrapped(this.takenOut(this.fieldIn(v, t), have, v: v, t: t), have, ends[1].arg0())
+        w := this.wrapped(this.oneField(ends[1], error), ends[1], result)
+    if this.exit.sink is Some(d) then
+        this.give(d, d.other, w)
+    else
+        this.returns(w)
+
+{ The value of `e`, a branch of a conditional of type `want`; after `try`, what its `Ok` or
+  `Some` holds. }
+function branchValue(this: ref Lowering, e: Expr, want: Type): Integer
+    let l := this.l
+    if e.leaves() or not (e.exprId() in this.tried) then return this.coerce(e, want)
+    let t := l.typeOfExpr(e)
+    var v := 0
+    case l.env.sumVariant(t) of
+        "":
+            v := this.triedValue(e)
+        "Ok", "Some":
+            if e.unparen() is Call(c) and l.callOf(c) is Some(m) and m.sig.kind = "record" then
+                v := this.coerce(m.slots[0].slotExpr(), t.arg0())
+            else
+                v := this.value(e)
+                v := this.takenOut(this.fieldIn(v, t), t.arg0(), v: v, t: t)
+        else:
+            v := this.value(e)
+            if l.fieldCount(t) = 0 then
+                this.drop(v, l.dropFlags(t))
+            this.fails(v, t)
+            return this.f.constant(0, l.ownedTy(want))
+    return if t.arg0() <> want and l.kind(want) = "union" then this.wrapped(v, t.arg0(), want) else v
+
+{ -------------------------------------- an `Option` taken apart as it is made }
+
+{ A `Sink` for a value of type `t`, an `Option` or a `Result` of one. }
+function newSink(this: ref Lowering, t: Type): Sink
+    let l := this.l
+    let item := l.itemOf(t)
+    let none := this.join()
+    let place := this.variable(-1, l.ownedTy(item), flags: l.dropFlags(item))
+    let some := this.join()
+    var other := none
+    if l.optionOf(t) <> t then
+        _ := this.variable(-1, Ty.Owned, flags: l.dropFlags(t))
+        other := this.join()
+    return Sink(
+        result: t,
+        place: place,
+        some: some,
+        none: none,
+        other: other,
+        count: this.now.length(),
+        held: this.held.length(),
+    )
+
+{ Goes to `goal`, which is of `d`, with the owned value `v` for `some` and `other`. }
+procedure give(this: ref Lowering, d: Sink, goal: ref Join, v: Integer := -1)
+    if this.at < 0 then return
+    this.leave(d.count, d.held)
+    if goal.block = d.some.block then
+        this.now[d.place] := Int32(v)
+    else if goal.block <> d.none.block then
+        this.now[d.place + 1] := Int32(v)
+    this.jump(goal)
+
+{ Computes `e`, of the type `d.result` or a variant of it, and goes to one of the ends of `d`.
+  The branches of a conditional go there themselves, and so does a call that can. }
+procedure optionIn(this: ref Lowering, e: Expr, d: Sink)
+    let l := this.l
+    if this.at < 0 then return
+    let x := e.unparen()
+    let t := l.typeOfExpr(x)
+    let optional := l.optionOf(d.result) = d.result
+    if x.leaves() then
+        _ := this.value(x)
+        return
+    case x of
+        Name(_):
+            if optional and l.env.sumVariant(t) = "None" then
+                this.give(d, d.none)
+                return
+        IfExpr(y):
+            if t = d.result and (y.hasElse or optional) then
+                let count := this.now.length()
+                for b in y.branches do
+                    let no := this.join()
+                    this.require(b.cond, no, Ahead(exprs: [b.value]))
+                    if y.hasElse or b.value.leaves() then
+                        this.optionIn(b.value, d)
+                    else if this.at >= 0 then
+                        this.give(d, d.some, this.coerce(b.value, l.itemOf(d.result)))
+                    this.cutTo(count)
+                    this.land(no)
+                if y.hasElse then
+                    this.optionIn(y.elseValue, d)
+                else
+                    this.give(d, d.none)
+                return
+        CaseExpr(y):
+            if t = d.result then
+                let fin := this.join()
+                this.caseOf(y.subject, [], y.arms, fin, sink: Some(d))
+                this.land(fin)  { where nothing leads }
+                return
+        Call(c):
+            if l.callOf(c) is Some(m) and m.sig.kind = "record" then
+                let made := l.env.sumVariant(t)
+                if made = "Some" and optional and t.arg0() = l.itemOf(d.result) then
+                    this.give(d, d.some, this.coerce(m.slots[0].slotExpr(), t.arg0()))
+                    return
+                if made = "Ok" and not optional then
+                    var inner := d
+                    inner.result := d.result.arg0()
+                    this.optionIn(m.slots[0].slotExpr(), inner)
+                    return
+                if made = "Err" then
+                    this.give(d, d.other, this.coerce(x, d.result))
+                    return
+            else if t = d.result and this.givesOption(c, t) is Some(callee) then
+                this.callOption(c, callee, d)
+                return
+        else:
+            pass
+    this.apart(this.coerce(x, d.result), d)
+
+{ Takes the owned value `v`, of type `d.result`, apart. }
+procedure apart(this: ref Lowering, v: Integer, d: Sink)
+    let l := this.l
+    if this.at < 0 then return
+    let t := l.optionOf(d.result)
+    if t <> d.result then
+        let ok := this.join()
+        let bad := this.join()
+        this.branch(this.holding(v, d.result, i: 0), ok, bad)
+        this.land(bad)
+        this.give(d, d.other, v)
+        this.land(ok)
+        v := this.takenOut(
+            this.fieldIn(this.variantIn(v, d.result, i: 0), l.env.variants(d.result)[0]),
+            t,
+            v: v,
+            t: d.result,
+        )
+    let i := if l.isSome(t, 0) then 0 else 1
+    let some := this.join()
+    let none := this.join()
+    this.branch(this.holding(v, t, i: i), some, none)
+    this.land(none)
+    this.drop(v, l.dropFlags(t))
+    this.give(d, d.none)
+    this.land(some)
+    this.give(d, d.some, this.takenOut(
+        this.fieldIn(this.variantIn(v, t, i: i), l.env.variants(t)[i]),
+        t.arg0(),
+        v: v,
+        t: t,
+    ))
+
+{ The routine that `c`, of type `t`, calls, if it can give its `Option`, or the one in its
+  `Result`, to a `Sink`. }
+function givesOption(this: ref Lowering, c: Call, t: Type): Option[Callee]
+    let l := this.l
+    if l.calleeOf(c) is Some(callee) and l.env.sig(callee.sym).result.subst(l.substOf(callee)) = t then
+        return Some(callee)
+    return None
+
+{ The same for an `Option` alone. }
+function opens(this: ref Lowering, c: Call, t: Type): Option[Callee]
+    return if this.l.env.isSysType(t, "Option") then this.givesOption(c, t) else None
+
+{ Calls `callee` as `c` does, which gives its `Option` to `d` (`givesOption`). }
+procedure callOption(this: ref Lowering, c: Call, callee: Callee, d: Sink)
+    _ := this.callTo(c, this.l.callOf(c).value(), callee, Some(d))
 
 { x ? y as 1 or 0, for the condition `cond`, of integers. }
 function compared(this: ref Lowering, cond, x, y: Integer): Integer
@@ -1236,11 +2047,11 @@ procedure forgetHeld(this: ref Lowering, count: Integer)
         this.held.removeLast()
 
 { Lets go of the variables from place `count` in `now` on, the last one first, and puts those
-  that are `var` parameters back where they are from. }
+  that are `var` parameters back where they are from. One without a value has nothing. }
 procedure letGoOfVariables(this: ref Lowering, count: Integer)
     if this.at < 0 then return
     for i := this.now.length() - 1 downto count do
-        if this.types[i] = Ty.Owned and not (i in this.homes) then
+        if this.types[i] = Ty.Owned and this.now[i] >= Int32(0) and not (i in this.homes) then
             this.drop(Integer(this.now[i]), this.flags[i])
     for i := count to this.now.length() - 1 do
         if this.homes.get(i) is Some(home) then
@@ -1421,6 +2232,125 @@ procedure inList(this: ref Lowering, xs, i: Integer, span: Span)
 function data(this: ref Lowering, label: String): Integer
     return this.f.row(Op.Data, Ty.Address, n: this.f.text(label))
 
+{ ------------------------------------------------------------------------ text }
+
+{ The string of `parts`, owned. }
+function joined(this: ref Lowering, parts: List[InterpPart]): Integer
+    let vs := this.texts(parts)
+    if this.at < 0 then return this.f.constant(0, Ty.Owned)
+    return this.callRuntime("rt_concat", this.laidOut(vs), Ty.Owned)
+
+{ Each of `parts` as a string, owned or in the data. }
+function texts(this: ref Lowering, parts: List[InterpPart]): List[Integer]
+    let count := this.held.length()
+    var vs: List[Integer] := []
+    for p in parts do
+        let v := case p of
+            TextPart(x): this.data(this.l.literal(x))
+            FormatPart(x): this.formatted(x)
+            Expr(x): this.textOf(x)
+        vs.add(v)
+        if this.f.ty[v] = Ty.Owned then
+            this.hold(Reading(v: v, own: true), stringT())
+    this.forgetHeld(count)
+    return vs
+
+{ Puts `vs` in a row in the frame, the last one first, for a routine of the runtime that takes
+  them over: the address of the last, and that after the first. }
+function laidOut(this: ref Lowering, vs: List[Integer]): List[Integer]
+    let f := this.f
+    if this.room < 0 then
+        this.room := f.slots.length()
+        f.slots.add(0)
+    f.slots[this.room] := max(f.slots[this.room], 8 * vs.length())
+    let at := f.row(Op.Slot, Ty.Address, n: this.room)
+    for i, v in vs.indexed() do
+        let n := memoryAt(Memory.Slot, disp: 8 * (vs.length() - 1 - i))
+        _ := this.put(Op.Store, Ty.Nothing, x: at, z: v, n: n)
+    return [at, this.put(Op.Address, Ty.Address, x: at, n: memoryAt(Memory.Slot, disp: 8 * vs.length()))]
+
+{ `e` as a string, owned or in the data (`toString`). }
+function textOf(this: ref Lowering, e: Expr): Integer
+    let l := this.l
+    let t := l.typeOfExpr(e)
+    if t = stringT() then
+        return if e.unparen() is StringLit(x) then this.data(l.literal(x.value)) else this.value(e)
+    if l.kind(t) = "enum" then
+        let v := this.value(e)
+        return this.callRuntime("rt_enum_name", [v, this.data(l.memberNames(t))], Ty.Owned)
+    if l.textRoutine(t) is Some(name) then return this.callRuntime(name, [this.value(e)], Ty.Owned)
+    let callee := l.printer(e, t).value()
+    let target := l.labelOf(e.exprSpan(), callee.sym, callee.targs, sites: callee.sites)
+    let count := this.held.length()
+    let r := this.steady(this.read(e), t)
+    let from := this.f.args.length()
+    this.f.args.add(Int32(r.v))
+    let v := this.put(Op.Call, Ty.Owned, x: from, y: 1, n: this.f.text(target))
+    this.letGo(r, t)
+    this.forgetHeld(count)
+    return v
+
+{ The routine of the runtime that makes a string of a value of type `t`, if one does. }
+function textRoutine(this: ref Lay, t: Type): Option[String]
+    if t.isInt() then return Some(if t.intSigned() then "rt_int_to_str" else "rt_uint_to_str")
+    if t = realT() then return Some("rt_real_to_str")
+    if t = real32T() then return Some("rt_real32_to_str")
+    if t = booleanT() then return Some("rt_bool_to_str")
+    return if t = charT() then Some("rt_char_to_str") else None
+
+{ `{x:width}` and `{x:width:decimals}` (SPEC §2.8), owned. }
+function formatted(this: ref Lowering, x: FormatPart): Integer
+    let count := this.held.length()
+    var v := this.textOf(x.value)
+    if x.decimals is Some(d) then
+        v := this.withNumber(v, d, "fixedText", x.value.exprSpan())
+    this.forgetHeld(count)
+    return this.withNumber(v, x.width, if x.zeros then "zeroPadded" else "justify", x.value.exprSpan())
+
+{ What System's `name` makes of the string `v`, which it lets go of, and the integer `e`. }
+function withNumber(this: ref Lowering, v: Integer, e: Expr, name: String, span: Span): Integer
+    let count := this.held.length()
+    let text := Reading(v: v, own: this.f.ty[v] = Ty.Owned)
+    this.hold(text, stringT())
+    let n := Reading(v: this.coerce(e, integerT()))
+    this.forgetHeld(count)
+    return this.callSystem(name, [], [text, n], types: [stringT(), integerT()], result: stringT(), span: span)
+
+{ `s := "{s}..."` for a variable `s` that the other parts don't name: those, which are added to
+  the string in it, in place if it is the only one that has it. }
+function added(this: ref Lowering, target, value: Expr): Option[List[InterpPart]]
+    let l := this.l
+    if l.typeOfExpr(target) <> stringT() or not this.isVariable(target) then return None
+    if value.unparen() is InterpString(x) and x.parts.length() >= 2 and x.parts[0] is Expr(first) then
+        if first.unparen() is Name(n) and l.refSym(n.span) is Some(sym) and this.vars.getOr(sym.id, -1) = this.variableOf(target) then
+            if l.countUses(value, sym.id) = 1 then
+                return Some(for i := 1 to x.parts.length() - 1 do x.parts[i])
+    return None
+
+procedure append(this: ref Lowering, target: Expr, parts: List[InterpPart])
+    let vs := this.texts(parts)
+    if this.at < 0 then return
+    let i := this.variableOf(target)
+    let place := this.slot()
+    _ := this.put(Op.Store, Ty.Nothing, x: place, z: Integer(this.now[i]), n: memoryAt(Memory.Slot))
+    _ := this.callRuntime("rt_str_append", concat([place], this.laidOut(vs)), Ty.Nothing)
+    this.now[i] := Int32(this.outOf(place, stringT()))
+
+{ Panics with the text `before`, the string `message` and the place `span`. }
+procedure panicWith(this: ref Lowering, before: String, message: Expr, span: Span)
+    let l := this.l
+    if this.at < 0 then return
+    let v := this.joined([TextPart(text: before), message, TextPart(text: "\n    at {l.where(span)}\n")])
+    if this.at < 0 then return
+    let bytes := this.put(Op.Address, Ty.Address, x: v, n: memoryAt(Memory.Block, disp: BytesAt))
+    let length := this.put(Op.Load, Ty.Int, x: v, n: memoryAt(Memory.Block, disp: Len))
+    { The first argument isn't used. }
+    let name := if l.isStd(l.at.file) then "rt_panic_std" else "rt_panic"
+    _ := this.callRuntime(name, [this.f.constant(0), bytes, length], Ty.Nothing)
+    this.f.n[this.put(Op.Panic, Ty.Nothing)] := -1
+    this.f.close(this.at)
+    this.at := -1
+
 { ------------------------------------------------------------------ changing }
 
 { The place `e` with what it depends on computed, in the order in which `Emit` does it: the
@@ -1513,16 +2443,9 @@ function coerce(this: ref Lowering, e: Expr, want: Type): Integer
     let l := this.l
     let have := l.typeOfExpr(e)
     if have = want or want = noneT() or e.leaves() or l.kind(want) <> "union" then return this.value(e)
-    let vs := l.env.variants(want)
-    let i := vs.indexOf(have).value()
-    let empty := l.nullable(want) and l.fieldCount(have) = 0
-    if empty and e.unparen() is Name(_) then return this.nothing()
+    if l.nullable(want) and l.fieldCount(have) = 0 and e.unparen() is Name(_) then return this.nothing()
     let v := this.value(e)
-    if empty then
-        this.drop(v, l.dropFlags(have))
-        return this.nothing()
-    if l.nullable(want) or l.bare(have) then return v
-    return this.newBlock(l.variantDesc(want, i, v: have), [v])
+    return if this.at < 0 then v else this.wrapped(v, have, want)
 
 { The empty variant of a nullable union. }
 function nothing(this: ref Lowering): Integer
@@ -1550,6 +2473,8 @@ function value(this: ref Lowering, e: Expr): Integer
             return f.constant(Integer(x.value))
         Paren(x):
             return this.value(x.inner)
+        InterpString(x):
+            return this.joined(x.parts)
         StringLit(_), Name(_), FieldAccess(_), Deref(_), Index(_):
             let r := this.read(e)
             if r.own or not l.managed(t) then return r.v
@@ -1560,6 +2485,17 @@ function value(this: ref Lowering, e: Expr): Integer
             return this.binary(x, t)
         IfExpr(x):
             return this.conditional(x, t)
+        IsExpr(x):
+            if not (x.subject.unparen() is Call(_)) then return this.isValue(x)
+            let r := this.variable(f.constant(0), Ty.Int)
+            let yes := this.join()
+            let fin := this.join()
+            this.isTest(x, yes, fin)
+            this.land(yes)
+            this.now[r] := Int32(f.constant(1))
+            this.jump(fin)
+            this.land(fin)
+            return this.lastVariable(Ty.Int)
         CaseExpr(x):
             let r := this.variable(-1, l.ownedTy(t), flags: l.dropFlags(t))
             let fin := this.join()
@@ -1567,7 +2503,9 @@ function value(this: ref Lowering, e: Expr): Integer
             this.land(fin)
             return this.lastVariable(l.ownedTy(t))
         ListLit(x):
-            return this.listOf(x, t)
+            return if t.isList() then this.listOf(x, t) else this.setOf(x, t)
+        MapLit(x):
+            return this.mapOf(x, t)
         ForExpr(x):
             this.items.add(t.arg0())
             this.declare(
@@ -1597,22 +2535,31 @@ function lastVariable(this: ref Lowering, ty: Ty): Integer
 { Puts what `e` gives, of type `t`, in variable `r` and goes to `fin`. }
 procedure assignAndJump(this: ref Lowering, e: Expr, r: Integer, t: Type, fin: ref Join)
     if this.at < 0 then return
-    let v := this.coerce(e, t)
+    let v := this.branchValue(e, t)
     this.now[r] := Int32(v)
+    this.letGoOfVariables(r + 1)
     this.jump(fin)
 
 function conditional(this: ref Lowering, x: IfExpr, t: Type): Integer
-    let ty := this.l.ownedTy(t)
-    let r := this.variable(-1, ty, flags: this.l.dropFlags(t))
+    let l := this.l
+    let ty := l.ownedTy(t)
+    let r := this.variable(-1, ty, flags: l.dropFlags(t))
     let fin := this.join()
     for b in x.branches do
-        let yes := this.join()
         let no := this.join()
-        this.condition(b.cond, yes, no)
-        this.land(yes)
-        this.assignAndJump(b.value, r, t, fin)
+        this.require(b.cond, no, Ahead(exprs: [b.value]))
+        if x.hasElse or b.value.leaves() then
+            this.assignAndJump(b.value, r, t, fin)
+        else if this.at >= 0 then
+            this.now[r] := Int32(this.someIn(this.coerce(b.value, t.arg0()), t))
+            this.letGoOfVariables(r + 1)
+            this.jump(fin)
         this.land(no)
-    this.assignAndJump(x.elseValue, r, t, fin)
+    if x.hasElse then
+        this.assignAndJump(x.elseValue, r, t, fin)
+    else if this.at >= 0 then
+        this.now[r] := Int32(this.noneIn(t))
+        this.jump(fin)
     this.land(fin)
     return this.lastVariable(ty)
 
@@ -1671,6 +2618,13 @@ function built(this: ref Lowering, sym: ref Symbol, cd: ConstDecl, t: Type): Int
 
 function unary(this: ref Lowering, x: Unary, t: Type): Integer
     let f := this.f
+    if x.op = "try" then
+        if x.operand.isConditional() then  { each branch is tried }
+            for v in x.operand.branchValues() do
+                if not v.leaves() then
+                    this.tried.add(v.exprId())
+            return this.value(x.operand)
+        return this.triedValue(x.operand)
     if x.op = "-" and x.operand is IntLit(lit) then return f.constant(negated(lit.value))
     let v := this.value(x.operand)
     if x.op = "not" then
@@ -1829,7 +2783,7 @@ function call(this: ref Lowering, c: Call): Integer
     let l := this.l
     let mo := l.callOf(c)
     if mo is None then return this.converted(c)
-    var m := mo.value()
+    let m := mo.value()
     let sym := m.sig.sym.value()
     if m.sig.kind = "record" then return this.construct(c, m)
     let name := l.builtinOf(sym, m)
@@ -1837,12 +2791,18 @@ function call(this: ref Lowering, c: Call): Integer
     var callee := Callee(sym: sym, targs: [], sites: [:])
     if sym.node is Signature(_) then
         callee := l.boundMember(c, m)
-        { A plain `ref` meets `var this` (SPEC §4.10): the reference is passed, not its place. }
-        let fs := l.env.sig(callee.sym)
-        if m.params.length() > 0 and m.params[0].isVar and fs.params.length() > 0 and not fs.params[0].isVar then
-            m.params[0].isVar := false
     else
         callee := l.instance(sym, m.sig.tparams, m.s)
+    return this.callTo(c, m, callee, None)
+
+{ Calls `callee` as `c`, whose match is `m`, does, and gives its value as `call` does; with
+  `sink`, its `Option` goes there instead. }
+function callTo(this: ref Lowering, c: Call, m: Match, callee: Callee, sink: Option[Sink]): Integer
+    let l := this.l
+    { A plain `ref` meets `var this` (SPEC §4.10): the reference is passed, not its place. }
+    let formals := l.env.sig(callee.sym).params
+    if m.params.length() > 0 and m.params[0].isVar and formals.length() > 0 and not formals[0].isVar then
+        m.params[0].isVar := false
     let count := this.held.length()
     let types := for p in m.params do l.subT(p.ty.subst(m.s))
     var args := for _ in m.params do Reading(v: -1)
@@ -1851,6 +2811,12 @@ function call(this: ref Lowering, c: Call): Integer
         if not p.isVar or m.slots[i] is None then
             args[i] := this.argument(i, m, types, callee.sym.file)
             this.hold(args[i], types[i])
+    if this.at < 0 then
+        this.forgetHeld(count)
+        return this.f.constant(0)
+    if sink is Some(d) and this.placedHere(callee, m) is Some(node) then
+        this.optionHere(c, callee, node, m, args, types, d, count)
+        return 0
     for i, p in m.params.indexed() do
         if p.isVar and m.slots[i] is Some(_) then
             let q := this.passed(i, m, types)
@@ -1868,25 +2834,22 @@ function call(this: ref Lowering, c: Call): Integer
                     z: Integer(this.now[q.spot.root]),
                     n: memoryAt(Memory.Slot),
                 )
-    let ty := if m.sig.isFunction then l.ownedTy(l.subT(m.result.subst(m.s))) else Ty.Nothing
+    let out := if sink is Some(_) then this.slot() else -1
+    var ty := if m.sig.isFunction or m.sig.fails then l.ownedTy(l.subT(m.result.subst(m.s))) else Ty.Nothing
+    if sink is Some(_) then
+        ty := Ty.Int
     var v := 0
-    if this.calledHere(callee) is Some(e) and places.length() = 0 then
+    if sink is None and places.length() = 0 and this.calledHere(callee) is Some(e) then
         v := this.valueIn(callee, e, args, types)
     else
-        let target := l.labelOf(c.span, callee.sym, callee.targs, sites: callee.sites)
+        let giving := if sink is Some(_) then Giving.Item else Giving.Whole
+        let target := this.f.text(l.labelOf(c.span, callee.sym, callee.targs, sites: callee.sites, giving: giving))
         let from := this.f.args.length()
         for a in args do
             this.f.args.add(Int32(a.v))
-        if l.isStd(callee.sym.file) and not l.isStd(l.at.file) then
-            { A panic in a standard unit shows where the program called it (SPEC §12). }
-            let place := this.f.row(Op.Global, Ty.Address, n: this.f.text("caller"))
-            let before := this.put(Op.Load, Ty.Address, x: place, n: memoryAt(Memory.Global))
-            let here := this.data(l.cText(l.where(c.span)))
-            _ := this.put(Op.Store, Ty.Nothing, x: place, z: here, n: memoryAt(Memory.Global))
-            v := this.put(Op.Call, ty, x: from, y: args.length(), n: this.f.text(target))
-            _ := this.put(Op.Store, Ty.Nothing, x: place, z: before, n: memoryAt(Memory.Global))
-        else
-            v := this.put(Op.Call, ty, x: from, y: args.length(), n: this.f.text(target))
+        let outer := this.enterStd(callee, c.span)
+        v := this.put(Op.Call, ty, x: from, y: args.length(), z: out, n: target)
+        this.leaveStd(outer)
     for q in places do
         if q.spot.isVariable() then
             if q.address = this.homes.getOr(q.spot.root, -1) then
@@ -1901,7 +2864,162 @@ function call(this: ref Lowering, c: Call): Integer
             else
                 this.assign(q.spot, changed, q.ty)
     this.release(count)
+    if sink is Some(d) then
+        this.takeOption(v, out, d)
     return v
+
+{ Goes to the ends of `d` as `flag` says, which a routine gave that puts the item of its
+  `Option` in the slot at `out` (`Giving.Item`): 0 for `None` and 1 for `Some`; any other is the
+  `Result` with the `Err`. }
+procedure takeOption(this: ref Lowering, flag, out: Integer, d: Sink)
+    let f := this.f
+    let item := this.l.itemOf(d.result)
+    let optional := d.other.block = d.none.block
+    let some := this.join()
+    let rest := this.join()
+    this.branch(this.compared(IfEqual, flag, f.constant(1)), some, rest)
+    this.land(rest)
+    if not optional then
+        let none := this.join()
+        let bad := this.join()
+        this.branch(this.compared(IfEqual, flag, f.constant(0)), none, bad)
+        this.land(bad)
+        this.give(d, d.other, this.asOwned(flag))
+        this.land(none)
+    this.give(d, d.none)
+    this.land(some)
+    this.give(d, d.some, this.outOf(out, item))
+
+{ The block that the integer `v` is the address of, owned; and the reverse. }
+function asOwned(this: ref Lowering, v: Integer): Integer
+    let slot := this.slot()
+    _ := this.put(Op.Store, Ty.Nothing, x: slot, z: v, n: memoryAt(Memory.Slot))
+    return this.put(Op.Load, Ty.Owned, x: slot, n: memoryAt(Memory.Slot))
+
+function asInteger(this: ref Lowering, v: Integer): Integer
+    let slot := this.slot()
+    _ := this.put(Op.Store, Ty.Nothing, x: slot, z: v, n: memoryAt(Memory.Slot))
+    return this.put(Op.Load, Ty.Int, x: slot, n: memoryAt(Memory.Slot))
+
+{ A panic in a standard unit shows where the program called it (SPEC §12): sets that place to
+  `span` if `callee` is in one and this isn't, and gives the one before for `leaveStd`, or else
+  -1. }
+function enterStd(this: ref Lowering, callee: Callee, span: Span): Integer
+    let l := this.l
+    if not l.isStd(callee.sym.file) or l.isStd(l.at.file) then return -1
+    let place := this.f.row(Op.Global, Ty.Address, n: this.f.text("caller"))
+    let before := this.put(Op.Load, Ty.Address, x: place, n: memoryAt(Memory.Global))
+    let here := this.data(l.cText(l.where(span)))
+    _ := this.put(Op.Store, Ty.Nothing, x: place, z: here, n: memoryAt(Memory.Global))
+    return before
+
+procedure leaveStd(this: ref Lowering, before: Integer)
+    if before >= 0 then
+        let place := this.f.row(Op.Global, Ty.Address, n: this.f.text("caller"))
+        _ := this.put(Op.Store, Ty.Nothing, x: place, z: before, n: memoryAt(Memory.Global))
+
+{ The routine `callee`, which `m` calls, if it is so small that its statements are written where
+  it is called, with variables of this routine as its `var` parameters. }
+function placedHere(this: ref Lowering, callee: Callee, m: Match): Option[Routine]
+    let l := this.l
+    let most := if this.placing.length() > 1 then InPlaceMax else PlacedMax
+    if this.placing.length() >= 8 or callee.sym.id in this.placing then return None
+    if callee.sym.node is Routine(r) and l.small(callee.sym, r, most) then
+        for i, p in m.params.indexed() do
+            if p.isVar then
+                if m.slots[i] is None or not this.isVariable(m.slots[i].slotExpr()) then return None
+        let inst := Inst(
+            sym: callee.sym,
+            targs: callee.targs,
+            sites: callee.sites,
+            depth: l.at.depth,
+            giving: Giving.Item,
+        )
+        return if l.covered(inst, r) then r
+    return None
+
+function isVariable(this: ref Lowering, e: Expr): Boolean
+    if e.unparen() is Name(n) and this.l.refSym(n.span) is Some(sym) then return sym.id in this.vars
+    return false
+
+{ Writes the body of `callee` here, its routine `node`, called as `m` with the `args`, which have
+  been held since there were `count` held values; its `Option` goes to `d`. }
+procedure optionHere(
+    this: ref Lowering,
+    c: Call,
+    callee: Callee,
+    node: Routine,
+    m: Match,
+    args: List[Reading],
+    types: List[Type],
+    d: Sink,
+    count: Integer,
+)
+    let before := this.enterStd(callee, c.span)
+    if before < 0 and this.held.length() = count then
+        this.bodyHere(callee, node, m, args, types, d)
+        return
+    let held := this.held
+    let here := this.newSink(d.result)
+    this.bodyHere(callee, node, m, args, types, here)
+    for way in if here.other.block = here.none.block then [here.some, here.none] else [here.some, here.none, here.other] do
+        this.land(way)
+        this.held := held
+        if this.at < 0 then continue
+        this.leaveStd(before)
+        this.release(count)
+        if way.block = here.none.block then
+            this.give(d, d.none)
+        else
+            let place := if way.block = here.some.block then here.place else here.place + 1
+            let v := Integer(this.now[place])
+            this.now[place] := None32
+            this.give(d, if way.block = here.some.block then d.some else d.other, v)
+    this.held := held
+    this.forgetHeld(count)
+
+{ The statements of `callee` (`optionHere`), whose `return`s go to `d`. }
+procedure bodyHere(
+    this: ref Lowering,
+    callee: Callee,
+    node: Routine,
+    m: Match,
+    args: List[Reading],
+    types: List[Type],
+    d: Sink,
+)
+    let l := this.l
+    let outer := l.at
+    let exit := this.exit
+    let tried := this.tried
+    let count := this.now.length()
+    let held := this.held
+    { What each parameter is, before the names mean those of `callee`. }
+    let roots := for i, p in m.params.indexed() do if p.isVar then this.variableOf(m.slots[i].slotExpr()) else -1
+    var inside := l.inside(callee)
+    inside.depth := if callee.targs.length() > 0 then outer.depth + 1 else outer.depth
+    for i, p in l.env.sig(callee.sym).params.indexed() do
+        let id := p.sym.value().id
+        let t := types[i]
+        if roots[i] >= 0 then
+            this.vars[id] := roots[i]
+        else if l.managed(t) and (id in l.env.changedParams or this.f.isOutside(args[i].v)) then
+            { What is in a box has to stay while the routine runs. }
+            this.declare(id, this.copied(args[i].v, l.dropFlags(t) and MayBeNull), Ty.Owned, flags: l.dropFlags(t))
+        else
+            this.declare(id, args[i].v, l.borrowedTy(t))
+    l.at := inside
+    this.exit := Exit(result: d.result, count: d.count, held: d.held, sink: Some(d))
+    this.tried := []
+    this.placing.add(callee.sym.id)
+    this.stmts(node.body.stmts)
+    this.placing.removeLast()
+    this.exit := exit
+    this.tried := tried
+    this.held := held
+    this.at := -1  { where it would end without giving anything }
+    l.at := outer
+    this.cutTo(count)
 
 { The value of type `t` in the slot at `address`, which has it no longer. }
 function outOf(this: ref Lowering, address: Integer, t: Type): Integer
@@ -1917,7 +3035,7 @@ function argument(this: ref Lowering, i: Integer, m: Match, types: List[Type], f
     let t := types[i]
     if m.slots[i] is Some(sl) then
         let e := sl.expr.unparen()
-        if l.managed(t) and l.typeOfExpr(e) = t and (e is StringLit(_) or this.staysPut(i, m, types)) then
+        if l.managed(t) and l.typeOfExpr(e) = t and (e is StringLit(_) or this.staysPut(i, m, types, file)) then
             return this.read(e)
         return Reading(v: this.coerce(sl.expr, t), own: l.managed(t))
     let outer := l.at
@@ -1926,7 +3044,8 @@ function argument(this: ref Lowering, i: Integer, m: Match, types: List[Type], f
     l.at := outer
     return Reading(v: v, own: l.managed(t))
 
-function staysPut(this: ref Lowering, i: Integer, m: Match, types: List[Type]): Boolean
+{ Whether argument `i` of the call `m` can be borrowed from its place (`argument`). }
+function staysPut(this: ref Lowering, i: Integer, m: Match, types: List[Type], file: String): Boolean
     let l := this.l
     let e := m.slots[i].slotExpr()
     if not this.isPlace(e) then return false
@@ -1936,6 +3055,12 @@ function staysPut(this: ref Lowering, i: Integer, m: Match, types: List[Type]): 
         if m.slots[j] is Some(sl) and j <> i then
             if (j > i or p.isVar) and not this.isCalm(sl.expr) then return false
             if p.isVar and (boxes.length() > 0 or l.rootOf(sl.expr) = root) then return false
+        else if j > i and p.default is Some(e2) then  { which is computed after it }
+            let outer := l.at
+            l.at := l.defaultsOf(m, file)
+            let calm := this.isCalm(e2)
+            l.at := outer
+            if not calm then return false
     return boxes.length() = 0 or not l.reached(types, boxes) or l.staysApart(m)
 
 { The id of the variable that the place `e` is in or is reached from; -1 if it has none. }
@@ -2007,6 +3132,7 @@ function calledHere(this: ref Lowering, callee: Callee): Option[Expr]
 { Whether computing `this` may leave the routine or a loop. }
 function mayLeave(this: Expr): Boolean
     if this is Leave(_) then return true
+    if this is Unary(x) and x.op = "try" then return true
     for k in this.exprKids() do
         if k.mayLeave() then return true
     return false
@@ -2039,7 +3165,10 @@ function valueIn(this: ref Lowering, callee: Callee, e: Expr, args: List[Reading
             this.hold(own, types[i])
             this.now[count + i] := Int32(own.v)
     this.placing.add(callee.sym.id)
+    let tried := this.tried
+    this.tried := []
     let v := this.coerce(e, l.subT(sg.result))
+    this.tried := tried
     this.placing.removeLast()
     l.at := outer
     while this.now.length() > count do
@@ -2097,6 +3226,60 @@ function listOf(this: ref Lowering, x: ListLit, t: Type): Integer
         _ := this.put(Op.Store, Ty.Nothing, x: block, z: v, n: at)
     return block
 
+{ `["a": 1]` of type `t`. }
+function mapOf(this: ref Lowering, x: MapLit, t: Type): Integer
+    let targs := t.argsOf()
+    let made := this.callSystem("emptyMap", targs, [], types: [], result: t, span: x.span)
+    if x.entries.length() = 0 then return made
+    let i := this.variable(made, Ty.Owned, flags: this.l.dropFlags(t))
+    for en in x.entries do
+        this.filled(i, t, "put", [en.key, en.value], types: targs, span: x.span)
+    return this.lastVariable(Ty.Owned)
+
+{ `[a, low..high]` as a set of type `t`. }
+function setOf(this: ref Lowering, x: ListLit, t: Type): Integer
+    let bits := this.l.env.isBitSet(t)
+    let item := t.arg0()
+    let made := this.callSystem(
+        if bits then "emptyBitSet" else "emptySet",
+        [item],
+        [],
+        types: [],
+        result: t,
+        span: x.span,
+    )
+    if x.items.length() = 0 then return made
+    let i := this.variable(made, Ty.Owned, flags: this.l.dropFlags(t))
+    for it in x.items do
+        if it is Binary(r) and r.op = ".." then
+            this.filled(i, t, "includeBitRange", [r.left, r.right], types: [item, item], span: x.span)
+        else
+            this.filled(i, t, if bits then "includeBit" else "include", [it], types: [item], span: x.span)
+    return this.lastVariable(Ty.Owned)
+
+{ Calls System's `name`, which changes the map or set in variable `i`, of type `t`, with `es`,
+  which have the `types`. }
+procedure filled(this: ref Lowering, i: Integer, t: Type, name: String, es: List[Expr], types: List[Type], span: Span)
+    let count := this.held.length()
+    var args: List[Reading] := []
+    for k, e in es.indexed() do
+        let r := Reading(v: this.coerce(e, types[k]), own: this.l.managed(types[k]))
+        args.add(r)
+        this.hold(r, types[k])
+    this.forgetHeld(count)
+    if this.at < 0 then return
+    let place := this.slot()
+    _ := this.put(Op.Store, Ty.Nothing, x: place, z: Integer(this.now[i]), n: memoryAt(Memory.Slot))
+    _ := this.callSystem(
+        name,
+        t.argsOf(),
+        concat([Reading(v: place)], args),
+        types: concat([t], types),
+        result: voidT(),
+        span: span,
+    )
+    this.now[i] := Int32(this.outOf(place, t))
+
 function callRuntime(this: ref Lowering, name: String, args: List[Integer], ty: Ty): Integer
     let from := this.f.args.length()
     for v in args do
@@ -2119,7 +3302,13 @@ function callSystem(
     let from := this.f.args.length()
     for a in args do
         this.f.args.add(Int32(a.v))
-    let v := this.put(Op.Call, l.ownedTy(result), x: from, y: args.length(), n: this.f.text(target))
+    let v := this.put(
+        Op.Call,
+        if result = voidT() then Ty.Nothing else l.ownedTy(result),
+        x: from,
+        y: args.length(),
+        n: this.f.text(target),
+    )
     for i, a in args.indexed() do
         this.letGo(a, types[i])
     return v
@@ -2128,9 +3317,58 @@ function callSystem(
 function builtinCall(this: ref Lowering, c: Call, m: Match, name: String): Integer
     let l := this.l
     let f := this.f
+    if name.startsWith(prefix: "write") then
+        var parts: List[InterpPart] := []
+        if m.slots.length() > 0 and m.slots[0] is Some(_) then
+            parts := m.slots[0].slotExpr().writeParts()
+        if name.startsWith(prefix: "writeln") then
+            parts.add(TextPart(text: "\n"))
+        let text := this.joined(parts)
+        let goal := if name.endsWith(suffix: "Error") then 2 else 1
+        return this.callRuntime("rt_write_str", [text, f.constant(goal)], Ty.Nothing)
     let t := l.subT(m.params[0].ty.subst(m.s))
     let x := m.slots[0].slotExpr()
     case name of
+        "toString":
+            return this.owned(this.textOf(x), stringT())
+        "fail":
+            this.panicWith("panic ", x, c.span)
+            return f.constant(0)
+        "hash":
+            var v := 0
+            if l.managed(t) then
+                let r := this.steady(
+                    if l.typeOfExpr(x) = t then this.read(x) else Reading(v: this.coerce(x, t), own: true),
+                    t,
+                )
+                v := this.callRuntime("rt_hash", [r.v], Ty.Int)
+                this.letGo(r, t)
+            else
+                v := this.value(x)
+                if t.isRealT() then
+                    v := this.put(Op.Bits, Ty.Int, x: v)
+            return this.mixed(v)
+        "slice":
+            return this.sliceOf(c, m)
+        "decodeUtf8At":
+            let count := this.held.length()
+            let other := m.slots[1].slotExpr()
+            let a := this.readBefore(x, t, next: other)
+            this.hold(a, t)
+            let i := this.value(other)
+            this.forgetHeld(count)
+            let v := this.callRuntime("rt_decode_utf8", [a.v, i], Ty.Int)
+            this.letGo(a, t)
+            return v
+        "utf8Width":
+            let v := this.value(x)
+            var n := f.constant(1)
+            for top in [$80, $800, $10000] do
+                n := this.arith(Op.Add, n, this.compared(IfAboveEqual, v, f.constant(top)))
+            return n
+        "bitOf", "ofBit":
+            let low := l.env.ordinalRange(l.targ0(m)).value().lo
+            return this.arith(if name = "bitOf" then Op.Sub else Op.Add, this.value(x), f.constant(low))
         "inc", "dec":
             return this.stepped(c, m, name)
         "length", "byteLength", "charCount":
@@ -2207,6 +3445,45 @@ function builtinCall(this: ref Lowering, c: Call, m: Match, name: String): Integ
         else:
             let args := for sl in m.slots do this.value(sl.slotExpr())
             return this.builtin(name, args, l.typeOfExpr(c))
+
+{ The bits of the hash `v` spread over all of it (`Emit::mix`). }
+function mixed(this: ref Lowering, v: Integer): Integer
+    let f := this.f
+    var h := this.arith(Op.Xor, v, this.shifted(Op.Shr, v, 32))
+    h := this.arith(Op.Mul, h, f.constant(GoldenRatio))
+    h := this.arith(Op.Xor, h, this.shifted(Op.Shr, h, 32))
+    return this.shifted(Op.Shr, h, 1)
+
+{ `s.slice(start, stop)`. }
+function sliceOf(this: ref Lowering, c: Call, m: Match): Integer
+    let f := this.f
+    let count := this.held.length()
+    let s := m.slots[0].slotExpr()
+    let calm := this.isCalm(m.slots[1].slotExpr()) and this.isCalm(m.slots[2].slotExpr())
+    let a := if calm then this.read(s) else Reading(v: this.value(s), own: true)
+    this.hold(a, stringT())
+    let start := this.value(m.slots[1].slotExpr())
+    let stop := this.value(m.slots[2].slotExpr())
+    this.forgetHeld(count)
+    let length := this.put(Op.Load, Ty.Int, x: a.v, n: memoryAt(Memory.Block, disp: Len))
+    let outside := "slice offsets out of bounds"
+    { Unsigned: a negative start is out of range too. }
+    this.check(this.compared(IfBelowEqual, start, stop), "P0001", outside, c.span)
+    this.check(this.compared(IfBelowEqual, stop, length), "P0001", outside, c.span)
+    for i in [start, stop] do
+        { No character starts with a byte $80 to $BF; the one after the end is 0. }
+        let byte := this.put(Op.Load, Ty.Int, x: a.v, y: i, n: memoryAt(Memory.Block, disp: BytesAt, size: 0))
+        let first := this.put(
+            Op.Compare,
+            Ty.Int,
+            x: this.arith(Op.And, byte, f.constant($C0)),
+            y: f.constant($80),
+            n: IfNotEqual,
+        )
+        this.check(first, "P0006", "slice offset is not on a character boundary", c.span)
+    let v := this.callRuntime("rt_slice", [a.v, start, stop], Ty.Owned)
+    this.letGo(a, stringT())
+    return v
 
 { `v` is given away, so it isn't held any more. }
 procedure handOver(this: ref Lowering, v: Integer)

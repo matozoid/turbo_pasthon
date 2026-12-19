@@ -193,6 +193,14 @@ routine that a call reaches, the layout of a record: about 1,500 lines of `Emit`
 Calls in place stay in lowering because the tree still says what is a lambda, an `Option` or an
 iterator. An inliner on the IR would have to take records and unions apart again, so none is planned.
 
+**A union taken apart.** A routine that gives an `Option` or a `Result` and is taken apart by its
+caller has three ends in lowering: one each for `Some`, `None` and `Err`, the first and last with a
+value. Each `return` in it goes to one of them, so there is no `Option`. It is written in place up to
+20 expressions, and up to 80 within another one that is; a larger one is an instance of its own,
+which puts the item in a slot of the caller. `case` and `is` on a variable, field or element that
+the arms can't change borrow it and what they name; on any other they own it, and what is named is
+taken out of it. The last arm of a `case` has no test, as one of them must match.
+
 **What is borrowed.** A field, an element or a length is read through borrowed values, without a
 `copy`. An argument is borrowed from its place, if what comes after it in the call changes nothing,
 no `var` argument is in the same variable, and the routine can't reach a box on the way to it. In

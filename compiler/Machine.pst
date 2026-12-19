@@ -366,6 +366,10 @@ function comparison(this: ref Writer, v: Integer): Integer
         else
             this.withNumber(OpCmp, l, m)
         return n
+    if isFixed(f.op[y]) and not f.isConst(y) and not this.inRegister(x) then
+        { An address, which is only compared for being the same. }
+        this.withOperand(OpCmp, this.inAny(y, Spare), x)
+        return n
     this.withOperand(OpCmp, this.inAny(x, Spare), y)
     return n
 
@@ -567,7 +571,8 @@ procedure instruction(this: ref Writer, v: Integer)
             a.leave()
             a.ret()
         Panic:
-            a.jmp(this.panicLabel(n))
+            if n >= 0 then
+                a.jmp(this.panicLabel(n))
         else:
             assert false, "no code for {f.line(v)}"
 
@@ -1034,10 +1039,14 @@ procedure slowPath(this: ref Writer, s: Slow)
 procedure call(this: ref Writer, v: Integer)
     let f := this.f
     var moves: List[Move] := []
+    let name := f.texts[f.n[v]]
     for k := 0 to f.yOf(v) - 1 do
-        let goal := if k < ArgumentCount then argumentAt(k) else 8 * (k - ArgumentCount) - this.p.frame
+        var goal := if k < ArgumentCount then argumentAt(k) else 8 * (k - ArgumentCount) - this.p.frame
+        if k = 0 and f.op[v] = Op.CallRuntime and (name.endsWith(suffix: "_to_str") or name = "rt_enum_name") then
+            goal := Rax  { the value that is made text }
         moves.add(Move(goal: goal, value: Integer(f.args[f.xOf(v) + k])))
     this.moveAll(moves)
-    let name := f.texts[f.n[v]]
+    if f.z[v] >= Int32(0) then
+        this.load(R10, f.zOf(v))
     this.a.call(if f.op[v] = Op.CallRuntime then this.l.runtime(name) else name)
     this.result(v, Rax)

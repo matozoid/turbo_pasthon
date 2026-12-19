@@ -105,8 +105,6 @@ const
     { $CBF29CE484222325 and $100000001B3, as 64-bit words. }
     FnvOffset = -3750763034362895579
     FnvPrime = $100000001B3
-    { $9E3779B97F4A7C15, 2^64 divided by the golden ratio, as a 64-bit word. }
-    GoldenRatio = -7046029254386353131
 
 type
     { A call into the runtime, returning at code offset `at`, made while compiling the
@@ -6126,40 +6124,19 @@ procedure toString(this: ref Em, e: Expr)
     else if t = charT() then
         this.callRuntime("rt_char_to_str")
     else if isEnum then
-        var names: List[Byte] := []
-        for m in this.env.decl(t.namedSym().value()).members do
-            for b in m.toBytes() do
-                names.add(b)
-            names.add(Byte(0))
-        a.leaData(Rsi, label: a.data(names))
+        a.leaData(Rsi, label: this.l.memberNames(t))
         this.callRuntime("rt_enum_name")
 
 { Computes `e`, of type `t`, and calls the `toString` that makes `t` Printable, found
   where `t` became concrete, as bound members are. }
 procedure declaredToString(this: ref Em, e: Expr, t: Type)
     let a := this.a
-    let site := this.l.siteOf(this.l.rawType(e.exprId()))
-    let tr := this.env.decl(this.env.sys("Printable").value())
-    var sub: Subst := [:]
-    sub[ThisId] := t
-    var s2: Subst := [:]
-    let found := this.env.checkers[site].provider(
-        t,
-        m: tr.routines[0],
-        sub: sub,
-        s: var s2,
-        vars: [],
-    )
-    if found is None or not found.value().f.isRoutineNode() then
+    let found := this.l.printer(e, t)
+    if found is None then
         this.l.unsupported(e.exprSpan(), "converting {t.show()} to a string")
         return
-    let fd := found.value()
-    var targs: List[Type] := []
-    var sites: Map[Integer, String] := [:]
-    for tp in this.env.sig(fd.f).tparams do
-        targs.add(fd.sf.getOr(tp.id, default: noneT()))
-        sites[tp.id] := site
-    let target := this.l.labelOf(e.exprSpan(), fd.f, targs, sites: sites)
+    let callee := found.value()
+    let target := this.l.labelOf(e.exprSpan(), callee.sym, callee.targs, sites: callee.sites)
     if this.l.bad then return
     this.expr(e)
     if this.l.bad then return

@@ -15,6 +15,8 @@ uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Path
 const
     { The most statements and expressions in a routine compiled in place (`small`). }
     export InPlaceMax = 80
+    { $9E3779B97F4A7C15, 2^64 divided by the golden ratio, as a 64-bit word. }
+    export GoldenRatio = -7046029254386353131
     { Nesting of generic instances (SPEC §8, E0720). }
     export MaxDepth = 64
     { Heap block layout: the header, then a string's parts or a record's fields. }
@@ -851,6 +853,39 @@ export function calleeOf(this: ref Lay, c: Call): Option[Callee]
         Signature(_): this.boundMember(c, m)
         else: return None
     return if not this.bad and callee.sym.isRoutineNode() then callee
+
+{ The `toString` that makes the type `t` of `e` Printable, found where `t` became concrete, as
+  bound members are. }
+export function printer(this: ref Lay, e: Expr, t: Type): Option[Callee]
+    let site := this.siteOf(this.rawType(e.exprId()))
+    let tr := this.env.decl(this.env.sys("Printable").value())
+    var sub: Subst := [:]
+    sub[ThisId] := t
+    var s2: Subst := [:]
+    let found := this.env.checkers[site].provider(
+        t,
+        m: tr.routines[0],
+        sub: sub,
+        s: var s2,
+        vars: [],
+    )
+    if found is None or not found.value().f.isRoutineNode() then return None
+    let fd := found.value()
+    var targs: List[Type] := []
+    var sites: Map[Integer, String] := [:]
+    for tp in this.env.sig(fd.f).tparams do
+        targs.add(fd.sf.getOr(tp.id, default: noneT()))
+        sites[tp.id] := site
+    return Some(Callee(sym: fd.f, targs: targs, sites: sites))
+
+{ The names of the members of the enum `t` in the data, for `rt_enum_name`. }
+export function memberNames(this: ref Lay, t: Type): String
+    var names: List[Byte] := []
+    for m in this.env.decl(t.namedSym().value()).members do
+        for b in m.toBytes() do
+            names.add(b)
+        names.add(Byte(0))
+    return this.a.data(names)
 
 { What `e` is without parentheses, and without the `iter` of an iterator, which gives the
   iterator itself: `it` for `it.iter()`. In a routine that takes an `Iterable` that is known

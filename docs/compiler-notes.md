@@ -216,8 +216,8 @@ in it that they don't know; `Emit` writes all others.
   cases that make a release build; the ones that leak on purpose then differ.
 - **Programs made at random**: `tests/RandomPrograms.pst` writes programs, builds each
   with the IR and without it, and compares their output, panics and exit status. An odd seed
-  also gives strings, lists, records, `ref`s, `var` parameters and destroy hooks that print and
-  change a box, and those programs are compared with `counts` too. The case
+  also gives strings, lists, records, `ref`s, `var` parameters, destroy hooks that print and
+  change a box, unions with `case`, `is` and `try`, loops over lists and text, and placeholders, and those programs are compared with `counts` too. The case
   `build.random` does 12. After a change, do a few thousand by hand, with some passes left out too:
   `build/pst release tests/RandomPrograms.pst -o random`, then `mkdir r; ./random build/pst 1 3000 r`,
   and with `--windows` for Wine. The compiler must also write the same bytes as one that
@@ -254,6 +254,42 @@ in it that they don't know; `Emit` writes all others.
   million to 10514). Sending the routines through the IR costs 9.9% more, so the build as a whole
   takes 10610 million, 0.9% more. An executable gets smaller: the compiler from 3.243 to
   3.228 MB, `TimeTour` by 2.3%, `ReflectTour` by 0.8%.
+- **Step 3, unions, `case`, `is`, `try`, loops over lists and text, placeholders** (2026-12-19,
+  i5-6500, best of three, ms), the compiler before step 1, after step 2, and now, and C at
+  `gcc -O1`. The first is a program of `Option`s, `case` and `is`: a search that may find nothing, one
+  `try` in another, a list of linked nodes, and a stack machine whose instructions are a union.
+  The others are rows of the tables above, 10 million times:
+
+  | program | before | step 2 | IR | C |
+  |---|---|---|---|---|
+  | `Option`, `case`, `is` | 590 | 585 | 205 | 91 |
+  | `for e in states[i and 1023].edges`, one element | 63 | 68 | 23 | |
+  | `for e in eight`, 8 elements | 201 | 203 | 58 | |
+  | `s.memory[i].area is Some(_)` | 24 | 21 | 10 | |
+  | `... is Some(a) and a.address = i` | 59 | 54 | 17 | |
+  | `peek(s, i) is Some(_)` | 38 | 37 | 15 | |
+  | a loop over a list of strings | 27 | 27 | 8 | |
+  | `m.getOr(k, default: 0)`, 64 entries | 96 | 81 | 70 | |
+  | `m[k] := i` | 160 | 141 | 115 | |
+  | filling a new map with 64 | 425 | 420 | 315 | |
+
+  `any` with a lambda and a loop over an iterator are as they were, and the six programs of steps 1
+  and 2 take the same cycles as after step 2.
+  2,701 of the 3,108 routines of the compiler go through the IR (87%). Its own build without the IR
+  takes it 22% fewer instructions than a compiler that `PST_IR=off` built (8454 million to 10857).
+  Sending the routines through the IR costs 32% more on top, so the build as a whole takes 11124
+  million; the compiler from before step 1 takes 11153 for the same source, and as long (2.7 s).
+  `ReflectTour` is 2.5% smaller with the IR, `TimeTour` 1.6%, `Inventory` 1.3% larger, and the compiler
+  as large as without (3.33 MB).
+- **What is left in the program of `Option`s** is mostly the list of nodes: `while at is Some(node)` with
+  `at := node.next` counts each node twice, once for `at` and once for `node`, as the body changes
+  `at`.
+- **What the random programs found in step 3**: a routine written in place let go of the arguments of
+  the call around it after each assignment of its own (`release(0)`). 3,000 programs without a routine
+  that changes the box its argument is from didn't show it; so a new way to borrow something needs a
+  routine in the programs that takes it away.
+  The tests of `lib` showed another, from step 2: an argument was borrowed from a box while a default
+  value after it was still to be computed by a call. The programs now have that as well.
 - **What is left in SHA-256** is in its 64 rounds: each rotation is two shifts, an `or` and a
   `narrow`, where C has one `rol`, and the nine values that go round the loop are moved at its end.
 - **Very large routines** take no more than from the tree: one of 19,000 lines, 73,000 instructions in

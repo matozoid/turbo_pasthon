@@ -32,7 +32,7 @@ type
         Global,
         { The address of slot `n` of the frame, whose size is `slots[n]`. }
         Slot,
-        { The routine's argument `n`: only at the start of the first block. }
+        { The routine's argument `n`, or `OutArgument`: only at the start of the first block. }
         Arg,
         { A parameter of the block. }
         Param,
@@ -103,7 +103,8 @@ type
         Check,
         { Calls the routine at label `texts[n]`, the function value that is the first
           argument, the runtime's `texts[n]` or the C function `texts[n]`, with the `y`
-          arguments from `args[x]` on, which it borrows. }
+          arguments from `args[x]` on, which it borrows, and the first also with its
+          `OutArgument`, the address of slot `z`, if that isn't -1. }
         Call,
         CallValue,
         CallRuntime,
@@ -112,6 +113,7 @@ type
         Jump,
         If,
         Return,
+        { With `texts[n]`; with -1 a call before it has done that, which doesn't return. }
         Panic,
     )
 
@@ -186,6 +188,9 @@ type
 
 const
     export None32 = Int32(-1)
+    { The number of the argument that is the address where a routine puts the item of the
+      `Option` that it gives (`Giving.Item`). }
+    export OutArgument = -1
     { Of a `Copy` or `Drop`: its value can be 0, which has no count. Of a `Drop`: it may be the
       last one of something with a destroy hook, which can change any `ref` box. }
     export MayBeNull = 1
@@ -344,7 +349,7 @@ export function isOutside(this: ref Fun, v: Integer): Boolean
 export function changesBoxes(this: ref Fun, v: Integer): Boolean
     case this.op[v] of
         Call, CallValue, CallC: return true
-        CallRuntime: return this.texts[this.n[v]] in ["rt_eq", "rt_list_append", "rt_list_resize"]
+        CallRuntime: return this.texts[this.n[v]] in ["rt_eq", "rt_hash", "rt_list_append", "rt_list_resize"]
         Drop: return (this.n[v] and MayRunHook) <> 0
         Store, Renew: return isOpen(memoryOf(this.n[v])) or this.isOutside(this.xOf(v))
         else: return false
@@ -356,7 +361,10 @@ export function consumed(this: ref Fun, v: Integer): Integer
         Drop, Unique, Append, Return: return this.xOf(v)
         Store: return this.zOf(v)
         CallRuntime:
-            return if this.texts[this.n[v]] = "rt_list_append" then Integer(this.args[this.xOf(v) + 1]) else -1
+            case this.texts[this.n[v]] of
+                "rt_list_append": return Integer(this.args[this.xOf(v) + 1])
+                "rt_write_str": return Integer(this.args[this.xOf(v)])
+                else: return -1
         else: return -1
 
 export function isReal(this: Ty): Boolean
@@ -521,12 +529,15 @@ export function line(this: ref Fun, v: Integer): String
             if op = Op.Store then
                 t := "{t}, {this.shown(this.zOf(v))}"
         Check: t := "check {this.shown(x)}, \"{this.texts[n].split(separator: "\n")[0]}\""
-        Call, CallRuntime, CallC: t := "{name} {this.texts[n]}({this.shownAll(x, y)})"
+        Call, CallRuntime, CallC:
+            t := "{name} {this.texts[n]}({this.shownAll(x, y)})"
+            if this.z[v] >= Int32(0) then
+                t := "{t} to {this.shown(this.zOf(v))}"
         CallValue: t := "{name} ({this.shownAll(x, y)})"
         Jump: t := "jump {this.shownEdge(y)}"
         If: t := "if {this.shown(x)} then {this.shownEdge(y)} else {this.shownEdge(this.zOf(v))}"
         Return: t := if x < 0 then "return" else "return {this.shown(x)}"
-        Panic: t := "panic \"{this.texts[n].split(separator: "\n")[0]}\""
+        Panic: t := if n < 0 then "panic" else "panic \"{this.texts[n].split(separator: "\n")[0]}\""
         else:
             t := name
             var vs: List[Integer] := []
