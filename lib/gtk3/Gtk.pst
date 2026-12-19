@@ -24,9 +24,13 @@ unit Gtk
 
   The unit holds no C memory of its own: what C fills in during a call is a C record
   in a variable, and what GTK gives back to a callback is a `ref` record that the
-  unit keeps. }
+  unit keeps.
 
-uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files, Paths, Time
+  Threads: only the main thread. `ui` and `setRightToLeft` in a job or a worker panic, and a `Ui`
+  can't go to one. The exception is `decodePixels`, which a job can do. `ui` sets the locale for
+  all threads, so call it before the first job or worker starts. }
+
+uses C, Strings, Encoding, Cairo, Glib, GObject, GdkPixbuf, Gdk, Sources, IO, Files, Paths, Time, MainThread
 
 external "libcairo.so.2"
     type
@@ -1237,6 +1241,7 @@ procedure destroy(var this: Widgets)
   bridge (`NO_AT_BRIDGE`), whose timers and retries would wake `source` with no one
   to see it. }
 export unsafe function ui(offscreen: Boolean): Result[Ui, String]
+    assert isMainThread(), "`ui` in a job or a worker: GTK works only in the main thread"
     if offscreen then
         _ := gSetenv("NO_AT_BRIDGE".toCString(), value: "1".toCString(), overwrite: 1)
     if gtkInitCheck(nil(), nil()) = 0 then
@@ -2333,6 +2338,7 @@ export function expanded(this: Ui, widget: Integer): Boolean
 { Lays the widgets made from now on out right to left (for a right-to-left language), or
   left to right. }
 export procedure setRightToLeft(on: Boolean)
+    assert isMainThread(), "`setRightToLeft` in a job or a worker: GTK works only in the main thread"
     let dir: CInt := if on then 2 else 1
     gtkWidgetSetDefaultDirection(dir)
 
@@ -3660,6 +3666,24 @@ unsafe function fromPixbuf(pixbuf: Pointer): ref Image
     image.fillFrom((cr) => gdkCairoSetSourcePixbuf(cr, cast[Ptr[Byte]](pixbuf), 0.0, 0.0))
     return image
 
+{ The pixels of `pixbuf`, for which GDK isn't needed: that is for the main thread only. }
+unsafe function pixelsOf(pixbuf: Pointer): Pixels
+    let width := Integer(gdkPixbufGetWidth(pixbuf))
+    let height := Integer(gdkPixbufGetHeight(pixbuf))
+    let first := gdkPixbufGetPixels(pixbuf)
+    let stride := Integer(gdkPixbufGetRowstride(pixbuf))
+    let channels := Integer(gdkPixbufGetNChannels(pixbuf))
+    let hasAlpha := gdkPixbufGetHasAlpha(pixbuf) <> 0
+    var bytes: List[Byte] := []
+    for y := 0 to height - 1 do
+        for x := 0 to width - 1 do
+            let p := first + y * stride + x * channels
+            let alpha := if hasAlpha then Integer(deref(p + 3)) else 255
+            for c := 2 downto 0 do
+                bytes.add(Byte((Integer(deref(p + c)) * alpha + 127) div 255))
+            bytes.add(Byte(alpha))
+    return Pixels(width: width, height: height, bytes: bytes)
+
 { Gives `data` to a picture loader, a `Block` at a time; false if it fails. }
 unsafe function feed(loader: Pointer, data: List[Byte]): Boolean
     var block := emptyBlock()
@@ -3675,19 +3699,33 @@ unsafe function feed(loader: Pointer, data: List[Byte]): Boolean
         start := start + count
     return true
 
-{ The picture in `data`: a PNG, JPEG or other common format. `None` if it isn't one. }
-export function decodeImage(data: List[Byte]): Option[ref Image]
+{ What `make` makes of the pixbuf in `data`; `None` if there is none. }
+function decoded[T](data: List[Byte], make: function(Pointer): T): Option[T]
     if data.length() = 0 then
         return None
     let loader := gdkPixbufLoaderNew()
     let written := feed(loader, data)
     let closed := gdkPixbufLoaderClose(loader, 0)
     let pixbuf := gdkPixbufLoaderGetPixbuf(loader)
-    var image: Option[ref Image] := None
+    var made: Option[T] := None
     if written and closed <> 0 and not isNull(pixbuf) then
-        image := Some(fromPixbuf(pixbuf))
+        made := Some(make(pixbuf))
     gObjectUnref(loader)
-    return image
+    return made
+
+{ The picture in `data`: a PNG, JPEG or other common format. `None` if it isn't one. }
+export function decodeImage(data: List[Byte]): Option[ref Image]
+    return decoded(data, make: p => fromPixbuf(p))
+
+{ The same picture as `decodeImage` gives, as a value. So a job can decode it, while the window
+  goes on, and `image(pixels)` of `Cairo` makes the `Image` in the main thread:
+
+  ```pascal
+  let pictures := jobs[Option[Pixels]]()
+  pictures.add(() => decodePixels(data))
+  ``` }
+export function decodePixels(data: List[Byte]): Option[Pixels]
+    return decoded(data, make: p => pixelsOf(p))
 
 { The picture in a file. }
 export function loadImage(path: Path): Result[ref Image, String]

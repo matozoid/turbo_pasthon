@@ -1,7 +1,10 @@
 unit Cairo
 
 { Drawing with cairo into an image in memory. `Gtk` shows such an image in a
-  window. Colors are `$RRGGBB` integers. On Linux only. }
+  window. Colors are `$RRGGBB` integers. On Linux only.
+
+  Threads: any job can draw, as each `Surface`, `Image` and `Drawing` stays in the thread that
+  made it. What a job gives is `Pixels`, or a file. }
 
 uses C, Math, Files, Paths, Glib, GObject, Rsvg
 
@@ -141,6 +144,14 @@ type
         export width: Integer
         export height: Integer
 
+    { The pixels of a picture, a plain value, so a job can give them (SPEC §11.2): `image(pixels)`
+      makes an `Image` of them. `bytes` has the rows from the top, without a gap, and four bytes a
+      pixel: blue, green, red and alpha, the colours premultiplied (cairo's ARGB32). }
+    export Pixels = record
+        export width: Integer
+        export height: Integer
+        export bytes: List[Byte]
+
 { A new image surface in cairo's `format` (0 with alpha, 1 without). Panics if cairo
   can't make it: larger than 32767 pixels across, or out of memory. }
 function created(format: CInt, width, height: Integer): Pointer
@@ -190,6 +201,23 @@ export function image(width, height: Integer): ref Image
     let w := max(width, 1)
     let h := max(height, 1)
     return new(Image(handle: created(0, w, h), width: w, height: h))
+
+{ An image of `pixels`, whose `bytes` must be as many as its size asks for. }
+export unsafe function image(pixels: Pixels): ref Image
+    let w := pixels.width
+    let h := pixels.height
+    assert w > 0 and h > 0 and pixels.bytes.length() = w * h * 4, "{pixels.bytes.length()} bytes aren't {w} by {h} pixels"
+    let made := image(w, height: h)
+    cairoSurfaceFlush(made.handle)
+    let data := cairoImageSurfaceGetData(made.handle)
+    let stride := Integer(cairoImageSurfaceGetStride(made.handle))
+    for y := 0 to h - 1 do
+        let row := data + y * stride
+        let start := y * w * 4
+        for i := 0 to w * 4 - 1 do
+            deref(row + i) := pixels.bytes[start + i]
+    cairoSurfaceMarkDirty(made.handle)
+    return made
 
 { Frees the image, when the last reference to it goes. }
 procedure destroy(var this: Image)
@@ -773,6 +801,14 @@ test "a new image is see-through"
     s.paint($FFFFFF)
     s.drawImage(image(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
     assert s.pixel(0, y: 0) = $FFFFFF
+
+test "an image has the pixels it was made of"
+    let s := surface(2, 2, scale: 1)
+    s.paint($FFFFFF)
+    let bytes: List[Byte] := [0, 0, 255, 255, 0, 0, 0, 0, 128, 0, 0, 128, 3, 2, 1, 255]
+    s.drawImage(image(Pixels(width: 2, height: 2, bytes: bytes)), 0.0, y: 0.0, w: 2.0, h: 2.0)
+    assert s.pixel(0, y: 0) = $FF0000 and s.pixel(1, y: 0) = $FFFFFF
+    assert s.pixel(0, y: 1) = $7F7FFF and s.pixel(1, y: 1) = $010203
 
 test "scale gives more pixels for the same units"
     let s := surface(4, 4, scale: 2)

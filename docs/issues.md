@@ -1307,8 +1307,8 @@ names in jobs; all freeze its window today:
 - **Constants built at first use, per thread**: a job that translates a word builds its own tables. If there are frozen
   values, such constants may be ones, built once for all threads.
 - `files.source()` beside `ui.source()` and Curl's in one `wait`: works in the plan, and was tried with GTK.
-- **Which C libraries from which thread**: the list in the plan lacks cairo, gdk-pixbuf (decoding a picture in a job)
-  and ICU; libcurl is in it.
+- **Which C libraries from which thread**: in the doc comment of each library since step 11, after "Threads:". A job
+  decodes a picture with `decodePixels` (`Gtk`).
 
 **Data that never changes: decided, 2026-12-19: the directive `frozen` on a `let`.** `frozen let presets := loadPresets()`
 holds the same value, of the same type, in blocks that aren't counted, as those of literals. So it goes to any number of

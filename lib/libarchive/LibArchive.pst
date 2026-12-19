@@ -9,7 +9,9 @@ unit LibArchive
   or into memory (`createArchiveBytes`), from files given as names and bytes:
   `addFile`, `addDirectory`, then `close`. `writeArchive` and `readArchive` do it all in one
   call. A `Reader` and a `Writer` are resource records (SPEC §11.1): what libarchive
-  holds for them is freed when the last reference goes. On Linux only. }
+  holds for them is freed when the last reference goes. On Linux only.
+
+  Threads: any, with a `Reader` or a `Writer` in the thread that made it. }
 
 uses C, IO, LibC, Strings, Time, Files, Paths, Clock
 
@@ -128,7 +130,7 @@ const
     DirectoryType = 16384
     SymlinkType = 40960
     ChunkSize = 65536
-    LcCtype = CInt(0)
+    LcCtypeMask = CInt(1)
 
 unsafe procedure destroy(var this: Reader)
     _ := archiveReadFree(this.handle)
@@ -219,17 +221,16 @@ function textOf(s: CString): String
         return ""
     return ofCString(s)
 
-{ Makes the C library's character type locale "C.UTF-8", in which libarchive can
-  convert names of every format to and from UTF-8. The result is the locale it was,
-  for `restoreLocale`. }
-unsafe function utf8Locale(): CString
-    let saved := strdup(setlocale(LcCtype, cast[CString](0)))
-    _ := setlocale(LcCtype, "C.UTF-8".toCString())
-    return saved
+{ Makes the character type locale "C.UTF-8", in which libarchive can convert names of every
+  format to and from UTF-8. The result is the locale it was, for `restoreLocale`. Only this thread
+  has it: `setlocale` would change it for a job beside it too. }
+unsafe function utf8Locale(): Pointer
+    let utf8 := newlocale(LcCtypeMask, "C.UTF-8".toCString(), base: cast[Pointer](0))
+    assert not isNull(utf8), "the C library has no locale C.UTF-8"
+    return uselocale(utf8)
 
-unsafe procedure restoreLocale(saved: CString)
-    _ := setlocale(LcCtype, saved)
-    free(cast[Pointer](saved))
+unsafe procedure restoreLocale(saved: Pointer)
+    freelocale(uselocale(saved))
 
 { A name that libarchive gives in three forms, of which those it can't convert to in
   the C locale are null: UTF-8, bytes (which are UTF-8 in the archives written here)

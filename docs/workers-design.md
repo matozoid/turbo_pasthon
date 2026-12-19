@@ -308,7 +308,11 @@ Built.
 
 ## The other units
 
-What is said here of C's libraries comes from their documentation and our bindings; only `Gtk`'s waking was tried.
+What is said here of C's libraries comes from their documentation and our bindings. `Gtk`'s waking was tried, and in step
+11 the libraries that a job may use: 3000 jobs, eight at once, gave what plain calls give, and helgrind saw 24 of them.
+It found nothing but in cairo, GLib, fontconfig, librsvg and libcurl, whose atomic counts and locks it doesn't know.
+What is installed here says nothing on threads for cairo, gumbo, md4c, libarchive, librsvg's handles and gexiv2, so there
+our bindings and that test are all there is. Not tried: libsecret and GeoClue, which need a desktop.
 
 | unit | with threads |
 |---|---|
@@ -318,22 +322,28 @@ What is said here of C's libraries comes from their documentation and our bindin
 | `Net`, `Terminal` | Their own `poll` also watches the stop. `lookup` can't be broken off. |
 | `Env` | `getpwuid` gives memory that all threads share: `getpwuid_r`. `setenv` isn't safe beside threads; std only calls it in a child. |
 | `IO` | Each `writeln` is one `write`, so lines don't mix, but for a partial write to a pipe. |
-| `Gtk` | Only the main thread. A `Ui` holds `ref`s, so the compiler already keeps it from a job. What is left is making one in a worker, and the few routines without a `Ui` (`setRightToLeft`): an `assert`. |
-| `Curl` | One `Transfers` per thread, which the compiler sees to. It already asks curl for no signals. |
+| `Gtk`, `Gdk` | Only the main thread, says GDK's documentation. A `Ui` holds `ref`s, so the compiler keeps it from a job. Making one there, and `setRightToLeft`, the only routine that calls GTK without a `Ui`, is an `assert` that fails. `ui` sets C's locale, for all threads, so it comes before the first job. |
+| gdk-pixbuf | Any thread, with each pixbuf in one: it leaves out loaders that aren't marked as safe for that. `decodePixels`. |
+| `Cairo`, `Rsvg` | Any thread, with each surface, image and drawing in one, which the `ref`s see to. |
+| `Curl` | One `Transfers` per thread, which the compiler sees to. It already asks curl for no signals. Its set-up at the first use is safe if it has the feature `threadsafe`, as here. |
 | `Sqlite` | A `Database` is a `ref`, so it stays in its thread. Two threads each open one. |
-| `Gexiv2` | `gexiv2_initialize` must have run before a second thread uses it. |
+| `Gexiv2` | `gexiv2_initialize` must have run before a second thread uses it: it is a constant, which is built once for all threads. |
 | `LibXml2` | Its place for errors is per thread. |
-| `Geos` | Uses the reentrant calls. |
-| GLib's main context (`Geoclue`, `Gio`) | Only the main thread, as `Gtk`. |
+| `Geos` | Uses the reentrant calls, with a context per call. |
+| `Icu` | Any thread: `u_init` isn't needed for that (`uclean.h`). Each call opens what it uses. |
+| `Pcre2` | Has no state of its own (`pcre2api`). A `Regex` is a `ref`, so a constant one is compiled in each thread. |
+| `LibArchive` | Any thread. Its names need the locale `C.UTF-8`, which `setlocale` gave to all threads: now `uselocale`, for its own. |
+| `Collation` | Any thread. `useLocale` is for all of them, so it comes before the first job. |
+| GLib's main context (`GeoClue`, `Gio`) | Only the main thread, as `Gtk`. `locate` in a job is an `assert` that fails. |
 
 **GTK's loop.** `wait([ui.source(), files.source()])` works as it is: with a thread that wrote to an
 eventfd, all 200 wakes came through, after 27 us on average and 1.6 ms at worst. A dialog runs a loop of its own,
 in which the program doesn't come back to its `wait`, so answers wait until it is closed. That is so today for
 everything else in `wait`. Not tried: dialogs, and Windows.
 
-A picture is a `ref Image`, so a job can't give one. Decoding beside the window needs the pixels as a value: a routine
-in `Gtk` that gives width, height and a `List[Byte]`, and one that makes an `Image` of them. #355 names decoding as a
-reason, so it is one of the steps.
+A picture is a `ref Image`, so a job can't give one. It gives `Pixels` (`Cairo`): width, height and a `List[Byte]` in
+cairo's own format. `decodePixels` of `Gtk` makes it and `image(pixels)` of `Cairo` takes it. A picture of 256 by 256
+takes 1.2 ms with `decodeImage`, and 1.55 ms in this way. A hundred of them in four jobs took 39 ms instead of 120.
 
 ## The unit `Workers`
 
@@ -531,6 +541,7 @@ a `Receiver`.
 | `callerPlace(): Integer` | where the program called std, for the trace (built) |
 | `sleeps(waker, reason)`, `rouse(thread)` | who sleeps, and who could wake it; the panic `P0015` (built) |
 | `thisThread()`, `doesJob(place)` | this thread, and the job that it does, for a panic (built) |
+| `isMainThread()` | whether this is the main thread, for `Gtk`; in a unit of its own, `MainThread`, as a program that uses `WorkerRuntime` counts as one with threads (built) |
 | `mayHoldSender(example)` | whether a type can have a `Sender` in it (built) |
 
 What starts and ends a thread (the signal stack, the constants, the leaks, the pool) is in `Emit`, inside
@@ -735,7 +746,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 8 | Panics with their place, and waiting for each other: done | 200 | middle |
 | 9 | Windows: done, but for a real one | 250 | middle |
 | 10 | A stop ends the waits of std and lib | 300 | middle: ports change |
-| 11 | `Gtk`, pictures as values, the other libraries | 200 | low |
+| 11 | `Gtk`, pictures as values, the other libraries: done | 200 | low |
 | 12 | The guide, SPEC, our own code, the trial | text | low |
 
 **2.** `X86`, `Elf`, `Pe`, `Emit`, and `ThreadWord` in the IR. Case build.own-words starts threads from Pasthon, on both
@@ -784,7 +795,7 @@ have the routines that the compiler supplies: else building it is `E0990`. In th
 The six others (did 3, deflower 2, tweedehands-zoeker 1) throw the result away, and go on as they are. In std and lib
 it is `Curl`, `Prompts`, `Terminal`, `Net` and `OAuth2`.
 
-**11.** Each library gets a sentence about threads in its doc comment.
+**11.** Each library has a sentence about threads in its doc comment, which begins with "Threads:".
 
 **12.** docs/language-changes.md: the guide's question, examples, the trial on a fresh AI.
 

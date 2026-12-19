@@ -1,0 +1,63 @@
+program Window
+
+{ GTK works only in the main thread, which `Gtk` sees to before it calls GTK. But a job can decode a
+  picture, which the main thread makes an `Image` of. }
+
+uses IO, Env, Files, Paths, Cairo, Gtk, Workers
+
+const
+    Width = 30
+    Height = 20
+
+unsafe function made(): Boolean
+    return ui(offscreen: true) is Ok(_)
+
+function turned(): Boolean
+    setRightToLeft(true)
+    return true
+
+{ A column of each colour on `s`, each less see-through than the one before, as a PNG file. }
+function picture(s: ref Surface): List[Byte]
+    for x := 0 to Width - 1 do
+        s.setColor(x * 8 * $10000 + $FF - x, alpha: Real(x) / Real(Width - 1))
+        s.rectangle(Real(x), y: 0.0, w: 1.0, h: Real(Height))
+        s.fill()
+    let file := path("picture.png")
+    assert s.writePng(file) is Ok(_)
+    return open(file).value().readAllBytes().value()
+
+{ `image` on white. }
+function shown(image: ref Image): ref Surface
+    let s := surface(Width, height: Height, scale: 1)
+    s.paint($FFFFFF)
+    s.drawImage(image, 0.0, y: 0.0, w: Real(Width), h: Real(Height))
+    return s
+
+{ How many pixels differ between two. }
+function difference(a, b: ref Surface): Integer
+    var count := 0
+    for x := 0 to Width - 1 do
+        for y := 0 to Height - 1 do
+            if a.pixel(x, y: y) <> b.pixel(x, y: y) then inc(var count)
+    return count
+
+procedure decode()
+    let files := [
+        picture(surface(Width, height: Height, scale: 1)),
+        picture(sprite(Width, height: Height, scale: 1)),
+        [Byte(1), Byte(2), Byte(3)],
+    ]
+    let pictures := jobs[Option[Pixels]]()
+    for data in files do pictures.add(() => decodePixels(data))
+    for data, pixels in zip(files, b: pictures.awaited()) do
+        if pixels is Some(p) and decodeImage(data) is Some(whole) then
+            writeln("{p.width} by {p.height}, {difference(shown(image(p)), b: shown(whole))} pixels differ")
+        else
+            writeln("not a picture: {pixels is None and decodeImage(data) is None}")
+
+let all := jobs[Boolean]()
+case args()[0] of
+    "decode": decode()
+    "ui": all.add(() => made())
+    else: all.add(() => turned())
+for _ in all.awaited() do writeln("not reached")

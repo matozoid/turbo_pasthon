@@ -4487,7 +4487,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `Workers` | jobs and workers: several things at once |
 
 `PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths`, `WorkerLines`,
-`WorkerRuntime` and `WorkerSystem` are parts of other units, which programs don't use themselves.
+`WorkerRuntime`, `WorkerSystem` and `MainThread` are parts of other units, which programs don't use themselves.
 
 Where something can fail, the routine gives a `Result[_, String]`, or is a procedure that can
 fail (§6.1) if there is nothing to give. Where nothing else is said,
@@ -5699,6 +5699,9 @@ All are called on the `ref Ui`. The fine points:
   all input but in its hole (`setHole`).
 - *Drawing.* `ui.present(canvas, surface)` shows a `Surface` of `Cairo`. `decodeImage(data)`
   and `loadImage(path)` read pictures.
+- *Threads.* Only the main thread has windows: `ui` in a job or a worker panics (§11.2). But a job
+  can decode a picture: `decodePixels(data)` gives its `Pixels`, a plain value, and
+  `image(pixels)` of `Cairo` an `Image` of them, in the main thread.
 - *Choosing.* Of a `choice` and `radios`, a choice gives a `Commit` with its `index`
   (`selected`, `setSelected`). The list of a `choice` or `combo` gives `Opened`, `Highlight`
   and `Closed` (`isOpen`), and Escape in a `combo` or `completingEntry` gives `Cancel`, after
@@ -5751,7 +5754,7 @@ s.fill()
 try s.writePng(path("dot.png"))
 ```
 
-- A `Surface` comes from `surface` or `sprite`, and an `Image` from `image`. Both are resource
+- A `Surface` comes from `surface` or `sprite`, and an `Image` from `image`, see-through or of `Pixels`. Both are resource
   records (§11.1), held as a `ref`. Colours are `$RRGGBB`.
 - A path is made with `moveTo`, `lineTo`, `curveTo`, `closePath`, `rectangle`, `circle` and
   `roundedRect`, and then used by `stroke`, `fill` or `clip`. `setLineWidth`, `setDash`,
