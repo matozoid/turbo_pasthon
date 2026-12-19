@@ -936,8 +936,9 @@ Decided with the user, 2026-12-19: `Curl` stays, as the thin wrapper of libcurl,
 libcurl's names, and `Http` is built on it there. Its docs and the guide point to `Http` for what
 `Http` can do, and to `Curl` only for the rest (FTP and the like).
 
-2026-12-19: whether a request carries `about` or a number waits for #353, as the user sees it as a
-workaround for what the language lacks. The part for one request at a time doesn't need it.
+2026-12-19: the user sees `about` as a workaround for how Pasthon waits. Light tasks, which would
+take the cause away, were looked into (#353) and decided against: they are green threads. So the form
+for several requests at once is still to be decided.
 
 ### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
 
@@ -1268,6 +1269,8 @@ A routine whose types have errors should be left out of the choice, or the call 
 (as elsewhere for a type with an error). And `E0040` at a number where a type is expected could say
 that there are no types such as `1..5`.
 
+## Closed
+
 ### #353 Investigate: light tasks on one thread, for a program that waits on many things
 
 language · design · requested 2026-12-19, by the user, from #309
@@ -1357,8 +1360,7 @@ doesn't help where requests follow each other.
 For the user, in this order: tasks at all; stacks or a state machine; `waits` in the signature; a group
 always; a lambda or a `start` block; stopping as an `Err` of each wait; no `var` place behind a `ref` across
 a wait; threads next, for what blocks.
-
-## Closed
+Decided with the user, 2026-12-19: no. Light tasks on one thread are green threads, and Pasthon doesn't get those. One thread with one `wait` stays (#32), and the threads that share nothing of SPEC §11.2 stay the plan for work that blocks or computes. How `Http` gives back what a request was for is decided in #309.
 
 ### #334 After the next release: the compiler's routines without a needless `ref`
 
