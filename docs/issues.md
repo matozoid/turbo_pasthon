@@ -1329,6 +1329,10 @@ names in jobs; all freeze its window today:
   many threads without copying it, a frozen value. To weigh: what makes a value frozen and what the compiler checks
   (`const record`, SPEC §11.1, is near), how it is counted or when it is freed (blocks in data have a count that
   isn't touched, docs/workers-design.md), and what reading it costs.
+  Sizes, from did: 445 MB in use after the start with a small map, nearly all of it such data and GTK (files: presets
+  18 MB, translations 14, names 13, imagery 6). Matching presets and names needs those and `t()`, in many small
+  jobs, but not the graph. Decoding tiles and reading downloads need none of it. Only validation and drawing need the
+  graph: many small pieces, of which each edit shares most with the one before; did guesses tens of MB.
 - **Constants built at first use, per thread**: a job that translates a word builds its own tables. If there are frozen
   values, such constants may be ones, built once for all threads.
 - `files.source()` beside `ui.source()` and Curl's in one `wait`: works in the plan, and was tried with GTK.
