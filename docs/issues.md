@@ -932,6 +932,10 @@ Decided with the user, 2026-12-19: `Http` starts in lib, and moves to std later,
 proven itself. Until then docs/writing-pasthon.md has to say where HTTP is, as an AI looks in
 std first.
 
+Decided with the user, 2026-12-19: `Curl` stays, as the thin wrapper of libcurl, for Linux and with
+libcurl's names, and `Http` is built on it there. Its docs and the guide point to `Http` for what
+`Http` can do, and to `Curl` only for the rest (FTP and the like).
+
 ### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
 
 language · filed 2026-12-18, from #306 and #305
