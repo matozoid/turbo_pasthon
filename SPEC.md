@@ -1620,6 +1620,36 @@ function largestArea[T: Measurable](this: List[T]): Real
 trait asks for. There is nothing to declare: with `function area(this: Circle): Real` in sight,
 `Circle` is `Measurable`.
 
+**A trait can ask for a maker**: a function without `this` that gives the type. It is for a
+generic routine that has to make a `T` and has none to start from. `T.read(text)` calls the one
+of the type that is filled in:
+
+```pascal
+type
+    Readable = trait
+        function read(text: String): Result[This, String]
+
+    Item = record
+        name: String
+
+function read(text: String): Result[Item, String]
+    return if text = "" then Err("no name") else Ok(Item(name: text))
+
+function read[T: Readable](text: String): Result[List[T], String]
+    return Ok(for part in text.split(",") do try T.read(part))
+
+function load[T: Readable](file: Path): Result[T, String]
+    let f := try open(file)
+    return T.read(try f.readAll())
+
+let one := load[Item](path("one.txt"))
+let all := load[List[Item]](path("all.txt"))
+```
+
+A maker is written as any other function. What makes it the one for `Item` is its result. The
+one for `List[T]` goes for every list of what is `Readable`, so also for a list of lists. If
+the caller should choose how a `T` is made, the routine takes a function instead (§4.11).
+
 `System` has these:
 
 | Trait | A type has it if | Asked by |
@@ -1654,12 +1684,32 @@ What has a trait:
   `read(var this, ...)` for `ref File`.
 - The name of the first parameter doesn't count for this, only for how the routine is called
   (§6.6).
+- The other parameters have `var` where those of the trait have it, and nowhere else.
+- C functions, and routines that the compiler provides, count as any other.
 - A `ref T` doesn't meet a trait by the routines for a `T`, although they can be called on it
   (§6.6). It is the `T` that meets it.
 - A field counts where it can be seen: if it is exported, or in its own unit. That goes for the
   fields of an enum (§4.3) too.
 - A type argument that is only used in a bound, as the `T` of `[T, I: Iterator[T]]`, follows
   from the routines of the type: here from what its `next` gives.
+
+Makers:
+
+- A routine of a trait has `this` as its first parameter, or is a function with `This` in its
+  result: `This`, `Result[This, E]`, `Option[This]`, `List[This]`. With neither, nothing would
+  say which type it is for (`E0838`).
+- `X` has the maker if there is a function of that name whose parameters and result are those of
+  the trait, with `X` for `This`. The result has to be just that: a function that gives a
+  `Circle` is none for the union `Shape`, and one that gives a `T` none for `ref T`.
+- A resource record can't be a type argument (§8), so its maker is for the `ref`: one that
+  gives a `Result[ref File, E]` is for `load[ref File](...)`.
+- A maker can have type parameters of its own, `function decode[D: Decoder](from: D): This`,
+  and `var` parameters. One trait can ask for makers and for routines of `this`.
+- Two functions of a unit may differ only in what they give, as makers for two types do. What
+  calls them is a generic routine: a plain call `read(text)` is `E0510` if both fit, as the type
+  that is expected doesn't choose (§6.7).
+- If nothing fits, `E0700` shows the function to write. For a `List[Item]` it says what `Item`
+  misses.
 
 A type brings its own unit:
 
@@ -3136,6 +3186,16 @@ an operator routine (§4.4), it is that operator on values of `T`:
 | one that requires `compare(this, other: This): Order` | `a < b` | `a.compare(b) = Order.Less` |
 
 **Details**
+
+Makers (§4.10):
+
+- `T.read(text)` calls a maker that a bound of `T` asks for, and nothing else does: without `T.`
+  the name means a routine in sight, and no maker can be called on a value (`E0320`, `E0511`).
+- Only a type parameter has makers. `Item.read(text)` and `List[T].read(text)` are `E0306`. For a
+  `List[T]` a routine with a type parameter for it does, `load[List[T]](file)`.
+- If no bound of `T` asks for one, that is `E0710`. The message names the trait in sight that
+  does, or the function that one has to ask for.
+- `T.read` without a call is no value (`E0314`): write `text => T.read(text)`.
 
 The routines of the bounds:
 
@@ -5981,10 +6041,10 @@ Which files it looks at:
 
 Completion:
 
-- After `X::` it offers what the unit exports. After `x.` it offers the members of an enum, or
-  the fields of the value's record and then the routines whose first parameter takes the value
-  (§6.6), without those of `var this` where the value can't be changed. Typing the `.` or `::`
-  starts it.
+- After `X::` it offers what the unit exports. After `x.` it offers the members of an enum, the
+  makers that the bounds of a type parameter ask for (§8.2), or the fields of the value's record
+  and then the routines whose first parameter takes the value (§6.6), without those of `var this`
+  where the value can't be changed. Typing the `.` or `::` starts it.
 - Elsewhere it offers the local variables declared above in the routine or the program's body,
   the top-level names of the document, the units in `uses` and their exports, and keywords.
 - Where a label of a `case` or the variant after `is` is written, the members or variants of
@@ -6160,7 +6220,8 @@ The index:
   `"c[k]"`, `"c[k] := v"`.
 - There is a parameter for each name: `a, b: Integer` gives two. The name is `"this"` for that
   one, and `"..."` for C's varargs. The type of `...` and of a trait's `this` is `""`. The
-  symbol of a parameter has the same fields.
+  symbol of a parameter has the same fields. A routine of a trait without a parameter that
+  `"isThis"` is a maker (§4.10).
 - Tools such as `PasthonSource` (§14.1) are written on these fields. One can be added, but
   none is renamed or gets another meaning. **Every change to the language that adds to what a
   declaration can say (a keyword, a modifier, a part of it) adds it to the index in the same
@@ -6368,6 +6429,7 @@ enumMember   = { directive [NEWLINE] } IDENT [args] NEWLINE ;
 fields       = INDENT field { field } DEDENT ;
 field        = { directive [NEWLINE] } ["export"] FIELD ":" typeExpr [":=" expr] NEWLINE ;
 traitMember  = field | { directive [NEWLINE] } signature NEWLINE ;
+               (* `this` without a type, or a function with "This" in its result, §4.10 *)
 
 typeExpr     = [IDENT "::"] IDENT ["[" typeArg { "," typeArg } "]"]
              | "This"                                                     (* in a trait only *)
@@ -6672,6 +6734,7 @@ Directives, constants, enums and platform files.
 | `E0833` | `embed` on a constant that has a value (§5.1); fix: its type instead |
 | `E0835` | a routine that changes its `this`, and one that gives a changed copy, with one name for one type (§6.6): call the copy `sorted` beside `sort` |
 | `E0836` | a routine of `this` with the name of a field that holds a function, for a value of that type and in the same unit (§6.6): the call with the dot is the field's |
+| `E0838` | a routine of a trait with neither `this` as its first parameter nor `This` in its result (§4.10) |
 
 ### 16.5 C interop errors
 

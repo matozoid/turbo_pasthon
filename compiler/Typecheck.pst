@@ -470,6 +470,8 @@ type
     export Found = record
         export f: ref Symbol
         export sf: Subst
+        { How general it is, for a choice between two (`generality`). }
+        general: Integer
 
     export Checked = record
         export resolved: Resolved
@@ -1963,7 +1965,7 @@ function chosen(this: ref TC, found: List[Found], name: String, t: Type): Option
     for general := 0 to 2 do
         if best.length() = 0 then
             for fd in found do
-                if this.env.sig(fd.f).generality() = general then
+                if fd.general = general then
                     best.add(fd)
     if best.length() = 0 then return None
     if best.length() > 1 then
@@ -2997,6 +2999,8 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
                 this.noConst(g)
                 if g.result is Some(t) then
                     this.failForm(g.isFunction, g.span, t)
+            for r in info.routines do
+                this.makerForm(r)
     else if info.kind = "union" then
         if d.body is UnionType(ut) then
             var seen: List[Type] := []
@@ -3011,6 +3015,23 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
                     )
                 seen.add(v)
                 i := i + 1
+
+{ E0838 if `m`, which a trait asks for, has neither `this` nor `This` in what it gives: no
+  call could say for which type it is (SPEC §4.10). }
+procedure makerForm(this: ref TC, m: ref Symbol)
+    if not m.isMaker() then return
+    let g := this.env.sig(m)
+    let misplaced := g.params.any(p => p.name = "this")  { E0052 }
+    if misplaced or g.result.hasError() or g.result.mentionsThis() then return
+    let ways := (
+        if g.isFunction then "'this' as its first parameter, or 'This' in its result"
+        else "'this' as its first parameter"
+    )
+    this.fail(
+        m.span.value(),
+        "E0838",
+        "nothing in '{m.name}' says which type it is for: a routine of a trait has {ways}",
+    )
 
 { The declaration says that a record is a resource record, `rt` of `sym` (SPEC §11.1): E1107
   for a `resource record` without a destroy hook, E1108 for a distinct type with one, and
@@ -4512,7 +4533,7 @@ export function maker(this: ref TC, t: Type, routine: String): Option[Found]
         var sf: Subst := [:]
         if unify(fs.params[0].ty, t, var sf, setOf(fs.tparams)) then
             if this.iteratorItem(fs.result.subst(sf)) is Some(_) then
-                found.add(Found(f: f, sf: sf))
+                found.add(Found(f: f, sf: sf, general: fs.generality()))
     return this.chosen(found, routine, t)
 
 { What iterator `t` gives: an item by System's `Iterator`, or one or an error by its
@@ -5851,8 +5872,28 @@ function staticOwner(this: ref TC, e: Expr): Option[ref Symbol]
 { The type of `e`, the left side of `e.name`, whose dot is `sep`. A type there is E0306,
   with the unit that has `name` as a hint: `Regex.compile(...)` for
   `Pcre2::compile(...)`. }
-function dotTarget(this: ref TC, e: Expr, sep: Separator, name: String): Type
-    let t := this.expr(e, noType())
+function dotTarget(this: ref TC, e: Expr, sep: Separator, member: Ident): Type
+    let name := member.name
+    let t := this.typeBefore(e)
+    if t is TypeValueT(made) then
+        let makers := this.plainMakers(made, name)
+        if makers.length() > 0 or not (e is Name(_)) then
+            { With others of the name, a plain call may not tell them apart; and that of a generic
+              one may not tell its type. }
+            let alone := (
+                makers.length() = 1
+                and this.visibleRoutines(name).length() = 1
+                and this.env.sig(makers[0]).tparams.length() = 0
+            )
+            let plain := if alone then "; '{name}' is called by its name alone: '{name}(...)'" else ""
+            let without := Edit(span: upTo(e.exprSpan(), member.span), text: "")
+            this.fail(
+                e.exprSpan(),
+                "E0306",
+                "'{this.text(e.exprSpan())}' is a type, not a value{plain}",
+                fixes: if alone then [Fix(description: "leave out the type", edits: [without])] else [],
+            )
+            return errorT()
     if t is TypeValueT(_) and e is Name(n) then
         let holders := this.home.unitsWith(name, types: false)
         if holders.length() > 0 then
@@ -5872,7 +5913,124 @@ function dotTarget(this: ref TC, e: Expr, sep: Separator, name: String): Type
             return errorT()
     return this.asValue(t, e)
 
+{ The type of `e`, before a dot: of a value, or itself a type, as `List[Integer]` is. }
+function typeBefore(this: ref TC, e: Expr): Type
+    if e is Index(ix) and this.isTypeName(ix.target) and e.exprToType() is Some(x) then
+        return TypeValueT(inner: this.env.typeOf(x, this.file))
+    return this.expr(e, noType())
+
+{ The routines in sight called `name` that give a `t`, alone or as a `Result[t, E]` has it, and
+  aren't called with the dot. }
+function plainMakers(this: ref TC, t: Type, name: String): List[ref Symbol]
+    return for s in this.visibleRoutines(name) do if not s.takesThis() and this.gives(this.env.sig(s), t) then s
+
+function gives(this: ref TC, g: Sig, t: Type): Boolean
+    return this.fitsIn(g.result, t, g) or g.result.argsOf().any(p => this.fitsIn(p, t, g))
+
+{ Whether `t` is what `p`, a type in the signature `g`, stands for. }
+function fitsIn(this: ref TC, p, t: Type, g: Sig): Boolean
+    var s: Subst := [:]
+    return unify(p, t, var s, setOf(g.tparams)) and not (p is ParamT(_))
+
+{ The type parameter that `e`, before a dot, names: the `T` of `T.read(text)`. }
+function typeParamAt(this: ref TC, e: Expr): Option[ref Symbol]
+    if e is Name(n) and this.refAt(n.span) is Some(r) and r.targets.length() = 1 then
+        let s := r.targets[0]
+        if s.kind = Kind.TypeParamSym and not this.env.isConstParam(s) then return Some(s)
+    return None
+
+{ `T.read(text)`: a call of a maker that a bound of the type parameter `tp` asks for (SPEC
+  §8.2). }
+function makerCall(
+    this: ref TC,
+    e: Call,
+    x: FieldAccess,
+    tp: ref Symbol,
+    explicit: Option[List[Type]],
+    expected: Type,
+): Type
+    let cands := this.members(tp, x.name.name, makers: true)
+    if cands.length() = 0 then
+        this.noMaker(x, tp, Some(e), expected)
+        return errorT()
+    return this.call(request(e, x.name.name, cands, explicit, expected, Some(x.name.span)))
+
+{ `T.read` without a call, which is no value. }
+function makerValue(this: ref TC, x: FieldAccess, tp: ref Symbol): Type
+    let cands := this.members(tp, x.name.name, makers: true)
+    if cands.length() = 0 then
+        this.noMaker(x, tp, None, noType())
+        return errorT()
+    let ps := cands[0].sig.params
+    let names := (for p in ps do if p.isVar then "var {p.name}" else p.name).join(separator: ", ")
+    let given := if ps.length() = 1 and not ps[0].isVar then names else "({names})"
+    this.fail(
+        x.span,
+        "E0314",
+        "'{tp.name}.{x.name.name}' can only be called; as a value, write a lambda: '{given} => {tp.name}.{x.name.name}({names})'",
+    )
+    return errorT()
+
+{ E0710: no bound of `tp` asks for the maker that `x` names. Says which trait does, or what
+  one would have to ask for. }
+procedure noMaker(this: ref TC, x: FieldAccess, tp: ref Symbol, e: Option[Call], expected: Type)
+    let name := x.name.name
+    let args := if e is Some(c) then this.prepare(c.args) else []
+    if args.anyError() then return
+    if this.members(tp, name, makers: false).length() > 0 then
+        this.fail(
+            x.name.span,
+            "E0710",
+            "'{name}' takes 'this', so it is called on a value of '{tp.name}' and not on the type",
+        )
+        return
+    var why := "no bound of '{tp.name}' promises '{name}'"
+    let traits := this.makerTraits(name)
+    if traits.length() = 1 then
+        let takes := this.env.decl(traits[0]).params.tparamNames()
+        let wanted := if takes = "" then traits[0].name else "{traits[0].name}[{takes}]"
+        let bounds := concat(for b in this.env.bounds(tp) do b.show(), [wanted])
+        why := "{why}; trait {traits[0].name} asks for it: '[{tp.name}: {bounds.join(separator: " + ")}]'"
+    else if traits.length() > 1 then
+        why := "{why}; these traits ask for it: {(for s in traits do s.name).join(separator: ", ")}"
+    else
+        why := "{why}; declare a trait with {this.makerFor(tp, name, args, expected)}, and give it to '{tp.name}' as a bound"
+    this.fail(x.name.span, "E0710", why)
+
+{ The maker that `name(args)`, called on `tp`, could be of, as far as its types are known. }
+function makerFor(this: ref TC, tp: ref Symbol, name: String, args: List[CArg], expected: Type): String
+    let own: Subst := [tp.id: thisT()]
+    var params: List[String] := []
+    for a in args do
+        let t := if a.ty.known() then a.ty else if a.flex = intLitT() then integerT() else noType()
+        if not t.known() then return "a function '{name}' whose result has 'This'"
+        let called := if a.name is Some(n) then n.name else a.expr.plainName(params.length() + 1)
+        params.add("{if a.isVar then "var " else ""}{called}: {t.subst(own).show()}")
+    let head := "function {name}({params.join(separator: ", ")})"
+    if expected.known() and expected.mentions([tp.id]) then return "'{head}: {expected.subst(own).show()}'"
+    return "a '{head}' whose result has 'This'"
+
+{ A name for the parameter that takes `this`, the `i`th argument. }
+function plainName(this: Expr, i: Integer): String
+    return if this is Name(n) then n.name else "arg{i}"
+
+{ The traits in sight that ask for a maker `name`. }
+function makerTraits(this: ref TC, name: String): List[ref Symbol]
+    var all: List[ref Symbol] := []
+    for _, syms in this.home.top do
+        all := concat(all, syms)
+    for u in this.home.usedUnits() do
+        for _, syms in u.top do
+            for s in syms do
+                if s.exported then
+                    all.add(s)
+    return for s in all do if s.kind = Kind.TraitSym and this.env.asksMaker(s, name) then s
+
+function asksMaker(this: ref Env, s: ref Symbol, name: String): Boolean
+    return if s.members.get(name) is Some(m) then m.isMaker() and this.sig(m).result.mentionsThis() else false
+
 function fieldAccess(this: ref TC, x: FieldAccess, expected: Type): Type
+    if this.typeParamAt(x.target) is Some(tp) then return this.makerValue(x, tp)
     if this.staticOwner(x.target) is Some(_) then
         case this.refAt(x.name.span) of
             Some(r):
@@ -5882,7 +6040,7 @@ function fieldAccess(this: ref TC, x: FieldAccess, expected: Type): Type
                 return errorT()
     let target := this.settingField
     this.settingField := None
-    let t := this.dotTarget(x.target, x.separator, name: x.name.name)
+    let t := this.dotTarget(x.target, x.separator, x.name)
     let ft := this.field(t, x.name)
     if ft.isFuncT() and this.isCRecordT(t) and target <> Some(x.name.span) then
         this.fail(
@@ -6657,14 +6815,19 @@ function instSpan(this: ref TC, target: Expr): Option[Span]
         else:
             return None
 
+{ Whether `e` is `T.name` for a type parameter `T`. }
+function ofTypeParam(this: ref TC, e: Expr): Boolean
+    return if e is FieldAccess(f) then this.typeParamAt(f.target) is Some(_) else false
+
 { The type arguments of `f[T]` / `Stack[T]`, if `ix` is an instantiation. }
 function typeArgs(this: ref TC, ix: Index): Option[List[Type]]
-    let span := this.instSpan(ix.target)
-    if span is None then return None
-    let r := this.refAt(span.value())
-    if r is None or r.value().targets.length() = 0 then return None
-    let s := r.value().targets[0]
-    if not (s.kind.isRoutine() or s.kind = Kind.TypeSym) then return None
+    if not this.ofTypeParam(ix.target) then
+        let span := this.instSpan(ix.target)
+        if span is None then return None
+        let r := this.refAt(span.value())
+        if r is None or r.value().targets.length() = 0 then return None
+        let s := r.value().targets[0]
+        if not (s.kind.isRoutine() or s.kind = Kind.TypeSym) then return None
     var out: List[Type] := []
     for x in ix.items do
         case x.exprToType() of
@@ -6694,6 +6857,7 @@ procedure instanceValue(this: ref TC, ix: Index, span: Span, targs: List[Type], 
 function index(this: ref TC, ix: Index, expected: Type): Type
     var setting := this.setting
     this.setting := None
+    if ix.target is FieldAccess(f) and this.typeParamAt(f.target) is Some(tp) then return this.makerValue(f, tp)
     if this.typeArgs(ix) is Some(ta) then
         let span := this.instSpan(ix.target).value()
         let syms := this.refAt(span).value().targets
@@ -6846,8 +7010,10 @@ function callExpr(this: ref TC, e: Call, expected: Type): Type
         FieldAccess(f):
             name := f.name.name
             span := f.name.span
+            if this.typeParamAt(f.target) is Some(tp) then
+                return this.makerCall(e, f, tp, explicit, expected)
             if this.staticOwner(f.target) is None then
-                let rt := this.dotTarget(f.target, f.separator, name: name)
+                let rt := this.dotTarget(f.target, f.separator, f.name)
                 this.testOperand(f.target)
                 if rt.hasError() then
                     _ := this.prepare(e.args)
@@ -6873,16 +7039,18 @@ function callExpr(this: ref TC, e: Call, expected: Type): Type
                     receiver: true,
                     items: [],
                 )
+                let onType := this.calledOnType(rt, name)
                 if cands.length() = 0 then
                     _ := this.prepare(e.args)
                     this.fail(
                         f.name.span,
                         "E0320",
-                        "{rt.show()} has no field '{name}', and no function '{name}' is visible",
+                        "{rt.show()} has no field '{name}', and no function '{name}' is visible{onType}",
                     )
                     return errorT()
                 var req := request(e, name, cands, explicit, expected, Some(f.name.span))
                 req.receiver := Some(recv)
+                req.note := onType
                 let taken := cands.takes(rt) or (if this.env.referred(rt) is Some(r) then cands.takes(r) else false)
                 if beside is Some(x) and (this.hidden(x) or not taken) then
                     req.note := this.notCalled(x)
@@ -6906,9 +7074,24 @@ function callExpr(this: ref TC, e: Call, expected: Type): Type
         return this.addr(e, t)
     if s0.kind.isRoutine() then
         return this.call(request(e, name, this.candidates(syms), explicit, expected, Some(span)))
+    if this.typeParamAt(callee) is Some(_) then
+        _ := this.prepare(e.args)
+        this.fail(
+            span,
+            "E0306",
+            "'{name}' is a type, not a value; what makes a '{name}' is a function that a bound asks for, called '{name}.make(...)', or one that is passed (SPEC §4.10)",
+        )
+        return errorT()
     let ct := this.asValue(this.symValue(syms, span, noType()), callee)
     this.types[callee.exprId()] := ct
     return this.callValue(e, ct, name)
+
+{ What to add to an error about `x.name(...)`, for an `x` of type `t`: that a bound asks for
+  a maker of that name, which is called on the type. }
+function calledOnType(this: ref TC, t: Type, name: String): String
+    if t is ParamT(p) and this.members(p, name, makers: true).length() > 0 then
+        return "; '{name}' is called on the type: '{p.name}.{name}(...)'"
+    return ""
 
 { `cast[T](x)`: reinterprets a pointer or integer as another (SPEC §10.4). }
 function cast(this: ref TC, e: Call, explicit: Option[List[Type]]): Type
@@ -6984,19 +7167,26 @@ procedure addrPlace(this: ref TC, arg: Expr)
                 "'addr' needs a variable, or a field of a C record held in one",
             )
 
-{ Candidates from the bounds of the type parameters in scope: their members called
-  `name`. }
+{ Candidates from the bounds of the type parameters in scope: their routines of `this`
+  called `name`. }
 function boundCandidates(this: ref TC, name: String): List[Cand]
     var out: List[Cand] := []
     for tp in this.tparams do
-        for b in this.env.bounds(tp) do
-            if b is TraitT(bt) and bt.sym.kind = Kind.TraitSym then
-                let d := this.env.decl(bt.sym)
-                for m in d.routines do
-                    if m.name = name then
-                        var pre := d.params.zipSubst(bt.args)
-                        pre[ThisId] := tp.param()
-                        out.add(Cand(sig: this.env.sig(m), pre: pre))
+        out := concat(out, this.members(tp, name, makers: false))
+    return out
+
+{ The routines called `name` that the bounds of `tp` ask for: the `makers`, called on the type,
+  or those of `this`. }
+function members(this: ref TC, tp: ref Symbol, name: String, makers: Boolean): List[Cand]
+    var out: List[Cand] := []
+    for b in this.env.bounds(tp) do
+        if b is TraitT(bt) and bt.sym.kind = Kind.TraitSym then
+            let d := this.env.decl(bt.sym)
+            for m in d.routines do
+                if m.name = name and m.isMaker() = makers then
+                    var pre := d.params.zipSubst(bt.args)
+                    pre[ThisId] := tp.param()
+                    out.add(Cand(sig: this.env.sig(m), pre: pre))
     return out
 
 { `syms`, the routines a name means, as the candidates of a call. A bound's member stands for
@@ -7829,9 +8019,10 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         for b in this.env.bounds(tp) do
             if not b.isTraitT() then continue
             let have := s[tp.id]
-            if b.subst(s) is TraitT(st) then
+            let asked := b.subst(pre).subst(s)
+            if asked is TraitT(st) then
                 if not this.satisfies(have, st, var s, vars, 0) then
-                    var msg := "{s[tp.id].show()} doesn't satisfy {b.subst(s).show()}, required by '{g.name}'"
+                    var msg := "{s[tp.id].show()} doesn't satisfy {asked.show()}, required by '{g.name}'"
                     if this.why <> "" then
                         msg := "{msg}: {this.why}"
                     return failure(r.span, "E0700", msg, true)
@@ -9079,9 +9270,25 @@ function structural(
         this.depth := depth
         if not this.provides(t, m, wanted, var s, vars) then
             if this.why = "" then
-                this.why := if this.env.isSys(wanted.sym, "Iterable") then this.withoutIter(t) else "no visible function '{m.name}' takes {t.show()} as required"
+                this.why := (
+                    if m.isMaker() then "it needs a '{this.toWrite(m, sub)}', and none is visible"
+                    else if this.env.isSys(wanted.sym, "Iterable") then this.withoutIter(t)
+                    else "no visible function '{m.name}' takes {t.show()} as required"
+                )
             return false
     return true
+
+{ The declaration of the function that meets the maker `m` of a trait, where `sub` binds
+  `This` and the trait's parameters. }
+function toWrite(this: ref TC, m: ref Symbol, sub: Subst): String
+    let g := this.env.sig(m)
+    var given: List[String] := []
+    for tp in g.tparams do
+        let bounds := for b in this.env.bounds(tp) do b.subst(sub).show()
+        given.add(if bounds.length() = 0 then tp.name else "{tp.name}: {bounds.join(separator: " + ")}")
+    let params := for p in g.params do "{if p.isVar then "var " else ""}{p.name}: {p.ty.subst(sub).show()}"
+    let generic := if given.length() = 0 then "" else "[{given.join(separator: ", ")}]"
+    return "function {g.name}{generic}({params.join(separator: ", ")}): {g.result.subst(sub).show()}"
 
 { Whether a visible routine provides trait routine `m` for type `t`. Reads the depth of
   the trait check from `this.depth`. }
@@ -9110,45 +9317,96 @@ export function provider(
     let msig := this.env.sig(m)
     let need := for p in msig.params do p.ty.subst(sub)
     let needResult := msig.result.subst(sub)
-    let varThis := msig.params.length() > 0 and msig.params[0].isVar
+    let maker := m.isMaker()
+    let first := if maker then 0 else 1  { the first parameter that isn't `this` }
+    let varThis := not maker and msig.params[0].isVar
     var found: List[Found] := []
     var substs: List[Subst] := []
+    var lacking := ""  { what the type in a `List[T]` misses, for a maker of lists }
     for f in this.typeRoutines(t, m.name) do
         if f.isSignatureNode() then continue
         let fs := this.env.sig(f)
-        if fs.params.length() <> need.length() or fs.params.length() = 0 then
-            continue
-        { `var this` is met by a plain `ref`: changing through one needs no `var` (§6.6). }
-        let plainRef := varThis and not fs.params[0].isVar and fs.params[0].ty.isRefT()
-        if (fs.params[0].isVar <> varThis and not plainRef) or fs.isFunction <> msig.isFunction then
-            continue
+        if fs.params.length() <> need.length() or fs.isFunction <> msig.isFunction then continue
         let fv := setOf(fs.tparams)
         var sf: Subst := [:]
-        if not unify(fs.params[0].ty, t, var sf, fv) then continue
+        var general := fs.generality()
+        if maker then
+            if this.madeBy(fs, msig, sub, t, var sf, vars) is Some(g) then
+                general := g
+            else
+                continue
+        else
+            { `var this` is met by a plain `ref`: changing through one needs no `var` (§6.6). }
+            let plainRef := varThis and not fs.params[0].isVar and fs.params[0].ty.isRefT()
+            if fs.params[0].isVar <> varThis and not plainRef then continue
+            if not unify(fs.params[0].ty, t, var sf, fv) then continue
+        var fits := true
+        for i := first to need.length() - 1 do
+            fits := fits and fs.params[i].isVar = msig.params[i].isVar and fs.params[i].varargs = msig.params[i].varargs
+        if not fits then continue
         this.fromBounds(fs.tparams, var sf, fv, depth + 1)
-        var ok := true
-        for tp in fs.tparams do
-            for b in this.env.bounds(tp) do
-                if ok and b.isTraitT() and tp.id in sf then
-                    if b.subst(sf) is TraitT(st) then
-                        let have := sf[tp.id]
-                        ok := this.satisfies(have, st, var sf, fv, depth + 1)
+        var met: Set[Integer] := []
+        let bounded := this.boundsMet(fs.tparams, var sf, var met, depth + 1)
+        let lacks := if bounded or not maker or this.ambiguity() then "" else this.why
         var s2 := s
-        for i := 1 to need.length() - 1 do
-            ok := ok and unify2(need[i], fs.params[i].ty, var s2, var sf, vars, fv)
-        ok := ok and unify2(needResult, fs.result, var s2, var sf, vars, fv)
-        if ok then
-            found.add(Found(f: f, sf: sf))
-            substs.add(s2)
+        for i := first to need.length() - 1 do
+            fits := fits and unify2(need[i], fs.params[i].ty, var s2, var sf, vars, fv)
+        fits := fits and unify2(needResult, fs.result, var s2, var sf, vars, fv)
+        if fits and lacks <> "" then
+            lacking := "'{m.name}' at {f.location()} gives one if {lacks}"
+        { The parameters may have told more: the type of a parameter of the trait's routine. }
+        if not (bounded and fits and this.boundsMet(fs.tparams, var sf, var met, depth + 1)) then continue
+        if maker and fs.tparams.any(tp => not (tp.id in sf)) then continue
+        found.add(Found(f: f, sf: sf, general: general))
+        substs.add(s2)
     this.depth := depth  { the checks of the candidates' bounds went deeper }
     if not this.ambiguity() then  { else a candidate's bound was ambiguous: the reason }
-        this.why := ""
+        this.why := lacking
     let one := this.chosen(found, m.name, t)
     if one is Some(fd) then
         for i := 0 to found.length() - 1 do
             if found[i].f = fd.f then
                 s := substs[i]
     return one
+
+{ Whether the types in `sf` have what the bounds of `tparams` ask for, apart from those in
+  `met`, which were asked before. If not, `this.why` says what is missing. }
+function boundsMet(
+    this: ref TC,
+    tparams: List[ref Symbol],
+    var sf: Subst,
+    var met: Set[Integer],
+    depth: Integer,
+): Boolean
+    let fv := setOf(tparams)
+    for tp in tparams do
+        if not (tp.id in sf) or tp.id in met then continue
+        met.add(tp.id)
+        for b in this.env.bounds(tp) do
+            if b.isTraitT() and b.subst(sf) is TraitT(st) then
+                let have := sf[tp.id]
+                if not this.satisfies(have, st, var sf, fv, depth) then
+                    if not this.ambiguity() then
+                        this.why := "{have.show()} satisfies {st.show()}: {this.why}"
+                    return false
+    return true
+
+{ For a function `fs` that gives a `t` where the maker `msig` of a trait has `This`: infers
+  into `sf` the type parameters that `t` tells, and says how general it is (`generality`).
+  None if it gives something else. }
+function madeBy(this: ref TC, fs, msig: Sig, sub: Subst, t: Type, var sf: Subst, vars: Vars): Option[Integer]
+    let fv := setOf(fs.tparams)
+    let hole := this.env.elemVar
+    var open := sub
+    open[ThisId] := hole.param()
+    vars.add(hole.id)
+    var at: Subst := [:]
+    { What `fs` has where the trait has `This`: the `List[T]` of `Result[List[T], String]`. }
+    if unify(msig.result.subst(open), fs.result, var at, vars) and at.get(hole.id) is Some(made) then
+        if not unify(made, t, var sf, fv) then return None
+        return Some(if fs.tparams.length() = 0 then 0 else if made is ParamT(_) then 2 else 1)
+    if not unify(fs.result, msig.result.subst(sub), var sf, fv) then return None
+    return Some(if fs.result is ParamT(_) then 2 else 1)
 
 { Unifies a trait's requirement with a candidate's declared type, when both sides may
   have unbound parameters. }

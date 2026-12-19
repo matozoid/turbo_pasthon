@@ -1044,6 +1044,47 @@ change it; one that keeps one in a field and passes one to a routine as an ordin
 unit in which some routines take `ref R`. If the sessions go wrong more often than with
 `ref R` for all, or need more rounds with the compiler, it isn't merged, and the user hears why.
 
+### #330 JSON and XML reading by makers
+
+library · decided with the user, 2026-12-19, from #329
+
+`decodeList(d, item: decodeOrder)`, `decodeOption` and `decodeMap` of `Reflect` are given the
+reader of each item. With #329 they become makers that a trait asks for, found by the type:
+`List[Order].decode(d)` for any `T` that can be decoded. The code that tools/Reflect writes,
+`JsonCodec`, `XmlCodec` and examples/reflect follow, and writing (`encodeList`, ...) goes by a
+trait in the same way. It shows in std when a maker is right, which an AI copies. Comes after
+#329, whose agent tries it on a copy; how a program calls it outside a generic routine
+depends on the question that #329 reports.
+
+### #331 Try what is new in v0.15 on an AI that doesn't know it
+
+documentation · decided with the user, 2026-12-19: docs/language-changes.md goes for every change
+
+Rule 4 of docs/language-changes.md for what came before the rule was there, before v0.15 is
+tagged: procedures that can fail (`: Err[E]`), `distinct`, `resource record`, `Iterable` and no
+needless `iter()`, `indexed`, `indexOf`, `count`, `toSet`, `var` in function types, routines
+through a `ref` (when `this: T`, when `ref T`), `try` before a kept result, and makers (#329).
+Rules 1 to 3 are to be checked for each as well.
+
+### #332 Questions left by makers: calling one outside a generic routine, and the unit of the trait
+
+language · questions for the user · filed 2026-12-19, by the agent of #329
+
+- Two functions of one unit that differ only in what they give, `read(text): Result[Item,
+  String]` and `read(text): Result[Color, String]`, can be declared as makers, but a plain call
+  `read(text)` is `E0510`. Proposal: `Item.read(text)` calls the one that gives an `Item`, chosen
+  as a bound does (§4.10), also for `List[Item].read(text)` and, in a generic routine,
+  `List[T].read(text)`. The other way, letting the expected type choose, works only where one is
+  given (`let x: Result[Item, String] := read(text)`), and not under `try`, which is where most
+  of these calls stand.
+- A routine that a trait asks for is looked for in the unit of the type and in sight. For a
+  `List[Item]` or an `Integer` the unit of the type is `System`, so a program that calls
+  `JsonCodec::decode[List[Item]](text)` has to name `Reflect` in `uses`, where the maker for lists
+  is, though it uses nothing else of it. Proposal: the unit that declares the trait counts too.
+  Without it, #330 asks for one more unit in each program.
+
+## Closed
+
 ### #329 A trait may ask for a maker: a function without `this` that gives the type
 
 language · decided with the user, 2026-12-19, from #89
@@ -1073,30 +1114,7 @@ is `E0510`: to work out whether the expected type, or `Order.read(text)`, tells 
 
 The user: how will an AI know when to use this? docs/writing-pasthon.md has to say when, not
 only how, and std has to show it.
-
-### #330 JSON and XML reading by makers
-
-library · decided with the user, 2026-12-19, from #329
-
-`decodeList(d, item: decodeOrder)`, `decodeOption` and `decodeMap` of `Reflect` are given the
-reader of each item. With #329 they become makers that a trait asks for, found by the type:
-`List[Order].decode(d)` for any `T` that can be decoded. The code that tools/Reflect writes,
-`JsonCodec`, `XmlCodec` and examples/reflect follow, and writing (`encodeList`, ...) goes by a
-trait in the same way. It shows in std when a maker is right, which an AI copies. Comes after
-#329, whose agent tries it on a copy; how a program calls it outside a generic routine
-depends on the question that #329 reports.
-
-### #331 Try what is new in v0.15 on an AI that doesn't know it
-
-documentation · decided with the user, 2026-12-19: docs/language-changes.md goes for every change
-
-Rule 4 of docs/language-changes.md for what came before the rule was there, before v0.15 is
-tagged: procedures that can fail (`: Err[E]`), `distinct`, `resource record`, `Iterable` and no
-needless `iter()`, `indexed`, `indexOf`, `count`, `toSet`, `var` in function types, routines
-through a `ref` (when `this: T`, when `ref T`), `try` before a kept result, and makers (#329).
-Rules 1 to 3 are to be checked for each as well.
-
-## Closed
+Done 2026-12-19: a routine of a trait may leave out `this` if `This` is in its result (`E0838` with neither), and `T.read(text)` calls the one of the type that is filled in (SPEC §4.10, §8.2). It is found by its name, parameters and result, in the unit of the type and in sight, with type parameters and `var` parameters of its own, for lists to any depth. `E0700` shows the function to write, `E0710` the trait to ask for. Two mistakes that were there before are repaired: a routine without `var` where the trait has it no longer meets the trait (it read an address as a number), and C functions do. docs/writing-pasthon.md says when to ask for a maker and when to take a function. How to call one outside a generic routine is #332, the codecs are #330, and the trial on a new AI session goes with #331.
 
 ### #326 `try r` as a statement, where `r` is a variable
 

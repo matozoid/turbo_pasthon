@@ -117,6 +117,36 @@ that gets hard to read, write the statement.
   routine needs the reference: to keep it, to pass it on or to compare it. A resource record
   always has `this: ref File`. This is for what is before the dot alone: in the parentheses a
   `ref T` isn't a `T`; write `deref(r)`, or `var deref(r)`.
+- A generic routine has to make a `T`, and has none to start from. Does each type have one
+  obvious way to be made? Then ask for a maker in a trait: a function without `this`, with `This`
+  in its result. `T.read(text)` calls the one of the type, and the caller gives only the type:
+
+  ```pascal
+  type
+      Readable = trait
+          function read(text: String): Result[This, String]
+
+  function read(text: String): Result[Item, String]       { beside Item, a plain function }
+      return Ok(Item(name: text))
+
+  function load[T: Readable](file: Path): Result[T, String]
+      let f := try open(file)
+      return T.read(try f.readAll())
+
+  let item := load[Item](path("item.txt"))
+  ```
+
+  Should the caller choose how, as where two calls for one type may make it differently? Then
+  take a function:
+
+  ```pascal
+  function filled[T](count: Integer, make: function(Integer): T): List[T]
+      return for i := 1 to count do make(i)
+
+  let squares := filled(5, make: i => i * i)
+  ```
+
+  A routine that isn't generic needs neither: it calls the function that makes an `Item`.
 - `b.size` is the field and `b.size()` the routine, also if a record has both. Only a field
   that holds a function is called by `b.onClick(3)`, and then its unit can't have a routine
   of that name for the record too (`E0836`).

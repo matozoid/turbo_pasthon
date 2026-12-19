@@ -120,6 +120,8 @@ type
         { Type parameters and bound members. }
         typeScopes: List[Map[String, ref Symbol]]
         inTrait: Boolean
+        { The makers that the bounds in scope ask for, each with the type parameter. }
+        makers: Map[String, String] := [:]
         mainLocals: Map[String, ref Symbol]
         unitNames: Map[String, ref Unit]
 
@@ -1853,6 +1855,14 @@ procedure unknown(this: ref Resolver, name: String, span: Span)
     if (this.outside or not this.hasCtx) and name in this.mainLocals then
         this.fail("E0103", span, message: "'{name}' is a top-level variable and isn't visible here")
         return
+    if this.makers.get(name) is Some(owner) then
+        this.fail(
+            "E0100",
+            span,
+            message: "unknown name '{name}'; what a bound of '{owner}' asks for is called '{owner}.{name}(...)'",
+            fixes: [replaceFix(span, text: "{owner}.{name}")],
+        )
+        return
     let matches := closeMatches(name, this.visibleNames(), 3, num: 3, den: 4)
     var fixes: List[Fix] := []
     if matches.length() > 0 then
@@ -1963,7 +1973,7 @@ function meansUnit(this: ref Resolver, q: Ident, sep: Separator, name: String, t
     let found := this.lookup(q.name)
     if found.symbols.length() = 0 then return found.ambiguous.length() = 0
     let s := found.symbols[0]
-    if not s.kind.isType() or name in s.members then return false
+    if not s.kind.isType() or s.kind = Kind.TypeParamSym or name in s.members then return false
     return this.c.qualifierHint(this.cur, q, Some(sep), name, types: types).first <> ""
 
 function resolveName(
@@ -2222,7 +2232,9 @@ procedure pushTypeParams(this: ref Resolver, params: List[TypeParam])
             for sym in this.typeExpr(b) do
                 if sym.kind = Kind.TraitSym then
                     for n, m in sym.members do
-                        if m.kind.isRoutine() and not (n in members) then
+                        if m.isMaker() then  { called as `T.read(text)`, never by its name alone }
+                            this.makers[n] := p.name.name
+                        else if m.kind.isRoutine() and not (n in members) then
                             members[n] := m
     for n, m in members do
         if not (n in scope) then
@@ -2231,6 +2243,7 @@ procedure pushTypeParams(this: ref Resolver, params: List[TypeParam])
 
 procedure popTypeParams(this: ref Resolver)
     this.typeScopes.removeLast()
+    this.makers := [:]
 
 { ------------------------------------------------------------------------ types }
 

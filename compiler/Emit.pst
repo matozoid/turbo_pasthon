@@ -7543,13 +7543,17 @@ procedure callExpr(this: ref Em, c: Call)
             let fs := this.env.sig(callee.sym)
             if m.params.length() > 0 and m.params[0].isVar and fs.params.length() > 0 and not fs.params[0].isVar then
                 m.params[0].isVar := false
-            { A member that the compiler provides, such as `length` of a `List`. }
+            { A member that the compiler provides, such as `length` of a `List`, or a C function. }
             if callee.sym.node is ExternDecl(xd) then
+                m.sig := fs
+                m.s := fs.tparams.zipSubst(callee.targs)
                 if this.library.getOr("{callee.sym.file}:{xd.id}", default: "") = "pst" then
-                    m.sig := fs
-                    m.s := fs.tparams.zipSubst(callee.targs)
                     this.builtin(c, callee.sym, m)
-                    return
+                else
+                    m.params := fs.params
+                    m.result := fs.result
+                    this.cCall(c, callee.sym, m, xd)
+                return
         else:
             callee := this.instance(sym, m.sig.tparams, m.s)
     if not callee.sym.isRoutineNode() then
@@ -8950,11 +8954,14 @@ function boundMember(this: ref Em, c: Call, m: Match): Callee
         this.unsupported(c.span, "calling '{member.name}' here")
         return Callee(sym: member, targs: [], sites: [:])
     let fd := found.value()
+    { The type parameters of the trait's routine itself are told by the call. }
+    let own := (for tp in m.sig.tparams do tp.id).toSet()
     var targs: List[Type] := []
     var sites: Map[Integer, String] := [:]
     for tp in this.env.sig(fd.f).tparams do
-        targs.add(fd.sf.getOr(tp.id, default: noneT()))
-        sites[tp.id] := site
+        let t := fd.sf.getOr(tp.id, default: noneT())
+        targs.add(this.subT(t.subst(m.s)))
+        sites[tp.id] := if t.mentions(own) then this.siteOfArg(t.subst(m.s)) else site
     return Callee(sym: fd.f, targs: targs, sites: sites)
 
 { Computes an argument (or a record field) into rax: the one given, or the parameter's
