@@ -1308,6 +1308,8 @@ research is under #353.
 
 The plan is docs/workers-design.md, with its questions. Decided since, 2026-12-19: with a lambda, a worker's types
 are written, `worker[Photo](out => scan(directory, out))`; a routine with a name tells them itself.
+One name `worker` for those that can fail and those that can't, by a new rule for overloads (SPEC §6.7): of two that
+fit, the one goes first whose calls the other would all take too.
 
 Open, 2026-12-19, from widgetlink (`~/dev/widgetlink-pasthon`), found by reading, not by trying: **a connection
 that is used both ways at once**. Its display server reads commands from a `Connection` and writes events to the

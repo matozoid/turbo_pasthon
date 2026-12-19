@@ -732,13 +732,13 @@ Two more don't contradict, but say less than it seems:
 **1. Do we write the type with a lambda?** *Decided, 2026-12-19: yes*, `worker[String](out => scan(directory, out))`,
 as `jobs[Tile]()` has it. The message for one without it says what to write.
 
-**2. What does a worker that can fail look like?** With the new rule for overloads there is one name, `worker`, and the type
-`FallibleWorker[In, Out, E]` only shows where a program writes it, as in a field. Without the rule it needs another
-name, `fallibleWorker(scan)`. *Advice: one name and the rule.*
+**2. What does a worker that can fail look like?** *Decided, 2026-12-19: one name, `worker`*, and the rule for the whole
+language: of two overloads that fit, the one goes first whose calls the other would all take too.
+`FallibleWorker[In, Out, E]` only shows where a program writes the type, as in a field.
 
-**3. What does `wait` give when its worker is asked to stop?** With `Result[List[Integer], Stopped]` a main loop becomes
-`while wait([...]) is Ok(ready) do`. One place in the ports breaks (`Watchers.pst` in deflower); the six others throw the
-result away. #357 may take `wait` away from programs later. The other way is an empty list, which a program can overlook. *Advice: the `Result`, as decided.*
+**3. What does `wait` give when its worker is asked to stop?** Follows from point 8, which is decided: an `Err`. So
+`Result[List[Integer], Stopped]`, and a main loop is `while wait([...]) is Ok(ready) do`. One place in the ports breaks
+(`Watchers.pst` in deflower); the six others throw the result away.
 
 **4. How does a program feed a worker with jobs and read it at the same time?** Two things are needed for it, or the example of
 the feeder hangs. `searcher.close(after: feeders)`, so that the worker is closed while the owner reads it. And no
