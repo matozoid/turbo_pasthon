@@ -1485,7 +1485,7 @@ procedure site(this: Lowering, span: Span)
     if k < 0 then
         k := f.files.length()
         f.files.add(file)
-    f.site := Int32(k shl 20 or span.line)
+    f.site := Int32(k shl 20 or min(span.line, $FFFFF))
 
 procedure stmtHere(this: ref Lowering, s: Stmt)
     let l := this.l
@@ -4021,10 +4021,15 @@ function valueHere(this: ref Lowering, e: Expr): Integer
         ForExpr(x):
             let list := l.listIn(t)
             let fin := if list <> t then this.failingFor(t) else this.join()
+            { For a leak report, the list is made here, also if nothing comes into it. }
+            let none := (
+                if l.checked then this.newList(list, f.constant(0))
+                else this.copied(this.data(l.staticList(list)), 0)
+            )
             this.items.add(list.arg0())
             this.declare(
                 -this.items.length(),
-                this.copied(this.data(l.staticList(list)), 0),
+                none,
                 Ty.Owned,
                 flags: l.dropFlags(list),
             )
@@ -5167,7 +5172,10 @@ function passed(this: ref Lowering, i: Integer, m: Match, types: List[Type]): Pa
         let home := this.homes.getOr(s.root, -1)
         return Passed(address: if home >= 0 then home else this.slot(), spot: s, ty: t)
     if s.isPinned() then return Passed(address: s.raw, spot: s, ty: t)
-    if s.box >= 0 and this.held.length() = count then  { the call may change where it is from }
+    var kept := s.box < 0
+    for k := count to this.held.length() - 1 do
+        kept := kept or this.held[k].v = s.box
+    if not kept then  { the call may change where the box is from }
         let held := Reading(v: this.copied(s.box, 0), own: true)
         this.hold(held, l.refOf(e))
         s.box := held.v

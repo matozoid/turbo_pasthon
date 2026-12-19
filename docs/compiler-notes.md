@@ -215,12 +215,13 @@ In a debug build it is an error (`E0990`).
   see small blocks either. So a program that has anything to do with it is also run with `counts`,
   compared with `off,counts`. `PST_IR=check,counts build/pst run tests/Run.pst` does that for the
   cases that make a release build; the ones that leak on purpose then differ.
-- **Programs made at random**: `tests/RandomPrograms.pst` writes programs, builds each
-  with the IR, without it and as a debug build, and compares their output, panics and exit status; a
-  crash or no end counts as a difference, also if all do it. A debug build stops at an overflow
-  (`P0002`, `P0003`) where a release build goes on, so there the output until that point is compared.
-  A third of the programs compute with small numbers only, and most of those get to their end in a debug
-  build too. Under Wine there is no debug build. An odd seed
+- **Programs made at random**: `tests/RandomPrograms.pst` writes programs, builds each as a
+  release build and as a debug build, both with the IR and without it, and compares their output, panics
+  and exit status; a crash or no end counts as a difference, also if all do it. The two debug
+  builds must do the same in everything, traces and leak reports included. A debug build stops at an overflow
+  (`P0002`, `P0003`) where a release build goes on, so between those the output until that point is
+  compared. A third of the programs compute with small numbers only, and most of those get to their end in a
+  debug build too; some of them leak on purpose. An odd seed
   also gives strings, lists, records, `ref`s, `var` parameters, destroy hooks that print and
   change a box, unions with `case`, `is` and `try`, loops over lists, text, maps, sets and iterators
   of the program's own, function values, walks over linked nodes, and placeholders, and those
@@ -382,6 +383,10 @@ In a debug build it is an error (`E0990`).
   11954 and 2.9 with the one before step 1, for the same source; sending everything through the IR
   costs 35% on top of the build without (8339). Against `PST_IR=off`, `TimeTour` is 1.8% smaller,
   `Inventory` 2.6%, `Lambdas` 9.2%, `ReflectTour` 1.7% larger, and the compiler 1.2% (3.58 MB).
+- **What the random programs found with debug builds** (#347): a map's entry written back into a box that
+  the call had freed (#361), and a false `P0002` of the old way (#360). Once some programs leaked,
+  they showed that a `for` expression without items made no list block through the IR, so the leak report
+  had fewer blocks; with checked counts it makes one.
 - **What the random programs found in step 5**, all of it older than the step: a `var` argument of type `Real`
   went to C in an xmm register (#341), reading an element of an array in a C record copied the record and
   let go of it once too often (#342), and the index of one `var` argument read the place that another

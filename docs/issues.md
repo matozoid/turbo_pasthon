@@ -1189,6 +1189,36 @@ To watch:
   answer have to cover each construct (docs/language-changes.md). What else can stand in for the
   old way is worth thinking about before step 4.
 
+Steps 1 to 3 done 2026-12-19; step 4 is left. The suite gives the same output both ways, and so do
+@@N@@ random programs for Linux and @@W@@ for Windows, with each panic, its place, its trace and
+the leak report. The compiler builds in 2.6 s instead of 2.25 (9449 million instructions against
+8161, 16%), a small program in 53 ms instead of 52. Giving out registers is 5.7% of it, so it
+stays as it is for release builds. What was cheap to leave out was looking each routine through for
+what `Lower` doesn't know (11%): `Lower` now says so itself (`E0990`). With their checks, debug
+builds run Mandelbrot in 137 ms instead of 375, the sieve in 398 (543), `fib` in 277 (416) and
+Collatz in 992 (1679), and the compiler as a debug build builds itself in 7.7 s instead of 9.5.
+Executables are 2% larger than before to 8% smaller (docs/compiler-notes.md).
+
+On the way the random programs found two bugs that v0.15 has too: #360 and #361.
+
+What can stand in for the old way in step 4, in the order in which I would do it:
+
+1. **The last compiler that has the old way**, kept as the reference: its commit gets a tag, and
+   `RandomPrograms` takes a second compiler that builds each program with `PST_IR=off`. That is
+   as independent as today and needs no code here. It only knows the language of that day, so the programs
+   compared with it can't use what is newer, and a fault in the checker that is mended later has to be
+   left out by hand.
+2. **The IR with and without passes**, which is debug against release, in the random programs already. It finds
+   faults of `Passes`, and of `Registers` and `Machine` where the code differs.
+3. **Other registers**: a switch that gives out only a few. The same program with 3 and with 14
+   shows faults of `Registers` and `Machine`, also in routines too small to run out of them.
+4. **An interpreter of the checked tree**, for tests only, if 1 gets too old. It shares the checker and parts of
+   `Layout` with the compiler, but nothing of `Lower`, and needs neither registers nor counting; when a destroy
+   hook runs it would have to do by counting too. It is the only one that learns new constructs, at
+   the price of writing each twice again, though in a few lines.
+
+C can only stand in for numbers, where 1 and 3 do as much.
+
 ### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
 
 language · question for the user · filed 2026-12-19, from batchpad
@@ -1365,6 +1395,26 @@ whose text says `write 'lb.poll(...)'` but has no fix, so it was left to do by h
 that its text names, with and without a unit before the name.
 
 ## Closed
+
+### #361 A `var` argument that is an entry of a map in a box was written back after the box was freed
+
+code generation · bug · high priority · found 2026-12-19, by the random programs of #347
+
+`exchange(owner, count: var owner.held.counts[named(1)])` gets the entry's value in a slot, which goes
+back in the map after the call. If the routine puts another `ref` in `owner.held`, the one with the map may
+have no other owner; it was freed, and the entry was written to freed memory. The box was kept for
+the call, but not if the key was computed by one. Only in release builds, v0.15's too; straight
+from the tree it was right.
+Done 2026-12-19: the box is kept unless it is held already. Case `build.var-entry-in-box`.
+
+### #360 `Integer(c)` panics for an overflow that another instruction had
+
+code generation · bug · high priority · found 2026-12-19, by the random programs of #347
+
+In a debug build, v0.15's too, `Integer('Z')`, or another conversion to a type of 64 bits, looked at the
+processor's overflow flag without having computed anything. If the instruction before it had set it, as
+`abs` of a `Real` does, it panicked with `P0002`. Through the IR a conversion that always fits has no check.
+Done 2026-12-19: straight from the tree such a conversion has none either. Case `build.converted-flags`.
 
 ### #353 Investigate: light tasks on one thread, for a program that waits on many things
 

@@ -245,7 +245,8 @@ The tests, which run with `PST_IR=check`, walk in both builds and take it for a 
 - Each value knows the line that it is for (`Fun.sites`). A call of the runtime that makes, copies, keeps or
   drops a block is followed by an entry in the table of places (`Lay.callSites`), which gives the leak
   report and `P0014` their places.
-- Counts are checked: `rt_keep` and `rt_drop` count, and panic at a block that was freed.
+- Counts are checked: `rt_keep` and `rt_drop` count, and panic at a block that was freed. A `for`
+  expression makes its list at its start, also if nothing comes into it, so that the leak report has it.
 
 ## 3. Passes
 
