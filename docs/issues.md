@@ -1379,6 +1379,17 @@ point to. `x => sqrt(x)` does it. `Lower` could make that lambda itself where su
 From #347 step 2 until step 4 a debug build stopped there with an assertion of the compiler instead of E0990.
 Case build.supplied-values.
 
+### #371 Once in CI, Wine wrote a page fault beside a program with threads
+
+runtime · Windows · to watch · filed 2026-12-19, from the CI run of 17a1d530 (#355)
+
+Case build.frozen failed once, on `wine: Unhandled page fault on read access to 0000000000000008 at address
+00006FFFFB542600 (thread 008c)` on standard error of Threads.exe. The program's output was whole and its exit status
+0, and the address is in a library of Wine, not in the program, so it was most likely another process of Wine that was
+starting. Not seen again here in 60 runs, and 24 more with a new prefix, three at once. The job on a real Windows
+passed. If it comes back with an output that isn't whole, or in a program of ours, look at the end of threads
+(`WorkerSystem.windows.pst`, `rt` of `joinThread`) first.
+
 ## Closed
 
 ### #364 `c.toString()` is an error for an enum without a `toString`
