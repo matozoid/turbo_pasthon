@@ -1,0 +1,143 @@
+program Stuck
+
+{ Threads that wait for each other, each in a run of its own, and some that only look so. }
+
+uses Env, IO, Workers
+
+type
+    { A question with where the answer goes. }
+    Asked = record
+        number: Integer
+        answer: Sender[Integer]
+
+const
+    { A job needs the constant that waits for it. }
+    Sizes = sizes()
+
+function sizes(): List[Integer]
+    let all := jobs[Integer]()
+    all.add(() => 1 + Sizes.length())
+    return for n in all.awaited() do n
+
+procedure double(numbers: Receiver[Integer], out: Sender[Integer]): Err[Stopped]
+    for n in numbers do try out.send(n * 2)
+
+procedure many(numbers: Receiver[Integer], out: Sender[Integer]): Err[Stopped]
+    for n in numbers do
+        for i := 1 to 10 do try out.send(n * i)
+
+procedure passTo(numbers: Receiver[Integer], next: Sender[Integer]): Err[Stopped]
+    for n in numbers do try next.send(n)
+
+{ Gives each number to a worker of its own, which answers by itself. }
+procedure share(numbers: Receiver[Integer], out: Sender[Integer]): Err[Stopped]
+    let helper := worker[Integer, Integer]((mine, _) => slowly(mine, out))
+    for n in numbers do helper.send(n)
+
+procedure slowly(numbers: Receiver[Integer], out: Sender[Integer]): Err[Stopped]
+    for n in numbers do
+        try pause(30)
+        try out.send(n * 2)
+
+procedure replies(asked: Receiver[Asked], out: Sender[Integer]): Err[Stopped]
+    for a in asked do
+        try pause(30)
+        try a.answer.send(a.number * 2)
+    try out.send(0)
+
+{ Gives away its own sender, in what it sends. }
+procedure givesItself(numbers: Receiver[Asked], out: Sender[Asked]): Err[Stopped]
+    try out.send(Asked(number: 1, answer: nobody()))
+    for a in numbers do try out.send(a)
+
+function nobody(): Sender[Integer]
+    let gone := worker(double)
+    return gone.sender()
+
+procedure firstOf(doubled: Worker[Integer, Integer])
+    for n in doubled.awaited() do
+        writeln("got {n}")
+        break
+
+procedure notClosed()
+    let doubler := worker(double)
+    doubler.send(1)
+    for n in doubler.awaited() do writeln(n)
+
+{ The program reads one worker, which waits for another, whose answers nobody reads. }
+procedure notRead()
+    let last := worker(many, room: 2)
+    let next := last.sender()
+    let first := worker[Integer, Integer]((numbers, _) => passTo(numbers, next), room: 2)
+    for i := 1 to 10 do first.send(i)
+    first.close()
+    for n in first.awaited() do writeln(n)
+
+{ All wait for a message, and each could get one from another. }
+procedure ring()
+    let one := worker(double)
+    let back := one.sender()
+    let two := worker[Integer, Integer]((numbers, _) => passTo(numbers, back))
+    let on := two.sender()
+    let three := worker[Integer, Integer]((numbers, _) => passTo(numbers, on))
+    let start := three.sender()
+    assert start.send(21) is Ok(_)
+    firstOf(one)
+    firstOf(one)
+
+{ The last one that could have sent something ends without it. }
+procedure endsLast()
+    let doubler := worker(double)
+    let sender := doubler.sender()
+    let other := worker[Integer](_ => endsSoon(sender))
+    for n in doubler.awaited() do writeln(n)
+    other.stop()
+
+procedure endsSoon(sender: Sender[Integer]): Err[Stopped]
+    try sender.send(4)
+    try pause(50)
+
+function inJob(): Integer
+    let doubler := worker(double)
+    for n in doubler.awaited() do return n
+    return 0
+
+{ None of these is stuck. }
+procedure fine()
+    let shared := worker(share)
+    for i := 1 to 3 do
+        shared.send(i)
+        firstOf(shared)
+    let answers := worker(double)
+    let replier := worker(replies)
+    for i := 1 to 3 do
+        replier.send(Asked(number: i, answer: answers.sender()))
+        firstOf(answers)
+    let giver := worker(givesItself)
+    giver.close()
+    for a in giver.awaited() do writeln("gave {a.number}")
+    { A thread that computes may still send. }
+    let sender := answers.sender()
+    let late := worker[Integer](_ => sendsLate(sender))
+    firstOf(answers)
+    late.stop()
+
+procedure sendsLate(sender: Sender[Integer]): Err[Stopped]
+    try pause(50)
+    try sender.send(50)
+
+case args()[0] of
+    "close": notClosed()
+    "read": notRead()
+    "ring": ring()
+    "last": endsLast()
+    "job":
+        let all := jobs[Integer](atOnce: 3)
+        for i := 1 to 2 do all.add(() => i)
+        all.add(inJob)
+        for n in all.awaited() do
+            assert n > 0
+    "constant": writeln(Sizes)
+    "fine": fine()
+    else: assert false
+writeln("the end")

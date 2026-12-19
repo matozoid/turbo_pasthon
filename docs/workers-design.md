@@ -272,22 +272,34 @@ line itself under the last two.
 
 ### Waiting for each other
 
-Two checks, both under the lock, both before a thread sleeps without an end:
+Built, in the runtime (`rt_sleeps` and `rt_stuck` of `Emit`), as constants and the end of a thread are waited for there. Before a
+thread sleeps without an end it says which thread could wake it:
 
-1. The owner is about to sleep in `awaited()`, the worker sleeps on its line of messages, both lines are empty,
-   and nobody ever asked for a `sender()` of it.
-2. Every thread of the program sleeps in a line, and none of them has a source or a time to wake it.
+| it waits | who could wake it |
+|---|---|
+| for a message to a worker | the owner, or any thread once `sender()` was called |
+| for what a worker sends | the worker, or any thread once its `Sender` may have gone elsewhere |
+| for the answer of a job | each thread of its groups |
+| for room in a line | the one that reads it |
+| for a constant, for the end of a thread | that thread |
 
-Both panic with `P0015`: `the worker started at Main.pst:12 waits for a message, and only this awaited() could send one:
-call close() first`.
+In the first four the one that started it could too, by `stop`. If all that could wake it sleep, and all that could wake
+those, and so on, none will ever go on: the panic `P0015`, with where each of them waits. The last thread that ends looks too,
+for the main code. What isn't such a sleep (`wait`, `pause`, a C library) counts as awake, so a program that goes on is never
+ended by this, but one with a thread that just waits outside isn't found.
+
+- **When a `Sender` may have gone elsewhere.** A worker's own thread has it first. It gives it away at the earliest when it starts
+  a job or worker, or sends something to another line. If its messages can have a `Sender` in them (`mayHoldSender`, which
+  the compiler answers from the type), it counts as given away from the start.
+- Who sleeps while that changes is woken, and sleeps again with more that could wake it.
 
 ## Panics, the end, leaks
 
-Built: leaks, and that a panic or a leak ends a program that can have threads with `_exit`. The rest is step 8.
+Built.
 
-- **The first panic wins.** It sets a word; a thread that panics after it sleeps. It writes its trace, then the
+- **The first panic wins.** It sets a word (`rt_claim`); a thread that panics after it sleeps. It writes its text, then the
   line `in a job added at Main.pst:14` or `in a worker started at Main.pst:12`.
-- **How the program ends.** A panic, and `halt`, with other threads running, end with `_exit`, not `exit`: the
+- **How the program ends.** A panic, and `halt` with other threads running, end with `_exit`, not `exit`: the
   functions that C runs at `exit` would meet threads that still use what they free. What a C library wrote with
   `printf` and didn't flush is then lost. `writeln` writes at once, so nothing of ours is.
 - At the normal end no thread runs any more, as the main code's groups and workers are gone by then.
@@ -517,7 +529,9 @@ a `Receiver`.
 | `sharedWord(): Pointer` | a word of the program, which points to what it has for all: the lines to use again (built) |
 | `isDebugBuild(): Boolean` | for the warning about a long line (built) |
 | `callerPlace(): Integer` | where the program called std, for the trace (built) |
-| `deadlock(place: Integer)` | the panic `P0015` |
+| `sleeps(waker, reason)`, `rouse(thread)` | who sleeps, and who could wake it; the panic `P0015` (built) |
+| `thisThread()`, `doesJob(place)` | this thread, and the job that it does, for a panic (built) |
+| `mayHoldSender(example)` | whether a type can have a `Sender` in it (built) |
 
 What starts and ends a thread (the signal stack, the constants, the leaks, the pool) is in `Emit`, inside
 `startThread`. The lock, the semaphore and the eventfd are plain calls of C in `WorkerSystem.pst` and
@@ -718,7 +732,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 5 | Starting and ending threads, the pool, overflow, leaks, constants once: done | 400 | high |
 | 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped`, `frozen`: done | 250 | low |
 | 7 | `Workers` on Linux: done | 700 | high |
-| 8 | Panics with their place, and waiting for each other | 200 | middle |
+| 8 | Panics with their place, and waiting for each other: done | 200 | middle |
 | 9 | Windows | 250 | middle |
 | 10 | A stop ends the waits of std and lib | 300 | middle: ports change |
 | 11 | `Gtk`, pictures as values, the other libraries | 200 | low |
@@ -758,7 +772,8 @@ as many rounds as it is given; the case does five. drd, helgrind and memcheck fi
 line in C isn't kept: they check the line itself. Where threads start threads, as in
 `Jobs.pst`, helgrind reports glibc's cache of stacks (`get_cached_stack`), as it does for such a program in C. The numbers are under [What it costs](#what-it-costs).
 
-**8.** Cases with the trace of each.
+**8.** In `Emit` and `WorkerLines`. `Ends.pst` and `Stuck.pst` of case build.workers have each panic, each circle, and programs that only
+look stuck.
 
 **9.** `WorkerSystem.windows.pst`, in wine, and then on a real Windows **before a release**.
 

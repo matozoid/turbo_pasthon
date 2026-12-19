@@ -83,6 +83,7 @@ const
     AnswerRoom = 64
 
 unsafe function newCrew(tasks, answers: Ptr[Line], atOnce: Integer): ref Crew
+    passesOn(cast[Ptr[Line]](0))
     return new(Crew(
         tasks: tasks,
         answers: answers,
@@ -103,11 +104,10 @@ unsafe procedure destroy(var this: Crew)
     dropLine(this.tasks)
     dropLine(this.answers)
 
-{ Starts a thread that does `run`. False if the system has none left. }
-unsafe function start(this: ref Crew, run: procedure()): Boolean
+{ Starts a thread that does `run`. False if the system has none left. `out`: see `becomeSleeper`. }
+unsafe function start(this: ref Crew, run: procedure(), out: Integer := 0): Boolean
     let sleeper := newSleeper()
-    let place := this.place
-    let message := handOverRun(() => doAs(cast[Integer](sleeper), place, run))
+    let message := handOverRun(() => doAs(cast[Integer](sleeper), out, run))
     let thread := startThread(message, this.place)
     if isNull(thread) then
         letGo(message)
@@ -116,9 +116,8 @@ unsafe function start(this: ref Crew, run: procedure()): Boolean
     this.threads.add(Member(thread: thread, sleeper: sleeper))
     return true
 
-unsafe procedure doAs(sleeper, place: Integer, run: procedure())
-    nameThread(place)
-    becomeSleeper(cast[Ptr[Sleeper]](sleeper))
+unsafe procedure doAs(sleeper, out: Integer, run: procedure())
+    becomeSleeper(cast[Ptr[Sleeper]](sleeper), out: cast[Ptr[Line]](out))
     run()
 
 unsafe procedure stop(this: ref Crew)
@@ -133,13 +132,21 @@ unsafe procedure stop(this: ref Crew)
   compute `coreCount()`. }
 export unsafe function jobs[T: Sendable](atOnce: Integer := 1): Jobs[T]
     requires atOnce > 0
-    return Jobs(crew: newCrew(newLine(0, open: 1), newLine(AnswerRoom, open: 0), atOnce: atOnce))
+    let tasks := newLine(0, open: 1, reason: ForJob, source: thisThread())
+    let answers := newLine(AnswerRoom, open: 0, reason: ForAnswer, source: cast[Pointer](ItsThreads))
+    return Jobs(crew: newCrew(tasks, answers, atOnce: atOnce))
 
 { Adds a job. It never waits. One that can fail gives a `Result`. A group that was asked to stop does no
   more jobs. }
 export unsafe procedure add[T: Sendable](this: Jobs[T], sendable job: function(): T)
     let answers := cast[Integer](this.crew.answers)
-    this.crew.addJob(() => pushAnswer(cast[Ptr[Line]](answers), handOver(job())))
+    let place := callerPlace()
+    this.crew.addJob(() => answer(job, answers, place))
+
+unsafe procedure answer[T: Sendable](job: function(): T, answers, place: Integer)
+    doesJob(place)
+    pushAnswer(cast[Ptr[Line]](answers), handOver(job()))
+    doesJob(0)
 
 unsafe procedure addJob(this: ref Crew, run: procedure())
     if this.stopped then return
@@ -178,9 +185,13 @@ export unsafe function source[T: Sendable](this: Jobs[T]): Source
 
 { ------------------------------------------------------------------- workers }
 
-unsafe function startWorker(tasks, answers: Ptr[Line], run: procedure()): ref Crew
+{ Starts the thread of a worker, which reads `tasks` and sends to `answers`. `sendsSenders`: whether the
+  `Sender` that it gets could go into what it sends. }
+unsafe function startWorker(tasks, answers: Ptr[Line], sendsSenders: Boolean, run: procedure()): ref Crew
     let crew := newCrew(tasks, answers, atOnce: 1)
-    assert crew.start(run), "the system has no thread left"
+    if sendsSenders then spread(answers)
+    assert crew.start(run, out: if sendsSenders then 0 else cast[Integer](answers)), "the system has no thread left"
+    setWorker(tasks, answers, thread: crew.threads[0].thread)
     return crew
 
 { What a worker's thread does at its end: nobody reads its messages any more, and there come no
@@ -206,11 +217,12 @@ export unsafe function worker[In: Sendable, Out: Sendable](
     room: Integer := 64,
 ): Worker[In, Out]
     requires room > 0
-    let tasks := newLine(room, open: 1)
-    let answers := newLine(room, open: 1)
+    let tasks := newLine(room, open: 1, reason: ForMessage, source: thisThread())
+    let answers := newLine(room, open: 1, reason: ForAnswer, source: cast[Pointer](0))
+    let example: Option[Out] := None
     let from := cast[Integer](tasks)
     let out: Sender[Out] := senderTo(answers)
-    return Worker(crew: startWorker(tasks, answers, () => serve(run, from, out)))
+    return Worker(crew: startWorker(tasks, answers, mayHoldSender(example), () => serve(run, from, out)))
 
 unsafe procedure serve[In: Sendable, Out: Sendable](
     run: procedure(Receiver[In], Sender[Out]): Err[Stopped],
@@ -234,11 +246,17 @@ export unsafe function worker[In: Sendable, Out: Sendable, E: Sendable](
     room: Integer := 64,
 ): FallibleWorker[In, Out, E]
     requires room > 0
-    let tasks := newLine(room, open: 1)
-    let answers := newLine(room, open: 1)
+    let tasks := newLine(room, open: 1, reason: ForMessage, source: thisThread())
+    let answers := newLine(room, open: 1, reason: ForAnswer, source: cast[Pointer](0))
+    let example: Option[Out] := None
     let from := cast[Integer](tasks)
     let out: Sender[Out] := senderTo(answers)
-    return FallibleWorker(crew: startWorker(tasks, answers, () => serveFallible(run, from, out)))
+    return FallibleWorker(crew: startWorker(
+        tasks,
+        answers,
+        mayHoldSender(example),
+        () => serveFallible(run, from, out),
+    ))
 
 unsafe procedure serveFallible[In: Sendable, Out: Sendable, E: Sendable](
     run: procedure(Receiver[In], Sender[Out]): Err[E],
@@ -270,9 +288,11 @@ export unsafe procedure send[In: Sendable, Out: Sendable, E: Sendable](this: Fal
 
 { A `Sender` to the worker, for another worker or a job. It waits when the line is full. }
 export unsafe function sender[In: Sendable, Out: Sendable](this: Worker[In, Out]): Sender[In]
+    spread(this.crew.tasks)
     return senderTo(this.crew.tasks)
 
 export unsafe function sender[In: Sendable, Out: Sendable, E: Sendable](this: FallibleWorker[In, Out, E]): Sender[In]
+    spread(this.crew.tasks)
     return senderTo(this.crew.tasks)
 
 { Says that no more messages come: the worker's loop ends after the last one. }

@@ -16,6 +16,11 @@ external "libc.so.6"
             stops: Int64
             { A signal that is up once it was asked to stop, or -1. }
             signal: Int64
+            { The thread, as `thisThread` gives it, once it runs; under `mutex`. }
+            thread: Pointer
+            { For a worker whose messages only come from itself so far: their line. Once another
+              thread may have its `Sender`, and for any other thread, null. }
+            out: Ptr[Line]
             { Whether it is in the list of a line, and who comes after it there; under the lock of
               that line. }
             listed: Int64
@@ -37,6 +42,13 @@ external "libc.so.6"
             open: Int64
             { Whether nobody will read it any more. }
             gone: Int64
+            { For `sleeps`: why a thread sleeps until there is a message, which thread could put it
+              in, and which one reads, so makes room. }
+            reason: Int64
+            source: Pointer
+            reader: Pointer
+            { Whether another thread than `source` may have a `Sender` for it. }
+            isSpread: Int64
             { Who sleeps until there is a message, and until there is room. }
             readers: Ptr[Sleeper]
             writers: Ptr[Sleeper]
@@ -60,6 +72,15 @@ external "libc.so.6"
 const
     { As many as `Sleeper` and `Line` start with. }
     LockWords = 5
+    { The reasons of `sleeps`: for a message to a worker, for what a worker or a job sends, for room
+      in a line, and for a job to do. }
+    export ForMessage = 1
+    export ForAnswer = 2
+    ForRoom = 3
+    export ForJob = 4
+    { For `sleeps`: any thread could wake this one, or only those that it started. }
+    AnyThread = 0
+    export ItsThreads = 1
     { An owner never waits, so its line can get long. }
     Long = 10_000
     { A ring with more places isn't kept for the next line. }
@@ -92,8 +113,12 @@ export unsafe procedure dropSleeper(s: Ptr[Sleeper])
     if deref(s).signal >= 0 then closeSignal(deref(s).signal)
     free(cast[Pointer](s))
 
-{ Makes `s` this thread's. }
-export unsafe procedure becomeSleeper(s: Ptr[Sleeper])
+{ Makes `s` this thread's. `out` is the line of a worker that only sends there, or null. }
+export unsafe procedure becomeSleeper(s: Ptr[Sleeper], out: Ptr[Line])
+    lock(cast[Pointer](s))
+    deref(s).thread := thisThread()
+    unlock(cast[Pointer](s))
+    deref(s).out := out
     deref(cast[Ptr[Ptr[Sleeper]]](ownWord())) := s
 
 { This thread's, if it has one: the main code gets it when it sleeps first. }
@@ -106,8 +131,12 @@ export unsafe procedure askToStop(s: Ptr[Sleeper])
     let first := deref(s).stops = 0
     deref(s).stops := 1
     if first and deref(s).signal >= 0 then raiseSignal(deref(s).signal)
+    let thread := deref(s).thread
     unlock(cast[Pointer](s))
-    if first then wake(semaphoreOf(s))
+    if not first then return
+    { One that doesn't run yet looks before it sleeps. }
+    if not isNull(thread) then rouse(thread)
+    wake(semaphoreOf(s))
 
 { Whether this thread was asked to stop. }
 export unsafe function isStopping(): Boolean
@@ -147,6 +176,7 @@ unsafe procedure wakeOne(line: Ptr[Line], writes: Boolean)
     setFirst(line, writes, s: deref(s).next)
     deref(s).listed := 0
     { Under the lock: once it has that, the sleeper may be gone. }
+    rouse(deref(s).thread)
     wake(semaphoreOf(s))
 
 unsafe procedure wakeAll(line: Ptr[Line], writes: Boolean)
@@ -164,11 +194,10 @@ unsafe procedure unlist(line: Ptr[Line], writes: Boolean, s: Ptr[Sleeper])
     deref(s).listed := 0
 
 { Lets go of the lock, sleeps until something may have changed, and has the lock again. False if this
-  thread was asked to stop, and `heeds` that. }
+  thread was asked to stop, and `heeds` that. Panics (P0015) if it would sleep for ever. }
 unsafe function slept(line: Ptr[Line], writes: Boolean, heeds: Boolean): Boolean
-    if isNull(known()) then becomeSleeper(newSleeper())
+    if isNull(known()) then becomeSleeper(newSleeper(), out: cast[Ptr[Line]](0))
     let me := known()
-    if heeds and isStopping() then return false
     deref(me).next := cast[Ptr[Sleeper]](0)
     deref(me).listed := 1
     var last := firstOf(line, writes)
@@ -178,9 +207,16 @@ unsafe function slept(line: Ptr[Line], writes: Boolean, heeds: Boolean): Boolean
         while not isNull(deref(last).next) do
             last := deref(last).next
         deref(last).next := me
-    unlock(cast[Pointer](line))
-    sleepOn(semaphoreOf(me))
-    lock(cast[Pointer](line))
+    if writes then
+        sleeps(deref(line).reader, ForRoom)
+    else
+        sleeps(deref(line).source, deref(line).reason)
+    { After `sleeps`, so that either this sees a stop or `askToStop` finds it asleep. }
+    if not heeds or not isStopping() then
+        unlock(cast[Pointer](line))
+        sleepOn(semaphoreOf(me))
+        lock(cast[Pointer](line))
+    rouse(deref(me).thread)
     let woken := deref(me).listed = 0
     if not woken then unlist(line, writes, s: me)
     if not heeds or not isStopping() then return true
@@ -197,8 +233,9 @@ unsafe function shared(): Ptr[Shared]
         deref(place) := cast[Ptr[Shared]](zeroed(sizeOf(cast[Ptr[Shared]](0))))
     return deref(place)
 
-{ An empty line, with room for `room` messages, and `open` of them to come at least. }
-export unsafe function newLine(room: Integer, open: Integer): Ptr[Line]
+{ An empty line of this thread, with room for `room` messages, and `open` of them to come at least.
+  Who reads it when it is empty sleeps for `reason`, and `source` could wake it (`sleeps`). }
+export unsafe function newLine(room, open, reason: Integer, source: Pointer): Ptr[Line]
     let all := shared()
     lock(cast[Pointer](all))
     var line := deref(all).lines
@@ -210,6 +247,10 @@ export unsafe function newLine(room: Integer, open: Integer): Ptr[Line]
     lock(cast[Pointer](line))
     deref(line).room := room
     deref(line).open := open
+    deref(line).reason := reason
+    deref(line).source := source
+    deref(line).reader := if reason = ForAnswer then thisThread() else cast[Pointer](0)
+    deref(line).isSpread := 0
     deref(line).gone := 0
     deref(line).signal := -1
     deref(line).isUp := 0
@@ -218,6 +259,34 @@ export unsafe function newLine(room: Integer, open: Integer): Ptr[Line]
     deref(line).warned := 0
     unlock(cast[Pointer](line))
     return line
+
+{ Says which thread the worker is that reads `tasks`, and sends to `answers`. }
+export unsafe procedure setWorker(tasks, answers: Ptr[Line], thread: Pointer)
+    lock(cast[Pointer](tasks))
+    deref(tasks).reader := thread
+    unlock(cast[Pointer](tasks))
+    lock(cast[Pointer](answers))
+    if deref(answers).isSpread = 0 then
+        deref(answers).source := thread
+    unlock(cast[Pointer](answers))
+
+{ Says that any thread may have a `Sender` for `line` from now on. }
+export unsafe procedure spread(line: Ptr[Line])
+    lock(cast[Pointer](line))
+    if deref(line).isSpread = 0 then
+        deref(line).isSpread := 1
+        deref(line).source := cast[Pointer](AnyThread)
+        { Who sleeps there does so again, with that. }
+        wakeOne(line, writes: false)
+    unlock(cast[Pointer](line))
+
+{ Before this thread gives something to another one, by `line` or with a new thread (null): that may
+  have the `Sender` in it that a worker got. }
+export unsafe procedure passesOn(line: Ptr[Line])
+    let me := known()
+    if isNull(me) or isNull(deref(me).out) or deref(me).out = line then return
+    spread(deref(me).out)
+    deref(me).out := cast[Ptr[Line]](0)
 
 export unsafe function turnOf(line: Ptr[Line]): Integer
     lock(cast[Pointer](line))
@@ -268,6 +337,7 @@ unsafe function take(line: Ptr[Line]): Pointer
   false, and the message is still the caller's. Waits while it is full, unless this is the `owner`
   of the line, who never waits: then a debug build says once when it gets very long. }
 export unsafe function push(line: Ptr[Line], turn: Integer, message: Pointer, owner: Boolean): Boolean
+    passesOn(line)
     lock(cast[Pointer](line))
     while true do
         let isOpen := deref(line).turn = turn and deref(line).gone = 0 and deref(line).open > 0

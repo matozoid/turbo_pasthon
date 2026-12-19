@@ -4291,7 +4291,21 @@ again.
   most, and these do one job after the other.
 - `Stopped` of `System` is the error of what ended because its worker was asked to stop. For now
   only the waits of `Workers` end at a stop: those of `Sources`, `Net` and the others go on.
-- A panic in a worker ends the program, as any other.
+- A panic in a worker or job ends the program, as any other. Its last line says where that was
+  started or added. If more than one panics at once, one is written.
+- `halt` in a worker ends the program too.
+- Threads that wait for each other, so that none can go on, are a panic (`P0015`), with a line for
+  each that says where it waits, and for what. Mostly it is a worker that waits for a message, as
+  nobody called `close()`:
+
+  ```text
+  panic P0015: these wait for each other, so none can go on
+      the program waits at Main.pst:9:5 for an answer
+      the worker started at Main.pst:7:16 waits at Main.pst:3:5 for a message: call close() after the last one
+  ```
+
+  It sees the waits of `Workers` and of constants (§5.1). A thread that waits for something from
+  outside, as with `wait` or in a C library, counts as one that may still go on.
 - What isn't `Sendable` is `E0700` where a bound asks for it, with the field that is the reason.
 
 `sendable`:
@@ -4359,7 +4373,7 @@ panic P0005: value on None
 | `P0012` | function value passed to C captures variables (§10.3) |
 | `P0013` | stack overflow (too deep recursion); no place is shown |
 | `P0014` | a retain or release of a freed block, in a debug build (§11): a compiler bug, or `unsafe` code |
-| `P0015` | building a constant waits for another thread, which needs that constant (§5.1) |
+| `P0015` | threads wait for each other, so none can go on (§11.2): its lines say where each waits, and for what |
 | `P0016` | a use of a block that another thread has, in a debug build: a fault in the units that make threads, or `unsafe` code |
 | `P0020` | `assert` failed |
 
