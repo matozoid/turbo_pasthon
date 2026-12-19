@@ -1015,6 +1015,10 @@ Decided with the user, 2026-12-19: design A, a unit `Http` for clients on what t
 WinHTTP on Windows and libcurl on Linux, with an interface that names neither. The other
 points are still to be decided.
 
+Decided with the user, 2026-12-19: `Http` starts in lib, and moves to std later, once it has
+proven itself. Until then docs/writing-pasthon.md has to say where HTTP is, as an AI looks in
+std first.
+
 ### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
 
 language · filed 2026-12-18, from #306 and #305
