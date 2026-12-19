@@ -42,6 +42,37 @@ reference; `pst query explain CODE` explains an error code.
       Shape = Point | Circle
   ```
 
+- What a unit declares is private to it. `export` goes before each type, field, constant and routine
+  that others may use, not before `type` or `const` (`E0054`). Tests stand in the unit itself, and
+  `pst test FILE` runs them; `assert` is a statement, and never on the line of a `do` or `then`:
+
+  ```pascal
+  unit Rooms
+
+  type
+      export Room = record
+          export name: String
+          doors: Integer := 1
+
+      { From 1 to 5: only `level` makes one. }
+      export Level = record
+          number: Integer
+
+  export function level(number: Integer): Result[Level, String]
+      if number < 1 or number > 5 then return Err("no level {number}")
+      return Ok(Level(number: number))
+
+  test "levels"
+      assert level(5) is Ok(_)
+      for n in [0, 6, -1] do
+          assert level(n) is Err(_), "{n}"
+  ```
+
+- May other units make any value of a record? Then export its fields, and they write `Room(name: "hall")`.
+  Are some values wrong (a level of 9)? Then leave a field without a default private, and export a
+  function that checks and gives a `Result`, as `level` does: no other unit can make a `Level`
+  (`E0330`). There are no types such as `1..5`. The field of a distinct type is never private, so
+  anyone can write its values.
 - A program's top-level statements are its main code; there is no `main` routine.
 - A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it is
   written in (`"../gfx"` from a sibling directory). There is no search through
@@ -179,7 +210,8 @@ that gets hard to read, write the statement.
   routine also `List[T].read(text)`. The type that is expected doesn't choose, so
   `let c: Result[Color, String] := read(text)` is `E0510`. It needs no trait, and nothing to
   declare: `read` stays a plain function. Is there only one, and no trait that asks for it? Then it is
-  `parseItem(text)`, or `parse(text)` in a unit with one main type, and called so.
+  `parseItem(text)`, or `parse(text)` in a unit with one main type, and called so. Making a `Circle` from a radius is `Circle(radius: 2.0)`, without a function around it, from a text
+  `parseCircle(text)`, and from two points `circle(a, b)`.
 - `b.size` is the field and `b.size()` the routine, also if a record has both. Only a field
   that holds a function is called by `b.onClick(3)`, and then its unit can't have a routine
   of that name for the record too (`E0836`).
@@ -209,7 +241,7 @@ that gets hard to read, write the statement.
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
   literal brace). `length` doesn't take a String: use `charCount` (characters) or
   `byteLength`. To search, use `s.find("x")` from `Strings`, not `in`. Pad with zeros
-  as `{cents:02}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
+  as `{cents:02}`, and write decimals as `{price:0:2}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
   lines: `"""` ends its line, and the closing `"""` on its own line says how much
   indentation the lines lose (SPEC §2.8).
 - Enum members are qualified, `Color.Red`, except where the enum is known: `case` labels
@@ -228,6 +260,8 @@ that gets hard to read, write the statement.
           Legacy(code: -1, label: "legacy")
           Error(code: 5)
   ```
+
+  A loop finds a member by its field: `for s in Status do if s.code = n then return Some(s)`.
 - Records are built with named fields, also one: `Point(x: 1, y: 2)`, `Circle(r: 1.5)`.
   Only a distinct type takes its value without a name: `Some(5)`. A record without fields is
   its name alone: `None`, `Done`, not `None()` (`E0309`). A field may have a keyword as its

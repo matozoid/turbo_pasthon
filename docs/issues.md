@@ -1239,6 +1239,28 @@ SPEC §2.5 has it. They take a text and differ only in what they give, so with #
 
 Proposal: yes, together with #330, which names its makers in the same way.
 
+### #351 A `toString` for an enum is called by name, but not by `"{c}"`
+
+language · question for the user · filed 2026-12-19, from the trial of #332
+
+A program can declare `function toString(this: Color): String` for its own enum. `c.toString()` then
+calls it, but `"{c}"`, `writeln(c)` and `"{[c]}"` write the member's name, as an enum is `Printable`
+by itself (§4.10). So one value has two texts, and nothing says so; the trial's session found
+it by a test that failed. The guide says that `"{x}"` uses the `toString` of any type that has one.
+
+To decide: `"{c}"` uses the enum's own `toString` if its unit has one, as for `=` with an `equals`
+of a record; or declaring one is an error that points to a field (`label`).
+
+### #352 A type with an error in it makes right calls ambiguous
+
+compiler · messages · filed 2026-12-19, from the trial of #332
+
+`Level = distinct 1..5` is `E0040`. After it, `read(text): Result[Level, String]` fits every type, so
+a right `Color.read("a")` beside it is `E0510`, "ambiguous", which makes a newcomer doubt the form.
+A routine whose types have errors should be left out of the choice, or the call say nothing
+(as elsewhere for a type with an error). And `E0040` at a number where a type is expected could say
+that there are no types such as `1..5`.
+
 ## Closed
 
 ### #334 After the next release: the compiler's routines without a needless `ref`
@@ -1285,6 +1307,12 @@ Decided with the user, 2026-12-19, on the second: yes. A routine that a trait as
 not, is looked for in the unit of the type, in the unit that declares the trait, and in sight.
 Two that fit equally well are an error where the bound is checked, as now.
 Done 2026-12-19: `Item.read(text)` calls the function without `this` that has an `Item` in its result, in sight or exported by the unit of `Item`, for every way to write a type, and `List[T].read(text)` in a generic routine (SPEC §4.10). The one that has the type least deep in its result goes first, and the error of a `Result` doesn't count. `E0514` says that none gives the type and lists what there is; `E0510` for calls that only differ in what they give names the types to write. A routine that a trait asks for is also looked for in the unit of the trait. Completion after a type, signature help and `pst query` know such calls, and the random programs write them, also in generic routines. docs/writing-pasthon.md says when to write the type and when not; docs/renames-v0.16.md what can change for a program. std has no functions yet that only differ in what they give: #330 brings the first, and #350 asks about others. The trial on new AI sessions is still to be done (docs/language-changes.md, rule 4).
+Tried on two new AI sessions, 2026-12-19 (docs/language-changes.md, rule 4), with only the guide and the
+compiler. Three types read by functions of one name: `Color.read(text)` and the others right at the
+first attempt, without a trait. A circle made from a radius, a text or two points: `Circle(radius: ...)`,
+`parseCircle(text)` and `circle(a, b)`, no type before the dot, as is right. Their errors came from what the
+guide didn't say: `export`, tests, a private field for a checked value, a loop over an enum; it does
+now. The rest is #351 and #352.
 
 ### #183 The compiler's architecture for optimizations
 
