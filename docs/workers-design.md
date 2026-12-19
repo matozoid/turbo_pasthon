@@ -231,7 +231,7 @@ What is said here of C's libraries comes from their documentation and our bindin
 | unit | with threads |
 |---|---|
 | `Signals` | New threads start with all signals blocked but those of faults, so a signal goes to the main thread. `interceptSignals` in a worker is an `assert` that fails: it would miss them. |
-| `Processes` | `fork` copies only the thread that calls it, and another may hold C's lock on memory. So the child may only call what is safe after it: make the lists of arguments and variables before `fork`, and end with `_exit`. It should also set the signals free: see below. A stop ends the wait for the child, and the child. |
+| `Processes` | `fork` copies only the thread that calls it, and another may hold C's lock on memory. So the child may only call what is safe after it: make the lists of arguments and variables before `fork`. It ends with `_exit` already, and sets the signals free since #370. A stop ends the wait for the child, and the child. |
 | `Sources` | `wait` also watches the stop of its worker. Windows can wait for 64 things, so it keeps one for that. |
 | `Net`, `Terminal` | Their own `poll` also watches the stop. `lookup` can't be broken off. |
 | `Env` | `getpwuid` gives memory that all threads share: `getpwuid_r`. `setenv` isn't safe beside threads; std only calls it in a child. |
@@ -252,10 +252,6 @@ everything else in `wait`. Not tried: dialogs, and Windows.
 A picture is a `ref Image`, so a job can't give one. Decoding beside the window needs the pixels as a value: a routine
 in `Gtk` that gives width, height and a `List[Byte]`, and one that makes an `Image` of them. #355 names decoding as a
 reason, so it is one of the steps.
-
-**A fault of today**, apart from this: a child program inherits the blocked signals. After
-`interceptSignals([Terminate])` a child of `run` survives its own `SIGTERM`. Threads would make it worse,
-as they block all signals.
 
 ## The unit `Workers`
 
@@ -646,7 +642,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 
 | | step | size | risk |
 |---|---|---|---|
-| 1 | Children of `Processes` start with the signals free, and end with `_exit` | 60 | low |
+| 1 | Children of `Processes` start with the signals free: done, #370 | 15 | low |
 | 2 | The words of a thread go into thread-local data | 150 | middle: real Windows |
 | 3 | Blocks in data aren't counted in programs with workers, nor in debug builds | 80 | low |
 | 4 | Handing over | 400 | high: the heart of it |
@@ -658,8 +654,6 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 10 | A stop ends the waits of std and lib | 300 | middle: ports change |
 | 11 | `Gtk`, pictures as values, the other libraries | 200 | low |
 | 12 | The guide, SPEC, our own code, the trial | text | low |
-
-**1.** Nothing of threads, a fault of today. A case with a child that ends itself by `SIGTERM`.
 
 **2.** `X86`, `Elf`, `Pe`. The whole suite on both platforms, the random programs, and the two benchmarks against the 1%. All
 routines of the table above are known to the compiler from here on, so that the next release has them.

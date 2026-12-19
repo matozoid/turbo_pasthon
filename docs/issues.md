@@ -1452,6 +1452,15 @@ Decided: `"{c}"`, `writeln(c)` and the text of a collection use the enum's own `
 enum has one, as for a record. An enum without one still writes the name of its member.
 Done as decided: `Env.enumText` finds the `toString` in the unit of the enum, exported or not. `x.toString()` in a generic routine, which was `E0990` for an enum, gives the same text. Not changed: `c.toString()` by name on an enum without a `toString` of its own is still `E0511` (#364). Case build.enum-text; the random programs write one.
 
+### #370 A child program had the signals blocked that its parent intercepts
+
+library · bug · found 2026-12-19, with the plan for #355
+
+After `interceptSignals([Signal.Terminate])`, a program started with `run` couldn't be stopped with SIGTERM: a
+child keeps the set of blocked signals, also when it becomes another program. With the threads of #355, which block
+all signals, every child would have had it.
+Done 2026-12-19: the child unblocks all signals just before it becomes the program. Case build.child-signals.
+
 ### #363 A map in a record was read as it was before a change of one of its entries
 
 code generation · bug · high priority · found 2026-12-19, by the random programs of #347

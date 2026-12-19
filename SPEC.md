@@ -4655,6 +4655,7 @@ let status := try run(path("/usr/bin/sort"), ["-u"], input: Some(words), output:
 - `directory` is where it runs; the paths of the files are still seen from here. `environment`
   adds variables to those of this program, or replaces them.
 - After `timeout` milliseconds it is ended with SIGALRM (14).
+- No signal is blocked in it, also if this program has intercepted some (`Signals`).
 - `openUrl(url)` opens an address in the web browser of the desktop, with `xdg-open`, without
   waiting.
 - On Windows:

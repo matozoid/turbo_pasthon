@@ -5,6 +5,11 @@ unit Processes
 
 uses C, LibC, Paths
 
+const
+    { From <bits/sigaction.h>, SIG_SETMASK, and the size of a `sigset_t`. }
+    SigSetMask = 2
+    SigSetBytes = 128
+
 { The message for C's `errno`. }
 unsafe function lastError(): String
     return ofCString(strerror(deref(errnoLocation())))
@@ -18,7 +23,8 @@ unsafe function lastError(): String
   relative to the current directory, not to `directory`. With `timeout`, in milliseconds, the
   program is ended with the signal SIGALRM (14) if it is still running then. The program
   gets this program's environment variables, with those of `environment` added or in the
-  place of the ones of the same name. }
+  place of the ones of the same name. No signal is blocked in it, also if this program has
+  intercepted some (`Signals`). }
 export function run(
     path: Path,
     args: List[String],
@@ -62,9 +68,10 @@ unsafe function launch(
     for i := 0 to n - 1 do
         deref(argv + (i + 1)) := strdup(args[i].toCString())
     deref(argv + (n + 1)) := cast[CString](0)
+    let noSignals := calloc(1, CSize(SigSetBytes))  { an empty set is all zeros }
     let pid := fork()
     if pid = 0 then
-        become(argv, files, timeout, environment)
+        become(argv, files, timeout, environment, noSignals)
         letGo(argv, n)
         cExit(CInt(127))
     var message := ""
@@ -74,17 +81,21 @@ unsafe function launch(
     if pid > 0 and waitpid(pid, addr(var status), options: CInt(0)) < 0 then
         message := lastError()
     letGo(argv, n)
+    free(noSignals)
     if message <> "" then return Err("{path}: {message}")
     let s := Integer(status)
     if (s and $7F) = 0 then return Ok((s shr 8) and $FF)
     return Ok(-(s and $7F))
 
-{ The child process becomes the program of `argv`, as `launch` says. Returns only if it can't. }
+{ The child process becomes the program of `argv`, as `launch` says, with the signals of
+  `blocked` blocked: a program keeps that set when it starts another. Returns only if it
+  can't. }
 unsafe procedure become(
     argv: Ptr[CString],
     files: List[String],
     timeout: Integer,
     environment: Map[String, String],
+    blocked: Pointer,
 )
     let output := files[0]
     let errors := files[1]
@@ -117,6 +128,8 @@ unsafe procedure become(
             microseconds: timeout mod 1000 * 1000,
         )
         _ := setitimer(CInt(0), addr(var timer), old: cast[Ptr[ITimerVal]](0))  { ITIMER_REAL }
+    if not isNull(blocked) then
+        _ := sigprocmask(CInt(SigSetMask), blocked, old: cast[Pointer](0))
     _ := execv(deref(argv), argv)
 
 { Frees the program's path and its `n` arguments in `argv`, and `argv` itself. }
