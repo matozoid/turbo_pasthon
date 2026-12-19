@@ -285,6 +285,13 @@ loops. Both need knowledge of the whole routine, which is the kind of pass §1 l
 out; they would need a decision first. Measure with #82's benchmark and the compiler's
 own build time, and keep an improvement only where it is clearly simpler or faster.
 
+2026-12-19, found while designing #183, both apart from it:
+
+- `=` and `<>` on strings call `memcmp` even if the lengths differ. Testing the lengths first took a
+  loop that compares strings from 139 to 46 ms, in code written by hand. It helps both builds.
+- `Resolve.checkCasing` takes 6% of the compiler's build of itself: for each file it goes through the
+  references of all files. A list per file would end that.
+
 ### #89 Reflection, phase 2: what phase 1 showed the language needs
 
 language · request · medium priority · from #33, 2026-12-08
@@ -652,6 +659,13 @@ now. It goes in bit by bit: first routines with only numbers, while the emitter 
 writing every other routine, until the IR covers it. Every case runs in both builds. The
 design of the IR goes to the user before it is built. High priority, by the user, the same day:
 the design starts at once, and building it goes before other work, v0.15 included.
+
+2026-12-19: a design is in docs/ir-design.md, proposed to the user and not decided yet. Machine
+code written by hand as the design would give it, against now and C at `-O1`, ms: Collatz 416
+(1380, 583), Mandelbrot 116 (365, 127), the sieve with its bounds checks 313 (474, 292),
+`fib(38)` 213 (414, 249), a loop over strings 46 (253, 30). To decide: the design as a whole;
+what debug builds do in the end; after which step v0.15 goes out; how the 25% is counted; a
+limit on the size of executables; conditional moves for short branches.
 
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
