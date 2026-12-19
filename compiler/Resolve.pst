@@ -124,6 +124,8 @@ type
         makers: Map[String, String] := [:]
         mainLocals: Map[String, ref Symbol]
         unitNames: Map[String, ref Unit]
+        { The name after the dot of the call being resolved, `read` of `Color.read(text)`. }
+        called: Option[Span] := None
 
 { ----------------------------------------------------------------------- helpers }
 
@@ -1737,7 +1739,7 @@ procedure deprecate(this: ref Resolver, owner: Ident, a: Directive)
 { ----------------------------------------------------------------------- lookup }
 
 { E0127 for a `.` as the separator `sep` of unit `unitName` and its `name` in `user`. }
-procedure dotAfterUnit(this: ref Checker, user: ref Unit, sep: Separator, unitName: String, name: String)
+export procedure dotAfterUnit(this: ref Checker, user: ref Unit, sep: Separator, unitName: String, name: String)
     if sep.isUnit then return
     this.error(
         user.path,
@@ -1766,6 +1768,9 @@ function unitBefore(this: ref Resolver, q: Ident, sep: Separator, name: String):
             if found.symbols.length() > 0 then
                 let s := found.symbols[0]
                 if not s.kind.isType() or name in s.members or u.exports(name).length() = 0 then
+                    return None
+                { Or a call on the type, which the type checker tells (SPEC §4.10). }
+                if this.called is Some(c) and c.start = sep.span.end and u.exports(name)[0].kind.isRoutine() then
                     return None
         this.note(q.span, [u.symbol])
         this.c.dotAfterUnit(this.cur, sep, unitName: q.name, name: name)
@@ -1892,7 +1897,7 @@ export function unitsWith(this: ref Unit, name: String, types: Boolean): List[re
             out.add(v)
     return out
 
-function hasExport(this: ref Unit, name: String, types: Boolean): Boolean
+export function hasExport(this: ref Unit, name: String, types: Boolean): Boolean
     for s in this.exports(name) do
         if not types or s.kind = Kind.TypeSym or s.kind = Kind.TraitSym or s.kind = Kind.BuiltinType or s.kind = Kind.BuiltinTrait then
             return true
@@ -2040,6 +2045,9 @@ function unitMember(this: ref Resolver, unitSym: ref Symbol, ident: Ident): List
 
 procedure enumMember(this: ref Resolver, owner: ref Symbol, ident: Ident)
     let found := owner.members.get(ident.name)
+    let isMember := if found is Some(m) then m.kind = Kind.EnumMember else false
+    if not isMember and this.called = Some(ident.span) and this.hasRoutine(owner, ident.name) then
+        return  { a call on the type, which the type checker settles (SPEC §4.10) }
     if found is Some(f) and f.kind = Kind.FieldSym then
         this.fail(
             "E0100",
@@ -2068,6 +2076,13 @@ procedure enumMember(this: ref Resolver, owner: ref Symbol, ident: Ident)
                 message: "enum '{owner.name}' has no member '{ident.name}'",
                 fixes: fixes,
             )
+
+{ Whether a routine `name` is visible here, or exported by the unit of the type `owner`. }
+function hasRoutine(this: ref Resolver, owner: ref Symbol, name: String): Boolean
+    if this.unitLevel(name).symbols.any(s => s.kind.isRoutine()) then return true
+    for _, u in this.unitNames do
+        if u.name = owner.unitName then return u.exports(name).any(s => s.kind.isRoutine())
+    return false
 
 function isEnum(this: ref Symbol): Boolean
     if this.kind <> Kind.TypeSym then return false
@@ -2130,7 +2145,13 @@ function staticTarget(this: ref Resolver, e: Expr): Option[ref Symbol]
                     let syms := this.unitMember(u.symbol, f.name)
                     return if syms.length() = 1 and syms[0].isEnum() then Some(syms[0]) else None
                 if f.separator.isUnit then
-                    if this.meansUnit(before, f.separator, name: f.name.name, types: false) then
+                    { `Item::read(text)` is a call on the type with the wrong separator (E0126). }
+                    let found := this.lookup(q.name).symbols
+                    let onType := found.length() = 1 and found[0].kind.isType() and (
+                        this.called = Some(f.name.span)
+                        and this.hasRoutine(found[0], f.name.name)
+                    )
+                    if not onType and this.meansUnit(before, f.separator, name: f.name.name, types: false) then
                         this.unknownUnit(
                             before,
                             Some(f.separator),
@@ -2599,6 +2620,8 @@ procedure expr(this: ref Resolver, e: Expr)
             this.expr(b.left)
             this.expr(b.right)
         Call(c):
+            let named := if c.callee is Index(i) then i.target else c.callee
+            this.called := if named is FieldAccess(f) then f.name.span
             this.expr(c.callee)
             for a in c.args do
                 this.expr(a.value)

@@ -159,6 +159,9 @@ that gets hard to read, write the statement.
   let item := load[Item](path("item.txt"))
   ```
 
+  The unit of the trait is searched for the routines too, so a `read` for `List[T]` stands there,
+  beside `Readable`, and a program needn't name that unit in `uses` for it.
+
   Should the caller choose how, as where two calls for one type may make it differently? Then
   take a function:
 
@@ -170,6 +173,13 @@ that gets hard to read, write the statement.
   ```
 
   A routine that isn't generic needs neither: it calls the function that makes an `Item`.
+- Do the arguments tell which function is meant? Then call it by its name: `parse(text)`,
+  `ofSeconds(90)`. Do several of one name take the same, and differ only in what they give? Then
+  write the type before the dot: `try Item.read(text)`, `List[Item].read(text)`, in a generic
+  routine also `List[T].read(text)`. The type that is expected doesn't choose, so
+  `let c: Result[Color, String] := read(text)` is `E0510`. It needs no trait, and nothing to
+  declare: `read` stays a plain function. Is there only one, and no trait that asks for it? Then it is
+  `parseItem(text)`, or `parse(text)` in a unit with one main type, and called so.
 - `b.size` is the field and `b.size()` the routine, also if a record has both. Only a field
   that holds a function is called by `b.onClick(3)`, and then its unit can't have a routine
   of that name for the record too (`E0836`).

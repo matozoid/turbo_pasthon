@@ -207,7 +207,8 @@ compiler doesn't check:
   has the dot: `s.trim()`, `f.close()`, `m.remove(k)`, `it.next()`. Where there is no one
   object, it has not (§6.6):
   - what makes a value, or starts from a name or a text to get something else: `deque()`,
-    `open(path)`, `parse(text)`, `ofHex(s)`;
+    `open(path)`, `parse(text)`, `ofHex(s)`. The type that is made can stand before the dot
+    (§4.10), where the arguments don't tell which one is meant: `Item.read(text)`;
   - what takes two or more of a kind that are equals: `max(a, b)`, `swap(var a, var b)`;
   - mathematics, written as mathematics writes it: `sqrt(x)`, `abs(x)`, `gcd(a, b)`,
     `isNan(x)`, `inc(var n)`;
@@ -676,7 +677,8 @@ Finding a name:
   the unit `Session` exports a type `Session`, then `var s: Session` has that type, which is
   `Session::Session` in full, and `Session.Open` is a member of it.
 - `E0127`: a dot after a unit, `Net.Address`, where nothing else has the unit's name, or only
-  a type that has no such member. The fix writes `::`.
+  a type that has no such member and that no function of this name gives (§4.10). The fix writes
+  `::`.
 
 Finding a unit:
 
@@ -1650,6 +1652,18 @@ A maker is written as any other function. What makes it the one for `Item` is it
 one for `List[T]` goes for every list of what is `Readable`, so also for a list of lists. If
 the caller should choose how a `T` is made, the routine takes a function instead (§4.11).
 
+**A type can stand before the dot of any call**, also outside a generic routine and without a
+trait. `Item.read(text)` calls the function `read` that gives an `Item`. It is for where the
+arguments don't tell which one is meant, as with the two above, which only differ in what they
+give:
+
+```pascal
+let item := try Item.read("pen")
+let items := try List[Item].read("pen,ink")
+```
+
+Where only one function fits, its name alone will do: `read(text)`.
+
 `System` has these:
 
 | Trait | A type has it if | Asked by |
@@ -1705,11 +1719,34 @@ Makers:
   gives a `Result[ref File, E]` is for `load[ref File](...)`.
 - A maker can have type parameters of its own, `function decode[D: Decoder](from: D): This`,
   and `var` parameters. One trait can ask for makers and for routines of `this`.
-- Two functions of a unit may differ only in what they give, as makers for two types do. What
-  calls them is a generic routine: a plain call `read(text)` is `E0510` if both fit, as the type
-  that is expected doesn't choose (§6.7).
+- Two functions of a unit may differ only in what they give, as makers for two types do. A plain
+  call `read(text)` is then `E0510` if both fit, as the type that is expected doesn't choose
+  (§6.7). The message says what to write, `Item.read(text)`.
 - If nothing fits, `E0700` shows the function to write. For a `List[Item]` it says what `Item`
   misses.
+
+A call on a type, `X.name(...)`:
+
+- `X` is written as a type is: `Item`, `Shop::Item`, `List[Item]`, `Map[String, Item]`, also an
+  alias. A generic type has its arguments (`E0303`). In a generic routine it can be made with a
+  type parameter, `List[T].read(text)`. For `T` alone a bound has to ask for the maker (§8.2).
+- Called can be the functions `name` without `this` that have an `X` in their result, those in
+  sight and those that the unit of `X` exports, as for a bound. No trait is needed. The result
+  has an `X` if it is one, or in its type arguments or behind its `ref`: `Result[X, E]`,
+  `ref X`, `List[X]`. The error of a `Result` doesn't count, nor does what a function type takes
+  or gives.
+- Of those that take the arguments, the one goes first that has the `X` least deep: for
+  `Item.next()` one that gives an `Item`, then a `ref Item` or `Option[Item]`, then a
+  `Result[List[Item], E]`. After that it goes as between overloads (§6.7), where the least general
+  one is the one that gives an `X` itself, then a generic one that gives a `List[T]`, and
+  then one that gives any `T`. Two that fit equally well are `E0510`.
+- The type of the call is the whole result, `Result[Item, String]` for `Item.read(text)`.
+- The type parameters of the function follow from `X`. They can also be written,
+  `Item.load[Item](file)`.
+- If no function of the name gives an `X`, that is `E0514`, which lists those that there are.
+  `Item.read` without a call is no value (`E0314`): write `text => Item.read(text)`.
+- The member of an enum goes before a function: `Color.Red`. A record without fields is a value
+  too (§4.4), and `None.name()` calls a routine of `this` on it if there is one.
 
 A type brings its own unit:
 
@@ -1723,6 +1760,9 @@ A type brings its own unit:
   - the operator routines (§4.4), which are only those of the units of the operands.
 - So a unit that gets a `Path` from `Files::currentDirectory()` can write `"{p}"` without
   `uses Paths`.
+- For a routine that a trait requires, maker or not, those that the unit of the trait exports
+  count too. So `load[List[Item]](file)` finds the `read` for lists in the unit that declares
+  `Readable`, also where the program doesn't use that unit.
 - The unit is that of the declaration of the type, and for a `ref` that of what it refers to.
   For a `List[Path]` it is `System`, whose `toString` for lists asks whether `Path` is
   `Printable`, which brings `Paths`.
@@ -1730,7 +1770,7 @@ A type brings its own unit:
 - The routines found in both ways are one set, in which a choice is made as between overloads
   (§6.7). Two that fit equally well are an error where the trait is checked: `E0421` in a
   string, `E0700` for a bound, `E0350` for a loop. So a routine in sight never silently differs
-  from that of the type.
+  from that of the type or of the trait.
 
 The traits of `System`:
 
@@ -2746,6 +2786,8 @@ fits for what it refers to (§6.6).
 **Details**
 
 - Two that fit equally well are `E0510`. If none fits it is `E0511`.
+- What is expected of the result doesn't choose. Functions that only differ in what they give are
+  called with the type before the dot, `Item.read(text)` (§4.10).
 - The conversion to a union also counts inside a list or map literal, which is checked against
   the type of the parameter of each candidate.
 - In a generic routine the routines that its bounds require are candidates too (§8.2).
@@ -3209,8 +3251,8 @@ Makers (§4.10):
 
 - `T.read(text)` calls a maker that a bound of `T` asks for, and nothing else does: without `T.`
   the name means a routine in sight, and no maker can be called on a value (`E0320`, `E0511`).
-- Only a type parameter has makers. `Item.read(text)` and `List[T].read(text)` are `E0306`. For a
-  `List[T]` a routine with a type parameter for it does, `load[List[T]](file)`.
+- `Item.read(text)` and `List[T].read(text)` call a function that is found where the generic
+  routine is declared, as any other call there (§4.10).
 - If no bound of `T` asks for one, that is `E0710`. The message names the trait in sight that
   does, or the function that one has to ask for.
 - `T.read` without a call is no value (`E0314`): write `text => T.read(text)`.
@@ -3237,8 +3279,8 @@ Operators:
 Where they are found:
 
 - The routine that the type has, or the field, is looked up where the trait is checked, with
-  what is in sight there, and in the unit that the type brings (§4.10). In the example that is
-  the program, where `area` of `Circle` is.
+  what is in sight there, and in the units of the type and of the trait (§4.10). In the example
+  that is the program, where `area` of `Circle` is.
 - Everything else is looked up in the unit of the generic routine.
 
 ---
@@ -6068,6 +6110,7 @@ Which files it looks at:
 Completion:
 
 - After `X::` it offers what the unit exports. After `x.` it offers the members of an enum, the
+  functions that give a type (§4.10) after its name, but not those that give any type, the
   makers that the bounds of a type parameter ask for (§8.2), or the fields of the value's record
   and then the routines whose first parameter takes the value (§6.6), without those of `var this`
   where the value can't be changed. Typing the `.` or `::` starts it.
@@ -6089,7 +6132,7 @@ Hover and signature help:
   only, so it works while the call is unfinished. It shows each routine or record that the
   name can mean, with types, `var` and defaults.
 - It marks the argument at the cursor: by its name if it has one, or else by its place, where
-  `a` in `a.f(...)` is the first.
+  `a` in `a.f(...)` is the first, unless it is a type.
 
 Navigation:
 
@@ -6695,10 +6738,11 @@ CODE` gives the same line.
 | `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8) |
 | `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error (§9.2) |
 | `E0509` | a procedure with another type after its parameters than `Err[E]` (§6.1); fix: `Err[E]` for `Result[Done, E]`, and else `function` |
-| `E0510` | a call that fits two overloads equally well (§6.7) |
+| `E0510` | a call that fits two overloads equally well (§6.7); if they only differ in what they give, write the type before the dot, `Item.read(text)` (§4.10) |
 | `E0511` | a call that fits none of the overloads; the message lists them (§6.7) |
 | `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, one given twice, or a name that is no parameter (§6.4, §4.4); also a conversion without exactly one value |
 | `E0513` | a field of a record or an enum member given without its name (§4.3, §4.4); fix, if it is the only one: write the name |
+| `E0514` | a call on a type, `Item.read(text)`, where no function of the name gives an `Item`; the message lists those that there are (§4.10) |
 | `E0520` | the dot before a routine that changes its first parameter, but doesn't call it `this` (§6.6); fix: `f(var a, ...)` |
 | `E0521` | an argument that the routine changes, without `var` before it (§6.3); fix: write it |
 | `E0522` | `var` before an argument that the routine doesn't change (§6.3), or before the value of an enum member (§4.3) |

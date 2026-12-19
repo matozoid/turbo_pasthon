@@ -92,6 +92,8 @@ type
         index: Integer
         { The argument's name, if it is named. }
         named: String
+        { A type stands before the dot, as its name looks: `Item.read(...)`, `List[Item].read(...)`. }
+        onType: Boolean
 
 { ----------------------------------------------------------------------- messages }
 
@@ -702,8 +704,12 @@ function callAt(this: List[Token], offset: Integer): Option[CallSite]
     if this[o].kind <> TokenKind.Lparen or o = 0 or this[o - 1].kind <> TokenKind.Ident then
         return None
     var index := commas[commas.length() - 1]
-    if o >= 2 and this[o - 2].kind = TokenKind.Dot then
+    var onType := false
+    if o >= 3 and this[o - 2].kind = TokenKind.Dot then
         index := index + 1
+        let before := this[o - 3]
+        let first := before.text.slice(0, stop: 1)
+        onType := before.kind = TokenKind.Rbracket or before.kind = TokenKind.Ident and first >= "A" and first <= "Z"
     var named := ""
     let st := starts[starts.length() - 1]
     if st + 1 < k and (
@@ -711,7 +717,7 @@ function callAt(this: List[Token], offset: Integer): Option[CallSite]
         or this[st].kind.isKeyword()
     ) and this[st + 1].kind = TokenKind.Colon then
         named := this[st].text
-    return Some(CallSite(callee: this[o - 1], index: index, named: named))
+    return Some(CallSite(callee: this[o - 1], index: index, named: named, onType: onType))
 
 { The routines (or record) a callee's name may mean: from the symbol index, or, when the
   call didn't parse, the routines of that name declared in the document's units. }
@@ -865,7 +871,8 @@ function activeParameter(this: ref Env, sym: ref Symbol, path: String, call: Cal
         if this.callSig(sym, path) is Some(g) then
             for i := 0 to g.params.length() - 1 do
                 if g.params[i].name = call.named then return i
-    return call.index
+    { A type before the dot is no argument (SPEC §4.10). }
+    return if call.onType and not sym.takesThis() then call.index - 1 else call.index
 
 function signatureHelp(this: Server, path: String, params: JsonValue): String
     let a := this.analyze(path)
@@ -1024,6 +1031,10 @@ procedure members(var this: Completions, a: Analysis, path: String, receiver: re
         for _, m in receiver.members do
             if m.kind = Kind.EnumMember then
                 this.offer(a, sym: m, rank: "0")
+    if receiver.kind = Kind.TypeSym or receiver.kind = Kind.BuiltinType then  { what gives one (SPEC §4.10) }
+        if env.valueTypeOf(receiver) is Some(t) then
+            for m in env.makersOf(a.visibleRoutines(path), t) do
+                this.offer(a, sym: m, rank: "1")
         return
     if receiver.kind = Kind.TypeParamSym then  { the makers that its bounds ask for (SPEC §8.2) }
         for b in env.bounds(receiver) do

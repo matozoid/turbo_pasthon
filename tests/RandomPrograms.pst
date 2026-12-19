@@ -19,7 +19,8 @@ program RandomPrograms
   runs and changes what is in a box. It is also built both ways with the runtime that checks
   the counts and reports leaks (the switch `counts`), but not for Windows.
 
-  Each also has `defer` and, sometimes, `halt`.
+  Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
+  `List[T].grown(n)`, the latter also in generic routines.
 
   Usage: `RandomPrograms PST FROM COUNT [--windows] [DIR]`: the programs with the seeds from
   FROM on, built by the compiler PST. One that differs or crashes stays in DIR (`.`) as
@@ -59,6 +60,10 @@ const
     Sets = ["Set[String]", "Set[Integer]", "Set[Key]", "BitSet[Color]"]
     { The numbers that C changes through a pointer. }
     Touched = ["Integer", "Int8", "Int16", "Int32", "UInt8", "UInt16", "UInt32", "UInt64", "Real", "Real32", "Boolean"]
+    { Those with a function `grown`, which is called on the type (SPEC §4.10): of the numbers, and for
+      an odd seed also of the rest. }
+    Grown = ["Integer", "Real", "Color", "Int16"]
+    GrownBlocks = ["String", "Duo", "Shape", "ref Node", "ref Hook"]
     { The function types, which the prelude names. }
     Functions = ["IntFun", "IntFun", "DuoFun", "HookFun", "DuoText", "Tries", "List[IntFun]"]
     { The deepest that expressions and blocks are nested. }
@@ -196,6 +201,9 @@ function expr(var this: Maker, ty: String, depth: Integer): String
     if this.blocks and this.roll(12) = 0 then
         let looked := this.lookedUp(ty, d)
         if looked <> "" then return looked
+    if this.roll(14) = 0 then
+        let grown := this.grown(ty, d)
+        if grown <> "" then return grown
     if not (ty in Types) then return this.made(ty, d)
     case ty of
         "Boolean": return this.condition(d)
@@ -203,6 +211,29 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         "Color": return if this.roll(3) = 0 then "Color(({this.expr("Integer", d)}) and 1)" else this.leaf(ty)
         "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
         else: return this.integer(ty, d)
+
+{ A call of `grown` on the type `ty`, or on one in a generic routine, that gives a `ty`; "" if
+  there is none. }
+function grown(var this: Maker, ty: String, d: Integer): String
+    let types := if this.blocks then concat(Grown, GrownBlocks) else Grown
+    let n := this.expr("Integer", min(d, 1))
+    if ty = "Integer" and this.roll(2) = 0 then
+        let t := this.pick(types)
+        return "weighed[{if this.roll(4) = 0 then "List[{t}]" else t}]({n})"
+    if ty in types then
+        return if this.roll(3) = 0 then "oneGrown[{ty}]({n})" else "{ty.replace("ref ", replacement: "")}.grown({n})"
+    if not ty.startsWith("List[") then return ""
+    let item := ty.slice(5, ty.byteLength() - 1)
+    if item in types or item = "List[Integer]" then
+        { On a list of lists, the type would be the whole of what it gives. }
+        let each := if item in types then "{ty}.eachGrown" else "eachGrown[{item}]"
+        return case this.roll(5) of
+            0: "{ty}.grown({n})"
+            3: "(for x in {ty}.grown({n}) do x)"
+            4: "{each}([{n}, 3]).getOr([{ty}.grown(3)])[0]"
+            1: "allGrown[{item}]({n})"
+            else: "{ty}.triedGrown({n}).getOr([])"
+    return ""
 
 { A value of type `ty` that C gives; "" if no function of it does. }
 function foreignCall(var this: Maker, ty: String, d: Integer): String
@@ -1316,21 +1347,30 @@ procedure routine(var this: Maker, k: Integer)
     let small := this.roll(4) = 0
     let changes := this.blocks and not small and this.roll(2) = 0
     var params := for i := 1 to this.roll(if small then 4 else if this.blocks then 6 else 9) do this.anyType()
-    let shares := this.blocks and this.roll(2) = 0
+    var shares := this.blocks and this.roll(2) = 0
     if shares then
         params.add(this.pick(["Duo", "Deep", "String", "List[Integer]", "List[Duo]", "List[Int8]"]))
         params.add("ref Node")
     if changes then
         params.add(this.anyType())
-    let vars := for i := 0 to params.length() - 1 do changes and (i = params.length() - 1 or this.roll(3) = 0)
     this.result := if changes then "" else this.anyType()
+    { One that is called on the type that it gives, `Duo.build(...)`, with others that only differ in
+      what they give. }
+    let onType := not changes and not this.result.startsWith("ref ") and this.roll(3) = 0 and (not this.routines.any(r => r.name = "{this.result}.build"))
+    let called := if onType then "build" else "r{k}"
+    if onType then
+        let before := for r in this.routines do if r.name.endsWith(".build") then r.params
+        if before.length() > 0 then
+            params := before[0]
+            shares := "ref Node" in params
+    let vars := for i := 0 to params.length() - 1 do changes and (i = params.length() - 1 or this.roll(3) = 0)
     this.locals := for i, t in params.indexed() do Local(name: "p{i}", ty: t, isVar: vars[i])
     let given := for l in this.locals do "{if l.isVar then "var " else ""}{l.name}: {l.ty}"
     let start := if this.c then "unsafe " else ""
     if changes then
         this.line(0, "{start}procedure r{k}({given.join(separator: ", ")})")
     else
-        this.line(0, "{start}function r{k}({given.join(separator: ", ")}): {this.result}")
+        this.line(0, "{start}function {called}({given.join(separator: ", ")}): {this.result}")
     if small then
         { One that is computed where it is called. }
         if this.blocks and this.roll(2) = 0 then
@@ -1383,7 +1423,11 @@ procedure routine(var this: Maker, k: Integer)
             this.line(1, "return {this.expr(this.result, 3)}")
     this.line(0, "")
     let written := for i, t in params.indexed() do if vars[i] then "var {t}" else t
-    this.routines.add(Signature(name: "r{k}", params: written, result: this.result))
+    this.routines.add(Signature(
+        name: if onType then "{this.result}.build" else called,
+        params: written,
+        result: this.result,
+    ))
 
 { The type of C for `ty`. }
 function cType(ty: String): String
@@ -2041,6 +2085,112 @@ const
             return h
         """
 
+const
+    { What is called on the type that it gives, also in generic routines and by a bound. }
+    GrownStart = """
+        type
+            Growing = trait
+                function grown(n: Integer): This
+                function weight(this): Integer
+
+        function grown(n: Integer): Integer
+            return n xor 5
+
+        function grown(n: Integer): Real
+            return Real(n and 1023) * 0.5
+
+        function grown(n: Integer): Color
+            return Color(n and 1)
+
+        function grown(n: Integer): Int16
+            return Int16(n and 255)
+
+        function grown[T: Growing](n: Integer): List[T]
+            return [T.grown(n), T.grown(n xor 3)]
+
+        function triedGrown[T: Growing](n: Integer): Result[List[T], String]
+            if n mod 5 = 4 then return Err("not \{n}")
+            let more := List[T].grown(n xor 1)
+            return Ok(concat(List[T].grown(n), more))
+
+        function oneGrown[T: Growing](n: Integer): T
+            let all := List[T].grown(n)
+            return if n mod 3 = 0 then all[1] else T.grown(n)
+
+        function allGrown[T: Growing](n: Integer): List[T]
+            if List[T].triedGrown(n) is Ok(xs) then return xs
+            let deeper: function(Integer): List[List[T]] := k => List[List[T]].grown(k)
+            return deeper(n xor 7)[1]
+
+        function eachGrown[T: Growing](ns: List[Integer]): Result[List[List[T]], String]
+            return Ok(for n in ns do try List[T].triedGrown(n))
+
+        function weighed[T: Growing](n: Integer): Integer
+            var h := 3
+            for x in List[T].grown(n) do
+                h := h * 5 xor x.weight() and $FFFFF
+            return h + Integer.grown(n and 255)
+
+        function weight(this: Integer): Integer
+            return this
+
+        function weight(this: Real): Integer
+            return if this > 8.0 then 3 else 4
+
+        function weight(this: Color): Integer
+            return Integer(this)
+
+        function weight(this: Int16): Integer
+            return Integer(this)
+
+        function weight[T: Growing](this: List[T]): Integer
+            var h := this.length()
+            for x in this do
+                h := h * 3 xor x.weight() and $FFFFF
+            return h
+
+        """
+    GrownRest = """
+        function grown(n: Integer): String
+            return "g\{n and 4095}"
+
+        function grown(n: Integer): Duo
+            return Duo(a: n and 1023, s: String.grown(n))
+
+        function grown(n: Integer): Shape
+            return case n and 3 of
+                0: Small(n: 4)
+                1: Duo.grown(n)
+                2: Word(String.grown(n))
+                else: Empty
+
+        function grown(n: Integer): ref Node
+            return new(Node(n: n and 1023, duo: Duo.grown(n)))
+
+        function grown(n: Integer): ref Hook
+            return new(Hook(id: n and 1023, held: Node.grown(n)))
+
+        function weight(this: String): Integer
+            return this.byteLength()
+
+        function weight(this: Duo): Integer
+            return this.a xor this.s.byteLength()
+
+        function weight(this: Shape): Integer
+            return case this of
+                Small(x): x.n
+                Duo(x): x.weight()
+                Word(x): x.weight()
+                Empty(_): 9
+
+        function weight(this: ref Node): Integer
+            return this.n xor this.duo.weight()
+
+        function weight(this: ref Hook): Integer
+            return this.id xor this.held.weight()
+
+        """
+
 { The program with seed `seed`, and the source of the library `name` that it calls, or "". }
 function program_(seed: Integer, name: String): Pair[String, String]
     var m := Maker(
@@ -2065,6 +2215,9 @@ function program_(seed: Integer, name: String): Pair[String, String]
         m.line(0, "")
     if m.blocks then
         m.line(0, Prelude)
+    m.line(0, GrownStart)
+    if m.blocks then
+        m.line(0, GrownRest)
     let source := if m.c then m.foreign(name) else ""
     for k := 1 to (if m.blocks then 6 else 4) do
         m.routine(k)

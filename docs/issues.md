@@ -1089,38 +1089,6 @@ needless `iter()`, `indexed`, `indexOf`, `count`, `toSet`, `var` in function typ
 through a `ref` (when `this: T`, when `ref T`), `try` before a kept result, and makers (#329).
 Rules 1 to 3 are to be checked for each as well.
 
-### #332 Questions left by makers: calling one outside a generic routine, and the unit of the trait
-
-language · questions for the user · filed 2026-12-19, by the agent of #329
-
-- Two functions of one unit that differ only in what they give, `read(text): Result[Item,
-  String]` and `read(text): Result[Color, String]`, can be declared as makers, but a plain call
-  `read(text)` is `E0510`. Proposal: `Item.read(text)` calls the one that gives an `Item`, chosen
-  as a bound does (§4.10), also for `List[Item].read(text)` and, in a generic routine,
-  `List[T].read(text)`. The other way, letting the expected type choose, works only where one is
-  given (`let x: Result[Item, String] := read(text)`), and not under `try`, which is where most
-  of these calls stand.
-- A routine that a trait asks for is looked for in the unit of the type and in sight. For a
-  `List[Item]` or an `Integer` the unit of the type is `System`, so a program that calls
-  `JsonCodec::decode[List[Item]](text)` has to name `Reflect` in `uses`, where the maker for lists
-  is, though it uses nothing else of it. Proposal: the unit that declares the trait counts too.
-  Without it, #330 asks for one more unit in each program.
-
-2026-12-19: the trial of #329 ran into the first. The session had makers for `Integer`,
-`Boolean` and `String` in one unit and wanted to test each: `fromSetting("true")` is `E0510`,
-and it then tried just the proposed `Boolean.fromSetting("true")`, which is `E0306`, "is a type,
-not a value", without a hint.
-
-Decided with the user, 2026-12-19, on the first: yes. A type may stand before the dot of a call
-anywhere, and the function of that name whose result has the type is called, chosen as for a
-bound: `try Order.read(text)`, `List[Color].read(text)`, and `List[T].read(text)` in a generic
-routine. No trait is needed for it. `read(text)` without the type stays right where only one
-fits.
-
-Decided with the user, 2026-12-19, on the second: yes. A routine that a trait asks for, maker or
-not, is looked for in the unit of the type, in the unit that declares the trait, and in sight.
-Two that fit equally well are an error where the bound is checked, as now.
-
 ### #334 After the next release: the compiler's routines without a needless `ref`
 
 compiler · filed 2026-12-19, from #328
@@ -1261,7 +1229,56 @@ allows). docs/renames-v0.16.md gets the steps: `j.field(k).getOr(JsonNull)` is `
 `j.field(k) is Some(v)` is `j.get(k) is Some(v)`, which keeps what a program does; a compiler's
 fix for them if it can be sure. The rules of docs/language-changes.md hold.
 
+### #350 Whether `parseInstant(text)` and the like become `Instant.parse(text)`
+
+std · question for the user · filed 2026-12-19, from #332
+
+A maker is named after what it makes where a unit has several: `parseInstant`, `parseDuration`,
+`parseLocalDate` and four more in `Time`, `parseBigInt` and `parseDecimal` in `Numbers`, as the table of
+SPEC §2.5 has it. They take a text and differ only in what they give, so with #332 they could all be
+`parse`, called `Instant.parse(text)`.
+
+- For it: a generic routine can ask for one `parse` by a trait (§4.10), which `parseInstant` doesn't meet,
+  and an AI that knows one knows them all. It is what it would guess from other languages.
+- Against it: every program that uses them changes (a fix can do it), and `parse(text)` alone is `E0510` in
+  a unit with several, where `parseInstant(text)` is right at once.
+
+Proposal: yes, together with #330, which names its makers in the same way.
+
 ## Closed
+
+### #332 Questions left by makers: calling one outside a generic routine, and the unit of the trait
+
+language · questions for the user · filed 2026-12-19, by the agent of #329
+
+- Two functions of one unit that differ only in what they give, `read(text): Result[Item,
+  String]` and `read(text): Result[Color, String]`, can be declared as makers, but a plain call
+  `read(text)` is `E0510`. Proposal: `Item.read(text)` calls the one that gives an `Item`, chosen
+  as a bound does (§4.10), also for `List[Item].read(text)` and, in a generic routine,
+  `List[T].read(text)`. The other way, letting the expected type choose, works only where one is
+  given (`let x: Result[Item, String] := read(text)`), and not under `try`, which is where most
+  of these calls stand.
+- A routine that a trait asks for is looked for in the unit of the type and in sight. For a
+  `List[Item]` or an `Integer` the unit of the type is `System`, so a program that calls
+  `JsonCodec::decode[List[Item]](text)` has to name `Reflect` in `uses`, where the maker for lists
+  is, though it uses nothing else of it. Proposal: the unit that declares the trait counts too.
+  Without it, #330 asks for one more unit in each program.
+
+2026-12-19: the trial of #329 ran into the first. The session had makers for `Integer`,
+`Boolean` and `String` in one unit and wanted to test each: `fromSetting("true")` is `E0510`,
+and it then tried just the proposed `Boolean.fromSetting("true")`, which is `E0306`, "is a type,
+not a value", without a hint.
+
+Decided with the user, 2026-12-19, on the first: yes. A type may stand before the dot of a call
+anywhere, and the function of that name whose result has the type is called, chosen as for a
+bound: `try Order.read(text)`, `List[Color].read(text)`, and `List[T].read(text)` in a generic
+routine. No trait is needed for it. `read(text)` without the type stays right where only one
+fits.
+
+Decided with the user, 2026-12-19, on the second: yes. A routine that a trait asks for, maker or
+not, is looked for in the unit of the type, in the unit that declares the trait, and in sight.
+Two that fit equally well are an error where the bound is checked, as now.
+Done 2026-12-19: `Item.read(text)` calls the function without `this` that has an `Item` in its result, in sight or exported by the unit of `Item`, for every way to write a type, and `List[T].read(text)` in a generic routine (SPEC §4.10). The one that has the type least deep in its result goes first, and the error of a `Result` doesn't count. `E0514` says that none gives the type and lists what there is; `E0510` for calls that only differ in what they give names the types to write. A routine that a trait asks for is also looked for in the unit of the trait. Completion after a type, signature help and `pst query` know such calls, and the random programs write them, also in generic routines. docs/writing-pasthon.md says when to write the type and when not; docs/renames-v0.16.md what can change for a program. std has no functions yet that only differ in what they give: #330 brings the first, and #350 asks about others. The trial on new AI sessions is still to be done (docs/language-changes.md, rule 4).
 
 ### #183 The compiler's architecture for optimizations
 

@@ -91,6 +91,16 @@ type
     Cand = record
         sig: Sig
         pre: Subst
+        { Called on a type, `Item.read(text)`: what the type tells of its type parameters, and
+          how it gives one. }
+        told: Subst := [:]
+        made: Option[Made] := None
+
+    { How a function gives the type that it is called on (SPEC §4.10): how deep in its result
+      the type is, 0 for the result itself, and how general it is for that, as `generality`. }
+    Made = record
+        depth: Integer
+        general: Integer
 
     { An argument. `ty` is `<none>` while flexible; `flex` is the integer or real literal
       type, `[]`, `[:]`, a list literal (`ty` is its own type if its items agree), an
@@ -133,6 +143,8 @@ type
         { What is before the dot is a `ref`, and the routine works on what it refers to
           (SPEC §6.6): the first of `slots` is a `deref` of it. }
         export through: Boolean := false
+        { The candidate's `made`. }
+        made: Option[Made] := None
 
     MatchResult = Match | Fail
 
@@ -1959,12 +1971,12 @@ function functype(this: Sig): Type
         result: this.result,
     )
 
-function describeSig(this: Sig): String
+function describeSig(this: Sig, gives: Boolean := false): String
     let parts := for p in this.params do if p.isVar then "var {p.ty.show()}" else p.ty.show()
     var where := ""
     if this.sym is Some(s) then
         where := " ({s.location()})"
-    return "{this.name}({parts.join(separator: ", ")}){where}"
+    return "{this.name}({parts.join(separator: ", ")}){if gives then ": {this.result.show()}" else ""}{where}"
 
 { ---------------------------------------------------------------- the checker }
 
@@ -2010,11 +2022,12 @@ function typeUnit(this: ref Env, t: Type): Option[ref Unit]
 
 { The routines called `name` that Pasthon may call by itself for a value of type `t`
   (SPEC §4.10, a type brings its own unit): the visible ones, and those exported by the
-  unit that declares `t`. }
-export function typeRoutines(this: ref TC, t: Type, name: String): List[ref Symbol]
+  unit that declares `t` and, if a trait asks for them, by the unit `asking` that declares
+  the trait. }
+export function typeRoutines(this: ref TC, t: Type, name: String, asking: String := ""): List[ref Symbol]
     var out := this.visibleRoutines(name)
-    if this.env.typeUnit(t) is Some(u) then
-        if u <> this.home then
+    for found in [this.env.typeUnit(t), this.env.units.get(asking)] do
+        if found is Some(u) and u <> this.home then
             for s in u.exports(name) do
                 if s.kind.isRoutine() and not out.containsSym(s) then
                     out.add(s)
@@ -5941,48 +5954,30 @@ function staticOwner(this: ref TC, e: Expr): Option[ref Symbol]
     return None
 
 { The type of `e`, the left side of `e.name`, whose dot is `sep`. A type there is E0306,
-  with the unit that has `name` as a hint: `Regex.compile(...)` for
-  `Pcre2::compile(...)`. }
+  with the unit that has `name` as a hint: `Regex.Flag` for `Pcre2::Flag`. }
 function dotTarget(this: ref TC, e: Expr, sep: Separator, member: Ident): Type
-    let name := member.name
     let t := this.typeBefore(e)
-    if t is TypeValueT(made) then
-        let makers := this.plainMakers(made, name)
-        if makers.length() > 0 or not (e is Name(_)) then
-            { With others of the name, a plain call may not tell them apart; and that of a generic
-              one may not tell its type. }
-            let alone := (
-                makers.length() = 1
-                and this.visibleRoutines(name).length() = 1
-                and this.env.sig(makers[0]).tparams.length() = 0
-            )
-            let plain := if alone then "; '{name}' is called by its name alone: '{name}(...)'" else ""
-            let without := Edit(span: upTo(e.exprSpan(), member.span), text: "")
-            this.fail(
-                e.exprSpan(),
-                "E0306",
-                "'{this.text(e.exprSpan())}' is a type, not a value{plain}",
-                fixes: if alone then [Fix(description: "leave out the type", edits: [without])] else [],
-            )
-            return errorT()
     if t is TypeValueT(_) and e is Name(n) then
-        let holders := this.home.unitsWith(name, types: false)
-        if holders.length() > 0 then
-            let hint := this.c.qualifierHint(
-                this.home,
-                Ident(span: n.span, name: n.name),
-                Some(sep),
-                name,
-                types: false,
-            )
-            this.fail(
-                n.span,
-                "E0306",
-                "'{n.name}' is a type, not a value or a unit{hint.first}",
-                fixes: hint.second,
-            )
-            return errorT()
+        if this.heldElsewhere(n, sep, member) then return errorT()
     return this.asValue(t, e)
+
+{ E0306 for `name.member`, where `name` is a type, if units in use have a `member`. }
+function heldElsewhere(this: ref TC, name: Name, sep: Separator, member: Ident): Boolean
+    if this.home.unitsWith(member.name, types: false).length() = 0 then return false
+    let hint := this.c.qualifierHint(
+        this.home,
+        Ident(span: name.span, name: name.name),
+        Some(sep),
+        member.name,
+        types: false,
+    )
+    this.fail(
+        name.span,
+        "E0306",
+        "'{name.name}' is a type, not a value or a unit{hint.first}",
+        fixes: hint.second,
+    )
+    return true
 
 { The type of `e`, before a dot: of a value, or itself a type, as `List[Integer]` is. }
 function typeBefore(this: ref TC, e: Expr): Type
@@ -5990,18 +5985,182 @@ function typeBefore(this: ref TC, e: Expr): Type
         return TypeValueT(inner: this.env.typeOf(x, this.file))
     return this.expr(e, noType())
 
-{ The routines in sight called `name` that give a `t`, alone or as a `Result[t, E]` has it, and
-  aren't called with the dot. }
-function plainMakers(this: ref TC, t: Type, name: String): List[ref Symbol]
-    return for s in this.visibleRoutines(name) do if not s.takesThis() and this.gives(this.env.sig(s), t) then s
+{ ---------------------------------------------------------- a call on a type }
 
-function gives(this: ref TC, g: Sig, t: Type): Boolean
-    return this.fitsIn(g.result, t, g) or g.result.argsOf().any(p => this.fitsIn(p, t, g))
+{ Whether `e`, before a dot, is written as a type: `Item`, `Shop::Item`, `List[Item]`. A record
+  without fields, `None`, is so too, and is also a value. }
+function namesType(this: ref TC, e: Expr): Boolean
+    let span := case e of
+        Name(n): n.span
+        FieldAccess(f): f.name.span
+        Index(ix): return not (ix.target is Index(_)) and this.namesType(ix.target)
+        else: return false
+    if this.refAt(span) is Some(r) and r.targets.length() = 1 then
+        return r.targets[0].kind = Kind.TypeSym or r.targets[0].kind = Kind.BuiltinType
+    return false
 
-{ Whether `t` is what `p`, a type in the signature `g`, stands for. }
-function fitsIn(this: ref TC, p, t: Type, g: Sig): Boolean
-    var s: Subst := [:]
-    return unify(p, t, var s, setOf(g.tparams)) and not (p is ParamT(_))
+{ Whether `e`, before a dot, isn't a value: a unit, an enum, a type or a type parameter. }
+function isStatic(this: ref TC, e: Expr): Boolean
+    return this.staticOwner(e) is Some(_) or this.typeParamAt(e) is Some(_) or this.namesType(e)
+
+{ Whether `x` is a name after a type, as in `Item.read`, and no member of an enum. }
+function isOnType(this: ref TC, x: FieldAccess): Boolean
+    if not this.namesType(x.target) then return false
+    if this.refAt(x.name.span) is Some(r) and r.targets.length() = 1 then
+        return r.targets[0].kind <> Kind.EnumMember
+    return true
+
+{ The type that `x.target` names, if `x.name(...)` is a call on the type (SPEC §4.10): not where
+  a record without fields is a value that has the routine. }
+function calledType(this: ref TC, x: FieldAccess): Option[Type]
+    if this.isOnType(x) and x.target.exprToType() is Some(written) then
+        let t := this.env.typeOf(written, this.file)
+        let onValue := this.fieldless(t) and this.isCalledAsValue(t, name: x.name.name)
+        return if onValue then None else Some(t)
+    return None
+
+{ Whether `None.name(...)`, for a record `t` without fields, is called on the value: if a routine
+  of `this` takes it, or no function gives one. }
+function isCalledAsValue(this: ref TC, t: Type, name: String): Boolean
+    for c in this.dotCandidates(name) do
+        if c.takesThis() then
+            var s := c.pre
+            let first := c.sig.params[0].ty
+            let vars := setOf(c.sig.tparams)
+            if unify(first, t, var s, vars) or this.inject(first.subst(c.pre), t, var s, vars) then return true
+    return this.env.makers(this.typeRoutines(t, name), t).length() = 0
+
+{ How the function with signature `g` gives a `t`, and what that tells of its type parameters:
+  where in its result a `t` is, the least deep place first. The error of a `Result` isn't
+  something that it gives, nor is what a function takes. None if there is none. }
+function gives(this: ref Env, g: Sig, t: Type): Option[Pair[Made, Subst]]
+    let vars := setOf(g.tparams)
+    var level := [g.result]
+    var depth := 0
+    while level.length() > 0 do
+        var best: Option[Pair[Made, Subst]] := None
+        var inner: List[Type] := []
+        for p in level do
+            var s: Subst := [:]
+            if unify(p, t, var s, vars) then
+                let general := if g.tparams.length() = 0 then 0 else if p is ParamT(_) then 2 else 1
+                if best is None or general < best.value().first.general then
+                    best := Some(Pair(first: Made(depth: depth, general: general), second: s))
+            case p of
+                RefT(r):
+                    inner.add(r)
+                else:
+                    let args := p.argsOf()
+                    inner := concat(inner, if this.isSysType(p, "Result") then [args[0]] else args)
+        if best is Some(_) then return best
+        level := inner
+        inc(var depth)
+    return None
+
+{ Those of `syms` that are called on the type `t`, `t.name(...)`: functions without `this` that
+  give one. What `C` provides for `unsafe` code is written alone. }
+function makers(this: ref Env, syms: List[ref Symbol], t: Type): List[Cand]
+    var out: List[Cand] := []
+    for s in syms do
+        if s.takesThis() or s.isExtern and s.unitName = "C" then continue
+        let g := this.sig(s)
+        if g.isFunction and this.gives(g, t) is Some(x) then
+            out.add(Cand(sig: g, pre: [:], told: x.second, made: Some(x.first)))
+    return out
+
+{ The functions of `syms` that a call on the type `t` can mean, for completion: not those that
+  give any type at all. }
+export function makersOf(this: ref Env, syms: List[ref Symbol], t: Type): List[ref Symbol]
+    if this.typeUnit(t) is Some(u) then
+        for _, own in u.top do
+            for s in own do
+                if s.exported and s.kind.isRoutine() and not syms.containsSym(s) then
+                    syms.add(s)
+    return for c in this.makers(syms, t) do if c.made.value().general < 2 then c.sig.sym.value()
+
+{ `Item.read(text)`: a call of the function of that name that gives a `t`, the type before the
+  dot (SPEC §4.10). }
+function typeCall(
+    this: ref TC,
+    e: Call,
+    x: FieldAccess,
+    t: Type,
+    explicit: Option[List[Type]],
+    expected: Type,
+): Type
+    let syms := this.typeRoutines(t, x.name.name)
+    let cands := this.env.makers(syms, t)
+    if cands.length() > 0 and not t.hasError() then
+        return this.call(request(e, x.name.name, cands, explicit, expected, Some(x.name.span)))
+    _ := this.prepare(e.args)
+    if not t.hasError() then
+        this.noneGives(x, t, syms)
+    return errorT()
+
+{ E0514: none of `syms`, the routines that `x` can name, gives a `t`. Says what there is. }
+procedure noneGives(this: ref TC, x: FieldAccess, t: Type, syms: List[ref Symbol])
+    let name := x.name.name
+    let what := "'{this.text(x.target.exprSpan())}'"
+    if x.target is Name(n) then
+        for u in this.home.usedUnits() do
+            if u.name = n.name and u.hasExport(name, types: false) and not x.separator.isUnit then
+                this.c.dotAfterUnit(this.home, x.separator, unitName: u.name, name: name)
+                return
+        if syms.length() = 0 and this.staticOwner(x.target) is None then
+            if this.heldElsewhere(n, x.separator, x.name) then return
+    if syms.length() = 0 then
+        { For an enum this is E0100, from the resolver. }
+        if this.staticOwner(x.target) is None then
+            this.fail(x.name.span, "E0514", "no function '{name}' is visible that gives {what}")
+        return
+    let plain := for s in syms do if not s.takesThis() then s
+    if plain.length() = 0 then
+        let on := if this.dotCandidates(name).takes(t) then " of {what}" else ""
+        this.fail(
+            x.name.span,
+            "E0514",
+            "'{name}' takes 'this', so it is called on a value{on} and not on a type",
+        )
+        return
+    var there: List[String] := []
+    for s in plain do
+        if there.length() < 6 then
+            let g := this.env.sig(s)
+            there.add(if g.isFunction then g.describeSig(gives: true) else "{g.describeSig()}, a procedure")
+    this.fail(
+        x.name.span,
+        "E0514",
+        "no function '{name}' gives {what}; there is: {there.join(separator: "; ")}",
+    )
+
+{ What tells the calls `top` of `name` apart, which fit equally well: the type that each gives,
+  written before the dot. "" if that isn't all that differs, or doesn't settle it. }
+function byResult(this: ref TC, top: List[Match], name: String): String
+    let takes := for p in top[0].params do p.ty.subst(top[0].s)
+    var types: List[Type] := []
+    for m in top do
+        if m.made is Some(_) or m.sig.sym is None or not m.sig.isFunction or m.sig.sym.value().isSignatureNode() then
+            return ""
+        if m.sig.sym.value().takesThis() or not ((for p in m.params do p.ty.subst(m.s)) = takes) then return ""
+        types.add(this.env.writable(m.result.subst(m.s)))
+    for i := 0 to top.length() - 1 do
+        if types[i].isFuncT() or types[i].hasError() or types.count(t => t = types[i]) > 1 then return ""
+        for j := 0 to top.length() - 1 do
+            if this.env.gives(top[i].sig, types[i]) is Some(own) and this.env.gives(top[j].sig, types[i]) is Some(other) then
+                if j <> i and other.first.beats(own.first) then return ""
+    let calls := for t in types do "'{t.show()}.{name}(...)'"
+    return "; they differ in what they give, so write the type before the dot: {calls.join(separator: " or ")}"
+
+{ Whether `this` goes before `other`, or as well as it. }
+function beats(this: Made, other: Made): Boolean
+    return this.depth < other.depth or this.depth = other.depth and this.general <= other.general
+
+{ The type to write before the dot for a function that gives a `t`: what an `Option`, a `Result`
+  or a `ref` is of. }
+function writable(this: ref Env, t: Type): Type
+    if t is RefT(r) then return this.writable(r)
+    if this.isSysType(t, "Result") or this.isSysType(t, "Option") then return this.writable(t.argsOf()[0])
+    return t
 
 { The type parameter that `e`, before a dot, names: the `T` of `T.read(text)`. }
 function typeParamAt(this: ref TC, e: Expr): Option[ref Symbol]
@@ -6032,15 +6191,19 @@ function makerValue(this: ref TC, x: FieldAccess, tp: ref Symbol): Type
     if cands.length() = 0 then
         this.noMaker(x, tp, None, noType())
         return errorT()
-    let ps := cands[0].sig.params
-    let names := (for p in ps do if p.isVar then "var {p.name}" else p.name).join(separator: ", ")
-    let given := if ps.length() = 1 and not ps[0].isVar then names else "({names})"
+    this.onlyCalled(x, cands[0].sig)
+    return errorT()
+
+{ E0314 for `x`, `T.read` or `Item.read` without a call, which could mean `g`. }
+procedure onlyCalled(this: ref TC, x: FieldAccess, g: Sig)
+    let names := (for p in g.params do if p.isVar then "var {p.name}" else p.name).join(separator: ", ")
+    let given := if g.params.length() = 1 and not g.params[0].isVar then names else "({names})"
+    let shown := "{this.text(x.target.exprSpan())}.{x.name.name}"
     this.fail(
         x.span,
         "E0314",
-        "'{tp.name}.{x.name.name}' can only be called; as a value, write a lambda: '{given} => {tp.name}.{x.name.name}({names})'",
+        "'{shown}' can only be called; as a value, write a lambda: '{given} => {shown}({names})'",
     )
-    return errorT()
 
 { E0710: no bound of `tp` asks for the maker that `x` names. Says which trait does, or what
   one would have to ask for. }
@@ -6111,6 +6274,11 @@ function fieldAccess(this: ref TC, x: FieldAccess, expected: Type): Type
                 return errorT()
     let target := this.settingField
     this.settingField := None
+    if target is None and this.calledType(x) is Some(made) then
+        let cands := this.env.makers(this.typeRoutines(made, x.name.name), made)
+        if cands.length() > 0 then
+            this.onlyCalled(x, cands[0].sig)
+            return errorT()
     let t := this.dotTarget(x.target, x.separator, x.name)
     let ft := this.field(t, x.name)
     if ft.isFuncT() and this.isCRecordT(t) and target <> Some(x.name.span) then
@@ -6886,13 +7054,13 @@ function instSpan(this: ref TC, target: Expr): Option[Span]
         else:
             return None
 
-{ Whether `e` is `T.name` for a type parameter `T`. }
-function ofTypeParam(this: ref TC, e: Expr): Boolean
-    return if e is FieldAccess(f) then this.typeParamAt(f.target) is Some(_) else false
+{ Whether `e` is `T.name` for a type parameter `T`, or `Item.name` for a type. }
+function ofType(this: ref TC, e: Expr): Boolean
+    return if e is FieldAccess(f) then this.typeParamAt(f.target) is Some(_) or this.isOnType(f) else false
 
 { The type arguments of `f[T]` / `Stack[T]`, if `ix` is an instantiation. }
 function typeArgs(this: ref TC, ix: Index): Option[List[Type]]
-    if not this.ofTypeParam(ix.target) then
+    if not this.ofType(ix.target) then
         let span := this.instSpan(ix.target)
         if span is None then return None
         let r := this.refAt(span.value())
@@ -6929,6 +7097,7 @@ function index(this: ref TC, ix: Index, expected: Type): Type
     var setting := this.setting
     this.setting := None
     if ix.target is FieldAccess(f) and this.typeParamAt(f.target) is Some(tp) then return this.makerValue(f, tp)
+    if ix.target is FieldAccess(f) and this.isOnType(f) then return this.value(ix.target, noType())
     if this.typeArgs(ix) is Some(ta) then
         let span := this.instSpan(ix.target).value()
         let syms := this.refAt(span).value().targets
@@ -7083,6 +7252,7 @@ function callExpr(this: ref TC, e: Call, expected: Type): Type
             span := f.name.span
             if this.typeParamAt(f.target) is Some(tp) then
                 return this.makerCall(e, f, tp, explicit, expected)
+            if this.calledType(f) is Some(t) then return this.typeCall(e, f, t, explicit, expected)
             if this.staticOwner(f.target) is None then
                 let rt := this.dotTarget(f.target, f.separator, f.name)
                 this.testOperand(f.target)
@@ -7656,6 +7826,7 @@ function minInt(a, b: Integer): Integer
 { A match's rank: one for what is before the dot itself before one for what it refers to,
   then exact before injected before odd literal types, and then the least general. }
 function rank(this: Match): Integer
+    if this.made is Some(x) then return x.depth * 100 + this.tier * 3 + x.general
     return (if this.through then 9 else 0) + this.tier * 3 + this.sig.generality()
 
 function call(this: ref TC, req: CallReq): Type
@@ -7667,7 +7838,7 @@ function call(this: ref TC, req: CallReq): Type
         args.add(a)
     var hints: List[Type] := []
     if req.cands.length() = 1 then
-        hints := req.cands[0].argHints(rest, pos: args.length())
+        hints := req.cands[0].argHints(rest, pos: args.length(), s: req.cands[0].told)
     let before := args.length()
     for a in this.prepare(rest, hints: hints, trial: true) do
         args.add(a)
@@ -7747,7 +7918,7 @@ function call(this: ref TC, req: CallReq): Type
         this.fail(
             req.e.span,
             "E0510",
-            "call to '{req.name}' is ambiguous: {options.join(separator: "; ")}",
+            "call to '{req.name}' is ambiguous: {options.join(separator: "; ")}{this.byResult(top, req.name)}",
         )
         return errorT()
     let m := top[0]
@@ -7834,7 +8005,7 @@ function settled(this: ref TC, req: CallReq, rest: List[Arg], var args: List[CAr
     var hints: List[Type] := []
     if req.cands.length() = 1 then
         let c := req.cands[0]
-        var s: Subst := [:]
+        var s := c.told
         if req.expected.known() and not req.expected.hasError() then
             _ := this.inferResult(c.sig.result.subst(c.pre), req.expected, var s, setOf(c.sig.tparams))
         hints := c.argHints(rest, pos: before, s: s)
@@ -7932,7 +8103,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         if not (t.id in pre) then
             tparams.add(t)
     var vars := setOf(tparams)
-    var s: Subst := [:]
+    var s := c.told
     if r.explicit is Some(ex) then
         if ex.length() <> tparams.length() then
             let n := tparams.length()
@@ -7947,6 +8118,14 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             )
         s := tparams.zipSubst(ex)
         vars := []
+        for id, t in c.told do
+            if s.get(id) <> Some(t) then
+                return failure(
+                    r.span,
+                    "E0300",
+                    "'{g.name}[{(for x in ex do x.show()).join(separator: ", ")}]' gives {result.subst(s).show()}, and not what it is called on",
+                    false,
+                )
     { Bind arguments to parameters. }
     var slots: List[Option[CArg]] := []
     var rest := -1
@@ -8022,6 +8201,8 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             "missing argument{plural(missing.length())} {missing.join(separator: ", ")} for '{g.name}'",
             false,
         )
+    if c.told.length() > 0 then
+        this.fromBounds(tparams, var s, vars, 0)
     if early and result.mentions(vars) then
         if not this.inferResult(result, r.expected, var s, vars) then
             return failure(r.span, "E0300", "", false)
@@ -8125,6 +8306,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         slots: slots,
         extra: extra,
         pre: pre,
+        made: c.made,
     )
 
 { Infers into `s` those of `vars` that only the bounds of `tparams` tell: `T`, of
@@ -9071,7 +9253,7 @@ procedure placesRead(this: ref TC, e: Expr, var out: List[Expr])
         Call(c):
             let args := this.calls.passed(c)
             if c.callee is FieldAccess(f) and this.calls.get(c.id) is Some(m) and m.sig.kind = "routine" then
-                if args.length() = c.args.length() and this.staticOwner(f.target) is None then
+                if args.length() = c.args.length() and not this.isStatic(f.target) then
                     { The whole of what is before the dot, or of what it refers to. }
                     let first := if m.through then this.derefOf(f.target, m.slots[0].value().ty) else f.target
                     this.placesRead(first, var out)
@@ -9373,8 +9555,8 @@ function provides(
 ): Boolean
     return this.provider(t, m, sub: this.traitSubst(t, wanted), s: var s, vars: vars) is Some(_)
 
-{ The routine that provides trait routine `m` for type `t`, visible or brought by `t`
-  (SPEC §4.10), with the bindings of its own type parameters; `sub` binds `This` and the
+{ The routine that provides trait routine `m` for type `t`, visible or brought by `t` or the
+  trait (SPEC §4.10), with the bindings of its own type parameters; `sub` binds `This` and the
   trait's parameters. }
 export function provider(
     this: ref TC,
@@ -9394,7 +9576,7 @@ export function provider(
     var found: List[Found] := []
     var substs: List[Subst] := []
     var lacking := ""  { what the type in a `List[T]` misses, for a maker of lists }
-    for f in this.typeRoutines(t, m.name) do
+    for f in this.typeRoutines(t, m.name, asking: m.unitName) do
         if f.isSignatureNode() then continue
         let fs := this.env.sig(f)
         if fs.params.length() <> need.length() or fs.isFunction <> msig.isFunction then continue
@@ -10088,8 +10270,8 @@ procedure namedRoutine(this: ref TC, f: ref RefFacts, span: Span)
 
 procedure refsInCall(this: ref TC, f: ref RefFacts, c: Call)
     let dotted := if c.callee is FieldAccess(x) then (
-        if this.staticOwner(x.target) is None and this.typeParamAt(x.target) is None then Some(x.target)
-        else None
+        if this.isStatic(x.target) then None
+        else Some(x.target)
     ) else None
     let m := this.calls.get(c.id)
     if m is None or m.value().sig.kind = "value" then
