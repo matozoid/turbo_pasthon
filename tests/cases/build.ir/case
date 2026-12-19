@@ -1,38 +1,35 @@
-# Release builds through the IR (SPEC §15.2, docs/ir-design.md): the same output and panic
-# as straight from the tree, and with any pass left out.
-$PST release Numbers.pst -o ir 2>/dev/null; ./ir
-PST_IR=off $PST release Numbers.pst -o tree 2>/dev/null; ./tree > tree.txt 2>&1; ./ir > ir.txt 2>&1; cmp ir.txt tree.txt && echo same
-for s in no:params no:common no:selects no:dead no:params,no:common,no:selects,no:dead first:3; do PST_IR=check,$s $PST release Numbers.pst -o other 2>/dev/null; ./other > other.txt 2>&1; cmp other.txt tree.txt && echo "$s: same"; done
+# Release builds through the IR (SPEC §15.2, docs/ir-design.md): the same output and panic with
+# any pass left out, or only a few registers given out.
+$PST release Numbers.pst -o ir 2>/dev/null; ./ir; ./ir > ir.txt 2>&1
+for s in no:params no:common no:selects no:dead no:params,no:common,no:selects,no:dead few:3 few:1 few:0; do PST_IR=check,$s $PST release Numbers.pst -o other 2>/dev/null; ./other > other.txt 2>&1; cmp other.txt ir.txt && echo "$s: same"; done
 # The IR after each pass: a `Select` for the two branches, no division, one comparison, and
 # the condition of the loop before it and at its end.
 PST_IR=show:Numbers.steps $PST release Numbers.pst -o ir 2>&1 >/dev/null | grep -v "^release\|warning"
 PST_IR=some $PST release Numbers.pst -o ir
-# Strings, lists, records and refs: the same too, with any pass left out, and with the runtime
-# that checks each count and reports what is left at the end.
+# Strings, lists, records and refs: the same as a debug build, with any pass left out, and with the
+# runtime that checks each count and reports what is left at the end.
 $PST release Blocks.pst -o ir 2>/dev/null; ./ir; ./ir panic > ir.txt 2>&1
-PST_IR=off $PST release Blocks.pst -o tree 2>/dev/null; ./tree panic > tree.txt 2>&1; cmp ir.txt tree.txt && echo same; tail -n 3 tree.txt
-./tree > whole.txt
-for s in check no:counts no:common no:params,no:common,no:counts,no:dead counts counts,no:counts,no:common; do PST_IR=check,$s $PST release Blocks.pst -o other 2>/dev/null; ./other panic > other.txt 2>&1; cmp other.txt tree.txt && ./other 2>&1 | cmp - whole.txt && echo "$s: same"; done
+$PST build Blocks.pst -o debug 2>/dev/null; ./debug panic > debug.txt 2>&1; cmp ir.txt debug.txt && echo same; tail -n 3 debug.txt
+./debug > whole.txt
+for s in check no:counts no:common no:params,no:common,no:counts,no:dead counts counts,no:counts,no:common few:1 counts,few:0; do PST_IR=check,$s $PST release Blocks.pst -o other 2>/dev/null; ./other panic > other.txt 2>&1; cmp other.txt debug.txt && ./other 2>&1 | cmp - whole.txt && echo "$s: same"; done
 # Nothing is counted to exchange two records: each goes from its place to the other.
 PST_IR=show:Blocks.swap $PST release Blocks.pst -o ir 2>&1 >/dev/null | sed -n '/^after the lowering/,/^$/p;/^after Counts/,/^$/p'
 # Unions, loops over lists and text, and placeholders: what is left in the middle lets go of the
 # same, in the same order.
 $PST release Unions.pst -o ir 2>/dev/null; ./ir; ./ir panic > ir.txt 2>&1
-PST_IR=off $PST release Unions.pst -o tree 2>/dev/null; ./tree panic > tree.txt 2>&1; cmp ir.txt tree.txt && echo same; tail -n 2 tree.txt
-./tree > whole.txt
-for s in check no:counts no:common no:params,no:common,no:counts,no:dead counts counts,no:counts,no:common; do PST_IR=check,$s $PST release Unions.pst -o other 2>/dev/null; ./other panic > other.txt 2>&1; cmp other.txt tree.txt && ./other 2>&1 | cmp - whole.txt && echo "$s: same"; done
-# Loops over iterators: in a debug build, with the IR and without, the items and the iterator go
-# in the same order.
+$PST build Unions.pst -o debug 2>/dev/null; ./debug panic > debug.txt 2>&1; cmp ir.txt debug.txt && echo same; tail -n 2 debug.txt
+./debug > whole.txt
+for s in check no:counts no:common no:params,no:common,no:counts,no:dead counts counts,no:counts,no:common few:1 counts,few:0; do PST_IR=check,$s $PST release Unions.pst -o other 2>/dev/null; ./other panic > other.txt 2>&1; cmp other.txt debug.txt && ./other 2>&1 | cmp - whole.txt && echo "$s: same"; done
+# Loops over iterators: in a debug build and in a release build the items and the iterator go in
+# the same order.
 $PST run Loops.pst > debug.txt; cat debug.txt
-for s in off check no:counts no:common no:params,no:common,no:counts,no:dead counts; do PST_IR=$s $PST release Loops.pst -o other 2>/dev/null; ./other 2>&1 | cmp - debug.txt && echo "$s: same"; done
+for s in check no:counts no:common no:params,no:common,no:counts,no:dead counts few:1 counts,few:0; do PST_IR=$s $PST release Loops.pst -o other 2>/dev/null; ./other 2>&1 | cmp - debug.txt && echo "$s: same"; done
 # Function values: made, kept, called by C, written where they are called, and walks over linked
-# nodes. With `first`, routines from the tree and from the IR call each other's.
+# nodes.
 $PST run Functions.pst > debug.txt; cat debug.txt; $PST run Functions.pst -- panic > panic.txt 2>&1; tail -n 3 panic.txt
-for s in off check no:counts no:common no:params,no:common,no:counts,no:dead counts first:12 first:24 counts,first:36 first:48; do PST_IR=$s $PST release Functions.pst -o other 2>/dev/null; ./other 2>&1 | cmp - debug.txt && ./other panic 2>&1 | cmp - panic.txt && echo "$s: same"; done
+for s in check no:counts no:common no:params,no:common,no:counts,no:dead counts few:1 counts,few:0; do PST_IR=$s $PST release Functions.pst -o other 2>/dev/null; ./other 2>&1 | cmp - debug.txt && ./other panic 2>&1 | cmp - panic.txt && echo "$s: same"; done
 $PST release Functions.pst --target windows -o functions.exe 2>/dev/null; WINEDEBUG=-all wine functions.exe 2>&1 | tr -d '\r' | cmp - debug.txt && echo "windows: same"
 # C's functions and memory, callbacks, `defer`, `halt`, `weak`, and what stands outside routines.
 $PST run Outside.pst > debug.txt; cat debug.txt; $PST run Outside.pst -- 3 > halted.txt 2>&1; echo "exit $?"; tail -n 3 halted.txt
-for s in off check no:counts no:common no:params,no:common,no:counts,no:dead counts first:12 first:24 counts,first:36 first:48; do PST_IR=$s $PST release Outside.pst -o other 2>/dev/null; ./other 2>&1 | cmp - debug.txt && ./other 3 2>&1 | cmp - halted.txt && echo "$s: same"; done
-for s in off check; do PST_IR=$s $PST release Outside.pst --target windows -o outside.exe 2>/dev/null; WINEDEBUG=-all wine outside.exe 2>&1 | tr -d '\r' | cmp - debug.txt && echo "windows, $s: same"; done
-# Nothing is left for `Emit` in any of these.
-for f in Numbers Blocks Unions Loops Functions Outside; do PST_IR=uncovered $PST release $f.pst -o other 2>&1 | grep "doesn't go"; done; echo "all through the IR"
+for s in check no:counts no:common no:params,no:common,no:counts,no:dead counts few:1 counts,few:0; do PST_IR=$s $PST release Outside.pst -o other 2>/dev/null; ./other 2>&1 | cmp - debug.txt && ./other 3 2>&1 | cmp - halted.txt && echo "$s: same"; done
+for s in check few:1; do PST_IR=$s $PST release Outside.pst --target windows -o outside.exe 2>/dev/null; WINEDEBUG=-all wine outside.exe 2>&1 | tr -d '\r' | cmp - debug.txt && echo "windows, $s: same"; done

@@ -5,41 +5,27 @@ unit Backend
   the environment variable `PST_IR` has one or more of them, with commas between
   (docs/compiler-notes.md).
 
-  - `off`: every routine is written straight from the tree (`Emit`), to compare with.
-  - `first:N`: only the first N routines go through the IR.
   - `no:PASS`: without the pass `PASS` (`Passes`).
+  - `few:N`: only N registers of each kind are given out (`Registers::places`), so that small
+    routines have values in the frame too; 0 leaves all of them there.
   - `check`: the IR is checked after each pass, and the places of the values after they have
-    been given out. A routine that doesn't go through the IR is an error, at the end (`finish`).
+    been given out.
   - `counts`: for `pst release`, with the runtime of a debug build, which counts the blocks,
     checks each count (`P0014`) and reports leaks; the code is the release build's.
-  - `uncovered`: for each routine that doesn't go through the IR, the part that it doesn't know
-    is written to the standard error; for the others `NAME goes through the IR`.
   - `show:NAME`: the IR of the routine `NAME` (`Main.run`, or with its number, `Main.run#3`) is
-    written to the standard error after each pass, or the part of it for which it doesn't go
-    through the IR.
+    written to the standard error after each pass.
 
-  A debug build goes the same way without the passes, and with its checks, which `Lower` writes.
-
-  `Lower` knows every construct. One that is new in the language and missing there still works in
-  a release build, as `Emit` then writes the routine, but slower. In a debug build it is an error
-  (`E0990`). The tests run with `check`. }
+  A debug build goes the same way without the passes, and with its checks, which `Lower` writes. }
 
 uses IO, Env, Strings, Symbols, Ast, Layout, Ir, Lower, Passes, Registers, Machine
 
-const
-    Unlimited = 9223372036854775807
-
 type
     export Switches = record
-        { How many routines may still go through the IR. }
-        left: Integer := Unlimited
         without: Set[Stage] := []
         checks: Boolean := false
         export counts: Boolean := false
+        few: Integer := EveryRegister
         shown: String := ""
-        lists: Boolean := false
-        { For `check`: what kept routines out of the IR. }
-        missed: List[String] := []
 
 { The switches in `PST_IR`. }
 export function switches(): ref Switches
@@ -48,18 +34,14 @@ export function switches(): ref Switches
         for part in text.split(separator: ",") do
             let words := part.split(separator: ":")
             let value := if words.length() = 2 then words[1] else ""
-            let n := parseInteger(value)
             let p := stageNamed(value)
-            if part = "off" then
-                s.left := 0
-            else if words[0] = "first" and n is Ok(most) then
-                s.left := most
-            else if part = "check" then
+            let n := parseInteger(value)
+            if part = "check" then
                 s.checks := true
-            else if part = "uncovered" then
-                s.lists := true
             else if part = "counts" then
                 s.counts := true
+            else if words[0] = "few" and n is Ok(some) then
+                s.few := some
             else if words[0] = "show" then
                 s.shown := value
             else if words[0] = "no" and p is Some(stage) then
@@ -74,60 +56,17 @@ function stageNamed(name: String): Option[Stage]
         if "{p}".toLowerCase() = name then return Some(p)
     return None
 
-{ Whether each routine is first looked through for what `Lower` doesn't know. A debug build
-  doesn't take the time, unless a switch asks: it says so itself (`Lower::missing`). }
-function looks(this: Switches, l: ref Lay): Boolean
-    return not l.strict or this.checks or this.lists or this.shown <> "" or this.left < Unlimited
-
-{ Writes the code of the instance `inst` of `node`, with the label `name`, if every part of it
-  is known here. }
-export function compiled(var this: Switches, l: ref Lay, inst: Inst, node: Routine, name: String): Boolean
-    if this.left = 0 then return false
-    if this.looks(l) and not this.takes(l, name, l.uncovered(inst, node)) then return false
+{ Writes the code of the instance `inst` of `node`, with the label `name`. }
+export procedure writeRoutine(this: Switches, l: ref Lay, inst: Inst, node: Routine, name: String)
     this.write(l, l.lowered(inst, node, name))
-    return true
 
 { The same for the body of the lambda `lm`. }
-export function compiledLambda(var this: Switches, l: ref Lay, lm: Lam): Boolean
-    if this.left = 0 then return false
-    if this.looks(l) and not this.takes(l, lm.label, l.uncoveredLambda(lm)) then return false
+export procedure writeLambda(this: Switches, l: ref Lay, lm: Lam)
     this.write(l, l.loweredLambda(lm))
-    return true
 
-{ Whether the statements `ss`, which stand outside a routine, go through the IR as a procedure
-  with the label `name`, which `writeBody` writes. }
-export function takesBody(var this: Switches, l: ref Lay, ss: List[Stmt], name: String): Boolean
-    return this.left > 0 and (not this.looks(l) or this.takes(l, name, l.uncoveredBody(ss)))
-
+{ The same for the statements `ss`, which stand outside a routine, as a procedure. }
 export procedure writeBody(this: Switches, l: ref Lay, ss: List[Stmt], name: String)
     this.write(l, l.loweredBody(ss, name))
-
-{ Whether the routine `name` goes through the IR, which can't do its part `fault`, and says so
-  if the switches ask for it. }
-function takes(var this: Switches, l: ref Lay, name: String, fault: Option[Uncovered]): Boolean
-    if fault is Some(u) then
-        if this.checks or this.lists or this.shows(name) then
-            let outer := l.at
-            l.at := new(Context(file: u.file, s: outer.s, sites: outer.sites, depth: 0))
-            let line := "{name} doesn't go through the IR: {l.where(u.span)}: {l.text(u.span)}"
-            l.at := outer
-            if this.checks then
-                this.missed.add(line)
-            if this.lists or this.shows(name) then
-                writelnError(line)
-        return false
-    if this.lists then
-        writelnError("{name} goes through the IR")
-    dec(var this.left)
-    return true
-
-{ Ends the compiler if `check` found routines that don't go through the IR. The program has no
-  errors: with something in it that the compiler can't do at all (`E0990`) that is what it says. }
-export procedure finish(this: Switches)
-    if this.missed.length() > 0 then
-        for line in this.missed do
-            writelnError("fault: {line}")
-        halt(1)
 
 { Writes the code of `f`. }
 procedure write(this: Switches, l: ref Lay, f: ref Fun)
@@ -138,7 +77,7 @@ procedure write(this: Switches, l: ref Lay, f: ref Fun)
         if not l.strict and not (p in this.without) then
             p.run(f)
             this.after(f, "{p}")
-    let a := places(f)
+    let a := places(f, this.few)
     if this.checks then
         stopAt(checkPlaces(f, a), f)
     l.write(f, a)

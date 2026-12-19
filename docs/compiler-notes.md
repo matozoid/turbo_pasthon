@@ -193,32 +193,31 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
 ## The IR
 
 What it is and why is in [ir-design.md](ir-design.md) (#183). A routine goes from its tree through
-`Lower`, `Passes`, `Registers` and `Machine`, led by `Backend`; debug builds leave the passes out. `Emit` writes
-a routine of a release build in which `Lower::uncovered` finds something that `Lower` doesn't
-know: today there is none, and a new construct of the language that is missing there works, but slower.
-In a debug build it is an error (`E0990`).
+`Lower`, `Passes`, `Registers` and `Machine`, led by `Backend`; debug builds leave the passes out. A
+construct that `Lower` doesn't know is an error (`E0990`). Until 2026-12-19 `Emit` could also write routines
+straight from the tree; commit fdbaeb03 is the last one with that (`PST_IR=off` there), and the one that the
+numbers below with "off" or "from the tree" are of.
 
 - **Finding a fault**: the environment variable `PST_IR` has switches for who works on the
   compiler, with commas between. They are no feature of `pst` and may change at any time.
 
   | switch | the compiler |
   |---|---|
-  | `off` | writes every routine straight from the tree (`Emit`), the old way |
-  | `first:N` | sends only the first N routines through the IR; halving N finds the one that is wrong |
   | `no:PASS` | leaves out a pass: `params`, `counts`, `common`, `selects` or `dead` |
-  | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. A routine that doesn't go through the IR is an error, with the part that keeps it out. The cases run with this, and `build.ir-covers` builds every program of the tests, examples and tools with it |
+  | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. The cases run with this |
+  | `few:N` | gives out only N registers of each kind: those that a call destroys, those that it keeps, and xmm ones. With 0 every value is in the frame |
   | `counts` | gives a release build the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
-  | `uncovered` | writes for each routine whether it goes through the IR, and if not the part that keeps it out |
-  | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error, or the part of it that keeps it out of the IR |
+  | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error |
 
 - **Counting wrong is the fault to fear**, as a release build doesn't notice it. Valgrind doesn't
   see small blocks either. So a program that has anything to do with it is also run with `counts`,
-  compared with `off,counts`. `PST_IR=check,counts build/pst run tests/Run.pst` does that for the
+  compared with its debug build. `PST_IR=check,counts build/pst run tests/Run.pst` does that for the
   cases that make a release build; the ones that leak on purpose then differ.
 - **Programs made at random**: `tests/RandomPrograms.pst` writes programs, builds each as a
-  release build and as a debug build, both with the IR and without it, and compares their output, panics
-  and exit status; a crash or no end counts as a difference, also if all do it. The two debug
-  builds must do the same in everything, traces and leak reports included. A debug build stops at an overflow
+  release build with and without passes and as a debug build, three in five with only a few registers
+  (`few`), and compares their output, panics and exit status; a crash or no end counts as a difference, also if
+  all do it. Two debug builds, one with `few`, must do the same in everything, traces and leak reports
+  included. A debug build stops at an overflow
   (`P0002`, `P0003`) where a release build goes on, so between those the output until that point is
   compared. A third of the programs compute with small numbers only, and most of those get to their end in a
   debug build too; some of them leak on purpose. An odd seed
@@ -229,8 +228,14 @@ In a debug build it is an error (`E0990`).
   random and calls it, with records by value, callbacks, reals and `...`, so it needs `cc`. The case
   `build.random` does 12. After a change, do a few thousand by hand, with some passes left out too:
   `build/pst release tests/RandomPrograms.pst -o random`, then `mkdir r; ./random build/pst 1 3000 r`,
-  and with `--windows` for Wine. The compiler must also write the same bytes as one that
-  `PST_IR=off` built.
+  and with `--windows` for Wine.
+- **The second way to compare with** is the compiler of commit fdbaeb03, which wrote routines straight from
+  the tree. `PST=~/v0.15/pst scripts/build-commit.sh fdbaeb03 ref` builds it, with the release v0.15 as the
+  seed, and `./random build/pst 1 3000 --reference ref/pst r` compares the release builds, the debug builds
+  and the counts with what it makes. After a change in `Lower` that is the one that counts, as a fault there is
+  in each build that this compiler makes. A program that it refuses, for a form that came later, is compared
+  as without it, and the last line says how many there were: if those are all, the new form is in all programs, and
+  has to be in those of some seeds only.
 - **Where it ended** (2026-12-19, i5-6500, best of five, ms): the compiler from before step 1, this one,
   and C at `gcc -O1`:
 
@@ -435,6 +440,11 @@ In a debug build it is an error (`E0990`).
   each routine through for what `Lower` doesn't know took 11% and is left out. The table of places
   (`.sites`, `.places`) grew, as `rt_drop` and `rt_keep` have places now; each place's text was in the program
   twice, and no longer is, which the sizes on the right have and those on the left don't.
+- **The old way out of `Emit`** (#347, 2026-12-19): writing routines straight from the tree, and the walk
+  that looked each one through for what `Lower` doesn't know, were 5,700 of the compiler's 50,900 lines.
+  Without them the compiler is 11% smaller (3,669,960 bytes to 3,265,752) and makes a release build of itself in
+  10403 million instructions instead of 11567; a debug build takes as long as before. The executables of 481
+  programs, debug and release, for Linux and for Windows, were the same bytes before and after.
 
 - **`this: T` or `var this: T` instead of `this: ref T`** costs a release build nothing that matters
   (#334, 2026-12-19). All 1093 routines of the compiler that didn't need the `ref` were changed. Its build

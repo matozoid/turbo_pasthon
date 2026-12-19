@@ -5942,6 +5942,8 @@ What the compiler does, in order:
    small routine that only calls the lambda it gets is written where it is called, with the
    lambda's body in it. None of this changes what a program computes and prints, its panics, or
    when a destroy hook runs (§11.1): reals are computed as they are written.
+
+   A construct that the compiler can't write code for yet is `E0990`, in both builds.
 5. It writes the ELF file itself: `/lib64/ld-linux-x86-64.so.2` as `PT_INTERP`, the dynamic
    section, a GOT for the symbols of C, and after it the words that the runtime writes. The
    runtime is written along with the program.

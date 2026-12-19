@@ -7,14 +7,14 @@ is in [compiler-notes.md](compiler-notes.md); what could still be done is in #34
 
 | unit | does | lines |
 |---|---|---|
-| `Layout` | what both ways from tree to code ask: types in an instance, the routine that a call reaches, the layout of a record | 2,200 |
-| `Lower` | the tree to the IR | 6,100 |
+| `Layout` | what `Lower` and `Emit` both ask: types in an instance, the routine that a call reaches, the layout of a record | 2,200 |
+| `Lower` | the tree to the IR | 5,800 |
 | `Ir` | the IR, its checker, and how it is printed | 900 |
 | `Passes` | the passes | 500 |
 | `Registers` | the place of each value, with a checker | 600 |
 | `Machine` | machine code | 1,100 |
-| `Backend` | the order of these, and the switches of `PST_IR` | 150 |
-| `Emit` | the runtime, thunks for C, data and linking; and the old way, straight from the tree, to compare with (`PST_IR=off`) | 8,800 |
+| `Backend` | the order of these, and the switches of `PST_IR` | 100 |
+| `Emit` | the runtime, thunks for C, data and linking | 3,800 |
 
 ## What the design rests on
 
@@ -226,13 +226,10 @@ the start of the program calls.
 Conditions, `and`, `or` and `is` are lowered to jumps. A `while` is lowered as a test before the loop
 and one at its end, if the condition has at most 20 expressions, else once at the top.
 
-**What it doesn't know.** `Cover` walks a routine first, as lowering itself queues instances and
-writes data, which can't be undone. `Lower` knows every construct today. One that is added to the
-language and not to `Lower` makes `Cover` say no: in a release build `Emit` then writes the routine
-from the tree, which is right but slower. A debug build leaves the walk out, as it takes a tenth of the
-time that it builds the compiler in: `Lower` itself says that it doesn't know the construct (`E0990`).
-The tests, which run with `PST_IR=check`, walk in both builds and take it for a fault (case
-`build.ir-covers`).
+**What it doesn't know.** `Lower` is the only place that writes code for a construct of the language.
+Where it meets one that it doesn't know, it says so (`missing`, which is `E0990`) and goes on, so that
+one build names them all; nothing is written then. Today that is a routine that the compiler supplies, such as
+`sqrt`, as a value (#362), and `toCString` in a default value.
 
 **Debug builds** are lowered in the same way, but for this:
 
@@ -293,10 +290,9 @@ weighted by loop depth, goes to the frame.
   blocks of a loop stand together in the code, so a value is needed from its definition to its last
   use or, if it comes from outside a loop in which it is used, to the end of that loop. Lowering and
   the passes keep the blocks of a loop together; the checker, which follows the paths, finds it if
-  they don't. A routine of 19,000 lines takes hardly longer than one written from the tree.
+  they don't.
 
-**The convention of calls** is the same for routines from the IR, those from `Emit` and the runtime, on both
-platforms, so calls go every way without stubs: arguments in rdi, rsi, rdx, rcx, r8, r9 and then the
+**The convention of calls** is the same for routines and the runtime, on both platforms, so calls go every way without stubs: arguments in rdi, rsi, rdx, rcx, r8, r9 and then the
 stack, result in rax, reals as bits in general registers, arguments borrowed, `var` by address, r10 for
 a closure's block. A routine keeps rbx and r12 to r15.
 
@@ -314,12 +310,16 @@ rbp frame that profilers follow.
   tests, off otherwise.
 - **A checker of the allocation** (`checkPlaces`): follows what each register holds, and reports a
   wrong read.
-- **The suite** makes all its builds with both. A compiler built through the IR writes the same bytes as
-  one built without it.
-- **Programs made at random** (`tests/RandomPrograms.pst`), for Linux and for Windows: release and debug
-  builds, through the IR and straight from the tree, must do the same. All of them use what `Layout` and
-  the tree say, so a mistake in that can be in all; only a crash, the counts
-  of the debug runtime and what a case expects show that (#345).
+- **The suite** makes all its builds with both.
+- **Programs made at random** (`tests/RandomPrograms.pst`), for Linux and for Windows: a debug build and
+  release builds with and without passes must do the same, and so must builds with only a few registers
+  (`PST_IR=few:N`), which have values in the frame in small routines too. What they can't show is a fault of
+  `Lower` itself, which is in all of them.
+- **The last compiler that wrote routines straight from the tree**, commit fdbaeb03, is the second way
+  for that: the random programs compare with what it makes (`--reference`). It shares the checker and
+  `Layout` with this one as they were then, so a mistake in those can be in both; only a crash, the counts
+  of the debug runtime and what a case expects show that (#345). It doesn't know what came into the
+  language later. For that there are cases with a known answer, for each new construct.
 - **Counting.** Valgrind doesn't see small blocks of release builds, so the code can also be written
   against the debug runtime, with its counts, leak report and `P0014` (`PST_IR=counts`).
 - **The seed.** All of it is compiled by the latest release. Stage 2 is written by that, stage 3 by code
@@ -328,11 +328,8 @@ rbp frame that profilers follow.
 ## 6. Limits that were set
 
 - Compile time: the compiler builds itself at most 25% slower, net of what the faster code gains. It
-  became 6% faster; going through the IR itself costs 44% more than writing from the tree without
+  became 6% faster; going through the IR itself cost 44% more than writing from the tree did without
   any of the work for speed.
 - Size: executables at most 10% larger. They are 1.4% larger to 9% smaller than before.
-
-- Debug builds: the compiler at most 30% slower to build than straight from the tree; it is 16% slower (2.6 s for 2.25).
-
-A new construct of the language is written in `Lower`, and until the old way goes (#347, step 4) in
-`Emit`.
+- Debug builds: the compiler at most 30% slower to build than straight from the tree; it became 16% slower
+  (2.6 s for 2.25).

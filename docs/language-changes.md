@@ -33,7 +33,10 @@ meant to replace a way of writing. The change isn't done before all five are.
    compiler makes code for, beside the cases with a known answer: cases try what their writer
    thinks of, and a fault is often in a mix of things that each work alone. The new form gets its
    odd values too, and stands in the places where others of its kind can (an argument, a loop,
-   behind `try`, in a lambda). Then a few thousand programs are run by hand. What changes only
+   behind `try`, in a lambda). It only goes into the programs of some seeds: the others are also
+   compared with an older compiler that writes code in another way and doesn't know it (`--reference`,
+   docs/compiler-notes.md). That comparison finds no fault in the new form itself, so its cases have
+   a known answer for each thing it does. Then a few thousand programs are run by hand. What changes only
    what is accepted, a message or a warning, and a routine of std written in plain Pasthon,
    don't need it.
 

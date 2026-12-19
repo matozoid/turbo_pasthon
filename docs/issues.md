@@ -1136,8 +1136,8 @@ Smaller, or not measured:
 - **Values that live in two places** (splitting live ranges): a value has one place for its whole life,
   so in SHA-256 some stay in the frame all through the rounds, and nine are moved at the end of each.
 - **Registers saved only on the paths with calls**: `fib(38)` 226 to 213 by hand.
-- **Reals passed in SSE registers** between routines. The runtime, function values and
-  `PST_IR=off` follow the same convention. Not measured.
+- **Reals passed in SSE registers** between routines. The runtime and function values follow the same
+  convention. Not measured.
 - **Large tables written as literals**: the address of constant data, such as a string, goes through a word
   of the frame on its way into a record or list. Functions that only build a table of constants are half as
   large again as straight from the tree in a debug build (#347).
@@ -1145,8 +1145,8 @@ Smaller, or not measured:
   only its fields are used, it could stay in the slot.
 - **`rt_release`** is 15% of the time of the compiler's build of itself, `rt_memory` 4%. A routine for each type that
   lets go of its fields, in place of one that reads the descriptor, hasn't been tried.
-- **The compiler's own time**: going through the IR costs 44% on top of a build without it, spread over
-  lowering, `Cover`, the passes, `Registers` and `Machine`.
+- **The compiler's own time**: going through the IR cost 44% on top of a build without it, spread over
+  lowering, the passes, `Registers` and `Machine`.
 
 - **Calls of `var this` through a `ref`** (#334): each takes the record's block out of the box, passes
   the place of a slot and puts the block back, 8 instructions that a call of `this: ref T` doesn't have.
@@ -1155,73 +1155,6 @@ Smaller, or not measured:
 
 Measured by hand or in the programs, and not worth it: leaving out bounds checks that can't fail
 (nothing in the sieve), and `unique` once before a loop (nothing).
-
-### #347 Debug builds through the IR, without its optimizations
-
-compiler · decided with the user, 2026-12-19, from #183
-
-A construct of the language is written twice now: in `Emit` for debug builds (8,800 lines with the
-runtime and linking) and in `Lower` for release builds. Decided: debug builds take the same route as
-release builds, skip the optimizations, and keep their checks.
-
-Measured 2026-12-19, with the IR and no passes (`PST_IR=no:params,no:counts,no:common,no:selects,no:dead`)
-against a debug build of today: a small program builds in 0.07 s instead of 0.06, the compiler in
-2.75 s instead of 2.2 (10,059 million instructions against 7,834; with all passes 10,805). The programs
-run faster: Mandelbrot 132 ms instead of 376, `fib(38)` 294 (421), the sieve 459 (571), Collatz 777
-(1757), though that is without the checks of overflow, which a debug build has.
-
-The steps, each with the full suite and the random programs:
-
-1. `Lower` and `Machine` learn what only debug builds have: the checks (overflow, conversions and
-   the others of SPEC §15), the places of panics and what a trace shows, the places of allocations, the counts
-   checked by the runtime, and the leak report. Behind a switch first, so that both ways can be compared.
-2. Debug builds switch over. Every panic, its text and its place stay as they are, and so does the order
-   in which things are released, as the debug build is the reference for it.
-3. The random programs compare the old way, debug through the IR and release, some thousands of them,
-   for Linux and, as far as it runs, Windows.
-4. Last, what `Emit` has for routines goes, with the switches that need it (`off`, `first:N`). What `Lower`
-   doesn't know is then an error in the compiler (an internal one, with the place), not slower code.
-
-To watch:
-
-- The time of `pst run` and `pst build`. Most of the difference is lowering and giving out
-  registers, not the passes; a simpler way to give out registers may do for a debug build.
-- The random programs lose their independent second way. What stays to compare is the IR with and
-  without passes, and C for what C has too. A fault of `Lower` itself shows in both, so cases with a known
-  answer have to cover each construct (docs/language-changes.md). What else can stand in for the
-  old way is worth thinking about before step 4.
-
-Steps 1 to 3 done 2026-12-19; step 4 is left. The suite gives the same output both ways, and so do
-4,500 random programs for Linux and 400 for Windows, with each panic, its place, its trace and
-the leak report. The compiler builds in 2.6 s instead of 2.25 (9449 million instructions against
-8161, 16%), a small program in 53 ms instead of 52. Giving out registers is 5.7% of it, so it
-stays as it is for release builds. What was cheap to leave out was looking each routine through for
-what `Lower` doesn't know (11%): `Lower` now says so itself (`E0990`). With their checks, debug
-builds run Mandelbrot in 137 ms instead of 375, the sieve in 398 (543), `fib` in 277 (416) and
-Collatz in 992 (1679), and the compiler as a debug build builds itself in 7.7 s instead of 9.5.
-Executables are 2% larger than before to 8% smaller (docs/compiler-notes.md). Of the ports,
-built to look at and not changed, `did` is 0.8% smaller and builds in 12% more instructions, others
-are between 17% smaller and, with large tables of constants, 14% larger.
-
-On the way the random programs found two bugs that v0.15 has too: #360 and #361.
-
-What can stand in for the old way in step 4, in the order in which I would do it:
-
-1. **The last compiler that has the old way**, kept as the reference: its commit gets a tag, and
-   `RandomPrograms` takes a second compiler that builds each program with `PST_IR=off`. That is
-   as independent as today and needs no code here. It only knows the language of that day, so the programs
-   compared with it can't use what is newer, and a fault in the checker that is mended later has to be
-   left out by hand.
-2. **The IR with and without passes**, which is debug against release, in the random programs already. It finds
-   faults of `Passes`, and of `Registers` and `Machine` where the code differs.
-3. **Other registers**: a switch that gives out only a few. The same program with 3 and with 14
-   shows faults of `Registers` and `Machine`, also in routines too small to run out of them.
-4. **An interpreter of the checked tree**, for tests only, if 1 gets too old. It shares the checker and parts of
-   `Layout` with the compiler, but nothing of `Lower`, and needs neither registers nor counting; when a destroy
-   hook runs it would have to do by counting too. It is the only one that learns new constructs, at
-   the price of writing each twice again, though in a few lines.
-
-C can only stand in for numbers, where 1 and 3 do as much.
 
 ### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
 
@@ -1434,7 +1367,85 @@ stop, so it waits for two things.
 #355 is built with `Sources` in place. Then did's loading is tried with workers, in a copy, and widgetlink's
 loop. If that reads well, `Sources` leaves the public part, with steps for the ports.
 
+### #362 A routine that the compiler supplies can't be a value
+
+code generation · request · low priority · found 2026-12-19, with #347
+
+`let f: function(Real): Real := sqrt` passes `pst check` and is E0990 when it is built: the routines that the
+compiler supplies itself (`sqrt`, `trunc`, `toString` of a number) have no code of their own to
+point to. `x => sqrt(x)` does it. `Lower` could make that lambda itself where such a name stands as a value.
+From #347 step 2 until step 4 a debug build stopped there with an assertion of the compiler instead of E0990.
+Case build.supplied-values.
+
 ## Closed
+
+### #347 Debug builds through the IR, without its optimizations
+
+compiler · decided with the user, 2026-12-19, from #183
+
+A construct of the language is written twice now: in `Emit` for debug builds (8,800 lines with the
+runtime and linking) and in `Lower` for release builds. Decided: debug builds take the same route as
+release builds, skip the optimizations, and keep their checks.
+
+Measured 2026-12-19, with the IR and no passes (`PST_IR=no:params,no:counts,no:common,no:selects,no:dead`)
+against a debug build of today: a small program builds in 0.07 s instead of 0.06, the compiler in
+2.75 s instead of 2.2 (10,059 million instructions against 7,834; with all passes 10,805). The programs
+run faster: Mandelbrot 132 ms instead of 376, `fib(38)` 294 (421), the sieve 459 (571), Collatz 777
+(1757), though that is without the checks of overflow, which a debug build has.
+
+The steps, each with the full suite and the random programs:
+
+1. `Lower` and `Machine` learn what only debug builds have: the checks (overflow, conversions and
+   the others of SPEC §15), the places of panics and what a trace shows, the places of allocations, the counts
+   checked by the runtime, and the leak report. Behind a switch first, so that both ways can be compared.
+2. Debug builds switch over. Every panic, its text and its place stay as they are, and so does the order
+   in which things are released, as the debug build is the reference for it.
+3. The random programs compare the old way, debug through the IR and release, some thousands of them,
+   for Linux and, as far as it runs, Windows.
+4. Last, what `Emit` has for routines goes, with the switches that need it (`off`, `first:N`). What `Lower`
+   doesn't know is then an error in the compiler (an internal one, with the place), not slower code.
+
+To watch:
+
+- The time of `pst run` and `pst build`. Most of the difference is lowering and giving out
+  registers, not the passes; a simpler way to give out registers may do for a debug build.
+- The random programs lose their independent second way. What stays to compare is the IR with and
+  without passes, and C for what C has too. A fault of `Lower` itself shows in both, so cases with a known
+  answer have to cover each construct (docs/language-changes.md). What else can stand in for the
+  old way is worth thinking about before step 4.
+
+Steps 1 to 3 done 2026-12-19; step 4 is left. The suite gives the same output both ways, and so do
+4,500 random programs for Linux and 400 for Windows, with each panic, its place, its trace and
+the leak report. The compiler builds in 2.6 s instead of 2.25 (9449 million instructions against
+8161, 16%), a small program in 53 ms instead of 52. Giving out registers is 5.7% of it, so it
+stays as it is for release builds. What was cheap to leave out was looking each routine through for
+what `Lower` doesn't know (11%): `Lower` now says so itself (`E0990`). With their checks, debug
+builds run Mandelbrot in 137 ms instead of 375, the sieve in 398 (543), `fib` in 277 (416) and
+Collatz in 992 (1679), and the compiler as a debug build builds itself in 7.7 s instead of 9.5.
+Executables are 2% larger than before to 8% smaller (docs/compiler-notes.md). Of the ports,
+built to look at and not changed, `did` is 0.8% smaller and builds in 12% more instructions, others
+are between 17% smaller and, with large tables of constants, 14% larger.
+
+On the way the random programs found two bugs that v0.15 has too: #360 and #361.
+
+What can stand in for the old way in step 4, in the order in which I would do it:
+
+1. **The last compiler that has the old way**, kept as the reference: its commit gets a tag, and
+   `RandomPrograms` takes a second compiler that builds each program with `PST_IR=off`. That is
+   as independent as today and needs no code here. It only knows the language of that day, so the programs
+   compared with it can't use what is newer, and a fault in the checker that is mended later has to be
+   left out by hand.
+2. **The IR with and without passes**, which is debug against release, in the random programs already. It finds
+   faults of `Passes`, and of `Registers` and `Machine` where the code differs.
+3. **Other registers**: a switch that gives out only a few. The same program with 3 and with 14
+   shows faults of `Registers` and `Machine`, also in routines too small to run out of them.
+4. **An interpreter of the checked tree**, for tests only, if 1 gets too old. It shares the checker and parts of
+   `Layout` with the compiler, but nothing of `Lower`, and needs neither registers nor counting; when a destroy
+   hook runs it would have to do by counting too. It is the only one that learns new constructs, at
+   the price of writing each twice again, though in a few lines.
+
+C can only stand in for numbers, where 1 and 3 do as much.
+Step 4 done 2026-12-19: `Emit` has the runtime, the thunks for C and linking; `Lower` is the only place that writes code for a construct, and says E0990 in both builds for one that it doesn't know. The switches `off`, `first:N` and `uncovered` went, and with them 5,700 of the 50,900 lines of the compiler, which is 11% smaller. Every other program has the same bytes. In place of the old way came 1 and 3 above: `RandomPrograms --reference` compares with the compiler of commit fdbaeb03, the last one that has it, and `PST_IR=few:N` gives out only a few registers. A debug build stopped with an assertion of the compiler at a routine that it supplies itself as a value (`sqrt`), where a release build said E0990; both say it now (#362).
 
 ### #361 A `var` argument that is an entry of a map in a box was written back after the box was freed
 

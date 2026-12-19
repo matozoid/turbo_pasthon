@@ -62,10 +62,6 @@ type
         { The ends of the last `jmp` and of the code before the last label (or `landHere`). }
         jumped: Integer := -1
         landed: Integer := -1
-        { While `tracked`: a word per value pushed and not yet popped, in code order,
-          true for an owned reference (see the emitter's `save`). }
-        export tracked: Boolean
-        export stack: List[Boolean]
 
 export function newAssembler(): ref Assembler
     return new(Assembler(
@@ -80,8 +76,6 @@ export function newAssembler(): ref Assembler
         imports: [],
         globals: [],
         n: 0,
-        tracked: false,
-        stack: [],
     ))
 
 { -------------------------------------------------------------------- bytes }
@@ -255,11 +249,6 @@ export procedure movImm(var this: Assembler, dst: Integer, value: Integer)
         this.emit([rex(true, 0, rm: dst), $B8 + low(dst)])
         this.code.putLE(value, n: 8)
 
-{ `mov r64, imm64` whatever the value: the form for unsigned constants above 2^63 - 1. }
-export procedure movImm64(var this: Assembler, dst: Integer, value: Integer)
-    this.emit([rex(true, 0, rm: dst), $B8 + low(dst)])
-    this.code.putLE(value, n: 8)
-
 { An instruction with a `[base + disp]` operand. `reg` is the register operand or the
   opcode extension. `flags`: 1 for a 64-bit operand (REX.W), 2 for a byte register
   operand, 4 for a $66 prefix. }
@@ -293,56 +282,6 @@ procedure mem(
 { `mov dst, [base + disp]`. }
 export procedure load(var this: Assembler, dst, base: Integer, disp: Integer := 0)
     this.mem([$8B], dst, base, disp: disp)
-
-{ `dst := dst op [base + disp]` for `op` "+", "-", "and", "or" or "xor". }
-export procedure aluMem(var this: Assembler, op: String, dst, base: Integer, disp: Integer)
-    this.mem([8 * aluNumber(op) + 3], dst, base, disp: disp)
-
-{ `dst := dst op value` for the same operators, with `value` in 32 bits, sign-extended. }
-export procedure aluValue(var this: Assembler, op: String, dst: Integer, value: Integer)
-    this.aluImm(aluNumber(op), dst: dst, value: value)
-
-{ `dst := dst op src` for the same operators. }
-export procedure alu(var this: Assembler, op: String, dst, src: Integer)
-    this.rr(8 * aluNumber(op) + 1, dst, src)
-
-function aluNumber(op: String): Integer
-    case op of
-        "+": return 0
-        "or": return 1
-        "and": return 4
-        "-": return 5
-        "xor": return 6
-        else: assert false, "no such operator"
-    return 0
-
-{ `dst := [base + size * index + disp]`, an integer of `size` bytes (1, 2, 4 or 8), sign- or
-  zero-extended to 64 bits; `disp` is an 8-bit number. }
-export procedure loadElement(
-    var this: Assembler,
-    dst,
-    base,
-    index: Integer,
-    disp: Integer,
-    size: Integer,
-    signed: Boolean,
-)
-    let op := case size of
-        1: [$0F, if signed then $BE else $B6]
-        2: [$0F, if signed then $BF else $B7]
-        4: [if signed then $63 else $8B]
-        else: [$8B]
-    let scale := case size of
-        1: 0
-        2: 1
-        4: 2
-        else: 3
-    let wide := if signed or size = 8 then 8 else 0
-    let prefix := $40 + wide + 4 * (dst div 8) + 2 * (index div 8) + base div 8
-    if prefix <> $40 then
-        this.emit([prefix])
-    this.emit(op)
-    this.emit([$44 + 8 * low(dst), 64 * scale + 8 * low(index) + low(base), disp])
 
 { An instruction with a register `reg` and the operand `[base + 8 * index + disp]`, of 64
   bits; `disp` is an 8-bit number. }
@@ -528,27 +467,6 @@ procedure unary(var this: Assembler, ext, r: Integer)
 export procedure neg(var this: Assembler, r: Integer)
     this.unary(3, r: r)
 
-export procedure notR(var this: Assembler, r: Integer)
-    this.unary(2, r: r)
-
-export procedure shlCl(var this: Assembler, r: Integer)
-    this.emit([rex(true, 0, rm: r), $D3, $E0 + low(r)])
-
-{ Logical shift right by cl. }
-export procedure shrCl(var this: Assembler, r: Integer)
-    this.emit([rex(true, 0, rm: r), $D3, $E8 + low(r)])
-
-export procedure popcnt(var this: Assembler, dst, src: Integer)
-    this.emit([$F3, rex(true, dst, rm: src), $0F, $B8, modrm(dst, rm: src)])
-
-{ Unsigned rdx:rax := rax * r (sets CF when rdx isn't 0). }
-export procedure mul(var this: Assembler, r: Integer)
-    this.unary(4, r: r)
-
-{ Signed rdx:rax := rax * r: the high half of the product in rdx. }
-export procedure imulWide(var this: Assembler, r: Integer)
-    this.unary(5, r: r)
-
 { Unsigned rdx:rax / r: quotient in rax, remainder in rdx. }
 export procedure divR(var this: Assembler, r: Integer)
     this.unary(6, r: r)
@@ -594,41 +512,9 @@ export procedure movqFromXmm(var this: Assembler, r, x: Integer)
 export procedure movdToXmm(var this: Assembler, x, r: Integer)
     this.sse($66, $6E, x, rm: r)
 
-{ `movd r32, xmm`: the low 32 bits of an xmm register into a general register, zeroing
-  the upper ones. }
-export procedure movdFromXmm(var this: Assembler, r, x: Integer)
-    this.sse($66, $7E, x, rm: r)
-
 { `cvtss2sd dst, src`: a single to a double, exactly. }
 export procedure cvtss2sd(var this: Assembler, dst, src: Integer)
     this.sse($F3, $5A, dst, rm: src)
-
-{ `cvtsd2ss dst, src`: a double to the nearest single. }
-export procedure cvtsd2ss(var this: Assembler, dst, src: Integer)
-    this.sse($F2, $5A, dst, rm: src)
-
-{ `addsd`, `subsd`, `mulsd` or `divsd dst, src` for the operator `op`. }
-export procedure realOp(var this: Assembler, op: String, dst, src: Integer)
-    var code := $58
-    if op = "-" then
-        code := $5C
-    else if op = "*" then
-        code := $59
-    else if op = "/" then
-        code := $5E
-    this.sse($F2, code, dst, rm: src)
-
-{ `sqrtsd x, y`: x := the square root of y, correctly rounded. }
-export procedure sqrtsd(var this: Assembler, x, y: Integer)
-    this.sse($F2, $51, x, rm: y)
-
-{ `minsd x, y`: x if x < y, else y, also when either is a NaN. }
-export procedure minsd(var this: Assembler, x, y: Integer)
-    this.sse($F2, $5D, x, rm: y)
-
-{ `maxsd x, y`: x if x > y, else y, also when either is a NaN. }
-export procedure maxsd(var this: Assembler, x, y: Integer)
-    this.sse($F2, $5F, x, rm: y)
 
 { `roundsd x, y, mode` (SSE4.1): x := y rounded to a whole number: `mode` 1 down, 2 up,
   3 toward zero. }
@@ -643,15 +529,6 @@ export procedure roundsd(var this: Assembler, x, y, mode: Integer)
 export procedure ucomisd(var this: Assembler, x, y: Integer)
     this.sse($66, $2E, x, rm: y)
 
-{ `cvtsi2sd x, r64`: a signed integer to a real. }
-export procedure cvtsi2sd(var this: Assembler, x, r: Integer)
-    this.sse($F2, $2A, x, rm: r, w: true)
-
-{ `cvttsd2si r64, x`: a real to a signed integer, truncating; the integer
-  $8000000000000000 if it doesn't fit. }
-export procedure cvttsd2si(var this: Assembler, r, x: Integer)
-    this.sse($F2, $2C, r, rm: x, w: true)
-
 { The number of a condition code, for jcc: `jcc(a, "e", l)` jumps if equal. }
 function cc(name: String): Integer
     let names := [
@@ -660,10 +537,6 @@ function cc(name: String): Integer
     let i := names.indexOf(name)
     assert i is Some(_), "unknown condition"
     return i.value()
-
-{ `cmovCC dst, src`: dst := src if the condition holds. }
-export procedure cmovcc(var this: Assembler, c: String, dst, src: Integer)
-    this.emit([rex(true, dst, rm: src), $0F, $40 + cc(c), modrm(dst, rm: src)])
 
 { Sets the low byte of `r` to 1 if the condition holds, else 0. }
 export procedure setcc(var this: Assembler, c: String, r: Integer)
@@ -677,12 +550,6 @@ export procedure movzx8(var this: Assembler, dst, src: Integer)
     if x <> $40 or src >= 4 then
         this.emit([x])
     this.emit([$0F, $B6, modrm(dst, rm: src)])
-
-{ `xor r32, imm8` (flips Booleans). }
-export procedure xorImm32(var this: Assembler, dst: Integer, value: Integer)
-    if dst >= 8 then
-        this.emit([$41])
-    this.emit([$83, $F0 + low(dst), value])
 
 { A 32-bit ALU op with an imm32 (no sign extension into the upper half). }
 procedure alu32Imm(var this: Assembler, ext: Integer, dst: Integer, value: Integer)
@@ -702,9 +569,6 @@ export procedure shrImm(var this: Assembler, dst: Integer, n: Integer)
 
 export procedure shlImm(var this: Assembler, dst: Integer, n: Integer)
     this.emit([rex(true, 0, rm: dst), $C1, $E0 + low(dst), n])
-
-export procedure sarImm(var this: Assembler, dst: Integer, n: Integer)
-    this.emit([rex(true, 0, rm: dst), $C1, $F8 + low(dst), n])
 
 { `sub dst, imm32` with the immediate patched later; returns its position. }
 export function subImm32Fixed(var this: Assembler, dst: Integer): Integer
@@ -734,11 +598,6 @@ procedure aluImm(var this: Assembler, ext: Integer, dst: Integer, value: Integer
 
 export procedure addImm(var this: Assembler, dst: Integer, value: Integer)
     this.aluImm(0, dst: dst, value: value)
-    if dst = Rsp and this.tracked then  { drops pushed words }
-        var n := value div 8
-        while n > 0 and this.stack.length() > 0 do
-            this.stack.removeLast()
-            n := n - 1
 
 export procedure subImm(var this: Assembler, dst: Integer, value: Integer)
     this.aluImm(5, dst: dst, value: value)
@@ -753,15 +612,11 @@ export procedure push(var this: Assembler, r: Integer)
     if r >= 8 then
         this.emit([$41])
     this.emit([$50 + low(r)])
-    if this.tracked then
-        this.stack.add(false)
 
 export procedure pop(var this: Assembler, r: Integer)
     if r >= 8 then
         this.emit([$41])
     this.emit([$58 + low(r)])
-    if this.tracked then
-        this.stack.removeLast()
 
 export procedure call(var this: Assembler, label: String)
     this.emit([$E8])
@@ -941,13 +796,6 @@ export procedure inIndexed(
     this.code.put(form * 64 + 8 * low(reg) + 4)
     this.code.put(scale * 64 + 8 * low(index) + low(base))
     this.putDisp(form, disp: disp)
-
-{ `op reg, [index * 2^scale + disp]`, without a base. }
-export procedure inScaled(var this: Assembler, op, reg, index, scale: Integer, disp: Integer, wide: Boolean := true)
-    this.opBytes(op, high: (reg shr 3) * 4 + (index shr 3) * 2, wide: wide)
-    this.code.put(8 * low(reg) + 4)
-    this.code.put(scale * 64 + 8 * low(index) + 5)
-    this.code.putLE(disp, n: 4)
 
 { `op reg, [rip + label]`, in the read-only data. No immediate may follow: the distance is from
   the end of the instruction. }

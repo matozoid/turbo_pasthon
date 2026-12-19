@@ -1,8 +1,7 @@
 unit Lower
 
-{ From the checked tree to the IR (SPEC §15.2, docs/ir-design.md). If `Cover` finds
-  something in a routine of a release build that isn't known here, as a new construct may be for a
-  while, `Emit` writes that routine straight from the tree; in a debug build it is an error (`missing`).
+{ From the checked tree to the IR (SPEC §15.2, docs/ir-design.md). A construct that isn't known
+  here, as a new one may be for a while, is an error (`missing`).
 
   The value of each variable is followed along the paths (`Lowering.now`): an assignment only
   changes what the variable is from there on. Where paths meet (`Join`), a variable that
@@ -290,34 +289,12 @@ type
         fin: ref Join
         held: Integer
 
-    { A part of a routine that `lowered` can't do, and the file that it is in. }
-    export Uncovered = record
-        export span: Span
-        export file: String
-
-    { What `covered` knows of the place that it has reached. }
-    Cover = record
-        l: ref Lay
-        vars: Set[Integer] := []
-        result: Option[Type] := None
-        fails: Boolean := false
-        { What the `for` expressions here are lists of, the innermost last. }
-        items: List[Type] := []
-        { The branches of conditionals after `try`. }
-        tried: Set[Integer] := []
-        { The innermost statement or expression that isn't covered. }
-        fault: Option[Uncovered] := None
-
 { -------------------------------------------------------------------- types }
 
 { Whether values of `t` are in a register as a number: integers, characters, Booleans, the
   members of an enum, reals and C's pointers. }
 function plain(this: Lay, t: Type): Boolean
     return this.ordinal(t) or t.isRealT() or t.isPointer()
-
-{ Whether the IR has values of type `t`: numbers and counted blocks. }
-function valued(this: ref Lay, t: Type): Boolean
-    return this.plain(t) or this.managed(t) and this.supported(t)
 
 { The type of the value of a number `t`. }
 function tyOf(t: Type): Ty
@@ -339,161 +316,13 @@ function dropFlags(this: ref Lay, t: Type): Integer
     this.dropCache[k] := flags
     return flags
 
-{ ----------------------------------------------------------------- covered }
-
-{ Whether `lowered` can make the IR of the instance `inst` of the routine `node`. }
-export function covered(this: ref Lay, inst: Inst, node: Routine): Boolean
-    return this.uncovered(inst, node) is None
-
-{ The first part of the routine `node` that `lowered` can't do, its name if it is in its
-  parameters or result, or `None`. }
-export function uncovered(this: ref Lay, inst: Inst, node: Routine): Option[Uncovered]
-    let name := Uncovered(span: node.sig.name.span, file: inst.sym.file)
-    let sg := this.env.sig(inst.sym)
-    let outer := this.at
-    this.at := this.contextOf(inst)
-    let c := new(Cover(l: this))
-    if sg.isFunction or sg.fails then
-        c.result := Some(this.subT(sg.result))
-    c.fails := sg.fails
-    var ok := if c.result is Some(t) then this.valued(t) else true
-    for p in sg.params do
-        ok := ok and p.sym is Some(_) and this.valued(this.subT(p.ty))
-        if not ok then break
-        c.vars.add(p.sym.value().id)
-    if ok and this.strict and not node.pre.all(e => c.expr(e)) or ok and not c.block(node.body) then
-        this.at := outer
-        return Some(c.fault.getOr(name))
-    this.at := outer
-    return if ok then None else Some(name)
-
-{ The same for the body of the lambda `lm`. }
-export function uncoveredLambda(this: ref Lay, lm: Lam): Option[Uncovered]
-    let outer := this.at
-    this.at := lm.context()
-    let c := new(Cover(l: this))
-    var ok := true
-    for p in lm.node.params do
-        if this.refSym(p.name.span) is Some(sym) then
-            c.vars.add(sym.id)
-    for sym in lm.captures do
-        c.vars.add(sym.id)
-    if lm.ty is FuncT(ft) then
-        for t in ft.params do
-            ok := ok and this.valued(t)
-        c.result := Some(ft.result)
-        ok := ok and (ft.result = voidT() or this.valued(ft.result)) and c.gives(lm.node.body, ft.result)
-    this.at := outer
-    return if not ok then c.fault.getOr(Uncovered(span: lm.node.span, file: lm.file))
-
 function context(this: Lam): ref Context
     return new(Context(file: this.file, s: this.s, sites: this.sites, depth: this.depth))
-
-{ Whether the body `e` of a lambda can give a value of type `result`, or of a procedure do what
-  it does. }
-function gives(var this: Cover, e: Expr, result: Type): Boolean
-    if result <> voidT() and this.l.typeOfExpr(e) <> voidT() then return this.coerces(e, result)
-    case e of
-        Paren(x): return this.gives(x.inner, voidT())
-        Call(c): return this.call(c)
-        IfExpr(x):
-            for b in x.branches do
-                if not this.condition(b.cond) or not this.gives(b.value, voidT()) then return false
-            return x.hasElse and this.gives(x.elseValue, voidT())
-        CaseExpr(x):
-            if not this.expr(x.subject) then return false
-            for arm in x.arms do
-                if not this.labels(arm.labels, this.l.typeOfExpr(x.subject)) or not this.gives(arm.value, voidT()) then
-                    return false
-            return true
-        else: return false
 
 { What the types and names in the routine of `inst` mean. }
 function contextOf(this: Lay, inst: Inst): ref Context
     let s := this.env.sig(inst.sym).tparams.zipSubst(inst.targs)
     return new(Context(file: inst.sym.file, s: s, sites: inst.sites, depth: inst.depth))
-
-function block(var this: Cover, b: Block): Boolean
-    for s in b.stmts do
-        if not this.stmt(s) then
-            if this.fault is None then
-                this.fault := Some(Uncovered(span: s.stmtSpan(), file: this.l.at.file))
-            return false
-    return true
-
-function body(var this: Cover, b: ArmBody): Boolean
-    case b of
-        Block(x): return this.block(x)
-        Stmt(x): return this.block(Block(span: x.stmtSpan(), stmts: [x]))
-
-function stmt(var this: Cover, s: Stmt): Boolean
-    let l := this.l
-    case s of
-        VarDecl(x):
-            if l.refSym(x.name.span) is Some(sym) then
-                if not this.coerces(x.value, l.subT(l.symType(sym))) then return false
-                this.vars.add(sym.id)
-                return true
-            return this.expr(x.value)
-        Assign(x):
-            if l.opCall(x.target) is Some(c) then return this.call(c)
-            return this.coerces(x.value, l.typeOfExpr(x.target)) and this.place(x.target)
-        Discard(x):
-            return this.expr(x.value)
-        ExprStmt(x):
-            return if x.expr is Call(c) then this.call(c) else this.expr(x.expr)
-        If(x):
-            for b in x.branches do
-                if not this.condition(b.cond) or not this.block(b.body) then return false
-            return if x.elseBody is Some(eb) then this.block(eb) else true
-        While(x):
-            return this.condition(x.cond) and this.block(x.body)
-        Repeat(x):
-            return this.block(x.body) and this.expr(x.cond)
-        ForRange(x):
-            if not this.expr(x.start) or not this.expr(x.stop) then return false
-            if l.refSym(x.variable.span) is Some(sym) then
-                if not l.ordinal(l.subT(l.symType(sym))) then return false
-                this.vars.add(sym.id)
-            return this.block(x.body)
-        ForIn(x):
-            let t := l.typeOfExpr(x.iterable)
-            if t is TypeValueT(tv) then
-                if l.kind(tv) <> "enum" then return false
-            else if not this.expr(x.iterable) then
-                return false
-            else if l.usesIterator(x, t) then
-                if l.loopPlan(x, t) is Some(plan) then
-                    if not l.valued(plan.iterator) or not l.valued(plan.item) or not l.valued(plan.step.given) then
-                        return false
-                else
-                    return false
-            for v in x.vars do
-                if l.refSym(v.span) is Some(sym) then
-                    if not l.valued(l.subT(l.symType(sym))) then return false
-                    this.vars.add(sym.id)
-            return this.block(x.body)
-        Case(x):
-            let t := l.typeOfExpr(x.subject)
-            if not this.expr(x.subject) then return false
-            for arm in x.arms do
-                if not this.labels(arm.labels, t) or not this.body(arm.body) then return false
-            return true
-        Return(x):
-            if this.result is Some(t) and x.value is Some(v) then return this.coerces(v, t)
-            return x.value is None and (this.result is None or this.fails)
-        Assert(x):
-            if x.message is Some(m) then
-                if not this.expr(m) then return false
-            return this.expr(x.cond)
-        ForValue(x):
-            return this.coerces(x.value, this.items[this.items.length() - 1])
-        Defer(x):
-            return this.body(x.body)
-        Break(_), Continue(_), Pass(_):
-            return true
-        else:
-            return false
 
 { What the `for` expression of type `t` is a list of: with a loop that can fail it gives a
   `Result`. }
@@ -505,286 +334,9 @@ function usesIterator(this: Lay, s: ForIn, t: Type): Boolean
     if t is TypeValueT(_) then return false
     return s.vars.length() > 1 or not (t = stringT() or t.isList()) or this.hasOwnIter(s.iterable, t)
 
-{ A condition, which may bind names for what follows. }
-function condition(var this: Cover, e: Expr): Boolean
-    if e.unparen() is Binary(x) and x.op = "and" and e.binds() then
-        return this.condition(x.left) and this.condition(x.right)
-    return if e.unparen() is IsExpr(x) then this.tests(x) else this.expr(e)
-
-{ `x`, and the name that it binds, if it does. }
-function tests(var this: Cover, x: IsExpr): Boolean
-    let t := this.l.typeOfExpr(x.subject)
-    return this.l.kind(t) = "union" and this.expr(x.subject) and this.labels([x.label], t)
-
-{ The labels of a `case` on a union, a number, a character, a member of an enum or a string. A
-  name that one binds is a variable from then on. }
-function labels(var this: Cover, ls: List[Label], t: Type): Boolean
-    if this.l.kind(t) = "union" then
-        for lb in ls do
-            if this.l.variantIndex(t, lb) < 0 then return false
-        if ls.bound(this.l) is Some(sym) then
-            if not this.l.valued(this.l.subT(this.l.symType(sym))) then return false
-            this.vars.add(sym.id)
-        return true
-    if not this.l.ordinal(t) and t <> stringT() then return false
-    for lb in ls do
-        case lb of
-            ValueLabel(v):
-                if not this.labelled(v.value, t) then return false
-            RangeLabel(r):
-                if t = stringT() or not this.labelled(r.low, t) or not this.labelled(r.high, t) then return false
-            VariantLabel(_):
-                return false
-    return true
-
-{ The value `e` in a label, for a subject of type `t`: a bare member of an enum has no type of its
-  own. }
-function labelled(var this: Cover, e: Expr, t: Type): Boolean
-    if e is Name(n) and this.l.refSym(n.span) is Some(sym) then return this.symbol(sym, t)
-    return this.expr(e)
-
-{ Whether `e` is a place that can be changed: a variable of the routine, a field of a record
-  or an element of a list or a map in such a place, or the value in a box or in memory of C. }
-function place(var this: Cover, e: Expr): Boolean
-    let l := this.l
-    case e of
-        Paren(x):
-            return this.place(x.inner)
-        Name(n):
-            return if l.refSym(n.span) is Some(sym) then sym.id in this.vars else false
-        FieldAccess(x):
-            let t := l.typeOfExpr(x.target)
-            if t = noneT() or l.kind(t.unboxed()) <> "record" then return false
-            return if t.isRef() then this.expr(x.target) else this.place(x.target)
-        Deref(x):
-            return this.expr(x.target)
-        Index(x):
-            return l.opCall(e) is None and this.index(x) and this.place(x.target)
-        else:
-            return false
-
-{ Whether `x` is an element of a list or a map whose index or key is covered. }
-function index(var this: Cover, x: Index): Boolean
-    let t := this.l.typeOfExpr(x.target)
-    if x.items.length() <> 1 then return false
-    if this.l.env.isMap(t) then return this.coerces(x.items[0].itemExpr(), t.arg0())
-    return t.isList() and this.expr(x.items[0].itemExpr())
-
-{ Whether `e` can be made a value of type `want`: a variant is put into its union. }
-function coerces(var this: Cover, e: Expr, want: Type): Boolean
-    let l := this.l
-    let have := l.typeOfExpr(e)
-    if have = voidT() and not e.leaves() and l.kind(want) = "union" then return this.gives(e, voidT())
-    if not this.expr(e) then return false
-    if e.leaves() or have = want or want = noneT() then return true
-    if have = voidT() or l.plain(have) and l.plain(want) and tyOf(have) <> tyOf(want) then return false
-    if l.kind(want) = "union" then return l.env.variants(want).indexOf(have) is Some(_)
-    return l.plain(have) = l.plain(want)
-
-{ The same for a branch of a conditional, which may come after `try`. }
-function branch(var this: Cover, e: Expr, want: Type): Boolean
-    if e.leaves() or not (e.exprId() in this.tried) then return this.coerces(e, want)
-    return this.expr(e)
-
-function expr(var this: Cover, e: Expr): Boolean
-    let ok := this.exprHere(e)
-    if not ok and this.fault is None then
-        this.fault := Some(Uncovered(span: e.exprSpan(), file: this.l.at.file))
-    return ok
-
-function exprHere(var this: Cover, e: Expr): Boolean
-    let l := this.l
-    if e is Leave(x) then return this.stmt(x.stmt)
-    let t := l.typeOfExpr(e)
-    if not e.leaves() and not l.valued(t) then return false
-    if l.opCall(e) is Some(c) then return this.call(c)
-    case e of
-        IntLit(_), RealLit(_), BoolLit(_), CharLit(_), StringLit(_):
-            return true
-        InterpString(x):
-            return this.parts(x.parts)
-        Paren(x):
-            return this.expr(x.inner)
-        Name(x):
-            return if l.refSym(x.span) is Some(sym) then this.symbol(sym, t) else false
-        FieldAccess(x):
-            let tt := l.typeOfExpr(x.target)
-            if tt = noneT() or tt is TypeValueT(_) then  { `Color.Red`, `Unit::name` }
-                return if l.refSym(x.name.span) is Some(sym) then this.symbol(sym, t) else false
-            return (l.kind(tt) = "enum" or l.kind(tt.unboxed()) = "record") and this.expr(x.target)
-        Deref(x):
-            return this.expr(x.target)
-        Index(x):
-            if t.isFunc() and l.namesRoutine(x) is Some(_) then return true  { `f[T]` }
-            return this.index(x) and this.expr(x.target)
-        Lambda(_):
-            return true  { its body is a routine by itself (`uncoveredLambda`) }
-        MapLit(x):
-            for en in x.entries do
-                if not this.coerces(en.key, t.argsOf()[0]) or not this.coerces(en.value, t.argsOf()[1]) then
-                    return false
-            return true
-        ListLit(x):
-            if not t.isList() then
-                for it in x.items do
-                    if it is Binary(r) and r.op = ".." then
-                        if not this.coerces(r.left, t.arg0()) or not this.coerces(r.right, t.arg0()) then
-                            return false
-                    else if not this.coerces(it, t.arg0()) then
-                        return false
-                return l.env.isAnySet(t)
-            for it in x.items do
-                if not this.coerces(it, t.arg0()) then return false
-            return true
-        Unary(x):
-            if x.op = "-" and x.operand is IntLit(_) then return true  { whose type only `e` has }
-            if x.op = "try" then
-                if not x.operand.isConditional() then
-                    return l.kind(l.typeOfExpr(x.operand)) = "union" and this.expr(x.operand)
-                for v in x.operand.branchValues() do
-                    if not v.leaves() then
-                        this.tried.add(v.exprId())
-                return this.expr(x.operand)
-            return (x.op = "-" or x.op = "not") and this.expr(x.operand)
-        Binary(x):
-            return this.binary(x)
-        IfExpr(x):
-            let item := if x.hasElse then t else t.arg0()
-            for b in x.branches do
-                if not this.condition(b.cond) or not this.branch(b.value, item) then return false
-            return not x.hasElse or this.branch(x.elseValue, t)
-        IsExpr(x):
-            return this.tests(x)
-        CaseExpr(x):
-            if not this.expr(x.subject) then return false
-            for arm in x.arms do
-                if not this.labels(arm.labels, l.typeOfExpr(x.subject)) or not this.branch(arm.value, t) then
-                    return false
-            return true
-        ForExpr(x):
-            this.items.add(l.listIn(t).arg0())
-            let ok := this.stmt(x.loop)
-            this.items.removeLast()
-            return ok
-        Call(c):
-            return this.call(c)
-        else:
-            return false
-
-{ The parts of a string. }
-function parts(var this: Cover, ps: List[InterpPart]): Boolean
-    for p in ps do
-        let ok := case p of
-            TextPart(_): true
-            FormatPart(x): this.text(x.value) and this.expr(x.width) and (if x.decimals is Some(d) then this.expr(d) else true)
-            Expr(x): this.text(x)
-        if not ok then return false
-    return true
-
-{ Whether `e` can be made a string. }
-function text(var this: Cover, e: Expr): Boolean
-    let l := this.l
-    let t := l.typeOfExpr(e)
-    if not this.expr(e) then return false
-    return t = stringT() or l.kind(t) = "enum" or l.textRoutine(t) is Some(_) or l.printer(e, t) is Some(_)
-
-function binary(var this: Cover, x: Binary): Boolean
-    let l := this.l
-    let lt := l.typeOfExpr(x.left)
-    let rt := l.typeOfExpr(x.right)
-    if x.op = "in" then
-        if not rt.isList() and not l.env.isMap(rt) and not l.env.isAnySet(rt) then return false
-        return this.coerces(x.left, rt.argsOf()[0]) and this.expr(x.right)
-    if not x.op.isCompare() and not l.env.isAnySet(lt) then
-        return l.plain(lt) and l.plain(rt) and this.expr(x.left) and this.expr(x.right)
-    let t := if l.kind(rt) = "union" then rt else lt
-    return this.coerces(x.left, t) and this.coerces(x.right, t)
-
-{ Whether the value of `sym`, of type `t`, is a variable's, an enum's member, a constant or a
-  record without fields. }
-function symbol(var this: Cover, sym: ref Symbol, t: Type): Boolean
-    let l := this.l
-    if sym.kind = Kind.EnumMember or sym.id in this.vars then return true
-    if sym.kind = Kind.TypeSym then return l.kind(t) = "record"  { `None` }
-    if sym.kind.isRoutine() then return sym.isRoutineNode() and l.env.sig(sym).tparams.length() = 0
-    if sym.kind <> Kind.ConstSym then return false
-    if sym.id in l.env.embedded then return true
-    if sym.node is ConstDecl(cd) then
-        let outer := l.at
-        l.at := l.inFile(sym.file)
-        let ok := this.expr(cd.value)
-        l.at := outer
-        return ok
-    return false
-
 { The present context, but for names in `file`. }
 function inFile(this: Lay, file: String): ref Context
     return new(Context(file: file, s: this.at.s, sites: this.at.sites, depth: this.at.depth))
-
-function call(var this: Cover, c: Call): Boolean
-    let l := this.l
-    let mo := l.callOf(c)
-    if mo is None then
-        if l.isC(c, "cast") then return this.expr(c.args[0].value)
-        if l.conversion(c) is None then return false
-        let t := l.typeOfExpr(c)
-        let from := l.typeOfExpr(c.args[0].value)
-        if t = booleanT() and from <> t or from.isRealT() and not t.isRealT() then return false
-        if t.isRealT() and not from.isRealT() and not from.isInt() then return false
-        return this.expr(c.args[0].value)
-    let m := mo.value()
-    if m.sig.kind = "value" then return this.callOfValue(c, m)
-    if m.sig.kind <> "routine" and m.sig.kind <> "record" or m.sig.sym is None then return false
-    let sym := m.sig.sym.value()
-    let builtin := l.builtinOf(sym, m)
-    for x in m.extra do
-        if not this.expr(x.expr) then return false
-    if builtin.startsWith(prefix: "write") then
-        return m.slots.length() = 0 or m.slots[0] is None or this.parts(m.slots[0].slotExpr().writeParts())
-    if builtin = "toString" then return this.text(m.slots[0].slotExpr())
-    for i := 0 to m.params.length() - 1 do
-        let p := m.params[i]
-        if p.varargs then continue
-        let t := l.subT(p.ty.subst(m.s))
-        if not l.valued(t) then return false
-        if m.slots[i] is Some(sl) then
-            if p.isVar then
-                if not this.place(sl.expr) then return false
-            else if not this.coerces(sl.expr, t) then
-                return false
-        else if p.default is Some(d) then
-            let outer := l.at
-            l.at := l.defaultsOf(m, sym.file)
-            { `toCString` can't keep a string there (`Emit` says so, E0990). }
-            let ok := not l.keepsString(d) and this.coerces(d, t)
-            l.at := outer
-            if not ok then
-                if this.fault is None then
-                    this.fault := Some(Uncovered(span: c.span, file: l.at.file))
-                return false
-        else if not (builtin in ["inc", "dec"]) then
-            return false
-    if builtin <> "" then return true
-    if (m.sig.isFunction or m.sig.fails) and not l.valued(l.subT(m.result.subst(m.s))) then return false
-    if m.sig.kind = "record" then return true
-    case sym.node of
-        ExternDecl(xd): return not l.supplied(sym, xd)  { one that `builtinOf` doesn't know }
-        Routine(_), Signature(_): return true
-        else: return false
-
-{ A call of a function value. }
-function callOfValue(var this: Cover, c: Call, m: Match): Boolean
-    let l := this.l
-    if not this.expr(c.callee) or m.slots.length() <> m.params.length() or m.extra.length() > 0 then return false
-    for i, p in m.params.indexed() do
-        let t := l.subT(p.ty.subst(m.s))
-        if not l.valued(t) then return false
-        if m.slots[i] is Some(sl) then
-            if not (if p.isVar then this.place(sl.expr) else this.coerces(sl.expr, t)) then return false
-        else
-            return false
-    let result := l.resultOf(c)
-    return result = voidT() or l.valued(result)
 
 { What the function value that `c` calls gives. }
 function resultOf(this: Lay, c: Call): Type
@@ -845,12 +397,15 @@ function newBody(this: Lay, name: String, result: Ty): ref Fun
     f.placed := this.checked
     return f
 
-{ The IR of the instance `inst` of `node` (`covered`), whose label is `name`. }
+{ The IR of the instance `inst` of `node`, whose label is `name`. }
 export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String): ref Fun
     let sg := this.env.sig(inst.sym)
     let outer := this.at
     this.at := this.contextOf(inst)
     let result := if sg.isFunction or sg.fails then this.subT(sg.result) else voidT()
+    let named := node.sig.name.span
+    if result <> voidT() then
+        this.valueType(result, named, what: "a result")
     let item := inst.giving <> Giving.Whole
     let f := this.newBody(name, if result = voidT() then Ty.Nothing else if item then Ty.Int else this.ownedTy(result))
     let w := new(Lowering(
@@ -868,6 +423,8 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
         this.pinsIn(concat(node.pre, node.body.bodyExprs()), var w.toPin)
     w.begin(f.block())
     let types := for p in sg.params do this.subT(p.ty)
+    for i, p in sg.params.indexed() do
+        this.valueType(types[i], named, what: "parameter '{p.name}'")
     let args := for i, p in sg.params.indexed() do w.put(
         Op.Arg,
         if p.isVar then Ty.Address else this.borrowedTy(types[i]),
@@ -924,6 +481,7 @@ export function loweredLambda(this: ref Lay, lm: Lam): ref Fun
     )
     let block := if lm.captures.length() > 0 then w.put(Op.Arg, Ty.Borrowed, n: OutArgument) else -1
     for i, p in lm.node.params.indexed() do
+        this.valueType(types[i], p.name.span, what: "parameter '{p.name.name}'")
         if this.refSym(p.name.span) is Some(sym) then
             if p.isVar then
                 w.fromHome(sym.id, args[i], types[i])
@@ -939,11 +497,6 @@ export function loweredLambda(this: ref Lay, lm: Lam): ref Fun
         w.returns(v)
     this.at := outer
     return f
-
-{ The first of the statements `ss`, which stand outside a routine, that `loweredBody` can't do. }
-export function uncoveredBody(this: ref Lay, ss: List[Stmt]): Option[Uncovered]
-    let c := new(Cover(l: this))
-    return if c.block(Block(span: noSpan(), stmts: ss)) then None else c.fault
 
 { The IR of the statements `ss`, which stand outside a routine, as a procedure `name`. }
 export function loweredBody(this: ref Lay, ss: List[Stmt], name: String): ref Fun
@@ -973,7 +526,7 @@ function bodyValue(this: ref Lowering, e: Expr, result: Type): Integer
     this.effect(e)
     return if result = voidT() then -1 else this.success(result)
 
-{ Does what `e` does, which gives nothing (`Cover::gives`). }
+{ Does what `e` does, which gives nothing. }
 procedure effect(this: ref Lowering, e: Expr)
     if this.at < 0 then return
     case e.unparen() of
@@ -1021,11 +574,10 @@ procedure optionOut(this: ref Lowering, d: Sink, out: Integer)
         if this.at >= 0 then
             this.finish(Op.Return, x: this.asInteger(Integer(this.now[d.bad])))
 
-{ Says that the program has something, `what` at `span`, that isn't known here (`E0990`). A debug
-  build hears it from here, other than a release build, for which `Cover` looks first. }
+{ Says that the program has something, `what` at `span`, that isn't known here (`E0990`). The rest
+  of the program is still looked at, for more of it. }
 procedure missing(this: Lowering, span: Span, what: String)
     this.l.unsupported(span, what)
-    this.l.bad := false  { the rest of the routine may have more of it }
 
 { Adds an instruction to the block being written, and gives its value. }
 function put(
@@ -1493,6 +1045,7 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
         VarDecl(x):
             if l.refSym(x.name.span) is Some(sym) then
                 let t := l.subT(l.symType(sym))
+                l.valueType(t, x.name.span, what: "variable '{x.name.name}'")
                 let v := this.coerce(x.value, t)
                 if this.at >= 0 then
                     if sym.id in this.toPin then
@@ -1827,6 +1380,9 @@ procedure forIn(this: ref Lowering, x: ForIn)
     let lent := not (t is TypeValueT(_)) and this.staysIn(x.iterable, Ahead(blocks: [x.body]))
     var xs := -1
     var stop := 0
+    if t is TypeValueT(tv) and l.kind(tv) <> "enum" then
+        this.missing(x.iterable.exprSpan(), "a loop over {t.show()}")
+        return
     if t is TypeValueT(tv) then
         stop := f.constant(l.env.decl(tv.namedSym().value()).members.length())
     else
@@ -1899,7 +1455,11 @@ procedure turns(
   written here and only uses those, and so are the items of which the loop only uses fields. }
 procedure forIterator(this: ref Lowering, s: ForIn, t: Type)
     let l := this.l
-    let plan := l.loopPlan(s, t).value()
+    let planned := l.loopPlan(s, t)
+    if planned is None then
+        this.missing(s.iterable.exprSpan(), "a loop over {t.show()}")
+        return
+    let plan := planned.value()
     let step := plan.step.callee
     let count := this.now.length()
     var changed := this.assigned(s.body)
@@ -2314,7 +1874,8 @@ function optionArms(
     for i := 0 to stmtArms.length() + exprArms.length() - 1 do
         let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
         for lb in labels do
-            if l.isSome(t, l.variantIndex(t, lb)) then
+            let at := l.variantIndex(t, lb)
+            if l.isSome(t, at) then
                 some := if some < 0 then i else some
             else
                 none := if none < 0 then i else none
@@ -3284,11 +2845,11 @@ function readHere(this: ref Lowering, e: Expr): Reading
             pass
     case e of
         Name(x):
-            return Reading(v: this.symbol(l.refSym(x.span).value(), l.typeOfExpr(e)))
+            return Reading(v: this.symbol(l.refSym(x.span).value(), l.typeOfExpr(e), x.span))
         FieldAccess(x):
             let t := l.typeOfExpr(x.target)
             if t = noneT() or t is TypeValueT(_) then
-                return Reading(v: this.symbol(l.refSym(x.name.span).value(), l.typeOfExpr(e)))
+                return Reading(v: this.symbol(l.refSym(x.name.span).value(), l.typeOfExpr(e), x.name.span))
             if l.isCRecord(t.unboxed()) then return this.fromC(e)
             if l.kind(t) = "enum" then return Reading(v: this.enumField(x, l.typeOfExpr(e)))
             return this.fieldOf(x, l.typeOfExpr(e))
@@ -3343,7 +2904,7 @@ function lambda(this: ref Lowering, x: Lambda, t: Type): Reading
         if this.parts.get(sym.id) is Some(p) then
             vs.add(this.gathered(p))
         else
-            vs.add(this.another(this.symbol(sym, u), u))
+            vs.add(this.another(this.symbol(sym, u, x.span), u))
     let block := this.put(Op.New, Ty.Owned, x: this.data(l.descriptor("lambda|{label}", types, name: "lambda")))
     let code := this.f.row(Op.Code, Ty.Address, n: this.f.text(label))
     let far := this.put(Op.Sub, Ty.Int, x: code, y: block)
@@ -3579,7 +3140,11 @@ function textOf(this: ref Lowering, e: Expr): Integer
         let v := this.value(e)
         return this.callRuntime("rt_enum_name", [v, this.data(l.memberNames(t))], Ty.Owned)
     if l.textRoutine(t) is Some(name) then return this.callRuntime(name, [this.value(e)], Ty.Owned)
-    let callee := l.printer(e, t).value()
+    let found := l.printer(e, t)
+    if found is None then
+        this.missing(e.exprSpan(), "converting {t.show()} to a string")
+        return this.f.constant(0, Ty.Owned)
+    let callee := found.value()
     let target := l.labelOf(e.exprSpan(), callee.sym, callee.targs, sites: callee.sites)
     let count := this.held.length()
     let r := this.steady(this.read(e), t)
@@ -3653,7 +3218,7 @@ procedure panicWith(this: ref Lowering, before: String, message: Expr, span: Spa
 
 { ------------------------------------------------------------------ changing }
 
-{ The place `e` with what it depends on computed, in the order in which `Emit` does it: the
+{ The place `e` with what it depends on computed, in this order: the
   last index first. What a call gives on the way is kept until the block is left, or with
   `briefly` while the caller holds it. }
 function spotOf(this: ref Lowering, e: Expr, briefly: Boolean := false): Spot
@@ -3948,6 +3513,8 @@ function coerce(this: ref Lowering, e: Expr, want: Type): Integer
         return if this.at < 0 then this.f.constant(0, Ty.Owned) else this.success(want)
     if have = want or want = noneT() or e.leaves() or l.kind(want) <> "union" then return this.value(e)
     if l.nullable(want) and l.fieldCount(have) = 0 and e.unparen() is Name(_) then return this.nothing()
+    if l.env.variants(want).indexOf(have) is None then
+        this.missing(e.exprSpan(), "{have.show()} as {want.show()}")
     let v := this.value(e)
     return if this.at < 0 then v else this.wrapped(v, have, want)
 
@@ -4098,8 +3665,8 @@ function conditional(this: ref Lowering, x: IfExpr, t: Type): Integer
     this.land(fin)
     return this.lastVariable(ty)
 
-{ The value of `sym`, of type `t`, which isn't owned by who asks. }
-function symbol(this: ref Lowering, sym: ref Symbol, t: Type): Integer
+{ The value of `sym`, of type `t`, which isn't owned by who asks and names it at `span`. }
+function symbol(this: ref Lowering, sym: ref Symbol, t: Type, span: Span): Integer
     let l := this.l
     if sym.kind = Kind.EnumMember then
         let members := l.env.decl(l.env.owner[sym.id]).members
@@ -4119,9 +3686,11 @@ function symbol(this: ref Lowering, sym: ref Symbol, t: Type): Integer
         return this.built(sym, cd, t)
     if this.pinned.length() > 0 and this.pinned.get(sym.id) is Some(i) then
         return this.put(Op.Load, l.borrowedTy(t), x: Integer(this.now[i]), n: l.placeAt(t))
-    if sym.kind.isRoutine() then
+    if sym.isRoutineNode() then
         return this.data(l.routineBlock(l.labelOf(sym.span.getOr(noSpan()), sym, [], sites: [:]), t))
-    return Integer(this.now[this.vars[sym.id]])
+    if this.vars.get(sym.id) is Some(i) then return Integer(this.now[i])
+    this.missing(span, "{sym.describe()} as a value")
+    return this.f.constant(0)
 
 { The value of the constant `sym`, which is built at its first use and kept in the word
   `const/ID`; `const?/ID` says that it is there. A counted one also gets its place in the
@@ -4195,7 +3764,10 @@ function binary(this: ref Lowering, x: Binary, t: Type): Integer
     if op = "in" then return this.contained(x)
     let lt := l.typeOfExpr(x.left)
     if l.env.isAnySet(lt) and op <> "=" and op <> "<>" then return this.setOperator(x, lt, t)
-    if not l.plain(lt) then return this.comparedBlocks(x)
+    if not l.plain(lt) and op.isCompare() then return this.comparedBlocks(x)
+    if not l.plain(lt) then
+        this.missing(x.span, "'{op}' of {lt.show()}")
+        return f.constant(0)
     let a := this.value(x.left)
     let b := this.value(x.right)
     if lt.isPointer() and not op.isCompare() then
@@ -4299,6 +3871,9 @@ function comparedBy(this: ref Lowering, op: String, c: Call, v: Integer): Intege
 function contained(this: ref Lowering, x: Binary): Integer
     let l := this.l
     let t := l.typeOfExpr(x.right)
+    if not t.isList() and not l.env.isMap(t) and not l.env.isAnySet(t) then
+        this.missing(x.span, "'in' with {t.show()}")
+        return this.f.constant(0)
     let item := t.argsOf()[0]
     let name := (
         if t.isList() then "contains"
@@ -4366,9 +3941,13 @@ function call(this: ref Lowering, c: Call): Integer
     let name := l.builtinOf(sym, m)
     if name <> "" then return this.builtinCall(c, m, name)
     if sym.node is ExternDecl(xd) then return this.callC(c, m, sym, xd)
-    if not (sym.node is Signature(_)) then
+    if not sym.isRoutineNode() and not (sym.node is Signature(_)) then
+        this.missing(c.span, "calling {sym.describe()}")
+        return this.f.constant(0)
+    if sym.isRoutineNode() then
         return this.callTo(c, m, l.instance(sym, m.sig.tparams, m.s), None)
     let callee := l.boundMember(c, m)
+    if callee.sym.node is Signature(_) then return this.f.constant(0)  { not found, and said so }
     if callee.sym.node is ExternDecl(xd) then  { what the compiler supplies, or a C function }
         let sg := l.env.sig(callee.sym)
         let refers := m.params.length() > 0 and m.params[0].isVar and not sg.params[0].isVar
@@ -4596,17 +4175,7 @@ function small(this: Lowering, callee: Callee, most: Integer): Option[Routine]
     if l.strict then return None  { a debug build calls every routine }
     if this.placing.length() >= 8 or this.isPlacing(callee) then return None
     if callee.sym.node is Routine(r) and l.small(callee.sym, r, most) and not l.takesAddress(callee.sym, r) then
-        let inst := Inst(
-            sym: callee.sym,
-            targs: callee.targs,
-            sites: callee.sites,
-            depth: l.at.depth,
-            giving: Giving.Item,
-        )
-        let key := callee.sym.instKey(callee.targs, Giving.Item)
-        if not (key in l.placeable) then
-            l.placeable[key] := l.covered(inst, r)
-        return if l.placeable[key] then r
+        return Some(r)
     return None
 
 { Whether `callee` is being written here already. }
@@ -4681,7 +4250,7 @@ function keptArgs(this: Lowering, callee: Callee, node: Routine, m: Match, types
             let only := this.onlyCalled(node.body.bodyExprs(), id, calls: var calls)
             l.at := outer
             if not only or calls <> 1 and not x.body.light() then continue
-            if known is None and (this.usesAny(x, ids) or not this.canPlace(x, types[i])) then continue
+            if known is None and (this.usesAny(x, ids) or not this.canPlace(x)) then continue
             out[i] := Kept.AsLambda
         else if hooks < 2 and l.isIterator(types[i]) and l.typeOfExpr(e) = types[i] then
             { Its fields are changed, so nothing may see when they go: but for a list's. }
@@ -4706,23 +4275,12 @@ function usesAny(this: Lowering, x: Lambda, ids: Set[Integer]): Boolean
         if this.l.countUses(x.body, id) > 0 then return true
     return false
 
-{ Whether the body of the lambda `x`, of type `t`, is covered, and takes no address. }
-function canPlace(this: Lowering, x: Lambda, t: Type): Boolean
-    let l := this.l
-    if l.usesC(l.at.file) then
-        var ids: Set[Integer] := []
-        l.pinsIn([x.body], var ids)
-        if ids.length() > 0 then return false
-    return l.uncoveredLambda(Lam(
-        label: "",
-        node: x,
-        file: l.at.file,
-        ty: t,
-        captures: this.captured(x),
-        s: l.at.s,
-        sites: l.at.sites,
-        depth: l.at.depth,
-    )) is None
+{ Whether the body of the lambda `x` can be written where it is called: it takes no address. }
+function canPlace(this: Lowering, x: Lambda): Boolean
+    if not this.l.usesC(this.l.at.file) then return true
+    var ids: Set[Integer] := []
+    this.l.pinsIn([x.body], var ids)
+    return ids.length() = 0
 
 { Whether `this` has at most `InPlaceMax` expressions. }
 function light(this: Expr): Boolean
@@ -5946,7 +5504,7 @@ function helped(this: ref Lowering, name: String, args: List[Integer]): Integer
 function callC(this: ref Lowering, c: Call, m: Match, sym: ref Symbol, xd: ExternDecl): Integer
     let l := this.l
     let f := this.f
-    if l.supplied(sym, xd) then  { by the bound of a type parameter; `Cover` finds any other }
+    if l.supplied(sym, xd) then  { one that `builtinOf` doesn't know }
         this.missing(c.span, "'{sym.name}'")
     let name := l.symbolFor(c.span, sym, xd)
     let types := for p in m.params do if p.varargs then noneT() else l.subT(p.ty.subst(m.s))
@@ -6203,6 +5761,9 @@ function converted(this: ref Lowering, c: Call): Integer
     let f := this.f
     let from := l.typeOfExpr(c.args[0].value)
     let goal := l.typeOfExpr(c)
+    if not l.isC(c, "cast") and l.conversion(c) is None then
+        this.missing(c.span, "this call")
+        return f.constant(0)
     let v := this.value(c.args[0].value)
     if l.isC(c, "cast") then return this.narrow(v, bitsOf(goal))
     if from = goal then return v
@@ -6221,6 +5782,9 @@ function converted(this: ref Lowering, c: Call): Integer
         return v
     if l.strict and (from = uint64T()) <> (goal = uint64T()) and (from = uint64T() or not goal.intSigned()) then
         this.check(this.compared(IfGreaterEqual, v, f.constant(0)), "P0002", "integer overflow", c.span)
+    if from.isRealT() or not goal.isInt() then
+        this.missing(c.span, "converting {from.show()} to {goal.show()}")
+        return v
     if holdsAll(goal, from) then return v
     return this.fitted(v, bitsOf(goal), c.span)
 

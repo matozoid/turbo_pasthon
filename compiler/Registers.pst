@@ -26,6 +26,8 @@ const
     { The order in which registers are given out. }
     CallerSaved = [Rax, Rcx, Rdx, Rsi, Rdi, R8, R9, R10]
     CalleeSaved = [Rbx, R12, R13, R14, R15]
+    { More than there are of a kind, for `places`. }
+    export EveryRegister = 99
     { What a value has to be worth for a register that the routine has to keep first. }
     SavingCost = 2
     { A use in a loop counts 8 times as much as one outside it, up to this many loops. }
@@ -64,6 +66,9 @@ type
 
     Scan = record
         f: ref Fun
+        { How many registers of each kind there are: general ones that a call destroys, those
+          that it doesn't, and xmm ones. }
+        few: Integer
         fused: List[Boolean]
         { The points from and to which each value is needed; -1 if it isn't. }
         from: List[Int32]
@@ -207,10 +212,12 @@ function shiftIn(this: Fun, v: Integer): Integer
 function none(): List[Int32]
     return []
 
-{ The places of the values of `f`. }
-export function places(f: ref Fun): Allocation
+{ The places of the values of `f`. With `few`, only so many registers of each kind are given out
+  (`Scan.few`), which is for tests: then a small routine also has values in the frame. }
+export function places(f: ref Fun, few: Integer := EveryRegister): Allocation
     let s := new(Scan(
         f: f,
+        few: few,
         fused: f.fusedValues(),
         from: for _ in f.op do None32,
         till: for _ in f.op do None32,
@@ -358,6 +365,9 @@ function give(var this: Scan): List[Integer]
     { The value in each register. }
     var holder := for i := 0 to 31 do None32
     var kept: List[Integer] := []
+    let callerSaved := for i, r in CallerSaved.indexed() do if i < this.few then r
+    let calleeSaved := for i, r in CalleeSaved.indexed() do if i < this.few then r
+    let xmms := min(this.few, SpareXmm - XmmAt)
     for v32 in f.code do
         let v := Integer(v32)
         if f.ty[v] = Ty.Nothing or this.fused[v] or this.till[v] = None32 then continue
@@ -365,15 +375,15 @@ function give(var this: Scan): List[Integer]
         let b := Integer(this.till[v])
         var allowed: List[Integer] := []
         if f.ty[v].isReal() then
-            for r := XmmAt to XmmAt + 14 do
+            for r := XmmAt to XmmAt + xmms - 1 do
                 allowed.add(r)
         else
-            for r in CallerSaved do
+            for r in callerSaved do
                 allowed.add(r)
             for r in kept do
                 allowed.add(r)
             if this.weight[v] > Int32(SavingCost) then
-                for r in CalleeSaved do
+                for r in calleeSaved do
                     if not (r in kept) then
                         allowed.add(r)
         let lost := for ps in this.points do ps.between(a, b)
@@ -383,6 +393,7 @@ function give(var this: Scan): List[Integer]
         let also := this.placeLike(this.also[v])
         for w in if f.op[v] = Op.Param then [wish, like, also] else [like, wish, also] do
             if w >= 0 and (w >= XmmAt) = f.ty[v].isReal() and this.isFree(holder[w], a) and not lost.loses(w) then
+                if w >= XmmAt + xmms or w < XmmAt and not (w in callerSaved or w in calleeSaved) then continue
                 found := w
                 break
         var least := v

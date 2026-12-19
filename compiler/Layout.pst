@@ -4,8 +4,8 @@ unit Layout
   routine, the routine that a call reaches, how values lie in memory, and the data for them
   (SPEC §11, §15.2 step 4).
 
-  `Emit`, which writes code straight from the tree, and `Lower`, which makes the IR from it,
-  both ask here, so that they agree. Nothing here writes code.
+  `Lower`, which makes the IR of the routines, and `Emit`, which writes the runtime and the
+  thunks, both ask here, so that they agree. Nothing here writes code.
 
   A label for something that isn't compiled yet, such as an instance (`labelOf`), notes it
   in the lists of `Lay`, from which `Emit` compiles it later. }
@@ -231,8 +231,6 @@ type
         export labels: Map[String, String]
         export queue: List[Inst]
         export lams: List[Lam]
-        { Keys of instances -> whether the IR can have their bodies written where they are called. }
-        export placeable: Map[String, Boolean] := [:]
         { Type keys -> whether a loop can go over a record of the type with its `next`. }
         export iterators: Map[String, Boolean] := [:]
         export taken: List[Taken]
@@ -288,8 +286,6 @@ type
         export hookless: Set[String] := []
         { Routines' `instKey`s -> whether they keep to their parameters (`keepsApart`). }
         export apartCache: Map[String, Boolean]
-        { Set by `unsupported`, until the statement being compiled ends. }
-        export bad: Boolean
 
 { ---------------------------------------------------------------------- types }
 
@@ -392,11 +388,11 @@ export function isName(this: Expr): Boolean
         else:
             return false
 
-export function typesKey(ts: List[Type]): String
+function typesKey(ts: List[Type]): String
     let parts := for t in ts do t.key()
     return parts.join(separator: ",")
 
-export function showTypes(this: List[Type]): String
+function showTypes(this: List[Type]): String
     let parts := for t in this do t.show()
     return parts.join(separator: ", ")
 
@@ -409,7 +405,6 @@ export function utf8(s: String): List[Byte]
 { ------------------------------------------------------------------- the tree }
 
 export procedure unsupported(var this: Lay, span: Span, what: String)
-    if this.bad then return
     let message := "{what} is not supported by the code generator yet"
     let k := "{this.at.file}|{span.start}|{span.end}|{message}"
     if not (k in this.reported) then
@@ -422,9 +417,8 @@ export procedure unsupported(var this: Lay, span: Span, what: String)
             message: message,
             fixes: [],
         ))
-    this.bad := true
 
-export function rawType(this: Lay, id: Integer): Type
+function rawType(this: Lay, id: Integer): Type
     case this.types.get(this.at.file) of
         Some(m):
             return m.getOr(id, default: noneT())
@@ -504,7 +498,7 @@ export function supported(var this: Lay, t: Type): Boolean
         this.supportedCache[k] := ok
     return this.supportedCache[k]
 
-export function supportedAll(
+function supportedAll(
     this: Lay,
     ts: List[Type],
     var seen: Set[String],
@@ -515,7 +509,7 @@ export function supportedAll(
     return true
 
 { `seen`: the records and unions being visited; `done`: those visited. }
-export function supportedIn(
+function supportedIn(
     this: Lay,
     t: Type,
     var seen: Set[String],
@@ -629,7 +623,7 @@ export function descriptorOf(
 
 { A descriptor's kind word for a slot of type `t`: 1 for a reference, 2 for a `Real`
   and 3 for a `Real32` (compared as numbers by `=`), 0 for anything else. }
-export function slotKind(this: Lay, t: Type): Integer
+function slotKind(this: Lay, t: Type): Integer
     if this.managed(t) then return Managed
     if t = realT() then return 2
     if t = real32T() then return 3
@@ -669,7 +663,6 @@ export function boxDesc(var this: Lay, t: Type, span: Span): String
         if t.namedSym() is Some(s) then
             if this.env.hooks().get(s.id) is Some(h) then
                 hook := this.labelOf(span, h, [], sites: [:])
-        if this.bad then return "?"
         let dropLabel := this.a.newLabel("drop")
         this.drops.add(BoxDrop(label: dropLabel, hook: hook))
         _ := this.descriptor(
@@ -682,7 +675,7 @@ export function boxDesc(var this: Lay, t: Type, span: Span): String
     return this.descs[k]
 
 { The label of a stub around an operator routine, made once per kind and target. }
-export function stubLabel(
+function stubLabel(
     var this: Lay,
     kind,
     target: String,
@@ -712,7 +705,7 @@ export function binds(this: Expr): Boolean
             return false
 
 { The `is` expressions of condition `this` that `branchCond` tests, in order. }
-export procedure isChain(this: Expr, var out: List[IsExpr])
+procedure isChain(this: Expr, var out: List[IsExpr])
     case this.unparen() of
         IsExpr(x):
             out.add(x)
@@ -722,22 +715,6 @@ export procedure isChain(this: Expr, var out: List[IsExpr])
                 b.right.isChain(var out)
         else:
             pass
-
-{ The comparison that holds when `op` doesn't. }
-export function negatedCompare(op: String): String
-    case op of
-        "=": return "<>"
-        "<>": return "="
-        "<": return ">="
-        "<=": return ">"
-        ">": return "<="
-        else: return "<"
-
-{ The `T` of `Option[T]`. }
-export function optionItem(this: Lay, t: Type): Type
-    if t is NamedT(n) then
-        if n.args.length() = 1 then return this.subT(n.args[0])
-    return noneT()
 
 { Whether `t` is an ordinal type: an integer, `Char`, `Boolean` or enum. }
 export function ordinal(this: Lay, t: Type): Boolean
@@ -863,7 +840,6 @@ export function labelOf(
                 message: "generic instances nest more than {MaxDepth} deep here: '{sym.name}' keeps instantiating itself with a bigger type",
                 fixes: [],
             ))
-            this.bad := true
             return "?"
         var name := sym.name
         if targs.length() > 0 then
@@ -965,7 +941,7 @@ export function keptString(var this: Lay, id: Integer): Integer
 { How a loop over `e`, of type `t`, goes over it. Where the type of `e` is a type parameter,
   the iterator is the one that its bound promises, made by the `iter` found where the
   parameter became concrete, as bound members are. }
-export function loopOver(this: Lay, e: Expr, t: Type): Option[Looped]
+function loopOver(this: Lay, e: Expr, t: Type): Option[Looped]
     let raw := this.rawType(e.exprId())
     let chk := this.env.checkers[this.siteOf(raw)]
     if this.env.checkers[this.at.file].boundIterator(raw) is Some(it) then
@@ -1111,7 +1087,7 @@ export function calleeOf(var this: Lay, c: Call): Option[Callee]
         Routine(_): this.instance(sym, m.sig.tparams, m.s)
         Signature(_): this.boundMember(c, m)
         else: return None
-    return if not this.bad and callee.sym.isRoutineNode() then callee
+    return if callee.sym.isRoutineNode() then callee
 
 { The `toString` that makes the type `t` of `e` Printable, found where `t` became concrete, as
   bound members are. }
@@ -1188,7 +1164,7 @@ export procedure weigh(this: Expr, var left: Integer)
         for k in this.exprKids() do
             k.weigh(var left)
 
-export function labelSpan(this: Label): Span
+function labelSpan(this: Label): Span
     case this of
         ValueLabel(v):
             return v.span
@@ -1197,8 +1173,8 @@ export function labelSpan(this: Label): Span
         VariantLabel(v):
             return v.span
 
-{ The index in union `t`'s variants of the one label `lb` names; -1 if unknown. }
-export function variantIndex(this: Lay, t: Type, lb: Label): Integer
+{ The index in union `t`'s variants of the one label `lb` names. }
+export function variantIndex(var this: Lay, t: Type, lb: Label): Integer
     var span := lb.labelSpan()
     case lb of
         VariantLabel(v):
@@ -1225,11 +1201,12 @@ export function variantIndex(this: Lay, t: Type, lb: Label): Integer
     if h <> "" then
         for j := 0 to vs.length() - 1 do
             if vs[j].head() = h then return j
-    return -1
+    this.unsupported(lb.labelSpan(), "this label")
+    return 0
 
 { ------------------------------------------------------------------- C memory }
 
-export function cSize(size, al: Integer): CStruct
+function cSize(size, al: Integer): CStruct
     return CStruct(fields: [], size: size, align: al)
 
 { The size and alignment of type `t` in C memory. }
@@ -1258,7 +1235,6 @@ export function cStruct(var this: Lay, t: Type, span: Span): CStruct
     var al := 1
     for f in this.fields(t) do
         let l := this.cLayout(f.ty, span)
-        if this.bad then return cSize(8, al: 8)
         offset := align(offset, l.align)
         out.add(CField(name: f.name, ty: f.ty, offset: offset))
         offset := offset + l.size
@@ -1281,7 +1257,7 @@ export function cLeaves(var this: Lay, t: Type, span: Span): List[CField]
 
 { Adds field `f` to `out`, or the fields of a C record or the elements of an `Array` in
   it, each at its offset. }
-export procedure addLeaves(var this: Lay, var out: List[CField], f: CField, span: Span)
+procedure addLeaves(var this: Lay, var out: List[CField], f: CField, span: Span)
     if this.isCRecord(f.ty) then
         for inner in this.cLeaves(f.ty, span) do
             out.add(CField(name: inner.name, ty: inner.ty, offset: f.offset + inner.offset))
@@ -1463,23 +1439,6 @@ export function negated(v: UInt64): Integer
     if i = -9223372036854775807 - 1 then return i
     return 0 - i
 
-{ k when `this` is the integer literal 2^k with k from 1 to 62, else 0. }
-export function powerOfTwo(this: Expr): Integer
-    if this.unparen() is IntLit(x) then
-        var k := 1
-        while k < 63 do
-            if x.value = 1 shl k then return k
-            k := k + 1
-    return 0
-
-{ d when `this` is an integer literal from 3 to 2^62 that isn't a power of two, else 0:
-  a divisor `divideByConstant` multiplies by. }
-export function constantDivisor(this: Expr): Integer
-    if this.unparen() is IntLit(x) and x.value < UInt64(1) shl 62 then
-        let d := Integer(x.value)
-        if d >= 3 and (d and (d - 1)) <> 0 then return d
-    return 0
-
 { The multiplier and the shift that divide by `d` (from 3 to 2^62) with a multiply, as
   Granlund and Montgomery's "Division by invariant integers using multiplication"
   (1994, figure 5.1) does it: with l = ceil(log2 d), m = floor(2^(63 + l) / d) + 1,
@@ -1548,7 +1507,6 @@ export function recordDesc(this: ref Lay, t: Type, span: Span): String
             start: this.sysLabel(span, "newHasher", []),
             finish: this.sysLabel(span, "hashed", []),
         )
-    if this.bad then return "?"
     return this.descriptor(t.key(), this.fieldTypes(t), name: t.show(), eq: eq, hash: hash)
 
 { The one block of the field-less record type `t` (`None`), in data, `Immortal`. }
@@ -1556,7 +1514,6 @@ export function staticRecord(this: ref Lay, t: Type, span: Span): String
     let k := "static/{t.key()}"
     if not (k in this.descs) then
         let desc := this.recordDesc(t, span)
-        if this.bad then return "?"
         var bs: List[Byte] := []
         bs.word(Immortal)
         bs.word(this.a.dataLabels[desc] + 1)  { unique and not 0, so `data` doesn't share it; replaced }
@@ -1616,7 +1573,7 @@ export function transparent(var this: Lay, t: Type): Boolean
 { It asks `userOp`, not `heldOp` as `recordDesc` does: an `=` of `Wrap[Integer]` makes
   every `Wrap[T]` keep a block. `heldOp` depends on the unit asking, and a type must have
   the same layout in every unit. }
-export function isTransparent(var this: Lay, t: Type): Boolean
+function isTransparent(var this: Lay, t: Type): Boolean
     if this.kind(t) <> "record" or this.isCRecord(t) or this.env.isResource(t) then
         return false
     let fs := this.fields(t)
@@ -1841,12 +1798,12 @@ export function keepsApart(this: ref Lay, callee: Callee): Boolean
         for e in concat(node.pre, node.body.bodyExprs()) do
             apart := apart and this.exprApart(e)
         this.at := outer
-        this.apartCache[k] := apart and not this.bad
+        this.apartCache[k] := apart
     return this.apartCache[k]
 
 { Whether the statements of `b` are of the kinds that `keepsApart` knows. Their expressions
   are looked at apart from them. }
-export function blockApart(this: ref Lay, b: Block): Boolean
+function blockApart(this: ref Lay, b: Block): Boolean
     for s in b.stmts do
         let apart := case s of
             VarDecl(_), Discard(_), ExprStmt(_), Break(_), Continue(_), Pass(_), Return(_), Assert(_): true
@@ -1861,7 +1818,7 @@ export function blockApart(this: ref Lay, b: Block): Boolean
     return true
 
 { Whether computing `e`, or changing the place that it is, is what `keepsApart` allows. }
-export function exprApart(this: ref Lay, e: Expr): Boolean
+function exprApart(this: ref Lay, e: Expr): Boolean
     case e of
         IntLit(_), RealLit(_), CharLit(_), BoolLit(_), StringLit(_), Name(_):
             return true
@@ -1892,7 +1849,7 @@ export function exprApart(this: ref Lay, e: Expr): Boolean
     return true
 
 { Whether the routine that `m` calls is one that `keepsApart` allows, or it makes a record. }
-export function callApart(this: ref Lay, m: Match): Boolean
+function callApart(this: ref Lay, m: Match): Boolean
     if m.sig.kind = "record" then return true
     if m.sig.kind = "routine" and m.sig.sym is Some(sym) then
         if sym.unitName = "System" and sym.isExtern then
@@ -1982,7 +1939,7 @@ function startsWith(this: List[String], start: List[String]): Boolean
 
 { The file whose visibility resolves the bound members of a type argument `t`: where it
   became concrete (SPEC §8.2). }
-export function siteOfArg(this: Lay, t: Type): String
+function siteOfArg(this: Lay, t: Type): String
     if t = noneT() then return this.at.file
     return this.siteOf(t)
 
@@ -2136,7 +2093,7 @@ function readOf(this: Lay, e: Expr, place: Index): Option[UpdatedEntry]
     return None
 
 { Whether `e` is a variable, or a field of one, through `ref`s or not. }
-export function isFieldPath(this: Lay, e: Expr): Boolean
+function isFieldPath(this: Lay, e: Expr): Boolean
     case e of
         Paren(p): return this.isFieldPath(p.inner)
         Name(n): return this.isLocal(this.refSym(n.span))
@@ -2157,7 +2114,7 @@ function isVariable(this: Lay, e: Expr): Boolean
 
 { Whether computing `e` twice, with nothing changed in between, gives the same without
   doing anything else: it calls no routine. }
-export function isSteady(this: Lay, e: Expr): Boolean
+function isSteady(this: Lay, e: Expr): Boolean
     if this.opCall(e) is Some(_) then return false
     case e of
         Paren(p): return this.isSteady(p.inner)
@@ -2210,7 +2167,7 @@ function restFits(this: Lay, e: Expr, entry: UpdatedEntry, root: ref Symbol, cal
     return true
 
 { Whether `a` and `b` are the same expression, of those that `isSteady` takes. }
-export function sameValue(this: Lay, a0, b0: Expr): Boolean
+function sameValue(this: Lay, a0, b0: Expr): Boolean
     let a := a0.unparen()
     let b := b0.unparen()
     if a is Name(x) and b is Name(y) then return this.refSym(x.span) = this.refSym(y.span)
@@ -2247,10 +2204,6 @@ function samePart(this: Lay, a, b: InterpPart): Boolean
     if a is TextPart(x) and b is TextPart(y) then return x = y
     if a is Expr(x) and b is Expr(y) then return this.sameValue(x, y)
     return false
-
-{ The variable that the place `e` is in, if it is in one. }
-export function localIn(this: Lay, e: Expr): Option[ref Symbol]
-    return this.refSym(e.placeRoot(throughDeref: false).exprSpan())
 
 { Whether `sym` is a variable or a parameter of a routine, or a name bound in one. }
 function isLocal(this: Lay, sym: Option[ref Symbol]): Boolean
