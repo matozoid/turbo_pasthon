@@ -1312,7 +1312,7 @@ One name `worker` for those that can fail and those that can't, by a new rule fo
 fit, the one goes first whose calls the other would all take too.
 A `Receiver` has `ready()` and `source()` too; the directive for a lambda that goes to another thread is `sendable`; a
 program panics when all its threads wait for each other; a stop ends the child program of a job. Left to decide:
-connections, data that never changes (both below), and question 4 of the plan, feeding a worker with jobs.
+connections (below) and question 4 of the plan, feeding a worker with jobs.
 
 Open, 2026-12-19, from widgetlink (`~/dev/widgetlink-pasthon`), found by reading, not by trying: **a connection
 that is used both ways at once**. Its display server reads commands from a `Connection` and writes events to the
@@ -1346,6 +1346,16 @@ names in jobs; all freeze its window today:
 - `files.source()` beside `ui.source()` and Curl's in one `wait`: works in the plan, and was tried with GTK.
 - **Which C libraries from which thread**: the list in the plan lacks cairo, gdk-pixbuf (decoding a picture in a job)
   and ICU; libcurl is in it.
+
+**Data that never changes: decided, 2026-12-19: `frozen`.** `let presets := loadPresets().frozen()` gives the same
+value, of the same type, in blocks that aren't counted, as those of literals. So it goes to any number of threads without
+a copy. A change of a variable that holds it makes a copy first. It takes what is `Sendable`, so nothing with a `ref`
+in it: threads never share state that can change. It is never freed, so it is for what a program loads once; the guide
+has to say so, as a call in a loop only eats memory. Constants built at first use are built once for all threads in the
+same way, but for those that hold a `ref`, such as a `const record`, which stay one per thread. This changes "Constants"
+in the plan. To try first: that no routine writes in a block that it only reads, and what `frozen` costs. A type
+`Shared[T]` with a count across threads is turned down: its name promises state that can change. did's graph stays
+in the main thread.
 
 Proposed to the user for connections, 2026-12-19, not decided: what goes over is a second hold on the same
 connection (`dup`, `WSADuplicateSocket`), with a record of its own in each thread; it closes when the last hold

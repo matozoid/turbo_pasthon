@@ -101,6 +101,9 @@ Large blocks come from `malloc`, which may be freed by another thread.
 
 ### Constants
 
+**Changed by a decision, 2026-12-19** (`frozen`, under #355): a constant without a `ref` in it is built once, under a
+lock, in blocks that aren't counted, and all threads read that one. What follows is for those with a `ref`.
+
 Each thread builds a constant at its first use and lets it go when the thread ends. No lock, no
 order to get right, and a constant with a list in it is never counted by two threads. The largest in
 std take 7.4 ms (normal forms), 1.2 ms (lower case) and 0.5 ms (widths). The threads of a group live as long as
