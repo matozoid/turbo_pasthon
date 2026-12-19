@@ -1183,22 +1183,40 @@ Smaller, or not measured:
 Measured by hand or in the programs, and not worth it: leaving out bounds checks that can't fail
 (nothing in the sieve), and `unique` once before a loop (nothing).
 
-### #347 Whether debug builds go through the IR too
+### #347 Debug builds through the IR, without its optimizations
 
-compiler · question for the user · filed 2026-12-19, from #183
+compiler · decided with the user, 2026-12-19, from #183
 
 A construct of the language is written twice now: in `Emit` for debug builds (8,800 lines with the
-runtime and linking) and in `Lower` for release builds. The other way is debug builds through the IR
-without its passes, and with their checks.
+runtime and linking) and in `Lower` for release builds. Decided: debug builds take the same route as
+release builds, skip the optimizations, and keep their checks.
 
-- For it: one place for each construct, and no differences between the two builds to look for; most of
-  the routines of `Emit` go.
-- Against it: `pst run` and `pst build` get slower, as lowering and giving out registers cost more than
-  writing from the tree: the compiler's build of itself takes 1.85 s without the IR and 2.5 s with it,
-  passes included. The overflow checks, the places of allocations and the leak report have to go into `Lower`.
-  And the random programs lose the other way to compare with.
+Measured 2026-12-19, with the IR and no passes (`PST_IR=no:params,no:counts,no:common,no:selects,no:dead`)
+against a debug build of today: a small program builds in 0.07 s instead of 0.06, the compiler in
+2.75 s instead of 2.2 (10,059 million instructions against 7,834; with all passes 10,805). The programs
+run faster: Mandelbrot 132 ms instead of 376, `fib(38)` 294 (421), the sieve 459 (571), Collatz 777
+(1757), though that is without the checks of overflow, which a debug build has.
 
-Proposal: leave it, until the double work has shown to be a burden.
+The steps, each with the full suite and the random programs:
+
+1. `Lower` and `Machine` learn what only debug builds have: the checks (overflow, conversions and
+   the others of SPEC §15), the places of panics and what a trace shows, the places of allocations, the counts
+   checked by the runtime, and the leak report. Behind a switch first, so that both ways can be compared.
+2. Debug builds switch over. Every panic, its text and its place stay as they are, and so does the order
+   in which things are released, as the debug build is the reference for it.
+3. The random programs compare the old way, debug through the IR and release, some thousands of them,
+   for Linux and, as far as it runs, Windows.
+4. Last, what `Emit` has for routines goes, with the switches that need it (`off`, `first:N`). What `Lower`
+   doesn't know is then an error in the compiler (an internal one, with the place), not slower code.
+
+To watch:
+
+- The time of `pst run` and `pst build`. Most of the difference is lowering and giving out
+  registers, not the passes; a simpler way to give out registers may do for a debug build.
+- The random programs lose their independent second way. What stays to compare is the IR with and
+  without passes, and C for what C has too. A fault of `Lower` itself shows in both, so cases with a known
+  answer have to cover each construct (docs/language-changes.md). What else can stand in for the
+  old way is worth thinking about before step 4.
 
 ### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
 
