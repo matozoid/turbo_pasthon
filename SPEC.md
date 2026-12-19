@@ -2226,8 +2226,9 @@ let name := "bob"            { can't change }
 ### 5.3 Directives
 
 A directive is data on a declaration, for tools, generators and the compiler to read: what
-Java calls an annotation, and C# and Delphi an attribute. It is checked like the rest of the
-program, and does nothing by itself. It is written in front of the declaration, as
+Java calls an annotation, and C# and Delphi an attribute. It is only a mark: what reads it acts on
+it. The compiler does so for the directives of `System`, and a tool or generator for your own.
+It is checked like the rest of the program, and written in front of the declaration, as
 `deprecated` is here:
 
 ```pascal

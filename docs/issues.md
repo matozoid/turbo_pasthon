@@ -1347,9 +1347,11 @@ names in jobs; all freeze its window today:
 - **Which C libraries from which thread**: the list in the plan lacks cairo, gdk-pixbuf (decoding a picture in a job)
   and ICU; libcurl is in it.
 
-**Data that never changes: decided, 2026-12-19: `frozen`.** `let presets := loadPresets().frozen()` gives the same
-value, of the same type, in blocks that aren't counted, as those of literals. So it goes to any number of threads without
-a copy. A change of a variable that holds it makes a copy first. It takes what is `Sendable`, so nothing with a `ref`
+**Data that never changes: decided, 2026-12-19: the directive `frozen` on a `let`.** `frozen let presets := loadPresets()`
+holds the same value, of the same type, in blocks that aren't counted, as those of literals. So it goes to any number of
+threads without a copy, and the program means the same without the directive. It is declared in `System` and is
+for a `let` only, a new kind of declaration for directives (the parser, SPEC §5.3, `pst index`), not for a `var` or a
+type. In a loop it is a warning, as each turn keeps its memory. A change of a `var` that got the value makes a copy first. It takes what is `Sendable`, so nothing with a `ref`
 in it: threads never share state that can change. It is never freed, so it is for what a program loads once; the guide
 has to say so, as a call in a loop only eats memory. Constants built at first use are built once for all threads in the
 same way, but for those that hold a `ref`, such as a `const record`, which stay one per thread. This changes "Constants"

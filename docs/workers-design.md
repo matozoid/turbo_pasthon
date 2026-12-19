@@ -101,7 +101,7 @@ Large blocks come from `malloc`, which may be freed by another thread.
 
 ### Constants
 
-**Changed by a decision, 2026-12-19** (`frozen`, under #355): a constant without a `ref` in it is built once, under a
+**Changed by a decision, 2026-12-19** (the directive `frozen`, under #355): a constant without a `ref` in it is built once, under a
 lock, in blocks that aren't counted, and all threads read that one. What follows is for those with a `ref`.
 
 Each thread builds a constant at its first use and lets it go when the thread ends. No lock, no
