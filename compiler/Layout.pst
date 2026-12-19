@@ -213,6 +213,12 @@ type
         { Whether what only a debug build checks is, such as overflow: in one, so as `checked`,
           but not with the switch `counts` of `Backend`. }
         export strict: Boolean
+        { Whether the references to the blocks in the data aren't counted, as several threads may
+          have them: each change of such a count would take its memory from the other cores. Asking
+          whether a block is one costs up to 5% (docs/workers-design.md), so only where a
+          program can have threads, and in a debug build, where a checker of threads such as
+          valgrind's would report each of those counts. }
+        export uncounted: Boolean
         { `pst release --profile`: a frame for every runtime routine (`emitRuntime`) and
           C call, so that profilers can walk the stack. }
         export profile: Boolean
@@ -783,11 +789,15 @@ export procedure calledFrom(this: ref Lay, file: String, line: Integer)
 
 { ----------------------------------------------------------------------- data }
 
+{ The refcount of a block in the data. Not counting it, it is negative. }
+function immortal(this: Lay): Integer
+    return if this.uncounted then -Immortal else Immortal
+
 { The data label of an immortal string block holding `t`. }
 export function literal(this: Lay, t: String): String
     let bs := utf8(t)
     var block: List[Byte] := []
-    block.word(Immortal)
+    block.word(this.immortal())
     block.word(0)
     block.word(bs.length())
     block.word(t.charCount())
@@ -1384,7 +1394,7 @@ export function atomValue(this: Expr): Boolean
   put in by the linker. Written into, the list is copied first, as for any shared one. }
 export function embeddedData(var this: Lay, bytes: List[Byte], t: Type): String
     var block: List[Byte] := []
-    block.word(Immortal)
+    block.word(this.immortal())
     if t.isList() then
         let desc := this.listDesc(t)
         block.word(this.a.dataLabels[desc])  { unique, so `data` doesn't share it; replaced }
@@ -1412,7 +1422,7 @@ export function closureOf(var this: Lay, target: String): String
     let k := "closure|{target}"
     if not (k in this.labels) then
         var bs: List[Byte] := []
-        bs.word(Immortal)
+        bs.word(this.immortal())
         bs.word(0)
         bs.word(0)
         bs.word(this.labels.length())  { keeps the block apart from equal ones }
@@ -1515,7 +1525,7 @@ export function staticRecord(this: ref Lay, t: Type, span: Span): String
     if not (k in this.descs) then
         let desc := this.recordDesc(t, span)
         var bs: List[Byte] := []
-        bs.word(Immortal)
+        bs.word(this.immortal())
         bs.word(this.a.dataLabels[desc] + 1)  { unique and not 0, so `data` doesn't share it; replaced }
         let lbl := this.a.data(bs, align: 8)
         this.a.dataAddr(lbl, offset: Desc, target: desc)
@@ -1529,7 +1539,7 @@ export function staticList(var this: Lay, t: Type): String
     if not (k in this.descs) then
         let desc := this.listDesc(t)
         var bs: List[Byte] := []
-        bs.word(Immortal)
+        bs.word(this.immortal())
         bs.word(this.a.dataLabels[desc] + 1)  { unique and not 0, so `data` doesn't share it; replaced }
         bs.word(0)
         bs.word(0)

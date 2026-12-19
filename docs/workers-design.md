@@ -84,8 +84,28 @@ Looking first isn't free with one thread. Measured against counting, both with `
 | a loop that does little but count | +5.9% | +5.3% |
 
 That is more than the 1% we allow. So **only a program that can start a worker looks first**. The compiler
-knows: such a program reaches `startThread`. Debug builds always look, as it lets valgrind's race finders be
-used: without it they report each literal.
+knows: it uses a unit that declares `startThread` (`Lay::uncounted`). Debug builds always look, as it lets
+valgrind's race finders be used: without it they report each literal. The tables are of the experiment. As built, the
+same work takes, in millions of cycles of all threads together:
+
+| | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|
+| counted | 2071 | 4902 | 10537 |
+| not counted | 2091 | 4140 | 8270 |
+
+**What isn't counted is said by the block, not by where it is**: a negative count. That is the base of `frozen`, whose
+blocks come from the heap. Nothing compares a count with 2^62, and what changes a value in place asks first whether
+its count is 1, so a frozen value is copied before a change, as any shared one. What `frozen` has to see to:
+
+- What a frozen block refers to must be frozen too. What something else also refers to is copied first, as in handing over.
+- A program that can't start a thread doesn't look at the sign, so there `frozen` must give the value as it is.
+- In a debug build the blocks leave the list and the count of live ones, or each is a leak. They stay
+  reachable from one word of the program, for valgrind.
+- The passes must see a call that gives a shared value, not a fresh one that may be changed in place.
+- Constants under one lock, which the thread that has it may take again: one constant uses another. While one is
+  built, no job may be awaited that needs a constant: it would wait for the lock for ever.
+
+Handing over (step 4) treats every negative count as "stays where it is".
 
 ### The heap
 
@@ -646,7 +666,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 |---|---|---|---|
 | 1 | Children of `Processes` start with the signals free: done, #370 | 15 | low |
 | 2 | The words of a thread go into thread-local data: done | 250 | middle: real Windows |
-| 3 | Blocks in data aren't counted in programs with workers, nor in debug builds | 80 | low |
+| 3 | Blocks in data aren't counted in programs with workers, nor in debug builds: done | 80 | low |
 | 4 | Handing over | 400 | high: the heart of it |
 | 5 | Starting and ending threads, the pool, overflow, leaks | 400 | high |
 | 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped` | 250 | low |
@@ -661,7 +681,9 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 platforms. It wasn't run on a real Windows. The routines of the table above, which the compiler supplies, come with
 the steps that build them, so the release for step 10 has to have those.
 
-**3.** `Layout`, `Machine`, `Emit`. The suite once with it on for every program, behind a switch of `PST_IR`.
+**3.** `Layout`, `Machine`, `Emit`. No unit declares `startThread` yet, so for now only debug builds do it, and release builds
+with the switch `threads` of `PST_IR`. The suite passes with that too, but for `bootstrap`, which compares the compiler with one
+built without it. drd finds nothing in the debug build of build.own-words.
 
 **4.** Needs no threads: hand a value over and take it back in the same one. Cases for each kind of type, shared and
 not, deep and large, with the leak report. The random programs do it with each value that they make.

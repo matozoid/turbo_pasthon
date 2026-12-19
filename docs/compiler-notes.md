@@ -85,6 +85,14 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   read as `fs:[size + place]`, one instruction less than a table whose address is computed first; with that
   it was 0.5% more for the compiler. On Windows there are two loads before it.
 
+- **The blocks in the data aren't counted where threads may share them** (2026-12-19, #355): their count is negative
+  (`Layout::immortal`), and each retain and release looks at that first. Counting them, the cores take the
+  memory from each other: the same work in each of four threads took 2634 million cycles a thread instead of
+  2071 for one alone; now 2067. It costs one thread up to 5%, so only programs that can start threads do it, and
+  debug builds, where it lets valgrind's `drd` find races. A debug build of 10 million small boxes takes 0.7% more
+  cycles for it, the compiler as a debug build 1.1%. Release builds without threads have the same bytes as
+  before.
+
 ## Code generator
 
 - **What a release build did before it had the IR** stands here too, with its measurements: the
@@ -209,6 +217,7 @@ numbers below with "off" or "from the tree" are of.
   | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. The cases run with this |
   | `few:N` | gives out only N registers of each kind: those that a call destroys, those that it keeps, and xmm ones. With 0 every value is in the frame |
   | `counts` | gives a release build the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
+  | `threads` | doesn't count the references to the blocks in the data, as for a program that can start threads (`Lay::uncounted`); debug builds never count those |
   | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error |
 
 - **Counting wrong is the fault to fear**, as a release build doesn't notice it. Valgrind doesn't

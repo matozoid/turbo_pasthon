@@ -28,8 +28,9 @@ unit Emit
 
   String literals and other blocks in data (`None`, function values without captures)
   have refcount `Immortal`, 2^62: retain and release change it like any other, but it
-  never gets near 0, even with threads losing updates to the shared count. A routine borrows
-  its arguments and gives an owned result.
+  never gets near 0. Where threads may share them it is -2^62, and retain and release leave
+  a block with a negative count alone (`Lay::uncounted`). A routine borrows its arguments and
+  gives an owned result.
 
   What the code generation knows of the program, apart from the routine being compiled, is in
   the `Lay` of `Layout` (`Em.l`): types, descriptors, labels of instances.
@@ -43,6 +44,9 @@ uses (
 
 const
     PanicStatus = 70
+    { The routine of the runtime that starts a thread (`external "pst"`, which only a unit of std
+      can have). }
+    StartThread = "startThread"
     { The size of the stack the stack overflow handler runs on, and how close to the
       stack pointer a fault must be to count as running out of stack. }
     GuardSize = 65536
@@ -168,7 +172,13 @@ procedure retain(this: Em)
         return
     this.a.testR(Rax, Rax)  { 0 is an empty slot }
     let at := this.a.jccOver("e")
-    this.a.incMem(Rax, disp: Rc)
+    if this.l.uncounted then
+        this.a.cmpMemImm(Rax, disp: Rc, value: 0)
+        let still := this.a.jccOver("l")
+        this.a.incMem(Rax, disp: Rc)
+        this.a.landHere(still)
+    else
+        this.a.incMem(Rax, disp: Rc)
     this.a.landHere(at)
 
 { Drops a reference to the block in `reg`. Preserves every register. }
@@ -211,6 +221,8 @@ export function build(
             types.mergeChecker(var calls, u.path, tc)
     var library: Map[String, String] := [:]
     var named: Map[String, String] := [:]
+    { Whether a unit that the program uses can start threads. }
+    var threads := false
     var blockOf: Map[String, String] := [:]
     for u in r.units do
         let own := ownTarget(u.path)
@@ -221,6 +233,8 @@ export function build(
                     for x in b.decls do
                         if x is ExternDecl(xd) then
                             library["{u.path}:{xd.id}"] := lib
+                            if lib = "pst" and xd.sig.name.name = StartThread then
+                                threads := true
                             if lib = "" then
                                 named["{u.path}:{xd.id}"] := b.librariesNamed(own: own)
                                 blockOf["{u.path}:{xd.id}"] := "{u.path}:{b.span.start}"
@@ -234,6 +248,7 @@ export function build(
         index: r.checker.index,
         checked: checked or ir.counts,
         strict: checked,
+        uncounted: checked or ir.counts or ir.threads or threads,
         consts: [],
         dropCache: [:],
         apartCache: [:],
@@ -1552,6 +1567,7 @@ procedure rtRelease(var this: Em)
         a.leaData(R11, label: this.l.cText("release"))
         a.jmp(this.l.runtime("rt_freed"))
         a.label(alive)
+    this.ifCounted(Rdi, otherwise: done)
     a.decMem(Rdi, disp: Rc)
     a.jcc("ne", label: done)
     a.pushAll(callerSaved())
@@ -1633,9 +1649,16 @@ procedure rtKeep(this: Em)
     a.testR(R11, R11)
     a.jcc("e", label: done)
     this.alive("retain")
+    this.ifCounted(R11, otherwise: done)
     a.incMem(R11, disp: Rc)
     a.label(done)
     a.ret()
+
+{ Goes to `otherwise` if the block in `r` is one in the data that isn't counted. }
+procedure ifCounted(this: Em, r: Integer, otherwise: String)
+    if this.l.uncounted then
+        this.a.cmpMemImm(r, disp: Rc, value: 0)
+        this.a.jcc("l", label: otherwise)
 
 { Panics if the block in r11 was freed, at the place that called the routine being written: the
   code that does `what`. Takes r11 if so. }
@@ -1660,6 +1683,7 @@ procedure rtDrop(this: Em)
         this.alive("release")
         a.cmpMemImm(R11, disp: Rc, value: 1)
         a.jcc("e", label: last)
+        this.ifCounted(R11, otherwise: done)
         a.decMem(R11, disp: Rc)
         a.label(done)
         a.ret()
@@ -2693,6 +2717,7 @@ procedure rtRetain(this: Em)
     a.jcc("e", label: done)
     a.cmpMemImm(Rax, disp: Rc, value: Freed)
     a.jcc("e", label: freed)
+    this.ifCounted(Rax, otherwise: done)
     a.incMem(Rax, disp: Rc)
     a.label(done)
     a.ret()
