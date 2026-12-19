@@ -1169,6 +1169,12 @@ has none, did 21 of 63 (counted with the errors that moving it leaves to do by h
 others are for resource records, or a trait asks for them. Still to do: the first question, and
 rule 4 of docs/language-changes.md for the warning and the guide's question.
 
+The warning was tried on two new AI sessions, 2026-12-19: an account that two customers share had
+`ref Account` in the customer and `var this: Account` in the routines, right in one go. A tree of
+folders had `this: ref Folder` only where the reference is kept, after one `W0815`. It leaked at
+first, as it followed the guide's own example, which had a strong `parent`; the guide has `weak`
+now. See #335.
+
 ### #330 JSON and XML reading by makers
 
 library · decided with the user, 2026-12-19, from #329
@@ -1243,6 +1249,16 @@ v0.15. Then apply the fixes, `ApplyFixes compiler` (with a compiler that shows o
 the fixes of other warnings have to wait), take `W0815` out of the case check.repo, and look
 whether the bootstrap and the speed of the compiler stay the same, as they did in a copy
 (2026-12-19). The units of std that the compiler is built with have none.
+
+### #335 The leak report of a debug build doesn't say that a circle is the cause
+
+runtime · messages · filed 2026-12-19, from the trial of #328
+
+A parent and its kids that refer to each other are never released. A debug build reports the
+blocks at the end, with their types and lines (exit 70), but not that they keep each other, nor
+that `Weak` is for that. The trial's session had to search std for it. Where blocks that are left
+refer to each other in a circle, the report can say which field closes it, and name `weak`
+(docs/language-changes.md, rule 3). Where it finds no circle it says nothing more.
 
 ## Closed
 

@@ -19,7 +19,7 @@ reference; `pst query explain CODE` explains an error code.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
 - A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
   `dir.resolve("a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
-  `"{p}"` or `p.toString()` to write one. Text from outside (an argument, an environment
+  `"{p}"` or `p.toString()` to write one (`"{x}"` uses the `toString` of any type that has one). Text from outside (an argument, an environment
   variable, a config file) becomes a `Path` where it comes in: `path(args()[0])`.
   `listDirectory` gives names, not paths. The optional files of `Processes::run` are
   `Option[Path]`: `output: Some(path("out"))`. A parameter or variable named `path` hides
@@ -124,11 +124,11 @@ that gets hard to read, write the statement.
       this.name := name
 
   procedure add(this: ref Node, kid: ref Node)        { keeps the reference }
-      kid.parent := Some(this)
+      kid.parent := Some(weak(this))                  { parent: Option[Weak[Node]] }
       this.kids.add(kid)
 
   let root := new(Node(name: "root", parent: None, kids: []))
-  root.rename("top")
+  root.rename("top")                  { also through a field: `customer.account.deposit(5)` }
   ```
 
   A `ref` that isn't needed is `W0815`, with a fix. A resource record always has
@@ -136,7 +136,10 @@ that gets hard to read, write the statement.
   `var deref(r)`.
 - Is a value to be seen by more than one place when it changes, as a node of a graph or the state
   of a window? Then it is a `ref T`. Else it is a `T`: a `ref` doesn't make a call faster, as a
-  record isn't copied for one.
+  record isn't copied for one. `=` on two `ref`s asks whether they are the same one.
+- Do two things refer to each other, as a parent and its kids? Then neither ever goes: a leak. Let
+  the one that doesn't own the other hold a `Weak[T]`, made with `weak(r)`. `w.get()` gives an
+  `Option[ref T]`, `None` once it is gone.
 - A generic routine has to make a `T`, and has none to start from. Does each type have one
   obvious way to be made? Then ask for a maker in a trait: a function without `this`, with `This`
   in its result. `T.read(text)` calls the one of the type, and the caller gives only the type:
