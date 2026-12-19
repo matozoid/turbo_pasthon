@@ -2122,41 +2122,16 @@ procedure forEnum(this: ref Em, s: ForIn, t: Type)
   `e.entries()` gives if there is one. }
 procedure forIterator(this: ref Em, s: ForIn, t: Type)
     let a := this.a
-    let raw := this.l.rawType(s.iterable.exprId())
-    let site := this.l.siteOf(raw)
-    let chk := this.env.checkers[site]
-    var itT := t
-    var made: Option[Callee] := None
     let apart := s.vars.length() > 1
-    { One loop variable takes the items of the iterator of `t`; more take apart the items of
-      the one `entries` makes, or else those. In generic code a type parameter has `entries`
-      only if a routine there takes any type. }
-    var item: Option[LoopItem] := None
-    var maker: Option[Found] := None
-    if apart and (not (raw is ParamT(_)) or this.env.checkers[this.l.at.file].maker(raw, "entries") is Some(_)) then
-        maker := chk.maker(t, routine: "entries")
-        if maker is Some(fd) then
-            item := chk.iteratorItem(this.env.sig(fd.f).result.subst(fd.sf))
-    if item is None and this.l.loopOver(s.iterable, t) is Some(x) then
-        item := Some(x.item)
-        maker := x.made
-    if item is Some(_) and maker is Some(fd) then
-        let fs := this.env.sig(fd.f)
-        itT := fs.result.subst(fd.sf)
-        var targs: List[Type] := []
-        var sites: Map[Integer, String] := [:]
-        for tp in fs.tparams do
-            targs.add(fd.sf.getOr(tp.id, default: noneT()))
-            sites[tp.id] := site
-        made := Some(Callee(sym: fd.f, targs: targs, sites: sites))
-    let error: Option[Type] := if item is Some(it) then it.error else None
-    var found: Option[IterStep] := None
-    if item is Some(it) then
-        found := this.l.iteratorStep(itT, item: it, site: site)
-    if found is None then
+    let planned := this.l.loopPlan(s, t)
+    if planned is None then
         this.l.unsupported(s.iterable.exprSpan(), "a loop over {t.show()}")
         return
-    let next := found.value()
+    let plan := planned.value()
+    let itT := plan.iterator
+    let made := plan.made
+    let error := plan.error
+    let next := plan.step
     let given := next.given
     let option := if error is Some(_) then given.argsOf()[0] else given
     let vs := this.env.variants(option)
@@ -2165,7 +2140,7 @@ procedure forIterator(this: ref Em, s: ForIn, t: Type)
     for i := vs.length() - 1 downto 0 do
         if vs[i].head() = noneHead then
             none := i
-    let itemT := item.value().item
+    let itemT := plan.item
     let inC := apart and this.l.isCRecord(itemT)
     var bound: List[Bound] := [Bound(name: s.vars[0], offset: 0, ty: itemT)]
     if apart then  { two fields or more, so not `transparent` }
@@ -2304,13 +2279,6 @@ function newInto(this: ref Em, result: Type, apart: Boolean): Into
 { The types of the values that `d`'s slots get. }
 function intoTypes(this: ref Em, d: Into): List[Type]
     return if d.apart then this.l.fieldTypes(d.item) else [d.item]
-
-{ Whether a record of type `t` can be given as its fields: it has no `destroy` hook that
-  should see it, and no representation of its own. }
-function comesApart(this: ref Em, t: Type): Boolean
-    if this.l.kind(t) <> "record" or this.l.isCRecord(t) or this.env.isResource(t) then
-        return false
-    return not this.l.transparent(t) and this.l.fields(t).length() > 0
 
 { Goes to `target`, a label of `d`, as `leaveLoop` does. Keeps rax. }
 procedure leaveInto(this: ref Em, d: Into, target: String)
@@ -2766,46 +2734,13 @@ function onlyFieldsIn(this: ref Em, c: Call, lam: KnownLambda, name: String, id:
             return false
     return true
 
-{ Whether the expressions `es` use field `f` of the variable with symbol `id` only by its
-  own fields and as a `var` argument of the calls that are added to `calls`. }
-function onlyInside(this: ref Em, es: List[Expr], id: Integer, f: String, var calls: List[Call]): Boolean
-    for e in es do
-        var kids := e.exprKids()
-        case e of
-            FieldAccess(x):
-                if this.isField(e, id, f) then return false
-                if this.isField(x.target, id, f) then continue
-            Call(c):
-                let args := this.l.passedTo(c)
-                if args.length() = c.args.length() then
-                    if c.callee is FieldAccess(x) and this.isField(x.target, id, f) then
-                        return false
-                    kids := [c.callee]
-                else
-                    kids := []
-                for arg in args do
-                    if arg.isVar and this.isField(arg.value, id, f) then
-                        calls.add(c)
-                    else
-                        kids.add(arg.value)
-            else:
-                pass
-        if not this.onlyInside(kids, id, f, var calls) then return false
-    return true
-
-{ Whether `e` is the field `f` of the variable with symbol `id`. }
-function isField(this: ref Em, e: Expr, id: Integer, f: String): Boolean
-    if e is FieldAccess(x) and x.name.name = f and x.target is Name(n) then
-        return if this.l.refSym(n.span) is Some(sym) then sym.id = id else false
-    return false
-
 { Slots for the fields of the record of type `t` that is the first argument of `callee`,
   a `var` parameter, for compiling it in place without a block for the record; none if
   it uses the record as a whole, or is too large. A field that is a record itself is
   kept so too, if `callee` only hands it on to routines for which that can be done. }
 function partsFor(this: ref Em, callee: Callee, t: Type): List[FieldPart]
     let params := this.env.sig(callee.sym).params
-    if params.length() = 0 or not params[0].isVar or not this.comesApart(t) then
+    if params.length() = 0 or not params[0].isVar or not this.l.comesApart(t) then
         return []
     if callee.sym.node is Routine(node) and this.l.small(callee.sym, node) then
         let outer := this.f
@@ -2818,7 +2753,7 @@ function partsFor(this: ref Em, callee: Callee, t: Type): List[FieldPart]
             for fd in this.l.fields(t) do
                 var calls: List[Call] := []
                 var sub: List[FieldPart] := []
-                if this.comesApart(fd.ty) and this.onlyInside(es, id, f: fd.name, calls: var calls) then
+                if this.l.comesApart(fd.ty) and this.l.onlyInside(es, id, f: fd.name, calls: var calls) then
                     sub := this.handedOn(calls, fd.ty)
                 subs.add(sub)
         this.enter(outer)
@@ -2844,10 +2779,11 @@ function placed(this: ref Em, parts: List[FieldPart]): List[FieldPart]
         else FieldPart(slot: this.alloc())
     )
 
-{ Has the scope release the fields in `parts`, of a record of type `t`, in their order. }
+{ Has the scope release the fields in `parts`, of a record of type `t`, from the last on, as
+  a record does. }
 procedure ownParts(this: ref Em, t: Type, parts: List[FieldPart])
     let types := this.l.fieldTypes(t)
-    for i := parts.length() - 1 downto 0 do
+    for i := 0 to parts.length() - 1 do
         if parts[i].fields.length() > 0 then
             this.ownParts(types[i], parts[i].fields)
         else if this.l.managed(types[i]) then
@@ -2932,7 +2868,7 @@ function keptArgs(this: ref Em, callee: Callee, m: Match, types: List[Type]): Li
                     let only := this.onlyCalled(node.body.bodyExprs(), id, calls: var calls)
                     this.enter(outer)
                     kept.lambda := only and (calls = 1 or lam.body.light())
-                else if this.comesApart(types[i]) and this.l.typeOfExpr(e) = types[i] then
+                else if this.l.comesApart(types[i]) and this.l.typeOfExpr(e) = types[i] then
                     this.enter(view)
                     if this.loopsOnce(node, id) then
                         kept.parts := this.iteratorParts(types[i])
@@ -3196,7 +3132,7 @@ function wholeInPlace(this: ref Em, c: Call, m: Match, callee: Callee): Boolean
         if m.params[i].isVar or m.slots[i] is None then return false
         let t := this.l.subT(m.params[i].ty.subst(m.s))
         types.add(t)
-        worth := worth or m.slots[i].slotExpr().unparen() is Lambda(_) or this.comesApart(t)
+        worth := worth or m.slots[i].slotExpr().unparen() is Lambda(_) or this.l.comesApart(t)
     if not worth or not this.placeable(callee, Giving.Whole) then return false
     let kept := this.keptArgs(callee, m, types)
     if not kept.isKept() then return false
@@ -3434,7 +3370,7 @@ procedure forInto(
             if this.l.managed(itT) then
                 this.own(it)
     if this.l.bad then return
-    if parts.length() = 2 and this.env.isSysType(itT, "ListIterator") and (one or this.comesApart(item)) then
+    if parts.length() = 2 and this.env.isSysType(itT, "ListIterator") and (one or this.l.comesApart(item)) then
         { A list from a position on, whose elements the loop can borrow. }
         if not adopted then
             this.ownParts(itT, parts)
@@ -3443,7 +3379,7 @@ procedure forInto(
     var whole: Option[ref Symbol] := None
     if one then
         whole := this.l.refSym(s.vars[0].span)
-    var apart := this.comesApart(item)
+    var apart := this.l.comesApart(item)
     if apart and whole is Some(v) then  { a variable for the record, read by its fields }
         apart := this.onlyFields(s.body.bodyExprs(), name: s.vars[0].name, id: v.id)
     let top := a.newLabel("for")
@@ -3467,13 +3403,12 @@ procedure forInto(
         slots.add(slot)
     if apart and whole is Some(v) then
         this.f.parts[v.id] := for slot in slots do FieldPart(slot: slot)
-    { A record releases its fields in order, and a scope its slots from the last. }
-    for i := 0 to types.length() - 1 do
-        let k := if one then types.length() - 1 - i else i
-        if slots[k] <> 0 and this.l.managed(types[k]) then
-            this.own(slots[k])
+    { A record releases its fields from the last on, as a scope does its slots. }
     if parts.length() > 0 and not adopted then
         this.ownParts(itT, parts)
+    for slot, ty in zip(slots, types) do
+        if slot <> 0 and this.l.managed(ty) then
+            this.own(slot)
     a.label(top)
     this.callInto(step, [IntoArg(slot: it, whole: true, parts: parts)], d, s.span)
     if this.l.bad then return
@@ -3487,7 +3422,8 @@ procedure forInto(
             this.loopFailed(failed, s.span)
         if this.l.bad then return
     a.label(d.some)
-    for i := 0 to types.length() - 1 do
+    for j := 0 to types.length() - 1 do
+        let i := if one then types.length() - 1 - j else j
         if slots[i] <> 0 and this.l.managed(types[i]) then
             a.load(Rdi, Rbp, disp: slots[i])
             this.release(Rdi)  { the previous value }

@@ -769,8 +769,97 @@ procedure taking(var this: Maker, depth: Integer)
             if binds then
                 this.locals.removeLast()
 
+{ The iterators: how each is made, with `@` for a number, the types of what it gives, taken
+  apart if there are more, and the type of what it fails with. }
+function iterators(var this: Maker): Pair[Pair[String, List[String]], String]
+    let node := this.expr("ref Node", 1)
+    case this.roll(16) of
+        0, 1: return over(this.expr("Map[String, Integer]", 1), ["String", "Integer"])
+        2: return over(this.expr("Map[Key, ref Node]", 1), ["Key", "ref Node"])
+        3: return over(this.expr("Map[Integer, Duo]", 1), ["Integer", "Duo"])
+        4: return over(this.expr("Map[String, List[Integer]]", 1), ["String"])
+        5: return over(this.expr("Set[String]", 1), ["String"])
+        6: return over(this.expr("BitSet[Color]", 1), ["Color"])
+        7: return over("{this.expr("List[Duo]", 1)}.indexed()", ["Integer", "Duo"])
+        8: return over("{this.expr("List[String]", 1)}.zip({this.expr("List[ref Node]", 1)})", ["String", "ref Node"])
+        9: return over("{this.expr("List[ref Hook]", 1)}.skip(1).indexed()", ["Integer", "ref Hook"])
+        10: return over("{this.expr("String", 1)}.take({this.roll(4)})", ["Char"])
+        11: return over("Down(n: {this.roll(5)})", ["Integer"])
+        12: return over("Hooks(n: {this.roll(4)}, node: {node})", ["ref Hook"])
+        13: return over(
+            "Steps(n: {this.roll(4)}, node: {node}, duo: {this.expr("Duo", 1)})",
+            ["Integer", "ref Node", "Duo"],
+        )
+        14: return Pair(
+            first: over("Shaky(n: {this.roll(9)}, duo: {this.expr("Duo", 1)})", ["Duo"]).first,
+            second: "String",
+        )
+        else: return Pair(
+            first: over("Wild(n: {this.roll(9)}, node: {node})", ["Integer", "ref Hook"]).first,
+            second: "Small",
+        )
+
+function over(text: String, items: List[String]): Pair[Pair[String, List[String]], String]
+    return Pair(first: Pair(first: text, second: items), second: "")
+
+{ A loop over an iterator, whose body may change what it was made of. }
+procedure loopIterator(var this: Maker, depth: Integer)
+    let it := this.iterators()
+    let fails := it.second
+    let given := it.first.second
+    let start := this.locals.length()
+    var names: List[String] := []
+    for ty in given do
+        let x := this.newName("x")
+        names.add(x)
+        this.locals.add(Local(name: x, ty: ty, isVar: false))
+    let result := this.result
+    let tries := fails <> "" and result.startsWith("Result") and (
+        argsOf(result)[1] = fails
+        or argsOf(result)[1] = "Fault"
+        and fails = "Small"
+    )
+    if fails <> "" and not tries then
+        { In an expression: a list, or what getting an item failed with. }
+        let name := this.newName("v")
+        let least := if this.roll(2) = 0 then "if {this.expr("Boolean", 1)} then " else ""
+        let value := this.expr("Integer", 1)
+        while this.locals.length() > start do
+            this.locals.removeLast()
+        let used := for n in names do if mentions("{least}{value}", n) then n else "_"
+        this.line(depth, "let {name} := for {used.join(separator: ", ")} in {it.first.first} do {least}{value}")
+        this.line(depth, "h := (h * 31) xor (if {name} is Ok(xs) then sum(xs) else 77)")
+        return
+    inc(var this.inLoop)
+    var used := names
+    for i := 0 to names.length() - 1 do
+        if names.length() > 1 and this.roll(4) = 0 then
+            used[i] := "_"
+    this.line(depth, "{if tries then "try " else ""}for {used.join(separator: ", ")} in {it.first.first} do")
+    for i := names.length() - 1 downto 0 do
+        if used[i] = "_" then
+            this.locals.remove(start + i)
+    let there := this.locals
+    if this.roll(3) = 0 then
+        let ty := this.pick(["Map[String, Integer]", "Map[Integer, Duo]", "List[Duo]", "ref Node", "List[ref Hook]"])
+        let p := this.changing(ty, []).first
+        if p <> "" then
+            this.line(depth + 1, "{p} := {this.expr(ty, 1)}")
+    this.block(depth + 1)
+    if this.roll(3) = 0 then
+        this.line(depth + 1, "if {this.condition(1)} then {this.pick(["continue", "break", this.leaving()])}")
+    this.line(depth + 1, "h := h * 5")
+    dec(var this.inLoop)
+    for i := start to there.length() - 1 do
+        this.count(depth + 1, there[i])
+    while this.locals.length() > start do
+        this.locals.removeLast()
+
 { A loop over a list, a string or an enum, whose body may change what it goes over. }
 procedure loopOver(var this: Maker, depth: Integer)
+    if this.roll(2) = 0 then
+        this.loopIterator(depth)
+        return
     let from := this.pick([
         "List[Integer]",
         "List[Int8]",
@@ -1021,6 +1110,67 @@ const
             Empty = record
             Shape = Small | Duo | Word | Empty
             Fault = Small | Word
+
+        type
+            Down = record
+                n: Integer
+            Hooks = record
+                n: Integer
+                node: ref Node
+            Step = record
+                at: Integer
+                node: ref Node
+                duo: Duo
+            Steps = record
+                n: Integer
+                node: ref Node
+                duo: Duo
+            Shaky = record
+                n: Integer
+                duo: Duo
+            Wild = record
+                n: Integer
+                node: ref Node
+            Found = record
+                id: Integer
+                hook: ref Hook
+
+        function next(var this: Down): Option[Integer]
+            if this.n <= 0 then return None
+            dec(var this.n)
+            return Some(this.n)
+
+        function next(var this: Hooks): Option[ref Hook]
+            if this.n <= 0 then return None
+            dec(var this.n)
+            return Some(new(Hook(id: 1000 + this.n, held: this.node)))
+
+        function next(var this: Steps): Option[Step]
+            this.n := this.n - 1
+            if this.n < 0 then
+                return None
+            this.duo.xs.add(this.n)
+            return if this.n = 2 then this.later() else Some(Step(at: this.n, node: this.node, duo: this.duo))
+
+        function later(var this: Steps): Option[Step]
+            this.n := this.n - 1
+            this.duo := Duo(a: this.n)
+            return Some(Step(at: 50, node: new(Node(n: 51)), duo: this.duo))
+
+        function next(var this: Shaky): Result[Option[Duo], String]
+            this.n := this.n - 1
+            if this.n = 4 then return Err("at \{this.duo.s}")
+            if this.n < 0 or this.n = 5 then return Ok(None)
+            this.duo.s := "\{this.duo.s}."
+            return Ok(Some(this.duo))
+
+        function next(var this: Wild): Result[Option[Found], Small]
+            this.n := this.n - 1
+            let hook := new(Hook(id: 2000 + this.n, held: this.node))
+            if this.n = 4 then return Err(Small(n: hook.id))
+            if this.n < 0 or this.n = 5 then return Ok(None)
+            let pair := Found(id: this.n, hook: hook)
+            return Ok(Some(pair))
 
         function equals(a, b: Key): Boolean
             return a.s = b.s

@@ -144,6 +144,16 @@ type
         { The slot with its number: -1 if the key wasn't there. }
         export slot: Integer := 0
 
+    { How a loop gets its items (`loopPlan`): from the iterator of type `iterator`, which is the
+      iterable itself or what `made` gives for it, by `step`; `error`: the type of what that
+      fails with, if it can. }
+    export LoopPlan = record
+        export iterator: Type
+        export made: Option[Callee]
+        export step: IterStep
+        export item: Type
+        export error: Option[Type]
+
     { What is known of the program being compiled, and the data, instances and stubs that the
       code written so far needs. }
     export Lay = record
@@ -843,6 +853,84 @@ export function iteratorStep(this: ref Lay, t: Type, item: LoopItem, site: Strin
             given: fsig.result.subst(fd.sf),
         ))
     return None
+
+{ How the loop `s`, over an iterable of type `t` that isn't a list, a string or an enum, gets
+  its items. `iter` and `next` are found where the iterable's type became concrete, as bound
+  members are. Two or more loop variables take apart the items that `e.entries()` gives, if
+  there is one. }
+export function loopPlan(this: ref Lay, s: ForIn, t: Type): Option[LoopPlan]
+    let raw := this.rawType(s.iterable.exprId())
+    let site := this.siteOf(raw)
+    let chk := this.env.checkers[site]
+    var iterator := t
+    var made: Option[Callee] := None
+    { One loop variable takes the items of the iterator of `t`; more take apart the items of
+      the one `entries` makes, or else those. In generic code a type parameter has `entries`
+      only if a routine there takes any type. }
+    var item: Option[LoopItem] := None
+    var maker: Option[Found] := None
+    if s.vars.length() > 1 and (
+        not (raw is ParamT(_))
+        or this.env.checkers[this.at.file].maker(raw, "entries") is Some(_)
+    ) then
+        maker := chk.maker(t, routine: "entries")
+        if maker is Some(fd) then
+            item := chk.iteratorItem(this.env.sig(fd.f).result.subst(fd.sf))
+    if item is None and this.loopOver(s.iterable, t) is Some(x) then
+        item := Some(x.item)
+        maker := x.made
+    if item is Some(_) and maker is Some(fd) then
+        let fs := this.env.sig(fd.f)
+        iterator := fs.result.subst(fd.sf)
+        var targs: List[Type] := []
+        var sites: Map[Integer, String] := [:]
+        for tp in fs.tparams do
+            targs.add(fd.sf.getOr(tp.id, default: noneT()))
+            sites[tp.id] := site
+        made := Some(Callee(sym: fd.f, targs: targs, sites: sites))
+    if item is Some(it) and this.iteratorStep(iterator, item: it, site: site) is Some(step) then
+        return Some(LoopPlan(iterator: iterator, made: made, step: step, item: it.item, error: it.error))
+    return None
+
+{ Whether a record of type `t` can be given as its fields: it has no `destroy` hook that
+  should see it, and no representation of its own. }
+export function comesApart(this: ref Lay, t: Type): Boolean
+    if this.kind(t) <> "record" or this.isCRecord(t) or this.env.isResource(t) then
+        return false
+    return not this.transparent(t) and this.fields(t).length() > 0
+
+{ Whether the expressions `es` use field `f` of the variable with symbol `id` only by its
+  own fields and as a `var` argument of the calls that are added to `calls`. }
+export function onlyInside(this: ref Lay, es: List[Expr], id: Integer, f: String, var calls: List[Call]): Boolean
+    for e in es do
+        var kids := e.exprKids()
+        case e of
+            FieldAccess(x):
+                if this.isField(e, id, f) then return false
+                if this.isField(x.target, id, f) then continue
+            Call(c):
+                let args := this.passedTo(c)
+                if args.length() = c.args.length() then
+                    if c.callee is FieldAccess(x) and this.isField(x.target, id, f) then
+                        return false
+                    kids := [c.callee]
+                else
+                    kids := []
+                for arg in args do
+                    if arg.isVar and this.isField(arg.value, id, f) then
+                        calls.add(c)
+                    else
+                        kids.add(arg.value)
+            else:
+                pass
+        if not this.onlyInside(kids, id, f, var calls) then return false
+    return true
+
+{ Whether `e` is the field `f` of the variable with symbol `id`. }
+export function isField(this: ref Lay, e: Expr, id: Integer, f: String): Boolean
+    if e is FieldAccess(x) and x.name.name = f and x.target is Name(n) then
+        return if this.refSym(n.span) is Some(sym) then sym.id = id else false
+    return false
 
 { The type of the item in `result`, an `Option` or a `Result` of one. }
 export function itemOf(this: ref Lay, result: Type): Type
