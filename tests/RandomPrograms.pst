@@ -1,10 +1,14 @@
 program RandomPrograms
 
 { Looks for faults in what release builds do: writes programs at random, builds each straight
-  from the tree (`PST_IR=off`, docs/compiler-notes.md) and through the IR with its checks on
-  (or the switches in `PST_IR`), runs both, and compares what they print, their panics and
-  their exit status. A program calls a few routines, with arguments from the ends of their
-  types among others, and prints the bits of the results.
+  from the tree (`PST_IR=off`, docs/compiler-notes.md), through the IR with its checks on (or
+  the switches in `PST_IR`) and as a debug build, runs them, and compares what they print,
+  their panics and their exit status. A program calls a few routines, with arguments from the
+  ends of their types among others, and prints the bits of the results.
+
+  A debug build panics where a release build goes on, mostly at an overflow. What it wrote before
+  that must be the same. A third of the programs, those whose seed gives 2 or 3 after `mod 4`
+  and isn't a multiple of 3, compute with small numbers, so that most get to their end.
 
   One whose seed is a multiple of 3 also calls C: functions written at random too, which `cc`
   (or MinGW's, for Windows) makes a library of, with numbers, reals and C records by value, more
@@ -18,8 +22,9 @@ program RandomPrograms
   Each also has `defer` and, sometimes, `halt`.
 
   Usage: `RandomPrograms PST FROM COUNT [--windows] [DIR]`: the programs with the seeds from
-  FROM on, built by the compiler PST. One that differs or crashes stays in DIR (`.`) as `RandomN.pst`, and the
-  exit status is 1. `--windows` builds them for Windows and runs them with Wine.
+  FROM on, built by the compiler PST. One that differs or crashes stays in DIR (`.`) as
+  `RandomN.pst`, and the exit status is 1. `--windows` builds them for Windows and runs them with
+  Wine, without the debug build.
 
   The case `build.random` does a few; after a change of a pass or of the registers, run it by
   hand with a few thousand. }
@@ -84,6 +89,8 @@ type
         g: Generator
         { Whether the program has more than numbers. }
         blocks: Boolean := false
+        { Whether its arithmetic stays small, so that a debug build hardly ever panics for it. }
+        small: Boolean := false
         lines: List[String] := []
         { What can be read here. }
         locals: List[Local] := []
@@ -126,7 +133,7 @@ function number(var this: Maker, ty: String): String
     let signed := not ty.startsWith("U")
     let n := bits(ty)
     var v := this.roll(12) - 3
-    case this.roll(6) of
+    case (if this.small then 5 else this.roll(6)) of
         0: v := this.roll(1000000) - 500000
         1: v := (1 shl this.roll(62)) - this.roll(3)
         2: v := 9223372036854775807 - this.roll(3)
@@ -213,20 +220,28 @@ function foreignCall(var this: Maker, ty: String, d: Integer): String
 
 { A call of `r`, a function of C; "" if it changes a variable and there is none for it. }
 function callOfC(var this: Maker, r: Signature, d: Integer): String
+    { The variables that it changes first, as no other argument may read them (E0525). }
     var roots: List[String] := []
-    var parts: List[String] := []
+    var changed: Map[Integer, String] := [:]
     for i, p in r.params.indexed() do
         if p.startsWith("var ") then
             let q := this.changing(p.slice(4, p.byteLength()), roots)
             if q.first = "" then return ""
             roots.add(q.second)
-            parts.add("p{i}: var {q.first}")
+            changed[i] := q.first
+    let there := this.locals
+    this.locals := for l in there do if not (l.name in roots) then l
+    var parts: List[String] := []
+    for i, p in r.params.indexed() do
+        if changed.get(i) is Some(place) then
+            parts.add("p{i}: var {place}")
         else if p.startsWith("function") then
             let name := "back{r.name.slice(1, r.name.byteLength())}"
             let value := this.pick([name, "kept{name}({name})", "kept{name}({name}L())"])
             parts.add("p{i}: {value}")
         else
             parts.add("p{i}: {this.expr(p, min(d, 1))}")
+    this.locals := there
     return "{r.name}({parts.join(separator: ", ")})"
 
 { A call with C's varargs. }
@@ -490,7 +505,25 @@ function argument(var this: Maker, ty: String, d: Integer, node: String): String
 function converted(var this: Maker, goal, from: String, d: Integer): String
     return "{goal}({this.expr(from, d)} xor {from}(0))"
 
+{ As `integer`, of numbers from which the bits are taken that would make it overflow. }
+function smallInteger(var this: Maker, ty: String, d: Integer): String
+    let a := this.expr(ty, d)
+    let b := this.expr(ty, d)
+    case this.roll(14) of
+        0, 1, 2: return "(({a} and {ty}(63)) + ({b} and {ty}(63)))"
+        3: return "(({a} and {ty}(63) or {ty}(64)) - ({b} and {ty}(63)))"
+        4, 5: return "(({a} and {ty}(7)) * ({b} and {ty}(15)))"
+        6: return "({a} {this.pick(["and", "or", "xor"])} {b})"
+        7: return "({a} shr {this.roll(70)})"
+        8, 9: return "(({a} and {ty}(63)) {this.pick(["div", "mod"])} (({b} and {ty}(63)) or {ty}(1)))"
+        10: return if ty.startsWith("U") then "({a} and (not {b}))" else "(-({a} and {ty}(63)))"
+        11, 12:
+            let from := this.pick(Integers)
+            return "{ty}(({this.expr(from, d)} xor {from}(0)) and {from}(63))"
+        else: return if ty = "Integer" then "Integer({this.expr(this.pick(["Boolean", "Color", "Char"]), d)})" else a
+
 function integer(var this: Maker, ty: String, d: Integer): String
+    if this.small then return this.smallInteger(ty, d)
     let a := this.expr(ty, d)
     case this.roll(16) of
         0, 1, 2: return "({a} + {this.expr(ty, d)})"
@@ -1390,7 +1423,7 @@ function inInteger(x, ty: String): String
     if ty.startsWith("Real") then return "Integer(bits({x}))"
     return "Integer({x})"
 
-{ Declares functions of C, which `foreign` gets, and what they call: `bN` for `kN`. The result is
+{ Declares functions of C, which `foreign` gets, and what they call: `backN` for `kN`. The result is
   the source in C. }
 function foreign(var this: Maker, name: String): String
     let there := concat(Touched, Records)
@@ -2010,7 +2043,12 @@ const
 
 { The program with seed `seed`, and the source of the library `name` that it calls, or "". }
 function program_(seed: Integer, name: String): Pair[String, String]
-    var m := Maker(g: generator(seed), blocks: seed mod 2 = 1, c: seed mod 3 = 0)
+    var m := Maker(
+        g: generator(seed),
+        blocks: seed mod 2 = 1,
+        c: seed mod 3 = 0,
+        small: seed mod 3 > 0 and seed mod 4 >= 2,
+    )
     for t in [
         "program Random{seed}",
         "",
@@ -2062,7 +2100,12 @@ function program_(seed: Integer, name: String): Pair[String, String]
     if m.blocks then
         for l in m.locals do
             m.line(0, "writeln({if l.ty = "Integer" then l.name else "sum({l.name})"})")
-    return Pair(first: "{m.lines.join(separator: "\n")}\n", second: source)
+    var text := m.lines.join(separator: "\n")
+    if m.small then
+        for start in [" ", "("] do
+            text := text.replace("{start}h * ", replacement: "{start}(h and $FFFFF) * ")
+        text := text.replace(":= h + ", replacement: ":= (h and $FFFFF) + ")
+    return Pair(first: "{text}\n", second: source)
 
 { ------------------------------------------------------------------ comparing }
 
@@ -2085,6 +2128,14 @@ procedure writeText(file: Path, text: String)
             _ := f.close()
         Err(e):
             fatal("{file}: {e}")
+
+{ What the debug build has written in `rest` before it stopped at something that a release build
+  doesn't check, or reported what was left; all of it if it didn't. }
+function beforeChecks(rest: String): String
+    for stop in ["panic P0002", "panic P0003: 'inc'", "panic P0003: 'dec'", "leak"] do
+        if rest.find(stop) is Some(i) then
+            rest := rest.slice(0, i)
+    return rest
 
 { Runs `command`; what it writes goes to `file`. The result is that and its exit status. }
 function outcome(command: String, file: Path): String
@@ -2134,10 +2185,18 @@ for seed := first to first + most - 1 do
     let status := parseInteger(results[0].trim().split(separator: " ").last().getOr("")).getOr(0)
     { Rarely an argument is read before a later one changes it, which the checker refuses. }
     let refused := results[0].find("error E0525") is Some(_)  { whatever the IR does }
+    var checked := ""
+    if not refused and not windows then
+        let exe := dir.resolve("random-debug.exe")
+        let built := outcome("'{pst}' build '{source}' -o '{exe}'", file: output)
+        checked := if built.endsWith("exit 0\n") then beforeChecks(outcome("{wine}'{exe}'", file: output)) else built
     let counts := not refused and results.length() > 2 and results[2] <> results[3]
     if not refused and (results[0] <> results[1] or results[0].startsWith("not built") or status >= 124) then
         inc(var differ)
         writeln("seed {seed} differs:\n--- without the IR\n{results[0]}--- with it\n{results[1]}")
+    else if not results[0].startsWith(prefix: checked) then
+        inc(var differ)
+        writeln("seed {seed} differs in a debug build:\n--- release\n{results[0]}--- debug\n{checked}")
     else if counts then
         inc(var differ)
         writeln("seed {seed} differs in its counts:\n--- without the IR\n{results[2]}--- with it\n{results[3]}")
