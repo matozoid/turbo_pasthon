@@ -3301,19 +3301,24 @@ function reach(this: ref Lowering, var s: Spot): Word
         if s.steps[k].inside then
             w := this.within(w, s.steps[k])
             continue
+        let isRoot := k = 0 and s.box < 0 and s.raw < 0
+        var block := -1
         if s.steps[k].key >= 0 and s.steps[k].index < 0 then
-            let i := this.entryAlong(w, s.steps[k], if k = 0 and s.box < 0 and s.raw < 0 then s.root else -1)
+            if not isRoot then
+                { Before its key is looked for: what is read from this map then is read from the one that
+                  is there from now on, and not from one that a later `Renew` copies (#363). }
+                block := this.put(Op.Renew, Ty.Borrowed, x: w.block, y: w.index, n: w.at)
+            let i := this.entryAlong(if isRoot then Integer(this.now[s.root]) else block, s.steps[k], isRoot)
             s.steps[k].index := i
             if s.box >= 0 and not this.l.looksQuietly(s.steps[k].map) then
                 { What looked for it may have put something else in the box. }
                 return this.reach(var s)
         let step := s.steps[k]
-        var block := 0
-        if k > 0 or s.box >= 0 or s.raw >= 0 then
-            block := this.put(Op.Renew, Ty.Borrowed, x: w.block, y: w.index, n: w.at)
-        else
+        if isRoot then
             block := this.put(Op.Unique, Ty.Owned, x: Integer(this.now[s.root]))
             this.now[s.root] := Int32(block)
+        else if block < 0 or not this.l.looksQuietly(step.map) then
+            block := this.put(Op.Renew, Ty.Borrowed, x: w.block, y: w.index, n: w.at)
         if step.key >= 0 then
             block := this.put(Op.Renew, Ty.Borrowed, x: block, n: this.l.valuesOf(step.map))
         if step.index >= 0 and (step.key < 0 or s.box >= 0 and not this.l.looksQuietly(step.map)) then
@@ -3321,11 +3326,11 @@ function reach(this: ref Lowering, var s: Spot): Word
         w := Word(block: block, at: step.at, index: step.index, c: memoryOf(step.at) = Memory.Raw)
     return w
 
-{ The entry of the key of `step` in the map at `w`, or in variable `root` if that isn't -1. }
-function entryAlong(this: ref Lowering, w: Word, step: Step, root: Integer): Integer
+{ The entry of the key of `step` in the map `map`, the value of a variable if it `isRoot`. }
+function entryAlong(this: ref Lowering, map: Integer, step: Step, isRoot: Boolean): Integer
     let t := step.map
-    if root >= 0 then return this.found(Integer(this.now[root]), step.key, t, step.span)
-    var m := Reading(v: this.put(Op.Load, Ty.Borrowed, x: w.block, y: w.index, n: w.at))
+    if isRoot then return this.found(map, step.key, t, step.span)
+    var m := Reading(v: map)
     if not this.l.looksQuietly(t) then
         m := this.steady(m, t)
     let i := this.found(m.v, step.key, t, step.span)

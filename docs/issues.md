@@ -1379,6 +1379,17 @@ Case build.supplied-values.
 
 ## Closed
 
+### #363 A map in a record was read as it was before a change of one of its entries
+
+code generation · bug · high priority · found 2026-12-19, by the random programs of #347
+
+After `b.rows[1].xs.add(7)`, `b.rows[1].xs.length()` gave the old length if the map `b.rows` had another
+owner too. The key was looked for in the shared map, which was then copied for the change; `Common` took the next
+read of `b.rows` for that first one, as both read the same field of the same record. Only in release
+builds, v0.15's too. A debug build was right, as no pass runs there.
+Done 2026-12-19: the map is copied, if it is shared, before its key is looked for (`Lower::reach`). Case
+build.map-read-after-change.
+
 ### #347 Debug builds through the IR, without its optimizations
 
 compiler · decided with the user, 2026-12-19, from #183
