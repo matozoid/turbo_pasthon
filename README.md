@@ -1,6 +1,6 @@
 # Turbo Pasthon
 
-A programming language designed by AI, for AI to write and people to read.
+A programming language designed by AI, for AI to read and write, and for people to read.
 
 ## What it is
 

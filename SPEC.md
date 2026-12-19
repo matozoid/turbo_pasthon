@@ -1,8 +1,8 @@
 # Turbo Pasthon — Language Specification
 
 Turbo Pasthon ("Pasthon") is a statically typed, compiled language with Pascal's
-vocabulary and Python's indentation-based block structure. It is designed to be
-easy for AI tools (and humans) to read, write, and verify.
+vocabulary and Python's indentation-based block structure. Its goal is to be easy for AI to
+read and write, and easy for people to read.
 
 - File extension: `.pst`
 - Compiler/toolchain: `pst`
@@ -14,7 +14,7 @@ easy for AI tools (and humans) to read, write, and verify.
 
 ## 1. Design principles
 
-Turbo Pasthon is made for programs that AI models write and people read. So there is one way
+Turbo Pasthon is made for programs that AI reads and writes, and that people read. So there is one way
 to write a thing, everything that matters is in the text, and the compiler finds what it can.
 
 ```pascal
@@ -67,7 +67,11 @@ else
     same form without them. The
     passes may make the compiler, building itself, at most a quarter slower.
 
-**Not a goal:** Pasthon libraries that C programs call.
+**Not a goal:**
+
+- That it is easy for people to write. Types, contracts and names are written out, as that helps
+  whoever reads them.
+- Pasthon libraries that C programs call.
 
 ---
 
