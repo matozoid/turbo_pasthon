@@ -937,8 +937,9 @@ libcurl's names, and `Http` is built on it there. Its docs and the guide point t
 `Http` can do, and to `Curl` only for the rest (FTP and the like).
 
 2026-12-19: the user sees `about` as a workaround for how Pasthon waits. Light tasks, which would
-take the cause away, were looked into (#353) and decided against: they are green threads. So the form
-for several requests at once is still to be decided.
+take the cause away, were looked into (#353) and decided against: they are green threads. Several
+requests at once go by threads that share nothing (#355): a worker fetches and sends on what it made, so
+`Http` only has the part for one request at a time.
 
 ### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
 
@@ -1269,6 +1270,59 @@ A routine whose types have errors should be left out of the choice, or the call 
 (as elsewhere for a type with an error). And `E0040` at a number where a type is expected could say
 that there are no types such as `1..5`.
 
+### #355 Threads that share nothing: the unit `Threads`
+
+language · runtime · high priority · decided with the user, 2026-12-19, from #309 and #353
+
+Pasthon's way to do several things at once: tasks that share nothing and send each other values, as
+SPEC §11.2 plans. Each task is a real thread of the system, on any core. A worker does its whole job and
+just waits where it has to, so it knows all the time what it is for; what it sends is complete:
+
+```pascal
+{ in a worker }
+procedure load(tile: Tile, loaded: Channel[LoadedTile])
+    let answer := fetch(Request(url: tile.url))
+    loaded.send(LoadedTile(tile: tile, image: decode(answer)))
+
+{ the main thread }
+tasks.start(() => load(tile, loaded))
+_ := wait([window.source(), loaded.source()])
+for t in loaded.received() do map.show(t)
+```
+
+(A sketch: the words are still to be decided, and errors are left out.) So `Http` needs neither `about`
+nor a request's number, decoding goes beside the window, and what blocks (a name lookup, a slow file,
+TDLib's `td_receive`) blocks only its own thread.
+
+The form must leave room for many tasks on each real thread later (#354), without a change in programs:
+nothing in it may promise that a task is a thread of the system.
+
+What has to be there: a heap per thread, with counts that stay non-atomic; constants built at first use,
+per thread or before threads start; handing a value over without a copy where nothing else refers to it;
+panics, traces, stack overflow and the leak report with threads; `Signals`, `Processes` and `Sources`
+beside them; Linux and Windows; which C libraries may be used from which thread; checks of `Sendable`
+by the compiler; the random programs and the cases.
+
+To be designed first, and decided by the user one point at a time: how a task is started, and whether it
+always belongs to a group that waits for it; how many workers there are and who says so; how a result
+and an `Err` come back; how a task is told to stop; what a panic in one does to the others; whether a
+channel has a limit; the names. The research is under #353.
+
+### #354 Many tasks on each real thread
+
+runtime · low priority · decided with the user, 2026-12-19, from #353; after #355
+
+As Java's virtual threads (final since Java 21): a few real threads, one per core, and many tasks that take turns
+on them; a task that waits lets another go on. Programs written for #355 don't change. It pays from
+thousands of tasks at once, such as a server with many connections, which no program has yet.
+
+Known from the research of #353: a switch takes 14 to 61 ns, a waiting task at least 4.5 KB, so a
+million takes 4.5 GB or more. Java copies the part of the stack in use to its heap, which needs all
+pointers into it; with C's frames on it ours can't. A task in the middle of a call of C holds on to its
+real thread, as in Java. What tasks share nothing makes simpler: no task sees another's changes while it
+waits, so nothing that the compiler assumes about a routine's boxes changes. If each task stays on
+the thread where it began, the heap can be the thread's.
+
 ## Closed
 
 ### #353 Investigate: light tasks on one thread, for a program that waits on many things
@@ -1360,7 +1414,7 @@ doesn't help where requests follow each other.
 For the user, in this order: tasks at all; stacks or a state machine; `waits` in the signature; a group
 always; a lambda or a `start` block; stopping as an `Err` of each wait; no `var` place behind a `ref` across
 a wait; threads next, for what blocks.
-Decided with the user, 2026-12-19: no. Light tasks on one thread are green threads, and Pasthon doesn't get those. One thread with one `wait` stays (#32), and the threads that share nothing of SPEC §11.2 stay the plan for work that blocks or computes. How `Http` gives back what a request was for is decided in #309.
+Decided with the user, 2026-12-19: no. Light tasks on one thread are green threads, and Pasthon doesn't get those. One thread with one `wait` stays (#32), and the threads that share nothing of SPEC §11.2 stay the plan for work that blocks or computes. Several things at once go by threads that share nothing (#355), with many tasks on each real thread as a later step (#354).
 
 ### #334 After the next release: the compiler's routines without a needless `ref`
 
