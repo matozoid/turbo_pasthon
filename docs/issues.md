@@ -285,12 +285,11 @@ loops. Both need knowledge of the whole routine, which is the kind of pass §1 l
 out; they would need a decision first. Measure with #82's benchmark and the compiler's
 own build time, and keep an improvement only where it is clearly simpler or faster.
 
-2026-12-19, found while designing #183, both apart from it:
-
-- `=` and `<>` on strings call `memcmp` even if the lengths differ. Testing the lengths first took a
-  loop that compares strings from 139 to 46 ms, in code written by hand. It helps both builds.
-- `Resolve.checkCasing` takes 6% of the compiler's build of itself: for each file it goes through the
-  references of all files. A list per file would end that.
+2026-12-19, found while designing #183, apart from it: `Resolve.checkCasing` takes 6% of the
+compiler's build of itself: for each file it goes through the references of all files. A list per
+file would end that. (The other point found there, that `=` on strings called `memcmp` also if the
+lengths differ, is done: 2.7% fewer instructions in that build, and a loop that compares 10,000
+strings with one took 75 ms instead of 120.)
 
 ### #89 Reflection, phase 2: what phase 1 showed the language needs
 

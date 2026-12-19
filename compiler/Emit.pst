@@ -3769,14 +3769,15 @@ procedure caseLabel(this: ref Em, t: Type, slot: Integer, lb: Label, target: Str
                 a.jcc("le", label: target)
             a.label(skip)
         ValueLabel(v):
-            this.labelCompare(t, slot, v.value)
+            this.labelCompare(t, slot, v.value, strings: "rt_str_eq")
             if this.l.bad then return
-            a.jcc("e", label: target)
+            a.jcc(if t = stringT() then "ne" else "e", label: target)
         VariantLabel(v):
             this.l.unsupported(v.span, "this label")
 
-{ Compares the subject in `slot` with the label value `e`, setting the flags. }
-procedure labelCompare(this: ref Em, t: Type, slot: Integer, e: Expr)
+{ Compares the subject in `slot` with the label value `e`, setting the flags: those of what
+  the runtime's `strings` gives compared with 0, for strings. }
+procedure labelCompare(this: ref Em, t: Type, slot: Integer, e: Expr, strings: String := "rt_str_cmp")
     let a := this.a
     this.expr(e)
     if this.l.bad then return
@@ -3784,7 +3785,7 @@ procedure labelCompare(this: ref Em, t: Type, slot: Integer, e: Expr)
         a.push(Rax)
         a.mov(Rsi, Rax)
         a.load(Rdi, Rbp, disp: slot)
-        this.callRuntime("rt_str_cmp")
+        this.callRuntime(strings)
         this.drop(1)
         a.cmpImm(Rax, value: 0)
     else
@@ -5349,6 +5350,12 @@ procedure eBinary(this: ref Em, x: Binary, e: Expr)
         a.push(Rax)
         a.load(Rdi, Rsp, disp: 8)
         a.mov(Rsi, Rax)
+        if op = "=" or op = "<>" then
+            this.callRuntime("rt_str_eq")
+            this.drop(2)
+            if op = "<>" then
+                a.xorImm32(Rax, value: 1)
+            return
         this.callRuntime("rt_str_cmp")
         this.drop(2)
         a.cmpImm(Rax, value: 0)
@@ -8281,6 +8288,7 @@ procedure runtimeRoutine(this: ref Em, name: String)
         "rt_bool_to_str": this.rtBoolToStr()
         "rt_char_to_str": this.rtCharToStr()
         "rt_str_cmp": this.rtStrCmp()
+        "rt_str_eq": this.rtStrEq()
         "rt_starts_with": this.rtStartsWith()
         "rt_slice": this.rtSlice()
         else: pass  { every name is one of the above }
@@ -9207,10 +9215,8 @@ procedure rtEq(this: ref Em)
     a.jcc("ne", label: no)
     a.testR(Rax, Rax)
     a.jcc("ne", label: rec)
-    this.callRuntime("rt_str_cmp")
-    a.testR(Rax, Rax)
-    a.jcc("ne", label: no)
-    a.jmp(yes)
+    this.callRuntime("rt_str_eq")
+    a.jmp(done)
     a.label(rec)
     a.load(Rcx, Rax, disp: DEq)
     a.testR(Rcx, Rcx)
@@ -10992,6 +10998,25 @@ procedure rtStrCmp(this: ref Em)
     a.label(done)
     a.pop(R12)
     a.pop(Rbx)
+    a.ret()
+
+{ rax := whether the strings rdi and rsi have the same bytes, which those of another length
+  don't. }
+procedure rtStrEq(this: ref Em)
+    let a := this.a
+    let no := a.newLabel("eq")
+    a.load(Rdx, Rdi, disp: Len)
+    a.cmpMem(Rdx, Rsi, disp: Len)
+    a.jcc("ne", label: no)
+    a.addImm(Rdi, value: BytesAt)
+    a.addImm(Rsi, value: BytesAt)
+    this.ccall("memcmp")
+    a.test32(Rax, Rax)
+    a.setcc("e", Rax)
+    a.movzx8(Rax, Rax)
+    a.ret()
+    a.label(no)
+    a.xor32(Rax, Rax)
     a.ret()
 
 { rax := whether string rdi starts with string rsi. }
