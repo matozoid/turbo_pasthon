@@ -684,6 +684,12 @@ of v0.15 is asked by itself.
 | 5, C calls, `unsafe`, `defer`, main code | |
 | 6, what only release builds used out of `Emit` | |
 
+2026-12-19, for who builds step 2: the IR has `Copy`, `Drop`, `Unique`, `New`, `CallValue`, `CallC`
+and loads and stores of every width, and its checker follows ownership (tests in `Ir.pst`), but
+`Machine` stops at them, as no routine that `Lower` takes has them yet. `Passes::common` leaves loads
+alone. A `distinct` type of a number, a constant that isn't a literal, and `case` on a number keep a
+routine out of the IR. `PST_IR=show:NAME` says what does.
+
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
