@@ -14,12 +14,10 @@ program Run
   With names, only the cases whose names start with one of them run. With `--update`, the
   transcripts are written to `expected.out` instead.
 
-  The cases run in as many worker processes as there are processors (`$JOBS` to choose):
-  this program again, with `--worker DIR`. Each takes the next case that no other has
-  taken (by making `DIR/claims/NAME`, which only one can) and writes its transcript to
-  `DIR/results`; the first process reports them in order. }
+  Each case is a job, as many at once as there are processors (`$JOBS` to choose). The
+  results are told in the order of the names. }
 
-uses IO, Strings, Paths, Files, Env, Processes
+uses IO, Strings, Paths, Files, Env, Processes, Workers
 
 procedure fatal(message: String)
     writelnError("Run: error: {message}")
@@ -191,60 +189,39 @@ function unitsOf(pst: Path, tmp: Path): Path
     _ := sh("dirname \"$(readlink -f {pst.toString().quote()})\"", dir: None, output: out, errors: path("/dev/null"))
     return path(readText(out).trim()).resolve("units")
 
-{ A worker: runs the cases that it claims first, in a temporary directory of its own
-  (made as the first process's is: a case may show its path, so the length matters),
-  and writes their transcripts to `dir/results`. }
-procedure work(dir: Path, only: List[String], pst: Path)
-    let root := currentDirectory()
+type
+    Outcome = record
+        name: String
+        { What the case did, as `expected.out` has it. }
+        transcript: String
+
+{ Runs the case `name` in a temporary directory of its own. All have names as long as that of
+  another, as a case may show its path. }
+function outcome(name: String, setup: String, units: Path): Outcome
     let tmp := newTempDir()
-    let setup := setupLines(root, pst: pst, tools: dir.resolve("tools"))
-    let units := unitsOf(pst, tmp: tmp)
-    let real := physical(tmp)
-    let names := caseNames(only)
-    for name in names do
-        if makeDirectory(dir.resolve("claims/{name}")) is Err(_) then
-            continue
-        writeText(dir.resolve("results/{name}"), text: runCase(
-            name,
-            tmp: tmp,
-            real: real,
-            setup: setup,
-            units: units,
-        ))
-    _ := sh("rm -rf {tmp.toString().quote()}", dir: None, output: path("/dev/null"), errors: path("/dev/null"))
+    let transcript := runCase(name, tmp: tmp, real: physical(tmp), setup: setup, units: units)
+    _ := tmp.removeTree()
+    return Outcome(name: name, transcript: transcript)
 
 let root := currentDirectory()
 if not path("tests/cases").isDirectory() then
     fatal("no tests/cases here: run from the repository's root")
 var update := false
 var only: List[String] := []
-var workDir: Option[Path] := None
-let given := args()
-var ai := 0
-while ai < given.length() do
-    let a := given[ai]
+for a in args() do
     if a = "--update" then
         update := true
-    else if a = "--worker" and ai + 1 < given.length() then
-        workDir := Some(path(given[ai + 1]))
-        ai := ai + 1
     else
         only.add(a)
-    ai := ai + 1
 let pst := if env("PST") is Some(p) then path(p) else root.resolve("build/pst")
 if not pst.isFile() then
     fatal("no compiler at {pst}: run scripts/bootstrap.sh")
-if workDir is Some(w) then
-    work(w, only: only, pst: pst)
-    halt(0)
 
 let tmp := newTempDir()
 let out := tmp.resolve("stdout")
 let err := tmp.resolve("stderr")
 let tools := tmp.resolve("tools")
 _ := makeDirectory(tools)
-_ := makeDirectory(tmp.resolve("results"))
-_ := makeDirectory(tmp.resolve("claims"))
 for tool in ["ResolveDump", "CheckDump", "AsmDump", "ExplainCheck"] do
     if sh(
         "{pst.toString().quote()} build compiler/{tool}.pst -o {tools.resolve(tool).toString().quote()}",
@@ -253,26 +230,19 @@ for tool in ["ResolveDump", "CheckDump", "AsmDump", "ExplainCheck"] do
         errors: err,
     ) <> 0 then
         fatal("building {tool}:\n{readText(out)}{readText(err)}")
-var jobs := parseInteger(env("JOBS").getOr("")).getOr(0)
-if jobs < 1 then
-    _ := sh("nproc", dir: None, output: out, errors: err)
-    jobs := max(parseInteger(readText(out).trim()).getOr(1), 1)
 let names := caseNames(only)
-let onlyArgs := for o in only do o.quote()
-var starts: List[String] := []
-for k := 1 to jobs do
-    starts.add(
-        "{programPath().toString().quote()} --worker {tmp.toString().quote()} {onlyArgs.join(separator: " ")} &",
-    )
-if sh("{starts.join(separator: "\n")}\nwait", dir: Some(root), output: out, errors: err) <> 0 then
-    fatal(readText(err))
+let setup := setupLines(root, pst: pst, tools: tools)
+let units := unitsOf(pst, tmp: tmp)
+let cases := jobs[Outcome](atOnce: max(parseInteger(env("JOBS").getOr("")).getOr(coreCount()), 1))
+for name in names do
+    cases.add(() => outcome(name, setup: setup, units: units))
+var transcripts: Map[String, String] := [:]
+for o in cases.awaited() do
+    transcripts[o.name] := o.transcript
 var passed := 0
 var failed := 0
 for name in names do
-    let result := tmp.resolve("results/{name}")
-    if not result.isFile() then
-        fatal("no result for {name}:\n{readText(err)}")
-    let actual := readText(result)
+    let actual := transcripts[name]
     let golden := path("tests/cases/{name}/expected.out")
     if update then
         writeText(golden, text: actual)

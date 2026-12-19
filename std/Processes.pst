@@ -62,17 +62,24 @@ unsafe function launch(
     timeout: Integer,
     environment: Map[String, String],
 ): Result[Integer, String]
-    let n := args.length()
-    let argv := cast[Ptr[CString]](malloc(CSize(8 * (n + 2))))
-    deref(argv) := strdup(path.toCString())
-    for i := 0 to n - 1 do
-        deref(argv + (i + 1)) := strdup(args[i].toCString())
-    deref(argv + (n + 1)) := cast[CString](0)
+    { All that the child needs is made before it is there. Of the threads it has only the one that
+      called `fork`, and another may have held the lock of Pasthon's memory just then: a child that
+      asks for some would wait for ever. }
+    var all := [path]
+    all.append(args)
+    let argv := all.cStrings()
+    let paths := files.cStrings()
+    let names := environment.keys().cStrings()
+    let values := environment.values().cStrings()
     let noSignals := calloc(1, CSize(SigSetBytes))  { an empty set is all zeros }
     let pid := fork()
     if pid = 0 then
-        become(argv, files, timeout, environment, noSignals)
-        letGo(argv, n)
+        become(argv, files: paths, timeout: timeout, names: names, values: values, blocked: noSignals)
+        argv.letGo()
+        paths.letGo()
+        names.letGo()
+        values.letGo()
+        free(noSignals)
         cExit(CInt(127))
     var message := ""
     if pid < 0 then
@@ -80,46 +87,53 @@ unsafe function launch(
     var status := CInt(0)
     if pid > 0 and waitpid(pid, addr(var status), options: CInt(0)) < 0 then
         message := lastError()
-    letGo(argv, n)
+    argv.letGo()
+    paths.letGo()
+    names.letGo()
+    values.letGo()
     free(noSignals)
     if message <> "" then return Err("{path}: {message}")
     let s := Integer(status)
     if (s and $7F) = 0 then return Ok((s shr 8) and $FF)
     return Ok(-(s and $7F))
 
-{ The child process becomes the program of `argv`, as `launch` says, with the signals of
-  `blocked` blocked: a program keeps that set when it starts another. Returns only if it
-  can't. }
+{ The child process becomes the program of `argv`, as `launch` says, with the variables `names`
+  set to `values` and the signals of `blocked` blocked: a program keeps that set when it starts
+  another. Returns only if it can't. It takes no memory but for what `setenv` asks of C, whose
+  memory works in a child too. }
 unsafe procedure become(
     argv: Ptr[CString],
-    files: List[String],
+    files: Ptr[CString],
     timeout: Integer,
-    environment: Map[String, String],
+    names: Ptr[CString],
+    values: Ptr[CString],
     blocked: Pointer,
 )
-    let output := files[0]
-    let errors := files[1]
-    let input := files[2]
-    let dir := files[3]
-    if input <> "" then
-        let fd := cOpen(input.toCString(), CInt(0))
+    let output := deref(files)
+    let errors := deref(files + 1)
+    let input := deref(files + 2)
+    let dir := deref(files + 3)
+    if input.isGiven() then
+        let fd := cOpen(input, CInt(0))
         if fd < 0 or dup2(fd, fd2: CInt(0)) < 0 then
             return
-    if output <> "" then
-        let fd := cOpen(output.toCString(), CInt(1 + $40 + $200), CInt($1A4))
+    if output.isGiven() then
+        let fd := cOpen(output, CInt(1 + $40 + $200), CInt($1A4))
         if fd < 0 or dup2(fd, fd2: CInt(1)) < 0 then
             return
-        if errors = "" and dup2(fd, fd2: CInt(2)) < 0 then
+        if not errors.isGiven() and dup2(fd, fd2: CInt(2)) < 0 then
             return
-    if errors <> "" then
-        let fd := cOpen(errors.toCString(), CInt(1 + $40 + $200), CInt($1A4))
+    if errors.isGiven() then
+        let fd := cOpen(errors, CInt(1 + $40 + $200), CInt($1A4))
         if fd < 0 or dup2(fd, fd2: CInt(2)) < 0 then
             return
-    if dir <> "" and chdir(dir.toCString()) <> 0 then
+    if dir.isGiven() and chdir(dir) <> 0 then
         return
-    for k, v in environment do
-        if setenv(k.toCString(), value: v.toCString(), overwrite: 1) <> 0 then
+    var i := 0
+    while not isNull(deref(names + i)) do
+        if setenv(deref(names + i), value: deref(values + i), overwrite: 1) <> 0 then
             return
+        i := i + 1
     if timeout > 0 then
         var timer := ITimerVal(
             intervalSeconds: 0,
@@ -132,11 +146,26 @@ unsafe procedure become(
         _ := sigprocmask(CInt(SigSetMask), blocked, old: cast[Pointer](0))
     _ := execv(deref(argv), argv)
 
-{ Frees the program's path and its `n` arguments in `argv`, and `argv` itself. }
-unsafe procedure letGo(argv: Ptr[CString], n: Integer)
-    for i := 0 to n do
-        free(cast[Pointer](deref(argv + i)))
-    free(cast[Pointer](argv))
+{ Whether `this` isn't empty. }
+unsafe function isGiven(this: CString): Boolean
+    return deref(cast[Ptr[Byte]](this)) <> 0
+
+{ `this` as C strings in C's memory, and a null pointer after the last one. }
+unsafe function cStrings(this: List[String]): Ptr[CString]
+    let n := this.length()
+    let out := cast[Ptr[CString]](malloc(CSize(8 * (n + 1))))
+    for i := 0 to n - 1 do
+        deref(out + i) := strdup(this[i].toCString())
+    deref(out + n) := cast[CString](0)
+    return out
+
+{ Frees what `cStrings` made. }
+unsafe procedure letGo(this: Ptr[CString])
+    var i := 0
+    while not isNull(deref(this + i)) do
+        free(cast[Pointer](deref(this + i)))
+        i := i + 1
+    free(cast[Pointer](this))
 
 { Opens `url` in the desktop's web browser (on Linux with `xdg-open`, which is left to run
   in the background), without waiting for it. An error only if that couldn't be started. }

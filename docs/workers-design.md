@@ -317,7 +317,7 @@ our bindings and that test are all there is. Not tried: libsecret and GeoClue, w
 | unit | with threads |
 |---|---|
 | `Signals` | New threads start with all signals blocked but those of faults, so a signal goes to the main thread. `interceptSignals` in a worker is an `assert` that fails: it would miss them. |
-| `Processes` | `fork` copies only the thread that calls it, and another may hold C's lock on memory. So the child may only call what is safe after it: make the lists of arguments and variables before `fork`. It ends with `_exit` already, and sets the signals free since #370. A stop ends the wait for the child, and the child. |
+| `Processes` | `fork` copies only the thread that calls it, and another may hold the lock on Pasthon's or C's memory. So all that the child needs is made before `fork` (done, with step 12), but for `setenv`, whose memory glibc keeps usable in a child. It ends with `_exit`, and sets the signals free since #370. A stop ends the wait for the child, and the child. |
 | `Sources` | `wait` also watches the stop of its worker. Windows can wait for 64 things, so it keeps one for that. |
 | `Net`, `Terminal` | Their own `poll` also watches the stop. `lookup` can't be broken off. |
 | `Env` | `getpwuid` gives memory that all threads share: `getpwuid_r`. `setenv` isn't safe beside threads; std only calls it in a child. |
