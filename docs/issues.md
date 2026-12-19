@@ -562,7 +562,7 @@ today, and shouldn't be).
 
 ### #183 The compiler's architecture for optimizations
 
-code generator · design · reported 2026-12-15, from the user
+code generator · high priority · reported 2026-12-15, from the user
 
 Collects the open speed issues and is where the architecture for them, and for the ones
 after them, is decided. Today (SPEC §1, §15) the compiler has no IR and no optimization
@@ -649,8 +649,9 @@ Release builds, best of three, against C at `gcc -O1` (i5-6500), seconds:
 
 As decided before: release builds only; the bootstrap at most 25% slower; debug builds emit as
 now. It goes in bit by bit: first routines with only numbers, while the emitter goes on
-writing every other routine, until the IR covers it. Every case runs in both builds. It
-starts after v0.15. The design of the IR goes to the user before it is built.
+writing every other routine, until the IR covers it. Every case runs in both builds. The
+design of the IR goes to the user before it is built. High priority, by the user, the same day:
+the design starts at once, and building it goes before other work, v0.15 included.
 
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
