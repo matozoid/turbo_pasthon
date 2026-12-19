@@ -1200,6 +1200,22 @@ without its passes, and with their checks.
 
 Proposal: leave it, until the double work has shown to be a burden.
 
+### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
+
+language · question for the user · filed 2026-12-19, from batchpad
+
+A pattern names a variant and gives a name to what it holds. A variant inside another can't be
+asked for in one: `x is Some(JsonArray(_))` is `E0040`. Batchpad's move to v0.15 met it 8 times,
+on the `Option[Json]` that Json's readers give, and wrote `x.getOr(JsonNull) is JsonArray(_)`.
+That needs a default that is surely another variant, and gives no name to the list where one is
+wanted: that takes a second `is`, `if x is Some(v) and v is JsonArray(items) then`.
+
+To decide: whether patterns nest, in `is` and in the labels of `case`; whether the fields of a
+record can be in one; and what the check that a `case` covers everything (and the warning for a
+label that can't be reached) then says of `Some(JsonArray(_))` beside `Some(_)` and `None`. To
+look at first: how often std, lib, the compiler and the ports have two tests where one nested
+pattern would do.
+
 ## Closed
 
 ### #183 The compiler's architecture for optimizations
