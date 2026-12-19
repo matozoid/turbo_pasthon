@@ -1,6 +1,6 @@
 # The IR for release builds (#183): design
 
-2026-12-19. For the user to decide; nothing is built. "Measured" means on this machine (i5-6500,
+2026-12-19. To be built as designed here; #183 in docs/issues.md says how far it is. "Measured" means on this machine (i5-6500,
 other work running, so about 5% noise). The rest is estimate or plan.
 
 ## What the measurements say

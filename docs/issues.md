@@ -667,6 +667,23 @@ code written by hand as the design would give it, against now and C at `-O1`, ms
 what debug builds do in the end; after which step v0.15 goes out; how the 25% is counted; a
 limit on the size of executables; conditional moves for short branches.
 
+2026-12-19, the user: "finish #183", given as the goal after the design was explained. So the
+design of docs/ir-design.md is built, steps 0 to 6. For what the user didn't speak about, the
+proposals of the design hold until they say otherwise: the 25% is counted net on the bootstrap,
+with the cost of the passes reported beside it; executables at most 10% larger; conditional moves
+for short branches. Whether debug builds go through the IR too is asked after step 6. The release
+of v0.15 is asked by itself.
+
+| step | state |
+|---|---|
+| 0, `Layout` out of `Emit` | being built |
+| 1, numbers, calls, loops | being built |
+| 2, strings, lists, records, `ref`, `var` | |
+| 3, unions, `case`, `try`, `for`, interpolation | |
+| 4, maps, iterators, lambdas | |
+| 5, C calls, `unsafe`, `defer`, main code | |
+| 6, what only release builds used out of `Emit` | |
+
 ### #195 `linkStatic` can't link a C++ library, so a program can't carry TDLib
 
 tooling · request · reported 2026-12-16, from the Beeldvangst port
