@@ -1,10 +1,10 @@
-# Changing the language: so that an AI finds it
+# Changing the language: so that an AI finds it, and it works in every mix
 
 Pasthon is made for programs that AI models write (SPEC §1). An AI writes what it knows from
 other languages, what it reads in `writing-pasthon.md` and what it sees in the code around it.
 So something new that nobody points to isn't used, or is used where it doesn't fit. These
 rules go for each change of the language, and for each new routine or type of std that is
-meant to replace a way of writing. The change isn't done before all four are.
+meant to replace a way of writing. The change isn't done before all five are.
 
 1. **The guide says when, not only how.** `writing-pasthon.md` gets a rule as a question that
    can be answered while writing, with both outcomes, and an example of each:
@@ -28,3 +28,15 @@ meant to replace a way of writing. The change isn't done before all four are.
    one where it looks right and isn't. If it chooses wrongly, the guide or the message is
    wrong, not the AI: repair that, and try again with another new session. The issue tells
    what was tried and how it went.
+
+5. **The random programs write it.** `tests/RandomPrograms.pst` learns each new form that the
+   compiler makes code for, beside the cases with a known answer: cases try what their writer
+   thinks of, and a fault is often in a mix of things that each work alone. The new form gets its
+   odd values too, and stands in the places where others of its kind can (an argument, a loop,
+   behind `try`, in a lambda). Then a few thousand programs are run by hand. What changes only
+   what is accepted, a message or a warning, and a routine of std written in plain Pasthon,
+   don't need it.
+
+   v0.14 shows why: in a release build a constant beyond 32 bits, as the argument of a routine
+   compiled in place, gave wrong numbers. All three had cases, but none had them together. The
+   first random programs found it.
