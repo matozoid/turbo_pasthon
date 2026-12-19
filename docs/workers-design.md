@@ -746,14 +746,9 @@ limit on the answers of jobs that wait to be read: the owner added each job, so 
 window reads slowly, answers such as pictures pile up. *Advice: both, and the guide says to add jobs with large
 answers a few at a time.* Without them such a program has to use `wait` with two sources.
 
-**5. May a worker look at its own messages without waiting?** `commands.ready()` and `commands.source()`, for one that also
-watches a connection. *Advice: yes, as it is the same as for the owner.*
+**5 to 8.** *Decided, 2026-12-19: yes to all four.*
 
-**6. Is `sendable` the right name for the directive?** It stands in a declaration: `sendable job: function(): T`. Programs
-need it only if they wrap `jobs` or `worker`. *Advice: yes, as the trait is `Sendable`.*
-
-**7. May the program panic when all its threads wait for each other?** Point 9 decides it for an owner and its worker. This is
-the same for any circle of workers, if nothing else can wake one. *Advice: yes: it would hang for ever.*
-
-**8. Does a stop end a child program?** A job in `run("ffmpeg ...")` that is asked to stop: the child gets `SIGTERM`, and `run`
-gives an `Err`. Else the group waits until the child is done. *Advice: yes, as nothing lives on.*
+- A worker can look at its own messages without waiting: `commands.ready()` and `commands.source()`.
+- The directive is called `sendable`: `sendable job: function(): T`.
+- The program panics when all its threads wait for each other, also in a circle of workers.
+- A stop ends a child program that a job runs: it gets `SIGTERM`, and `run` gives an `Err`.

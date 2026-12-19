@@ -1310,6 +1310,9 @@ The plan is docs/workers-design.md, with its questions. Decided since, 2026-12-1
 are written, `worker[Photo](out => scan(directory, out))`; a routine with a name tells them itself.
 One name `worker` for those that can fail and those that can't, by a new rule for overloads (SPEC §6.7): of two that
 fit, the one goes first whose calls the other would all take too.
+A `Receiver` has `ready()` and `source()` too; the directive for a lambda that goes to another thread is `sendable`; a
+program panics when all its threads wait for each other; a stop ends the child program of a job. Left to decide:
+connections, data that never changes (both below), and question 4 of the plan, feeding a worker with jobs.
 
 Open, 2026-12-19, from widgetlink (`~/dev/widgetlink-pasthon`), found by reading, not by trying: **a connection
 that is used both ways at once**. Its display server reads commands from a `Connection` and writes events to the
@@ -1343,6 +1346,10 @@ names in jobs; all freeze its window today:
 - `files.source()` beside `ui.source()` and Curl's in one `wait`: works in the plan, and was tried with GTK.
 - **Which C libraries from which thread**: the list in the plan lacks cairo, gdk-pixbuf (decoding a picture in a job)
   and ICU; libcurl is in it.
+
+Proposed to the user for connections, 2026-12-19, not decided: what goes over is a second hold on the same
+connection (`dup`, `WSADuplicateSocket`), with a record of its own in each thread; it closes when the last hold
+goes. Only for a resource record whose unit says how. Not tried yet, on Windows either.
 
 ### #354 Many tasks on each real thread
 
