@@ -1400,10 +1400,17 @@ procedure feed(file: Path, commands: Outbox[Command])
 A debug build warns when a line that an owner fills gets very long (some 10,000). What is left as a
 risk: an owner that makes messages without end, and two workers that feed each other.
 
-Still to be decided by the user, one point at a time: how a worker is told to stop, and what its waits give then;
-where the error of a worker goes; what a panic in one does to the others; how several workers share
-one line of messages, which `tasks` needs (for every program, or only inside); a worker that takes no
-messages; how a line ends; the names.
+Decided with the user, 2026-12-19: a worker or a task is asked to stop, never killed, so that `defer` and
+`destroy` run as always. It is asked when the worker or its group goes, or by `w.stop()` (a Cancel button);
+who lets it go waits until it has ended. From then on each wait in it ends at once: `send` gives an `Err`
+that `try` passes on (`try out.send(photo)`), a loop over the messages ends, and the waits of std and lib
+(`wait`, `Http`'s `fetch`) give their `Err`. A task still in line never starts. What only computes asks for
+it now and then (`if stopping() then return`). A call of C that is slow, or a file on a dead network disk,
+can't be broken off; SPEC has to say so.
+
+Still to be decided by the user, one point at a time: where the error of a worker goes; what a panic in one
+does to the others; how several workers share one line of messages, which `tasks` needs (for every program,
+or only inside); a worker that takes no messages; how a line ends; the names.
 The research is under #353.
 
 ### #354 Many tasks on each real thread
