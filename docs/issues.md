@@ -1011,6 +1011,10 @@ To decide by the user: the design; std or lib; what becomes of `Curl`; `about` o
 whether agent and time limit are required; a `Failure` with a kind or a text; leaving serving to
 #56 and `Tls` to #48. Not settled: WinHTTP under wine, and its HTTP/3.
 
+Decided with the user, 2026-12-19: design A, a unit `Http` for clients on what the system has,
+WinHTTP on Windows and libcurl on Linux, with an interface that names neither. The other
+points are still to be decided.
+
 ### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
 
 language · filed 2026-12-18, from #306 and #305
