@@ -936,6 +936,9 @@ Decided with the user, 2026-12-19: `Curl` stays, as the thin wrapper of libcurl,
 libcurl's names, and `Http` is built on it there. Its docs and the guide point to `Http` for what
 `Http` can do, and to `Curl` only for the rest (FTP and the like).
 
+2026-12-19: whether a request carries `about` or a number waits for #353, as the user sees it as a
+workaround for what the language lacks. The part for one request at a time doesn't need it.
+
 ### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
 
 language · filed 2026-12-18, from #306 and #305
@@ -1264,6 +1267,42 @@ a right `Color.read("a")` beside it is `E0510`, "ambiguous", which makes a newco
 A routine whose types have errors should be left out of the choice, or the call say nothing
 (as elsewhere for a type with an error). And `E0040` at a number where a type is expected could say
 that there are no types such as `1..5`.
+
+### #353 Investigate: light tasks on one thread, for a program that waits on many things
+
+language · design · requested 2026-12-19, by the user, from #309
+
+A program has one thread and one `wait` (#32). What it starts gives its answer later and on its own,
+so the program has to find out again what the answer was for: did keeps some 14 maps from a request's number
+to that, and the sketch of `Http` (#309) had each request carry a value `about` for it. The user:
+"this seems a workaround for our funny concurrency system". In a language where code can wait while other
+code runs, the code itself remembers. The idea, not its syntax:
+
+```pascal
+for tile in missing do
+    start
+        let image := try http.fetch(Request(url: tile.url))
+        map.show(tile, image)
+```
+
+To find out, before anything is built:
+
+- **Light tasks on one thread**: one runs until it has to wait, then another goes on. Two never run at
+  once, so the counts stay non-atomic and tasks share data. Whether each has a stack of its own, or the
+  compiler turns a routine that waits into a state (with or without marking it, as `async` does). Cost per
+  task in memory and time, on Linux and Windows, in debug and release builds.
+- **What others do, and what they learnt**: Go, Java's virtual threads, Kotlin's and Lua's coroutines, Zig,
+  C# and JavaScript (`async`), Erlang, Free Pascal and Delphi; structured concurrency (Trio, Java, Swift).
+- **Meeting what Pasthon has**: `wait`, `Sources`, Gtk's main loop and callbacks from C (a task can't be
+  left in the middle of one), `try`, panics, `defer`, `destroy`, `ref` and `var` across a wait, the leak
+  report, stack overflow, traces, and the threads that share nothing of SPEC §11.2.
+- **Safety**: what another task may change while one waits; how a reader sees that a call can wait;
+  how a task ends early (cancel, the window closes), and who waits for it; where its `Err` goes.
+- **What it makes of real programs**: did's loading of tiles and the maps of `UiInit`, beeldvangst's
+  TDLib, widgetlink's server, each with and without it.
+
+The findings and a proposal go to the user, one question at a time. Until then `Http` is built
+without its part for several requests at once.
 
 ## Closed
 
