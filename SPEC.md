@@ -62,10 +62,10 @@ else
 11. **Platforms.** Linux on x86-64 comes first, and other modern systems after it. Relying
     on libc is fine.
 12. **Fast programs.** The speed of a release build is measured against the same program in
-    C, compiled with `gcc -O1`. Release builds are to get optimization passes, on a lowered
-    form of the program between checking and writing machine code; they have none yet
-    (§15.2), and debug builds won't. The passes may make the compiler, building itself, at
-    most a quarter slower.
+    C, compiled with `gcc -O1`. Release builds have optimization passes, on a lowered form of
+    the program between checking and writing machine code, so far for routines with only
+    numbers (§15.2); debug builds have none. The passes may make the compiler, building
+    itself, at most a quarter slower.
 
 **Not a goal:** Pasthon libraries that C programs call.
 
@@ -5887,11 +5887,19 @@ What the compiler does, in order:
 3. It checks each routine, and makes the instances of generics that are needed. That gives the
    tree its types, and the symbol index (§15.6). `pst check`, `pst lsp`, `pst query` and
    `pst index` stop here.
-4. It writes x86-64 machine code straight from the tree, with a simple scheme based on the
-   stack and small local improvements. In a release build, a loop over an iterator (§4.14)
-   takes each item straight from `next`, without an `Option` and, if it uses only the fields
-   of the item, without a record in memory. Neither build has optimization passes; release
-   builds are to get them, on a lowered form of the program before this step (§1, item 12).
+4. It writes x86-64 machine code. For a debug build it does that straight from the tree, with
+   a simple scheme based on the stack and small local improvements. In a release build, a
+   routine first gets a lowered form if it has only variables, calls, `if`, `assert`, `while`,
+   `repeat` and loops over a range, and all its values, with the arguments and results of its
+   calls, are integers, reals, `Char`s, `Boolean`s and members of enums. That form is simple
+   instructions in blocks, whose values have no place yet. Passes improve it: what is
+   computed twice is computed once, short branches become conditional moves, and what nothing
+   uses goes. Then each value gets a register, or a word of the frame if there are more than
+   registers. The passes change nothing of what a program computes and prints, or of its
+   panics: reals are computed as they are written. Other routines are still written from the
+   tree (§1, item 12); there a loop over an iterator (§4.14) takes each item straight from
+   `next`, without an `Option` and, if it uses only the fields of the item, without a record
+   in memory.
 5. It writes the ELF file itself: `/lib64/ld-linux-x86-64.so.2` as `PT_INTERP`, the dynamic
    section, a GOT for the symbols of C, and after it the words that the runtime writes. The
    runtime is written along with the program.

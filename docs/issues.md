@@ -676,8 +676,8 @@ of v0.15 is asked by itself.
 
 | step | state |
 |---|---|
-| 0, `Layout` out of `Emit` | being built |
-| 1, numbers, calls, loops | being built |
+| 0, `Layout` out of `Emit` | built 2026-12-19: every program is the same, byte for byte |
+| 1, numbers, calls, loops | built 2026-12-19: Collatz 480 ms (1320 before, C 557), Mandelbrot 129 (354, 119), `fib(38)` 269 (407, 243); more in docs/compiler-notes.md |
 | 2, strings, lists, records, `ref`, `var` | |
 | 3, unions, `case`, `try`, `for`, interpolation | |
 | 4, maps, iterators, lambdas | |

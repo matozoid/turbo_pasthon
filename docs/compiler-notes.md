@@ -191,6 +191,49 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   `wholeInPlace` and in `variantJump`), and run the cases with that as `PST`, and the
   compiler itself built with it.
 
+## The IR of release builds
+
+What it is and why is in [ir-design.md](ir-design.md) (#183). A routine goes from its tree through
+`Lower`, `Passes`, `Registers` and `Machine`, led by `Backend`, if `Lower::uncovered` finds nothing
+in it that they don't know; `Emit` writes all others.
+
+- **Finding a fault**: the environment variable `PST_IR` has switches for who works on the
+  compiler, with commas between. They are no feature of `pst` and may change at any time.
+
+  | switch | a release build |
+  |---|---|
+  | `off` | writes every routine from the tree |
+  | `first:N` | sends only the first N routines through the IR; halving N finds the one that is wrong |
+  | `no:PASS` | leaves out a pass: `params`, `common`, `selects` or `dead` |
+  | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. The cases run with this |
+  | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error, or the part of it that keeps it out of the IR |
+
+- **Programs made at random**: `tests/RandomPrograms.pst` writes programs with numbers, builds each
+  with the IR and without it, and compares their output, panics and exit status. The case
+  `build.random` does 12. After a change, do a few thousand by hand, with some passes left out too:
+  `build/pst release tests/RandomPrograms.pst -o random`, then `mkdir r; ./random build/pst 1 3000 r`,
+  and with `--windows` for Wine. The compiler must also write the same bytes as one that
+  `PST_IR=off` built.
+- **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
+  the IR, and C at `gcc -O1`:
+
+  | program | before | IR | C |
+  |---|---|---|---|
+  | Collatz to 2 million | 1320 | 480 | 557 |
+  | Mandelbrot of 600 by 600 | 354 | 129 | 119 |
+  | `fib(38)` | 407 | 269 | 243 |
+  | sieve to 20 million (a list, so not yet) | 440 | 435 | 261 |
+
+  The compiler has 50 such routines of some 2,800. With them through the IR it builds itself in
+  9158 million instructions instead of 9260 (1.1% fewer, 2.29 s both). In that build, all of the
+  new code takes 0.3%, most of it finding out that a routine isn't covered. The new units make
+  the compiler 10% larger (2.78 to 3.07 MB).
+- **Very large routines** take no more than from the tree: one of 19,000 lines, 73,000 instructions in
+  the IR, takes 0.64 s against 0.61 s, 75,000 lines 3.05 against 2.94, and the code is 32%
+  smaller. So there is no limit above which values go to the frame, as the design had:
+  `Registers` needs no sets of live values, because the blocks of a loop stand together and a
+  value from outside that is used in it is needed until its end.
+
 ## Tooling
 
 - **Unchecked binaries have no symbols** unless built with `--profile` (SPEC §15); checked

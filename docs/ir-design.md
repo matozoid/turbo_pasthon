@@ -312,8 +312,8 @@ known. Until then the IR only needs room for a checked `add`.
   also write its code against the debug runtime, with its counts, leak report and `P0014`, for tests
   only. It replaces the hand-made compilers of #283 and #156.
 - **Finding the fault.** Switches in an environment variable, for developing only: no IR, no pass X,
-  and only the first N routines. Halving N finds the routine, then the pass. `IrDump`,
-  beside `AsmDump`, prints the IR after each pass, for cases.
+  and only the first N routines. Halving N finds the routine, then the pass. Another prints the
+  IR after each pass, for cases (docs/compiler-notes.md).
 
 ## 7. Cost
 
@@ -325,8 +325,11 @@ replaces what `Emit` does now (about 9% of the build with `X86`, without the run
 passes. So the budget looks enough.
 
 Liveness is the part that can run away: six routines of 8,000 values took 0.3 to 1.4 s, depending on
-the method and how wild the jumps were. So it looks only at values that live in more than one block,
-and a routine above a limit (to be measured, about 5,000 values) keeps those in the frame.
+the method and how wild the jumps were. So no sets of live values are made. The blocks of a loop
+stand together in the code, so a value is needed from its definition to its last use or, if it comes
+from outside a loop in which it is used, to the end of that loop. Lowering and the passes must
+keep the blocks of a loop together; the checker of the allocation, which does follow the paths, finds
+it if they don't. A routine of 19,000 lines takes no longer than without the IR.
 
 **Code to write**, in lines, by comparison with what is there:
 
