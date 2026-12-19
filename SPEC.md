@@ -5950,8 +5950,10 @@ What the compiler does, in order:
 
    A construct that the compiler can't write code for yet is `E0990`, in both builds.
 5. It writes the ELF file itself: `/lib64/ld-linux-x86-64.so.2` as `PT_INTERP`, the dynamic
-   section, a GOT for the symbols of C, and after it the words that the runtime writes. The
-   runtime is written along with the program.
+   section, a GOT for the symbols of C, and after it the words that the runtime writes. Most of
+   those, such as the free lists (§11), each thread has for itself: they are thread-local data, a
+   `PT_TLS` segment reached through `fs`, and in a program for Windows the block of the TLS
+   directory, reached through `gs`. The runtime is written along with the program.
 
 ### 15.3 Formatter rules
 

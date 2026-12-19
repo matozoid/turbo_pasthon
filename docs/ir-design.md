@@ -79,7 +79,7 @@ routine, a function value, the runtime or C.
 | integers | release builds wrap (SPEC §15.2), so `add` and `narrow`; no `P0002`, no `P0003` of `inc`, no `P0010`, no `P0014` |
 | panics that stay | `P0001`, `P0003` of `Color(i)`, `P0004` to `P0009`, `P0012`, `P0020`: a `check`. `P0013` is the guard page |
 | the place of a panic | part of the `check`, as text in data. A panic releases nothing, so there is no unwinding |
-| "called from" for std | the global `caller`, set and put back around the call, as `enterStd` does |
+| "called from" for std | the word `caller` of the thread, set and put back around the call, as `enterStd` does |
 | records, unions | blocks, laid out as `Layout` says. Testing a variant is a load and a compare; making one is `new` and stores |
 | a change of a value | `unique`, which consumes the owned block and gives one that isn't shared, then `store` |
 | strings, lists, maps | a counted pointer. Lengths, elements and the fast path of `add` are loads and stores; the rest is calls |

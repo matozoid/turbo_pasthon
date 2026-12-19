@@ -18,7 +18,9 @@ unit Elf
   Imported functions are called through the GOT: `call [rip + slot]`. Each slot has an
   `R_X86_64_GLOB_DAT` relocation, which the dynamic loader fills in at startup, so there is
   no PLT and no lazy binding. The globals are zeroed words the runtime writes (the address
-  of the command line arguments). The data is writable because the blocks in it, string
+  of the command line arguments). The words that each thread has of its own, such as its free
+  memory, take no place in the file: `PT_TLS` only says how many zeros libc puts right below the
+  address in `fs` of each thread. The data is writable because the blocks in it, string
   literals and the like, have refcounts that retain and release change (they start so
   high that they never reach 0). }
 
@@ -29,16 +31,17 @@ const
     Page = $1000
     Ehdr = 64
     Phdr = 56
-    { PT_PHDR, PT_INTERP, PT_LOAD (rx), PT_LOAD (rw), PT_DYNAMIC, PT_GNU_STACK }
-    Segments = 6
-    { The file offset (and offset from `Base`) of the code. }
-    export CodeOffset = 64 + 56 * 6
+    { PT_PHDR, PT_INTERP, PT_LOAD (rx), PT_LOAD (rw), PT_DYNAMIC, PT_GNU_STACK, PT_TLS }
+    Segments = 7
+    { The file offset (and offset from `Base`) of the code: after the headers, on a multiple of 16. }
+    export CodeOffset = 64 + 56 * 7 + 8
     Interp = "/lib64/ld-linux-x86-64.so.2"
     export Libc = "libc.so.6"
     PtLoad = 1
     PtDynamic = 2
     PtInterp = 3
     PtPhdr = 6
+    PtTls = 7
     PtGnuStack = $6474E551
     PfX = 1
     PfW = 2
@@ -64,6 +67,7 @@ const
     ShRela = 4
     ShHash = 5
     ShDynamic = 6
+    ShNobits = 8
     ShDynsym = 11
 
 type
@@ -186,8 +190,9 @@ procedure put(var this: List[Byte], offset: Integer, data: List[Byte])
 procedure putInt(var this: List[Byte], offset, v, n: Integer)
     this.setLE(offset, v, n: n)
 
-{ Program header `i`; `h` is its type, flags, offset, address, size and alignment. }
-procedure programHeader(var this: List[Byte], i: Integer, h: List[Integer])
+{ Program header `i`; `h` is its type, flags, offset, address, size and alignment. The size in
+  memory is `room` if that is more. }
+procedure programHeader(var this: List[Byte], i: Integer, h: List[Integer], room: Integer := 0)
     let at := Ehdr + i * Phdr
     this.putInt(at, h[0], n: 4)
     this.putInt(at + 4, h[1], n: 4)
@@ -195,13 +200,14 @@ procedure programHeader(var this: List[Byte], i: Integer, h: List[Integer])
     this.putInt(at + 16, h[3], n: 8)  { virtual and physical address }
     this.putInt(at + 24, h[3], n: 8)
     this.putInt(at + 32, h[4], n: 8)  { size in the file and in memory }
-    this.putInt(at + 40, h[4], n: 8)
+    this.putInt(at + 40, max(h[4], room), n: 8)
     this.putInt(at + 48, h[5], n: 8)
 
 { An executable whose code starts at `CodeOffset`; `entry` is an offset into `code`.
   `imports` are the C functions the code calls through the GOT, found in the `needed`
   libraries, but for those `resolved` gives the address of: linked statically, their
-  slot holds that address from the start. `globals` zeroed words follow the GOT.
+  slot holds that address from the start. `globals` zeroed words follow the GOT, and each
+  thread has `words` of its own.
   `symbols` are names for places in the code, by offset (see `symbolTable`). `runPath`,
   directories joined by `:`, is where the dynamic loader looks for the libraries
   first (`DT_RUNPATH`; `$ORIGIN` is the executable's directory). }
@@ -212,6 +218,7 @@ export function executable(
     imports,
     needed: List[String],
     globals: Integer,
+    words: Integer := 0,
     symbols: Map[String, Integer] := [:],
     resolved: Map[String, Integer] := [:],
     runPath: String := "",
@@ -262,6 +269,7 @@ export function executable(
         8,
     ])
     out.programHeader(5, h: [PtGnuStack, PfR + PfW, 0, 0, 0, 16])
+    out.programHeader(6, h: [PtTls, PfR, lay.rodata, lay.addr(lay.rodata), 0, 16], room: wordBytes(words))
 
     out.put(CodeOffset, data: code)
     for i := CodeOffset + code.length() to lay.interp - 1 do  { int3 padding }
@@ -310,7 +318,7 @@ export function executable(
         out.putInt(lay.dynamic + 16 * i, dyn[i].first, n: 8)
         out.putInt(lay.dynamic + 16 * i + 8, dyn[i].second, n: 8)
     if symbols.length() > 0 then
-        out.symbolTable(lay, symbols: symbols)
+        out.symbolTable(lay, words, symbols: symbols)
     return out
 
 { Section headers after the end of the file, outside every segment, so nothing loads
@@ -318,7 +326,7 @@ export function executable(
   disassemblers. A symbol's size is 0; tools end it at the next one. Every loaded part is
   a section too, so tools that rebuild a file from its sections, like `strip`, keep it
   whole: the interpreter path and dynamic section exactly, as their segments need. }
-procedure symbolTable(var this: List[Byte], lay: Layout, symbols: Map[String, Integer])
+procedure symbolTable(var this: List[Byte], lay: Layout, words: Integer, symbols: Map[String, Integer])
     var names: List[Byte] := [Byte(0)]
     var syms: List[Byte] := []
     for i := 1 to 24 do  { symbol 0 is the null symbol }
@@ -338,21 +346,22 @@ procedure symbolTable(var this: List[Byte], lay: Layout, symbols: Map[String, In
     var shnames: List[Byte] := [Byte(0)]
     var nameAt: List[Integer] := []
     for name in [
-        ".text", ".interp", ".dynstr", ".dynsym", ".hash", ".rela.dyn", ".dynamic", ".data", ".symtab", ".strtab",
-        ".shstrtab",
+        ".text", ".interp", ".dynstr", ".dynsym", ".hash", ".rela.dyn", ".dynamic", ".data", ".tbss", ".symtab",
+        ".strtab", ".shstrtab",
     ] do
         nameAt.add(shnames.length())
         shnames.putString(name)
-    { Sections 1 to 11 (section 0 stays zero): type, flags (2 loaded, 1 writable, 4
-      executable), offset, size, link, alignment, entry size. }
+    { Sections 1 to 12 (section 0 stays zero): type, flags (2 loaded, 1 writable, 4
+      executable, $400 of each thread), offset, size, link, alignment, entry size. }
     let dyn := lay.dynamic
     let rows := [
         [ShProgbits, 6, CodeOffset, lay.interp - CodeOffset, 0, 16, 0],
         [ShProgbits, 2, lay.interp, interpLen(), 0, 1, 0], [ShStrtab, 2, lay.dynstr, lay.dynsym - lay.dynstr, 0, 1, 0],
         [ShDynsym, 2, lay.dynsym, lay.hash - lay.dynsym, 3, 8, 24], [ShHash, 2, lay.hash, lay.rela - lay.hash, 4, 4, 4],
         [ShRela, 2, lay.rela, lay.roEnd - lay.rela, 4, 8, 24], [ShDynamic, 3, dyn, lay.got - dyn, 3, 8, 16],
-        [ShProgbits, 3, lay.got, lay.end - lay.got, 0, 8, 0], [ShSymtab, 0, symtab, syms.length(), 10, 8, 24],
-        [ShStrtab, 0, strtab, names.length(), 0, 1, 0], [ShStrtab, 0, shstrtab, shnames.length(), 0, 1, 0],
+        [ShProgbits, 3, lay.got, lay.end - lay.got, 0, 8, 0], [ShNobits, $403, lay.rodata, wordBytes(words), 0, 16, 0],
+        [ShSymtab, 0, symtab, syms.length(), 11, 8, 24], [ShStrtab, 0, strtab, names.length(), 0, 1, 0],
+        [ShStrtab, 0, shstrtab, shnames.length(), 0, 1, 0],
     ]
     let headers := align(shstrtab + shnames.length(), 8)
     let count := rows.length() + 1

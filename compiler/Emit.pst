@@ -224,8 +224,8 @@ export function build(
                             if lib = "" then
                                 named["{u.path}:{xd.id}"] := b.librariesNamed(own: own)
                                 blockOf["{u.path}:{xd.id}"] := "{u.path}:{b.span.start}"
-    let a := newAssembler()
     let windows := r.checker.target = "windows"
+    let a := newAssembler(windows: windows)
     let ir := switches()
     let l := new(Lay(
         env: env,
@@ -328,7 +328,7 @@ function run(var this: Em): Built
     a.label(exit)
     this.callRuntime("rt_consts")
     if this.l.checked then
-        a.loadGlobal(Rcx, name: "blocks")
+        a.loadWord(Rcx, name: "blocks")
         a.testR(Rcx, Rcx)
         a.jcc("ne", label: this.l.runtime("rt_leak"))
     a.xor32(Rdi, Rdi)
@@ -434,6 +434,7 @@ function run(var this: Em): Built
         a.imports,
         needed: this.l.needed,
         globals: a.globals.length(),
+        words: a.words.length(),
         symbols: a.symbols(),
         resolved: resolved,
         runPath: runPath,
@@ -472,7 +473,7 @@ function winLink(this: Em): Built
     a.imports := imports
     let codeLen := a.code.length()
     let got := Pe::gotOffset(codeLen, imports, dlls: dlls)
-    let ro := Pe::rodataOffset(codeLen, imports, dlls: dlls, globals: a.globals.length())
+    let ro := Pe::rodataOffset(codeLen, imports, dlls: dlls, globals: a.globals.length(), words: a.words.length())
     a.finish(ro, gotOffset: got, codeAddr: ImageBase + CodeRva)
     let exe := Pe::executable(
         a.code,
@@ -481,6 +482,7 @@ function winLink(this: Em): Built
         imports,
         dlls: dlls,
         globals: a.globals.length(),
+        words: a.words.length(),
     )
     return Built(executable: Some(exe), diagnostics: [])
 
@@ -924,8 +926,10 @@ procedure emitRuntime(var this: Em)
                 if this.l.checked then  { see `callRuntime` }
                     this.a.label("{name}.at")
                     this.a.push(Rax)
-                    this.a.load(Rax, Rsp, disp: 8)
-                    this.a.storeGlobal("site", src: Rax)
+                    this.a.push(Rcx)
+                    this.a.load(Rax, Rsp, disp: 16)
+                    this.a.storeWord("site", src: Rax, base: Rcx)
+                    this.a.pop(Rcx)
                     this.a.pop(Rax)
                 this.a.label(name)
                 if this.l.profile then
@@ -1473,7 +1477,7 @@ procedure rtPanicStd(var this: Em)
     let none := a.newLabel("panic")
     a.movImm(Rdi, value: 2)
     this.callRuntime("rt_write")
-    a.loadGlobal(Rdx, name: "caller")
+    a.loadWord(Rdx, name: "caller")
     a.testR(Rdx, Rdx)
     a.jcc("e", label: none)
     a.movImm(Rdi, value: 2)
@@ -1551,20 +1555,20 @@ procedure rtRelease(var this: Em)
     a.decMem(Rdi, disp: Rc)
     a.jcc("ne", label: done)
     a.pushAll(callerSaved())
-    a.loadGlobal(Rax, name: "pending")
+    a.loadWord(Rax, name: "pending")
     a.store(Rdi, disp: Rc, src: Rax)
-    a.storeGlobal("pending", src: Rdi)
-    a.loadGlobal(Rax, name: "draining")
+    a.storeWord("pending", src: Rdi)
+    a.loadWord(Rax, name: "draining")
     a.testR(Rax, Rax)
     a.jcc("ne", label: busy)  { an outer call frees it }
     a.movImm(Rax, value: 1)
-    a.storeGlobal("draining", src: Rax)
+    a.storeWord("draining", src: Rax)
     a.label(next)
-    a.loadGlobal(Rsi, name: "pending")  { the block }
+    a.loadWord(Rsi, name: "pending")  { the block }
     a.testR(Rsi, Rsi)
     a.jcc("e", label: idle)
     a.load(Rax, Rsi, disp: Rc)
-    a.storeGlobal("pending", src: Rax)
+    a.storeWord("pending", src: Rax)
     a.storeImm(Rsi, disp: Rc, value: 0)
     a.load(Rdx, Rsi, disp: Desc)
     a.testR(Rdx, Rdx)
@@ -1611,7 +1615,7 @@ procedure rtRelease(var this: Em)
         this.callRuntime("rt_free")
     a.jmp(next)
     a.label(idle)
-    a.storeGlobal("draining", src: Rsi)  { 0 }
+    a.storeWord("draining", src: Rsi)  { 0 }
     a.label(busy)
     a.popAll(callerSaved())
     a.label(done)
@@ -2423,7 +2427,7 @@ procedure rtAlloc(var this: Em)
     if this.l.checked then
         this.countBlocks(1)
         this.linkBlock(Rax)
-        a.loadGlobal(Rcx, name: "site")
+        a.loadWord(Rcx, name: "site")
         a.store(Rax, disp: Site, src: Rcx)
         a.addImm(Rax, value: Prefix)
     a.ret()
@@ -2448,23 +2452,22 @@ procedure rtMemory(this: Em)
     a.jcc("a", label: big)
     a.lea(Rcx, Rdi, disp: 15)
     a.andImm(Rcx, value: -16)  { the rounded size: the list's offset in the table }
-    a.globalTable("free", SmallMax div 8 + 1)
-    a.leaGlobal(R11, name: "free/0")
-    a.add(R11, Rcx)
-    a.load(Rax, R11)
+    a.wordTable("free", SmallMax div 8 + 1)
+    a.wordBase(R11)
+    a.inWord(OpLoad, Rax, name: "free/0", base: R11, index: Rcx)
     a.testR(Rax, Rax)
     a.jcc("e", label: carve)
     a.load(Rdx, Rax)  { the free block holds the next one }
-    a.store(R11, disp: 0, src: Rdx)
+    a.inWord(OpStore, Rdx, name: "free/0", base: R11, index: Rcx)
     a.ret()
     a.label(carve)
-    a.loadGlobal(Rax, name: "chunkNext")
+    a.loadWord(Rax, name: "chunkNext")
     a.lea(Rdx, Rax, disp: 0)
     a.add(Rdx, Rcx)
-    a.loadGlobal(R8, name: "chunkEnd")
+    a.loadWord(R8, name: "chunkEnd")
     a.cmp(Rdx, R8)
     a.jcc("a", label: refill)
-    a.storeGlobal("chunkNext", src: Rdx)
+    a.storeWord("chunkNext", src: Rdx)
     a.ret()
     a.label(refill)  { the rest of the old chunk goes unused }
     a.push(Rcx)
@@ -2473,15 +2476,15 @@ procedure rtMemory(this: Em)
     a.pop(Rcx)
     a.testR(Rax, Rax)
     a.jcc("e", label: this.l.runtime("rt_oom"))
-    a.loadGlobal(Rdx, name: "chunks")  { linked, so they stay reachable }
+    a.loadWord(Rdx, name: "chunks")  { linked, so they stay reachable }
     a.store(Rax, disp: 0, src: Rdx)
-    a.storeGlobal("chunks", src: Rax)
+    a.storeWord("chunks", src: Rax)
     a.lea(Rdx, Rax, disp: ChunkSize)
-    a.storeGlobal("chunkEnd", src: Rdx)
+    a.storeWord("chunkEnd", src: Rdx)
     a.addImm(Rax, value: 16)  { after the link, 16-byte aligned as malloc's blocks }
     a.lea(Rdx, Rax, disp: 0)
     a.add(Rdx, Rcx)
-    a.storeGlobal("chunkNext", src: Rdx)
+    a.storeWord("chunkNext", src: Rdx)
     a.ret()
     a.label(big)
     this.ccall("malloc")
@@ -2501,12 +2504,11 @@ procedure rtFree(this: Em)
     a.jcc("a", label: big)
     a.addImm(Rsi, value: 15)
     a.andImm(Rsi, value: -16)
-    a.globalTable("free", SmallMax div 8 + 1)
-    a.leaGlobal(R11, name: "free/0")
-    a.add(R11, Rsi)
-    a.load(Rax, R11)
+    a.wordTable("free", SmallMax div 8 + 1)
+    a.wordBase(R11)
+    a.inWord(OpLoad, Rax, name: "free/0", base: R11, index: Rsi)
     a.store(Rdi, disp: 0, src: Rax)
-    a.store(R11, disp: 0, src: Rdi)
+    a.inWord(OpStore, Rdi, name: "free/0", base: R11, index: Rsi)
     a.ret()
     a.label(big)
     this.ccall("free")
@@ -2572,20 +2574,20 @@ procedure blockSize(this: Em, dst, block: Integer)
     a.addImm(dst, value: Elems)
     a.label(done)
 
-{ Puts the block whose prefix is at `r` first in the list of live blocks. Uses rcx and
-  rdx. }
+{ Puts the block whose prefix is at `r` first in the list of live blocks. Uses rcx, rdx and
+  r11. }
 procedure linkBlock(this: Em, r: Integer)
     let a := this.a
     let alone := a.newLabel("k")
-    a.loadGlobal(Rcx, name: "live")
+    a.loadWord(Rcx, name: "live")
     a.store(r, disp: Next, src: Rcx)
-    a.leaGlobal(Rdx, name: "live")
+    a.leaWord(Rdx, name: "live")
     a.store(r, disp: PrevAt, src: Rdx)
     a.testR(Rcx, Rcx)
     a.jcc("e", label: alone)
     a.store(Rcx, disp: PrevAt, src: r)
     a.label(alone)
-    a.storeGlobal("live", src: r)
+    a.storeWord("live", src: r)
 
 { Takes the block whose prefix is at `r` out of the list of live blocks. Uses rcx and
   rdx. }
@@ -2600,12 +2602,12 @@ procedure unlinkBlock(this: Em, r: Integer)
     a.store(Rcx, disp: PrevAt, src: Rdx)
     a.label(last)
 
-{ Adds `n` to the count of live blocks. Uses rcx. }
+{ Adds `n` to the count of live blocks. Uses rcx and r11. }
 procedure countBlocks(this: Em, n: Integer)
     let a := this.a
-    a.loadGlobal(Rcx, name: "blocks")
+    a.loadWord(Rcx, name: "blocks")
     a.addImm(Rcx, value: n)
-    a.storeGlobal("blocks", src: Rcx)
+    a.storeWord("blocks", src: Rcx)
 
 { rax := the place (a C string, "" if none) of the code at return address rdx: the last
   entry of `.sites` at or before it. Keeps rbx and r12 to r15. }
@@ -2708,33 +2710,33 @@ procedure rtQuarantine(this: Em)
     let l := labels(a, "q", 5)
     a.store(Rdi, disp: PrevAt, src: Rsi)
     a.storeImm(Rdi, disp: Next, value: 0)
-    a.loadGlobal(Rax, name: "quarantineTail")
+    a.loadWord(Rax, name: "quarantineTail")
     a.testR(Rax, Rax)
     a.jcc("e", label: l[0])
     a.store(Rax, disp: Next, src: Rdi)
     a.jmp(l[1])
     a.label(l[0])
-    a.storeGlobal("quarantineHead", src: Rdi)
+    a.storeWord("quarantineHead", src: Rdi)
     a.label(l[1])
-    a.storeGlobal("quarantineTail", src: Rdi)
-    a.loadGlobal(Rax, name: "quarantined")
+    a.storeWord("quarantineTail", src: Rdi)
+    a.loadWord(Rax, name: "quarantined")
     a.add(Rax, Rsi)
-    a.storeGlobal("quarantined", src: Rax)
+    a.storeWord("quarantined", src: Rax)
     a.label(l[2])
-    a.loadGlobal(Rax, name: "quarantined")
+    a.loadWord(Rax, name: "quarantined")
     a.cmpImm(Rax, value: Quarantine)
     a.jcc("le", label: l[3])
-    a.loadGlobal(Rdi, name: "quarantineHead")
+    a.loadWord(Rdi, name: "quarantineHead")
     a.load(Rax, Rdi, disp: Next)
-    a.storeGlobal("quarantineHead", src: Rax)
+    a.storeWord("quarantineHead", src: Rax)
     a.testR(Rax, Rax)
     a.jcc("ne", label: l[4])
-    a.storeGlobal("quarantineTail", src: Rax)
+    a.storeWord("quarantineTail", src: Rax)
     a.label(l[4])
     a.load(Rsi, Rdi, disp: PrevAt)
-    a.loadGlobal(Rax, name: "quarantined")
+    a.loadWord(Rax, name: "quarantined")
     a.sub(Rax, Rsi)
-    a.storeGlobal("quarantined", src: Rax)
+    a.storeWord("quarantined", src: Rax)
     this.ccall("free")
     a.jmp(l[2])
     a.label(l[3])
@@ -2749,18 +2751,18 @@ procedure rtConsts(this: Em)
     let top := a.newLabel("cs")
     let done := a.newLabel("cs")
     a.push(Rbx)
-    a.loadGlobal(Rbx, name: "constCount")
+    a.loadWord(Rbx, name: "constCount")
     a.label(top)
     a.testR(Rbx, Rbx)
     a.jcc("e", label: done)
     for id in this.l.consts do
         let next := a.newLabel("cs")
-        a.loadGlobal(Rcx, name: "const#/{id}")
+        a.loadWord(Rcx, name: "const#/{id}")
         a.cmp(Rcx, Rbx)
         a.jcc("ne", label: next)
-        a.loadGlobal(Rdi, name: "const/{id}")
+        a.loadWord(Rdi, name: "const/{id}")
         a.xor32(Rcx, Rcx)
-        a.storeGlobal("const?/{id}", src: Rcx)
+        a.storeWord("const?/{id}", src: Rcx)
         this.release(Rdi)
         a.label(next)
     a.subImm(Rbx, value: 1)
@@ -2779,15 +2781,15 @@ procedure rtLeak(var this: Em)
     let byCount := l[1]
     a.movImm(Rdi, value: 2)
     a.leaData(Rsi, label: this.l.cText("leak: %lld blocks still alive at exit\n"))
-    a.loadGlobal(Rdx, name: "blocks")
+    a.loadWord(Rdx, name: "blocks")
     this.ccall("dprintf")
     { rbx := the live blocks' (place, type name) pairs, r14 of them }
-    a.loadGlobal(Rdi, name: "blocks")
+    a.loadWord(Rdi, name: "blocks")
     a.shlImm(Rdi, n: 4)
     this.ccall("malloc")
     a.mov(Rbx, Rax)
     a.mov(R13, Rax)
-    a.loadGlobal(R12, name: "live")
+    a.loadWord(R12, name: "live")
     a.label(l[2])
     a.testR(R12, R12)
     a.jcc("e", label: l[3])
@@ -2950,7 +2952,7 @@ procedure rtGuard(this: Em)
         return
     a.movImm(Rdi, value: GuardSize)
     this.ccall("malloc")
-    a.storeGlobal("guardStack", src: Rax)  { kept, so it isn't a leak }
+    a.storeWord("guardStack", src: Rax)  { kept, so it isn't a leak }
     a.subImm(Rsp, value: 152 + 8)
     a.store(Rsp, disp: 0, src: Rax)  { stack_t: ss_sp, ss_flags, ss_size }
     a.storeImm(Rsp, disp: 8, value: 0)

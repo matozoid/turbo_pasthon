@@ -66,22 +66,24 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   (`restFits`); else there are two searches as before. Also not for `m[k].n := m[k].n + 1` and
   `m[k] := m.get(k).getOr(0) + 1`.
 
-- **Global state that threads would share** (SPEC §11.2 gives each thread a heap of its own).
-  Before there are threads, each of these has to be made per thread, or locked:
-  - in release builds, the free lists and the chunk of the allocator for small blocks
-    (`free/0` and on, `chunkNext`, `chunkEnd`, `chunks`);
-  - the queue of blocks to release (`pending`, `draining`);
-  - the place that a panic in a standard unit shows as its caller (`caller`);
-  - the constants that are made at their first use (`const/N`), the marks that say they are
-    (`const?/N`), and the order in which they are released at the end (`const#/N`,
-    `constCount`);
-  - in debug builds, the list and count of live blocks (`live`, `blocks`), the place of the
-    current allocation (`site`) and the queue of freed blocks (`quarantineHead`,
-    `quarantineTail`, `quarantined`);
-  - the signal stack that reports a stack overflow (`guardStack`), one for each thread.
+- **What the runtime keeps is each thread's own** (2026-12-19, #355): the free lists and the chunk of
+  the allocator, the queue of blocks to release, the place that a panic in std shows as its caller, the
+  constants that were built, and in debug builds the live blocks and the quarantine. They are words
+  of the thread (`X86::inWord`), through `fs` on Linux and the TLS directory on Windows. Only `args`
+  is for all threads. The list is in [workers-design.md](workers-design.md).
 
-  `args` is only written at the start. The counts of the blocks in data (string literals,
-  static records), which all threads would share, are changed with plain instructions too.
+  It costs nothing, in millions, best of some runs:
+
+  | | shared words: instructions, cycles | words of the thread |
+  |---|---|---|
+  | the compiler building itself | 9379, 7099 | 9286, 7068 |
+  | 100 million records and 10 million strings | 34146, 11483 | 33626, 11140 |
+  | 10 million small boxes | 2787, 1099 | 2706, 1107 |
+  | the same, a debug build | 7649, 3414 | 7710, 3358 |
+
+  `fib`, the sieve and Collatz use none of them, and have the same instructions. The free list of a size is
+  read as `fs:[size + place]`, one instruction less than a table whose address is computed first; with that
+  it was 0.5% more for the compiler. On Windows there are two loads before it.
 
 ## Code generator
 

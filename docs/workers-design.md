@@ -2,14 +2,14 @@
 
 #355 in [issues.md](issues.md) says what jobs and workers are; its twelve points are decided. This is
 the plan for building them: the runtime, the compiler, the unit `Workers`, the steps, and what is still
-to be asked. Nothing of it is built yet. The numbers were measured on 2026-12-19 with small experiments,
+to be asked. [The steps](#the-steps) say what is built. The numbers were measured on 2026-12-19 with small experiments,
 on a machine with 4 cores that also did other work, so they are cycles or the best of some runs.
 
 ## In short
 
 - Each worker is a thread of the system with its own heap. The words of the runtime that belong to a
   thread go into thread-local data, reached through `fs` on Linux and `gs` on Windows. That costs a
-  program with one thread about half a percent.
+  program with one thread nothing.
 - A value is handed over by walking it: what nothing else refers to moves, the rest is copied.
 - `jobs` and `worker` are plain Pasthon in `std/Workers.pst`, on ten routines that the compiler
   supplies and a small unit per platform.
@@ -21,7 +21,8 @@ on a machine with 4 cores that also did other work, so they are cycles or the be
 
 ## The state of the runtime
 
-All of it is words after the GOT, which `loadGlobal`, `storeGlobal` and `leaGlobal` of `Assembler` reach.
+All of it was words after the GOT. With step 2 those that are "per thread" below became words of the
+thread, for which `Assembler` has `loadWord`, `storeWord`, `leaWord` and `inWord`.
 
 | state | used in | becomes |
 |---|---|---|
@@ -37,11 +38,11 @@ All of it is words after the GOT, which `loadGlobal`, `storeGlobal` and `leaGlob
 
 ### Thread-local data
 
-A program gets a `PT_TLS` segment, and `[rip+global]` becomes `fs:[offset]` in `X86`'s `global()`, the only
-place that writes it. The offset is known when linking, as the program is never a shared library. libc
+A program gets a `PT_TLS` segment, and `[rip+global]` becomes `fs:[offset]`. The offset is known when linking, as the program is never a shared library. libc
 makes the block for each thread and fills it with zeros, which is an empty heap, so nothing has to be
-set up. On Windows it is the TLS directory of the PE file: `gs:[58h]`, then the index of the module, then
-the word.
+set up. On Windows it is the TLS directory of the PE file: `gs:[58h]` is the address of the thread's table of such
+blocks, and entry 0 of it is that of the executable, as Windows reads its directory before those of the DLLs. Compilers
+such as LLVM count on that too.
 
 | tried | result |
 |---|---|
@@ -52,9 +53,10 @@ the word.
 | making and freeing one block, Linux | 2.5 ns now, 2.7 to 2.9 with `fs` |
 | the same on Windows | 2.5 ns now, 2.83 with the TLS directory, 2.91 with `TlsAlloc` |
 
-So `fs`, not a register: a register is missed everywhere, the words are needed in few places. A routine that
-uses more than one of them should address them directly and not first compute where they are. The patch was
-some 30 lines. With it, threads that Pasthon code started through `pthread_create` made maps, strings and
+So `fs`, not a register: a register is missed everywhere, the words are needed in few places. These numbers are of
+the experiment, which first computed where a word is. What was built reads the free list of a size with one
+instruction, `fs:[size + place]`, and the compiler builds itself with 1.0% fewer instructions and 0.4% fewer
+cycles than before ([compiler-notes.md](compiler-notes.md)). With the experiment, threads that Pasthon code started through `pthread_create` made maps, strings and
 records and gave the right results with 1, 2 and 4 of them, in release and debug builds. Without it two
 threads crash.
 
@@ -643,7 +645,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | | step | size | risk |
 |---|---|---|---|
 | 1 | Children of `Processes` start with the signals free: done, #370 | 15 | low |
-| 2 | The words of a thread go into thread-local data | 150 | middle: real Windows |
+| 2 | The words of a thread go into thread-local data: done | 250 | middle: real Windows |
 | 3 | Blocks in data aren't counted in programs with workers, nor in debug builds | 80 | low |
 | 4 | Handing over | 400 | high: the heart of it |
 | 5 | Starting and ending threads, the pool, overflow, leaks | 400 | high |
@@ -655,8 +657,9 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 11 | `Gtk`, pictures as values, the other libraries | 200 | low |
 | 12 | The guide, SPEC, our own code, the trial | text | low |
 
-**2.** `X86`, `Elf`, `Pe`. The whole suite on both platforms, the random programs, and the two benchmarks against the 1%. All
-routines of the table above are known to the compiler from here on, so that the next release has them.
+**2.** `X86`, `Elf`, `Pe`, `Emit`, and `ThreadWord` in the IR. Case build.own-words starts threads from Pasthon, on both
+platforms. It wasn't run on a real Windows. The routines of the table above, which the compiler supplies, come with
+the steps that build them, so the release for step 10 has to have those.
 
 **3.** `Layout`, `Machine`, `Emit`. The suite once with it on for every program, behind a switch of `PST_IR`.
 
@@ -676,7 +679,7 @@ promised and sort the rest. A test that runs long, with random sends, stops and 
 **9.** `WorkerSystem.windows.pst`, in wine, and then on a real Windows **before a release**.
 
 **10.** After the next release: the compiler itself calls `wait` (`Mcp.pst`) and `Processes.run`, so the seed must
-have the routines of step 2: else building it is `E0990`. In the ports one place breaks: `Watchers.pst` 68 in deflower.
+have the routines that the compiler supplies: else building it is `E0990`. In the ports one place breaks: `Watchers.pst` 68 in deflower.
 The six others (did 3, deflower 2, tweedehands-zoeker 1) throw the result away, and go on as they are. In std and lib
 it is `Curl`, `Prompts`, `Terminal`, `Net` and `OAuth2`.
 

@@ -8,7 +8,8 @@ unit Pe
   calls through it with `call [rip + slot]` as on Linux. The table has one run of
   slots per DLL, each ended by an empty slot, so the list of imports given here has the
   same shape: the names of one DLL's functions, then "", for each DLL in turn. The
-  globals, zeroed words the runtime writes, follow the table, then the data.
+  globals, zeroed words the runtime writes, follow the table, then what each thread starts
+  with, then the data.
 
   The image has no base relocations: it is loaded at `ImageBase`, as the code and data hold
   absolute addresses (blocks in data point at their descriptors). File layout:
@@ -16,7 +17,14 @@ unit Pe
       DOS header, PE signature, COFF and optional header, section headers
       .text   code                                        read + execute
       .data   import directory, lookup tables, names,    read + write
-              import address table, globals, data
+              import address table, globals,
+              TLS directory, words of a thread, data
+
+  Each thread has the words of the runtime that aren't globals for itself. Windows makes them
+  when a thread starts, from the zeros that the TLS directory points at (`SizeOfZeroFill`, which
+  would save those, isn't heeded by every Windows), and puts their address in the thread's table,
+  at the number it writes at `AddressOfIndex`. That is 0 for the executable, whose directory
+  it reads before those of the DLLs; the code counts on it (`X86::wordBase`).
 
   The data is writable for the same reason as in `Elf`: retain and release change the
   refcounts of the blocks in it. }
@@ -52,6 +60,12 @@ const
     StackReserve = $800000
     StackCommit = $10000
     DirImport = 1
+    DirTls = 9
+    { IMAGE_TLS_DIRECTORY64, and after it the 4 bytes for the number, with 4 more. }
+    TlsDirectory = 40
+    TlsIndex = 8
+    { IMAGE_SCN_ALIGN_16BYTES, in the directory's `Characteristics`. }
+    TlsAlign = $500000
     DirIat = 12
     ScnCode = $20
     ScnData = $40
@@ -69,6 +83,7 @@ type
         hints: Integer
         dllNames: Integer
         iat: Integer
+        tls: Integer
         rodata: Integer
         end: Integer
 
@@ -79,7 +94,7 @@ function align(n, a: Integer): Integer
 function hintSize(name: String): Integer
     return align(2 + name.toBytes().length() + 1, 2)
 
-function layout(codeLen, rodataLen: Integer, imports, dlls: List[String], globals: Integer): Layout
+function layout(codeLen, rodataLen: Integer, imports, dlls: List[String], globals, words: Integer): Layout
     let data := align(CodeRva + codeLen, SectionAlignment)
     let descriptors := data
     let lookups := align(descriptors + ImportDescriptor * (dlls.length() + 1), 8)
@@ -92,7 +107,8 @@ function layout(codeLen, rodataLen: Integer, imports, dlls: List[String], global
     for dll in dlls do
         iat := iat + dll.toBytes().length() + 1
     iat := align(iat, 16)
-    let rodata := align(iat + 8 * (imports.length() + globals), 16)
+    let tls := align(iat + 8 * (imports.length() + globals), 16)
+    let rodata := tls + TlsDirectory + TlsIndex + wordBytes(words)
     return Layout(
         codeLen: codeLen,
         data: data,
@@ -101,17 +117,18 @@ function layout(codeLen, rodataLen: Integer, imports, dlls: List[String], global
         hints: hints,
         dllNames: dllNames,
         iat: iat,
+        tls: tls,
         rodata: rodata,
         end: rodata + rodataLen,
     )
 
 { Where the data goes, counted from the start of the code (in memory). }
-export function rodataOffset(codeLen: Integer, imports, dlls: List[String], globals: Integer): Integer
-    return layout(codeLen, 0, imports, dlls: dlls, globals: globals).rodata - CodeRva
+export function rodataOffset(codeLen: Integer, imports, dlls: List[String], globals, words: Integer): Integer
+    return layout(codeLen, 0, imports, dlls: dlls, globals: globals, words: words).rodata - CodeRva
 
 { Where the import address table is, counted from the start of the code (in memory). }
 export function gotOffset(codeLen: Integer, imports, dlls: List[String]): Integer
-    return layout(codeLen, 0, imports, dlls: dlls, globals: 0).iat - CodeRva
+    return layout(codeLen, 0, imports, dlls: dlls, globals: 0, words: 0).iat - CodeRva
 
 procedure put(var this: List[Byte], offset: Integer, data: List[Byte])
     for i := 0 to data.length() - 1 do
@@ -134,17 +151,18 @@ procedure sectionHeader(var this: List[Byte], i: Integer, name: String, h: List[
 { An executable whose code is at `CodeRva`; `entry` is an offset into `code`. `imports`
   are the functions the code calls through the import address table, a run of names
   ended by "" for each of the `dlls` in turn (see the unit's comment). `globals`
-  zeroed words follow the table. }
+  zeroed words follow the table, and each thread has `words` of its own. }
 export function executable(
     code,
     rodata: List[Byte],
     entry: Integer,
     imports,
     dlls: List[String],
-    globals: Integer,
+    globals,
+    words: Integer,
 ): List[Byte]
     assert imports.count(name => name = "") = dlls.length(), "one run of imports per DLL, each ended by \"\""
-    let lay := layout(code.length(), rodata.length(), imports, dlls: dlls, globals: globals)
+    let lay := layout(code.length(), rodata.length(), imports, dlls: dlls, globals: globals, words: words)
     let codeFile := Headers
     let codeSize := align(code.length(), FileAlignment)
     let dataFile := codeFile + codeSize
@@ -186,6 +204,8 @@ export function executable(
     out.setLE(dirs + 8 * DirImport + 4, ImportDescriptor * (dlls.length() + 1), n: 4)
     out.setLE(dirs + 8 * DirIat, lay.iat, n: 4)
     out.setLE(dirs + 8 * DirIat + 4, 8 * imports.length(), n: 4)
+    out.setLE(dirs + 8 * DirTls, lay.tls, n: 4)
+    out.setLE(dirs + 8 * DirTls + 4, TlsDirectory, n: 4)
     out.sectionHeader(0, ".text", h: [
         code.length(),
         CodeRva,
@@ -200,6 +220,11 @@ export function executable(
         out[i] := Byte($CC)
     let shift := dataFile - lay.data  { from an RVA in .data to its file offset }
     out.put(lay.rodata + shift, data: rodata)
+    let zeros := lay.tls + TlsDirectory + TlsIndex
+    out.setLE(lay.tls + shift, ImageBase + zeros, n: 8)  { where they start and end }
+    out.setLE(lay.tls + shift + 8, ImageBase + zeros + wordBytes(words), n: 8)
+    out.setLE(lay.tls + shift + 16, ImageBase + lay.tls + TlsDirectory, n: 8)  { the number }
+    out.setLE(lay.tls + shift + 36, TlsAlign, n: 4)
     { Per DLL a descriptor naming its lookup table, its name and its run of the import
       address table; the lookup table and the address table both start out holding the
       RVA of each function's hint/name entry, which the loader replaces in the latter. }
@@ -243,6 +268,7 @@ test "a PE header that Windows' loader accepts"
         ["ExitProcess", "", "puts", "malloc", ""],
         dlls: ["kernel32.dll", "ucrtbase.dll"],
         globals: 1,
+        words: 3,
     )
     assert exe.getLE(0, n: 2) = $5A4D
     assert exe.getLE(PeAt, n: 4) = $4550
@@ -277,5 +303,10 @@ test "a PE header that Windows' loader accepts"
         ["ExitProcess", "", "puts", "malloc", ""],
         dlls: ["kernel32.dll", "ucrtbase.dll"],
         globals: 1,
+        words: 3,
     )
+    { The TLS directory's zeros end where the data starts, at a multiple of 16. }
+    let tls := exe.getLE(oh + 112 + 8 * DirTls, n: 4) - rva + file
+    assert exe.getLE(tls + 8, n: 8) - exe.getLE(tls, n: 8) = 32
+    assert exe.getLE(tls + 8, n: 8) = ImageBase + CodeRva + ro
     assert exe[ro + CodeRva - rva + file] = Byte(1)
