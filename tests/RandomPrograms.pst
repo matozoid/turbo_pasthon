@@ -1,0 +1,425 @@
+program RandomPrograms
+
+{ Looks for faults in what release builds do with numbers: writes programs at random, builds
+  each twice, straight from the tree (`PST_IR=off`, docs/compiler-notes.md) and through the IR
+  with its checks on (or the switches in `PST_IR`), runs both, and compares what they print, their panics and their exit
+  status. A program calls a few routines, with arguments from the ends of their types among
+  others, and prints the bits of the results.
+
+  Usage: `RandomPrograms PST FROM COUNT [--windows] [DIR]`: the programs with the seeds from
+  FROM on, built by the compiler PST. One that differs stays in DIR (`.`) as `RandomN.pst`, and the
+  exit status is 1. `--windows` builds them for Windows and runs them with Wine.
+
+  The case `build.random` does a few; after a change of a pass or of the registers, run it by
+  hand with a few thousand. }
+
+uses IO, Strings, Paths, Files, Env, Processes, Random
+
+const
+    Integers = ["Integer", "Int8", "Int16", "Int32", "UInt8", "UInt16", "UInt32", "UInt64"]
+    Types = [
+        "Integer", "Integer", "Integer", "Integer", "Real", "Real", "Boolean", "Boolean", "Int8", "Int16", "Int32",
+        "UInt8", "UInt16", "UInt32", "UInt64", "Real32", "Color", "Char",
+    ]
+    { The deepest that expressions and blocks are nested. }
+    ExprMax = 4
+    BlockMax = 3
+
+type
+    Local = record
+        name: String
+        ty: String
+        { Whether it may be assigned. }
+        isVar: Boolean
+
+    Signature = record
+        name: String
+        params: List[String]
+        result: String
+
+    Maker = record
+        g: Generator
+        lines: List[String] := []
+        { What can be read here. }
+        locals: List[Local] := []
+        routines: List[Signature] := []
+        result: String := ""
+        names: Integer := 0
+        inLoop: Integer := 0
+        { How many more statements the routine may have. }
+        left: Integer := 0
+
+function roll(this: ref Maker, n: Integer): Integer
+    return this.g.random(n)
+
+function pick(this: ref Maker, xs: List[String]): String
+    return xs[this.roll(xs.length())]
+
+function newName(this: ref Maker, start: String): String
+    inc(var this.names)
+    return "{start}{this.names}"
+
+procedure line(this: ref Maker, depth: Integer, text: String)
+    this.lines.add("{"    ".repeated(depth)}{text}")
+
+{ --------------------------------------------------------------- expressions }
+
+function bits(ty: String): Integer
+    if ty.endsWith("8") then return 8
+    if ty.endsWith("16") then return 16
+    return if ty.endsWith("32") then 32 else 64
+
+{ A number that fits `ty`, often one near an end of a type. }
+function number(this: ref Maker, ty: String): String
+    let signed := not ty.startsWith("U")
+    let n := bits(ty)
+    var v := this.roll(12) - 3
+    case this.roll(6) of
+        0: v := this.roll(1000000) - 500000
+        1: v := (1 shl this.roll(62)) - this.roll(3)
+        2: v := 9223372036854775807 - this.roll(3)
+        3: v := this.roll(9223372036854775807) - this.roll(9223372036854775807)
+        else: pass
+    if n < 64 then
+        let width := if signed then n - 1 else n
+        let low := v and ((1 shl width) - 1)
+        v := if signed and this.roll(3) = 0 then -low else low
+    else if not signed and v < 0 then
+        v := -(v + 1)
+    return if ty = "Integer" then (if v < 0 then "({v})" else "{v}") else "{ty}({v})"
+
+function real(this: ref Maker, ty: String): String
+    let t := this.pick([
+        "0.0", "1.0", "0.5", "-0.0", "2.5", "1.0e300", "1.0e-300", "-3.75", "1.0e18", "0.1", "9.3e18", "-1.0e40",
+    ])
+    let u := if this.roll(3) = 0 then "{this.roll(100000)}.{this.roll(1000)}" else t
+    return if ty = "Real32" then "Real32({u})" else "({u})"
+
+{ A variable of type `ty`, or "" if there is none. }
+function variable(this: ref Maker, ty: String): String
+    let there := for l in this.locals do if l.ty = ty then l.name
+    return if there.length() = 0 then "" else this.pick(there)
+
+function leaf(this: ref Maker, ty: String): String
+    let name := this.variable(ty)
+    if name <> "" and this.roll(4) > 0 then return name
+    case ty of
+        "Real", "Real32": return this.real(ty)
+        "Boolean": return this.pick(["true", "false"])
+        "Color": return "Color.{this.pick(["Red", "Green", "Blue"])}"
+        "Char": return this.pick(["'a'", "'Z'", "'é'", "'0'"])
+        else: return this.number(ty)
+
+function expr(this: ref Maker, ty: String, depth: Integer): String
+    if depth <= 0 or this.roll(7) = 0 then return this.leaf(ty)
+    let d := depth - 1
+    if this.roll(9) = 0 then
+        return "(if {this.expr("Boolean", d)} then {this.expr(ty, d)} else {this.expr(ty, d)})"
+    if this.roll(if this.inLoop > 0 then 60 else 12) = 0 then
+        let there := for r in this.routines do if r.result = ty then r
+        if there.length() > 0 then
+            return this.callOf(there[this.roll(there.length())], d)
+    case ty of
+        "Boolean": return this.condition(d)
+        "Real", "Real32": return this.realExpr(ty, d)
+        "Color": return if this.roll(3) = 0 then "Color(({this.expr("Integer", d)}) and 1)" else this.leaf(ty)
+        "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
+        else: return this.integer(ty, d)
+
+function callOf(this: ref Maker, r: Signature, d: Integer): String
+    let parts := for i, p in r.params.indexed() do "p{i}: {this.expr(p, min(d, 2))}"
+    return "{r.name}({parts.join(separator: ", ")})"
+
+{ An expression of type `from` converted to `goal`; a literal that doesn't fit would be an
+  error, so there is an operation on it. }
+function converted(this: ref Maker, goal, from: String, d: Integer): String
+    return "{goal}({this.expr(from, d)} xor {from}(0))"
+
+function integer(this: ref Maker, ty: String, d: Integer): String
+    let a := this.expr(ty, d)
+    case this.roll(16) of
+        0, 1, 2: return "({a} + {this.expr(ty, d)})"
+        3, 4: return "({a} - {this.expr(ty, d)})"
+        5, 6: return "({a} * {this.expr(ty, d)})"
+        7: return "({a} {this.pick(["and", "or", "xor"])} {this.expr(ty, d)})"
+        8: return "({a} {this.pick(["shl", "shr"])} {this.expr("Integer", min(d, 1))})"
+        9: return "({a} {this.pick(["shl", "shr"])} {this.roll(70)})"
+        10:
+            let by := if this.roll(12) = 0 then this.expr(ty, d) else "({this.expr(ty, d)} or {ty}(1))"
+            return "({a} {this.pick(["div", "mod"])} {by})"
+        11:
+            let by := this.pick(["1", "2", "3", "4", "5", "7", "8", "10", "16", "60", "64", "100", "127"])
+            return "({a} {this.pick(["div", "mod"])} {if ty = "Integer" then by else "{ty}({by})"})"
+        12:
+            return if ty.startsWith("U") or this.roll(2) = 0 then "(not {a})" else "(-({a}))"
+        13, 14:
+            let from := this.pick(Integers)
+            return if from = ty then a else this.converted(ty, from, d)
+        else:
+            if ty <> "Integer" then return this.converted(ty, "Integer", d)
+            case this.roll(6) of
+                0: return "{this.pick(["min", "max"])}({a}, {this.expr(ty, d)})"
+                1: return "abs({a})"
+                2: return "popCount({a})"
+                3: return "{this.pick(["trunc", "round", "floor", "ceil"])}({this.expr("Real", d)})"
+                4: return "Integer({this.expr(this.pick(["Boolean", "Color", "Char"]), d)})"
+                else: return "({a} {this.pick(["div", "mod"])} ({this.number(ty)} or 1))"
+
+function realExpr(this: ref Maker, ty: String, d: Integer): String
+    let a := this.expr(ty, d)
+    case this.roll(11) of
+        0, 1: return "({a} + {this.expr(ty, d)})"
+        2, 3: return "({a} - {this.expr(ty, d)})"
+        4, 5: return "({a} * {this.expr(ty, d)})"
+        6: return "({a} / {this.expr(ty, d)})"
+        7: return "(-({a}))"
+        8: return "{ty}({this.expr(this.pick(Integers), d)})"
+        9: return "{ty}({this.expr(if ty = "Real" then "Real32" else "Real", d)})"
+        else:
+            if ty <> "Real" then return a
+            case this.roll(3) of
+                0: return "sqrt({a})"
+                1: return "abs({a})"
+                else: return "{this.pick(["min", "max"])}({a}, {this.expr(ty, d)})"
+
+function condition(this: ref Maker, d: Integer): String
+    case this.roll(9) of
+        0: return "({this.expr("Boolean", d)} and {this.expr("Boolean", d)})"
+        1: return "({this.expr("Boolean", d)} or {this.expr("Boolean", d)})"
+        2: return "(not {this.expr("Boolean", d)})"
+        3: return "{this.pick(["isNan", "isInfinite"])}({this.expr("Real", d)})"
+        4: return "({this.expr("Boolean", d)} {this.pick(["=", "<>", "xor"])} {this.expr("Boolean", d)})"
+        5: return "(({this.expr("Integer", d)}) mod {1 shl this.roll(6)} {this.pick(["=", "<>"])} 0)"
+        else:
+            let t := this.pick(Types)
+            let op := (
+                if t = "Boolean" or t = "Color" then this.pick(["=", "<>"])
+                else this.pick(["=", "<>", "<", "<=", ">", ">="])
+            )
+            return "({this.expr(t, d)} {op} {this.expr(t, d)})"
+
+{ ---------------------------------------------------------------- statements }
+
+{ Adds what `name` is to the sum `h`, so that everything that is computed counts. }
+procedure count(this: ref Maker, depth: Integer, l: Local)
+    let v := case l.ty of
+        "Integer": l.name
+        "Real": "(if {l.name} < 0.5 then 1 else 2)"
+        "Real32": "(if {l.name} = Real32(0.0) then 1 else 2)"
+        else: "Integer({l.name})"
+    this.line(depth, "h := (h * 31) xor {v}")
+
+{ The statements of a block; what it declares is gone after it. }
+procedure block(this: ref Maker, depth: Integer)
+    let count := this.locals.length()
+    for turn := 0 to this.roll(4) do
+        this.statement(depth)
+    for i := count to this.locals.length() - 1 do
+        this.count(depth, this.locals[i])
+    while this.locals.length() > count do
+        this.locals.removeLast()
+
+{ A name to assign to: a variable that is there. }
+function assignable(this: ref Maker): Option[Local]
+    let there := for l in this.locals do if l.isVar then l
+    return if there.length() > 0 then there[this.roll(there.length())]
+
+procedure statement(this: ref Maker, depth: Integer)
+    dec(var this.left)
+    if this.left < 0 then
+        this.line(depth, "h := h + 1")
+        return
+    let kind := this.roll(if depth > BlockMax then 8 else 16)
+    if kind < 3 then
+        let l := Local(name: this.newName("v"), ty: this.pick(Types), isVar: this.roll(3) > 0)
+        let value := this.expr(l.ty, ExprMax)
+        this.line(depth, "{if l.isVar then "var" else "let"} {l.name}: {l.ty} := {value}")
+        this.locals.add(l)
+        if l.isVar then
+            this.line(depth, "{l.name} := {this.expr(l.ty, 1)}")
+    else if kind < 7 then
+        if this.assignable() is Some(l) then
+            if l.ty in Integers and this.roll(3) = 0 then
+                this.line(depth, "{this.pick(["inc", "dec"])}(var {l.name})")
+            else
+                this.line(depth, "{l.name} := {this.expr(l.ty, ExprMax)}")
+    else if kind = 7 then
+        if this.roll(8) = 0 then
+            this.line(depth, "assert {this.condition(1)} or h <> 7")
+        else
+            this.line(depth, "h := h + {this.expr("Integer", ExprMax)}")
+    else if kind < 12 then
+        this.line(depth, "if {this.condition(2)} then")
+        this.block(depth + 1)
+        if this.roll(5) = 0 then
+            this.line(depth + 1, this.leaving())
+        if this.roll(4) = 0 then
+            this.line(depth, "else if {this.condition(2)} then")
+            this.block(depth + 1)
+        if this.roll(2) = 0 then
+            this.line(depth, "else")
+            this.block(depth + 1)
+    else if this.inLoop < 2 then
+        this.loop(depth, kind)
+
+{ The end of a branch that leaves what is around it. }
+function leaving(this: ref Maker): String
+    if this.inLoop = 0 or this.roll(4) = 0 then return "return {this.expr(this.result, 2)}"
+    return "break"
+
+procedure loop(this: ref Maker, depth, kind: Integer)
+    let turns := 1 + this.roll(5)
+    inc(var this.inLoop)
+    if kind < 14 then
+        let i := this.newName("i")
+        let nearEnd := this.roll(4) = 0
+        let start := if nearEnd then 9223372036854775801 + this.roll(6) else this.roll(9) - 4
+        let down := this.roll(3) = 0
+        if this.roll(3) = 0 then
+            this.line(
+                depth,
+                "for {i} := ({this.expr("Integer", 1)}) and 3 {if down then "downto" else "to"} {this.roll(5)} do",
+            )
+        else
+            this.line(
+                depth,
+                "for {i} := {start} {if down then "downto" else "to"} {if down then start - turns else if nearEnd then 9223372036854775807 else start + turns} do",
+            )
+        this.locals.add(Local(name: i, ty: "Integer", isVar: false))
+        this.block(depth + 1)
+        if this.roll(5) = 0 then
+            this.line(depth + 1, "if {this.condition(1)} then continue")
+        this.line(depth + 1, "h := h * 3 + {i}")
+        this.locals.removeLast()
+    else
+        let n := this.newName("n")
+        this.line(depth, "var {n} := {turns}")
+        if kind = 14 then
+            this.line(depth, "while {n} > 0 and {this.condition(2)} do")
+            this.line(depth + 1, "dec(var {n})")
+            this.block(depth + 1)
+        else
+            this.line(depth, "repeat")
+            this.line(depth + 1, "dec(var {n})")
+            this.block(depth + 1)
+            this.line(depth, "until {n} <= 0 or {this.condition(2)}")
+        this.locals.add(Local(name: n, ty: "Integer", isVar: false))
+    dec(var this.inLoop)
+
+procedure routine(this: ref Maker, k: Integer)
+    let small := this.roll(4) = 0
+    let params := for i := 1 to this.roll(if small then 4 else 9) do this.pick(Types)
+    this.result := this.pick(Types)
+    this.locals := for i, t in params.indexed() do Local(name: "p{i}", ty: t, isVar: false)
+    let given := for l in this.locals do "{l.name}: {l.ty}"
+    this.line(0, "function r{k}({given.join(separator: ", ")}): {this.result}")
+    if small then
+        { One that is computed where it is called. }
+        this.line(1, "return {this.expr(this.result, 2)}")
+    else
+        this.left := 14
+        this.line(1, "var h := 7")
+        for l in this.locals do
+            this.count(1, l)
+        let hidden := Local(name: "h", ty: "Integer", isVar: true)
+        this.locals.add(hidden)
+        if this.roll(4) = 0 then  { more values at a time than there are registers }
+            for turn := 0 to 11 do
+                let l := Local(name: this.newName("v"), ty: this.pick(["Integer", "Real"]), isVar: true)
+                this.line(1, "var {l.name}: {l.ty} := {this.expr(l.ty, 2)}")
+                this.locals.add(l)
+        for turn := 0 to 4 do
+            this.statement(1)
+        for l in this.locals do
+            if l.name.startsWith("v") then
+                this.count(1, l)
+        this.line(1, "if h mod 3 = 0 then return {this.expr(this.result, 2)}")
+        this.line(1, "return {this.expr(this.result, 3)}")
+    this.line(0, "")
+    this.routines.add(Signature(name: "r{k}", params: params, result: this.result))
+
+{ The program with seed `seed`. }
+function program_(seed: Integer): String
+    let m := new(Maker(g: generator(seed)))
+    for t in ["program Random{seed}", "", "uses C, IO, Math", "", "type", "    Color = (Red, Green, Blue)", ""] do
+        m.line(0, t)
+    for t in ["Real", "Real32"] do
+        m.line(0, "unsafe function bits(x: {t}): {if t = "Real" then "UInt64" else "UInt32"}")
+        m.line(1, "return deref(cast[Ptr[{if t = "Real" then "UInt64" else "UInt32"}]](addr(var x)))")
+        m.line(0, "")
+    for k := 1 to 4 do
+        m.routine(k)
+    m.locals := []
+    for r in m.routines do
+        for turn := 0 to 5 do
+            let parts := for i, p in r.params.indexed() do "p{i}: {m.leaf(p)}"
+            let call := "{r.name}({parts.join(separator: ", ")})"
+            let shown := case r.result of
+                "Real", "Real32": "bits({call})"
+                "Color", "Char": "Integer({call})"
+                else: call
+            m.line(0, "writeln({shown})")
+    return "{m.lines.join(separator: "\n")}\n"
+
+{ ------------------------------------------------------------------ comparing }
+
+procedure fatal(message: String)
+    writelnError("RandomPrograms: error: {message}")
+    halt(2)
+
+function readText(file: Path): String
+    if open(file) is Ok(f) and f.readAll() is Ok(t) then
+        _ := f.close()
+        return t
+    fatal("can't read {file}")
+    return ""
+
+procedure writeText(file: Path, text: String)
+    case create(file) of
+        Ok(f):
+            if f.writeAll(text: text) is Err(e) then
+                fatal(e)
+            _ := f.close()
+        Err(e):
+            fatal("{file}: {e}")
+
+{ Runs `command`; what it writes goes to `file`. The result is that and its exit status. }
+function outcome(command: String, file: Path): String
+    case run(path("/bin/sh"), ["-c", "{command} > '{file}' 2>&1"]) of
+        Ok(code):
+            return "{readText(file)}exit {code}\n"
+        Err(e):
+            fatal(e)
+    return ""
+
+let windows := "--windows" in args()
+let given := for a in args() do if a <> "--windows" then a
+if given.length() < 3 then
+    fatal("usage: RandomPrograms PST FROM COUNT [--windows] [DIR]")
+let pst := given[0]
+let first := parseInteger(given[1]).getOr(0)
+let most := parseInteger(given[2]).getOr(0)
+let dir := path(if given.length() > 3 then given[3] else ".")
+let wine := if windows then "WINEDEBUG=-all timeout 60 wine " else "timeout 20 "
+let goal := if windows then " --target windows" else ""
+let output := dir.resolve("random.out")
+var differ := 0
+for seed := first to first + most - 1 do
+    let source := dir.resolve("Random{seed}.pst")
+    writeText(source, text: program_(seed))
+    var results: List[String] := []
+    for ir in ["off", env("PST_IR").getOr("check")] do
+        let exe := dir.resolve("random-{results.length()}.exe")
+        let built := outcome("PST_IR={ir} '{pst}' release '{source}' -o '{exe}'{goal}", file: output)
+        if not built.endsWith("exit 0\n") then
+            results.add("not built ({ir}): {built}")
+        else
+            results.add(outcome("{wine}'{exe}'", file: output))
+    if results[0] <> results[1] or results[0].startsWith("not built") then
+        inc(var differ)
+        writeln("seed {seed} differs:\n--- without the IR\n{results[0]}--- with it\n{results[1]}")
+    else
+        _ := source.removeFile()
+writeln("{most} programs, {differ} differ")
+if differ > 0 then
+    halt(1)

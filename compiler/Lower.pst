@@ -1,0 +1,1143 @@
+unit Lower
+
+{ From the checked tree to the IR (SPEC §15.2, docs/ir-design.md), for the routines that
+  `covered` says it knows everything of; `Emit` writes the others straight from the tree. So
+  far those have only numbers, characters, Booleans and enum members, in variables, and
+  calls of routines that take and give such values.
+
+  The value of each variable is followed along the paths (`Lowering.now`): an assignment only
+  changes what the variable is from there on. Where paths meet (`Join`), a variable that
+  isn't the same on all of them becomes a parameter of the block. A loop's block has one for
+  each variable that the loop assigns, as its end isn't known at its start.
+
+  Operations on constants, and those that change nothing, are done here. }
+
+uses Strings, Source, Ast, Symbols, Types, Typecheck, Resolve, Decimal, X86, Layout, Ir
+
+const
+    { The most expressions in a routine that only returns a value for it to be computed where
+      it is called. }
+    CalledHereMax = 40
+    { The most in the condition of a `while` that is written twice, before the loop and at its
+      end. }
+    ConditionMax = 20
+
+type
+    { A block that isn't there yet, with the edges into it and what the variables are along
+      each; the first `count` variables are those that are still there in it. }
+    Join = record
+        block: Integer
+        count: Integer
+        edges: List[Integer] := []
+        states: List[List[Int32]] := []
+
+    Loop = record
+        brk: ref Join
+        cont: ref Join
+
+    { x mod 2^k, which is 0 if the last bits of x are. }
+    Rest = record
+        x: Integer
+        bits: Integer
+
+    Lowering = record
+        l: ref Lay
+        f: ref Fun
+        { The place in `now` of each variable, by its symbol's id. }
+        vars: Map[Integer, Integer] := [:]
+        now: List[Int32] := []
+        types: List[Ty] := []
+        { The block being written; -1 where no path leads. }
+        at: Integer := -1
+        depth: Integer := 0
+        loops: List[Loop] := []
+        rests: Map[Integer, Rest] := [:]
+        { The routine, and those being computed where they are called. }
+        placing: List[Integer] := []
+
+    { What `covered` knows of the place that it has reached. }
+    Cover = record
+        l: ref Lay
+        vars: Set[Integer] := []
+        { The innermost statement or expression that isn't covered. }
+        fault: Option[Span] := None
+
+{ -------------------------------------------------------------------- types }
+
+{ Whether values of `t` are in a register as a number: integers, characters, Booleans, the
+  members of an enum and reals. }
+function plain(this: ref Lay, t: Type): Boolean
+    return this.ordinal(t) or t.isRealT()
+
+function tyOf(t: Type): Ty
+    if t = realT() then return Ty.Real
+    return if t = real32T() then Ty.Single else Ty.Int
+
+{ ----------------------------------------------------------------- covered }
+
+{ Whether `lowered` can make the IR of the instance `inst` of the routine `node`. }
+export function covered(this: ref Lay, inst: Inst, node: Routine): Boolean
+    return this.uncovered(inst, node) is None
+
+{ The first part of the routine `node` that `lowered` can't do, its name if it is in its
+  parameters or result, or `None`. }
+export function uncovered(this: ref Lay, inst: Inst, node: Routine): Option[Span]
+    let name := Some(node.sig.name.span)
+    if inst.giving <> Giving.Whole then return name
+    let sg := this.env.sig(inst.sym)
+    let outer := this.at
+    this.at := this.contextOf(inst)
+    let c := new(Cover(l: this))
+    var ok := not sg.fails and (not sg.isFunction or this.plain(this.subT(sg.result)))
+    for p in sg.params do
+        ok := ok and not p.isVar and p.sym is Some(_) and this.plain(this.subT(p.ty))
+        if not ok then break
+        c.vars.add(p.sym.value().id)
+    if ok and not c.block(node.body) then
+        this.at := outer
+        return Some(c.fault.getOr(node.span))
+    this.at := outer
+    return if ok then None else name
+
+{ What the types and names in the routine of `inst` mean. }
+function contextOf(this: ref Lay, inst: Inst): ref Context
+    let s := this.env.sig(inst.sym).tparams.zipSubst(inst.targs)
+    return new(Context(file: inst.sym.file, s: s, sites: inst.sites, depth: inst.depth))
+
+function block(this: ref Cover, b: Block): Boolean
+    for s in b.stmts do
+        if not this.stmt(s) then
+            if this.fault is None then
+                this.fault := Some(s.stmtSpan())
+            return false
+    return true
+
+function stmt(this: ref Cover, s: Stmt): Boolean
+    let l := this.l
+    case s of
+        VarDecl(x):
+            if not this.expr(x.value) then return false
+            if l.refSym(x.name.span) is Some(sym) then
+                this.vars.add(sym.id)
+                return l.subT(l.symType(sym)) = l.typeOfExpr(x.value) or x.value.leaves()
+            return true
+        Assign(x):
+            return this.isVariable(x.target) and this.expr(x.value)
+        Discard(x):
+            return this.expr(x.value)
+        ExprStmt(x):
+            return if x.expr is Call(c) then this.call(c) else false
+        If(x):
+            for b in x.branches do
+                if not this.expr(b.cond) or not this.block(b.body) then return false
+            return if x.elseBody is Some(eb) then this.block(eb) else true
+        While(x):
+            return this.expr(x.cond) and this.block(x.body)
+        Repeat(x):
+            return this.block(x.body) and this.expr(x.cond)
+        ForRange(x):
+            if not this.expr(x.start) or not this.expr(x.stop) then return false
+            if l.refSym(x.variable.span) is Some(sym) then
+                if not l.ordinal(l.subT(l.symType(sym))) then return false
+                this.vars.add(sym.id)
+            return this.block(x.body)
+        Return(x):
+            return if x.value is Some(v) then this.expr(v) else true
+        Assert(x):
+            let fixed := if x.message is Some(m) then m is StringLit(_) else true
+            return fixed and this.expr(x.cond)
+        Break(_), Continue(_), Pass(_):
+            return true
+        else:
+            return false
+
+{ Whether `e` is a variable of the routine. }
+function isVariable(this: ref Cover, e: Expr): Boolean
+    if e.unparen() is Name(n) and this.l.refSym(n.span) is Some(sym) then
+        return sym.id in this.vars
+    return false
+
+function expr(this: ref Cover, e: Expr): Boolean
+    let ok := this.exprHere(e)
+    if not ok and this.fault is None then
+        this.fault := Some(e.exprSpan())
+    return ok
+
+function exprHere(this: ref Cover, e: Expr): Boolean
+    let l := this.l
+    if e is Leave(x) then return this.stmt(x.stmt)
+    if not e.leaves() and not l.plain(l.typeOfExpr(e)) then return false
+    case e of
+        IntLit(_), RealLit(_), BoolLit(_), CharLit(_):
+            return true
+        Paren(x):
+            return this.expr(x.inner)
+        Name(x):
+            return if l.refSym(x.span) is Some(sym) then this.symbol(sym) else false
+        FieldAccess(x):  { `Color.Red`, `Unit::name`, but not a field }
+            let t := l.typeOfExpr(x.target)
+            if t <> noneT() and not (t is TypeValueT(_)) then return false
+            return if l.refSym(x.name.span) is Some(sym) then this.symbol(sym) else false
+        Unary(x):
+            if x.op = "-" and x.operand is IntLit(_) then return true  { whose type only `e` has }
+            return l.opCall(e) is None and (x.op = "-" or x.op = "not") and this.expr(x.operand)
+        Binary(x):
+            if l.opCall(e) is Some(_) or not this.expr(x.left) or not this.expr(x.right) then return false
+            let t := l.typeOfExpr(x.left)
+            return not x.op.isCompare() or l.env.checkers[l.at.file].heldOp(t, "compare") is None
+        IfExpr(x):
+            if not x.hasElse then return false
+            for b in x.branches do
+                if not this.expr(b.cond) or not this.expr(b.value) then return false
+            return this.expr(x.elseValue)
+        Call(c):
+            return this.call(c)
+        else:
+            return false
+
+{ Whether the value of `sym` is a variable's, an enum's member or a constant that is computed
+  where it is used. }
+function symbol(this: ref Cover, sym: ref Symbol): Boolean
+    let l := this.l
+    if sym.kind = Kind.EnumMember or sym.id in this.vars then return true
+    if sym.kind <> Kind.ConstSym or sym.id in l.env.embedded then return false
+    if sym.node is ConstDecl(cd) and cd.value.plainValue() then
+        let outer := l.at
+        l.at := l.inFile(sym.file)
+        let ok := this.expr(cd.value)
+        l.at := outer
+        return ok
+    return false
+
+{ The present context, but for names in `file`. }
+function inFile(this: ref Lay, file: String): ref Context
+    return new(Context(file: file, s: this.at.s, sites: this.at.sites, depth: this.at.depth))
+
+function call(this: ref Cover, c: Call): Boolean
+    let l := this.l
+    let mo := l.callOf(c)
+    if mo is None then
+        if l.conversion(c) is None then return false
+        let t := l.typeOfExpr(c)
+        let from := l.typeOfExpr(c.args[0].value)
+        if t = booleanT() and from <> t or from.isRealT() and not t.isRealT() then return false
+        if t.isRealT() and not from.isRealT() and not from.isInt() then return false
+        return this.expr(c.args[0].value)
+    let m := mo.value()
+    if m.sig.kind <> "routine" or m.sig.sym is None then return false
+    let sym := m.sig.sym.value()
+    let file := sym.file
+    for i := 0 to m.params.length() - 1 do
+        let p := m.params[i]
+        if m.slots[i] is Some(sl) then
+            if p.isVar then
+                if not this.isVariable(sl.expr) then return false
+            else if not this.expr(sl.expr) then
+                return false
+        else if p.default is Some(d) then
+            let outer := l.at
+            l.at := l.defaultsOf(m, file)
+            let ok := this.expr(d)
+            l.at := outer
+            if not ok then return false
+        else if not (builtinOf(sym, m) in ["inc", "dec"]) then
+            return false
+    if builtinOf(sym, m) <> "" then return true
+    if m.slots.length() > m.params.length() or m.extra.length() > 0 then return false
+    if sym.node is Routine(_) then
+        for p in m.params do
+            if p.isVar or not l.plain(l.subT(p.ty.subst(m.s))) then return false
+        if m.sig.fails then return false
+        return not m.sig.isFunction or l.plain(l.subT(m.result.subst(m.s)))
+    return false
+
+{ The type that `c` converts its argument to, `Int32(x)`, if it is such a call. }
+function conversion(this: ref Lay, c: Call): Option[Type]
+    if c.args.length() <> 1 then return None
+    if this.refSym(c.callee.calleeSpan()) is Some(sym) then
+        if sym.kind = Kind.TypeSym or sym.kind = Kind.BuiltinType then
+            let t := this.typeOfExpr(c)
+            let from := this.typeOfExpr(c.args[0].value)
+            return if this.plain(t) and this.plain(from) then t
+    return None
+
+{ The name of the routine `sym`, called as `m`, if an instruction or a few do what it does, else
+  "". Their arguments are numbers. }
+function builtinOf(sym: ref Symbol, m: Match): String
+    let n := sym.name
+    let t := if m.params.length() > 0 then m.params[0].ty.subst(m.s) else noneT()
+    if sym.unitName = "Math" and m.params.length() = 1 and t = realT() then
+        return if n in ["sqrt", "isNan", "isInfinite"] then n else ""
+    if sym.unitName <> "System" then return ""
+    if n in ["abs", "min", "max"] then
+        return if t = integerT() or t = realT() then n else ""
+    if not sym.isExtern then return ""
+    return if n in ["trunc", "round", "floor", "ceil", "inc", "dec", "popCount"] then n else ""
+
+{ -------------------------------------------------------------------- blocks }
+
+{ The IR of the instance `inst` of `node` (`covered`), whose label is `name`. }
+export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String): ref Fun
+    let sg := this.env.sig(inst.sym)
+    let outer := this.at
+    this.at := this.contextOf(inst)
+    let f := newFun(name, if sg.isFunction then tyOf(this.subT(sg.result)) else Ty.Nothing)
+    let w := new(Lowering(l: this, f: f, placing: [inst.sym.id]))
+    w.begin(f.block())
+    for i := 0 to sg.params.length() - 1 do
+        let p := sg.params[i]
+        let ty := tyOf(this.subT(p.ty))
+        w.declare(p.sym.value().id, w.put(Op.Arg, ty, n: i), ty)
+    w.stmts(node.body.stmts)
+    if w.at >= 0 then
+        w.finish(Op.Return)
+    this.at := outer
+    return f
+
+{ Adds an instruction to the block being written, and gives its value. }
+function put(
+    this: ref Lowering,
+    op: Op,
+    ty: Ty,
+    x: Integer := -1,
+    y: Integer := -1,
+    z: Integer := -1,
+    n: Integer := 0,
+): Integer
+    let v := this.f.row(op, ty, x, y, z, n)
+    if this.at >= 0 then
+        this.f.put(v)
+    return v
+
+procedure begin(this: ref Lowering, b: Integer)
+    this.f.open(b, this.depth)
+    this.at := b
+
+{ Ends the block being written, after which no path leads. }
+procedure finish(this: ref Lowering, op: Op, x: Integer := -1, y: Integer := -1, z: Integer := -1)
+    if this.at < 0 then return
+    _ := this.put(op, Ty.Nothing, x: x, y: y, z: z)
+    this.f.close(this.at)
+    this.at := -1
+
+{ A block for paths to meet in, with the variables that there are now. }
+function join(this: ref Lowering): ref Join
+    return new(Join(block: this.f.block(), count: this.now.length()))
+
+{ An edge from here to `j`. }
+function edgeTo(this: ref Lowering, j: ref Join): Integer
+    let e := this.f.edge(this.at, j.block)
+    j.edges.add(e)
+    j.states.add(this.now)
+    return e
+
+procedure jump(this: ref Lowering, j: ref Join)
+    if this.at >= 0 then
+        this.finish(Op.Jump, y: this.edgeTo(j))
+
+{ Goes to `yes` if `x` isn't 0, else to `no`. }
+procedure branch(this: ref Lowering, x: Integer, yes, no: ref Join)
+    if this.at < 0 then return
+    if this.f.isConst(x) then
+        this.jump(if this.f.n[x] <> 0 then yes else no)
+        return
+    let a := this.edgeTo(yes)
+    let b := this.edgeTo(no)
+    this.finish(Op.If, x: x, y: a, z: b)
+
+{ Goes on in the block of `j`, to which no more edges come. }
+procedure land(this: ref Lowering, j: ref Join)
+    if j.edges.length() = 0 then
+        this.at := -1
+        while this.now.length() > j.count do
+            this.forget()
+        return
+    var changed: List[Integer] := []
+    for i := 0 to j.count - 1 do
+        let v := j.states[0][i]
+        for s in j.states do
+            if s[i] <> v then
+                changed.add(i)
+                break
+    this.start(j, changed)
+
+{ Starts the block of `j`, with the variables `changed` as its parameters. }
+procedure start(this: ref Lowering, j: ref Join, changed: List[Integer])
+    this.begin(j.block)
+    this.now := j.states[0]
+    while this.now.length() > j.count do
+        this.now.removeLast()
+    while this.types.length() > j.count do
+        this.types.removeLast()
+    for i in changed do
+        var there := true
+        for s in j.states do
+            there := there and s[i] >= Int32(0)
+        assert there, "a variable without a value on every path"
+        this.now[i] := Int32(this.put(Op.Param, this.types[i]))
+    this.giveAll(j, changed)
+
+{ The edges into `j` give the variables `changed`. }
+procedure giveAll(this: ref Lowering, j: ref Join, changed: List[Integer])
+    for k, e in j.edges.indexed() do
+        this.f.gives(e, changed.length())
+        for i in changed do
+            this.f.args.add(j.states[k][i])
+
+{ ----------------------------------------------------------------- variables }
+
+{ The place in `now` of a new variable with value `v`. }
+function variable(this: ref Lowering, v: Integer, ty: Ty): Integer
+    this.now.add(Int32(v))
+    this.types.add(ty)
+    return this.now.length() - 1
+
+procedure forget(this: ref Lowering)
+    this.now.removeLast()
+    this.types.removeLast()
+
+{ The variable `id` is there from now on, with value `v`. }
+procedure declare(this: ref Lowering, id, v: Integer, ty: Ty)
+    this.vars[id] := this.variable(v, ty)
+
+{ The variable that `e` is. }
+function variableOf(this: ref Lowering, e: Expr): Integer
+    if e.unparen() is Name(n) and this.l.refSym(n.span) is Some(sym) then
+        return this.vars[sym.id]
+    assert false, "not a variable"
+    return 0
+
+{ The variables there now that `b` assigns, in order. }
+function assigned(this: ref Lowering, b: Block): List[Integer]
+    var ids: Set[Integer] := []
+    this.assignedIn(b, var ids)
+    var out := for id in ids do if this.vars.getOr(id, this.now.length()) < this.now.length() then this.vars[id]
+    out.sort()
+    return out
+
+procedure assignedIn(this: ref Lowering, b: Block, var ids: Set[Integer])
+    for s in b.stmts do
+        case s of
+            Assign(x): this.assignedTo(x.target, var ids)
+            ExprStmt(x):
+                if x.expr is Call(c) and this.l.callOf(c) is Some(m) then
+                    for i, p in m.params.indexed() do
+                        if p.isVar and m.slots[i] is Some(sl) then
+                            this.assignedTo(sl.expr, var ids)
+            If(x):
+                for br in x.branches do
+                    this.assignedIn(br.body, var ids)
+                if x.elseBody is Some(eb) then
+                    this.assignedIn(eb, var ids)
+            While(x): this.assignedIn(x.body, var ids)
+            Repeat(x): this.assignedIn(x.body, var ids)
+            ForRange(x): this.assignedIn(x.body, var ids)
+            else: pass
+
+procedure assignedTo(this: ref Lowering, e: Expr, var ids: Set[Integer])
+    if e.unparen() is Name(n) and this.l.refSym(n.span) is Some(sym) then
+        ids.add(sym.id)
+
+{ ---------------------------------------------------------------- statements }
+
+procedure block(this: ref Lowering, b: Block)
+    let count := this.now.length()
+    this.stmts(b.stmts)
+    while this.now.length() > count do
+        this.forget()
+
+procedure stmts(this: ref Lowering, ss: List[Stmt])
+    for s in ss do
+        if this.at < 0 then return
+        this.stmt(s)
+
+procedure stmt(this: ref Lowering, s: Stmt)
+    let l := this.l
+    case s of
+        VarDecl(x):
+            let v := this.value(x.value)
+            if this.at >= 0 and l.refSym(x.name.span) is Some(sym) then
+                this.declare(sym.id, v, this.f.ty[v])
+        Assign(x):
+            let v := this.value(x.value)
+            this.now[this.variableOf(x.target)] := Int32(v)
+        Discard(x):
+            _ := this.value(x.value)
+        ExprStmt(x):
+            if x.expr is Call(c) then
+                _ := this.call(c)
+        If(x):
+            let fin := this.join()
+            for b in x.branches do
+                let yes := this.join()
+                let no := this.join()
+                this.condition(b.cond, yes, no)
+                this.land(yes)
+                if this.at >= 0 then
+                    this.block(b.body)
+                this.jump(fin)
+                this.land(no)
+            if this.at >= 0 and x.elseBody is Some(eb) then
+                this.block(eb)
+            this.jump(fin)
+            this.land(fin)
+        While(x):
+            this.whileLoop(x)
+        Repeat(x):
+            this.repeatLoop(x)
+        ForRange(x):
+            this.forLoop(x)
+        Break(_):
+            this.jump(this.loops[this.loops.length() - 1].brk)
+        Continue(_):
+            this.jump(this.loops[this.loops.length() - 1].cont)
+        Return(x):
+            let v := if x.value is Some(e) then this.value(e) else -1
+            this.finish(Op.Return, x: v)
+        Assert(x):
+            var message := "assertion failed: {l.text(x.cond.exprSpan())}"
+            if x.message is Some(m) and m is StringLit(sl) then
+                message := "{message}: {sl.value}"
+            this.holds(x.cond, "P0020", message, x.span)
+        Pass(_):
+            pass
+        else:
+            assert false, "a statement that isn't covered"
+
+{ Panics unless `cond` holds. }
+procedure holds(this: ref Lowering, cond: Expr, code, message: String, span: Span)
+    if cond.unparen() is Binary(b) and b.op = "and" then
+        this.holds(b.left, code, message, span)
+        this.holds(b.right, code, message, span)
+        return
+    this.check(this.value(cond), code, message, span)
+
+{ Starts the block of a loop that `enter` leads to, whose body assigns `changed`. }
+procedure startLoop(this: ref Lowering, enter: ref Join, changed: List[Integer], brk, cont: ref Join)
+    inc(var this.depth)
+    this.start(enter, changed)
+    this.loops.add(Loop(brk: brk, cont: cont))
+
+{ The end of that loop: the edges in `back` lead to its start again. }
+procedure endLoop(this: ref Lowering, back: ref Join, changed: List[Integer])
+    this.giveAll(back, changed)
+    this.loops.removeLast()
+    dec(var this.depth)
+
+{ The edges that lead back to the block of `enter`. }
+function backTo(enter: ref Join): ref Join
+    return new(Join(block: enter.block, count: enter.count))
+
+{ The condition is written before the loop and again at its end, so that a turn has one jump,
+  unless it is long. }
+procedure whileLoop(this: ref Lowering, x: While)
+    var left := ConditionMax
+    x.cond.weigh(var left)
+    let changed := this.assigned(x.body)
+    let brk := this.join()
+    let cont := this.join()
+    let enter := this.join()
+    let back := backTo(enter)
+    if left >= 0 then
+        this.condition(x.cond, enter, brk)
+    else
+        this.jump(enter)
+    if enter.edges.length() > 0 then
+        this.startLoop(enter, changed, brk: brk, cont: cont)
+        if left < 0 then
+            let body := this.join()
+            this.condition(x.cond, body, brk)
+            this.land(body)
+        if this.at >= 0 then
+            this.block(x.body)
+        this.jump(cont)
+        this.land(cont)
+        if left >= 0 then
+            if this.at >= 0 then
+                this.condition(x.cond, back, brk)
+        else
+            this.jump(back)
+        this.endLoop(back, changed)
+    this.land(brk)
+
+{ The condition sees the variables of the body. `continue` isn't allowed in it (SPEC §7.4). }
+procedure repeatLoop(this: ref Lowering, x: Repeat)
+    let changed := this.assigned(x.body)
+    let brk := this.join()
+    let enter := this.join()
+    let back := backTo(enter)
+    this.jump(enter)
+    if enter.edges.length() > 0 then
+        this.startLoop(enter, changed, brk: brk, cont: brk)
+        this.stmts(x.body.stmts)
+        if this.at >= 0 then
+            this.condition(x.cond, brk, back)
+        this.endLoop(back, changed)
+    this.land(brk)
+
+{ The counter never goes past the last value, so it can't wrap. }
+procedure forLoop(this: ref Lowering, x: ForRange)
+    let l := this.l
+    let sym := l.refSym(x.variable.span)
+    let t := if sym is Some(s) then l.subT(l.symType(s)) else integerT()
+    let first := this.value(x.start)
+    let stop := this.value(x.stop)
+    if this.at < 0 then return
+    let count := this.now.length()
+    let changed := this.assigned(x.body)
+    let brk := this.join()
+    let i := this.variable(first, Ty.Int)
+    if sym is Some(s) then
+        this.vars[s.id] := i
+    let enter := this.join()
+    let back := backTo(enter)
+    let cont := this.join()
+    let ends := (
+        if t = uint64T() then (if x.down then IfAboveEqual else IfBelowEqual)
+        else if x.down then IfGreaterEqual
+        else IfLessEqual
+    )
+    this.branch(this.compared(ends, first, stop), enter, brk)
+    if enter.edges.length() > 0 then
+        var all := changed
+        all.add(i)
+        this.startLoop(enter, all, brk: brk, cont: cont)
+        this.block(x.body)
+        this.jump(cont)
+        this.land(cont)
+        if this.at >= 0 then
+            let next := this.join()
+            this.branch(this.compared(IfNotEqual, Integer(this.now[i]), stop), next, brk)
+            this.land(next)
+            if this.at >= 0 then
+                let one := this.f.constant(if x.down then -1 else 1)
+                this.now[i] := Int32(this.put(Op.Add, Ty.Int, x: Integer(this.now[i]), y: one))
+                this.jump(back)
+        this.endLoop(back, all)
+    this.land(brk)
+    while this.now.length() > count do
+        this.forget()
+
+{ ---------------------------------------------------------------- conditions }
+
+{ Goes to `yes` if `e` holds, else to `no`. }
+procedure condition(this: ref Lowering, e: Expr, yes, no: ref Join)
+    case e.unparen() of
+        Unary(x):
+            if x.op = "not" then
+                this.condition(x.operand, no, yes)
+                return
+        Binary(x):
+            if x.op = "and" then
+                let mid := this.join()
+                this.condition(x.left, mid, no)
+                this.land(mid)
+                if this.at >= 0 then
+                    this.condition(x.right, yes, no)
+                return
+            if x.op = "or" then
+                let mid := this.join()
+                this.condition(x.left, yes, mid)
+                this.land(mid)
+                if this.at >= 0 then
+                    this.condition(x.right, yes, no)
+                return
+        else:
+            pass
+    this.branch(this.value(e), yes, no)
+
+{ x ? y as 1 or 0, for the condition `cond`, of integers. }
+function compared(this: ref Lowering, cond, x, y: Integer): Integer
+    let f := this.f
+    if f.isConst(x) and f.isConst(y) then
+        return f.constant(Integer(holdsFor(cond, f.n[x], f.n[y])))
+    if f.isConst(x) then return this.compared(mirrored(cond), y, x)
+    if f.isConst(y) and f.n[y] = 0 and (cond = IfEqual or cond = IfNotEqual) then
+        if this.rests.get(x) is Some(r) then
+            let low := this.put(Op.And, Ty.Int, x: r.x, y: f.constant((1 shl r.bits) - 1))
+            return this.put(Op.Compare, Ty.Int, x: low, y: y, n: cond)
+    return this.put(Op.Compare, Ty.Int, x: x, y: y, n: cond)
+
+{ The condition that holds for y and x when `cond` holds for x and y. }
+function mirrored(cond: Integer): Integer
+    case cond of
+        IfLess: return IfGreater
+        IfGreater: return IfLess
+        IfLessEqual: return IfGreaterEqual
+        IfGreaterEqual: return IfLessEqual
+        IfBelow: return IfAbove
+        IfAbove: return IfBelow
+        IfBelowEqual: return IfAboveEqual
+        IfAboveEqual: return IfBelowEqual
+        else: return cond
+
+function holdsFor(cond, x, y: Integer): Boolean
+    let below := if (x < 0) = (y < 0) then x < y else y < 0
+    case cond of
+        IfLess: return x < y
+        IfGreater: return x > y
+        IfLessEqual: return x <= y
+        IfGreaterEqual: return x >= y
+        IfBelow: return below
+        IfAbove: return not below and x <> y
+        IfBelowEqual: return below or x = y
+        IfAboveEqual: return not below
+        IfEqual: return x = y
+        else: return x <> y
+
+{ Panics with `code` and `message` at `span` unless `x` is true. }
+procedure check(this: ref Lowering, x: Integer, code, message: String, span: Span)
+    if this.f.isConst(x) and this.f.n[x] <> 0 then return
+    let std := if this.l.isStd(this.l.at.file) then "*" else ""
+    let t := this.f.text("{std}panic {code}: {message}\n    at {this.l.where(span)}\n")
+    _ := this.put(Op.Check, Ty.Nothing, x: x, n: t)
+
+{ ---------------------------------------------------------------- arithmetic }
+
+{ Whether `v` is so small that adding or multiplying two such numbers can't overflow. }
+function small(v: Integer): Boolean
+    return v > -1073741824 and v < 1073741824
+
+{ x op y for integers, in 64 bits. }
+function arith(this: ref Lowering, op: Op, x, y: Integer): Integer
+    let f := this.f
+    if f.isConst(x) then
+        let a := f.n[x]
+        if f.isConst(y) then
+            let b := f.n[y]
+            case op of
+                Add: if small(a) and small(b) then return f.constant(a + b)
+                Sub: if small(a) and small(b) then return f.constant(a - b)
+                Mul: if small(a) and small(b) then return f.constant(a * b)
+                And: return f.constant(a and b)
+                Or: return f.constant(a or b)
+                Xor: return f.constant(a xor b)
+                else: pass
+        else if op = Op.Add or op = Op.Mul or op = Op.And or op = Op.Or or op = Op.Xor then
+            return this.arith(op, y, x)
+    else if f.isConst(y) then
+        let b := f.n[y]
+        case op of
+            Add, Sub, Or, Xor:
+                if b = 0 then return x
+                if b = -1 and op = Op.Xor then return this.put(Op.Not, Ty.Int, x: x)
+                if op = Op.Sub and small(b) then return this.arith(Op.Add, x, f.constant(-b))
+            Mul:
+                if b = 0 then return y
+                if b = 1 then return x
+                if b > 0 and popCount(b) = 1 then
+                    return this.put(Op.Shl, Ty.Int, x: x, y: f.constant(popCount(b - 1)))
+            And:
+                if b = 0 then return y
+                if b = -1 then return x
+                if b = $FFFFFFFF or b = $FFFF or b = $FF then
+                    return this.narrow(x, -popCount(b))
+            else: pass
+    return this.put(op, Ty.Int, x: x, y: y)
+
+{ The low |bits| bits of `v`, extended with the sign if `bits` is positive. }
+function narrow(this: ref Lowering, v, bits: Integer): Integer
+    let f := this.f
+    if abs(bits) >= 64 then return v
+    if f.op[v] = Op.Narrow and (f.n[v] = bits or f.n[v] < 0 and bits > 0 and -f.n[v] < bits) then
+        return v
+    if f.op[v] = Op.Compare then return v
+    if f.isConst(v) then
+        let width := abs(bits)
+        let mask := (1 shl width) - 1
+        let low := f.n[v] and mask
+        let negative := bits > 0 and (low shr (width - 1)) = 1
+        return f.constant(if negative then low - mask - 1 else low)
+    return this.put(Op.Narrow, Ty.Int, x: v, n: bits)
+
+{ The bits of type `t` for `narrow`: negative if it has no sign. }
+function bitsOf(t: Type): Integer
+    if not t.isInt() then return 64
+    return if t.intSigned() then t.intBits() else -t.intBits()
+
+{ x div y or x mod y, of type `t`. }
+function divided(this: ref Lowering, op: String, x, y: Integer, t: Type, span: Span): Integer
+    let f := this.f
+    let signed := not t.isInt() or t.intSigned()
+    let whole := op = "div"
+    if f.isConst(y) then
+        let d := f.n[y]
+        if d = 1 then return if whole then x else f.constant(0)
+        if d > 1 and (d and (d - 1)) = 0 then
+            return this.dividedByPower(whole, x, popCount(d - 1), signed)
+        if d >= 3 and d < 4611686018427387904 and t <> uint64T() then
+            return this.dividedByConstant(whole, x, d, signed)
+    if not f.isConst(y) or f.n[y] = 0 then
+        this.check(this.compared(IfNotEqual, y, f.constant(0)), "P0004", "division by zero", span)
+    let q := this.put(if whole then Op.Div else Op.Mod, Ty.Int, x: x, y: y, n: Integer(signed))
+    return if signed and whole then this.narrow(q, bitsOf(t)) else q
+
+{ x div or mod 2^bits by shifts. A negative x is first moved up by 2^bits - 1, so that the
+  shift goes toward zero. }
+function dividedByPower(this: ref Lowering, whole: Boolean, x, bits: Integer, signed: Boolean): Integer
+    let f := this.f
+    if not signed then
+        if whole then return this.shifted(Op.Shr, x, bits)
+        return this.arith(Op.And, x, f.constant((1 shl bits) - 1))
+    let sign := if bits = 1 then x else this.shifted(Op.Sar, x, 63)
+    let up := this.arith(Op.Add, x, this.shifted(Op.Shr, sign, 64 - bits))
+    let q := this.shifted(Op.Sar, up, bits)
+    if whole then return q
+    let rest := this.arith(Op.Sub, x, this.shifted(Op.Shl, q, bits))
+    this.rests[rest] := Rest(x: x, bits: bits)
+    return rest
+
+function shifted(this: ref Lowering, op: Op, x, bits: Integer): Integer
+    if this.f.isConst(x) and op = Op.Shr then return this.f.constant(this.f.n[x] shr bits)
+    return this.put(op, Ty.Int, x: x, y: this.f.constant(bits))
+
+{ x div or mod `d`, from 3 to 2^62, by a multiplication (see `multiplierOf`). }
+function dividedByConstant(this: ref Lowering, whole: Boolean, x, d: Integer, signed: Boolean): Integer
+    let f := this.f
+    let magic := multiplierOf(d)
+    let high := this.put(Op.MulHigh, Ty.Int, x: x, y: f.constant(magic.first))
+    var q := this.put(Op.Add, Ty.Int, x: high, y: x)
+    if magic.second > 0 then
+        q := this.shifted(Op.Sar, q, magic.second)
+    if signed then
+        q := this.arith(Op.Add, q, this.shifted(Op.Shr, x, 63))
+    if whole then return q
+    return this.arith(Op.Sub, x, this.arith(Op.Mul, q, f.constant(d)))
+
+{ x shl y or x shr y, of type `t`: 0 if y isn't from 0 to the bits of `t`. }
+function shift(this: ref Lowering, op: String, x0, y: Integer, t: Type): Integer
+    let f := this.f
+    let width := t.intBits()
+    let machine := if op = "shl" then Op.Shl else Op.Shr
+    let x := if op = "shr" and t.intSigned() then this.narrow(x0, -width) else x0
+    if f.isConst(y) then
+        let n := f.n[y]
+        if n < 0 or n >= width then return f.constant(0)
+        return if n = 0 then x0 else this.narrow(this.shifted(machine, x, n), bitsOf(t))
+    let v := this.narrow(this.put(machine, Ty.Int, x: x, y: y), bitsOf(t))
+    return this.put(Op.Select, Ty.Int, x: this.compared(IfBelow, y, f.constant(width)), y: v, z: f.constant(0))
+
+{ --------------------------------------------------------------- expressions }
+
+{ The value of `e`. Where no path leads any more, it is one that nothing uses. }
+function value(this: ref Lowering, e: Expr): Integer
+    let l := this.l
+    let f := this.f
+    case e of
+        IntLit(x):
+            return f.constant(wrapped(x.value))
+        RealLit(x):
+            if l.typeOfExpr(e) = real32T() then
+                return f.constant(real32Bits(x.digits), Ty.Single)
+            return f.constant(realBits(x.digits), Ty.Real)
+        BoolLit(x):
+            return f.constant(Integer(x.value))
+        CharLit(x):
+            return f.constant(Integer(x.value))
+        Paren(x):
+            return this.value(x.inner)
+        Name(x):
+            return this.symbol(l.refSym(x.span).value())
+        FieldAccess(x):
+            return this.symbol(l.refSym(x.name.span).value())
+        Unary(x):
+            return this.unary(x, l.typeOfExpr(e))
+        Binary(x):
+            return this.binary(x, l.typeOfExpr(e))
+        IfExpr(x):
+            return this.conditional(x, tyOf(l.typeOfExpr(e)))
+        Call(c):
+            return this.call(c)
+        Leave(x):
+            this.stmt(x.stmt)
+            return f.constant(0)
+        else:
+            assert false, "an expression that isn't covered"
+    return 0
+
+{ Puts what `e` gives in variable `r` and goes to `fin`. }
+procedure assignAndJump(this: ref Lowering, e: Expr, r: Integer, fin: ref Join)
+    if this.at < 0 then return
+    let v := this.value(e)
+    this.now[r] := Int32(v)
+    this.jump(fin)
+
+function conditional(this: ref Lowering, x: IfExpr, ty: Ty): Integer
+    let r := this.variable(-1, ty)
+    let fin := this.join()
+    for b in x.branches do
+        let yes := this.join()
+        let no := this.join()
+        this.condition(b.cond, yes, no)
+        this.land(yes)
+        this.assignAndJump(b.value, r, fin)
+        this.land(no)
+    this.assignAndJump(x.elseValue, r, fin)
+    this.land(fin)
+    let v := Integer(this.now[r])
+    this.forget()
+    return if v < 0 then this.f.constant(0, ty) else v
+
+function symbol(this: ref Lowering, sym: ref Symbol): Integer
+    let l := this.l
+    if sym.kind = Kind.EnumMember then
+        let members := l.env.decl(l.env.owner[sym.id]).members
+        var i := 0
+        while members[i] <> sym.name do
+            i := i + 1
+        return this.f.constant(i)
+    if sym.node is ConstDecl(cd) then
+        let outer := l.at
+        l.at := l.inFile(sym.file)
+        let v := this.value(cd.value)
+        l.at := outer
+        return v
+    return Integer(this.now[this.vars[sym.id]])
+
+function unary(this: ref Lowering, x: Unary, t: Type): Integer
+    let f := this.f
+    if x.op = "-" and x.operand is IntLit(lit) then return f.constant(negated(lit.value))
+    let v := this.value(x.operand)
+    if x.op = "not" then
+        if t <> booleanT() then return this.narrow(this.arith(Op.Xor, v, f.constant(-1)), bitsOf(t))
+        if f.op[v] = Op.Compare and not f.ty[f.xOf(v)].isReal() then
+            return this.put(Op.Compare, Ty.Int, x: f.xOf(v), y: f.yOf(v), n: f.n[v] xor 1)
+        return this.arith(Op.Xor, v, f.constant(1))
+    if t.isRealT() then return this.put(Op.Neg, tyOf(t), x: v)
+    if f.isConst(v) and small(f.n[v]) then return this.narrow(f.constant(-f.n[v]), bitsOf(t))
+    return this.narrow(this.put(Op.Neg, Ty.Int, x: v), bitsOf(t))
+
+function binary(this: ref Lowering, x: Binary, t: Type): Integer
+    let l := this.l
+    let f := this.f
+    let op := x.op
+    if t = booleanT() and (op = "and" or op = "or") then
+        let r := this.variable(f.constant(Integer(op = "or")), Ty.Int)
+        let mid := this.join()
+        let fin := this.join()
+        if op = "and" then
+            this.condition(x.left, mid, fin)
+        else
+            this.condition(x.left, fin, mid)
+        this.land(mid)
+        this.assignAndJump(x.right, r, fin)
+        this.land(fin)
+        let v := Integer(this.now[r])
+        this.forget()
+        return v
+    let a := this.value(x.left)
+    let b := this.value(x.right)
+    let lt := l.typeOfExpr(x.left)
+    if op.isCompare() then
+        let unsigned := lt = uint64T() or l.typeOfExpr(x.right) = uint64T()
+        let cond := conditionOf(op, unsigned)
+        if lt.isRealT() then return this.put(Op.Compare, Ty.Int, x: a, y: b, n: cond)
+        return this.compared(cond, a, b)
+    if lt.isRealT() then
+        let machine := case op of
+            "+": Op.Add
+            "-": Op.Sub
+            "*": Op.Mul
+            else: Op.Quotient
+        return this.put(machine, tyOf(lt), x: a, y: b)
+    case op of
+        "+": return this.narrow(this.arith(Op.Add, a, b), bitsOf(t))
+        "-": return this.narrow(this.arith(Op.Sub, a, b), bitsOf(t))
+        "*": return this.narrow(this.arith(Op.Mul, a, b), bitsOf(t))
+        "and": return this.arith(Op.And, a, b)
+        "or": return this.arith(Op.Or, a, b)
+        "xor": return this.arith(Op.Xor, a, b)
+        "shl", "shr": return this.shift(op, a, b, t)
+        "div", "mod": return this.divided(op, a, b, t, x.opSpan)
+        else: assert false, "an operator that isn't covered"
+    return 0
+
+function conditionOf(op: String, unsigned: Boolean): Integer
+    case op of
+        "=": return IfEqual
+        "<>": return IfNotEqual
+        "<": return if unsigned then IfBelow else IfLess
+        "<=": return if unsigned then IfBelowEqual else IfLessEqual
+        ">": return if unsigned then IfAbove else IfGreater
+        else: return if unsigned then IfAboveEqual else IfGreaterEqual
+
+{ --------------------------------------------------------------------- calls }
+
+{ The value that `c` gives; nothing that may be used for a procedure. }
+function call(this: ref Lowering, c: Call): Integer
+    let l := this.l
+    let mo := l.callOf(c)
+    if mo is None then return this.converted(c)
+    let m := mo.value()
+    let sym := m.sig.sym.value()
+    let name := builtinOf(sym, m)
+    if name = "inc" or name = "dec" then return this.stepped(c, m, name)
+    var args: List[Integer] := []
+    for i, p in m.params.indexed() do
+        if m.slots[i] is Some(sl) then
+            args.add(this.value(sl.expr))
+        else
+            let outer := l.at
+            l.at := l.defaultsOf(m, sym.file)
+            args.add(this.value(p.default.value()))
+            l.at := outer
+    if name <> "" then return this.builtin(name, args, l.typeOfExpr(c))
+    let callee := l.instance(sym, m.sig.tparams, m.s)
+    if this.calledHere(callee) is Some(e) then return this.valueIn(callee, e, args)
+    let target := l.labelOf(c.span, callee.sym, callee.targs, sites: callee.sites)
+    let f := this.f
+    let from := f.args.length()
+    for v in args do
+        f.args.add(Int32(v))
+    let ty := if m.sig.isFunction then tyOf(l.subT(m.result.subst(m.s))) else Ty.Nothing
+    let label := f.text(target)
+    if not l.isStd(callee.sym.file) or l.isStd(l.at.file) then
+        return this.put(Op.Call, ty, x: from, y: args.length(), n: label)
+    { A panic in a standard unit shows where the program called it (SPEC §12). }
+    let place := f.row(Op.Global, Ty.Address, n: f.text("caller"))
+    let before := this.put(Op.Load, Ty.Address, x: place, n: memoryAt(Memory.Global))
+    let here := f.row(Op.Data, Ty.Address, n: f.text(l.cText(l.where(c.span))))
+    _ := this.put(Op.Store, Ty.Nothing, x: place, z: here, n: memoryAt(Memory.Global))
+    let v := this.put(Op.Call, ty, x: from, y: args.length(), n: label)
+    _ := this.put(Op.Store, Ty.Nothing, x: place, z: before, n: memoryAt(Memory.Global))
+    return v
+
+{ What `callee` returns, if it only does that and is computed where it is called. One in a
+  standard unit that may panic is called from a program, so that the panic shows the place. }
+function calledHere(this: ref Lowering, callee: Callee): Option[Expr]
+    let l := this.l
+    if this.placing.length() >= 8 or callee.sym.id in this.placing then return None
+    if callee.sym.node is Routine(r) and r.body.stmts.length() = 1 and r.body.stmts[0] is Return(s) then
+        if s.value is Some(e) and l.small(callee.sym, r, most: CalledHereMax) then
+            if l.isStd(callee.sym.file) and not l.isStd(l.at.file) and not e.isQuiet() then return None
+            let inst := Inst(
+                sym: callee.sym,
+                targs: callee.targs,
+                sites: callee.sites,
+                depth: l.at.depth,
+                giving: Giving.Whole,
+            )
+            return if l.covered(inst, r) then e
+    return None
+
+{ Whether computing `this` can't panic, whatever it calls. }
+function isQuiet(this: Expr): Boolean
+    if this is Call(_) then return false
+    if this is Binary(b) and (b.op = "div" or b.op = "mod") then return false
+    for k in this.exprKids() do
+        if not k.isQuiet() then return false
+    return true
+
+{ The value of `e`, which `callee` returns, for the arguments `args`. }
+function valueIn(this: ref Lowering, callee: Callee, e: Expr, args: List[Integer]): Integer
+    let l := this.l
+    let sg := l.env.sig(callee.sym)
+    let outer := l.at
+    let count := this.now.length()
+    for i, p in sg.params.indexed() do
+        this.declare(p.sym.value().id, args[i], this.f.ty[args[i]])
+    l.at := new(Context(
+        file: callee.sym.file,
+        s: l.substOf(callee),
+        sites: callee.sites,
+        depth: if callee.targs.length() > 0 then outer.depth + 1 else outer.depth,
+    ))
+    this.placing.add(callee.sym.id)
+    let v := this.value(e)
+    this.placing.removeLast()
+    l.at := outer
+    while this.now.length() > count do
+        this.forget()
+    return v
+
+{ `inc(var x, n)` or `dec`. }
+function stepped(this: ref Lowering, c: Call, m: Match, name: String): Integer
+    let l := this.l
+    let f := this.f
+    let by := if m.slots.length() > 1 and m.slots[1] is Some(sl) then this.value(sl.expr) else f.constant(1)
+    let target := m.slots[0].slotExpr()
+    let t := l.typeOfExpr(target)
+    let i := this.variableOf(target)
+    let v := this.narrow(
+        this.arith(if name = "inc" then Op.Add else Op.Sub, Integer(this.now[i]), by),
+        bitsOf(t),
+    )
+    if t = charT() then
+        this.scalar(v, c.span)
+    this.now[i] := Int32(v)
+    return v
+
+{ Panics unless the code point `v` is a Unicode scalar value. }
+procedure scalar(this: ref Lowering, v: Integer, span: Span)
+    let f := this.f
+    let message := "not a Unicode scalar value"
+    this.check(this.compared(IfBelowEqual, v, f.constant($10FFFF)), "P0009", message, span)
+    let from := this.arith(Op.Sub, v, f.constant($D800))
+    this.check(this.compared(IfAbove, from, f.constant($7FF)), "P0009", message, span)
+
+{ `Int32(x)`, `Char(i)`, `Real(i)`, `Color(i)`. }
+function converted(this: ref Lowering, c: Call): Integer
+    let l := this.l
+    let f := this.f
+    let from := l.typeOfExpr(c.args[0].value)
+    let goal := l.typeOfExpr(c)
+    let v := this.value(c.args[0].value)
+    if from = goal then return v
+    if goal.isRealT() then
+        if from.isRealT() then
+            return this.put(if goal = realT() then Op.Widen else Op.Single, tyOf(goal), x: v)
+        let r := this.put(Op.FromInt, Ty.Real, x: v, n: Integer(from <> uint64T()))
+        return if goal = realT() then r else this.put(Op.Single, Ty.Single, x: r)
+    if goal = charT() then
+        this.scalar(v, c.span)
+        return v
+    if l.kind(goal) = "enum" then
+        let count := l.env.decl(goal.namedSym().value()).members.length()
+        let there := this.compared(IfBelow, v, f.constant(count))
+        this.check(there, "P0003", "no member of {goal.show()} at that place", c.span)
+        return v
+    return if holdsAll(goal, from) then v else this.narrow(v, bitsOf(goal))
+
+{ What the instructions for the routine `name` (`builtinOf`) give. }
+function builtin(this: ref Lowering, name: String, args: List[Integer], t: Type): Integer
+    let f := this.f
+    let x := args[0]
+    let ty := f.ty[x]
+    case name of
+        "sqrt":
+            return this.put(Op.Sqrt, ty, x: x)
+        "abs":
+            if ty.isReal() then return this.put(Op.Abs, ty, x: x)
+            let negative := this.compared(IfLess, x, f.constant(0))
+            return this.put(Op.Select, ty, x: negative, y: this.put(Op.Neg, ty, x: x), z: x)
+        "min", "max":  { the second only if it is less, or greater }
+            let y := args[1]
+            let least := name = "min"
+            if ty.isReal() then return this.put(if least then Op.Min else Op.Max, ty, x: y, y: x)
+            let other := this.compared(if least then IfLess else IfGreater, y, x)
+            return this.put(Op.Select, ty, x: other, y: y, z: x)
+        "isNan":
+            let same := this.put(Op.Compare, Ty.Int, x: x, y: x, n: IfEqual)
+            return this.arith(Op.Xor, same, f.constant(1))
+        "isInfinite":  { infinity's bits without the sign }
+            let bits := this.shifted(Op.Shl, this.put(Op.Bits, Ty.Int, x: x), 1)
+            return this.compared(IfEqual, bits, f.constant(-9_007_199_254_740_992))
+        "trunc":
+            return this.put(Op.ToInt, Ty.Int, x: x)
+        "floor", "ceil":
+            let whole := this.put(Op.Round, ty, x: x, n: if name = "floor" then 1 else 2)
+            return this.put(Op.ToInt, Ty.Int, x: whole)
+        "round":  { half away from zero: the fraction that `trunc` drops compared to 1/2 }
+            let half := f.constant(realBits("0.5"), ty)
+            let i := this.put(Op.ToInt, Ty.Int, x: x)
+            let rest := this.put(Op.Sub, ty, x: x, y: this.put(Op.FromInt, ty, x: i, n: 1))
+            let up := this.put(Op.Compare, Ty.Int, x: rest, y: half, n: IfGreaterEqual)
+            let less := this.put(Op.Sub, ty, x: f.constant(0, ty), y: rest)
+            let down := this.put(Op.Compare, Ty.Int, x: less, y: half, n: IfGreaterEqual)
+            let below := this.put(Op.Select, Ty.Int, x: down, y: this.arith(Op.Add, i, f.constant(-1)), z: i)
+            return this.put(Op.Select, Ty.Int, x: up, y: this.arith(Op.Add, i, f.constant(1)), z: below)
+        "popCount":
+            return this.put(Op.PopCount, Ty.Int, x: this.narrow(x, if t.isInt() then 64 else 64))
+        else:
+            assert false, "no such instruction"
+    return 0

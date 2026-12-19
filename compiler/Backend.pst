@@ -1,0 +1,92 @@
+unit Backend
+
+{ A routine through the IR (SPEC §15.2, docs/ir-design.md), from its tree to machine code, and
+  the switches for finding a fault in that, which only serve who works on the compiler:
+  the environment variable `PST_IR` has one or more of them, with commas between
+  (docs/compiler-notes.md).
+
+  - `off`: every routine is written as in a debug build.
+  - `first:N`: only the first N routines go through the IR.
+  - `no:PASS`: without the pass `PASS` (`Passes`).
+  - `check`: the IR is checked after each pass, and the places of the values after they have
+    been given out.
+  - `show:NAME`: the IR of the routine `NAME` (`Main.run`, or with its number, `Main.run#3`) is written to the standard error,
+    after each pass, or the part of it for which it doesn't go through the IR. }
+
+uses IO, Env, Strings, Symbols, Ast, Layout, Ir, Lower, Passes, Registers, Machine
+
+type
+    export Switches = record
+        { How many routines may still go through the IR. }
+        left: Integer := 9223372036854775807
+        without: Set[Stage] := []
+        checks: Boolean := false
+        shown: String := ""
+
+{ The switches in `PST_IR`. }
+export function switches(): ref Switches
+    let s := new(Switches())
+    if env("PST_IR") is Some(text) then
+        for part in text.split(",") do
+            let words := part.split(":")
+            let value := if words.length() = 2 then words[1] else ""
+            let n := parseInteger(value)
+            let p := stageNamed(value)
+            if part = "off" then
+                s.left := 0
+            else if words[0] = "first" and n is Ok(most) then
+                s.left := most
+            else if part = "check" then
+                s.checks := true
+            else if words[0] = "show" then
+                s.shown := value
+            else if words[0] = "no" and p is Some(stage) then
+                s.without.add(stage)
+            else
+                writelnError("PST_IR: unknown switch '{part}'")
+                halt(2)
+    return s
+
+function stageNamed(name: String): Option[Stage]
+    for p in Stage do
+        if "{p}".toLowerCase() = name then return Some(p)
+    return None
+
+{ Writes the code of the instance `inst` of `node`, with the label `name`, if every part of it
+  is known here. }
+export function compiled(this: ref Switches, l: ref Lay, inst: Inst, node: Routine, name: String): Boolean
+    if this.left <= 0 then return false
+    if l.uncovered(inst, node) is Some(span) then
+        if this.shows(name) then
+            writelnError("{name} doesn't go through the IR: {l.where(span)}: {l.text(span)}")
+        return false
+    dec(var this.left)
+    let f := l.lowered(inst, node, name)
+    this.after(f, "the lowering")
+    for p in Stage do
+        if not (p in this.without) then
+            p.run(f)
+            this.after(f, "{p}")
+    let a := places(f)
+    if this.checks then
+        stopAt(checkPlaces(f, a), f)
+    l.write(f, a)
+    return true
+
+{ Whether `show` names the routine with the label `name`. }
+function shows(this: ref Switches, name: String): Boolean
+    return this.shown <> "" and (name = this.shown or name.startsWith(prefix: "{this.shown}#"))
+
+{ Checks and shows `f`, as the switches say. }
+procedure after(this: ref Switches, f: ref Fun, what: String)
+    if this.shows(f.name) then
+        writelnError("after {what}: {f.show()}")
+    if this.checks then
+        stopAt(f.check(what), f)
+
+procedure stopAt(faults: List[String], f: ref Fun)
+    if faults.length() > 0 then
+        writelnError(f.show())
+        for t in faults do
+            writelnError("fault in the IR of {f.name}: {t}")
+        halt(1)

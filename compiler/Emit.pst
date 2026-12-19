@@ -66,7 +66,10 @@ unit Emit
   `bad`, which makes the emitting routines return at once until the statement being
   compiled ends. }
 
-uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Layout, Paths, X86, Elf, Pe, Link, Decimal
+uses (
+    Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Layout, Backend, Paths, X86, Elf, Pe, Link,
+    Decimal
+)
 
 const
     PanicStatus = 70
@@ -322,6 +325,8 @@ type
     Em = record
         { What is known of the program, shared with `Lower`. `env` and `a` are its own. }
         l: ref Lay
+        { What release builds use of the IR, through which the routines go that it covers. }
+        ir: ref Switches
         env: ref Env
         tests: Boolean
         a: ref Assembler
@@ -1030,6 +1035,7 @@ export function build(
     ))
     let g := new(Em(
         l: l,
+        ir: switches(),
         env: env,
         a: a,
         tests: tests,
@@ -1423,6 +1429,8 @@ procedure routineOf(this: ref Em, inst: Inst, node: Routine)
     let a := this.a
     let sym := inst.sym
     if this.mapRoutine(inst) then return
+    if not this.l.checked and this.ir.compiled(this.l, inst, node, this.l.labels[sym.instKey(inst.targs, inst.giving)]) then
+        return
     let sg := this.env.sig(sym)
     var s: Subst := [:]
     for i := 0 to sg.tparams.length() - 1 do
@@ -7448,7 +7456,13 @@ procedure winThunk(this: ref Em, th: Thunk)
     a.push(Rbp)
     a.mov(Rbp, Rsp)
     let n := th.params.length()
-    a.subImm(Rsp, value: align(128 + 8 * n, 16))
+    { C keeps values in xmm6 to xmm15, whole, over a call; a routine that went through the IR
+      doesn't. }
+    let kept := if this.l.checked then 0 else 10
+    let size := align(128 + 8 * n, 16)
+    a.subImm(Rsp, value: size + 16 * kept)
+    for k := 0 to kept - 1 do
+        a.inMem(OpMovupsStore, 6 + k, Rbp, disp: -size - 16 * (k + 1), wide: false)
     for k := 0 to 3 do
         a.store(Rbp, disp: -8 - 8 * k, src: [Rcx, Rdx, R8, R9][k])
         a.movqFromXmm(Rax, x: k)
@@ -7466,16 +7480,16 @@ procedure winThunk(this: ref Em, th: Thunk)
         if pos < 4 then
             from := if t.isRealT() then -56 - 8 * pos else -8 - 8 * pos
         if this.l.isCRecord(t) then
-            let size := this.l.cLayout(t, th.span).size
+            let bytes := this.l.cLayout(t, th.span).size
             this.newCBlock(t, th.span)
             if this.l.bad then return
             a.store(Rbp, disp: -136 - 8 * i, src: Rax)
             a.lea(Rdi, Rax, disp: Fields)
-            if size in [1, 2, 4, 8] then
+            if bytes in [1, 2, 4, 8] then
                 a.lea(Rsi, Rbp, disp: from)
             else
                 a.load(Rsi, Rbp, disp: from)
-            a.movImm(Rdx, value: size)
+            a.movImm(Rdx, value: bytes)
             this.ccall("memcpy")
         else
             if t = real32T() then
@@ -7521,6 +7535,8 @@ procedure winThunk(this: ref Em, th: Thunk)
         a.movdToXmm(Xmm0, r: Rax)
     a.load(Rdi, Rbp, disp: -96)
     a.load(Rsi, Rbp, disp: -104)
+    for k := 0 to kept - 1 do
+        a.inMem(OpMovupsLoad, 6 + k, Rbp, disp: -size - 16 * (k + 1), wide: false)
     a.leave()
     a.ret()
 
@@ -7532,23 +7548,14 @@ procedure argument(this: ref Em, p: PInfo, slot: Option[CArg], m: Match, file: S
     if slot is Some(sl) then
         this.coerce(sl.expr, want)
         return
-    let outer := this.l.at.file
-    let s := this.l.at.s
-    let sites := this.l.at.sites
+    let outer := this.l.at
     let held := this.f.held
-    var inner: Subst := [:]
-    var innerSites: Map[Integer, String] := [:]
-    for id, t in m.s do
-        inner[id] := this.l.subT(t)
-        innerSites[id] := this.l.siteOfArg(t)
-    this.l.at.file := file
-    this.l.at.s := inner
-    this.l.at.sites := innerSites
+    this.l.at := this.l.defaultsOf(m, file)
+    this.f.at := this.l.at
     this.f.held := [:]
     this.coerce(p.default.value(), want)
-    this.l.at.file := outer
-    this.l.at.s := s
-    this.l.at.sites := sites
+    this.l.at := outer
+    this.f.at := outer
     this.f.held := held
 
 { Calls the System routine `name` (not overloaded), instantiated for `targs`, with

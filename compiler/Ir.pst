@@ -1,0 +1,779 @@
+unit Ir
+
+{ The form between the checked tree and machine code in release builds (SPEC §15.2,
+  docs/ir-design.md): a routine as blocks of instructions, each of which defines at most one
+  value, once. `Lower` makes it from the tree, `Passes` improve it, `Registers` gives each
+  value a place and `Machine` writes the code.
+
+  A value is the number of the instruction that defines it, and an instruction a row in the
+  parallel lists of `Fun`: no record for each. `code` has their order, so that a pass can
+  leave out or move instructions without giving the others a new number. Constants, addresses
+  of data and of slots (`isFixed`) stand in no block: they are there everywhere.
+
+  Where paths meet, the block has parameters (`Op.Param`, its first instructions), and each
+  edge into it gives a value for each of them, in their order.
+
+  A value is owned or borrowed (`Ty`). One that is owned has to be consumed exactly once on
+  each path: by `Drop`, `Unique`, storing it, returning it or giving it to an owned parameter
+  of a block. A borrowed one may only be used while what it is borrowed from is there:
+  `check` proves both. }
+
+uses Strings
+
+type
+    { What an instruction does, with its operands `x`, `y`, `z` and the number `n`. }
+    export Op = (
+        { Fixed values, in no block. `n`: the integer, or the bits of a real. }
+        Const,
+        { The address of the data, or of the code, at label `texts[n]`. }
+        Data,
+        Code,
+        { The address of the writable word `texts[n]`. }
+        Global,
+        { The address of slot `n` of the frame, whose size is `slots[n]`. }
+        Slot,
+        { The routine's argument `n`: only at the start of the first block. }
+        Arg,
+        { A parameter of the block. }
+        Param,
+        { x op y, in 64 bits that wrap; also of reals, but for the bit operations. }
+        Add,
+        Sub,
+        Mul,
+        And,
+        Or,
+        Xor,
+        { By y bits, of which the machine takes the lowest six. }
+        Shl,
+        Shr,
+        Sar,
+        { The high half of the signed product. }
+        MulHigh,
+        { Toward zero; y isn't 0. `n`: 1 if signed. }
+        Div,
+        Mod,
+        Neg,
+        Not,
+        PopCount,
+        { x / y of reals. }
+        Quotient,
+        Sqrt,
+        Abs,
+        { x if it is less (greater) than y, else y, also if one is a NaN. }
+        Min,
+        Max,
+        { To a whole real: `n` 1 down, 2 up. }
+        Round,
+        { The low |n| bits of x, extended: with the sign if n > 0. }
+        Narrow,
+        { x ? y as 1 or 0. `n`: the condition, a number of `X86` (`IfLess`); for reals
+          the signed ones, all false for a NaN but `IfNotEqual`. }
+        Compare,
+        { y if x isn't 0, else z. }
+        Select,
+        { A real from an integer (`n`: 1 if signed), an integer from a real,
+          toward zero, a real from a single and back, and the bits of either as an integer
+          or the reverse. }
+        FromInt,
+        ToInt,
+        Widen,
+        Single,
+        Bits,
+        { What is at x + y * 2^scale + disp, with y -1 for none; `n` is a `memoryAt`. }
+        Load,
+        { Puts z there. }
+        Store,
+        { Reference counts (no pass makes or lowering uses these yet): a new owned value that
+          is the same block as x; gives x up; the block of x, unshared, in place of x, which
+          is consumed; a new block with descriptor x and size `n`. }
+        Copy,
+        Drop,
+        Unique,
+        New,
+        { Goes on if x isn't 0, else panics with `texts[n]`. }
+        Check,
+        { Calls the routine at label `texts[n]`, the function value that is the first
+          argument, the runtime's `texts[n]` or the C function `texts[n]`, with the `y`
+          arguments from `args[x]` on, which it borrows. }
+        Call,
+        CallValue,
+        CallRuntime,
+        CallC,
+        { The ends of a block. `y`, `z`: edges. Return's x is -1 for no value. }
+        Jump,
+        If,
+        Return,
+        Panic,
+    )
+
+    export Ty = (
+        { No value. }
+        Nothing,
+        Int,
+        Real,
+        Single,
+        { A pointer to a counted block, or 0. }
+        Borrowed,
+        Owned,
+        { An address that isn't counted. }
+        Address,
+    )
+
+    { What memory an instruction reads or writes, which says when a load may be reused. }
+    export Memory = (
+        { In a block reached by a value: `Unique` gives a new value before it is changed,
+          so what is loaded from one value stays the same. }
+        Block,
+        { In a `ref` box, or at a `var` parameter's place: any store there or call may
+          change it. }
+        Box,
+        Place,
+        Slot,
+        Global,
+        { C's memory, as `unsafe` code reads and writes it. }
+        Raw,
+    )
+
+    export Fun = record
+        { Its label. }
+        export name: String
+        export result: Ty
+        { One row an instruction; -1 for an operand that isn't there. }
+        export op: List[Op] := []
+        export ty: List[Ty] := []
+        export x: List[Int32] := []
+        export y: List[Int32] := []
+        export z: List[Int32] := []
+        export n: List[Integer] := []
+        { The instructions of the blocks, one block after the other as in `order`: block `b`
+          has those from `first[b]` up to `last[b]`, of which the last ends it. }
+        export code: List[Int32] := []
+        export order: List[Int32] := []
+        export first: List[Int32] := []
+        export last: List[Int32] := []
+        { Edges: the block it comes from and the one it goes to, and where its values for
+          that block's parameters start in `args`, and how many they are. }
+        export source: List[Int32] := []
+        export goal: List[Int32] := []
+        export given: List[Int32] := []
+        export count: List[Int32] := []
+        export args: List[Int32] := []
+        { Labels and the messages of panics. A panic raised in a standard unit, which also
+          shows where the program called it, has a "*" before it. }
+        export texts: List[String] := []
+        export slots: List[Integer] := []
+        { How deep in loops each block is. }
+        export nested: List[Int32] := []
+        { The number of each text, and of each constant by its bits and type. }
+        textOf: Map[String, Integer] := [:]
+        constOf: Map[Integer, Integer] := [:]
+
+    { Which blocks every path to a block goes through: `a` is one of them for `b` if `b` is
+      from `at[a]` to `end[a]` in a walk of the tree of dominators. }
+    export Dominators = record
+        export over: List[Int32]
+        export at: List[Int32]
+        export end: List[Int32]
+
+const
+    export None32 = Int32(-1)
+
+export function newFun(name: String, result: Ty): ref Fun
+    return new(Fun(name: name, result: result))
+
+{ ------------------------------------------------------------------- building }
+
+{ A new instruction, which isn't in `code` yet. }
+export function row(
+    this: ref Fun,
+    op: Op,
+    ty: Ty,
+    x: Integer := -1,
+    y: Integer := -1,
+    z: Integer := -1,
+    n: Integer := 0,
+): Integer
+    let v := this.op.length()
+    this.op.add(op)
+    this.ty.add(ty)
+    this.x.add(Int32(x))
+    this.y.add(Int32(y))
+    this.z.add(Int32(z))
+    this.n.add(n)
+    return v
+
+export function text(this: ref Fun, t: String): Integer
+    if this.textOf.get(t) is Some(i) then return i
+    this.textOf[t] := this.texts.length()
+    this.texts.add(t)
+    return this.texts.length() - 1
+
+{ The constant of type `ty` with the bits `n`. }
+export function constant(this: ref Fun, n: Integer, ty: Ty := Ty.Int): Integer
+    if ty = Ty.Int then
+        if this.constOf.get(n) is Some(v) then return v
+    let v := this.row(Op.Const, ty, n: n)
+    if ty = Ty.Int then
+        this.constOf[n] := v
+    return v
+
+{ A new block, in no place yet. }
+export function block(this: ref Fun): Integer
+    this.first.add(None32)
+    this.last.add(None32)
+    this.nested.add(Int32(0))
+    return this.first.length() - 1
+
+{ Block `b` comes next: what `put` adds is in it, until the next `open`. }
+export procedure open(this: ref Fun, b, depth: Integer)
+    this.order.add(Int32(b))
+    this.first[b] := Int32(this.code.length())
+    this.nested[b] := Int32(depth)
+
+export procedure put(this: ref Fun, v: Integer)
+    this.code.add(Int32(v))
+
+{ Ends block `b`, whose last instruction is there. }
+export procedure close(this: ref Fun, b: Integer)
+    this.last[b] := Int32(this.code.length())
+
+{ An edge from block `a` to `b`, which gives no values yet. }
+export function edge(this: ref Fun, a, b: Integer): Integer
+    this.source.add(Int32(a))
+    this.goal.add(Int32(b))
+    this.given.add(Int32(0))
+    this.count.add(Int32(0))
+    return this.source.length() - 1
+
+{ The values that edge `e` gives are those added to `args` from now on, `count` of them. }
+export procedure gives(this: ref Fun, e, count: Integer)
+    this.given[e] := Int32(this.args.length())
+    this.count[e] := Int32(count)
+
+{ The number that says what a `Load` or `Store` goes to: the displacement, 2^`size` bytes,
+  whether they are extended with the sign, and the index times 2^`scale`. }
+export function memoryAt(
+    memory: Memory,
+    disp: Integer := 0,
+    size: Integer := 3,
+    signed: Boolean := false,
+    scale: Integer := 0,
+): Integer
+    return (disp shl 16) or (Integer(memory) shl 8) or (Integer(signed) shl 4) or (scale shl 2) or size
+
+export function dispOf(n: Integer): Integer
+    let d := (n shr 16) and $FFFFFFFF
+    return if d >= $80000000 then d - $100000000 else d
+
+export function memoryOf(n: Integer): Memory
+    return Memory((n shr 8) and $FF)
+
+export function sizeOf(n: Integer): Integer
+    return n and 3
+
+export function scaleOf(n: Integer): Integer
+    return (n shr 2) and 3
+
+export function signedOf(n: Integer): Boolean
+    return (n and 16) <> 0
+
+{ -------------------------------------------------------------------- reading }
+
+export function xOf(this: ref Fun, v: Integer): Integer
+    return Integer(this.x[v])
+
+export function yOf(this: ref Fun, v: Integer): Integer
+    return Integer(this.y[v])
+
+export function zOf(this: ref Fun, v: Integer): Integer
+    return Integer(this.z[v])
+
+{ Whether `v` is the constant `n`. }
+export function isConst(this: ref Fun, v: Integer): Boolean
+    return this.op[v] = Op.Const
+
+{ Whether `op` defines a value that stands in no block. }
+export function isFixed(op: Op): Boolean
+    return op <= Op.Slot
+
+export function isEnd(op: Op): Boolean
+    return op >= Op.Jump
+
+export function isCall(op: Op): Boolean
+    return op >= Op.Call and op <= Op.CallC
+
+{ Whether an instruction of `op` may go if nothing uses its value, and gives the same for the
+  same operands. }
+export function isPure(op: Op): Boolean
+    return op >= Op.Add and op <= Op.Bits
+
+export function isReal(this: Ty): Boolean
+    return this = Ty.Real or this = Ty.Single
+
+{ The operands of instruction `v`, with the arguments of a call, but not what its edges
+  give; `out` is emptied first. }
+export procedure operands(this: ref Fun, v: Integer, var out: List[Integer])
+    out := []
+    if isCall(this.op[v]) then
+        let from := this.xOf(v)
+        for i := from to from + this.yOf(v) - 1 do
+            out.add(Integer(this.args[i]))
+        return
+    if this.x[v] >= Int32(0) then
+        out.add(this.xOf(v))
+    if not isEnd(this.op[v]) then
+        if this.y[v] >= Int32(0) then
+            out.add(this.yOf(v))
+        if this.z[v] >= Int32(0) then
+            out.add(this.zOf(v))
+
+{ The edges out of block `b`. }
+export function edgesOf(this: ref Fun, b: Integer): List[Integer]
+    let v := Integer(this.code[Integer(this.last[b]) - 1])
+    case this.op[v] of
+        Jump: return [this.yOf(v)]
+        If: return [this.yOf(v), this.zOf(v)]
+        else: return []
+
+{ The parameters of block `b`. }
+export function paramsOf(this: ref Fun, b: Integer): List[Integer]
+    var out: List[Integer] := []
+    for i := Integer(this.first[b]) to Integer(this.last[b]) - 1 do
+        let v := Integer(this.code[i])
+        if this.op[v] <> Op.Param then break
+        out.add(v)
+    return out
+
+{ The edges into each block: those of block `b` are the items from `at[b]` up to
+  `at[b + 1]` of the second list. }
+export function incoming(this: ref Fun): Pair[List[Integer], List[Integer]]
+    let n := this.first.length()
+    var at := for i := 0 to n do 0
+    for b in this.order do
+        for e in this.edgesOf(Integer(b)) do
+            inc(var at[Integer(this.goal[e])])
+    for i := 1 to n do
+        at[i] := at[i] + at[i - 1]
+    var out := for i := 1 to at[n] do 0
+    for k := this.order.length() - 1 downto 0 do
+        for e in this.edgesOf(Integer(this.order[k])) do
+            let b := Integer(this.goal[e])
+            dec(var at[b])
+            out[at[b]] := e
+    return Pair(first: at, second: out)
+
+{ The dominators of the blocks, as Cooper, Harvey and Kennedy find them ("A simple, fast
+  dominance algorithm"). In `order`, a block comes after one that dominates it. }
+export function dominators(this: ref Fun): Dominators
+    let n := this.first.length()
+    let into := this.incoming()
+    var place := for i := 1 to n do -1
+    for k, b in this.order.indexed() do
+        place[Integer(b)] := k
+    var over := for i := 1 to n do None32
+    let top := Integer(this.order[0])
+    over[top] := Int32(top)
+    var changed := true
+    while changed do
+        changed := false
+        for k := 1 to this.order.length() - 1 do
+            let b := Integer(this.order[k])
+            var found := -1
+            for i := into.first[b] to into.first[b + 1] - 1 do
+                let p := Integer(this.source[into.second[i]])
+                if over[p] = None32 then continue
+                if found < 0 then
+                    found := p
+                    continue
+                var q := p
+                while q <> found do
+                    if place[q] > place[found] then
+                        q := Integer(over[q])
+                    else
+                        found := Integer(over[found])
+            if over[b] <> Int32(found) then
+                over[b] := Int32(found)
+                changed := true
+    { How many blocks each is over, with itself; then their places in the walk. }
+    var size := for i := 1 to n do 1
+    for k := this.order.length() - 1 downto 1 do
+        let b := Integer(this.order[k])
+        let o := Integer(over[b])
+        size[o] := size[o] + size[b]
+    var at := for i := 1 to n do Int32(0)
+    var next := for i := 1 to n do 0
+    next[top] := 1
+    var end := for i := 1 to n do Int32(0)
+    end[top] := Int32(size[top] - 1)
+    for k := 1 to this.order.length() - 1 do
+        let b := Integer(this.order[k])
+        let o := Integer(over[b])
+        let p := next[o]
+        next[o] := p + size[b]
+        next[b] := p + 1
+        at[b] := Int32(p)
+        end[b] := Int32(p + size[b] - 1)
+    return Dominators(over: over, at: at, end: end)
+
+{ Whether every path to block `b` goes through `a`. }
+export function dominates(this: Dominators, a, b: Integer): Boolean
+    return this.at[a] <= this.at[b] and this.at[b] <= this.end[a]
+
+{ ------------------------------------------------------------------- printing }
+
+{ A value as an operand: `v7`, or what a fixed one is. }
+function shown(this: ref Fun, v: Integer): String
+    if v < 0 or v >= this.op.length() then return "?{v}"
+    let n := this.n[v]
+    case this.op[v] of
+        Const: return if this.ty[v] = Ty.Int then "{n}" else "{this.ty[v]}({n})"
+        Data: return "data {this.texts[n]}"
+        Code: return "code {this.texts[n]}"
+        Global: return "global {this.texts[n]}"
+        Slot: return "slot {n}"
+        else: return "v{v}"
+
+function shownAll(this: ref Fun, from, count: Integer): String
+    let vs := for i := from to from + count - 1 do this.shown(Integer(this.args[i]))
+    return vs.join(separator: ", ")
+
+function shownEdge(this: ref Fun, e: Integer): String
+    let b := "b{this.goal[e]}"
+    if this.count[e] = Int32(0) then return b
+    return "{b}({this.shownAll(Integer(this.given[e]), Integer(this.count[e]))})"
+
+function conditionName(n: Integer): String
+    let names := ["", "", "<u", ">=u", "=", "<>", "<=u", ">u", "", "", "", "", "<", ">=", "<=", ">"]
+    return names[n]
+
+{ Instruction `v` as a line of text. }
+export function line(this: ref Fun, v: Integer): String
+    let op := this.op[v]
+    let n := this.n[v]
+    let x := this.xOf(v)
+    let y := this.yOf(v)
+    let name := "{op}".toLowerCase()
+    var t := ""
+    case op of
+        Arg: t := "arg {n}"
+        Param: t := "param"
+        Compare: t := "{this.shown(x)} {conditionName(n)} {this.shown(y)}"
+        Narrow: t := "narrow {this.shown(x)} to {if n > 0 then "Int{n}" else "UInt{-n}"}"
+        Load, Store:
+            var at := this.shown(x)
+            if y >= 0 then
+                at := "{at} + {this.shown(y)} * {1 shl scaleOf(n)}"
+            if dispOf(n) <> 0 then
+                at := "{at} + {dispOf(n)}"
+            t := "{name} {memoryOf(n)} {1 shl sizeOf(n)} [{at}]"
+            if op = Op.Store then
+                t := "{t}, {this.shown(this.zOf(v))}"
+        Check: t := "check {this.shown(x)}, \"{this.texts[n].split("\n")[0]}\""
+        Call, CallRuntime, CallC: t := "{name} {this.texts[n]}({this.shownAll(x, y)})"
+        CallValue: t := "{name} ({this.shownAll(x, y)})"
+        Jump: t := "jump {this.shownEdge(y)}"
+        If: t := "if {this.shown(x)} then {this.shownEdge(y)} else {this.shownEdge(this.zOf(v))}"
+        Return: t := if x < 0 then "return" else "return {this.shown(x)}"
+        Panic: t := "panic \"{this.texts[n].split("\n")[0]}\""
+        else:
+            t := name
+            var vs: List[Integer] := []
+            this.operands(v, var vs)
+            if vs.length() > 0 then
+                let parts := for u in vs do this.shown(u)
+                t := "{name} {parts.join(separator: ", ")}"
+            if n <> 0 then
+                t := "{t} [{n}]"
+    if this.ty[v] = Ty.Nothing then return t
+    return "v{v}: {"{this.ty[v]}".toLowerCase()} := {t}"
+
+{ The routine as text, for `IrDump` and for messages. }
+export function show(this: ref Fun): String
+    var out: List[String] := ["{this.name}:"]
+    for b in this.order do
+        out.add("b{b}:")
+        for i := Integer(this.first[Integer(b)]) to Integer(this.last[Integer(b)]) - 1 do
+            out.add("    {this.line(Integer(this.code[i]))}")
+    out.add("")
+    return out.join(separator: "\n")
+
+{ ------------------------------------------------------------------- checking }
+
+type
+    { What `check` knows while it goes through a routine. }
+    Checking = record
+        f: ref Fun
+        { The block of each value, and its place in `code`; -1 if it stands in none. }
+        home: List[Integer]
+        at: List[Integer]
+        tree: Dominators
+        faults: List[String]
+        { The owned values that are there, in the place that has been reached. }
+        owned: Set[Integer]
+
+{ What is wrong with the routine, after `stage`: uses that no definition comes before on
+  every path, operands of another type, edges that don't give their block what it takes, and
+  owned values that aren't consumed exactly once on each path. Empty if nothing is. }
+export function check(this: ref Fun, stage: String): List[String]
+    let n := this.op.length()
+    var home := for i := 1 to n do -1
+    var at := for i := 1 to n do -1
+    var early: List[String] := []
+    for b in this.order do
+        let first := Integer(this.first[Integer(b)])
+        let last := Integer(this.last[Integer(b)])
+        if last <= first then
+            return ["{stage}: b{b} is empty"]
+        for i := first to last - 1 do
+            let v := Integer(this.code[i])
+            if at[v] >= 0 then
+                early.add("{stage}: v{v} is there twice")
+            at[v] := i
+            home[v] := Integer(b)
+            if isEnd(this.op[v]) <> (i = last - 1) then
+                early.add("{stage}: b{b} doesn't end with its end: {this.line(v)}")
+            if isFixed(this.op[v]) then
+                early.add("{stage}: a fixed value in b{b}: {this.line(v)}")
+    if early.length() > 0 then return early
+    let c := new(Checking(f: this, home: home, at: at, tree: this.dominators(), faults: [], owned: []))
+    { The owned values at the start of each block, from the first edge into it. }
+    var starts: Map[Integer, Set[Integer]] := [:]
+    for b in this.order do
+        c.owned := starts.getOr(Integer(b), [])
+        for i := Integer(this.first[Integer(b)]) to Integer(this.last[Integer(b)]) - 1 do
+            c.checkLine(Integer(this.code[i]), i)
+        for e in this.edgesOf(Integer(b)) do
+            c.checkEdge(e, var starts)
+    return for t in c.faults do "{stage}: {t}"
+
+procedure fault(this: ref Checking, v: Integer, what: String)
+    this.faults.add("{what}: {this.f.line(v)}")
+
+{ `u` is used at place `i` of `code`, by `v`. }
+procedure checkUse(this: ref Checking, u, i, v: Integer)
+    let f := this.f
+    if u < 0 or u >= f.op.length() then
+        this.faults.add("an operand that isn't there, in instruction {v}")
+        return
+    if isFixed(f.op[u]) then return
+    if this.at[u] < 0 or f.ty[u] = Ty.Nothing then
+        this.fault(v, "v{u} isn't defined")
+        return
+    let here := this.home[v]
+    let ok := if this.home[u] = here then this.at[u] < i else this.tree.dominates(this.home[u], here)
+    if not ok then
+        this.fault(v, "v{u} isn't defined on every path here")
+    { What a borrowed value came from has to be there still. }
+    var w := u
+    while true do
+        if f.ty[w] = Ty.Owned then
+            if not (w in this.owned) then
+                this.fault(v, "v{w} is gone, which v{u} needs")
+            return
+        if f.ty[w] <> Ty.Borrowed or f.op[w] <> Op.Load then return
+        w := f.xOf(w)
+
+procedure consume(this: ref Checking, u: Integer)
+    this.owned.remove(u)
+
+{ Whether operand `u` of `v` may have type `t`; a pointer may be 0. }
+procedure wants(this: ref Checking, v, u: Integer, t: Ty)
+    let have := this.f.ty[u]
+    let pointer := t = Ty.Borrowed and (have = Ty.Owned or this.f.op[u] = Op.Const or this.f.op[u] = Op.Data)
+    if have <> t and not pointer then
+        this.fault(v, "an operand is {have}, not {t}")
+
+procedure checkLine(this: ref Checking, v, i: Integer)
+    let f := this.f
+    let op := f.op[v]
+    let ty := f.ty[v]
+    var vs: List[Integer] := []
+    f.operands(v, var vs)
+    let before := this.faults.length()
+    for u in vs do
+        this.checkUse(u, i, v)
+    if this.faults.length() > before then return
+    case op of
+        And, Or, Xor, Shl, Shr, Sar, MulHigh, Div, Mod, Not, PopCount, Narrow:
+            for u in vs do
+                this.wants(v, u, Ty.Int)
+            this.gives(v, Ty.Int)
+        Add, Sub, Mul, Neg, Select:
+            let values := if op = Op.Select then [vs[1], vs[2]] else vs
+            if op = Op.Select then
+                this.wants(v, vs[0], Ty.Int)
+            let address := ty = Ty.Address and op <= Op.Sub  { and an integer added to it }
+            for u in values do
+                if not (address and f.ty[u] = Ty.Int) then
+                    this.wants(v, u, ty)
+        Quotient, Sqrt, Abs, Min, Max, Round:
+            if not ty.isReal() then
+                this.fault(v, "not a real")
+            for u in vs do
+                this.wants(v, u, ty)
+        Compare:
+            if f.ty[vs[0]].isReal() then
+                this.wants(v, vs[1], f.ty[vs[0]])
+            else if f.ty[vs[1]].isReal() then
+                this.fault(v, "a real compared with another type")
+            this.gives(v, Ty.Int)
+        FromInt:
+            this.wants(v, vs[0], Ty.Int)
+            this.gives(v, Ty.Real)
+        ToInt:
+            this.wants(v, vs[0], Ty.Real)
+            this.gives(v, Ty.Int)
+        Widen:
+            this.wants(v, vs[0], Ty.Single)
+            this.gives(v, Ty.Real)
+        Single:
+            this.wants(v, vs[0], Ty.Real)
+            this.gives(v, Ty.Single)
+        Bits:
+            if ty.isReal() = f.ty[vs[0]].isReal() then
+                this.fault(v, "the bits of the same kind of value")
+        Load:
+            if ty = Ty.Owned or ty = Ty.Nothing then
+                this.fault(v, "a load gives a borrowed value")
+        Store:
+            if f.ty[f.zOf(v)] = Ty.Owned then
+                this.consume(f.zOf(v))
+            else if f.ty[f.zOf(v)] = Ty.Borrowed then
+                this.fault(v, "a borrowed value is stored")
+        Copy:
+            this.wants(v, vs[0], Ty.Borrowed)
+            this.gives(v, Ty.Owned)
+        Drop:
+            this.wants(v, vs[0], Ty.Owned)
+            this.consume(vs[0])
+        Unique:
+            this.wants(v, vs[0], Ty.Owned)
+            this.consume(vs[0])
+            this.gives(v, Ty.Owned)
+        New:
+            this.gives(v, Ty.Owned)
+        Check, If:
+            this.wants(v, vs[0], Ty.Int)
+        Return:
+            if f.result = Ty.Nothing then
+                if vs.length() > 0 then
+                    this.fault(v, "a value from a procedure")
+            else if vs.length() = 0 then
+                this.fault(v, "no value from a function")
+            else
+                this.wants(v, vs[0], f.result)
+                if f.ty[vs[0]] = Ty.Owned then
+                    this.consume(vs[0])
+            for u in this.owned do
+                this.fault(v, "v{u} is still owned")
+        else: pass
+    if ty = Ty.Owned then
+        this.owned.add(v)
+
+{ That `v` gives a value of type `t`. }
+procedure gives(this: ref Checking, v: Integer, t: Ty)
+    if this.f.ty[v] <> t then
+        this.fault(v, "it gives {t}")
+
+{ What edge `e` gives is what its block takes, and the same is owned as along the other edges
+  into it, `starts`. }
+procedure checkEdge(this: ref Checking, e: Integer, var starts: Map[Integer, Set[Integer]])
+    let f := this.f
+    let b := Integer(f.goal[e])
+    let from := Integer(f.source[e])
+    let v := Integer(f.code[Integer(f.last[from]) - 1])
+    let params := f.paramsOf(b)
+    if f.first[b] < Int32(0) or params.length() <> Integer(f.count[e]) then
+        this.fault(v, "b{b} takes {params.length()} values")
+        return
+    var left := this.owned
+    for i := 0 to params.length() - 1 do
+        let u := Integer(f.args[Integer(f.given[e]) + i])
+        this.checkUse(u, Integer(f.last[from]), v)
+        this.wants(v, u, f.ty[params[i]])
+        if f.ty[params[i]] = Ty.Owned then
+            if not (u in left) then
+                this.fault(v, "v{u} is given away twice")
+            left.remove(u)
+    if starts.get(b) is Some(before) then
+        if not (before <= left and left <= before) then
+            this.fault(v, "b{b} is reached with other owned values")
+    else
+        starts[b] := left
+
+{ ---------------------------------------------------------------------- tests }
+
+{ A routine that gives its argument's double if `drops`, after a new block that it drops
+  `drops` times. }
+function dropping(drops: Integer): ref Fun
+    let f := newFun("f", Ty.Int)
+    let b := f.block()
+    f.open(b, 0)
+    let a := f.row(Op.Arg, Ty.Int)
+    f.put(a)
+    let o := f.row(Op.New, Ty.Owned, x: f.row(Op.Data, Ty.Address, n: f.text("desc")), n: 24)
+    f.put(o)
+    let y := f.row(Op.Load, Ty.Int, x: o, n: memoryAt(Memory.Block, disp: 16))
+    f.put(y)
+    for i := 1 to drops do
+        f.put(f.row(Op.Drop, Ty.Nothing, x: o))
+    let s := f.row(Op.Add, Ty.Int, x: a, y: y)
+    f.put(s)
+    f.put(f.row(Op.Return, Ty.Nothing, x: s))
+    f.close(b)
+    return f
+
+test "an owned value is consumed once"
+    assert dropping(1).check("a") = []
+    assert dropping(0).check("a")[0].startsWith("a: v2 is still owned")
+    assert dropping(2).check("a")[0].startsWith("a: v2 is gone, which v2 needs")
+
+test "what is borrowed from a value isn't used after it"
+    let f := dropping(1)
+    let name := f.row(Op.Load, Ty.Borrowed, x: 2, n: memoryAt(Memory.Block, disp: 24))
+    let use := f.row(Op.Load, Ty.Int, x: name, n: memoryAt(Memory.Block, disp: 8))
+    let end := f.code.length() - 1
+    let last := f.code[end]
+    f.code[end] := Int32(use)
+    f.code.add(last)
+    f.code.insert(2, Int32(name))
+    f.last[0] := Int32(f.code.length())
+    let faults := f.check("a")
+    assert faults.length() = 1 and faults[0].startsWith("a: v2 is gone, which v{name} needs")
+
+test "uses, types and edges"
+    let f := newFun("f", Ty.Int)
+    let top := f.block()
+    let other := f.block()
+    let end := f.block()
+    f.open(top, 0)
+    let a := f.row(Op.Arg, Ty.Int)
+    f.put(a)
+    let e := f.edge(top, other)
+    let g := f.edge(top, end)
+    f.put(f.row(Op.If, Ty.Nothing, x: a, y: e, z: g))
+    f.close(top)
+    f.open(other, 0)
+    let n := f.row(Op.Neg, Ty.Int, x: a)
+    f.put(n)
+    let h := f.edge(other, end)
+    f.put(f.row(Op.Jump, Ty.Nothing, y: h))
+    f.close(other)
+    f.open(end, 0)
+    let p := f.row(Op.Param, Ty.Int)
+    f.put(p)
+    let r := f.row(Op.Return, Ty.Nothing, x: p)
+    f.put(r)
+    f.close(end)
+    f.gives(g, 1)
+    f.args.add(Int32(a))
+    assert f.check("b")[0].startsWith("b: b2 takes 1 values")
+    f.gives(h, 1)
+    f.args.add(Int32(n))
+    assert f.check("b") = []
+    assert f.dominators().dominates(top, end) and not f.dominators().dominates(other, end)
+    f.x[r] := Int32(n)
+    assert f.check("b")[0].startsWith("b: v{n} isn't defined on every path here")
+    f.x[r] := Int32(p)
+    f.ty[n] := Ty.Real
+    assert f.check("b").length() > 0
