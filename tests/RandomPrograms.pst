@@ -38,8 +38,8 @@ program RandomPrograms
   after `mod 8`, the program also leaks some of its blocks, so that the leak reports have
   something to compare.
 
-  If the seed ends in 1 or 5, the program makes messages of values, as if for another thread, takes
-  them again, and freezes some.
+  If the seed ends in 1 or 5, the program makes messages of values and takes them again, some in
+  another thread, and freezes some.
 
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
@@ -204,8 +204,9 @@ function expr(var this: Maker, ty: String, depth: Integer): String
     if depth <= 0 or this.roll(7) = 0 then return this.leaf(ty)
     let d := depth - 1
     if this.sends and isSendable(ty) and this.roll(10) = 0 then
-        return case this.roll(3) of
+        return case this.roll(if this.inLoop > 0 then 3 else 4) of
             0: "takeOver[{ty}](handOver[{ty}]({this.expr(ty, d)}))"
+            3: "there[{ty}]({this.expr(ty, d)})"
             1: "sent[{ty}]({this.expr(ty, d)})"
             else: "freeze[{ty}]({this.expr(ty, d)})"
     if this.blocks and this.roll(12) = 0 then return this.chosen(ty, d)
@@ -2142,6 +2143,21 @@ const
             letGo(handOver(x))
             return takeOver[T](handOver(x))
 
+        \{ `x`, after a thread had it. }
+        unsafe function there[T: Sendable](x: T): T
+            let place := cast[Ptr[Pointer]](calloc(1, size: 8))
+            deref(place) := handOver(x)
+            let run: procedure() := () => passOn[T](cast[Pointer](place))
+            joinThread(startThread(handOver(run), 0))
+            let back := takeOver[T](deref(place))
+            free(cast[Pointer](place))
+            return back
+
+        unsafe procedure passOn[T: Sendable](place: Pointer)
+            let message := cast[Ptr[Pointer]](place)
+            let x := takeOver[T](deref(message))
+            deref(message) := handOver[T](sent(x))
+
         """
     GrownStart = """
         type
@@ -2273,7 +2289,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
     for t in [
         "program Random{seed}",
         "",
-        "uses C, IO, Math, Strings{if m.sends then ", WorkerRuntime" else ""}",
+        "uses C, IO, Math, Strings{if m.sends then ", WorkerRuntime, LibC" else ""}",
         "",
         "type",
         "    Color = (Red, Green, Blue)",

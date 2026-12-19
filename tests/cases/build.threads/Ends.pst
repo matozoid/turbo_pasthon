@@ -1,0 +1,63 @@
+program Ends
+
+{ How a thread can end the program, each in a run of its own. }
+
+uses C, Env, IO, WorkerRuntime
+
+type
+    Link = record
+        next: Option[ref Link]
+
+const
+    { Built by a thread that waits for another, which needs other constants. }
+    Names = ["a{1}", "b"]
+    Fine = answerOf(() => writeln("the other thread: {Names}"))
+    { The other one needs this one. }
+    Never = answerOf(() => showNever())
+    { The same, but each thread builds one, and needs that of the other. }
+    Left = answerOf(() => showRight())
+    Right = answerOf(() => showLeft())
+
+unsafe procedure inThread(run: procedure())
+    joinThread(startThread(handOver(run), callerPlace()))
+
+unsafe function answerOf(run: procedure()): Integer
+    inThread(run)
+    return 42
+
+function depth(n: Integer): Integer
+    return if n < 0 then 0 else depth(n + 1) + n
+
+procedure showNever()
+    writeln("the other thread: {Never}")
+
+procedure showLeft()
+    writeln("right: {Left}")
+
+procedure showRight()
+    writeln("left: {Right}")
+
+procedure leaking()
+    var link := new(Link(next: None))
+    link.next := Some(link)
+
+unsafe procedure borrowed(box: Pointer)
+    let link := ofHandle[Link](box)
+    writeln("not reached {link.next is None}")
+
+unsafe procedure go()
+    case args()[0] of
+        "overflow": inThread(() => writeln(depth(0)))
+        "panic": inThread(() => writeln([1, 2][args().length() + 4]))
+        "leak": inThread(leaking)
+        "foreign":
+            let link := new(Link(next: None))
+            let box := handle(link)
+            inThread(() => borrowed(box))
+        "fine": writeln(Fine)
+        "never": writeln(Never)
+        "each": writeln(Left)
+        else: writeln("what?")
+    writeln("the end")
+
+go()

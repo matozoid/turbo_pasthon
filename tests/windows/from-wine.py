@@ -26,8 +26,10 @@ exit 0
 once('Ctrl-C without a Signals ends the program\nexit 58\n', 'Ctrl-C without a Signals ends the program\nexit 130\n')
 lines = t.split('\n')
 i = lines.index('exit 130')
-j = i + 1
-while not lines[j].startswith('exit '):
-    j += 1
-lines[i + 1:j + 1] = ['panic P0013: stack overflow', 'exit 70']
+for _ in range(2):  # in the main thread, then in another one
+    j = i + 1
+    while not lines[j].startswith('exit '):
+        j += 1
+    lines[i + 1:j + 1] = ['panic P0013: stack overflow', 'exit 70']
+    i += 2
 open('tests/windows/expected.out', 'w', newline='').write('\n'.join(lines))

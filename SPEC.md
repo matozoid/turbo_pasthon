@@ -2179,6 +2179,10 @@ When the value is made:
   else (a call, a list, map or record, text with placeholders) is made when the constant is
   first used, and kept. So a table costs its construction once, however many routines use it,
   and a function in the value runs at most once.
+- With several threads (§11.2), the first one that uses a constant makes it, for all of them;
+  another that needs it meanwhile waits. If making it waits for a thread that needs that same
+  constant, the program panics (`P0015`). A constant that holds a `ref` or a function is
+  made in each thread that uses it, and released at that thread's end.
 - An embedded file is data in the executable, and using it costs nothing.
 - Changing a copy of a constant leaves the constant as it is, as for any value (§4.6).
 - When the program ends normally, not by `halt` or a panic, the constants that were made are
@@ -4289,6 +4293,8 @@ panic P0005: value on None
 | `P0012` | function value passed to C captures variables (§10.3) |
 | `P0013` | stack overflow (too deep recursion); no place is shown |
 | `P0014` | a retain or release of a freed block, in a debug build (§11): a compiler bug, or `unsafe` code |
+| `P0015` | building a constant waits for another thread, which needs that constant (§5.1) |
+| `P0016` | a use of a block that another thread has, in a debug build: a fault in the units that make threads, or `unsafe` code |
 | `P0020` | `assert` failed |
 
 `halt(code)` ends the program at once, with that exit status.

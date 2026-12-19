@@ -3701,7 +3701,11 @@ function symbol(this: ref Lowering, sym: ref Symbol, t: Type, span: Span): Integ
 
 { The value of the constant `sym`, which is built at its first use and kept in the word
   `const/ID`; `const?/ID` says that it is there. A counted one also gets its place in the
-  order of building, for the end of the program (`Emit::rtConsts`). }
+  order of building, for the end of the program (`Emit::rtConsts`).
+  In a program with threads each has these words for itself. Of a constant that all of them may
+  have (`sharedConst`) the first thread that needs it builds the value, which isn't counted from
+  then on, and puts it in the word `const/ID` that all share; the others wait for that, and take
+  it from there. }
 function built(this: ref Lowering, sym: ref Symbol, cd: ConstDecl, t: Type): Integer
     let l := this.l
     let f := this.f
@@ -3713,13 +3717,29 @@ function built(this: ref Lowering, sym: ref Symbol, cd: ConstDecl, t: Type): Int
     this.branch(this.put(Op.Load, Ty.Int, x: flag, n: n), have, build)
     this.land(build)
     if this.at >= 0 then
+        let shared := l.sharedConst(t)
+        let all := f.row(Op.Global, Ty.Address, n: f.text("const/{sym.id}"))
+        let state := f.row(Op.Global, Ty.Address, n: f.text("const?/{sym.id}"))
+        let there := this.join()
+        if shared then
+            let make := this.join()
+            this.branch(this.callRuntime("rt_const_begin", [state, this.data(l.cText(sym.name))], Ty.Int), there, make)
+            this.land(make)
         let outer := l.at
         l.at := l.inFile(sym.file)
-        let v := this.value(cd.value)
+        var v := this.value(cd.value)
         l.at := outer
+        if shared then
+            if this.at >= 0 then
+                v := this.frozen_(v, t)
+                _ := this.put(Op.Store, Ty.Nothing, x: all, z: v, n: n)
+                _ := this.callRuntime("rt_const_end", [state], Ty.Nothing)
+                this.jump(there)
+            this.land(there)
+            v := this.put(Op.Load, l.ownedTy(t), x: all, n: n)
         _ := this.put(Op.Store, Ty.Nothing, x: value, z: v, n: n)
         _ := this.put(Op.Store, Ty.Nothing, x: flag, z: f.constant(1), n: n)
-        if l.managed(t) then
+        if l.managed(t) and not shared then
             let count := f.row(Op.ThreadWord, Ty.Address, n: f.text("constCount"))
             let place := this.arith(Op.Add, this.put(Op.Load, Ty.Int, x: count, n: n), f.constant(1))
             _ := this.put(Op.Store, Ty.Nothing, x: count, z: place, n: n)
@@ -3727,7 +3747,7 @@ function built(this: ref Lowering, sym: ref Symbol, cd: ConstDecl, t: Type): Int
             _ := this.put(Op.Store, Ty.Nothing, x: own, z: place, n: n)
     this.jump(have)
     this.land(have)
-    if l.managed(t) and not (sym.id in l.consts) then
+    if l.managed(t) and not l.sharedConst(t) and not (sym.id in l.consts) then
         l.consts.add(sym.id)
     return this.put(Op.Load, l.borrowedTy(t), x: value, n: n)
 
@@ -4673,6 +4693,14 @@ function inSlot(this: ref Lowering, v: Integer): Integer
     _ := this.put(Op.Store, Ty.Nothing, x: address, z: v, n: memoryAt(Memory.Slot))
     return address
 
+{ `v`, which is owned if it is counted, of type `t`, not counted from now on, with all that it
+  refers to. }
+function frozen_(this: ref Lowering, v: Integer, t: Type): Integer
+    if not this.l.managed(t) then return v
+    let place := this.inSlot(v)
+    _ := this.callRuntime("rt_freeze", [place], Ty.Nothing)
+    return this.outOf(place, t)
+
 { The value argument `i` of the call `m`, whose parameters have the `types`, of a routine in
   `file`. The callee only borrows it. So does the call from a place that stays as it is until
   the call is done: what is computed after it changes nothing, the call has no `var` place in
@@ -4981,6 +5009,9 @@ function builtinCall(this: ref Lowering, c: Call, m: Match, name: String): Integ
         let all := f.row(Op.Global, Ty.Address, n: f.text("args"))
         { After the number of them. }
         return this.arith(Op.Add, this.put(Op.Load, Ty.Int, x: all, n: memoryAt(Memory.Global)), f.constant(8))
+    if name = "callerPlace" then
+        let place := f.row(Op.ThreadWord, Ty.Address, n: f.text("caller"))
+        return this.put(Op.Load, Ty.Int, x: place, n: memoryAt(Memory.Global))
     let t := l.subT(m.params[0].ty.subst(m.s))
     let x := m.slots[0].slotExpr()
     case name of
@@ -5087,7 +5118,9 @@ function builtinCall(this: ref Lowering, c: Call, m: Match, name: String): Integ
             let v := this.coerce(x, t)
             return this.newBlock(l.boxDesc(t, c.span), [v, f.constant(0)])
         "handOver":
-            let message := this.newBlock(l.descriptor("message/{t.key()}", [t], name: "message"), [this.coerce(x, t)])
+            { The value, and how many bytes the message has of the blocks that are kept for use again. }
+            let desc := l.descriptor("message/{t.key()}", [t, integerT()], name: "message")
+            let message := this.newBlock(desc, [this.coerce(x, t), f.constant(0)])
             return this.callRuntime("rt_hand_over", [this.inSlot(message)], Ty.Int)
         "takeOver", "letGo":
             let message := this.callRuntime("rt_take_over", [this.value(x)], Ty.Owned)
@@ -5099,11 +5132,11 @@ function builtinCall(this: ref Lowering, c: Call, m: Match, name: String): Integ
             this.drop(message, MayRunHook)
             return v
         "freeze":
-            let v := this.coerce(x, t)
-            if not l.managed(t) then return v
-            let place := this.inSlot(v)
-            _ := this.callRuntime("rt_freeze", [place], Ty.Nothing)
-            return this.outOf(place, t)
+            return this.frozen_(this.coerce(x, t), t)
+        "startThread":
+            return this.callRuntime("rt_start", [this.value(x), this.value(m.slots[1].slotExpr())], Ty.Int)
+        "joinThread":
+            return this.callRuntime("rt_join", [this.value(x)], Ty.Nothing)
         "filled":
             return this.copies(c, x, l.typeOfExpr(c))
         "halt":

@@ -107,21 +107,22 @@ its count is 1, so a frozen value is copied before a change, as any shared one. 
 What is left for `frozen` (step 6):
 
 - A program that can't start a thread doesn't look at the sign, so there the compiler must leave the call out.
-- The value stays reachable from a word that all threads share, for valgrind.
-- Constants under one lock, which the thread that has it may take again: one constant uses another. While one is
-  built, no job may be awaited that needs a constant: it would wait for the lock for ever.
+- In a release build valgrind finds no value itself, as blocks come out of chunks. In a debug build the frozen blocks are
+  linked to one word of the program, so that it sees them in use.
 
 Handing over (step 4) treats every negative count as "stays where it is".
 
 ### The heap
 
-The fast path stays as it is: a free list per size, per thread. Two things are new, both on the slow path.
+The fast path stays as it is: a free list per size, per thread. Two things are new, both on the slow path, and only in
+programs that can start threads.
 
-- **A pool of free blocks**, shared, under a lock. A block that came with a message is freed into the heap of
-  the thread that got it. If messages go one way, one heap grows and the other starves. So a thread that has
-  taken over more than 256 KB since the last time gives its free lists to the pool, and a thread looks in the
-  pool before it asks C for a new chunk. In a model in C, a million messages of ten blocks one way took 5
-  chunks (320 KB) with the pool and 7,327 (469 MB) without.
+- **A pool of free blocks**, shared, under a lock (`rt_share`, `Emit::fromPool`). A block that came with a message is freed
+  into the heap of the thread that got it. If messages go one way, one heap grows and the other starves. So a
+  thread that has taken over more than 256 KB since the last time gives its free lists to the pool, whole, without
+  walking them, and a thread looks in the pool before it asks C for a new chunk. Each message has the number of its
+  bytes with it, which `handOver` adds up. 300,000 messages of seven blocks one way: the program has 2 MB at most, and 122
+  MB without the pool.
 - **The end of a thread** gives its free lists, and what is left of its chunk, to the pool. Chunks are never
   given back to C, as now.
 
@@ -129,22 +130,39 @@ Large blocks come from `malloc`, which may be freed by another thread.
 
 ### Constants
 
-**Changed by a decision, 2026-12-19** (the directive `frozen`, under #355): a constant without a `ref` in it is built once, under a
-lock, in blocks that aren't counted, and all threads read that one. What follows is for those with a `ref`.
+In a program with threads, a constant without a `ref` or a function in it is built once for all threads, and frozen.
+Each thread has its own two words for it, as before, so a use costs nothing more than in a program without threads. Only
+the first use in each thread goes to the shared word of the constant, under the lock of the runtime
+(`rt_const_begin`): the first thread builds the value, without the lock, and another that needs it sleeps until it
+is there. Nobody lets go of it. Those with a function count as having a `ref`, as a lambda may keep one.
 
-Each thread builds a constant at its first use and lets it go when the thread ends. No lock, no
-order to get right, and a constant with a list in it is never counted by two threads. The largest in
-std take 7.4 ms (normal forms), 1.2 ms (lower case) and 0.5 ms (widths). The threads of a group live as long as
-the group, so this is paid once per thread, not per job. A `const record` with a `destroy` then has one per
-thread, and SPEC §11.1 has to say so.
+**Can it hang?** There is no lock around the building, but a state per constant, so a constant may use another, and
+may be built by threads that need others. What can't work is one that waits for a thread which needs that same
+constant. `E0312` finds that when the program is compiled if the constant names itself, not when it does so
+through routines. Then it is a panic, `P0015`, with the name of the constant, and never a silent hang: before a thread
+sleeps, for a constant or for the end of a thread (`joinThread`), the runtime follows who waits for whom (`rt_waits`),
+under the lock, and panics if that comes back to the thread itself. Both orders are found, and circles through more
+constants and threads. It only panics for a real circle: a thread that just takes long is waited for.
+
+For the waits of `Workers` (step 8) this has to be joined with "every thread sleeps": a thread that sleeps for a
+constant counts as asleep, and `awaited()` while a constant is built waits for any thread of its group, not for one.
+
+A constant with a `ref` or a function is built by each thread at its first use and let go of at that thread's end.
+A `const record` with a `destroy` then has one per thread.
 
 ## Threads
 
-- Linux: `pthread_create` with a stack of 8 MB, as the main thread has. Only what is used takes memory.
-  Windows: `_beginthreadex`, 8 MB reserved. Both put a guard page below it.
+Built: `startThread` and `joinThread` of `WorkerRuntime`.
+
+- Linux: `pthread_create` with a stack of 8 MB, as the main thread has, and 64 KB of guard below it. Only what is used
+  takes memory. Windows: `_beginthreadex`, 8 MB reserved, with Windows' own guard page.
+- A thread starts with the signals blocked, all but those for a fault of its own, so that `Signals` and the program's end
+  stay with the threads that were there.
+- If the system has no thread left, `startThread` gives null, and what was handed over is still the caller's. `jobs` can
+  then go on with the threads that it has.
 - **Stack overflow.** The thread sets up what `rtGuard` does now for the program: its own `sigaltstack`, or
   `SetThreadStackGuarantee`. Without one the thread is killed by signal 11; with one it is our panic. Tried.
-- Starting and joining one takes 37 us, and 49 us with the signal stack, an eventfd and the first chunk. So
+- Starting and joining one, eight at a time, takes 31 us, without the eventfd that `Workers` adds. So
   a job shouldn't be smaller than about a millisecond, and the threads of a group are kept.
 - A group starts a thread when a job is added, no thread is free and there are fewer than `atOnce`.
 - The thread gets a name (`pthread_setname_np`), from the place where it was started, for gdb and `top`.
@@ -155,9 +173,9 @@ Built: two routines of `std/WorkerRuntime.pst`, which work on a value through it
 
 - `handOver` lets the sender's thread take a value out of its heap. A block with count 1 moves. A shared one
   is copied, with what is in it. A block in data stays where it is, and so does a frozen one. A list of numbers is
-  one block, so any size of it moves at once. The message is a block with the value as its only field: it has
-  a descriptor, so `letGo` can let any message go.
-- `takeOver` makes it the receiver's. In a release build it does nothing yet; step 5 adds up the bytes there, for the pool.
+  one block, so any size of it moves at once. The message is a block with the value and the number of its bytes: it
+  has a descriptor, so `letGo` can let any message go.
+- `takeOver` makes it the receiver's. In a release build it only adds up the bytes, for the pool.
 
 The walk doesn't recurse: it links the blocks through their count words, as a deep value would overflow the
 stack. What the message itself refers to twice is copied but for the last time, when its count is 1. In a debug
@@ -259,6 +277,8 @@ Both panic with `P0015`: `the worker started at Main.pst:12 waits for a message,
 call close() first`.
 
 ## Panics, the end, leaks
+
+Built: leaks, and that a panic or a leak ends a program that can have threads with `_exit`. The rest is step 8.
 
 - **The first panic wins.** It sets a word; a thread that panics after it sleeps. It writes its trace, then the
   line `in a job added at Main.pst:14` or `in a worker started at Main.pst:12`.
@@ -486,12 +506,12 @@ a `Receiver`.
 | `takeOver[T](message: Pointer): T` | makes it this thread's (built) |
 | `letGo(message: Pointer)` | lets a message go that nobody will read, whatever its type (built) |
 | `freeze[T](value: T): T` | `value`, not counted from now on: what `frozen` is built on (built) |
-| `startThread(run: Pointer, place: Integer, stop: Pointer): Pointer` | starts a thread that calls the function handed over in `run` |
-| `joinThread(thread: Pointer)` | waits for its end |
+| `startThread(run: Pointer, place: Integer): Pointer` | starts a thread that calls the `procedure()` handed over in `run` (built) |
+| `joinThread(thread: Pointer)` | waits for its end (built) |
 | `ownWords(): Pointer` | the words of this thread that `Workers` uses: its semaphore, its stop |
 | `sharedWords(): Pointer` | the words of the program that it uses: the lines to use again, how many threads are awake |
 | `loadNow(p: Ptr[Integer]): Integer` | reads a word each time it is asked |
-| `callerPlace(): Integer` | where the program called std, for the trace |
+| `callerPlace(): Integer` | where the program called std, for the trace (built) |
 | `deadlock(place: Integer)` | the panic `P0015` |
 
 What starts and ends a thread (the signal stack, the constants, the leaks, the pool) is in `Emit`, inside
@@ -692,7 +712,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 2 | The words of a thread go into thread-local data: done | 250 | middle: real Windows |
 | 3 | Blocks in data aren't counted in programs with workers, nor in debug builds: done | 80 | low |
 | 4 | Handing over, and freezing: done | 400 | high: the heart of it |
-| 5 | Starting and ending threads, the pool, overflow, leaks | 400 | high |
+| 5 | Starting and ending threads, the pool, overflow, leaks, constants once: done | 400 | high |
 | 6 | The compiler: `Sendable`, `sendable`, the overloads, `Stopped` | 250 | low |
 | 7 | `Workers` on Linux | 700 | high |
 | 8 | Panics with their place, and waiting for each other | 200 | middle |
@@ -714,8 +734,13 @@ of type, shared and not, deep and large, and lambdas with what they keep, and th
 frozen words together. memcheck and drd find nothing in it. The random programs whose seed ends in 1 or 5 hand values
 over and freeze them, all types but those with a `ref` or a function.
 
-**5.** Cases call `startThread` directly. Debug builds check in each count that the block is this thread's: `P0016`,
-a fault of ours. helgrind and drd on those cases, by hand.
+**5.** `Emit` (its part "threads"), and `built` in `Lower`. `startThread` has no parameter for the stop, as the function that
+`Workers` hands over can put that in the thread's own words. Case build.threads, on both platforms: eight threads that
+share constants and give back messages; what ends the program from a thread; messages that go one way; and how the
+compiler sees that a program can start threads, by the count of a text in its data. Debug builds check in each count
+that the block is this thread's: `P0016`, a fault of ours. memcheck (with its leak check), drd and helgrind find nothing
+in it. Wine can't show the stack overflow in a thread, as it can't in the main one: the job on a real Windows
+does (tests/windows), with the other programs of the case.
 
 **6.** Only checks. A case for each message. `pst index` reports `sendable`.
 

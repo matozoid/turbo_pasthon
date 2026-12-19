@@ -93,6 +93,13 @@ some things are the way they are. Open problems are in [issues.md](issues.md).
   cycles for it, the compiler as a debug build 1.1%. Release builds without threads have the same bytes as
   before.
 
+- **Threads** (2026-12-19, #355): `startThread` of `std/WorkerRuntime.pst` is `rt_start` in `Emit`, whose part "threads"
+  also has the one lock of the runtime, the wait for a constant that another thread builds, and the end of a thread.
+  Free blocks go to a pool that all threads share, when a thread got many in messages and at its end. All of that is
+  only in programs that can start threads (`Lay::threads`, or the switch `threads`); the others have none of
+  it. Starting and joining a thread takes 31 us. In debug builds each block knows its thread (`Owner`), and
+  counting it in another is `P0016`.
+
 - **How a value goes to another thread** (2026-12-19, #355): `rt_hand_over` moves the blocks that only the value has,
   and copies the others; `rt_freeze` makes the count of all its blocks negative, once and for all. Both link the blocks
   still to do through their count words, as `rt_release` does. A block of a lambda has the kind `ToCode` for its first
@@ -223,7 +230,7 @@ numbers below with "off" or "from the tree" are of.
   | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. The cases run with this |
   | `few:N` | gives out only N registers of each kind: those that a call destroys, those that it keeps, and xmm ones. With 0 every value is in the frame |
   | `counts` | gives a release build the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
-  | `threads` | doesn't count the references to the blocks in the data, as for a program that can start threads (`Lay::uncounted`); debug builds never count those |
+  | `threads` | writes the program as one that can start threads (`Lay::threads`): the references to the blocks in the data aren't counted, which debug builds never do, its constants are built once for all threads, and its free blocks go through the pool |
   | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error |
 
 - **Counting wrong is the fault to fear**, as a release build doesn't notice it. Valgrind doesn't

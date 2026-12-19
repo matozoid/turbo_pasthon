@@ -21,8 +21,13 @@ printf 'head\n\0\377xyzw' | run ./bytes.exe lines 2>&1; echo "exit $?"
 run ./clocks.exe; echo "exit $?"
 run ./zones.exe; echo "exit $?"
 run ./wait.exe; echo "exit $?"
-# What Wine gets wrong: a stack overflow is the panic P0013.
+# What Wine gets wrong: a stack overflow is the panic P0013, also in a thread.
 run ./overflow.exe 2>&1; echo "exit $?"
+run ./ends.exe overflow 2>&1; echo "exit $?"
+# Threads: what they share, how they end the program, and messages.
+run ./threads.exe; echo "exit $?"
+for how in panic leak foreign fine never each; do run ./ends.exe $how 2>&1; echo "exit $?"; done
+run ./messages.exe; echo "exit $?"
 # The compiler on Windows: a program built and run, and the compiler built by itself,
 # which must be the compiler that Linux built for Windows, byte for byte.
 run ./pst.exe build Hello.pst 2>/dev/null; echo "build exit $?"

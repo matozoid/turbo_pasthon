@@ -68,6 +68,27 @@ const
     Next = 0
     PrevAt = 8
     Site = 16
+    { The thread that has the block, as the address of its word `live`, or 0 for a message. }
+    Owner = 24
+    { What the runtime knows of a thread, in memory of C's (`rtStart`); of the first one in the shared
+      words `first`. The system's number or handle of it, the message with what it does, where it
+      was started (a C string, or 0); the thread whose end it waits for, or 0; the shared word of
+      the constant that it waits for, or 0, and that constant's name. }
+    Handle = 0
+    Runs = 8
+    StartedAt = 16
+    Joins = 24
+    Needs = 32
+    NeedsName = 40
+    ThreadSize = 48
+    { The stack of a thread, as Linux gives the first one, and what is kept free below it, so that no
+      frame reaches over that. }
+    StackSize = 8388608
+    { A thread that got this many bytes of blocks in messages since the last time lets the others
+      have what it has free (`rtShare`). The rest of its last chunk is kept for them at its end if it is at
+      least RestMin bytes. }
+    ShareAfter = 262144
+    RestMin = 1024
     { $CBF29CE484222325 and $100000001B3, as 64-bit words. }
     FnvOffset = -3750763034362895579
     FnvPrime = $100000001B3
@@ -249,6 +270,7 @@ export function build(
         checked: checked or ir.counts,
         strict: checked,
         uncounted: checked or ir.counts or ir.threads or threads,
+        threads: ir.threads or threads,
         consts: [],
         dropCache: [:],
         apartCache: [:],
@@ -1057,6 +1079,15 @@ procedure runtimeRoutine(var this: Em, name: String)
         "rt_hand_over": this.rtHandOver()
         "rt_take_over": this.rtTakeOver()
         "rt_freeze": this.rtFreeze()
+        "rt_start": this.rtStart()
+        "rt_join": this.rtJoin()
+        "rt_share": this.rtShare()
+        "rt_thread_end": this.rtThreadEnd()
+        "rt_const_begin": this.rtConstBegin()
+        "rt_const_end": this.rtConstEnd()
+        "rt_waits": this.rtWaits()
+        "rt_deadlock": this.rtDeadlock()
+        "rt_foreign": this.rtForeign()
         "rt_eq": this.rtEq()
         "rt_hash": this.rtHash()
         "rt_enum_name": this.rtEnumName()
@@ -1096,7 +1127,7 @@ procedure runtimeRoutine(var this: Em, name: String)
   Windows wants them. A variadic `snprintf` or `dprintf` there takes `ints` arguments in
   integer registers, then `vectors` reals: that is how the runtime calls them. }
 procedure ccall(this: Em, name: String, vectors: Integer := 0, ints: Integer := 4)
-    assert name in StandardC or name in LinuxC, "C's '{name}' isn't in the table of C functions"
+    assert name in StandardC or name in LinuxC or name in PosixThreads, "C's '{name}' isn't in the table of C functions"
     if not this.l.windows then
         this.callC(name, vectors: vectors)
     else if name = "snprintf" or name = "dprintf" then
@@ -1121,6 +1152,12 @@ const
       C locale (`newlocale`, `uselocale`); a stack overflow is caught with `sigaction` on
       an alternate stack (`sigaltstack`). }
     LinuxC = ["dprintf", "newlocale", "sigaction", "sigaltstack", "uselocale", "write"]
+    { What a program with threads needs of POSIX, and how it ends when others may still run. }
+    PosixThreads = [
+        "_exit", "pthread_attr_destroy", "pthread_attr_init", "pthread_attr_setguardsize", "pthread_attr_setstacksize",
+        "pthread_cond_broadcast", "pthread_cond_wait", "pthread_create", "pthread_join", "pthread_mutex_lock",
+        "pthread_mutex_unlock", "pthread_self", "pthread_setname_np", "pthread_sigmask",
+    ]
     { Windows' C runtime, UCRT, in which the runtime finds `StandardC` and its own
       replacements for `LinuxC` (`_write`, `__stdio_common_vsprintf`, `_setmode`). }
     CrtDll = "ucrtbase.dll"
@@ -1128,15 +1165,10 @@ const
       overflow handler and freeing what `CommandLineToArgvW` gave. }
     WindowsDlls = [
         "kernel32.dll": [
-            "AddVectoredExceptionHandler",
-            "GetCommandLineW",
-            "GetConsoleMode",
-            "GetStdHandle",
-            "LocalFree",
-            "MultiByteToWideChar",
-            "SetThreadStackGuarantee",
-            "WideCharToMultiByte",
-            "WriteConsoleW",
+            "AcquireSRWLockExclusive", "AddVectoredExceptionHandler", "CloseHandle", "GetCommandLineW",
+            "GetConsoleMode", "GetStdHandle", "LocalFree", "MultiByteToWideChar", "ReleaseSRWLockExclusive",
+            "SetThreadStackGuarantee", "SleepConditionVariableSRW", "WaitForSingleObject", "WakeAllConditionVariable",
+            "WideCharToMultiByte", "WriteConsoleW",
         ],
         "shell32.dll": ["CommandLineToArgvW"],
     ]
@@ -1420,6 +1452,11 @@ procedure rtWinArgs(this: Em)
 procedure exitProgram(this: Em)
     this.ccall("exit")
 
+{ The same for the end by a fault. With threads the functions that C would run at `exit` could meet
+  others that still use what they free. }
+procedure exitAtOnce(this: Em)
+    this.ccall(if this.l.threads then "_exit" else "exit")
+
 procedure pushAll(var this: Assembler, regs: List[Integer])
     for r in regs do
         this.push(r)
@@ -1487,7 +1524,7 @@ procedure rtPanic(var this: Em)
     a.movImm(Rdi, value: 2)
     this.callRuntime("rt_write")
     a.movImm(Rdi, value: PanicStatus)
-    this.exitProgram()
+    this.exitAtOnce()
 
 { As rt_panic, for a panic in a standard unit: then also writes where the program
   called the standard unit, if it did. }
@@ -1504,7 +1541,7 @@ procedure rtPanicStd(var this: Em)
     this.ccall("dprintf")
     a.label(none)
     a.movImm(Rdi, value: PanicStatus)
-    this.exitProgram()
+    this.exitAtOnce()
 
 { Sets up a loop over the slots of `block`, whose descriptor is in `desc`: `count` := how
   many, `vals` := the first, `desc` := its kind word (the next is `step` bytes on: 8 for
@@ -1572,6 +1609,7 @@ procedure rtRelease(var this: Em)
         a.jmp(this.l.runtime("rt_freed"))
         a.label(alive)
     this.ifCounted(Rdi, otherwise: done)
+    this.mine(Rdi)
     a.decMem(Rdi, disp: Rc)
     a.jcc("ne", label: done)
     a.pushAll(callerSaved())
@@ -1654,6 +1692,7 @@ procedure rtKeep(this: Em)
     a.jcc("e", label: done)
     this.alive("retain")
     this.ifCounted(R11, otherwise: done)
+    this.mine(R11)
     a.incMem(R11, disp: Rc)
     a.label(done)
     a.ret()
@@ -1663,6 +1702,21 @@ procedure ifCounted(this: Em, r: Integer, otherwise: String)
     if this.l.uncounted then
         this.a.cmpMemImm(r, disp: Rc, value: 0)
         this.a.jcc("l", label: otherwise)
+
+{ In a checked build with threads, panics if another thread has the block in `r`: only its own
+  counts it. Keeps every register. }
+procedure mine(this: Em, r: Integer)
+    if not (this.l.checked and this.l.threads) then return
+    let a := this.a
+    let spare := if r = Rax then Rcx else Rax
+    let fine := a.newLabel("mn")
+    a.push(spare)
+    a.leaWord(spare, name: "live")
+    a.cmpMem(spare, r, disp: Owner - Prefix)
+    a.pop(spare)
+    a.jcc("e", label: fine)
+    a.jmp(this.l.runtime("rt_foreign"))
+    a.label(fine)
 
 { Panics if the block in r11 was freed, at the place that called the routine being written: the
   code that does `what`. Takes r11 if so. }
@@ -1688,6 +1742,7 @@ procedure rtDrop(this: Em)
         a.cmpMemImm(R11, disp: Rc, value: 1)
         a.jcc("e", label: last)
         this.ifCounted(R11, otherwise: done)
+        this.mine(R11)
         a.decMem(R11, disp: Rc)
         a.label(done)
         a.ret()
@@ -2070,14 +2125,16 @@ procedure rtHandOver(var this: Em)
     let moves := l[3]
     let skip := l[4]
     let done := l[5]
-    let saved := [Rbx, R12, R13]
+    let saved := [Rbx, R12, R13, R14]
     let rest := [Rsi, R8, R9, R10]
     a.pushAll(saved)
+    a.xor32(R14, R14)  { the bytes of the small blocks }
     a.load(Rbx, Rdi)
     a.mov(Rax, Rbx)
     this.leave()
     if this.l.checked then
         a.storeImm(Rbx, disp: Next - Prefix, value: 0)
+        a.storeImm(Rbx, disp: Owner - Prefix, value: 0)
     a.storeImm(Rbx, disp: Rc, value: 0)
     a.mov(R12, Rbx)  { the first block to look through }
     a.label(next)
@@ -2106,6 +2163,14 @@ procedure rtHandOver(var this: Em)
         a.store(Rax, disp: Next - Prefix, src: Rcx)
         a.lea(Rcx, Rax, disp: -Prefix)
         a.store(Rbx, disp: Next - Prefix, src: Rcx)
+        a.storeImm(Rax, disp: Owner - Prefix, value: 0)
+    else
+        let large := a.newLabel("ho")
+        this.blockSize(Rcx, Rax)
+        a.cmpImm(Rcx, value: SmallMax)
+        a.jcc("a", label: large)
+        a.add(R14, Rcx)
+        a.label(large)
     this.skipLeaf(Rax, target: skip)
     a.store(Rax, disp: Rc, src: R12)
     a.mov(R12, Rax)
@@ -2121,6 +2186,7 @@ procedure rtHandOver(var this: Em)
     a.popAll(rest)
     a.jmp(moves)
     a.label(done)
+    a.store(Rbx, disp: Fields + 8, src: R14)
     a.mov(Rax, Rbx)
     a.popAll(saved)
     a.ret()
@@ -2140,6 +2206,20 @@ procedure rtTakeOver(this: Em)
         a.mov(Rdi, Rsi)
         a.testR(Rdi, Rdi)
         a.jcc("ne", label: loop)
+        a.ret()
+        return
+    let few := a.newLabel("to")
+    a.loadWord(Rcx, name: "taken")
+    a.load(Rdx, Rdi, disp: Fields + 8)
+    a.add(Rcx, Rdx)
+    a.cmpImm(Rcx, value: ShareAfter)
+    a.jcc("b", label: few)
+    a.push(Rax)
+    this.callRuntime("rt_share")
+    a.pop(Rax)
+    a.xor32(Rcx, Rcx)
+    a.label(few)
+    a.storeWord("taken", src: Rcx)
     a.ret()
 
 { rdi is the address of a slot. The block in it and all that it refers to aren't counted any more,
@@ -2156,6 +2236,10 @@ procedure rtFreeze(this: Em)
     let leaf := l[3]
     let skip := l[4]
     let done := a.newLabel("fz")
+    if this.l.checked then
+        a.push(Rdi)
+        this.lock()
+        a.pop(Rdi)
     a.load(Rax, Rdi)
     a.movImm(Rdi, value: Immortal)  { the first block to look through, or this for none }
     a.movImm(R8, value: 1)
@@ -2186,6 +2270,11 @@ procedure rtFreeze(this: Em)
     a.cmpMemImm(Rax, disp: Rc, value: 0)
     a.jcc("l", label: skip)
     this.leave()
+    if this.l.checked then  { linked, so that a checker of memory sees them in use }
+        a.loadGlobal(Rcx, name: "frozen")
+        a.store(Rax, disp: Next - Prefix, src: Rcx)
+        a.lea(Rcx, Rax, disp: -Prefix)
+        a.storeGlobal("frozen", src: Rcx)
     this.skipLeaf(Rax, target: leaf)
     a.neg(Rdi)
     a.store(Rax, disp: Rc, src: Rdi)
@@ -2200,6 +2289,8 @@ procedure rtFreeze(this: Em)
     a.decR(R8)
     a.jmp(loop)
     a.label(done)
+    if this.l.checked then
+        this.unlock()
     a.ret()
 
 { rax := whether the blocks rdi and rsi hold equal values: the same string, or records
@@ -2711,6 +2802,8 @@ procedure rtMemory(this: Em)
     a.ret()
     a.label(refill)  { the rest of the old chunk goes unused }
     a.push(Rcx)
+    if this.l.threads then
+        this.fromPool(carve)
     a.movImm(Rdi, value: ChunkSize)
     this.ccall("malloc")
     a.pop(Rcx)
@@ -2730,6 +2823,80 @@ procedure rtMemory(this: Em)
     this.ccall("malloc")
     a.testR(Rax, Rax)
     a.jcc("e", label: this.l.runtime("rt_oom"))
+    a.ret()
+
+{ In `rt_memory`, when the chunk of this thread is used up, with the rounded size on the stack: gives
+  a list of blocks of that size which another thread had free, if there is one, or goes on at
+  `carve` with the rest of a chunk of a thread that has ended. Else goes on after this. }
+procedure fromPool(this: Em, carve: String)
+    let a := this.a
+    let none := a.newLabel("fp")
+    let rest := a.newLabel("fp")
+    this.poolTable()
+    this.lock()
+    a.load(Rcx, Rsp)
+    a.leaGlobal(Rsi, name: "pool/0")
+    a.add(Rsi, Rcx)
+    a.load(Rax, Rsi)
+    a.testR(Rax, Rax)
+    a.jcc("e", label: rest)
+    a.load(Rdx, Rax, disp: 8)
+    a.store(Rsi, disp: 0, src: Rdx)
+    a.push(Rax)
+    this.unlock()
+    a.pop(Rax)
+    a.pop(Rcx)
+    a.load(Rdx, Rax)
+    a.wordBase(R11)
+    a.inWord(OpStore, Rdx, name: "free/0", base: R11, index: Rcx)
+    a.ret()
+    a.label(rest)
+    a.loadGlobal(Rax, name: "rests")
+    a.testR(Rax, Rax)
+    a.jcc("e", label: none)
+    a.load(Rdx, Rax, disp: 8)
+    a.storeGlobal("rests", src: Rdx)
+    a.storeWord("chunkNext", src: Rax)
+    a.load(Rdx, Rax)
+    a.storeWord("chunkEnd", src: Rdx)
+    this.unlock()
+    a.pop(Rcx)
+    a.jmp(carve)
+    a.label(none)
+    this.unlock()
+
+{ The blocks that any thread may take: for each size a list of lists, `pool/I` as `free/I`. A block
+  holds the next one of its list, and the first of a list then holds the next list. }
+procedure poolTable(this: Em)
+    this.a.globalTable("pool", SmallMax div 8 + 1)
+
+{ Gives the blocks that this thread has free to the pool. It keeps none of them, and takes back what
+  it needs. }
+procedure rtShare(this: Em)
+    let a := this.a
+    let loop := a.newLabel("sh")
+    let empty := a.newLabel("sh")
+    this.poolTable()
+    a.wordTable("free", SmallMax div 8 + 1)
+    this.lock()
+    a.movImm(Rcx, value: 16)  { the size, which is where its list is }
+    a.leaGlobal(Rsi, name: "pool/0")
+    a.leaWord(Rdi, name: "free/0")
+    a.label(loop)
+    a.addImm(Rsi, value: 16)
+    a.addImm(Rdi, value: 16)
+    a.load(Rax, Rdi)
+    a.testR(Rax, Rax)
+    a.jcc("e", label: empty)
+    a.storeImm(Rdi, disp: 0, value: 0)
+    a.load(Rdx, Rsi)
+    a.store(Rax, disp: 8, src: Rdx)
+    a.store(Rsi, disp: 0, src: Rax)
+    a.label(empty)
+    a.addImm(Rcx, value: 16)
+    a.cmpImm(Rcx, value: SmallMax)
+    a.jcc("be", label: loop)
+    this.unlock()
     a.ret()
 
 { Takes back the rsi bytes of memory at rdi, from `rt_memory`. }
@@ -2823,6 +2990,8 @@ procedure linkBlock(this: Em, r: Integer)
     a.store(r, disp: Next, src: Rcx)
     a.leaWord(Rdx, name: "live")
     a.store(r, disp: PrevAt, src: Rdx)
+    if this.l.threads then
+        a.store(r, disp: Owner, src: Rdx)
     a.testR(Rcx, Rcx)
     a.jcc("e", label: alone)
     a.store(Rcx, disp: PrevAt, src: r)
@@ -2901,6 +3070,16 @@ procedure rtSite(this: Em)
   the code that called the retain or release (its return address is on top of the
   stack) and r11, the C string "retain" or "release". }
 procedure rtFreed(var this: Em)
+    this.misused("panic P0014: %s of a block that was freed: a reference was released once too often")
+
+{ The same for a block that another thread has: r11 isn't used. }
+procedure rtForeign(var this: Em)
+    this.a.leaData(R11, label: this.l.cText("use"))
+    this.misused("panic P0016: %s of a block that another thread has: it was given to it without a message")
+
+{ Writes `message` with the text at r11 for its `%s`, and the place that called the routine which
+  jumped here, and ends the program. }
+procedure misused(var this: Em, message: String)
     let a := this.a
     let known := a.newLabel("fd")
     a.load(Rdx, Rsp, disp: 0)
@@ -2909,19 +3088,15 @@ procedure rtFreed(var this: Em)
     a.pop(Rdx)
     a.mov(Rcx, Rax)
     a.movImm(Rdi, value: 2)
-    a.leaData(Rsi, label: this.l.cText(
-        "panic P0014: %s of a block that was freed: a reference was released once too often\n    at %s\n",
-    ))
+    a.leaData(Rsi, label: this.l.cText("{message}\n    at %s\n"))
     a.load8(Rax, Rcx)
     a.testR(Rax, Rax)
     a.jcc("ne", label: known)
-    a.leaData(Rsi, label: this.l.cText(
-        "panic P0014: %s of a block that was freed: a reference was released once too often\n",
-    ))
+    a.leaData(Rsi, label: this.l.cText("{message}\n"))
     a.label(known)
     this.ccall("dprintf")
     a.movImm(Rdi, value: PanicStatus)
-    this.exitProgram()
+    this.exitAtOnce()
 
 { Checked builds: adds a reference to the block in rax, if it isn't 0, or panics if the
   block was freed. Keeps every register. }
@@ -2934,6 +3109,7 @@ procedure rtRetain(this: Em)
     a.cmpMemImm(Rax, disp: Rc, value: Freed)
     a.jcc("e", label: freed)
     this.ifCounted(Rax, otherwise: done)
+    this.mine(Rax)
     a.incMem(Rax, disp: Rc)
     a.label(done)
     a.ret()
@@ -3126,7 +3302,7 @@ procedure rtLeak(var this: Em)
     a.mov(Rdi, R15)
     this.ccall("free")
     a.movImm(Rdi, value: PanicStatus)
-    this.exitProgram()
+    this.exitAtOnce()
     { qsort's comparisons, called from C: of two pairs by their addresses, and of two
       groups by count (most first), place and type name. }
     let differ := a.newLabel("lk")
@@ -3191,17 +3367,8 @@ procedure rtGuard(this: Em)
     if this.l.windows then
         this.winGuard()
         return
-    a.movImm(Rdi, value: GuardSize)
-    this.ccall("malloc")
-    a.storeWord("guardStack", src: Rax)  { kept, so it isn't a leak }
+    this.handlerStack()
     a.subImm(Rsp, value: 152 + 8)
-    a.store(Rsp, disp: 0, src: Rax)  { stack_t: ss_sp, ss_flags, ss_size }
-    a.storeImm(Rsp, disp: 8, value: 0)
-    a.movImm(Rcx, value: GuardSize)
-    a.store(Rsp, disp: 16, src: Rcx)
-    a.mov(Rdi, Rsp)
-    a.xor32(Rsi, Rsi)
-    this.ccall("sigaltstack")
     for k := 0 to 18 do  { struct sigaction: handler, mask, flags, restorer }
         a.storeImm(Rsp, disp: 8 * k, value: 0)
     a.leaCode(Rax, label: handler)
@@ -3231,6 +3398,22 @@ procedure rtGuard(this: Em)
     a.label(other)
     a.ret()
 
+{ Gives this thread a stack for its signal handlers. }
+procedure handlerStack(this: Em)
+    let a := this.a
+    a.movImm(Rdi, value: GuardSize)
+    this.ccall("malloc")
+    a.storeWord("guardStack", src: Rax)  { kept, so it isn't a leak }
+    a.subImm(Rsp, value: 32)
+    a.store(Rsp, disp: 0, src: Rax)  { stack_t: ss_sp, ss_flags, ss_size }
+    a.storeImm(Rsp, disp: 8, value: 0)
+    a.movImm(Rcx, value: GuardSize)
+    a.store(Rsp, disp: 16, src: Rcx)
+    a.mov(Rdi, Rsp)
+    a.xor32(Rsi, Rsi)
+    this.ccall("sigaltstack")
+    a.addImm(Rsp, value: 32)
+
 { On Windows: a vectored exception handler makes `STATUS_STACK_OVERFLOW` a panic
   (P0013), and `SetThreadStackGuarantee` keeps `GuardSize` bytes of the stack for it to
   run on once the stack has run out. Other exceptions go on to the next handler. }
@@ -3242,11 +3425,8 @@ procedure winGuard(this: Em)
     a.movImm(Rcx, value: 1)  { called first }
     a.leaCode(Rdx, label: handler)
     a.callImport("AddVectoredExceptionHandler")
-    a.movImm(Rax, value: GuardSize)
-    a.store(Rsp, disp: 32, src: Rax)
-    a.lea(Rcx, Rsp, disp: 32)
-    a.callImport("SetThreadStackGuarantee")
     a.addImm(Rsp, value: 40)
+    this.keepStack()
     a.ret()
     { rcx is the EXCEPTION_POINTERS, whose first word is the EXCEPTION_RECORD, whose
       first DWORD is the code. }
@@ -3262,6 +3442,393 @@ procedure winGuard(this: Em)
     a.jmp(this.l.runtime("rt_panic"))
     a.label(other)
     a.xor32(Rax, Rax)  { EXCEPTION_CONTINUE_SEARCH }
+    a.ret()
+
+{ On Windows: keeps `GuardSize` bytes of this thread's stack for the handler. }
+procedure keepStack(this: Em)
+    let a := this.a
+    a.push(Rbp)
+    a.mov(Rbp, Rsp)
+    a.subImm(Rsp, value: 48)
+    a.andImm(Rsp, value: -16)
+    a.movImm(Rax, value: GuardSize)
+    a.store(Rsp, disp: 32, src: Rax)
+    a.lea(Rcx, Rsp, disp: 32)
+    a.callImport("SetThreadStackGuarantee")
+    a.leave()
+
+{ --------------------------------------------------------------------- threads }
+
+{ The one lock of the runtime: for the pool of free blocks, the constants and who waits for whom.
+  Nothing of the program runs while a thread has it. A block of zeros is a lock that is free, on
+  Linux (glibc, musl) and Windows, and so is one for a condition. }
+procedure lock(this: Em)
+    this.a.globalTable("lock", 5)  { the size of a `pthread_mutex_t` }
+    this.a.leaGlobal(Rdi, name: "lock/0")
+    this.threadCall("pthread_mutex_lock", "AcquireSRWLockExclusive")
+
+procedure unlock(this: Em)
+    this.a.globalTable("lock", 5)
+    this.a.leaGlobal(Rdi, name: "lock/0")
+    this.threadCall("pthread_mutex_unlock", "ReleaseSRWLockExclusive")
+
+{ Calls C's function `posix`, or on Windows `windows`, which takes the same arguments. }
+procedure threadCall(this: Em, posix, windows: String)
+    if this.l.windows then
+        this.winCall(windows)
+    else
+        this.ccall(posix)
+
+{ `dst` := what the runtime knows of this thread (`ThreadSize`). }
+procedure thisThread(this: Em, dst: Integer)
+    let a := this.a
+    let known := a.newLabel("tt")
+    a.globalTable("first", ThreadSize div 8)
+    a.loadWord(dst, name: "thread")
+    a.testR(dst, dst)
+    a.jcc("ne", label: known)
+    a.leaGlobal(dst, name: "first/0")
+    a.label(known)
+
+{ rax := a thread that calls the function in the message rdi, started at the place rsi (a C string,
+  or 0), or 0 if the system has none. It has all signals blocked, so that they go to the threads of
+  the program itself, but for those that a fault of its own gives. }
+procedure rtStart(var this: Em)
+    let a := this.a
+    let done := a.newLabel("st")
+    let entry := a.newLabel("st")
+    let failed := a.newLabel("st")
+    let saved := [Rbx, R12, R13]
+    let old := 64 + 128
+    a.pushAll(saved)
+    a.mov(R12, Rdi)
+    a.mov(R13, Rsi)
+    a.movImm(Rdi, value: ThreadSize)
+    this.ccall("malloc")
+    a.testR(Rax, Rax)
+    a.jcc("e", label: this.l.runtime("rt_oom"))
+    a.mov(Rbx, Rax)
+    for k := 0 to ThreadSize div 8 - 1 do
+        a.storeImm(Rbx, disp: 8 * k, value: 0)
+    a.store(Rbx, disp: Runs, src: R12)
+    a.store(Rbx, disp: StartedAt, src: R13)
+    if this.l.windows then
+        a.push(Rbp)
+        a.mov(Rbp, Rsp)
+        a.subImm(Rsp, value: 48)
+        a.andImm(Rsp, value: -16)
+        a.xor32(Rcx, Rcx)
+        a.movImm(Rdx, value: StackSize)
+        a.leaCode(R8, label: entry)
+        a.mov(R9, Rbx)
+        a.storeImm(Rsp, disp: 32, value: $10000)  { STACK_SIZE_PARAM_IS_A_RESERVATION }
+        a.storeImm(Rsp, disp: 40, value: 0)
+        a.callImport("_beginthreadex")
+        a.leave()
+        a.store(Rbx, disp: Handle, src: Rax)
+        a.testR(Rax, Rax)
+        a.jcc("e", label: failed)
+    else
+        a.subImm(Rsp, value: old + 128)  { a `pthread_attr_t` and two sets of signals }
+        a.mov(Rdi, Rsp)
+        this.ccall("pthread_attr_init")
+        a.mov(Rdi, Rsp)
+        a.movImm(Rsi, value: StackSize)
+        this.ccall("pthread_attr_setstacksize")
+        a.mov(Rdi, Rsp)
+        a.movImm(Rsi, value: GuardSize)
+        this.ccall("pthread_attr_setguardsize")
+        for k := 0 to 15 do
+            a.storeImm(Rsp, disp: 64 + 8 * k, value: -1)
+        a.storeImm(Rsp, disp: 64, value: -1 - $4D8)  { not SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV }
+        a.movImm(Rdi, value: 2)  { SIG_SETMASK }
+        a.lea(Rsi, Rsp, disp: 64)
+        a.lea(Rdx, Rsp, disp: old)
+        this.ccall("pthread_sigmask")
+        a.mov(Rdi, Rbx)
+        a.mov(Rsi, Rsp)
+        a.leaCode(Rdx, label: entry)
+        a.mov(Rcx, Rbx)
+        this.ccall("pthread_create")
+        a.mov(R12, Rax)
+        a.movImm(Rdi, value: 2)
+        a.lea(Rsi, Rsp, disp: old)
+        a.xor32(Rdx, Rdx)
+        this.ccall("pthread_sigmask")
+        a.mov(Rdi, Rsp)
+        this.ccall("pthread_attr_destroy")
+        a.addImm(Rsp, value: old + 128)
+        a.test32(R12, R12)
+        a.jcc("ne", label: failed)
+    a.mov(Rax, Rbx)
+    a.jmp(done)
+    a.label(failed)
+    a.mov(Rdi, Rbx)
+    this.ccall("free")
+    a.xor32(Rax, Rax)
+    a.label(done)
+    a.popAll(saved)
+    a.ret()
+    this.threadEntry(entry)
+
+{ What a new thread does, called from C with what the runtime knows of it. }
+procedure threadEntry(var this: Em, entry: String)
+    let a := this.a
+    let kept := [Rbx, R12, R13, R14, R15, Rdi, Rsi]
+    a.label(entry)
+    a.push(Rbp)
+    a.mov(Rbp, Rsp)
+    a.pushAll(kept)
+    a.mov(Rbx, if this.l.windows then Rcx else Rdi)
+    a.storeWord("thread", src: Rbx)
+    if this.l.windows then
+        this.keepStack()
+    else
+        this.handlerStack()
+        this.nameThread()
+    a.load(Rdi, Rbx, disp: Runs)
+    this.callRuntime("rt_take_over")
+    a.mov(R12, Rax)
+    a.load(R10, R12, disp: Fields)
+    a.load(Rax, R10, disp: Fields)
+    a.add(Rax, R10)
+    a.callReg(Rax)
+    this.release(R12)
+    this.callRuntime("rt_consts")
+    if this.l.checked then
+        a.loadWord(Rcx, name: "blocks")
+        a.testR(Rcx, Rcx)
+        a.jcc("ne", label: this.l.runtime("rt_leak"))
+    this.callRuntime("rt_thread_end")
+    a.popAll(kept)
+    a.leave()
+    a.xor32(Rax, Rax)
+    a.ret()
+
+{ Names this thread, rbx, after the place where it was started, for debuggers and `top`. Linux takes 15
+  bytes: the last ones tell most. }
+procedure nameThread(this: Em)
+    let a := this.a
+    let none := a.newLabel("nm")
+    let fits := a.newLabel("nm")
+    a.load(R12, Rbx, disp: StartedAt)
+    a.testR(R12, R12)
+    a.jcc("e", label: none)
+    a.mov(Rdi, R12)
+    this.ccall("strlen")
+    a.cmpImm(Rax, value: 15)
+    a.jcc("be", label: fits)
+    a.add(R12, Rax)
+    a.addImm(R12, value: -15)
+    a.label(fits)
+    this.ccall("pthread_self")
+    a.mov(Rdi, Rax)
+    a.mov(Rsi, R12)
+    this.ccall("pthread_setname_np")
+    a.label(none)
+
+{ The end of a thread: gives back what it has of memory, which all others may use. }
+procedure rtThreadEnd(this: Em)
+    let a := this.a
+    if this.l.checked then
+        let loop := a.newLabel("te")
+        let empty := a.newLabel("te")
+        a.push(Rbx)
+        a.loadWord(Rbx, name: "quarantineHead")
+        a.label(loop)
+        a.testR(Rbx, Rbx)
+        a.jcc("e", label: empty)
+        a.mov(Rdi, Rbx)
+        a.load(Rbx, Rbx, disp: Next)
+        this.ccall("free")
+        a.jmp(loop)
+        a.label(empty)
+        a.pop(Rbx)
+    else
+        let last := a.newLabel("te")
+        let small := a.newLabel("te")
+        let none := a.newLabel("te")
+        this.callRuntime("rt_share")
+        this.lock()
+        a.loadWord(Rdi, name: "chunks")
+        a.testR(Rdi, Rdi)
+        a.jcc("e", label: none)
+        a.mov(Rax, Rdi)
+        a.label(last)  { the chunks go on the list of all, so they stay reachable }
+        a.mov(Rdx, Rax)
+        a.load(Rax, Rdx)
+        a.testR(Rax, Rax)
+        a.jcc("ne", label: last)
+        a.loadGlobal(Rax, name: "chunks")
+        a.store(Rdx, disp: 0, src: Rax)
+        a.storeGlobal("chunks", src: Rdi)
+        a.label(none)
+        a.loadWord(Rax, name: "chunkNext")
+        a.loadWord(Rdx, name: "chunkEnd")
+        a.mov(Rcx, Rdx)
+        a.sub(Rcx, Rax)
+        a.cmpImm(Rcx, value: RestMin)
+        a.jcc("b", label: small)
+        a.store(Rax, disp: 0, src: Rdx)
+        a.loadGlobal(Rdx, name: "rests")
+        a.store(Rax, disp: 8, src: Rdx)
+        a.storeGlobal("rests", src: Rax)
+        a.label(small)
+        this.unlock()
+    if not this.l.windows then
+        a.subImm(Rsp, value: 32)
+        a.storeImm(Rsp, disp: 0, value: 0)
+        a.storeImm(Rsp, disp: 8, value: 2)  { SS_DISABLE }
+        a.storeImm(Rsp, disp: 16, value: 0)
+        a.mov(Rdi, Rsp)
+        a.xor32(Rsi, Rsi)
+        this.ccall("sigaltstack")
+        a.addImm(Rsp, value: 32)
+        a.loadWord(Rdi, name: "guardStack")
+        this.ccall("free")
+    a.ret()
+
+{ Waits until the thread rdi has ended, and lets go of what the runtime knows of it. Panics
+  (P0015) if it waits for a constant that this thread is building. }
+procedure rtJoin(this: Em)
+    let a := this.a
+    let saved := [Rbx, R12]
+    a.pushAll(saved)
+    a.mov(Rbx, Rdi)
+    this.lock()
+    this.thisThread(R12)
+    a.mov(Rdi, Rbx)
+    a.mov(Rsi, R12)
+    this.callRuntime("rt_waits")
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: this.l.runtime("rt_deadlock"))
+    a.store(R12, disp: Joins, src: Rbx)
+    this.unlock()
+    a.load(Rdi, Rbx, disp: Handle)
+    if this.l.windows then
+        a.movImm(Rsi, value: $FFFFFFFF)  { INFINITE }
+        this.winCall("WaitForSingleObject")
+        a.load(Rdi, Rbx, disp: Handle)
+        this.winCall("CloseHandle")
+    else
+        a.xor32(Rsi, Rsi)
+        this.ccall("pthread_join")
+    this.lock()
+    a.storeImm(R12, disp: Joins, value: 0)
+    this.unlock()
+    a.mov(Rdi, Rbx)
+    this.ccall("free")
+    a.popAll(saved)
+    a.ret()
+
+{ rax := whether the thread rdi waits for the thread rsi, perhaps through others, with the lock held.
+  rdx := the name of the last constant on the way. It ends, as none waits for itself: this is
+  asked before each wait. Uses rcx. }
+procedure rtWaits(this: Em)
+    let a := this.a
+    let loop := a.newLabel("wt")
+    let joins := a.newLabel("wt")
+    let no := a.newLabel("wt")
+    let yes := a.newLabel("wt")
+    a.label(loop)
+    a.testR(Rdi, Rdi)
+    a.jcc("e", label: no)
+    a.cmp(Rdi, Rsi)
+    a.jcc("e", label: yes)
+    a.load(Rcx, Rdi, disp: Needs)
+    a.testR(Rcx, Rcx)
+    a.jcc("e", label: joins)
+    a.load(Rdx, Rdi, disp: NeedsName)
+    a.load(Rdi, Rcx)  { who builds it; 1 if it is there, and the thread has yet to wake }
+    a.cmpImm(Rdi, value: 1)
+    a.jcc("e", label: no)
+    a.jmp(loop)
+    a.label(joins)
+    a.load(Rdi, Rdi, disp: Joins)
+    a.jmp(loop)
+    a.label(no)
+    a.xor32(Rax, Rax)
+    a.ret()
+    a.label(yes)
+    a.movImm(Rax, value: 1)
+    a.ret()
+
+{ The panic for a constant, whose name is at rdx, that would never be built. }
+procedure rtDeadlock(this: Em)
+    let a := this.a
+    a.movImm(Rdi, value: 2)
+    a.leaData(Rsi, label: this.l.cText(
+        "panic P0015: building a constant waits for a thread that needs the constant '%s', so neither goes on\n",
+    ))
+    this.ccall("dprintf")
+    a.movImm(Rdi, value: PanicStatus)
+    this.exitAtOnce()
+
+{ rax := 1 if the constant with the shared word at rdi, whose name is at rsi, is there for all
+  threads, or 0 if this one has to build it and then call `rt_const_end`. Waits while another
+  builds it. The word is 0, then the thread that builds it, then 1.
+  Panics (P0015) if that one waits for this one. Each constant has a word of its own, so that a
+  thread which builds one can wait for another that needs a different one. }
+procedure rtConstBegin(this: Em)
+    let a := this.a
+    let loop := a.newLabel("cb")
+    let there := a.newLabel("cb")
+    let build := a.newLabel("cb")
+    let again := a.newLabel("cb")
+    let done := a.newLabel("cb")
+    let saved := [Rbx, R12, R13]
+    a.globalTable("built", 6)  { the size of a `pthread_cond_t` }
+    a.pushAll(saved)
+    a.mov(Rbx, Rdi)
+    a.mov(R13, Rsi)
+    this.lock()
+    this.thisThread(R12)
+    a.label(loop)
+    a.load(Rdi, Rbx)
+    a.testR(Rdi, Rdi)
+    a.jcc("e", label: build)
+    a.cmpImm(Rdi, value: 1)
+    a.jcc("e", label: there)
+    a.cmp(Rdi, R12)
+    a.jcc("e", label: again)
+    a.mov(Rsi, R12)
+    this.callRuntime("rt_waits")
+    a.mov(Rdx, R13)
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: this.l.runtime("rt_deadlock"))
+    a.store(R12, disp: NeedsName, src: R13)
+    a.store(R12, disp: Needs, src: Rbx)
+    a.leaGlobal(Rdi, name: "built/0")
+    a.leaGlobal(Rsi, name: "lock/0")
+    a.movImm(Rdx, value: $FFFFFFFF)  { for Windows: for ever, and alone }
+    a.xor32(Rcx, Rcx)
+    this.threadCall("pthread_cond_wait", "SleepConditionVariableSRW")
+    a.storeImm(R12, disp: Needs, value: 0)
+    a.jmp(loop)
+    a.label(there)
+    this.unlock()
+    a.movImm(Rax, value: 1)
+    a.jmp(done)
+    a.label(build)
+    a.store(Rbx, disp: 0, src: R12)
+    a.label(again)  { its value uses itself: that runs out of stack, as in any program }
+    this.unlock()
+    a.xor32(Rax, Rax)
+    a.label(done)
+    a.popAll(saved)
+    a.ret()
+
+{ The constant with the shared word at rdi is there now. }
+procedure rtConstEnd(this: Em)
+    let a := this.a
+    a.globalTable("built", 6)
+    a.push(Rdi)
+    this.lock()
+    a.pop(Rdi)
+    a.storeImm(Rdi, disp: 0, value: 1)
+    a.leaGlobal(Rdi, name: "built/0")
+    this.threadCall("pthread_cond_broadcast", "WakeAllConditionVariable")
+    this.unlock()
     a.ret()
 
 { rax := a new string block of rdi bytes, refcount 1, NUL-terminated. The bytes and the

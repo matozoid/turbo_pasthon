@@ -1,0 +1,66 @@
+program OneWay
+
+{ Messages that all go one way: the one thread only makes blocks and the other only frees them. The
+  memory has to go round, or the program would grow with each. }
+
+uses C, IO, LibC, Strings, WorkerRuntime
+
+external "libc.so.6"
+    { `ends` points to two `int`s. }
+    function pipe(ends: Pointer): CInt
+    { `usage` points to 18 words, of which the fifth is the most memory, in kilobytes. }
+    function getrusage(who: CInt, usage: Ptr[Integer]): CInt
+    function pthread_self(): Integer
+    function pthread_getname_np(thread: Integer, name: Pointer, size: CSize): CInt
+    function read(file: CInt, buffer: Ptr[Pointer], count: CSize): Int64
+    function write(file: CInt, buffer: Ptr[Pointer], count: CSize): Int64
+
+type
+    Row = record
+        name: String
+        parts: List[String]
+
+const
+    Count = 300_000
+
+function row(i: Integer): Row
+    return Row(name: "row {i}", parts: for k := 1 to 4 do "part {k} of {i}")
+
+unsafe procedure takeAll(file: CInt)
+    let name := calloc(16, size: 1)
+    _ := pthread_getname_np(pthread_self(), name, size: 16)
+    writeln("thread '{ofCString(cast[CString](name))}'")
+    free(name)
+    var bytes := 0
+    for i := 1 to Count do
+        var message := cast[Pointer](0)
+        assert read(file, addr(var message), 8) = 8
+        let r := takeOver[Row](message)
+        bytes := bytes + r.name.byteLength()
+        for p in r.parts do bytes := bytes + p.byteLength()
+    writeln("{Count} messages, {bytes} bytes")
+
+{ The most memory that the program had, in megabytes. }
+unsafe function mostMemory(): Integer
+    let usage := cast[Ptr[Integer]](calloc(18, size: 8))
+    assert getrusage(0, usage) = 0
+    let most := deref(usage + 4) div 1024
+    free(cast[Pointer](usage))
+    return most
+
+unsafe procedure go()
+    var ends := 0
+    assert pipe(cast[Pointer](addr(var ends))) = 0
+    let from := CInt(ends and $FFFFFFFF)
+    let to_ := CInt(ends shr 32)
+    let run: procedure() := () => takeAll(from)
+    { The thread gets the name of a place, of which Linux keeps 15 bytes. }
+    let thread := startThread(handOver(run), cast[Integer]("somewhere/OneWay.pst:53".toCString()))
+    for i := 1 to Count do
+        var message := handOver(row(i))
+        assert write(to_, addr(var message), 8) = 8
+    joinThread(thread)
+    let most := mostMemory()
+    writeln("in little memory: {if most < 40 then "yes" else "no, {most} MB"}")
+
+go()

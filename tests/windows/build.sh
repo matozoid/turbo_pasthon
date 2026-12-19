@@ -10,6 +10,10 @@ cases=$here/../cases/build.windows
 for p in Hello Ext Divide Deep Std Child Proc FilesTest Bytes Clocks Zones Wait; do
     build/pst build "$cases/$p.pst" --target windows -o "$out/$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
 done
+# Threads, and messages between them (#355).
+build/pst build "$cases/../build.threads/Main.pst" --target windows -o "$out/threads.exe" 2>/dev/null
+build/pst build "$cases/../build.threads/Ends.pst" --target windows -o "$out/ends.exe" 2>/dev/null
+build/pst build "$cases/../build.messages/Windows.pst" --target windows -o "$out/messages.exe" 2>/dev/null
 # What only Windows itself runs as it should (Wine doesn't): its own programs here.
 for p in Overflow; do
     build/pst build "$here/$p.pst" --target windows -o "$out/$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null

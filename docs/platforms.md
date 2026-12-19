@@ -51,6 +51,7 @@ library has `malloc`, `free`, `realloc`, `memcpy`, `memmove`, `memset`, `memcmp`
 | `newlocale`, `uselocale` | printing reals with `.` whatever the locale | Windows (`_create_locale`, `_configthreadlocale`); newlib has only the C locale, so they can be skipped there |
 | `strverscmp` | natural order of strings | everything but glibc and musl: write it in Pasthon |
 | `sigaction`, `sigaltstack` | catching stack overflow (`P0013`) | Windows (a vectored exception handler); WASI and bare metal (a stack limit checked on entry instead) |
+| `pthread_...`, `_exit` | threads (`WorkerRuntime`), only in programs that can start them | Windows (`_beginthreadex`, `SRWLOCK`, condition variables); bare metal; WASI without its threads |
 | `__errno_location` (in `LibC`) | `errno` | macOS and iOS (`__error`), Android and newlib (`__errno`) |
 
 ## The units
