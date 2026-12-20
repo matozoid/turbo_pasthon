@@ -1039,28 +1039,6 @@ folders had `this: ref Folder` only where the reference is kept, after one `W081
 first, as it followed the guide's own example, which had a strong `parent`; the guide has `weak`
 now. See #335.
 
-### #330 JSON and XML reading by makers
-
-library · decided with the user, 2026-12-19, from #329
-
-`decodeList(d, item: decodeOrder)`, `decodeOption` and `decodeMap` of `Reflect` are given the
-reader of each item. With #329 they become makers that a trait asks for, found by the type:
-`List[Order].decode(d)` for any `T` that can be decoded. The code that tools/Reflect writes,
-`JsonCodec`, `XmlCodec` and examples/reflect follow, and writing (`encodeList`, ...) goes by a
-trait in the same way. It shows in std when a maker is right, which an AI copies. Comes after
-#329, whose agent tries it on a copy; how a program calls it outside a generic routine
-depends on the question that #329 reports.
-
-The design, from the trial on a copy by the agent of #329 (2026-12-19): traits `Decodable`, with
-`function decode[D: Decoder](from: D): Result[This, String]`, and `Encodable`, with
-`procedure encode[E: Encoder](this, into: E)`, in `Reflect`, which has both for the basic types,
-`List[T]`, `Option[T]` and `Map[String, V]`; `decodeList`, `encodeList` and the like go. The tool
-writes a `decode` and an `encode` for each type. A program writes
-`try JsonCodec::decode[List[Item]](text)` and `JsonCodec::encode(x)`. After #332, so that no
-`uses Reflect` is needed and the generated code can say `Orders::Item.decode(from)`. The records
-`Decoder` and `Encoder` of the two codecs keep their names: where both are in sight the unit
-tells them apart (`JsonCodec::Decoder`), as the user wants for such names.
-
 ### #331 Try what is new in v0.15 on an AI that doesn't know it
 
 documentation · decided with the user, 2026-12-19: docs/language-changes.md goes for every change
@@ -1356,6 +1334,29 @@ the guide lacked is in it now. Left, each to decide:
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
 ## Closed
+
+### #330 JSON and XML reading by makers
+
+library · decided with the user, 2026-12-19, from #329
+
+`decodeList(d, item: decodeOrder)`, `decodeOption` and `decodeMap` of `Reflect` are given the
+reader of each item. With #329 they become makers that a trait asks for, found by the type:
+`List[Order].decode(d)` for any `T` that can be decoded. The code that tools/Reflect writes,
+`JsonCodec`, `XmlCodec` and examples/reflect follow, and writing (`encodeList`, ...) goes by a
+trait in the same way. It shows in std when a maker is right, which an AI copies. Comes after
+#329, whose agent tries it on a copy; how a program calls it outside a generic routine
+depends on the question that #329 reports.
+
+The design, from the trial on a copy by the agent of #329 (2026-12-19): traits `Decodable`, with
+`function decode[D: Decoder](from: D): Result[This, String]`, and `Encodable`, with
+`procedure encode[E: Encoder](this, into: E)`, in `Reflect`, which has both for the basic types,
+`List[T]`, `Option[T]` and `Map[String, V]`; `decodeList`, `encodeList` and the like go. The tool
+writes a `decode` and an `encode` for each type. A program writes
+`try JsonCodec::decode[List[Item]](text)` and `JsonCodec::encode(x)`. After #332, so that no
+`uses Reflect` is needed and the generated code can say `Orders::Item.decode(from)`. The records
+`Decoder` and `Encoder` of the two codecs keep their names: where both are in sight the unit
+tells them apart (`JsonCodec::Decoder`), as the user wants for such names.
+Done 2026-12-20: as designed, without a change of the language. `Reflect` has `Decodable` and `Encodable`, and both for `String`, `Integer`, `Real`, `Boolean`, `List[T]`, `Option[T]` and `Map[String, V]`; tools/Reflect writes a `decode` and an `encode` for each marked type, and takes the ones a unit declares itself. `JsonCodec::decode[List[Item]](text)`, `JsonCodec::encode(x)`, the same of `XmlCodec`, `x.toValue()` and `ofValue[T](v)`. As fast as before. `E0700` now also says for a routine of `this` what a `List[T]` misses: that `Item` has no `encode`. docs/renames-v0.18.md has what a program changes. Case reflect.codecs. The trial on a new AI session is still to be done (docs/language-changes.md, rule 4).
 
 ### #335 The leak report of a debug build doesn't say that a circle is the cause
 

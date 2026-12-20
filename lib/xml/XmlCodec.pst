@@ -7,8 +7,8 @@ unit XmlCodec
   be missing; `xmlName(field, name)` gives a field another name. A map is an element
   whose children are its entries, named by their keys.
 
-      XmlCodec::decode(text, with: decodeOrder[ref XmlCodec::Decoder])
-      XmlCodec::encode(order, with: encodeOrder[ref XmlCodec::Encoder])
+      try XmlCodec::decode[Order](text)
+      XmlCodec::encode(order)
 
   Namespaces aren't looked at: names are matched by their local part.
 
@@ -51,25 +51,20 @@ export procedure xmlAttribute[R, F](field: function(R): F)
 export procedure xmlName[R, F](field: function(R): F, name: String)
     pass
 
-{ Reads the XML `text` with the decoder `with` (`decodeOrder[ref XmlCodec::Decoder]`). }
-export function decode[T](
-    text: String,
-    with: function(ref Decoder): Result[T, String],
-    skipUnknown: Boolean := false,
-): Result[T, String]
-    let d := new(Decoder(
+{ Reads a `T` from the XML `text`: `decode[Order](text)`. }
+export function decode[T: Decodable](text: String, skipUnknown: Boolean := false): Result[T, String]
+    return T.decode(new(Decoder(
         r: reader(text),
         attributes: [],
         attributeValue: None,
         atRoot: true,
         skipUnknown: skipUnknown,
-    ))
-    return with(d)
+    )))
 
-{ `x` as XML text, written by `with` (`encodeOrder[ref XmlCodec::Encoder]`). }
-export function encode[T](x: T, with: procedure(ref Encoder, T)): String
+{ `x` as XML text. }
+export function encode[T: Encodable](x: T): String
     let e := new(Encoder(frames: [], result: []))
-    with(e, x)
+    x.encode(e)
     return e.result.join()
 
 { ------------------------------------------------------------------ the reader }
@@ -311,53 +306,43 @@ type
         x: Integer
         tags: List[String]
 
-function decodePoint[D: Reflect::Decoder](d: D): Result[Point, String]
-    let keys := [d.fieldKey("x", [Tag(format: "xml", kind: "attribute")]), d.fieldKey("tags", [])]
+function decode[D: Reflect::Decoder](from: D): Result[Point, String]
+    let keys := [from.fieldKey("x", [Tag(format: "xml", kind: "attribute")]), from.fieldKey("tags", [])]
     var x: Option[Integer] := None
     var tags: List[String] := []
-    try d.beginRecord("Point")
+    try from.beginRecord("Point")
     while true do
-        case try d.nextField() of
+        case try from.nextField() of
             Some(k):
                 if k = keys[0] then
-                    x := Some(try d.readInteger())
+                    x := Some(try from.readInteger())
                 else if k = keys[1] then
-                    if d.repeatsLists() then
-                        tags.add(try d.readString())
+                    if from.repeatsLists() then
+                        tags.add(try from.readString())
                     else
-                        tags := try d.decodeList(item: (y) => y.readString())
+                        tags := try List[String].decode(from)
                 else
-                    try d.unknownField(k)
+                    try from.unknownField(k)
             None:
                 break
-    return Ok(Point(x: try d.required(x: x, name: "x"), tags: tags))
+    return Ok(Point(x: try from.required(x: x, name: "x"), tags: tags))
 
-procedure encodePoint[E: Reflect::Encoder](e: E, p: Point)
-    e.beginRecord("Point")
-    e.beginField("x", [Tag(format: "xml", kind: "attribute")])
-    e.writeInteger(p.x)
-    e.beginField("tags", [])
-    e.encodeList(p.tags, item: (w, s) => w.writeString(s))
-    e.endRecord()
+procedure encode[E: Reflect::Encoder](this: Point, into: E)
+    into.beginRecord("Point")
+    into.beginField("x", [Tag(format: "xml", kind: "attribute")])
+    into.writeInteger(this.x)
+    into.beginField("tags", [])
+    this.tags.encode(into)
+    into.endRecord()
 
 test "a record in XML"
     let p := Point(x: 3, tags: ["a", "b & c"])
-    let text := encode(p, with: encodePoint[ref Encoder])
+    let text := encode(p)
     assert text = "<Point x=\"3\"><tags>a</tags><tags>b &amp; c</tags></Point>"
-    assert decode(text, with: decodePoint[ref Decoder]) = Ok(p)
+    assert decode[Point](text) = Ok(p)
     let spaced := "<?xml version=\"1.0\"?>\n<Point x=\" 3 \">\n  <!-- c -->\n  <tags>a</tags>\n</Point>"
-    assert decode(spaced, with: decodePoint[ref Decoder]) = Ok(Point(x: 3, tags: ["a"]))
-    assert decode(
-        "<Point><tags/></Point>",
-        with: decodePoint[ref Decoder],
-    ) = Err("the field 'x' is missing")
-    assert decode(
-        "<Point x=\"1\"><y>2</y></Point>",
-        with: decodePoint[ref Decoder],
-    ) = Err("no field 'y' in this record")
-    let lenient := decode(
-        "<Point x=\"1\"><y><z/>2</y></Point>",
-        with: decodePoint[ref Decoder],
-        skipUnknown: true,
-    )
+    assert decode[Point](spaced) = Ok(Point(x: 3, tags: ["a"]))
+    assert decode[Point]("<Point><tags/></Point>") = Err("the field 'x' is missing")
+    assert decode[Point]("<Point x=\"1\"><y>2</y></Point>") = Err("no field 'y' in this record")
+    let lenient := decode[Point]("<Point x=\"1\"><y><z/>2</y></Point>", skipUnknown: true)
     assert lenient = Ok(Point(x: 1, tags: []))

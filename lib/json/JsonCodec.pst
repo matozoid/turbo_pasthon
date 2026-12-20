@@ -1,14 +1,16 @@
 unit JsonCodec
 
 { JSON for the codecs `tools/Reflect` generates (SPEC §14, `Reflect`): a pull reader,
-  `Decoder`, that the generated `decodeT` reads values from straight into records,
+  `Decoder`, from which a type's `decode` reads its values straight into records,
   and a writer, `Encoder`. A record is an object, a list an array, `None` is `null`
   (a missing field is `None` too), an enum member its name as a string, a union's
   variant an object with one field, its name. `jsonKey(field, key)` in `reflection()`
   gives a field another key:
 
-      JsonCodec::decode(text, with: decodeOrder[ref JsonCodec::Decoder])
-      JsonCodec::encode(order, with: encodeOrder[ref JsonCodec::Encoder])
+      try JsonCodec::decode[List[Order]](text)
+      JsonCodec::encode(order)
+
+  The program also uses the generated unit (`OrdersReflect`), where the two are found.
 
   Errors give the byte offset.
 
@@ -38,32 +40,30 @@ const
 export procedure jsonKey[R, F](field: function(R): F, key: String)
     pass
 
-{ Reads the JSON `text` with the decoder `with` (`decodeOrder[ref JsonCodec::Decoder]`). A
-  key the record hasn't is an error, as a typo in a configuration should be; with
-  `skipUnknown`, as a web API's answers need, it is skipped. A top-level array is read
-  with `(d) => d.decodeList(decodeOrder[ref JsonCodec::Decoder])`. }
-export function decode[T](
-    text: String,
-    with: function(ref Decoder): Result[T, String],
-    skipUnknown: Boolean := false,
-): Result[T, String]
-    let d := new(Decoder(
+{ Reads a `T` from the JSON `text`: `decode[List[Order]](text)`. A key the record hasn't is an
+  error, as a typo in a configuration should be; with `skipUnknown`, as a web API's answers
+  need, it is skipped. }
+export function decode[T: Decodable](text: String, skipUnknown: Boolean := false): Result[T, String]
+    let d := decoder(text, skipUnknown: skipUnknown)
+    let x := try T.decode(d)
+    d.space()
+    if d.pos < d.bs.length() then
+        return Err(d.failure("text after the value"))
+    return Ok(x)
+
+function decoder(text: String, skipUnknown: Boolean): ref Decoder
+    return new(Decoder(
         bs: text.toBytes(),
         pos: 0,
         firsts: [],
         skipUnknown: skipUnknown,
         depth: 0,
     ))
-    let x := try with(d)
-    d.space()
-    if d.pos < d.bs.length() then
-        return Err(d.failure("text after the value"))
-    return Ok(x)
 
-{ `x` as JSON text on one line, written by `with` (`encodeOrder[ref JsonCodec::Encoder]`). }
-export function encode[T](x: T, with: procedure(ref Encoder, T)): String
+{ `x` as JSON text on one line. }
+export function encode[T: Encodable](x: T): String
     let e := new(Encoder(parts: [], counts: []))
-    with(e, x)
+    x.encode(e)
     return e.parts.join()
 
 { ------------------------------------------------------------------ the reader }
@@ -345,43 +345,26 @@ export procedure endList(this: ref Encoder)
     this.counts.removeLast()
     this.parts.add("]")
 
-function optionalIntegers(this: ref Decoder): Result[Option[List[Integer]], String]
-    return this.decodeOption(item: (y) => y.decodeList(item: (z) => z.readInteger()))
-
 test "reading JSON into values"
-    let text := "\{ \"a\": [1, 2, 3], \"b\": null, \"c\": \{\"x\": \"\\u00e9\\ud83d\\ude00\\n\"} }"
-    let m := decode(text, with: (d) => d.decodeMap(item: (x) => x.skip()))
-    assert m is Ok(_)
-    let lists := decode(
-        "\{\"a\": [1, 2], \"b\": null}",
-        with: (d) => d.decodeMap(item: (x) => x.optionalIntegers()),
-    )
+    let lists := decode[Map[String, Option[List[Integer]]]]("\{ \"a\": [1, 2], \"b\": null }")
     let wanted: Map[String, Option[List[Integer]]] := ["a": Some([1, 2]), "b": None]
     assert lists = Ok(wanted)
-    let s := decode(
-        "\{\"x\": \"\\u00e9\\ud83d\\ude00\\n\"}",
-        with: (d) => d.decodeMap(item: (x) => x.readString()),
-    )
+    let s := decode[Map[String, String]]("\{\"x\": \"\\u00e9\\ud83d\\ude00\\n\"}")
     assert s.value()["x"] = "é😀\n"
-    assert decode(
-        "[1, 2,]",
-        with: (d) => d.decodeList(item: (x) => x.readInteger()),
-    ) = Err("expected a number at offset 6")
-    assert decode(
-        "[1] x",
-        with: (d) => d.decodeList(item: (x) => x.readInteger()),
-    ) = Err("text after the value at offset 4")
-    assert decode("1.5", with: (d) => d.readInteger()) = Err("expected an integer, found '1.5' at offset 0")
-    assert decode("\"\\ud800\"", with: (d) => d.readString()) is Err(_)
+    assert decode[List[Integer]]("[1, 2,]") = Err("expected a number at offset 6")
+    assert decode[List[Integer]]("[1] x") = Err("text after the value at offset 4")
+    assert decode[Integer]("1.5") = Err("expected an integer, found '1.5' at offset 0")
+    assert decode[String]("\"\\ud800\"") is Err(_)
+
+test "passing over a value"
+    let d := decoder("\{\"a\": [1, 2, 3], \"b\": null, \"c\": \{\"x\": true}}", skipUnknown: false)
+    assert not (d.skip() is Err(_))
+    assert d.pos = d.bs.length()
 
 test "writing JSON"
     let m: Map[String, Option[List[Integer]]] := ["b": None, "a": Some([1, 2])]
-    let text := encode(m, with: (e, x) => e.encodeMap(x, item: (w, o) => w.encodeOption(o, item: (w2, xs) => w2.encodeList(xs, item: (w3, i) => w3.writeInteger(i)))))
+    let text := encode(m)
     assert text = "\{\"a\":[1,2],\"b\":null}"
-    assert encode("é\"\n", with: (e, s) => e.writeString(s)) = "\"é\\\"\\n\""
-    assert encode(
-        [1.5, 1.0 / 0.0],
-        with: (e, xs) => e.encodeList(xs, item: (w, r) => w.writeReal(r)),
-    ) = "[1.5,null]"
-    let back := decode(text, with: (d) => d.decodeMap(item: (x) => x.decodeOption(item: (y) => y.decodeList(item: (z) => z.readInteger()))))
-    assert back = Ok(m)
+    assert encode("é\"\n") = "\"é\\\"\\n\""
+    assert encode([1.5, 1.0 / 0.0]) = "[1.5,null]"
+    assert decode[Map[String, Option[List[Integer]]]](text) = Ok(m)

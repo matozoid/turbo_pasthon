@@ -5258,35 +5258,38 @@ procedure reflection()
     jsonKey[Order, Integer]((o) => o.maxZoom, "max_zoom")
 ```
 
-`pst run tools/Reflect.pst -- Orders.pst` writes `OrdersReflect.pst` beside it, with a
-`decodeOrder` and an `encodeOrder`, which the libraries for formats take (`JsonCodec`,
-`XmlCodec`):
+`pst run tools/Reflect.pst -- Orders.pst` writes `OrdersReflect.pst` beside it, with a `decode` and
+an `encode` for the type. A program that uses it too reads and writes an `Order` with the
+libraries for formats (`JsonCodec`, `XmlCodec`):
 
 ```pascal
-let text := encode(order, with: encodeOrder[ref JsonCodec::Encoder])
-let order := try decode(text, with: decodeOrder[ref JsonCodec::Decoder])
+let text := JsonCodec::encode(order)
+let order := try JsonCodec::decode[Order](text)
+let all := try JsonCodec::decode[List[Order]](answer)
 ```
 
 - What is reflected is marked in a procedure `reflection()` that nothing calls: `reflect[T]()`
   for a type (a generic one with any argument, `reflect[Page[String]]()`), `reflect(routine)`
   for a routine, and what a format says of a field, such as `jsonKey`. The field is read in a
   lambda, so that the compiler checks it. The fields of the types have to be exported.
-- For each record, distinct type, enum and union it writes `decodeT[D: Decoder](this: D): Result[T,
-  String]` and `encodeT[E: Encoder](this: E, x: T)`. Those of a generic record take the ones of
-  its type arguments. If the unit declares one itself, that is used. There are `types()`,
-  `routines()` and `invoke(name, args)` too. With `--check` it only says whether the file is
-  out of date.
+- A type that can be read is `Decodable`: it has a maker (§8.2)
+  `decode[D: Decoder](from: D): Result[T, String]`. One that can be written is `Encodable`, with
+  `encode[E: Encoder](this: T, into: E)`. `Reflect` has both for `String`, `Integer`, `Real` and
+  `Boolean`, and for `List[T]`, `Option[T]` and `Map[String, T]` if `T` has them. `tools/Reflect`
+  writes both for each record, distinct type, enum and union that is marked; a generic one has
+  them if its type arguments do. If the unit declares the `decode` of a type itself, the tool
+  writes neither for it, and the unit has its `encode` too.
+- The tool also writes `types()`, `routines()` and `invoke(name, args)`. With `--check` it only says
+  whether the file is out of date.
 - A field that is missing in the data gets its default, `None` or `[]`, or else it is an error
   with its name. A field that is `None` is left out.
-- `Decoder` and `Encoder` are the traits for a format. `decodeList`, `decodeOption`,
-  `decodeMap` (whose keys are text), `required`, `encodeList`, `encodeOption` and `encodeMap`
-  help to write one, and `Tag`, `keyFor` and `hasTag` read what is said of a field.
+- `Decoder` and `Encoder` are the traits for a format, which its reader and its writer have.
+  `required` gives the value of a field that has to be there, and `Tag`, `keyFor` and `hasTag` read
+  what is said of a field.
 - A value whose type is only known when the program runs is a `ReflectValue`: `ReflectNone`,
   `ReflectBoolean`, `ReflectInteger`, `ReflectReal`, `ReflectString`, `ReflectList`,
-  `ReflectRecord` or `ReflectVariant`. It is one more format:
-  `x.toValue(with: encodeT[ref ValueEncoder])` and
-  `ofValue(v, with: decodeT[ref ValueDecoder])`. `v.field(name)` and `v.withField(name, x: w)`
-  read and replace a field.
+  `ReflectRecord` or `ReflectVariant`. It is one more format: `x.toValue()` and
+  `ofValue[T](v)`. `v.field(name)` and `v.withField(name, x: w)` read and replace a field.
 - `types()` and `routines()` describe what is marked, with `TypeInfo`, `FieldInfo`,
   `RoutineInfo` and `ParameterInfo`.
 - `invoke` gives what the routine gives as a `ReflectValue`: `ReflectNone` for a procedure. One
@@ -5407,16 +5410,14 @@ writeln(v.field("user").field("name").string().getOr("nobody"))
 - `number(x)` makes a `JsonNumber`, and `s.quote()` a text with quotes and escapes.
 - It follows RFC 8259, up to 512 levels deep. An object keeps the order of its `Member`s and a
   number its text. Errors have the byte offset.
-- `JsonCodec::decode(text, with: decodeT[ref JsonCodec::Decoder], skipUnknown := false)` reads
-  without a tree in between, and `JsonCodec::encode(x, with: encodeT[ref JsonCodec::Encoder])`
-  writes on one line.
+- `JsonCodec::decode[T](text, skipUnknown := false)` reads a `T` without a tree in between, and
+  `JsonCodec::encode(x)` writes on one line. `T` is `Decodable` and `Encodable` (`Reflect`, §14): a
+  type that `tools/Reflect` wrote them for, or a `List`, `Option` or `Map` of one.
   - A record is an object, `None` is `null` or left out, an enum member its name, and a union
     an object with the name of the variant as its one key. `jsonKey[R, F](field, key)` gives a
     field another key.
   - A key that the record doesn't have is an error, unless `skipUnknown` is true, as the
     answers of a web service need.
-  - A list at the top is read with `with: (d) => d.decodeList(decodeT[ref
-    JsonCodec::Decoder])`.
 
 **`xml`**: `Xml` has XML 1.0 with namespaces, as a tree or one thing at a time, and `XmlCodec`
 reads it into your own types.
@@ -5441,7 +5442,7 @@ for b in doc.root.children("b") do
 - Elements go up to 512 levels deep, and errors have the line and column. Only the five
   entities of XML itself and references to characters are read: a DTD is kept as text, and an
   entity of it is an error where it is used.
-- `XmlCodec::decode` and `XmlCodec::encode` are as those of `JsonCodec`. A record is an element
+- `XmlCodec::decode[T](text)` and `XmlCodec::encode(x)` are as those of `JsonCodec`. A record is an element
   with the name of its type or field, and its fields are elements in it, or attributes by
   `xmlAttribute[R, F](field)`. A list is its element repeated, and `None` a field that is
   missing. `xmlName[R, F](field, name)` gives another name.

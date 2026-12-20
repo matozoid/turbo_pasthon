@@ -5,9 +5,8 @@ unit Reflect
   nothing calls, `reflection()`, with `reflect[T]()` for a type, `reflect(routine)` for a
   routine, and a format's tag routines for a field (`jsonKey`, `xmlAttribute`); the
   checker checks those calls as any code, and the generator reads them. It writes a unit
-  next to the source (`OrdersReflect.pst` for `Orders`) with, for each reflected type,
-  `decodeT[D: Decoder](d: D): Result[T, String]` and `encodeT[E: Encoder](e: E, x: T)`,
-  the descriptions (`types()`, `routines()`) and `invoke(name, args)`.
+  next to the source (`OrdersReflect.pst` for `Orders`) with, for each reflected type, the
+  `decode` of `Decodable` and the `encode` of `Encodable`, the descriptions (`types()`, `routines()`) and `invoke(name, args)`.
 
   A format implements `Decoder` on its reader and `Encoder` on its writer, both held as a
   `ref`; values go from the reader straight into records, without a tree in between.
@@ -68,6 +67,15 @@ type
         procedure endRecord(this)
         procedure beginList(this)
         procedure endList(this)
+
+    { A type that is read from any format: `Order.decode(from)`. Here for `String`, `Integer`, `Real`,
+      `Boolean`, and for `List[T]`, `Option[T]` and `Map[String, T]` of such a type. }
+    export Decodable = trait
+        function decode[D: Decoder](from: D): Result[This, String]
+
+    { A type that is written in any format: `order.encode(into)`. Here for the same types. }
+    export Encodable = trait
+        procedure encode[E: Encoder](this, into: E)
 
     { A value of any reflected type, for what is only known at run time. A record is its
       type's name and its fields in order; a map has no name. A union's variant is its
@@ -155,38 +163,75 @@ export procedure reflect[F](routine: F)
 
 { ------------------------------------------------------------ codecs for System's types }
 
-{ A list: each item read with `item`. }
-export function decodeList[D: Decoder, T](
-    this: D,
-    item: function(D): Result[T, String],
-): Result[List[T], String]
-    try this.beginList()
+export function decode[D: Decoder](from: D): Result[String, String]
+    return from.readString()
+
+export function decode[D: Decoder](from: D): Result[Integer, String]
+    return from.readInteger()
+
+export function decode[D: Decoder](from: D): Result[Real, String]
+    return from.readReal()
+
+export function decode[D: Decoder](from: D): Result[Boolean, String]
+    return from.readBoolean()
+
+export function decode[D: Decoder, T: Decodable](from: D): Result[List[T], String]
+    try from.beginList()
     var out: List[T] := []
-    while try this.nextItem() do
-        out.add(try item(this))
+    while try from.nextItem() do
+        out.add(try T.decode(from))
     return Ok(out)
 
-{ An option: `None` for a null. }
-export function decodeOption[D: Decoder, T](this: D, item: function(D): Result[T, String]): Result[Option[T], String]
-    if this.isNull() then
-        try this.readNull()
+{ `None` for a null. }
+export function decode[D: Decoder, T: Decodable](from: D): Result[Option[T], String]
+    if from.isNull() then
+        try from.readNull()
         return Ok(None)
-    return Ok(Some(try item(this)))
+    return Ok(Some(try T.decode(from)))
 
-{ A map with text keys, written as a record without a type. }
-export function decodeMap[D: Decoder, V](
-    this: D,
-    item: function(D): Result[V, String],
-): Result[Map[String, V], String]
-    try this.beginRecord("")
+{ A map with text keys comes as a record without a type. }
+export function decode[D: Decoder, V: Decodable](from: D): Result[Map[String, V], String]
+    try from.beginRecord("")
     var out: Map[String, V] := [:]
-    while true do
-        case try this.nextField() of
-            Some(key):
-                out[key] := try item(this)
-            None:
-                break
+    while (try from.nextField()) is Some(key) do
+        out[key] := try V.decode(from)
     return Ok(out)
+
+export procedure encode[E: Encoder](this: String, into: E)
+    into.writeString(this)
+
+export procedure encode[E: Encoder](this: Integer, into: E)
+    into.writeInteger(this)
+
+export procedure encode[E: Encoder](this: Real, into: E)
+    into.writeReal(this)
+
+export procedure encode[E: Encoder](this: Boolean, into: E)
+    into.writeBoolean(this)
+
+export procedure encode[E: Encoder, T: Encodable](this: List[T], into: E)
+    into.beginList()
+    for x in this do
+        x.encode(into)
+    into.endList()
+
+{ `None` is written as a null. }
+export procedure encode[E: Encoder, T: Encodable](this: Option[T], into: E)
+    case this of
+        Some(v):
+            v.encode(into)
+        None:
+            into.writeNull()
+
+{ In the order of the keys. }
+export procedure encode[E: Encoder, V: Encodable](this: Map[String, V], into: E)
+    into.beginRecord("")
+    var keys := for k, _ in this do k
+    keys.sort()
+    for k in keys do
+        into.beginField(k, [])
+        this[k].encode(into)
+    into.endRecord()
 
 { The value of a field that must be there. }
 export function required[D: Decoder, T](this: D, x: Option[T], name: String): Result[T, String]
@@ -195,28 +240,6 @@ export function required[D: Decoder, T](this: D, x: Option[T], name: String): Re
             return Ok(v)
         None:
             return Err(this.failure("the field '{name}' is missing"))
-
-export procedure encodeList[E: Encoder, T](this: E, xs: List[T], item: procedure(E, T))
-    this.beginList()
-    for x in xs do
-        item(this, x)
-    this.endList()
-
-export procedure encodeOption[E: Encoder, T](this: E, x: Option[T], item: procedure(E, T))
-    case x of
-        Some(v):
-            item(this, v)
-        None:
-            this.writeNull()
-
-export procedure encodeMap[E: Encoder, V](this: E, m: Map[String, V], item: procedure(E, V))
-    this.beginRecord("")
-    var keys := for k, _ in m do k
-    keys.sort()
-    for k in keys do
-        this.beginField(k, [])
-        item(this, m[k])
-    this.endRecord()
 
 { The key of a field for `format`: its `key` tag's, else its name. }
 export function keyFor(format: String, name: String, tags: List[Tag]): String
@@ -233,21 +256,15 @@ export function hasTag(this: List[Tag], format, kind: String): Boolean
 
 { --------------------------------------------------------------------------- values }
 
-{ `this` as a `ReflectValue`, through its encoder: `order.toValue(with: encodeOrder[ref
-  ValueEncoder])`. }
-export function toValue[T](this: T, with: procedure(ref ValueEncoder, T)): ReflectValue
+{ `this` as a `ReflectValue`, through its encoder. }
+export function toValue[T: Encodable](this: T): ReflectValue
     let e := new(ValueEncoder(frames: [], result: ReflectNone))
-    with(e, this)
+    this.encode(e)
     return e.result
 
-{ The `T` that `v` holds, through its decoder. }
-export function ofValue[T](
-    v: ReflectValue,
-    with: function(ref ValueDecoder): Result[T, String],
-    skipUnknown: Boolean := false,
-): Result[T, String]
-    let d := new(ValueDecoder(here: Some(v), frames: [], skipUnknown: skipUnknown))
-    return with(d)
+{ The `T` that `v` holds, through its decoder: `ofValue[Order](v)`. }
+export function ofValue[T: Decodable](v: ReflectValue, skipUnknown: Boolean := false): Result[T, String]
+    return T.decode(new(ValueDecoder(here: Some(v), frames: [], skipUnknown: skipUnknown)))
 
 { The field `name` of a record (or the entry of a map). }
 export function field(this: ReflectValue, name: String): Option[ReflectValue]
@@ -456,19 +473,14 @@ export procedure endList(this: ref ValueEncoder)
     this.put(ReflectList(b.items))
 
 test "values through codecs"
-    let v := toValue(["a", "b"], with: (e, xs) => e.encodeList(xs, item: (w, s) => w.writeString(s)))
+    let v := ["a", "b"].toValue()
     assert v.toString() = "[\"a\", \"b\"]"
-    let back := ofValue(v, with: (d) => d.decodeList(item: (x) => x.readString()))
-    assert back = Ok(["a", "b"])
-    let opts: Map[String, Option[Integer]] := ["x": Some(1), "y": None]
-    let m := opts.toValue(with: (e, m) => e.encodeMap(
-        m,
-        item: (w, o) => w.encodeOption(o, item: (w2, i) => w2.writeInteger(i)),
-    ))
+    assert ofValue[List[String]](v) = Ok(["a", "b"])
+    let opts: Map[String, Option[Integer]] := ["y": None, "x": Some(1)]
+    let m := opts.toValue()
     assert m.toString() = "(x: 1, y: none)"
-    let decoded := ofValue(m, with: (d) => d.decodeMap(item: (x) => x.decodeOption(item: (y) => y.readInteger())))
-    assert decoded = Ok(opts)
-    assert ofValue(ReflectString("s"), with: (d) => d.readInteger()) = Err("expected an integer, found a string")
+    assert ofValue[Map[String, Option[Integer]]](m) = Ok(opts)
+    assert ofValue[Integer](ReflectString("s")) = Err("expected an integer, found a string")
     var fields: List[Entry[String, ReflectValue]] := []
     let one: ReflectValue := ReflectInteger(1)
     fields.add(Entry(key: "a", value: one))

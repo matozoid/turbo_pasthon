@@ -30,7 +30,7 @@ type
         markedRoutines: List[String]
         { per field `Type.field`, the tags as Pasthon expressions }
         tags: Map[String, List[String]]
-        { the codecs the unit declares itself: `decodeT` and `encodeT` }
+        { the types of which the unit declares `decode` itself, and then `encode` too }
         own: List[String]
         errors: List[String]
 
@@ -134,8 +134,10 @@ unsafe function read(compiler, file: Path): Result[Source, String]
         if r.name = "reflection" then
             reflection := r.line
         else
-            if r.name.startsWith("decode") or r.name.startsWith("encode") then
-                src.own.add(r.name)
+            if r.name = "decode" and r.isFunction then
+                let result := parseTypeName(r.result)
+                if result.name = "Result" then
+                    src.own.add(result.args[0].name)
             src.routines.add(r)
     if reflection < 0 then
         return Err("{file}: no procedure reflection()")
@@ -165,101 +167,22 @@ function routineNamed(this: Source, name: String): Option[RoutineDeclaration]
 
 { ------------------------------------------------------------------- writing code }
 
-{ Whether the unit has a codec for type `name`: one it declares or one generated. }
-function hasCodec(this: Source, name: String): Boolean
-    return name in this.marked or "decode{name}" in this.own
-
-{ A call of codec `name` on the decoder or encoder `of_`: with the dot, as what is generated
-  is called, unless the unit declares it without `this`. }
-function codecCall(this: Source, name: String, of_: String, rest: List[String]): String
-    if this.routineNamed(name) is Some(r) and r.parameters.length() > 0 and not r.parameters[0].isThis then
-        return "{name}({concat([of_], rest).join(separator: ", ")})"
-    return "{of_}.{name}({rest.join(separator: ", ")})"
-
-{ An expression of type `Result[T, String]` that reads a `t` from `d`; `params` are the
-  type parameters of the type being decoded. }
-function decodeExpr(
-    var this: Source,
-    t: TypeName,
-    d: String,
-    params: List[String],
-    depth: Integer,
-): String
-    let v := "x{depth}"
+{ Adds an error for what is in type `t` and can't be read and written; `params` are the type
+  parameters of the type it is in. }
+procedure checkCodecs(var this: Source, t: TypeName, params: List[String])
     case t.name of
-        "String":
-            return "{d}.readString()"
-        "Integer":
-            return "{d}.readInteger()"
-        "Real":
-            return "{d}.readReal()"
-        "Boolean":
-            return "{d}.readBoolean()"
-        "Option":
-            return "{d}.decodeOption(item: ({v}) => {this.decodeExpr(t.args[0], d: v, params: params, depth: depth + 1)})"
-        "List":
-            return "{d}.decodeList(item: ({v}) => {this.decodeExpr(t.args[0], d: v, params: params, depth: depth + 1)})"
+        "String", "Integer", "Real", "Boolean", "Option", "List":
+            pass
         "Map":
             if t.args[0].name <> "String" then
                 this.errors.add("a map's keys must be strings: {t.toString()}")
-            return "{d}.decodeMap(item: ({v}) => {this.decodeExpr(t.args[1], d: v, params: params, depth: depth + 1)})"
         else:
-            pass
-    if t.name in params then
-        return "decode{t.name}({d})"
-    if not this.hasCodec(t.name) then
-        this.errors.add(
-            "no codec for {t.toString()}: mark it with reflect[{t.name}](), or declare decode{t.name}",
-        )
-    var rest: List[String] := []
-    if this.typeNamed(t.name) is Some(decl) then
-        for k := 0 to t.args.length() - 1 do
-            let inner := this.decodeExpr(t.args[k], d: v, params: params, depth: depth + 1)
-            rest.add("decode{decl.parameters[k]}: ({v}) => {inner}")
-    return this.codecCall("decode{t.name}", of_: d, rest: rest)
-
-{ A statement that writes `x`, a `t`, to `e`. }
-function encodeStmt(
-    var this: Source,
-    t: TypeName,
-    e,
-    x: String,
-    params: List[String],
-    depth: Integer,
-): String
-    let w := "w{depth}"
-    let v := "v{depth}"
-    case t.name of
-        "String":
-            return "{e}.writeString({x})"
-        "Integer":
-            return "{e}.writeInteger({x})"
-        "Real":
-            return "{e}.writeReal({x})"
-        "Boolean":
-            return "{e}.writeBoolean({x})"
-        "Option":
-            return "{e}.encodeOption({x}, item: ({w}, {v}) => {this.encodeStmt(t.args[0], e: w, x: v, params: params, depth: depth + 1)})"
-        "List":
-            return "{e}.encodeList({x}, item: ({w}, {v}) => {this.encodeStmt(t.args[0], e: w, x: v, params: params, depth: depth + 1)})"
-        "Map":
-            return "{e}.encodeMap({x}, item: ({w}, {v}) => {this.encodeStmt(t.args[1], e: w, x: v, params: params, depth: depth + 1)})"
-        else:
-            pass
-    if t.name in params then
-        return "encode{t.name}({e}, {x})"
-    var rest := [x]
-    if this.typeNamed(t.name) is Some(decl) then
-        for k := 0 to t.args.length() - 1 do
-            let inner := this.encodeStmt(
-                t.args[k],
-                e: w,
-                x: v,
-                params: params,
-                depth: depth + 1,
-            )
-            rest.add("encode{decl.parameters[k]}: ({w}, {v}) => {inner}")
-    return this.codecCall("encode{t.name}", of_: e, rest: rest)
+            if not (t.name in params or t.name in this.marked or t.name in this.own) then
+                this.errors.add(
+                    "no codec for {t.toString()}: mark it with reflect[{t.name}](), or declare its 'decode' and 'encode'",
+                )
+    for a in t.args do
+        this.checkCodecs(a, params: params)
 
 { `maxZoom` as `MaxZoom`, for the names of the decoder's variables. }
 function capitalized(s: String): String
@@ -268,10 +191,10 @@ function capitalized(s: String): String
 function tagsOf(this: Source, typeName, fieldName: String): String
     return "[{this.tags.getOr("{typeName}.{fieldName}", []).join(separator: ", ")}]"
 
-{ The type parameters of a generic codec, after `D: Decoder` or `E: Encoder`, and its
-  codec parameters. }
-function generics(this: TypeDeclaration): String
-    return (for p in this.parameters do ", {p}").join(separator: "")
+{ The type parameters of a generic codec, after `D: Decoder` or `E: Encoder`, each with the trait
+  `trait_`. }
+function generics(this: TypeDeclaration, trait_: String): String
+    return (for p in this.parameters do ", {p}: {trait_}").join()
 
 function selfType(this: Source, t: TypeDeclaration): String
     if t.parameters.length() = 0 then
@@ -294,31 +217,27 @@ function showQ(this: Source, t: TypeName): String
 
 procedure recordCodecs(var this: Source, t: TypeDeclaration, var out: List[String])
     let self := this.selfType(t)
-    var decodeParams := ""
-    var encodeParams := ""
-    for p in t.parameters do
-        decodeParams := "{decodeParams}, decode{p}: function(D): Result[{p}, String]"
-        encodeParams := "{encodeParams}, encode{p}: procedure(E, {p})"
     for f in t.fields do
         if not f.exported then
             this.errors.add(
                 "{t.name}.{f.name} isn't exported, so the generated unit can't reach it",
             )
+        this.checkCodecs(parseTypeName(f.typeText), params: t.parameters)
     out.add("")
     out.add("\{ The decoder of `{t.name}`. }")
     out.add(
-        "export function decode{t.name}[D: Decoder{t.generics()}](this: D{decodeParams}): Result[{self}, String]",
+        "export function decode[D: Decoder{t.generics(trait_: "Decodable")}](from: D): Result[{self}, String]",
     )
-    let keys := for f in t.fields do "this.fieldKey(\"{f.name}\", {this.tagsOf(typeName: t.name, fieldName: f.name)})"
+    let keys := for f in t.fields do "from.fieldKey(\"{f.name}\", {this.tagsOf(typeName: t.name, fieldName: f.name)})"
     if t.fields.length() > 0 then
         out.add("    let keys := [{keys.join(separator: ", ")}]")
     for f in t.fields do
         out.add(
             "    var field{capitalized(f.name)}: Option[{this.qualified(f.typeText)}] := None",
         )
-    out.add("    try this.beginRecord(\"{t.name}\")")
+    out.add("    try from.beginRecord(\"{t.name}\")")
     out.add("    while true do")
-    out.add("        case try this.nextField() of")
+    out.add("        case try from.nextField() of")
     out.add("            Some(k):")
     var first := true
     for i := 0 to t.fields.length() - 1 do
@@ -327,26 +246,21 @@ procedure recordCodecs(var this: Source, t: TypeDeclaration, var out: List[Strin
         let var_ := "field{capitalized(f.name)}"
         out.add("                {if first then "if" else "else if"} k = keys[{i}] then")
         first := false
+        let readAll := "{var_} := Some(try {this.showQ(ft)}.decode(from))"
         if ft.name = "List" then
-            out.add("                    if this.repeatsLists() then")
+            out.add("                    if from.repeatsLists() then")
             out.add("                        var items := {var_}.getOr([])")
-            out.add(
-                "                        items.add(try {this.decodeExpr(ft.args[0], d: "this", params: t.parameters, depth: 1)})",
-            )
+            out.add("                        items.add(try {this.showQ(ft.args[0])}.decode(from))")
             out.add("                        {var_} := Some(items)")
             out.add("                    else")
-            out.add(
-                "                        {var_} := Some(try {this.decodeExpr(ft, d: "this", params: t.parameters, depth: 1)})",
-            )
+            out.add("                        {readAll}")
         else
-            out.add(
-                "                    {var_} := Some(try {this.decodeExpr(ft, d: "this", params: t.parameters, depth: 1)})",
-            )
+            out.add("                    {readAll}")
     if first then
-        out.add("                try this.unknownField(k)")
+        out.add("                try from.unknownField(k)")
     else
         out.add("                else")
-        out.add("                    try this.unknownField(k)")
+        out.add("                    try from.unknownField(k)")
     out.add("            None:")
     out.add("                break")
     var built: List[String] := []
@@ -360,7 +274,7 @@ procedure recordCodecs(var this: Source, t: TypeDeclaration, var out: List[Strin
         else if ft.name = "List" then
             built.add("{f.name}: {var_}.getOr([])")
         else
-            built.add("{f.name}: try this.required({var_}, name: \"{f.name}\")")
+            built.add("{f.name}: try from.required({var_}, name: \"{f.name}\")")
     if t.fields.length() = 0 then
         out.add("    return Ok({this.q(t.name)})")
     else
@@ -371,24 +285,20 @@ procedure recordCodecs(var this: Source, t: TypeDeclaration, var out: List[Strin
     out.add("")
     out.add("\{ The encoder of `{t.name}`; a field that is `None` is left out. }")
     out.add(
-        "export procedure encode{t.name}[E: Encoder{t.generics()}](this: E, x: {self}{encodeParams})",
+        "export procedure encode[E: Encoder{t.generics(trait_: "Encodable")}](this: {self}, into: E)",
     )
-    out.add("    this.beginRecord(\"{t.name}\")")
+    out.add("    into.beginRecord(\"{t.name}\")")
     for f in t.fields do
         let ft := parseTypeName(f.typeText)
         let tags := this.tagsOf(typeName: t.name, fieldName: f.name)
         if ft.name = "Option" then
-            out.add("    if x.{f.name} is Some(v) then")
-            out.add("        this.beginField(\"{f.name}\", {tags})")
-            out.add(
-                "        {this.encodeStmt(ft.args[0], e: "this", x: "v", params: t.parameters, depth: 1)}",
-            )
+            out.add("    if this.{f.name} is Some(v) then")
+            out.add("        into.beginField(\"{f.name}\", {tags})")
+            out.add("        v.encode(into)")
         else
-            out.add("    this.beginField(\"{f.name}\", {tags})")
-            out.add(
-                "    {this.encodeStmt(ft, e: "this", x: "x.{f.name}", params: t.parameters, depth: 1)}",
-            )
-    out.add("    this.endRecord()")
+            out.add("    into.beginField(\"{f.name}\", {tags})")
+            out.add("    this.{f.name}.encode(into)")
+    out.add("    into.endRecord()")
 
 procedure distinctCodecs(var this: Source, t: TypeDeclaration, var out: List[String])
     let f := t.fields[0]
@@ -397,76 +307,73 @@ procedure distinctCodecs(var this: Source, t: TypeDeclaration, var out: List[Str
             "{t.name}.{f.name} isn't exported, so the generated unit can't reach it",
         )
     let ft := parseTypeName(f.typeText)
+    this.checkCodecs(ft, params: [])
     out.add("")
     out.add("\{ The decoder of `{t.name}`: what it holds. }")
-    out.add(
-        "export function decode{t.name}[D: Decoder](this: D): Result[{this.q(t.name)}, String]",
-    )
-    out.add(
-        "    return Ok({this.q(t.name)}(try {this.decodeExpr(ft, d: "this", params: [], depth: 1)}))",
-    )
+    out.add("export function decode[D: Decoder](from: D): Result[{this.q(t.name)}, String]")
+    out.add("    return Ok({this.q(t.name)}(try {this.showQ(ft)}.decode(from)))")
     out.add("")
-    out.add("export procedure encode{t.name}[E: Encoder](this: E, x: {this.q(t.name)})")
-    out.add("    {this.encodeStmt(ft, e: "this", x: "x.{f.name}", params: [], depth: 1)}")
+    out.add("export procedure encode[E: Encoder](this: {this.q(t.name)}, into: E)")
+    out.add("    this.{f.name}.encode(into)")
 
 procedure enumCodecs(this: Source, t: TypeDeclaration, var out: List[String])
     out.add("")
     out.add("\{ The decoder of `{t.name}`: its member's name. }")
     out.add(
-        "export function decode{t.name}[D: Decoder](this: D): Result[{this.q(t.name)}, String]",
+        "export function decode[D: Decoder](from: D): Result[{this.q(t.name)}, String]",
     )
-    out.add("    let s := try this.readString()")
+    out.add("    let s := try from.readString()")
     out.add("    case s of")
     for m in t.members do
         out.add("        \"{m}\":")
         out.add("            return Ok({this.q(t.name)}.{m})")
     out.add("        else:")
-    out.add("            return Err(this.failure(\"'\{s}' isn't a {t.name}\"))")
+    out.add("            return Err(from.failure(\"'\{s}' isn't a {t.name}\"))")
     out.add("")
-    out.add("export procedure encode{t.name}[E: Encoder](this: E, x: {this.q(t.name)})")
-    out.add("    this.writeString(\"\{x}\")")
+    out.add("export procedure encode[E: Encoder](this: {this.q(t.name)}, into: E)")
+    out.add("    into.writeString(\"\{this}\")")
 
 procedure unionCodecs(this: Source, t: TypeDeclaration, var out: List[String])
     out.add("")
     out.add("\{ The decoder of `{t.name}`: a record with one field, its variant's name. }")
     out.add(
-        "export function decode{t.name}[D: Decoder](this: D): Result[{this.q(t.name)}, String]",
+        "export function decode[D: Decoder](from: D): Result[{this.q(t.name)}, String]",
     )
-    out.add("    try this.beginRecord(\"{t.name}\")")
-    out.add("    let name := try this.nextField()")
+    out.add("    try from.beginRecord(\"{t.name}\")")
+    out.add("    let name := try from.nextField()")
     out.add("    var x: Option[{this.q(t.name)}] := None")
     var first := true
     for v in t.variants do
         out.add("    {if first then "if" else "else if"} name = Some(\"{v}\") then")
-        out.add("        let y: {this.q(t.name)} := try {this.codecCall("decode{v}", of_: "this", rest: [])}")
+        out.add("        let y: {this.q(t.name)} := try {this.q(v)}.decode(from)")
         out.add("        x := Some(y)")
         first := false
     out.add("    else")
-    out.add("        return Err(this.failure(\"expected a variant of {t.name}\"))")
-    out.add("    if (try this.nextField()) is Some(_) then")
-    out.add("        return Err(this.failure(\"more than one variant of {t.name}\"))")
+    out.add("        return Err(from.failure(\"expected a variant of {t.name}\"))")
+    out.add("    if (try from.nextField()) is Some(_) then")
+    out.add("        return Err(from.failure(\"more than one variant of {t.name}\"))")
     out.add("    return Ok(x.value())")
     out.add("")
-    out.add("export procedure encode{t.name}[E: Encoder](this: E, x: {this.q(t.name)})")
-    out.add("    this.beginRecord(\"{t.name}\")")
-    out.add("    case x of")
+    out.add("export procedure encode[E: Encoder](this: {this.q(t.name)}, into: E)")
+    out.add("    into.beginRecord(\"{t.name}\")")
+    out.add("    case this of")
     for v in t.variants do
         let decl := this.typeNamed(v)
         let empty := if decl is Some(d) then d.kind = TypeKind.Record and d.fields.length() = 0 else false
         let isDistinct := if decl is Some(d) then d.kind = TypeKind.Distinct else false
         if empty then
             out.add("        {v}:")
-            out.add("            this.beginField(\"{v}\", [])")
-            out.add("            {this.codecCall("encode{v}", of_: "this", rest: [this.q(v)])}")
+            out.add("            into.beginField(\"{v}\", [])")
+            out.add("            {this.q(v)}.encode(into)")
         else if isDistinct then
             out.add("        {v}(y):")
-            out.add("            this.beginField(\"{v}\", [])")
-            out.add("            {this.codecCall("encode{v}", of_: "this", rest: ["{this.q(v)}(y)"])}")
+            out.add("            into.beginField(\"{v}\", [])")
+            out.add("            {this.q(v)}(y).encode(into)")
         else
             out.add("        {v}(y):")
-            out.add("            this.beginField(\"{v}\", [])")
-            out.add("            {this.codecCall("encode{v}", of_: "this", rest: ["y"])}")
-    out.add("    this.endRecord()")
+            out.add("            into.beginField(\"{v}\", [])")
+            out.add("            y.encode(into)")
+    out.add("    into.endRecord()")
 
 procedure descriptions(this: Source, var out: List[String])
     out.add("")
@@ -551,24 +458,17 @@ procedure invoker(var this: Source, var out: List[String])
                     this.errors.add(
                         "{r.name}: a var parameter ({p.name}) can't be given a ReflectValue",
                     )
-                let read := this.decodeExpr(parseTypeName(p.typeText), d: "d", params: [], depth: 1)
-                out.add(
-                    "            let a{k} := try ofValue(args[{k}], with: (d) => {read})",
-                )
+                let pt := parseTypeName(p.typeText)
+                this.checkCodecs(pt, params: [])
+                out.add("            let a{k} := try ofValue[{this.showQ(pt)}](args[{k}])")
                 call.add(if k = 0 then "a0" else "{p.name}: a{k}")
             let withDot := n > 0 and r.parameters[0].isThis
             if withDot then
                 call.remove(0)
             let callText := "{if withDot then "a0." else ""}{r.name}({call.join(separator: ", ")})"
             if r.isFunction then
-                let write := this.encodeStmt(
-                    parseTypeName(r.result),
-                    e: "e",
-                    x: "y",
-                    params: [],
-                    depth: 1,
-                )
-                out.add("            return Ok({callText}.toValue(with: (e, y) => {write}))")
+                this.checkCodecs(parseTypeName(r.result), params: [])
+                out.add("            return Ok({callText}.toValue())")
             else
                 if not (r.result in ["", "Err[String]"]) then
                     this.errors.add("{r.name}: invoke can only pass on an Err[String], not {r.result}")
@@ -588,7 +488,7 @@ function generate(var this: Source): String
     for name in this.marked do
         case this.typeNamed(name) of
             Some(t):
-                if "decode{name}" in this.own then
+                if name in this.own then
                     continue
                 case t.kind of
                     Record:

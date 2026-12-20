@@ -194,7 +194,8 @@ that gets hard to read, write the statement.
   ```
 
   The unit of the trait is searched for the routines too, so a `read` for `List[T]` stands there,
-  beside `Readable`, and a program needn't name that unit in `uses` for it.
+  beside `Readable`, and a program needn't name that unit in `uses` for it. `Reflect` has such a
+  trait for what is read from JSON and XML: `try JsonCodec::decode[List[Item]](text)`.
 
   Should the caller choose how, as where two calls for one type may make it differently? Then
   take a function:

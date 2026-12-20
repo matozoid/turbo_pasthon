@@ -34,3 +34,22 @@ program's own directory. A program on an older release first goes to v0.17
   which ends its program. The questions of `Prompts` give `None`.
 - **`interceptSignals` of `Signals` in a job or a worker is a panic.** Signals come to the main thread only. Call
   it in the main code.
+- **What is read from JSON and XML is told by its type** (`Reflect`, `JsonCodec`, `XmlCodec`; SPEC §14). Two traits,
+  `Decodable` and `Encodable`, take the place of the routines that were given along. First write each
+  `...Reflect.pst` again with `NEW run tools/Reflect.pst -- UNIT.pst`, of v0.18. Then:
+
+  | v0.17 | v0.18 |
+  |---|---|
+  | `JsonCodec::decode(text, with: decodeOrder[ref JsonCodec::Decoder])` | `JsonCodec::decode[Order](text)` |
+  | `JsonCodec::decode(text, with: (d) => d.decodeList(decodeOrder[ref JsonCodec::Decoder]))` | `JsonCodec::decode[List[Order]](text)` |
+  | `JsonCodec::encode(order, with: encodeOrder[ref JsonCodec::Encoder])` | `JsonCodec::encode(order)` |
+  | the same three of `XmlCodec` | the same |
+  | `order.toValue(with: encodeOrder[ref ValueEncoder])` | `order.toValue()` |
+  | `ofValue(v, with: decodeOrder[ref ValueDecoder])` | `ofValue[Order](v)` |
+  | `d.decodeList(item: ...)`, `d.decodeOption(item: ...)`, `d.decodeMap(item: ...)` | `List[Order].decode(d)`, `Option[Order].decode(d)`, `Map[String, Order].decode(d)` |
+  | `e.encodeList(orders, item: ...)`, `e.encodeOption(...)`, `e.encodeMap(...)` | `orders.encode(e)` |
+  | a codec of your own, `decodeDay[D: Decoder](d: D): Result[Day, String]` and `encodeDay[E: Encoder](e: E, x: Day)` | `decode[D: Decoder](from: D): Result[Day, String]` and `encode[E: Encoder](this: Day, into: E)`, both exported by the unit of `Day` |
+  | a page of orders, `e.encodePage(p, encodeT: ...)` | `p.encode(e)` |
+
+  The check points at each: `E0512` for `with`, `E0100` and `E0320` for the names that are gone.
+  `E0700` says that a type has no `decode` or `encode`: the program has to use its `...Reflect` unit.
