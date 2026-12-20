@@ -2235,7 +2235,7 @@ was, since refusing it may break code that the ports have. To do: refuse it, and
 
 ### #416 What a `case` takes out of a union can't be changed where it is: a union of things with state copies them
 
-language · to decide · filed 2026-12-20, from the sample Synth (#388)
+language · decided · filed 2026-12-20, from the sample Synth (#388)
 
 Synth has two effects on the whole sound, an echo and a reverb, each with delay lines: lists of the last 20,000 or so
 samples, of which one is replaced for every frame. The natural type for "the effects of a score, in its order" is a
@@ -2273,6 +2273,12 @@ work too, at the price of shared state.
 To decide: whether a variant of a `var` union can be changed in place, and how it is written (a `var` before the name
 in the label, as `(var n) =>` in a lambda, is one way). #402 looks at what a label may take apart; this is about
 what may be done with what it names.
+
+**Decided with the user, 2026-12-20:** `var` before a name in a label, in `case`, `is` and `while ... is`, also inside a
+nested pattern: `Echoing(var e):`, `x is Some(var l)`, `Ok(Some(var t)):`. Allowed where what is looked at can itself be
+changed (a `var` variable or parameter, or a field or list item of one); not on the result of a call. Changes to the name go
+into the union in place. While the name is known, the arm may not give a new value to what it points into (an error that
+says why). Without `var`, as before.
 
 ### #417 `pst fmt` puts a chain of calls on one line, however long, and a line can't go on before a dot
 
