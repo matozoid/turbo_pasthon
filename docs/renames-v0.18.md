@@ -180,3 +180,11 @@ program's own directory. A program on an older release first goes to v0.17
   a `Pointer`. A size made from a pointer, `cast[Integer](cast[Ptr[T]](0) + 1)`, is `sizeOf[T]()`. A list of numbers
   that was copied into memory of `malloc` for a call of C, and back, can be lent: `xs.lend(p => f(p))`. A routine of
   the program's own of one of these names goes first, as for any imported one.
+
+## The tools
+
+- **`pst fmt` breaks a chain of calls in parentheses before its dots** (SPEC §15.3), one call to a line, and keeps a
+  chain that is written so; it no longer joins it. A list of more than ten items written one to a line stays so, and
+  a `for` expression over a list literal that doesn't fit gets parentheses and a line for its `do`. Nothing has to
+  change: `NEW fmt` on the program, once, gives the new layout. A chain that was split into `let`s only so that it
+  could be broken can now be one expression, in parentheses.

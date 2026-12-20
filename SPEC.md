@@ -6465,11 +6465,11 @@ Breaking a long line:
 - A group is broken only if the text before it and after it on the line each fit, and are no
   wider than what is in it. A group of one item, without groups or `and` or `or` in it, is
   broken only if that item fits on a line. Otherwise the line stays long.
-- A group of more than ten items has as many to a line as fit. Not if an item has a comment,
-  is a named argument or an entry of a map (`name: value`, which is read one to a line), or
-  has a broken group in it.
-- A group stays broken if it ends with a comma, has a comment in it, or has a broken group in
-  it that isn't its last item (in parentheses with an `and` or `or` of their own, any broken
+- A group of more than ten items has as many to a line as fit. Not if its items are written
+  one to a line, an item has a comment, is a named argument or an entry of a map (`name:
+  value`, which is read one to a line), or has a broken group in it.
+- A group stays broken if it ends with a comma, has a comment in it, is a chain of calls
+  written over several lines (below), or has a broken group in it that isn't its last item (in parentheses with an `and` or `or` of their own, any broken
   group). So a comma after the last item keeps a short list at one item a line, and taking it
   away joins the list.
 
@@ -6479,13 +6479,28 @@ bracket, or have a space before them, as in `f((x))` and `a * (b)`:
 - It gets no comma after the last item. Without commas in it, it is broken before each `and`
   and `or` of its own level.
 - A `for` expression is also broken before each `for` after the first, and before `do`.
+- A chain of calls, as `(xs.sorted().first())`, without operators of its own, is broken
+  before the dot of each call: what it starts from on the first line, and each call on one of
+  its own, a level deeper. A chain broken anywhere before a dot of its own is kept so, and one
+  written on one line stays there while it fits. Outside parentheses a chain stays on one
+  line, as a line can't start with a dot.
+
+  ```pascal
+  return (
+      oscillators
+          .mixed(levels: levels)
+          .enveloped(envelope)
+          .filtered(instrument.filter, rate: rate)
+  )
+  ```
 - An `if` expression has a line for each `if` or `else if` with its value, and one for the
   last `else`. One that doesn't fit is broken before its `then`, and a condition that still
   doesn't before its `and`s and `or`s.
 - A `for` or `if` expression that is all of a `return`, of the value of a `let` or `var`, or
   of an argument, or of the body of a lambda that is one of these, and doesn't fit on its line,
-  gets parentheses to be broken in. So does an `if` expression that is the value of an arm of a
-  `case` expression. Those of `try if` come after the `try`.
+  gets parentheses to be broken in; so does one that would otherwise be broken in a group
+  before its `do`, as a list literal that it goes over. So does an `if` expression that is the
+  value of an arm of a `case` expression. Those of `try if` come after the `try`.
 - A union (§4.7) is broken before `|`, with as many variants to a line as fit.
 - A long `uses` (§3.2) gets parentheses, with as many units to a line as fit, no comma at the
   end, and `)` on a line of its own. One that fits on its line and has no comments loses them.

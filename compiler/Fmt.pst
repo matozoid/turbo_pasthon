@@ -442,7 +442,7 @@ function flatText(this: List[Atom]): String
     return parts.join()
 
 { Whether the group opened at `o` is printed one item per line regardless of its width:
-  it ends with a comma or has comments. A group broken in turn is allowed only as the last
+  it ends with a comma, has comments, or is a chain that was written over several lines. A group broken in turn is allowed only as the last
   item, which hugs the brackets: `f(x, g(` ... `))`, and not in a parenthesized expression
   with an `and` or `or` of its own, which is broken at those instead. }
 function forced(this: List[Atom], o: Integer): Boolean
@@ -450,6 +450,8 @@ function forced(this: List[Atom], o: Integer): Boolean
     let logical := this.isParenExpr(o) and this.hasLogical(o)
     if this[o].after <> "" or this[c].before.length() > 0 then return true
     if c - 1 > o and this[c - 1].kind = TokenKind.Comma then return true
+    for d in this.chainDots(o) do
+        if this[d].line > this[d - 1].endLine then return true  { a chain broken as it was written }
     var k := o + 1
     while k < c do
         let a := this[k]
@@ -538,7 +540,7 @@ procedure decide(var this: List[Atom], from: Integer, stop: Integer, budget: Int
         let h := this[c - 1].open
         if h < 0 or (
             this.isParenExpr(g)
-            and (this.hasLogical(g) or this.hasPipe(g))
+            and (this.hasLogical(g) or this.hasPipe(g) or this.chainDots(g).length() > 1)
         ) or this.flatWidth(from: from, stop: h + 1) > budget then
             break
         if 2 * this.flatWidth(from: h, stop: c) <= this.flatWidth(from: g + 1, stop: c) then
@@ -647,6 +649,36 @@ function hasLogical(this: List[Atom], o: Integer): Boolean
         k := k + 1
     return false
 
+{ The dots of the calls of a chain that the parenthesized expression opened at `o` is, as in
+  `(a.f(x).g(y))`: each `.` before a name and its `(` outside the brackets of the group. None
+  if the expression is no chain: if it has an operator or a keyword of its own but `try`. }
+function chainDots(this: List[Atom], o: Integer): List[Integer]
+    var dots: List[Integer] := []
+    if not this.isParenExpr(o) then return dots
+    let c := this[o].close
+    var k := o + 1
+    while k < c do
+        let a := this[k]
+        if a.close >= 0 then
+            k := a.close + 1
+            continue
+        if a.kind = TokenKind.Dot and k + 2 < c and this[k + 1].kind = TokenKind.Ident and this[k + 2].kind = TokenKind.Lparen then
+            dots.add(k)
+        else if not (a.kind in [
+            TokenKind.Ident,
+            TokenKind.Dot,
+            TokenKind.DoubleColon,
+            TokenKind.KwThis,
+            TokenKind.KwTry,
+            TokenKind.StringLit,
+            TokenKind.IntLit,
+            TokenKind.RealLit,
+            TokenKind.CharLit,
+        ]) then
+            return []
+        k := k + 1
+    return dots
+
 { The items of the group opened at `o`: where each starts and where it ends (its comma or
   the closer), one after the other. }
 function itemBounds(this: List[Atom], o: Integer): List[Integer]
@@ -667,12 +699,19 @@ function itemBounds(this: List[Atom], o: Integer): List[Integer]
     return out
 
 { Whether the items of the group opened at `o`, when it is broken, fill the lines instead
-  of taking one each: a list of more than ten items, unless an item has a comment, is a
-  named argument or a map's entry (`name: value`), or holds a group that is broken. }
+  of taking one each: a list of more than ten items, unless they were written one a line, an
+  item has a comment, is a named argument or a map's entry (`name: value`), or holds a group
+  that is broken. }
 function fills(this: List[Atom], o: Integer): Boolean
     let bounds := this.itemBounds(o)
     let n := bounds.length() div 2
     if n <= 10 then return false
+    var apart := true
+    for i := 1 to n - 1 do
+        let first := bounds[2 * i]
+        if this[first].line = this[first - 1].endLine then
+            apart := false
+    if apart then return false
     for i := 0 to n - 1 do
         for k := bounds[2 * i] to bounds[2 * i + 1] do
             if k < this[o].close and (this[k].before.length() > 0 or this[k].after <> "" or this[k].explode) then
@@ -741,6 +780,16 @@ procedure explodeGroup(var this: Writer, var atoms: List[Atom], c: Integer, dept
             k := k + 1
     else if paren and atoms.itemCount(o) <= 1 and atoms[o + 1].kind = TokenKind.KwIf then
         this.renderIf(var atoms, o + 1, stop: c, depth: depth + 1)
+    else if atoms.chainDots(o).length() > 0 then
+        { A chain: what it starts from on a line, and each call on one of its own, deeper. }
+        var ends := atoms.chainDots(o)
+        ends.add(c)
+        for d in ends do
+            let at := if start = o + 1 then depth + 1 else depth + 2
+            this.newline(at)
+            atoms.decide(start, stop: d, budget: Width - 4 * at)
+            this.renderSeq(var atoms, start, stop: d, depth: at)
+            start := d
     else if paren and atoms.itemCount(o) <= 1 then
         var clauses := atoms.startsFor(o + 1)  { until the `do` }
         while start < c do
@@ -897,7 +946,10 @@ procedure renderLine(var this: Writer, var atoms: List[Atom], depth: Integer, ab
     if starts.length() = 0 or atoms.flatWidth(from: 0, stop: n) <= budget then
         var trial := atoms
         trial.decide(0, stop: n, budget: budget)
-        if atoms.flatWidth(from: 0, stop: n) > budget and not trial.fitsWhenRendered(depth) then
+        if atoms.flatWidth(from: 0, stop: n) > budget and (
+            not trial.fitsWhenRendered(depth)
+            or trial.brokenInClauses()
+        ) then
             let wrapped := atoms.withParentheses(depth: depth)
             if wrapped.length() > n then  { a `for` or `if` expression that still doesn't fit (#176) }
                 trial := wrapped
@@ -934,6 +986,23 @@ function fitsWhenRendered(var this: List[Atom], depth: Integer): Boolean
     for line in w.lines do
         if line.charCount() > Width then return false
     return true
+
+{ Whether a group that `decide` broke is in the clauses of a `for` expression, between its
+  `for` and its `do`, as a list literal that it goes over: the expression is then better
+  in parentheses, broken before its `do` (#417). }
+function brokenInClauses(this: List[Atom]): Boolean
+    var clauses := false
+    var k := 0
+    while k < this.length() do
+        let a := this[k]
+        if a.kind = TokenKind.KwFor then
+            clauses := true
+        else if a.kind = TokenKind.KwDo then
+            clauses := false
+        else if a.close >= 0 and a.explode and clauses then
+            return true
+        k := k + 1
+    return false
 
 { Whether atom `k` starts a `for` or `if` expression, or `try for`. }
 function startsConditional(this: List[Atom], k: Integer): Boolean

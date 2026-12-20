@@ -157,6 +157,21 @@ Not `var kind := ""` and an `if` that assigns it, nor `var names: List[String] :
 loop with `names.add(p.name)`. A branch is one expression; for more than that, or a line
 that gets hard to read, write the statement.
 
+An expression goes over several lines only in brackets. A chain of calls, one step a line,
+is put in parentheses; a line that starts with a dot outside them is `E0041`. `pst fmt`
+breaks a chain that is too long so, and keeps one written so:
+
+```pascal
+return (
+    oscillators
+        .mixed(levels: levels)
+        .enveloped(envelope)
+        .filtered(filter, rate: rate)
+)
+```
+
+Not a `let` for each step only to make lines short.
+
 ## Statements
 
 - `if c then`, `while c do`, `for x in xs do`, `for i := 1 to n do` (`downto` to count

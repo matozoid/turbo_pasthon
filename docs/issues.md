@@ -2264,43 +2264,6 @@ changed (a `var` variable or parameter, or a field or list item of one); not on 
 into the union in place. While the name is known, the arm may not give a new value to what it points into (an error that
 says why). Without `var`, as before.
 
-### #417 `pst fmt` puts a chain of calls on one line, however long, and a line can't go on before a dot
-
-tooling · shortcoming · filed 2026-12-20, from the sample Synth (#388)
-
-Iterators that take their items from each other are put together with the dot, which is what Synth is there to show.
-Written as the eye wants it,
-
-    return (
-        oscillators
-            .mixed(levels: for partial in instrument.partials do partial.level)
-            .enveloped(shape(instrument.envelope, seconds: seconds, rate: rate))
-            .filtered(instrument.filter, rate: rate)
-    )
-
-compiles, as it is in parentheses, and `pst fmt` makes of it one line of 190 characters between the parentheses:
-`oscillators.mixed(levels: for ...).enveloped(shape(...)).filtered(instrument.filter, rate: rate)`. It breaks a call
-that is too long at its arguments, and a list at its items, but never a chain at its dots. Without the parentheses a
-line that starts with a dot is `E0041` "unexpected indentation" and `E0040` "expected an expression, found '.'"
-(#401 has the same for a line that starts with an operator).
-
-The sample has a `let` for each step or two instead (`voice` in examples/synth/Mixing.pst, `rendition` in
-Rendering.pst), which names things that need no name.
-
-Asked: `pst fmt` breaks a chain that doesn't fit its line before each dot, one call a line, and keeps such breaks. To
-decide with it: whether a line that starts with a dot goes on the line before without parentheses.
-
-**Decided with the user, 2026-12-20:** no line that starts with a dot outside parentheses. The way to break an expression
-over lines is parentheses around it, as it is: `let voice := (Oscillator(...)` and `.mixedWith(sub)` on the next line, up
-to the `)`. What is wrong is `pst fmt`, which joins such a chain into one line, also one that the writer broke and that is
-far too long: it keeps the lines of a chain in parentheses as they are written, one call per line, and breaks one that is
-too long so. (A first answer of the same day, a leading dot without parentheses, was taken back by the user.)
-
-2026-12-20, from Photos: `pst fmt` also fills a list of calls that doesn't fit one line into packed lines, so the
-thirteen values of a row (`values` in examples/photos/Catalogs.pst, one a line as the columns of the SQL beside it) are
-now four lines that have to be counted; and a `for` expression over a list literal that is too long breaks the literal,
-one item a line, with `do (if ...)` after its `]`. The sample names the list first.
-
 ### #419 Small things of the language and its messages, met while writing Synth
 
 language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #394, #401, #410 and #414
@@ -2508,6 +2471,44 @@ language · library · docs · diagnostics · filed 2026-12-20, from the sample 
   (`hashAndFacts` in Catalogs.pst). Small; an `error()` that gives an `Option[E]` would do.
 
 ## Closed
+
+### #417 `pst fmt` puts a chain of calls on one line, however long, and a line can't go on before a dot
+
+tooling · shortcoming · filed 2026-12-20, from the sample Synth (#388)
+
+Iterators that take their items from each other are put together with the dot, which is what Synth is there to show.
+Written as the eye wants it,
+
+    return (
+        oscillators
+            .mixed(levels: for partial in instrument.partials do partial.level)
+            .enveloped(shape(instrument.envelope, seconds: seconds, rate: rate))
+            .filtered(instrument.filter, rate: rate)
+    )
+
+compiles, as it is in parentheses, and `pst fmt` makes of it one line of 190 characters between the parentheses:
+`oscillators.mixed(levels: for ...).enveloped(shape(...)).filtered(instrument.filter, rate: rate)`. It breaks a call
+that is too long at its arguments, and a list at its items, but never a chain at its dots. Without the parentheses a
+line that starts with a dot is `E0041` "unexpected indentation" and `E0040` "expected an expression, found '.'"
+(#401 has the same for a line that starts with an operator).
+
+The sample has a `let` for each step or two instead (`voice` in examples/synth/Mixing.pst, `rendition` in
+Rendering.pst), which names things that need no name.
+
+Asked: `pst fmt` breaks a chain that doesn't fit its line before each dot, one call a line, and keeps such breaks. To
+decide with it: whether a line that starts with a dot goes on the line before without parentheses.
+
+**Decided with the user, 2026-12-20:** no line that starts with a dot outside parentheses. The way to break an expression
+over lines is parentheses around it, as it is: `let voice := (Oscillator(...)` and `.mixedWith(sub)` on the next line, up
+to the `)`. What is wrong is `pst fmt`, which joins such a chain into one line, also one that the writer broke and that is
+far too long: it keeps the lines of a chain in parentheses as they are written, one call per line, and breaks one that is
+too long so. (A first answer of the same day, a leading dot without parentheses, was taken back by the user.)
+
+2026-12-20, from Photos: `pst fmt` also fills a list of calls that doesn't fit one line into packed lines, so the
+thirteen values of a row (`values` in examples/photos/Catalogs.pst, one a line as the columns of the SQL beside it) are
+now four lines that have to be counted; and a `for` expression over a list literal that is too long breaks the literal,
+one item a line, with `do (if ...)` after its `]`. The sample names the list first.
+Done 2026-12-20: `pst fmt` breaks a chain of calls in parentheses before the dot of each call, what it starts from on the first line and each call on one of its own, a level deeper (`chainDots` in compiler/Fmt.pst; SPEC §15.3). A chain broken anywhere before one of its dots is kept so; one on one line stays while it fits. A chain is a parenthesized expression without an operator of its own (`try` allowed), so `(a.f() + b.g())` is no chain and is broken as before. The two from Photos fitted the same rule, the source's lines kept or a better break chosen: a list of more than ten items written one to a line stays so (`fills`), and a `for` expression that would be broken in a group before its `do`, as a list literal, gets parentheses and a line for its `do` instead (`brokenInClauses`). `voice` in examples/synth/Mixing.pst and `rendition` in Rendering.pst are one chain each again, and `values` in examples/photos/Catalogs.pst has one value a line. fmt.repo changed nothing else in the repository. Tried and left out: breaking the arguments of a call when breaking the last item that holds it doesn't help (it changed lines in eleven files of the repository, none for the better). `pst lsp` and `pst mcp` format with the same routine; `query` and `index` know no layout. Case fmt.chains.
 
 ### #418 Calling C from a program: the size of a C record, a null pointer, and a list as a buffer
 
